@@ -6,6 +6,7 @@ export const commitSha = 'c'.repeat(40);
 export const hash = `sha256:${'a'.repeat(64)}`;
 
 export interface V3FixtureOptions {
+  projectRegistration?: { allowed: boolean; issuer: string };
   sessions?: boolean;
   employees?: boolean;
   projects?: boolean;
@@ -143,6 +144,7 @@ export async function installRoutes(page: Page, options: V3FixtureOptions = {}):
     weeklyWallMs: 7_200_000, weeklyWallLimitMs: 216_000_000, modelCostMilli: null,
   } }));
   await page.route('**/rd-api/api/overview', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+    projectRegistration: options.projectRegistration,
     runtime: { id: 'fake', simulated: true }, killSwitch: Boolean(options.killSwitch),
     model: { name: 'deepseek-v4', baseConfigured: true }, publisher: 'fake',
     sessions: { inbox: [sessions[0]], active: [sessions[0]], recent: [sessions[1]] },

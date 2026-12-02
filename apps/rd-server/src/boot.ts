@@ -34,7 +34,7 @@ import type { P1MigrationPlan } from './p1/migration-plan';
 
 export interface OpenOptions {
   /** P1 is installed only by an integrated bootstrap that supplies both migration lines. */
-  p1?: { migrationPlan: P1MigrationPlan; http(db: ReturnType<typeof openDatabase>): P1HttpOptions };
+  p1?: { migrationPlan: P1MigrationPlan; http(db: ReturnType<typeof openDatabase>, cp: ControlPlane): P1HttpOptions };
   integrationHook?: (input: { parentWorkspace: string; home: string; childKey: string }) => void;
   authToken?: string;
   runtime?: AgentRuntime;
@@ -118,10 +118,6 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     conventionsRef: 'README.md',
     gitlabId: opts.view?.gitlab?.projectId ?? null,
   });
-  try {
-    p1 = opts.p1?.http(db);
-    if (p1 && !p1.decisions.integrationReady()) throw new Error('p1_execution_assembly_missing');
-  } catch (error) { db.raw.close(); unlock(); throw error; }
   const runtime = opts.runtime ?? new FakeRuntime();
   const publisher = opts.publisher ?? new FakePublisher();
   const knowledgeClient = opts.knowledgeClient ?? new NullKnowledgeClient();
@@ -159,6 +155,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     opts.workstationProvider ?? agentkitProviders?.workstationProvider,
     opts.browserProvider ?? agentkitProviders?.browserProvider);
   cp.background = opts.backgroundTasks ?? false;
+  try {
+    p1 = opts.p1?.http(db, cp);
+    if (p1 && !p1.decisions.integrationReady()) throw new Error('p1_execution_assembly_missing');
+  } catch (error) { db.raw.close(); unlock(); throw error; }
   cp.boot(Boolean(p1));
   if (!p1) store.automation.recoverOutbox();
   const wpsClient = opts.wpsClient ?? new FakeWpsClient();

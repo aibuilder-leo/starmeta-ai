@@ -175,7 +175,13 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
   app.get('/api/templates', async () => cp.listTemplates());
   app.get('/api/projects', async (req) => cp.listProjects(p1?.projectScope(req)));
-  app.post('/api/projects', async (req, reply) => send(reply, cp.createProject(parse(CreateProjectBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/projects', async (req, reply) => {
+    if (p1) {
+      const result = p1.createProject(req, cp);
+      return reply.code(result.status).send(result.body);
+    }
+    return send(reply, cp.createProject(parse(CreateProjectBody, req.body), idem(req.headers['idempotency-key'])));
+  });
   app.get('/api/environments', async () => cp.listEnvironments());
   app.post('/api/environments/:id/config', async (req, reply) => send(reply, cp.updateEnvironment((req.params as { id: string }).id, parse(UpdateEnvironmentBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/projects/:id/config', async (req, reply) => send(reply, cp.updateProject((req.params as { id: string }).id, parse(UpdateProjectBody, req.body), idem(req.headers['idempotency-key']))));
@@ -538,6 +544,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     const lastEventId = Number(req.headers['last-event-id'] ?? query.after ?? 0);
     let cursor = Number.isFinite(lastEventId) && lastEventId > 0 ? lastEventId : 0;
     // 断线重连：`Last-Event-ID` / `after` 指定已收到的最后一条 seq，只补发之后的分片。
+    if (p1 && !p1.streamActive(req, id)) throw new RdError(ErrorCodes.not_found, '工作项不存在');
     const snapshot = cp.sandboxOutputView(id, sid, cursor);
     let state = JSON.stringify(snapshot.sandbox);
     const chunksBody = (chunks: typeof snapshot.chunks) => chunks
@@ -551,8 +558,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       'X-Starmate-API': '1',
     });
     reply.raw.write(body);
+    cursor = snapshot.chunks.at(-1)?.seq ?? cursor;
     const timer = setInterval(() => {
       try {
+        if (p1 && !p1.streamActive(req, id)) { reply.raw.end(); return; }
         const next = cp.sandboxOutputView(id, sid, cursor);
         if (next.chunks.length) {
           reply.raw.write(chunksBody(next.chunks));

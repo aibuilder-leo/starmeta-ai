@@ -429,7 +429,7 @@ export class Store {
   }
 
   getTaskByRef(ref: string): TaskRow | undefined {
-    return this.db.get<TaskRow>('SELECT * FROM tasks WHERE id = ? OR public_number = ?', ref, ref);
+    return this.db.get<TaskRow>('SELECT * FROM tasks WHERE id = ? OR public_number = ? ORDER BY id = ? DESC LIMIT 1', ref, ref, ref);
   }
 
   mustTask(id: string): TaskRow {

@@ -14,6 +14,7 @@ import type { P1StartRequests } from './start-requests';
 import type { P1GateDecisions } from './gate-decisions';
 import type { P1PreviewWorkbench } from './preview-workbench';
 import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess } from './project-access';
+import { canRegisterProject, registerOwnedProject, type PlatformAdmin } from './project-admin';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -24,6 +25,7 @@ export interface P1EmployeeRoleDirectory {
 }
 
 export interface P1HttpOptions {
+  platformAdmins?: readonly PlatformAdmin[];
   auth: AuthService;
   redirectUri: URL;
   access: SqliteProjectAccess;
@@ -45,6 +47,17 @@ const previewReadRoutes = new Set([
   '/api/tasks', '/api/tasks/:id', '/api/sessions', '/api/sessions/:id', '/api/metrics',
 ]);
 
+const taskReadRoutes = new Set([
+  '/api/sessions/:id',
+  '/api/tasks/:id',
+  '/api/sessions/:id/stream',
+  '/api/tasks/:id/stream',
+  '/api/sessions/:id/team',
+  '/api/sessions/:id/sandboxes/:sid/output',
+  '/api/sessions/:id/sandboxes/:sid/diff',
+  '/api/sessions/:id/sandboxes/:sid/stream',
+]);
+
 const protectedReadRoutes = new Set([
   '/api/auth/me',
   '/api/audit',
@@ -59,10 +72,7 @@ const protectedReadRoutes = new Set([
   '/api/sessions',
   '/api/sessions/stream',
   '/api/projects/:id/members',
-  '/api/sessions/:id',
-  '/api/tasks/:id',
-  '/api/sessions/:id/stream',
-  '/api/tasks/:id/stream',
+  ...taskReadRoutes,
   '/api/sessions/:id/deliveries/compare',
   '/api/sessions/:id/deliveries/:deliveryVersion/comments',
   '/api/sessions/:id/deliveries/:deliveryVersion/false-pass',
@@ -71,14 +81,8 @@ const protectedReadRoutes = new Set([
   '/api/sessions/:id/observations/:observationId/screenshot',
 ]);
 
-const taskReadRoutes = new Set([
-  '/api/sessions/:id',
-  '/api/tasks/:id',
-  '/api/sessions/:id/stream',
-  '/api/tasks/:id/stream',
-]);
-
 const protectedWriteRoutes = new Set([
+  'POST /api/projects',
   'POST /api/auth/logout',
   ...p1GrowthWriteRoutes,
   ...p1IntegrationWriteRoutes,
@@ -234,7 +238,16 @@ export class P1Http {
       preparedAt: preview.preparedAt,
       sourceModifiedAt: preview.sourceModifiedAt,
       recentResults: preview.workbench.recentResults(after),
-    } } : value;
+    } } : { ...value, projectRegistration: {
+      allowed: canRegisterProject(cp.store.database, this.identity(req).caller, this.options.platformAdmins ?? []),
+      issuer: this.identity(req).caller.issuer,
+    } };
+  }
+
+  createProject(req: FastifyRequest, cp: ControlPlane) {
+    const { caller, session } = this.identity(req);
+    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    return registerOwnedProject(cp, caller, this.options.platformAdmins ?? [], req.body, requestKey(req));
   }
 
   streamScope(req: FastifyRequest): readonly string[] | undefined {

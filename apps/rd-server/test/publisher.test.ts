@@ -74,7 +74,13 @@ describe('publisher reliable delivery (AC-RD-A23/A25/A26/A33)', () => {
   it('updates the existing MR to v2 and never uses merge/approve/reopen operations', async () => {
     const { publisher, calls, pushes, mr } = gitlabFixture();
     const first = await publisher.publish(request('merge_request'));
-    const second = await publisher.publish({ ...request('merge_request'), sha: shaB, description: '证据 B' });
+    const previousReview = { iid: first.iid!, url: first.url!, sha: first.sha };
+    for (const changed of [{ ...previousReview, iid: 80 }, { ...previousReview, url: 'https://other.example/mr/7' },
+      { ...previousReview, sha: 'e'.repeat(40) }]) {
+      await expect(publisher.publish({ ...request('merge_request'), sha: shaB, previousReview: changed })).rejects.toThrow();
+    }
+    expect(pushes).toEqual([shaA]);
+    const second = await publisher.publish({ ...request('merge_request'), sha: shaB, description: '证据 B', previousReview });
     expect(first.iid).toBe(7); expect(second).toMatchObject({ iid: 7, sha: shaB, simulated: false });
     expect(mr()?.description).toBe('证据 B'); expect(pushes).toEqual([shaA, shaB]);
     expect(calls.filter((url) => url.startsWith('POST '))).toHaveLength(1);

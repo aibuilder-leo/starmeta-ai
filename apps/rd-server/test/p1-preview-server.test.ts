@@ -106,7 +106,7 @@ it('shows real SQLite snapshot rows only to the authorized company identity and 
 
   const me = await app.inject({ url: '/rd-api/api/auth/me', headers: { cookie } });
   const mutation = { cookie, origin, 'x-csrf-token': me.json().csrfToken as string, 'idempotency-key': 'fixture' };
-  for (const url of ['/rd-api/api/sessions', '/rd-api/api/sessions/W-visible/deliveries/1/decision', '/rd-api/api/employees']) {
+  for (const url of ['/rd-api/api/sessions', '/rd-api/api/sessions/W-visible/deliveries/1/decision', '/rd-api/api/employees', '/rd-api/api/projects']) {
     expect((await app.inject({ method: 'POST', url, headers: mutation, payload: {} })).statusCode).toBe(403);
   }
   expect((await app.inject({ method: 'POST', url: '/rd-api/api/auth/logout', headers: mutation })).statusCode).toBe(204);

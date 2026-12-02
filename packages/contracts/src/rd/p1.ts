@@ -94,9 +94,10 @@ export const ExecutionResults = {
 } satisfies Record<ExecutionCommand['kind'], z.ZodType>;
 
 const ReceiptHeader = z.strictObject({ operationId: Id, updatedAt: UtcTime, traceId: Id });
+const ReworkProgress = z.strictObject({ runId: Id, decisionId: Id.optional(), sandboxId: Id.optional() });
 export const ExecutionReceipt = z.discriminatedUnion('state', [
   ReceiptHeader.extend({ state: z.literal('accepted') }),
-  ReceiptHeader.extend({ state: z.literal('running') }),
+  ReceiptHeader.extend({ state: z.literal('running'), result: ReworkProgress.optional() }),
   ReceiptHeader.extend({
     state: z.literal('succeeded'),
     result: z.union([
@@ -107,12 +108,38 @@ export const ExecutionReceipt = z.discriminatedUnion('state', [
   ReceiptHeader.extend({ state: z.literal('failed'), reasonCode: ReasonCode }),
   ReceiptHeader.extend({
     state: z.literal('unknown'),
+    reasonCode: ReasonCode.optional(),
+    result: ReworkProgress.optional(),
     providerInstance: Id.optional(),
     repositoryId: Id.optional(),
     externalRef: Id.optional(),
   }),
 ]);
 export type ExecutionReceipt = z.infer<typeof ExecutionReceipt>;
+
+// The execution provider calls the run "executionId" and may return internal verification evidence.
+// Project only the fields needed by the workbench at this boundary. Stored receipts remain strict.
+const ProviderReworkResult = z.object({
+  executionId: Id, runId: Id.optional(), decisionId: Id.optional(), sandboxId: Id.optional(),
+  deliveryVersion: Version.optional(), commitSha: GitCommitSha.optional(),
+}).refine((r) => r.runId === undefined || r.runId === r.executionId, 'Conflicting execution identifiers');
+const ProviderReworkReceipt = ReceiptHeader.extend({
+  state: z.enum(['running', 'unknown', 'failed', 'succeeded']),
+  result: ProviderReworkResult, reasonCode: ReasonCode.optional(),
+  providerInstance: Id.optional(), repositoryId: Id.optional(), externalRef: Id.optional(),
+});
+
+export function parseReworkReceipt(input: unknown): ExecutionReceipt {
+  const canonical = ExecutionReceipt.safeParse(input);
+  if (canonical.success) return canonical.data;
+  const { result, ...header } = ProviderReworkReceipt.parse(input);
+  const { executionId: runId, decisionId, deliveryVersion, commitSha, sandboxId } = result;
+  if (header.state === 'failed') return ExecutionReceipt.parse(header);
+  const projected = header.state === 'succeeded'
+    ? { runId, decisionId, deliveryVersion, commitSha }
+    : { runId, decisionId, sandboxId };
+  return ExecutionReceipt.parse({ ...header, result: projected });
+}
 
 const DeliveryEventHeader = WorkItem.extend({
   schemaVersion: z.literal(1),

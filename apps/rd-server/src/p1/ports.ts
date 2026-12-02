@@ -16,8 +16,17 @@ export interface CandidateEvidencePort {
 }
 
 export interface ExecutionPort {
+  /** Upgrade old, provably unsent rework intents in the decision outbox transaction. */
+  prepareQueuedRework?(command: Extract<ExecutionCommand, { kind: 'rework' }>): void;
   dispatch(command: ExecutionCommand): Promise<ExecutionReceipt>;
   reconcile(operationId: string): Promise<ExecutionReceipt>;
+}
+
+/** Only the authoritative operation journal can attest that an intent was never registered. */
+export class UnregisteredExecutionOperation extends Error {
+  constructor(readonly operationId: string) {
+    super('execution_operation_not_registered');
+  }
 }
 
 type AvailableScreenshot = Extract<ObservationScreenshotMetadata, { status: 'available' }>;

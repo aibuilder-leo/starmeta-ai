@@ -13,6 +13,41 @@ const codeHostBinding = (version: number): P1IntegrationBindingView => ({
   state: 'ready', version, provider: 'gitlab', connectionRef: 'code-gitlab-catalog', externalRepositoryId: 'repo-id-123',
 });
 
+test('A2 platform administrator assigns the first owner and safely retries project registration', async ({ page }) => {
+  const issuer = 'https://identity.example.test';
+  await installRoutes(page, { projectRegistration: { allowed: true, issuer } });
+  await page.route('**/rd-api/api/sessions/stream', route => route.fulfill({ status: 204 }));
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: { userId: 'platform-admin', displayName: '管理员', csrfToken } }));
+  const requests: string[] = [];
+  await page.route('**/rd-api/api/projects', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const body = route.request().postDataJSON();
+    const headers = await route.request().allHeaders();
+    expect(body.firstOwner).toEqual({ issuer, sub: 'project-owner' });
+    expect(body.requestId).toBe(headers['idempotency-key']);
+    expect(headers['x-csrf-token']).toBe(csrfToken);
+    requests.push(body.requestId);
+    return requests.length === 1
+      ? route.fulfill({ status: 503, json: bodyError('temporarily_unavailable') })
+      : route.fulfill({ status: 201, json: { project: { id: 'created', name: body.name }, ownerUserId: 'other-user', membershipVersion: 1 } });
+  });
+  await page.goto('/#/v3');
+  await page.getByTestId('nav-new-project').click();
+  const dialog = page.getByTestId('new-project-dialog');
+  await dialog.getByLabel('项目名称').fill('团队工作台');
+  await dialog.getByLabel('本地 Git 仓库路径').fill('/fixture/repo');
+  const submit = dialog.getByTestId('new-project-submit');
+  await expect(submit).toBeDisabled();
+  await dialog.getByLabel('首任负责人', { exact: false }).fill('project-owner');
+  await submit.click();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(dialog).toHaveCount(0);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toBe(requests[1]);
+  await expect(page).not.toHaveURL(/\/p\/created$/);
+});
+
 test('A5 owner binds project-scoped connections and retries the same confirmed operation', async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
   await context.addCookies([{ name: 'rd_test_session', value: 'project-owner', url: baseURL, httpOnly: true }]);
