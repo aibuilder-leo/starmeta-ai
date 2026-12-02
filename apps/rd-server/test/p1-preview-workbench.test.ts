@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PREVIEW_RECENT_RESULT_LIMIT, PreviewDeliveryVerification, PreviewWorkbenchInfo } from '@starmeta-ai/contracts/rd';
@@ -43,7 +43,7 @@ function publish(store: Store, taskId: string, version: number, evidenceId?: str
 }
 
 it('serves only published, authorized delivery versions with their own frozen verification', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'p1-preview-workbench-'));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'p1-preview-workbench-'));
   const source = join(dir, 'source.sqlite');
   const shadowDir = join(dir, 'shadow');
   const issuer = 'https://fixture-identity.example.test';

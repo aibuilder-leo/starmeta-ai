@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MetricsView } from '@starmeta-ai/contracts/rd';
@@ -19,7 +19,7 @@ const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 it('shows real SQLite snapshot rows only to the authorized company identity and refuses business writes', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'p1-preview-http-'));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'p1-preview-http-'));
   cleanups.push(() => removeTestDir(dir));
   const source = join(dir, 'backup.sqlite');
   const raw = openDatabase(source);
