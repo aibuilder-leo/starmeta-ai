@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
-  DeliveryEventV1, ExecutionCommand, ExecutionReceipt, ExecutionResults, ErrorCodes, RdError, requestHash,
+  DeliveryEventV1, ExecutionCommand, ExecutionReceipt, ExecutionResults, ErrorCodes, RdError, requestHash, parseReworkReceipt,
   type CallerContext,
 } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import type { ExecutionPort, ProjectAccess } from './ports';
+import { UnregisteredExecutionOperation } from './ports';
 import type { P1Growth, RecurringRevision } from './growth';
 
 export interface DeliveryDecisionBody {
@@ -75,6 +76,30 @@ export function migrateP1DeliveryDecisions(db: Db): void {
   db.exec(SCHEMA);
 }
 
+export function reworkBinding(db: Db, command: ExecutionCommand): { runId: string; epoch: number } | undefined {
+  if (command.kind !== 'rework') return undefined;
+  return db.get<{ runId: string; epoch: number }>(`
+    SELECT e.run_id AS runId, json_extract(e.payload_json,'$.epoch') AS epoch
+    FROM p1_rework_commands c JOIN p1_delivery_decision_requests d ON d.decision_id=c.decision_id
+    JOIN run_events e ON e.task_id=d.task_id AND e.type='run.opened'
+    JOIN runs r ON r.id=e.run_id AND r.task_id=d.task_id AND r.trigger='rework'
+    WHERE c.operation_id=? AND c.request_hash=? AND d.project_id=? AND d.task_id=? AND d.decision_id=?
+      AND json_extract(e.payload_json,'$.operationId')=c.operation_id
+      AND json_extract(e.payload_json,'$.decisionId')=d.decision_id`,
+    command.operationId, requestHash(command), command.projectId, command.taskId, command.payload.decisionId);
+}
+
+export function requireReworkAuthority(db: Db, access: ProjectAccess, command: Extract<ExecutionCommand, { kind: 'rework' }>): void {
+  const caller = db.get<CallerContext>(`
+    SELECT d.actor_kind AS kind, d.actor_subject AS subjectId, d.actor_issuer AS issuer, ? AS traceId
+    FROM p1_delivery_decision_requests d JOIN p1_rework_commands c ON c.decision_id = d.decision_id
+    WHERE c.operation_id = ?`, command.traceId, command.operationId);
+  if (!caller) throw new RdError(ErrorCodes.conflict, '返工指令没有对应决定');
+  access.require(caller, 'decide_delivery', {
+    kind: 'delivery', projectId: command.projectId, taskId: command.taskId, deliveryVersion: command.deliveryVersion,
+  });
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS p1_delivery_decision_requests (
   actor_kind TEXT NOT NULL,
@@ -117,13 +142,14 @@ CREATE INDEX IF NOT EXISTS p1_rework_pending ON p1_rework_commands(state, update
 export class P1DeliveryDecisions {
   private readonly inFlight = new Set<string>();
   private readonly now: () => string;
+  private drainCursor = 0;
 
   constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly options: P1DecisionOptions) {
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
   commit<T>(db: Db, caller: CallerContext, key: string | undefined, body: DeliveryDecisionBody,
-    resolve: () => DecisionTarget, change: (target: DecisionTarget, at: string) => DecisionChange<T>): SavedDecision<T> {
+    resolve: () => DecisionTarget, change: (target: DecisionTarget, at: string, operationId: string | null) => DecisionChange<T>): SavedDecision<T> {
     if (db !== this.db) throw new RdError(ErrorCodes.conflict, '成果决定需要共用控制面事务');
     return this.db.tx(() => {
       const target = resolve();
@@ -155,7 +181,8 @@ export class P1DeliveryDecisions {
         throw new RdError(ErrorCodes.validation, '该决定不能关联所选批注');
       }
       const at = this.now();
-      const { decisionId, response } = change(target, at);
+      const operationId = body.decision === 'reject' ? randomUUID() : null;
+      const { decisionId, response } = change(target, at, operationId);
       if (commentIds.length) this.options.linkComments!(target, decisionId, commentIds);
       this.db.run(`INSERT INTO p1_delivery_decision_requests
         (actor_kind, actor_issuer, actor_subject, project_id, task_id, delivery_version, idempotency_key, request_hash, decision_id, response_json)
@@ -176,9 +203,9 @@ export class P1DeliveryDecisions {
         action: `task.${body.decision}`, summary: { accept: '验收通过', reject: '退回返工', partial: '部分完成' }[body.decision],
       }, at);
 
-      if (body.decision !== 'reject') return { body: response, operationId: null, replay: false };
+      if (!operationId) return { body: response, operationId: null, replay: false };
       const command = ExecutionCommand.parse({
-        operationId: randomUUID(), kind: 'rework', projectId: target.projectId, taskId: target.taskId,
+        operationId, kind: 'rework', projectId: target.projectId, taskId: target.taskId,
         deliveryVersion: target.deliveryVersion, actor, traceId: caller.traceId, payload: { decisionId, reason, commentIds },
       });
       this.db.run(`INSERT INTO p1_rework_commands
@@ -209,15 +236,8 @@ export class P1DeliveryDecisions {
         const row = this.command(operationId);
         if (!row || row.state !== 'queued') return;
         const parsed = this.parseCommand(row);
-        const caller = this.db.get<CallerContext>(`
-          SELECT d.actor_kind AS kind, d.actor_subject AS subjectId, d.actor_issuer AS issuer, ? AS traceId
-          FROM p1_delivery_decision_requests d JOIN p1_rework_commands c ON c.decision_id = d.decision_id
-          WHERE c.operation_id = ?`, parsed.traceId, operationId);
-        if (!caller) throw new RdError(ErrorCodes.conflict, '返工指令没有对应决定');
         try {
-          this.access.require(caller, 'decide_delivery', {
-            kind: 'delivery', projectId: parsed.projectId, taskId: parsed.taskId, deliveryVersion: parsed.deliveryVersion,
-          });
+          requireReworkAuthority(this.db, this.access, parsed);
         } catch (error) {
           if (!(error instanceof Error) || !('code' in error) || (error.code !== 'forbidden' && error.code !== 'not_found')) throw error;
           const denied: ExecutionReceipt = { operationId, traceId: parsed.traceId, updatedAt: this.now(),
@@ -225,6 +245,7 @@ export class P1DeliveryDecisions {
           this.setReceipt(denied);
           return;
         }
+        port.prepareQueuedRework?.(parsed);
         // A crash after this commit leaves an uncertain operation, so recover by reconciliation first.
         this.db.run("UPDATE p1_rework_commands SET state = 'unknown', updated_at = ? WHERE operation_id = ?", this.now(), operationId);
         return parsed;
@@ -242,22 +263,34 @@ export class P1DeliveryDecisions {
   async drain(limit = 100): Promise<void> {
     const port = this.options.executionPort;
     if (!port) return;
-    const pending = this.db.all<{ operation_id: string; state: ReworkState }>(`SELECT operation_id, state FROM p1_rework_commands
-      WHERE state IN ('queued', 'unknown', 'accepted', 'running') OR needs_reconciliation = 1 ORDER BY updated_at, operation_id LIMIT ?`, limit);
+    const pending = this.db.all<{ cursor: number; operation_id: string; state: ReworkState }>(`SELECT rowid AS cursor, operation_id, state FROM p1_rework_commands
+      WHERE rowid>? AND (state IN ('queued', 'unknown', 'accepted', 'running') OR needs_reconciliation = 1)
+      ORDER BY rowid LIMIT ?`, this.drainCursor, limit);
+    this.drainCursor = pending.length && pending.length === limit ? pending[pending.length - 1]!.cursor : 0;
     for (const { operation_id: id, state } of pending) {
       if (state === 'queued') {
         await this.dispatchAfterCommit(id);
       } else if (!this.inFlight.has(id)) {
         this.inFlight.add(id);
         try { this.applyExecutionResult(id, await port.reconcile(id), true); }
-        catch { /* Keep the pending operation for a later reconciliation. */ }
+        catch (error) {
+          if (error instanceof UnregisteredExecutionOperation && error.operationId === id) {
+            // A died after its outbox commit but before receipt of the command by the execution journal.
+            // Any persisted receipt proves the operation was previously registered. Never re-send it.
+            const row = this.command(id);
+            if (row && reworkBinding(this.db, this.parseCommand(row))) {
+              this.db.run("UPDATE p1_rework_commands SET state='queued' WHERE operation_id=? AND state='unknown' AND receipt_json IS NULL", id);
+            }
+          }
+        }
         finally { this.inFlight.delete(id); }
+        if (this.command(id)?.state === 'queued') await this.dispatchAfterCommit(id);
       }
     }
   }
 
   applyExecutionResult(operationId: string, result: ExecutionReceipt, reconciled = false): ExecutionReceipt {
-    const receipt = ExecutionReceipt.parse(result);
+    const receipt = parseReworkReceipt(result);
     if (receipt.operationId !== operationId) throw new RdError(ErrorCodes.validation, '执行回执操作号不匹配');
     return this.db.tx(() => {
       const row = this.command(operationId);
@@ -274,12 +307,19 @@ export class P1DeliveryDecisions {
         }
         return previous;
       }
-      if (previous && ((previous.state === 'running' && receipt.state === 'accepted') ||
-        ((previous.state === 'running' || previous.state === 'accepted') && receipt.state === 'unknown'))) return previous;
+      if (previous && receipt.state !== 'failed' && receipt.state !== 'succeeded' &&
+        ((previous.state === 'running' && receipt.state === 'accepted') ||
+         Date.parse(receipt.updatedAt) < Date.parse(previous.updatedAt))) return previous;
       const command = this.parseCommand(row);
+      const binding = reworkBinding(this.db, command);
+      if ((receipt.state === 'running' || receipt.state === 'unknown') && receipt.result &&
+        ((binding && receipt.result.runId !== binding.runId) ||
+         (receipt.result.decisionId && receipt.result.decisionId !== command.payload.decisionId))) {
+        throw new RdError(ErrorCodes.validation, '返工进度回执与运行绑定不匹配');
+      }
       if (receipt.state === 'succeeded') {
         const result = ExecutionResults.rework.safeParse(receipt.result);
-        if (!result.success || result.data.decisionId !== command.payload.decisionId ||
+        if (!result.success || result.data.decisionId !== command.payload.decisionId || (binding && result.data.runId !== binding.runId) ||
           (result.data.deliveryVersion !== undefined && result.data.deliveryVersion !== command.deliveryVersion + 1)) {
           throw new RdError(ErrorCodes.validation, '返工回执不匹配原决定或后继交付版本');
         }

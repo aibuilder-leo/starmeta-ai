@@ -1,21 +1,12 @@
 import { createHash } from 'node:crypto';
 import { createAuthService, createOidcClient, type AuthKeys, type AuthRepository, type AuthService } from '../auth';
 
-const settings = {
-  origin: 'STARMATE_P1_PREVIEW_PUBLIC_ORIGIN',
-  issuer: 'STARMATE_P1_PREVIEW_OIDC_ISSUER',
-  clientId: 'STARMATE_P1_PREVIEW_OIDC_CLIENT_ID',
-  clientSecret: 'STARMATE_P1_PREVIEW_OIDC_CLIENT_SECRET',
-  challengeKey: 'STARMATE_P1_PREVIEW_CHALLENGE_KEY',
-  csrfKey: 'STARMATE_P1_PREVIEW_CSRF_KEY',
-} as const;
-type Setting = (typeof settings)[keyof typeof settings];
-
-function invalid(setting: Setting): Error {
-  return new Error(`p1_preview_auth_config_invalid:${setting}`);
+function invalid(setting: string): Error {
+  const scope = setting.startsWith('STARMATE_P1_PREVIEW_') ? 'p1_preview' : 'p1';
+  return new Error(`${scope}_auth_config_invalid:${setting}`);
 }
 
-function required(env: NodeJS.ProcessEnv, setting: Setting): string {
+function required(env: NodeJS.ProcessEnv, setting: string): string {
   const value = env[setting];
   if (!value || value.trim() !== value || Array.from(value).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
     throw invalid(setting);
@@ -23,17 +14,17 @@ function required(env: NodeJS.ProcessEnv, setting: Setting): string {
   return value;
 }
 
-function httpsUrl(value: string, setting: typeof settings.origin | typeof settings.issuer): URL {
+function httpsUrl(value: string, setting: string): URL {
   const syntax = /^https:\/\/([^/\\?#\s@%]+)(\/[^\\?#\s]*)?$/iu.exec(value);
   const pathname = syntax?.[2] ?? '/';
-  if (!syntax || (setting === settings.origin && pathname !== '/')) throw invalid(setting);
+  if (!syntax || (setting.endsWith('_PUBLIC_ORIGIN') && pathname !== '/')) throw invalid(setting);
   let url: URL;
   try { url = new URL(value); } catch { throw invalid(setting); }
   if (!url.hostname || url.pathname !== pathname) throw invalid(setting);
   return url;
 }
 
-function readKey(env: NodeJS.ProcessEnv, setting: typeof settings.challengeKey | typeof settings.csrfKey): Buffer {
+function readKey(env: NodeJS.ProcessEnv, setting: string): Buffer {
   const text = required(env, setting);
   if (!/^[A-Za-z0-9_-]{43}$/u.test(text)) throw invalid(setting);
   const key = Buffer.from(text, 'base64url');
@@ -47,10 +38,15 @@ function keyring(key: Buffer): AuthKeys {
   return { activeId, keys: { [activeId]: key } };
 }
 
-export function previewAuthConfigFromEnv(env: NodeJS.ProcessEnv): {
+export function p1AuthConfigFromEnv(env: NodeJS.ProcessEnv, mode: 'preview' | 'writable'): {
   redirectUri: URL;
   auth(repository: AuthRepository): AuthService;
 } {
+  const prefix = mode === 'preview' ? 'STARMATE_P1_PREVIEW_' : 'STARMATE_P1_';
+  const settings = {
+    origin: prefix + 'PUBLIC_ORIGIN', issuer: prefix + 'OIDC_ISSUER', clientId: prefix + 'OIDC_CLIENT_ID',
+    clientSecret: prefix + 'OIDC_CLIENT_SECRET', challengeKey: prefix + 'CHALLENGE_KEY', csrfKey: prefix + 'CSRF_KEY',
+  };
   const publicOrigin = httpsUrl(required(env, settings.origin), settings.origin).origin;
   const issuer = required(env, settings.issuer);
   httpsUrl(issuer, settings.issuer);
@@ -68,4 +64,8 @@ export function previewAuthConfigFromEnv(env: NodeJS.ProcessEnv): {
     redirectUri,
     auth: (repository) => createAuthService({ repository, oidc, publicOrigin, challengeKeys, csrfKeys }),
   };
+}
+
+export function previewAuthConfigFromEnv(env: NodeJS.ProcessEnv) {
+  return p1AuthConfigFromEnv(env, 'preview');
 }

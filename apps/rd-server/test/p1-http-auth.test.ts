@@ -4,6 +4,7 @@ import { buildHttp } from '../src/http';
 import { createAuthService, migrateAuth, SqliteAuthRepository, AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE } from '../src/auth';
 import { P1DeliveryDecisions, migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
 import { migrateProjectAccess, ProjectMemberships, recordP1Audit, SqliteProjectAccess } from '../src/p1/project-access';
+import { projectAdminsFromEnv, type PlatformAdmin } from '../src/p1/project-admin';
 import { removeTestDir, tempServer } from './helpers';
 
 const origin = 'https://starmeta.example.test';
@@ -19,7 +20,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function fixture() {
+async function fixture(platformAdmins: PlatformAdmin[] = []) {
   const opened = tempServer();
   cleanup.push(async () => { await opened.release(); removeTestDir(opened.dir); });
   const db = opened.cp.store.database;
@@ -59,7 +60,7 @@ async function fixture() {
       return { status: 201, body: { employee: { id: 'employee-fixture' } } };
     },
   };
-  const app = buildHttp(opened.cp, 'legacy-test-session', { p1: { auth, redirectUri, access, memberships, decisions, employeeRoles } });
+  const app = buildHttp(opened.cp, 'legacy-test-session', { p1: { auth, redirectUri, access, memberships, decisions, employeeRoles, platformAdmins } });
   cleanup.push(() => app.close());
   return { app, chosen, db };
 }
@@ -68,6 +69,54 @@ const cookiePair = (headers: string[] | string | undefined, name: string) => [he
   .find((value) => value?.startsWith(name + '='))?.split(';')[0];
 
 describe('HTTP P1 company login and project access', () => {
+  it('matches only explicitly registered issuer/sub pairs for platform registration', async () => {
+    expect(projectAdminsFromEnv({})).toEqual([]);
+    expect(() => projectAdminsFromEnv({ STARMATE_P1_PLATFORM_ADMINS: 'invalid' })).toThrow('p1_platform_admin_config_invalid');
+    const { app, db } = await fixture([{ issuer: 'https://other.example.test', sub: 'owner-sub' }]);
+    const me = await app.inject({ url: '/api/auth/me', headers: { cookie } });
+    const denied = await app.inject({ method: 'POST', url: '/api/projects',
+      headers: { cookie, origin, 'x-csrf-token': me.json().csrfToken, 'idempotency-key': 'register', 'x-forwarded-user': 'admin' },
+      payload: { platformAdmin: true } });
+    expect(denied.statusCode).toBe(403);
+    expect(db.get('SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 1 });
+    const overview = await app.inject({ url: '/api/overview', headers: { cookie } });
+    expect(overview.json().projectRegistration).toEqual({ allowed: false, issuer });
+  });
+
+  it('registers one project, designated owner, membership version, audit and replay record atomically', async () => {
+    const { app, db } = await fixture(projectAdminsFromEnv({ STARMATE_P1_PLATFORM_ADMINS: JSON.stringify([{ issuer, sub: 'owner-sub' }]) }));
+    const me = await app.inject({ url: '/api/auth/me', headers: { cookie } });
+    const headers = { cookie, origin, 'x-csrf-token': me.json().csrfToken, 'idempotency-key': 'register' };
+    const payload = { requestId: 'register', name: 'Isolated project',
+      repoPath: db.get<{ repo_path: string }>('SELECT repo_path FROM projects WHERE id=?', 'prj_demo')!.repo_path,
+      firstOwner: { issuer, sub: 'first-owner-sub' } };
+    const post = () => app.inject({ method: 'POST', url: '/rd-api/api/projects', headers, payload });
+    db.exec("CREATE TRIGGER fail_registration BEFORE INSERT ON p1_membership_requests WHEN NEW.operation='create_project' BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+    expect((await post()).statusCode).toBe(500);
+    expect(db.get('SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 1 });
+    expect(db.get('SELECT id FROM auth_users WHERE sub=?', payload.firstOwner.sub)).toBeUndefined();
+    expect(db.all("SELECT id FROM audit_log WHERE action='project.created' AND actor_subject_id='owner-id'")).toHaveLength(0);
+    db.exec('DROP TRIGGER fail_registration');
+    const [one, two] = await Promise.all([post(), post()]);
+    expect(one.statusCode).toBe(201);
+    expect(two.statusCode).toBe(201);
+    expect(one.json()).toEqual(two.json());
+    const { project, ownerUserId } = one.json();
+    expect(one.json()).toEqual({ project: { id: expect.any(String), name: payload.name }, ownerUserId: expect.any(String), membershipVersion: 1 });
+    expect(db.get('SELECT membership_version FROM projects WHERE id=?', project.id)).toEqual({ membership_version: 1 });
+    expect(db.all('SELECT user_id,role FROM p1_project_members WHERE project_id=?', project.id)).toEqual([{ user_id: ownerUserId, role: 'owner' }]);
+    expect(db.get('SELECT issuer,sub FROM auth_users WHERE id=?', ownerUserId)).toEqual(payload.firstOwner);
+    expect(db.all('SELECT action FROM audit_log WHERE project_id=? AND actor_subject_id=? ORDER BY id', project.id, 'owner-id'))
+      .toEqual([{ action: 'project.created' }, { action: 'member.claim' }]);
+    expect(db.get("SELECT COUNT(*) AS n FROM p1_membership_requests WHERE operation='create_project'")).toEqual({ n: 1 });
+    expect((await app.inject({ method: 'POST', url: '/api/projects', headers, payload: { ...payload, name: 'Changed' } })).statusCode).toBe(409);
+    const invalid = await app.inject({ method: 'POST', url: '/api/projects', headers: { ...headers, 'idempotency-key': 'foreign-owner' },
+      payload: { ...payload, firstOwner: { issuer: 'https://other.example.test', sub: 'stranger' } } });
+    expect(invalid.statusCode).toBe(422);
+    const listed = await app.inject({ url: '/api/projects', headers: { cookie } });
+    expect(listed.json().projects.map((p: { id: string }) => p.id)).toEqual(['prj_demo']);
+  });
+
   it('returns to a full V3 hash, protects foreign browser callbacks and ignores legacy auth headers', async () => {
     const { app } = await fixture();
     const oldToken = await app.inject({ method: 'GET', url: '/rd-api/api/auth/me', headers: { authorization: 'Bearer legacy-test-session', 'x-forwarded-user': 'owner-id' } });

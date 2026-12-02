@@ -55,7 +55,7 @@ export interface PlanView {
 
 export interface V3Session {
   p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean };
-  deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null }>;
+  deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null; needsReconciliation?: number }>;
   task: {
     id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; target?: WorkTarget | null;
     employeeId?: string; employeeName?: string; projectId?: string; projectName?: string; branch: string; createdAt?: string;
@@ -164,6 +164,7 @@ export interface DeployTargetView {
 }
 
 export interface Overview {
+  projectRegistration?: { allowed: boolean; issuer: string };
   preview?: PreviewWorkbenchInfo;
   inbox: V3SessionCard[] | null; active: V3SessionCard[] | null; recent: V3SessionCard[] | null;
   employees: V3Employee[] | null; employeesFailed: boolean; projects: Project[] | null;

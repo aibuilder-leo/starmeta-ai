@@ -108,6 +108,8 @@ export function V3App() {
 
   const preview = overview?.preview;
   const readOnly = Boolean(preview);
+  const registration = overview?.projectRegistration;
+  const canCreateProject = overview !== null && !readOnly && (registration?.allowed ?? true);
 
   useEffect(() => {
     if (readOnly) return;
@@ -182,7 +184,7 @@ export function V3App() {
               <NavIcon name="project" /><span className="v3-ellipsis">{project.name}</span>
             </NavLink>
           ))}
-          {!readOnly && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-project" onClick={() => setNewProject(true)}><PlusIcon size={16} />接入项目</button>}
+          {canCreateProject && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-project" onClick={() => setNewProject(true)}><PlusIcon size={16} />接入项目</button>}
           {(overview?.employees ?? []).length > 0 && <div className="v3-nav-group" data-testid="nav-group-employees">员工</div>}
           {(overview?.employees ?? []).map((employee) => (
             <NavLink key={employee.id} path={`/e/${encodeURIComponent(employee.id)}`} active={route.name === 'employee' && route.id === employee.id}>
@@ -209,8 +211,9 @@ export function V3App() {
         {page}
       </main>
       {!readOnly && <NewEmployeeDialog open={newEmployee} onClose={() => setNewEmployee(false)} onCreated={refresh} notify={notify} />}
-      {!readOnly && newProject && <NewProjectDialog defaultPublisher={defaultPublisher} onClose={() => setNewProject(false)} onCreated={(projectId) => {
-        setNewProject(false); refresh(); location.hash = v3Link(`/p/${encodeURIComponent(projectId)}`);
+      {canCreateProject && newProject && <NewProjectDialog defaultPublisher={defaultPublisher} ownerIssuer={registration?.issuer} onClose={() => setNewProject(false)} onCreated={(projectId) => {
+        setNewProject(false); refresh();
+        if (!registration) location.hash = v3Link(`/p/${encodeURIComponent(projectId)}`);
       }} notify={notify} />}
       <Toast message={toast} />
     </div>
@@ -222,12 +225,14 @@ function NavLink({ path, active, testId, children }: { path: string; active: boo
     aria-current={active ? 'page' : undefined} data-testid={testId}>{children}</a>;
 }
 
-function NewProjectDialog({ defaultPublisher, onClose, onCreated, notify }: {
+function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, notify }: {
+  ownerIssuer: string | undefined;
   defaultPublisher: Overview['publisher'];
   onClose: () => void; onCreated: (projectId: string) => void; notify: (message: string) => void;
 }) {
   const [name, setName] = useState('');
   const [repoPath, setRepoPath] = useState('');
+  const [ownerSub, setOwnerSub] = useState('');
   const [baseBranch, setBaseBranch] = useState('main');
   const [selectedCodeHost, setSelectedCodeHost] = useState<Overview['publisher']>();
   const codeHostKind = selectedCodeHost ?? defaultPublisher;
@@ -235,11 +240,11 @@ function NewProjectDialog({ defaultPublisher, onClose, onCreated, notify }: {
   const [conventionsText, setConventionsText] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async () => {
-    if (busy || !name.trim() || !repoPath.trim()) return;
+    if (busy || !name.trim() || !repoPath.trim() || (ownerIssuer && !ownerSub.trim())) return;
     setBusy(true);
     try {
       const res = await api.createProject({
-        requestId: crypto.randomUUID(),
+        ...(ownerIssuer ? { firstOwner: { issuer: ownerIssuer, sub: ownerSub.trim() } } : {}),
         name: name.trim(),
         repoPath: repoPath.trim(),
         baseBranch: baseBranch.trim() || 'main',
@@ -258,6 +263,7 @@ function NewProjectDialog({ defaultPublisher, onClose, onCreated, notify }: {
     <Dialog open title="接入项目仓库" onClose={onClose} testId="new-project-dialog">
       <div className="v3-form">
         <label>项目名称<input value={name} maxLength={80} placeholder="例如 demo-project" onChange={(e) => setName(e.target.value)} /></label>
+        {ownerIssuer && <label>首任负责人（公司账号 OIDC sub）<input value={ownerSub} maxLength={255} required onChange={(e) => setOwnerSub(e.target.value)} /></label>}
         <label>本地 Git 仓库路径<input value={repoPath} placeholder="/path/to/repo" onChange={(e) => setRepoPath(e.target.value)} /></label>
         <label>基线分支<input value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} /></label>
         <label>代码托管平台<select value={codeHostKind ?? ''} onChange={(e) => setSelectedCodeHost(e.target.value as typeof codeHostKind)}>
@@ -268,7 +274,7 @@ function NewProjectDialog({ defaultPublisher, onClose, onCreated, notify }: {
         <label>项目约定（可选）<textarea rows={2} value={conventionsText} placeholder="团队代码规范、禁止事项或测试要求" onChange={(e) => setConventionsText(e.target.value)} /></label>
         <div className="v3-dialog-actions">
           <Button onClick={onClose}>取消</Button>
-          <Button kind="primary" disabled={busy || !name.trim() || !repoPath.trim()} onClick={() => void submit()} testId="new-project-submit">接入</Button>
+          <Button kind="primary" disabled={busy || !name.trim() || !repoPath.trim() || Boolean(ownerIssuer && !ownerSub.trim())} onClick={() => void submit()} testId="new-project-submit">接入</Button>
         </div>
       </div>
     </Dialog>

@@ -31,6 +31,7 @@ export class Scheduler {
   }
   private async run(now: Date): Promise<void> {
     if (this.maintenanceOnly) {
+      await this.cp.reconcileSandboxes(now, true);
       await this.cp.finalizeMemoryPurges();
       await this.cp.runDailyBackup(now);
       return;

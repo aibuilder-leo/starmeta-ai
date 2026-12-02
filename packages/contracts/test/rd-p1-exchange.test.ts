@@ -2,11 +2,28 @@ import { describe, expect, it } from 'vitest';
 import {
   CallerContext, CandidateAnchorRequest, CandidateAnchorResult, CandidateCompareRequest, CandidateCompareResult,
   DeliveryEventV1, ExecutionCommand, ExecutionCommandV1, ExecutionReceipt, ExecutionResults,
-  ObservationScreenshotMetadata, P1InboundEnvelope, P1InboundResult, ProjectAccessResource, ProjectRole,
+  ObservationScreenshotMetadata, P1InboundEnvelope, P1InboundResult, ProjectAccessResource, ProjectRole, parseReworkReceipt,
 } from '../src/rd';
 import fixture from './fixtures/rd-p1-contract-fixtures.json';
 
 describe('P1 exchange v1 shared contracts', () => {
+  it('normalizes provider rework receipts while preserving old rows and validating the successor candidate', () => {
+    const { operationId, updatedAt, traceId } = fixture.receipt;
+    const header = { operationId, updatedAt, traceId };
+    const result = { executionId: 'run-2', decisionId: 'review-1', sandboxId: 'work-2', verificationPassed: true };
+    expect(parseReworkReceipt({ ...header, state: 'unknown' })).toEqual({ ...header, state: 'unknown' });
+    expect(parseReworkReceipt({ ...header, state: 'unknown', reasonCode: 'external_result_unknown' }).state).toBe('unknown');
+    expect(parseReworkReceipt({ ...header, state: 'running', result })).toEqual({
+      ...header, state: 'running', result: { runId: 'run-2', decisionId: 'review-1', sandboxId: 'work-2' },
+    });
+    const candidate = { deliveryVersion: 2, commitSha: 'c'.repeat(40) };
+    expect(parseReworkReceipt({ ...header, state: 'succeeded', result: { ...result, ...candidate } })).toEqual({
+      ...header, state: 'succeeded', result: { runId: 'run-2', decisionId: 'review-1', ...candidate },
+    });
+    expect(() => parseReworkReceipt({ ...header, state: 'running', result: { ...result, runId: 'other' } })).toThrow();
+    expect(() => parseReworkReceipt({ ...header, state: 'succeeded', result: { ...result, deliveryVersion: 2 } })).toThrow();
+    expect(() => parseReworkReceipt({ ...header, state: 'unknown', reasonCode: 'private data' })).toThrow();
+  });
   it('loads the two-project, four-role fixture and binds the rework records independently of trace ID', () => {
     const callers = Object.values(fixture.callers).map((caller) => CallerContext.parse(caller));
     expect(new Set(callers.map(({ subjectId }) => subjectId)).size).toBe(callers.length);

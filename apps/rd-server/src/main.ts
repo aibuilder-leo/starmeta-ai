@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { openServer, publisherFromEnv, runtimeFromEnv } from './boot';
 import { modelConfigFromEnv } from './dsh-coding';
 import { knowledgeClientFromEnv, type KnowledgeSearchClient } from './knowledge/agentkit';
+import { createWritableP1 } from './p1/writable';
+import { p1AuthConfigFromEnv } from './p1/preview-auth-config';
+import { existingProjectOwnersFromEnv, projectAdminsFromEnv } from './p1/project-admin';
 
 const env = process.env;
 const dataDir = resolve(env.STARMATE_DATA_DIR || '.local/rd-data');
@@ -31,7 +34,13 @@ try {
   process.exit(1);
 }
 const wired = publisherFromEnv(env);
+if (env.STARMATE_P1_MODE && env.STARMATE_P1_MODE !== 'writable') throw new Error('Invalid STARMATE_P1_MODE');
+const p1 = env.STARMATE_P1_MODE === 'writable'
+  ? createWritableP1(dataDir, { ...p1AuthConfigFromEnv(env, 'writable'), platformAdmins: projectAdminsFromEnv(env),
+    existingProjectOwners: existingProjectOwnersFromEnv(env) })
+  : undefined;
 const opened = openServer(dataDir, {
+  ...(p1 ? { p1 } : {}),
   authToken,
   backgroundTasks: true,
   baseBranch: env.STARMATE_PROJECT_BASE_BRANCH,

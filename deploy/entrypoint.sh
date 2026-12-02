@@ -14,6 +14,12 @@ case "${STARMATE_P1_PREVIEW_IMAGE:-0}" in
   *) fail "invalid P1 preview image profile" ;;
 esac
 
+case "${STARMATE_P1_WRITABLE_IMAGE:-0}" in
+  1) export STARMATE_P1_MODE=writable ;;
+  0) ;;
+  *) fail "invalid P1 writable image profile" ;;
+esac
+
 : "${STARMATE_DATA_DIR:=/data}"
 export STARMATE_DATA_DIR
 

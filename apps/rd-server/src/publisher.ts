@@ -14,6 +14,7 @@ export interface PublishRequest {
   description: string;
   delivery: DeliveryKind;
   targetBranch: string;
+  previousReview?: { iid: number; url: string; sha: string };
   repoPath: string;
   cwd: string;
   guard?: () => void;
@@ -39,6 +40,18 @@ function assertRequest(req: PublishRequest) {
 function checkFence(req: PublishRequest) {
   if (req.signal?.aborted) throw new RdError(ErrorCodes.fenced, '发布已停止');
   req.guard?.();
+}
+
+function checkPreviousReview(req: PublishRequest, id: number | undefined, url: string | undefined): void {
+  if (req.previousReview && (req.previousReview.iid !== id || req.previousReview.url !== url)) {
+    throw new RdError(ErrorCodes.conflict, '原交付的评审记录已变化，需要重新核对');
+  }
+}
+
+function checkPreviousHead(req: PublishRequest, sha: string | null): void {
+  if (req.previousReview && sha !== req.previousReview.sha && sha !== req.sha) {
+    throw new RdError(ErrorCodes.conflict, '远端分支与原交付不一致，需要重新核对');
+  }
 }
 
 /** Fault injection modes for R2 publish-reconcile tests; every injected failure is one-shot. */
@@ -74,6 +87,8 @@ export class FakePublisher implements Publisher {
     if (failure === 'unknown_before_push') throw unknownOutcome('push');
     const existing = this.results.get(req.branch);
     const remoteMr = this.mrs.get(req.branch);
+    checkPreviousReview(req, remoteMr?.iid, remoteMr?.url);
+    checkPreviousHead(req, this.remoteBranches.get(req.branch) ?? null);
     const needsMr = req.delivery === 'merge_request';
     const iid = remoteMr?.iid ?? existing?.iid ?? (needsMr ? ++this.seq : null);
     const url = remoteMr?.url ?? existing?.url ?? (needsMr ? `local://mrs/${encodeURIComponent(req.branch)}` : null);
@@ -93,6 +108,7 @@ export class FakePublisher implements Publisher {
 
   async inspect(req: PublishRequest): Promise<PublishObservation> {
     const mr = this.mrs.get(req.branch) ?? null;
+    checkPreviousReview(req, mr?.iid, mr?.url);
     return {
       branchSha: this.remoteBranches.get(req.branch) ?? null,
       mr: mr ? { iid: mr.iid, sha: mr.sha, description: mr.description, state: 'opened' } : null,
@@ -209,6 +225,7 @@ export class GitlabPublisher implements Publisher {
       const list = await this.queryMrs(req);
       const opened = list.filter(isOpenMr);
       const relevant = opened[0] ?? list[0];
+      checkPreviousReview(req, relevant?.iid, relevant?.web_url);
       const observation: PublishObservation = {
         branchSha,
         mr: relevant ? { iid: relevant.iid, sha: relevant.sha ?? null, description: relevant.description ?? null, state: mrState(relevant.state) } : null,
@@ -229,6 +246,7 @@ export class GitlabPublisher implements Publisher {
     }
     if (mr.sha !== req.sha || (requireDescription && mr.description !== req.description)) throw unknownOutcome('verify_mr');
     if ((mr.source_branch && mr.source_branch !== req.branch) || (mr.target_branch && mr.target_branch !== req.targetBranch)) throw unknownOutcome('verify_mr');
+    checkPreviousReview(req, mr.iid, mr.web_url);
     return { simulated: false, pushed: true, iid: mr.iid, url: mr.web_url, sha: mr.sha };
   }
 
@@ -261,8 +279,10 @@ export class GitlabPublisher implements Publisher {
     let current: GitlabMr | null = null;
     try { if (req.delivery === 'merge_request') current = await this.find(req); }
     catch (error) { if (error instanceof RdError) throw error; throw new RdError(ErrorCodes.conflict, '查询已有 MR 失败'); }
+    checkPreviousReview(req, current?.iid, current?.web_url);
     let remoteSha: string | null;
     try { remoteSha = await this.branchSha(req); } catch { throw unknownOutcome('read_branch'); }
+    checkPreviousHead(req, remoteSha);
     if (remoteSha !== req.sha) {
       checkFence(req);
       try { await this.pushImpl(req); }
@@ -289,18 +309,29 @@ async function pushWithAskpass(req: PublishRequest, options: { token: string; ht
         env: { ...gitEnv(home), GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0', GITLAB_PUSH_TOKEN: options.token },
       });
       let failure: RdError | undefined;
-      const kill = (signal: NodeJS.Signals) => {
-        try { if (child.pid && process.platform !== 'win32') process.kill(-child.pid, signal); else child.kill(signal); } catch { /* The child may already have exited. */ }
+      let stoppedTree: Promise<void> | undefined;
+      const stop = (error: RdError) => {
+        if (failure || !child.pid || child.exitCode !== null) return;
+        failure = error;
+        if (process.platform === 'win32') {
+          // Git for Windows can leave receive-pack and its hooks alive after the parent exits.
+          const tool = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+          const killer = spawn(tool, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+          stoppedTree = new Promise<void>(done => {
+            killer.once('error', () => { child.kill(); done(); });
+            killer.once('close', code => { if (code && child.exitCode === null) child.kill(); done(); });
+          });
+        } else {
+          try { process.kill(-child.pid, 'SIGKILL'); } catch { /* The group may already have exited. */ }
+        }
       };
-      // Kill the group together; waiting for the leader first can orphan a helper.
-      const stop = (error: RdError) => { failure ??= error; kill('SIGKILL'); };
       const onAbort = () => stop(new RdError(ErrorCodes.fenced, '发布已停止', { outcome: 'unknown', operation: 'push' }));
       const timer = setTimeout(() => stop(unknownOutcome('push')), options.pushTimeoutMs ?? 60_000);
       req.signal?.addEventListener('abort', onAbort, { once: true });
       if (req.signal?.aborted) onAbort();
       const cleanup = () => { clearTimeout(timer); req.signal?.removeEventListener('abort', onAbort); };
       child.once('error', () => { cleanup(); reject(new RdError(ErrorCodes.conflict, '无法启动 Git 发布进程')); });
-      child.once('close', (code) => { cleanup(); if (failure) reject(failure); else if (code !== 0) reject(unknownOutcome('push')); else resolve(); });
+      child.once('close', async code => { cleanup(); await stoppedTree; if (failure) reject(failure); else if (code !== 0) reject(unknownOutcome('push')); else resolve(); });
     });
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
@@ -418,6 +449,7 @@ export class GithubPublisher implements Publisher {
       const list = await this.queryPrs(req);
       const opened = list.filter((pr) => githubPrState(pr) === 'opened');
       const relevant = opened[0] ?? list[0];
+      checkPreviousReview(req, relevant?.number, relevant?.html_url);
       return PublishObservation.parse({
         branchSha,
         mr: relevant ? { iid: relevant.number, sha: relevant.head?.sha ?? null, description: relevant.body ?? null, state: githubPrState(relevant) } : null,
@@ -436,6 +468,7 @@ export class GithubPublisher implements Publisher {
       pr = parseGithubPr(await response.json());
     }
     if (pr.head?.sha !== req.sha || (requireDescription && (pr.body ?? '') !== req.description)) throw unknownOutcome('verify_mr');
+    checkPreviousReview(req, pr.number, pr.html_url);
     return { simulated: false, pushed: true, iid: pr.number, url: pr.html_url, sha: req.sha };
   }
 
@@ -468,8 +501,10 @@ export class GithubPublisher implements Publisher {
     let current: GithubPr | null = null;
     try { if (req.delivery === 'merge_request') current = await this.find(req); }
     catch (error) { if (error instanceof RdError) throw error; throw new RdError(ErrorCodes.conflict, '查询已有 PR 失败'); }
+    checkPreviousReview(req, current?.number, current?.html_url);
     let remoteSha: string | null;
     try { remoteSha = await this.branchSha(req); } catch { throw unknownOutcome('read_branch'); }
+    checkPreviousHead(req, remoteSha);
     if (remoteSha !== req.sha) {
       checkFence(req);
       try { await this.pushImpl(req); }

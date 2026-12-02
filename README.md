@@ -21,6 +21,14 @@ pnpm dev
 
 可使用 `deploy/Dockerfile`，传入构建参数 `STARMATE_P1_PREVIEW_BUILD=1`。部署方通过环境变量提供 OIDC issuer、client ID、client Secret、公开 HTTPS 地址及会话保护密钥。将公开 HTTPS 地址加上 `/rd-api/api/auth/callback` 后登记到身份提供方。项目访问由服务端按账号和项目权限校验。
 
+## 可写工作台的项目授权与返工
+
+在本地将 `STARMATE_P1_MODE=writable` 传给 RD 服务，将 `VITE_RD_AUTH_MODE=oidc` 传给 Web 构建。容器可使用 `--build-arg STARMATE_P1_WRITABLE_BUILD=1` 构建对应镜像。通过服务端环境设置 `STARMATE_P1_PUBLIC_ORIGIN`、`STARMATE_P1_OIDC_ISSUER`、`STARMATE_P1_OIDC_CLIENT_ID`、`STARMATE_P1_OIDC_CLIENT_SECRET`、`STARMATE_P1_CHALLENGE_KEY` 和 `STARMATE_P1_CSRF_KEY`。最后两项分别使用独立的 32 字节随机值，以无填充 Base64URL 编码。OIDC 回调使用同一公开地址下的 `/rd-api/api/auth/callback`。
+
+`STARMATE_P1_PLATFORM_ADMINS` 接受由部署方维护的 JSON 数组，每项包含稳定的 `issuer` 和 `sub`。管理员登录后可在项目接入表单指定首任负责人。服务在首次 v11 迁移前向数据目录的 `backups/` 写入 SQLite 快照。已有授权项目的成员可以查看团队和沙箱实况，有审阅权限的成员可对已交付版本提交退回理由，刷新后在原交付下查看决定和返工进度。只读预览使用独立快照和原有预览启动参数。
+
+迁移已有项目时，可通过服务端的 `STARMATE_P1_PROJECT_OWNERS` 指定首任负责人。填写 JSON 数组，每项含 `projectId`、与当前 OIDC 配置一致的 `issuer` 和负责人的 `sub`。服务启动时为尚无负责人的项目登记一次；负责人后续移交由项目成员管理接口维护。
+
 ## 开源门禁
 
 提交前，从包含完整 Git 历史的工作区运行检查。将校验过的 Gitleaks 8.30.1 放入 PATH，或通过 `STARMETA_GITLEAKS` 指定程序路径。 [Gitleaks 发布包](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)

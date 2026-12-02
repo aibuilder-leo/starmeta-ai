@@ -13,9 +13,10 @@ COPY apps/web ./apps/web
 COPY templates ./templates
 RUN corepack enable && pnpm install --frozen-lockfile --prefer-offline
 ARG STARMATE_P1_PREVIEW_BUILD=0
-RUN pnpm typecheck && case "$STARMATE_P1_PREVIEW_BUILD" in \
-      0) pnpm --filter @starmeta-ai/web build ;; \
-      1) VITE_RD_AUTH_MODE=oidc pnpm --filter @starmeta-ai/web build ;; \
+ARG STARMATE_P1_WRITABLE_BUILD=0
+RUN pnpm typecheck && case "$STARMATE_P1_PREVIEW_BUILD-$STARMATE_P1_WRITABLE_BUILD" in \
+      0-0) pnpm --filter @starmeta-ai/web build ;; \
+      1-0|0-1) VITE_RD_AUTH_MODE=oidc pnpm --filter @starmeta-ai/web build ;; \
       *) exit 2 ;; \
     esac
 
@@ -39,10 +40,12 @@ RUN chmod 0555 /usr/local/bin/starmate-entrypoint
 # 运行身份：非 root；根文件系统只读；数据目录是唯一的持久可写挂载。
 USER 10000:10000
 ARG STARMATE_P1_PREVIEW_BUILD=0
+ARG STARMATE_P1_WRITABLE_BUILD=0
 ENV NODE_ENV=production \
     STARMATE_DATA_DIR=/data \
     STARMATE_RUNTIME=dsh \
     STARMATE_P1_PREVIEW_IMAGE=${STARMATE_P1_PREVIEW_BUILD} \
+    STARMATE_P1_WRITABLE_IMAGE=${STARMATE_P1_WRITABLE_BUILD} \
     DSH_TELEMETRY_DISABLED=1
 VOLUME ["/data"]
 EXPOSE 4010

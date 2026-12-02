@@ -91,7 +91,10 @@ describe('GitHub Publisher, GithubCodeHost, Webhook & Multi-Project Management',
     const observed = await publisher.inspect(basePublishReq());
     expect(observed).toMatchObject({ branchSha: SHA_A, mr: { iid: 18, sha: SHA_A, state: 'opened' }, multipleOpenMrs: false });
 
-    const v2 = await publisher.publish(basePublishReq({ sha: SHA_B, description: 'Rework v2 SHA 2222222' }));
+    const previousReview = { iid: v1.iid!, url: v1.url!, sha: v1.sha };
+    await expect(publisher.publish(basePublishReq({ sha: SHA_B, previousReview: { ...previousReview, iid: 19 } }))).rejects.toThrow();
+    expect(pushedSha).toBe(SHA_A);
+    const v2 = await publisher.publish(basePublishReq({ sha: SHA_B, description: 'Rework v2 SHA 2222222', previousReview }));
     expect(v2).toEqual({ simulated: false, pushed: true, iid: 18, url: 'https://github.com/acme/demo/pull/18', sha: SHA_B });
     expect(calls.some((c) => c.includes('/merge'))).toBe(false);
   });

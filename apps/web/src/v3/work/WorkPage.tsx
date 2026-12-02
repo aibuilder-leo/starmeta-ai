@@ -780,7 +780,8 @@ function Results({ session, requestedDeliveryVersion, reviewVersion, commentSele
             selected={commentSelection[delivery.version]} onSelection={reviewVersion === delivery.version ? (ids) => onSelection(delivery.version, ids) : undefined} />}
           {session.deliveryDecisions?.filter((decision) => decision.deliveryVersion === delivery.version).map((decision) => (
             <p key={decision.id} className="v3-tiny">{decision.decidedBy} · <Time value={decision.decidedAt} />
-              {decision.reworkState === 'queued' ? ' · 待派发返工' : ''}
+              {decision.reworkState && reworkLabels[decision.reworkState] && ' · ' + reworkLabels[decision.reworkState]}
+              {decision.needsReconciliation && decision.reworkState !== 'unknown' ? ' · 正在核对回执' : ''}
             </p>
           ))}
         </Section>
@@ -788,6 +789,11 @@ function Results({ session, requestedDeliveryVersion, reviewVersion, commentSele
     </div>
   );
 }
+
+const reworkLabels: Record<string, string> = {
+  queued: '待派发返工', accepted: '已接收返工', running: '正在返工', unknown: '返工结果待核对',
+  succeeded: '返工已交付', failed: '返工未完成',
+};
 
 const verificationStatus = {
   passed: { label: '通过', tone: 'ok' },

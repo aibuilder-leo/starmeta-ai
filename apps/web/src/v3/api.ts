@@ -53,9 +53,9 @@ export const api = {
   connections: (id: string) => rd<{ employeeId: string; credentialsAccepted: boolean; codeHost: Record<string, unknown>; systems: Array<Record<string, unknown>>; cannot: string[] }>(`/api/employees/${encodeURIComponent(id)}/connections`),
   projects: () => rd<{ projects: Project[] }>('/api/projects'),
   createProject: (body: {
-    requestId: string; name: string; repoPath: string; displayHttpUrl?: string;
+    name: string; repoPath: string; displayHttpUrl?: string; firstOwner?: { issuer: string; sub: string };
     baseBranch?: string; conventionsText?: string; codeHostKind?: 'fake' | 'gitlab' | 'github'; remoteProjectRef?: string;
-  }) => post<{ project: Project; projects: Project[] }>('/api/projects', body),
+  }) => post<{ project: Pick<Project, 'id' | 'name'> }>('/api/projects', body, true),
   /** 项目级“代码会检出到云端沙箱”确认（PRD FR-4.2）；首次确认必须带 acknowledgeUpload。 */
   updateProjectCloud: (id: string, body: { expectedVersion: number; allowed: boolean; acknowledgeUpload?: true }) =>
     post<unknown>(`/api/projects/${encodeURIComponent(id)}/cloud`, body),

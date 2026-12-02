@@ -5,8 +5,11 @@ import { migrateAuth } from '../src/auth/repository';
 import { openServer } from '../src/boot';
 import type { Db } from '../src/db';
 import { migrateProjectAccess, recordP1Audit, SqliteProjectAccess } from '../src/p1/project-access';
-import { migrateP1DeliveryDecisions, P1DeliveryDecisions } from '../src/p1/delivery-decisions';
-import type { ExecutionPort } from '../src/p1/ports';
+import { migrateP1DeliveryDecisions, P1DeliveryDecisions, reworkBinding } from '../src/p1/delivery-decisions';
+import { type ExecutionPort, UnregisteredExecutionOperation } from '../src/p1/ports';
+import { createReworkExecution } from '../src/p1/rework-execution';
+import { createWritableP1 } from '../src/p1/writable';
+import { p1AuthConfigFromEnv } from '../src/p1/preview-auth-config';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 
 const shared = JSON.parse(readFileSync(new URL('../../../packages/contracts/test/fixtures/rd-p1-contract-fixtures.json', import.meta.url), 'utf8')) as {
@@ -104,6 +107,11 @@ describe('P1 delivery decisions', () => {
     expect(first.body.deliveries[0]).toMatchObject({ version: 1, status: 'rejected', reworkComment: reason });
     expect(dispatch).toHaveBeenCalledTimes(1);
     const review = decisions.forTask(task.id)[0]!;
+    const command = dispatch.mock.calls[0]![0];
+    const binding = reworkBinding(db, command)!;
+    const reworkRuns = opened.cp.store.listRuns(task.id).filter(run => run.trigger === 'rework');
+    expect(reworkRuns.map(run => run.id)).toEqual([binding.runId]);
+    expect(opened.cp.store.mustTask(task.id).lease_epoch).toBe(binding.epoch);
     expect(review).toMatchObject({ deliveryVersion: 1, decision: 'reject', comment: reason,
       decidedBy: callers.member.subjectId, decidedAt: at, reworkState: 'accepted' });
     expect(dispatch.mock.calls[0]?.[0].operationId).toBe(review.operationId);
@@ -127,10 +135,14 @@ describe('P1 delivery decisions', () => {
       ...options, audit: (...args) => { recordP1Audit(...args); throw new Error('audit unavailable'); },
     });
     const beforeInputs = opened.cp.store.inputs(task.id);
+    const beforeRuns = opened.cp.store.listRuns(task.id);
+    const beforeEpoch = opened.cp.store.mustTask(task.id).lease_epoch;
     await expect(opened.cp.decide(task.id, 1, { expectedVersion: task.version, decision: 'reject', comment: reason }, 'rollback',
       { caller: callers.member, decisions })).rejects.toThrow('audit unavailable');
     expect(opened.cp.store.mustTask(task.id)).toMatchObject({ version: task.version, state: 'review', delivery_version: 1 });
     expect(opened.cp.store.inputs(task.id)).toEqual(beforeInputs);
+    expect(opened.cp.store.listRuns(task.id)).toEqual(beforeRuns);
+    expect(opened.cp.store.mustTask(task.id).lease_epoch).toBe(beforeEpoch);
     expect(counts(db)).toEqual({ reviews: 0, requests: 0, events: 0, commands: 0, audits: 0 });
     expect(opened.cp.store.database.get('SELECT MAX(version) AS version FROM schema_migrations')).toEqual({ version: 10 });
   }));
@@ -165,9 +177,10 @@ describe('P1 delivery decisions', () => {
       const db2 = restarted.cp.store.database;
       const delivery = restarted.cp.store.artifacts(task.id).find((artifact) => artifact.kind === 'coding_delivery')!;
       const dispatch = vi.fn(async (_command: ExecutionCommand) => { throw new Error('simulated lost response'); });
+      const runId = restarted.cp.store.listRuns(task.id).at(-1)!.id;
       const reconcile = vi.fn(async (id: string) => ExecutionReceipt.parse({
         operationId: id, state: 'succeeded', updatedAt: at, traceId: callers.member.traceId,
-        result: { runId: 'synthetic-run-2', decisionId: decisionsId, deliveryVersion: 2, commitSha: 'c'.repeat(40) },
+        result: { runId, decisionId: decisionsId, deliveryVersion: 2, commitSha: 'c'.repeat(40) },
       }));
       const decisionsId = db2.get<{ decision_id: string }>('SELECT decision_id FROM p1_rework_commands WHERE operation_id=?', operationId)!.decision_id;
       const port: ExecutionPort = { dispatch, reconcile };
@@ -222,4 +235,128 @@ describe('P1 delivery decisions', () => {
       await active?.release();
     }
   }));
+
+  it.each([true, false])('recovers an operation confirmed absent from the journal with fresh authorization (allowed=%s)', async (allowed) =>
+    setup(async (opened, task, close) => {
+      const db = opened.cp.store.database;
+      const decisions = new P1DeliveryDecisions(db, new SqliteProjectAccess(db), options);
+      await opened.cp.decide(task.id, 1, { expectedVersion: task.version, decision: 'reject', comment: reason }, 'pre-registration',
+        { caller: callers.member, decisions });
+      const operationId = decisions.forTask(task.id)[0]!.operationId!;
+      // Crash after committing A's dispatch fence, before the executor's first journal write.
+      db.run("UPDATE p1_rework_commands SET state='unknown' WHERE operation_id=?", operationId);
+      await close();
+      const resumed = openServer(opened.dir);
+      try {
+        const current = resumed.cp.store.database;
+        if (!allowed) current.run("DELETE FROM p1_project_members WHERE project_id='prj_demo' AND user_id=?", callers.member.subjectId);
+        const dispatch = vi.fn(async (command: ExecutionCommand) => ExecutionReceipt.parse({
+          operationId: command.operationId, traceId: command.traceId, updatedAt: at, state: 'accepted',
+        }));
+        const reconcile = vi.fn<ExecutionPort['reconcile']>()
+          .mockRejectedValueOnce(new Error('unavailable'))
+          .mockRejectedValueOnce(new UnregisteredExecutionOperation('wrong-id'))
+          .mockRejectedValue(new UnregisteredExecutionOperation(operationId));
+        const recovered = new P1DeliveryDecisions(current, new SqliteProjectAccess(current), { ...options, executionPort: { dispatch, reconcile } });
+        await recovered.drain();
+        await recovered.drain();
+        expect(dispatch).not.toHaveBeenCalled();
+        await recovered.drain();
+        await recovered.drain(); // An acknowledged command is never re-submitted even if a later lookup reports absence.
+        expect(dispatch).toHaveBeenCalledTimes(allowed ? 1 : 0);
+        expect(recovered.forTask(task.id)[0]).toMatchObject({ operationId, reworkState: allowed ? 'accepted' : 'failed' });
+        if (allowed) expect(dispatch.mock.calls[0]![0].operationId).toBe(operationId);
+        expect(resumed.cp.store.listRuns(task.id).filter(run => run.trigger === 'rework')).toHaveLength(1);
+      } finally { await resumed.release(); }
+    }));
+
+  it('persists uncertain progress and rejects foreign run or decision evidence', async () => setup(async (opened, task) => {
+    const db = opened.cp.store.database;
+    const decisions = new P1DeliveryDecisions(db, new SqliteProjectAccess(db), options);
+    await opened.cp.decide(task.id, 1, { expectedVersion: task.version, decision: 'reject', comment: reason }, 'progress',
+      { caller: callers.member, decisions });
+    const { operationId, id: decisionId } = decisions.forTask(task.id)[0]!;
+    const runId = opened.cp.store.listRuns(task.id).at(-1)!.id;
+    const header = { operationId: operationId!, traceId: callers.member.traceId, updatedAt: at };
+    expect(() => decisions.applyExecutionResult(operationId!, { ...header, state: 'running', result: { runId: 'foreign' } })).toThrow();
+    expect(() => decisions.applyExecutionResult(operationId!, { ...header, state: 'running', result: { runId, decisionId: 'foreign' } })).toThrow();
+    decisions.applyExecutionResult(operationId!, { ...header, state: 'running', result: { runId, decisionId } });
+    decisions.applyExecutionResult(operationId!, { ...header, state: 'unknown', reasonCode: 'external_result_unknown' });
+    const saved = db.get<{ receipt_json: string }>('SELECT receipt_json FROM p1_rework_commands WHERE operation_id=?', operationId)!;
+    expect(JSON.parse(saved.receipt_json)).toMatchObject({ state: 'unknown', reasonCode: 'external_result_unknown' });
+  }));
+
+  it('binds a pre-upgrade queued intent once while preserving its original decision and operation ID', async () => setup(async (opened, task) => {
+    const { store } = opened.cp;
+    const db = store.database;
+    const access = new SqliteProjectAccess(db);
+    const decisions = new P1DeliveryDecisions(db, access, options);
+    // The previous release parked the rejected task and ended its run without creating a successor.
+    const previous = store.openRun(task.id);
+    const saved = decisions.commit(db, callers.member, 'old-queued', { decision: 'reject', expectedVersion: task.version, comment: reason },
+      () => ({ projectId: 'prj_demo', taskId: task.id, deliveryVersion: 1, responsibleUserId: callers.member.subjectId, evidenceId: null }),
+      () => {
+        const decisionId = store.insertReview({ taskId: task.id, deliveryVersion: 1, evidenceId: null, decision: 'reject', comment: reason, scopeChange: 'none' });
+        store.patchRun(previous.id, { status: 'failed', ended_at: at, end_reason: 'rework' });
+        store.patchTask(task.id, task.version, { state: 'waiting', wait_reason: 'resource' });
+        return { decisionId, response: { decisionId } };
+      });
+    const dispatch = vi.fn(async (command: ExecutionCommand) => {
+      expect(command.operationId).toBe(saved.operationId);
+      expect(reworkBinding(db, command)).toMatchObject({ runId: store.openRun(task.id).id, epoch: store.mustTask(task.id).lease_epoch });
+      return ExecutionReceipt.parse({ operationId: command.operationId, traceId: command.traceId, state: 'accepted', updatedAt: at });
+    });
+    const port = { dispatch, reconcile: vi.fn(), prepareQueuedRework: opened.cp.bindLegacyQueuedRework.bind(opened.cp) };
+    const recovered = new P1DeliveryDecisions(db, access, { ...options, executionPort: port });
+    await recovered.drain();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(store.openRun(task.id)).toMatchObject({ parent_run_id: previous.id, trigger: 'rework' });
+    expect(recovered.forTask(task.id)[0]).toMatchObject({ operationId: saved.operationId, reworkState: 'accepted' });
+  }));
+
+  it.each([false, true])('recovers a cold claimed rework run according to its durable attempt (started=%s)', async (started) =>
+    setup(async (opened, task, close) => {
+      const store = opened.cp.store;
+      const decisions = new P1DeliveryDecisions(store.database, new SqliteProjectAccess(store.database), options);
+      await opened.cp.decide(task.id, 1, { expectedVersion: task.version, decision: 'reject', comment: reason }, 'lost-worker',
+        { caller: callers.member, decisions });
+      const { operationId, id: decisionId } = decisions.forTask(task.id)[0]!;
+      const run = store.openRun(task.id);
+      const epoch = store.mustTask(task.id).lease_epoch;
+      store.event({ taskId: task.id, runId: run.id, type: 'p1.rework.woken', payload: { operationId, decisionId, epoch } });
+      store.systemPatch(task.id, { state: 'running', wait_reason: null });
+      store.database.run("UPDATE p1_rework_commands SET state='unknown' WHERE operation_id=?", operationId);
+      const attempt = started ? store.insertAttempt({ taskId: task.id, runId: run.id, epoch, nodeId: store.nodeByType(task.id, 'execute').id, kind: 'agent' }) : undefined;
+      await close();
+      const p1 = createWritableP1(opened.dir, p1AuthConfigFromEnv({
+        STARMATE_P1_PUBLIC_ORIGIN: 'https://app.example.test', STARMATE_P1_OIDC_ISSUER: 'https://id.example.test',
+        STARMATE_P1_OIDC_CLIENT_ID: 'recovery-test', STARMATE_P1_OIDC_CLIENT_SECRET: 'test',
+        STARMATE_P1_CHALLENGE_KEY: Buffer.alloc(32, 1).toString('base64url'), STARMATE_P1_CSRF_KEY: Buffer.alloc(32, 2).toString('base64url'),
+      }, 'writable'));
+      // setup() already installed the P1 tables needed by this test, independently of a batch migration.
+      const resumed = openServer(opened.dir, { publisher: opened.publisher, p1: { ...p1, migrationPlan: { batches: [], beforeBatch() {} } } });
+      try {
+        const db = resumed.cp.store.database;
+        const port = createReworkExecution(db, resumed.cp);
+        const wake = vi.spyOn(resumed.cp, 'wakeP1Rework');
+        const receipt = await port.reconcile(operationId!);
+        if (!attempt) {
+          expect(receipt).toMatchObject({ state: 'succeeded', result: { runId: run.id, decisionId, deliveryVersion: 2 } });
+          expect(await port.reconcile(operationId!)).toMatchObject({ state: 'succeeded' });
+          expect(wake).toHaveBeenCalledTimes(1);
+          expect(db.all('SELECT id FROM runs WHERE task_id=? AND trigger=?', task.id, 'rework')).toEqual([{ id: run.id }]);
+          return;
+        }
+        expect(receipt).toMatchObject({ state: 'unknown', reasonCode: 'attempt_outcome_unconfirmed', result: { runId: run.id } });
+        expect(wake).not.toHaveBeenCalled();
+        expect(db.all('SELECT id FROM attempts WHERE run_id=?', run.id)).toEqual([{ id: attempt.id }]);
+        const driver = vi.spyOn(resumed.cp, 'isDrivingTask').mockReturnValue(true);
+        expect(await port.reconcile(operationId!)).toMatchObject({ state: 'running' });
+        driver.mockRestore();
+        resumed.cp.store.systemPatch(task.id, { state: 'waiting', wait_reason: 'gate' });
+        expect(await port.reconcile(operationId!)).toMatchObject({ state: 'running', result: { runId: run.id } });
+        expect(resumed.cp.store.mustTask(task.id).wait_reason).toBe('gate');
+        expect(db.all('SELECT id FROM attempts WHERE run_id=?', run.id)).toEqual([{ id: attempt.id }]);
+      } finally { await resumed.release(); }
+    }));
 });
