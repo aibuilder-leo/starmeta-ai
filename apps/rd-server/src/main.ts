@@ -1,0 +1,58 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openServer, publisherFromEnv, runtimeFromEnv } from './boot';
+import { modelConfigFromEnv } from './dsh-coding';
+import { knowledgeClientFromEnv, type KnowledgeSearchClient } from './knowledge/agentkit';
+
+const env = process.env;
+const dataDir = resolve(env.STARMATE_DATA_DIR || '.local/rd-data');
+const host = env.STARMATE_HOST || '127.0.0.1';
+const port = Number(env.STARMATE_PORT || env.PORT || 4010);
+const authToken = env.STARMATE_DEV_SESSION || env.STARMATE_AUTH_TOKEN || 'dev-session';
+const defaultStaticDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+const staticDir = env.STARMATE_STATIC_DIR ? resolve(env.STARMATE_STATIC_DIR) : (existsSync(join(defaultStaticDir, 'index.html')) ? defaultStaticDir : undefined);
+
+if (env.STARMATE_RUNTIME === 'dsh') {
+  try {
+    modelConfigFromEnv(env);
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : 'DSH 模型配置不完整'}\n`);
+    process.exit(1);
+  }
+}
+
+mkdirSync(dataDir, { recursive: true });
+let knowledgeClient: KnowledgeSearchClient;
+try {
+  knowledgeClient = knowledgeClientFromEnv(env);
+} catch (error) {
+  process.stderr.write(`${error instanceof Error ? error.message : '知识库检索配置无效'}\n`);
+  process.exit(1);
+}
+const wired = publisherFromEnv(env);
+const opened = openServer(dataDir, {
+  authToken,
+  backgroundTasks: true,
+  baseBranch: env.STARMATE_PROJECT_BASE_BRANCH,
+  projectName: env.STARMATE_PROJECT_NAME,
+  runtime: runtimeFromEnv(env),
+  publisher: wired.publisher,
+  knowledgeClient,
+  projectRepo: env.STARMATE_PROJECT_REPO || null,
+  testCommands: env.STARMATE_TEST_COMMANDS?.split(',').map((item) => item.trim()).filter(Boolean),
+  view: wired.view,
+  presetEmployee: true,
+  ...(staticDir ? { staticDir } : {}),
+  trustProxyUser: env.STARMATE_TRUST_PROXY_USER === '1',
+});
+
+await opened.ready;
+await opened.app.listen({ host, port });
+process.stdout.write(`starmate-server http://${host}:${port} data=${dataDir} runtime=${wired.view.runtime} publisher=${wired.view.publisher}\n`);
+process.stdout.write('工作台：先另开 Web，打开 http://127.0.0.1:5173/（默认 v2-lite 界面；旧版工作台仍可用 #/studio）\n');
+
+let stopping = false;
+const shutdown = async () => { if (stopping) return; stopping = true; await opened.release(); process.exit(0); };
+process.on('SIGTERM', () => { void shutdown(); });
+process.on('SIGINT', () => { void shutdown(); });

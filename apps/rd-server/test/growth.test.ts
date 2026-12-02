@@ -1,0 +1,487 @@
+import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CallerContext, DeliveryEventV1, sha256, type ExecutionCommand, type ExecutionReceipt } from '@starmeta-ai/contracts/rd';
+import { describe, expect, it, vi } from 'vitest';
+import Fastify from 'fastify';
+import fixture from '../../../packages/contracts/test/fixtures/rd-p1-contract-fixtures.json';
+import { migrateAuth } from '../src/auth/repository';
+import { openDatabase, type Db } from '../src/db';
+import { KnowledgeStore } from '../src/knowledge-store';
+import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
+import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
+import { migrateP1Growth, P1Growth } from '../src/p1/growth';
+import { registerP1GrowthRoutes } from '../src/p1/growth-http';
+import { P1GrowthWriteback, type GrowthTargetBinding } from '../src/p1/growth-writeback';
+import type { ExecutionPort } from '../src/p1/ports';
+import { migrateProjectAccess, SqliteProjectAccess } from '../src/p1/project-access';
+
+const alpha = fixture.task.projectId;
+const beta = fixture.projects[1]!.projectId;
+const task = fixture.task.taskId;
+const employeeId = 'emp_growth';
+const at = fixture.event.occurredAt;
+const earlier = '2026-12-01T09:00:00.000Z';
+const baseSha = fixture.anchorRequest.anchor.baseSha;
+const commitSha = fixture.anchorRequest.anchor.commitSha;
+const patchText = 'diff --git a/AGENTS.md b/AGENTS.md\n+Require timeout coverage.\n';
+const patchDigest = sha256(patchText);
+const owner = CallerContext.parse(fixture.callers.owner);
+const member = CallerContext.parse(fixture.callers.member);
+const approver = CallerContext.parse(fixture.callers.approver);
+const outsider = CallerContext.parse(fixture.callers.outside);
+
+function seed(path = ':memory:') {
+  const db = openDatabase(path);
+  db.tx(() => {
+    migrateAuth(db);
+    migrateProjectAccess(db);
+    migrateP1DeliveryDecisions(db);
+    migrateP1DeliveryComments(db);
+  });
+  for (const user of Object.values(fixture.callers)) {
+    db.run('INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)', user.subjectId, user.issuer, user.subjectId, user.subjectId);
+  }
+  db.run(`
+    INSERT INTO employees(id,name,template_id,state,caps_json,created_at,updated_at)
+    VALUES (?,?,'fullstack-engineer','ready','{}',?,?)`, employeeId, employeeId, at, at);
+  for (const project of fixture.projects) {
+    db.run(`
+      INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json)
+      VALUES (?,?,'https://repo.example.invalid','main','fixture','[]','[]')`, project.projectId, project.projectId);
+    db.run('INSERT INTO employee_projects(employee_id,project_id,created_at) VALUES (?,?,?)', employeeId, project.projectId, at);
+    for (const person of project.members) {
+      db.run('INSERT INTO p1_project_members(project_id,user_id,role) VALUES (?,?,?)', project.projectId, person.userId, person.role);
+    }
+  }
+  addTask(db, task);
+  db.run(`
+    INSERT INTO evidence(id,task_id,delivery_version,plan_version_id,commit_sha,base_sha,tests_json,range_check,checks_json,replay_cmd,passed,created_at)
+    VALUES ('ev_growth',?,1,'plan',?,?,'[]','pass','[]','fixture',1,?)`, task, commitSha, baseSha, at);
+  return { db, access: new SqliteProjectAccess(db), knowledge: new KnowledgeStore(db, () => at) };
+}
+
+function addTask(db: Db, id: string, projectId = alpha, root: string | null = null) {
+  db.run(`
+    INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,created_at,updated_at,responsible_user_id,root_task_id)
+    VALUES (?,?,?, ?,?,?,'review',?,'trace','{}',?,?,?,?)`,
+  id, 'T-' + id, id, id, employeeId, projectId, 'branch-' + id, earlier, earlier,
+  projectId === alpha ? member.subjectId : outsider.subjectId, root);
+}
+
+function addReview(db: Db, id: string, options: { taskId?: string; version?: number; decision?: string; comment?: string; evidenceId?: string } = {}) {
+  const taskId = options.taskId ?? task;
+  const version = options.version ?? ((db.get<{ last: number | null }>('SELECT MAX(delivery_version) AS last FROM reviews WHERE task_id=?', taskId)?.last ?? 0) + 1);
+  db.run(`
+    INSERT INTO reviews(id,task_id,delivery_version,evidence_id,decision,comment,scope_change,decided_by,decided_at)
+    VALUES (?,?,?,?,?,?,'none',?,?)`,
+  id, taskId, version, options.evidenceId ?? null, options.decision ?? 'reject',
+  options.comment ?? '请在边界测试覆盖超时重试。', member.subjectId, at);
+}
+
+function addPlan(db: Db, planId: string, taskId: string, status: 'published' | 'draft', criterion: string) {
+  db.run(`
+    INSERT INTO plan_versions(id,task_id,version,goal,context_json,stages_json,acceptance_json,allowed_paths_json,
+      forbidden_json,delivery,plan_hash,status,acceptance_checks_json)
+    VALUES (?,?,1,?,'{}','[]',?,'[]','[]','fixture',?,?,?)`,
+  planId, taskId, criterion, JSON.stringify([criterion]), sha256(criterion), status,
+  JSON.stringify([{ text: criterion, commandIds: ['check_1'], required: true }]));
+}
+
+function addEvent(db: Db, eventId: string, id: string, kind: 'delivery.accepted' | 'delivery.rejected' = 'delivery.rejected',
+  options: { failed?: boolean; authority?: boolean; projectId?: string; criterion?: string } = {}) {
+  const review = db.get<{ task_id: string; delivery_version: number; evidence_id: string | null }>(
+    'SELECT task_id,delivery_version,evidence_id FROM reviews WHERE id=?', id)!;
+  const { task_id: taskId, delivery_version: deliveryVersion } = review;
+  const projectId = options.projectId ?? alpha;
+  let proofId = review.evidence_id;
+  if (!proofId) {
+    proofId = 'evidence_' + id;
+    const planId = 'plan_' + id;
+    if (options.criterion) addPlan(db, planId, taskId, 'published', options.criterion);
+    db.run(`
+      INSERT INTO evidence(id,task_id,delivery_version,plan_version_id,commit_sha,base_sha,tests_json,range_check,checks_json,replay_cmd,passed,created_at)
+      VALUES (?,?,?,?,?,?,?,'pass',?,'fixture',?,?)`, proofId, taskId, deliveryVersion, planId, commitSha, baseSha,
+    JSON.stringify([{ commandId: 'check_1', status: options.failed ? 'fail' : 'pass' }]),
+    JSON.stringify(options.criterion ? [{ text: options.criterion, result: 'pass' }] : []), options.failed ? 0 : 1, at);
+    db.run('UPDATE reviews SET evidence_id=? WHERE id=?', proofId, id);
+  }
+  db.run(`
+    INSERT OR IGNORE INTO artifacts(id,task_id,evidence_id,delivery_version,kind,path,sha256,base_sha)
+    VALUES (?,?,?,?,'coding_delivery','',?,?)`, 'delivery_' + id, taskId, proofId, deliveryVersion, commitSha, baseSha);
+  if (options.authority !== false) db.run(`
+    INSERT OR IGNORE INTO p1_delivery_decision_requests(actor_kind,actor_issuer,actor_subject,project_id,task_id,delivery_version,
+      idempotency_key,request_hash,decision_id,response_json)
+    VALUES ('user',?,?,?,?,?,?,?,?, '{}')`, member.issuer, member.subjectId, alpha, taskId, deliveryVersion, 'key_' + id, 'fixture', id);
+  const event = DeliveryEventV1.parse({ ...fixture.event, kind, eventId, projectId, taskId, deliveryVersion, payload: { decisionId: id } });
+  db.run('INSERT INTO p1_domain_events(event_id,project_id,task_id,kind,envelope_json) VALUES (?,?,?,?,?)',
+    eventId, projectId, taskId, kind, JSON.stringify(event));
+}
+
+function harness(path?: string) {
+  const seeded = seed(path);
+  seeded.db.tx(() => migrateP1Growth(seeded.db));
+  return { ...seeded, growth: new P1Growth(seeded.db, seeded.access, () => at) };
+}
+
+function learned(growth: P1Growth, db: Db) {
+  addReview(db, 'learned', { evidenceId: 'ev_growth' });
+  addEvent(db, 'event_learned', 'learned');
+  const result = growth.replayReview('event_learned');
+  if (result.status !== 'processed' || !result.memoryId) throw new Error('Missing synthetic lesson');
+  return growth.updateMemory(approver, { projectId: alpha, memoryId: result.memoryId, expectedVersion: 1, action: 'confirm' });
+}
+
+function writebackHarness(db: Db, access: SqliteProjectAccess) {
+  let target: GrowthTargetBinding = { provider: 'github', repositoryId: 'sandbox-repository', baseSha };
+  const prepare = (command: ExecutionCommand): ExecutionReceipt => ({ operationId: command.operationId, traceId: command.traceId,
+    updatedAt: at, state: 'succeeded', result: { baseSha, commitSha, patchDigest, previewRef: 'private-preview-ref' } });
+  const publish = (operationId: string): ExecutionReceipt => ({ operationId, traceId: 'trace_publish', updatedAt: at,
+    state: 'succeeded', result: { provider: 'github', repositoryId: 'sandbox-repository', externalRef: 'pull_42', commitSha } });
+  const execution = {
+    dispatch: vi.fn<ExecutionPort['dispatch']>().mockImplementation(async (command) =>
+      command.kind === 'prepare_memory' ? prepare(command) : publish(command.operationId)),
+    reconcile: vi.fn<ExecutionPort['reconcile']>().mockImplementation(async (operationId) => publish(operationId)),
+  };
+  return { execution, writeback: new P1GrowthWriteback(db, access, execution, { currentTarget: () => target, now: () => at }),
+    changeTarget: (next: GrowthTargetBinding) => { target = next; } };
+}
+
+describe('P1 A6 memory growth v13', () => {
+  it('rebuilds only attributable legacy memories and rolls back a failed v13 fragment', () => {
+    const { db, access, knowledge } = seed();
+    try {
+      const project = knowledge.createMemory({ scope: 'project', scopeRef: alpha, text: '鉴权缓存仅用于同一项目', state: 'active', sourceKind: 'manual' });
+      const global = knowledge.createMemory({ scope: 'global', scopeRef: null, text: '鉴权缓存旧全局', state: 'active', sourceKind: 'manual' });
+      const unknown = knowledge.createMemory({ scope: 'employee', scopeRef: employeeId, text: '鉴权缓存旧员工', state: 'active', sourceKind: 'manual' });
+      const known = knowledge.createMemory({ scope: 'employee', scopeRef: employeeId, text: '鉴权缓存已知来源', state: 'active', sourceKind: 'manual', sessionId: task });
+      expect(() => db.tx(() => { migrateP1Growth(db); throw new Error('peer_fragment_failure'); })).toThrow('peer_fragment_failure');
+      expect(db.get("SELECT name FROM sqlite_master WHERE name='p1_memory_search'")).toBeUndefined();
+      db.tx(() => migrateP1Growth(db));
+      const result = new P1Growth(db, access).recall(member, { projectId: alpha, employeeId, goal: '鉴权缓存' });
+      expect(result.items.map(({ id }) => id)).toEqual(expect.arrayContaining([project.id, known.id]));
+      expect(result.items.map(({ id }) => id)).not.toContain(global.id);
+      expect(result.items.map(({ id }) => id)).not.toContain(unknown.id);
+      expect(db.get<{ version: number }>('SELECT MAX(version) AS version FROM schema_migrations')?.version).toBe(10);
+    } finally { db.raw.close(); }
+  });
+
+  it('drains committed reviews across SQLite restarts and excludes failed or foreign evidence', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'starmeta-growth-'));
+    const path = join(directory, 'growth.sqlite');
+    const { db, growth } = harness(path);
+    try {
+      addReview(db, 'wrong_project');
+      addEvent(db, 'evt_wrong_project', 'wrong_project', 'delivery.rejected', { projectId: beta });
+      addReview(db, 'unsigned');
+      addEvent(db, 'evt_unsigned', 'unsigned', 'delivery.rejected', { authority: false });
+      addReview(db, 'failed');
+      addEvent(db, 'evt_failed', 'failed', 'delivery.rejected', { failed: true });
+      addReview(db, 'valid', { comment: '超时重试覆盖应保留。' });
+      addEvent(db, 'evt_valid', 'valid');
+      addEvent(db, 'evt_duplicate', 'valid');
+      expect(growth.drainReviews(2)).toEqual({ processed: 0, proposed: 0, deferred: 0, invalid: 2, more: true });
+    } finally { db.raw.close(); }
+
+    const reopened = openDatabase(path);
+    try {
+      const resumed = new P1Growth(reopened, new SqliteProjectAccess(reopened), () => at);
+      expect(resumed.drainReviews()).toEqual({ processed: 3, proposed: 1, deferred: 0, invalid: 0, more: false });
+      expect(resumed.drainReviews()).toEqual({ processed: 0, proposed: 0, deferred: 0, invalid: 0, more: false });
+      const { memory_id: memoryId } = reopened.get<{ memory_id: string }>(
+        "SELECT memory_id FROM memory_sources WHERE evidence_ids_json='[\"evidence_valid\"]'")!;
+      const input = { projectId: alpha, employeeId, goal: '超时重试' };
+      expect(resumed.recall(member, input).items).toEqual([]);
+      expect(resumed.visibleTaskProposals(task)).toMatchObject([{ id: memoryId }]);
+      resumed.updateMemory(approver, { projectId: alpha, memoryId, expectedVersion: 1, action: 'confirm' });
+      expect(resumed.visibleTaskProposals(task)).toEqual([]);
+      expect(resumed.recall(member, input).items.map(({ id }) => id)).toEqual([memoryId]);
+      expect(resumed.recall(outsider, { ...input, projectId: beta }).items).toEqual([]);
+    } finally {
+      reopened.raw.close();
+      unlinkSync(path);
+      rmdirSync(directory);
+    }
+  });
+
+  it('freezes only attributable relevant memory and keeps root revisions stable for children', () => {
+    const { db, growth, knowledge } = harness();
+    try {
+      const active = (text: string, projectId = alpha, sourceKind: 'manual' | 'session_summary' = 'manual') => {
+        const row = knowledge.createMemory({ scope: 'project', scopeRef: projectId, text, state: 'active', sourceKind });
+        db.run('UPDATE memories SET origin_project_id=? WHERE id=?', projectId, row.id);
+        return row;
+      };
+      const retained = active('超时重试要求记录每次延迟');
+      active('超时重试的模型总结缺少审阅来源', alpha, 'session_summary');
+      active('超时重试用于其他项目', beta);
+      active('审计报表覆盖率');
+      addPlan(db, 'draft_plan', task, 'draft', '审计报表');
+      db.run("UPDATE tasks SET state='queued',goal=?,plan_version_id='draft_plan' WHERE id=?", '超时重试', task);
+      expect(growth.visibleTaskMemories(task)).toEqual([]);
+      const root = db.tx(() => growth.freezeTaskContext(task));
+      expect(root.memories).toEqual([{ id: retained.id, revision: 1, scope: 'project', text: retained.text }]);
+      expect(growth.recall(member, { projectId: alpha, employeeId, goal: '超时重试' }).hash).toBe(root.memorySetHash);
+      growth.updateMemory(approver, { projectId: alpha, memoryId: retained.id, expectedVersion: 1, action: 'correct', text: '超时重试要求记录最大延迟' });
+      expect(growth.freezeTaskContext(task)).toEqual(root);
+      addTask(db, 'child_freeze', alpha, task);
+      addTask(db, 'cross_freeze', beta, task);
+      db.run("UPDATE tasks SET state='queued' WHERE id IN ('child_freeze','cross_freeze')");
+      expect(growth.freezeTaskContext('child_freeze')).toEqual(root);
+      expect(growth.visibleTaskMemories('child_freeze')).toEqual(root.memories);
+      expect(growth.visibleTaskMemories('cross_freeze')).toEqual([]);
+      expect(() => growth.freezeTaskContext('cross_freeze')).toThrow(expect.objectContaining({ code: 'not_found' }));
+      expect(db.all('SELECT session_id,revision FROM memory_uses WHERE memory_id=? ORDER BY session_id', retained.id)).toEqual([
+        { session_id: 'child_freeze', revision: 1 }, { session_id: task, revision: 1 },
+      ]);
+      knowledge.changeMemory(knowledge.mustMemory(retained.id), 'purge', true);
+      expect(growth.visibleTaskMemories(task)).toEqual([]);
+      expect(growth.visibleTaskMemories('child_freeze')).toEqual([]);
+    } finally { db.raw.close(); }
+  });
+
+  it('deduplicates by event and review, records accepted no-result and safely links attributed legacy candidates', () => {
+    const { db, growth, knowledge } = harness();
+    try {
+      addReview(db, 'reject_1', { evidenceId: 'ev_growth' });
+      addEvent(db, 'evt_1', 'reject_1');
+      addEvent(db, 'evt_dup', 'reject_1');
+      const replay = growth.replayReview('evt_1');
+      expect(replay).toMatchObject({ status: 'processed', memoryId: expect.any(String) });
+      expect(growth.replayReview('evt_dup')).toEqual(replay);
+      expect(growth.replayReview('evt_1')).toEqual(replay);
+      expect(knowledge.memories()).toHaveLength(1);
+      expect(knowledge.memories()[0]?.state).toBe('proposed');
+
+      addReview(db, 'accept_1', { decision: 'accept' });
+      addEvent(db, 'evt_nomatch', 'accept_1', 'delivery.accepted');
+      expect(growth.replayReview('evt_nomatch'))
+        .toEqual({ status: 'processed', memoryId: null });
+      expect(growth.replayReview('evt_nomatch')).toEqual({ status: 'processed', memoryId: null });
+
+      addReview(db, 'accept_2', { decision: 'accept' });
+      addEvent(db, 'evt_evidence', 'accept_2', 'delivery.accepted', { criterion: '验证稳定的调用契约' });
+      expect(growth.replayReview('evt_evidence'))
+        .toMatchObject({ status: 'processed', memoryId: expect.any(String) });
+
+      const text = '旧链路已记录重试行为。';
+      const legacy = knowledge.createMemory({ scope: 'project', scopeRef: alpha, text, state: 'proposed',
+        sourceKind: 'review_comment', sessionId: task, quote: text });
+      addReview(db, 'reject_legacy', { comment: text });
+      addEvent(db, 'evt_legacy', 'reject_legacy');
+      expect(growth.replayReview('evt_legacy')).toEqual({ status: 'legacy_link_required' });
+      expect(growth.replayReview('evt_legacy', { legacyMemoryId: legacy.id })).toEqual({ status: 'processed', memoryId: legacy.id });
+      expect(knowledge.memories()).toHaveLength(3);
+    } finally { db.raw.close(); }
+  });
+
+  it('indexes confirmed Chinese and path text, keeps historical cursors stable, and removes original text on forget and purge', () => {
+    const { db, growth, knowledge } = harness();
+    try {
+      const memory = learned(growth, db);
+      const target = { projectId: alpha, employeeId };
+      expect(growth.recall(member, { ...target, goal: '边界测试超时' }).items.map(({ id }) => id)).toEqual([memory.id]);
+      expect(growth.recall(outsider, { projectId: beta, employeeId, goal: '边界测试' }).items).toEqual([]);
+      expect(growth.recall(member, { ...target, goal: '动画' }).items).toEqual([]);
+      expect(() => growth.updateMemory(member, { projectId: alpha, memoryId: memory.id, expectedVersion: 2, action: 'forget' }))
+        .toThrow(expect.objectContaining({ code: 'forbidden' }));
+      const corrected = growth.updateMemory(owner, { projectId: alpha, memoryId: memory.id, expectedVersion: 2, action: 'correct', text: 'src/shallow.ts 使用增量缓存' });
+      expect(growth.recall(member, { ...target, goal: '边界测试' }).items).toEqual([]);
+      expect(growth.recall(member, { ...target, goal: '', paths: ['src/shallow.ts'] }).items).toMatchObject([{ id: memory.id, revision: 2 }]);
+      const page = growth.growthHistory(member, { ...target, limit: 1 });
+      const remainder = growth.growthHistory(member, { ...target, before: page.nextBefore! });
+      expect(remainder.items.map(({ id }) => id)).not.toContain(page.items[0]?.id);
+      expect([...page.items, ...remainder.items].map(({ kind }) => kind)).toEqual(expect.arrayContaining(['lesson.proposed', 'memory.confirm', 'memory.correct']));
+      growth.updateMemory(owner, { projectId: alpha, memoryId: memory.id, expectedVersion: corrected.version!, action: 'forget' });
+      expect(growth.recall(member, { ...target, goal: '增量缓存' }).items).toEqual([]);
+      knowledge.finalizePurge(knowledge.mustMemory(memory.id));
+      expect(db.get('SELECT body FROM p1_memory_search WHERE memory_id=?', memory.id)).toBeUndefined();
+      expect(knowledge.mustMemory(memory.id).text).toBe('');
+    } finally { db.raw.close(); }
+  });
+
+  it('requires actual prior use and counts distinct reviewed roots with the sample threshold', () => {
+    const { db, growth } = harness();
+    try {
+      const memory = learned(growth, db);
+      const rev = { memoryId: memory.id, revision: 1 };
+      const stats = { projectId: alpha, ...rev };
+      addReview(db, 'unapplied', { evidenceId: 'ev_growth', version: 1 });
+      expect(() => db.tx(() => growth.recordRecurrences(member, 'unapplied', [rev])))
+        .toThrow(expect.objectContaining({ code: 'validation' }));
+      db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,1,?,?)', memory.id, task, earlier);
+      expect(() => db.tx(() => growth.recordRecurrences(member, 'unapplied', [rev])))
+        .toThrow(expect.objectContaining({ code: 'validation' }));
+      expect(growth.recurrence(member, stats)).toEqual({ numerator: 0, denominator: 0, rate: null });
+      const frozen = (id: string, root?: string) => {
+        addTask(db, id, alpha, root);
+        db.run("UPDATE tasks SET state='queued',goal='超时重试' WHERE id=?", id);
+        growth.freezeTaskContext(id);
+      };
+      frozen('first');
+      addReview(db, 'applied', { taskId: 'first' });
+      addEvent(db, 'evt_applied', 'applied');
+      db.tx(() => {
+        growth.recordRecurrences(member, 'applied', [rev]);
+        growth.recordRecurrences(member, 'applied', [rev]);
+      });
+      frozen('child', 'first');
+      addReview(db, 'child_review', { taskId: 'child' });
+      expect(growth.recurrence(member, stats)).toEqual({ numerator: 1, denominator: 1, rate: null });
+      for (const suffix of ['two', 'three', 'four', 'five']) {
+        frozen(suffix);
+        addReview(db, 'review_' + suffix, { taskId: suffix, decision: 'accept' });
+      }
+      expect(growth.recurrence(member, stats)).toEqual({ numerator: 1, denominator: 5, rate: 0.2 });
+      expect(() => growth.recurrence(outsider, stats)).toThrow(expect.objectContaining({ code: 'not_found' }));
+    } finally { db.raw.close(); }
+  });
+
+  it('keeps preparation and publish IDs separate, rejects self-approval, and reconciles a lost publish without resending', async () => {
+    const { db, growth, access } = harness();
+    try {
+      const memory = learned(growth, db);
+      const { execution, writeback } = writebackHarness(db, access);
+      const input = { projectId: alpha, memoryId: memory.id, memoryRevision: 1 };
+      const started = writeback.request(owner, input, 'request');
+      expect(writeback.request(owner, input, 'request')).toEqual(started);
+      expect(() => writeback.request(owner, input, 'new_request')).toThrow(expect.objectContaining({ code: 'conflict' }));
+      const preview = await writeback.advance(started.prepareOperationId);
+      expect(preview).toMatchObject({ status: 'awaiting_review', baseSha, commitSha, patchDigest, externalRef: null, proposalVersion: 1 });
+      const approve = { projectId: alpha, memoryId: memory.id, proposalId: preview.id, expectedVersion: preview.version, decision: 'approve' as const };
+      expect(() => writeback.decide(owner, approve, 'self')).toThrow(expect.objectContaining({ code: 'forbidden' }));
+      const pending = writeback.decide(approver, approve, 'peer');
+      expect(writeback.decide(approver, approve, 'peer')).toEqual(pending);
+      expect(pending.publishOperationId).not.toBe(started.prepareOperationId);
+      execution.dispatch.mockRejectedValueOnce(new Error('simulated_lost_reply'));
+      await expect(writeback.advance(pending.publishOperationId!)).resolves.toMatchObject({ status: 'reconciliation_needed', externalRef: null });
+      const [, call] = execution.dispatch.mock.calls;
+      expect(call?.[0]).toMatchObject({ kind: 'publish_memory', payload: { proposalId: pending.id, baseSha, commitSha, patchDigest,
+        approvalId: expect.any(String), proposalVersion: 1, memoryRevision: 1 } });
+      await expect(writeback.advance(pending.publishOperationId!)).resolves.toMatchObject({ status: 'published', externalRef: 'pull_42' });
+      await writeback.advance(pending.publishOperationId!);
+      expect(execution.dispatch).toHaveBeenCalledTimes(2);
+      expect(execution.reconcile).toHaveBeenCalledExactlyOnceWith(pending.publishOperationId);
+    } finally { db.raw.close(); }
+  });
+
+  it('blocks a preview location and queued publish as soon as memory deletion is pending', async () => {
+    const { db, growth, access, knowledge } = harness();
+    try {
+      const memory = learned(growth, db);
+      const { writeback, execution } = writebackHarness(db, access);
+      const started = writeback.request(owner, { projectId: alpha, memoryId: memory.id, memoryRevision: 1 }, 'pending-purge');
+      const preview = await writeback.advance(started.prepareOperationId);
+      const ref = { projectId: alpha, memoryId: memory.id, proposalId: started.id };
+      expect(writeback.read(owner, ref).previewRef).toBe('private-preview-ref');
+      const approved = writeback.decide(approver, { ...ref, expectedVersion: preview.version, decision: 'approve' }, 'approve');
+      knowledge.changeMemory(knowledge.mustMemory(memory.id), 'purge', true);
+      expect(writeback.read(owner, ref).previewRef).toBeNull();
+      await expect(writeback.advance(approved.publishOperationId!)).resolves.toMatchObject({
+        status: 'needs_review', reasonCode: 'memory_changed', commitSha, patchDigest, previewRef: null,
+      });
+      expect(execution.dispatch).toHaveBeenCalledTimes(1);
+    } finally { db.raw.close(); }
+  });
+
+  it('fails closed after base drift or revocation and preserves the frozen preview for re-review', async () => {
+    const { db, growth, access } = harness();
+    try {
+      const memory = learned(growth, db);
+      const { execution, writeback, changeTarget } = writebackHarness(db, access);
+      const input = { projectId: alpha, memoryId: memory.id, memoryRevision: 1 };
+      const started = writeback.request(owner, input, 'drift');
+      const preview = await writeback.advance(started.prepareOperationId);
+      const review = { projectId: alpha, memoryId: memory.id, proposalId: preview.id, expectedVersion: preview.version, decision: 'approve' as const };
+      changeTarget({ provider: 'github', repositoryId: 'sandbox-repository', baseSha: 'e'.repeat(40) });
+      expect(writeback.decide(approver, review, 'peer')).toMatchObject({ status: 'needs_review', reasonCode: 'baseline_changed', commitSha, patchDigest, publishOperationId: null });
+      changeTarget({ provider: 'github', repositoryId: 'sandbox-repository', baseSha });
+      const second = writeback.request(owner, input, 'revoke');
+      const next = await writeback.advance(second.prepareOperationId);
+      const approved = writeback.decide(approver, { ...review, proposalId: next.id, expectedVersion: next.version }, 'peer');
+      db.run('DELETE FROM p1_project_members WHERE project_id=? AND user_id=?', alpha, approver.subjectId);
+      await expect(writeback.advance(approved.publishOperationId!)).resolves.toMatchObject({
+        status: 'needs_review', reasonCode: 'authorization_revoked', commitSha, patchDigest, externalRef: null,
+      });
+      expect(execution.dispatch).toHaveBeenCalledTimes(2);
+    } finally { db.raw.close(); }
+  });
+});
+
+describe('P1 A6 growth HTTP plugin', () => {
+  it('scopes history cursors and replays a memory action without creating a second decision', async () => {
+    const { db, growth } = harness();
+    const app = Fastify();
+    registerP1GrowthRoutes(app, { growth }, (req) => req.headers['x-test-actor'] === 'outside' ? outsider : approver);
+    app.setErrorHandler((error, _req, reply) => {
+      const code = (error as { code?: string }).code;
+      return reply.code(code === 'not_found' ? 404 : code === 'idempotency_conflict' ? 409 : 400).send({ code });
+    });
+    try {
+      const reviewed = learned(growth, db);
+      const history = '/api/employees/' + employeeId + '/growth';
+      const first = await app.inject(history + '?projectId=' + alpha + '&limit=1');
+      expect(first.statusCode).toBe(200);
+      expect(first.headers['cache-control']).toBe('private, no-store');
+      const { nextBefore } = first.json<{ nextBefore: string }>();
+      expect(typeof nextBefore).toBe('string');
+      const mismatch = await app.inject(history + '?projectId=' + beta + '&before=' + nextBefore);
+      expect(mismatch.statusCode).toBe(400);
+      expect((await app.inject({ url: history + '?projectId=' + alpha, headers: { 'x-test-actor': 'outside' } })).statusCode).toBe(404);
+
+      addReview(db, 'domain_pending', { comment: '需要二次确认这条经验。' });
+      addEvent(db, 'evt_domain_pending', 'domain_pending');
+      const replayed = growth.replayReview('evt_domain_pending');
+      if (replayed.status !== 'processed' || !replayed.memoryId) throw new Error('Missing candidate');
+      const url = '/api/memories/' + replayed.memoryId + '/growth/decision';
+      const payload = { projectId: alpha, expectedVersion: 1, action: 'confirm' };
+      const action = await app.inject({ method: 'POST', url, payload, headers: { 'idempotency-key': 'memory-action' } });
+      const replay = await app.inject({ method: 'POST', url, payload, headers: { 'idempotency-key': 'memory-action' } });
+      expect(action.statusCode).toBe(200);
+      expect(replay.json()).toEqual(action.json());
+      expect(replay.json()).toMatchObject({ version: 2, revision: 1, state: 'active' });
+      const conflict = await app.inject({ method: 'POST', url, payload: { ...payload, action: 'forget' }, headers: { 'idempotency-key': 'memory-action' } });
+      expect(conflict.statusCode).toBe(409);
+      expect(db.all('SELECT id FROM memory_events WHERE memory_id=?', replayed.memoryId)).toHaveLength(1);
+      const detail = await app.inject('/api/memories/' + reviewed.id + '/growth?projectId=' + alpha);
+      expect(detail.json()).toMatchObject({ memory: { revision: 1, canForget: true, canConfirm: false }, writebackAvailable: false });
+    } finally { await app.close(); db.raw.close(); }
+  });
+
+  it('keeps the private locator out of proposal responses and only approves a digest-verified preview', async () => {
+    const { db, access, growth } = harness();
+    const app = Fastify();
+    const { writeback, execution } = writebackHarness(db, access);
+    let retained = patchText + 'tampered';
+    const readPreview = vi.fn(async () => retained);
+    registerP1GrowthRoutes(app, { growth, writeback, readPreview }, (req) => req.headers['x-test-actor'] === 'owner' ? owner : approver);
+    app.setErrorHandler((error, _req, reply) => {
+      const code = (error as { code?: string }).code;
+      return reply.code(code === 'not_ready' ? 409 : 400).send({ code });
+    });
+    try {
+      const active = learned(growth, db);
+      const base = '/api/memories/' + active.id + '/repository-proposals';
+      const created = await app.inject({ method: 'POST', url: base,
+        payload: { projectId: alpha, memoryRevision: 1 }, headers: { 'idempotency-key': 'proposal', 'x-test-actor': 'owner' } });
+      expect(created.statusCode).toBe(202);
+      const draft = created.json<{ id: string; prepareOperationId: string }>();
+      const prepared = await writeback.advance(draft.prepareOperationId);
+      const url = base + '/' + draft.id;
+      const list = await app.inject(base + '?projectId=' + alpha);
+      expect(list.json()).toMatchObject({ proposals: [{ status: 'awaiting_review', previewAvailable: true }] });
+      expect(list.body).not.toContain('private-preview-ref');
+      const review = { projectId: alpha, decision: 'approve', expectedVersion: prepared.version };
+      const headers = { 'idempotency-key': 'peer' };
+      expect((await app.inject({ method: 'POST', url: url + '/decision', payload: review, headers })).statusCode).toBe(409);
+      expect(writeback.read(approver, { projectId: alpha, memoryId: active.id, proposalId: draft.id }).status).toBe('awaiting_review');
+      retained = patchText;
+      const preview = await app.inject(url + '/preview?projectId=' + alpha);
+      expect(preview.statusCode).toBe(200);
+      expect(preview.json()).toMatchObject({ patch: patchText, patchDigest });
+      const deciding = await app.inject({ method: 'POST', url: url + '/decision', payload: review, headers });
+      expect(deciding.json()).toMatchObject({ status: 'publishing', externalRef: null });
+      expect(execution.dispatch).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); db.raw.close(); }
+  });
+});

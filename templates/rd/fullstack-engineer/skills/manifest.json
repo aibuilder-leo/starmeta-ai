@@ -1,0 +1,54 @@
+[
+  {
+    "skillId": "requirements-review", "version": "1.0.0", "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/fullstack-engineer", "sourceRevision": "builtin-1.0.0",
+    "license": "platform-owned-internal-use", "attribution": "StarMate project maintainers", "reviewStatus": "approved",
+    "files": ["SKILL.md"], "requiredCapabilities": ["read_code"],
+    "requestedTools": ["starmate_read_file", "starmate_list_dir", "starmate_search_text"], "environmentRequirements": ["fixed-repository-baseline"]
+  },
+  {
+    "skillId": "minimal-change", "version": "1.0.0", "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/fullstack-engineer", "sourceRevision": "builtin-1.0.0",
+    "license": "platform-owned-internal-use", "attribution": "StarMate project maintainers", "reviewStatus": "approved",
+    "files": ["SKILL.md"], "requiredCapabilities": ["read_code", "edit_code"],
+    "requestedTools": ["starmate_read_file", "starmate_edit_file", "starmate_write_file"], "environmentRequirements": ["confirmed-coding-workspace"]
+  },
+  {
+    "skillId": "regression-evidence", "version": "1.0.0", "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/fullstack-engineer", "sourceRevision": "builtin-1.0.0",
+    "license": "platform-owned-internal-use", "attribution": "StarMate project maintainers", "reviewStatus": "approved",
+    "files": ["SKILL.md"], "requiredCapabilities": ["read_code", "run_tests"],
+    "requestedTools": ["starmate_read_file", "starmate_run_command"], "environmentRequirements": ["platform-verifier"]
+  },
+  {
+    "skillId": "evidence-report", "version": "1.0.0", "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/fullstack-engineer", "sourceRevision": "builtin-1.0.0",
+    "license": "platform-owned-internal-use", "attribution": "StarMate project maintainers", "reviewStatus": "approved",
+    "files": ["SKILL.md"], "requiredCapabilities": ["read_code", "submit_report"],
+    "requestedTools": ["starmate_read_file", "starmate_finish"], "environmentRequirements": ["platform-artifact-verifier"]
+  },
+  {
+    "skillId": "mr-review", "version": "1.0.0", "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/fullstack-engineer", "sourceRevision": "builtin-2.0.0",
+    "license": "platform-owned-internal-use", "attribution": "StarMate project maintainers", "reviewStatus": "approved",
+    "files": ["SKILL.md"], "requiredCapabilities": ["read_code", "submit_report", "comment_mr"],
+    "requestedTools": ["starmate_read_file", "starmate_list_dir", "starmate_search_text", "starmate_mr_read", "starmate_finish"],
+    "environmentRequirements": ["fixed-repository-baseline", "read-only-review"]
+  },
+  {
+    "skillId": "incident-analysis", "version": "1.0.0", "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/fullstack-engineer", "sourceRevision": "builtin-2.0.0",
+    "license": "platform-owned-internal-use", "attribution": "StarMate project maintainers", "reviewStatus": "approved",
+    "files": ["SKILL.md"], "requiredCapabilities": ["read_code", "observe_systems", "submit_report"],
+    "requestedTools": ["starmate_read_file", "starmate_list_dir", "starmate_search_text", "starmate_observe_open", "starmate_observe_act", "starmate_observe_capture", "starmate_changes_recent", "starmate_finish"],
+    "environmentRequirements": ["registered-monitoring-system", "read-only-account"]
+  },
+  {
+    "skillId": "nonprod-release", "version": "1.0.0", "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/fullstack-engineer", "sourceRevision": "builtin-2.0.0",
+    "license": "platform-owned-internal-use", "attribution": "StarMate project maintainers", "reviewStatus": "approved",
+    "files": ["SKILL.md"], "requiredCapabilities": ["read_code", "trigger_pipeline"],
+    "requestedTools": ["starmate_read_file", "starmate_pipeline_status", "starmate_changes_recent", "starmate_release_request", "starmate_finish"],
+    "environmentRequirements": ["nonprod-release-targets", "pipeline-observation"]
+  }
+]

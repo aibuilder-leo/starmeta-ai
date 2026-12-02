@@ -1,0 +1,40 @@
+{
+  "name": "starmeta-ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
+    "dev:server": "pnpm --filter @starmeta-ai/rd-server dev",
+    "dev:web": "pnpm --filter @starmeta-ai/web dev",
+    "start": "node --env-file-if-exists=.env --import tsx apps/rd-server/src/main.ts",
+    "build": "pnpm --filter @starmeta-ai/web build",
+    "lint": "eslint .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:e2e": "pnpm --filter @starmeta-ai/rd-server e2e:fake",
+    "test:ui": "pnpm --filter @starmeta-ai/web test:ui",
+    "test:bff": "pnpm --filter @starmeta-ai/web exec tsx e2e/rd-bff-integration.ts",
+    "test:real": "node --env-file=.local/deploy/model.env --import tsx apps/web/e2e/rd-real-closed-loop.ts",
+    "check:redlines": "vitest run --config vitest.redlines.config.ts",
+    "check:public-source": "node scripts/check-public-source.mjs",
+    "test:public-source": "node --test scripts/check-public-source.test.mjs",
+    "eval:smoke": "tsx apps/rd-server/scripts/eval-model.ts --smoke",
+    "eval:replay": "node --env-file=.local/deploy/model.env --import tsx apps/rd-server/scripts/eval-model.ts --runs 3",
+    "probe:providers": "tsx apps/rd-server/scripts/provider-probe/index.ts --provider=all --synthetic"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.5",
+    "eslint": "^10.12.0",
+    "globals": "^17.13.0",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.71.2",
+    "vitest": "^5.0.5"
+  }
+}

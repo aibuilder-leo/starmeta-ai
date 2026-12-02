@@ -1,0 +1,273 @@
+import { expect, test, type Route } from '@playwright/test';
+import { build } from 'vite';
+import { baseSha, installRoutes, sessionView } from './fixtures/v3';
+
+const deepLink = '/#/v3/w/tsk_1?delivery=1&source=wps';
+const loginPath = '/rd-api/api/auth/login';
+const workStreamPath = '/rd-api/api/sessions/tsk_1/stream';
+const browserSession = 'rd_test_session=mock-same-origin';
+const unauthenticated = { status: 401, json: { error: { code: 'auth_required', message: '请先登录' } } };
+
+const streamEnded = (route: Route) => route.fulfill({ status: 204 });
+
+test('a 401 preserves the full delivery link and signing in requires an explicit click', async ({ page, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  const target = new URL(deepLink, baseURL).href;
+  const receivedAuth: (string | undefined)[] = [];
+  const loginRequests: string[] = [];
+  let authorizedReads = 0;
+
+  await page.clock.install();
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route(`**${workStreamPath}`, streamEnded);
+  await page.route('**/rd-api/api/sessions/tsk_1', async (route) => {
+    const headers = await route.request().allHeaders();
+    receivedAuth.push(headers.authorization);
+    if (!headers.cookie?.includes(browserSession)) return route.fulfill(unauthenticated);
+    authorizedReads++;
+    const base = sessionView();
+    return route.fulfill({ json: sessionView({
+      task: { ...base.task, state: 'done', waitReason: null, deliveryVersion: 2 },
+      session: { ...base.session, gates: [], sandboxes: [] },
+      deliveries: [
+        { version: 1, kind: 'coding', status: 'accepted', baseSha, commitSha: '1'.repeat(40), submittedAt: null, reworkComment: null },
+        { version: 2, kind: 'coding', status: 'accepted', baseSha, commitSha: '2'.repeat(40), submittedAt: null, reworkComment: null },
+      ],
+    }) });
+  });
+  await page.route(`**${loginPath}?*`, (route) => {
+    const original = new URL(route.request().url()).searchParams.get('returnTo');
+    expect(original).toBe(deepLink);
+    loginRequests.push(route.request().url());
+    return route.fulfill({ status: 303, headers: {
+      Location: deepLink, 'Set-Cookie': `${browserSession}; Path=/; HttpOnly; SameSite=Lax`,
+    } });
+  });
+
+  await page.goto(deepLink);
+  const signIn = page.getByRole('link', { name: '使用公司账号登录' });
+  await expect(signIn).toBeVisible();
+  await expect(page).toHaveURL(target);
+  expect(new URL(await signIn.getAttribute('href') ?? '', baseURL).searchParams.get('returnTo')).toBe(deepLink);
+  await page.clock.fastForward(12_000);
+  await expect(page).toHaveURL(target);
+  expect(loginRequests).toHaveLength(0);
+  expect(authorizedReads).toBe(0);
+
+  await signIn.click();
+  const results = page.getByTestId('result');
+  await expect(results.getByRole('heading', { name: '开发成果 v1', exact: true })).toBeVisible();
+  await expect(results.getByRole('heading', { name: '开发成果 v2', exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(target);
+  expect(loginRequests).toHaveLength(1);
+  expect(authorizedReads).toBeGreaterThan(0);
+  expect(receivedAuth.every((header) => header === undefined)).toBe(true);
+  expect(await page.evaluate(() => document.cookie)).not.toContain(browserSession);
+});
+
+test('a session stream 401 stops background requests and keeps the login action on the current page', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  const target = new URL(deepLink, baseURL).href;
+  await context.addCookies([{ name: 'rd_test_session', value: 'mock-same-origin', url: baseURL, httpOnly: true }]);
+  await page.clock.install();
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+
+  let workStreamRequests = 0;
+  const backgroundRequests: string[] = [];
+  let rejectStreams!: () => void;
+  const expired = new Promise<void>((resolve) => { rejectStreams = resolve; });
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith('/rd-api/api/')) backgroundRequests.push(pathname);
+  });
+  await page.route(`**${workStreamPath}`, async (route) => {
+    const headers = await route.request().allHeaders();
+    expect(headers.cookie).toContain(browserSession);
+    expect(headers.authorization).toBeUndefined();
+    expect(headers.accept).toBe('text/event-stream');
+    workStreamRequests++;
+    await expired;
+    return route.fulfill(unauthenticated);
+  });
+
+  try {
+    await page.goto(deepLink);
+    await expect(page.getByRole('heading', { name: '实现健康检查接口', exact: true })).toBeVisible();
+    await expect.poll(() => workStreamRequests).toBeGreaterThan(0);
+  } finally { rejectStreams(); }
+  await expect(page.getByRole('link', { name: '使用公司账号登录' })).toBeVisible();
+  const before = backgroundRequests.slice();
+  await page.clock.fastForward(12_000);
+  await expect(page).toHaveURL(target);
+  await expect(page.getByRole('heading', { name: '登录星伴' })).toBeVisible();
+  expect(backgroundRequests).toEqual(before);
+  expect(backgroundRequests).not.toContain(loginPath);
+});
+
+test('the authenticated V3 preview renders a read-only snapshot with empty results and unknown metrics', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  const preview = { preparedAt: '2026-12-01T10:45:00.000Z', sourceModifiedAt: '2026-12-01T08:30:00.000Z', recentResults: [] };
+  let overviewReads = 0;
+  const writes: string[] = [];
+  await context.addCookies([{ name: 'rd_test_session', value: 'mock-same-origin', url: baseURL, httpOnly: true }]);
+  await page.clock.install();
+  page.on('request', (request) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+  });
+  await page.route('**/rd-api/**', (route) => route.abort('blockedbyclient'));
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', (route) => route.fulfill({ status: 404, json: { error: { code: 'not_found' } } }));
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: {
+    userId: 'preview-user', displayName: '预览用户', csrfToken: 'synthetic-preview-csrf', features: { readOnlyPreview: true },
+  } }));
+  await page.route('**/rd-api/api/metrics*', (route) => route.fulfill({ json: {
+    windowDays: 7, generatedAt: preview.preparedAt, sampleSize: { reviewed: 0, accepted: 0 }, acceptedCount: 0,
+    firstPassRate: null, averageReworkRounds: null, noInterventionRate: null, weeklyWallMs: null,
+    weeklyWallLimitMs: null, modelCostMilli: null,
+  } }));
+  await page.route('**/rd-api/api/overview', async (route) => {
+    if (route.request().method() !== 'GET') return route.fulfill({ status: 403 });
+    const headers = await route.request().allHeaders();
+    if (!headers.cookie?.includes(browserSession)) return route.fulfill(unauthenticated);
+    expect(headers.authorization).toBeUndefined();
+    overviewReads++;
+    return route.fulfill({ json: {
+      preview,
+      sessions: { inbox: [], active: [], recent: [] },
+      pending: { count: 0, items: [] },
+      projects: [{ id: 'prj_preview', name: '预发项目快照' }],
+      employees: [{ id: 'emp_preview', name: '预发员工快照', state: 'ready', skillLabel: '开发' }],
+    } });
+  });
+
+  await page.goto('/#/v3');
+  await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible();
+  await expect(page.getByTestId('simulated-badge')).toHaveText('预发只读预览');
+  const timestamp = page.getByRole('status').filter({ hasText: '源快照文件时间' }).locator('time');
+  await expect(timestamp).toHaveAttribute('datetime', preview.sourceModifiedAt);
+  const navigation = page.getByRole('navigation', { name: '研发工作台' });
+  await expect(navigation.getByRole('link', { name: '预发项目快照' })).toBeVisible();
+  await expect(page.getByTestId('employee-card-emp_preview').getByRole('link', { name: '预发员工快照' })).toBeVisible();
+  await expect(page.getByTestId('desk-inbox-empty')).toHaveText('没有需要你处理的事');
+  await expect(page.getByTestId('desk-recent-empty')).toBeVisible();
+  const metrics = page.getByTestId('desk-metrics');
+  await expect(metrics.getByText('费用未知', { exact: true })).toBeVisible();
+  await expect(metrics.getByText('样本不足', { exact: true })).toHaveCount(2);
+  await expect(metrics.getByText('数据未提供', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('ask-box')).toHaveCount(0);
+  await expect(navigation.getByRole('button', { name: /接入项目|新建员工/ })).toHaveCount(0);
+
+  const readsAtReady = overviewReads;
+  await page.clock.fastForward(6000);
+  await expect.poll(() => overviewReads).toBeGreaterThan(readsAtReady);
+  expect(writes).toEqual([]);
+});
+
+test('recent preview results open the exact published version and never inherit another version’s evidence', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  const preparedAt = '2026-12-01T10:45:00.000Z';
+  const firstCommit = '1'.repeat(40);
+  const secondCommit = '2'.repeat(40);
+  const title = '补齐只读验收记录';
+  const base = sessionView();
+  const published = { publicNumber: base.task.publicNumber, title, projectId: 'prj_preview', kind: 'coding', submittedAt: preparedAt };
+  const requests: string[] = [];
+  await context.addCookies([{ name: 'rd_test_session', value: 'mock-same-origin', url: baseURL, httpOnly: true }]);
+  await page.clock.install();
+  page.on('request', (request) => requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
+  await page.route('**/rd-api/**', (route) => route.abort('blockedbyclient'));
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/sessions/*/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: {
+    userId: 'preview-user', displayName: '预览用户', csrfToken: 'synthetic-preview-csrf', features: { readOnlyPreview: true },
+  } }));
+  await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+    preview: { preparedAt, sourceModifiedAt: preparedAt, recentResults: [
+      { ...published, version: 2, status: 'submitted' }, { ...published, version: 1, status: 'rejected' },
+    ] },
+    sessions: { inbox: [], active: [], recent: [{ ...base.task, title: '无交付的失败工作项' }] },
+    pending: { count: 0, items: [] }, projects: [{ id: 'prj_preview', name: '预发项目快照' }], employees: [],
+  } }));
+  await page.route('**/rd-api/api/metrics*', (route) => route.fulfill({ json: {
+    windowDays: 7, generatedAt: preparedAt, sampleSize: { reviewed: 1, accepted: 0 }, acceptedCount: 0,
+    firstPassRate: null, averageReworkRounds: null, noInterventionRate: null, weeklyWallMs: null,
+    weeklyWallLimitMs: null, modelCostMilli: 12,
+  } }));
+  await page.route(`**/rd-api/api/sessions/${base.task.publicNumber}`, (route) => route.fulfill({ json: sessionView({
+    task: { ...base.task, title, state: 'review', waitReason: null, deliveryVersion: 2 },
+    session: { ...base.session, gates: [], sandboxes: [] },
+    p1Features: { readOnlyPreview: true, deliveryComments: false, falsePass: false, observations: false },
+    evidence: { passed: true, checks: [{ text: '最新工作项证据不能充当旧版证据', result: 'pass' }] },
+    deliveries: [
+      { version: 2, kind: 'coding', status: 'submitted', baseSha, submittedAt: null, reworkComment: null,
+        previewVerification: { status: 'unverified', commitSha: secondCommit, checks: [] } },
+      { version: 1, kind: 'coding', status: 'rejected', baseSha, submittedAt: preparedAt, reworkComment: '需要补充验收说明',
+        codingArtifacts: {
+          baseSha, commitSha: firstCommit, status: 'available', filesTruncated: false,
+          files: [{ path: 'src/health.ts', additions: 1, deletions: 1, binary: false }],
+          totals: { files: 1, additions: 1, deletions: 1, binaryFiles: 0 },
+          patch: { status: 'available', truncated: false, redacted: false, text: [
+            'diff --git a/src/health.ts b/src/health.ts', '--- a/src/health.ts', '+++ b/src/health.ts',
+            '@@ -1 +1 @@', '-return false;', '+return true;',
+          ].join('\n') },
+        },
+        previewVerification: { status: 'passed', commitSha: firstCommit, checks: [{ text: '第一版检查记录', result: 'pass' }] } },
+    ],
+  }) }));
+
+  await page.goto('/#/v3/desk');
+  await expect(page.getByTestId('desk-metrics').getByText('12 毫', { exact: true })).toBeVisible();
+  await expect(page.getByText('无交付的失败工作项', { exact: true })).toHaveCount(0);
+  const deskLink = page.locator(`a[href="#/v3/w/${base.task.publicNumber}?delivery=1"]`);
+  await expect(deskLink).toContainText(title);
+  await deskLink.click();
+  const result = page.getByTestId('result');
+  await expect(result.getByRole('heading', { name: '开发成果 v1', exact: true })).toBeVisible();
+  await expect(result.getByText('第一版检查记录', { exact: true })).toBeVisible();
+  await expect(result.getByText('最新工作项证据不能充当旧版证据', { exact: true })).toHaveCount(0);
+  await expect(result.getByRole('heading', { name: '开发成果 v2', exact: true })).toHaveCount(0);
+  await result.getByText('展开文本差异', { exact: true }).click();
+  await expect(result.getByLabel('版本差异').getByText('+return true;', { exact: true })).toBeVisible();
+  await expect(result.getByRole('button', { name: /批注/ })).toHaveCount(0);
+  await result.getByRole('link', { name: 'v2', exact: true }).click();
+  await expect(result.getByRole('heading', { name: '开发成果 v2', exact: true })).toBeVisible();
+  await expect(result.getByText(/未验证/)).toBeVisible();
+  await expect(result.getByText('第一版检查记录', { exact: true })).toHaveCount(0);
+  expect(requests.filter((request) => !request.startsWith('GET ') || /\/deliveries\/(compare|\d+\/comments)\b|\/sandboxes\//.test(request))).toEqual([]);
+});
+
+async function productionAssets(mode: 'oidc' | 'local', sentinel: string) {
+  const priorMode = process.env.VITE_RD_AUTH_MODE;
+  const priorToken = process.env.VITE_STARMATE_DEV_SESSION;
+  process.env.VITE_RD_AUTH_MODE = mode;
+  process.env.VITE_STARMATE_DEV_SESSION = sentinel;
+  try {
+    const built = await build({ mode: 'production', logLevel: 'silent', build: { write: false } });
+    const bundles = Array.isArray(built) ? built : [built];
+    return bundles.flatMap((bundle) => {
+      if (!('output' in bundle)) throw new Error('Expected a production build with emitted assets');
+      return bundle.output.map((item) => ({
+        name: item.fileName,
+        text: item.type === 'chunk' ? item.code : Buffer.from(item.source).toString('utf8'),
+      }));
+    });
+  } finally {
+    if (priorMode === undefined) delete process.env.VITE_RD_AUTH_MODE;
+    else process.env.VITE_RD_AUTH_MODE = priorMode;
+    if (priorToken === undefined) delete process.env.VITE_STARMATE_DEV_SESSION;
+    else process.env.VITE_STARMATE_DEV_SESSION = priorToken;
+  }
+}
+
+test('the production OIDC HTML and all emitted assets exclude the local session token', async () => {
+  const sentinel = `starmeta-test-only-local-session-${crypto.randomUUID()}`;
+  const local = await productionAssets('local', sentinel);
+  expect(local.some(({ name, text }) => name.endsWith('.js') && text.includes(sentinel))).toBe(true);
+  const oidc = await productionAssets('oidc', sentinel);
+  expect(oidc.some(({ name }) => name === 'index.html')).toBe(true);
+  expect(oidc.some(({ name }) => name.endsWith('.js'))).toBe(true);
+  expect(oidc.filter(({ text }) => text.includes(sentinel) || text.includes('dev-session')).map(({ name }) => name)).toEqual([]);
+});

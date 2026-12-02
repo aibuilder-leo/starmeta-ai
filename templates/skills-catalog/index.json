@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "keyId": "dev-catalog-1",
+  "packages": [
+    {
+      "manifest": {
+        "skillId": "bug-fix",
+        "version": "1.0.0",
+        "entrypoint": "SKILL.md",
+        "source": "platform-catalog",
+        "sourceRevision": "1.0.0",
+        "license": "platform-owned-internal-use",
+        "attribution": "StarMate project maintainers",
+        "reviewStatus": "approved",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileHashes": {
+          "SKILL.md": "sha256:75cc8994388db76155f7ac328c7c19d876110c8c01f0b51ee8143d1ea7f2604b"
+        },
+        "contentHash": "sha256:ec0cdf9bf4eac7ad339fdf006aeed9ae68490248ac4ff11606d7bc3f30c71e7e",
+        "requiredCapabilities": [
+          "read_code",
+          "edit_code"
+        ],
+        "requestedTools": [],
+        "environmentRequirements": []
+      },
+      "category": "bug_fix",
+      "summary": "复现并修复缺陷",
+      "publishedAt": "2026-11-09T13:59:57.619Z",
+      "signature": {
+        "keyId": "dev-catalog-1",
+        "algorithm": "ed25519",
+        "value": "hGXdorAhmPXzZ22/g/SETxW+kcIMNui56um3oF7v+giREcjIpOKe7tWSkN9J9dZ4rgi12/+v95I+xcM9unSdDA=="
+      }
+    },
+    {
+      "manifest": {
+        "skillId": "add-tests",
+        "version": "1.0.0",
+        "entrypoint": "SKILL.md",
+        "source": "platform-catalog",
+        "sourceRevision": "1.0.0",
+        "license": "platform-owned-internal-use",
+        "attribution": "StarMate project maintainers",
+        "reviewStatus": "approved",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileHashes": {
+          "SKILL.md": "sha256:62086d3970954408a9031ee0445e14c89f22c9e603b3882a1451017ee5261f37"
+        },
+        "contentHash": "sha256:50f1b54abcef80e07bdb3a0e4451de2fff572d6a3fcf18feb2b80ebe51078790",
+        "requiredCapabilities": [
+          "read_code",
+          "edit_code"
+        ],
+        "requestedTools": [],
+        "environmentRequirements": []
+      },
+      "category": "tests",
+      "summary": "添加有针对性的回归测试",
+      "publishedAt": "2026-11-09T13:59:57.621Z",
+      "signature": {
+        "keyId": "dev-catalog-1",
+        "algorithm": "ed25519",
+        "value": "NH+RFL4XN1nXp5OkbM4uTE8H9bS+dlckxGLDYyyXnEomdpShfDUzuvVrc0GR3MQklhoCLT6e1Z8F2BKx7e8oBw=="
+      }
+    },
+    {
+      "manifest": {
+        "skillId": "dependency-upgrade",
+        "version": "1.0.0",
+        "entrypoint": "SKILL.md",
+        "source": "platform-catalog",
+        "sourceRevision": "1.0.0",
+        "license": "platform-owned-internal-use",
+        "attribution": "StarMate project maintainers",
+        "reviewStatus": "approved",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileHashes": {
+          "SKILL.md": "sha256:3419c70574c9361d8991f6da907c7bafc98bea4d6dc5e7458fddde0a4094d9a5"
+        },
+        "contentHash": "sha256:19b6be98fa656793c916ddebd6462d6a441b46110dc0b62696850e2772f0e13b",
+        "requiredCapabilities": [
+          "read_code",
+          "edit_code"
+        ],
+        "requestedTools": [],
+        "environmentRequirements": []
+      },
+      "category": "dependency_upgrade",
+      "summary": "受控升级依赖",
+      "publishedAt": "2026-11-09T13:59:57.622Z",
+      "signature": {
+        "keyId": "dev-catalog-1",
+        "algorithm": "ed25519",
+        "value": "jGe1caMnaIlWtUZgyHWUVa5fn94X4q7B2jpW2Cex3VQO4OS5k9Ece5PxQYvRsPSozUAMI0nj+uxAhBJq7jf8Dw=="
+      }
+    },
+    {
+      "manifest": {
+        "skillId": "code-review",
+        "version": "1.0.0",
+        "entrypoint": "SKILL.md",
+        "source": "platform-catalog",
+        "sourceRevision": "1.0.0",
+        "license": "platform-owned-internal-use",
+        "attribution": "StarMate project maintainers",
+        "reviewStatus": "approved",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileHashes": {
+          "SKILL.md": "sha256:9db802cf66dd0359a01a99bdc3016b1652913b532d9b51d90ab22b08c048557e"
+        },
+        "contentHash": "sha256:74e4868fe1e97d628a0fd6f8a466b90d29eea901a622b8aef1503c83f6aeaab4",
+        "requiredCapabilities": [
+          "read_code",
+          "submit_report"
+        ],
+        "requestedTools": [],
+        "environmentRequirements": []
+      },
+      "category": "code_review",
+      "summary": "基于证据的只读评审",
+      "publishedAt": "2026-11-09T13:59:57.622Z",
+      "signature": {
+        "keyId": "dev-catalog-1",
+        "algorithm": "ed25519",
+        "value": "Mh4AHAupAU2Gny4GJVAKwpWGywjCIELXC4uhRznELqAazjIEYkH3Xa2E+ZE64g5du3E0F+8Nn0sMUXhDitb+CQ=="
+      }
+    },
+    {
+      "manifest": {
+        "skillId": "ci-triage",
+        "version": "1.0.0",
+        "entrypoint": "SKILL.md",
+        "source": "platform-catalog",
+        "sourceRevision": "1.0.0",
+        "license": "platform-owned-internal-use",
+        "attribution": "StarMate project maintainers",
+        "reviewStatus": "approved",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileHashes": {
+          "SKILL.md": "sha256:e4a40cac5f0cbc619c9c77cc37dd543804ece66a1247ce8a3ae9853bea7494d4"
+        },
+        "contentHash": "sha256:ca64a4ac971ba0c3b0bfb66662fdd806c2196cb12fcc1775b15b1e8a20de4fd9",
+        "requiredCapabilities": [
+          "read_code"
+        ],
+        "requestedTools": [],
+        "environmentRequirements": []
+      },
+      "category": "ci_triage",
+      "summary": "分析持续集成失败",
+      "publishedAt": "2026-11-09T13:59:57.622Z",
+      "signature": {
+        "keyId": "dev-catalog-1",
+        "algorithm": "ed25519",
+        "value": "4qwzFm6B/PPaHu7U+CnyDi9JaV9HuZZYqGQwWOy6i96nuCBOYpEzL3ynRu3m+oc4gXUZ7u5+x32eNSXjxTUWBg=="
+      }
+    }
+  ]
+}

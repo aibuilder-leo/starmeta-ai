@@ -1,0 +1,211 @@
+import { z } from 'zod';
+import { AcceptanceCheck, ProjectCommand } from './evidence';
+import { AgentCapability } from './configuration';
+import type { WorkKind } from './workitem';
+
+export const TaskKind = z.enum(['coding', 'review']);
+export type TaskKind = z.infer<typeof TaskKind>;
+
+export const DeliveryKind = z.enum(['diff', 'push', 'merge_request', 'report', 'analysis_report', 'release_record', 'proposal']);
+export type DeliveryKind = z.infer<typeof DeliveryKind>;
+
+export function isDeliveryAllowed(taskKind: TaskKind, delivery: DeliveryKind): boolean {
+  return taskKind === 'review' ? delivery === 'report' : delivery !== 'report';
+}
+
+/** v3 按工作项类型判断成果形态；v1/v2 仍用 `isDeliveryAllowed`。 */
+export function isDeliveryAllowedFor(workKind: WorkKind, delivery: DeliveryKind): boolean {
+  switch (workKind) {
+    case 'code':
+      return delivery === 'diff' || delivery === 'push' || delivery === 'merge_request';
+    case 'review':
+      return delivery === 'report';
+    case 'analysis':
+      return delivery === 'analysis_report';
+    case 'release':
+      return delivery === 'release_record';
+    case 'proposal':
+      return delivery === 'proposal';
+  }
+}
+
+export const CreateEmployeeBody = z.object({
+  requestId: z.string().min(1),
+  name: z.string().min(1).max(40),
+  templateId: z.string().min(1),
+  templateVersion: z.string().min(1).optional(),
+  scopeText: z.string().max(200).optional(),
+  projectId: z.string().min(1),
+  environmentId: z.string().min(1),
+}).strict();
+
+export const EmployeeStateBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  state: z.enum(['paused', 'disabled', 'ready']),
+}).strict();
+
+export const UpdateEmployeeConfigurationBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  name: z.string().min(1).max(40).optional(),
+  scopeText: z.string().max(200).optional(),
+  templateVersion: z.string().min(1).max(100).optional(),
+}).strict();
+
+export const UpdateEnvironmentBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  dependencyPolicy: z.enum(['none', 'approved_commands']).optional(),
+  capabilities: z.array(AgentCapability).optional(),
+  protectedPaths: z.array(z.string().min(1)).optional(),
+}).strict();
+
+export const CreateProjectBody = z.object({
+  requestId: z.string().min(1),
+  name: z.string().min(1).max(80),
+  repoPath: z.string().min(1).max(2000),
+  displayHttpUrl: z.string().min(1).max(2000).optional(),
+  baseBranch: z.string().min(1).max(120).default('main'),
+  commands: z.array(ProjectCommand).max(20).optional(),
+  protectedPaths: z.array(z.string().min(1)).max(40).default(['.git/**']),
+  conventionsRef: z.string().min(1).max(200).default('README.md'),
+  conventionsText: z.string().max(8000).default(''),
+  codeHostKind: z.enum(['fake', 'gitlab', 'github']).optional(),
+  remoteProjectRef: z.string().min(1).max(200).optional(),
+}).strict().superRefine((value, context) => {
+  if (value.commands && new Set(value.commands.map((command) => command.id)).size !== value.commands.length) {
+    context.addIssue({ code: 'custom', path: ['commands'], message: 'Project command IDs must be unique' });
+  }
+});
+export type CreateProjectBody = z.infer<typeof CreateProjectBody>;
+
+/** Pod NetworkPolicy accepts explicit IPv4 addresses/CIDRs with optional TCP ports. */
+export const SandboxEgressEntry = z.string().trim().refine((value) => {
+  const match = /^((?:\d{1,3}\.){3}\d{1,3})(?:\/(\d{1,2}))?(?::(\d{1,5}))?$/.exec(value);
+  if (!match) return false;
+  const [, ip, prefix, port] = match;
+  return ip!.split('.').every((octet) => Number(octet) <= 255 && String(Number(octet)) === octet) &&
+    (prefix === undefined || (Number(prefix) > 0 && Number(prefix) <= 32)) &&
+    (port === undefined || (Number(port) > 0 && Number(port) <= 65535));
+}, 'Expected an explicit IPv4 address or CIDR with an optional TCP port');
+
+export const UpdateProjectBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  name: z.string().min(1).max(80).optional(),
+  baseBranch: z.string().min(1).optional(),
+  commands: z.array(ProjectCommand).optional(),
+  egress: z.array(SandboxEgressEntry).max(20).optional(),
+  protectedPaths: z.array(z.string().min(1)).optional(),
+  conventionsText: z.string().max(8000).optional(),
+  codeHostKind: z.enum(['fake', 'gitlab', 'github']).optional(),
+  remoteProjectRef: z.string().min(1).max(200).nullable().optional(),
+}).strict().superRefine((value, context) => {
+  if (value.commands && new Set(value.commands.map((command) => command.id)).size !== value.commands.length) {
+    context.addIssue({ code: 'custom', path: ['commands'], message: 'Project command IDs must be unique' });
+  }
+});
+
+export function refineTaskSource(value: { sourceTaskId?: string | undefined; sourceDeliveryVersion?: number | undefined; taskKind?: TaskKind | undefined }, context: z.RefinementCtx): void {
+  if (Boolean(value.sourceTaskId) !== (value.sourceDeliveryVersion !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['sourceDeliveryVersion'], message: 'Source task and delivery version must be supplied together' });
+  }
+  if (value.sourceTaskId && value.taskKind !== 'coding') {
+    context.addIssue({ code: 'custom', path: ['taskKind'], message: 'Only a separate coding task can reference a review delivery' });
+  }
+}
+
+export const CreateTaskBody = z.object({
+  taskKind: TaskKind.default('coding'),
+  goal: z.string().min(1).max(4000),
+  employeeId: z.string().min(1),
+  projectId: z.string().min(1),
+  requestId: z.string().min(1),
+  sourceTaskId: z.string().min(1).optional(),
+  sourceDeliveryVersion: z.number().int().positive().optional(),
+}).strict().superRefine(refineTaskSource);
+
+export const AnswersBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  answers: z.array(z.object({
+    questionId: z.string().min(1),
+    optionId: z.string().min(1),
+  }).strict()).min(1).max(3),
+}).strict();
+
+/** v3 FR-5.4：创建后 1 分钟内改正工作项类型；评审需要绑定 MR。 */
+export const ChangeWorkKindBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  workKind: z.enum(['code', 'review', 'analysis']),
+  /** 评审工作项的目标 MR；不传时沿用已冻结的目标。 */
+  mergeRequestIid: z.number().int().positive().optional(),
+}).strict();
+
+export const SavePlanBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  acceptance: z.array(z.string().min(1)).min(1).max(8).optional(),
+  acceptanceChecks: z.array(AcceptanceCheck).max(8).optional(),
+  allowedPaths: z.array(z.string().min(1)).max(20).optional(),
+  delivery: DeliveryKind.optional(),
+}).strict();
+
+export const StartBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  planVersionId: z.string().min(1),
+}).strict();
+
+export const MessageBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  text: z.string().min(1).max(2000),
+  clientHint: z.string().optional(),
+  upgrade: z.boolean().optional(),
+  openRelated: z.boolean().optional(),
+  forceContinue: z.boolean().optional(),
+}).strict();
+
+export const StopBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  intent: z.enum(['pause', 'cancel']),
+}).strict();
+
+export const ResumeBody = z.object({
+  expectedVersion: z.number().int().positive(),
+}).strict();
+
+export const RetryBody = z.object({
+  expectedVersion: z.number().int().positive(),
+}).strict();
+
+export const DecisionBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  decision: z.enum(['accept', 'reject', 'partial']),
+  comment: z.string().max(2000).optional(),
+  commentIds: z.array(z.string().min(1).max(160)).max(100).optional(),
+  recurringMemoryRevisionIds: z.array(z.strictObject({ memoryId: z.string().min(1).max(160), revision: z.number().int().positive() })).max(20).optional(),
+  scopeChange: z.enum(['none', 'expand']).optional(),
+}).strict();
+
+export const KillSwitchBody = z.object({
+  enabled: z.boolean(),
+}).strict();
+
+/** 禁止携带 token。strict 会拒绝未知字段。 */
+export const GitlabConnectionBody = z.object({
+  acknowledge: z.literal(true).optional(),
+}).strict();
+
+export const SINGLE_WORKFLOW = 'starmate-single-v1';
+
+/** 单兵主链。边的方向：后者 dependsOn 前者。无 parallel_with / integrates_into。 */
+export const SINGLE_NODE_TYPES = [
+  'understand',
+  'await_plan_approval',
+  'prepare_workspace',
+  'execute',
+  'verify',
+  'publish',
+  'await_review',
+] as const;
+export type SingleNodeType = (typeof SINGLE_NODE_TYPES)[number];
+export const TREE_NODE_TYPES = [
+  'understand', 'await_plan_approval', 'prepare_workspace', 'await_children',
+  'integrate', 'verify', 'publish', 'await_review',
+] as const;
+export type TreeNodeType = (typeof TREE_NODE_TYPES)[number];

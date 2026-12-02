@@ -1,0 +1,178 @@
+import { rdFetch } from '../rd-transport';
+import { rd, post } from '../studio/api';
+import { openOverviewStream, openSessionStream } from '../v2/stream';
+import type { Connections } from '../studio/types';
+import type { MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
+import type {
+  DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
+  SessionCard, SystemLoginView, TeamView, TriggerView, V3Employee, V3Session,
+} from './types';
+
+export { rd, post, openOverviewStream, openSessionStream };
+export type { Connections };
+
+export const api = {
+  sessions: (view: 'inbox' | 'active' | 'recent') => rd<{ view: string; tasks: SessionCard[] }>(`/api/sessions?view=${view}`),
+  employeeHistory: (employeeId: string, before?: string) => {
+    const query = new URLSearchParams({ view: 'all', employeeId });
+    if (before) query.set('before', before);
+    return rd<SessionListPage<SessionCard>>(`/api/sessions?${query}`);
+  },
+  metrics: (employeeId?: string) => rd<MetricsView & { falsePass?: { workItemCount: number; deliveryVersionCount: number; deliveries: Array<{ taskId: string; deliveryVersion: number }>; truncated: boolean } }>(`/api/metrics${employeeId ? `?${new URLSearchParams({ employeeId })}` : ''}`),
+  session: (id: string) => rd<V3Session>(`/api/sessions/${encodeURIComponent(id)}`),
+  createSession: (body: { requestId: string; goal: string; projectId?: string; employeeId?: string; workKind?: string; target?: unknown; mergeRequestIid?: number; memberEmployeeIds?: string[] }) =>
+    post<{ task: { id: string; publicNumber: string } }>('/api/sessions', body),
+  message: (id: string, body: { expectedVersion: number; text: string }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/messages`, body),
+  stop: (id: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, body),
+  decideGate: (id: string, gateId: string, body: { expectedVersion: number; decision: 'approve' | 'reject'; note?: string }) =>
+    post<unknown>(`/api/sessions/${encodeURIComponent(id)}/gates/${encodeURIComponent(gateId)}/decision`, body),
+  answer: (id: string, body: { expectedVersion: number; answers: Array<{ questionId: string; optionId: string }> }) =>
+    post<unknown>(`/api/sessions/${encodeURIComponent(id)}/answers`, body),
+  derive: (id: string, body: { requestId: string; goal?: string }) => post<{ task: { id: string; publicNumber: string } }>(`/api/sessions/${encodeURIComponent(id)}/derive`, body),
+  sandboxOutput: (id: string, sandboxId: string, after = 0) =>
+    rd<SandboxOutputPage>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/output?after=${after}`),
+  overview: () => rd<Overview>('/api/overview'),
+  observations: (id: string) => rd<{ observations: Array<{ id: string; systemId: string; url: string; capturedAt: string; textDigest: string; textBytes: number; screenshotArtifactId: string | null; text: string }> }>(`/api/sessions/${encodeURIComponent(id)}/observations`),
+  changeWorkKind: (id: string, body: { expectedVersion: number; workKind: 'code' | 'review' | 'analysis'; mergeRequestIid?: number }) =>
+    post<unknown>(`/api/sessions/${encodeURIComponent(id)}/work-kind`, body),
+  decideDelivery: (id: string, version: number, body: { expectedVersion: number; decision: 'accept' | 'reject' | 'partial'; comment?: string; commentIds?: string[];
+    recurringMemoryRevisionIds?: Array<{ memoryId: string; revision: number }> }) =>
+    post<unknown>(`/api/sessions/${encodeURIComponent(id)}/deliveries/${version}/decision`, body),
+  retry: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/retry`, body),
+  sandboxDiff: (id: string, sandboxId: string) =>
+    rd<SandboxDiffView>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/diff`),
+  employees: () => rd<{ employees: V3Employee[] }>('/api/employees'),
+  employee: (id: string) => rd<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}`),
+  employeeTemplates: () => rd<{ templates: Array<{ id: string; name: string; revision: string; skills: string[] }> }>('/api/employee-templates'),
+  createEmployee: (body: Record<string, unknown>) => post<{ employee: V3Employee }>('/api/employees', body),
+  updateEmployeeSkills: (id: string, body: { expectedVersion: number; skills: string[] }) =>
+    post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/skills`, body),
+  setEmployeeState: (id: string, body: { expectedVersion: number; state: 'paused' | 'disabled' | 'ready' }) =>
+    post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/state`, body),
+  retryEmployeeSetup: (id: string) => post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/setup/retry`, {}),
+  connections: (id: string) => rd<{ employeeId: string; credentialsAccepted: boolean; codeHost: Record<string, unknown>; systems: Array<Record<string, unknown>>; cannot: string[] }>(`/api/employees/${encodeURIComponent(id)}/connections`),
+  projects: () => rd<{ projects: Project[] }>('/api/projects'),
+  createProject: (body: {
+    requestId: string; name: string; repoPath: string; displayHttpUrl?: string;
+    baseBranch?: string; conventionsText?: string; codeHostKind?: 'fake' | 'gitlab' | 'github'; remoteProjectRef?: string;
+  }) => post<{ project: Project; projects: Project[] }>('/api/projects', body),
+  /** 项目级“代码会检出到云端沙箱”确认（PRD FR-4.2）；首次确认必须带 acknowledgeUpload。 */
+  updateProjectCloud: (id: string, body: { expectedVersion: number; allowed: boolean; acknowledgeUpload?: true }) =>
+    post<unknown>(`/api/projects/${encodeURIComponent(id)}/cloud`, body),
+  updateProject: (id: string, body: { expectedVersion: number; name?: string; baseBranch?: string; commands?: unknown[]; protectedPaths?: string[]; egress?: string[]; conventionsText?: string }) =>
+    post<{ projects: Project[] }>(`/api/projects/${encodeURIComponent(id)}/config`, body),
+  systems: (projectId: string) => rd<{ systems: ProjectSystemView[] }>(`/api/projects/${encodeURIComponent(projectId)}/systems`),
+  createSystem: (projectId: string, body: Record<string, unknown>) =>
+    post<{ system: ProjectSystemView }>(`/api/projects/${encodeURIComponent(projectId)}/systems`, body),
+  updateSystem: (projectId: string, systemId: string, body: Record<string, unknown>) =>
+    rd<{ system: ProjectSystemView }>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}`, { method: 'PUT', body, idempotencyKey: crypto.randomUUID() }),
+  deleteSystem: (projectId: string, systemId: string) =>
+    rd<unknown>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}`, { method: 'DELETE', idempotencyKey: crypto.randomUUID() }),
+  loginSession: (projectId: string, systemId: string) =>
+    post<{ url: string; expiresAt: string }>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}/login`, {}),
+  loginState: (projectId: string, systemId: string, employeeId: string) =>
+    rd<{ state: SystemLoginView['state']; checkedAt: string | null }>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}/login-state?employeeId=${encodeURIComponent(employeeId)}`),
+  /** 项目发布环境清单（S4 核对卡片）；读取失败即入口未接通，界面不渲染。 */
+  deployTargets: (projectId: string) =>
+    rd<{ targets: DeployTargetView[] }>(`/api/projects/${encodeURIComponent(projectId)}/deploy-targets`),
+  replaceDeployTargets: (projectId: string, body: { expectedVersion: number; targets: Array<{ id: string; name: string; class: 'nonprod'; trigger: { ref: string; variables: Record<string, string> }; watch: { systemIds: string[]; minutes: number }; autoApprove: boolean }> }) =>
+    rd<{ targets: DeployTargetView[] }>(`/api/projects/${encodeURIComponent(projectId)}/deploy-targets`, { method: 'PUT', body, idempotencyKey: crypto.randomUUID() }),
+  /** 非生产发布记录：目标、提交、流水线观察与回看结论。 */
+  release: (id: string) => rd<{ release: ReleaseView }>(`/api/releases/${encodeURIComponent(id)}`),
+  /** 发布结果核对：只读回读远端状态，不重复触发。 */
+  reconcileRelease: (id: string) => post<{ release: ReleaseView; result: string }>(`/api/releases/${encodeURIComponent(id)}/reconcile`, {}),
+  /** 回看：至少一条成功的观察才算正常。 */
+  watchRelease: (id: string, body: { observationIds: string[]; note?: string }) =>
+    post<{ release: ReleaseView; outcome: 'ok' | 'anomaly'; missingSystemIds: string[] }>(`/api/releases/${encodeURIComponent(id)}/watch`, body),
+  triggers: () => rd<{ triggers: TriggerView[] }>('/api/triggers'),
+  createTrigger: (body: Record<string, unknown>) => post<{ trigger: TriggerView }>('/api/triggers', body),
+  updateTrigger: (id: string, body: Record<string, unknown>) => post<{ trigger: TriggerView }>(`/api/triggers/${encodeURIComponent(id)}/config`, body),
+  /** 团队任务板（S5）：成员（含各自沙箱）、共享任务、交接记录与成员闸门。 */
+  team: (id: string) => rd<TeamView>(`/api/sessions/${encodeURIComponent(id)}/team`),
+  setTeam: (id: string, body: { expectedVersion: number; members: Array<{ employeeId: string; duty: string }> }) =>
+    post<TeamView>(`/api/sessions/${encodeURIComponent(id)}/team`, body),
+  /** 团队任务板的领取/完成：带 revision 的乐观并发。 */
+  teamTaskUpdate: (id: string, taskId: string, body: { expectedRevision: number; action: 'claim' | 'complete' }) =>
+    post<unknown>(`/api/sessions/${encodeURIComponent(id)}/team/tasks/${encodeURIComponent(taskId)}/update`, body),
+  /** 值守职责总表（S2）：职责、员工、触发、范围、最近一次、累计与失败次数。 */
+  duties: () => rd<{ duties: DutyView[] }>('/api/duties'),
+  /** 待处理提案（S3）：同一事由未处理期间不重复提案。 */
+  proposals: () => rd<{ proposals: ProposalView[] }>('/api/proposals'),
+  /** 提案决定：同意开工生成独立开发工作项；不做则关闭。 */
+  decideProposal: (id: string, body: { expectedVersion: number; decision: 'accept' | 'reject'; note?: string }) =>
+    post<{ proposal: ProposalView; session: { id: string; publicNumber: string } | null }>(`/api/sessions/${encodeURIComponent(id)}/proposal/decision`, body),
+  /** 职责启停：首次启用会改代码的职责需要确认自主执行。 */
+  setTriggerState: (id: string, body: { expectedVersion: number; event: 'enable' | 'pause' | 'resume' | 'disable'; acknowledgeCodingAutonomy?: true }) =>
+    post<{ trigger: TriggerView }>(`/api/triggers/${encodeURIComponent(id)}/state`, body),
+  pending: () => rd<{ items: Array<{ id: string; taskId: string; publicNumber: string; type: string; title: string; waitMinutes: number }>; count: number }>('/api/pending'),
+  connectionsSettings: () => rd<Connections>('/api/settings/connections'),
+  gatePolicy: () => rd<{ version: string; rules: Array<{ id: string; level: string; params: Record<string, unknown> }> }>('/api/settings/gate-policy'),
+  killSwitch: () => rd<{ enabled: boolean }>('/api/settings/kill-switch/status').catch(() => ({ enabled: false })),
+  setKillSwitch: (enabled: boolean) => post<unknown>('/api/settings/kill-switch', { enabled }),
+  audit: (taskId?: string) => rd<{ items: Array<{ id: number; at: string; action: string; summary: string }> }>(`/api/audit${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`),
+  templates: () => rd<{ templates: Array<{ id: string; name: string; version: string; selectable: boolean }> }>('/api/templates'),
+  employeeMemories: (employeeId: string) =>
+    rd<{ memories: MemoryRecord[] }>(`/api/memories?${new URLSearchParams({ scope: 'employee', scopeRef: employeeId })}`),
+  confirmMemory: (id: string, expectedVersion: number) => post<unknown>(`/api/memories/${encodeURIComponent(id)}/confirm`, { expectedVersion }),
+  forgetMemory: (id: string, expectedVersion: number) => post<unknown>(`/api/memories/${encodeURIComponent(id)}/forget`, { expectedVersion }),
+};
+
+/** 沙箱输出流：从 `after` 续读，只追加新分片（复核 F8）。 */
+export function openSandboxStream(sessionId: string, sandboxId: string, after: number, onChunk: (chunk: SandboxOutputPage['chunks'][number]) => void, signal: AbortSignal): void {
+  void (async () => {
+    let last = after;
+    while (!signal.aborted) {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      try {
+        const response = await rdFetch(`/api/sessions/${encodeURIComponent(sessionId)}/sandboxes/${encodeURIComponent(sandboxId)}/stream?after=${last}`, {
+          headers: { Accept: 'text/event-stream' }, signal,
+        });
+        if (response.status === 401) return;
+        if (!response.ok || !response.body) throw new Error('stream unavailable');
+        reader = response.body.getReader();
+        const decoder = new TextDecoder(); let buffer = '';
+        while (!signal.aborted) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buffer += decoder.decode(chunk.value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/); buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            const data = frame.split(/\r?\n/).find((line) => line.startsWith('data:'));
+            if (!data) continue;
+            try {
+              const parsed = JSON.parse(data.slice(5).trim()) as { type?: string; chunk?: SandboxOutputPage['chunks'][number] };
+              if (parsed.type === 'output' && parsed.chunk && parsed.chunk.seq > last) { last = parsed.chunk.seq; onChunk(parsed.chunk); }
+            } catch { /* 忽略非 JSON 帧 */ }
+          }
+        }
+      } catch { /* 断线重连 */ }
+      finally { await reader?.cancel().catch(() => undefined); reader?.releaseLock(); }
+      if (signal.aborted) return;
+      await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+    }
+  })();
+}
+
+/** 工作台一次读取（各读取独立失败；失败不显示旧数据）。 */
+export async function readOverview(signal: AbortSignal): Promise<Overview> {
+  void signal;
+  const values = await Promise.allSettled([
+    api.sessions('inbox'), api.sessions('active'), api.sessions('recent'),
+    api.employees(), api.projects(), api.connectionsSettings(), api.triggers(),
+  ] as const);
+  const pick = <T>(index: number, read: (value: never) => T): T | null => {
+    const result = values[index];
+    return result && result.status === 'fulfilled' ? read(result.value as never) : null;
+  };
+  return {
+    inbox: pick(0, (value: { tasks: SessionCard[] }) => value.tasks),
+    active: pick(1, (value: { tasks: SessionCard[] }) => value.tasks),
+    recent: pick(2, (value: { tasks: SessionCard[] }) => value.tasks),
+    employees: pick(3, (value: { employees: V3Employee[] }) => value.employees),
+    employeesFailed: values[3]?.status === 'rejected',
+    projects: pick(4, (value: { projects: Project[] }) => value.projects),
+    connections: pick(5, (value: Connections) => value),
+    triggers: pick(6, (value: { triggers: TriggerView[] }) => value.triggers),
+    errors: values.filter((result) => result.status === 'rejected').map((result) => (result as PromiseRejectedResult).reason instanceof Error ? (result as PromiseRejectedResult).reason.message : '读取失败'),
+  };
+}

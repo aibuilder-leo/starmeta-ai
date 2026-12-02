@@ -1,0 +1,367 @@
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
+import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
+import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
+import type { P1DeliveryComments } from './delivery-comments';
+import type { P1FalsePass } from './false-pass';
+import { p1GrowthReadRoutes, p1GrowthWriteRoutes, registerP1GrowthRoutes, type P1GrowthHttpOptions } from './growth-http';
+import { p1IntegrationReadRoutes, p1IntegrationWriteRoutes, registerP1IntegrationRoutes, type P1IntegrationsHttpOptions } from './integrations-http';
+import type { P1WorkbenchObservations } from './workbench-observations';
+import type { ControlPlane } from '../control-plane';
+import type { P1StartRequests } from './start-requests';
+import type { P1GateDecisions } from './gate-decisions';
+import type { P1PreviewWorkbench } from './preview-workbench';
+import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess } from './project-access';
+
+const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
+  skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
+
+export interface P1EmployeeRoleDirectory {
+  list(caller: CallerContext, projectIds: readonly string[]): Promise<unknown>;
+  hire(caller: CallerContext, body: CreateEmployeeV3Body, template: z.infer<typeof employeeTemplate>, idempotencyKey: string): Promise<{ status: number; body: unknown }>;
+}
+
+export interface P1HttpOptions {
+  auth: AuthService;
+  redirectUri: URL;
+  access: SqliteProjectAccess;
+  memberships: ProjectMemberships;
+  decisions: P1DeliveryDecisions;
+  comments?: P1DeliveryComments;
+  falsePass?: P1FalsePass;
+  observations?: P1WorkbenchObservations;
+  growth?: P1GrowthHttpOptions;
+  integrations?: P1IntegrationsHttpOptions;
+  start?: P1StartRequests;
+  gates?: P1GateDecisions;
+  employeeRoles?: P1EmployeeRoleDirectory;
+  preview?: { preparedAt: string; sourceModifiedAt: string; workbench: P1PreviewWorkbench };
+}
+
+const previewReadRoutes = new Set([
+  '/api/auth/me', '/api/overview', '/api/projects', '/api/employees', '/api/employees/:id',
+  '/api/tasks', '/api/tasks/:id', '/api/sessions', '/api/sessions/:id', '/api/metrics',
+]);
+
+const protectedReadRoutes = new Set([
+  '/api/auth/me',
+  '/api/audit',
+  '/api/overview',
+  '/api/projects',
+  '/api/employees',
+  '/api/employees/:id',
+  '/api/employee-templates',
+  ...p1GrowthReadRoutes,
+  ...p1IntegrationReadRoutes,
+  '/api/tasks',
+  '/api/sessions',
+  '/api/sessions/stream',
+  '/api/projects/:id/members',
+  '/api/sessions/:id',
+  '/api/tasks/:id',
+  '/api/sessions/:id/stream',
+  '/api/tasks/:id/stream',
+  '/api/sessions/:id/deliveries/compare',
+  '/api/sessions/:id/deliveries/:deliveryVersion/comments',
+  '/api/sessions/:id/deliveries/:deliveryVersion/false-pass',
+  '/api/metrics',
+  '/api/sessions/:id/observations',
+  '/api/sessions/:id/observations/:observationId/screenshot',
+]);
+
+const taskReadRoutes = new Set([
+  '/api/sessions/:id',
+  '/api/tasks/:id',
+  '/api/sessions/:id/stream',
+  '/api/tasks/:id/stream',
+]);
+
+const protectedWriteRoutes = new Set([
+  'POST /api/auth/logout',
+  ...p1GrowthWriteRoutes,
+  ...p1IntegrationWriteRoutes,
+  'POST /api/employees',
+  'POST /api/sessions',
+  'POST /api/tasks',
+  'POST /api/sessions/:id/gates/:gateId/decision',
+  'PUT /api/projects/:id/members/:userId',
+  'DELETE /api/projects/:id/members/:userId',
+  'PUT /api/sessions/:id/responsible-user',
+  'POST /api/sessions/:id/deliveries/:deliveryVersion/decision',
+  'POST /api/tasks/:id/deliveries/:deliveryVersion/decision',
+  'POST /api/sessions/:id/deliveries/:deliveryVersion/comments',
+  'PUT /api/sessions/:id/deliveries/:deliveryVersion/false-pass',
+  'DELETE /api/sessions/:id/deliveries/:deliveryVersion/false-pass',
+]);
+
+const loginQuery = z.object({ returnTo: z.string().max(2048).optional() }).strict();
+const expectedVersion = z.number().int().nonnegative();
+const userId = z.string().min(1).max(160);
+const memberPut = z.object({ role: ProjectRole, expectedVersion }).strict();
+const memberDelete = z.object({ expectedVersion, transferToUserId: userId.optional() }).strict();
+const requestKey = (req: FastifyRequest) => z.string().min(1).max(180).regex(/^\S+$/).parse(req.headers['idempotency-key']);
+const deliveryVersion = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().positive());
+const compareQuery = z.object({ from: deliveryVersion, to: deliveryVersion }).strict();
+const commentBody = z.object({ anchor: CandidateAnchor, text: z.string().trim().min(1).max(2000) }).strict();
+const falsePassReason = z.string().trim().min(1).max(2000);
+const falsePassMark = z.object({ expectedVersion, reason: falsePassReason, evidence: falsePassReason }).strict();
+const falsePassRevoke = z.object({ expectedVersion, reason: falsePassReason }).strict();
+const deliveryRef = (req: FastifyRequest) => {
+  const params = req.params as { id: string; deliveryVersion: string };
+  return { taskId: params.id, deliveryVersion: deliveryVersion.parse(params.deliveryVersion) };
+};
+const assignment = z.object({ userId, expectedVersion: expectedVersion.positive() }).strict();
+
+type Identity = { caller: CallerContext; session: AuthSession };
+
+export function sendP1Error(error: unknown, reply: FastifyReply): boolean {
+  if (error instanceof AuthError) {
+    if (error.clearTransactionCookie) reply.header('Set-Cookie', clearAuthCookie(AUTH_LOGIN_COOKIE));
+    if (error.code === 'auth_required') reply.header('Link', '</rd-api/api/auth/login>; rel="login"');
+    const statuses = { auth_required: 401, auth_unavailable: 503, forbidden: 403, validation: 400 };
+    reply.header('Cache-Control', 'no-store').code(statuses[error.code]).send({ error: { code: error.code, message: error.message } });
+    return true;
+  }
+  if (error instanceof ProjectAccessError) {
+    const statuses = { not_found: 404, forbidden: 403, version_conflict: 409, idempotency_conflict: 409, validation: 422 };
+    reply.code(statuses[error.code]).send({ error: {
+      code: error.code, message: error.message,
+      ...(error.currentVersion === undefined ? {} : { details: { currentVersion: error.currentVersion } }),
+    } });
+    return true;
+  }
+  return false;
+}
+
+export class P1Http {
+  private readonly identities = new WeakMap<FastifyRequest, Identity>();
+
+  constructor(private readonly options: P1HttpOptions) {}
+
+  private identity(req: FastifyRequest): Identity {
+    const known = this.identities.get(req);
+    if (!known) throw new AuthError('auth_required');
+    return known;
+  }
+
+  private authorizeTask(caller: CallerContext, ref: string): string {
+    const task = this.options.access.task(ref);
+    this.options.access.require(caller, 'read', { projectId: task.project_id, kind: 'task', taskId: task.id });
+    this.options.access.assertTaskRelationships(task.id, task.project_id);
+    return task.id;
+  }
+
+  authorize(req: FastifyRequest): void {
+    const route = req.routeOptions.url;
+    if (req.method === 'GET' && (route === '/api/auth/login' || route === '/api/auth/callback')) return;
+    const token = readAuthCookie(req.headers.cookie, AUTH_SESSION_COOKIE);
+    const session = this.options.auth.authenticate(token);
+    if (!session) throw new AuthError('auth_required');
+    const caller: CallerContext = { kind: 'user', subjectId: session.userId, issuer: session.issuer, traceId: randomUUID() };
+    this.identities.set(req, { caller, session });
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const readable = this.options.preview ? previewReadRoutes : protectedReadRoutes;
+      if (!route || !readable.has(route)) throw new ProjectAccessError('not_found');
+      if (taskReadRoutes.has(route)) this.authorizeTask(caller, (req.params as { id: string }).id);
+    } else {
+      this.options.auth.requireCsrf(session, req.headers['x-csrf-token'] as string | undefined, req.headers.origin);
+      if (this.options.preview && !(req.method === 'POST' && route === '/api/auth/logout')) throw new ProjectAccessError('forbidden');
+      if (!protectedWriteRoutes.has(req.method + ' ' + route)) throw new ProjectAccessError('not_found');
+    }
+  }
+
+  features() {
+    return { deliveryComments: Boolean(this.options.comments), falsePass: Boolean(this.options.falsePass), observations: Boolean(this.options.observations),
+      growth: Boolean(this.options.growth), projectMembers: !this.options.preview, projectIntegrations: Boolean(this.options.integrations),
+      employeeRoles: Boolean(this.options.employeeRoles), ...(this.options.preview ? { readOnlyPreview: true } : {}) };
+  }
+
+  decision(req: FastifyRequest): P1DecisionContext {
+    return { caller: this.identity(req).caller, decisions: this.options.decisions,
+      ...(this.options.growth ? { growth: this.options.growth.growth } : {}) };
+  }
+
+  start(req: FastifyRequest, body: CreateSessionBody) {
+    if (!this.options.start) throw new ProjectAccessError('not_found');
+    if (!body.projectId || body.requestId.length > 180) throw new ProjectAccessError('validation');
+    const { caller, session } = this.identity(req);
+    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    return this.options.start.start(caller, { ...body, projectId: body.projectId }, requestKey(req));
+  }
+
+  decideGate(req: FastifyRequest, taskId: string, gateId: string, body: GateDecisionBody) {
+    if (!this.options.gates) throw new ProjectAccessError('not_found');
+    const { caller, session } = this.identity(req);
+    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    return this.options.gates.decide(caller, taskId, gateId, body, requestKey(req));
+  }
+
+  sessionView(req: FastifyRequest, ref: string, value: ReturnType<ControlPlane['getSession']>) {
+    const taskId = this.authorizeTask(this.identity(req).caller, ref);
+    const growth = this.options.growth?.growth;
+    const verification = this.options.preview?.workbench.verificationForTask(taskId);
+    const deliveries = verification ? value.deliveries.map((delivery) => {
+      const version = verification.get(delivery.version);
+      return version?.kind === delivery.kind && version.reportHash === delivery.reportHash
+        ? { ...delivery, previewVerification: version.verification } : delivery;
+    }) : value.deliveries;
+    return { ...value, deliveries, p1Features: this.features(), deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+      ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
+    } };
+  }
+
+  streamActive(req: FastifyRequest, ref: string): boolean {
+    const known = this.identities.get(req);
+    if (!known || !this.options.auth.sessionActive(known.session)) return false;
+    try { this.authorizeTask(known.caller, ref); return true; } catch { return false; }
+  }
+
+  projectScope(req: FastifyRequest): readonly string[] {
+    return this.options.access.visibleProjectIds(this.identity(req).caller);
+  }
+
+  async overview(req: FastifyRequest, cp: ControlPlane) {
+    const before = this.streamScope(req);
+    if (!before) throw new AuthError('auth_required');
+    const value = await cp.overview(before);
+    const after = this.streamScope(req);
+    if (!after) throw new AuthError('auth_required');
+    if (JSON.stringify(before) !== JSON.stringify(after)) throw new ProjectAccessError('forbidden');
+    const preview = this.options.preview;
+    return preview ? { ...value, preview: {
+      preparedAt: preview.preparedAt,
+      sourceModifiedAt: preview.sourceModifiedAt,
+      recentResults: preview.workbench.recentResults(after),
+    } } : value;
+  }
+
+  streamScope(req: FastifyRequest): readonly string[] | undefined {
+    const known = this.identities.get(req);
+    if (!known || !this.options.auth.sessionActive(known.session)) return undefined;
+    return this.options.access.visibleProjectIds(known.caller);
+  }
+
+  async hire(req: FastifyRequest) {
+    const roles = this.options.employeeRoles;
+    if (!roles) throw new ProjectAccessError('not_found');
+    const body = CreateEmployeeV3Body.parse(req.body);
+    const { caller, session } = this.identity(req);
+    const verifyProjects = () => {
+      for (const projectId of body.projectIds) this.options.access.require(caller, 'manage_project', { projectId, kind: 'project' });
+    };
+    verifyProjects();
+    const templates = z.array(employeeTemplate).max(100).parse(await roles.list(caller, body.projectIds));
+    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    verifyProjects();
+    const template = templates.find((item) => item.id === (body.templateId ?? 'fullstack-engineer'));
+    if (!template || !body.skills.every((skill) => template.skills.includes(skill))) throw new ProjectAccessError('forbidden');
+    return roles.hire(caller, { ...body, templateId: template.id }, template, requestKey(req));
+  }
+
+  metricsScope(req: FastifyRequest, projectId?: string): { authorizedProjectIds: readonly string[]; includeFalsePass: boolean } {
+    if (!this.options.preview && !this.options.falsePass) throw new ProjectAccessError('not_found');
+    const { caller } = this.identity(req);
+    if (projectId !== undefined) this.options.access.require(caller, 'read', { projectId, kind: 'project' });
+    return { authorizedProjectIds: this.options.access.visibleProjectIds(caller), includeFalsePass: !this.options.preview };
+  }
+
+  audit(req: FastifyRequest, ref?: string) {
+    const { caller } = this.identity(req);
+    const taskId = ref === undefined ? null : this.authorizeTask(caller, ref);
+    return { items: this.options.access.auditForProjects(this.projectScope(req), taskId) };
+  }
+
+  observations(req: FastifyRequest, taskId: string) {
+    if (!this.options.observations) throw new ProjectAccessError('not_found');
+    return this.options.observations.list(this.identity(req).caller, taskId);
+  }
+
+  register(app: FastifyInstance): void {
+    const roles = this.options.employeeRoles;
+    if (roles) app.get('/api/employee-templates', async (req) => {
+      const { caller, session } = this.identity(req);
+      const projects = this.projectScope(req);
+      if (projects.length === 0) return { templates: [] };
+      const templates = z.array(employeeTemplate).max(100).parse(await roles.list(caller, projects));
+      if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+      if (JSON.stringify(projects) !== JSON.stringify(this.projectScope(req))) throw new ProjectAccessError('forbidden');
+      return { templates };
+    });
+    if (this.options.growth) registerP1GrowthRoutes(app, this.options.growth, (req) => this.identity(req).caller);
+    if (this.options.integrations) registerP1IntegrationRoutes(app, this.options.integrations, (req) => {
+      const { caller, session } = this.identity(req);
+      return { caller, sessionActive: () => this.options.auth.sessionActive(session) };
+    });
+    app.get('/api/auth/login', async (req, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
+      const { returnTo } = loginQuery.parse(req.query);
+      const transactionToken = readAuthCookie(req.headers.cookie, AUTH_LOGIN_COOKIE);
+      const result = await this.options.auth.login({ ...(returnTo === undefined ? {} : { returnTo }), ...(transactionToken ? { transactionToken } : {}) });
+      return reply.header('Set-Cookie', result.cookies).header('Location', result.location).code(303).send();
+    });
+    app.get('/api/auth/callback', async (req, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
+      const url = new URL(this.options.redirectUri);
+      const queryStart = req.url.indexOf('?');
+      if (queryStart !== -1) url.search = req.url.slice(queryStart);
+      const transactionToken = readAuthCookie(req.headers.cookie, AUTH_LOGIN_COOKIE);
+      const sessionToken = readAuthCookie(req.headers.cookie, AUTH_SESSION_COOKIE);
+      const result = await this.options.auth.callback({ url, ...(transactionToken ? { transactionToken } : {}), ...(sessionToken ? { sessionToken } : {}) });
+      return reply.header('Set-Cookie', result.cookies).header('Location', result.location).code(303).send();
+    });
+    app.get('/api/auth/me', async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const { userId, displayName, csrfToken } = this.identity(req).session;
+      return { userId, displayName, csrfToken, features: this.features() };
+    });
+    app.post('/api/auth/logout', async (req, reply) => {
+      return reply.header('Cache-Control', 'no-store').header('Set-Cookie', this.options.auth.logout(this.identity(req).session)).code(204).send();
+    });
+    app.get('/api/projects/:id/members', async (req) => {
+      return this.options.memberships.list(this.identity(req).caller, (req.params as { id: string }).id);
+    });
+    app.put('/api/projects/:id/members/:userId', async (req) => {
+      const { id, userId: target } = req.params as { id: string; userId: string };
+      return this.options.memberships.put(this.identity(req).caller, id, target, memberPut.parse(req.body), requestKey(req));
+    });
+    app.delete('/api/projects/:id/members/:userId', async (req) => {
+      const { id, userId: target } = req.params as { id: string; userId: string };
+      const data = memberDelete.parse(req.body);
+      return this.options.memberships.delete(this.identity(req).caller, id, target, {
+        expectedVersion: data.expectedVersion, ...(data.transferToUserId ? { transferToUserId: data.transferToUserId } : {}),
+      }, requestKey(req));
+    });
+    app.put('/api/sessions/:id/responsible-user', async (req) => {
+      return this.options.memberships.assign(this.identity(req).caller, (req.params as { id: string }).id, assignment.parse(req.body), requestKey(req));
+    });
+    const comments = this.options.comments;
+    if (comments) {
+      app.get('/api/sessions/:id/deliveries/compare', async (req) => {
+        const { from, to } = compareQuery.parse(req.query);
+        return comments.compare(this.identity(req).caller, { taskId: (req.params as { id: string }).id, fromVersion: from, toVersion: to });
+      });
+      app.get('/api/sessions/:id/deliveries/:deliveryVersion/comments', async (req) => ({ comments: comments.list(this.identity(req).caller, deliveryRef(req)) }));
+      app.post('/api/sessions/:id/deliveries/:deliveryVersion/comments', async (req) => comments.add(this.identity(req).caller,
+        { ...deliveryRef(req), ...commentBody.parse(req.body) }, requestKey(req)));
+    }
+    const falsePass = this.options.falsePass;
+    if (falsePass) {
+      app.get('/api/sessions/:id/deliveries/:deliveryVersion/false-pass', async (req) => falsePass.history(this.identity(req).caller, deliveryRef(req)));
+      app.put('/api/sessions/:id/deliveries/:deliveryVersion/false-pass', async (req) => falsePass.mark(this.identity(req).caller,
+        { ...deliveryRef(req), ...falsePassMark.parse(req.body) }, requestKey(req)));
+      app.delete('/api/sessions/:id/deliveries/:deliveryVersion/false-pass', async (req) => falsePass.revoke(this.identity(req).caller,
+        { ...deliveryRef(req), ...falsePassRevoke.parse(req.body) }, requestKey(req)));
+    }
+    const observations = this.options.observations;
+    if (observations) app.get('/api/sessions/:id/observations/:observationId/screenshot', async (req, reply) => {
+      const { id, observationId } = req.params as { id: string; observationId: string };
+      reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
+      const { caller, session } = this.identity(req);
+      const result = await observations.readScreenshot(caller, id, observationId, () => this.options.auth.sessionActive(session));
+      if (result.status !== 'available') throw new ProjectAccessError('not_found');
+      return reply.header('Content-Length', result.byteLength).type(result.contentType).send(result.stream);
+    });
+  }
+}

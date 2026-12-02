@@ -1,0 +1,23 @@
+{
+  "skillId": "code-review",
+  "version": "1.0.0",
+  "entrypoint": "SKILL.md",
+  "source": "platform-catalog",
+  "sourceRevision": "1.0.0",
+  "license": "platform-owned-internal-use",
+  "attribution": "StarMate project maintainers",
+  "reviewStatus": "approved",
+  "files": [
+    "SKILL.md"
+  ],
+  "fileHashes": {
+    "SKILL.md": "sha256:9db802cf66dd0359a01a99bdc3016b1652913b532d9b51d90ab22b08c048557e"
+  },
+  "contentHash": "sha256:74e4868fe1e97d628a0fd6f8a466b90d29eea901a622b8aef1503c83f6aeaab4",
+  "requiredCapabilities": [
+    "read_code",
+    "submit_report"
+  ],
+  "requestedTools": [],
+  "environmentRequirements": []
+}

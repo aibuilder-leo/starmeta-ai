@@ -1,0 +1,622 @@
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
+import { z } from 'zod';
+import { computeMetrics } from './metrics';
+import {
+  AnswersBody,
+  MetricsQuery,
+  SessionListQuery,
+  CreateEmployeeBody,
+  CreateEmployeeV2Body,
+  CreateEmployeeV3Body,
+  UpdateEmployeeSkillsBody,
+  CreateSessionBody,
+  CreateTriggerBody,
+  FireTriggerBody,
+  GateDecisionBody,
+  GatePolicy,
+  CreateTaskBody,
+  DecisionBody,
+  GitlabConnectionBody,
+  KillSwitchBody,
+  MessageBody,
+  RdError,
+  ResumeBody,
+  RetryBody,
+  SavePlanBody,
+  ChangeWorkKindBody,
+  StartBody,
+  StopBody,
+  TriggerStateBody,
+  UpdateTriggerBody,
+  EmployeeStateBody,
+  ErrorCodes,
+  UpdateEmployeeConfigurationBody,
+  UpdateEnvironmentBody,
+  CreateProjectBody,
+  UpdateProjectBody,
+  UpdateProjectCloudBody,
+  UpdateProjectKnowledgeBody,
+  SetSessionRunnerBody,
+  SetTeamBody,
+  RecoverSessionBody,
+  CreateMemoryBody,
+  CorrectMemoryBody,
+  ForgetMemoryBody,
+  RestoreMemoryBody,
+  ConfirmMemoryBody,
+  InstallSkillBody,
+  WpsAction,
+  WpsMessage,
+  WpsSettings,
+  ReconcilePublishBody,
+  DeployTarget,
+  ProposalDecisionBody,
+} from '@starmeta-ai/contracts/rd';
+import { statusOf, type ControlPlane } from './control-plane';
+import { secretMatches } from './gitlab-inbound';
+import { verifyGithubSignature } from './github-inbound';
+import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
+
+export function formatSse(events: Array<{ id: number; type: string; payload: unknown }>, snapshot?: unknown): string {
+  let body = '';
+  if (snapshot) body += `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
+  for (const event of events) {
+    body += `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`;
+  }
+  return body;
+}
+
+/** v3 系统登记请求体：URL 的 https 与 monitor/log 只读确认由控制面契约校验。 */
+const ProjectSystemBody = z.object({
+  kind: z.enum(['monitor', 'log', 'pipeline']),
+  name: z.string().min(1).max(60),
+  url: z.string().min(1).max(2000),
+  environment: z.string().max(40),
+  accountLabel: z.string().max(80),
+  howTo: z.string().max(1000),
+  readOnlyConfirmed: z.boolean(),
+}).strict();
+const ProjectSystemUpdateBody = ProjectSystemBody.partial().extend({ expectedVersion: z.number().int().positive() }).strict();
+const VersionBody = z.object({ expectedVersion: z.number().int().positive() }).strict();
+/** 分析报告转开发：目标文本缺省由平台模板生成（结论 + 建议）。 */
+const DeriveSessionBody = z.object({
+  requestId: z.string().min(1),
+  employeeId: z.string().min(1).optional(),
+  goal: z.string().min(1).max(4000).optional(),
+}).strict();
+
+const STATIC_MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+export interface HttpOptions {
+  /** 生产单容器托管构建后的 `apps/web/dist` 静态产物；缺省不托管静态文件。 */
+  staticDir?: string;
+  /** 仅当显式置 true 时才读取受信任反向代理注入的 `x-forwarded-user` 操作人标识。 */
+  trustProxyUser?: boolean;
+  p1?: P1HttpOptions;
+}
+
+export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOptions = {}): FastifyInstance {
+  const p1 = options.p1 ? new P1Http(options.p1) : undefined;
+  const staticRoot = options.staticDir && existsSync(options.staticDir) ? resolve(options.staticDir) : null;
+  const app = Fastify({
+    logger: false,
+    rewriteUrl(req) {
+      const url = req.url ?? '/';
+      return url.startsWith('/rd-api/') ? url.slice('/rd-api'.length) : url;
+    },
+  });
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('X-Starmate-API', '1');
+    if (p1) reply.header('Cache-Control', 'private, no-store');
+    if (!p1) {
+      reply.header('Access-Control-Allow-Origin', req.headers.origin ?? '*');
+      reply.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Forwarded-User');
+      reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+    }
+    if (req.method === 'OPTIONS') return reply.code(204).send();
+    const pathname = (req.url ?? '/').split('?')[0] ?? '/';
+    if (pathname === '/healthz') return;
+    if (staticRoot && req.method === 'GET' && !pathname.startsWith('/api/') && !pathname.startsWith('/hooks/') && !pathname.startsWith('/internal/')) {
+      return;
+    }
+    if (req.method === 'POST' && (req.routeOptions.url === '/hooks/wps' || req.routeOptions.url === '/hooks/wps/action')) {
+      if (p1) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+      if (!process.env.STARMATE_WPS_SIGNING_SECRET || !cp.wpsSettings().enabled) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+      return;
+    }
+    if (req.method === 'POST' && (req.routeOptions.url === '/api/v1/inbound/:triggerId' || req.routeOptions.url === '/hooks/gitlab' ||
+      req.routeOptions.url === '/api/inbound/gitlab' || req.routeOptions.url === '/hooks/github' || req.routeOptions.url === '/api/inbound/github')) {
+      if (p1) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+      return;
+    }
+    if (p1) {
+      p1.authorize(req);
+      return;
+    }
+    const header = req.headers.authorization ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (token !== authToken) {
+      return reply.code(401).send({ error: { code: 'unauthorized_action', message: '需要本地开发会话' } });
+    }
+    if (options.trustProxyUser) {
+      const rawActor = req.headers['x-forwarded-user'] ?? req.headers['x-auth-request-email'];
+      const actor = (Array.isArray(rawActor) ? rawActor[0] : rawActor)?.trim() ?? '';
+      if (/^[A-Za-z0-9._@-]{1,120}$/.test(actor)) reply.header('X-Starmate-Actor', actor);
+    }
+  });
+  app.setErrorHandler((error, _req, reply) => {
+    if (p1 && sendP1Error(error, reply)) return;
+    if (p1 && error instanceof z.ZodError) return reply.code(400).send({ error: { code: 'validation', message: '请求格式无效' } });
+    if (p1 && error instanceof RdError && (error.code === ErrorCodes.forbidden || error.code === ErrorCodes.auth_required)) {
+      return reply.code(error.code === ErrorCodes.auth_required ? 401 : 403).send({ error: { code: error.code, message: error.message } });
+    }
+    // Raw runtime/provider errors can contain private content; return only mapped codes.
+    const mapped = statusOf(error);
+    return reply.code(mapped.status).send(mapped.body);
+  });
+
+  const idem = (header: string | string[] | undefined) => (Array.isArray(header) ? header[0] : header);
+
+  p1?.register(app);
+  app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
+  app.get('/api/templates', async () => cp.listTemplates());
+  app.get('/api/projects', async (req) => cp.listProjects(p1?.projectScope(req)));
+  app.post('/api/projects', async (req, reply) => send(reply, cp.createProject(parse(CreateProjectBody, req.body), idem(req.headers['idempotency-key']))));
+  app.get('/api/environments', async () => cp.listEnvironments());
+  app.post('/api/environments/:id/config', async (req, reply) => send(reply, cp.updateEnvironment((req.params as { id: string }).id, parse(UpdateEnvironmentBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/projects/:id/config', async (req, reply) => send(reply, cp.updateProject((req.params as { id: string }).id, parse(UpdateProjectBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/projects/:id/cloud', async (req, reply) => send(reply, cp.updateProjectCloud((req.params as { id: string }).id, parse(UpdateProjectCloudBody, req.body), idem(req.headers['idempotency-key']))));
+  // v3 系统登记（技术方案第 8 章）：监控 / 日志必须只读确认，URL 必须 https，同项目名称唯一。
+  app.get('/api/projects/:id/systems', async (req) => cp.listProjectSystems((req.params as { id: string }).id));
+  app.post('/api/projects/:id/systems', async (req, reply) => send(reply,
+    cp.createProjectSystem((req.params as { id: string }).id, parse(ProjectSystemBody, req.body), idem(req.headers['idempotency-key']))));
+  app.put('/api/projects/:id/systems/:sid', async (req, reply) => {
+    const { id, sid } = req.params as { id: string; sid: string };
+    return send(reply, cp.updateProjectSystem(id, sid, parse(ProjectSystemUpdateBody, req.body), idem(req.headers['idempotency-key'])));
+  });
+  app.delete('/api/projects/:id/systems/:sid', async (req, reply) => {
+    const { id, sid } = req.params as { id: string; sid: string };
+    return send(reply, cp.deleteProjectSystem(id, sid, parse(VersionBody, req.body), idem(req.headers['idempotency-key'])));
+  });
+  app.post('/api/projects/:id/systems/:sid/login', async (req) => {
+    const { id, sid } = req.params as { id: string; sid: string };
+    return cp.systemLoginSession(id, sid);
+  });
+  app.get('/api/projects/:id/systems/:sid/login-state', async (req) => {
+    const { id, sid } = req.params as { id: string; sid: string };
+    const query = z.object({ employeeId: z.string().min(1) }).strict().parse(req.query);
+    return cp.systemLoginState(id, sid, query.employeeId);
+  });
+  // K1 只读知识库：项目绑定（不接收凭证，凭证只在服务端环境变量）。
+  app.post('/api/projects/:id/knowledge', async (req, reply) => send(reply, cp.updateProjectKnowledge((req.params as { id: string }).id,
+    parse(UpdateProjectKnowledgeBody, req.body), idem(req.headers['idempotency-key']))));
+  app.get('/api/runners', async () => cp.listRunners());
+  app.get('/api/memories', async (req) => cp.listMemories(z.object({ scope: z.string().optional(), scopeRef: z.string().optional(),
+    state: z.string().optional(), q: z.string().optional() }).parse(req.query)));
+  app.get('/api/memories/export', async (req, reply) => {
+    const query = z.object({ scope: z.string().optional(), scopeRef: z.string().optional(), format: z.enum(['json', 'md']).optional() }).parse(req.query);
+    const output = cp.exportMemories(query);
+    return reply.header('Content-Type', output.contentType).header('Content-Disposition', `attachment; filename="memories.${query.format === 'md' ? 'md' : 'json'}"`).send(output.content);
+  });
+  app.get('/api/memories/:id', async (req) => cp.getMemory((req.params as { id: string }).id));
+  app.post('/api/memories', async (req, reply) => send(reply, cp.createMemory(parse(CreateMemoryBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/memories/:id/correct', async (req, reply) => send(reply, cp.correctMemory((req.params as { id: string }).id, parse(CorrectMemoryBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/memories/:id/forget', async (req, reply) => send(reply, cp.changeMemory((req.params as { id: string }).id, parse(ForgetMemoryBody, req.body), 'forget', idem(req.headers['idempotency-key']))));
+  app.post('/api/memories/:id/restore', async (req, reply) => send(reply, cp.changeMemory((req.params as { id: string }).id, parse(RestoreMemoryBody, req.body), 'restore', idem(req.headers['idempotency-key']))));
+  app.post('/api/memories/:id/confirm', async (req, reply) => send(reply, cp.changeMemory((req.params as { id: string }).id, parse(ConfirmMemoryBody, req.body), 'confirm', idem(req.headers['idempotency-key']))));
+  app.get('/api/skills/catalog', async () => cp.listSkillCatalog());
+  app.get('/api/skills/installed', async () => cp.listInstalledSkills());
+  app.get('/api/skills/local', async () => cp.listLocalSkills());
+  app.post('/api/skills/install', async (req, reply) => send(reply, cp.installSkill(parse(InstallSkillBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/skills/installed/:id/remove', async (req, reply) => send(reply, cp.removeSkill((req.params as { id: string }).id, idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/package-skill', async (req, reply) => send(reply, cp.packageSkill((req.params as { id: string }).id, idem(req.headers['idempotency-key']))));
+  app.post('/api/skills/local/:id', async (req, reply) => send(reply, cp.editLocalSkill((req.params as { id: string }).id,
+    parse(z.object({ expectedVersion: z.number().int().positive(), title: z.string().min(1).max(120),
+      summary: z.string().min(1).max(300), content: z.string().min(1).max(8000) }).strict(), req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/skills/local/:id/activate', async (req, reply) => send(reply, cp.activateLocalSkill((req.params as { id: string }).id,
+    parse(ConfirmMemoryBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/employees/:id/config', async (req, reply) => send(reply, cp.updateEmployee((req.params as { id: string }).id, parse(UpdateEmployeeConfigurationBody, req.body), idem(req.headers['idempotency-key']))));
+  app.get('/api/employees', async (req) => cp.listEmployees(p1?.projectScope(req)));
+  app.get('/api/employees/:id', async (req) => cp.getEmployee((req.params as { id: string }).id, p1?.projectScope(req)));
+  // 连接与权限：只读展示账号标识与状态，不接收凭证（PRD FR-3.11～3.13）。
+  app.get('/api/employees/:id/connections', async (req) => cp.employeeConnections((req.params as { id: string }).id));
+  app.post('/api/employees', async (req, reply) => {
+    if (p1) {
+      const result = await p1.hire(req);
+      return reply.code(result.status).send(result.body);
+    }
+    // v3 请求体带 `skills`（能力范围）；v2 用 projectIds，v1 用 projectId。
+    const body = req.body && typeof req.body === 'object' && 'skills' in req.body ? parse(CreateEmployeeV3Body, req.body)
+      : req.body && typeof req.body === 'object' && 'projectIds' in req.body ? parse(CreateEmployeeV2Body, req.body)
+        : parse(CreateEmployeeBody, req.body);
+    if ('skills' in body && 'templateId' in body && body.templateId !== undefined && body.templateId !== 'fullstack-engineer') {
+      throw new RdError(ErrorCodes.validation, '当前运行环境未登记该岗位');
+    }
+    const result = await cp.createEmployee(body, idem(req.headers['idempotency-key']));
+    return reply.code(result.status).send(result.body);
+  });
+  // 修改能力范围：生成新配置版本；收紧立即生效，放宽只影响新工作项（PRD FR-3.8）。
+  app.post('/api/employees/:id/skills', async (req, reply) => send(reply,
+    cp.updateEmployeeSkills((req.params as { id: string }).id, parse(UpdateEmployeeSkillsBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/employees/:id/setup/retry', async (req, reply) => {
+    const result = await cp.retrySetup((req.params as { id: string }).id, idem(req.headers['idempotency-key']));
+    return reply.code(result.status).send(result.body);
+  });
+  app.post('/api/employees/:id/state', async (req, reply) => {
+    const body = parse(EmployeeStateBody, req.body);
+    const result = await cp.setEmployeeState((req.params as { id: string }).id, body, idem(req.headers['idempotency-key']));
+    return reply.code(result.status).send(result.body);
+  });
+  app.get('/api/tasks', async (req) => {
+    const view = (req.query as { view?: string }).view;
+    if (view !== 'inbox' && view !== 'active' && view !== 'recent') {
+      throw new RdError(ErrorCodes.validation, 'view 必须是 inbox、active 或 recent');
+    }
+    return cp.listTasks(view, p1?.projectScope(req));
+  });
+  app.get('/api/pending', async () => cp.pending());
+  app.get('/api/triggers', async () => cp.listTriggers());
+  app.get('/api/triggers/:id', async (req) => cp.getTrigger((req.params as { id: string }).id));
+  app.post('/api/triggers', async (req, reply) => send(reply, cp.createTrigger(parse(CreateTriggerBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/triggers/:id/config', async (req, reply) => send(reply, cp.updateTrigger((req.params as { id: string }).id, parse(UpdateTriggerBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/triggers/:id/state', async (req, reply) => send(reply, cp.setTriggerState((req.params as { id: string }).id, parse(TriggerStateBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/v1/inbound/:triggerId', async (req, reply) => {
+    const id = (req.params as { triggerId: string }).triggerId;
+    const header = req.headers.authorization ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!cp.verifyTriggerToken(id, token, authToken)) return reply.code(401).send({ error: { code: 'unauthorized_action', message: '规则令牌无效' } });
+    return cp.fireTrigger(id, parse(FireTriggerBody, req.body));
+  });
+  // GitLab 事件入站（S2）：合成验签 → 事件去重 → 按规则映射 Issue 指派 / MR 创建 / 评论 / 流水线失败。
+  const gitlabInbound = async (req: FastifyRequest, reply: FastifyReply) => {
+    const secret = process.env.STARMATE_GITLAB_WEBHOOK_SECRET ?? '';
+    if (!secret || cp.store.getSetting('inbound.gitlab.enabled') !== true) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+    const supplied = typeof req.headers['x-gitlab-token'] === 'string' ? req.headers['x-gitlab-token'] : '';
+    if (!supplied || !secretMatches(supplied, secret)) return reply.code(401).send({ error: { code: 'unauthorized_action', message: '回调认证失败' } });
+    const uuid = req.headers['x-gitlab-event-uuid'];
+    if (typeof uuid !== 'string' || !uuid.trim() || uuid.length > 200) return reply.code(400).send({ error: { code: 'validation', message: '缺少有效事件 ID' } });
+    const event = typeof req.headers['x-gitlab-event'] === 'string' ? req.headers['x-gitlab-event'] : '';
+    return cp.ingestGitlabInbound(req.body, event, uuid);
+  };
+  app.post('/hooks/gitlab', gitlabInbound);
+  app.post('/api/inbound/gitlab', gitlabInbound);
+  const githubInbound = async (req: FastifyRequest, reply: FastifyReply) => {
+    const secret = process.env.STARMATE_GITHUB_WEBHOOK_SECRET ?? '';
+    if (!secret || cp.store.getSetting('inbound.github.enabled') !== true) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+    const signature = typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : '';
+    const rawBody = JSON.stringify(req.body ?? {});
+    if (!signature || !verifyGithubSignature(rawBody, signature, secret)) return reply.code(401).send({ error: { code: 'unauthorized_action', message: '回调认证失败' } });
+    const deliveryId = req.headers['x-github-delivery'];
+    if (typeof deliveryId !== 'string' || !deliveryId.trim() || deliveryId.length > 200) return reply.code(400).send({ error: { code: 'validation', message: '缺少有效事件 ID' } });
+    const event = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : '';
+    return cp.ingestGithubInbound(req.body, event, deliveryId);
+  };
+  app.post('/hooks/github', githubInbound);
+  app.post('/api/inbound/github', githubInbound);
+  // 值守职责与提议（S2–S3）：职责总表、待处理提案与提案决定。
+  app.get('/api/duties', async () => cp.listDuties());
+  app.get('/api/proposals', async () => cp.listProposals());
+  app.post('/api/sessions/:id/proposal/decision', async (req, reply) => send(reply,
+    cp.decideProposal((req.params as { id: string }).id, parse(ProposalDecisionBody, req.body), idem(req.headers['idempotency-key']))));
+  app.register(async (hooks) => {
+    hooks.removeContentTypeParser('application/json');
+    hooks.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    const authorized = (req: FastifyRequest): boolean => {
+      const timestamp = req.headers['x-wps-timestamp']; const signature = req.headers['x-wps-signature'];
+      const secret = process.env.STARMATE_WPS_SIGNING_SECRET ?? '';
+      if (!secret || typeof timestamp !== 'string' || !/^\d{1,12}$/.test(timestamp) ||
+        Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300 || typeof signature !== 'string' || !/^[a-fA-F0-9]{64}$/.test(signature) || !Buffer.isBuffer(req.body)) return false;
+      // Synthetic callback shape; replace only after the real WPS open-platform mapping is admitted.
+      const expected = createHmac('sha256', secret).update(`${timestamp}.`).update(req.body).digest();
+      return timingSafeEqual(expected, Buffer.from(signature, 'hex'));
+    };
+    const decode = (req: FastifyRequest) => {
+      try { return JSON.parse((req.body as Buffer).toString('utf8')) as unknown; }
+      catch { throw new RdError(ErrorCodes.validation, '请求字段不正确'); }
+    };
+    hooks.post('/hooks/wps', async (req, reply) => {
+      if (!process.env.STARMATE_WPS_SIGNING_SECRET || !cp.wpsSettings().enabled) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+      if (!authorized(req)) return reply.code(401).send({ error: { code: 'unauthorized_action', message: '回调认证失败' } });
+      return cp.ingestWps(parse(WpsMessage, decode(req)));
+    });
+    hooks.post('/hooks/wps/action', async (req, reply) => {
+      if (!process.env.STARMATE_WPS_SIGNING_SECRET || !cp.wpsSettings().enabled) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+      if (!authorized(req)) return reply.code(401).send({ error: { code: 'unauthorized_action', message: '回调认证失败' } });
+      return cp.actWps(parse(WpsAction, decode(req)));
+    });
+  });
+  app.post('/api/tasks', async (req, reply) => {
+    const body = parse(CreateTaskBody, req.body);
+    if (p1) return reply.code(202).send(p1.start(req, { ...body, runnerPref: 'auto' }));
+    const result = await cp.createTask(body, idem(req.headers['idempotency-key']));
+    return reply.code(result.status).send(result.body);
+  });
+  app.get('/api/tasks/:id', async (req) => cp.getTask((req.params as { id: string }).id));
+  app.get('/api/sessions', async (req) => cp.listSessions(parse(SessionListQuery, req.query), p1?.projectScope(req)));
+  app.get('/api/metrics', async (req) => {
+    const query = parse(MetricsQuery, req.query);
+    const input = { ...query, now: new Date() };
+    return computeMetrics(cp.store, p1 ? { ...input, ...p1.metricsScope(req, query.projectId) } : input);
+  });
+  app.post('/api/sessions', async (req, reply) => {
+    const body = parse(CreateSessionBody, req.body);
+    if (p1) return reply.code(202).send(p1.start(req, body));
+    return send(reply, cp.createSession(body, idem(req.headers['idempotency-key'])));
+  });
+  // v3 分析报告转开发工作项：新工作项有独立授权与计划，来源标明转入。
+  app.post('/api/sessions/:id/derive', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return send(reply, cp.deriveSession(id, parse(DeriveSessionBody, req.body), idem(req.headers['idempotency-key'])));
+  });
+  app.get('/api/sessions/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const session = cp.getSession(id);
+    return p1 ? p1.sessionView(req, id, session) : session;
+  });
+  app.post('/api/sessions/:id/gates/:gateId/decision', async (req, reply) => {
+    const { id, gateId } = req.params as { id: string; gateId: string };
+    const body = parse(GateDecisionBody, req.body);
+    return p1 ? p1.decideGate(req, id, gateId, body) : send(reply, cp.decideGate(id, gateId, body, idem(req.headers['idempotency-key'])));
+  });
+  app.post('/api/sessions/:id/answers', async (req, reply) => send(reply, cp.answer((req.params as { id: string }).id, parse(AnswersBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/messages', async (req, reply) => send(reply, cp.message((req.params as { id: string }).id, parse(MessageBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/stop', async (req, reply) => send(reply, cp.stop((req.params as { id: string }).id, parse(StopBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/resume', async (req, reply) => send(reply, cp.resume((req.params as { id: string }).id, parse(ResumeBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/runner', async (req, reply) => send(reply, cp.setSessionRunner((req.params as { id: string }).id, parse(SetSessionRunnerBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/recover', async (req, reply) => send(reply, cp.recoverSession((req.params as { id: string }).id, parse(RecoverSessionBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/retry', async (req, reply) => send(reply, cp.retry((req.params as { id: string }).id, parse(RetryBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/publish/reconcile', async (req, reply) => send(reply,
+    cp.reconcilePublishSession((req.params as { id: string }).id, parse(ReconcilePublishBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/deliveries/:deliveryVersion/decision', async (req, reply) => {
+    const params = req.params as { id: string; deliveryVersion: string };
+    return send(reply, cp.decide(params.id, Number(params.deliveryVersion), parse(DecisionBody, req.body), idem(req.headers['idempotency-key']), p1?.decision(req)));
+  });
+  app.post('/api/tasks/:id/answers', async (req, reply) => send(reply, cp.answer((req.params as { id: string }).id, parse(AnswersBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/plan', async (req, reply) => send(reply, cp.savePlan((req.params as { id: string }).id, parse(SavePlanBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/start', async (req, reply) => send(reply, cp.start((req.params as { id: string }).id, parse(StartBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/messages', async (req, reply) => send(reply, cp.message((req.params as { id: string }).id, parse(MessageBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/stop', async (req, reply) => send(reply, cp.stop((req.params as { id: string }).id, parse(StopBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/resume', async (req, reply) => send(reply, cp.resume((req.params as { id: string }).id, parse(ResumeBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/retry', async (req, reply) => send(reply, cp.retry((req.params as { id: string }).id, parse(RetryBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/deliveries/:deliveryVersion/decision', async (req, reply) => {
+    const params = req.params as { id: string; deliveryVersion: string };
+    return send(reply, cp.decide(params.id, Number(params.deliveryVersion), parse(DecisionBody, req.body), idem(req.headers['idempotency-key']), p1?.decision(req)));
+  });
+  app.post('/internal/publish', async (req, reply) => {
+    const body = parse(z.object({ taskId: z.string().min(1) }).strict(), req.body);
+    return send(reply, cp.replayPublish(body.taskId, idem(req.headers['idempotency-key'])));
+  });
+  app.get('/api/sessions/stream', async (req, reply) => {
+    let projects = p1?.projectScope(req);
+    let cursor = cp.store.latestEventId(projects);
+    const notification = () => formatSse([{ id: cursor, type: 'sessions.updated', payload: {} }]);
+    if ((req.query as { replay?: string }).replay === '1') return reply.type('text/event-stream').send(notification());
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': p1 ? 'private, no-store' : 'no-cache',
+      'X-Starmate-API': '1',
+    });
+    reply.raw.write(notification());
+    const timer = setInterval(() => {
+      const current = p1?.streamScope(req);
+      if (p1 && current === undefined) { reply.raw.end(); return; }
+      const scopeChanged = JSON.stringify(projects) !== JSON.stringify(current);
+      projects = current;
+      const latest = cp.store.latestEventId(projects);
+      if (!scopeChanged && latest <= cursor) return;
+      cursor = latest;
+      reply.raw.write(notification());
+    }, 400);
+    reply.raw.on('close', () => clearInterval(timer));
+  });
+  const stream = async (req: FastifyRequest, reply: FastifyReply) => {
+    const id = (req.params as { id: string }).id;
+    const last = Number(req.headers['last-event-id'] ?? 0);
+    const replay = (req.query as { replay?: string }).replay === '1';
+    const events = cp.eventsAfter(id, Number.isFinite(last) ? last : 0);
+    const known = cp.eventsAfter(id, 0);
+    const gap = last > 0 && (known.length === 0 || (known[0] && known[0].id > last + 1));
+    const safeEvents = (items: typeof events) => p1 ? items.filter((item) => item.type !== 'memory.remembered') : items;
+    let snapshot;
+    if (gap) {
+      if (req.routeOptions.url === '/api/sessions/:id/stream') {
+        const session = cp.getSession(id);
+        snapshot = p1 ? p1.sessionView(req, id, session) : session;
+      } else snapshot = cp.getTask(id);
+    }
+    const body = formatSse(safeEvents(events), snapshot);
+    if (replay) return reply.type('text/event-stream').send(body);
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': p1 ? 'private, no-store' : 'no-cache',
+      'X-Starmate-API': '1',
+    });
+    reply.raw.write(body);
+    let cursor = events.at(-1)?.id ?? last;
+    const timer = setInterval(() => {
+      if (p1 && !p1.streamActive(req, id)) { reply.raw.end(); return; }
+      const more = cp.eventsAfter(id, cursor);
+      if (more.length === 0) return;
+      const safe = safeEvents(more);
+      if (safe.length) reply.raw.write(formatSse(safe));
+      cursor = more.at(-1)?.id ?? cursor;
+    }, 400);
+    reply.raw.on('close', () => clearInterval(timer));
+  };
+  app.get('/api/tasks/:id/stream', stream);
+  app.get('/api/sessions/:id/stream', stream);
+  app.get('/api/settings/gate-policy', async () => cp.getGatePolicy());
+  app.get('/api/settings/inbound', async () => cp.inboundSettings());
+  app.put('/api/settings/inbound/wps', async (req) => cp.updateWpsSettings(parse(WpsSettings, req.body)));
+  app.get('/api/sessions/:id/source', async (req) => cp.getWpsSource((req.params as { id: string }).id));
+  // v3 组队（S5）：团队成员、共享任务板与成员消息；平台担任团队权威（假设 A7）。
+  app.get('/api/sessions/:id/team', async (req) => cp.teamView((req.params as { id: string }).id));
+  app.post('/api/sessions/:id/team', async (req, reply) => send(reply,
+    cp.setTeam((req.params as { id: string }).id, parse(SetTeamBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/team/tasks', async (req, reply) => send(reply,
+    cp.createTeamTask((req.params as { id: string }).id, parse(z.object({
+      key: z.string().regex(/^T\d{1,3}$/).optional(), subject: z.string().min(1).max(200), description: z.string().min(1).max(2000),
+      kind: z.enum(['build', 'review', 'test', 'other']), ownerEmployeeId: z.string().min(1).nullable().optional(),
+      writeScopes: z.array(z.string().min(1)).max(20).optional(), blockedBy: z.array(z.string().min(1)).max(20).optional(),
+    }).strict(), req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/team/tasks/:taskId/update', async (req, reply) => send(reply,
+    cp.updateTeamTask((req.params as { id: string }).id, (req.params as { taskId: string }).taskId, parse(z.object({
+      expectedRevision: z.number().int().positive(), subject: z.string().min(1).max(200).optional(),
+      description: z.string().min(1).max(2000).optional(), ownerEmployeeId: z.string().min(1).nullable().optional(),
+      state: z.enum(['todo', 'doing', 'done']).optional(), kind: z.enum(['build', 'review', 'test', 'other']).optional(),
+      writeScopes: z.array(z.string().min(1)).max(20).optional(), blockedBy: z.array(z.string().min(1)).max(20).optional(),
+    }).strict(), req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/team/handoffs', async (req, reply) => send(reply,
+    cp.teamHandoff((req.params as { id: string }).id, parse(z.object({
+      fromEmployeeId: z.string().min(1), toEmployeeId: z.string().min(1), text: z.string().min(1).max(1000),
+      ref: z.string().max(100).nullable().optional(),
+    }).strict(), req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/team/spawn', async (req, reply) => send(reply,
+    cp.spawnTeammate((req.params as { id: string }).id, parse(z.object({
+      employeeId: z.string().min(1), requestId: z.string().min(1).optional(), taskId: z.string().min(1).optional(),
+    }).strict(), req.body), idem(req.headers['idempotency-key']))));
+  // v3 沙箱实况（技术方案第 8 章）：留存输出分页、SSE 与相对基线的有界脱敏 diff。
+  // v3 非生产发布（S4）：清单外与生产环境由契约层拒绝；未设免确认时先开 nonprod_release 闸门。
+  app.get('/api/projects/:id/deploy-targets', async (req) => cp.listDeployTargets((req.params as { id: string }).id));
+  app.put('/api/projects/:id/deploy-targets', async (req, reply) => send(reply,
+    cp.replaceDeployTargets((req.params as { id: string }).id, parse(z.object({
+      expectedVersion: z.number().int().positive(),
+      targets: z.array(DeployTarget).max(20),
+    }).strict(), req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/releases', async (req, reply) => {
+    const body = parse(z.object({
+      sessionId: z.string().min(1), targetId: z.string().min(1), sha: z.string().min(7).max(64),
+      expectedVersion: z.number().int().positive().optional(),
+    }).strict(), req.body);
+    return send(reply, cp.requestRelease(body.sessionId, {
+      targetId: body.targetId, sha: body.sha,
+      ...(body.expectedVersion === undefined ? {} : { expectedVersion: body.expectedVersion }),
+    }));
+  });
+  app.get('/api/releases/:id', async (req) => cp.getRelease((req.params as { id: string }).id));
+  app.post('/api/releases/:id/reconcile', async (req, reply) => send(reply,
+    cp.reconcileRelease((req.params as { id: string }).id, idem(req.headers['idempotency-key']))));
+  // 回看：至少一条成功的观察才算正常，否则发布记录只能是异常并转“等你处理”。
+  app.post('/api/releases/:id/watch', async (req, reply) => send(reply,
+    cp.watchRelease((req.params as { id: string }).id, parse(z.object({
+      observationIds: z.array(z.string().min(1)).min(0).max(50), note: z.string().max(1000).optional(),
+    }).strict(), req.body), idem(req.headers['idempotency-key']))));
+  app.get('/api/overview', async (req) => p1 ? p1.overview(req, cp) : cp.overview());
+  app.get('/api/sessions/:id/observations', async (req) => {
+    const { id } = req.params as { id: string };
+    return p1 ? p1.observations(req, id) : cp.listObservations(id);
+  });
+  app.post('/api/sessions/:id/work-kind', async (req, reply) => send(reply, cp.changeWorkKind((req.params as { id: string }).id, parse(ChangeWorkKindBody, req.body), idem(req.headers['idempotency-key']))));
+  app.get('/api/sessions/:id/sandboxes/:sid/output', async (req) => {
+    const { id, sid } = req.params as { id: string; sid: string };
+    const after = Number((req.query as { after?: string }).after ?? 0);
+    return cp.sandboxOutputView(id, sid, Number.isFinite(after) ? after : 0);
+  });
+  app.get('/api/sessions/:id/sandboxes/:sid/diff', async (req) => {
+    const { id, sid } = req.params as { id: string; sid: string };
+    return cp.sandboxDiff(id, sid);
+  });
+  app.get('/api/sessions/:id/sandboxes/:sid/stream', async (req, reply) => {
+    const { id, sid } = req.params as { id: string; sid: string };
+    const query = req.query as { after?: string; replay?: string };
+    const lastEventId = Number(req.headers['last-event-id'] ?? query.after ?? 0);
+    let cursor = Number.isFinite(lastEventId) && lastEventId > 0 ? lastEventId : 0;
+    // 断线重连：`Last-Event-ID` / `after` 指定已收到的最后一条 seq，只补发之后的分片。
+    const snapshot = cp.sandboxOutputView(id, sid, cursor);
+    let state = JSON.stringify(snapshot.sandbox);
+    const chunksBody = (chunks: typeof snapshot.chunks) => chunks
+      .map((chunk) => `id: ${chunk.seq}\nevent: output\ndata: ${JSON.stringify(chunk)}\n\n`).join('');
+    const body = `event: state\ndata: ${state}\n\n${chunksBody(snapshot.chunks)}`;
+    if (query.replay === '1') return reply.type('text/event-stream').send(body);
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': p1 ? 'private, no-store' : 'no-cache',
+      'X-Starmate-API': '1',
+    });
+    reply.raw.write(body);
+    const timer = setInterval(() => {
+      try {
+        const next = cp.sandboxOutputView(id, sid, cursor);
+        if (next.chunks.length) {
+          reply.raw.write(chunksBody(next.chunks));
+          cursor = Math.max(cursor, ...next.chunks.map((chunk) => chunk.seq));
+        }
+        const nextState = JSON.stringify(next.sandbox);
+        if (nextState !== state) {
+          state = nextState;
+          reply.raw.write(`event: state\ndata: ${state}\n\n`);
+        }
+      } catch {
+        clearInterval(timer);
+        reply.raw.end();
+      }
+    }, 400);
+    reply.raw.on('close', () => clearInterval(timer));
+  });
+  app.put('/api/settings/gate-policy', async (req, reply) => send(reply, cp.updateGatePolicy(parse(GatePolicy, req.body), idem(req.headers['idempotency-key']))));
+  app.get('/api/settings/connections', async () => cp.connections());
+  app.post('/api/settings/connections/gitlab', async (req) => {
+    parse(GitlabConnectionBody, req.body ?? {});
+    return {
+      accepted: false,
+      message: 'GitLab 令牌只能通过服务端环境变量 GITLAB_TOKEN 配置，接口不接收令牌。',
+    };
+  });
+  app.post('/api/settings/kill-switch', async (req, reply) => {
+    const body = parse(KillSwitchBody, req.body);
+    return send(reply, cp.setKillSwitch(body.enabled, idem(req.headers['idempotency-key'])));
+  });
+  app.get('/api/audit', async (req) => {
+    if (p1) {
+      const { taskId } = parse(z.object({ taskId: z.string().min(1).optional() }).strict(), req.query);
+      return p1.audit(req, taskId);
+    }
+    return cp.audit((req.query as { taskId?: string }).taskId);
+  });
+  if (staticRoot) {
+    app.setNotFoundHandler(async (req, reply) => {
+      const pathname = (req.url ?? '/').split('?')[0] ?? '/';
+      if (req.method !== 'GET' || pathname.startsWith('/api/') || pathname.startsWith('/hooks/') || pathname.startsWith('/internal/')) {
+        return reply.code(404).send({ error: { code: 'not_found', message: '未找到路由' } });
+      }
+      const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const candidate = resolve(staticRoot, relativePath);
+      const target = candidate.startsWith(`${staticRoot}/`) && existsSync(candidate) && statSync(candidate).isFile()
+        ? candidate : join(staticRoot, 'index.html');
+      if (!existsSync(target)) return reply.code(404).send({ error: { code: 'not_found', message: '前端构建产物不存在' } });
+      const mime = STATIC_MIME[extname(target).toLowerCase()] ?? 'application/octet-stream';
+      return reply.type(mime).send(readFileSync(target));
+    });
+  }
+  return app;
+}
+
+function parse<T>(schema: { parse: (value: unknown) => T }, value: unknown): T {
+  const result = (schema as z.ZodType<T>).safeParse(value);
+  if (!result.success) {
+    throw new RdError(ErrorCodes.validation, '请求字段不正确', { issues: result.error.issues.map((issue) => issue.message) });
+  }
+  return result.data;
+}
+
+async function send(reply: { code: (n: number) => { send: (body: unknown) => unknown } }, pending: Promise<{ status: number; body: unknown }>) {
+  const result = await pending;
+  return reply.code(result.status).send(result.body);
+}

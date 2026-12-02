@@ -1,0 +1,72 @@
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vitest';
+import { migrateAuth, SqliteAuthRepository } from '../src/auth';
+import { Db } from '../src/db';
+import { previewAuthConfigFromEnv } from '../src/p1/preview-auth-config';
+
+const valid = {
+  STARMATE_P1_PREVIEW_PUBLIC_ORIGIN: 'https://preview.example.test:8443/',
+  STARMATE_P1_PREVIEW_OIDC_ISSUER: 'https://login.example.test/oidc/team',
+  STARMATE_P1_PREVIEW_OIDC_CLIENT_ID: 'preview-synthetic-client',
+  STARMATE_P1_PREVIEW_OIDC_CLIENT_SECRET: 'preview-synthetic-secret',
+  STARMATE_P1_PREVIEW_CHALLENGE_KEY: Buffer.alloc(32, 1).toString('base64url'),
+  STARMATE_P1_PREVIEW_CSRF_KEY: Buffer.alloc(32, 2).toString('base64url'),
+} satisfies NodeJS.ProcessEnv;
+
+describe('previewAuthConfigFromEnv', () => {
+  it('constructs the fixed same-origin callback and auth service locally', () => {
+    const outbound = vi.spyOn(globalThis, 'fetch');
+    const db = new Db(new DatabaseSync(':memory:'));
+    try {
+      const config = previewAuthConfigFromEnv({ ...valid, STARMATE_P1_PREVIEW_OIDC_REDIRECT_URI: 'https://other.example.test/' });
+      expect(config.redirectUri.href).toBe('https://preview.example.test:8443/rd-api/api/auth/callback');
+      db.tx(() => migrateAuth(db));
+      expect(config.auth(new SqliteAuthRepository(db)).authenticate(undefined)).toBeUndefined();
+      expect(outbound).not.toHaveBeenCalled();
+      expect(JSON.stringify(config)).not.toContain(valid.STARMATE_P1_PREVIEW_OIDC_CLIENT_SECRET);
+    } finally {
+      db.raw.close();
+      outbound.mockRestore();
+    }
+  });
+
+  it.each(Object.keys(valid))('fails closed when %s is absent', (name) => {
+    expect(() => previewAuthConfigFromEnv({ ...valid, [name]: undefined }))
+      .toThrow(`p1_preview_auth_config_invalid:${name}`);
+  });
+
+  it.each([
+    ['STARMATE_P1_PREVIEW_PUBLIC_ORIGIN', 'http://127.0.0.1:8443'],
+    ['STARMATE_P1_PREVIEW_PUBLIC_ORIGIN', 'https://preview.example.test/path'],
+    ['STARMATE_P1_PREVIEW_PUBLIC_ORIGIN', 'https://preview.example.test/%2e'],
+    ['STARMATE_P1_PREVIEW_PUBLIC_ORIGIN', 'https://preview.example.test?'],
+    ['STARMATE_P1_PREVIEW_PUBLIC_ORIGIN', 'https://preview.example.test#'],
+    ['STARMATE_P1_PREVIEW_PUBLIC_ORIGIN', 'https://@preview.example.test'],
+    ['STARMATE_P1_PREVIEW_PUBLIC_ORIGIN', 'https://preview.example.test\\path'],
+    ['STARMATE_P1_PREVIEW_OIDC_ISSUER', 'http://login.example.test/oidc'],
+    ['STARMATE_P1_PREVIEW_OIDC_ISSUER', 'https://login.example.test/oidc/../team'],
+    ['STARMATE_P1_PREVIEW_OIDC_ISSUER', 'https://login.example.test/oidc?tenant=anything'],
+    ['STARMATE_P1_PREVIEW_OIDC_ISSUER', 'https://login.example.test/oidc#tenant'],
+    ['STARMATE_P1_PREVIEW_OIDC_CLIENT_ID', '  '],
+    ['STARMATE_P1_PREVIEW_OIDC_CLIENT_SECRET', 'synthetic-secret\n'],
+    ['STARMATE_P1_PREVIEW_CHALLENGE_KEY', Buffer.alloc(31, 4).toString('base64url')],
+    ['STARMATE_P1_PREVIEW_CHALLENGE_KEY', `${valid.STARMATE_P1_PREVIEW_CHALLENGE_KEY}=`],
+    ['STARMATE_P1_PREVIEW_CSRF_KEY', `${'A'.repeat(42)}B`],
+    ['STARMATE_P1_PREVIEW_CSRF_KEY', valid.STARMATE_P1_PREVIEW_CHALLENGE_KEY],
+  ])('rejects invalid %s input', (name, value) => {
+    expect(() => previewAuthConfigFromEnv({ ...valid, [name]: value }))
+      .toThrow(`p1_preview_auth_config_invalid:${name}`);
+  });
+
+  it('keeps raw URL parsing errors and supplied credentials out of errors', () => {
+    const attempt = () => previewAuthConfigFromEnv({
+      ...valid, STARMATE_P1_PREVIEW_OIDC_ISSUER: 'https://[synthetic-confidential-marker',
+    });
+    expect(attempt).toThrow(new Error('p1_preview_auth_config_invalid:STARMATE_P1_PREVIEW_OIDC_ISSUER'));
+    try { attempt(); } catch (error) {
+      expect(String(error)).not.toContain('synthetic-confidential-marker');
+      expect(error).not.toHaveProperty('input');
+      expect(error).not.toHaveProperty('cause');
+    }
+  });
+});

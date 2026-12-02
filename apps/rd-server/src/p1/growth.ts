@@ -1,0 +1,377 @@
+import {
+  DeliveryEventV1, ErrorCodes, RdError, memorySetHash, requestHash, type CallerContext, type MemoryRecord,
+} from '@starmeta-ai/contracts/rd';
+import { ZodError } from 'zod';
+import type { Db } from '../db';
+import { KnowledgeStore } from '../knowledge-store';
+import { acceptedCriterion, verifiedReviewEvidence } from './growth-evidence';
+import { freezeGrowthTask, visibleGrowthMemories } from './growth-freeze';
+import { recordP1Audit } from './project-access';
+import type { ProjectAccess } from './ports';
+import {
+  growthMemory, growthTerms, growthText, memoryEmployee, projectRole, recordGrowthActivity, type GrowthMemoryRow,
+} from './growth-support';
+
+export { migrateP1Growth } from './growth-schema';
+
+const CONSUMER = 'p1_memory_growth_v1';
+const READ_ROLES = ['owner', 'approver', 'member', 'viewer'] as const;
+
+type ReviewReplay = { status: 'processed'; memoryId: string | null } | { status: 'legacy_link_required' | 'invalid' };
+export interface RecurringRevision { memoryId: string; revision: number }
+export interface GrowthCursor { at: string; id: string }
+export type MemoryChange = { projectId: string; memoryId: string; expectedVersion: number } &
+  ({ action: 'confirm' | 'forget' } | { action: 'correct'; text: string });
+
+type MemoryChangeReceipt = { id: string; version: number; revision: number; state: MemoryRecord['state'] };
+interface ReviewRow {
+  id: string;
+  task_id: string;
+  project_id: string;
+  employee_id: string;
+  root_task_id: string;
+  delivery_version: number;
+  evidence_id: string | null;
+  decision: string;
+  comment: string;
+  decided_at: string;
+  decided_by: string;
+}
+
+export class P1Growth {
+  private readonly knowledge: KnowledgeStore;
+  constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly now = () => new Date().toISOString()) {
+    this.knowledge = new KnowledgeStore(db, now);
+  }
+
+  private review(reviewId: string): ReviewRow {
+    const review = this.db.get<ReviewRow>(`
+      SELECT r.*, t.project_id,t.employee_id,COALESCE(t.root_task_id,t.id) AS root_task_id
+      FROM reviews r JOIN tasks t ON t.id=r.task_id
+      JOIN tasks root ON root.id=COALESCE(t.root_task_id,t.id) AND root.project_id=t.project_id WHERE r.id=?`, reviewId);
+    if (!review) throw new RdError(ErrorCodes.not_found, '审阅记录不存在或不可见');
+    return review;
+  }
+
+  /** Persisted cursor order is reused on restart. Bad records and ambiguous legacy lessons never block a later batch. */
+  drainReviews(limit = 50): { processed: number; proposed: number; deferred: number; invalid: number; more: boolean } {
+    if (this.db.raw.isTransaction) throw new Error('Growth replay runs after the decision transaction');
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new RdError(ErrorCodes.validation, '经验回放批量无效');
+    const pending = this.db.all<{ event_id: string }>(`
+      SELECT e.event_id FROM p1_domain_events e WHERE e.kind IN ('delivery.accepted','delivery.rejected')
+        AND NOT EXISTS(SELECT 1 FROM p1_growth_consumed c WHERE c.event_id=e.event_id AND c.consumer=?)
+      ORDER BY e.cursor LIMIT ?`, CONSUMER, limit + 1);
+    const counters = { processed: 0, proposed: 0, deferred: 0, invalid: 0, more: pending.length > limit };
+    for (const { event_id: eventId } of pending.slice(0, limit)) {
+      try {
+        const result = this.replayReview(eventId);
+        if (result.status === 'processed') {
+          counters.processed++;
+          if (result.memoryId && this.db.get('SELECT memory_id FROM memory_sources WHERE memory_id=? AND source_event_id=?', result.memoryId, eventId)) {
+            counters.proposed++;
+          }
+        } else if (result.status === 'legacy_link_required') counters.deferred++;
+        else counters.invalid++;
+      } catch (error) {
+        const invalid = error instanceof ZodError || error instanceof SyntaxError ||
+          (error instanceof RdError && (error.code === ErrorCodes.validation || error.code === ErrorCodes.not_found));
+        if (!invalid) throw error;
+        this.db.run("INSERT OR IGNORE INTO p1_growth_consumed(event_id,consumer,memory_id,outcome) VALUES (?,?,NULL,'invalid')", eventId, CONSUMER);
+        counters.invalid++;
+      }
+    }
+    return counters;
+  }
+
+  /** Consume a committed, authenticated decision. A trusted writer may supply an exact legacy memory ID. */
+  replayReview(eventId: string, input: { legacyMemoryId?: string } = {}): ReviewReplay {
+    return this.db.tx(() => {
+      const previous = this.db.get<{ memory_id: string | null; outcome: 'processed' | 'legacy_link_required' | 'invalid' }>(
+        'SELECT memory_id,outcome FROM p1_growth_consumed WHERE event_id=? AND consumer=?', eventId, CONSUMER);
+      if (previous?.outcome === 'processed') return { status: 'processed', memoryId: previous.memory_id };
+      if (previous && (previous.outcome === 'invalid' || !input.legacyMemoryId)) return { status: previous.outcome };
+
+      const record = this.db.get<{ envelope_json: string; project_id: string; task_id: string; kind: string }>(
+        'SELECT envelope_json,project_id,task_id,kind FROM p1_domain_events WHERE event_id=?', eventId);
+      if (!record) throw new RdError(ErrorCodes.not_found, '领域事件不存在');
+      const event = DeliveryEventV1.parse(JSON.parse(record.envelope_json));
+      if (event.eventId !== eventId || event.projectId !== record.project_id || event.taskId !== record.task_id || event.kind !== record.kind) {
+        throw new RdError(ErrorCodes.validation, '领域事件与记录归属不一致');
+      }
+      if (event.kind !== 'delivery.accepted' && event.kind !== 'delivery.rejected') return this.consume(eventId, null);
+
+      const review = this.review(event.payload.decisionId);
+      const accepted = event.kind === 'delivery.accepted';
+      if (review.task_id !== event.taskId || review.project_id !== event.projectId || review.delivery_version !== event.deliveryVersion ||
+          event.actor.kind !== 'user' || review.decided_by !== event.actor.subjectId || review.decided_at !== event.occurredAt ||
+          review.decision !== (accepted ? 'accept' : 'reject') || !this.db.get(`
+            SELECT decision_id FROM p1_delivery_decision_requests WHERE decision_id=? AND task_id=? AND project_id=?
+              AND delivery_version=? AND actor_kind='user' AND actor_subject=?`,
+          review.id, review.task_id, review.project_id, review.delivery_version, event.actor.subjectId)) {
+        throw new RdError(ErrorCodes.validation, '领域事件与审阅记录不一致');
+      }
+      const existing = this.db.get<{ memory_id: string }>(`
+        SELECT memory_id FROM memory_sources WHERE source_task_id=? AND delivery_version=? AND review_id=? AND source_kind=?`,
+      review.task_id, review.delivery_version, review.id, event.kind);
+      if (existing) return this.consume(eventId, existing.memory_id);
+
+      const evidence = verifiedReviewEvidence(this.db, review);
+      if (!evidence) return this.consume(eventId, null);
+      const criterion = accepted ? acceptedCriterion(this.db, review.task_id, evidence) : undefined;
+      const text = growthText(accepted ? (criterion ? `保留与“${criterion}”关联的验证覆盖。` : '') : review.comment);
+      if (!text) return this.consume(eventId, null);
+      const comments = this.db.all<{ id: string }>(`
+        SELECT id FROM p1_delivery_comments WHERE project_id=? AND task_id=? AND delivery_version=? AND review_id=? ORDER BY id`,
+      review.project_id, review.task_id, review.delivery_version, review.id);
+      let memory: GrowthMemoryRow;
+      if (input.legacyMemoryId) {
+        const candidate = this.db.get<GrowthMemoryRow>('SELECT * FROM memories WHERE id=? AND scope_ref=?', input.legacyMemoryId, review.project_id);
+        if (!candidate || (candidate.origin_project_id !== null && candidate.origin_project_id !== review.project_id)) {
+          throw new RdError(ErrorCodes.not_found, '旧记忆不存在或不可见');
+        }
+        memory = candidate;
+        if (accepted || memory.scope !== 'project' || memory.source_kind !== 'review_comment' ||
+            memory.source_session_id !== review.task_id || memory.source_quote !== text || memory.state === 'purged' ||
+            this.db.get('SELECT memory_id FROM memory_sources WHERE memory_id=?', memory.id)) {
+          throw new RdError(ErrorCodes.validation, '旧记忆无法关联到当前审阅');
+        }
+        if (memory.origin_project_id === null) this.db.run('UPDATE memories SET origin_project_id=? WHERE id=?', review.project_id, memory.id);
+      } else {
+        if (!accepted && this.db.get(`
+          SELECT m.id FROM memories m LEFT JOIN memory_sources s ON s.memory_id=m.id
+          WHERE m.scope_ref=? AND m.scope='project' AND m.source_kind='review_comment' AND m.source_session_id=?
+            AND m.source_quote=? AND m.state<>'purged' AND s.memory_id IS NULL LIMIT 1`, review.project_id, review.task_id, text)) {
+          this.db.run("INSERT OR IGNORE INTO p1_growth_consumed(event_id,consumer,memory_id,outcome) VALUES (?,?,NULL,'legacy_link_required')", eventId, CONSUMER);
+          return { status: 'legacy_link_required' };
+        }
+        const created = this.knowledge.createMemory({ scope: 'project', scopeRef: review.project_id, text, state: 'proposed',
+          sourceKind: accepted ? 'session_summary' : 'review_comment', sessionId: review.task_id });
+        this.db.run('UPDATE memories SET origin_project_id=? WHERE id=?', review.project_id, created.id);
+        memory = growthMemory(this.db, review.project_id, created.id);
+      }
+      this.db.run(`
+        INSERT INTO memory_sources(memory_id,project_id,source_task_id,delivery_version,review_id,source_event_id,source_kind,
+          source_comment_ids_json,evidence_ids_json) VALUES (?,?,?,?,?,?,?,?,?)`,
+      memory.id, review.project_id, review.task_id, review.delivery_version, review.id, eventId, event.kind,
+      JSON.stringify(comments.map(({ id }) => id)), JSON.stringify([evidence.id]));
+      recordGrowthActivity(this.db, { projectId: review.project_id, employeeId: review.employee_id, memoryId: memory.id,
+        revision: memory.revision, taskId: review.task_id, kind: 'lesson.proposed', at: event.occurredAt });
+      return this.consume(eventId, memory.id);
+    });
+  }
+
+  private consume(eventId: string, memoryId: string | null): { status: 'processed'; memoryId: string | null } {
+    this.db.run(`
+      INSERT INTO p1_growth_consumed(event_id,consumer,memory_id,outcome) VALUES (?,?,?,'processed')
+      ON CONFLICT(event_id,consumer) DO UPDATE SET memory_id=excluded.memory_id,outcome='processed'
+      WHERE p1_growth_consumed.outcome='legacy_link_required'`, eventId, CONSUMER, memoryId);
+    return { status: 'processed', memoryId };
+  }
+
+  propose(caller: CallerContext, input: { projectId: string; text: string }): MemoryRecord {
+    return this.db.tx(() => {
+      projectRole(this.access, caller, input.projectId, ['owner', 'approver', 'member']);
+      const text = growthText(input.text);
+      if (!text) throw new RdError(ErrorCodes.validation, '内容不能为空');
+      const row = this.knowledge.createMemory({ scope: 'project', scopeRef: input.projectId, state: 'proposed', text, sourceKind: 'manual' });
+      this.db.run('UPDATE memories SET origin_project_id=? WHERE id=?', input.projectId, row.id);
+      recordP1Audit(this.db, caller, { projectId: input.projectId, action: 'memory.propose', targetType: 'memory', targetId: row.id,
+        version: row.version, summary: '提交项目经验待确认' }, this.now());
+      return this.knowledge.memoryJson(row);
+    });
+  }
+
+  updateMemory(caller: CallerContext, input: MemoryChange): MemoryRecord {
+    return this.db.tx(() => this.changeMemory(caller, input));
+  }
+
+  decideMemory(caller: CallerContext, input: MemoryChange, key: string): MemoryChangeReceipt {
+    return this.db.tx(() => {
+      projectRole(this.access, caller, input.projectId, READ_ROLES);
+      growthMemory(this.db, input.projectId, input.memoryId);
+      projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
+      const scopedKey = 'p1_memory_decision:' + requestHash([caller.issuer, caller.subjectId, input.projectId, input.memoryId, key]);
+      const fingerprint = requestHash(input);
+      const saved = this.db.get<{ request_hash: string; response_json: string }>(
+        'SELECT request_hash,response_json FROM idempotency_keys WHERE key=?', scopedKey);
+      if (saved) {
+        if (saved.request_hash !== fingerprint) throw new RdError(ErrorCodes.idempotency_conflict, '请求键已用于其他经验决定');
+        return JSON.parse(saved.response_json) as MemoryChangeReceipt;
+      }
+      const updated = this.changeMemory(caller, input);
+      const response = { id: updated.id, revision: updated.revision, state: updated.state, version: updated.version! };
+      this.db.run('INSERT INTO idempotency_keys(key,request_hash,status,response_json,created_at) VALUES (?,?,200,?,?)',
+        scopedKey, fingerprint, JSON.stringify(response), this.now());
+      return response;
+    });
+  }
+
+  memoryDetails(caller: CallerContext, input: { projectId: string; memoryId: string; revision?: number }) {
+    const role = projectRole(this.access, caller, input.projectId, READ_ROLES);
+    const row = growthMemory(this.db, input.projectId, input.memoryId);
+    const revision = input.revision ?? row.revision;
+    const source = this.db.get<{ task_id: string; delivery_version: number }>(
+      'SELECT source_task_id AS task_id, delivery_version FROM memory_sources WHERE memory_id=? AND project_id=?', row.id, input.projectId);
+    const sourceTaskId = source?.task_id ?? (row.source_session_id && this.db.get(
+      'SELECT id FROM tasks WHERE id=? AND project_id=?', row.source_session_id, input.projectId) ? row.source_session_id : null);
+    const manager = role === 'owner' || role === 'approver';
+    const available = !row.purge_pending && row.state !== 'purged';
+    return {
+      id: row.id, text: available ? row.text : null, state: row.state, version: row.version, revision: row.revision,
+      scope: row.scope, purgePending: Boolean(row.purge_pending), sourceTaskId, sourceDeliveryVersion: source?.delivery_version ?? null,
+      stats: { ...this.recurrence(caller, { projectId: input.projectId, memoryId: row.id, revision }), revision },
+      canConfirm: manager && available && row.state === 'proposed',
+      canForget: manager && available && (row.state === 'proposed' || row.state === 'active'),
+      canRequestWriteback: role === 'owner' && available && row.scope === 'project' && row.state === 'active' && sourceTaskId !== null,
+      canReviewWriteback: manager,
+      currentActorId: caller.subjectId,
+    };
+  }
+
+  private changeMemory(caller: CallerContext, input: MemoryChange): MemoryRecord {
+    projectRole(this.access, caller, input.projectId, READ_ROLES);
+    const memory = growthMemory(this.db, input.projectId, input.memoryId);
+    projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
+    if (memory.version !== input.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '记忆已变化');
+    let updated;
+    if (input.action === 'correct') {
+      const text = growthText(input.text);
+      if (!text) throw new RdError(ErrorCodes.validation, '内容不能为空');
+      updated = this.knowledge.revise(memory, { scope: memory.scope, scopeRef: memory.scope_ref, text });
+    } else {
+      updated = this.knowledge.changeMemory(memory, input.action);
+    }
+    const at = this.now();
+    const kind = 'memory.' + input.action;
+    recordGrowthActivity(this.db, { projectId: input.projectId, employeeId: memoryEmployee(this.db, memory), memoryId: updated.id,
+      revision: updated.revision, taskId: memory.source_session_id, kind, at });
+    recordP1Audit(this.db, caller, { projectId: input.projectId, action: kind, targetType: 'memory', targetId: updated.id,
+      version: updated.version, summary: '更新项目经验' }, at);
+    return this.knowledge.memoryJson(updated);
+  }
+
+  /** The caller supplies only the task goal, approved paths and any plan text already public at snapshot time. */
+  recall(caller: CallerContext, input: { projectId: string; employeeId: string; goal: string; paths?: readonly string[]; publishedPlan?: string }):
+    { items: MemoryRecord[]; hash: string } {
+    this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
+    const items = this.selectRelevant(input);
+    return { items, hash: memorySetHash(items) };
+  }
+
+  freezeTaskContext(taskId: string) {
+    return freezeGrowthTask(this.db, this.knowledge, taskId, (input) => this.selectRelevant(input), this.now);
+  }
+
+  visibleTaskMemories(taskId: string) {
+    return visibleGrowthMemories(this.db, taskId);
+  }
+
+  /** The caller has already authorized the task. Only review-derived P1 candidates carry exact lineage. */
+  visibleTaskProposals(taskId: string): Array<{ id: string; text: string; version: number; scope: string }> {
+    return this.db.all(`
+      SELECT m.id,m.text,m.version,m.scope FROM tasks t JOIN memory_sources s ON s.source_task_id=t.id AND s.project_id=t.project_id
+      JOIN memories m ON m.id=s.memory_id AND m.origin_project_id=t.project_id AND m.scope='project' AND m.scope_ref=t.project_id
+      WHERE t.id=? AND m.state='proposed' AND m.purge_pending=0 ORDER BY m.created_at,m.id`, taskId);
+  }
+
+  private selectRelevant(input: { projectId: string; employeeId: string; goal: string; paths?: readonly string[]; publishedPlan?: string }): MemoryRecord[] {
+    const terms = growthTerms([input.goal, ...(input.paths ?? []), input.publishedPlan ?? ''].join(' ').slice(0, 8192)).slice(0, 80);
+    if (!terms.length) return [];
+    const rows = this.db.all<GrowthMemoryRow & { indexed_paths: string }>(`
+      SELECT m.*,f.paths AS indexed_paths FROM p1_memory_search f JOIN memories m ON m.id=f.memory_id
+      WHERE p1_memory_search MATCH ? AND m.origin_project_id=? AND m.state='active' AND m.purge_pending=0
+        AND ((m.scope='project' AND m.scope_ref=?) OR (m.scope='employee' AND m.scope_ref=?))
+        AND (m.source_kind='manual' OR EXISTS(SELECT 1 FROM memory_sources s WHERE s.memory_id=m.id AND s.project_id=m.origin_project_id))`,
+    terms.map((term) => '"' + term + '"').join(' OR '), input.projectId, input.projectId, input.employeeId);
+    const matches = rows.map((row) => {
+      const matches = new Set(growthTerms(row.text + ' ' + row.indexed_paths));
+      return { row, score: terms.filter((term) => matches.has(term)).length };
+    }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score ||
+      (b.row.last_used_at ?? '').localeCompare(a.row.last_used_at ?? '') || a.row.id.localeCompare(b.row.id));
+    const items: MemoryRecord[] = [];
+    let chars = 0;
+    for (const { row } of matches) {
+      if (items.length === 20) break;
+      if (chars + row.text.length > 4000) continue;
+      items.push(this.knowledge.memoryJson(row));
+      chars += row.text.length;
+    }
+    return items;
+  }
+
+  /** Call in the delivery decision transaction, with the new review ID and actual compound memory revision identifiers. */
+  recordRecurrences(caller: CallerContext, reviewId: string, revisions: readonly RecurringRevision[]): void {
+    if (!revisions.length) return;
+    if (!this.db.raw.isTransaction) throw new Error('Growth recurrence requires the decision transaction');
+    const review = this.review(reviewId);
+    this.access.require(caller, 'decide_delivery', { kind: 'delivery', projectId: review.project_id, taskId: review.task_id,
+      deliveryVersion: review.delivery_version, resourceId: review.evidence_id ?? undefined });
+    if (caller.kind !== 'user' || review.decision !== 'reject' || review.decided_by !== caller.subjectId) {
+      throw new RdError(ErrorCodes.forbidden, '只能标记自己的返工审阅');
+    }
+    const unique = new Set(revisions.map(({ memoryId, revision }) => JSON.stringify([memoryId, revision])));
+    if (unique.size !== revisions.length) throw new RdError(ErrorCodes.validation, '经验修订选择有重复');
+    const applied = this.visibleTaskMemories(review.task_id);
+    for (const revision of revisions) {
+      growthMemory(this.db, review.project_id, revision.memoryId);
+      if (!applied.some(({ id, revision: frozenRevision }) => id === revision.memoryId && frozenRevision === revision.revision) ||
+          !this.db.get(`SELECT memory_id FROM memory_uses WHERE memory_id=? AND revision=? AND session_id=? AND at<=?`,
+          revision.memoryId, revision.revision, review.task_id, review.decided_at)) throw new RdError(ErrorCodes.validation, '此工作项未应用该经验修订');
+    }
+    for (const revision of revisions) {
+      const inserted = this.db.run(`
+        INSERT OR IGNORE INTO memory_recurrences(project_id,memory_id,memory_revision,root_task_id,review_id,actor_user_id)
+        VALUES (?,?,?,?,?,?)`,
+      review.project_id, revision.memoryId, revision.revision, review.root_task_id, review.id, caller.subjectId);
+      if (inserted.changes) recordGrowthActivity(this.db, { projectId: review.project_id, employeeId: review.employee_id,
+        memoryId: revision.memoryId, revision: revision.revision, taskId: review.task_id, kind: 'lesson.recurred', at: review.decided_at });
+    }
+  }
+
+  recurrence(caller: CallerContext, input: { projectId: string } & RecurringRevision):
+    { numerator: number; denominator: number; rate: number | null } {
+    projectRole(this.access, caller, input.projectId, READ_ROLES);
+    growthMemory(this.db, input.projectId, input.memoryId);
+    if (!this.db.get('SELECT revision FROM memory_revisions WHERE memory_id=? AND revision=?', input.memoryId, input.revision)) {
+      throw new RdError(ErrorCodes.not_found, '经验修订不存在');
+    }
+    const totals = this.db.get<{ denominator: number; numerator: number }>(`
+      WITH reviewed(root_id) AS (
+        SELECT DISTINCT root.id FROM memory_uses u
+        JOIN tasks t ON t.id=u.session_id AND t.project_id=?
+        JOIN p1_growth_freezes f ON f.task_id=t.id AND f.project_id=t.project_id AND f.root_task_id=COALESCE(t.root_task_id,t.id)
+        JOIN tasks root ON root.id=COALESCE(t.root_task_id,t.id) AND root.project_id=t.project_id
+        JOIN reviews r ON r.task_id=t.id AND r.decided_at>=u.at AND r.decision IN ('accept','reject','partial')
+        WHERE u.memory_id=? AND u.revision=?
+      )
+      SELECT COUNT(*) AS denominator, COUNT(CASE WHEN EXISTS(
+        SELECT 1 FROM memory_recurrences m WHERE m.project_id=? AND m.memory_id=? AND m.memory_revision=? AND m.root_task_id=reviewed.root_id
+      ) THEN 1 END) AS numerator FROM reviewed`,
+    input.projectId, input.memoryId, input.revision, input.projectId, input.memoryId, input.revision)!;
+    return { ...totals, rate: totals.denominator < 5 ? null : totals.numerator / totals.denominator };
+  }
+
+  growthHistory(caller: CallerContext, input: { projectId: string; employeeId: string; before?: GrowthCursor; limit?: number }) {
+    this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
+    const limit = input.limit ?? 30;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || (input.before && (!input.before.at || !input.before.id))) {
+      throw new RdError(ErrorCodes.validation, '经验时间线游标或页长无效');
+    }
+    const items = this.db.all<{ id: string; at: string; kind: string; memoryId: string; revision: number; taskId: string | null }>(`
+      WITH timeline AS (
+        SELECT id,at,kind,memory_id AS memoryId,revision,task_id AS taskId
+        FROM p1_growth_activity WHERE project_id=? AND employee_id=?
+        UNION ALL
+        SELECT 'use:'||u.memory_id||':'||u.session_id,u.at,'memory.used',u.memory_id,u.revision,u.session_id
+        FROM memory_uses u JOIN tasks t ON t.id=u.session_id JOIN memories m ON m.id=u.memory_id
+        JOIN p1_growth_freezes f ON f.task_id=t.id AND f.project_id=t.project_id AND f.root_task_id=COALESCE(t.root_task_id,t.id)
+        WHERE t.project_id=? AND t.employee_id=? AND m.origin_project_id=t.project_id
+      )
+      SELECT * FROM timeline WHERE (? IS NULL OR (at,id)<(?,?)) ORDER BY at DESC,id DESC LIMIT ?`,
+    input.projectId, input.employeeId, input.projectId, input.employeeId,
+    input.before?.at ?? null, input.before?.at ?? null, input.before?.id ?? null, limit + 1);
+    const page = items.slice(0, limit);
+    const last = page.at(-1);
+    return { items: page, nextBefore: last && items.length > limit ? { at: last.at, id: last.id } : null };
+  }
+}

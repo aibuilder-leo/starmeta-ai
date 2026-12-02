@@ -1,0 +1,268 @@
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import type { ProjectCommand } from '@starmeta-ai/contracts/rd';
+import { FakePublisher, GithubPublisher, GitlabPublisher, type Publisher } from './publisher';
+import { ControlPlane, type ServerConfigView } from './control-plane';
+import { openDatabase } from './db';
+import { buildHttp } from './http';
+import { acquireDataDirLock } from './lock';
+import { DshCodingRuntime, modelConfigFromEnv } from './dsh-coding';
+import { FakeRuntime, type AgentRuntime } from './runtime';
+import { NullKnowledgeClient, type KnowledgeSearchClient } from './knowledge/agentkit';
+import { Store } from './store';
+import { Scheduler } from './scheduler';
+import type { OutboxChannel } from './outbox';
+import { ensureSeedRepo, Workspace } from './workspace';
+import { LocalRunner } from './runners/local';
+import { RemoteRunner } from './runners/remote';
+import { FakeRemoteClient } from './runners/fake-remote';
+import { AgentKitClient } from './runners/agentkit';
+import type { RemoteExecutionClient } from './runners/types';
+import { FakeWpsClient, WpsOutboxChannel, type WpsClient } from './wps-outbox';
+import { FakeSandboxProvider } from './providers/fake-sandbox';
+import { podSandboxFromEnv } from './providers/pod-sandbox';
+import { e2bSandboxFromEnv } from './providers/e2b-sandbox';
+import type { SandboxProvider } from './providers/sandbox';
+import { agentkitProvidersFromEnv } from './providers/agentkit-workstation';
+import type { WorkstationProvider } from './providers/workstation';
+import type { BrowserProvider } from './providers/browser';
+import { codeHostFromEnv, FakeCodeHost, type CodeHost } from './codehost';
+import { FakePipeline, pipelineProviderFromEnv, type PipelineProvider } from './pipeline';
+import type { P1HttpOptions } from './p1/http';
+import type { P1MigrationPlan } from './p1/migration-plan';
+
+export interface OpenOptions {
+  /** P1 is installed only by an integrated bootstrap that supplies both migration lines. */
+  p1?: { migrationPlan: P1MigrationPlan; http(db: ReturnType<typeof openDatabase>): P1HttpOptions };
+  integrationHook?: (input: { parentWorkspace: string; home: string; childKey: string }) => void;
+  authToken?: string;
+  runtime?: AgentRuntime;
+  publisher?: Publisher;
+  projectRepo?: string | null;
+  testCommands?: string[];
+  commands?: ProjectCommand[];
+  baseBranch?: string;
+  projectName?: string;
+  backgroundTasks?: boolean;
+  questionTimeoutMs?: number;
+  outboxChannels?: OutboxChannel[];
+  outboxTimeoutMs?: number;
+  localCapacity?: number;
+  fakeCloud?: boolean;
+  fakeCloudCapacity?: number;
+  remoteClient?: RemoteExecutionClient;
+  wpsClient?: WpsClient;
+  view?: Partial<ServerConfigView>;
+  /** Server-only AgentKit knowledge retrieval; absent keeps K1 unconfigured. */
+  knowledgeClient?: KnowledgeSearchClient;
+  /** v2-lite: create the single preset "全栈研发" employee on an empty data directory. */
+  presetEmployee?: boolean;
+  /** v3 沙箱提供方；缺省装配 `FakeSandboxProvider`（数据目录下的模拟 Git 工作区）。 */
+  sandboxProvider?: SandboxProvider;
+  /** v3 代码托管出口；缺省装配 `FakeCodeHost`（不发真实请求）。 */
+  codeHost?: CodeHost;
+  /** v3 流水线出口；缺省按环境变量或装配 `FakePipeline`（不发真实请求）。 */
+  pipelineProvider?: PipelineProvider;
+  /** v3 工位提供方；缺省按环境变量或装配 `FakeWorkstationProvider`。 */
+  workstationProvider?: WorkstationProvider;
+  /** v3 云浏览器提供方；缺省按环境变量或装配 `FakeBrowserProvider`。 */
+  browserProvider?: BrowserProvider;
+  /** 生产托管构建后的前端静态目录。 */
+  staticDir?: string;
+  /** 显式信任网关透传的用户身份请求头。 */
+  trustProxyUser?: boolean;
+}
+
+export interface OpenedServer {
+  cp: ControlPlane;
+  app: FastifyInstance;
+  dataDir: string;
+  runtime: AgentRuntime;
+  publisher: Publisher;
+  scheduler: Scheduler;
+  remoteClient: RemoteExecutionClient;
+  wpsClient: WpsClient;
+  /** v3 沙箱提供方（默认模拟实现，数据目录下的独立 Git 工作区）。 */
+  sandboxProvider: SandboxProvider;
+  /** v3 代码托管出口（默认模拟实现，不发真实请求）。 */
+  codeHost: CodeHost;
+  /** v3 流水线出口（默认模拟实现，不发真实请求）。 */
+  pipelineProvider: PipelineProvider;
+  knowledgeClient: KnowledgeSearchClient;
+  /** Resolves after asynchronous startup work (preset employee) settles; never rejects. */
+  ready: Promise<void>;
+  release: () => Promise<void>;
+}
+
+export function openServer(dataDirInput: string, opts: OpenOptions = {}): OpenedServer {
+  const dataDir = resolve(dataDirInput);
+  mkdirSync(dataDir, { recursive: true });
+  const unlock = acquireDataDirLock(dataDir);
+  let db: ReturnType<typeof openDatabase>;
+  let p1: P1HttpOptions | undefined;
+  try { db = openDatabase(join(dataDir, 'starmate.sqlite'), opts.p1 ? { p1: opts.p1.migrationPlan } : {}); }
+  catch (error) { unlock(); throw error; }
+  const store = new Store(db);
+  const seed = opts.projectRepo ? null : ensureSeedRepo(join(dataDir, 'seed-repo'));
+  const repoPath = opts.projectRepo ? resolve(opts.projectRepo) : seed!.path;
+  store.insertProject({
+    id: 'prj_demo',
+    name: opts.projectName ?? '本地演示仓库',
+    displayHttpUrl: opts.projectRepo ? opts.projectRepo : 'local://seed-repo',
+    baseBranch: opts.baseBranch ?? 'main',
+    commands: opts.commands,
+    repoPath,
+    testCommands: opts.testCommands ?? ['node test/check.mjs'],
+    protectedPaths: ['.git/**'],
+    conventionsRef: 'README.md',
+    gitlabId: opts.view?.gitlab?.projectId ?? null,
+  });
+  try {
+    p1 = opts.p1?.http(db);
+    if (p1 && !p1.decisions.integrationReady()) throw new Error('p1_execution_assembly_missing');
+  } catch (error) { db.raw.close(); unlock(); throw error; }
+  const runtime = opts.runtime ?? new FakeRuntime();
+  const publisher = opts.publisher ?? new FakePublisher();
+  const knowledgeClient = opts.knowledgeClient ?? new NullKnowledgeClient();
+  const view: ServerConfigView = {
+    gitlab: {
+      baseUrl: opts.view?.gitlab?.baseUrl ?? '',
+      tokenPresent: opts.view?.gitlab?.tokenPresent ?? false,
+      projectId: opts.view?.gitlab?.projectId ?? '',
+      httpRemoteConfigured: opts.view?.gitlab?.httpRemoteConfigured ?? false,
+    },
+    runtime: opts.view?.runtime ?? runtime.id,
+    publisher: opts.view?.publisher ?? publisher.mode,
+    model: opts.view?.model,
+    knowledge: opts.view?.knowledge ?? { configured: knowledgeClient.configured },
+  };
+  const cloud = opts.remoteClient ?? ((opts.fakeCloud ?? process.env.STARMATE_FAKE_CLOUD === '1')
+    ? new FakeRemoteClient(dataDir, opts.fakeCloudCapacity) : new AgentKitClient());
+  // v3 默认全模拟：沙箱是数据目录下的独立 Git 工作区，不依赖本机 OS 隔离或云资源。
+  // v3 沙箱后端按显式环境变量装配：Pod（第一版主要后端）→ E2B 兼容（不依赖内网的项目）→
+  // 模拟实现。真实后端未通过准入探针时 `health().available=false`，v3 工作项失败关闭，
+  // 绝不回退到本机无隔离执行。
+  const sandboxProvider = opts.sandboxProvider ?? podSandboxFromEnv() ?? e2bSandboxFromEnv() ?? new FakeSandboxProvider({ dataDir });
+  // v3 代码托管默认模拟：评审只读 MR 与发评论都不发真实请求。
+  // 本地演示仓库时预置一个打开的示例 MR !1（头提交 = 演示仓库基线），使评审在全模拟下也能走通；
+  // 显式指定项目仓库或代码托管时不预置。
+  const codeHost = opts.codeHost ?? codeHostFromEnv() ?? new FakeCodeHost(seed ? { mergeRequests: { 'prj_demo:1': {
+    iid: 1, title: '示例 MR：演示仓库基线', description: '本地模拟代码托管预置的示例 MR，用于演示评审流程。',
+    sourceBranch: 'demo/review', targetBranch: 'main', headSha: seed.sha, state: 'opened', author: 'demo' } } } : {});
+  // v3 流水线默认模拟：触发与回读都只走 `FakePipeline`，不调用真实流水线。
+  const pipelineProvider = opts.pipelineProvider ?? pipelineProviderFromEnv() ?? new FakePipeline();
+  const agentkitProviders = (!opts.workstationProvider || !opts.browserProvider) ? agentkitProvidersFromEnv() : undefined;
+  const cp = new ControlPlane(store, runtime, publisher, new Workspace(dataDir), view,
+    new LocalRunner(runtime, opts.localCapacity, store.executions), new RemoteRunner(cloud, store.executions, dataDir),
+    knowledgeClient, opts.integrationHook, sandboxProvider, codeHost, pipelineProvider,
+    opts.workstationProvider ?? agentkitProviders?.workstationProvider,
+    opts.browserProvider ?? agentkitProviders?.browserProvider);
+  cp.background = opts.backgroundTasks ?? false;
+  cp.boot(Boolean(p1));
+  if (!p1) store.automation.recoverOutbox();
+  const wpsClient = opts.wpsClient ?? new FakeWpsClient();
+  const scheduler = new Scheduler(cp, opts.questionTimeoutMs, [new WpsOutboxChannel(wpsClient), ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
+  if (cp.background) scheduler.start();
+  let operationRecovery: Promise<void> | undefined;
+  const recoverP1Operations = () => {
+    if (!p1 || operationRecovery) return;
+    operationRecovery = Promise.allSettled([p1.decisions.drain(), p1.start?.drain(), p1.growth?.writeback?.drain()])
+      .then(() => undefined).finally(() => { operationRecovery = undefined; });
+  };
+  const operationTimer = p1 && cp.background ? setInterval(recoverP1Operations, 3000) : undefined;
+  if (operationTimer) { operationTimer.unref(); recoverP1Operations(); }
+  const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
+    ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
+    ...(opts.trustProxyUser !== undefined ? { trustProxyUser: opts.trustProxyUser } : {}),
+    ...(p1 ? { p1 } : {}),
+  });
+  const recoverP1Growth = () => {
+    try { p1?.growth?.growth.drainReviews(); }
+    catch { app.log.error('P1 growth review recovery failed'); }
+  };
+  const growthTimer = p1?.growth && cp.background ? setInterval(recoverP1Growth, 3000) : undefined;
+  if (growthTimer) { growthTimer.unref(); recoverP1Growth(); }
+  if (!p1) {
+    void cp.reconcileExecutions(new Date()).catch(() => undefined);
+    // 启动时对账一次沙箱（技术方案 9.2）；后台模式下调度器首轮也会执行。
+    void cp.reconcileSandboxes(new Date()).catch(() => undefined);
+  }
+  // Preset employee creation is asynchronous (cp.boot() is sync); main/tests await `ready`.
+  const ready = opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve();
+  return {
+    cp,
+    app,
+    dataDir,
+    runtime,
+    publisher,
+    scheduler,
+    remoteClient: cloud,
+    wpsClient,
+    sandboxProvider,
+    codeHost,
+    pipelineProvider,
+    knowledgeClient,
+    ready,
+    release: async () => {
+      if (operationTimer) clearInterval(operationTimer);
+      if (growthTimer) clearInterval(growthTimer);
+      await scheduler.stop();
+      await operationRecovery;
+      await cp.shutdown(Boolean(p1));
+      await app.close();
+      store.close();
+      unlock();
+    },
+  };
+}
+
+export function runtimeFromEnv(env: NodeJS.ProcessEnv): AgentRuntime {
+  if (env.STARMATE_RUNTIME === 'dsh') return new DshCodingRuntime(modelConfigFromEnv(env));
+  if (env.STARMATE_RUNTIME && env.STARMATE_RUNTIME !== 'fake') throw new Error('Unsupported STARMATE_RUNTIME');
+  return new FakeRuntime();
+}
+
+export function publisherFromEnv(env: NodeJS.ProcessEnv): { publisher: Publisher; view: ServerConfigView } {
+  const token = env.GITLAB_TOKEN ?? '';
+  const baseUrl = stripUserinfo(env.GITLAB_BASE_URL ?? '');
+  const projectId = env.GITLAB_PROJECT_ID ?? '';
+  const httpRemote = env.GITLAB_HTTP_REMOTE ?? '';
+  const ghToken = env.GITHUB_TOKEN ?? '';
+  const ghBaseUrl = stripUserinfo(env.GITHUB_BASE_URL || 'https://api.github.com');
+  const ghRepo = env.GITHUB_REPO ?? '';
+  const ghHttpRemote = env.GITHUB_HTTP_REMOTE ?? '';
+  if (env.STARMATE_PUBLISHER && !['fake', 'gitlab', 'github'].includes(env.STARMATE_PUBLISHER)) throw new Error('Unsupported STARMATE_PUBLISHER');
+  if (env.STARMATE_PUBLISHER === 'gitlab' && !(token && baseUrl && projectId && httpRemote)) throw new Error('GitLab publisher configuration is incomplete');
+  if (env.STARMATE_PUBLISHER === 'github' && !(ghToken && ghRepo && ghHttpRemote)) throw new Error('GitHub publisher configuration is incomplete');
+  const mode = env.STARMATE_PUBLISHER === 'gitlab' ? 'gitlab' as const
+    : env.STARMATE_PUBLISHER === 'github' ? 'github' as const : 'fake' as const;
+  const runtime = env.STARMATE_RUNTIME === 'dsh' ? 'dsh' as const : 'fake' as const;
+  const view: ServerConfigView = {
+    gitlab: { baseUrl, tokenPresent: Boolean(token), projectId, httpRemoteConfigured: Boolean(httpRemote) },
+    github: { baseUrl: ghBaseUrl, tokenPresent: Boolean(ghToken), repo: ghRepo, httpRemoteConfigured: Boolean(ghHttpRemote) },
+    runtime,
+    publisher: mode,
+    model: {
+      name: env.STARMATE_MODEL_NAME?.trim() || null,
+      baseConfigured: Boolean(env.STARMATE_MODEL_BASE_URL?.trim()),
+      apiKeyPresent: Boolean(env.STARMATE_MODEL_API_KEY?.trim()),
+    },
+  };
+  if (mode === 'gitlab') return { publisher: new GitlabPublisher({ baseUrl, token, projectId, httpRemote }), view };
+  if (mode === 'github') return { publisher: new GithubPublisher({ baseUrl: ghBaseUrl, token: ghToken, repo: ghRepo, httpRemote: ghHttpRemote }), view };
+  return { publisher: new FakePublisher(), view };
+}
+
+function stripUserinfo(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString().replace(/\/$/, '');
+  } catch {
+    return url;
+  }
+}

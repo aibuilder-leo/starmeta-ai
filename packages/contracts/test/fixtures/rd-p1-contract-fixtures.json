@@ -1,0 +1,73 @@
+{
+  "provenance": "Synthetic sample reconstructed from rd-p1-parallel-kit.md sections 2 and 2.1 and rd-p1-track-a-workbench.md; the referenced fixture JSON was not attached.",
+  "projects": [
+    {
+      "projectId": "proj_alpha",
+      "members": [
+        { "userId": "usr_owner", "role": "owner" },
+        { "userId": "usr_approver", "role": "approver" },
+        { "userId": "usr_member", "role": "member" },
+        { "userId": "usr_viewer", "role": "viewer" }
+      ]
+    },
+    {
+      "projectId": "proj_beta",
+      "members": [{ "userId": "usr_outside", "role": "owner" }]
+    }
+  ],
+  "callers": {
+    "owner": { "kind": "user", "subjectId": "usr_owner", "issuer": "https://idp.example.invalid", "traceId": "trace_owner" },
+    "approver": { "kind": "user", "subjectId": "usr_approver", "issuer": "https://idp.example.invalid", "traceId": "trace_approver" },
+    "member": { "kind": "user", "subjectId": "usr_member", "issuer": "https://idp.example.invalid", "traceId": "trace_member" },
+    "viewer": { "kind": "user", "subjectId": "usr_viewer", "issuer": "https://idp.example.invalid", "traceId": "trace_viewer" },
+    "outside": { "kind": "user", "subjectId": "usr_outside", "issuer": "https://idp.example.invalid", "traceId": "trace_outside" }
+  },
+  "task": { "projectId": "proj_alpha", "taskId": "task_alpha", "initiatorUserId": "usr_owner", "responsibleUserId": "usr_member" },
+  "anchorRequest": {
+    "projectId": "proj_alpha",
+    "taskId": "task_alpha",
+    "deliveryVersion": 1,
+    "anchor": {
+      "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "commitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "path": "src/example.ts",
+      "side": "new",
+      "line": 12
+    }
+  },
+  "command": {
+    "operationId": "op_rework_alpha",
+    "kind": "rework",
+    "projectId": "proj_alpha",
+    "taskId": "task_alpha",
+    "deliveryVersion": 1,
+    "actor": { "kind": "user", "subjectId": "usr_member" },
+    "traceId": "trace_member",
+    "payload": { "decisionId": "dec_alpha_v1", "reason": "请补充边界测试。", "commentIds": ["comment_alpha_v1"] }
+  },
+  "event": {
+    "schemaVersion": 1,
+    "eventId": "evt_rejected_alpha_v1",
+    "kind": "delivery.rejected",
+    "projectId": "proj_alpha",
+    "taskId": "task_alpha",
+    "deliveryVersion": 1,
+    "actor": { "kind": "user", "subjectId": "usr_member" },
+    "responsibleUserId": "usr_member",
+    "occurredAt": "2026-12-01T10:00:00.000Z",
+    "traceId": "trace_member",
+    "payload": { "decisionId": "dec_alpha_v1" }
+  },
+  "receipt": {
+    "operationId": "op_rework_alpha",
+    "state": "succeeded",
+    "updatedAt": "2026-12-01T10:01:00.000Z",
+    "traceId": "trace_member",
+    "result": {
+      "runId": "run_alpha_v2",
+      "decisionId": "dec_alpha_v1",
+      "deliveryVersion": 2,
+      "commitSha": "cccccccccccccccccccccccccccccccccccccccc"
+    }
+  }
+}

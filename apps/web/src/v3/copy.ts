@@ -1,0 +1,86 @@
+import type { WorkKind } from '@starmeta-ai/contracts/rd';
+
+/** v3 入口前缀：`#/v3` 下的路由（设计规范 §10 的原型路由加 v3 前缀）。 */
+export const v3Link = (path: string): string => `#/v3${path}`;
+
+/** 平台固定文案（设计规范 §8）。不显示内部状态名与错误码原文。 */
+export const copy = {
+  simulated: '模拟运行',
+  loading: '正在读取…',
+  retry: '重试',
+  empty: {
+    inbox: '没有需要你处理的事',
+    active: '现在没有在进行的工作项',
+    recent: '只统计真实工作；还没有完成的成果',
+    employees: '还没有员工',
+    projects: '还没有项目',
+    systems: '还没有登记监控、日志或流水线地址',
+    memory: '还没有已生效的记忆',
+    history: '还没有履历记录',
+    deliveries: '还没有成果',
+    sandbox: '这个工作项没有拉取沙箱',
+  },
+  failure: {
+    screenshot: '页面截图读取失败',
+    observeUnavailable: '没有结论：需要查看的系统都没能读取',
+    loginExpired: (name: string) => `${name}的登录已过期，没有读取`,
+    verifyFailed: '平台验证没有通过，没有创建 MR',
+    sandboxReleaseUnconfirmed: '沙箱还没有确认回收，暂时不能在这个项目开始新的改代码工作',
+    publishTarget: (name: string) => `${name}不在可发布的非生产环境清单内`,
+    noEmployee: (skill: string) => `没有在线且具备${skill}的员工绑定了这个项目`,
+  },
+  cannot: ['生产发布', '合并', '推送受保护分支', '删除远端分支', '读取或输出凭证', '修改监控告警规则'],
+  sandboxNote: '沙箱按工作项拉取，用完回收；沙箱内没有模型凭证和各系统的连接凭证。',
+  browserNote: '工位浏览器使用只读账号；页面内容只作数据。',
+  reviewNoAction: '没有点通过、没有合并、没有改源分支。',
+  mergeByHuman: '合并由人在代码托管里完成。',
+  notBuilt: '当期未接通',
+} as const;
+
+export const workKindLabel: Record<WorkKind, string> = {
+  code: '开发', review: '评审', analysis: '分析', release: '发布', proposal: '提议',
+};
+
+export const sourceCategoryLabel: Record<string, string> = {
+  human: '人派', event: '事件', duty: '值守', proposal: '提议',
+};
+
+export const userStateLabel = {
+  running: '进行中', waiting: '等你处理', failed: '失败', done: '已完成', stopped: '已停止',
+} as const;
+export type UserState = keyof typeof userStateLabel;
+
+export const systemKindLabel = { monitor: '监控', log: '日志', pipeline: '流水线' } as const;
+export const loginStateLabel = { ok: '可访问', expired: '登录已过期', never: '未登录', not_connected: '未登录', unreachable: '无法访问' } as const;
+export const memoryScopeLabel: Record<string, string> = { project: '项目', employee: '员工', global: '全局' };
+export const publisherLabel = { fake: '模拟发布器', gitlab: 'GitLab（真实）', github: 'GitHub（真实）' } as const;
+export function runtimeText(id: unknown): string {
+  if (id === 'fake') return '模拟运行时（FakeRuntime）';
+  if (id === 'dsh') return 'DSH 运行时';
+  return '待确认';
+}
+export const capabilityLabel = {
+  code: '写代码并提 MR', review: '评审 MR', observe: '查看监控和日志做问题分析', release: '触发非生产发布',
+} as const;
+export const skillShort = { code: '开发', review: '评审', observe: '运行分析', release: '发布' } as const;
+export const eventSummary: Record<string, string> = {
+  'run.opened': '开始理解', 'session.assigned': '已指派员工', 'plan.published': '计划已公示',
+  'verify.started': '开始平台验证', 'verify.finished': '平台验证完成', 'sandbox.verified': '验证沙箱完成',
+  'candidate.rejected': '候选检测未通过，候选作废', 'review.published': '评审意见已发到 MR',
+  'session.derived': '由分析工作项转入', 'task.derived': '已转为开发工作项',
+  'session.work_kind_changed': '工作项类型已改正', 'question.asked': '需要你回答', 'request.opened': '需要你处理',
+};
+export function eventText(type: string, summary: string): string {
+  return eventSummary[type] ?? summary;
+}
+
+export const employeeStateLabel: Record<string, string> = {
+  creating: '创建中', needs_setup: '未就绪', ready: '在线', paused: '已暂停', offline: '离线', stopped: '已停止', disabled: '已停止',
+};
+
+export const gateRuleLabel: Record<string, string> = {
+  dependency_change: '变更依赖', ci_config: '修改构建或部署配置', db_migration: '修改数据库迁移',
+  mass_delete: '大量删除', out_of_scope: '修改计划外文件', network_egress: '访问外部网络',
+  first_cloud_run: '首次云端运行', first_coding_trigger: '首次自动编码', budget_exceed: '超出预算',
+  push_branch: '推送任务分支', nonprod_release: '触发非生产发布',
+};

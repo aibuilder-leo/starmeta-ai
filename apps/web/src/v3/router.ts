@@ -1,0 +1,42 @@
+export type V3Route =
+  | { name: 'desk' }
+  | { name: 'work' }
+  | { name: 'work-item'; id: string; requestedDeliveryVersion?: number }
+  | { name: 'employee'; id: string }
+  | { name: 'project'; id: string }
+  | { name: 'release'; id: string }
+  | { name: 'team'; id: string }
+  | { name: 'duties' }
+  | { name: 'proposals' }
+  | { name: 'settings' };
+
+function deliveryVersion(query: string): number | undefined {
+  const versions = new URLSearchParams(query).getAll('delivery');
+  const value = versions.length === 1 ? versions[0] : undefined;
+  if (!value || !/^[1-9][0-9]*$/.test(value)) return undefined;
+  const version = Number(value);
+  return Number.isSafeInteger(version) ? version : undefined;
+}
+
+export function parseV3Route(rawHash: string): V3Route {
+  const hash = rawHash.replace(/^#/, '');
+  const queryStart = hash.indexOf('?');
+  const parts = (queryStart === -1 ? hash : hash.slice(0, queryStart)).split('/').filter(Boolean);
+  if (parts[0] === 'v3') parts.shift();
+  try {
+    if (parts[0] === 'w' && parts[1]) {
+      const requestedDeliveryVersion = queryStart === -1 ? undefined : deliveryVersion(hash.slice(queryStart + 1));
+      return { name: 'work-item', id: decodeURIComponent(parts[1]),
+        ...(requestedDeliveryVersion === undefined ? {} : { requestedDeliveryVersion }) };
+    }
+    if (parts[0] === 'w') return { name: 'work' };
+    if (parts[0] === 'e' && parts[1]) return { name: 'employee', id: decodeURIComponent(parts[1]) };
+    if (parts[0] === 'p' && parts[1]) return { name: 'project', id: decodeURIComponent(parts[1]) };
+    if (parts[0] === 'releases' && parts[1]) return { name: 'release', id: decodeURIComponent(parts[1]) };
+    if (parts[0] === 'team' && parts[1]) return { name: 'team', id: decodeURIComponent(parts[1]) };
+  } catch { return { name: 'desk' }; }
+  if (parts[0] === 'duties') return { name: 'duties' };
+  if (parts[0] === 'proposals') return { name: 'proposals' };
+  if (parts[0] === 'settings') return { name: 'settings' };
+  return { name: 'desk' };
+}

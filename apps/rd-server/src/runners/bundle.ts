@@ -1,0 +1,51 @@
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { git, gitOk } from '../git';
+import { contentHash } from '../runtime-files';
+
+export function exportBundle(cwd: string, home: string, dataDir: string, sha: string): { path: string; digest: string } {
+  const dir = join(dataDir, 'execution-bundles');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const key = randomUUID(); const ref = `refs/starmate/export/${key}`;
+  const path = join(dir, `${key}.bundle`);
+  gitOk(cwd, ['update-ref', ref, sha], home);
+  try {
+    gitOk(cwd, ['bundle', 'create', path, ref], home);
+    return { path, digest: contentHash(readFileSync(path)) };
+  } finally { gitOk(cwd, ['update-ref', '-d', ref, sha], home); }
+}
+
+export function importBundle(input: { path: string; expectedDigest: string; cwd: string; home: string; expectedHead?: string }): string {
+  if (contentHash(readFileSync(input.path)) !== input.expectedDigest) throw new Error('bundle.digest_mismatch');
+  const heads = gitOk(input.cwd, ['bundle', 'list-heads', input.path], input.home).split('\n').filter(Boolean);
+  if (heads.length !== 1) throw new Error('bundle.invalid_refs');
+  const match = /^([0-9a-f]{40}|[0-9a-f]{64}) (refs\/starmate\/export\/[0-9a-f-]+)$/.exec(heads[0]!);
+  if (!match) throw new Error('bundle.invalid_ref');
+  if (input.expectedHead && match[1] !== input.expectedHead) throw new Error('bundle.head_mismatch');
+  gitOk(input.cwd, ['fetch', '--no-tags', '--', input.path, match[2]!], input.home);
+  const fetched = gitOk(input.cwd, ['rev-parse', 'FETCH_HEAD^{commit}'], input.home);
+  if (fetched !== match[1]) throw new Error('bundle.object_mismatch');
+  return fetched;
+}
+
+export function initializeFromBundle(input: { path: string; digest: string; cwd: string; home: string; expectedHead?: string }): void {
+  mkdirSync(dirname(input.cwd), { recursive: true, mode: 0o700 });
+  mkdirSync(input.cwd, { recursive: true, mode: 0o700 });
+  mkdirSync(input.home, { recursive: true, mode: 0o700 });
+  gitOk(input.cwd, ['init', '--quiet'], input.home);
+  gitOk(input.cwd, ['config', 'core.hooksPath', '/dev/null'], input.home);
+  const sha = importBundle({ path: input.path, expectedDigest: input.digest, cwd: input.cwd, home: input.home, expectedHead: input.expectedHead });
+  gitOk(input.cwd, ['checkout', '--detach', sha], input.home);
+}
+
+export function importCandidate(input: { path: string; digest: string; cwd: string; home: string; expectedCurrent: string }): string {
+  const current = gitOk(input.cwd, ['rev-parse', 'HEAD'], input.home);
+  if (gitOk(input.cwd, ['status', '--porcelain'], input.home)) throw new Error('bundle.local_workspace_changed');
+  const candidate = importBundle({ path: input.path, expectedDigest: input.digest, cwd: input.cwd, home: input.home });
+  if (current === candidate) return current;
+  if (current !== input.expectedCurrent) throw new Error('bundle.local_workspace_changed');
+  if (git(input.cwd, ['merge-base', '--is-ancestor', current, candidate], input.home).status !== 0) throw new Error('bundle.not_descendant');
+  gitOk(input.cwd, ['merge', '--ff-only', candidate], input.home);
+  return gitOk(input.cwd, ['rev-parse', 'HEAD'], input.home);
+}

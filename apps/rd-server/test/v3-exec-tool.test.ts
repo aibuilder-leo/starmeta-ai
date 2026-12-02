@@ -1,0 +1,443 @@
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { AuthorizationSnapshot, SANDBOX_OUTPUT_LIMIT_BYTES, type AgentCapability, type SandboxOutputChunk } from '@starmeta-ai/contracts/rd';
+import type { CompiledEmployeeConfiguration } from '../src/agent-config';
+import { gitOk } from '../src/git';
+import { openDatabase } from '../src/db';
+import { FakeSandboxProvider } from '../src/providers/fake-sandbox';
+import { SANDBOX_LIMITS } from '../src/providers/sandbox';
+import { createSandboxOutput, MODEL_OUTPUT_MAX_BYTES, type SandboxOutputSink } from '../src/sandbox-output';
+import { Store } from '../src/store';
+import { FakeRuntime, type AttemptContext } from '../src/runtime';
+import { openRuntimeProxy, runtimeTools } from '../src/runtime-proxy';
+import { sandboxWorkspaceBackend } from '../src/runtime-files';
+import { exportBundle } from '../src/runners/bundle';
+
+const NOW = '2026-11-11T12:00:00.000Z';
+
+/** 本文件自带清理（不依赖 helpers.ts，避免并行开发者未完成的 boot/control-plane 阻断本文件的独立回归）。 */
+function removeTestDir(path: string): void {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      chmodSync(path, 0o700);
+      for (const entry of readdirSync(path)) removeTestDir(join(path, entry));
+    }
+    rmSync(path, { recursive: true, force: true });
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+}
+const TOKEN = `glpat-${'a1B2c3D4e5'.repeat(3)}`;
+const HASH = `sha256:${'a'.repeat(64)}`;
+const CAPABILITIES: AgentCapability[] = ['read_code', 'edit_code', 'run_tests', 'submit_report'];
+
+const V3_TOOLS = ['starmate_read_file', 'starmate_list_dir', 'starmate_search_text', 'starmate_write_file', 'starmate_run_command', 'starmate_exec', 'starmate_finish'];
+const configuration = {
+  template: { capabilityCeiling: CAPABILITIES, toolCeiling: V3_TOOLS },
+} as unknown as CompiledEmployeeConfiguration;
+/** v2 模板没有 starmate_exec：既有会话的工具集不变。 */
+const v2Configuration = {
+  template: { capabilityCeiling: CAPABILITIES, toolCeiling: V3_TOOLS.filter((name) => name !== 'starmate_exec') },
+} as unknown as CompiledEmployeeConfiguration;
+
+interface Fixture {
+  dir: string;
+  dataDir: string;
+  store: Store;
+  provider: FakeSandboxProvider;
+  sandboxId: string;
+  workspace: string;
+  home: string;
+  chunks: SandboxOutputChunk[];
+  output: SandboxOutputSink;
+  cleanup: () => void;
+}
+
+const opened: Fixture[] = [];
+
+async function fixture(options: { replay?: Record<string, { stdout?: string[]; stderr?: string[]; exitCode?: number; timeout?: boolean }> } = {}): Promise<Fixture> {
+  const dir = mkdtempSync(join(tmpdir(), 'starmate-v3-exec-'));
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = new Store(openDatabase(join(dir, 'rd.sqlite')), () => NOW);
+  const provider = new FakeSandboxProvider({ dataDir, replay: options.replay });
+  const handle = await provider.acquire({ taskId: 'task_v3', employeeId: 'emp_v3', purpose: 'work', epoch: 1, egress: [], limits: SANDBOX_LIMITS });
+  store.v3.insertSandbox({ id: handle.sandboxId, taskId: 'task_v3', employeeId: 'emp_v3', purpose: 'work', provider: 'fake', state: 'ready' });
+  const chunks: SandboxOutputChunk[] = [];
+  const output = createSandboxOutput({ sandboxId: handle.sandboxId, store, now: () => NOW, broadcast: (chunk) => { chunks.push(chunk); } });
+  const entry: Fixture = {
+    dir, dataDir, store, provider, sandboxId: handle.sandboxId,
+    workspace: provider.workspacePath(handle.sandboxId), home: provider.sandboxHome(handle.sandboxId),
+    chunks, output, cleanup: () => { provider.releaseAll(); store.close(); removeTestDir(dir); },
+  };
+  opened.push(entry);
+  return entry;
+}
+
+afterEach(() => {
+  for (const entry of opened.splice(0)) {
+    try { entry.cleanup(); } catch { /* best effort */ }
+  }
+});
+
+interface ContextOptions {
+  nodeType?: 'understand' | 'execute';
+  taskKind?: 'coding' | 'review';
+  workKind?: 'code' | 'analysis' | 'review' | 'release' | 'proposal';
+  planConfirmed?: boolean;
+  autonomyPolicy?: 'v1_confirm' | 'v2_publish';
+  allowedPaths?: string[];
+  authorization?: AuthorizationSnapshot;
+}
+
+function context(f: Fixture, options: ContextOptions = {}): AttemptContext {
+  const nodeType = options.nodeType ?? 'understand';
+  const snapshot: AttemptContext['snapshot'] = {
+    goal: '在沙箱里跑命令', planHash: options.planConfirmed ? HASH : null, planConfirmed: options.planConfirmed ?? false,
+    allowedPaths: options.allowedPaths ?? ['src/**'], answers: [], delivery: 'diff', publicNumber: 'W-9',
+    taskKind: options.taskKind ?? 'coding', workKind: options.workKind ?? 'code',
+    environmentCapabilities: CAPABILITIES,
+    ...(options.autonomyPolicy ? { autonomyPolicy: options.autonomyPolicy } : {}),
+    ...(options.authorization ? { authorization: options.authorization } : {}),
+  };
+  return {
+    attemptId: 'attempt_v3', taskId: 'task_v3', runId: 'run_v3', epoch: 1, nodeType,
+    cwd: f.workspace, home: f.home, fence: () => undefined, gate: () => 'allow',
+    snapshot,
+  };
+}
+
+function attachSandbox(f: Fixture, ctx: AttemptContext): void {
+  ctx.workspaceBackend = sandboxWorkspaceBackend(ctx, f.provider, f.sandboxId);
+  ctx.sandbox = { sandboxId: f.sandboxId, provider: f.provider, output: f.output };
+}
+
+function initRepo(f: Fixture): void {
+  writeFileSync(join(f.workspace, 'README.md'), '# 合成仓库\n');
+  mkdirSync(join(f.workspace, 'src'), { recursive: true });
+  gitOk(f.workspace, ['init', '--quiet'], f.home);
+  gitOk(f.workspace, ['add', '.'], f.home);
+  gitOk(f.workspace, ['commit', '-m', 'init'], f.home);
+}
+
+type Proxy = Awaited<ReturnType<typeof openRuntimeProxy>>;
+async function toolCall(proxy: Proxy, name: string, args: Record<string, unknown>) {
+  const response = await fetch(`http://127.0.0.1:${proxy.port}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  return await response.json() as { result: { isError: boolean; content: Array<{ text: string }> } };
+}
+
+function outputOf(response: { result: { content: Array<{ text: string }> } }): Record<string, unknown> {
+  return (JSON.parse(response.result.content[0]!.text) as { value: Record<string, unknown> }).value;
+}
+
+function assertNoTokenUnder(root: string): void {
+  const visit = (path: string): void => {
+    const stat = statSync(path);
+    if (stat.isSymbolicLink()) return;
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(path)) visit(join(path, name));
+      return;
+    }
+    if (stat.size > 2 * 1024 * 1024) return;
+    expect(readFileSync(path, 'utf8').includes(TOKEN)).toBe(false);
+  };
+  visit(root);
+}
+
+describe('V4 starmate_exec：授权快照与只读阶段', () => {
+  it('计划公示前 readOnly=false 的 exec 被拒，且只读 exec 不启动真实进程', async () => {
+    const f = await fixture({ replay: { 'git log --oneline -3': { stdout: ['abc1234 合成基线'] } } });
+    const ctx = context(f, { autonomyPolicy: 'v2_publish' });
+    attachSandbox(f, ctx);
+    const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const rejected = await toolCall(proxy, 'starmate_exec', { command: 'rm -rf src', readOnly: false });
+      expect(rejected.result.isError).toBe(true);
+      expect(rejected.result.content[0]!.text).toContain('只读');
+      expect(f.provider.execLog()).toHaveLength(0);
+
+      const allowed = await toolCall(proxy, 'starmate_exec', { command: 'git log --oneline -3' });
+      expect(allowed.result.isError).toBeFalsy();
+      expect(outputOf(allowed)).toMatchObject({ exitCode: 0, status: 'exited', readOnly: true });
+      expect(f.provider.execLog()).toEqual([{ command: 'git log --oneline -3', readOnly: true, cwd: '.' }]);
+    } finally { await proxy.close(); }
+  });
+
+  it('非 code 类型即使执行阶段也强制只读；评审 / 发布 / 提议类不注册该工具', async () => {
+    const f = await fixture();
+    for (const workKind of ['review', 'release', 'proposal'] as const) {
+      const ctx = context(f, { nodeType: 'execute', taskKind: 'review', workKind, planConfirmed: true });
+      attachSandbox(f, ctx);
+      expect(runtimeTools(ctx, configuration).map((tool) => tool.name)).not.toContain('starmate_exec');
+    }
+    const analysis = context(f, { nodeType: 'execute', taskKind: 'review', workKind: 'analysis', planConfirmed: true });
+    attachSandbox(f, analysis);
+    expect(runtimeTools(analysis, configuration).map((tool) => tool.name)).toContain('starmate_exec');
+    const proxy = await openRuntimeProxy(analysis, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const result = await toolCall(proxy, 'starmate_exec', { command: 'cat package.json' });
+      expect(result.result.isError).toBeFalsy();
+      expect(outputOf(result).readOnly).toBe(true);
+      expect(f.provider.execLog().every((entry) => entry.readOnly)).toBe(true);
+    } finally { await proxy.close(); }
+  });
+
+  it('code 执行阶段缺授权快照或能力时拒绝写命令，授权允许后放行', async () => {
+    const f = await fixture();
+    const authorization = AuthorizationSnapshot.parse({
+      schemaVersion: 1, taskKind: 'coding', planHash: HASH, epoch: 1,
+      capabilities: ['read_code', 'edit_code'], allowedPaths: ['src/**'], protectedPaths: ['.git/**'],
+      commands: [], networkAllow: [], budget: { maxWallMs: 10000, maxModelCostMilli: 0, maxRetries: 1 },
+      gatePolicyVersion: 'v2-default-1', approvedGateIds: [],
+    });
+    const readOnlyAuth = AuthorizationSnapshot.parse({ ...authorization, capabilities: ['read_code'] });
+    const denied = context(f, { nodeType: 'execute', planConfirmed: true, autonomyPolicy: 'v2_publish', authorization: readOnlyAuth });
+    attachSandbox(f, denied);
+    const deniedProxy = await openRuntimeProxy(denied, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const result = await toolCall(deniedProxy, 'starmate_exec', { command: 'npm test' });
+      expect(result.result.isError).toBe(true);
+      expect(result.result.content[0]!.text).toContain('授权快照');
+      expect(f.provider.execLog()).toHaveLength(0);
+    } finally { await deniedProxy.close(); }
+
+    const allowed = context(f, { nodeType: 'execute', planConfirmed: true, autonomyPolicy: 'v2_publish', authorization });
+    attachSandbox(f, allowed);
+    const allowedProxy = await openRuntimeProxy(allowed, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const result = await toolCall(allowedProxy, 'starmate_exec', { command: 'npm test' });
+      expect(result.result.isError).toBeFalsy();
+      expect(outputOf(result).readOnly).toBe(false);
+      expect(f.provider.execLog().at(-1)).toMatchObject({ command: 'npm test', readOnly: false });
+    } finally { await allowedProxy.close(); }
+  });
+
+  it('没有沙箱时 exec 明确失败，不回退到本机执行', async () => {
+    const f = await fixture();
+    const ctx = context(f, { planConfirmed: true });
+    const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const result = await toolCall(proxy, 'starmate_exec', { command: 'echo hi' });
+      expect(result.result.isError).toBe(true);
+      expect(result.result.content[0]!.text).toContain('沙箱未就绪');
+    } finally { await proxy.close(); }
+  });
+});
+
+describe('V4 沙箱输出：脱敏、截断、入库与广播', () => {
+  it('沙箱工作区里找不到任何令牌（不继承宿主环境，也不写入凭证）', async () => {
+    process.env.STARMATE_FAKE_TOKEN = TOKEN;
+    try {
+      const f = await fixture({ replay: { printenv: { stdout: ['模拟：未实际执行'] } } });
+      assertNoTokenUnder(f.workspace);
+      expect(readdirSync(f.workspace)).not.toContain('.env');
+      const ctx = context(f, { planConfirmed: true });
+      attachSandbox(f, ctx);
+      const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+      try {
+        expect((await toolCall(proxy, 'starmate_exec', { command: 'printenv' })).result.isError).toBeFalsy();
+      } finally { await proxy.close(); }
+      assertNoTokenUnder(f.workspace);
+    } finally { delete process.env.STARMATE_FAKE_TOKEN; }
+  });
+
+  it('glpat-… 样式输出入库与返回模型前均已脱敏，广播分片同样脱敏', async () => {
+    const f = await fixture({ replay: { 'cat token': { stdout: [`token=${TOKEN}`] } } });
+    const ctx = context(f, { planConfirmed: true });
+    attachSandbox(f, ctx);
+    const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const value = outputOf(await toolCall(proxy, 'starmate_exec', { command: 'cat token' }));
+      expect(String(value.output)).toContain('[REDACTED]');
+      expect(String(value.output)).not.toContain(TOKEN);
+    } finally { await proxy.close(); }
+    const stored = f.store.v3.sandboxOutput(f.sandboxId).map((row) => row.text).join('');
+    expect(stored).toContain('[REDACTED]');
+    expect(stored).not.toContain(TOKEN);
+    expect(f.chunks.map((chunk) => chunk.text).join('')).not.toContain(TOKEN);
+  });
+
+  it('返回模型内容 ≤ 20 KB，完整输出（至上限）入库', async () => {
+    const lines = Array.from({ length: 80 }, (_, index) => `line-${String(index).padStart(3, '0')} ${'x'.repeat(300)}`);
+    const f = await fixture({ replay: { 'generate-large-output': { stdout: lines } } });
+    const ctx = context(f, { planConfirmed: true });
+    attachSandbox(f, ctx);
+    const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const value = outputOf(await toolCall(proxy, 'starmate_exec', { command: 'generate-large-output' }));
+      const modelOutput = String(value.output);
+      expect(Buffer.byteLength(modelOutput, 'utf8')).toBeLessThanOrEqual(MODEL_OUTPUT_MAX_BYTES);
+      expect(value.outputTruncated).toBe(true);
+      expect(modelOutput.endsWith(lines.at(-1)! + '\n')).toBe(true);
+    } finally { await proxy.close(); }
+    const stats = f.store.v3.sandboxOutputStats(f.sandboxId);
+    expect(stats.bytes).toBeGreaterThan(MODEL_OUTPUT_MAX_BYTES);
+    expect(stats.bytes).toBeLessThanOrEqual(SANDBOX_OUTPUT_LIMIT_BYTES);
+    expect(stats.truncated).toBe(false);
+    // 完整输出（含开头命令回显）都能从库里读回。
+    const stored = f.store.v3.sandboxOutput(f.sandboxId).map((row) => row.text).join('');
+    expect(stored).toContain('$ generate-large-output');
+    expect(stored).toContain(lines[0]!);
+    expect(stored.endsWith(lines.at(-1)! + '\n')).toBe(true);
+  });
+
+  it('进程事件广播按契约 8 KiB 分片，seq 连续', async () => {
+    const big = 'y'.repeat(9000);
+    const f = await fixture({ replay: { 'big-line': { stdout: [big] } } });
+    const ctx = context(f, { planConfirmed: true });
+    attachSandbox(f, ctx);
+    const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try { await toolCall(proxy, 'starmate_exec', { command: 'big-line' }); } finally { await proxy.close(); }
+    expect(f.chunks.length).toBeGreaterThan(1);
+    expect(f.chunks.every((chunk) => Buffer.byteLength(chunk.text, 'utf8') <= 8192)).toBe(true);
+    expect(f.chunks.map((chunk) => chunk.seq)).toEqual(f.chunks.map((_, index) => index + 1));
+    expect(new Set(f.chunks.map((chunk) => chunk.stream))).toEqual(new Set(['cmd', 'stdout']));
+  });
+});
+
+describe('V4 沙箱工具：路径守卫、候选导出与故障注入', () => {
+  it('沙箱后端共用保护路径与写权限守卫', async () => {
+    const f = await fixture();
+    mkdirSync(join(f.workspace, 'src'), { recursive: true });
+    writeFileSync(join(f.workspace, '.env'), 'SECRET=1\n');
+    writeFileSync(join(f.workspace, 'src', 'ok.txt'), 'ok\n');
+    const understand = context(f);
+    attachSandbox(f, understand);
+    await expect(understand.workspaceBackend!.readFile('.env')).rejects.toThrow('保护路径');
+    await expect(understand.workspaceBackend!.readFile('../outside.txt')).rejects.toThrow('路径越界');
+    await expect(understand.workspaceBackend!.writeFile('src/ok.txt', 'x')).rejects.toThrow('写权限');
+    const execute = context(f, { nodeType: 'execute', planConfirmed: true });
+    attachSandbox(f, execute);
+    execute.gate = undefined;
+    await execute.workspaceBackend!.writeFile('src/ok.txt', 'changed\n');
+    expect(readFileSync(join(f.workspace, 'src/ok.txt'), 'utf8')).toBe('changed\n');
+    await expect(execute.workspaceBackend!.writeFile('docs/outside.txt', 'x')).rejects.toThrow('已确认范围');
+  });
+
+  it('importBundle / exportCandidate 复用 bundle 校验，回收未确认时 reconcile 仍为 alive', async () => {
+    const f = await fixture();
+    const source = join(f.dir, 'source');
+    const sourceHome = join(f.dir, 'source-home');
+    mkdirSync(source, { recursive: true });
+    mkdirSync(sourceHome, { recursive: true });
+    writeFileSync(join(source, 'README.md'), '# 基线\n');
+    gitOk(source, ['init', '--quiet'], sourceHome);
+    gitOk(source, ['add', '.'], sourceHome);
+    gitOk(source, ['commit', '-m', 'init'], sourceHome);
+    const baseSha = gitOk(source, ['rev-parse', 'HEAD'], sourceHome);
+    const bundle = exportBundle(source, sourceHome, join(f.dir, 'bundles'), baseSha);
+
+    const handle = await f.provider.acquire({ taskId: 'task_b', employeeId: 'emp_b', purpose: 'work', epoch: 1, egress: [], limits: SANDBOX_LIMITS });
+    const workspace = f.provider.workspacePath(handle.sandboxId);
+    const home = f.provider.sandboxHome(handle.sandboxId);
+    try {
+      await f.provider.importBundle(handle.sandboxId, bundle.path, bundle.digest, baseSha);
+      expect(gitOk(workspace, ['rev-parse', 'HEAD'], home)).toBe(baseSha);
+      writeFileSync(join(workspace, 'README.md'), '# 候选\n');
+      gitOk(workspace, ['add', '.'], home);
+      gitOk(workspace, ['commit', '-m', 'candidate'], home);
+      const candidate = await f.provider.exportCandidate(handle.sandboxId, baseSha);
+      expect(candidate.bundlePath.endsWith('.bundle')).toBe(true);
+      expect(candidate.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(candidate.headSha).not.toBe(baseSha);
+
+      f.provider.setFaults({ releaseUnconfirmed: true });
+      expect(await f.provider.release(handle.sandboxId)).toEqual({ confirmed: false });
+      expect(await f.provider.reconcile(`fake://sandboxes/${handle.sandboxId}`)).toBe('alive');
+      f.provider.setFaults({});
+      expect(await f.provider.release(handle.sandboxId)).toEqual({ confirmed: true });
+      expect(await f.provider.reconcile(`fake://sandboxes/${handle.sandboxId}`)).toBe('gone');
+    } finally { await f.provider.release(handle.sandboxId); }
+  });
+
+  it('故障注入：拉取失败、执行超时、提供方失联都明确失败', async () => {
+    const f = await fixture();
+    f.provider.setFaults({ pullFailed: true });
+    await expect(f.provider.importBundle(f.sandboxId, join(f.dir, 'missing.bundle'), 'sha256:x', 'a'.repeat(40))).rejects.toThrow('sandbox.pull_failed');
+
+    f.provider.setFaults({ execTimeout: true });
+    const ctx = context(f, { planConfirmed: true });
+    attachSandbox(f, ctx);
+    const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const value = outputOf(await toolCall(proxy, 'starmate_exec', { command: 'sleep 100' }));
+      expect(value).toMatchObject({ status: 'timeout', exitCode: null });
+    } finally { await proxy.close(); }
+
+    f.provider.setFaults({ unreachable: true });
+    expect(f.provider.health()).toMatchObject({ available: false, reason: 'sandbox.simulated_unavailable' });
+    await expect(f.provider.acquire({ taskId: 't', employeeId: 'e', purpose: 'work', epoch: 1, egress: [], limits: SANDBOX_LIMITS })).rejects.toThrow('sandbox.unavailable');
+    f.provider.setFaults({});
+  });
+});
+
+describe('V4 FakeRuntime 脚本：理解阶段只读 exec，执行阶段写文件并 exec', () => {
+  it('理解阶段只读执行并写入计划上下文，执行阶段写文件后回放终端输出', async () => {
+    const f = await fixture({ replay: { 'git log --oneline -3': { stdout: ['abc1234 合成基线'] }, 'npm test': { stdout: ['STARMATE_RESULT passed=1 failed=0'], exitCode: 0 } } });
+    initRepo(f);
+    const understand = context(f, { autonomyPolicy: 'v2_publish' });
+    attachSandbox(f, understand);
+    const planned = await new FakeRuntime().run(understand);
+    expect(planned.type).toBe('plan');
+    if (planned.type !== 'plan') throw new Error('unreachable');
+    expect(planned.plan.context.sandboxTerminal).toContain('abc1234');
+    expect(f.provider.execLog()[0]).toMatchObject({ command: 'git log --oneline -3', readOnly: true });
+
+    const authorization = AuthorizationSnapshot.parse({
+      schemaVersion: 1, taskKind: 'coding', planHash: HASH, epoch: 1,
+      capabilities: ['read_code', 'edit_code'], allowedPaths: ['src/**'], protectedPaths: ['.git/**'],
+      commands: [], networkAllow: [], budget: { maxWallMs: 10000, maxModelCostMilli: 0, maxRetries: 1 },
+      gatePolicyVersion: 'v2-default-1', approvedGateIds: [],
+    });
+    const execute = context(f, { nodeType: 'execute', planConfirmed: true, autonomyPolicy: 'v2_publish', authorization });
+    execute.snapshot.plan = planned.plan;
+    attachSandbox(f, execute);
+    const delivered = await new FakeRuntime().run(execute);
+    expect(delivered.type).toBe('submit_delivery');
+    expect(existsSync(join(f.workspace, 'src/starmate-note.txt'))).toBe(true);
+    expect(readFileSync(join(f.workspace, 'src/starmate-note.txt'), 'utf8')).toContain('task W-9');
+    expect(f.provider.execLog().at(-1)).toMatchObject({ command: 'npm test', readOnly: false });
+    const stored = f.store.v3.sandboxOutput(f.sandboxId).map((row) => row.text).join('');
+    expect(stored).toContain('$ npm test');
+    expect(stored).toContain('STARMATE_RESULT passed=1 failed=0');
+  });
+
+  it('没有沙箱时保持 v2 脚本行为（本机写入与提交）', async () => {
+    const f = await fixture();
+    initRepo(f);
+    const ctx = context(f, { nodeType: 'execute', planConfirmed: true });
+    ctx.snapshot.plan = {
+      goal: 'x', context: {}, stages: [{ name: 'x', detail: 'x' }], acceptance: ['x'], allowedPaths: ['src/**'], forbidden: [], delivery: 'diff',
+    };
+    const result = await new FakeRuntime().run(ctx);
+    expect(result.type).toBe('submit_delivery');
+    expect(gitOk(f.workspace, ['show', '--format=', '--name-only', 'HEAD'], f.home)).toContain('src/starmate-note.txt');
+    expect(f.provider.execLog()).toHaveLength(0);
+  });
+});
+
+describe('V4 既有 v2 行为不变', () => {
+  it('没有沙箱时文件工具仍走本机后端，且不出现 starmate_exec', async () => {
+    const f = await fixture();
+    writeFileSync(join(f.workspace, 'README.md'), '# 本机\n');
+    const ctx = context(f, { nodeType: 'execute', planConfirmed: true });
+    expect(runtimeTools(ctx, v2Configuration).map((tool) => tool.name)).not.toContain('starmate_exec');
+    const proxy = await openRuntimeProxy(ctx, v2Configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      expect((await toolCall(proxy, 'starmate_exec', { command: 'echo hi' })).result.isError).toBe(true);
+      const read = await toolCall(proxy, 'starmate_read_file', { path: 'README.md', startLine: 1, endLine: 1 });
+      expect(read.result.isError).toBeFalsy();
+      expect(String(outputOf(read).text)).toContain('1: # 本机');
+      const write = await toolCall(proxy, 'starmate_write_file', { path: 'src/note.txt', content: 'x' });
+      expect(write.result.isError).toBeFalsy();
+      expect(readFileSync(join(f.workspace, 'src/note.txt'), 'utf8')).toBe('x');
+    } finally { await proxy.close(); }
+  });
+});

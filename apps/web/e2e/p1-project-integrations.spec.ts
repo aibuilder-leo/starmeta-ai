@@ -1,0 +1,155 @@
+import { expect, test } from '@playwright/test';
+import type { P1IntegrationBindingView } from '@starmeta-ai/contracts/rd';
+import { installRoutes } from './fixtures/v3';
+
+const settings = '/#/v3/settings';
+const integrations = '/rd-api/api/projects/prj_demo/integrations';
+const ownerCookie = 'rd_test_session=project-owner';
+const csrfToken = 'synthetic-project-csrf';
+const userId = 'user-project-member';
+const tenantId = 'wps-tenant';
+const bodyError = (code: string) => ({ error: { code, message: 'Synthetic server details should stay private https://private.example.invalid' } });
+const codeHostBinding = (version: number): P1IntegrationBindingView => ({
+  state: 'ready', version, provider: 'gitlab', connectionRef: 'code-gitlab-catalog', externalRepositoryId: 'repo-id-123',
+});
+
+test('A5 owner binds project-scoped connections and retries the same confirmed operation', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  await context.addCookies([{ name: 'rd_test_session', value: 'project-owner', url: baseURL, httpOnly: true }]);
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', (route) => route.fulfill({ status: 204 }));
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: {
+    userId: 'project-owner', displayName: '合成负责人', csrfToken, features: { projectIntegrations: true },
+  } }));
+  await page.route('**/rd-api/api/projects/prj_demo/members', (route) => route.fulfill({ json: {
+    version: 1, members: [{ userId, displayName: '合成项目成员', role: 'member', version: 1 }],
+  } }));
+  await page.route(`**${integrations}/catalog`, (route) => route.fulfill({ json: { connections: [
+    { connectionRef: 'code-gitlab-catalog', label: '项目限定 GitLab', type: 'gitlab' },
+    { connectionRef: 'code-gitlab-second', label: '项目限定 GitLab', type: 'gitlab' },
+    { connectionRef: 'wps-catalog', label: '项目限定金山', type: 'wps' },
+  ] } }));
+
+  const changes: Array<{ resource: string; method: string; body: unknown; key: string }> = [];
+  const records: Record<string, P1IntegrationBindingView> = {
+    'code-host': { state: 'unconfigured', version: 0 },
+    wps: { state: 'unconfigured', version: 0 },
+    [`wps/members/${userId}`]: { state: 'unconfigured', version: 0 },
+  };
+  let firstCodePut = true;
+  let firstCodeDelete = true;
+  await page.route(new RegExp(`${integrations}/(?:code-host|wps(?:/members/${userId})?)$`), async (route) => {
+    const request = route.request();
+    const resource = new URL(request.url()).pathname.slice(integrations.length + 1);
+    const current = records[resource];
+    const method = request.method();
+    const headers = await request.allHeaders();
+    expect(headers.cookie).toContain(ownerCookie);
+    expect(headers.authorization).toBeUndefined();
+    if (method === 'GET') return route.fulfill({ json: current });
+    expect(headers.origin).toBe(baseURL);
+    expect(headers['x-csrf-token']).toBe(csrfToken);
+    expect(headers['idempotency-key']).toEqual(expect.any(String));
+    const body = request.postDataJSON() as { expectedVersion: number };
+    changes.push({ resource, method, body, key: headers['idempotency-key']! });
+    expect(body.expectedVersion).toBe(current?.version);
+    if (resource === 'code-host' && method === 'PUT' && firstCodePut) {
+      firstCodePut = false;
+      return route.fulfill({ status: 503, json: bodyError('integration_unavailable') });
+    }
+    if (resource === 'code-host' && method === 'DELETE' && firstCodeDelete) {
+      firstCodeDelete = false;
+      records[resource] = codeHostBinding(body.expectedVersion + 1);
+      return route.fulfill({ status: 409, json: bodyError('version_conflict') });
+    }
+    const version = body.expectedVersion + 1;
+    const next: P1IntegrationBindingView = method === 'DELETE' ? { state: 'disabled', version }
+      : resource === 'code-host' ? codeHostBinding(version)
+      : resource === 'wps' ? { state: 'ready', version, connectionRef: 'wps-catalog', tenantId }
+      : { state: 'verified', version, userId, tenantId, wpsUserId: 'wps-user-id' };
+    records[resource] = next;
+    return route.fulfill({ json: next });
+  });
+
+  await page.goto(settings);
+  const panel = page.getByTestId('project-integrations');
+  const code = panel.getByRole('region', { name: '代码仓库', exact: true });
+  await code.getByRole('button', { name: '绑定', exact: true }).click();
+  const bindCode = page.getByRole('dialog', { name: '绑定代码仓库' });
+  await expect(bindCode.getByRole('button', { name: '确认绑定' })).toBeDisabled();
+  await bindCode.getByLabel('平台连接').selectOption({ label: '项目限定 GitLab · code-gitlab-catalog' });
+  await expect(bindCode.getByRole('option', { name: '项目限定 GitLab · code-gitlab-second' })).toHaveCount(1);
+  await expect(bindCode.getByRole('option', { name: '项目限定金山' })).toHaveCount(0);
+  await bindCode.getByLabel('仓库稳定 ID').fill('https://private.example.invalid/repo');
+  await expect(bindCode.getByRole('button', { name: '确认绑定' })).toBeDisabled();
+  await bindCode.getByLabel('仓库稳定 ID').fill('repo-id-123');
+  expect(changes).toHaveLength(0);
+  await bindCode.getByRole('button', { name: '确认绑定' }).click();
+  await expect(bindCode.getByRole('alert')).toContainText('可以重试同一次请求');
+  await expect(page.getByText('https://private.example.invalid', { exact: false })).toHaveCount(0);
+  await bindCode.getByRole('button', { name: '确认绑定' }).click();
+  await expect(code.getByText('可用', { exact: true })).toBeVisible();
+  expect(changes[0]).toMatchObject({ resource: 'code-host', method: 'PUT', body: {
+    provider: 'gitlab', connectionRef: 'code-gitlab-catalog', externalRepositoryId: 'repo-id-123', expectedVersion: 0,
+  } });
+  expect(changes[1]).toEqual(changes[0]);
+
+  await code.getByRole('button', { name: '停用', exact: true }).click();
+  const disableCode = page.getByRole('dialog', { name: '停用代码仓库绑定' });
+  await disableCode.getByRole('button', { name: '确认停用' }).click();
+  await expect(disableCode.getByRole('alert')).toContainText('请核对最新状态，再确认提交');
+  await expect(disableCode.getByText('当前状态 可用 · v2')).toBeVisible();
+  expect(changes).toHaveLength(3);
+  await disableCode.getByRole('button', { name: '确认停用' }).click();
+  await expect(code.getByText('已停用', { exact: true })).toBeVisible();
+  expect(changes.slice(2)).toMatchObject([
+    { resource: 'code-host', method: 'DELETE', body: { expectedVersion: 1 } },
+    { resource: 'code-host', method: 'DELETE', body: { expectedVersion: 2 } },
+  ]);
+  expect(changes[3]?.key).not.toBe(changes[2]?.key);
+
+  const wps = panel.getByRole('region', { name: '金山卡片', exact: true });
+  await expect(wps.getByLabel('金山卡片接收成员')).toHaveCount(0);
+  await wps.getByRole('button', { name: '绑定', exact: true }).click();
+  const bindWps = page.getByRole('dialog', { name: '绑定金山卡片' });
+  await bindWps.getByLabel('平台连接').selectOption('wps-catalog');
+  await bindWps.getByRole('button', { name: '确认绑定' }).click();
+  await wps.getByLabel('金山卡片接收成员').selectOption(userId);
+  const member = panel.getByRole('region', { name: '成员收件身份', exact: true });
+  await member.getByRole('button', { name: '绑定', exact: true }).click();
+  const bindMember = page.getByRole('dialog', { name: '绑定成员收件身份' });
+  await bindMember.getByLabel('平台登记的金山用户 ID').fill('wps-user-id');
+  await bindMember.getByRole('button', { name: '确认绑定' }).click();
+  await expect(member.getByText('可用', { exact: true })).toBeVisible();
+  await member.getByRole('button', { name: '停用', exact: true }).click();
+  await page.getByRole('dialog', { name: '停用成员收件身份绑定' }).getByRole('button', { name: '确认停用' }).click();
+  await expect(member.getByText('已停用', { exact: true })).toBeVisible();
+  await wps.getByRole('button', { name: '停用', exact: true }).click();
+  await page.getByRole('dialog', { name: '停用金山卡片绑定' }).getByRole('button', { name: '确认停用' }).click();
+  await expect(wps.getByText('已停用', { exact: true })).toBeVisible();
+  await expect(wps.getByLabel('金山卡片接收成员')).toHaveCount(0);
+  expect(changes.slice(4)).toMatchObject([
+    { resource: 'wps', method: 'PUT', body: { connectionRef: 'wps-catalog', expectedVersion: 0 } },
+    { resource: `wps/members/${userId}`, method: 'PUT', body: { wpsUserId: 'wps-user-id', expectedVersion: 0 } },
+    { resource: `wps/members/${userId}`, method: 'DELETE', body: { expectedVersion: 1 } },
+    { resource: 'wps', method: 'DELETE', body: { expectedVersion: 1 } },
+  ]);
+});
+
+test('A5 denied catalog access does not request or display binding data', async ({ page }) => {
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', (route) => route.fulfill({ status: 204 }));
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: {
+    userId: 'project-viewer', displayName: '合成只读成员', csrfToken, features: { projectIntegrations: true },
+  } }));
+  const requests: string[] = [];
+  await page.route(`**${integrations}/**`, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    requests.push(path);
+    return route.fulfill({ status: 403, json: bodyError('forbidden') });
+  });
+  await page.goto(settings);
+  await expect(page.getByRole('status').filter({ hasText: '只有项目负责人可以查看和管理连接。' })).toBeVisible();
+  await expect(page.getByTestId('project-integrations')).toHaveCount(0);
+  expect(new Set(requests)).toEqual(new Set([integrations + '/catalog']));
+});

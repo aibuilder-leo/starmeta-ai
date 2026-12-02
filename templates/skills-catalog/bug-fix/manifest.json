@@ -1,0 +1,23 @@
+{
+  "skillId": "bug-fix",
+  "version": "1.0.0",
+  "entrypoint": "SKILL.md",
+  "source": "platform-catalog",
+  "sourceRevision": "1.0.0",
+  "license": "platform-owned-internal-use",
+  "attribution": "StarMate project maintainers",
+  "reviewStatus": "approved",
+  "files": [
+    "SKILL.md"
+  ],
+  "fileHashes": {
+    "SKILL.md": "sha256:75cc8994388db76155f7ac328c7c19d876110c8c01f0b51ee8143d1ea7f2604b"
+  },
+  "contentHash": "sha256:ec0cdf9bf4eac7ad339fdf006aeed9ae68490248ac4ff11606d7bc3f30c71e7e",
+  "requiredCapabilities": [
+    "read_code",
+    "edit_code"
+  ],
+  "requestedTools": [],
+  "environmentRequirements": []
+}

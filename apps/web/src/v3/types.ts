@@ -1,0 +1,180 @@
+import type {
+  AnalysisReport, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkKind, WorkTarget,
+} from '@starmeta-ai/contracts/rd';
+import type { EmployeeView, Project, SessionCard, TriggerView } from '../v2/types';
+
+export type { EmployeeView, Project, SessionCard, TriggerView, EmployeeSkill, SandboxView, WorkKind, WorkTarget, SessionAttention };
+
+/** v3 只读视图增量：工作项类型 / 目标 / 沙箱 / 员工能力范围（服务端 V3–V4 已返回）。 */
+export type V3SessionCard = SessionCard & {
+  taskKind?: TaskKind;
+  workKind?: WorkKind;
+  target?: WorkTarget | null;
+  sourceCategory?: string;
+  failure?: { code: string; message: string; retryable: boolean; recoveryAction: string } | null;
+};
+
+export interface GateView {
+  id: string;
+  ruleId: GateRuleId;
+  state: 'pending' | 'approved' | 'approved_with_changes' | 'rejected' | 'superseded';
+  action: GateAction;
+  summary: { ruleIds: GateRuleId[]; what: string; why: string; scope: string[]; consequence: string };
+}
+
+export interface DeliveryView {
+  version: number;
+  kind: PreviewRecentResult['kind'];
+  status: PreviewRecentResult['status'];
+  baseSha: string;
+  commitSha?: string;
+  reportHash?: string;
+  submittedAt: string | null;
+  reworkComment: string | null;
+  report?: ReviewReport | AnalysisReport | null;
+  codingArtifacts?: CodingArtifacts;
+  previewVerification?: PreviewDeliveryVerification;
+}
+
+export interface TimelineEvent { eventId: number; type: string; summary: string; at: string; deliveryVersion?: number }
+
+export interface QuestionView { id: string; prompt: string; options: Array<{ id: string; label: string; recommended?: boolean }> }
+
+export interface PlanView {
+  id: string;
+  version: number;
+  status: string;
+  progress?: { phase: 'understanding' | 'executing' | 'verifying' | 'publishing' } | null;
+  stages: Array<{ name: string; detail?: string }>;
+  acceptance: string[];
+  allowedPaths: string[];
+  forbidden: string[];
+  extras?: { riskyActions?: Array<{ ruleId: GateRuleId; detail: string }>; assumptions?: string[]; apiChanges?: string[] };
+  authorization?: { epoch: number; capabilities: string[]; allowedPaths: string[] } | null;
+}
+
+export interface V3Session {
+  p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean };
+  deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null }>;
+  task: {
+    id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; target?: WorkTarget | null;
+    employeeId?: string; employeeName?: string; projectId?: string; projectName?: string; branch: string; createdAt?: string;
+    state: TaskState; waitReason: WaitReason | null; version: number; deliveryVersion: number;
+    failure?: { code: string; message: string; retryable: boolean; recoveryAction: string } | null;
+  };
+  /** 服务端把失败放在顶层（与 task 并列）。 */
+  failure?: { code: string; message: string; retryable: boolean; recoveryAction: string } | null;
+  plan: PlanView | null;
+  timeline: TimelineEvent[];
+  deliveries: DeliveryView[];
+  questions: QuestionView[];
+  report: (ReviewReport | AnalysisReport) | null;
+  mr: { iid: number; url: string | null; simulated: boolean; sha: string } | null;
+  evidence: { passed: boolean; checks: Array<{ text: string; result: string }> } | null;
+  session: {
+    gates: GateView[];
+    memories?: Array<{ id: string; revision: number; scope: string; text: string }>;
+    proposedMemories?: Array<{ id: string; text: string; version: number; scope: string }>;
+    sandboxes: SandboxView[];
+  };
+}
+
+export type V3Employee = EmployeeView & { responsibility?: string; skills?: EmployeeSkill[]; skillLabel?: string };
+
+export interface ProjectSystemView {
+  id: string; projectId: string; kind: 'monitor' | 'log' | 'pipeline'; name: string; url: string;
+  environment: string; accountLabel: string; howTo: string; readOnlyConfirmed: boolean; version?: number;
+}
+
+export interface SystemLoginView { state: 'ok' | 'expired' | 'never' | 'unreachable'; checkedAt: string | null }
+
+export interface SandboxOutputPage {
+  sandbox: SandboxView;
+  chunks: Array<{ sandboxId: string; seq: number; stream: 'cmd' | 'stdout' | 'stderr' | 'note'; text: string; at: string }>;
+  stats: { bytes: number; chunks: number; lastSeq: number; truncated: boolean };
+}
+
+export interface SandboxDiffView {
+  sandbox: SandboxView; baseSha: string;
+  files: Array<{ path: string; additions: number; deletions: number; binary: boolean }>;
+  patch: string; redacted: boolean; truncated: boolean;
+}
+
+/** 团队任务板（S5）：平台担任团队权威；成员各自的沙箱互不可见。 */
+export interface TeamMemberView {
+  employeeId: string; name: string; duty: string; role: 'lead' | 'member';
+  memberSessionId: string | null; state: 'invited' | 'working' | 'done' | 'left';
+  sandboxes: SandboxView[];
+}
+
+export interface TeamTaskView {
+  id: string; key: string; subject: string; description: string; ownerEmployeeId: string | null;
+  state: 'todo' | 'doing' | 'done'; blockedBy: string[]; writeScopes: string[]; kind: 'build' | 'review' | 'test' | 'other';
+  revision: number;
+}
+
+export interface TeamView {
+  rootTaskId: string; workKind: WorkKind;
+  members: TeamMemberView[];
+  tasks: TeamTaskView[];
+  handoffs: Array<{ id: string; fromEmployeeId: string; toEmployeeId: string; text: string; ref: string | null; at: string }>;
+  gates: Array<{ employeeId: string; sessionId: string; gateId: string; ruleId: GateRuleId; summary: unknown; action: GateAction; createdAt: string }>;
+}
+
+/** 值守职责（S2）：S2 接通后由服务端返回；读取失败不显示旧数据。 */
+export interface DutyView {
+  id: string; name: string; kind: 'schedule' | 'gitlab_event' | 'api' | 'alert';
+  spec: { kind: string; cron?: string; timeZone?: string; event?: string; provider?: 'gitlab' | 'github'; label?: string; commentPrefix?: string };
+  goalTemplate?: string;
+  workKind: 'code' | 'review' | 'analysis' | 'release' | 'proposal' | null;
+  mode: 'act' | 'propose'; duty: boolean;
+  state: 'draft' | 'trial' | 'enabled' | 'paused' | 'auto_paused' | 'disabled';
+  stateReason: string | null;
+  employeeId: string; employeeName: string | null; projectId: string; projectName: string | null;
+  dailyLimit: number; maxConcurrency: number; consecutiveFailureLimit: number; consecutiveFailures: number;
+  todayCount: number; nextRunAt: string | null;
+  lastRun: { id: string; outcome: string; at: string; session_id: string | null; public_number: string | null } | null;
+  version: number;
+}
+
+/** 提议（S3）：平台起草的固定结构，人决定是否开工。 */
+export interface ProposalView {
+  id: string; publicNumber: string; title: string; state: string; triggerId: string | null; employeeId: string;
+  source: { kind: string; targetRef: string | null; event: string | null };
+  reasonFingerprint: string | null;
+  report: { title: string; reason: string; impact: string; action: string; risk: string; done: string; reasonFingerprint: string } | null;
+  version: number; createdAt: string;
+}
+
+/** 非生产发布记录（S4）：目标、提交、流水线观察与回看结论。 */
+export interface ReleaseView {
+  id: string; taskId: string; targetId: string; targetName: string; class: 'nonprod' | 'prod';
+  ref: string; sha: string; pipelineId: string | null;
+  state: 'requested' | 'triggered' | 'unknown' | 'not_triggered' | 'in_progress' | 'succeeded' | 'failed' | 'conflict' | 'ok' | 'anomaly';
+  outcome: 'pending' | 'ok' | 'anomaly';
+  watchSystemIds: string[]; watchMinutes: number; watchObservationIds: string[]; note: string;
+  observed: { state: string; pipelineId: string | null; sha: string | null; stages: Array<{ name: string; state: string }> } | null;
+  createdAt: string; updatedAt: string;
+}
+
+/** 项目发布环境清单条目（核对卡片；生产环境不可发布）。 */
+export interface DeployTargetView {
+  id: string; name: string; class: 'nonprod' | 'prod'; ref: string;
+  watchSystemIds: string[]; watchMinutes: number; autoApprove: boolean;
+}
+
+export interface Overview {
+  preview?: PreviewWorkbenchInfo;
+  inbox: V3SessionCard[] | null; active: V3SessionCard[] | null; recent: V3SessionCard[] | null;
+  employees: V3Employee[] | null; employeesFailed: boolean; projects: Project[] | null;
+  connections: { killSwitch?: boolean; model?: { name?: string | null; baseConfigured?: boolean }; publisher?: string } | null;
+  triggers: TriggerView[] | null; errors: string[];
+  sessions?: { inbox: V3SessionCard[]; active: V3SessionCard[]; recent: V3SessionCard[] };
+  runtime?: { id: 'fake' | 'dsh'; simulated: boolean } | null;
+  sandbox?: { id: string; isolation: string; network: string } | null;
+  model?: { name?: string | null; baseConfigured?: boolean };
+  publisher?: PublisherMode;
+  killSwitch?: boolean;
+  pending?: { count: number; items: Array<{ id: string; taskId: string; publicNumber: string; type: string; title: string; waitMinutes: number }> };
+  terminals?: Record<string, { sessionId: string; publicNumber: string; tail: string[] }>;
+}

@@ -1,0 +1,27 @@
+# Keep Git metadata, local environment, state and credentials out of the build context.
+.git
+**/.git
+.local
+**/.local
+**/.env
+**/.env.*
+**/.npmrc
+**/.ssh
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.sqlite
+**/*.sqlite-*
+**/*.db
+**/*.db-*
+**/*.log
+
+# Dependencies and outputs are generated within the build.
+**/node_modules
+**/.pnpm-store
+**/dist
+**/coverage
+**/playwright-report
+**/test-results
+**/.DS_Store

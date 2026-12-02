@@ -1,0 +1,23 @@
+{
+  "skillId": "dependency-upgrade",
+  "version": "1.0.0",
+  "entrypoint": "SKILL.md",
+  "source": "platform-catalog",
+  "sourceRevision": "1.0.0",
+  "license": "platform-owned-internal-use",
+  "attribution": "StarMate project maintainers",
+  "reviewStatus": "approved",
+  "files": [
+    "SKILL.md"
+  ],
+  "fileHashes": {
+    "SKILL.md": "sha256:3419c70574c9361d8991f6da907c7bafc98bea4d6dc5e7458fddde0a4094d9a5"
+  },
+  "contentHash": "sha256:19b6be98fa656793c916ddebd6462d6a441b46110dc0b62696850e2772f0e13b",
+  "requiredCapabilities": [
+    "read_code",
+    "edit_code"
+  ],
+  "requestedTools": [],
+  "environmentRequirements": []
+}

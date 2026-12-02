@@ -1,0 +1,89 @@
+import {
+  ClientSecretBasic, allowInsecureRequests, authorizationCodeGrant, buildAuthorizationUrl, discovery,
+  enableNonRepudiationChecks, type Configuration,
+} from 'openid-client';
+import type { AuthIdentity } from './repository';
+
+export interface OidcClient {
+  authorize(input: { state: string; nonce: string; codeChallenge: string }): Promise<string>;
+  exchange(input: { url: URL; state: string; nonce: string; codeVerifier: string }): Promise<AuthIdentity & { expiresAt: number }>;
+}
+
+export interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  /** Test-only: permit HTTP for a synthetic issuer on a literal loopback address. */
+  allowHttpLoopback?: boolean;
+}
+
+function secureUrl(value: string, allowHttpLoopback = false): URL {
+  const url = new URL(value);
+  const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === '[::1]');
+  if ((url.protocol !== 'https:' && !(allowHttpLoopback && loopback)) || url.username || url.password || url.hash) {
+    throw new Error('auth_oidc_url_invalid');
+  }
+  return url;
+}
+
+function displayName(...claims: unknown[]): string {
+  for (const claim of claims) {
+    if (typeof claim !== 'string') continue;
+    const name = claim.trim();
+    if (name && !Array.from(name).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
+      return Array.from(name).slice(0, 160).join('');
+    }
+  }
+  return '公司用户';
+}
+
+export function createOidcClient(options: OidcConfig): OidcClient {
+  const issuer = secureUrl(options.issuer, options.allowHttpLoopback);
+  const redirect = secureUrl(options.redirectUri);
+  if (issuer.search || redirect.search || !options.clientId.trim() || !options.clientSecret.trim()) {
+    throw new Error('auth_oidc_config_invalid');
+  }
+  let configuration: Promise<Configuration> | undefined;
+  function getConfiguration(): Promise<Configuration> {
+    configuration ??= discovery(issuer, options.clientId, undefined, ClientSecretBasic(options.clientSecret), {
+      execute: options.allowHttpLoopback ? [allowInsecureRequests, enableNonRepudiationChecks] : [enableNonRepudiationChecks],
+      timeout: 10,
+    }).then((client) => {
+      const metadata = client.serverMetadata();
+      if (metadata.issuer !== options.issuer || !metadata.authorization_endpoint || !metadata.token_endpoint || !metadata.jwks_uri ||
+        (metadata.code_challenge_methods_supported && !metadata.code_challenge_methods_supported.includes('S256'))) {
+        throw new Error('auth_oidc_metadata_invalid');
+      }
+      for (const endpoint of [metadata.authorization_endpoint, metadata.token_endpoint, metadata.jwks_uri]) {
+        const url = secureUrl(endpoint, options.allowHttpLoopback);
+        if (options.allowHttpLoopback && url.origin !== issuer.origin) throw new Error('auth_oidc_test_origin_invalid');
+      }
+      return client;
+    }).catch((error: unknown) => { configuration = undefined; throw error; });
+    return configuration;
+  }
+
+  return {
+    async authorize({ state, nonce, codeChallenge }) {
+      const client = await getConfiguration();
+      return buildAuthorizationUrl(client, { redirect_uri: redirect.href, response_type: 'code', response_mode: 'query', scope: 'openid profile',
+        state, nonce, code_challenge: codeChallenge, code_challenge_method: 'S256' }).href;
+    },
+
+    async exchange({ url, state, nonce, codeVerifier }) {
+      if (url.origin !== redirect.origin || url.pathname !== redirect.pathname || url.username || url.password || url.hash) {
+        throw new Error('auth_oidc_callback_invalid');
+      }
+      const client = await getConfiguration();
+      const tokens = await authorizationCodeGrant(client, url, { expectedState: state, expectedNonce: nonce, pkceCodeVerifier: codeVerifier });
+      const claims = tokens.claims();
+      if (!claims || claims.iss !== options.issuer || !claims.sub || claims.sub.length > 255 || !Number.isSafeInteger(claims.exp)) {
+        throw new Error('auth_oidc_claims_invalid');
+      }
+      const tokenExpiresAt = tokens.expires_in === undefined ? Infinity : Date.now() + tokens.expires_in * 1000;
+      return { issuer: claims.iss, sub: claims.sub, displayName: displayName(claims.name, claims.preferred_username),
+        expiresAt: Math.min(claims.exp * 1000, tokenExpiresAt) };
+    },
+  };
+}

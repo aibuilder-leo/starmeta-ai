@@ -1,0 +1,129 @@
+import { z } from 'zod';
+
+export const TeamRole = z.enum(['lead', 'member']);
+export type TeamRole = z.infer<typeof TeamRole>;
+
+export const TeamMember = z.object({
+  employeeId: z.string().min(1),
+  role: TeamRole,
+  memberSessionId: z.string().nullable(),
+  state: z.enum(['invited', 'working', 'idle', 'left']),
+}).strict();
+export type TeamMember = z.infer<typeof TeamMember>;
+
+export const TeamTask = z.object({
+  id: z.string().min(1),
+  key: z.string().regex(/^T\d{1,3}$/),
+  subject: z.string().max(200),
+  description: z.string().max(2000),
+  ownerEmployeeId: z.string().nullable(),
+  state: z.enum(['todo', 'doing', 'done']),
+  blockedBy: z.array(z.string()),
+  writeScopes: z.array(z.string()).max(20),
+  kind: z.enum(['build', 'review', 'test', 'other']),
+  revision: z.number().int().positive(),
+}).strict();
+export type TeamTask = z.infer<typeof TeamTask>;
+
+export const TeamHandoff = z.object({
+  id: z.string().min(1),
+  fromEmployeeId: z.string().min(1),
+  toEmployeeId: z.string().min(1),
+  text: z.string().max(1000),
+  ref: z.string().max(100).nullable(),
+  at: z.string().datetime(),
+}).strict();
+export type TeamHandoff = z.infer<typeof TeamHandoff>;
+
+export const SetTeamBody = z.object({
+  expectedVersion: z.number().int().positive(),
+  memberEmployeeIds: z.array(z.string().min(1)).max(3),
+}).strict();
+export type SetTeamBody = z.infer<typeof SetTeamBody>;
+
+const TEAM_ISSUE_CODES = ['write_scope_overlap', 'dependency_cycle', 'unknown_blocked_by', 'reviewer_is_owner', 'duplicate_key'] as const;
+
+/** 写入范围按仓库相对路径前缀比较：`src` 覆盖 `src/a`，末尾 `/**` 与 `/` 等价。 */
+function normalizeWriteScope(scope: string): string {
+  const withoutGlob = scope.endsWith('/**') ? scope.slice(0, -3) : scope;
+  return withoutGlob.replace(/\/+$/, '');
+}
+
+function writeScopesOverlap(left: string, right: string): boolean {
+  const a = normalizeWriteScope(left);
+  const b = normalizeWriteScope(right);
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/**
+ * 团队任务板校验（技术方案 7.6）：写入范围不能重叠、依赖无环、依赖必须是已知任务、
+ * 复核人不能是被复核 build 任务的负责人，任务 key 唯一。返回稳定的问题代码数组，
+ * 空数组表示通过；调用方按固定顺序展示，不依赖遍历顺序。
+ */
+export function teamTaskIssues(tasks: TeamTask[]): string[] {
+  const found = new Set<string>();
+  const byId = new Map<string, TeamTask>();
+  const keys = new Set<string>();
+  for (const task of tasks) {
+    if (keys.has(task.key)) found.add('duplicate_key');
+    keys.add(task.key);
+    byId.set(task.id, task);
+  }
+  tasks.forEach((left, index) => {
+    for (const right of tasks.slice(index + 1)) {
+      if (left.writeScopes.some((scope) => right.writeScopes.some((other) => writeScopesOverlap(scope, other)))) {
+        found.add('write_scope_overlap');
+      }
+    }
+  });
+  for (const task of tasks) {
+    for (const dependencyId of task.blockedBy) {
+      if (!byId.has(dependencyId)) found.add('unknown_blocked_by');
+    }
+  }
+  // 未知依赖已单独报告，不参与环判断；三色 DFS 用显式栈，避免任务数大时爆栈。
+  const dependencies = new Map<string, string[]>();
+  for (const task of tasks) dependencies.set(task.id, task.blockedBy.filter((id) => byId.has(id)));
+  const color = new Map<string, 1 | 2>();
+  const visit = (startId: string): boolean => {
+    const stack: { id: string; next: number }[] = [{ id: startId, next: 0 }];
+    color.set(startId, 1);
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (!frame) break;
+      const pending = dependencies.get(frame.id) ?? [];
+      if (frame.next >= pending.length) {
+        color.set(frame.id, 2);
+        stack.pop();
+        continue;
+      }
+      const dependencyId = pending[frame.next];
+      frame.next += 1;
+      if (dependencyId === undefined) continue;
+      const state = color.get(dependencyId);
+      if (state === 1) return true;
+      if (state === 2) continue;
+      color.set(dependencyId, 1);
+      stack.push({ id: dependencyId, next: 0 });
+    }
+    return false;
+  };
+  for (const task of tasks) {
+    if ((color.get(task.id) ?? 0) !== 0) continue;
+    if (visit(task.id)) {
+      found.add('dependency_cycle');
+      break;
+    }
+  }
+  for (const task of tasks) {
+    if (task.kind !== 'review' && task.kind !== 'test') continue;
+    if (task.ownerEmployeeId === null) continue;
+    for (const dependencyId of task.blockedBy) {
+      const dependency = byId.get(dependencyId);
+      if (dependency?.kind === 'build' && dependency.ownerEmployeeId === task.ownerEmployeeId) {
+        found.add('reviewer_is_owner');
+      }
+    }
+  }
+  return [...TEAM_ISSUE_CODES].filter((code) => found.has(code));
+}

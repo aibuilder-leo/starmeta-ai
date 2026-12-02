@@ -1,0 +1,22 @@
+{
+  "skillId": "ci-triage",
+  "version": "1.0.0",
+  "entrypoint": "SKILL.md",
+  "source": "platform-catalog",
+  "sourceRevision": "1.0.0",
+  "license": "platform-owned-internal-use",
+  "attribution": "StarMate project maintainers",
+  "reviewStatus": "approved",
+  "files": [
+    "SKILL.md"
+  ],
+  "fileHashes": {
+    "SKILL.md": "sha256:e4a40cac5f0cbc619c9c77cc37dd543804ece66a1247ce8a3ae9853bea7494d4"
+  },
+  "contentHash": "sha256:ca64a4ac971ba0c3b0bfb66662fdd806c2196cb12fcc1775b15b1e8a20de4fd9",
+  "requiredCapabilities": [
+    "read_code"
+  ],
+  "requestedTools": [],
+  "environmentRequirements": []
+}

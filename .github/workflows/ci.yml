@@ -1,0 +1,156 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  open-source:
+    name: Open source gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Check the public snapshot, Git history and gate regressions
+        shell: bash
+        run: |
+          tool_dir="$RUNNER_TEMP/starmate-open-source"
+          mkdir -p "$tool_dir"
+          archive="$tool_dir/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --connect-timeout 10 --max-time 60 \
+            --retry 2 --output "$archive" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' "$archive" | sha256sum --check --status
+          tar -xzf "$archive" -C "$tool_dir" gitleaks
+          export STARMETA_GITLEAKS="$tool_dir/gitleaks"
+          node scripts/check-public-source.mjs HEAD
+          node --test scripts/check-public-source.test.mjs
+  runtime:
+    name: RD contracts and runtime boundaries
+    needs: open-source
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: test -x /usr/bin/sandbox-exec
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm test:e2e
+      - run: pnpm check:redlines
+      - name: Actual SDK with synthetic model (not model qualification)
+        run: pnpm eval:smoke
+      - run: pnpm --filter @starmeta-ai/web exec playwright install chromium
+      - name: Browser with real HTTP BFF and FakeRuntime
+        run: pnpm test:bff
+  web:
+    name: Standalone Web and UI regressions
+    needs: open-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @starmeta-ai/web exec playwright install --with-deps chromium
+      - run: pnpm build
+      - run: pnpm test:ui
+      - run: pnpm --filter @starmeta-ai/web test:ui --config playwright.oidc.config.ts
+      - run: pnpm exec vitest run apps/rd-server/test/growth.test.ts
+  sandbox-image:
+    name: Pod sandbox image build and smoke
+    needs: open-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build the sandbox image
+        run: docker build --file deploy/sandbox/Dockerfile --tag starmate-sandbox:ci deploy/sandbox
+      - name: Run with the Pod user and a read-only root filesystem
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /workspace:uid=10000,gid=10000,mode=0750 \
+            --tmpfs /home/starmate:uid=10000,gid=10000,mode=0750 \
+            --tmpfs /tmp:uid=10000,gid=10000,mode=0750 \
+            --entrypoint /bin/sh starmate-sandbox:ci -ec '
+              test "$(id -u):$(id -g)" = 10000:10000
+              test -w /workspace
+              test -w "$HOME"
+              test -w /tmp
+              git --version
+              node --version
+              corepack --version
+              timeout --version
+              node --check /opt/starmate/workspace-tool.mjs
+            '
+          docker image inspect starmate-sandbox:ci --format '{{.Id}}'
+  control-plane-image:
+    name: Control plane image build and smoke
+    needs: open-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build the control plane image
+        run: docker build --file deploy/Dockerfile --tag starmate-control-plane:ci .
+      - name: Check packaged Web, isolated filesystem and authenticated API
+        shell: bash
+        run: |
+          token=ci-control-plane-smoke
+          container=$(docker run --detach --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --publish 127.0.0.1::4010 \
+            --tmpfs /tmp:uid=10000,gid=10000,mode=0700 \
+            --tmpfs /data:uid=10000,gid=10000,mode=0700 \
+            --env STARMATE_RUNTIME=fake --env STARMATE_HOST=0.0.0.0 --env STARMATE_AUTH_TOKEN="$token" \
+            starmate-control-plane:ci)
+          cleanup() {
+            local status=$?
+            if (( status != 0 )); then docker logs "$container" || true; fi
+            docker rm --force "$container" >/dev/null || true
+          }
+          trap cleanup EXIT
+          base="http://$(docker port "$container" 4010/tcp)"
+          for attempt in {1..60}; do
+            if curl --fail --silent --max-time 2 "$base/healthz" >/dev/null; then break; fi
+            test "$(docker inspect --format '{{.State.Running}}' "$container")" = true
+            sleep 1
+          done
+          curl --fail --silent --show-error --max-time 5 "$base/healthz"
+          docker exec "$container" sh -ec 'test "$(id -u):$(id -g)" = 10000:10000 && test -r /app/tsconfig.base.json'
+          curl --fail --silent --show-error --max-time 5 "$base/" | grep -F '<div id="root"></div>'
+          test "$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' "$base/api/overview")" = 401
+          curl --fail --silent --show-error --max-time 5 --output /dev/null \
+            --header "Authorization: Bearer $token" "$base/api/overview"
+      - name: Build and check the OIDC preview image
+        run: |
+          docker build --file deploy/Dockerfile --build-arg STARMATE_P1_PREVIEW_BUILD=1 --tag starmate-p1-preview:ci .
+          docker run --rm --network none --read-only --entrypoint /bin/sh starmate-p1-preview:ci -ec '
+            test "$STARMATE_P1_PREVIEW_IMAGE" = 1
+            test -r /app/apps/rd-server/src/p1-preview-main.ts
+            test -r /app/apps/web/dist/index.html
+            if grep -qrF dev-session /app/apps/web/dist; then exit 1; fi
+          '

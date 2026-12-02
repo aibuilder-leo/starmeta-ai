@@ -1,0 +1,29 @@
+{
+  "name": "@starmeta-ai/rd-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm -w exec tsx watch apps/rd-server/src/main.ts",
+    "start": "pnpm -w exec tsx apps/rd-server/src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "pnpm -w exec vitest run apps/rd-server/test",
+    "test:controlplane": "pnpm -w exec vitest run apps/rd-server/test/control-plane.test.ts apps/rd-server/test/lock.test.ts",
+    "e2e:fake": "pnpm -w exec tsx apps/rd-server/scripts/e2e-fake-runtime.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.0.5",
+    "@deepseek-ai/dsh": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-agent": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-sdk-jsonrpc-server": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-sdk-protocol": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-session": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.2.0-rc.2",
+    "@starmeta-ai/contracts": "workspace:*",
+    "fastify": "^5.12.7",
+    "openid-client": "6.9.1",
+    "zod": "^4.6.7"
+  }
+}

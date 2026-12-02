@@ -1,0 +1,317 @@
+/**
+ * SQLite 单主机控制面。M1 不引入 Postgres / Redis / Temporal。
+ *
+ * 本文件保持 v1 基线；v2–v7 的增列与新表由 `migrations.ts` 的迁移函数创建。
+ * v7（常驻研发员工）新增的表（工位、沙箱、输出、项目系统、系统登录、发布目标、观察、发布、
+ * 团队与评论）和 `tasks`/`employees`/`triggers` 的增列都在 `migrateV7Resident` 中创建，不加入本基线。
+ */
+export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS counters (
+  name TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS employees (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  avatar TEXT,
+  template_id TEXT NOT NULL,
+  active_revision_id TEXT,
+  state TEXT NOT NULL,
+  scope_text TEXT NOT NULL DEFAULT '',
+  project_id TEXT,
+  environment_id TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  setup_json TEXT,
+  caps_json TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT 'local',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS employee_revisions (
+  id TEXT PRIMARY KEY,
+  employee_id TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  template_version TEXT NOT NULL,
+  preset_path TEXT,
+  files_sha256 TEXT,
+  compiled_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  gitlab_id TEXT,
+  name TEXT NOT NULL,
+  display_http_url TEXT NOT NULL,
+  base_branch TEXT NOT NULL,
+  repo_path TEXT NOT NULL,
+  test_commands_json TEXT NOT NULL,
+  protected_paths_json TEXT NOT NULL,
+  conventions_ref TEXT,
+  write_lock_holder_task_id TEXT,
+  write_lock_attempt_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  public_number TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  goal TEXT NOT NULL,
+  employee_id TEXT NOT NULL,
+  team_id TEXT,
+  project_id TEXT NOT NULL,
+  revision_id TEXT,
+  state TEXT NOT NULL,
+  wait_reason TEXT,
+  plan_version_id TEXT,
+  delivery_version INTEGER NOT NULL DEFAULT 0,
+  base_sha TEXT,
+  branch TEXT NOT NULL,
+  trace_id TEXT NOT NULL,
+  budget_json TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  lease_epoch INTEGER NOT NULL DEFAULT 1,
+  lease_owner TEXT,
+  lease_until TEXT,
+  channel TEXT NOT NULL DEFAULT 'web',
+  knowledge_base_ids_json TEXT NOT NULL DEFAULT '[]',
+  triggers_json TEXT NOT NULL DEFAULT '[]',
+  workspace_path TEXT,
+  home_path TEXT,
+  stopping INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT 'local',
+  source TEXT NOT NULL DEFAULT 'web',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(project_id, branch)
+);
+
+CREATE TABLE IF NOT EXISTS plan_versions (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  goal TEXT NOT NULL,
+  context_json TEXT NOT NULL,
+  stages_json TEXT NOT NULL,
+  acceptance_json TEXT NOT NULL,
+  allowed_paths_json TEXT NOT NULL,
+  forbidden_json TEXT NOT NULL,
+  delivery TEXT NOT NULL,
+  plan_hash TEXT NOT NULL,
+  status TEXT NOT NULL,
+  confirmed_at TEXT,
+  confirmed_by TEXT,
+  UNIQUE(task_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  plan_version_id TEXT NOT NULL,
+  plan_hash TEXT NOT NULL,
+  diff_hash TEXT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workflow_instances (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL UNIQUE,
+  definition_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  current_node_id TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workflow_nodes (
+  id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  parent_node_id TEXT,
+  status TEXT NOT NULL,
+  attempt_seq INTEGER NOT NULL DEFAULT 0,
+  input_json TEXT,
+  output_json TEXT,
+  started_at TEXT,
+  ended_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS workflow_edges (
+  id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  from_node_id TEXT NOT NULL,
+  to_node_id TEXT NOT NULL,
+  UNIQUE(instance_id, from_node_id, to_node_id)
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  workflow_instance_id TEXT NOT NULL,
+  parent_run_id TEXT,
+  seq INTEGER NOT NULL,
+  trigger TEXT NOT NULL,
+  status TEXT NOT NULL,
+  end_reason TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS attempts (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  role TEXT,
+  location TEXT NOT NULL,
+  pid INTEGER,
+  pgid INTEGER,
+  epoch INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  end_reason TEXT,
+  cost_json TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS agent_sessions (
+  id TEXT PRIMARY KEY,
+  attempt_id TEXT NOT NULL UNIQUE,
+  runtime TEXT NOT NULL,
+  session_id TEXT,
+  home_path TEXT,
+  resumable INTEGER NOT NULL,
+  last_checkpoint_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tool_calls (
+  id TEXT PRIMARY KEY,
+  attempt_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  args_digest TEXT NOT NULL,
+  status TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  summary TEXT,
+  error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS run_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  run_id TEXT,
+  attempt_id TEXT,
+  node_id TEXT,
+  type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS evidence (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  delivery_version INTEGER NOT NULL,
+  plan_version_id TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  base_sha TEXT NOT NULL,
+  tests_json TEXT NOT NULL,
+  range_check TEXT NOT NULL,
+  checks_json TEXT NOT NULL,
+  replay_cmd TEXT NOT NULL,
+  stale INTEGER NOT NULL DEFAULT 0,
+  passed INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  evidence_id TEXT,
+  kind TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content_type TEXT,
+  sha256 TEXT
+);
+
+CREATE TABLE IF NOT EXISTS reviews (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  delivery_version INTEGER NOT NULL,
+  evidence_id TEXT,
+  decision TEXT NOT NULL,
+  comment TEXT,
+  scope_change TEXT NOT NULL,
+  decided_by TEXT NOT NULL,
+  decided_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS external_ops (
+  op_id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL,
+  result_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS human_requests (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  status TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS task_answers (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  question_id TEXT NOT NULL,
+  option_id TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key TEXT PRIMARY KEY,
+  request_hash TEXT NOT NULL,
+  status INTEGER,
+  response_json TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  action TEXT NOT NULL,
+  task_id TEXT,
+  employee_id TEXT,
+  summary TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS runs_task_seq ON runs(task_id, seq);
+CREATE INDEX IF NOT EXISTS workflow_edges_to ON workflow_edges(instance_id, to_node_id);
+CREATE INDEX IF NOT EXISTS tasks_state_updated ON tasks(state, updated_at);
+CREATE INDEX IF NOT EXISTS tasks_employee_state ON tasks(employee_id, state);
+CREATE INDEX IF NOT EXISTS human_requests_status ON human_requests(status, created_at);
+CREATE INDEX IF NOT EXISTS run_events_task ON run_events(task_id, id);
+CREATE INDEX IF NOT EXISTS attempts_task_status ON attempts(task_id, status);
+CREATE INDEX IF NOT EXISTS external_ops_task ON external_ops(task_id, kind, state);
+`;

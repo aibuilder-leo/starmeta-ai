@@ -1,0 +1,23 @@
+{
+  "skillId": "add-tests",
+  "version": "1.0.0",
+  "entrypoint": "SKILL.md",
+  "source": "platform-catalog",
+  "sourceRevision": "1.0.0",
+  "license": "platform-owned-internal-use",
+  "attribution": "StarMate project maintainers",
+  "reviewStatus": "approved",
+  "files": [
+    "SKILL.md"
+  ],
+  "fileHashes": {
+    "SKILL.md": "sha256:62086d3970954408a9031ee0445e14c89f22c9e603b3882a1451017ee5261f37"
+  },
+  "contentHash": "sha256:50f1b54abcef80e07bdb3a0e4451de2fff572d6a3fcf18feb2b80ebe51078790",
+  "requiredCapabilities": [
+    "read_code",
+    "edit_code"
+  ],
+  "requestedTools": [],
+  "environmentRequirements": []
+}

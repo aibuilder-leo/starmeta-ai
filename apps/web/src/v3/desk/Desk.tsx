@@ -1,0 +1,234 @@
+import { useEffect, useRef, useState } from 'react';
+import { inferWorkKind } from '@starmeta-ai/contracts/rd/browser';
+import { api } from '../api';
+import { MetricsPanel } from '../MetricsPanel';
+import { copy, v3Link } from '../copy';
+import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
+import { toneOf, userStateLabelOf, attentionText } from '../status';
+import { Avatar, Button, Chip, Dot, ListShell, Status, Time } from '../ui';
+import { PublishedDeliveryStatus } from '../work/DeliveryReview';
+
+interface DeskProps {
+  refreshKey: number;
+  overview: Overview | null;
+  state: 'loading' | 'failed' | 'ready';
+  onRetry: () => void;
+  onChanged: () => void;
+  notify: (message: string) => void;
+}
+
+/** 工作台：概况一行、派活输入框、等你处理、员工现在在做什么、最近成果。 */
+export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }: DeskProps) {
+  const inbox = overview?.inbox ?? [];
+  const active = overview?.active ?? [];
+  const recent = overview?.recent ?? [];
+  const preview = overview?.preview;
+  const recentResults = preview?.recentResults;
+  const employees = overview?.employees ?? [];
+  const projects = overview?.projects ?? [];
+  const loading = state === 'loading';
+  const online = employees.filter((employee) => employee.state === 'ready').length;
+  const killSwitch = overview?.killSwitch ?? overview?.connections?.killSwitch;
+  const dispatchHint = loading ? '正在读取工作台…' : state === 'failed' ? '工作台读取失败，重试后可以派活。' : killSwitch ? '紧急停用中，不能派新工作。' : undefined;
+
+  return (
+    <div className="v3-page v3-desk">
+      <header className="v3-page-head">
+        <h1>工作台</h1>
+        {state === 'ready' && <span className="v3-muted" data-testid="desk-summary">
+          {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {inbox.length} 件等你
+        </span>}
+      </header>
+      {!preview && <AskBox projects={projects} employees={employees} onChanged={onChanged} notify={notify} disabledReason={dispatchHint} />}
+      {preview ? <section className="v3-block" aria-label="指标">
+        <div className="v3-block-head"><h3>指标</h3></div>
+        <MetricsPanel refreshKey={refreshKey} preview />
+      </section> : <MetricsPanel refreshKey={refreshKey} />}
+
+      <section className="v3-block">
+        <div className="v3-block-head"><h3>等你处理</h3>{state === 'ready' && <span className="v3-muted">{inbox.length} 项</span>}</div>
+        <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : inbox.length ? 'ready' : 'empty'}
+          error={undefined} onRetry={onRetry} empty={copy.empty.inbox} testId="desk-inbox">
+          <ul className="v3-rows">
+            {inbox.map((item) => (
+              <li key={item.id}>
+                <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(item.publicNumber)}`)} data-testid={`inbox-${item.publicNumber}`}>
+                  <Dot tone={toneOf(item.state, item.waitReason)} />
+                  <span className="v3-grow v3-ellipsis">
+                    <span className="v3-row-title">{item.title}</span>
+                    <span className="v3-subline">{item.publicNumber} · {attentionText(item.attention ?? undefined, item.state, item.waitReason) ?? userStateLabelOf(item.state, item.waitReason)} · {item.employee.name}</span>
+                  </span>
+                  <Time value={item.updatedAt} />
+                </a>
+              </li>
+            ))}
+          </ul>
+        </ListShell>
+      </section>
+
+      <section className="v3-block">
+        <div className="v3-block-head"><h3>员工现在在做什么</h3>{state === 'ready' && !overview?.employeesFailed && <span className="v3-muted">{employees.length} 名员工</span>}</div>
+        <ListShell state={loading ? 'loading' : overview?.employeesFailed ? 'failed' : state === 'failed' ? 'failed' : employees.length ? 'ready' : 'empty'}
+          error={overview?.employeesFailed ? '员工读取失败' : undefined} onRetry={onRetry} empty={copy.empty.employees} testId="desk-employees">
+          <div className="v3-card-grid">
+            {employees.map((employee) => (
+              <EmployeeCard key={employee.id} employee={employee} sessions={active} inbox={inbox} recent={preview ? [] : recent} terminals={overview?.terminals} />
+            ))}
+          </div>
+        </ListShell>
+      </section>
+
+      <section className="v3-block">
+        <div className="v3-block-head"><h3>最近成果</h3></div>
+        {preview ? <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : recentResults?.length ? 'ready' : 'empty'}
+          onRetry={onRetry} empty={recentResults === undefined ? '该预发快照未提供成果列表。' : '该预发快照暂无可查看的成果。'} testId="desk-recent">
+          <ul className="v3-rows" data-testid="desk-preview-recent">
+            {recentResults?.map((item) => {
+              const projectName = projects.find((project) => project.id === item.projectId)?.name;
+              return <li key={`${item.publicNumber}:${item.version}`}>
+                <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(item.publicNumber)}?delivery=${item.version}`)}>
+                  <span className="v3-grow v3-ellipsis">
+                    <span className="v3-row-title">{item.title}</span>
+                    <span className="v3-subline">{item.publicNumber} · v{item.version} · {item.kind === 'coding' ? '开发成果' : '报告'}{projectName && ` · ${projectName}`}</span>
+                  </span>
+                  <PublishedDeliveryStatus status={item.status} />
+                  <Time value={item.submittedAt} />
+                </a>
+              </li>;
+            })}
+          </ul>
+        </ListShell> : <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : recent.length ? 'ready' : 'empty'}
+          onRetry={onRetry} empty={copy.empty.recent} testId="desk-recent">
+          <ul className="v3-rows">
+            {recent.slice(0, 8).map((item) => (
+              <li key={item.id}>
+                <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(item.publicNumber)}`)}>
+                  <Dot tone={toneOf(item.state, item.waitReason)} />
+                  <span className="v3-grow v3-ellipsis">{item.title}</span>
+                  <Chip tone={toneOf(item.state, item.waitReason) === 'ok' ? 'ok' : 'muted'}>{userStateLabelOf(item.state, item.waitReason)}</Chip>
+                  <Time value={item.updatedAt} />
+                </a>
+              </li>
+            ))}
+          </ul>
+        </ListShell>}
+      </section>
+    </div>
+  );
+}
+
+function EmployeeCard({ employee, sessions, inbox, recent, terminals }: {
+  employee: V3Employee; sessions: V3SessionCard[]; inbox: V3SessionCard[]; recent: V3SessionCard[]; terminals?: Overview['terminals'];
+}) {
+  const current = sessions.find((item) => item.employee.id === employee.id);
+  const waiting = inbox.filter((item) => item.employee.id === employee.id).length;
+  const lastDelivery = recent.find((item) => item.employee.id === employee.id);
+  const terminal = terminals?.[employee.id];
+  return (
+    <div className="v3-card v3-employee-card" data-testid={`employee-card-${employee.id}`}>
+      <div className="v3-employee-card-head">
+        <Avatar name={employee.name} color={employee.color} id={employee.id} />
+        <span className="v3-grow"><a className="v3-row-title v3-card-profile" href={v3Link(`/e/${encodeURIComponent(employee.id)}`)}>{employee.name}</a><span className="v3-subline">{employee.skillLabel || '未设定'}</span></span>
+        {current && <Status tone={toneOf(current.state, current.waitReason)}>{userStateLabelOf(current.state, current.waitReason)}</Status>}
+      </div>
+      {current ? (
+        <>
+          <a className="v3-mini-terminal" href={v3Link(`/w/${encodeURIComponent(terminal?.sessionId ?? current.publicNumber)}`)} aria-label={`${employee.name} 的终端`}>
+            {(terminal?.tail?.length ? terminal.tail.slice(-4) : ['等待最新输出…']).map((line, index) => (
+              <span key={index} className="v3-term-line">{line.startsWith('$ ')
+                ? <><span className="v3-term-prompt">$</span>{line.slice(1)}</>
+                : line}</span>
+            ))}
+          </a>
+          <div className="v3-subline">{current.publicNumber} · 沙箱按工作项拉取</div>
+        </>
+      ) : (
+        <>
+          <div className="v3-mini-idle">{employee.state === 'ready' ? '空闲 · 值守中' : employee.state === 'needs_setup' ? '工位未就绪' : '已停止'}</div>
+          <div className="v3-subline" data-testid={`employee-waiting-${employee.id}`}>{waiting > 0 ? `有 ${waiting} 件在等你` : '现在没有等你处理的事'}</div>
+          {lastDelivery && <div className="v3-subline v3-ellipsis" data-testid={`employee-last-${employee.id}`}>最近成果：{lastDelivery.title}</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** 派活输入框：自动指派 / 选人 / 项目 / ⌘+Enter 发送。 */
+function AskBox({ projects, employees, onChanged, notify, disabledReason }: {
+  projects: Project[];
+  employees: V3Employee[];
+  onChanged: () => void;
+  notify: (message: string) => void;
+  disabledReason?: string;
+}) {
+  const [goal, setGoal] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [projectId, setProjectId] = useState<string>('');
+  const [busy, setBusy] = useState(false);
+  const textarea = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!projectId && projects.length === 1) setProjectId(projects[0]!.id);
+  }, [projects, projectId]);
+
+  const ready = employees.filter((employee) => employee.state === 'ready');
+  const disabled = Boolean(disabledReason);
+  const canSend = goal.trim().length > 0 && !busy && !disabled;
+
+  const send = async () => {
+    if (!canSend) return;
+    setBusy(true);
+    try {
+      const requestId = crypto.randomUUID();
+      // v3 工作项：类型由共享纯函数推断；评审目标从 `!<编号>` 解析（头提交由平台回读冻结）。
+      const workKind = inferWorkKind(goal.trim());
+      const mergeRequestIid = workKind === 'review' ? Number(/MR!?\s*(\d+)|!(\d+)/.exec(goal)?.[1] ?? /MR!?\s*(\d+)|!(\d+)/.exec(goal)?.[2] ?? 0) || undefined : undefined;
+      const result = await api.createSession({
+        requestId, goal: goal.trim(), ...(projectId ? { projectId } : {}),
+        workKind,
+        ...(selected.length >= 1 ? { employeeId: selected[0] } : {}),
+        ...(selected.length > 1 ? { memberEmployeeIds: selected.slice(1) } : {}),
+        ...(mergeRequestIid ? { mergeRequestIid } : {}),
+      });
+      setGoal('');
+      setSelected([]);
+      notify('已派活');
+      location.hash = v3Link(`/w/${encodeURIComponent(result.task.publicNumber ?? result.task.id)}`);
+      onChanged();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '派活失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={`v3-ask${disabled ? ' v3-ask-disabled' : ''}`} data-testid="ask-box">
+      <textarea ref={textarea} value={goal} disabled={disabled} placeholder="一句话说清要做什么；⌘/Ctrl + Enter 发送" rows={2}
+        onChange={(event) => setGoal(event.target.value)}
+        onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void send(); } }} />
+      <div className="v3-ask-row">
+        <div className="v3-ask-people" role="group" aria-label="指派给">
+          <button type="button" className={`v3-person${selected.length === 0 ? ' v3-person-active' : ''}`}
+            aria-pressed={selected.length === 0} data-testid="assignee-auto" onClick={() => setSelected([])}>
+            自动指派
+          </button>
+          {ready.map((employee) => (
+            <button key={employee.id} type="button" className={`v3-person${selected.includes(employee.id) ? ' v3-person-active' : ''}`}
+              aria-pressed={selected.includes(employee.id)}
+              onClick={() => setSelected((curr) => curr.includes(employee.id) ? curr.filter((x) => x !== employee.id) : [...curr, employee.id])}>
+              <Avatar name={employee.name} color={employee.color} id={employee.id} />
+              {employee.name}
+            </button>
+          ))}
+        </div>
+        <select className="v3-select" aria-label="项目" value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+          {projects.length !== 1 && <option value="">选择项目</option>}
+          {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </select>
+        <Button kind="primary" onClick={() => void send()} disabled={!canSend}>{selected.length > 1 ? '交给他们' : '发送'}</Button>
+      </div>
+      <div className="v3-ask-hint">{disabledReason ?? (selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
+    </div>
+  );
+}

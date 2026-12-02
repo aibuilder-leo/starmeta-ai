@@ -1,0 +1,257 @@
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService, createOidcClient, migrateAuth, readAuthCookie, SqliteAuthRepository,
+  type AuthRedirect, type AuthServiceOptions,
+} from '../src/auth';
+import { loginReturnTo } from '../src/auth/return-to';
+import { Db } from '../src/db';
+
+const appOrigin = 'https://workbench.example.test';
+const redirectUri = `${appOrigin}/rd-api/api/auth/callback`;
+const clientId = 'synthetic-rd';
+const clientSecret = 'synthetic-rd-secret';
+
+async function startIssuer() {
+  const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const foreignKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+  const keys = [{ ...signing.publicKey.export({ format: 'jwk' }), use: 'sig', alg: 'RS256', kid: 'issuer-key' }];
+  const pending = new Map<string, { nonce: string; challenge: string; claims: Record<string, unknown>; foreign: boolean }>();
+  let seq = 0;
+  let issuer = '';
+  let exchanges = 0;
+
+  const server = createServer(async (request, response) => {
+    const json = (status: number, body: Record<string, unknown>) => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(body));
+    };
+    if (request.url === '/.well-known/openid-configuration') {
+      json(200, { issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`,
+        response_types_supported: ['code'], id_token_signing_alg_values_supported: ['RS256'], code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['client_secret_basic'], subject_types_supported: ['public'] });
+      return;
+    }
+    if (request.url === '/jwks') { json(200, { keys }); return; }
+    if (request.url !== '/token' || request.method !== 'POST') { json(404, { error: 'not_found' }); return; }
+    exchanges += 1;
+    const chunks: Buffer[] = [];
+    for await (const part of request) chunks.push(Buffer.from(part));
+    const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+    const code = form.get('code') ?? '';
+    const attempt = pending.get(code);
+    pending.delete(code);
+    const basic = /^Basic (\S+)$/i.exec(request.headers.authorization ?? '')?.[1] ?? '';
+    const credentials = Buffer.from(basic, 'base64').toString('utf8').split(':').map((part) => decodeURIComponent(part.replaceAll('+', ' ')));
+    if (!attempt || credentials.length !== 2 || credentials[0] !== clientId || credentials[1] !== clientSecret || form.get('redirect_uri') !== redirectUri ||
+      form.get('grant_type') !== 'authorization_code' || form.get('code_verifier') === null ||
+      createHash('sha256').update(form.get('code_verifier')!).digest('base64url') !== attempt.challenge) {
+      json(400, { error: 'invalid_grant' });
+      return;
+    }
+    const issued = Math.floor(Date.now() / 1000);
+    const claims = { iss: issuer, aud: clientId, sub: 'test-subject', name: '测试用户', iat: issued, exp: issued + 3600,
+      nonce: attempt.nonce, ...attempt.claims };
+    const compact = [JSON.stringify({ alg: 'RS256', kid: 'issuer-key' }), JSON.stringify(claims)]
+      .map((part) => Buffer.from(part).toString('base64url')).join('.');
+    const signature = sign('RSA-SHA256', Buffer.from(compact), attempt.foreign ? foreignKey : signing.privateKey).toString('base64url');
+    json(200, { token_type: 'Bearer', access_token: 'synthetic-access', id_token: `${compact}.${signature}` });
+  });
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('synthetic issuer not listening');
+  issuer = `http://127.0.0.1:${address.port}`;
+  const config = { issuer, clientId, clientSecret, redirectUri, allowHttpLoopback: true };
+  return {
+    config,
+    oidc: createOidcClient(config),
+    exchanges: () => exchanges,
+    callback(location: string, claims: Record<string, unknown> = {}, foreign = false) {
+      const parameters = new URL(location).searchParams;
+      expect(parameters.get('code_challenge_method')).toBe('S256');
+      expect(parameters.get('redirect_uri')).toBe(redirectUri);
+      expect(parameters.get('response_type')).toBe('code');
+      const state = parameters.get('state')!;
+      const nonce = parameters.get('nonce')!;
+      const challenge = parameters.get('code_challenge')!;
+      const code = 'synthetic-code-' + (++seq);
+      pending.set(code, { nonce, challenge, claims, foreign });
+      const url = new URL(redirectUri);
+      url.search = new URLSearchParams({ state, code }).toString();
+      return url;
+    },
+    async close() { await new Promise<void>((resolve, reject) => server.close((error) => { if (error) reject(error); else resolve(); })); },
+  };
+}
+
+let issuer: Awaited<ReturnType<typeof startIssuer>>;
+beforeAll(async () => { issuer = await startIssuer(); });
+afterAll(async () => { await issuer?.close(); });
+
+function database() {
+  const db = new Db(new DatabaseSync(':memory:'));
+  db.exec('PRAGMA foreign_keys = ON');
+  db.tx(() => migrateAuth(db));
+  return db;
+}
+
+function setup(db: Db, overrides: Partial<AuthServiceOptions> = {}) {
+  return createAuthService({ repository: new SqliteAuthRepository(db), oidc: issuer.oidc, publicOrigin: appOrigin,
+    challengeKeys: { activeId: 'login1', keys: { login1: Buffer.alloc(32, 1) } },
+    csrfKeys: { activeId: 'csrf1', keys: { csrf1: Buffer.alloc(32, 2) } }, ...overrides });
+}
+
+function cookieName(result: AuthRedirect, name: string): string {
+  const header = result.cookies.find((cookie) => cookie.startsWith(name + '='));
+  const token = readAuthCookie(header?.split(';', 1)[0], name);
+  if (!token) throw new Error('missing synthetic cookie');
+  return token;
+}
+
+describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
+  it('uses signed code/PKCE, restores the deep link, and keeps user identity stable through a rename', async () => {
+    const db = database();
+    try {
+      const auth = setup(db);
+      const returnTo = '/#/v3/w/W-1?delivery=3';
+      const login = await auth.login({ returnTo });
+      expect(login.cookies[0]).toMatch(/; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/);
+      const transactionToken = cookieName(login, AUTH_LOGIN_COOKIE);
+      const url = issuer.callback(login.location);
+      const persisted = db.get('SELECT * FROM auth_challenges');
+      expect(JSON.stringify(persisted)).not.toContain(transactionToken);
+      expect(JSON.stringify(persisted)).not.toContain(url.searchParams.get('state'));
+      expect(JSON.stringify(persisted)).not.toContain(new URL(login.location).searchParams.get('nonce'));
+      const callback = await auth.callback({ url, transactionToken });
+      expect(callback.location).toBe(returnTo);
+      expect(callback.cookies[0]).toContain('Max-Age=0');
+      const sessionToken = cookieName(callback, AUTH_SESSION_COOKIE);
+      const session = auth.authenticate(sessionToken)!;
+      expect(session).toMatchObject({ userId: expect.stringMatching(/^usr_/), displayName: '测试用户', issuer: issuer.config.issuer });
+      expect(session.csrfToken).toBe(auth.authenticate(sessionToken)?.csrfToken);
+      expect(JSON.stringify(db.get('SELECT * FROM auth_sessions'))).not.toContain(sessionToken);
+      expect(db.get('SELECT verifier_ciphertext FROM auth_challenges')).toEqual({ verifier_ciphertext: null });
+
+      const next = await auth.login({});
+      const renamed = await auth.callback({ url: issuer.callback(next.location, { name: '更新名字' }),
+        transactionToken: cookieName(next, AUTH_LOGIN_COOKIE), sessionToken });
+      const current = auth.authenticate(cookieName(renamed, AUTH_SESSION_COOKIE))!;
+      expect(renamed.location).toBe('/#/');
+      expect(current).toMatchObject({ userId: session.userId, displayName: '更新名字' });
+      expect(auth.authenticate(sessionToken)).toBeUndefined();
+      expect(auth.sessionActive(session)).toBe(false);
+      expect(db.get('SELECT COUNT(*) AS count FROM auth_users')).toEqual({ count: 1 });
+    } finally { db.raw.close(); }
+  });
+
+  it('requires the matching browser, claims a state once across concurrent callbacks, and rejects an expired challenge', async () => {
+    const db = database();
+    let clock = Date.now();
+    try {
+      const auth = setup(db, { now: () => clock });
+      const first = await auth.login({});
+      const other = await auth.login({});
+      const url = issuer.callback(first.location);
+      const transactionToken = cookieName(first, AUTH_LOGIN_COOKIE);
+      const before = issuer.exchanges();
+      await expect(auth.callback({ url, transactionToken: cookieName(other, AUTH_LOGIN_COOKIE) })).rejects.toMatchObject({ code: 'auth_required', clearTransactionCookie: false });
+      expect(issuer.exchanges()).toBe(before);
+      const results = await Promise.allSettled([auth.callback({ url, transactionToken }), auth.callback({ url, transactionToken })]);
+      expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(issuer.exchanges()).toBe(before + 1);
+      await expect(auth.callback({ url, transactionToken })).rejects.toMatchObject({ code: 'auth_required' });
+
+      clock += 600_000;
+      await expect(auth.callback({ url: issuer.callback(other.location), transactionToken: cookieName(other, AUTH_LOGIN_COOKIE) }))
+        .rejects.toMatchObject({ code: 'auth_required' });
+      expect(issuer.exchanges()).toBe(before + 1);
+    } finally { db.raw.close(); }
+  });
+
+  it('discards the previous challenge on a repeat login and rejects moved ciphertext before exchange', async () => {
+    const db = database();
+    try {
+      const auth = setup(db);
+      const first = await auth.login({});
+      const prior = cookieName(first, AUTH_LOGIN_COOKIE);
+      const next = await auth.login({ transactionToken: prior });
+      const other = await auth.login({});
+      const before = issuer.exchanges();
+      await expect(auth.callback({ url: issuer.callback(first.location), transactionToken: prior })).rejects.toMatchObject({ code: 'auth_required' });
+      const nonceHash = (value: AuthRedirect) => createHash('sha256').update(new URL(value.location).searchParams.get('nonce')!).digest('hex');
+      const original = db.get<{ verifier_ciphertext: string }>('SELECT verifier_ciphertext FROM auth_challenges WHERE nonce_hash = ?', nonceHash(other));
+      db.run('UPDATE auth_challenges SET verifier_ciphertext = ? WHERE nonce_hash = ?', original!.verifier_ciphertext, nonceHash(next));
+      await expect(auth.callback({ url: issuer.callback(next.location), transactionToken: cookieName(next, AUTH_LOGIN_COOKIE) }))
+        .rejects.toMatchObject({ code: 'auth_required', clearTransactionCookie: true });
+      expect(issuer.exchanges()).toBe(before);
+      expect(db.get('SELECT verifier_ciphertext FROM auth_challenges WHERE nonce_hash = ?', nonceHash(next))).toEqual({ verifier_ciphertext: null });
+    } finally { db.raw.close(); }
+  });
+
+  it('rejects bad issuer, audience, nonce, expiry and signature without exposing upstream errors', async () => {
+    const db = database();
+    try {
+      const auth = setup(db);
+      for (const [claims, foreign] of [[{ iss: `${issuer.config.issuer}/bad` }, false], [{ aud: 'other-client' }, false],
+        [{ nonce: 'other-nonce' }, false], [{ exp: Math.floor(Date.now() / 1000) - 120 }, false], [{}, true]] as const) {
+        const login = await auth.login({});
+        const url = issuer.callback(login.location, claims, foreign);
+        const transactionToken = cookieName(login, AUTH_LOGIN_COOKIE);
+        await expect(auth.callback({ url, transactionToken })).rejects.toMatchObject({ code: 'auth_required', clearTransactionCookie: true });
+        await expect(auth.callback({ url, transactionToken })).rejects.toMatchObject({ code: 'auth_required', clearTransactionCookie: false });
+      }
+      expect(db.get('SELECT COUNT(*) AS count FROM auth_sessions')).toEqual({ count: 0 });
+      expect(db.get('SELECT COUNT(*) AS count FROM auth_challenges WHERE verifier_ciphertext IS NOT NULL')).toEqual({ count: 0 });
+    } finally { db.raw.close(); }
+  });
+
+  it('binds CSRF to its session and origin, retains old keys through rotation, and revokes or expires sessions', async () => {
+    const db = database();
+    let clock = Date.now();
+    try {
+      const auth = setup(db, { now: () => clock });
+      const first = await auth.login({});
+      const issued = await auth.callback({ url: issuer.callback(first.location), transactionToken: cookieName(first, AUTH_LOGIN_COOKIE) });
+      const token = cookieName(issued, AUTH_SESSION_COOKIE);
+      const old = auth.authenticate(token)!;
+      const rotated = setup(db, { now: () => clock, csrfKeys: { activeId: 'csrf2',
+        keys: { csrf1: Buffer.alloc(32, 2), csrf2: Buffer.alloc(32, 3) } } });
+      expect(rotated.authenticate(token)?.csrfToken).toBe(old.csrfToken);
+      expect(() => rotated.requireCsrf(old, old.csrfToken, appOrigin)).not.toThrow();
+      expect(() => rotated.requireCsrf(old, old.csrfToken, 'https://different.example.test')).toThrow();
+
+      const second = await rotated.login({});
+      const tomorrow = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
+      const result = await rotated.callback({ url: issuer.callback(second.location, { exp: tomorrow }),
+        transactionToken: cookieName(second, AUTH_LOGIN_COOKIE) });
+      const secondToken = cookieName(result, AUTH_SESSION_COOKIE);
+      const current = rotated.authenticate(secondToken)!;
+      expect(Date.parse(current.expiresAt) - clock).toBe(8 * 60 * 60 * 1000);
+      expect(result.cookies[1]).toContain('Max-Age=28800');
+      expect(current.csrfToken).not.toBe(old.csrfToken);
+      expect(() => rotated.requireCsrf(current, old.csrfToken, appOrigin)).toThrow();
+      expect(() => rotated.requireCsrf(current, current.csrfToken, undefined)).toThrow();
+      expect(rotated.logout(current)).toContain('Max-Age=0');
+      expect(rotated.sessionActive(current)).toBe(false);
+      expect(rotated.authenticate(secondToken)).toBeUndefined();
+      expect(rotated.sessionActive(old)).toBe(true);
+      expect(Date.parse(old.expiresAt) - clock).toBeLessThanOrEqual(3_600_000);
+      clock = Date.parse(old.expiresAt);
+      expect(rotated.authenticate(token)).toBeUndefined();
+      expect(rotated.sessionActive(old)).toBe(false);
+    } finally { db.raw.close(); }
+  });
+
+  it('rejects unregistered/external return targets and reserves insecure issuer mode for tests on loopback', () => {
+    for (const target of ['/s/T-1', '//other.example/', '/#/v3/unknown', '/#/v3/w/%2e%2e', '/#/v3/w/W%2f1', '/#/v3/w/W-1?x=%0d', '/#/v3//w/W-1']) {
+      expect(loginReturnTo(target)).toBeUndefined();
+    }
+    for (const target of ['/#/', '/#/s/T-1', '/#/v2/s/T-1?x=1', '/#/studio/tasks/tsk_1', '/#/v3/w/W-1?delivery=2&tab=diff']) {
+      expect(loginReturnTo(target)).toBe(target);
+    }
+    expect(() => createOidcClient({ ...issuer.config, allowHttpLoopback: false })).toThrow();
+    expect(() => createOidcClient({ ...issuer.config, issuer: 'http://external.example.test' })).toThrow();
+  });
+});

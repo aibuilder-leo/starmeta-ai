@@ -1,0 +1,719 @@
+import { expect, test } from '@playwright/test';
+import { dutyView, installRoutes, proposalView, releaseView, sessionView, teamView } from './fixtures/v3';
+
+test.describe('P0-B v3 界面修复', () => {
+  test('U2 员工履历使用独立 API 并续页', async ({ page }) => {
+    await installRoutes(page);
+    const cursor = JSON.stringify({ updatedAt: '2026-12-01T00:00:00.000Z', id: 'old' });
+    await page.route(/\/rd-api\/api\/sessions\?view=all/, (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      expect(params.get('employeeId')).toBe('emp_1');
+      const before = params.get('before');
+      expect([null, cursor]).toContain(before);
+      return route.fulfill({ json: { view: 'all', nextBefore: before ? null : cursor, tasks: [
+        before ? { id: 'older', title: '第二页工作项', publicNumber: 'W-102' } : { id: 'old', title: '第一页工作项', publicNumber: 'W-101' },
+      ] } });
+    });
+    await page.goto('/#/v3/e/emp_1');
+    await page.getByTestId('employee-tab-history').click();
+    const history = page.getByTestId('employee-history');
+    await expect(history).toContainText('第一页工作项');
+    await page.getByRole('button', { name: '加载更多' }).click();
+    await expect(history.getByRole('listitem')).toHaveCount(2);
+    await expect(history.getByText('第二页工作项')).toHaveAttribute('href', '#/v3/w/W-102');
+    await expect(page.getByRole('button', { name: '加载更多' })).toHaveCount(0);
+  });
+
+  test('U3 员工记忆用最近的 CAS 版本确认、不采用及遗忘', async ({ page }) => {
+    await installRoutes(page);
+    type Memory = { id: string; scope: string; text: string; state: string; version: number; revision: number };
+    const items: Memory[] = [
+      { id: 'confirm', scope: 'employee', text: '确认后生效', state: 'proposed', version: 4, revision: 1 },
+      { id: 'reject', scope: 'employee', text: '不采纳建议', state: 'proposed', version: 5, revision: 1 },
+      { id: 'forget', scope: 'employee', text: '遗忘旧约定', state: 'active', version: 6, revision: 1 },
+    ];
+    await page.route(/\/rd-api\/api\/memories\?scope=employee&scopeRef=emp_1$/, (route) => route.fulfill({ json: { memories: items } }));
+    const bodyVersions: number[] = [];
+    await page.route(/\/rd-api\/api\/memories\/(confirm|reject|forget)\/(confirm|forget)$/, (route) => {
+      const [, id, action] = /\/memories\/([^/]+)\/([^/]+)$/.exec(route.request().url())!;
+      const item = items.find((item) => item.id === id)!;
+      bodyVersions.push(route.request().postDataJSON().expectedVersion as number);
+      item.state = action === 'confirm' ? 'active' : 'forgotten';
+      item.version += 1;
+      return route.fulfill({ json: { memory: item } });
+    });
+    await page.goto('/#/v3/e/emp_1');
+    await page.getByTestId('employee-tab-memory').click();
+    await page.getByTestId('employee-memory-confirm').getByRole('button', { name: '确认生效' }).click();
+    await expect(page.getByTestId('employee-memory-confirm')).toContainText('已生效');
+    await page.getByTestId('employee-memory-reject').getByRole('button', { name: '不采用' }).click();
+    await expect(page.getByTestId('employee-memory-reject')).toHaveCount(0);
+    await page.getByTestId('employee-memory-forget').getByRole('button', { name: '遗忘' }).click();
+    await expect(page.getByTestId('employee-memory-forget')).toHaveCount(0);
+    expect(bodyVersions).toEqual([4, 5, 6]);
+  });
+
+  test('U4 计划内的记忆显示中文范围', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/w/tsk_1');
+    await page.getByTestId('work-tab-plan').click();
+    const entry = page.getByRole('listitem').filter({ hasText: '错误码使用下划线' });
+    await expect(entry).toContainText('项目');
+    await expect(entry).not.toContainText('project');
+  });
+
+  test('U5 键盘拒绝闸门支持取消、恢复焦点及提交理由', async ({ page }) => {
+    await installRoutes(page);
+    let received: { decision: string; note: string } | undefined;
+    await page.route('**/rd-api/api/sessions/*/gates/*/decision', (route) => {
+      received = route.request().postDataJSON() as { decision: string; note: string };
+      return route.fulfill({ json: {} });
+    });
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    const reject = dock.getByRole('button', { name: '拒绝', exact: true });
+    await reject.focus();
+    await page.keyboard.press('Enter');
+    const reason = dock.getByRole('textbox', { name: '拒绝理由' });
+    await expect(reason).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(reason).toHaveCount(0);
+    await expect(reject).toBeFocused();
+    expect(received).toBeUndefined();
+    await page.keyboard.press('Enter');
+    await reason.fill(' 先核对依赖来源 ');
+    await dock.getByRole('button', { name: '确认拒绝' }).focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => received).toMatchObject({ decision: 'reject', note: '先核对依赖来源' });
+  });
+
+  test('U6 一次性地址弹窗支持键盘复制与 Esc 清除', async ({ page }) => {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await installRoutes(page);
+    const url = 'https://login.example.invalid/synthetic';
+    await page.route('**/rd-api/api/projects/*/systems/*/login', (route) => route.fulfill({
+      json: { url, expiresAt: new Date(Date.now() + 180_000).toISOString() },
+    }));
+    await page.goto('/#/v3/p/prj_demo');
+    const trigger = page.getByRole('button', { name: '重新登录' });
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: '一次性登录地址' });
+    await expect(dialog.getByRole('textbox', { name: '登录地址' })).toHaveValue(url);
+    await expect(dialog.getByText('有效期至', { exact: false })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: url })).toHaveCount(0);
+    await dialog.getByRole('button', { name: '复制地址' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('status')).toHaveText('已复制地址');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(page.locator(`input[value="${url}"]`)).toHaveCount(0);
+  });
+
+  test('U7、U10 设置展示实际运行参数，新项目默认使用当前发布器', async ({ page }) => {
+    await installRoutes(page);
+    let publisher = 'gitlab';
+    await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+      runtime: { id: 'dsh', simulated: false }, sandbox: { id: 'pod', isolation: 'container-shared-kernel', network: 'allowlist' },
+      publisher, projects: [], employees: [],
+    } }));
+    await page.goto('/#/v3/settings');
+    await expect(page.locator('.v3-dl-row').filter({ has: page.getByText('运行时', { exact: true }) })).toContainText('DSH 运行时');
+    await expect(page.getByText('pod · container-shared-kernel · allowlist')).toBeVisible();
+    await expect(page.getByText('GitLab（真实）')).toBeVisible();
+    await expect(page.getByText('2 小时', { exact: true })).toBeVisible();
+
+    await page.getByTestId('nav-new-project').click();
+    const platform = page.getByRole('combobox', { name: '代码托管平台' });
+    await expect(platform).toHaveValue('gitlab');
+    await page.keyboard.press('Escape');
+    publisher = 'fake';
+    await page.reload();
+    await expect(page.getByText('模拟发布器')).toBeVisible();
+    await page.getByTestId('nav-new-project').click();
+    await expect(platform).toHaveValue('fake');
+  });
+
+  test('U8 员工连接状态映射并兼容未知状态', async ({ page }) => {
+    await installRoutes(page);
+    await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: { runtime: { id: 'dsh', simulated: false } } }));
+    await page.route('**/rd-api/api/employees/emp_1/connections', (route) => route.fulfill({ json: { systems: [
+      { name: '监控', state: 'expired' }, { name: '日志', state: 'not_connected' }, { name: '流水线', state: 'unknown' },
+    ] } }));
+    await page.goto('/#/v3/e/emp_1');
+    const workstation = page.locator('section').filter({ has: page.getByRole('heading', { name: '工位', exact: true }) });
+    await expect(workstation).toContainText('DSH 运行时');
+    await page.getByTestId('employee-tab-connections').click();
+    await expect(page.getByRole('cell', { name: '登录已过期' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: '未登录' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: '状态未知' })).toBeVisible();
+  });
+
+  test('U9 移动端主题与菜单都有可访问名称和 SVG', async ({ page }) => {
+    await installRoutes(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/#/v3');
+    const menu = page.getByRole('button', { name: '打开导航' });
+    await expect(menu.locator('svg')).toHaveCount(1);
+    await menu.click();
+    await expect(page.getByRole('dialog', { name: '导航' })).toBeVisible();
+    const theme = page.getByRole('button', { name: '切换主题' });
+    await expect(theme.locator('svg')).toHaveCount(1);
+    await theme.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  });
+});
+
+test.describe('v3 常驻研发员工界面', () => {
+  test('外壳与工作台：模拟标识、派活框、等你处理与员工卡片', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3');
+    await expect(page.getByTestId('simulated-badge')).toHaveText('模拟运行');
+    await expect(page.getByTestId('nav-desk')).toHaveClass(/v3-nav-active/);
+    await expect(page.getByTestId('ask-box')).toBeVisible();
+    await expect(page.getByTestId('ask-box').getByRole('textbox')).toBeVisible();
+    await expect(page.getByTestId('inbox-W-214')).toContainText('实现健康检查接口');
+    await expect(page.getByTestId('inbox-W-214')).toContainText('需要你确认');
+    await expect(page.getByTestId('employee-card-emp_1')).toContainText('阿程');
+    await expect(page.getByLabel('阿程 的终端').locator('.v3-term-line')).toHaveText(['$ npm test', 'STARMATE_RESULT passed=1 failed=0']);
+    await expect(page.getByRole('link', { name: '阿程 的终端' })).toHaveAttribute('href', '#/v3/w/tsk_1');
+    await expect(page.getByTestId('employee-card-emp_1')).toContainText('开发·评审');
+    // 工作台数量来自“等你处理 + 失败”。
+    await expect(page.getByTestId('nav-desk')).toContainText('1');
+    // 标题旁是概况一行；侧栏有“项目”“员工”分组小标题。
+    await expect(page.getByTestId('desk-summary')).toHaveText('1 名在线 · 1 件进行中 · 1 件等你');
+    await expect(page.getByTestId('desk-metrics')).toContainText('近 7 天被采纳的成果');
+    await expect(page.getByTestId('nav-group-projects')).toHaveText('项目');
+    await expect(page.getByTestId('nav-group-employees')).toHaveText('员工');
+    // “自动指派”与员工按钮同组，且默认选中。
+    await expect(page.getByTestId('assignee-auto')).toHaveAttribute('aria-pressed', 'true');
+    // “+ 新建员工”不再带浏览器默认粗边框。
+    const newEmployeeBorder = await page.getByTestId('nav-new-employee').evaluate((element) => getComputedStyle(element).borderTopWidth);
+    expect(newEmployeeBorder).toBe('0px');
+  });
+
+  test('读取失败不显示旧数据：员工读取失败显示读取失败与重试', async ({ page }) => {
+    await installRoutes(page, { employeesFailed: true });
+    await page.goto('/#/v3');
+    const section = page.getByTestId('desk-employees-failed');
+    await expect(section).toContainText('读取失败');
+    await expect(section).not.toContainText('空闲 · 值守中');
+    await expect(section.getByRole('button', { name: '重试' })).toBeVisible();
+  });
+
+  test('派活框按共享推断发送工作项类型；评审目标从 !编号 解析', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3');
+    let body: Record<string, unknown> | undefined;
+    await page.route('**/rd-api/api/sessions', (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      body = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ task: { id: 'tsk_9', publicNumber: 'W-299' } }) });
+    });
+    await page.getByTestId('ask-box').getByRole('textbox').fill('评审这个 MR !231');
+    await page.getByTestId('ask-box').getByRole('button', { name: '发送' }).click();
+    await expect.poll(() => body?.workKind).toBe('review');
+    expect(body?.mergeRequestIid).toBe(231);
+    expect(body?.memberEmployeeIds).toBeUndefined();
+  });
+
+  test('成果待审：停靠区通过/退回返工调用接口；默认打开成果', async ({ page }) => {
+    await installRoutes(page);
+    let decision: { decision?: string } | undefined;
+    const base = sessionView();
+    await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(sessionView({
+      // 有待审交付时服务端的工作项状态是 review（不是等待闸门）。
+      task: { ...base.task, state: 'review', waitReason: 'review', deliveryVersion: 1 },
+      deliveries: [{ version: 1, kind: 'coding', status: 'submitted', baseSha: 'b'.repeat(40), commitSha: 'c'.repeat(40), submittedAt: null, reworkComment: null }],
+      session: { gates: [], memories: [], sandboxes: [] },
+    })) }));
+    await page.route('**/rd-api/api/sessions/tsk_1/deliveries/*/decision', (route) => {
+      decision = JSON.parse(route.request().postData() ?? '{}') as { decision?: string };
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ task: {} }) });
+    });
+    await page.goto('/#/v3/w/tsk_1');
+    // FR-9.1：有待审成果时默认打开“成果”。
+    await expect(page.getByTestId('result')).toBeVisible();
+    const dock = page.getByTestId('dock');
+    await expect(dock).toContainText('成果 v1 待审');
+    // 停止只在进行中显示；已到待审不再显示。
+    await expect(page.getByTestId('stop-work')).toHaveCount(0);
+    await dock.getByRole('button', { name: '通过' }).click();
+    await expect.poll(() => decision?.decision).toBe('accept');
+  });
+
+  test('工作项列表：筛选与列，点击进入详情', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/w');
+    await expect(page.getByTestId('work-list-table')).toContainText('W-214');
+    await expect(page.getByTestId('work-row-W-215').getByRole('cell', { name: '评审', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '等你处理' }).click();
+    await expect(page.getByTestId('work-row-W-214')).toBeVisible();
+    await page.getByTestId('work-row-W-214').click();
+    await expect(page).toHaveURL(/#\/v3\/w\/W-214/);
+  });
+
+  test('手机工作项可用键盘导航，抽屉与弹窗各自归还焦点', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installRoutes(page);
+    await page.goto('/#/v3/w');
+    const title = page.getByRole('link', { name: '实现健康检查接口', exact: true });
+    await expect(title).toBeVisible();
+    const menu = page.getByRole('button', { name: '打开导航' });
+    await menu.press('Enter');
+    const drawer = page.getByRole('dialog', { name: '导航' });
+    await expect(drawer.getByRole('button', { name: '关闭导航' })).toBeFocused();
+    await expect(drawer.getByTestId('nav-work')).toHaveAttribute('aria-current', 'page');
+    const newProject = drawer.getByTestId('nav-new-project');
+    await newProject.press('Enter');
+    const form = page.getByRole('dialog', { name: '接入项目仓库' });
+    await expect(form.getByLabel('项目名称')).toBeFocused();
+    await expect(form.getByLabel('代码托管平台')).toHaveValue('fake');
+    await page.keyboard.press('Escape');
+    await expect(newProject).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await title.press('Enter');
+    await expect(page).toHaveURL(/#\/v3\/w\/W-214$/);
+  });
+
+  test('详情面板页签支持方向键及首尾跳转', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/w/tsk_1');
+    const sandbox = page.getByTestId('work-tab-sandbox');
+    await sandbox.press('ArrowRight');
+    await expect(page.getByTestId('work-tab-plan')).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(page.getByTestId('work-tab-result')).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Home');
+    await expect(sandbox).toBeFocused();
+    await expect(page.getByTestId('terminal')).toBeVisible();
+  });
+
+  test('工作项详情：过程记录、停靠区（批准/拒绝）、终端输出、计划与成果', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/w/tsk_1');
+    await expect(page.getByTestId('timeline')).toContainText('开始理解');
+    // 阶段进度条：系统阶段收成顶部一条，当前阶段“执行”。
+    const phase = page.getByTestId('phase-progress');
+    await expect(phase).toContainText('理解');
+    await expect(phase).toContainText('执行');
+    await expect(phase).toContainText('验证');
+    await expect(phase).toContainText('发布');
+    await expect(phase.locator('[aria-current="step"]')).toHaveText('执行');
+    // 进行中显示停止按钮，且两栏各自滚动（终端随窗口伸缩）。
+    await expect(page.getByTestId('stop-work')).toBeVisible();
+    expect(await page.getByTestId('timeline').evaluate((element) => getComputedStyle(element).overflowY)).toBe('auto');
+    expect(await page.getByTestId('work-grid').evaluate((element) => getComputedStyle(element).display)).toBe('grid');
+    expect(await page.getByTestId('terminal').evaluate((element) => getComputedStyle(element).flexGrow)).toBe('1');
+    // 工作项页占满主区：页面自身不出现整页纵向滚动（两栏各自滚动）。
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(0);
+    const dock = page.getByTestId('dock');
+    await expect(dock).toContainText('需要你确认：变更依赖');
+    await expect(dock.getByRole('button', { name: '批准' })).toBeVisible();
+    await expect(dock.getByRole('button', { name: '拒绝' })).toBeVisible();
+    // 终端：命令回显与结果都在；内容作为文本渲染。
+    const terminal = page.getByTestId('terminal');
+    await expect(terminal).toContainText('$');
+    await expect(terminal).toContainText('STARMATE_RESULT passed=1 failed=0');
+    // 计划页签：步骤与授权范围。
+    await page.getByTestId('work-tab-plan').click();
+    await expect(page.getByRole('region', { name: '工作项面板' })).toContainText('编码');
+    await expect(page.getByRole('region', { name: '工作项面板' })).toContainText('可直接做');
+    // 文件改动页签。
+    await page.getByTestId('work-tab-sandbox').click();
+    await page.getByTestId('sandbox-view-files').click();
+    await expect(page.getByTestId('diff')).toContainText('src/health.ts');
+    // 成果页签：还没有成果。
+    await page.getByTestId('work-tab-result').click();
+    await expect(page.getByTestId('result')).toContainText('还没有成果');
+  });
+
+  test('员工页：能力范围开关、连接与权限只读、记忆与履历三态', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/e/emp_1');
+    await expect(page.getByRole('heading', { name: '阿程' })).toBeVisible();
+    const metrics = page.getByTestId('employee-metrics');
+    await expect(metrics).toContainText('样本不足');
+    await expect(metrics).toContainText('60%');
+    await expect(metrics).toContainText('费用未知');
+    // 能力范围的名称与说明分开、可分别定位。
+    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提 MR');
+    await expect(page.getByText('职责只说明分工，不授予权限', { exact: false })).toBeVisible();
+    await expect(page.getByRole('switch', { name: '写代码并提 MR' })).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('employee-tab-connections').click();
+    await expect(page.getByRole('region', { name: '工作项' })).toHaveCount(0);
+    await expect(page.getByText('不能做的事')).toBeVisible();
+    await expect(page.getByText('读取或输出凭证')).toBeVisible();
+    await page.getByTestId('employee-tab-memory').click();
+    await expect(page.getByText('还没有已生效的记忆')).toBeVisible();
+  });
+
+  test('项目页：系统登记卡片与只读确认校验', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/p/prj_demo');
+    await expect(page.getByTestId('system-card-sys_1')).toContainText('监控');
+    await expect(page.getByTestId('system-card-sys_1')).toContainText('只读账号已确认');
+    // S4 已接通：发布环境清单以只读核对卡片出现（生产目标只展示，不可发布）。
+    await expect(page.getByText('发布环境清单')).toBeVisible();
+    await expect(page.getByTestId('project-deploy-targets')).toBeVisible();
+    await page.getByRole('button', { name: '登记地址' }).click();
+    const dialog = page.getByTestId('system-dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel('名称').fill('日志');
+    await dialog.getByLabel('URL（必须 https）').fill('https://log.example.com');
+    // 监控 / 日志未勾选只读确认时不能保存。
+    await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled();
+    await dialog.getByLabel('我确认这是只读账号').check();
+    // 对应环境也是必填项。
+    await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled();
+    await dialog.getByLabel('对应环境').fill('prod');
+    await expect(dialog.getByRole('button', { name: '保存' })).toBeEnabled();
+    // 请求体必须符合严格契约：不带 requestId（幂等键走请求头）。
+    const request = page.waitForRequest((req) => req.method() === 'POST' && /\/api\/projects\/prj_demo\/systems$/.test(req.url()));
+    await dialog.getByRole('button', { name: '保存' }).click();
+    const body = (await request).postDataJSON() as Record<string, unknown>;
+    expect(body).not.toHaveProperty('requestId');
+    expect(body).toMatchObject({ kind: 'monitor', name: '日志', environment: 'prod', readOnlyConfirmed: true });
+  });
+
+  test('设置页：紧急停用需要确认，审计可见', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/settings');
+    await expect(page.getByText('模型连接')).toBeVisible();
+    await expect(page.getByText('派活 W-214')).toBeVisible();
+    // 预算三行去重：默认值说明只出现一次。
+    await expect(page.getByText('默认值；修改需要确认。')).toBeVisible();
+    await expect(page.getByText('（默认值，修改需确认）')).toHaveCount(0);
+    await page.getByRole('switch', { name: '紧急停用' }).click();
+    const dialog = page.getByTestId('kill-switch-dialog');
+    await expect(dialog).toContainText('立即停用全部员工');
+    await expect(dialog.getByRole('button', { name: '立即停用' })).toBeVisible();
+  });
+
+  test('设置页区分缺失配置与已关闭，并可重试审计读取', async ({ page }) => {
+    await installRoutes(page);
+    await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+      model: { name: '项目模型' }, runtime: { id: 'future-runtime', simulated: false },
+    } }));
+    let auditAvailable = false;
+    await page.route('**/rd-api/api/audit*', (route) => auditAvailable
+      ? route.fulfill({ json: { items: [] } })
+      : route.fulfill({ status: 503, json: { error: { message: '审计暂不可用' } } }));
+    await page.goto('/#/v3/settings');
+    await expect(page.getByText('项目模型', { exact: true })).toBeVisible();
+    for (const label of ['路由', '运行时', '沙箱']) {
+      const row = page.locator('.v3-dl-row').filter({ has: page.getByText(label, { exact: true }) });
+      await expect(row.locator('dd')).toHaveText('待确认');
+    }
+    await expect(page.getByText('紧急停用状态待确认。')).toBeVisible();
+    await expect(page.getByRole('switch', { name: '紧急停用' })).toHaveCount(0);
+    const audit = page.locator('section').filter({ has: page.getByRole('heading', { name: '审计', exact: true }) });
+    await expect(audit.getByRole('alert')).toContainText('审计暂不可用');
+    await expect(audit.locator('[aria-busy="true"]')).toHaveCount(0);
+    await expect(audit.getByText('还没有审计记录。')).toHaveCount(0);
+    auditAvailable = true;
+    await audit.getByRole('button', { name: '重试' }).click();
+    await expect(audit.getByText('还没有审计记录。')).toBeVisible();
+    await expect(audit.getByRole('alert')).toHaveCount(0);
+
+    await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+      sandbox: null, connections: { model: { baseConfigured: false }, killSwitch: true, publisher: 'github' },
+    } }));
+    await page.reload();
+    await expect(page.getByRole('switch', { name: '紧急停用' })).toHaveAttribute('aria-checked', 'true');
+    for (const label of ['路由', '沙箱']) {
+      const row = page.locator('.v3-dl-row').filter({ has: page.getByText(label, { exact: true }) });
+      await expect(row.locator('dd')).toHaveText('未配置');
+    }
+    await expect(page.getByText('GitHub（真实）', { exact: true })).toBeVisible();
+  });
+
+  test('过程记录：连续动作折叠为“N 个动作”，员工消息带名字与时间', async ({ page }) => {
+    await installRoutes(page);
+    await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(sessionView({
+      timeline: [
+        { eventId: 1, type: 'run.opened', summary: '开始理解', at: '2026-11-12T01:00:00.000Z' },
+        { eventId: 2, type: 'agent.message', summary: '我先复现一下这个延迟。', at: '2026-11-12T01:00:30.000Z' },
+        { eventId: 3, type: 'timeline.step', summary: '读取健康检查接口', at: '2026-11-12T01:01:00.000Z' },
+        { eventId: 4, type: 'timeline.step', summary: '跑了一遍验证命令', at: '2026-11-12T01:02:00.000Z' },
+        { eventId: 5, type: 'timeline.step', summary: '整理了候选改动', at: '2026-11-12T01:03:00.000Z' },
+        { eventId: 6, type: 'input.added', summary: '补充：注意空列表', at: '2026-11-12T01:04:00.000Z' },
+      ],
+    })) }));
+    await page.goto('/#/v3/w/tsk_1');
+    const timeline = page.getByTestId('timeline');
+    // 关键事件与员工消息逐条保留；员工消息带名字与时间。
+    await expect(timeline).toContainText('开始理解');
+    await expect(timeline).toContainText('我先复现一下这个延迟。');
+    await expect(timeline).toContainText('阿程');
+    await expect(timeline.locator('time').first()).toBeVisible();
+    // 连续动作折叠成一行，展开后逐条可见。
+    const actions = page.getByTestId('timeline-actions');
+    await expect(actions).toContainText('3 个动作');
+    const toggle = actions.getByRole('button');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(actions).toContainText('读取健康检查接口');
+    await expect(actions).toContainText('整理了候选改动');
+  });
+
+  test('工作台：空闲员工卡片显示在等你数量与最近一次成果', async ({ page }) => {
+    await installRoutes(page);
+    const card = (publicNumber: string, title: string, state: string, waitReason: string | null) => ({
+      id: `tsk_${publicNumber}`, publicNumber, title, state, waitReason, kind: 'coding', workKind: 'code',
+      employeeId: 'emp_1', employeeName: '阿程', projectId: 'prj_demo', projectName: '演示项目', version: 3,
+      deliveryVersion: 0, updatedAt: '2026-11-12T01:00:00.000Z', goal: title, branch: `starmate/${publicNumber}`,
+      employee: { id: 'emp_1', name: '阿程', color: '#6475a6' }, sourceKind: 'web', sourceRef: {}, runnerPref: 'auto',
+    });
+    await page.route('**/rd-api/api/overview', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      runtime: { id: 'fake', simulated: true }, killSwitch: false,
+      model: { name: 'deepseek-v4', baseConfigured: true }, publisher: 'fake',
+      sessions: {
+        inbox: [card('W-214', '实现健康检查接口', 'waiting', 'gate')],
+        active: [],
+        recent: [card('W-215', '评审支付 MR', 'review', 'review')],
+      },
+      employees: [{
+        id: 'emp_1', name: '阿程', state: 'ready', templateId: 'fullstack-engineer', projectId: 'prj_demo',
+        projectIds: ['prj_demo'], environmentId: 'env_local', version: 2, scopeText: '', responsibility: '负责结算服务的实现与评审',
+        skills: ['code', 'review'], skillLabel: '开发·评审',
+        caps: { readCode: 'ready', editCode: 'ready', runTests: 'ready', submitReport: 'ready', deliverMr: 'missing' },
+        setup: null, activeTaskCount: 0, color: '#6475a6', defaultRunner: 'auto', bio: '',
+      }],
+      employeesFailed: false,
+      projects: [{ id: 'prj_demo', name: '演示项目', displayHttpUrl: 'https://gitlab.example.com/prj/demo', baseBranch: 'main',
+        version: 1, commands: [], protectedPaths: ['.git/**'], cloudAllowed: true, cloudFirstApproved: true, conventionsRef: 'README.md' }],
+      triggers: [], pending: { count: 1, items: [] }, terminals: {},
+    }) }));
+    await page.goto('/#/v3');
+    await expect(page.getByTestId('employee-card-emp_1')).toContainText('空闲 · 值守中');
+    await expect(page.getByTestId('employee-waiting-emp_1')).toHaveText('有 1 件在等你');
+    await expect(page.getByTestId('employee-last-emp_1')).toContainText('最近成果：评审支付 MR');
+  });
+
+  test('390px 无横向溢出；深色主题与减少动态效果不影响可用性', async ({ page }) => {
+    await installRoutes(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await page.goto('/#/v3');
+    await expect(page.getByTestId('ask-box')).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await page.goto('/#/v3/w/tsk_1');
+    const detailOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(detailOverflow).toBeLessThanOrEqual(0);
+  });
+
+  test('默认入口仍是 v2-lite，v3 只在隐藏入口出现', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/');
+    await expect(page.getByTestId('simulated-badge')).toHaveCount(0);
+    await page.goto('/#/v3');
+    await expect(page.getByTestId('simulated-badge')).toBeVisible();
+  });
+
+  test('工作项详情：分析报告待看停靠区与成果', async ({ page }) => {
+    await installRoutes(page);
+    await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(sessionView({
+      task: { id: 'tsk_1', publicNumber: 'W-214', title: '为什么 P99 变高', kind: 'review', workKind: 'analysis', target: null,
+        state: 'review', waitReason: 'review', version: 7, deliveryVersion: 1, employeeId: 'emp_1', employeeName: '阿程',
+        projectName: '演示项目', branch: 'starmate/W-214', failure: null },
+      session: { gates: [], memories: [], sandboxes: [] },
+      deliveries: [{ version: 1, kind: 'report', status: 'submitted', baseSha: 'b'.repeat(40), submittedAt: null, reworkComment: null,
+        report: { conclusion: '延迟来自上游超时', confidence: 'medium', claims: [{ text: '上游超时', status: 'confirmed' }], notRuledOut: [], recommendation: '加超时', unreadSystems: ['log'] } }],
+      report: { conclusion: '延迟来自上游超时', confidence: 'medium', claims: [{ text: '上游超时', status: 'confirmed' }], notRuledOut: [], recommendation: '加超时', unreadSystems: ['log'] },
+    })) }));
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    await expect(dock).toContainText('分析报告待你看');
+    await expect(dock.getByRole('button', { name: '同意结论，转成开发工作项' })).toBeVisible();
+    await page.getByTestId('work-tab-result').click();
+    await expect(page.getByTestId('result')).toContainText('可信度');
+    await expect(page.getByTestId('result')).toContainText('上游超时');
+  });
+
+  test('项目页：发布环境清单核对卡片（入口接通才渲染）', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/p/prj_demo');
+    await expect(page.getByTestId('project-deploy-targets')).toBeVisible();
+    await expect(page.getByTestId('deploy-target-staging')).toContainText('非生产');
+    await expect(page.getByTestId('deploy-target-staging')).toContainText('需确认');
+    // 生产目标只作核对展示：不可发布。
+    await expect(page.getByTestId('deploy-target-prod')).toContainText('生产');
+  });
+
+  test('项目页：发布清单读取失败时整节不渲染（入口即能力）', async ({ page }) => {
+    await installRoutes(page, { deployTargetsOff: true });
+    await page.goto('/#/v3/p/prj_demo');
+    await expect(page.getByText('监控、日志、流水线地址登记')).toBeVisible();
+    await expect(page.getByText('发布环境清单')).toHaveCount(0);
+    await expect(page.getByTestId('project-deploy-targets')).toHaveCount(0);
+  });
+
+  test('发布记录：核对只读回读，回看没有成功观察时结论为异常', async ({ page }) => {
+    await installRoutes(page);
+    let reconciled = 0;
+    let watched = 0;
+    await page.route('**/rd-api/api/releases/rel_1/reconcile', (route) => {
+      reconciled += 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ release: releaseView({ state: 'succeeded' }), result: 'succeeded' }) });
+    });
+    await page.route('**/rd-api/api/releases/rel_1/watch', (route) => {
+      watched += 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        release: releaseView({ state: 'anomaly', outcome: 'anomaly' }), outcome: 'anomaly', missingSystemIds: ['sys_1'] }) });
+    });
+    await page.goto('/#/v3/releases/rel_1');
+    await expect(page.getByTestId('release')).toContainText('非生产');
+    await expect(page.getByTestId('release')).toContainText('流水线成功');
+    await expect(page.getByTestId('release')).toContainText('deploy');
+    await expect(page.getByTestId('release')).toContainText('没有成功的回看观察');
+    await page.getByTestId('release-reconcile').click();
+    await expect.poll(() => reconciled).toBe(1);
+    await page.getByTestId('release-watch').click();
+    await expect.poll(() => watched).toBe(1);
+    // 回看没有成功的观察时只提示异常，不会写成正常。
+    await expect(page.getByRole('status')).toContainText('没有成功的回看观察，发布记录记为异常');
+  });
+});
+
+test.describe('v3 值守与提议（S2–S3）', () => {
+  test('值守页：职责总表、连续失败原因与启停调用接口', async ({ page }) => {
+    await installRoutes(page);
+    let state: Record<string, unknown> | undefined;
+    await page.route('**/rd-api/api/triggers/trg_1/state', (route) => {
+      state = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        trigger: { ...dutyView({ state: 'paused' }) } }) });
+    });
+    await page.goto('/#/v3/duties');
+    const section = page.getByTestId('duties');
+    await expect(section).toContainText('每 30 分钟检查告警');
+    await expect(section).toContainText('启用中');
+    await expect(section).toContainText('直接做');
+    await expect(section).toContainText('员工：阿程');
+    await expect(section).toContainText('范围：演示项目');
+    await expect(section).toContainText('连续失败 0/3');
+    await expect(section).toContainText('最近一次');
+    await page.getByTestId('duty-toggle-trg_1').click();
+    await expect.poll(() => state?.event).toBe('pause');
+    expect(state?.expectedVersion).toBe(3);
+    // 侧栏入口存在且高亮。
+    await expect(page.getByTestId('nav-duties')).toHaveClass(/v3-nav-active/);
+  });
+
+  test('值守页：读取失败不显示旧数据', async ({ page }) => {
+    await installRoutes(page, { dutiesFailed: true });
+    await page.goto('/#/v3/duties');
+    await expect(page.getByTestId('duties-failed')).toContainText('读取失败');
+    await expect(page.getByText('每 30 分钟检查告警')).toHaveCount(0);
+    await expect(page.getByTestId('duties-failed').getByRole('button', { name: '重试' })).toBeVisible();
+  });
+
+  test('提议页：固定结构、同意开工与不做都调用接口', async ({ page }) => {
+    await installRoutes(page);
+    let decision: Record<string, unknown> | undefined;
+    await page.route('**/rd-api/api/sessions/tsk_9/proposal/decision', (route) => {
+      decision = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        proposal: proposalView({ state: decision?.decision === 'accept' ? 'done' : 'cancelled' }),
+        session: decision?.decision === 'accept' ? { id: 'tsk_10', publicNumber: 'W-301' } : null }) });
+    });
+    await page.goto('/#/v3/proposals');
+    const card = page.getByTestId('proposal-tsk_9');
+    await expect(card).toContainText('W-300');
+    await expect(card).toContainText('原因');
+    await expect(card).toContainText('依赖公告 CVE-2030-1');
+    await expect(card).toContainText('没有改代码，也没有发布。');
+    await expect(card).toContainText('来源：issue#7');
+    // 不做：带版本与决定提交。
+    await page.getByTestId('proposal-reject-tsk_9').click();
+    await expect.poll(() => decision?.decision).toBe('reject');
+    expect(decision?.expectedVersion).toBe(4);
+    await page.getByTestId('proposal-accept-tsk_9').click();
+    await expect.poll(() => decision?.decision).toBe('accept');
+  });
+});
+
+test.describe('v3 团队任务板（S5）', () => {
+  test('团队任务板：成员与沙箱、共享任务、成员闸门与交接', async ({ page }) => {
+    await installRoutes(page);
+    let update: Record<string, unknown> | undefined;
+    await page.route('**/rd-api/api/sessions/tsk_1/team/tasks/tt_2/update', (route) => {
+      update = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(teamView()) });
+    });
+    await page.goto('/#/v3/team/tsk_1');
+    const board = page.getByTestId('team-board');
+    await expect(board).toContainText('阿程');
+    await expect(board).toContainText('组长');
+    await expect(board).toContainText('阿审');
+    // 成员沙箱只对本人可见；任务板的写入范围与依赖可见。
+    await expect(page.getByTestId('team-member-emp_1')).toContainText('工作沙箱:ready');
+    await expect(page.getByTestId('team-task-T1')).toContainText('写代码');
+    await expect(page.getByTestId('team-task-T2')).toContainText('依赖：T1');
+    // 成员的闸门显示在团队工作项上。
+    await expect(board).toContainText('out_of_scope');
+    await expect(board).toContainText('导出实现完成，请评审');
+    // 领取任务：带 revision 的并发更新。
+    await page.getByTestId('team-task-claim-T2').click();
+    await expect.poll(() => update?.action).toBe('claim');
+    expect(update?.expectedRevision).toBe(1);
+  });
+
+  test('V11d 闭环：多选员工组队派活、值守新建职责与项目发布清单编辑', async ({ page }) => {
+    await installRoutes(page, { secondEmployee: true });
+    let dispatched: Record<string, unknown> | undefined;
+    let createdTrigger: Record<string, unknown> | undefined;
+    let savedTargets: Record<string, unknown> | undefined;
+    await page.route('**/rd-api/api/sessions', async (route) => {
+      if (route.request().method() === 'POST') {
+        dispatched = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+        return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ task: { id: 'tsk_1', publicNumber: 'tsk_1' } }) });
+      }
+      return route.fallback();
+    });
+    await page.route('**/rd-api/api/triggers', async (route) => {
+      if (route.request().method() === 'POST') {
+        createdTrigger = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+        return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ trigger: dutyView({ id: 'trg_2', name: 'GitHub PR 值守' }) }) });
+      }
+      return route.fallback();
+    });
+    await page.route('**/rd-api/api/projects/prj_demo/deploy-targets', async (route) => {
+      if (route.request().method() === 'PUT') {
+        savedTargets = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ targets: [] }) });
+      }
+      return route.fallback();
+    });
+
+    await page.goto('/#/v3/desk');
+    const ask = page.getByTestId('ask-box');
+    await ask.getByRole('button', { name: /阿程/ }).click();
+    await ask.getByRole('button', { name: /阿审/ }).click();
+    await expect(ask.getByRole('button', { name: '交给他们' })).toBeVisible();
+    await ask.locator('textarea').fill('实现 URL 校验并协作互审');
+    await ask.getByRole('button', { name: '交给他们' }).click();
+    await expect.poll(() => dispatched?.memberEmployeeIds).toEqual(['emp_2']);
+    await expect(page).toHaveURL(/#\/v3\/w\/tsk_1/);
+
+    await page.goto('/#/v3/duties');
+    await page.getByTestId('duty-new-open').click();
+    const dutyModal = page.getByTestId('duty-dialog');
+    await dutyModal.getByLabel('职责名称').fill('GitHub PR 自动初审');
+    await page.getByTestId('duty-dialog-submit').click();
+    await expect.poll(() => createdTrigger?.name).toBe('GitHub PR 自动初审');
+
+    await page.goto('/#/v3/p/prj_demo');
+    await page.getByTestId('edit-deploy-targets-open').click();
+    await page.getByTestId('deploy-targets-submit').click();
+    await expect.poll(() => Array.isArray(savedTargets?.targets)).toBe(true);
+  });
+});
