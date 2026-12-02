@@ -115,8 +115,10 @@ describe('runtime filesystem and OS boundaries', () => {
     const root = mkdtempSync(join(tmpdir(), 'rd-mach-'));
     const executable = join(root, 'probe'); const home = join(root, 'home'); mkdirSync(home);
     const source = fileURLToPath(new URL('./fixtures/sandbox-process-probe.c', import.meta.url));
-    const compiled = spawnSync('/usr/bin/clang', ['-Wno-deprecated-declarations', source, '-o', executable], { encoding: 'utf8', timeout: 15000 });
-    expect({ code: compiled.status, stderr: compiled.stderr }).toEqual({ code: 0, stderr: '' });
+    const compiled = spawnSync('/usr/bin/clang', ['-Wno-deprecated-declarations', source, '-o', executable], { encoding: 'utf8', timeout: 30_000 });
+    expect(compiled.error, 'Clang could not compile the isolation test fixture').toBeUndefined();
+    expect({ code: compiled.status, signal: compiled.signal, stderr: compiled.stderr })
+      .toEqual({ code: 0, signal: null, stderr: '' });
     const service = `com.starmate.synthetic.${process.pid}.${Date.now()}`;
     const victim = spawn(executable, ['serve', service], { env: minimalChildEnvironment(home), stdio: ['ignore', 'pipe', 'ignore'] });
     const victimExit = new Promise<void>((resolve) => victim.once('exit', () => resolve()));
@@ -150,7 +152,7 @@ describe('runtime filesystem and OS boundaries', () => {
       expect(directResult.taskStatus).not.toBe(0);
       expect(directResult.selfControlStatus).not.toBe(0);
     } finally { victim.kill('SIGKILL'); await victimExit; rmSync(root, { recursive: true, force: true }); }
-  }, 20000);
+  });
 
   it.skipIf(process.platform === 'win32')('cleans the trusted SDK process group even after its leader has exited', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rd-sdk-group-'));
