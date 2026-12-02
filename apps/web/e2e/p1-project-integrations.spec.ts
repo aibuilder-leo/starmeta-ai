@@ -27,7 +27,7 @@ test('A5 owner binds project-scoped connections and retries the same confirmed o
   await page.route(`**${integrations}/catalog`, (route) => route.fulfill({ json: { connections: [
     { connectionRef: 'code-gitlab-catalog', label: '项目限定 GitLab', type: 'gitlab' },
     { connectionRef: 'code-gitlab-second', label: '项目限定 GitLab', type: 'gitlab' },
-    { connectionRef: 'wps-catalog', label: '项目限定金山', type: 'wps' },
+    { connectionRef: 'wps-catalog', label: '项目限定 WPS', type: 'wps' },
   ] } }));
 
   const changes: Array<{ resource: string; method: string; body: unknown; key: string }> = [];
@@ -79,7 +79,7 @@ test('A5 owner binds project-scoped connections and retries the same confirmed o
   await expect(bindCode.getByRole('button', { name: '确认绑定' })).toBeDisabled();
   await bindCode.getByLabel('平台连接').selectOption({ label: '项目限定 GitLab · code-gitlab-catalog' });
   await expect(bindCode.getByRole('option', { name: '项目限定 GitLab · code-gitlab-second' })).toHaveCount(1);
-  await expect(bindCode.getByRole('option', { name: '项目限定金山' })).toHaveCount(0);
+  await expect(bindCode.getByRole('option', { name: '项目限定 WPS' })).toHaveCount(0);
   await bindCode.getByLabel('仓库稳定 ID').fill('https://private.example.invalid/repo');
   await expect(bindCode.getByRole('button', { name: '确认绑定' })).toBeDisabled();
   await bindCode.getByLabel('仓库稳定 ID').fill('repo-id-123');
@@ -108,26 +108,26 @@ test('A5 owner binds project-scoped connections and retries the same confirmed o
   ]);
   expect(changes[3]?.key).not.toBe(changes[2]?.key);
 
-  const wps = panel.getByRole('region', { name: '金山卡片', exact: true });
-  await expect(wps.getByLabel('金山卡片接收成员')).toHaveCount(0);
+  const wps = panel.getByRole('region', { name: 'WPS 卡片', exact: true });
+  await expect(wps.getByLabel('WPS 卡片接收成员')).toHaveCount(0);
   await wps.getByRole('button', { name: '绑定', exact: true }).click();
-  const bindWps = page.getByRole('dialog', { name: '绑定金山卡片' });
+  const bindWps = page.getByRole('dialog', { name: '绑定WPS 卡片' });
   await bindWps.getByLabel('平台连接').selectOption('wps-catalog');
   await bindWps.getByRole('button', { name: '确认绑定' }).click();
-  await wps.getByLabel('金山卡片接收成员').selectOption(userId);
+  await wps.getByLabel('WPS 卡片接收成员').selectOption(userId);
   const member = panel.getByRole('region', { name: '成员收件身份', exact: true });
   await member.getByRole('button', { name: '绑定', exact: true }).click();
   const bindMember = page.getByRole('dialog', { name: '绑定成员收件身份' });
-  await bindMember.getByLabel('平台登记的金山用户 ID').fill('wps-user-id');
+  await bindMember.getByLabel('平台登记的 WPS 用户 ID').fill('wps-user-id');
   await bindMember.getByRole('button', { name: '确认绑定' }).click();
   await expect(member.getByText('可用', { exact: true })).toBeVisible();
   await member.getByRole('button', { name: '停用', exact: true }).click();
   await page.getByRole('dialog', { name: '停用成员收件身份绑定' }).getByRole('button', { name: '确认停用' }).click();
   await expect(member.getByText('已停用', { exact: true })).toBeVisible();
   await wps.getByRole('button', { name: '停用', exact: true }).click();
-  await page.getByRole('dialog', { name: '停用金山卡片绑定' }).getByRole('button', { name: '确认停用' }).click();
+  await page.getByRole('dialog', { name: '停用WPS 卡片绑定' }).getByRole('button', { name: '确认停用' }).click();
   await expect(wps.getByText('已停用', { exact: true })).toBeVisible();
-  await expect(wps.getByLabel('金山卡片接收成员')).toHaveCount(0);
+  await expect(wps.getByLabel('WPS 卡片接收成员')).toHaveCount(0);
   expect(changes.slice(4)).toMatchObject([
     { resource: 'wps', method: 'PUT', body: { connectionRef: 'wps-catalog', expectedVersion: 0 } },
     { resource: `wps/members/${userId}`, method: 'PUT', body: { wpsUserId: 'wps-user-id', expectedVersion: 0 } },

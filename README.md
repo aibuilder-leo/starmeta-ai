@@ -7,11 +7,15 @@
 需要 Node.js 22.12+、Git 和 pnpm 10.28.0。
 
 ```sh
+git clone https://github.com/aibuilder-leo/starmeta-ai.git
+cd starmeta-ai
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-按终端提示打开 Web 地址。默认开发环境使用模拟运行时和合成数据。使用真实提供方时，由部署方配置各自的服务连接和权限。
+默认开发地址为 `http://127.0.0.1:5173/`，首页打开 v2-lite 工作台，`/#/v3` 打开常驻员工工作台。默认开发环境使用模拟运行时和合成数据。使用真实提供方时，由部署方配置各自的服务连接和权限。
+
+开发分支从最新的 `main` 创建，PR 的目标分支为 `main`。
 
 ## OIDC 只读工作台
 
@@ -26,7 +30,7 @@ pnpm check:public-source
 pnpm test:public-source
 ```
 
-门禁检查已提交文件的发布范围、内部地址、无法扫描的文件，以及当前快照和 Git 历史中的疑似密钥。GitHub Actions 先执行门禁，再执行应用测试和镜像检查。发布前请核对公开范围和变更内容。公开分支收到推送后才会启动 CI。
+推送和 PR 都会触发 GitHub Actions。CI 先检查发布范围、内部地址、无法扫描的文件，以及快照和 Git 历史中的疑似密钥。检查通过后，再执行应用测试和镜像检查。
 
 ## 许可证
 

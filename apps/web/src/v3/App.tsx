@@ -257,7 +257,7 @@ function NewProjectDialog({ defaultPublisher, onClose, onCreated, notify }: {
   return (
     <Dialog open title="接入项目仓库" onClose={onClose} testId="new-project-dialog">
       <div className="v3-form">
-        <label>项目名称<input value={name} maxLength={80} placeholder="例如 margin-note-reader" onChange={(e) => setName(e.target.value)} /></label>
+        <label>项目名称<input value={name} maxLength={80} placeholder="例如 demo-project" onChange={(e) => setName(e.target.value)} /></label>
         <label>本地 Git 仓库路径<input value={repoPath} placeholder="/path/to/repo" onChange={(e) => setRepoPath(e.target.value)} /></label>
         <label>基线分支<input value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} /></label>
         <label>代码托管平台<select value={codeHostKind ?? ''} onChange={(e) => setSelectedCodeHost(e.target.value as typeof codeHostKind)}>

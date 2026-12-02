@@ -13,10 +13,10 @@ describe('RD completion contracts (projects, conventions, github modes, weekly b
   it('validates CreateProjectBody defaults and rejects duplicate command IDs or unknown fields', () => {
     const parsed = CreateProjectBody.parse({
       requestId: 'req-prj-1',
-      name: 'margin-note-reader',
-      repoPath: '/tmp/margin-note-reader',
+      name: 'demo-project',
+      repoPath: '/tmp/demo-project',
       codeHostKind: 'github',
-      remoteProjectRef: 'aibuilder-leo/margin-note-reader',
+      remoteProjectRef: 'example-org/demo-project',
     });
     expect(parsed.baseBranch).toBe('main');
     expect(parsed.protectedPaths).toEqual(['.git/**']);
@@ -45,10 +45,10 @@ describe('RD completion contracts (projects, conventions, github modes, weekly b
   it('accepts conventionsText and codeHost metadata in UpdateProjectBody while staying strict', () => {
     const updated = UpdateProjectBody.parse({
       expectedVersion: 2,
-      name: 'Margin Note',
+      name: 'Demo Project',
       conventionsText: '所有新增 URL 抓取逻辑必须经过 fetchUrlPolicy 校验。',
       codeHostKind: 'github',
-      remoteProjectRef: 'aibuilder-leo/margin-note-reader',
+      remoteProjectRef: 'example-org/demo-project',
     });
     expect(updated.conventionsText).toContain('fetchUrlPolicy');
     expect(UpdateProjectBody.safeParse({ expectedVersion: 2, conventionsText: 'x'.repeat(8001) }).success).toBe(false);

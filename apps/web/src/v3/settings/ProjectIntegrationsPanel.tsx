@@ -17,7 +17,7 @@ export interface ProjectIntegrationsPanelProps {
   notify: (message: string) => void;
 }
 
-const title: Record<BindingKind, string> = { 'code-host': '代码仓库', wps: '金山卡片', member: '成员收件身份' };
+const title: Record<BindingKind, string> = { 'code-host': '代码仓库', wps: 'WPS 卡片', member: '成员收件身份' };
 const idLimit = 160;
 
 function useIntegrationRead<T>(path: string) {
@@ -82,7 +82,7 @@ function WpsProjectMembers({ path, rosterPath, notify }: { path: string; rosterP
   if (members.length === 0) return <p role="status" className="v3-muted">没有可绑定收件身份的项目成员。</p>;
   const selected = members.find((member) => member.userId === userId);
   return <div className="v3-stack">
-    <label htmlFor={selector}>金山卡片接收成员
+    <label htmlFor={selector}>WPS 卡片接收成员
       <select id={selector} className="v3-select" value={selected?.userId ?? ''} onChange={(event) => setUserId(event.target.value)}>
         <option value="">选择项目成员</option>
         {members.map((member) => <option key={member.userId} value={member.userId}>{member.displayName} · {member.userId}</option>)}
@@ -100,7 +100,7 @@ function statusOf(state: string) {
 
 function mutationFailure(problem: unknown): { message: string; reload?: boolean } {
   if (problem instanceof RdApiError) {
-    if (problem.status === 409 && problem.code === 'conflict') return { message: '这个金山身份已有项目成员绑定。请核对后再提交。', reload: true };
+    if (problem.status === 409 && problem.code === 'conflict') return { message: '这个 WPS 身份已有项目成员绑定。请核对后再提交。', reload: true };
     if (problem.status === 409) return { message: '连接状态有变化或与现有绑定冲突。请核对最新状态，再确认提交。', reload: true };
     if (problem.status === 422) return { message: '目录中的连接或已登记的身份与所填 ID 不匹配。请核对后重试。' };
     if ([401, 403, 404].includes(problem.status)) return { message: '当前账号无法修改这个连接。', reload: true };
@@ -206,7 +206,7 @@ function IntegrationBinding({ path, kind, choices = [], notify, children }: {
       onClose={() => { if (!mutation.current) setEditing(null); }}>
       {editing && <form className="v3-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         {editing === 'disable' ? <p>{kind === 'code-host' ? '停用后，新事件和发布将按项目最新绑定核验。'
-          : kind === 'wps' ? '停用后，项目将停止发送新的金山卡片。' : '停用后，这位成员将停止接收该项目的新卡片。'}</p> : <>
+          : kind === 'wps' ? '停用后，项目将停止发送新的WPS 卡片。' : '停用后，这位成员将停止接收该项目的新卡片。'}</p> : <>
           {kind !== 'member' && <label>平台连接
             <select value={connectionRef} required disabled={pending || !binding} onChange={(event) => setConnectionRef(event.target.value)}>
               <option value="">选择平台登记的连接</option>
@@ -215,7 +215,7 @@ function IntegrationBinding({ path, kind, choices = [], notify, children }: {
               </option>)}
             </select>
           </label>}
-          {kind !== 'wps' && <label>{kind === 'member' ? '平台登记的金山用户 ID' : '仓库稳定 ID'}
+          {kind !== 'wps' && <label>{kind === 'member' ? '平台登记的 WPS 用户 ID' : '仓库稳定 ID'}
             <input required maxLength={idLimit} autoComplete="off" spellCheck={false} value={targetId} disabled={pending || !binding}
               onChange={(event) => setTargetId(event.target.value)} />
           </label>}
