@@ -1,0 +1,161 @@
+import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
+import { copy, v3Link } from '../copy';
+import type { DeliveryView, V3Session } from '../types';
+import { Chip, DefinitionList, Section, Time } from '../ui';
+import { CompareFrozenDeliveries, FrozenDeliveryEvidence, FrozenDeliveryReview, PublishedDeliveryStatus } from './DeliveryReview';
+import { FalsePassPanel } from './FalsePassPanel';
+
+export function Results({ session, requestedDeliveryVersion, reviewVersion, commentSelection, onSelection }: {
+  session: V3Session;
+  requestedDeliveryVersion?: number | undefined;
+  reviewVersion?: number | undefined;
+  commentSelection: Readonly<Record<number, string[]>>;
+  onSelection: (version: number, ids: string[]) => void;
+}) {
+  const selected = session.deliveries.find((delivery) => delivery.version === requestedDeliveryVersion);
+  const deliveries = requestedDeliveryVersion === undefined ? session.deliveries : selected ? [selected] : [];
+  const preview = session.p1Features?.readOnlyPreview === true;
+  const report = requestedDeliveryVersion === undefined ? session.report : selected?.report;
+  const review = report && 'taskKind' in report && report.taskKind === 'review' ? report as ReviewReport : null;
+  const analysis = report && !('taskKind' in report) ? report as AnalysisReport : null;
+  if (requestedDeliveryVersion !== undefined && !selected) {
+    return <div className="v3-empty" data-testid="result"><p role="status">指定的成果版本不可用。</p>
+      <a href={v3Link('/w/' + encodeURIComponent(session.task.publicNumber))}>查看工作项</a>
+    </div>;
+  }
+  if (deliveries.length === 0) return <div className="v3-empty" data-testid="result">{preview ? '该工作项没有已发布的成果。' : copy.empty.deliveries}</div>;
+  const versions = session.deliveries.length > 1 ? <nav className="v3-row v3-gap" aria-label="成果版本">
+    {session.deliveries.map((delivery) => <a key={delivery.version} aria-current={requestedDeliveryVersion === delivery.version ? 'page' : undefined}
+      href={v3Link('/w/' + encodeURIComponent(session.task.publicNumber) + '?delivery=' + delivery.version)}>v{delivery.version}</a>)}
+  </nav> : null;
+  if (preview) return <div className="v3-results" data-testid="result">
+    {versions}
+    {deliveries.map((delivery) => <PreviewDelivery key={delivery.version} delivery={delivery} />)}
+  </div>;
+  return (
+    <div className="v3-results" data-testid="result">
+      {versions}
+      {session.mr && (requestedDeliveryVersion === undefined || requestedDeliveryVersion === session.task.deliveryVersion) && (
+        <Section title="MR">
+          <DefinitionList items={[
+            { label: 'MR', value: <span className="v3-mono">!{session.mr.iid}{session.mr.simulated ? '（模拟）' : ''}</span> },
+            { label: '候选提交', value: <span className="v3-mono">{session.mr.sha.slice(0, 12)}</span> },
+            { label: '平台验证', value: session.evidence?.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
+            { label: '未验证项', value: (session.evidence?.checks ?? []).filter((check) => check.result === 'unverified').map((check) => check.text).join('；') || '无' },
+          ]} />
+          <p className="v3-tiny">{copy.mergeByHuman}</p>
+        </Section>
+      )}
+      {session.p1Features?.deliveryComments && session.deliveries.length > 1 && <CompareFrozenDeliveries taskId={session.task.id} versions={session.deliveries.map((delivery) => delivery.version)} />}
+      {review && <Section title="评审意见"><ReviewResult report={review} /></Section>}
+      {analysis && <Section title="分析报告"><AnalysisResult report={analysis} /></Section>}
+      {session.p1Features?.falsePass && deliveries.filter((delivery) => delivery.kind === 'report').map((delivery) =>
+        <FalsePassPanel key={delivery.version} taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />)}
+      {deliveries.filter((delivery) => delivery.kind === 'coding').map((delivery) => (
+        <Section key={delivery.version} title={`开发成果 v${delivery.version}`}>
+          <DefinitionList items={[
+            { label: '状态', value: <Chip tone={delivery.status === 'accepted' ? 'ok' : delivery.status === 'rejected' ? 'err' : 'warn'}>{delivery.status === 'accepted' ? '已通过' : delivery.status === 'rejected' ? '返工' : '待审'}</Chip> },
+            { label: '基线', value: <span className="v3-mono">{delivery.baseSha.slice(0, 12)}</span> },
+            { label: '候选', value: <span className="v3-mono">{(delivery.commitSha ?? '').slice(0, 12) || '—'}</span> },
+            { label: '提交时间', value: <Time value={delivery.submittedAt} /> },
+          ]} />
+          {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
+          {session.p1Features && !session.p1Features.deliveryComments && delivery.codingArtifacts &&
+            <FrozenDeliveryEvidence evidence={delivery.codingArtifacts} />}
+          {session.p1Features?.falsePass && <FalsePassPanel taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />}
+          {session.p1Features?.deliveryComments && <FrozenDeliveryReview taskId={session.task.id} version={delivery.version} evidence={delivery.codingArtifacts} refreshKey={session.task.version}
+            selected={commentSelection[delivery.version]} onSelection={reviewVersion === delivery.version ? (ids) => onSelection(delivery.version, ids) : undefined} />}
+          {session.deliveryDecisions?.filter((decision) => decision.deliveryVersion === delivery.version).map((decision) => (
+            <p key={decision.id} className="v3-tiny">{decision.decidedBy} · <Time value={decision.decidedAt} />
+              {decision.comment && decision.comment !== delivery.reworkComment && ' · ' + decision.comment}
+              {decision.reworkState && reworkLabels[decision.reworkState] && ' · ' + reworkLabels[decision.reworkState]}
+              {decision.needsReconciliation && decision.reworkState !== 'unknown' ? ' · 正在核对回执' : ''}
+            </p>
+          ))}
+        </Section>
+      ))}
+    </div>
+  );
+}
+
+const reworkLabels: Record<string, string> = {
+  queued: '待派发返工', accepted: '已接收返工', running: '正在返工', unknown: '返工结果待核对',
+  succeeded: '返工已交付', failed: '返工未完成',
+};
+
+const verificationStatus = {
+  passed: { label: '通过', tone: 'ok' },
+  not_passed: { label: '未通过', tone: 'err' },
+  unverified: { label: '未验证', tone: 'muted' },
+} as const;
+const verificationCheckStatus = { pass: 'passed', fail: 'not_passed', unverified: 'unverified' } as const;
+
+function PreviewDelivery({ delivery }: { delivery: DeliveryView }) {
+  const report = delivery.report;
+  const review = report && 'taskKind' in report && report.taskKind === 'review' ? report : null;
+  const analysis = report && !('taskKind' in report) ? report : null;
+  const verification = delivery.previewVerification;
+  const state = verificationStatus[verification?.status ?? 'unverified'];
+  const candidate = verification?.commitSha ?? delivery.commitSha;
+  const kind = delivery.kind === 'coding' ? '开发成果' : review ? '评审报告' : analysis ? '分析报告' : '报告';
+  return <Section title={`${kind} v${delivery.version}`}>
+    <DefinitionList items={[
+      { label: '状态', value: <PublishedDeliveryStatus status={delivery.status} /> },
+      { label: '基线', value: <span className="v3-mono">{delivery.baseSha.slice(0, 12)}</span> },
+      { label: '候选', value: <span className="v3-mono">{candidate?.slice(0, 12) || '—'}</span> },
+      { label: '提交时间', value: <Time value={delivery.submittedAt} /> },
+      { label: '验证状态', value: <Chip tone={state.tone}>{state.label}</Chip> },
+    ]} />
+    {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
+    {verification?.checks.length ? <ul className="v3-rows" aria-label="验证检查">
+      {verification.checks.map((check, index) => {
+        const state = verificationStatus[verificationCheckStatus[check.result]];
+        return <li key={index} className="v3-row"><span className="v3-grow">{check.text}</span><Chip tone={state.tone}>{state.label}</Chip></li>;
+      })}
+    </ul> : <p className="v3-tiny">该版本没有保留逐项验证记录。</p>}
+    {review && <ReviewResult report={review} preview />}
+    {analysis && <AnalysisResult report={analysis} />}
+    {delivery.kind === 'report' && !review && !analysis && <p className="v3-tiny">该版本没有保留可查看的报告。</p>}
+    {delivery.kind === 'coding' && <Section title="冻结差异"><FrozenDeliveryEvidence evidence={delivery.codingArtifacts} /></Section>}
+  </Section>;
+}
+
+function ReviewResult({ report, preview = false }: { report: ReviewReport; preview?: boolean }) {
+  const blocking = report.findings.filter((finding) => finding.level === 'blocking').length;
+  const suggestions = report.findings.length - blocking;
+  return (
+    <div>
+      <div className="v3-result-head">
+        <Chip tone={blocking ? 'err' : 'muted'}>阻塞 {blocking}</Chip>
+        <Chip tone="run">建议 {suggestions}</Chip>
+        <span className="v3-grow" />
+        {!preview && <span className="v3-tiny">已以员工账号发到 MR</span>}
+      </div>
+      {report.findings.length === 0 && <p className="v3-tiny">本次没有可行动的意见。</p>}
+      {report.findings.map((finding) => (
+        <div key={finding.id} className={`v3-finding v3-finding-${finding.level === 'blocking' ? 'blocking' : 'suggestion'}`}>
+          <div className="v3-finding-title"><strong>{finding.level === 'blocking' ? '阻塞' : '建议'} · {finding.evidenceIds[0] ?? ''}</strong></div>
+          <p>{finding.description}</p>
+        </div>
+      ))}
+      {!preview && <p className="v3-tiny">{copy.reviewNoAction}</p>}
+    </div>
+  );
+}
+
+function AnalysisResult({ report }: { report: AnalysisReport }) {
+  const tone = report.confidence === 'high' ? 'ok' : report.confidence === 'medium' ? 'warn' : 'err';
+  return (
+    <div>
+      <h4>{report.conclusion} <Chip tone={tone}>可信度 {report.confidence === 'high' ? '高' : report.confidence === 'medium' ? '中' : '低'}</Chip></h4>
+      {report.unreadSystems.length > 0 && <p className="v3-tiny">没有读取：{report.unreadSystems.join('、')}</p>}
+      <Section title="依据">
+        <ul className="v3-rows">{report.claims.map((claim, index) => (
+          <li key={index} className="v3-row"><Chip tone={claim.status === 'confirmed' ? 'ok' : 'err'}>{claim.status === 'confirmed' ? '已确认' : '未能确认'}</Chip><span className="v3-grow">{claim.text}</span></li>
+        ))}</ul>
+      </Section>
+      {report.notRuledOut.length > 0 && <Section title="没有排除的可能"><ul className="v3-rows">{report.notRuledOut.map((item) => <li key={item} className="v3-row">{item}</li>)}</ul></Section>}
+      {report.recommendation && <Section title="建议"><p>{report.recommendation}</p></Section>}
+    </div>
+  );
+}
