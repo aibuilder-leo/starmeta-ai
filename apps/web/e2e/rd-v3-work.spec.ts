@@ -164,7 +164,7 @@ test('未完成的登录请求可取消，旧响应不覆盖重新申请的地�
     if (attempt === 1) await hold;
     await route.fulfill({ json: { url: `${exampleAddress}-${attempt}`, expiresAt: new Date(Date.now() + 60_000).toISOString() } });
   });
-  await page.goto('/#/v3/p/prj_demo');
+  await page.goto('/#/v3/p/prj_demo/run');
   const trigger = page.getByTestId('system-card-sys_1').getByRole('button', { name: '重新登录' });
   const dialog = page.getByTestId('login-session-dialog');
   await trigger.press('Enter');

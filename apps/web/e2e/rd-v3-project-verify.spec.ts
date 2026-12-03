@@ -9,6 +9,8 @@ test('edits project verification timeout and Pod allowlist', async ({ page }) =>
     await route.fulfill({ json: { projects: [] } });
   });
   await page.goto('/#/v3/p/prj_demo');
+  await expect(page.getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: '运行' }).click();
   await page.getByRole('button', { name: '编辑验证配置' }).click();
   const dialog = page.getByRole('dialog', { name: '编辑验证配置' });
   await dialog.getByRole('button', { name: '添加验证命令' }).click();

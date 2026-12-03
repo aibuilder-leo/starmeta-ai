@@ -94,7 +94,7 @@ test.describe('P0-B v3 界面修复', () => {
     await page.route('**/rd-api/api/projects/*/systems/*/login', (route) => route.fulfill({
       json: { url, expiresAt: new Date(Date.now() + 180_000).toISOString() },
     }));
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     const trigger = page.getByRole('button', { name: '重新登录' });
     await trigger.focus();
     await page.keyboard.press('Enter');
@@ -396,7 +396,7 @@ test.describe('v3 常驻研发员工界面', () => {
 
   test('项目页：系统登记卡片与只读确认校验', async ({ page }) => {
     await installRoutes(page);
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     await expect(page.getByTestId('system-card-sys_1')).toContainText('监控');
     await expect(page.getByTestId('system-card-sys_1')).toContainText('只读账号已确认');
     // S4 已接通：发布环境清单以只读核对卡片出现（生产目标只展示，不可发布）。
@@ -582,7 +582,7 @@ test.describe('v3 常驻研发员工界面', () => {
 
   test('项目页：发布环境清单核对卡片（入口接通才渲染）', async ({ page }) => {
     await installRoutes(page);
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     await expect(page.getByTestId('project-deploy-targets')).toBeVisible();
     await expect(page.getByTestId('deploy-target-staging')).toContainText('非生产');
     await expect(page.getByTestId('deploy-target-staging')).toContainText('需确认');
@@ -592,7 +592,7 @@ test.describe('v3 常驻研发员工界面', () => {
 
   test('项目页：发布清单读取失败时整节不渲染（入口即能力）', async ({ page }) => {
     await installRoutes(page, { deployTargetsOff: true });
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     await expect(page.getByText('监控、日志、流水线地址登记')).toBeVisible();
     await expect(page.getByText('发布环境清单')).toHaveCount(0);
     await expect(page.getByTestId('project-deploy-targets')).toHaveCount(0);
@@ -753,7 +753,7 @@ test.describe('v3 团队任务板（S5）', () => {
     await page.getByTestId('duty-dialog-submit').click();
     await expect.poll(() => createdTrigger?.name).toBe('GitHub PR 自动初审');
 
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     await page.getByTestId('edit-deploy-targets-open').click();
     await page.getByTestId('deploy-targets-submit').click();
     await expect.poll(() => Array.isArray(savedTargets?.targets)).toBe(true);

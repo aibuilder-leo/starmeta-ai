@@ -1,10 +1,14 @@
 import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS, type ProjectCommand } from '@starmeta-ai/contracts/rd/browser';
 import { useEffect, useState } from 'react';
+import { rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
+import type { ProjectTab } from '../router';
+import { ProjectIntegrationsPanel } from '../settings/ProjectIntegrationsPanel';
+import { ProjectMembersPanel } from '../settings/ProjectMembersPanel';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import { copy, systemKindLabel, v3Link } from '../copy';
 import type { DeployTargetView, Overview, ProjectSystemView } from '../types';
-import { Button, Chip, Dialog, ListShell, Section } from '../ui';
+import { Button, Chip, Dialog, ListShell, Section, Tabs } from '../ui';
 
 
 function VerificationSettings({ project, onClose, onSaved }: {
@@ -71,10 +75,16 @@ function VerificationSettings({ project, onClose, onSaved }: {
   );
 }
 
-export function ProjectPage({ id, overview, onChanged, notify }: {
-  id: string; overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
+export function ProjectPage({ id, tab, overview, onChanged, notify }: {
+  id: string; tab: ProjectTab; overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
 }) {
   const project = overview?.projects?.find((item) => item.id === id) ?? null;
+  const [identity, setIdentity] = useState<RdIdentity>();
+  useEffect(() => {
+    let active = true;
+    void rdIdentity().then((value) => { if (active) setIdentity(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
   const [systems, setSystems] = useState<ProjectSystemView[] | null>(null);
   const [targets, setTargets] = useState<DeployTargetView[] | null>(null);
   const [targetsOff, setTargetsOff] = useState(false);
@@ -97,6 +107,7 @@ export function ProjectPage({ id, overview, onChanged, notify }: {
 
   useEffect(() => {
     let cancelled = false;
+    if (tab !== 'run') return;
     setSystems(null);
     api.systems(id).then((value) => { if (!cancelled) { setSystems(value.systems); setError(null); } })
       .catch((readError) => { if (!cancelled) { setSystems(null); setError(readError instanceof Error ? readError.message : '请求失败'); } });
@@ -104,7 +115,7 @@ export function ProjectPage({ id, overview, onChanged, notify }: {
     api.deployTargets(id).then((value) => { if (!cancelled) { setTargets(value.targets); setTargetsOff(false); } })
       .catch(() => { if (!cancelled) { setTargets(null); setTargetsOff(true); } });
     return () => { cancelled = true; };
-  }, [id, revision]);
+  }, [id, revision, tab]);
 
   const setCloud = async (allowed: boolean) => {
     if (!project) return;
@@ -141,73 +152,100 @@ export function ProjectPage({ id, overview, onChanged, notify }: {
 
   if (!project) return <div className="v3-page"><div className="v3-empty">项目不存在。</div></div>;
 
+  const tabs: Array<{ id: ProjectTab; label: string }> = [
+    { id: 'overview', label: '概览' },
+    ...(identity?.features?.projectMembers ? [{ id: 'members' as const, label: '成员' }] : []),
+    ...(identity?.features?.projectIntegrations ? [{ id: 'integrations' as const, label: '连接' }] : []),
+    { id: 'run', label: '运行' }, { id: 'conventions', label: '约定与知识' },
+  ];
+  const visibleTab = tabs.some((item) => item.id === tab) ? tab : 'overview';
+  const activeItems = overview?.active?.filter((item) => item.projectId === id);
   return (
     <div className="v3-page">
       <header className="v3-page-head"><h1>{project.name}</h1><span className="v3-muted">项目</span></header>
+      <Tabs tabs={tabs} value={visibleTab} onChange={(next) => { location.hash = v3Link(`/p/${encodeURIComponent(id)}/${next}`); }} testIdPrefix="project-tab" />
       <div className="v3-stack">
-        <Section title="仓库">
-          <dl className="v3-dl">
-            <div className="v3-dl-row"><dt>仓库</dt><dd className="v3-mono v3-ellipsis">{project.displayHttpUrl}</dd></div>
-            <div className="v3-dl-row"><dt>基线分支</dt><dd className="v3-mono">{project.baseBranch}</dd></div>
-            <div className="v3-dl-row"><dt>任务分支</dt><dd className="v3-mono">starmate/&lt;工作项编号&gt;</dd></div>
-            <div className="v3-dl-row"><dt>验证命令</dt><dd>{project.commands?.map((command) => command.command).join('；') || '—'}</dd></div>
-            <div className="v3-dl-row"><dt>云端检出确认</dt><dd>{project.cloudAllowed
-              ? <><Chip tone="ok">已确认</Chip> <Button kind="ghost" disabled={cloudBusy} onClick={() => void setCloud(false)}>撤销确认</Button></>
-              : <><Chip tone="warn">未确认：不能创建会检出代码的工作项</Chip> <Button kind="primary" onClick={() => setCloudDialog(true)} testId="cloud-confirm-open">确认</Button></>}</dd></div>
-          </dl>
-          <Button onClick={() => setVerificationOpen(true)}>编辑验证配置</Button>
-          {verificationOpen && <VerificationSettings key={project.id + ':' + project.version} project={project} onClose={() => setVerificationOpen(false)} onSaved={refresh} />}
-        </Section>
-        <Section title="监控、日志、流水线地址登记" actions={<Button onClick={() => setEditingSystem('new')}>登记地址</Button>}>
-          <ListShell state={systems === null ? (error ? 'failed' : 'loading') : systems.length ? 'ready' : 'empty'} error={error ?? undefined} onRetry={refresh} empty={copy.empty.systems} testId="project-systems">
-            <div className="v3-card-grid">
-              {(systems ?? []).map((system) => (
-                <div key={system.id} className="v3-card" data-testid={`system-card-${system.id}`}>
-                  <div className="v3-row"><Chip tone="muted">{systemKindLabel[system.kind]}</Chip><span className="v3-grow v3-ellipsis">{system.name}</span><Chip tone="muted">{system.environment}</Chip></div>
-                  <div className="v3-mono v3-ellipsis v3-tiny">{system.url}</div>
-                  <div className="v3-row"><span className="v3-tiny">账号：{system.accountLabel || '—'}</span><span className="v3-grow" /><span className="v3-tiny">{system.readOnlyConfirmed ? '只读账号已确认' : '未确认只读'}</span></div>
-                  <div className="v3-row v3-gap">
-                    <span className="v3-tiny v3-grow v3-ellipsis">怎么看：{system.howTo || '—'}</span>
-                    <Button kind="ghost" onClick={() => setEditingSystem(system)}>编辑</Button>
-                    <Button kind="ghost" onClick={() => void removeSystem(system)}>删除</Button>
-                    <LoginSessionButton key={`${id}:${system.id}`} kind="ghost" projectId={id} systemId={system.id} notify={notify} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </ListShell>
-        </Section>
-        {/* 入口即能力：发布环境清单（S4）读取失败即整节不渲染，不显示“当期未接通”以外的假入口。 */}
-        {!targetsOff && (
-          <Section title="发布环境清单" actions={<Button testId="edit-deploy-targets-open" onClick={() => setTargetsDialog(true)}>编辑发布环境</Button>}>
-            <ListShell state={targets === null ? 'loading' : targets.length ? 'ready' : 'empty'} empty="还没有非生产发布环境"
-              testId="project-deploy-targets">
-              <ul className="v3-rows" data-testid="project-deploy-targets">
-                {(targets ?? []).map((target) => (
-                  <li key={target.id} className="v3-row" data-testid={`deploy-target-${target.id}`}>
-                    <Chip tone={target.class === 'nonprod' ? 'ok' : 'err'}>{target.class === 'nonprod' ? '非生产' : '生产'}</Chip>
-                    <span className="v3-grow v3-ellipsis">{target.name}</span>
-                    <span className="v3-mono v3-tiny">{target.ref}</span>
-                    <span className="v3-tiny">{target.autoApprove ? '免确认' : '需确认'}</span>
-                    <span className="v3-tiny">回看 {target.watchSystemIds.length} 个系统 · {target.watchMinutes} 分钟</span>
-                  </li>
-                ))}
-              </ul>
+        {visibleTab === 'overview' && <>
+          <Section title="项目就绪度">
+            <p>云端检出{project.cloudAllowed ? '已确认' : '待确认'} · 验证命令{project.commands?.some((command) => command.kind === 'test' && command.required) ? '已配置' : '待配置'}</p>
+          </Section>
+          <Section title="进行中的工作项">
+            <ListShell state={!activeItems ? 'failed' : activeItems.length ? 'ready' : 'empty'} error="无法读取工作项" onRetry={refresh} empty="本项目没有进行中的工作项。">
+              <ul className="v3-rows">{activeItems?.map((item) => <li key={item.id} className="v3-row">
+                <a href={v3Link(`/w/${encodeURIComponent(item.publicNumber)}`)}>{item.publicNumber} · {item.title}</a>
+              </li>)}</ul>
             </ListShell>
           </Section>
+          <Section title="可用员工">
+            <ul className="v3-rows">{(overview?.employees ?? []).filter((employee) => (employee.projectIds ?? []).includes(id)).map((employee) => (
+              <li key={employee.id} className="v3-row"><a className="v3-grow" href={v3Link(`/e/${encodeURIComponent(employee.id)}`)}>{employee.name}</a><span className="v3-tiny">{employee.skillLabel}</span></li>
+            ))}</ul>
+          </Section>
+        </>}
+        {visibleTab === 'members' && identity?.features?.projectMembers && <ProjectMembersPanel project={project} currentUserId={identity.userId} notify={notify} />}
+        {visibleTab === 'integrations' && identity?.features?.projectIntegrations && <ProjectIntegrationsPanel project={project} notify={notify} />}
+        {visibleTab === 'run' && <>
+          <Section title="仓库">
+            <dl className="v3-dl">
+              <div className="v3-dl-row"><dt>仓库</dt><dd className="v3-mono v3-ellipsis">{project.displayHttpUrl}</dd></div>
+              <div className="v3-dl-row"><dt>基线分支</dt><dd className="v3-mono">{project.baseBranch}</dd></div>
+              <div className="v3-dl-row"><dt>任务分支</dt><dd className="v3-mono">starmate/&lt;工作项编号&gt;</dd></div>
+              <div className="v3-dl-row"><dt>验证命令</dt><dd>{project.commands?.map((command) => command.command).join('；') || '—'}</dd></div>
+              <div className="v3-dl-row"><dt>云端检出确认</dt><dd>{project.cloudAllowed
+                ? <><Chip tone="ok">已确认</Chip> <Button kind="ghost" disabled={cloudBusy} onClick={() => void setCloud(false)}>撤销确认</Button></>
+                : <><Chip tone="warn">未确认：不能创建会检出代码的工作项</Chip> <Button kind="primary" onClick={() => setCloudDialog(true)} testId="cloud-confirm-open">确认</Button></>}</dd></div>
+            </dl>
+            <Button onClick={() => setVerificationOpen(true)}>编辑验证配置</Button>
+            {verificationOpen && <VerificationSettings key={project.id + ':' + project.version} project={project} onClose={() => setVerificationOpen(false)} onSaved={refresh} />}
+          </Section>
+          <Section title="监控、日志、流水线地址登记" actions={<Button onClick={() => setEditingSystem('new')}>登记地址</Button>}>
+            <ListShell state={systems === null ? (error ? 'failed' : 'loading') : systems.length ? 'ready' : 'empty'} error={error ?? undefined} onRetry={refresh} empty={copy.empty.systems} testId="project-systems">
+              <div className="v3-card-grid">
+                {(systems ?? []).map((system) => (
+                  <div key={system.id} className="v3-card" data-testid={`system-card-${system.id}`}>
+                    <div className="v3-row"><Chip tone="muted">{systemKindLabel[system.kind]}</Chip><span className="v3-grow v3-ellipsis">{system.name}</span><Chip tone="muted">{system.environment}</Chip></div>
+                    <div className="v3-mono v3-ellipsis v3-tiny">{system.url}</div>
+                    <div className="v3-row"><span className="v3-tiny">账号：{system.accountLabel || '—'}</span><span className="v3-grow" /><span className="v3-tiny">{system.readOnlyConfirmed ? '只读账号已确认' : '未确认只读'}</span></div>
+                    <div className="v3-row v3-gap">
+                      <span className="v3-tiny v3-grow v3-ellipsis">怎么看：{system.howTo || '—'}</span>
+                      <Button kind="ghost" onClick={() => setEditingSystem(system)}>编辑</Button>
+                      <Button kind="ghost" onClick={() => void removeSystem(system)}>删除</Button>
+                      <LoginSessionButton key={`${id}:${system.id}`} kind="ghost" projectId={id} systemId={system.id} notify={notify} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </ListShell>
+          </Section>
+          {/* 入口即能力：发布环境清单（S4）读取失败即整节不渲染，不显示“当期未接通”以外的假入口。 */}
+          {!targetsOff && (
+            <Section title="发布环境清单" actions={<Button testId="edit-deploy-targets-open" onClick={() => setTargetsDialog(true)}>编辑发布环境</Button>}>
+              <ListShell state={targets === null ? 'loading' : targets.length ? 'ready' : 'empty'} empty="还没有非生产发布环境"
+                testId="project-deploy-targets">
+                <ul className="v3-rows" data-testid="project-deploy-targets">
+                  {(targets ?? []).map((target) => (
+                    <li key={target.id} className="v3-row" data-testid={`deploy-target-${target.id}`}>
+                      <Chip tone={target.class === 'nonprod' ? 'ok' : 'err'}>{target.class === 'nonprod' ? '非生产' : '生产'}</Chip>
+                      <span className="v3-grow v3-ellipsis">{target.name}</span>
+                      <span className="v3-mono v3-tiny">{target.ref}</span>
+                      <span className="v3-tiny">{target.autoApprove ? '免确认' : '需确认'}</span>
+                      <span className="v3-tiny">回看 {target.watchSystemIds.length} 个系统 · {target.watchMinutes} 分钟</span>
+                    </li>
+                  ))}
+                </ul>
+              </ListShell>
+            </Section>
+          )}
+        </>}
+        {visibleTab === 'conventions' && (
+          <Section title="项目约定" actions={conventionsDirty ? <Button kind="primary" disabled={savingConventions} onClick={() => void saveConventions()} testId="save-conventions">保存约定</Button> : undefined}>
+            <div className="v3-form">
+              <p className="v3-tiny">仓库约定文件：<span className="v3-mono">{project.conventionsRef ?? 'README.md'}</span>；下方手写约定会在工作项启动时作为项目数据注入。</p>
+              <textarea rows={3} maxLength={8000} value={conventions} placeholder="填写项目编码规范、目录边界、验证要求等"
+                onChange={(e) => { setConventions(e.target.value); setConventionsDirty(true); }} />
+            </div>
+          </Section>
         )}
-        <Section title="项目约定" actions={conventionsDirty ? <Button kind="primary" disabled={savingConventions} onClick={() => void saveConventions()} testId="save-conventions">保存约定</Button> : undefined}>
-          <div className="v3-form">
-            <p className="v3-tiny">仓库约定文件：<span className="v3-mono">{project.conventionsRef ?? 'README.md'}</span>；下方手写约定会在工作项启动时作为项目数据注入。</p>
-            <textarea rows={3} maxLength={8000} value={conventions} placeholder="填写项目编码规范、目录边界、验证要求等"
-              onChange={(e) => { setConventions(e.target.value); setConventionsDirty(true); }} />
-          </div>
-        </Section>
-        <Section title="可用员工">
-          <ul className="v3-rows">{(overview?.employees ?? []).filter((employee) => (employee.projectIds ?? []).includes(id)).map((employee) => (
-            <li key={employee.id} className="v3-row"><a className="v3-grow" href={v3Link(`/e/${encodeURIComponent(employee.id)}`)}>{employee.name}</a><span className="v3-tiny">{employee.skillLabel}</span></li>
-          ))}</ul>
-        </Section>
       </div>
       <Dialog open={cloudDialog} title="确认代码检出到云端沙箱" onClose={() => setCloudDialog(false)} testId="cloud-confirm">
         <p>确认后，这个项目的代码会检出到云端沙箱，员工在沙箱里读写代码、运行命令；员工读到的代码会发给已配置的模型服务。</p>

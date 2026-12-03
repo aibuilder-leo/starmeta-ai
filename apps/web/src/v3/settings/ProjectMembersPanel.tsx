@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ProjectRole } from '@starmeta-ai/contracts/rd';
 import { rd, RdApiError } from '../../studio/api';
 import { Button, Chip, Dialog, ListShell, Section } from '../ui';
@@ -25,22 +25,11 @@ const readFailure = (error: unknown): ReadState => {
   return { status: 'failed', message: '暂时无法读取项目成员。' };
 };
 
-export function ProjectMembersPanel({ projects, currentUserId, notify }: {
-  projects: readonly MemberProject[]; currentUserId: string; notify: (message: string) => void;
+export function ProjectMembersPanel({ project, currentUserId, notify }: {
+  project: MemberProject; currentUserId: string; notify: (message: string) => void;
 }) {
-  const selector = useId();
-  const [selectedId, setSelectedId] = useState('');
-  const selected = projects.find(({ id }) => id === selectedId) ?? projects[0];
-  if (!selected) return <Section title="项目成员"><p className="v3-muted">没有可查看的项目。</p></Section>;
-  return <Section title="项目成员" actions={projects.length > 1 ? (
-    <div className="v3-work-actions">
-      <label htmlFor={selector}>项目</label>
-      <select className="v3-select" id={selector} value={selected.id} onChange={(event) => setSelectedId(event.target.value)}>
-        {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-      </select>
-    </div>
-  ) : <span className="v3-muted">{selected.name}</span>}>
-    <ProjectRoster key={currentUserId + '/' + selected.id} project={selected} currentUserId={currentUserId} notify={notify} />
+  return <Section title="项目成员">
+    <ProjectRoster key={currentUserId + '/' + project.id} project={project} currentUserId={currentUserId} notify={notify} />
   </Section>;
 }
 

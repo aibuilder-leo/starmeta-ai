@@ -2,19 +2,21 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService } from '../src/auth';
 import { openServer } from '../src/boot';
+import type { ProjectIntegrationPort } from '../src/p1/ports';
 import { createWritableP1 } from '../src/p1/writable';
 import { FakePublisher } from '../src/publisher';
 import { removeTestDir } from './helpers';
 
-it('dispatches as the owner and lets another approver return and accept two verified versions on one PR', async () => {
+const issuer = 'https://id.example.test';
+
+function openPair(integrations?: ProjectIntegrationPort) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-pair-'));
   const origin = 'https://rd.example.test';
-  const issuer = 'https://id.example.test';
   const publisher = new FakePublisher();
-  const server = openServer(dir, { publisher, backgroundTasks: true, p1: createWritableP1(dir, {
+  const writable = createWritableP1(dir, {
     redirectUri: new URL('/rd-api/api/auth/callback', origin),
     platformAdmins: [{ issuer, sub: 'alice' }],
     auth: (repository) => createAuthService({ repository, publicOrigin: origin,
@@ -29,29 +31,41 @@ it('dispatches as the owner and lets another approver return and accept two veri
         },
       },
     }),
-  }) });
+  });
+  const server = openServer(dir, { publisher, backgroundTasks: true, p1: {
+    ...writable,
+    http(db, cp) {
+      const options = writable.http(db, cp);
+      return integrations ? { ...options, integrations: { db, access: options.access, port: integrations } } : options;
+    },
+  } });
+  const prefix = '/rd-api/api';
+  async function signIn(sub: string) {
+    const login = await server.app.inject({ url: prefix + '/auth/login?' + new URLSearchParams({ returnTo: '/#/v3' }) });
+    expect(login.statusCode).toBe(303);
+    const state = new URL(login.headers.location!).searchParams.get('state')!;
+    const transaction = login.cookies.find(c => c.name === AUTH_LOGIN_COOKIE)!;
+    const callback = await server.app.inject({ url: prefix + '/auth/callback?' + new URLSearchParams({ code: sub, state }),
+      headers: { cookie: AUTH_LOGIN_COOKIE + '=' + transaction.value } });
+    expect(callback.statusCode).toBe(303);
+    expect(callback.headers.location).toBe('/#/v3');
+    const cookie = AUTH_SESSION_COOKIE + '=' + callback.cookies.find(c => c.name === AUTH_SESSION_COOKIE)!.value;
+    const me = await server.app.inject({ url: prefix + '/auth/me', headers: { cookie } });
+    expect(me.statusCode).toBe(200);
+    const { userId, csrfToken } = me.json<{ userId: string; csrfToken: string }>();
+    const read = (path: string) => server.app.inject({ url: prefix + path, headers: { cookie } });
+    const write = (method: 'PUT' | 'POST', path: string, payload: object, key: string) =>
+      server.app.inject({ method, url: prefix + path, payload,
+        headers: { cookie, origin, 'x-csrf-token': csrfToken, 'idempotency-key': key } });
+    return { userId, read, write };
+  }
+  return { dir, publisher, server, signIn };
+}
+
+it('dispatches as the owner and lets another approver return and accept two verified versions on one PR', async () => {
+  const { dir, publisher, server, signIn } = openPair();
   try {
     await server.ready;
-    const prefix = '/rd-api/api';
-    async function signIn(sub: string) {
-      const login = await server.app.inject({ url: prefix + '/auth/login?' + new URLSearchParams({ returnTo: '/#/v3' }) });
-      expect(login.statusCode).toBe(303);
-      const state = new URL(login.headers.location!).searchParams.get('state')!;
-      const transaction = login.cookies.find(c => c.name === AUTH_LOGIN_COOKIE)!;
-      const callback = await server.app.inject({ url: prefix + '/auth/callback?' + new URLSearchParams({ code: sub, state }),
-        headers: { cookie: AUTH_LOGIN_COOKIE + '=' + transaction.value } });
-      expect(callback.statusCode).toBe(303);
-      expect(callback.headers.location).toBe('/#/v3');
-      const cookie = AUTH_SESSION_COOKIE + '=' + callback.cookies.find(c => c.name === AUTH_SESSION_COOKIE)!.value;
-      const me = await server.app.inject({ url: prefix + '/auth/me', headers: { cookie } });
-      expect(me.statusCode).toBe(200);
-      const { userId, csrfToken } = me.json<{ userId: string; csrfToken: string }>();
-      const read = (path: string) => server.app.inject({ url: prefix + path, headers: { cookie } });
-      const write = (method: 'PUT' | 'POST', path: string, payload: object, key: string) =>
-        server.app.inject({ method, url: prefix + path, payload,
-          headers: { cookie, origin, 'x-csrf-token': csrfToken, 'idempotency-key': key } });
-      return { userId, read, write };
-    }
     const alice = await signIn('alice');
     const bob = await signIn('bob');
     const registered = await alice.write('POST', '/projects', { requestId: 'pair-repo', name: '测试项目',
@@ -132,3 +146,62 @@ it('dispatches as the owner and lets another approver return and accept two veri
     removeTestDir(dir);
   }
 }, 150_000);
+
+it('checks project management and legacy duty/proposal access with the same two authenticated sessions', async () => {
+  const catalog = vi.fn<ProjectIntegrationPort['catalog']>(async (projectId) => [
+    { projectId, connectionRef: 'team-code', type: 'github', label: projectId },
+  ]);
+  const verify = vi.fn<ProjectIntegrationPort['verify']>();
+  const writeBinding = vi.fn<ProjectIntegrationPort['writeBinding']>();
+  const { dir, server, signIn } = openPair({ catalog, readBinding: () => null, verify, writeBinding });
+  try {
+    await server.ready;
+    const alice = await signIn('alice');
+    const bob = await signIn('bob');
+    const register = async (owner: string) => {
+      const key = 'register-' + owner;
+      const response = await alice.write('POST', '/projects', { requestId: key, name: owner,
+        repoPath: server.cp.store.mustProject('prj_demo').repo_path, codeHostKind: 'fake', firstOwner: { issuer, sub: owner } }, key);
+      expect(response.statusCode, response.body).toBe(201);
+      return response.json<{ project: { id: string } }>().project.id;
+    };
+    const aliceId = await register('alice');
+    const bobId = await register('bob');
+    const project = '/projects/' + aliceId;
+    const ownProject = '/projects/' + bobId;
+    expect((await bob.read('/auth/me')).json().features).toMatchObject({ projectMembers: true, projectIntegrations: true });
+    expect((await bob.read(ownProject + '/members')).json().members).toMatchObject([{ userId: bob.userId, role: 'owner' }]);
+    expect((await bob.read(ownProject + '/integrations/catalog')).json().connections).toEqual([
+      { connectionRef: 'team-code', type: 'github', label: bobId },
+    ]);
+
+    const managementViews = [project + '/members', project + '/integrations/catalog'];
+    for (const view of managementViews) expect((await bob.read(view)).statusCode).toBe(404);
+    const initial = (await alice.read(project + '/members')).json();
+    const grant = await alice.write('PUT', project + '/members/' + bob.userId, { role: 'member', expectedVersion: initial.version }, 'grant-member');
+    expect(grant.statusCode, grant.body).toBe(200);
+    expect((await bob.read('/projects')).json().projects.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining([aliceId, bobId]));
+    for (const view of managementViews) expect((await bob.read(view)).statusCode).toBe(403);
+    const team = (await alice.read(project + '/members')).json();
+    const promote = await bob.write('PUT', project + '/members/' + bob.userId, { role: 'owner', expectedVersion: team.version }, 'self-promote');
+    expect(promote.statusCode).toBe(403);
+    expect((await alice.read(project + '/members')).json()).toEqual(team);
+    const bind = await bob.write('PUT', project + '/integrations/wps', { expectedVersion: 0, connectionRef: 'team-wps' }, 'bind-as-member');
+    expect(bind.statusCode).toBe(403);
+    expect(catalog.mock.calls.map(([projectId]) => projectId)).toEqual([bobId]);
+    expect(verify).not.toHaveBeenCalled();
+    expect(writeBinding).not.toHaveBeenCalled();
+
+    const decide = vi.spyOn(server.cp, 'decideProposal');
+    for (const client of [alice, bob]) {
+      expect((await client.read('/duties')).statusCode).toBe(404);
+      expect((await client.read('/proposals')).statusCode).toBe(404);
+      const decision = await client.write('POST', '/sessions/proposal-id/proposal/decision', { expectedVersion: 1, decision: 'reject' }, 'decline');
+      expect(decision.statusCode).toBe(404);
+    }
+    expect(decide).not.toHaveBeenCalled();
+  } finally {
+    await server.release();
+    removeTestDir(dir);
+  }
+});
