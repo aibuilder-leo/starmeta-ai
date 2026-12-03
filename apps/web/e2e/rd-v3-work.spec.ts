@@ -210,3 +210,49 @@ test('分析报告的一次性地址按接口返回的时间过期，失效后�
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
 });
+
+for (const count of [1, 3]) {
+  test(`阻塞区完整回答 ${count} 道题后显式提交`, async ({ page }) => {
+    await installRoutes(page);
+    const base = sessionView();
+    const questions = Array.from({ length: count }, (_, index) => ({
+      id: `q${index}`, prompt: `需要确认第 ${index + 1} 项`, options: [{ id: 'yes', label: '继续', recommended: true }],
+    }));
+    await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({
+      task: { ...base.task, waitReason: 'question' }, session: { ...base.session, gates: [], sandboxes: [] }, questions,
+    }) }));
+    await page.route(/\/rd-api\/api\/sessions\/tsk_1\/stream/, (route) => route.fulfill({ status: 204 }));
+    const submitted: unknown[] = [];
+    await page.route('**/rd-api/api/sessions/tsk_1/answers', (route) => {
+      submitted.push(route.request().postDataJSON());
+      return route.fulfill({ json: {} });
+    });
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    const groups = dock.getByRole('group');
+    const submit = dock.getByRole('button', { name: '提交回答' });
+    await expect(groups).toHaveCount(count);
+    await expect(submit).toBeDisabled();
+    const firstChoice = groups.first().getByRole('button', { name: '继续（推荐）' });
+    await expect(firstChoice).toHaveAttribute('aria-pressed', 'false');
+    await firstChoice.click();
+    await expect(firstChoice).toHaveAttribute('aria-pressed', 'true');
+    if (count === 3) {
+      await expect(submit).toBeDisabled();
+      const middle = groups.nth(1);
+      await middle.getByRole('button', { name: '继续（推荐）' }).click();
+      await middle.getByRole('button', { name: '自己写' }).click();
+      await expect(middle.getByRole('button', { name: '继续（推荐）' })).toHaveAttribute('aria-pressed', 'false');
+      await groups.last().getByRole('button', { name: '继续（推荐）' }).click();
+      const text = middle.getByRole('textbox', { name: '你的回答' });
+      await text.fill('  ');
+      await expect(submit).toBeDisabled();
+      await text.fill('  先出分析报告  ');
+    }
+    await expect(submit).toBeEnabled();
+    expect(submitted).toEqual([]);
+    await submit.click();
+    await expect.poll(() => submitted).toEqual([{ expectedVersion: base.task.version, answers: questions.map(({ id }, index) =>
+      index === 1 ? { questionId: id, text: '先出分析报告' } : { questionId: id, optionId: 'yes' }) }]);
+  });
+}

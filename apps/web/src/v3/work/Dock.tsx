@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
+import type { AnalysisReport, QuestionAnswer, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
 import { gateRuleLabel, v3Link } from '../copy';
 import { LoginSessionButton } from '../LoginSessionDialog';
@@ -66,12 +66,62 @@ function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: 
   );
 }
 
+function BlockingQuestions({ session, refresh, notify }: {
+  session: V3Session; refresh: () => void; notify: (message: string) => void;
+}) {
+  const [drafts, setDrafts] = useState<Map<string, QuestionAnswer>>(() => new Map());
+  const [busy, setBusy] = useState(false);
+  const select = (answer: QuestionAnswer) => setDrafts((old) => new Map(old).set(answer.questionId, answer));
+  const answers = session.questions.flatMap<QuestionAnswer>(({ id }) => {
+    const answer = drafts.get(id);
+    if (!answer) return [];
+    if ('optionId' in answer) return [answer];
+    const text = answer.text.trim();
+    return text ? [{ questionId: id, text }] : [];
+  });
+  const complete = answers.length === session.questions.length;
+  const submit = async () => {
+    if (busy || !complete) return;
+    setBusy(true);
+    try {
+      await api.answer(session.task.id, { expectedVersion: session.task.version, answers });
+      setDrafts(new Map());
+      notify('已回答');
+      refresh();
+    } catch (error) { notify(error instanceof Error ? error.message : '回答失败'); }
+    finally { setBusy(false); }
+  };
+  return (
+    <form className="v3-dock" aria-label="阻塞问题" data-testid="dock" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      {session.questions.map((question) => {
+        const answer = drafts.get(question.id);
+        const writing = answer !== undefined && 'text' in answer;
+        return <fieldset key={question.id} disabled={busy} className="v3-form">
+          <legend><strong>{question.prompt}</strong></legend>
+          <div className="v3-dock-actions">
+            {question.options.map((option) => {
+              const active = answer !== undefined && 'optionId' in answer && answer.optionId === option.id;
+              return <button type="button" key={option.id} aria-pressed={active} className={active ? 'v3-btn v3-btn-primary' : 'v3-btn v3-btn-default'}
+                onClick={() => select({ questionId: question.id, optionId: option.id })}>{option.label}{option.recommended ? '（推荐）' : ''}</button>;
+            })}
+            <button type="button" aria-pressed={writing} className={writing ? 'v3-btn v3-btn-primary' : 'v3-btn v3-btn-default'}
+              onClick={() => { if (!writing) select({ questionId: question.id, text: '' }); }}>自己写</button>
+          </div>
+          {writing && <label>你的回答<textarea maxLength={500} rows={2} value={answer.text}
+            onChange={(event) => select({ questionId: question.id, text: event.target.value })} /></label>}
+        </fieldset>;
+      })}
+      <Button kind="primary" type="submit" disabled={busy || !complete}>提交回答</Button>
+      <p className="v3-note">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
+    </form>
+  );
+}
+
 export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notify }: {
   session: V3Session; gate?: V3Session['session']['gates'][number]; reviewDelivery?: V3Session['deliveries'][number];
   commentIds?: string[] | undefined; refresh: () => void; notify: (message: string) => void;
 }) {
   const task = session.task;
-  const question = task.waitReason === 'question' ? session.questions[0] : undefined;
   const failure = session.failure ?? task.failure;
   const report = reviewDelivery?.report;
   const reviewReport = report && 'taskKind' in report && report.taskKind === 'review' ? report as ReviewReport : null;
@@ -89,14 +139,6 @@ export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notif
       notify(error instanceof Error ? error.message : '处理失败');
       return false;
     }
-  };
-  const answer = async (optionId: string) => {
-    if (!question) return;
-    try {
-      await api.answer(task.id, { expectedVersion: task.version, answers: [{ questionId: question.id, optionId }] });
-      notify('已回答');
-      refresh();
-    } catch (error) { notify(error instanceof Error ? error.message : '回答失败'); }
   };
   const decideDelivery = async (decision: 'accept' | 'reject', comment?: string, recurrences?: Array<{ memoryId: string; revision: number }>) => {
     if (!reviewDelivery) return false;
@@ -144,16 +186,8 @@ export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notif
       </div>
     );
   }
-  if (question) {
-    return (
-      <div className="v3-dock" role="region" aria-label="阻塞问题" data-testid="dock">
-        <strong>{question.prompt}</strong>
-        <div className="v3-dock-actions">
-          {question.options.map((option) => <Button key={option.id} kind={option.recommended ? 'primary' : 'default'} onClick={() => void answer(option.id)}>{option.label}{option.recommended ? '（推荐）' : ''}</Button>)}
-        </div>
-        <p className="v3-note">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
-      </div>
-    );
+  if (task.waitReason === 'question' && session.questions.length) {
+    return <BlockingQuestions key={JSON.stringify(session.questions)} session={session} refresh={refresh} notify={notify} />;
   }
   if (analysisReport) {
     return (

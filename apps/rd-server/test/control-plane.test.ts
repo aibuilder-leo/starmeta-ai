@@ -40,6 +40,43 @@ function dshStub(probes: RuntimeBinding[], runs: string[] = []): AgentRuntime {
 }
 
 describe('控制面', () => {
+  it('stores free-text answers for the next turn and replays a submission without exposing the text in events or audit', async () => {
+    const snapshots: AttemptContext['snapshot']['answers'][] = [];
+    class RecordingRuntime extends FakeRuntime {
+      override async run(ctx: AttemptContext) {
+        snapshots.push(ctx.snapshot.answers);
+        return super.run(ctx);
+      }
+    }
+    const opened = tempServer({ runtime: new RecordingRuntime() });
+    try {
+      const employee = await hire(opened.cp);
+      const { body: { task } } = await opened.cp.createTask({ goal: '梳理交付形式', employeeId: employee.id,
+        projectId: 'prj_demo', requestId: 'free-text' }, 'free-text-task');
+      const text = '先写清验收范围';
+      const answer = { questionId: 'q_delivery', text };
+      const expectedVersion = task.version;
+      for (const answers of [[answer, answer], [answer, { questionId: 'unknown', optionId: 'confirm' }], [{ questionId: 'q_delivery', optionId: 'unknown' }]]) {
+        await expect(opened.cp.answer(task.id, { expectedVersion, answers }, 'invalid')).rejects.toMatchObject({ code: 'validation' });
+        expect(opened.cp.store.answers(task.id)).toEqual([]);
+      }
+      const body = { expectedVersion, answers: [{ ...answer, text: ` ${text} ` }] };
+      const result = await opened.cp.answer(task.id, body, 'answer');
+      expect(result.body.task.runId).toBe(task.runId);
+      expect(result.body.plan?.delivery).toBe('diff');
+      expect(snapshots.at(-1)).toEqual([answer]);
+      expect(opened.cp.store.answers(task.id)).toEqual([answer]);
+      expect((await opened.cp.answer(task.id, body, 'answer')).body).toEqual(result.body);
+      await expect(opened.cp.answer(task.id, { expectedVersion, answers: [{ ...answer, text: '不同回答' }] }, 'answer'))
+        .rejects.toMatchObject({ code: 'idempotency_conflict' });
+      const audit = opened.cp.store.listAudit(task.id);
+      expect(audit.filter((item) => item.action === 'question.answer').map((item) => item.summary)).toEqual(['已用文字回答']);
+      const events = opened.cp.store.eventsAfter(task.id, 0);
+      expect(events.filter((item) => JSON.parse(item.payload_json).summary === '已用文字回答')).toHaveLength(1);
+      expect(JSON.stringify([events, audit])).not.toContain(text);
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+
   it('澄清、确认计划留在同一个 Run，确认前不改业务代码', async () => {
     const opened = tempServer();
     try {

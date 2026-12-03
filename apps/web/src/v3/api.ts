@@ -2,7 +2,7 @@ import { rdFetch } from '../rd-transport';
 import { rd, post } from '../studio/api';
 import { openOverviewStream, openSessionStream } from '../v2/stream';
 import type { Connections } from '../studio/types';
-import type { MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
+import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
   SessionCard, SystemLoginView, TeamView, TriggerView, V3Employee, V3Session,
@@ -26,7 +26,7 @@ export const api = {
   stop: (id: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, body),
   decideGate: (id: string, gateId: string, body: { expectedVersion: number; decision: 'approve' | 'reject'; note?: string }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/gates/${encodeURIComponent(gateId)}/decision`, body),
-  answer: (id: string, body: { expectedVersion: number; answers: Array<{ questionId: string; optionId: string }> }) =>
+  answer: (id: string, body: AnswersBody) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/answers`, body),
   derive: (id: string, body: { requestId: string; goal?: string }) => post<{ task: { id: string; publicNumber: string } }>(`/api/sessions/${encodeURIComponent(id)}/derive`, body),
   sandboxOutput: (id: string, sandboxId: string, after = 0) =>

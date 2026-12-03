@@ -122,13 +122,16 @@ export const CreateTaskBody = z.object({
   sourceDeliveryVersion: z.number().int().positive().optional(),
 }).strict().superRefine(refineTaskSource);
 
+export const OptionAnswer = z.object({ questionId: z.string().min(1), optionId: z.string().min(1) }).strict();
+export const TextAnswer = z.object({ questionId: z.string().min(1), text: z.string().trim().min(1).max(500) }).strict();
+export const QuestionAnswer = z.union([OptionAnswer, TextAnswer]);
+export type QuestionAnswer = z.infer<typeof QuestionAnswer>;
+
 export const AnswersBody = z.object({
   expectedVersion: z.number().int().positive(),
-  answers: z.array(z.object({
-    questionId: z.string().min(1),
-    optionId: z.string().min(1),
-  }).strict()).min(1).max(3),
+  answers: z.array(QuestionAnswer).min(1).max(3),
 }).strict();
+export type AnswersBody = z.infer<typeof AnswersBody>;
 
 /** v3 FR-5.4：创建后 1 分钟内改正工作项类型；评审需要绑定 MR。 */
 export const ChangeWorkKindBody = z.object({

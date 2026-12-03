@@ -18,6 +18,7 @@ import type { FrozenMemory, FrozenSkill, MemoryRow } from './knowledge-store';
 import { sandboxAvailable, sandboxPlatform } from './runtime-sandbox';
 import {
   ErrorCodes,
+  AnswersBody,
   type ExecutionCommand,
   EmployeeSkill,
   EnvironmentDefinition,
@@ -141,7 +142,7 @@ import type { Publisher, PublishRequest, PublishResult } from './publisher';
 import type { AgentRuntime, AttemptContext, PlanDraft, Question, ReviewRuntime } from './runtime';
 import type { CodeHost } from './codehost';
 import { FakeRuntime, GatePendingError, RuntimeFailure } from './runtime';
-import { CONFIRM_ASSUMPTIONS_QUESTION, platformQuestion, untrustedQuestion } from './platform-questions';
+import { CONFIRM_ASSUMPTIONS_QUESTION, platformQuestion, untrustedQuestion, validateQuestionAnswers, type StoredQuestion } from './platform-questions';
 import type {
   EmployeeRow,
   EvidenceRow,
@@ -3913,33 +3914,35 @@ ${report.data.action}`
     return { items, count: items.length };
   }
 
-  async answer(ref: string, body: { expectedVersion: number; answers: Array<{ questionId: string; optionId: string }> }, key: string | undefined) {
+  async answer(ref: string, input: AnswersBody, key: string | undefined) {
+    const parsed = AnswersBody.safeParse(input);
+    if (!parsed.success) throw new RdError(ErrorCodes.validation, '回答格式无效');
+    const body = parsed.data;
     return this.idempotent(key, { op: 'answer', ref, ...body }, async () => {
-      const task = this.store.mustTaskByRef(ref);
-      this.assertVersion(task, body.expectedVersion);
-      this.assertCurrentTaskAuthorization(task);
-      if (!(task.state === 'waiting' && task.wait_reason === 'question')) {
-        throw new RdError(ErrorCodes.illegal_transition, '当前不是在等澄清');
-      }
-      if (runOpenFor('answer').newRun) throw new RdError(ErrorCodes.conflict, '回答问题不能新开 Run');
-      const human = this.store.openHumanOf(task.id, 'question');
-      const questions = human ? (JSON.parse(human.payload_json) as { questions: Question[] }).questions : [];
-      for (const question of questions) {
-        const picked = body.answers.find((item) => item.questionId === question.id);
-        if (!picked || !question.options.some((option) => option.id === picked.optionId)) {
-          throw new RdError(ErrorCodes.validation, '回答与问题选项不匹配');
+      const task = this.store.atomic(() => {
+        const task = this.store.mustTaskByRef(ref);
+        this.assertVersion(task, body.expectedVersion);
+        this.assertCurrentTaskAuthorization(task);
+        if (!(task.state === 'waiting' && task.wait_reason === 'question')) {
+          throw new RdError(ErrorCodes.illegal_transition, '当前不是在等澄清');
         }
-      }
-      const run = this.store.openRun(task.id);
-      this.store.saveAnswers(task.id, body.answers);
-      this.store.resolveHuman(task.id, 'question');
-      const next = transitionTask(task.state, task.wait_reason, 'resume_understand', task.autonomy_policy);
-      this.store.patchNode(this.store.nodeByType(task.id, 'understand').id, { status: 'active', ended_at: null, started_at: new Date().toISOString() });
-      this.store.patchRun(run.id, { status: 'running', ended_at: null });
-      this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason,
-        ...(body.answers.some((answer) => answer.questionId === 'q_confirm_assumptions' && answer.optionId === 'confirm') ? { read_only_reason: null } : {}) });
-      this.store.event({ taskId: task.id, runId: run.id, type: 'timeline.step', payload: { summary: '已收到澄清，继续整理计划', runId: run.id } });
-      await this.dispatch(task.id, this.store.mustTask(task.id).lease_epoch);
+        if (runOpenFor('answer').newRun) throw new RdError(ErrorCodes.conflict, '回答问题不能新开 Run');
+        const human = this.store.openHumanOf(task.id, 'question');
+        const questions = human ? (JSON.parse(human.payload_json) as { questions: StoredQuestion[] }).questions : [];
+        const { confirmsAssumptions } = validateQuestionAnswers(questions, body.answers);
+        const run = this.store.openRun(task.id);
+        this.store.saveAnswers(task.id, body.answers);
+        this.store.resolveHuman(task.id, 'question');
+        const next = transitionTask(task.state, task.wait_reason, 'resume_understand', task.autonomy_policy);
+        this.store.patchNode(this.store.nodeByType(task.id, 'understand').id, { status: 'active', ended_at: null, started_at: new Date().toISOString() });
+        this.store.patchRun(run.id, { status: 'running', ended_at: null });
+        const updated = this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason, ...(task.read_only_reason === 'question_timeout' && confirmsAssumptions ? { read_only_reason: null } : {}) });
+        const summary = body.answers.some((answer) => 'text' in answer) ? '已用文字回答' : '已收到澄清，继续整理计划';
+        this.store.event({ taskId: task.id, runId: run.id, type: 'timeline.step', payload: { summary, runId: run.id } });
+        this.store.audit('question.answer', summary, { taskId: task.id });
+        return updated;
+      });
+      await this.dispatch(task.id, task.lease_epoch);
       return { status: 200, body: this.project(task.id) };
     });
   }

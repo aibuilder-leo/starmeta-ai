@@ -1,3 +1,4 @@
+import { ErrorCodes, RdError, type QuestionAnswer } from '@starmeta-ai/contracts/rd';
 import type { Question } from './runtime';
 
 export type StoredQuestion = Question & { platformOwned?: true };
@@ -42,4 +43,19 @@ export function untrustedQuestion(question: Question): StoredQuestion {
   return { id: question.id, prompt: question.prompt, options: question.options.map(({ id, label, recommended }) => ({
     id, label, ...(recommended === undefined ? {} : { recommended }),
   })), ...(question.noAssume === undefined ? {} : { noAssume: question.noAssume }) };
+}
+
+export function validateQuestionAnswers(questions: StoredQuestion[], answers: QuestionAnswer[]): { confirmsAssumptions: boolean } {
+  const byId = new Map(questions.map((question) => [question.id, question]));
+  const answered = new Set(answers.map((answer) => answer.questionId));
+  const valid = answers.length === questions.length && answered.size === questions.length && answers.every((answer) => {
+    const question = byId.get(answer.questionId);
+    return question && ('text' in answer || question.options.some((option) => option.id === answer.optionId));
+  });
+  if (!valid) throw new RdError(ErrorCodes.validation, '请逐题回答并选择有效选项或填写文字');
+
+  const confirmation = byId.get(CONFIRM_ASSUMPTIONS_QUESTION.id);
+  const confirmsAssumptions = Boolean(confirmation?.platformOwned && platformQuestion(confirmation)) &&
+    answers.some((answer) => answer.questionId === CONFIRM_ASSUMPTIONS_QUESTION.id && 'optionId' in answer && answer.optionId === 'confirm');
+  return { confirmsAssumptions };
 }
