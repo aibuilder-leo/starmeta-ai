@@ -119,10 +119,9 @@ export class FakePublisher implements Publisher {
 
   async inspect(req: PublishRequest): Promise<PublishObservation> {
     const mr = this.mrs.get(req.branch) ?? null;
-    checkPreviousReview(req, mr?.iid, mr?.url);
     return {
       branchSha: this.remoteBranches.get(req.branch) ?? null,
-      mr: mr ? { iid: mr.iid, sha: mr.sha, description: mr.description, state: 'opened' } : null,
+      mr: mr ? { iid: mr.iid, url: mr.url, sha: mr.sha, description: mr.description, state: 'opened' } : null,
       multipleOpenMrs: false,
     };
   }
@@ -243,10 +242,9 @@ export class GitlabPublisher implements Publisher {
       const list = await this.queryMrs(req);
       const opened = list.filter(isOpenMr);
       const relevant = opened[0] ?? list[0];
-      checkPreviousReview(req, relevant?.iid, relevant?.web_url);
       const observation: PublishObservation = {
         branchSha,
-        mr: relevant ? { iid: relevant.iid, sha: relevant.sha ?? null, description: relevant.description ?? null, state: mrState(relevant.state) } : null,
+        mr: relevant ? { iid: relevant.iid, url: relevant.web_url, sha: relevant.sha ?? null, description: relevant.description ?? null, state: mrState(relevant.state) } : null,
         multipleOpenMrs: opened.length > 1,
       };
       return PublishObservation.parse(observation);
@@ -375,14 +373,17 @@ interface GithubPr {
   merged_at?: string | null;
   locked?: boolean;
   body?: string | null;
-  head?: { sha?: string; ref?: string };
-  base?: { ref?: string };
+  head?: { sha?: string; ref?: string; repo?: { full_name?: string } };
+  base?: { ref?: string; repo?: { full_name?: string } };
 }
 
-function parseGithubPr(value: unknown): GithubPr {
+function parseGithubPr(value: unknown, repo: string, remote: string): GithubPr {
   if (!value || typeof value !== 'object') throw new RdError(ErrorCodes.conflict, 'GitHub 返回无效 PR');
   const pr = value as Partial<GithubPr>;
-  if (!Number.isInteger(pr.number) || (pr.number ?? 0) <= 0 || typeof pr.html_url !== 'string' || !/^https?:\/\//.test(pr.html_url)) {
+  const link = typeof pr.html_url === 'string' ? repositoryUrl(pr.html_url) : undefined;
+  const repository = repositoryUrl(remote);
+  if (!Number.isInteger(pr.number) || (pr.number ?? 0) <= 0 || !link || !repository || link.origin !== repository.origin ||
+    link.pathname.toLowerCase() !== '/' + repo.toLowerCase() + '/pull/' + pr.number || !['open','closed'].includes(pr.state ?? '')) {
     throw new RdError(ErrorCodes.conflict, 'GitHub 返回无效 PR');
   }
   return pr as GithubPr;
@@ -446,7 +447,10 @@ export class GithubPublisher implements Publisher {
     if (!response.ok) throw new RdError(ErrorCodes.conflict, '查询已有 PR 失败');
     const json: unknown = await response.json();
     if (!Array.isArray(json)) throw new RdError(ErrorCodes.conflict, 'GitHub 返回无效 PR 列表');
-    return json.map(parseGithubPr).filter((pr) => (!pr.head?.ref || pr.head.ref === req.branch) && (!pr.base?.ref || pr.base.ref === req.targetBranch));
+    return json.map(pr => parseGithubPr(pr, this.options.repo, this.options.httpRemote)).filter(pr =>
+      pr.head?.ref === req.branch && pr.base?.ref === req.targetBranch &&
+      (!pr.head.repo?.full_name || pr.head.repo.full_name.toLowerCase() === this.options.repo.toLowerCase()) &&
+      (!pr.base.repo?.full_name || pr.base.repo.full_name.toLowerCase() === this.options.repo.toLowerCase()));
   }
 
   private async find(req: PublishRequest): Promise<GithubPr | null> {
@@ -475,10 +479,9 @@ export class GithubPublisher implements Publisher {
       const list = await this.queryPrs(req);
       const opened = list.filter((pr) => githubPrState(pr) === 'opened');
       const relevant = opened[0] ?? list[0];
-      checkPreviousReview(req, relevant?.number, relevant?.html_url);
       return PublishObservation.parse({
         branchSha,
-        mr: relevant ? { iid: relevant.number, sha: relevant.head?.sha ?? null, description: relevant.body ?? null, state: githubPrState(relevant) } : null,
+        mr: relevant ? { iid: relevant.number, url: relevant.html_url, sha: relevant.head?.sha ?? null, description: relevant.body ?? null, state: githubPrState(relevant) } : null,
         multipleOpenMrs: opened.length > 1,
       });
     } catch {
@@ -491,7 +494,7 @@ export class GithubPublisher implements Publisher {
     if (pr.head?.sha !== req.sha || (requireDescription && (pr.body ?? '') !== req.description)) {
       const response = await this.api(`/pulls/${pr.number}`, req);
       if (!response.ok) throw unknownOutcome('verify_mr');
-      pr = parseGithubPr(await response.json());
+      pr = parseGithubPr(await response.json(), this.options.repo, this.options.httpRemote);
     }
     if (pr.head?.sha !== req.sha || (requireDescription && (pr.body ?? '') !== req.description)) throw unknownOutcome('verify_mr');
     checkPreviousReview(req, pr.number, pr.html_url);
@@ -511,7 +514,7 @@ export class GithubPublisher implements Publisher {
         }
         throw unknownOutcome(operation);
       }
-      return await this.result(req, parseGithubPr(await response.json()));
+      return await this.result(req, parseGithubPr(await response.json(), this.options.repo, this.options.httpRemote));
     } catch (error) {
       if (error instanceof RdError && (error.code === ErrorCodes.fenced || error.details?.outcome === 'rejected')) throw error;
       try {

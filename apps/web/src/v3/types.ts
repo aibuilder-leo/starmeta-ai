@@ -1,7 +1,7 @@
 import type {
   AnalysisReport, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
-import type { EmployeeView, Project, SessionCard, TriggerView } from '../v2/types';
+import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from '../v2/types';
 
 export type { EmployeeView, Project, SessionCard, TriggerView, EmployeeSkill, SandboxView, WorkKind, WorkTarget, SessionAttention };
 
@@ -54,7 +54,8 @@ export interface PlanView {
 }
 
 export interface V3Session {
-  p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean; canDecideDelivery?: boolean; approvableGateIds?: string[] };
+  p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean; canDecideDelivery?: boolean;
+    canAnswer?: boolean; canRetry?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[] };
   deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null; needsReconciliation?: number }>;
   task: {
     id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; target?: WorkTarget | null;
@@ -72,6 +73,8 @@ export interface V3Session {
   mr: { iid: number; url: string | null; simulated: boolean; sha: string } | null;
   evidence: { passed: boolean; checks: Array<{ text: string; result: string }> } | null;
   session: {
+    children?: SessionView['session']['children'];
+    parent?: SessionView['session']['parent'];
     gates: GateView[];
     memories?: Array<{ id: string; revision: number; scope: string; text: string }>;
     proposedMemories?: Array<{ id: string; text: string; version: number; scope: string }>;

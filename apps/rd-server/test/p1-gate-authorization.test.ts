@@ -62,6 +62,18 @@ function fixture() {
 }
 
 describe('P1 A2 gate approval authorization', () => {
+  it('resolves task operations against the current assignee and project owner on each request', () => {
+    const { access, db } = fixture();
+    db.run("UPDATE tasks SET responsible_user_id='member' WHERE id='task-a'");
+    for (const id of ['member', 'owner']) expect(access.requireTaskOperator(principal(id), 'W-1').id).toBe('task-a');
+    for (const id of ['approver', 'viewer']) {
+      expect(() => access.requireTaskOperator(principal(id), 'task-a')).toThrowError(expect.objectContaining({ code: 'forbidden' }));
+    }
+    expect(() => access.requireTaskOperator(principal('other-owner'), 'task-a')).toThrowError(expect.objectContaining({ code: 'not_found' }));
+    db.run("UPDATE tasks SET responsible_user_id='approver' WHERE id='task-a'");
+    expect(access.requireTaskOperator(principal('approver'), 'task-a').id).toBe('task-a');
+    expect(() => access.requireTaskOperator(principal('member'), 'task-a')).toThrowError(expect.objectContaining({ code: 'forbidden' }));
+  });
   it('requires a different human with approval authority on the project owning the exact gate and task', () => {
     const { access } = fixture();
     const requireApproval = (caller: CallerContext) => access.require(caller, 'approve_gate', gate);

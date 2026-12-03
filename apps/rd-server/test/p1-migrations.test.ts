@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { migrateAuth } from '../src/auth/repository';
 import { Db, openDatabase } from '../src/db';
 import { migrateP1Batches, type P1BatchVersion, type P1MigrationBatch } from '../src/p1/migrations';
+import { createWritableP1 } from '../src/p1/writable';
 import { removeTestDir } from './helpers';
 
 function version(db: Db): number | undefined {
@@ -17,6 +18,37 @@ function tableExists(db: Db, table: string): boolean {
 }
 
 describe('P1 combined SQLite migrations', () => {
+  it('upgrades a writable v11 database once and preserves the pre-upgrade snapshot', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rd-p1-v11-upgrade-'));
+    const path = join(dir, 'workbench.sqlite');
+    const { migrationPlan } = createWritableP1(dir, {
+      auth: () => { throw new Error('migration does not use OIDC'); },
+      redirectUri: new URL('https://fixture.invalid/callback'),
+    });
+    try {
+      const original = openDatabase(path, { p1: { ...migrationPlan, batches: migrationPlan.batches.slice(0, 1) } });
+      try {
+        expect(version(original)).toBe(11);
+        original.run("INSERT INTO auth_users(id,issuer,sub,display_name) VALUES('existing','https://fixture.invalid','existing','Existing')");
+      } finally { original.raw.close(); }
+      for (let launch = 0; launch < 2; launch++) {
+        const upgraded = openDatabase(path, { p1: migrationPlan });
+        try {
+          expect(version(upgraded)).toBe(12);
+          expect(tableExists(upgraded, 'p1_child_executions')).toBe(true);
+          expect(tableExists(upgraded, 'p1_task_actions')).toBe(true);
+          expect(upgraded.get("SELECT id FROM auth_users WHERE id='existing'")).toEqual({ id: 'existing' });
+        } finally { upgraded.raw.close(); }
+      }
+      const backups = readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v12-'));
+      expect(backups).toHaveLength(1);
+      const snapshot = new Db(new DatabaseSync(join(dir, 'backups', backups[0]!), { readOnly: true }));
+      try {
+        expect(version(snapshot)).toBe(11);
+        expect(tableExists(snapshot, 'p1_task_actions')).toBe(false);
+      } finally { snapshot.raw.close(); }
+    } finally { removeTestDir(dir); }
+  });
   it.each(['a', 'b'] as const)('rolls back the entire batch when the %s fragment fails', (failed) => {
     const db = openDatabase(':memory:');
     const order: string[] = [];

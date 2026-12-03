@@ -21,7 +21,7 @@ export const ProjectRole = z.enum(['owner', 'approver', 'member', 'viewer']);
 export type ProjectRole = z.infer<typeof ProjectRole>;
 
 export const ProjectAction = z.enum([
-  'read', 'dispatch', 'comment', 'decide_delivery', 'approve_gate', 'approve_memory',
+  'read', 'dispatch', 'comment', 'operate_task', 'decide_delivery', 'approve_gate', 'approve_memory',
   'manage_members', 'manage_project', 'propose_memory',
 ]);
 export type ProjectAction = z.infer<typeof ProjectAction>;

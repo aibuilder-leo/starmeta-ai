@@ -67,7 +67,8 @@ export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: Wo
     ? session.deliveries.find((delivery) => delivery.status === 'submitted'
       && (!session.task.deliveryVersion || delivery.version === session.task.deliveryVersion)
       && (requestedDeliveryVersion === undefined || delivery.version === requestedDeliveryVersion)) : undefined;
-  const hasDock = Boolean(pendingGate || task?.waitReason === 'question' || reviewDelivery || session?.failure || task?.failure || task?.state === 'review');
+  const hasDock = Boolean(pendingGate || task?.waitReason === 'question' || (session?.p1Features && task?.waitReason === 'publish') ||
+    reviewDelivery || session?.failure || task?.failure || task?.state === 'review');
   // 评审绑定 MR 头提交，不能与其他类型互相改正（服务端同样拒绝）；只在开发与分析之间改正。
   const canCorrectKind = Boolean(session && !session.plan && task && task.workKind !== 'review' && ['understanding', 'queued', 'waiting'].includes(task.state));
 
@@ -96,7 +97,9 @@ export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: Wo
     <div className="v3-page v3-work">
       <header className="v3-work-head">
         <div className="v3-grow">
-          <div className="v3-breadcrumb"><a href={v3Link('/w')}>工作项</a> / <span className="v3-mono">{task.publicNumber}</span></div>
+          <div className="v3-breadcrumb"><a href={v3Link('/w')}>工作项</a> /
+            {session.session.parent && <> <a href={v3Link(`/w/${encodeURIComponent(session.session.parent.id)}`)}>父任务 {session.session.parent.publicNumber}</a> /</>}
+            {' '}<span className="v3-mono">{task.publicNumber}</span></div>
           <h1 className="v3-work-title">{task.title}</h1>
           <div className="v3-work-meta">
             <Avatar name={task.employeeName ?? '员工'} id={task.employeeId} />
@@ -133,6 +136,21 @@ export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: Wo
       <TeamMembersDialog open={teamDialog} session={session} onClose={() => setTeamDialog(false)} onSaved={() => { setTeamDialog(false); refresh(); }} notify={notify} />
 
       <PhaseProgress session={session} />
+      {!!session.session.children?.length && (
+        <Section title="子任务">
+          <ul className="v3-rows">
+            {session.session.children.map(child => (
+              <li key={child.id} className="v3-row v3-gap">
+                <div className="v3-stack v3-grow">
+                  <a href={v3Link(`/w/${encodeURIComponent(child.id)}`)}>{child.publicNumber} · {child.goal}</a>
+                  {child.state === 'queued' && child.queueReason && <span className="v3-tiny">{child.queueReason}</span>}
+                </div>
+                <Status tone={toneOf(child.state, child.waitReason)}>{userStateLabelOf(child.state, child.waitReason)}</Status>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
 
       <div className="v3-work-grid" data-testid="work-grid">
         <section className="v3-timeline" aria-label="过程记录">
@@ -377,12 +395,35 @@ function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: 
   );
 }
 
+function ClarificationQuestions({ questions, canAnswer, submit }: {
+  questions: V3Session['questions']; canAnswer: boolean; submit: (answers: Array<{ questionId: string; optionId: string }>) => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<Record<string, string>>({});
+  const [sending, setSending] = useState(false);
+  const send = async (choices: Record<string, string>) => {
+    if (sending) return;
+    setSending(true);
+    try { await submit(questions.map(q => ({ questionId: q.id, optionId: choices[q.id]! }))); }
+    finally { setSending(false); }
+  };
+  return <div className="v3-dock" role="region" aria-label="阻塞问题" data-testid="dock">
+    {questions.map(q => <fieldset key={q.id} disabled={!canAnswer || sending}>
+      <legend>{q.prompt}</legend>
+      <div className="v3-dock-actions">{q.options.map(option => questions.length === 1
+        ? <Button key={option.id} kind={option.recommended ? 'primary' : 'default'} onClick={() => void send({ [q.id]: option.id })}>{option.label}{option.recommended && '（推荐）'}</Button>
+        : <label key={option.id}><input type="radio" name={q.id} checked={selected[q.id] === option.id}
+          onChange={() => setSelected(previous => ({ ...previous, [q.id]: option.id }))} />{option.label}{option.recommended && '（推荐）'}</label>)}</div>
+    </fieldset>)}
+    {canAnswer && questions.length > 1 && <Button kind="primary" disabled={sending || questions.some(q => !selected[q.id])} onClick={() => void send(selected)}>提交回答</Button>}
+    {!canAnswer && <p className="v3-tiny">等待任务负责人或项目负责人回答。</p>}
+  </div>;
+}
+
 function Dock({ session, gate, reviewDelivery, commentIds, refresh, notify }: {
   session: V3Session; gate?: V3Session['session']['gates'][number]; reviewDelivery?: V3Session['deliveries'][number];
   commentIds?: string[] | undefined; refresh: () => void; notify: (message: string) => void;
 }) {
   const task = session.task;
-  const question = task.waitReason === 'question' ? session.questions[0] : undefined;
   const failure = session.failure ?? task.failure;
   const report = reviewDelivery?.report;
   const reviewReport = report && 'taskKind' in report && report.taskKind === 'review' ? report as ReviewReport : null;
@@ -401,10 +442,9 @@ function Dock({ session, gate, reviewDelivery, commentIds, refresh, notify }: {
       return false;
     }
   };
-  const answer = async (optionId: string) => {
-    if (!question) return;
+  const answer = async (answers: Array<{ questionId: string; optionId: string }>) => {
     try {
-      await api.answer(task.id, { expectedVersion: task.version, answers: [{ questionId: question.id, optionId }] });
+      await api.answer(task.id, { expectedVersion: task.version, answers });
       notify('已回答');
       refresh();
     } catch (error) { notify(error instanceof Error ? error.message : '回答失败'); }
@@ -455,16 +495,18 @@ function Dock({ session, gate, reviewDelivery, commentIds, refresh, notify }: {
       </div>
     );
   }
-  if (question) {
-    return (
-      <div className="v3-dock" role="region" aria-label="阻塞问题" data-testid="dock">
-        <strong>{question.prompt}</strong>
-        <div className="v3-dock-actions">
-          {question.options.map((option) => <Button key={option.id} kind={option.recommended ? 'primary' : 'default'} onClick={() => void answer(option.id)}>{option.label}{option.recommended ? '（推荐）' : ''}</Button>)}
-        </div>
-        <p className="v3-tiny">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
-      </div>
-    );
+  if (task.waitReason === 'question' && session.questions.length) {
+    return <ClarificationQuestions key={`${task.id}:${task.version}`} questions={session.questions}
+      canAnswer={!session.p1Features || session.p1Features.canAnswer === true} submit={answer} />;
+  }
+  if (session.p1Features && task.waitReason === 'publish') {
+    return <div className="v3-dock" role="region" aria-label="发布结果待核对" data-testid="dock">
+      <strong>发布结果待核对</strong>
+      {session.p1Features.canReconcilePublish && <Button onClick={async () => {
+        try { await api.reconcilePublish(task.id, { expectedVersion: task.version }); refresh(); }
+        catch (error) { notify(error instanceof Error ? error.message : '核对失败'); }
+      }}>核对发布结果</Button>}
+    </div>;
   }
   if (analysisReport) {
     return (
@@ -504,11 +546,11 @@ function Dock({ session, gate, reviewDelivery, commentIds, refresh, notify }: {
       <div className="v3-dock v3-dock-fail" role="region" aria-label="失败" data-testid="dock">
         <strong>没有完成：{failure.message}</strong>
         <div className="v3-dock-actions">
-          <Button onClick={() => void retry()}>重试</Button>
-          <Button kind="ghost" onClick={async () => {
+          {(!session.p1Features || session.p1Features.canRetry) && <Button onClick={() => void retry()}>重试</Button>}
+          {!session.p1Features && <Button kind="ghost" onClick={async () => {
             try { await api.stop(task.id, { expectedVersion: task.version, intent: 'cancel' }); notify('已结束该工作项'); refresh(); }
             catch (stopError) { notify(stopError instanceof Error ? stopError.message : '结束失败'); }
-          }}>结束</Button>
+          }}>结束</Button>}
         </div>
       </div>
     );

@@ -70,6 +70,9 @@ export function createWritableStartRequests(db: Db, access: SqliteProjectAccess,
     }
     const current = cp.store.mustTask(task.id);
     const currentRun = cp.store.mustRun(runId);
+    if (current.stopping && current.state === 'waiting' && current.wait_reason === 'resource') {
+      return { ...header, state: 'unknown', reasonCode: 'attempt_outcome_unconfirmed', result: { runId } };
+    }
     if (['failed','cancelled','paused'].includes(currentRun.status) || ['failed','cancelled','stopped'].includes(current.state)) {
       return { ...header, state: 'failed', reasonCode: 'run_ended_before_delivery' };
     }

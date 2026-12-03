@@ -218,7 +218,7 @@ describe('publisher R2 inspection and fake fault injection', () => {
     const beforeMrCalls = calls.length;
     await expect(publisher.inspect(request('merge_request'))).resolves.toEqual({
       branchSha: shaA, multipleOpenMrs: false,
-      mr: { iid: 7, sha: shaA, description: '证据 A', state: 'opened' },
+      mr: { iid: 7, url: 'https://git.example/mr/7', sha: shaA, description: '证据 A', state: 'opened' },
     });
     expect(calls.slice(beforeMrCalls).every((call) => call.startsWith('GET '))).toBe(true);
   });
@@ -227,7 +227,7 @@ describe('publisher R2 inspection and fake fault injection', () => {
     const { publisher, calls } = gitlabFixture({ closed: true });
     await expect(publisher.inspect(request('merge_request'))).resolves.toEqual({
       branchSha: null, multipleOpenMrs: false,
-      mr: { iid: 7, sha: shaA, description: '已关闭', state: 'closed' },
+      mr: { iid: 7, url: 'https://git.example/mr/7', sha: shaA, description: '已关闭', state: 'closed' },
     });
     expect(calls.every((call) => call.startsWith('GET '))).toBe(true);
   });
@@ -236,7 +236,7 @@ describe('publisher R2 inspection and fake fault injection', () => {
     const mixed = readFixture({ remoteSha: shaB, mrs: [readMr({ iid: 7, state: 'closed', sha: shaA, description: 'old' }), readMr({ iid: 8, state: 'opened', sha: shaB, description: 'new' })] });
     await expect(mixed.publisher.inspect(request('merge_request'))).resolves.toEqual({
       branchSha: shaB, multipleOpenMrs: false,
-      mr: { iid: 8, sha: shaB, description: 'new', state: 'opened' },
+      mr: { iid: 8, url: 'https://git.example/mr/8', sha: shaB, description: 'new', state: 'opened' },
     });
     const multiple = readFixture({ remoteSha: shaB, mrs: [readMr({ iid: 8, state: 'opened', sha: shaB }), readMr({ iid: 9, state: 'opened', sha: shaB })] });
     await expect(multiple.publisher.inspect(request('merge_request'))).resolves.toMatchObject({ multipleOpenMrs: true, mr: { iid: 8 } });
@@ -246,7 +246,7 @@ describe('publisher R2 inspection and fake fault injection', () => {
     const { publisher } = readFixture({ remoteSha: shaA, mrs: [readMr({ iid: 5, description: 'x' })] });
     await expect(publisher.inspect(request('merge_request'))).resolves.toEqual({
       branchSha: shaA, multipleOpenMrs: false,
-      mr: { iid: 5, sha: null, description: 'x', state: 'opened' },
+      mr: { iid: 5, url: 'https://git.example/mr/5', sha: null, description: 'x', state: 'opened' },
     });
   });
 
@@ -270,7 +270,7 @@ describe('publisher R2 inspection and fake fault injection', () => {
     const result = await publisher.publish(request('merge_request'));
     const observed = await publisher.inspect(request('merge_request'));
     expect(observed).toMatchObject({ branchSha: shaA, multipleOpenMrs: false });
-    expect(observed.mr).toEqual({ iid: result.iid, sha: shaA, description: '证据 A', state: 'opened' });
+    expect(observed.mr).toEqual({ iid: result.iid, url: result.url, sha: shaA, description: '证据 A', state: 'opened' });
   });
 
   it('failNext unknown_before_push mutates nothing and lets the retry publish normally', async () => {

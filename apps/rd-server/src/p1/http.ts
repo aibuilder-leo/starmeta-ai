@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
+import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
 import type { P1DeliveryComments } from './delivery-comments';
@@ -11,6 +11,7 @@ import { p1IntegrationReadRoutes, p1IntegrationWriteRoutes, registerP1Integratio
 import type { P1WorkbenchObservations } from './workbench-observations';
 import type { ControlPlane } from '../control-plane';
 import type { P1StartRequests } from './start-requests';
+import type { P1TaskActions } from './task-actions';
 import type { P1GateDecisions } from './gate-decisions';
 import type { P1PreviewWorkbench } from './preview-workbench';
 import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess } from './project-access';
@@ -37,6 +38,7 @@ export interface P1HttpOptions {
   growth?: P1GrowthHttpOptions;
   integrations?: P1IntegrationsHttpOptions;
   start?: P1StartRequests;
+  taskActions?: P1TaskActions;
   gates?: P1GateDecisions;
   employeeRoles?: P1EmployeeRoleDirectory;
   preview?: { preparedAt: string; sourceModifiedAt: string; workbench: P1PreviewWorkbench };
@@ -92,6 +94,11 @@ const protectedWriteRoutes = new Set([
   'POST /api/projects/:id/cloud',
   'POST /api/projects/:id/config',
   'POST /api/sessions/:id/gates/:gateId/decision',
+  'POST /api/sessions/:id/answers',
+  'POST /api/tasks/:id/answers',
+  'POST /api/sessions/:id/retry',
+  'POST /api/tasks/:id/retry',
+  'POST /api/sessions/:id/publish/reconcile',
   'PUT /api/projects/:id/members/:userId',
   'DELETE /api/projects/:id/members/:userId',
   'PUT /api/sessions/:id/responsible-user',
@@ -207,10 +214,47 @@ export class P1Http {
     return receipt;
   }
 
+  async taskAction(req: FastifyRequest, ref: string, body: { expectedVersion: number; answers?: Array<{ questionId: string; optionId: string }> }) {
+    const actions = this.options.taskActions;
+    if (!actions) throw new ProjectAccessError('not_found');
+    const { caller, session } = this.identity(req);
+    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    const task = this.options.access.requireTaskOperator(caller, ref);
+    const key = requestKey(req);
+    const receipt = body.answers === undefined
+      ? actions.retry(caller, task.id, body, key)
+      : actions.answer(caller, task.id, { expectedVersion: body.expectedVersion, answers: body.answers }, key);
+    await actions.drain(receipt.operationId);
+    return receipt;
+  }
+
+  async reconcilePublish(req: FastifyRequest, cp: ControlPlane, ref: string, body: { expectedVersion: number }) {
+    if (!this.options.taskActions) throw new ProjectAccessError('not_found');
+    const { caller, session } = this.identity(req);
+    const authorize = () => {
+      if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+      return this.options.access.requireTaskOperator(caller, ref);
+    };
+    const task = authorize();
+    if (!this.options.taskActions.isBound(task.id)) throw new ProjectAccessError('not_found');
+    const key = 'p1.publish.' + requestHash([caller.issuer, caller.subjectId, task.project_id, task.id, requestKey(req)]);
+    const result = await cp.reconcileP1PublishSession(task.id, body, key, authorize);
+    authorize();
+    return { ...this.sessionView(req, task.id, cp.getSession(task.id)), outcome: result.body.outcome };
+  }
+
   sessionView(req: FastifyRequest, ref: string, value: ReturnType<ControlPlane['getSession']>) {
     const { caller } = this.identity(req);
     const taskId = this.authorizeTask(caller, ref);
     const task = this.options.access.task(taskId);
+    const actions = this.options.taskActions;
+    const canOperate = Boolean(actions && !this.options.preview && this.options.access.allows(caller, 'operate_task', {
+      projectId: task.project_id, kind: 'task', taskId,
+    }));
+    const waiting = value.task.state === 'waiting' && value.task.waitReason;
+    const canAnswer = Boolean(canOperate && waiting === 'question' && actions?.hasCurrentAuthority(taskId));
+    const canRetry = Boolean(canOperate && value.task.state === 'failed' && actions?.canRetry(taskId));
+    const canReconcilePublish = Boolean(canOperate && waiting === 'publish' && actions?.hasCurrentAuthority(taskId));
     const canDecideDelivery = !this.options.preview && this.options.access.allows(caller, 'decide_delivery', {
       projectId: task.project_id, kind: 'task', taskId,
     });
@@ -224,7 +268,7 @@ export class P1Http {
       return version?.kind === delivery.kind && version.reportHash === delivery.reportHash
         ? { ...delivery, previewVerification: version.verification } : delivery;
     }) : value.deliveries;
-    return { ...value, deliveries, p1Features: { ...this.features(), canDecideDelivery, approvableGateIds }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    return { ...value, deliveries, p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
