@@ -75,6 +75,7 @@ function BlockingQuestions({ session, refresh, notify }: {
 }) {
   const [drafts, setDrafts] = useState<Map<string, QuestionAnswer>>(() => new Map());
   const { run, busy, error, clear } = useAction('回答失败');
+  const canAnswer = !session.p1Features || session.p1Features.canAnswer === true;
   const select = (answer: QuestionAnswer) => setDrafts((old) => new Map(old).set(answer.questionId, answer));
   const answers = session.questions.flatMap<QuestionAnswer>(({ id }) => {
     const answer = drafts.get(id);
@@ -85,7 +86,7 @@ function BlockingQuestions({ session, refresh, notify }: {
   });
   const complete = answers.length === session.questions.length;
   const submit = () => {
-    if (busy || !complete) return;
+    if (!canAnswer || busy || !complete) return;
     void run(() => api.answer(session.task.id, { expectedVersion: session.task.version, answers }), () => {
       setDrafts(new Map());
       notify('已回答');
@@ -97,7 +98,7 @@ function BlockingQuestions({ session, refresh, notify }: {
       {session.questions.map((question) => {
         const answer = drafts.get(question.id);
         const writing = answer !== undefined && 'text' in answer;
-        return <fieldset key={question.id} disabled={busy} className="v3-form">
+        return <fieldset key={question.id} disabled={!canAnswer || busy} className="v3-form">
           <legend><strong>{question.prompt}</strong></legend>
           <div className="v3-dock-actions">
             {question.options.map((option) => {
@@ -112,8 +113,10 @@ function BlockingQuestions({ session, refresh, notify }: {
             onChange={(event) => select({ questionId: question.id, text: event.target.value })} /></label>}
         </fieldset>;
       })}
-      <Button kind="primary" type="submit" disabled={busy || !complete}>提交回答</Button>
-      <InlineError message={error} onRetry={!busy && complete ? submit : undefined} onDismiss={clear} />
+      {canAnswer ? <>
+        <Button kind="primary" type="submit" disabled={busy || !complete}>提交回答</Button>
+        <InlineError message={error} onRetry={!busy && complete ? submit : undefined} onDismiss={clear} />
+      </> : <p className="v3-tiny">等待任务负责人或项目负责人回答。</p>}
       <p className="v3-note">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
     </form>
   );
@@ -175,6 +178,15 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
   if (task.waitReason === 'question' && session.questions.length) {
     return <BlockingQuestions key={JSON.stringify(session.questions)} session={session} refresh={refresh} notify={notify} />;
   }
+  if (session.p1Features && task.waitReason === 'publish') {
+    return <div className="v3-dock" role="region" aria-label="发布结果待核对" data-testid="dock">
+      <strong>发布结果待核对</strong>
+      {session.p1Features.canReconcilePublish && <ActionButton fallback="核对失败" action={async () => {
+        await api.reconcilePublish(task.id, { expectedVersion: task.version });
+        refresh();
+      }}>核对发布结果</ActionButton>}
+    </div>;
+  }
   if (task.workKind === 'proposal' && (task.state === 'review' || task.state === 'waiting')) {
     // 企业模式的提议清单和决定接口尚未开放。
     return session.p1Features ? null : <ProposalDock key={task.id} taskId={task.id} version={task.version} refresh={refresh} notify={notify} />;
@@ -227,12 +239,12 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
       <div className="v3-dock v3-dock-fail" role="region" aria-label="失败" data-testid="dock">
         <strong>没有完成：{reason}</strong>
         <div className="v3-dock-actions">
-          <ActionButton action={retry} fallback="重试失败">重试</ActionButton>
-          <ActionButton kind="ghost" fallback="结束失败" action={async () => {
+          {(!session.p1Features || session.p1Features.canRetry) && <ActionButton action={retry} fallback="重试失败">重试</ActionButton>}
+          {!session.p1Features && <ActionButton kind="ghost" fallback="结束失败" action={async () => {
             await api.stop(task.id, { expectedVersion: task.version, intent: 'cancel' });
             notify('已结束该工作项');
             refresh();
-          }}>结束</ActionButton>
+          }}>结束</ActionButton>}
         </div>
       </div>
     );

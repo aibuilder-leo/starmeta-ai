@@ -38,8 +38,8 @@ export function createReworkExecution(db: Db, cp: ControlPlane): ExecutionPort &
       ...result, deliveryVersion: command.deliveryVersion + 1, commitSha: proof.commit_sha,
     } });
 
-    const run = db.get<{ status: string; state: string; lease_epoch: number; wait_reason: string | null; attempted: number }>(`
-      SELECT r.status,t.state,t.lease_epoch,t.wait_reason,
+    const run = db.get<{ status: string; state: string; lease_epoch: number; wait_reason: string | null; stopping: number; attempted: number }>(`
+      SELECT r.status,t.state,t.lease_epoch,t.wait_reason,t.stopping,
         EXISTS(SELECT 1 FROM attempts a WHERE a.task_id=r.task_id AND a.run_id=r.id) AS attempted
       FROM runs r JOIN tasks t ON t.id=r.task_id
       WHERE r.id=? AND t.id=? AND t.project_id=?`, binding.runId, command.taskId, command.projectId);
@@ -48,6 +48,9 @@ export function createReworkExecution(db: Db, cp: ControlPlane): ExecutionPort &
       return { ...header, state: 'unknown', reasonCode: 'delivery_unconfirmed', result };
     }
     if (!claimedRun(command, binding.runId)) throw new UnregisteredExecutionOperation(command.operationId);
+    if (run.stopping && run.state === 'waiting' && run.wait_reason === 'resource') {
+      return { ...header, state: 'unknown', reasonCode: 'attempt_outcome_unconfirmed', result };
+    }
     if (run.attempted && (run.state === 'running' || run.state === 'verifying') && !cp.isDrivingTask(command.taskId)) {
       // A local waiter disappeared after dispatch was attempted. The remote may still be working.
       return { ...header, state: 'unknown', reasonCode: 'attempt_outcome_unconfirmed', result };

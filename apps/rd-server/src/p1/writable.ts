@@ -13,13 +13,20 @@ import type { P1HttpOptions } from './http';
 import { createReworkExecution } from './rework-execution';
 import { createWritableStartRequests } from './start-execution';
 import { createWritableGateDecisions } from './gate-execution';
+import { migrateP1ChildExecutions } from './child-execution';
+import { isP1BoundRun } from './run-authority';
+import { migrateP1TaskActions, P1TaskActions } from './task-actions';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
   Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[] }): NonNullable<OpenOptions['p1']> {
   return {
-    migrationPlan: p1MigrationPlan(11, {
+    migrationPlan: p1MigrationPlan(12, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
+      },
+      12(db) {
+        migrateP1TaskActions(db);
+        migrateP1ChildExecutions(db, isP1BoundRun);
       },
     }, (db, version) => {
       const backups = join(dataDir, 'backups');
@@ -35,6 +42,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         auth: options.auth(new SqliteAuthRepository(db)), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
         start: createWritableStartRequests(db, access, cp),
+        taskActions: new P1TaskActions(db, access, cp),
         gates: createWritableGateDecisions(db, access, cp),
         employeeRoles: {
           async list() {

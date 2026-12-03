@@ -114,6 +114,13 @@ export class SqliteProjectAccess implements ProjectAccess {
     ) ?? notFound();
   }
 
+  requireTaskOperator(caller: CallerContext, ref: string): TaskIdentity {
+    const task = this.task(ref);
+    this.require(caller, 'operate_task', { projectId: task.project_id, kind: 'task', taskId: task.id });
+    this.assertTaskRelationships(task.id, task.project_id);
+    return task;
+  }
+
   auditForProjects(projectIds: readonly string[], taskId: string | null) {
     return this.db.all<{ id: number; at: string; action: string; summary: string; projectId: string; actorKind: string; actorId: string | null; traceId: string | null }>(
       "SELECT a.id,a.at,a.action,a.summary,COALESCE(a.project_id,t.project_id) AS projectId,COALESCE(a.actor_kind,'legacy_unknown') AS actorKind,a.actor_subject_id AS actorId,a.trace_id AS traceId " +
@@ -190,6 +197,10 @@ export class SqliteProjectAccess implements ProjectAccess {
       case 'dispatch':
       case 'comment':
         if (role === 'viewer') forbidden();
+        break;
+      case 'operate_task':
+        if (caller.kind !== 'user' || !task || role === 'viewer' ||
+            (role !== 'owner' && task.responsible_user_id !== caller.subjectId)) forbidden();
         break;
       case 'decide_delivery':
         if (role === 'viewer' || !task?.responsible_user_id || (role === 'member' && task.responsible_user_id !== caller.subjectId)) forbidden();

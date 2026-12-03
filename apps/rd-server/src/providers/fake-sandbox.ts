@@ -259,19 +259,33 @@ export class FakeSandboxProvider implements SandboxProvider {
   }
 
   async release(sandboxId: string): Promise<{ confirmed: boolean }> {
-    const record = this.mustRecord(sandboxId);
+    const record = this.records.get(sandboxId);
+    const root = record?.root ?? this.recoveredRoot(sandboxId);
+    if (!root) throw new Error('sandbox.not_found');
     if (this.faults.releaseUnconfirmed) {
-      record.state = 'release_unconfirmed';
+      if (record) record.state = 'release_unconfirmed';
       return { confirmed: false };
     }
-    record.state = 'released';
-    rmSync(record.root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+    if (record) record.state = 'released';
     return { confirmed: true };
+  }
+
+  private recoveredRoot(sandboxId: string): string | undefined {
+    // Only release directories produced by acquire(), also when this process did not create them.
+    if (!/^sbx_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(sandboxId)) return;
+    const parent = join(this.dataDir, 'sandboxes');
+    if (lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    return join(parent, sandboxId);
   }
 
   async reconcile(remoteRef: string): Promise<SandboxReconcileState> {
     const record = [...this.records.values()].find((item) => item.remoteRef === remoteRef);
-    if (!record) return 'unknown';
+    if (!record) {
+      const prefix = 'fake://sandboxes/';
+      const root = remoteRef.startsWith(prefix) ? this.recoveredRoot(remoteRef.slice(prefix.length)) : undefined;
+      return root ? (lstatSync(root, { throwIfNoEntry: false }) ? 'alive' : 'gone') : 'unknown';
+    }
     if (record.state === 'released') return 'gone';
     if (record.state === 'failed') return 'unknown';
     return 'alive';

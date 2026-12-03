@@ -386,26 +386,39 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     const body = parse(GateDecisionBody, req.body);
     return p1 ? p1.decideGate(req, id, gateId, body) : send(reply, cp.decideGate(id, gateId, body, idem(req.headers['idempotency-key'])));
   });
-  app.post('/api/sessions/:id/answers', async (req, reply) => send(reply, cp.answer((req.params as { id: string }).id, parse(AnswersBody, req.body), idem(req.headers['idempotency-key']))));
+  const answerQuestions = async (req: FastifyRequest, reply: FastifyReply) => {
+    const { id } = req.params as { id: string };
+    const body = parse(AnswersBody, req.body);
+    return p1 ? p1.taskAction(req, id, body) : send(reply, cp.answer(id, body, idem(req.headers['idempotency-key'])));
+  };
+  const retryTask = async (req: FastifyRequest, reply: FastifyReply) => {
+    const { id } = req.params as { id: string };
+    const body = parse(RetryBody, req.body);
+    return p1 ? p1.taskAction(req, id, body) : send(reply, cp.retry(id, body, idem(req.headers['idempotency-key'])));
+  };
+  app.post('/api/sessions/:id/answers', answerQuestions);
   app.post('/api/sessions/:id/messages', async (req, reply) => send(reply, cp.message((req.params as { id: string }).id, parse(MessageBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/stop', async (req, reply) => send(reply, cp.stop((req.params as { id: string }).id, parse(StopBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/resume', async (req, reply) => send(reply, cp.resume((req.params as { id: string }).id, parse(ResumeBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/runner', async (req, reply) => send(reply, cp.setSessionRunner((req.params as { id: string }).id, parse(SetSessionRunnerBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/recover', async (req, reply) => send(reply, cp.recoverSession((req.params as { id: string }).id, parse(RecoverSessionBody, req.body), idem(req.headers['idempotency-key']))));
-  app.post('/api/sessions/:id/retry', async (req, reply) => send(reply, cp.retry((req.params as { id: string }).id, parse(RetryBody, req.body), idem(req.headers['idempotency-key']))));
-  app.post('/api/sessions/:id/publish/reconcile', async (req, reply) => send(reply,
-    cp.reconcilePublishSession((req.params as { id: string }).id, parse(ReconcilePublishBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/retry', retryTask);
+  app.post('/api/sessions/:id/publish/reconcile', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = parse(ReconcilePublishBody, req.body);
+    return p1 ? p1.reconcilePublish(req, cp, id, body) : send(reply, cp.reconcilePublishSession(id, body, idem(req.headers['idempotency-key'])));
+  });
   app.post('/api/sessions/:id/deliveries/:deliveryVersion/decision', async (req, reply) => {
     const params = req.params as { id: string; deliveryVersion: string };
     return send(reply, cp.decide(params.id, Number(params.deliveryVersion), parse(DecisionBody, req.body), idem(req.headers['idempotency-key']), p1?.decision(req)));
   });
-  app.post('/api/tasks/:id/answers', async (req, reply) => send(reply, cp.answer((req.params as { id: string }).id, parse(AnswersBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/answers', answerQuestions);
   app.post('/api/tasks/:id/plan', async (req, reply) => send(reply, cp.savePlan((req.params as { id: string }).id, parse(SavePlanBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/tasks/:id/start', async (req, reply) => send(reply, cp.start((req.params as { id: string }).id, parse(StartBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/tasks/:id/messages', async (req, reply) => send(reply, cp.message((req.params as { id: string }).id, parse(MessageBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/tasks/:id/stop', async (req, reply) => send(reply, cp.stop((req.params as { id: string }).id, parse(StopBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/tasks/:id/resume', async (req, reply) => send(reply, cp.resume((req.params as { id: string }).id, parse(ResumeBody, req.body), idem(req.headers['idempotency-key']))));
-  app.post('/api/tasks/:id/retry', async (req, reply) => send(reply, cp.retry((req.params as { id: string }).id, parse(RetryBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/retry', retryTask);
   app.post('/api/tasks/:id/deliveries/:deliveryVersion/decision', async (req, reply) => {
     const params = req.params as { id: string; deliveryVersion: string };
     return send(reply, cp.decide(params.id, Number(params.deliveryVersion), parse(DecisionBody, req.body), idem(req.headers['idempotency-key']), p1?.decision(req)));

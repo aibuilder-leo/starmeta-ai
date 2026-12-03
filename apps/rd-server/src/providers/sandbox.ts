@@ -118,6 +118,7 @@ export interface SandboxProvider {
   exportCandidate(sandboxId: string, baseSha: string): Promise<SandboxCandidate>;
   release(sandboxId: string): Promise<{ confirmed: boolean }>;
   reconcile(remoteRef: string): Promise<SandboxReconcileState>;
+  listSandboxPods?(): Promise<Array<{ podName: string; sandboxId: string; taskId: string; purpose: string; phase: string }>>;
   /**
    * 本地检出根：只有本地 / 模拟提供方（`fake`）有。仅供本机脚本化运行时在沙箱工作区
    * 里提交候选；真实提供方不暴露主机路径，返回 `undefined`，调用方必须改在沙箱内执行。

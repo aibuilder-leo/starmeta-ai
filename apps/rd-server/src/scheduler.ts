@@ -31,10 +31,15 @@ export class Scheduler {
   }
   private async run(now: Date): Promise<void> {
     if (this.maintenanceOnly) {
-      await this.cp.reconcileSandboxes(now, true);
-      await this.cp.reclaimOrphanSandboxes(true);
-      await this.cp.finalizeMemoryPurges();
-      await this.cp.runDailyBackup(now);
+      const failures: unknown[] = [];
+      for (const maintain of [
+        () => this.cp.reconcileSandboxes(now, true), () => this.cp.reclaimOrphanSandboxes(true),
+        () => this.cp.recoverP1InterruptedWork(), () => this.cp.finalizeMemoryPurges(),
+        () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true),
+      ]) {
+        try { await maintain(); } catch (error) { failures.push(error); }
+      }
+      if (failures.length) throw failures[0];
       return;
     }
     const failures: unknown[] = [];

@@ -14,6 +14,7 @@ export const PublishObservation = z.object({
   branchSha: z.string().regex(/^[0-9a-f]{40,64}$/).nullable(),
   mr: z.object({
     iid: z.number().int().positive(),
+    url: z.string().url().optional(),
     sha: z.string().nullable(),
     description: z.string().nullable(),
     state: z.enum(['opened', 'closed', 'merged', 'locked']),

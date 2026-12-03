@@ -1,0 +1,188 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { createAuthService } from '../src/auth';
+import { openServer } from '../src/boot';
+import { createWritableP1 } from '../src/p1/writable';
+import type { P1HttpOptions } from '../src/p1/http';
+import { p1RunAuthority } from '../src/p1/run-authority';
+import { p1ActionReadyToResume, p1RetryBinding } from '../src/p1/task-action-binding';
+import { FakePublisher } from '../src/publisher';
+import { FakeSandboxProvider } from '../src/providers/fake-sandbox';
+import { FakeRuntime, type AttemptContext, type RuntimeResult } from '../src/runtime';
+import { acknowledgeCloud, hire, removeTestDir } from './helpers';
+
+async function fixture(runtime = new FakeRuntime()) {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-p1-task-actions-'));
+  const issuer = 'https://id.example.test';
+  const origin = 'https://rd.example.test';
+  const publisher = new FakePublisher();
+  const sandboxProvider = new FakeSandboxProvider({ dataDir: dir });
+  const writable = createWritableP1(dir, {
+    redirectUri: new URL('/rd-api/api/auth/callback', origin),
+    existingProjectOwners: [{ projectId: 'prj_demo', issuer, sub: 'owner' }],
+    auth: repository => createAuthService({ repository, publicOrigin: origin,
+      challengeKeys: { activeId: 'c', keys: { c: Buffer.alloc(32, 8) } }, csrfKeys: { activeId: 's', keys: { s: Buffer.alloc(32, 9) } },
+      oidc: { async authorize() { throw Error('unexpected login'); }, async exchange() { throw Error('unexpected callback'); } } }),
+  });
+  let options!: P1HttpOptions;
+  const open = () => openServer(dir, { publisher, runtime, sandboxProvider, p1: { ...writable, http(db, cp) {
+    options = writable.http(db, cp);
+    return options;
+  } } });
+  let server = open();
+  await server.ready;
+  const db = server.cp.store.database;
+  const id = db.get<{ id: string }>('SELECT id FROM auth_users WHERE sub=?', 'owner')!.id;
+  const caller = { kind: 'user' as const, subjectId: id, issuer, traceId: 'test-trace' };
+  acknowledgeCloud(server);
+  const employee = await hire(server.cp);
+  return {
+    caller, publisher, sandboxProvider, get server() { return server; }, get actions() { return options.taskActions!; },
+    start: async (goal: string) => (await options.start!.start(caller,
+      { requestId: goal, projectId: 'prj_demo', employeeId: employee.id, goal, workKind: 'code', runnerPref: 'auto' }, goal)).task.id,
+    drive: () => options.start!.drain(),
+    assign: (id: string, userId: string) => options.memberships.assign(caller, id,
+      { userId, expectedVersion: server.cp.store.mustTask(id).version }, 'assign-' + userId),
+    reject: (id: string, expectedVersion: number) => server.cp.decide(id, 1,
+      { expectedVersion, decision: 'reject', comment: '保留现有行为并补充边界用例' }, 'reject-v1', { caller, decisions: options.decisions }),
+    async restart() { await server.release(); server = open(); await server.ready; },
+    async close() { await server.release(); removeTestDir(dir); },
+  };
+}
+
+class ClarifyingRuntime extends FakeRuntime {
+  override async run(ctx: AttemptContext): Promise<RuntimeResult> {
+    if (ctx.nodeType === 'understand' && !ctx.snapshot.answers.length) return { type: 'ask',
+      questions: ['format', 'country', 'scope'].map(id => ({ id, prompt: id, noAssume: true,
+        options: [{ id: 'yes', label: '确认' }, { id: 'no', label: '更改' }] })) };
+    return super.run(ctx);
+  }
+}
+
+it('answers all current questions once, keeps the run and recovers the committed continuation after restart', async () => {
+  const f = await fixture(new ClarifyingRuntime());
+  try {
+    const id = await f.start('确认三个需求');
+    await f.drive();
+    const task = f.server.cp.store.mustTask(id);
+    const runId = f.server.cp.store.openRun(id).id;
+    expect(task.wait_reason).toBe('question');
+    f.actions.timeoutQuestions(new Date(Date.now() + 60_000), 1);
+    expect(f.server.cp.store.mustTask(id).wait_reason).toBe('question');
+    const answers = [
+      { questionId: 'format', optionId: 'yes' },
+      { questionId: 'country', optionId: 'yes' },
+      { questionId: 'scope', text: '只覆盖当前项目' },
+    ];
+    const payload = { expectedVersion: task.version, answers };
+    expect(() => f.actions.answer(f.caller, id, { ...payload, answers: answers.slice(1) }, 'incomplete')).toThrow();
+    expect(() => f.actions.answer(f.caller, id, { ...payload, answers: [answers[0]!, answers[0]!, answers[2]!] }, 'duplicate')).toThrow();
+    const receipt = f.actions.answer(f.caller, id, payload, 'answer');
+    expect(receipt.runId).toBe(runId);
+    expect(f.actions.answer(f.caller, id, payload, 'answer')).toEqual(receipt);
+    expect(() => f.actions.answer(f.caller, id, { ...payload, answers: [{ questionId: 'format', optionId: 'no' }, ...answers.slice(1)] }, 'answer')).toThrow();
+    const db = f.server.cp.store.database;
+    db.run("UPDATE p1_project_members SET role='viewer' WHERE project_id='prj_demo' AND user_id=?", f.caller.subjectId);
+    expect(() => f.actions.answer(f.caller, id, payload, 'answer')).toThrow();
+    expect(f.publisher.size).toBe(0);
+    db.run("UPDATE p1_project_members SET role='owner' WHERE project_id='prj_demo' AND user_id=?", f.caller.subjectId);
+    expect(p1ActionReadyToResume(f.server.cp.store.database, id, runId)).toBe(true);
+    await f.restart();
+    await f.actions.drain(receipt.operationId);
+    expect(f.server.cp.getSession(id).task.state).toBe('review');
+    expect(f.server.cp.store.listRuns(id)).toHaveLength(1);
+    expect(f.publisher.size).toBe(1);
+  } finally { await f.close(); }
+}, 120_000);
+
+it('repairs the failed candidate in a newly authorized run on the original work item and publishes one verified result', async () => {
+  const f = await fixture();
+  try {
+    const id = await f.start('修复接口验证');
+    const db = f.server.cp.store.database;
+    db.run("UPDATE tasks SET budget_json=json_set(budget_json,'$.maxVerifyFails',2) WHERE id=?", id);
+    f.sandboxProvider.setReplay({ 'node test/check.mjs': { exitCode: 1, stdout: ['STARMATE_RESULT passed=0 failed=1'] } });
+    await f.drive();
+    const failed = f.server.cp.store.mustTask(id);
+    expect(JSON.parse(failed.failure_json!)).toMatchObject({ code: 'verification_failed', retryable: true });
+    const previous = f.server.cp.store.listRuns(id).at(-1)!;
+    const failedSha = f.server.cp.store.latestEvidence(id)!.commit_sha;
+    db.run("INSERT INTO auth_users(id,issuer,sub,display_name) VALUES ('delegate',?,'delegate','Delegate')", f.caller.issuer);
+    db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES ('prj_demo','delegate','member')");
+    const assigned = f.assign(id, 'delegate');
+    const delegate = { ...f.caller, subjectId: 'delegate' };
+    const original = f.actions.retry(delegate, id, { expectedVersion: assigned.version }, 'delegate-retry');
+    expect(p1RetryBinding(db, id, original.runId)).toMatchObject({ sourceRunId: previous.id, actor: { subjectId: 'delegate' } });
+    f.assign(id, f.caller.subjectId);
+    await f.actions.drain(original.operationId);
+    const withdrawn = f.server.cp.store.mustTask(id);
+    expect(JSON.parse(withdrawn.failure_json!)).toMatchObject({ code: 'authorization_revoked', retryable: true });
+    expect(f.server.cp.store.mustProject('prj_demo').write_lock_holder_task_id).toBeNull();
+    const request = { expectedVersion: withdrawn.version };
+    const retry = f.actions.retry(f.caller, id, request, 'retry');
+    expect(f.actions.retry(f.caller, id, request, 'retry')).toEqual(retry);
+    expect(() => f.actions.retry(f.caller, id, request, 'second')).toThrow();
+    expect(p1RetryBinding(db, id, retry.runId)).toMatchObject({ sourceRunId: original.runId, actor: { subjectId: f.caller.subjectId } });
+    expect(() => p1RunAuthority(db, id, retry.runId)).not.toThrow();
+    f.sandboxProvider.setReplay({});
+    await f.restart();
+    await f.actions.drain(retry.operationId);
+    const view = f.server.cp.getSession(id);
+    expect(view.task.state, f.server.cp.store.mustTask(id).failure_json ?? undefined).toBe('review');
+    expect(view.evidence!.commitSha).not.toBe(failedSha);
+    expect(view.mr!.sha).toBe(view.evidence!.commitSha);
+    expect(f.server.cp.store.v3.sandboxesForTask(id).filter(s => s.purpose === 'verify' && s.state === 'released')).toHaveLength(3);
+    expect(f.server.cp.store.listRuns(id)).toHaveLength(3);
+    expect(f.publisher.size).toBe(1);
+  } finally { await f.close(); }
+}, 120_000);
+
+it('continues an assumable question read-only and requires the platform confirmation before editing', async () => {
+  const f = await fixture();
+  try {
+    const id = await f.start('【需要澄清】修正导出范围');
+    await f.drive();
+    f.actions.timeoutQuestions(new Date(Date.now() + 60_000), 1);
+    expect(f.server.cp.store.mustTask(id).read_only_reason).toBe('question_timeout');
+    await f.actions.drain();
+    const current = f.server.cp.store.mustTask(id);
+    const question = f.server.cp.getSession(id).questions[0]!;
+    expect(question.id).toBe('q_confirm_assumptions');
+    expect(f.publisher.size).toBe(0);
+    f.actions.timeoutQuestions(new Date(Date.now() + 3_600_000), 1);
+    expect(f.server.cp.store.mustTask(id).wait_reason).toBe('question');
+    const receipt = f.actions.answer(f.caller, id, { expectedVersion: current.version,
+      answers: [{ questionId: question.id, optionId: 'confirm' }] }, 'confirm');
+    await f.actions.drain(receipt.operationId);
+    expect(f.server.cp.store.mustTask(id).read_only_reason).toBeNull();
+    expect(f.server.cp.getSession(id).task.state).toBe('review');
+  } finally { await f.close(); }
+}, 120_000);
+
+it('retains the rejected delivery, PR and current rework version across a failed verification and a manual retry', async () => {
+  const f = await fixture();
+  try {
+    const id = await f.start('根据测试修订交付');
+    await f.drive();
+    const v1 = f.server.cp.getSession(id);
+    const db = f.server.cp.store.database;
+    db.run("UPDATE tasks SET budget_json=json_set(budget_json,'$.maxVerifyFails',1) WHERE id=?", id);
+    f.sandboxProvider.setReplay({ 'node test/check.mjs': { exitCode: 1, stdout: ['STARMATE_RESULT passed=0 failed=1'] } });
+    await f.reject(id, v1.task.version);
+    const failed = f.server.cp.store.mustTask(id);
+    expect(failed.state, failed.failure_json ?? undefined).toBe('failed');
+    const failedSha = f.server.cp.store.latestEvidence(id)!.commit_sha;
+    f.sandboxProvider.setReplay({});
+    const retry = f.actions.retry(f.caller, id, { expectedVersion: failed.version }, 'retry-rework');
+    await f.actions.drain(retry.operationId);
+    const v2 = f.server.cp.getSession(id);
+    expect(v2.task.state, f.server.cp.store.mustTask(id).failure_json ?? undefined).toBe('review');
+    expect(v2.evidence!.commitSha).not.toBe(failedSha);
+    expect(v2.mr).toMatchObject({ iid: v1.mr!.iid, sha: v2.evidence!.commitSha });
+    expect(v2.deliveries.map(d => d.version)).toEqual([2, 1]);
+    expect(f.publisher.size).toBe(1);
+    expect(() => p1RunAuthority(db, id, retry.runId)).not.toThrow();
+  } finally { await f.close(); }
+}, 120_000);

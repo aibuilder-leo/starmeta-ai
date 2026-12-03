@@ -5,6 +5,86 @@ import { dutyView, installRoutes, sessionView } from './fixtures/v3';
 const loginRoute = '**/rd-api/api/projects/prj_demo/systems/sys_1/login';
 const exampleAddress = 'https://workstation.example.invalid/login/test-only';
 
+test('navigates to a blocked child and back to its parent work item', async ({ page }) => {
+  await installRoutes(page);
+  const base = sessionView();
+  const child = { id: 'tsk_child', publicNumber: 'RD-0002', childKey: 'tests', goal: '补充测试',
+    state: 'queued', waitReason: null, queueReason: '等待前置子任务 backend 完成交付' };
+  await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({ json: sessionView({
+    session: { ...base.session, sandboxes: [], children: [child] },
+  }) }));
+  await page.route('**/rd-api/api/sessions/tsk_child', route => route.fulfill({ json: sessionView({
+    task: { ...base.task, id: child.id, publicNumber: child.publicNumber, title: child.goal },
+    session: { ...base.session, sandboxes: [], children: [], parent: { id: 'tsk_1', publicNumber: base.task.publicNumber } },
+  }) }));
+  await page.route(/\/rd-api\/api\/sessions\/[^/]+\/stream/, route => route.fulfill({ status: 204 }));
+  await page.goto('/#/v3/w/tsk_1');
+  await expect(page.getByText(child.queueReason)).toBeVisible();
+  await page.getByRole('link', { name: child.publicNumber + ' · ' + child.goal }).click();
+  await expect(page.getByRole('heading', { name: child.goal })).toBeVisible();
+  await page.getByRole('link', { name: '父任务 ' + base.task.publicNumber }).click();
+  await expect(page.getByText(child.queueReason)).toBeVisible();
+});
+
+test('enterprise clarification sends selected and written answers together', async ({ page }) => {
+  await installRoutes(page);
+  const base = sessionView();
+  const questions = ['文件格式', '空结果', '结果顺序'].map((prompt, index) => ({
+    id: 'q' + index, prompt, options: [{ id: 'yes', label: '采用' }, { id: 'no', label: '跳过' }],
+  }));
+  await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({ json: sessionView({
+    task: { ...base.task, state: 'waiting', waitReason: 'question' }, questions,
+    session: { ...base.session, gates: [], sandboxes: [] },
+    p1Features: { deliveryComments: false, falsePass: false, observations: false, canAnswer: true },
+  }) }));
+  await page.route(/\/rd-api\/api\/sessions\/tsk_1\/stream/, route => route.fulfill({ status: 204 }));
+  const requests: unknown[] = [];
+  await page.route('**/rd-api/api/sessions/tsk_1/answers', route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/#/v3/w/tsk_1');
+  const dock = page.getByRole('form', { name: '阻塞问题' });
+  const submit = dock.getByRole('button', { name: '提交回答' });
+  for (const question of questions.slice(0, 2)) {
+    await expect(submit).toBeDisabled();
+    await dock.getByRole('group', { name: question.prompt }).getByRole('button', { name: '采用' }).click();
+  }
+  const last = dock.getByRole('group', { name: '结果顺序' });
+  await last.getByRole('button', { name: '自己写' }).click();
+  await expect(submit).toBeDisabled();
+  await last.getByRole('textbox', { name: '你的回答' }).fill('按原顺序');
+  expect(requests).toHaveLength(0);
+  await submit.click();
+  await expect.poll(() => requests).toEqual([{ expectedVersion: base.task.version, answers: [
+    { questionId: 'q0', optionId: 'yes' }, { questionId: 'q1', optionId: 'yes' }, { questionId: 'q2', text: '按原顺序' },
+  ] }]);
+});
+
+test('enterprise publish reconciliation follows the permission returned for the work item', async ({ page }) => {
+  await installRoutes(page);
+  const base = sessionView();
+  let canReconcilePublish = false;
+  await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({ json: sessionView({
+    task: { ...base.task, state: 'waiting', waitReason: 'publish' }, session: { ...base.session, gates: [], sandboxes: [] },
+    p1Features: { deliveryComments: false, falsePass: false, observations: false, canReconcilePublish },
+  }) }));
+  await page.route(/\/rd-api\/api\/sessions\/tsk_1\/stream/, route => route.fulfill({ status: 204 }));
+  const requests: unknown[] = [];
+  await page.route('**/rd-api/api/sessions/tsk_1/publish/reconcile', route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/#/v3/w/tsk_1');
+  await expect(page.getByRole('region', { name: '发布结果待核对' })).toBeVisible();
+  const reconcile = page.getByRole('button', { name: '核对发布结果' });
+  await expect(reconcile).toHaveCount(0);
+  canReconcilePublish = true;
+  await page.reload();
+  await reconcile.click();
+  await expect.poll(() => requests).toEqual([{ expectedVersion: base.task.version }]);
+});
+
 test.describe('工作项时间', () => {
   test.use({ timezoneId: 'Asia/Shanghai' });
 

@@ -1,5 +1,9 @@
 import { reworkBinding, requireReworkAuthority, type DeliveryDecisionBody, type P1DecisionContext } from './p1/delivery-decisions';
 import { recordP1Audit, SqliteProjectAccess } from './p1/project-access';
+import {
+  adoptP1ChildTrees, bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding,
+  p1ChildSource, p1IntegrationProof, rebindP1ChildParent, registeredChildTasks,
+} from './p1/child-execution';
 import type { CallerContext } from '@starmeta-ai/contracts/rd';
 import type { Db } from './db';
 import type { P1GateTransitionInput } from './p1/gate-decisions';
@@ -180,6 +184,8 @@ import type { TeamToolkit } from './runtime-proxy';
 import { FakePipeline, type PipelineProvider } from './pipeline';
 import { ReleaseService, deployTargetOf, releaseView, type ReleaseToolkit, type ReleaseView } from './release';
 import { exportBundle, importCandidate } from './runners/bundle';
+import { isP1BoundRun, p1RunAuthority } from './p1/run-authority';
+import { p1ActionReadyToResume } from './p1/task-action-binding';
 import { runDailyBackup, type BackupManifest } from './backup';
 import type { KnowledgeSearchClient } from './knowledge/agentkit';
 import { memorySyncClientFromEnv, type RemoteMemorySyncClient } from './knowledge/memory-provider';
@@ -402,6 +408,24 @@ export class ControlPlane {
   private async dispatch(taskId: string, epoch: number): Promise<void> {
     const task = this.store.mustTask(taskId);
     if (task.lease_epoch !== epoch) return;
+    if (this.p1Active && task.parent_task_id) {
+      const run = this.store.openRun(task.id);
+      if (!p1ChildBinding(this.store.database, task.id, run.id)) {
+        throw new RdError(ErrorCodes.fenced, '子任务缺少与原计划匹配的企业执行记录');
+      }
+      p1RunAuthority(this.store.database, task.id, run.id);
+      if (task.state === 'queued' || task.state === 'understanding') {
+        const reason = childReady(this.store.database, task, run.id, this.workspace, this.projectSnapshot(task).repo_path);
+        if (reason) {
+          if (task.queue_reason !== reason) {
+            this.store.systemPatch(task.id, { queue_reason: reason });
+            this.store.event({ taskId, runId: run.id, type: 'session.queued', payload: { reason, summary: reason } });
+            this.store.event({ taskId: task.parent_task_id, runId: null, type: 'children.updated', payload: { childId: task.id, summary: reason } });
+          }
+          return;
+        }
+      }
+    }
     if (task.autonomy_policy === 'v2_publish' && task.state === 'queued') {
       if (this.store.knowledge.hasPending(JSON.parse(task.memory_set_json) as FrozenMemory[])) return;
       if (this.killSwitch() || this.store.mustEmployee(task.employee_id).state !== 'ready') return;
@@ -477,6 +501,30 @@ export class ControlPlane {
     const queued = this.store.tasksIn(['queued']).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.public_number.localeCompare(b.public_number));
     for (const task of queued) await this.dispatch(task.id, task.lease_epoch);
   }
+  async reconcileP1Children(): Promise<void> {
+    if (!this.p1Active || this.shuttingDown) return;
+    adoptP1ChildTrees(this.store, (parent, runId) => {
+      p1RunAuthority(this.store.database, parent.id, runId);
+      this.assertP1StartEnvironment(this.store.mustProject(parent.project_id));
+    });
+    for (const id of registeredChildTasks(this.store.database)) {
+      const task = this.store.mustTask(id);
+      if (!['queued', 'understanding'].includes(task.state) || this.drives.has(id)) continue;
+      const run = this.store.openRun(id);
+      // An explicit human retry owns its workspace recovery, authorization and first wake.
+      if (p1ActionReadyToResume(this.store.database, task.id, run.id)) continue;
+      try { await this.dispatch(id, task.lease_epoch); }
+      catch (error) {
+        if (this.store.mustTask(id).state !== task.state || this.store.mustTask(id).lease_epoch !== task.lease_epoch) continue;
+        const message = error instanceof RdError && error.code === ErrorCodes.conflict ? '前置子任务的候选无法合并' : '子任务运行授权或候选校验失败';
+        this.store.systemPatch(id, { state: 'failed', queue_reason: null, failure_json: JSON.stringify({ code: 'child_dispatch_failed', message, retryable: true }) });
+        this.store.patchRun(run.id, { status: 'failed', ended_at: new Date().toISOString(), end_reason: 'child_dispatch_failed' });
+        this.store.event({ taskId: id, runId: run.id, type: 'task.failed', payload: { summary: message } });
+        this.onSessionSettled(id);
+      }
+    }
+  }
+
   async shutdown(skipLegacyWork = false) {
     this.shuttingDown = true;
     for (const controller of this.controllers.values()) controller.abort();
@@ -497,10 +545,11 @@ export class ControlPlane {
     await this.settleSandboxReleases();
   }
 
-  private async interrupt(taskId: string) {
+  private async interrupt(taskId: string, runId?: string) {
     this.controllers.get(taskId)?.abort();
     const epoch = this.store.mustTask(taskId).lease_epoch;
-    for (let handle of this.store.executions.forSession(taskId).filter((item) => item.runner_kind === 'cloud' && !canStartReplacementExecution(item.state))) {
+    for (let handle of this.store.executions.forSession(taskId).filter((item) =>
+      item.runner_kind === 'cloud' && (!runId || (item.run_id === runId && item.runner_id === this.remoteRunner.id)) && !canStartReplacementExecution(item.state))) {
       if (!handle.remote_ref || handle.state === 'submitting') continue;
       if (handle.state === 'accepted' || handle.state === 'running' || handle.state === 'reconciling') {
         handle = this.store.executions.transition(handle.id, 'cancel');
@@ -510,7 +559,12 @@ export class ControlPlane {
       }
       if (handle.state !== 'cancel_requested') continue;
       try {
-        await this.remoteRunner.client.cancel(handle.remote_ref!, epoch);
+        try {
+          await this.remoteRunner.client.cancel(handle.remote_ref!, runId ? Math.max(epoch, handle.epoch + 1) : epoch);
+        } catch (error) {
+          // A lost stop acknowledgement may still leave the old execution observably terminal.
+          if (!runId) throw error;
+        }
         const settled = await this.remoteRunner.client.reconcile(handle.remote_ref!);
         if (settled.state === 'stopped_confirmed') this.store.executions.transition(handle.id, 'confirm_stop');
         else if (settled.state === 'succeeded' || settled.state === 'failed') {
@@ -646,7 +700,10 @@ export class ControlPlane {
       this.store.patchEmployee(employee.id, employee.version, { state: 'needs_setup', setup_json: JSON.stringify({ failedStep: 'interrupted', message: '服务重启中断初始化，请重试就绪检查' }) });
     }
     this.store.clearIncompleteIdempotency();
-    if (skipLegacyWork) return;
+    if (skipLegacyWork) {
+      this.stageP1Restart();
+      return;
+    }
     this.store.markLostAttempts();
     this.store.executions.settleLocalAfterRestart();
     for (const task of this.store.tasksIn(['understanding', 'running', 'verifying'])) {
@@ -672,6 +729,128 @@ export class ControlPlane {
         payload: { reason: 'server_restart', summary: '服务重启，执行没有自动恢复' },
       });
     }
+  }
+
+  private boundP1Run(task: TaskRow): RunRow | undefined {
+    const run = this.store.listRuns(task.id).at(-1);
+    return run && !run.ended_at && isP1BoundRun(this.store.database, task.id, run.id) ? run : undefined;
+  }
+
+  /** Called once under the data-directory lock, before any new attempt is dispatched. */
+  private stageP1Restart(): void {
+    const db = this.store.database;
+    for (const task of this.store.tasksIn(['understanding', 'running', 'verifying'])) {
+      const run = this.boundP1Run(task);
+      if (!run) continue;
+      if (this.p1TeamContinuation(task) || p1ActionReadyToResume(db, task.id, run.id)) continue;
+      if (!db.get('SELECT 1 FROM attempts WHERE run_id=?', run.id)) continue;
+      const gateResume = db.get(`SELECT 1 FROM run_events e WHERE e.task_id=? AND e.run_id=? AND e.type='p1.gate.resume'
+        AND json_extract(e.payload_json,'$.epoch')=? AND json_extract(e.payload_json,'$.version')=?
+        AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.run_id=e.run_id AND a.rowid>json_extract(e.payload_json,'$.lastAttempt'))`,
+      task.id, run.id, task.lease_epoch, task.version);
+      if (gateResume) continue;
+      this.store.atomic(() => {
+        this.store.markLostAttempts(run.id);
+        this.store.executions.settleLocalAfterRestart(run.id);
+        const evidence = this.store.latestEvidence(task.id);
+        if (task.state === 'verifying' && evidence?.passed && evidence.delivery_version === (task.delivery_version || 1) &&
+          db.get("SELECT 1 FROM run_events WHERE run_id=? AND type='verify.finished' AND json_extract(payload_json,'$.evidenceId')=?", run.id, evidence.id)) {
+          const key = `push:${task.branch}:${evidence.commit_sha}`;
+          const op = this.store.getOp(key);
+          if (op && ['pending', 'unknown', 'done'].includes(op.state)) {
+            // A done remote write can precede the local delivery transaction. Re-read it, never replay the model.
+            this.store.updateOp(key, 'unknown', { operation: 'interrupted' });
+            this.enterPublishWait(task.id, 'interrupted');
+            return;
+          }
+        }
+        this.store.stopAttempts(task.id, 'server_restart', run.id);
+        this.store.patchRun(run.id, { status: 'waiting' });
+        this.store.systemPatch(task.id, { state: 'waiting', wait_reason: 'resource', stopping: 1 });
+        this.store.event({ taskId: task.id, runId: run.id, type: 'p1.restart.interrupted', payload: { epoch: task.lease_epoch } });
+        this.store.openHuman(task.id, 'resource', { title: '执行中断，正在核对工作沙箱' });
+      });
+    }
+  }
+
+  private p1TeamContinuation(task: TaskRow): boolean {
+    if (task.state !== 'running' || task.stopping || !this.store.children(task.id).length) return false;
+    const node = this.store.nodes(task.id).find(item => item.status === 'active');
+    // Children are durably created before the root prepares its workspace. Restarting this
+    // idempotent platform step also covers a process exit while waiting for child dispatch.
+    return node?.type === 'await_children' || node?.type === 'integrate' || (node?.type === 'prepare_workspace' && task.delivery_version < 2);
+  }
+
+  async recoverP1InterruptedWork(): Promise<void> {
+    const failures: unknown[] = [];
+    for (const task of this.store.tasksIn(['waiting', 'running'])) {
+      try { await this.recoverP1Task(task); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw failures[0];
+  }
+
+  private async recoverP1Task(task: TaskRow): Promise<void> {
+    const db = this.store.database;
+    const run = this.boundP1Run(task);
+    if (!run || this.drives.has(task.id)) return;
+    if (this.p1TeamContinuation(task)) {
+      const children = this.store.children(task.id);
+      if (aggregateChildren(children.map(child => ({ state: child.state, waitReason: child.wait_reason }))).settled) {
+        p1RunAuthority(db, task.id, run.id);
+        await this.dispatch(task.id, task.lease_epoch);
+      }
+      return;
+    }
+    if (task.state !== 'waiting' || task.wait_reason !== 'resource') return;
+    const interruption = db.get<{ type: string }>(`SELECT type FROM run_events WHERE run_id=?
+      AND type IN ('p1.restart.interrupted','p1.action.revoked') AND json_extract(payload_json,'$.epoch')=? ORDER BY id DESC LIMIT 1`, run.id, task.lease_epoch);
+    if (!interruption) return;
+    // Resolve ambiguous submission by its existing operation id before asking the matching runner to stop.
+    for (const handle of this.store.executions.forSession(task.id)) {
+      if (handle.run_id !== run.id || handle.runner_kind !== 'cloud' || handle.runner_id !== this.remoteRunner.id || handle.state !== 'submitting') continue;
+      const known = await this.remoteRunner.client.lookupSubmission(handle.submission_id);
+      if (known) this.store.executions.transition(handle.id, 'accept', { remoteRef: known.executionId });
+      // The simulator registers synchronously in this data directory; no previous process can submit after boot.
+      else if (this.remoteRunner.client instanceof FakeRemoteClient) this.store.executions.transition(handle.id, 'reject');
+    }
+    if (this.store.executions.forSession(task.id).some(handle =>
+      handle.run_id === run.id && handle.runner_kind === 'cloud' && !canStartReplacementExecution(handle.state))) {
+      await this.interrupt(task.id, run.id);
+    }
+    const provider = this.sandboxProvider;
+    if (!provider) return;
+    // A crash can fall between Pod creation and recording its handle. Use the provider's task labels as well.
+    if (provider.listSandboxPods) {
+      const pods = (await provider.listSandboxPods()).filter(pod => pod.taskId === task.id);
+      if (pods.length) {
+        for (const pod of pods) await provider.release(pod.sandboxId);
+        return;
+      }
+    } else if (provider.id !== 'fake') return;
+    for (const box of this.store.v3.sandboxesForTask(task.id)) {
+      if (box.state === 'released' || box.state === 'failed' || box.provider !== provider.id) continue;
+      await this.releaseSandboxWithProvider(provider, box);
+    }
+    if (this.store.v3.sandboxesForTask(task.id).some(box => box.state !== 'released' && box.state !== 'failed') ||
+      this.store.executions.forSession(task.id).some(handle => !canStartReplacementExecution(handle.state))) return;
+    const current = this.store.mustTask(task.id);
+    if (current.state !== 'waiting' || current.wait_reason !== 'resource' || current.lease_epoch !== task.lease_epoch ||
+      this.boundP1Run(current)?.id !== run.id) return;
+    this.store.atomic(() => {
+      this.store.resolveHuman(task.id, 'resource');
+      const revoked = interruption.type === 'p1.action.revoked';
+      const reason = revoked ? 'authorization_revoked' : 'server_restart';
+      this.store.stopAttempts(task.id, reason, run.id);
+      this.store.patchRun(run.id, { status: 'failed', ended_at: new Date().toISOString(), end_reason: reason });
+      this.store.systemPatch(task.id, { state: 'failed', wait_reason: null, stopping: 0,
+        failure_json: JSON.stringify({ code: revoked ? reason : 'execution_failed',
+          message: revoked ? '任务操作授权已变化。已回收旧执行，现任负责人可重新发起重试。' : '服务重启中断执行，旧运行已停止，可重试。',
+          recoveryAction: 'retry', retryable: true, checkpoint: task.checkpoint }) });
+      this.store.releaseSlot(task.id);
+      this.store.event({ taskId: task.id, runId: run.id, type: revoked ? 'task.failed' : 'attempt.lost',
+        payload: { reason, summary: '已核对中断执行并释放资源' } });
+    });
+    this.onSessionSettled(task.id);
   }
 
   /**
@@ -848,6 +1027,9 @@ export class ControlPlane {
   }
 
   private releaseConfirmedTreeLock(task: TaskRow): void {
+    if (this.p1Active && task.state === 'waiting' && task.wait_reason === 'resource' &&
+      this.store.database.get(`SELECT 1 FROM run_events e JOIN runs r ON r.id=e.run_id AND r.ended_at IS NULL
+        WHERE e.task_id=? AND e.type IN ('p1.restart.interrupted','p1.action.revoked') AND json_extract(e.payload_json,'$.epoch')=?`, task.id, task.lease_epoch)) return;
     const handles = this.store.executions.forSession(task.id);
     for (const handle of handles.filter((item) => canStartReplacementExecution(item.state))) {
       const attempt = this.store.mustAttempt(handle.attempt_id);
@@ -1688,23 +1870,8 @@ export class ControlPlane {
   }
 
   private assertP1PublishActor(task: TaskRow): void {
-    const db = this.store.database;
     const run = this.store.openRun(task.id);
-    const access = new SqliteProjectAccess(db);
-    if (run.trigger === 'rework') {
-      const row = db.get<{ command_json: string }>(`SELECT c.command_json FROM run_events e JOIN p1_rework_commands c
-        ON c.operation_id=json_extract(e.payload_json,'$.operationId') WHERE e.task_id=? AND e.run_id=? AND e.type='p1.rework.woken'`, task.id, run.id);
-      const cmd = row && JSON.parse(row.command_json) as ExecutionCommand | undefined;
-      if (!cmd || cmd.kind !== 'rework' || !reworkBinding(db, cmd)) throw new RdError(ErrorCodes.fenced, '返工发布缺少项目授权');
-      requireReworkAuthority(db, access, cmd);
-    } else {
-      const caller = db.get<CallerContext>(`SELECT 'user' AS kind, actor_id AS subjectId, actor_issuer AS issuer,
-        json_extract(command_json,'$.traceId') AS traceId FROM p1_start_operations
-        WHERE task_id=? AND project_id=? AND json_extract(command_json,'$.payload.executionSpecId')=?`, task.id, task.project_id, run.id);
-      if (!caller) throw new RdError(ErrorCodes.fenced, '派活发布缺少项目授权');
-      access.require(caller, 'dispatch', { kind: 'task', projectId: task.project_id, taskId: task.id });
-    }
-    access.assertTaskRelationships(task.id, task.project_id);
+    p1RunAuthority(this.store.database, task.id, run.id);
   }
 
   async wakeP1Start(command: Extract<ExecutionCommand, { kind: 'start' }>): Promise<void> {
@@ -2556,6 +2723,10 @@ ${report.data.action}`
   }
 
   /** 工作项是否显式绑定沙箱后端；缺失即本机后端（v2/v2-lite 旧行不受影响）。 */
+  private childInputRepository(task: TaskRow, project: ProjectRow): string {
+    return (this.p1Active && task.parent_task_id ? p1ChildSource(this.store.database, task) : undefined) ?? project.repo_path;
+  }
+
   private sandboxBackendOf(task: TaskRow): 'sandbox' | 'local' {
     if (!task.runtime_binding_json) return 'local';
     try {
@@ -2573,6 +2744,10 @@ ${report.data.action}`
    */
   private async attemptSandbox(task: TaskRow, seed?: { sha: string; repo: string }): Promise<{ sandboxId: string; provider: SandboxProvider } | undefined> {
     if (this.sandboxBackendOf(task) !== 'sandbox') return undefined;
+    if (this.p1Active && task.parent_task_id) {
+      this.assertEpoch(task.id, task.lease_epoch);
+      this.assertP1StartEnvironment(this.store.mustProject(task.project_id));
+    }
     const provider = this.sandboxProvider;
     if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，不能执行', { reason: 'sandbox_provider_not_configured' });
     const health = provider.health();
@@ -2589,13 +2764,31 @@ ${report.data.action}`
     const project = this.store.mustProject(task.project_id);
     if (!task.base_sha) throw new RdError(ErrorCodes.conflict, '固定基线缺失，不能拉取沙箱');
     const sandboxId = await this.provisionSandbox({ taskId: task.id, employeeId: task.employee_id, project,
-      baseSha: seed?.sha ?? task.base_sha, epoch: task.lease_epoch, ...(seed && { sourceRepo: seed.repo }) });
+      baseSha: seed?.sha ?? task.base_sha, epoch: task.lease_epoch, sourceRepo: seed?.repo ?? this.childInputRepository(task, project) });
     this.store.event({ taskId: task.id, runId: null, type: 'sandbox.acquired', payload: { sandboxId, summary: '已重新拉取工作沙箱' } });
     return { sandboxId, provider };
   }
 
   /** A bound rework edits the frozen rejected delivery. The original task base remains the policy and verification baseline. */
   private reworkSandboxSeed(task: TaskRow, run: RunRow): { sha: string; repo: string } | undefined {
+    if (this.p1Active && run.trigger === 'retry' && task.workspace_path && task.home_path) {
+      const sha = this.p1RetrySeedSha(task, run.id);
+      if (gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) !== sha ||
+          gitOk(task.workspace_path, ['status', '--porcelain'], task.home_path)) {
+        throw new RdError(ErrorCodes.fenced, '重试工作区与冻结候选不一致');
+      }
+      return { sha, repo: task.workspace_path };
+    }
+    if (this.p1Active && run.trigger === 'start' && task.workspace_path && task.home_path && this.sandboxBackendOf(task) === 'sandbox') {
+      const failed = this.failedP1Candidate(task, run.id);
+      if (failed) {
+        if (gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) !== failed.sha ||
+            gitOk(task.workspace_path, ['status', '--porcelain'], task.home_path)) {
+          throw new RdError(ErrorCodes.fenced, '工作区与本次验证失败的候选不一致');
+        }
+        return { sha: failed.sha, repo: task.workspace_path };
+      }
+    }
     if (task.work_kind !== 'code' || task.delivery_version < 2 || this.sandboxBackendOf(task) !== 'sandbox') return;
     const opening = this.store.database.get<{ decisionId: string }>(
       "SELECT json_extract(payload_json,'$.decisionId') AS decisionId FROM run_events WHERE run_id=? AND type='run.opened' AND json_extract(payload_json,'$.operationId') IS NOT NULL",
@@ -2705,7 +2898,10 @@ ${report.data.action}`
   }
 
   private isP1Sandbox(sandbox: SandboxRow, providerId: string): boolean {
-    return sandbox.provider === providerId && Boolean(this.store.database.get(`SELECT 1 FROM run_events WHERE task_id=?
+    if (sandbox.provider !== providerId) return false;
+    const child = this.store.getTask(sandbox.task_id);
+    if (child?.parent_task_id && this.store.listRuns(child.id).some(run => p1ChildBinding(this.store.database, child.id, run.id))) return true;
+    return Boolean(this.store.database.get(`SELECT 1 FROM run_events WHERE task_id=?
       AND (type='p1.start.spec' OR (type='p1.rework.sandbox' AND json_extract(payload_json,'$.sandboxId')=?))`, sandbox.task_id, sandbox.id));
   }
 
@@ -3914,32 +4110,58 @@ ${report.data.action}`
     return { items, count: items.length };
   }
 
+  /** Persist the answer and continue the same run. Dispatch happens only after commit. */
+  applyP1Answer(task: TaskRow, answers: AnswersBody['answers'], assumed: boolean, now: Date): void {
+    this.assertEpoch(task.id, task.lease_epoch);
+    this.applyAnswer(task, answers, assumed, now);
+  }
+
+  private applyAnswer(task: TaskRow, answers: AnswersBody['answers'], assumed: boolean, now: Date) {
+    if (task.stopping || task.state !== 'waiting' || task.wait_reason !== 'question') {
+      throw new RdError(ErrorCodes.illegal_transition, '当前不是在等澄清');
+    }
+    if (runOpenFor('answer').newRun) throw new RdError(ErrorCodes.conflict, '回答问题不能新开 Run');
+    const human = this.store.openHumanOf(task.id, 'question');
+    const questions = human ? (JSON.parse(human.payload_json) as { questions: StoredQuestion[] }).questions : [];
+    if (!questions.length) throw new RdError(ErrorCodes.validation, '当前没有待回答的问题');
+    const { confirmsAssumptions } = validateQuestionAnswers(questions, answers);
+    const assumptions = assumed ? questions.map((question) => {
+      const answer = answers.find((item) => item.questionId === question.id);
+      const option = answer && 'optionId' in answer && !question.noAssume
+        ? question.options.find((item) => item.id === answer.optionId && item.recommended) : undefined;
+      if (!option) throw new RdError(ErrorCodes.validation, '超时只能使用允许假设的推荐选项');
+      return { questionId: question.id, prompt: question.prompt, optionId: option.id, label: option.label };
+    }) : undefined;
+
+    const run = this.store.openRun(task.id);
+    this.store.saveAnswers(task.id, answers, assumed);
+    this.store.resolveHuman(task.id, 'question');
+    const next = transitionTask(task.state, task.wait_reason, assumed ? 'question_timeout' : 'resume_understand', task.autonomy_policy);
+    this.store.patchNode(this.store.nodeByType(task.id, 'understand').id, { status: 'active', ended_at: null, started_at: now.toISOString() });
+    this.store.patchRun(run.id, { status: 'running', ended_at: null });
+    const updated = this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason,
+      ...(assumed ? { read_only_reason: 'question_timeout' } : confirmsAssumptions && task.read_only_reason === 'question_timeout' ? { read_only_reason: null } : {}) });
+    const summary = assumed ? '超时后按推荐选项作只读假设'
+      : answers.some((answer) => 'text' in answer) ? '已用文字回答' : '已收到澄清，继续整理计划';
+    if (assumptions) {
+      this.store.event({ taskId: task.id, runId: run.id, type: 'question.assumed', payload: { summary, assumptions } });
+    } else {
+      this.store.event({ taskId: task.id, runId: run.id, type: 'timeline.step', payload: { summary, runId: run.id } });
+    }
+    return { updated, summary };
+  }
+
   async answer(ref: string, input: AnswersBody, key: string | undefined) {
     const parsed = AnswersBody.safeParse(input);
     if (!parsed.success) throw new RdError(ErrorCodes.validation, '回答格式无效');
     const body = parsed.data;
     return this.idempotent(key, { op: 'answer', ref, ...body }, async () => {
       const task = this.store.atomic(() => {
-        const task = this.store.mustTaskByRef(ref);
-        this.assertVersion(task, body.expectedVersion);
-        this.assertCurrentTaskAuthorization(task);
-        if (!(task.state === 'waiting' && task.wait_reason === 'question')) {
-          throw new RdError(ErrorCodes.illegal_transition, '当前不是在等澄清');
-        }
-        if (runOpenFor('answer').newRun) throw new RdError(ErrorCodes.conflict, '回答问题不能新开 Run');
-        const human = this.store.openHumanOf(task.id, 'question');
-        const questions = human ? (JSON.parse(human.payload_json) as { questions: StoredQuestion[] }).questions : [];
-        const { confirmsAssumptions } = validateQuestionAnswers(questions, body.answers);
-        const run = this.store.openRun(task.id);
-        this.store.saveAnswers(task.id, body.answers);
-        this.store.resolveHuman(task.id, 'question');
-        const next = transitionTask(task.state, task.wait_reason, 'resume_understand', task.autonomy_policy);
-        this.store.patchNode(this.store.nodeByType(task.id, 'understand').id, { status: 'active', ended_at: null, started_at: new Date().toISOString() });
-        this.store.patchRun(run.id, { status: 'running', ended_at: null });
-        const updated = this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason, ...(task.read_only_reason === 'question_timeout' && confirmsAssumptions ? { read_only_reason: null } : {}) });
-        const summary = body.answers.some((answer) => 'text' in answer) ? '已用文字回答' : '已收到澄清，继续整理计划';
-        this.store.event({ taskId: task.id, runId: run.id, type: 'timeline.step', payload: { summary, runId: run.id } });
-        this.store.audit('question.answer', summary, { taskId: task.id });
+        const current = this.store.mustTaskByRef(ref);
+        this.assertVersion(current, body.expectedVersion);
+        this.assertCurrentTaskAuthorization(current);
+        const { updated, summary } = this.applyAnswer(current, body.answers, false, new Date());
+        this.store.audit('question.answer', summary, { taskId: current.id });
         return updated;
       });
       await this.dispatch(task.id, task.lease_epoch);
@@ -4157,6 +4379,116 @@ ${report.data.action}`
 
   async setSessionRunner(ref: string, body: SetSessionRunnerBody, key: string | undefined) {
     return this.recoverSession(ref, { expectedVersion: body.expectedVersion, runner: body.runner }, key);
+  }
+
+  canRetryP1(task: TaskRow): boolean {
+    const failure = task.failure_json ? JSON.parse(task.failure_json) as { code?: string; retryable?: boolean } : undefined;
+    return task.autonomy_policy === 'v2_publish' && task.state === 'failed' && !task.stopping &&
+      failure?.retryable === true && failure.code !== 'publish_conflict' && failure.code !== 'budget_exhausted' &&
+      !this.killSwitch() && this.store.mustEmployee(task.employee_id).state === 'ready' &&
+      !budgetExceeded(budgetOf(task)).length && !this.replacementBlocked(task);
+  }
+
+  private failedP1Candidate(task: TaskRow, runId: string): { id: string; sha: string } | undefined {
+    return this.store.database.get<{ id: string; sha: string }>(`SELECT e.id, e.commit_sha AS sha FROM run_events v
+      JOIN evidence e ON e.id=json_extract(v.payload_json,'$.evidenceId') AND e.task_id=v.task_id AND e.commit_sha=json_extract(v.payload_json,'$.sha')
+      WHERE v.task_id=? AND v.run_id=? AND v.type='verify.finished' AND e.passed=0 AND e.delivery_version=? AND e.base_sha=?
+      ORDER BY v.id DESC LIMIT 1`, task.id, runId, task.delivery_version || 1, task.base_sha);
+  }
+
+  private p1RetrySeedSha(task: TaskRow, runId: string): string {
+    const db = this.store.database;
+    const binding = db.get<{ source_evidence_id: string | null }>(
+      "SELECT source_evidence_id FROM p1_task_actions WHERE task_id=? AND run_id=? AND kind='retry'", task.id, runId);
+    if (!binding || !task.base_sha) throw new RdError(ErrorCodes.fenced, '缺少本次重试的候选绑定');
+    // A further automatic repair in this run continues its own, most recently verified candidate.
+    const recent = this.failedP1Candidate(task, runId);
+    if (recent) return recent.sha;
+    if (binding.source_evidence_id) {
+      const source = db.get<{ sha: string }>(`SELECT commit_sha AS sha FROM evidence
+        WHERE id=? AND task_id=? AND delivery_version=? AND base_sha=? AND passed=0`,
+      binding.source_evidence_id, task.id, task.delivery_version || 1, task.base_sha);
+      if (!source) throw new RdError(ErrorCodes.fenced, '重试候选证据不匹配');
+      return source.sha;
+    }
+    if (task.delivery_version < 2) return task.base_sha;
+    const rejected = db.get<{ sha: string }>(`SELECT e.commit_sha AS sha FROM reviews r JOIN evidence e
+      ON e.id=r.evidence_id AND e.task_id=r.task_id AND e.delivery_version=r.delivery_version
+      JOIN artifacts a ON a.evidence_id=e.id AND a.task_id=e.task_id AND a.delivery_version=e.delivery_version
+      WHERE r.task_id=? AND r.delivery_version=? AND r.decision='reject' AND e.base_sha=? AND e.passed=1
+        AND a.kind='coding_delivery' AND a.sha256=e.commit_sha AND a.base_sha=e.base_sha`,
+    task.id, task.delivery_version - 1, task.base_sha);
+    if (!rejected) throw new RdError(ErrorCodes.fenced, '重试未找到原退回版本');
+    return rejected.sha;
+  }
+
+  /** Called inside the same transaction as the retry operation. Workspace and sandbox IO happens after commit. */
+  applyP1Retry(task: TaskRow, previous: RunRow, operationId: string): { runId: string; sourceEvidenceId: string | null } {
+    if (!this.canRetryP1(task) || !previous.ended_at || previous.status !== 'failed' ||
+        this.store.knowledge.hasPending(JSON.parse(task.memory_set_json) as FrozenMemory[])) {
+      throw new RdError(ErrorCodes.conflict, '当前工作项不能重试，请先核对原执行');
+    }
+    this.assertCurrentTaskAuthorization(task);
+    this.assertP1StartEnvironment(this.store.mustProject(task.project_id));
+    const failure = JSON.parse(task.failure_json!) as { code: string };
+    const source = this.failedP1Candidate(task, previous.id);
+    if (failure.code === 'verification_failed' && !source) throw new RdError(ErrorCodes.fenced, '未找到该运行的失败候选');
+    const children = this.store.children(task.id);
+    const node = !task.plan_version_id || task.checkpoint === 'understand' ? 'understand' : !task.workspace_path ? 'prepare_workspace'
+      : task.delivery_version < 2 && children.length ? (aggregateChildren(children.map(child => ({ state: child.state, waitReason: child.wait_reason }))).settled ? 'integrate' : 'await_children')
+      : 'execute';
+    const run = this.store.insertRun({ taskId: task.id, parentRunId: previous.id, trigger: 'retry' });
+    const epoch = this.store.bumpEpoch(task.id);
+    const resumed = transitionTask(task.state, task.wait_reason, node === 'understand' ? 'retry_understand' : 'retry', task.autonomy_policy);
+    const queued = transitionTask(resumed.state, resumed.waitReason, 'requeue', task.autonomy_policy);
+    for (const old of this.store.nodes(task.id).filter(n => n.status === 'active' || n.status === 'waiting')) {
+      this.store.patchNode(old.id, { status: 'pending', ended_at: null });
+    }
+    this.store.patchNode(this.store.nodeByType(task.id, node).id, { status: 'active', ended_at: null, started_at: new Date().toISOString() });
+    const budget = inheritBudget(budgetOf(task));
+    budget.humanRetries++;
+    const current = this.store.systemPatch(task.id, { state: queued.state, wait_reason: queued.waitReason, resume_node: node,
+      failure_json: null, stopping: 0, budget_json: JSON.stringify(budget) });
+    this.renewAuthorization(current, run.id, true);
+    if (task.parent_task_id) bindP1ChildRetry(this.store.database, task.id, previous.id, run.id, epoch);
+    if (children.length) rebindP1ChildParent(this.store.database, task.id, previous.id, run.id, epoch);
+    this.store.event({ taskId: task.id, runId: run.id, type: 'run.opened', payload: {
+      runId: run.id, parentRunId: previous.id, trigger: 'retry', summary: '按本次授权重试' } });
+    this.store.event({ taskId: task.id, runId: run.id, type: 'p1.retry.bound', payload: { operationId, epoch, sourceRunId: previous.id } });
+    const prior = previous.trigger === 'retry' ? this.store.database.get<{ source_evidence_id: string | null }>(
+      "SELECT source_evidence_id FROM p1_task_actions WHERE kind='retry' AND task_id=? AND run_id=?", task.id, previous.id) : undefined;
+    return { runId: run.id, sourceEvidenceId: source?.id ?? prior?.source_evidence_id ?? null };
+  }
+
+  async wakeP1TaskAction(taskId: string, runId: string, epoch: number, operationId: string): Promise<void> {
+    const task = this.store.mustTask(taskId);
+    if (this.shuttingDown || this.drives.has(task.id) || task.stopping || task.lease_epoch !== epoch ||
+        !p1ActionReadyToResume(this.store.database, taskId, runId, operationId)) return;
+    this.assertP1StartEnvironment(this.store.mustProject(task.project_id));
+    this.assertEpoch(task.id, epoch);
+    if (task.queue_reason && task.state !== 'queued') this.store.systemPatch(task.id, { queue_reason: null });
+    if (task.state === 'queued' && task.resume_node !== 'understand' && task.workspace_path && task.home_path &&
+        this.store.mustRun(runId).trigger === 'retry') {
+      const sha = this.p1RetrySeedSha(task, runId);
+      const recovered = this.workspace.recover({ source: task.workspace_path, publicNumber: task.public_number,
+        sha, branch: task.branch, epoch, readOnly: task.task_kind === 'review' });
+      if (task.workspace_path !== recovered.cwd) this.store.systemPatch(task.id, { workspace_path: recovered.cwd, home_path: recovered.home });
+    }
+    await this.dispatch(task.id, epoch);
+  }
+
+  async retireP1TaskAction(taskId: string, runId: string, epoch: number, operationId: string): Promise<void> {
+    const db = this.store.database;
+    const stopped = db.tx(() => {
+      const task = this.store.mustTask(taskId);
+      if (this.drives.has(taskId) || task.lease_epoch !== epoch || !p1ActionReadyToResume(db, taskId, runId, operationId)) return;
+      this.store.patchRun(runId, { status: 'waiting' });
+      const waiting = this.store.systemPatch(taskId, { state: 'waiting', wait_reason: 'resource', stopping: 1 });
+      this.store.event({ taskId, runId, type: 'p1.action.revoked', payload: { operationId, epoch, summary: '原操作授权已变化，正在回收旧执行' } });
+      this.store.openHuman(taskId, 'resource', { title: '操作授权已变化，正在核对工作沙箱' });
+      return waiting;
+    });
+    if (stopped) await this.recoverP1Task(stopped);
   }
 
   async recoverSession(ref: string, body: { expectedVersion: number; runner?: 'local' | 'cloud' }, key: string | undefined) {
@@ -4400,16 +4732,23 @@ ${report.data.action}`
       if (task.lease_epoch !== binding.epoch || task.stopping || run.ended_at ||
         task.delivery_version !== command.deliveryVersion + 1 || this.store.openRun(task.id).id !== run.id) return;
       const woken = db.get("SELECT id FROM run_events WHERE task_id=? AND run_id=? AND type='p1.rework.woken'", task.id, run.id);
+      const waitingForLock = woken && task.state === 'waiting' && task.wait_reason === 'resource' && task.checkpoint === 'execute' &&
+        db.get("SELECT 1 FROM attempts WHERE run_id=? AND status='exited' AND end_reason='lock'", run.id) &&
+        !db.get("SELECT 1 FROM attempts WHERE run_id=? AND (status<>'exited' OR COALESCE(end_reason,'')<>'lock')", run.id);
       if (woken) {
-        if (this.drives.has(task.id) || task.state !== 'running' || task.checkpoint !== 'execute' ||
-          db.get('SELECT 1 FROM attempts WHERE run_id=? LIMIT 1', run.id)) return;
+        if (this.drives.has(task.id) || (!waitingForLock && (task.state !== 'running' || task.checkpoint !== 'execute' ||
+          db.get('SELECT 1 FROM attempts WHERE run_id=? LIMIT 1', run.id)))) return;
       } else if (task.state !== 'waiting' || task.wait_reason !== 'resource') return;
       requireReworkAuthority(db, new SqliteProjectAccess(db), command);
       this.assertEpoch(task.id, binding.epoch);
       this.assertCurrentTaskAuthorization(task);
-      if (!woken) {
+      if (task.task_kind !== 'review' && !this.store.acquireWriteLock(task.id, run.id)) return;
+      if (!woken || waitingForLock) {
         const next = transitionTask(task.state, task.wait_reason, 'resume', task.autonomy_policy);
         this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason });
+        if (waitingForLock) this.store.resolveHuman(task.id, 'resource');
+      }
+      if (!woken) {
         this.store.event({ taskId: task.id, runId: run.id, type: 'p1.rework.woken', payload: {
           operationId: command.operationId, decisionId: command.payload.decisionId, epoch: binding.epoch,
         } });
@@ -4860,8 +5199,10 @@ ${report.data.action}`
           const children = this.store.children(task.id);
           if (!children.length || !aggregateChildren(children.map((child) => ({ state: child.state, waitReason: child.wait_reason }))).settled) return;
           transitionTask(task.state, task.wait_reason, 'children_settled', task.autonomy_policy);
-          this.store.patchNode(node.id, { status: 'succeeded', ended_at: new Date().toISOString() });
-          this.store.patchNode(this.store.nodeByType(task.id, 'integrate').id, { status: 'active', started_at: new Date().toISOString(), ended_at: null });
+          this.store.atomic(() => {
+            this.store.patchNode(node.id, { status: 'succeeded', ended_at: new Date().toISOString() });
+            this.store.patchNode(this.store.nodeByType(task.id, 'integrate').id, { status: 'active', started_at: new Date().toISOString(), ended_at: null });
+          });
           continue;
         }
         if (node.type === 'integrate') {
@@ -4888,7 +5229,7 @@ ${report.data.action}`
       ...(task.autonomy_policy === 'v2_publish' ? { location: runner.kind, runnerId: runner.id } : {}) });
     this.store.systemPatch(task.id, { checkpoint: 'understand' });
     const project = this.projectSnapshot(task);
-    const place = this.workspace.readView({ repoPath: project.repo_path, publicNumber: task.public_number, baseSha: task.base_sha! });
+    const place = this.workspace.readView({ repoPath: this.childInputRepository(task, project), publicNumber: task.public_number, baseSha: task.base_sha! });
     const rememberEnabled = await this.canRemember(task);
     // v3：理解阶段只读访问沙箱；提供方不可用时在模型回合前失败关闭。
     const sandbox = await this.attemptSandbox(task);
@@ -5010,11 +5351,16 @@ ${report.data.action}`
             baseSha: task.base_sha!, knowledge: rootKnowledge.snapshot };
           for (const child of extras.children) {
             const body: InsertSessionBody = { goal: child.goal, employeeId: task.employee_id, projectId: task.project_id,
-              taskKind: task.task_kind, requestId: `child:${task.id}:${child.childKey}` };
+              taskKind: task.task_kind, ...(this.p1Active ? { workKind: 'code' as const } : {}), requestId: `child:${task.id}:${child.childKey}` };
             const inserted = this.insertPreparedSession(body, body, prepared, { assignment: { employeeId: task.employee_id, via: 'explicit' },
-              runnerPref: child.runnerPref, sourceKind: 'parent', sourceRef: { dependsOn: JSON.stringify(child.dependsOn) },
+              runnerPref: this.p1Active ? 'local' : child.runnerPref, sourceKind: 'parent', sourceRef: { dependsOn: JSON.stringify(child.dependsOn) },
+              ...(this.p1Active ? { p1Start: { traceId: task.trace_id } } : {}),
               parentTaskId: task.id, rootTaskId: task.root_task_id ?? task.id, childKey: child.childKey, childScope: child.allowedPaths,
               trial: Boolean(task.trial), budget: { maxWallMs: share, maxModelCostMilli: cost, maxRetries: budget.maxVerifyFails } });
+            if (this.p1Active) {
+              p1RunAuthority(this.store.database, task.id, run.id);
+              bindP1Child(this.store.database, task, run.id, inserted, this.store.openRun(inserted.id).id, child);
+            }
             childIds.push(inserted.id);
           }
           this.store.event({ taskId: task.id, runId: run.id, type: 'children.created', payload: { count: childIds.length, summary: '已创建并行子会话' } });
@@ -5033,8 +5379,11 @@ ${report.data.action}`
         }
       });
       if (childIds.length) {
-        await Promise.all(childIds.map((id) => this.dispatch(id, this.store.mustTask(id).lease_epoch)));
-        await this.dispatchQueued();
+        if (this.p1Active) await this.reconcileP1Children();
+        else {
+          await Promise.all(childIds.map((id) => this.dispatch(id, this.store.mustTask(id).lease_epoch)));
+          await this.dispatchQueued();
+        }
       }
       return;
     }
@@ -5056,14 +5405,17 @@ ${report.data.action}`
       this.store.openHuman(task.id, 'resource', { title: '项目写锁被占用', message: '同一项目同时只允许一个写任务' });
       return;
     }
-    const place = task.task_kind === 'review' ? this.workspace.readView({ repoPath: project.repo_path, publicNumber: task.public_number, baseSha: task.base_sha! }) : this.workspace.prepare({ repoPath: project.repo_path, publicNumber: task.public_number, branch: task.branch, baseSha: task.base_sha! });
-    this.store.finishAttempt(attempt.id, 'exited', 'prepared');
-    this.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });
-    this.store.patchNode(this.store.nodeByType(task.id, this.store.children(task.id).length ? 'await_children' : 'execute').id,
-      { status: 'active', started_at: new Date().toISOString(), ended_at: null });
-    this.store.systemPatch(task.id, { workspace_path: place.cwd, home_path: place.home, base_sha: place.baseSha });
-    this.checkpoint(this.store.mustTask(task.id), run.id, 'stage_done', 1);
-    this.store.event({ taskId: task.id, runId: run.id, type: 'timeline.step', payload: { summary: '已准备隔离工作区', stage: 'prepare', runId: run.id } });
+    const repoPath = this.childInputRepository(task, project);
+    const place = task.task_kind === 'review' ? this.workspace.readView({ repoPath, publicNumber: task.public_number, baseSha: task.base_sha! }) : this.workspace.prepare({ repoPath, publicNumber: task.public_number, branch: task.branch, baseSha: task.base_sha! });
+    this.store.atomic(() => {
+      this.store.finishAttempt(attempt.id, 'exited', 'prepared');
+      this.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });
+      this.store.patchNode(this.store.nodeByType(task.id, this.store.children(task.id).length ? 'await_children' : 'execute').id,
+        { status: 'active', started_at: new Date().toISOString(), ended_at: null });
+      this.store.systemPatch(task.id, { workspace_path: place.cwd, home_path: place.home, base_sha: place.baseSha });
+      this.checkpoint(this.store.mustTask(task.id), run.id, 'stage_done', 1);
+      this.store.event({ taskId: task.id, runId: run.id, type: 'timeline.step', payload: { summary: '已准备隔离工作区', stage: 'prepare', runId: run.id } });
+    });
   }
 
   private async runExecute(task: TaskRow, nodeId: string): Promise<boolean> {
@@ -5342,7 +5694,10 @@ ${report.data.action}`
       if (auto) {
         const next = transitionTask('verifying', null, 'verify_retry', fresh.autonomy_policy);
         this.store.patchNode(node.id, { status: 'pending', ended_at: null });
-        this.store.patchNode(this.store.nodeByType(fresh.id, this.store.children(fresh.id).length ? 'integrate' : 'execute').id,
+        // Enterprise rework edits the rejected aggregate in the root sandbox. Its old
+        // children describe the first delivery, not the newer candidate being repaired.
+        const treeDelivery = (!this.p1Active || deliveryVersion === 1) && this.store.children(fresh.id).length > 0;
+        this.store.patchNode(this.store.nodeByType(fresh.id, treeDelivery ? 'integrate' : 'execute').id,
           { status: 'active', started_at: new Date().toISOString(), ended_at: null });
         this.store.systemPatch(fresh.id, { state: next.state, wait_reason: next.waitReason, checkpoint: 'execute' });
         return;
@@ -5388,7 +5743,7 @@ ${report.data.action}`
         mr = await this.reconcilePublish(fresh, plan, evidence);
       }
     }
-    this.finishCodingDelivery(fresh, plan, evidence, run, node, mr, deliveryVersion);
+    this.store.atomic(() => this.finishCodingDelivery(fresh, plan, evidence, run, node, mr, deliveryVersion));
   }
 
   /** Shared delivery tail: frozen artifacts, nodes, Run, review hand-off. `publishedAlready` is used after an out-of-band publish confirmation. */
@@ -5708,16 +6063,17 @@ ${report.data.action}`
     };
   }
 
-  private publishRequest(task: TaskRow, plan: PlanRow, evidence: EvidenceRow): { request: PublishRequest; guard: () => void } {
+  private publishRequest(task: TaskRow, plan: PlanRow, evidence: EvidenceRow, authorize?: () => void): { request: PublishRequest; guard: () => void } {
     const guard = () => {
+      authorize?.();
       this.assertEpoch(task.id, task.lease_epoch);
       this.assertDelivery(task, plan.delivery as DeliveryKind);
       const current = this.store.mustTask(task.id);
+      if (this.p1Active) this.assertP1PublishActor(current);
       if (this.p1Active && this.publisher.mode !== 'fake') {
         if (this.sandboxBackendOf(current) !== 'sandbox') throw new RdError(ErrorCodes.unauthorized_action, '此交付未绑定独立工作沙箱');
         this.assertP1Repository(this.projectSnapshot(current));
         this.assertP1Repository(this.store.mustProject(current.project_id));
-        this.assertP1PublishActor(current);
       }
       if (!['verifying', 'review'].includes(current.state) || this.store.mustEmployee(current.employee_id).state !== 'ready') throw new RdError(ErrorCodes.unauthorized_action, '当前任务不可发布');
       if (this.store.latestEvidence(task.id)?.id !== evidence.id || (current.delivery_version || 1) !== evidence.delivery_version) throw new RdError(ErrorCodes.fenced, '交付已有新版本，旧证据不可发布');
@@ -5727,7 +6083,7 @@ ${report.data.action}`
     return { request: this.buildPublishRequest(task, plan, evidence, guard), guard };
   }
 
-  private async reconcilePublish(task: TaskRow, plan: PlanRow, evidence: EvidenceRow): Promise<PublishResult> {
+  private async reconcilePublish(task: TaskRow, plan: PlanRow, evidence: EvidenceRow, authorize?: () => void): Promise<PublishResult> {
     if (task.trial || task.read_only_reason) throw new RdError(ErrorCodes.unauthorized_action, '试运行或只读假设会话不能发布');
     this.assertDelivery(task, plan.delivery as DeliveryKind);
     if (plan.delivery !== 'push' && plan.delivery !== 'merge_request') {
@@ -5742,7 +6098,7 @@ ${report.data.action}`
       throw new RdError(ErrorCodes.unauthorized_action, '存在未执行或失败的检查，不能推送');
     }
     const fresh = this.store.mustTask(task.id);
-    const { request, guard } = this.publishRequest(task, plan, evidence);
+    const { request, guard } = this.publishRequest(task, plan, evidence, authorize);
     const pushKey = `push:${fresh.branch}:${evidence.commit_sha}`;
     const pushHash = requestHash({ key: pushKey, sha: evidence.commit_sha });
     const seenPush = this.store.getOp(pushKey);
@@ -5750,7 +6106,14 @@ ${report.data.action}`
       this.store.upsertOp({ taskId: fresh.id, kind: 'push', key: pushKey, requestHash: pushHash, state: 'pending', result: null });
     }
     const publish = async () => {
-      try { const result = await this.publisher.publish(request); guard(); return result; }
+      try {
+        const result = await this.publisher.publish(request);
+        try { guard(); } catch (error) {
+          if (this.p1Active) throw new RdError(ErrorCodes.conflict, '发布回执需要核对', { outcome: 'unknown', operation: 'verify_push' });
+          throw error;
+        }
+        return result;
+      }
       catch (error) {
         const unknown = error instanceof RdError && error.details?.outcome === 'unknown';
         this.store.upsertOp({ taskId: fresh.id, kind: 'push', key: pushKey, requestHash: pushHash, state: unknown ? 'unknown' : 'failed', result: { operation: error instanceof RdError ? error.details?.operation ?? 'publish' : 'publish' } });
@@ -5768,8 +6131,10 @@ ${report.data.action}`
     if (existing?.state === 'done' && existing.result_json && (JSON.parse(existing.result_json) as PublishResult).sha === evidence.commit_sha) return JSON.parse(existing.result_json) as PublishResult;
     this.store.upsertOp({ taskId: fresh.id, kind: 'create_mr', key: mrKey, requestHash: requestHash({ branch: fresh.branch }), state: 'pending', result: null });
     const result = await publish();
-    this.store.upsertOp({ taskId: fresh.id, kind: 'push', key: pushKey, requestHash: pushHash, state: 'done', result: { pushed: true, sha: evidence.commit_sha } });
-    this.store.upsertOp({ taskId: fresh.id, kind: 'create_mr', key: mrKey, requestHash: requestHash({ branch: fresh.branch }), state: 'done', result });
+    this.store.atomic(() => {
+      this.store.upsertOp({ taskId: fresh.id, kind: 'push', key: pushKey, requestHash: pushHash, state: 'done', result: { pushed: true, sha: evidence.commit_sha } });
+      this.store.upsertOp({ taskId: fresh.id, kind: 'create_mr', key: mrKey, requestHash: requestHash({ branch: fresh.branch }), state: 'done', result });
+    });
     return result;
   }
 
@@ -5787,16 +6152,58 @@ ${report.data.action}`
     });
   }
 
+  async reconcileP1PublishSession(ref: string, body: ReconcilePublishBody, key: string | undefined, authorize: () => void) {
+    authorize();
+    const task = this.store.mustTaskByRef(ref);
+    if (!key) throw new RdError(ErrorCodes.validation, '缺少 Idempotency-Key');
+    const opKey = 'manual:' + task.id + ':' + key;
+    const digest = requestHash({ taskId: task.id, ...body });
+    const db = this.store.database;
+    const prior = db.get<{ request_hash: string; result_json: string }>(
+      "SELECT request_hash,result_json FROM external_ops WHERE idempotency_key=? AND kind='p1_publish_reconcile' AND task_id=?", opKey, task.id);
+    if (prior && prior.request_hash !== digest) throw new RdError(ErrorCodes.idempotency_conflict, '核对请求已变化');
+    type Intent = { runId: string; epoch: number; evidenceId: string; outcome?: PublishReconcileOutcome };
+    let intent: Intent;
+    if (prior) {
+      intent = JSON.parse(prior.result_json) as Intent;
+      if (intent.outcome) return { status: 200, body: { outcome: intent.outcome } };
+    } else {
+      this.assertVersion(task, body.expectedVersion);
+      const run = this.boundP1Run(task);
+      const evidence = this.store.latestEvidence(task.id);
+      if (!run || !evidence || task.state !== 'waiting' || task.wait_reason !== 'publish') throw new RdError(ErrorCodes.conflict, '当前没有待核对的发布');
+      intent = { runId: run.id, epoch: task.lease_epoch, evidenceId: evidence.id };
+      this.store.upsertOp({ taskId: task.id, kind: 'p1_publish_reconcile', key: opKey, requestHash: digest, state: 'pending', result: intent });
+    }
+    const run = this.store.mustRun(intent.runId);
+    let outcome: PublishReconcileOutcome;
+    if (db.get("SELECT 1 FROM artifacts WHERE task_id=? AND evidence_id=? AND kind='coding_delivery'", task.id, intent.evidenceId) &&
+      db.get("SELECT 1 FROM run_events WHERE run_id=? AND type IN ('request.opened','session.handed_to_parent') AND json_extract(payload_json,'$.evidenceId')=?", run.id, intent.evidenceId)) {
+      outcome = 'published';
+    } else if (run.end_reason === 'publish_conflict') {
+      outcome = 'conflict';
+    } else {
+      if (this.boundP1Run(task)?.id !== run.id || task.lease_epoch !== intent.epoch || this.store.latestEvidence(task.id)?.id !== intent.evidenceId) {
+        throw new RdError(ErrorCodes.fenced, '核对的交付版本已变化');
+      }
+      outcome = await this.reconcileUnknownPublish(task, 'manual', new Date(), authorize);
+    }
+    authorize();
+    this.store.updateOp(opKey, 'done', { ...intent, outcome });
+    return { status: 200, body: { outcome } };
+  }
+
   /** 自动核对：对到期的 waiting/publish 会话做只读核对（Scheduler 在 reconcileExecutions 之后调用）。 */
-  async reconcilePublishes(now: Date): Promise<void> {
+  async reconcilePublishes(now: Date, p1Only = false): Promise<void> {
     const failures: unknown[] = [];
     for (const task of this.store.tasksIn(['waiting'])) {
       if (task.autonomy_policy !== 'v2_publish' || task.wait_reason !== 'publish') continue;
-      const view = this.publishReconcileView(task);
-      if (!view || view.autoExhausted || view.attempts >= PUBLISH_RECONCILE_MAX_ATTEMPTS) continue;
-      if (view.nextAt && Date.parse(view.nextAt) > now.getTime()) continue;
-      if (this.publishReconciles.has(task.id)) continue;
       try {
+        if (p1Only && !this.boundP1Run(task)) continue;
+        const view = this.publishReconcileView(task);
+        if (!view || view.autoExhausted || view.attempts >= PUBLISH_RECONCILE_MAX_ATTEMPTS) continue;
+        if (view.nextAt && Date.parse(view.nextAt) > now.getTime()) continue;
+        if (this.publishReconciles.has(task.id)) continue;
         if (task.work_kind === 'review') await this.reconcileReviewComments(task, 'auto', now);
         else await this.reconcileUnknownPublish(task, 'auto', now);
       } catch (error) { failures.push(error); }
@@ -5878,15 +6285,15 @@ ${report.data.action}`
   }
 
   /** 同一会话同时只允许一个核对；手动与自动入口共用。 */
-  private async reconcileUnknownPublish(task: TaskRow, reason: 'auto' | 'manual', now = new Date()): Promise<PublishReconcileOutcome> {
+  private async reconcileUnknownPublish(task: TaskRow, reason: 'auto' | 'manual', now = new Date(), authorize?: () => void): Promise<PublishReconcileOutcome> {
     const running = this.publishReconciles.get(task.id);
-    if (running) await running.catch(() => undefined);
-    const work = this.runPublishReconcile(task, reason, now);
+    if (running) { const outcome = await running; authorize?.(); return outcome; }
+    const work = this.runPublishReconcile(task, reason, now, authorize);
     this.publishReconciles.set(task.id, work);
     try { return await work; } finally { if (this.publishReconciles.get(task.id) === work) this.publishReconciles.delete(task.id); }
   }
 
-  private async runPublishReconcile(task: TaskRow, reason: 'auto' | 'manual', now: Date): Promise<PublishReconcileOutcome> {
+  private async runPublishReconcile(task: TaskRow, reason: 'auto' | 'manual', now: Date, authorize?: () => void): Promise<PublishReconcileOutcome> {
     const fresh = this.store.mustTask(task.id);
     // 前置校验：任一不满足都抛 conflict，且不改状态。
     if (fresh.autonomy_policy !== 'v2_publish' || fresh.state !== 'waiting' || fresh.wait_reason !== 'publish') {
@@ -5900,21 +6307,44 @@ ${report.data.action}`
     const op = this.store.getOp(pushKey);
     if (!op || !['unknown', 'pending'].includes(op.state)) throw new RdError(ErrorCodes.conflict, '没有待核对的推送记录');
     this.assertPlanAuthorization(fresh, plan, evidence);
+    const check = () => {
+      authorize?.();
+      if (this.p1Active) {
+        const run = this.boundP1Run(fresh);
+        if (!run) throw new RdError(ErrorCodes.fenced, '当前运行缺少企业授权记录');
+        p1RunAuthority(this.store.database, fresh.id, run.id);
+        this.assertP1Repository(this.projectSnapshot(fresh));
+        this.assertP1Repository(this.store.mustProject(fresh.project_id));
+        const current = this.store.mustTask(fresh.id);
+        if (current.lease_epoch !== fresh.lease_epoch || this.store.latestEvidence(fresh.id)?.id !== evidence.id ||
+          current.state !== fresh.state || current.wait_reason !== fresh.wait_reason) throw new RdError(ErrorCodes.fenced, '发布上下文已变化');
+        this.assertPlanAuthorization(fresh, plan, evidence);
+      }
+    };
+    check();
     const record = publishReconcileRecord(op.result_json);
     // 只读请求：不调用可写 guard；读取失败按退避重试，绝不因此写远端。
     const request = this.buildPublishRequest(fresh, plan, evidence);
     const checkedAt = now;
     let observed: PublishObservation;
     try { observed = await this.publisher.inspect(request); }
-    catch { return this.recordPublishReconcileAttempt(fresh, pushKey, op.state, record, checkedAt, reason); }
+    catch { check(); return this.recordPublishReconcileAttempt(fresh, pushKey, op.state, record, checkedAt, reason); }
+    check();
+    if (request.previousReview && (observed.mr?.iid !== request.previousReview.iid || observed.mr.url !== request.previousReview.url ||
+      (observed.branchSha !== request.previousReview.sha && observed.branchSha !== evidence.commit_sha))) {
+      return this.failPublishConflict(fresh, pushKey, record, observed, checkedAt);
+    }
     const priorShas = this.store.externalOps(fresh.id, 'push').filter((item) => item.state === 'done')
       .map((item) => /^push:.*:([0-9a-f]{40,64})$/.exec(item.idempotency_key)?.[1])
       .filter((sha): sha is string => Boolean(sha));
     const verdict = classifyPublish({ delivery: plan.delivery as 'push' | 'merge_request', expectedSha: evidence.commit_sha,
       expectedDescription: request.description, priorShas, observed });
+    if (this.p1Active && verdict === 'published' && plan.delivery === 'merge_request' && !observed.mr?.url) {
+      return this.recordPublishReconcileAttempt(fresh, pushKey, op.state, record, checkedAt, reason);
+    }
     if (verdict === 'published') return this.confirmPublish(fresh, plan, evidence, pushKey, record, observed);
     if (verdict === 'conflict') return this.failPublishConflict(fresh, pushKey, record, observed, checkedAt);
-    return this.retryPublish(fresh, plan, evidence, pushKey, op.state, record, checkedAt, reason);
+    return this.retryPublish(fresh, plan, evidence, pushKey, op.state, record, checkedAt, reason, authorize);
   }
 
   /** published：记录已确认的远端结果，走交付收尾（不再跑 verify），进入待审。 */
@@ -5937,8 +6367,8 @@ ${report.data.action}`
       try { priorMr = JSON.parse(priorMrOp.result_json) as Partial<PublishResult>; } catch { priorMr = null; }
     }
     const iid = plan.delivery === 'merge_request' ? observed.mr?.iid ?? null : null;
-    const url = plan.delivery === 'merge_request' && priorMr && priorMr.iid === iid && typeof priorMr.url === 'string' ? priorMr.url : null;
-    const mr: PublishResult = { simulated: this.publisher.mode === 'fake', pushed: true, iid, url, sha: evidence.commit_sha };
+    const url = observed.mr?.url ?? (priorMr && priorMr.iid === iid && typeof priorMr.url === 'string' ? priorMr.url : null);
+    const mr: PublishResult = { simulated: this.publisher.mode === 'fake', pushed: true, iid, url: iid ? url : null, sha: evidence.commit_sha };
     this.store.updateOp(pushKey, 'done', plan.delivery === 'push' ? mr : { pushed: true, sha: evidence.commit_sha });
     if (plan.delivery === 'merge_request') {
       // 结果写入观察到的 MR 信息；观察不到的 URL 保留原值（可能为 null），不猜测。
@@ -5986,7 +6416,7 @@ ${report.data.action}`
 
   /** absent/partial：紧急停用或员工未就绪时只读核对并顺延；否则用同一份证据补发（不重跑验证、不递增 epoch）。 */
   private async retryPublish(fresh: TaskRow, plan: PlanRow, evidence: EvidenceRow, pushKey: string, opState: string,
-    record: PublishReconcileRecord, checkedAt: Date, reason: 'auto' | 'manual'): Promise<PublishReconcileOutcome> {
+    record: PublishReconcileRecord, checkedAt: Date, reason: 'auto' | 'manual', authorize?: () => void): Promise<PublishReconcileOutcome> {
     if (this.killSwitch() || this.store.mustEmployee(fresh.employee_id).state !== 'ready') {
       return this.recordPublishReconcileAttempt(fresh, pushKey, opState, record, checkedAt, reason);
     }
@@ -5997,18 +6427,19 @@ ${report.data.action}`
     let mr: PublishResult;
     try {
       // 直接复用 reconcilePublish：同一证据、同一份授权与推送闸门，不调用 verifyCandidate，不递增 epoch。
-      mr = await this.reconcilePublish(this.store.mustTask(fresh.id), plan, evidence);
+      mr = await this.reconcilePublish(this.store.mustTask(fresh.id), plan, evidence, authorize);
     } catch (error) {
       if (error instanceof RdError && error.details?.outcome === 'unknown') {
         this.enterPublishWait(fresh.id, typeof error.details.operation === 'string' ? error.details.operation : 'publish');
+        if (this.p1Active) return this.recordPublishReconcileAttempt(fresh, pushKey, 'unknown', record, checkedAt, reason);
         return 'still_unknown';
       }
       this.failPublishRetry(fresh.id, error);
       throw error;
     }
     const current = this.store.mustTask(fresh.id);
-    this.finishCodingDelivery(current, plan, evidence, this.store.openRun(current.id),
-      this.store.nodeByType(current.id, 'verify'), mr, evidence.delivery_version);
+    this.store.atomic(() => this.finishCodingDelivery(current, plan, evidence, this.store.openRun(current.id),
+      this.store.nodeByType(current.id, 'verify'), mr, evidence.delivery_version));
     return 'retried';
   }
 
@@ -6199,9 +6630,11 @@ ${report.data.action}`
       this.store.event({ taskId: parent.id, runId: this.store.listRuns(parent.id).at(-1)?.id ?? null,
         type: 'children.updated', payload: { childId: task.id, state: task.state, needsAttention: aggregate.needsAttention,
           summary: aggregate.needsAttention ? `需要你处理（子会话 ${task.public_number}）` : '子会话状态已更新' } });
-      if (this.background) void this.dispatchQueued();
+      if (this.background) void (this.p1Active ? this.reconcileP1Children() : this.dispatchQueued());
       if (aggregate.settled && parent.state === 'running' && !parent.stopping && !this.drives.has(parent.id)) {
-        void this.dispatch(parent.id, parent.lease_epoch);
+        if (!this.p1Active || this.store.listRuns(task.id).some(run => p1ChildBinding(this.store.database, task.id, run.id))) {
+          void this.dispatch(parent.id, parent.lease_epoch);
+        }
       }
     }
     if (task.state === 'failed') this.store.automation.enqueue(task, 'session.failed', String(task.version), '会话执行失败');
@@ -6233,6 +6666,9 @@ ${report.data.action}`
   private integrateChildren(task: TaskRow, nodeId: string): void {
     if (!task.workspace_path || !task.home_path || !task.base_sha) throw new RdError(ErrorCodes.conflict, '父会话工作区缺失');
     const children = this.store.children(task.id);
+    if (this.p1Active && children.some(child => child.state !== 'done')) {
+      throw new RdError(ErrorCodes.conflict, '子任务尚未全部交付，无法发布父任务');
+    }
     if (!children.length || !aggregateChildren(children.map((child) => ({ state: child.state, waitReason: child.wait_reason }))).settled) {
       throw new RdError(ErrorCodes.conflict, '子会话尚未全部完成或放弃');
     }
@@ -6250,7 +6686,13 @@ ${report.data.action}`
     }
     for (const child of ordered) {
       const evidence = this.store.latestEvidence(child.id);
-      if (!child.workspace_path || !evidence?.passed || evidence.base_sha !== task.base_sha) throw new RdError(ErrorCodes.conflict, '子会话缺少可信验证结果');
+      if (!child.workspace_path || !evidence?.passed) throw new RdError(ErrorCodes.conflict, '子会话缺少可信验证结果');
+      if (this.p1Active) {
+        const proof = p1IntegrationProof(this.store.database, child, this.store.openRun(task.id).id);
+        if (!proof || proof.sha !== evidence.commit_sha || proof.repo !== child.workspace_path || evidence.base_sha !== child.base_sha) {
+          throw new RdError(ErrorCodes.conflict, '子会话缺少独立验证回执');
+        }
+      } else if (evidence.base_sha !== task.base_sha) throw new RdError(ErrorCodes.conflict, '子会话缺少可信验证结果');
       this.integrationHook?.({ parentWorkspace: task.workspace_path, home: task.home_path, childKey: child.child_key ?? '' });
       gitOk(task.workspace_path, ['fetch', '--no-tags', '--', child.workspace_path, evidence.commit_sha], task.home_path);
       if (gitOk(task.workspace_path, ['rev-parse', 'FETCH_HEAD^{commit}'], task.home_path) !== evidence.commit_sha) throw new Error('integration.sha_mismatch');
@@ -6263,15 +6705,18 @@ ${report.data.action}`
       }
     }
     const sha = gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path);
-    this.store.putArtifact({ taskId: task.id, deliveryVersion: task.delivery_version || 1, kind: 'candidate', path: '',
-      sha256: '', baseSha: task.base_sha, data: { claimedSha: sha } });
-    const abandoned = children.filter((child) => child.state === 'cancelled').map((child) => child.child_key);
-    this.store.event({ taskId: task.id, runId: this.store.openRun(task.id).id, type: 'children.integrated',
-      payload: { sha, abandoned, summary: abandoned.length ? '已集成完成的子会话，部分子任务已放弃' : '已集成子会话候选' } });
-    this.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });
-    this.store.patchNode(this.store.nodeByType(task.id, 'verify').id, { status: 'active', started_at: new Date().toISOString(), ended_at: null });
-    const next = transitionTask(task.state, task.wait_reason, 'start_verify', task.autonomy_policy);
-    this.store.systemPatch(task.id, { state: next.state, wait_reason: next.waitReason, checkpoint: 'verify' });
+    const baseSha = task.base_sha;
+    this.store.atomic(() => {
+      this.store.putArtifact({ taskId: task.id, deliveryVersion: task.delivery_version || 1, kind: 'candidate', path: '',
+        sha256: '', baseSha, data: { claimedSha: sha } });
+      const abandoned = children.filter((child) => child.state === 'cancelled').map((child) => child.child_key);
+      this.store.event({ taskId: task.id, runId: this.store.openRun(task.id).id, type: 'children.integrated',
+        payload: { sha, abandoned, summary: abandoned.length ? '已集成完成的子会话，部分子任务已放弃' : '已集成子会话候选' } });
+      this.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });
+      this.store.patchNode(this.store.nodeByType(task.id, 'verify').id, { status: 'active', started_at: new Date().toISOString(), ended_at: null });
+      const next = transitionTask(task.state, task.wait_reason, 'start_verify', task.autonomy_policy);
+      this.store.systemPatch(task.id, { state: next.state, wait_reason: next.waitReason, checkpoint: 'verify' });
+    });
   }
 
   private currentPlan(task: TaskRow): PlanRow {
@@ -6319,6 +6764,13 @@ ${report.data.action}`
 
   private assertEpoch(taskId: string, epoch: number): void {
     const task = this.store.mustTask(taskId);
+    if (this.p1Active && task.parent_task_id) {
+      const parent = this.store.mustTask(task.parent_task_id);
+      if (parent.stopping || !['understanding', 'running', 'verifying'].includes(parent.state)) {
+        throw new RdError(ErrorCodes.fenced, '父任务已暂停或结束');
+      }
+      p1RunAuthority(this.store.database, task.id, this.store.openRun(task.id).id);
+    }
     this.assertCurrentTaskAuthorization(task);
     if (task.lease_epoch !== epoch || this.killSwitch() || this.store.mustEmployee(task.employee_id).state !== 'ready' || this.controllers.get(taskId)?.signal.aborted) throw new RdError(ErrorCodes.fenced, '租约已失效', { epoch: task.lease_epoch });
   }

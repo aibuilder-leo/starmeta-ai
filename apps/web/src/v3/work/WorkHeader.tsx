@@ -38,6 +38,7 @@ function WorkKindSelect({ task, refresh, notify }: { task: V3Session['task'] } &
 
 export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify }: WorkHeaderProps) {
   const task = session.task;
+  const parent = session.session.parent;
   // 评审绑定 MR 头提交，不能与其他类型互相改正（服务端同样拒绝）；只在开发与分析之间改正。
   const canCorrectKind = Boolean(!session.plan && task.workKind !== 'review' && ['understanding', 'queued', 'waiting'].includes(task.state));
 
@@ -50,7 +51,9 @@ export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify }: W
   return (
     <header className="v3-work-head">
       <div className="v3-grow">
-        <div className="v3-breadcrumb"><a href={v3Link('/w')}>工作项</a> / <span className="v3-mono">{task.publicNumber}</span></div>
+        <div className="v3-breadcrumb"><a href={v3Link('/w')}>工作项</a> /
+          {parent && <> <a href={v3Link(`/w/${encodeURIComponent(parent.id)}`)}>父任务 {parent.publicNumber}</a> /</>}
+          {' '}<span className="v3-mono">{task.publicNumber}</span></div>
         <h1 className="v3-work-title">{task.title}</h1>
         <div className="v3-work-meta">
           <Avatar name={task.employeeName ?? '员工'} id={task.employeeId} />
