@@ -5,6 +5,36 @@ import { installRoutes, sessionView } from './fixtures/v3';
 const loginRoute = '**/rd-api/api/projects/prj_demo/systems/sys_1/login';
 const exampleAddress = 'https://workstation.example.invalid/login/test-only';
 
+test.describe('工作项时间', () => {
+  test.use({ timezoneId: 'Asia/Shanghai' });
+
+  test('时间每分钟更新，较早的记录按本地日期显示', async ({ page }) => {
+    const now = '2026-01-14T16:15:00.000Z';
+    await page.clock.install({ time: new Date(now) });
+    await installRoutes(page);
+    const dates = [now, '2026-01-13T16:15:00.000Z', '2026-01-07T16:15:30.000Z',
+      '2026-01-05T16:15:00.000Z', '2025-12-30T16:15:00.000Z'];
+    await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({
+      p1Features: { readOnlyPreview: true },
+      timeline: dates.map((at, eventId) => ({ eventId, at, type: 'human.message', summary: '进度记录' })),
+    }) }));
+    // 保持工作台数据静止，只有共享时钟能触发相对时间更新。
+    await page.route('**/rd-api/api/sessions/stream', (route) => route.fulfill({ status: 204 }));
+    await page.route('**/rd-api/api/overview', (route) => route.abort());
+    await page.goto('/#/v3/w/tsk_1');
+    const times = page.getByTestId('timeline').locator('time');
+    await expect(times).toHaveText(['刚刚', '1 天前', '6 天前', '1 月 6 日', '2025 年 12 月 31 日']);
+    const localTitle = new Intl.DateTimeFormat('zh-CN', {
+      dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai',
+    }).format(new Date(now));
+    await expect(times.first()).toHaveAttribute('title', localTitle);
+    await expect(times.first()).toHaveAttribute('datetime', now);
+    await page.clock.fastForward(60_000);
+    await expect(times.first()).toHaveText('1 分钟前');
+    await expect(times.nth(2)).toHaveText('1 月 8 日');
+  });
+});
+
 test('A5 v3 notification routes keep only an unambiguous positive delivery version', () => {
   expect(parseV3Route('#/v3/w/W%2D214?delivery=2&source=wps')).toEqual({ name: 'work-item', id: 'W-214', requestedDeliveryVersion: 2 });
   for (const query of ['', '?delivery=0', '?delivery=2&delivery=3', '?delivery=1e2', '?delivery=9007199254740992']) {
