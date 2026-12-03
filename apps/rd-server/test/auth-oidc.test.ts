@@ -18,7 +18,7 @@ async function startIssuer() {
   const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const foreignKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
   const keys = [{ ...signing.publicKey.export({ format: 'jwk' }), use: 'sig', alg: 'RS256', kid: 'issuer-key' }];
-  const pending = new Map<string, { nonce: string; challenge: string; claims: Record<string, unknown>; foreign: boolean }>();
+  const pending = new Map<string, { nonce: string; challenge: string; redirectUri: string; claims: Record<string, unknown>; foreign: boolean }>();
   let seq = 0;
   let issuer = '';
   let exchanges = 0;
@@ -45,7 +45,7 @@ async function startIssuer() {
     pending.delete(code);
     const basic = /^Basic (\S+)$/i.exec(request.headers.authorization ?? '')?.[1] ?? '';
     const credentials = Buffer.from(basic, 'base64').toString('utf8').split(':').map((part) => decodeURIComponent(part.replaceAll('+', ' ')));
-    if (!attempt || credentials.length !== 2 || credentials[0] !== clientId || credentials[1] !== clientSecret || form.get('redirect_uri') !== redirectUri ||
+    if (!attempt || credentials.length !== 2 || credentials[0] !== clientId || credentials[1] !== clientSecret || form.get('redirect_uri') !== attempt.redirectUri ||
       form.get('grant_type') !== 'authorization_code' || form.get('code_verifier') === null ||
       createHash('sha256').update(form.get('code_verifier')!).digest('base64url') !== attempt.challenge) {
       json(400, { error: 'invalid_grant' });
@@ -68,17 +68,17 @@ async function startIssuer() {
     config,
     oidc: createOidcClient(config),
     exchanges: () => exchanges,
-    callback(location: string, claims: Record<string, unknown> = {}, foreign = false) {
+    callback(location: string, claims: Record<string, unknown> = {}, foreign = false, expectedRedirectUri = redirectUri) {
       const parameters = new URL(location).searchParams;
       expect(parameters.get('code_challenge_method')).toBe('S256');
-      expect(parameters.get('redirect_uri')).toBe(redirectUri);
+      expect(parameters.get('redirect_uri')).toBe(expectedRedirectUri);
       expect(parameters.get('response_type')).toBe('code');
       const state = parameters.get('state')!;
       const nonce = parameters.get('nonce')!;
       const challenge = parameters.get('code_challenge')!;
       const code = 'synthetic-code-' + (++seq);
-      pending.set(code, { nonce, challenge, claims, foreign });
-      const url = new URL(redirectUri);
+      pending.set(code, { nonce, challenge, redirectUri: expectedRedirectUri, claims, foreign });
+      const url = new URL(expectedRedirectUri);
       url.search = new URLSearchParams({ state, code }).toString();
       return url;
     },
@@ -143,6 +143,37 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
       expect(auth.authenticate(sessionToken)).toBeUndefined();
       expect(auth.sessionActive(session)).toBe(false);
       expect(db.get('SELECT COUNT(*) AS count FROM auth_users')).toEqual({ count: 1 });
+    } finally { db.raw.close(); }
+  });
+
+  it('completes a signed HTTP preview callback and isolates its credentials from HTTPS sessions', async () => {
+    const db = database();
+    try {
+      const httpRedirect = new URL(redirectUri);
+      httpRedirect.protocol = 'http:';
+      const httpOidcConfig = { ...issuer.config, redirectUri: httpRedirect.href };
+      expect(() => createOidcClient(httpOidcConfig)).toThrow('auth_oidc_url_invalid');
+      const auth = setup(db, { publicOrigin: httpRedirect.origin, allowHttpPreview: true,
+        oidc: createOidcClient({ ...httpOidcConfig, allowHttpRedirect: true }) });
+      const secure = setup(db);
+      const login = await auth.login({});
+      expect(login.cookies[0]).toMatch(/^rd-preview-login-tx=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/);
+      const transactionToken = cookieName(login, auth.cookies.login);
+      const url = issuer.callback(login.location, {}, false, httpRedirect.href);
+      const secureUrl = new URL(url);
+      secureUrl.protocol = 'https:';
+      await expect(secure.callback({ url: secureUrl, transactionToken })).rejects.toMatchObject({ code: 'auth_required' });
+      const result = await auth.callback({ url, transactionToken });
+      const token = cookieName(result, auth.cookies.session);
+      const session = auth.authenticate(token)!;
+      expect(session.displayName).toBe('测试用户');
+      expect(secure.authenticate(token)).toBeUndefined();
+      expect(result.cookies).toEqual([
+        'rd-preview-login-tx=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0',
+        expect.stringMatching(/^rd-preview-session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/),
+      ]);
+      expect(auth.logout(session)).toBe('rd-preview-session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+      expect(auth.authenticate(token)).toBeUndefined();
     } finally { db.raw.close(); }
   });
 

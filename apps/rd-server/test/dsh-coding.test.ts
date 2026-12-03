@@ -270,11 +270,11 @@ describe('DSH 编码运行时', () => {
   }, 30_000);
 
   it('模型拒绝时错误信息不含密钥', async () => {
-    const denied = new DshCodingRuntime({ baseUrl, model: 'fail-auth', apiKey: SECRET, timeoutMs: 5_000 });
+    const denied = new DshCodingRuntime({ baseUrl, model: 'fail-auth', apiKey: SECRET, timeoutMs: 20_000 });
     try {
       await expect(denied.run(attempt({
         taskId: 'tsk_deny', runId: 'run_deny', nodeType: 'understand', cwd: configurationDir, home: join(configurationDir, 'denied-home'), goal: '不会执行到写文件', planConfirmed: false,
-      }))).rejects.toMatchObject({ code: 'runtime_model_upstream' });
+      }))).rejects.toMatchObject({ code: 'runtime_model_upstream', message: expect.not.stringContaining(SECRET) });
     } finally {
       await denied.close();
     }

@@ -12,6 +12,9 @@ function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'rd-artifacts-'));
   const home = join(dir, 'home'); mkdirSync(home);
   const repo = ensureSeedRepo(join(dir, 'repo'));
+  // The fixture deletes this repository as soon as the assertions finish.
+  gitOk(repo.path, ['config', '--local', 'maintenance.auto', 'false'], home);
+  gitOk(repo.path, ['config', '--local', 'gc.auto', '0'], home);
   const commit = () => { gitOk(repo.path, ['add', '.'], home); gitOk(repo.path, ['commit', '-m', 'candidate'], home); return gitOk(repo.path, ['rev-parse', 'HEAD'], home); };
   return { dir, home, repo, commit, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }

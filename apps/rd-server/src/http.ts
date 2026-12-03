@@ -159,7 +159,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     }
   });
   app.setErrorHandler((error, _req, reply) => {
-    if (p1 && sendP1Error(error, reply)) return;
+    if (options.p1 && sendP1Error(error, reply, options.p1.auth)) return;
     if (p1 && error instanceof z.ZodError) return reply.code(400).send({ error: { code: 'validation', message: '请求格式无效' } });
     if (p1 && error instanceof RdError && (error.code === ErrorCodes.forbidden || error.code === ErrorCodes.auth_required)) {
       return reply.code(error.code === ErrorCodes.auth_required ? 401 : 403).send({ error: { code: error.code, message: error.message } });
