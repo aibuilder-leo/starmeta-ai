@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ProjectRole } from '@starmeta-ai/contracts/rd';
 import { rd, RdApiError } from '../../studio/api';
+import { roleLabels } from '../copy';
 import { Button, Chip, Dialog, ListShell, Section } from '../ui';
 
 export interface MemberProject { id: string; name: string }
@@ -15,7 +16,6 @@ type Draft =
   | { kind: 'edit'; userId: string; displayName: string; role: ProjectRole }
   | { kind: 'remove'; userId: string; displayName: string; transferToUserId: string };
 
-const roleLabels: Record<ProjectRole, string> = { owner: '负责人', approver: '审批人', member: '成员', viewer: '只读' };
 const readFailure = (error: unknown): ReadState => {
   if (error instanceof RdApiError) {
     if (error.status === 401) return { status: 'signed_out', message: '请登录后查看项目成员。' };
@@ -25,22 +25,11 @@ const readFailure = (error: unknown): ReadState => {
   return { status: 'failed', message: '暂时无法读取项目成员。' };
 };
 
-export function ProjectMembersPanel({ projects, currentUserId, notify }: {
-  projects: readonly MemberProject[]; currentUserId: string; notify: (message: string) => void;
+export function ProjectMembersPanel({ project, currentUserId, notify }: {
+  project: MemberProject; currentUserId: string; notify: (message: string) => void;
 }) {
-  const selector = useId();
-  const [selectedId, setSelectedId] = useState('');
-  const selected = projects.find(({ id }) => id === selectedId) ?? projects[0];
-  if (!selected) return <Section title="项目成员"><p className="v3-muted">没有可查看的项目。</p></Section>;
-  return <Section title="项目成员" actions={projects.length > 1 ? (
-    <div className="v3-work-actions">
-      <label htmlFor={selector}>项目</label>
-      <select className="v3-select" id={selector} value={selected.id} onChange={(event) => setSelectedId(event.target.value)}>
-        {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-      </select>
-    </div>
-  ) : <span className="v3-muted">{selected.name}</span>}>
-    <ProjectRoster key={currentUserId + '/' + selected.id} project={selected} currentUserId={currentUserId} notify={notify} />
+  return <Section title="项目成员">
+    <ProjectRoster key={currentUserId + '/' + project.id} project={project} currentUserId={currentUserId} notify={notify} />
   </Section>;
 }
 
@@ -141,12 +130,12 @@ function ProjectRoster({ project, currentUserId, notify }: {
     {(read.status === 'denied' || read.status === 'missing' || read.status === 'signed_out') && <p role="status" className="v3-muted">{read.message}</p>}
     {roster && <>
       <div className="v3-row">
-        <p className="v3-grow" style={{ overflowWrap: 'anywhere' }}>我的用户 ID <span className="v3-mono">{currentUserId}</span></p>
+        <p className="v3-grow v3-wrap">我的用户 ID <span className="v3-mono">{currentUserId}</span></p>
         <Button kind="primary" onClick={() => open({ kind: 'add', userId: '', role: 'member' })}>添加成员</Button>
       </div>
       {members.length === 0 ? <p className="v3-muted">项目还没有成员记录。</p> : <ul className="v3-rows" aria-label="项目成员列表">
         {members.map((member) => <li key={member.userId} className="v3-row">
-          <div className="v3-grow" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+          <div className="v3-grow v3-wrap">
             <div>{member.displayName}{member.userId === currentUserId && '（我）'}</div>
             <div className="v3-mono v3-tiny">{member.userId}</div>
           </div>
@@ -165,7 +154,7 @@ function ProjectRoster({ project, currentUserId, notify }: {
         {draft.kind === 'add' ? <label>用户 ID
           <input value={draft.userId} required maxLength={160} autoComplete="off" spellCheck={false} disabled={pending}
             onChange={(event) => setDraft({ ...draft, userId: event.target.value })} />
-        </label> : <p style={{ overflowWrap: 'anywhere' }}>{currentTarget?.displayName ?? draft.displayName} <span className="v3-mono v3-tiny">{draft.userId}</span></p>}
+        </label> : <p className="v3-wrap">{currentTarget?.displayName ?? draft.displayName} <span className="v3-mono v3-tiny">{draft.userId}</span></p>}
         {draft.kind === 'edit' && currentTarget && <p className="v3-tiny">当前角色 {roleLabels[currentTarget.role]}</p>}
         {draft.kind === 'remove' ? <>
           <label>在办工作接手人（可选）

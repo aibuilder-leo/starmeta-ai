@@ -1,20 +1,35 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { capabilityLabel, copy, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
-import { MetricsPanel } from '../MetricsPanel';
+import { capabilityLabel, changeRequestTerm, copy, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
+import { MetricsDetails, MetricsSummary, useMetrics } from '../MetricsPanel';
 import { rdIdentity } from '../../rd-transport';
+import { DutyTable } from '../duty/DutyTable';
 import { GrowthPanel } from './GrowthPanel';
-import type { Overview, SessionCard, V3Employee } from '../types';
+import type { Overview, Project, SessionCard, V3Employee } from '../types';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
-import { employeeTone } from '../status';
-import { Avatar, Button, Chip, DefinitionList, Dot, Dialog, ListShell, Section, Switch, Tabs } from '../ui';
+import { employeeTone, userStateLabelOf } from '../status';
+import { ActionButton, Avatar, Button, Chip, DefinitionList, Dot, Dialog, InlineError, ListShell, Section, Switch, Tabs, useAction } from '../ui';
 
-type Tab = 'overview' | 'connections' | 'memory' | 'history';
+type Tab = 'overview' | 'work' | 'growth' | 'duties' | 'connections';
 
 const skills = ['code', 'review', 'observe', 'release'] as const;
 
+function commonCodeHost(projects: readonly Project[], expectedCount: number) {
+  const kind = projects[0]?.codeHostKind;
+  return projects.length === expectedCount && projects.every((project) => project.codeHostKind === kind) ? kind : undefined;
+}
+
 function connectionState(value: unknown): string {
   return typeof value === 'string' && Object.hasOwn(loginStateLabel, value) ? loginStateLabel[value as keyof typeof loginStateLabel] : '状态未知';
+}
+
+function CapabilitySwitch({ checked, label, update }: { checked: boolean; label: string; update: (on: boolean) => Promise<void> }) {
+  const action = useAction('更新失败');
+  const toggle = () => { void action.run(() => update(!checked)); };
+  return <>
+    <Switch checked={checked} label={label} onChange={toggle} />
+    <InlineError message={action.error} onRetry={action.busy ? undefined : toggle} onDismiss={action.clear} />
+  </>;
 }
 
 export function EmployeePage({ id, overview, onChanged, notify }: {
@@ -26,10 +41,11 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   const [tab, setTab] = useState<Tab>('overview');
   const [connections, setConnections] = useState<Awaited<ReturnType<typeof api.connections>> | 'failed' | null>(null);
   const [revision, setRevision] = useState(0);
-  const [growthEnabled, setGrowthEnabled] = useState(false);
+  const metrics = useMetrics(employee?.id ?? null, revision);
+  const [growthEnabled, setGrowthEnabled] = useState<boolean>();
   useEffect(() => {
     let cancelled = false;
-    void rdIdentity().then((identity) => { if (!cancelled) setGrowthEnabled(identity?.features?.growth === true); }).catch(() => undefined);
+    void rdIdentity().then((identity) => { if (!cancelled) setGrowthEnabled(identity?.features?.growth === true); }).catch(() => { if (!cancelled) setGrowthEnabled(false); });
     return () => { cancelled = true; };
   }, []);
   const refresh = useCallback(() => { setRevision((value) => value + 1); onChanged(); }, [onChanged]);
@@ -58,48 +74,60 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   if (state === 'failed') return <div className="v3-page"><div className="v3-error" role="alert">读取失败：{error} <Button kind="ghost" onClick={refresh}>重试</Button></div></div>;
   if (!employee) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;
 
+  const responsibility = employee.responsibility || employee.scopeText;
+  const projectIds = employee.projectIds ?? (employee.projectId ? [employee.projectId] : []);
+  const employeeProjects = (overview?.projects ?? []).filter((project) => projectIds.includes(project.id));
+  const codeHostKind = commonCodeHost(employeeProjects, projectIds.length);
+  const term = changeRequestTerm(codeHostKind);
   const current = overview?.active?.find((item) => item.employee.id === employee.id);
   const toggleSkill = async (skill: string, on: boolean) => {
     const next = on ? [...(employee.skills ?? []), skill] : (employee.skills ?? []).filter((item) => item !== skill);
     if (next.length === 0) { notify('至少保留一项能力'); return; }
-    try {
-      await api.updateEmployeeSkills(employee.id, { expectedVersion: employee.version, skills: next });
-      notify('能力范围已更新：新工作项立即生效，在途工作项在下一个检查点收紧');
-      refresh();
-    } catch (updateError) { notify(updateError instanceof Error ? updateError.message : '更新失败'); }
+    await api.updateEmployeeSkills(employee.id, { expectedVersion: employee.version, skills: next });
+    notify('能力范围已更新：新工作项立即生效，在途工作项在下一个检查点收紧');
+    refresh();
   };
 
   return (
     <div className="v3-page">
-      <header className="v3-employee-head">
-        <Avatar name={employee.name} color={employee.color} id={employee.id} size="lg" />
-        <div className="v3-grow">
-          <h1>{employee.name}</h1>
-          <div className="v3-subline">全栈研发 · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span></div>
+      <header className="v3-employee-header">
+        <div className="v3-employee-head">
+          <Avatar name={employee.name} color={employee.color} id={employee.id} size="lg" />
+          <div className="v3-grow">
+            <h1>{employee.name}</h1>
+            <div className="v3-subline">全栈研发 · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span>{responsibility && ' · ' + responsibility}</div>
+          </div>
+          <div className="v3-work-actions">
+            <ActionButton key={employee.state} action={async () => {
+              await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' });
+              notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活');
+              refresh();
+            }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</ActionButton>
+            <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>
+          </div>
         </div>
-        <div className="v3-work-actions">
-          <Button onClick={async () => {
-            try { await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' }); notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活'); refresh(); }
-            catch (stopError) { notify(stopError instanceof Error ? stopError.message : '操作失败'); }
-          }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</Button>
-          <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>
-        </div>
+        <p className="v3-employee-current">正在做 {current
+          ? <a href={v3Link(`/w/${encodeURIComponent(current.publicNumber)}`)}>{current.publicNumber} {current.title} · {userStateLabelOf(current.state, current.waitReason)}</a>
+          : overview?.active ? '没有正在执行的工作项' : '工作项状态待确认'}</p>
+        <MetricsSummary metrics={metrics} />
       </header>
-      <Tabs tabs={[{ id: 'overview' as Tab, label: '概览' }, { id: 'connections' as Tab, label: '连接与权限' }, { id: 'memory' as Tab, label: '记忆' }, { id: 'history' as Tab, label: '履历' }]} value={tab} onChange={setTab} testIdPrefix="employee-tab" />
+      <Tabs<Tab> tabs={[
+        { id: 'overview', label: '概览' }, { id: 'work', label: '工作' }, { id: 'growth', label: '成长' },
+        { id: 'duties', label: '值守' }, { id: 'connections', label: '连接与权限' },
+      ]} value={tab} onChange={setTab} testIdPrefix="employee-tab" />
       {tab === 'overview' && (
         <div className="v3-stack">
-          <MetricsPanel employeeId={employee.id} refreshKey={revision} />
-          <Section title="职责"><p>{employee.responsibility || employee.scopeText || '—'}</p><p className="v3-tiny">职责只说明分工，不授予权限；实际能做的事以能力范围和各系统账号的权限为准。</p></Section>
+          <Section title="职责"><p>{responsibility || '—'}</p><p className="v3-tiny">职责只说明分工，不授予权限；实际能做的事以能力范围和各系统账号的权限为准。</p></Section>
           <Section title="能力范围">
             {skills.map((skill) => (
               <div key={skill} className="v3-row">
-                <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel[skill]}</span><span className="v3-tiny">{skill === 'code' ? '可写代码并创建任务分支、提 MR' : skill === 'review' ? '只读检出 MR 头提交并发表评审意见' : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
-                <Switch checked={(employee.skills ?? []).includes(skill)} onChange={(on) => void toggleSkill(skill, on)} label={capabilityLabel[skill]} />
+                <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel(skill, codeHostKind)}</span><span className="v3-tiny">{skill === 'code' ? `可写代码并创建任务分支、提交 ${term}` : skill === 'review' ? `只读检出 ${term} 头提交并发表评审意见` : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
+                <CapabilitySwitch key={String((employee.skills ?? []).includes(skill))} checked={(employee.skills ?? []).includes(skill)} update={(on) => toggleSkill(skill, on)} label={capabilityLabel(skill, codeHostKind)} />
               </div>
             ))}
           </Section>
           <Section title="工位"><DefinitionList items={[{ label: '状态', value: employeeStateLabel[employee.state] ?? '状态未知' }, { label: '项目', value: (employee.projectIds ?? []).map((id) => overview?.projects?.find((project) => project.id === id)?.name ?? id).join('、') || '—' }, { label: '运行', value: runtimeText(overview?.runtime?.id) }]} /></Section>
-          <Section title="正在做">{current ? <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(current.publicNumber)}`)}><span className="v3-grow">{current.title}</span><span className="v3-mono">{current.publicNumber}</span></a> : <p className="v3-muted">{overview?.active ? '没有正在执行的工作项' : '工作项状态待确认'}</p>}</Section>
+          <MetricsDetails employeeId={employee.id} metrics={metrics} />
         </div>
       )}
       {tab === 'connections' && (
@@ -117,10 +145,11 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
           )}
         </Section>
       )}
-      {tab === 'memory' && (growthEnabled
-        ? <GrowthPanel employeeId={employee.id} projects={(overview?.projects ?? []).filter((project) => employee.projectIds?.includes(project.id)).map(({ id: projectId, name }) => ({ id: projectId, name }))} notify={notify} />
+      {tab === 'growth' && (growthEnabled === undefined ? <ListShell state="loading">{null}</ListShell> : growthEnabled
+        ? <GrowthPanel employeeId={employee.id} projects={employeeProjects} notify={notify} />
         : <MemoryTab employeeId={employee.id} notify={notify} />)}
-      {tab === 'history' && <HistoryTab employeeId={employee.id} />}
+      {tab === 'work' && <HistoryTab employeeId={employee.id} />}
+      {tab === 'duties' && <DutyTable employeeId={employee.id} />}
     </div>
   );
 }
@@ -129,7 +158,12 @@ function MemoryTab({ employeeId, notify }: { employeeId: string; notify: (messag
   const [items, setItems] = useState<MemoryRecord[] | 'failed' | null>(null);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
-  const refresh = () => { setItems(null); setRevision((value) => value + 1); };
+  const [reloading, setReloading] = useState(false);
+  const refresh = () => {
+    setItems((current) => current === 'failed' ? null : current);
+    setReloading(true);
+    setRevision((value) => value + 1);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -137,7 +171,8 @@ function MemoryTab({ employeeId, notify }: { employeeId: string; notify: (messag
       .then(({ memories }) => {
         if (!cancelled) setItems(memories.filter((memory) => memory.state === 'proposed' || memory.state === 'active'));
       })
-      .catch(() => { if (!cancelled) setItems('failed'); });
+      .catch(() => { if (!cancelled) setItems('failed'); })
+      .finally(() => { if (!cancelled) setReloading(false); });
     return () => { cancelled = true; };
   }, [employeeId, revision]);
 
@@ -148,8 +183,6 @@ function MemoryTab({ employeeId, notify }: { employeeId: string; notify: (messag
       if (action === 'confirm') await api.confirmMemory(memory.id, memory.version);
       else await api.forgetMemory(memory.id, memory.version);
       notify(action === 'confirm' ? '记忆已生效' : memory.state === 'proposed' ? '已不采用' : '已遗忘');
-    } catch (error) {
-      notify(error instanceof Error ? error.message : '操作失败');
     } finally {
       setBusy(false);
       refresh();
@@ -163,8 +196,8 @@ function MemoryTab({ employeeId, notify }: { employeeId: string; notify: (messag
       <div className="v3-work-actions">
         <Chip tone={memory.state === 'active' ? 'ok' : 'muted'}>{memory.state === 'active' ? '已生效' : '待确认'}</Chip>
         <span className="v3-tiny">{memoryScopeLabel[memory.scope] ?? '范围未知'}</span>
-        {memory.state === 'proposed' && <Button kind="primary" disabled={busy || memory.version === undefined} onClick={() => void decide(memory, 'confirm')}>确认生效</Button>}
-        <Button kind="ghost" disabled={busy || memory.version === undefined} onClick={() => void decide(memory, 'forget')}>{memory.state === 'proposed' ? '不采用' : '遗忘'}</Button>
+        {memory.state === 'proposed' && <ActionButton kind="primary" disabled={busy || reloading || memory.version === undefined} action={() => decide(memory, 'confirm')}>确认生效</ActionButton>}
+        <ActionButton kind="ghost" disabled={busy || reloading || memory.version === undefined} action={() => decide(memory, 'forget')}>{memory.state === 'proposed' ? '不采用' : '遗忘'}</ActionButton>
       </div>
     </li>
   ))}</ul>;
@@ -227,12 +260,12 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
   const [responsibility, setResponsibility] = useState('');
   const [selected, setSelected] = useState<string[]>(['code', 'review']);
   const [projectIds, setProjectIds] = useState<string[]>([]);
-  const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [templates, setTemplates] = useState<Awaited<ReturnType<typeof api.employeeTemplates>>['templates']>();
   const [templateId, setTemplateId] = useState('');
   const [templatesError, setTemplatesError] = useState(false);
-  const [busy, setBusy] = useState(false);
   const template = templates?.find((item) => item.id === templateId);
+  const codeHostKind = commonCodeHost(projects.filter((project) => projectIds.includes(project.id)), projectIds.length);
   const availableSkills = template ? skills.filter((skill) => template.skills.includes(skill)) : skills;
   useEffect(() => {
     if (!open) return;
@@ -254,22 +287,18 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
   useEffect(() => {
     if (!open) return;
     api.projects().then((value) => {
-      setProjects(value.projects.map((project) => ({ id: project.id, name: project.name })));
+      setProjects(value.projects);
       if (value.projects.length === 1) setProjectIds([value.projects[0]!.id]);
     }).catch(() => setProjects([]));
   }, [open]);
 
   const submit = async () => {
-    if (!name.trim() || selected.length === 0 || projectIds.length === 0 || busy || templatesError || (templates !== undefined && !template)) return;
-    setBusy(true);
-    try {
-      await api.createEmployee({ requestId: crypto.randomUUID(), name: name.trim(), responsibility, skills: selected, projectIds, ...(template ? { templateId: template.id } : {}) });
-      notify('已创建员工；正在拉起工位');
-      setName(''); setResponsibility('');
-      onCreated();
-      onClose();
-    } catch (error) { notify(error instanceof Error ? error.message : '创建失败'); }
-    finally { setBusy(false); }
+    if (!name.trim() || selected.length === 0 || projectIds.length === 0 || templatesError || (templates !== undefined && !template)) return;
+    await api.createEmployee({ name: name.trim(), responsibility, skills: selected, projectIds, ...(template ? { templateId: template.id } : {}) });
+    notify('已创建员工；正在拉起工位');
+    setName(''); setResponsibility('');
+    onCreated();
+    onClose();
   };
 
   return (
@@ -285,14 +314,14 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
         {templatesError && <p role="alert">岗位目录暂不可用。</p>}
         <div className="v3-form-label">能力范围</div>
         {availableSkills.map((skill) => (
-          <label key={skill} className="v3-check"><input type="checkbox" checked={selected.includes(skill)} onChange={(event) => setSelected(event.target.checked ? [...selected, skill] : selected.filter((item) => item !== skill))} />{capabilityLabel[skill]}</label>
+          <label key={skill} className="v3-check"><input type="checkbox" checked={selected.includes(skill)} onChange={(event) => setSelected(event.target.checked ? [...selected, skill] : selected.filter((item) => item !== skill))} />{capabilityLabel(skill, codeHostKind)}</label>
         ))}
         <div className="v3-form-label">项目</div>
         {projects.map((project) => (
           <label key={project.id} className="v3-check"><input type="checkbox" checked={projectIds.includes(project.id)} onChange={(event) => setProjectIds(event.target.checked ? [...projectIds, project.id] : projectIds.filter((item) => item !== project.id))} />{project.name}</label>
         ))}
         <p className="v3-tiny">职责文字只说明分工，不授予权限；生产发布和合并不在可选项内。创建任一步失败可在原记录上重试。</p>
-        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><Button kind="primary" onClick={() => void submit()} disabled={busy || templatesError || (templates !== undefined && !template) || !name.trim() || selected.length === 0 || projectIds.length === 0}>创建</Button></div>
+        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><ActionButton kind="primary" action={submit} fallback="创建失败" disabled={templatesError || (templates !== undefined && !template) || !name.trim() || selected.length === 0 || projectIds.length === 0}>创建</ActionButton></div>
       </div>
     </Dialog>
   );

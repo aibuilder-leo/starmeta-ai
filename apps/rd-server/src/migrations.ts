@@ -408,3 +408,12 @@ export function migrateMetrics(db: Db): void {
     `);
   });
 }
+
+/** Additive to the shared schema, including databases with enterprise migrations 11–13.
+ * Existing option answers have no corresponding text row. */
+export function migrateQuestionAnswers(db: Db): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS task_answer_texts (
+    answer_id TEXT PRIMARY KEY REFERENCES task_answers(id) ON DELETE CASCADE,
+    text TEXT NOT NULL
+  )`);
+}

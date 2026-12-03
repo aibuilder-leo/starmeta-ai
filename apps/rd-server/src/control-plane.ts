@@ -7,7 +7,6 @@ import {
 import type { CallerContext } from '@starmeta-ai/contracts/rd';
 import type { Db } from './db';
 import type { P1GateTransitionInput } from './p1/gate-decisions';
-import type { AnswerBody } from './p1/task-actions';
 import type { WorkRequest } from './p1/start-requests';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -23,6 +22,7 @@ import type { FrozenMemory, FrozenSkill, MemoryRow } from './knowledge-store';
 import { sandboxAvailable, sandboxPlatform } from './runtime-sandbox';
 import {
   ErrorCodes,
+  AnswersBody,
   type ExecutionCommand,
   EmployeeSkill,
   EnvironmentDefinition,
@@ -146,7 +146,7 @@ import type { Publisher, PublishRequest, PublishResult } from './publisher';
 import type { AgentRuntime, AttemptContext, PlanDraft, Question, ReviewRuntime } from './runtime';
 import type { CodeHost } from './codehost';
 import { FakeRuntime, GatePendingError, RuntimeFailure } from './runtime';
-import { CONFIRM_ASSUMPTIONS_QUESTION, platformQuestion, untrustedQuestion } from './platform-questions';
+import { CONFIRM_ASSUMPTIONS_QUESTION, platformQuestion, untrustedQuestion, validateQuestionAnswers, type StoredQuestion } from './platform-questions';
 import type {
   EmployeeRow,
   EvidenceRow,
@@ -4111,49 +4111,60 @@ ${report.data.action}`
   }
 
   /** Persist the answer and continue the same run. Dispatch happens only after commit. */
-  applyP1Answer(task: TaskRow, answers: AnswerBody['answers'], assumed: boolean, now: Date): void {
+  applyP1Answer(task: TaskRow, answers: AnswersBody['answers'], assumed: boolean, now: Date): void {
     this.assertEpoch(task.id, task.lease_epoch);
     this.applyAnswer(task, answers, assumed, now);
   }
 
-  private applyAnswer(task: TaskRow, answers: AnswerBody['answers'], assumed: boolean, now: Date): void {
+  private applyAnswer(task: TaskRow, answers: AnswersBody['answers'], assumed: boolean, now: Date) {
     if (task.stopping || task.state !== 'waiting' || task.wait_reason !== 'question') {
       throw new RdError(ErrorCodes.illegal_transition, '当前不是在等澄清');
     }
+    if (runOpenFor('answer').newRun) throw new RdError(ErrorCodes.conflict, '回答问题不能新开 Run');
     const human = this.store.openHumanOf(task.id, 'question');
-    const questions = human ? (JSON.parse(human.payload_json) as { questions: Array<Question & { platformOwned?: true }> }).questions : [];
-    const selected = new Map(answers.map(item => [item.questionId, item.optionId]));
-    if (!questions.length || selected.size !== answers.length || selected.size !== questions.length ||
-        new Set(questions.map(q => q.id)).size !== questions.length ||
-        questions.some(q => !q.options.some(o => o.id === selected.get(q.id) && (!assumed || (!q.noAssume && o.recommended))))) {
-      throw new RdError(ErrorCodes.validation, '回答与当前问题选项不匹配');
-    }
-    const confirmed = !assumed && questions.some(q => q.platformOwned && platformQuestion(q)?.id === CONFIRM_ASSUMPTIONS_QUESTION.id &&
-      selected.get(q.id) === 'confirm');
+    const questions = human ? (JSON.parse(human.payload_json) as { questions: StoredQuestion[] }).questions : [];
+    if (!questions.length) throw new RdError(ErrorCodes.validation, '当前没有待回答的问题');
+    const { confirmsAssumptions } = validateQuestionAnswers(questions, answers);
+    const assumptions = assumed ? questions.map((question) => {
+      const answer = answers.find((item) => item.questionId === question.id);
+      const option = answer && 'optionId' in answer && !question.noAssume
+        ? question.options.find((item) => item.id === answer.optionId && item.recommended) : undefined;
+      if (!option) throw new RdError(ErrorCodes.validation, '超时只能使用允许假设的推荐选项');
+      return { questionId: question.id, prompt: question.prompt, optionId: option.id, label: option.label };
+    }) : undefined;
+
     const run = this.store.openRun(task.id);
     this.store.saveAnswers(task.id, answers, assumed);
     this.store.resolveHuman(task.id, 'question');
     const next = transitionTask(task.state, task.wait_reason, assumed ? 'question_timeout' : 'resume_understand', task.autonomy_policy);
     this.store.patchNode(this.store.nodeByType(task.id, 'understand').id, { status: 'active', ended_at: null, started_at: now.toISOString() });
     this.store.patchRun(run.id, { status: 'running', ended_at: null });
-    this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason,
-      ...(assumed ? { read_only_reason: 'question_timeout' } : confirmed && task.read_only_reason === 'question_timeout' ? { read_only_reason: null } : {}) });
-    if (assumed) {
-      this.store.event({ taskId: task.id, runId: run.id, type: 'question.assumed', payload: {
-        summary: '超时后按推荐选项作只读假设', assumptions: questions.map(q => ({ questionId: q.id, prompt: q.prompt,
-          optionId: selected.get(q.id), label: q.options.find(o => o.id === selected.get(q.id))!.label })) } });
+    const updated = this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason,
+      ...(assumed ? { read_only_reason: 'question_timeout' } : confirmsAssumptions && task.read_only_reason === 'question_timeout' ? { read_only_reason: null } : {}) });
+    const summary = assumed ? '超时后按推荐选项作只读假设'
+      : answers.some((answer) => 'text' in answer) ? '已用文字回答' : '已收到澄清，继续整理计划';
+    if (assumptions) {
+      this.store.event({ taskId: task.id, runId: run.id, type: 'question.assumed', payload: { summary, assumptions } });
     } else {
-      this.store.event({ taskId: task.id, runId: run.id, type: 'timeline.step', payload: { summary: '已收到澄清，继续整理计划', runId: run.id } });
+      this.store.event({ taskId: task.id, runId: run.id, type: 'timeline.step', payload: { summary, runId: run.id } });
     }
+    return { updated, summary };
   }
 
-  async answer(ref: string, body: { expectedVersion: number; answers: Array<{ questionId: string; optionId: string }> }, key: string | undefined) {
+  async answer(ref: string, input: AnswersBody, key: string | undefined) {
+    const parsed = AnswersBody.safeParse(input);
+    if (!parsed.success) throw new RdError(ErrorCodes.validation, '回答格式无效');
+    const body = parsed.data;
     return this.idempotent(key, { op: 'answer', ref, ...body }, async () => {
-      const task = this.store.mustTaskByRef(ref);
-      this.assertVersion(task, body.expectedVersion);
-      this.assertCurrentTaskAuthorization(task);
-      this.store.atomic(() => this.applyAnswer(task, body.answers, false, new Date()));
-      await this.dispatch(task.id, this.store.mustTask(task.id).lease_epoch);
+      const task = this.store.atomic(() => {
+        const current = this.store.mustTaskByRef(ref);
+        this.assertVersion(current, body.expectedVersion);
+        this.assertCurrentTaskAuthorization(current);
+        const { updated, summary } = this.applyAnswer(current, body.answers, false, new Date());
+        this.store.audit('question.answer', summary, { taskId: current.id });
+        return updated;
+      });
+      await this.dispatch(task.id, task.lease_epoch);
       return { status: 200, body: this.project(task.id) };
     });
   }

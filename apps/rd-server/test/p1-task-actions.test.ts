@@ -71,14 +71,18 @@ it('answers all current questions once, keeps the run and recovers the committed
     expect(task.wait_reason).toBe('question');
     f.actions.timeoutQuestions(new Date(Date.now() + 60_000), 1);
     expect(f.server.cp.store.mustTask(id).wait_reason).toBe('question');
-    const answers = ['format', 'country', 'scope'].map(questionId => ({ questionId, optionId: 'yes' }));
+    const answers = [
+      { questionId: 'format', optionId: 'yes' },
+      { questionId: 'country', optionId: 'yes' },
+      { questionId: 'scope', text: '只覆盖当前项目' },
+    ];
     const payload = { expectedVersion: task.version, answers };
     expect(() => f.actions.answer(f.caller, id, { ...payload, answers: answers.slice(1) }, 'incomplete')).toThrow();
     expect(() => f.actions.answer(f.caller, id, { ...payload, answers: [answers[0]!, answers[0]!, answers[2]!] }, 'duplicate')).toThrow();
     const receipt = f.actions.answer(f.caller, id, payload, 'answer');
     expect(receipt.runId).toBe(runId);
     expect(f.actions.answer(f.caller, id, payload, 'answer')).toEqual(receipt);
-    expect(() => f.actions.answer(f.caller, id, { ...payload, answers: answers.map(a => ({ ...a, optionId: 'no' })) }, 'answer')).toThrow();
+    expect(() => f.actions.answer(f.caller, id, { ...payload, answers: [{ questionId: 'format', optionId: 'no' }, ...answers.slice(1)] }, 'answer')).toThrow();
     const db = f.server.cp.store.database;
     db.run("UPDATE p1_project_members SET role='viewer' WHERE project_id='prj_demo' AND user_id=?", f.caller.subjectId);
     expect(() => f.actions.answer(f.caller, id, payload, 'answer')).toThrow();

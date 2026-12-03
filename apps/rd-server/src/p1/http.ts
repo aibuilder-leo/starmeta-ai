@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
+import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
 import type { P1DeliveryComments } from './delivery-comments';
@@ -214,7 +214,7 @@ export class P1Http {
     return receipt;
   }
 
-  async taskAction(req: FastifyRequest, ref: string, body: { expectedVersion: number; answers?: Array<{ questionId: string; optionId: string }> }) {
+  async taskAction(req: FastifyRequest, ref: string, body: { expectedVersion: number; answers?: AnswersBody['answers'] }) {
     const actions = this.options.taskActions;
     if (!actions) throw new ProjectAccessError('not_found');
     const { caller, session } = this.identity(req);

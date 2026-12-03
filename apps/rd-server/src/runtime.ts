@@ -1,4 +1,4 @@
-import { ErrorCodes, RdError, WPS_CONTEXT_HEADING, type AnalysisReport, type DeliveryKind, type TaskKind, type WorkKind, type ReviewReport, type ReleaseRecord, type RuntimeBinding, type RuntimeLoadReceipt, type ProjectCommand, type AcceptanceCheck, type AgentCapability, type GateAction, type GatePolicy, type GateRuleId, type AuthorizationSnapshot, type AutonomyPolicy, type ChildSessionRequest, type KnowledgeHit } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, WPS_CONTEXT_HEADING, type QuestionAnswer, type AnalysisReport, type DeliveryKind, type TaskKind, type WorkKind, type ReviewReport, type ReleaseRecord, type RuntimeBinding, type RuntimeLoadReceipt, type ProjectCommand, type AcceptanceCheck, type AgentCapability, type GateAction, type GatePolicy, type GateRuleId, type AuthorizationSnapshot, type AutonomyPolicy, type ChildSessionRequest, type KnowledgeHit } from '@starmeta-ai/contracts/rd';
 import { gitOk } from './git';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -120,7 +120,7 @@ export interface AttemptContext {
     planHash: string | null;
     planConfirmed: boolean;
     allowedPaths: string[];
-    answers: Array<{ questionId: string; optionId: string }>;
+    answers: QuestionAnswer[];
     delivery: DeliveryKind | null;
     publicNumber: string;
     taskKind?: TaskKind;
@@ -242,7 +242,9 @@ export class FakeRuntime implements AgentRuntime {
     if (ctx.snapshot.answers.length === 0 && !skip) return { type: 'ask', questions: [DELIVERY_QUESTION] };
     // v3：理解阶段的 `exec` 一律只读；输出进入计划上下文，模拟回归也能看到终端内容。
     const sandboxTerminal = ctx.sandbox ? await this.sandboxExec(ctx, 'git log --oneline -3', true) : undefined;
-    const chosen = ctx.snapshot.answers.find((item) => item.questionId === 'q_delivery')?.optionId;
+    const answer = ctx.snapshot.answers.find((item) => item.questionId === 'q_delivery');
+    // The synthetic runtime cannot interpret prose as a choice to push or publish.
+    const chosen = answer && ('optionId' in answer ? answer.optionId : 'diff');
     const strongest: DeliveryKind = ctx.snapshot.publisherCapabilities?.includes('publish_branch')
       ? ctx.snapshot.publisherCapabilities.includes('create_mr') ? 'merge_request' : 'push'
       : 'diff';

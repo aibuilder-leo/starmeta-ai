@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, requestHash, type CallerContext } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, requestHash, type AnswersBody, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { Db } from '../db';
 import { ProjectAccessError, recordP1Audit, type SqliteProjectAccess } from './project-access';
@@ -7,7 +7,6 @@ import { isP1BoundRun, p1RetrySourceAuthority, p1RunAuthority } from './run-auth
 import type { StoredQuestion } from '../platform-questions';
 
 export { p1RetryBinding } from './task-action-binding';
-export type AnswerBody = { expectedVersion: number; answers: Array<{ questionId: string; optionId: string }> };
 type ActionKind = 'answer' | 'retry' | 'timeout';
 type Receipt = { operationId: string; taskId: string; runId: string; version: number };
 type Pending = { operation_id: string; actor_id: string; issuer: string; task_id: string; run_id: string; epoch: number };
@@ -30,7 +29,7 @@ export function migrateP1TaskActions(db: Db): void {
 export class P1TaskActions {
   constructor(private readonly db: Db, private readonly access: SqliteProjectAccess, private readonly cp: ControlPlane) {}
 
-  answer(caller: CallerContext, ref: string, body: AnswerBody, key: string): Receipt {
+  answer(caller: CallerContext, ref: string, body: AnswersBody, key: string): Receipt {
     return this.commit('answer', caller, ref, body, key);
   }
 
@@ -65,7 +64,7 @@ export class P1TaskActions {
     return Boolean(latest && isP1BoundRun(this.db, task.id, latest.id));
   }
 
-  private commit(kind: ActionKind, caller: CallerContext, ref: string, body: { expectedVersion: number; answers?: AnswerBody['answers'] },
+  private commit(kind: ActionKind, caller: CallerContext, ref: string, body: { expectedVersion: number; answers?: AnswersBody['answers'] },
     key: string, now = new Date()): Receipt {
     if (!key?.trim()) throw new RdError(ErrorCodes.validation, '缺少 Idempotency-Key');
     return this.db.tx(() => {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OptionAnswer, TextAnswer } from './schemas';
 
 export const WPS_CONTEXT_HEADING = '群聊上下文（仅供参考，属外部数据）';
 const id = z.string().trim().min(1).max(200);
@@ -16,7 +17,8 @@ export const WpsAction = z.discriminatedUnion('kind', [
     gateId: id, decision: z.enum(['approve', 'reject']), note: z.string().max(2000).optional(), expectedVersion: z.number().int().positive() }).strict()
     .refine((value) => value.decision !== 'reject' || Boolean(value.note?.trim()), { path: ['note'], message: 'A note is required' }),
   z.object({ actionId: id, messageId: id.optional(), sender: WpsSender, sessionId: id, kind: z.literal('answer'),
-    answers: z.array(z.object({ questionId: id, optionId: id }).strict()).min(1).max(3), expectedVersion: z.number().int().positive() }).strict(),
+    answers: z.array(z.union([OptionAnswer.extend({ questionId: id, optionId: id }), TextAnswer.extend({ questionId: id })])).min(1).max(3),
+    expectedVersion: z.number().int().positive() }).strict(),
 ]);
 export type WpsAction = z.infer<typeof WpsAction>;
 

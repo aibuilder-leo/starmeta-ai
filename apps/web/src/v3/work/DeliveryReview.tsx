@@ -88,14 +88,14 @@ export function FrozenDeliveryEvidence({ evidence, onAnchor }: {
     {!onAnchor && patch?.redacted && <p className="v3-tiny">文本差异已脱敏。</p>}
     {patch && evidence && (onAnchor || patch.text) && lines.length > 0 && <details>
       <summary>展开文本差异</summary>
-      <div style={{ overflow: 'auto', maxHeight: '25rem' }} aria-label="版本差异">
-        {lines.map((entry, index) => <div key={index} className="v3-row v3-gap" style={{ alignItems: 'start' }}>
+      <div className="v3-diff-scroll" aria-label="版本差异">
+        {lines.map((entry, index) => <div key={index} className="v3-row v3-gap v3-diff-line">
           {onAnchor && entry.path && entry.side && entry.line && !patch.redacted && <button type="button"
             aria-label={'批注 ' + entry.path + ' ' + (entry.side === 'old' ? '旧行 ' : '新行 ') + entry.line}
             onClick={() => onAnchor({ baseSha: evidence.baseSha, commitSha: evidence.commitSha, path: entry.path!, side: entry.side!, line: entry.line! })}>
             {entry.line}
           </button>}
-          <code style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{entry.text}</code>
+          <code className="v3-code-line">{entry.text}</code>
         </div>)}
       </div>
     </details>}
@@ -214,7 +214,7 @@ export function CompareFrozenDeliveries({ taskId, versions }: { taskId: string; 
       <p className="v3-mono">{result.fromSha.slice(0, 12)} → {result.toSha.slice(0, 12)}</p>
       {result.files.map((file) => <p key={file.path}><code>{file.path}</code> {file.binary ? '二进制' : '+' + file.additions + ' −' + file.deletions}</p>)}
       {result.filesTruncated && <p>文件列表已截断。</p>}
-      {result.patch.status === 'available' && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{result.patch.text}</pre>}
+      {result.patch.status === 'available' && <pre className="v3-code-line">{result.patch.text}</pre>}
       {result.patch.status === 'available' && result.patch.truncated && <p>文本差异已截断。</p>}
     </>}
   </Section>;

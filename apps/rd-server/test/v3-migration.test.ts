@@ -55,6 +55,26 @@ function createV6Database(): { dir: string; path: string } {
 const v7Backups = (dir: string) => readdirSync(join(dir, 'backups')).filter((name) => name.startsWith('pre-v7-'));
 
 describe('legacy v6 database migrations', () => {
+  it('preserves old option answers when installing free-text storage and after reopening the database', () => {
+    const { dir, path } = createV6Database();
+    try {
+      const legacy = new DatabaseSync(path);
+      try {
+        legacy.prepare('INSERT INTO task_answers(id,task_id,question_id,option_id,created_at) VALUES (?,?,?,?,?)')
+          .run('legacy-answer', 'task_coding', 'q', 'legacy-option', '2026-01-01T00:00:00Z');
+      } finally { legacy.close(); }
+      const store = new Store(openDatabase(path));
+      const option = { questionId: 'q', optionId: 'legacy-option' };
+      const text = { questionId: 'q2', text: '另一个问题的回答' };
+      try {
+        expect(store.answers('task_coding')).toEqual([option]);
+        store.atomic(() => store.saveAnswers('task_coding', [text]));
+      } finally { store.close(); }
+      const reopened = new Store(openDatabase(path));
+      try { expect(reopened.answers('task_coding')).toEqual([option, text]); } finally { reopened.close(); }
+    } finally { removeTestDir(dir); }
+  });
+
   it('upgrades a populated v6 database, backfills work_kind and creates all resident tables and indexes', () => {
     const { dir, path } = createV6Database();
     try {

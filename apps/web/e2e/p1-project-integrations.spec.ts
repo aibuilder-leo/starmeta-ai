@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { P1IntegrationBindingView } from '@starmeta-ai/contracts/rd';
 import { installRoutes } from './fixtures/v3';
 
-const settings = '/#/v3/settings';
+const connectionsTab = '/#/v3/p/prj_demo/integrations';
 const integrations = '/rd-api/api/projects/prj_demo/integrations';
 const ownerCookie = 'rd_test_session=project-owner';
 const csrfToken = 'synthetic-project-csrf';
@@ -106,7 +106,7 @@ test('A5 owner binds project-scoped connections and retries the same confirmed o
     return route.fulfill({ json: next });
   });
 
-  await page.goto(settings);
+  await page.goto(connectionsTab);
   const panel = page.getByTestId('project-integrations');
   const code = panel.getByRole('region', { name: '代码仓库', exact: true });
   await code.getByRole('button', { name: '绑定', exact: true }).click();
@@ -183,8 +183,50 @@ test('A5 denied catalog access does not request or display binding data', async 
     requests.push(path);
     return route.fulfill({ status: 403, json: bodyError('forbidden') });
   });
-  await page.goto(settings);
+  await page.goto(connectionsTab);
   await expect(page.getByRole('status').filter({ hasText: '只有项目负责人可以查看和管理连接。' })).toBeVisible();
   await expect(page.getByTestId('project-integrations')).toHaveCount(0);
   expect(new Set(requests)).toEqual(new Set([integrations + '/catalog']));
+});
+
+test('项目负责人在成员页签管理成员，切换项目后按新项目重新授权', async ({ page }) => {
+  await installRoutes(page);
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: {
+    userId: 'owner', displayName: '负责人', csrfToken, features: { projectMembers: true, projectIntegrations: true },
+  } }));
+  await page.route('**/rd-api/api/overview', route => route.fulfill({ json: {
+    projects: [{ id: 'one', name: '项目甲' }, { id: 'two', name: '项目乙' }], employees: [],
+    sessions: { inbox: [], recent: [], active: [
+      { id: 't1', publicNumber: 'W-101', title: '本项目的工作', projectId: 'one' },
+      { id: 't2', publicNumber: 'W-201', title: '另一项目的工作', projectId: 'two' },
+    ] },
+  } }));
+  const members = [{ userId: 'owner', displayName: '负责人', role: 'owner', version: 1 }];
+  await page.route('**/rd-api/api/projects/one/members', route => route.fulfill({ json: { version: members.length, members } }));
+  await page.route('**/rd-api/api/projects/one/members/new-member', route => {
+    expect(route.request().method()).toBe('PUT');
+    expect(route.request().postDataJSON()).toEqual({ role: 'approver', expectedVersion: 1 });
+    members.push({ userId: 'new-member', displayName: '新增审批人', role: 'approver', version: 1 });
+    return route.fulfill({ json: {} });
+  });
+  await page.route('**/rd-api/api/projects/two/members', route => route.fulfill({ status: 403, json: bodyError('forbidden') }));
+  await page.goto('/#/v3/settings');
+  await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /项目成员|项目连接/ })).toHaveCount(0);
+  await page.getByRole('link', { name: '项目甲', exact: true }).click();
+  await expect(page.getByRole('link', { name: /本项目的工作/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /另一项目的工作/ })).toHaveCount(0);
+  await page.getByRole('tab', { name: '成员', exact: true }).click();
+  await page.getByRole('button', { name: '添加成员' }).click();
+  const dialog = page.getByRole('dialog', { name: '添加项目成员' });
+  await dialog.getByLabel('用户 ID').fill('new-member');
+  await dialog.getByLabel('项目角色').selectOption('approver');
+  await dialog.getByRole('button', { name: '确认添加' }).click();
+  await expect(page.getByRole('list', { name: '项目成员列表' })).toContainText('新增审批人');
+  await page.getByRole('link', { name: '项目乙', exact: true }).click();
+  await expect(page).toHaveURL(/#\/v3\/p\/two\/members$/);
+  await expect(page.getByRole('tab', { name: '成员', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('只有该项目的负责人可以查看和管理成员。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '添加成员' })).toHaveCount(0);
+  await expect(page.getByText('新增审批人')).toHaveCount(0);
 });

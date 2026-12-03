@@ -2,7 +2,7 @@ import { rdFetch } from '../rd-transport';
 import { rd, post } from '../studio/api';
 import { openOverviewStream, openSessionStream } from '../v2/stream';
 import type { Connections } from '../studio/types';
-import type { MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
+import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
   SessionCard, SystemLoginView, TeamView, TriggerView, V3Employee, V3Session,
@@ -26,9 +26,9 @@ export const api = {
   stop: (id: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, body),
   decideGate: (id: string, gateId: string, body: { expectedVersion: number; decision: 'approve' | 'reject'; note?: string }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/gates/${encodeURIComponent(gateId)}/decision`, body),
-  answer: (id: string, body: { expectedVersion: number; answers: Array<{ questionId: string; optionId: string }> }) =>
+  answer: (id: string, body: AnswersBody) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/answers`, body),
-  derive: (id: string, body: { requestId: string; goal?: string }) => post<{ task: { id: string; publicNumber: string } }>(`/api/sessions/${encodeURIComponent(id)}/derive`, body),
+  derive: (id: string, body: { goal?: string } = {}) => post<{ task: { id: string; publicNumber: string } }>(`/api/sessions/${encodeURIComponent(id)}/derive`, body, true),
   sandboxOutput: (id: string, sandboxId: string, after = 0) =>
     rd<SandboxOutputPage>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/output?after=${after}`),
   overview: () => rd<Overview>('/api/overview'),
@@ -45,7 +45,7 @@ export const api = {
   employees: () => rd<{ employees: V3Employee[] }>('/api/employees'),
   employee: (id: string) => rd<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}`),
   employeeTemplates: () => rd<{ templates: Array<{ id: string; name: string; revision: string; skills: string[] }> }>('/api/employee-templates'),
-  createEmployee: (body: Record<string, unknown>) => post<{ employee: V3Employee }>('/api/employees', body),
+  createEmployee: (body: Record<string, unknown>) => post<{ employee: V3Employee }>('/api/employees', body, true),
   updateEmployeeSkills: (id: string, body: { expectedVersion: number; skills: string[] }) =>
     post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/skills`, body),
   setEmployeeState: (id: string, body: { expectedVersion: number; state: 'paused' | 'disabled' | 'ready' }) =>
@@ -86,7 +86,7 @@ export const api = {
   watchRelease: (id: string, body: { observationIds: string[]; note?: string }) =>
     post<{ release: ReleaseView; outcome: 'ok' | 'anomaly'; missingSystemIds: string[] }>(`/api/releases/${encodeURIComponent(id)}/watch`, body),
   triggers: () => rd<{ triggers: TriggerView[] }>('/api/triggers'),
-  createTrigger: (body: Record<string, unknown>) => post<{ trigger: TriggerView }>('/api/triggers', body),
+  createTrigger: (body: Record<string, unknown>) => post<{ trigger: TriggerView }>('/api/triggers', body, true),
   updateTrigger: (id: string, body: Record<string, unknown>) => post<{ trigger: TriggerView }>(`/api/triggers/${encodeURIComponent(id)}/config`, body),
   /** 团队任务板（S5）：成员（含各自沙箱）、共享任务、交接记录与成员闸门。 */
   team: (id: string) => rd<TeamView>(`/api/sessions/${encodeURIComponent(id)}/team`),

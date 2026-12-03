@@ -14,6 +14,7 @@ import {
   type SessionListQuery,
   type WaitReason,
   type TaskKind,
+  type QuestionAnswer,
   type ProjectCommand,
   type WorkKind,
 } from '@starmeta-ai/contracts/rd';
@@ -912,21 +913,27 @@ export class Store {
     );
   }
 
-  saveAnswers(taskId: string, answers: Array<{ questionId: string; optionId: string }>, assumed = false): void {
+  saveAnswers(taskId: string, answers: QuestionAnswer[], assumed = false): void {
     const now = this.now();
     for (const answer of answers) {
+      const id = this.id('ans');
       this.db.run(
         `INSERT INTO task_answers(id, task_id, question_id, option_id, created_at, assumed) VALUES (?, ?, ?, ?, ?, ?)`,
-        this.id('ans'), taskId, answer.questionId, answer.optionId, now, assumed ? 1 : 0,
+        id, taskId, answer.questionId, 'optionId' in answer ? answer.optionId : '', now, assumed ? 1 : 0,
       );
+      if ('text' in answer) this.db.run('INSERT INTO task_answer_texts(answer_id, text) VALUES (?, ?)', id, answer.text);
     }
   }
 
-  answers(taskId: string): Array<{ questionId: string; optionId: string }> {
-    const rows = this.db.all<{ question_id: string; option_id: string }>('SELECT question_id, option_id FROM task_answers WHERE task_id = ? ORDER BY created_at', taskId);
-    const map = new Map<string, string>();
-    for (const row of rows) map.set(row.question_id, row.option_id);
-    return [...map.entries()].map(([questionId, optionId]) => ({ questionId, optionId }));
+  answers(taskId: string): QuestionAnswer[] {
+    const rows = this.db.all<{ question_id: string; option_id: string; text: string | null }>(
+      `SELECT a.question_id, a.option_id, t.text FROM task_answers a LEFT JOIN task_answer_texts t ON t.answer_id = a.id
+       WHERE a.task_id = ? ORDER BY a.created_at, a.rowid`, taskId);
+    const latest = new Map<string, QuestionAnswer>();
+    for (const row of rows) {
+      latest.set(row.question_id, row.text === null ? { questionId: row.question_id, optionId: row.option_id } : { questionId: row.question_id, text: row.text });
+    }
+    return [...latest.values()];
   }
 
   insertEvidence(input: {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { RdApiError } from '../studio/api';
 import { v3Link } from './copy';
 import { api } from './api';
-import { ListShell, Metric } from './ui';
+import { Button, ListShell, Metric } from './ui';
 
 const ratio = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
@@ -11,10 +11,13 @@ export function formatHours(ms: number): string {
   return `${number.format(ms / 3_600_000)} 小时`;
 }
 
-export function MetricsPanel({ employeeId, refreshKey, preview = false }: { employeeId?: string; refreshKey: number; preview?: boolean }) {
-  const [result, setResult] = useState<Awaited<ReturnType<typeof api.metrics>> | 'failed' | 'unavailable' | null>(null);
+type MetricsResult = Awaited<ReturnType<typeof api.metrics>>;
+
+export function useMetrics(employeeId: string | undefined | null, refreshKey: number) {
+  const [result, setResult] = useState<MetricsResult | 'failed' | 'unavailable' | null>(null);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
+    if (employeeId === null) return;
     let cancelled = false;
     api.metrics(employeeId).then((value) => { if (!cancelled) setResult(value); })
       .catch((error: unknown) => {
@@ -23,11 +26,33 @@ export function MetricsPanel({ employeeId, refreshKey, preview = false }: { empl
     return () => { cancelled = true; };
   }, [employeeId, refreshKey, retry]);
 
+  return { result, retry: () => { setResult(null); setRetry((value) => value + 1); } };
+}
+
+type MetricsRead = ReturnType<typeof useMetrics>;
+
+export function MetricsSummary({ metrics }: { metrics: MetricsRead }) {
+  const { result, retry } = metrics;
+  if (result === null) return <p className="v3-subline" role="status">正在读取近 7 天指标…</p>;
+  if (typeof result === 'string') return <p className="v3-subline" role="status">近 7 天指标暂不可用。 <Button kind="ghost" onClick={retry}>重试</Button></p>;
+  return <p className="v3-metrics-summary" data-testid="employee-metrics-summary">
+    <span>近 {result.windowDays} 天</span>
+    <span>采纳 {result.acceptedCount}</span>
+    <span>首次通过率 {result.firstPassRate === null ? '样本不足' : ratio.format(result.firstPassRate)}</span>
+    <span>周用量 {result.weeklyWallMs === null || result.weeklyWallLimitMs === null ? '数据未提供' : formatHours(result.weeklyWallMs) + ' / ' + formatHours(result.weeklyWallLimitMs)}</span>
+  </p>;
+}
+
+export function MetricsPanel({ employeeId, refreshKey, preview = false }: { employeeId?: string; refreshKey: number; preview?: boolean }) {
+  const metrics = useMetrics(employeeId, refreshKey);
+  return <MetricsDetails employeeId={employeeId} metrics={metrics} preview={preview} />;
+}
+
+export function MetricsDetails({ employeeId, metrics, preview = false }: { employeeId?: string; metrics: MetricsRead; preview?: boolean }) {
+  const { result, retry } = metrics;
   if (result === 'unavailable' && preview) return <p className="v3-empty" role="status">该预发快照未提供指标。</p>;
   if (result === null || typeof result === 'string') {
-    return <ListShell state={result === null ? 'loading' : 'failed'} testId="metrics" onRetry={() => {
-      setResult(null); setRetry((value) => value + 1);
-    }}>{null}</ListShell>;
+    return <ListShell state={result === null ? 'loading' : 'failed'} testId="metrics" onRetry={retry}>{null}</ListShell>;
   }
   const { windowDays, sampleSize, firstPassRate, noInterventionRate, averageReworkRounds, weeklyWallMs, weeklyWallLimitMs, modelCostMilli } = result;
   return (

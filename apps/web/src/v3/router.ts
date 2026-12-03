@@ -1,9 +1,15 @@
+import { workKindLabel } from './copy';
+import type { WorkKind } from './types';
+
+const projectTabs = ['overview', 'members', 'integrations', 'run', 'conventions'] as const;
+export type ProjectTab = typeof projectTabs[number];
+
 export type V3Route =
   | { name: 'desk' }
-  | { name: 'work' }
+  | { name: 'work'; kind?: WorkKind }
   | { name: 'work-item'; id: string; requestedDeliveryVersion?: number }
   | { name: 'employee'; id: string }
-  | { name: 'project'; id: string }
+  | { name: 'project'; id: string; tab?: ProjectTab }
   | { name: 'release'; id: string }
   | { name: 'team'; id: string }
   | { name: 'duties' }
@@ -29,9 +35,17 @@ export function parseV3Route(rawHash: string): V3Route {
       return { name: 'work-item', id: decodeURIComponent(parts[1]),
         ...(requestedDeliveryVersion === undefined ? {} : { requestedDeliveryVersion }) };
     }
-    if (parts[0] === 'w') return { name: 'work' };
+    if (parts[0] === 'w') {
+      const kinds = new URLSearchParams(queryStart === -1 ? '' : hash.slice(queryStart + 1)).getAll('kind');
+      const kind = kinds[0];
+      return kinds.length === 1 && kind && Object.hasOwn(workKindLabel, kind)
+        ? { name: 'work', kind: kind as WorkKind } : { name: 'work' };
+    }
     if (parts[0] === 'e' && parts[1]) return { name: 'employee', id: decodeURIComponent(parts[1]) };
-    if (parts[0] === 'p' && parts[1]) return { name: 'project', id: decodeURIComponent(parts[1]) };
+    if (parts[0] === 'p' && parts[1]) {
+      const tab = projectTabs.find((item) => item === parts[2]);
+      return { name: 'project', id: decodeURIComponent(parts[1]), ...(tab ? { tab } : {}) };
+    }
     if (parts[0] === 'releases' && parts[1]) return { name: 'release', id: decodeURIComponent(parts[1]) };
     if (parts[0] === 'team' && parts[1]) return { name: 'team', id: decodeURIComponent(parts[1]) };
   } catch { return { name: 'desk' }; }

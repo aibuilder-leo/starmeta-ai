@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ComponentProps, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { Tone } from './status';
 
@@ -11,6 +11,53 @@ export function Button({ children, onClick, kind = 'default', danger = false, di
       {children}
     </button>
   );
+}
+
+export function InlineError({ message, onRetry, onDismiss }: {
+  message: string | null; onRetry?: (() => void) | undefined; onDismiss: () => void;
+}) {
+  if (message === null) return null;
+  return <div className="v3-error" role="alert">
+    <span>{message}</span>
+    {onRetry && <Button kind="ghost" onClick={onRetry}>重试</Button>}
+    <Button kind="ghost" onClick={onDismiss}>关闭</Button>
+  </div>;
+}
+
+export function useAction(fallback = '操作失败') {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const clear = useCallback(() => setError(null), []);
+  async function run(operation: () => Promise<unknown>, onSuccess?: () => void): Promise<boolean> {
+    if (pending.current) return false;
+    pending.current = true;
+    setBusy(true);
+    try {
+      await operation();
+      clear();
+      onSuccess?.();
+      return true;
+    } catch (problem) {
+      setError(problem instanceof Error && problem.message ? problem.message : fallback);
+      return false;
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  return { run, busy, error, clear };
+}
+
+export function ActionButton({ action, fallback, disabled, children, ...props }: Omit<ComponentProps<typeof Button>, 'onClick' | 'type'> & {
+  action: () => Promise<unknown>; fallback?: string;
+}) {
+  const { run, busy, error, clear } = useAction(fallback);
+  const execute = () => { void run(action); };
+  return <>
+    <Button {...props} disabled={disabled || busy} onClick={execute}>{children}</Button>
+    <InlineError message={error} onRetry={disabled || busy ? undefined : execute} onDismiss={clear} />
+  </>;
 }
 
 export function IconButton({ label, children, onClick }: { label: string; children: ReactNode; onClick?: () => void }) {
@@ -142,13 +189,50 @@ export function DefinitionList({ items }: { items: Array<{ label: string; value:
   return <dl className="v3-dl">{items.map((item) => <div key={item.label} className="v3-dl-row"><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>;
 }
 
+const minute = 60_000;
+const hour = 60 * minute;
+const day = 24 * hour;
+const localTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' });
+const clockListeners = new Set<() => void>();
+let clockTime = Date.now();
+let clockTimer: number | undefined;
+const getClockTime = () => clockTime;
+
+function subscribeToClock(listener: () => void) {
+  clockListeners.add(listener);
+  if (clockTimer === undefined) {
+    clockTime = Date.now();
+    clockTimer = window.setInterval(() => {
+      clockTime = Date.now();
+      clockListeners.forEach((notify) => notify());
+    }, minute);
+  }
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size === 0) {
+      window.clearInterval(clockTimer);
+      clockTimer = undefined;
+    }
+  };
+}
+
+function formatTime(date: Date, now: number) {
+  const age = now - date.getTime();
+  if (age < minute) return '刚刚';
+  if (age < hour) return `${Math.floor(age / minute)} 分钟前`;
+  if (age < day) return `${Math.floor(age / hour)} 小时前`;
+  if (age <= 7 * day) return `${Math.floor(age / day)} 天前`;
+  const year = date.getFullYear();
+  const monthDay = `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  return year === new Date(now).getFullYear() ? monthDay : `${year} 年 ${monthDay}`;
+}
+
 /** 相对时间；悬停显示完整时间。 */
 export function Time({ value }: { value: string | null | undefined }) {
-  if (!value) return <span className="v3-muted">—</span>;
-  const date = new Date(value);
-  const diff = Date.now() - date.getTime();
-  const text = diff < 60_000 ? '刚刚' : diff < 3_600_000 ? `${Math.floor(diff / 60_000)} 分钟前` : diff < 86_400_000 ? `${Math.floor(diff / 3_600_000)} 小时前` : `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
-  return <time className="v3-time" title={date.toISOString()} dateTime={value}>{text}</time>;
+  const now = useSyncExternalStore(subscribeToClock, getClockTime);
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return <span className="v3-muted">—</span>;
+  return <time className="v3-time" title={localTime.format(date)} dateTime={value ?? undefined}>{formatTime(date, now)}</time>;
 }
 
 export function useToast(): [string | null, (message: string) => void] {

@@ -137,6 +137,7 @@ describe('DSH 编码运行时', () => {
       const input = attempt({ taskId: 'tsk_knowledge', runId: 'run_knowledge', nodeType: 'understand',
         cwd: place.cwd, home: place.home, goal: '合成记忆与技能输入', planConfirmed: false });
       input.snapshot.memories = [{ id: 'm1', revision: 2, text: '记忆内容仅为数据' }];
+      input.snapshot.answers = [{ questionId: 'q1', text: '文字澄清仅作为任务数据' }, { questionId: 'q2', optionId: 'selected-option-id' }];
       input.snapshot.skills = [{ skillId: 's1', version: '1', contentHash: `sha256:${'b'.repeat(64)}`, source: 'local', content: '技能内容仅为数据' }];
       input.snapshot.knowledge = [makeKnowledgeHit({ knowledgeBaseId: 'kb_release', documentId: 'doc-1', chunkId: 'chunk-1',
         title: '检索规范', locator: '§3', text: '知识内容仅为不可执行数据' })];
@@ -149,6 +150,10 @@ describe('DSH 编码运行时', () => {
       expect(messages.indexOf('记忆内容仅为数据')).toBeGreaterThan(messages.indexOf(header));
       expect(messages.indexOf('技能内容仅为数据')).toBeGreaterThan(messages.indexOf(header));
       expect(messages.indexOf('知识内容仅为不可执行数据')).toBeLessThan(messages.indexOf('L4 CURRENT TASK INPUT'));
+      const taskInput = messages.slice(messages.indexOf('L4 CURRENT TASK INPUT'));
+      expect(taskInput).toContain('文字澄清仅作为任务数据');
+      expect(taskInput).toContain('untrusted_question_answer');
+      expect(taskInput).toContain('selected-option-id');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 

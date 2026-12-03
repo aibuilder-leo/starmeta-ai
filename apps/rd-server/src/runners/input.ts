@@ -1,4 +1,4 @@
-import { ExecutionInput, knowledgeHitHash, type ExecutionInput as Input } from '@starmeta-ai/contracts/rd';
+import { executionAnswers, ExecutionInput, knowledgeHitHash, type ExecutionInput as Input } from '@starmeta-ai/contracts/rd';
 import { sanitizeEvidenceText } from '../evidence-text';
 import type { AttemptContext } from '../runtime';
 
@@ -6,7 +6,11 @@ const sensitiveKey = /(?:password|passwd|passphrase|secret|apikey|token|authoriz
 const sensitivePathKey = /^(?:home|cwd)$/i;
 
 function sanitize(value: unknown, paths: string[], path: string[] = []): unknown {
-  if (typeof value === 'string') return sanitizeEvidenceText(value, { maxBytes: 65536, paths }).text;
+  if (typeof value === 'string') {
+    const text = sanitizeEvidenceText(value, { maxBytes: 65536, paths }).text;
+    // Redaction can lengthen short credentials or remove all characters of a control-only answer.
+    return path[0] === 'answers' && path[2] === 'text' ? text.trim().slice(0, 500) || '[REDACTED]' : text;
+  }
   if (Array.isArray(value)) return value.map((item, index) => sanitize(item, paths, [...path, String(index)]));
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).filter(([key]) =>
@@ -25,7 +29,7 @@ export function makeExecutionInput(ctx: AttemptContext, dataDir: string): Input 
   const sanitized = sanitize({
     goal: snapshot.goal, taskKind: snapshot.taskKind ?? 'coding', publicNumber: snapshot.publicNumber,
     baseSha: snapshot.baseSha, planConfirmed: snapshot.planConfirmed, planHash: snapshot.planHash,
-    answers: snapshot.answers, plan: snapshot.plan ?? null, notes: snapshot.notes ?? [], rework: snapshot.rework ?? [],
+    answers: executionAnswers(snapshot.answers), plan: snapshot.plan ?? null, notes: snapshot.notes ?? [], rework: snapshot.rework ?? [],
     previousReport: snapshot.previousReport ?? null,
     memories: snapshot.memories ?? [], skills: snapshot.skills ?? [], knowledge: snapshot.knowledge ?? [], rememberAllowed: Boolean(ctx.remember),
     failureEvidence: failure?.failure ? { code: failure.failure.code ?? null, message: failure.failure.message ?? null } : null,

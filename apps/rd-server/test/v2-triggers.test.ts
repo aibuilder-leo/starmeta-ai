@@ -372,7 +372,11 @@ describe('v2 automatic triggers', () => {
       expect(opened.cp.getSession(paused.task.id).questions[0]?.id).toBe('q_confirm_assumptions');
       expect(opened.cp.store.eventsAfter(paused.task.id, 0).filter((event) => event.type === 'question.reminder')).toHaveLength(1);
       expect(query(opened, 'SELECT id FROM task_answers WHERE task_id = ?', paused.task.id)).toHaveLength(1);
-      const confirmed = await opened.cp.answer(paused.task.id, { expectedVersion: paused.task.version, answers: [{ questionId: 'q_confirm_assumptions', optionId: 'confirm' }] }, 'confirm-assumptions');
+      const clarified = await opened.cp.answer(paused.task.id, { expectedVersion: paused.task.version,
+        answers: [{ questionId: 'q_confirm_assumptions', text: 'confirm' }] }, 'clarify-assumptions');
+      expect(opened.cp.store.mustTask(paused.task.id)).toMatchObject({ workspace_path: null, read_only_reason: 'question_timeout' });
+      expect(clarified.body.task.waitReason).toBe('question');
+      const confirmed = await opened.cp.answer(paused.task.id, { expectedVersion: clarified.body.task.version, answers: [{ questionId: 'q_confirm_assumptions', optionId: 'confirm' }] }, 'confirm-assumptions');
       expect(confirmed.body.task.state).toBe('review');
       expect(opened.cp.store.mustTask(paused.task.id).read_only_reason).toBeNull();
       expect(opened.cp.getSession(paused.task.id).session.plan?.authorization?.capabilities).toContain('edit_code');

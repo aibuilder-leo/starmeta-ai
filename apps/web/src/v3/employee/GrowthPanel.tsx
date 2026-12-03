@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { post, rd, RdApiError } from '../../studio/api';
-import { v3Link } from '../copy';
-import { Button, Chip, ListShell, Section } from '../ui';
+import { changeRequestTerm, v3Link, type CodeHostKind } from '../copy';
+import { Button, Chip, InlineError, ListShell, Section, useAction } from '../ui';
 
-export interface GrowthProject { id: string; name: string }
+export interface GrowthProject { id: string; name: string; codeHostKind?: CodeHostKind }
 interface GrowthItem { id: string; at: string; kind: string; memoryId: string; revision: number; taskId: string | null }
 interface GrowthPage { items: GrowthItem[]; nextBefore: string | null }
 interface MemoryDetail {
@@ -54,12 +54,13 @@ export function GrowthPanel({ employeeId, projects, notify }: {
         {projects.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
       </select></label>
     )}>
-      <ProjectGrowth key={employeeId + '/' + project.id} employeeId={employeeId} projectId={project.id} notify={notify} />
+      <ProjectGrowth key={employeeId + '/' + project.id} employeeId={employeeId} project={project} notify={notify} />
     </Section>
   );
 }
 
-function ProjectGrowth({ employeeId, projectId, notify }: { employeeId: string; projectId: string; notify: (message: string) => void }) {
+function ProjectGrowth({ employeeId, project, notify }: { employeeId: string; project: GrowthProject; notify: (message: string) => void }) {
+  const projectId = project.id;
   const [page, setPage] = useState<GrowthPage | 'loading' | 'failed'>('loading');
   const [selected, setSelected] = useState<GrowthItem | null>(null);
   const [reload, setReload] = useState(0);
@@ -123,14 +124,17 @@ function ProjectGrowth({ employeeId, projectId, notify }: { employeeId: string; 
       )}
       {moreError && <p role="alert" className="v3-error">{moreError}</p>}
       {page.nextBefore && <Button disabled={loadingMore} onClick={() => void next()}>{loadingMore ? '加载中…' : '加载较早记录'}</Button>}
-      {selected && <GrowthMemory key={selected.id} item={selected} projectId={projectId} notify={notify} onChanged={refresh} />}
+      {selected && <GrowthMemory key={selected.id} item={selected} project={project} notify={notify} onChanged={refresh} />}
     </div>
   );
 }
 
-function GrowthMemory({ item, projectId, notify, onChanged }: { item: GrowthItem; projectId: string; notify: (message: string) => void; onChanged: () => void }) {
+function GrowthMemory({ item, project, notify, onChanged }: { item: GrowthItem; project: GrowthProject; notify: (message: string) => void; onChanged: () => void }) {
+  const projectId = project.id;
   const [record, setRecord] = useState<{ memory: MemoryDetail; writebackAvailable: boolean } | 'loading' | 'failed'>('loading');
-  const [busy, setBusy] = useState(false);
+  const confirm = useAction();
+  const forget = useAction();
+  const busy = confirm.busy || forget.busy;
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -147,22 +151,23 @@ function GrowthMemory({ item, projectId, notify, onChanged }: { item: GrowthItem
   if (typeof record === 'string') return <ListShell state={record === 'failed' ? 'failed' : 'loading'} onRetry={refresh}>{null}</ListShell>;
   const { memory } = record;
   const change = async (action: 'confirm' | 'forget') => {
-    setBusy(true);
     try {
       await post(memoryPath(memory.id) + '/growth/decision', { projectId, action, expectedVersion: memory.version });
       notify(action === 'confirm' ? '项目经验已生效' : '项目经验已遗忘');
       refresh();
       onChanged();
     } catch (error) {
-      notify(message(error));
       if (error instanceof RdApiError && [401, 403, 404, 409].includes(error.status)) refresh();
-    } finally { setBusy(false); }
+      throw error;
+    }
   };
+  const confirmMemory = () => { void confirm.run(() => change('confirm')); };
+  const forgetMemory = () => { void forget.run(() => change('forget')); };
   const { numerator, denominator, rate, revision } = memory.stats;
   return (
     <Section title="经验详情" actions={<Chip tone={memory.state === 'active' ? 'ok' : 'muted'}>{memory.purgePending ? '正在清除' : memoryStates[memory.state]}</Chip>}>
       <div className="v3-stack">
-        {memory.text && <p style={{ overflowWrap: 'anywhere' }}>{memory.text}</p>}
+        {memory.text && <p className="v3-wrap">{memory.text}</p>}
         {memory.sourceTaskId && <a href={taskLink(memory.sourceTaskId, memory.sourceDeliveryVersion)}>
           查看最初的{memory.sourceDeliveryVersion ? ` v${memory.sourceDeliveryVersion} 成果` : '工作项'}
         </a>}
@@ -170,23 +175,32 @@ function GrowthMemory({ item, projectId, notify, onChanged }: { item: GrowthItem
           {rate === null ? ' · 少于 5 个已审阅工作项，暂不显示比例' : ` · ${new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(rate)}`}
         </p>
         {(memory.canConfirm || memory.canForget) && <div className="v3-work-actions">
-          {memory.canConfirm && <Button kind="primary" disabled={busy} onClick={() => void change('confirm')}>确认生效</Button>}
-          {memory.canForget && <Button kind="ghost" disabled={busy} onClick={() => void change('forget')}>{memory.state === 'proposed' ? '不采用' : '遗忘'}</Button>}
+          {memory.canConfirm && <>
+            <Button kind="primary" disabled={busy} onClick={confirmMemory}>确认生效</Button>
+            <InlineError message={confirm.error} onRetry={busy ? undefined : confirmMemory} onDismiss={confirm.clear} />
+          </>}
+          {memory.canForget && <>
+            <Button kind="ghost" disabled={busy} onClick={forgetMemory}>{memory.state === 'proposed' ? '不采用' : '遗忘'}</Button>
+            <InlineError message={forget.error} onRetry={busy ? undefined : forgetMemory} onDismiss={forget.clear} />
+          </>}
         </div>}
         {record.writebackAvailable && memory.scope === 'project' && (
-          <GrowthProposals memory={memory} projectId={projectId} notify={notify} onChanged={onChanged} />
+          <GrowthProposals memory={memory} project={project} notify={notify} onChanged={onChanged} />
         )}
       </div>
     </Section>
   );
 }
 
-function GrowthProposals({ memory, projectId, notify, onChanged }: {
-  memory: MemoryDetail; projectId: string; notify: (message: string) => void; onChanged: () => void;
+function GrowthProposals({ memory, project, notify, onChanged }: {
+  memory: MemoryDetail; project: GrowthProject; notify: (message: string) => void; onChanged: () => void;
 }) {
+  const projectId = project.id;
   const [items, setItems] = useState<Proposal[] | 'loading' | 'failed'>('loading');
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<{ id: string; patch: string; patchDigest: string } | null>(null);
   const path = memoryPath(memory.id) + '/repository-proposals';
   const query = new URLSearchParams({ projectId }).toString();
@@ -202,61 +216,87 @@ function GrowthProposals({ memory, projectId, notify, onChanged }: {
     return () => controller.abort();
   }, [path, query, reload]);
 
-  async function perform(action: () => Promise<string>): Promise<void> {
+  function clearError(key: string) {
+    setErrors((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+  }
+
+  async function run(key: string, operation: () => Promise<void>) {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     try {
-      notify(await action());
-      refresh();
-      onChanged();
+      await operation();
+      clearError(key);
     } catch (error) {
-      notify(message(error));
+      setErrors((previous) => ({ ...previous, [key]: message(error) }));
       if (error instanceof RdApiError && [401, 403, 404, 409].includes(error.status)) refresh();
-    } finally { setBusy(false); }
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
+  // 权限或版本变化会重新读取列表，错误按提案和操作保留到用户关闭或重试成功。
+  function actionButton(key: string, label: string, operation: () => Promise<void>, kind: 'default' | 'ghost' | 'primary' = 'default') {
+    const execute = () => { void run(key, operation); };
+    return <>
+      <Button kind={kind} disabled={busy} onClick={execute}>{label}</Button>
+      <InlineError message={errors[key] ?? null} onRetry={busy ? undefined : execute} onDismiss={() => clearError(key)} />
+    </>;
+  }
+
+  async function write(operation: () => Promise<unknown>, success: string) {
+    await operation();
+    notify(success);
+    refresh();
+    onChanged();
   }
 
   async function readPreview(item: Proposal) {
     if (preview?.id === item.id) { setPreview(null); return; }
-    setBusy(true);
     try {
       const result = await rd<{ patch: string; patchDigest: string }>(path + '/' + encodeURIComponent(item.id) + '/preview?' + query);
       setPreview({ ...result, id: item.id });
     } catch (error) {
-      notify(message(error));
       setPreview(null);
-      if (error instanceof RdApiError && [401, 403, 404, 409].includes(error.status)) refresh();
-    } finally { setBusy(false); }
+      throw error;
+    }
   }
 
   return <Section title="仓库写回" actions={<Button kind="ghost" disabled={busy} onClick={refresh}>刷新提案</Button>}>
     <div className="v3-stack">
-      {memory.canRequestWriteback && <Button disabled={busy} onClick={() => void perform(async () => {
-        await post(path, { projectId, memoryRevision: memory.revision });
-        return '已请求生成写回预览';
-      })}>申请写回</Button>}
+      {memory.canRequestWriteback && actionButton('request', '申请写回', () => write(
+        () => post(path, { projectId, memoryRevision: memory.revision }), '已请求生成写回预览',
+      ))}
       {typeof items === 'string' ? <ListShell state={items === 'failed' ? 'failed' : 'loading'} onRetry={refresh}>{null}</ListShell> : (
         items.length === 0 ? <p className="v3-muted">这条经验还没有写回提案。</p> : (
           <ul className="v3-rows">{items.map((item) => {
             const visible = preview?.id === item.id && preview.patchDigest === item.patchDigest ? preview : null;
             const review = memory.canReviewWriteback && item.requestedBy !== memory.currentActorId && item.status === 'awaiting_review';
-            const decide = (decision: 'approve' | 'reject') => perform(async () => {
-              await post(path + '/' + encodeURIComponent(item.id) + '/decision', { projectId, decision, expectedVersion: item.version });
-              return decision === 'approve' ? '写回决定已提交' : '写回提案已退回';
-            });
+            const decide = (decision: 'approve' | 'reject') => write(
+              () => post(path + '/' + encodeURIComponent(item.id) + '/decision', { projectId, decision, expectedVersion: item.version }),
+              decision === 'approve' ? '写回决定已提交' : '写回提案已退回',
+            );
             return <li key={item.id} className="v3-stack">
               <div className="v3-row">
                 <div className="v3-grow"><Chip tone={item.status === 'published' ? 'ok' : 'muted'}>{proposalLabels[item.status]}</Chip>
                   <span className="v3-tiny"> 经验修订 v{item.memoryRevision}</span>
                   {review && !item.previewAvailable && <p className="v3-tiny">预览待核验，暂不可批准。</p>}
                   {item.reasonCode && <p className="v3-tiny">{reasons[item.reasonCode] ?? '需检查写回回执'}</p>}
-                  {item.status === 'published' && item.externalRef && <div style={{ overflowWrap: 'anywhere' }}>已确认的 PR/MR 编号 {item.externalRef}</div>}
+                  {item.status === 'published' && item.externalRef && <div className="v3-wrap">已确认的 {changeRequestTerm(project.codeHostKind)} 编号 {item.externalRef}</div>}
                 </div>
                 <div className="v3-work-actions">
-                  {item.previewAvailable && <Button kind="ghost" disabled={busy} onClick={() => void readPreview(item)}>{visible ? '收起差异' : '查看冻结差异'}</Button>}
-                  {review && visible && <Button kind="primary" disabled={busy} onClick={() => void decide('approve')}>批准写回</Button>}
-                  {review && <Button kind="ghost" disabled={busy} onClick={() => void decide('reject')}>退回提案</Button>}
+                  {item.previewAvailable && actionButton(item.id + ':preview', visible ? '收起差异' : '查看冻结差异', () => readPreview(item), 'ghost')}
+                  {review && visible && actionButton(item.id + ':approve', '批准写回', () => decide('approve'), 'primary')}
+                  {review && !visible && <InlineError message={errors[item.id + ':approve'] ?? null} onDismiss={() => clearError(item.id + ':approve')} />}
+                  {review && actionButton(item.id + ':reject', '退回提案', () => decide('reject'), 'ghost')}
                 </div>
               </div>
-              {visible && <pre tabIndex={0} aria-label="冻结写回差异" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}><code>{visible.patch}</code></pre>}
+              {visible && <pre tabIndex={0} aria-label="冻结写回差异" className="v3-code-line"><code>{visible.patch}</code></pre>}
             </li>;
           })}</ul>
         )
