@@ -18,7 +18,6 @@ const paths = {
   desk: 'M3 4h18v15H3z M3 9h18 M9 9v10',
   work: 'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',
   duties: 'M2 12h5l3-7 4 14 3-7h5',
-  proposals: 'M9 18h6 M10 21h4 M9 15c0-2-3-3.5-3-7a6 6 0 0 1 12 0c0 3.5-3 5-3 7z',
   project: 'M3 7V5h6l2 2h9a1 1 0 0 1 1 1v11H3z',
 };
 

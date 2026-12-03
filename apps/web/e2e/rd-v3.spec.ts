@@ -658,28 +658,71 @@ test.describe('v3 值守与提议（S2–S3）', () => {
     await expect(page.getByTestId('duties-failed').getByRole('button', { name: '重试' })).toBeVisible();
   });
 
-  test('提议页：固定结构、同意开工与不做都调用接口', async ({ page }) => {
+  test('旧提议地址重定向到工作项，五种类型可筛选并保留浏览历史', async ({ page }) => {
     await installRoutes(page);
-    let decision: Record<string, unknown> | undefined;
-    await page.route('**/rd-api/api/sessions/tsk_9/proposal/decision', (route) => {
-      decision = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-        proposal: proposalView({ state: decision?.decision === 'accept' ? 'done' : 'cancelled' }),
-        session: decision?.decision === 'accept' ? { id: 'tsk_10', publicNumber: 'W-301' } : null }) });
-    });
+    const kinds = ['code', 'review', 'analysis', 'release', 'proposal'];
+    const cards = kinds.map((kind, index) => ({ ...sessionView().task,
+      id: 'task_' + kind, publicNumber: 'W-' + index, title: '任务 ' + kind, employee: { id: 'emp_1', name: '阿程' },
+      sourceKind: 'web', sourceRef: {}, kind: kind === 'review' ? 'review' : 'coding',
+      workKind: index < 2 ? undefined : kind,
+    }));
+    await page.route('**/rd-api/api/sessions?view=*', (route) => route.fulfill({ json: { tasks: cards } }));
     await page.goto('/#/v3/proposals');
-    const card = page.getByTestId('proposal-tsk_9');
+    await expect(page).toHaveURL(/#\/v3\/w\?kind=proposal$/);
+    await expect(page.getByRole('navigation').getByRole('link', { name: '提议' })).toHaveCount(0);
+    const filter = page.getByRole('combobox', { name: '类型筛选' });
+    const titles = page.getByTestId('work-list-table').getByRole('link');
+    await expect(filter).toHaveValue('proposal');
+    await expect(titles).toHaveText(['任务 proposal']);
+    for (const kind of kinds.slice(0, -1)) {
+      await filter.selectOption(kind);
+      await expect(titles).toHaveText(['任务 ' + kind]);
+    }
+    await page.goBack();
+    await expect(filter).toHaveValue('analysis');
+    await filter.selectOption('');
+    await expect(titles).toHaveCount(5);
+    await page.goto('/#/v3/w?kind=unknown');
+    await expect(filter).toHaveValue('');
+    await expect(titles).toHaveCount(5);
+  });
+
+  test('提议工作项停靠区保留报告和来源，按各提议的版本决定开工或不做', async ({ page }) => {
+    await installRoutes(page);
+    const proposals = [proposalView(), proposalView({ id: 'tsk_other', publicNumber: 'W-302', version: 8 })];
+    await page.route('**/rd-api/api/proposals', (route) => route.fulfill({ json: { proposals: proposals.filter((p) => p.state === 'review') } }));
+    const decisions: Array<{ id: string; expectedVersion: number; decision: string; note?: string }> = [];
+    for (const proposal of proposals) {
+      await page.route('**/rd-api/api/sessions/' + proposal.publicNumber, (route) => route.fulfill({ json: sessionView({
+        task: { ...sessionView().task, id: proposal.id, publicNumber: proposal.publicNumber, title: proposal.title,
+          state: proposal.state, waitReason: 'review', workKind: 'proposal', version: proposal.version },
+        session: { gates: [], sandboxes: [] },
+      }) }));
+      await page.route('**/rd-api/api/sessions/' + proposal.id + '/proposal/decision', (route) => {
+        const body = route.request().postDataJSON();
+        decisions.push({ id: proposal.id, ...body });
+        proposal.state = body.decision === 'accept' ? 'done' : 'cancelled';
+        return route.fulfill({ json: { proposal, session: body.decision === 'accept' ? { id: 'tsk_10', publicNumber: 'W-301' } : null } });
+      });
+    }
+    await page.goto('/#/v3/w/W-300');
+    const card = page.getByTestId('dock').getByTestId('proposal-tsk_9');
     await expect(card).toContainText('W-300');
     await expect(card).toContainText('原因');
     await expect(card).toContainText('依赖公告 CVE-2030-1');
     await expect(card).toContainText('没有改代码，也没有发布。');
     await expect(card).toContainText('来源：issue#7');
-    // 不做：带版本与决定提交。
-    await page.getByTestId('proposal-reject-tsk_9').click();
-    await expect.poll(() => decision?.decision).toBe('reject');
-    expect(decision?.expectedVersion).toBe(4);
-    await page.getByTestId('proposal-accept-tsk_9').click();
-    await expect.poll(() => decision?.decision).toBe('accept');
+    await expect(page.getByTestId('proposal-tsk_other')).toHaveCount(0);
+    await card.getByRole('button', { name: '不做' }).click();
+    await expect(card).toHaveCount(0);
+    await page.goto('/#/v3/w/W-302');
+    const next = page.getByTestId('proposal-tsk_other');
+    await next.getByRole('button', { name: '同意，开工' }).click();
+    await expect(next).toHaveCount(0);
+    expect(decisions).toEqual([
+      { id: 'tsk_9', expectedVersion: 4, decision: 'reject', note: '影响可接受，不做' },
+      { id: 'tsk_other', expectedVersion: 8, decision: 'accept' },
+    ]);
   });
 });
 

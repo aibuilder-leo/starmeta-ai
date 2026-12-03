@@ -67,7 +67,7 @@ export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: Wo
     ? session.deliveries.find((delivery) => delivery.status === 'submitted'
       && (!session.task.deliveryVersion || delivery.version === session.task.deliveryVersion)
       && (requestedDeliveryVersion === undefined || delivery.version === requestedDeliveryVersion)) : undefined;
-  const hasDock = Boolean(pendingGate || task?.waitReason === 'question' || reviewDelivery || session?.failure || task?.failure || task?.state === 'review');
+  const hasDock = Boolean((task?.workKind === 'proposal' && task.state === 'waiting') || pendingGate || task?.waitReason === 'question' || reviewDelivery || session?.failure || task?.failure || task?.state === 'review');
 
   if (state === 'loading' && !session) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;
   if (state === 'failed') return <div className="v3-page"><div className="v3-error" role="alert">读取失败：{error} <Button kind="ghost" onClick={refresh}>重试</Button></div></div>;

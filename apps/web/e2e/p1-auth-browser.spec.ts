@@ -328,3 +328,28 @@ test('the production OIDC HTML and all emitted assets exclude the local session 
   expect(oidc.some(({ name }) => name.endsWith('.js'))).toBe(true);
   expect(oidc.filter(({ text }) => text.includes(sentinel) || text.includes('dev-session')).map(({ name }) => name)).toEqual([]);
 });
+
+test('企业工作项与只读快照都不请求全局提议清单或提供未授权的决定入口', async ({ page }) => {
+  await installRoutes(page);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: {
+    userId: 'member', displayName: '成员', csrfToken: 'test',
+  } }));
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/sessions/*/stream', streamEnded);
+  const proposalReads: string[] = [];
+  page.on('request', (request) => { if (new URL(request.url()).pathname === '/rd-api/api/proposals') proposalReads.push(request.url()); });
+  for (const preview of [false, true]) {
+    await page.route('**/rd-api/api/sessions/W-300', (route) => route.fulfill({ json: sessionView({
+      task: { ...sessionView().task, workKind: 'proposal', state: 'review', title: '项目内的提议' },
+      session: { gates: [], sandboxes: [] },
+      p1Features: { readOnlyPreview: preview, canDecideDelivery: true },
+    }) }));
+    await page.goto('/#/v3/w/W-300');
+    await expect(page.getByRole('heading', { name: '项目内的提议' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '同意，开工' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '不做' })).toHaveCount(0);
+    await page.goto('/#/v3/w');
+    await expect(page.getByRole('heading', { name: '工作项', exact: true })).toBeVisible();
+  }
+  expect(proposalReads).toEqual([]);
+});

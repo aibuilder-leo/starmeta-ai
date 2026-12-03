@@ -16,7 +16,6 @@ import { ProjectPage } from './project/ProjectPage';
 import { ReleasePage } from './release/ReleasePage';
 import { DutiesPage } from './duty/DutiesPage';
 import { TeamBoard } from './work/TeamBoard';
-import { ProposalsPage } from './proposal/ProposalsPage';
 import { SettingsPage } from './settings/SettingsPage';
 import './v3.css';
 
@@ -60,6 +59,10 @@ export function V3App() {
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
+
+  useEffect(() => {
+    if (route.name === 'proposals') location.replace(v3Link('/w?kind=proposal'));
+  }, [route.name]);
 
   useEffect(() => {
     applyTheme(theme);
@@ -126,7 +129,7 @@ export function V3App() {
 
   const page = (() => {
     switch (route.name) {
-      case 'work': return <WorkList overview={overview} onChanged={refresh} />;
+      case 'work': return <WorkList kind={route.kind} overview={overview} onChanged={refresh} />;
       case 'work-item': return <WorkPage key={route.requestedDeliveryVersion === undefined ? route.id : JSON.stringify([route.id, route.requestedDeliveryVersion])}
         id={route.id} requestedDeliveryVersion={route.requestedDeliveryVersion} onChanged={refresh} notify={notify} />;
       case 'employee': return <EmployeePage key={route.id} id={route.id} overview={overview} onChanged={refresh} notify={notify} />;
@@ -134,7 +137,7 @@ export function V3App() {
       case 'release': return <ReleasePage id={route.id} notify={notify} />;
       case 'team': return <TeamBoard id={route.id} notify={notify} />;
       case 'duties': return <DutiesPage overview={overview} notify={notify} />;
-      case 'proposals': return <ProposalsPage onChanged={refresh} notify={notify} />;
+      case 'proposals': return null;
       case 'settings': return <SettingsPage overview={overview} onChanged={refresh} notify={notify} />;
       default: return <Desk overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify} />;
     }
@@ -176,7 +179,6 @@ export function V3App() {
           </NavLink>
           <NavLink path="/w" active={route.name === 'work' || route.name === 'work-item'} testId="nav-work"><NavIcon name="work" />工作项</NavLink>
           {!readOnly && <NavLink path="/duties" active={route.name === 'duties'} testId="nav-duties"><NavIcon name="duties" />值守</NavLink>}
-          {!readOnly && <NavLink path="/proposals" active={route.name === 'proposals'} testId="nav-proposals"><NavIcon name="proposals" />提议</NavLink>}
           <div className="v3-nav-gap" />
           {(overview?.projects ?? []).length > 0 && <div className="v3-nav-group" data-testid="nav-group-projects">项目</div>}
           {overview?.projects?.map((project) => (

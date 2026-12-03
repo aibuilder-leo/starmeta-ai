@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AnalysisReport, QuestionAnswer, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
 import { gateRuleLabel, v3Link } from '../copy';
+import { ProposalDock } from '../proposal/ProposalsPage';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import type { V3Session } from '../types';
 import { Button, Chip, DefinitionList } from '../ui';
@@ -188,6 +189,10 @@ export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notif
   }
   if (task.waitReason === 'question' && session.questions.length) {
     return <BlockingQuestions key={JSON.stringify(session.questions)} session={session} refresh={refresh} notify={notify} />;
+  }
+  if (task.workKind === 'proposal' && (task.state === 'review' || task.state === 'waiting')) {
+    // 企业模式的提议清单和决定接口尚未开放。
+    return session.p1Features ? null : <ProposalDock key={task.id} taskId={task.id} version={task.version} refresh={refresh} notify={notify} />;
   }
   if (analysisReport) {
     return (
