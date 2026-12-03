@@ -67,6 +67,80 @@ test('an OIDC member dispatches only in an allowed project and a retry keeps the
   await expect(gate.getByRole('button', { name: '拒绝', exact: true })).toBeEnabled();
 });
 
+for (const actor of ['member', 'assignee'] as const) {
+  test('OIDC blocking questions respect the signed-in ' + actor, async ({ page, context, baseURL }) => {
+    if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+    await context.addCookies([{ name: 'rd_test_session', value: actor, url: baseURL, httpOnly: true }]);
+    await page.addInitScript(() => localStorage.setItem('starmate-theme', 'system'));
+    await installRoutes(page);
+    await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: {
+      userId: actor, displayName: actor, csrfToken: 'synthetic-answer-csrf',
+    } }));
+    await page.route('**/rd-api/api/sessions/stream', streamEnded);
+    await page.route('**/rd-api/api/sessions/tsk_1/stream', streamEnded);
+    const base = sessionView();
+    const questions = ['文件格式', '空结果', '结果顺序'].map((prompt, index) => ({
+      id: 'q' + index, prompt, options: [{ id: 'yes', label: '采用' }, { id: 'no', label: '跳过' }],
+    }));
+    const canAnswer = actor === 'assignee';
+    const requests: unknown[] = [];
+    await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({ json: sessionView({
+      task: { ...base.task, state: requests.length ? 'understanding' : 'waiting', waitReason: requests.length ? null : 'question' },
+      session: { ...base.session, gates: [], sandboxes: [] }, questions: requests.length ? [] : questions,
+      p1Features: { deliveryComments: false, falsePass: false, observations: false, canAnswer },
+    }) }));
+    await page.route('**/rd-api/api/sessions/tsk_1/answers', async route => {
+      const headers = await route.request().allHeaders();
+      expect(headers.cookie).toContain('rd_test_session=assignee');
+      expect(headers['x-csrf-token']).toBe('synthetic-answer-csrf');
+      expect(headers.authorization).toBeUndefined();
+      expect(headers['idempotency-key']).toBeTruthy();
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({ json: {} });
+    });
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByRole('form', { name: '阻塞问题' });
+    await expect(dock.getByRole('group')).toHaveCount(3);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      }
+    }
+    const submit = dock.getByRole('button', { name: '提交回答' });
+    if (!canAnswer) {
+      await expect(dock).toContainText('等待任务负责人或项目负责人回答');
+      for (const group of await dock.getByRole('group').all()) {
+        for (const button of await group.getByRole('button').all()) await expect(button).toBeDisabled();
+      }
+      await expect(submit).toHaveCount(0);
+      expect(requests).toEqual([]);
+      return;
+    }
+    await expect(submit).toBeDisabled();
+    await dock.getByRole('group', { name: '文件格式' }).getByRole('button', { name: '采用' }).press('Enter');
+    await dock.getByRole('group', { name: '空结果' }).getByRole('button', { name: '跳过' }).press('Enter');
+    const last = dock.getByRole('group', { name: '结果顺序' });
+    const write = last.getByRole('button', { name: '自己写' });
+    await write.press('Enter');
+    await write.press('Tab');
+    const text = last.getByRole('textbox', { name: '你的回答' });
+    await expect(text).toBeFocused();
+    await expect(submit).toBeDisabled();
+    await text.fill('保留原顺序');
+    await text.press('Tab');
+    await expect(submit).toBeFocused();
+    expect(requests).toEqual([]);
+    await page.keyboard.press('Enter');
+    await expect(dock).toHaveCount(0);
+    expect(requests).toEqual([{ expectedVersion: base.task.version, answers: [
+      { questionId: 'q0', optionId: 'yes' }, { questionId: 'q1', optionId: 'no' }, { questionId: 'q2', text: '保留原顺序' },
+    ] }]);
+  });
+}
+
 test('员工成长只读取当前身份可见的项目，无项目权限时不读取记录', async ({ page }) => {
   await installRoutes(page);
   await page.route('**/rd-api/api/sessions/stream', streamEnded);

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, requestHash, type AnswersBody, type CallerContext } from '@starmeta-ai/contracts/rd';
+import { AnswersBody, ErrorCodes, RdError, requestHash, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { Db } from '../db';
 import { ProjectAccessError, recordP1Audit, type SqliteProjectAccess } from './project-access';
 import { isP1BoundRun, p1RetrySourceAuthority, p1RunAuthority } from './run-authority';
-import type { StoredQuestion } from '../platform-questions';
+import { answerSummary, type StoredQuestion } from '../platform-questions';
 
 export { p1RetryBinding } from './task-action-binding';
 type ActionKind = 'answer' | 'retry' | 'timeout';
@@ -30,7 +30,9 @@ export class P1TaskActions {
   constructor(private readonly db: Db, private readonly access: SqliteProjectAccess, private readonly cp: ControlPlane) {}
 
   answer(caller: CallerContext, ref: string, body: AnswersBody, key: string): Receipt {
-    return this.commit('answer', caller, ref, body, key);
+    const parsed = AnswersBody.safeParse(body);
+    if (!parsed.success) throw new RdError(ErrorCodes.validation, '回答格式无效');
+    return this.commit('answer', caller, ref, parsed.data, key);
   }
 
   retry(caller: CallerContext, ref: string, body: { expectedVersion: number }, key: string): Receipt {
@@ -87,13 +89,16 @@ export class P1TaskActions {
       const human = kind !== 'retry' ? this.cp.store.openHumanOf(task.id, 'question') : undefined;
       let runId = previous.id;
       let sourceEvidenceId: string | null = null;
+      let summary = '重试失败工作项';
       if (kind === 'retry') {
         const retry = this.cp.applyP1Retry(task, previous, operationId);
         runId = retry.runId;
         sourceEvidenceId = retry.sourceEvidenceId;
       } else {
         if (!human || (kind === 'timeout' && human.id !== key)) throw new RdError(ErrorCodes.illegal_transition, '当前没有对应的待答问题');
-        this.cp.applyP1Answer(task, body.answers ?? [], kind === 'timeout', now);
+        const answers = body.answers ?? [];
+        this.cp.applyP1Answer(task, answers, kind === 'timeout', now);
+        summary = kind === 'timeout' ? '按推荐选项继续只读分析' : answerSummary(answers, '回答澄清问题');
       }
       const current = this.cp.store.mustTask(task.id);
       const lastAttempt = this.db.get<{ id: number }>('SELECT COALESCE(MAX(rowid),0) AS id FROM attempts WHERE run_id=?', runId)!.id;
@@ -104,8 +109,7 @@ export class P1TaskActions {
       sourceEvidenceId, human?.id ?? null);
       const auditCaller = kind === 'timeout' ? { ...caller, kind: 'service' as const, subjectId: 'scheduler' } : caller;
       recordP1Audit(this.db, auditCaller, { taskId: task.id, projectId: task.project_id, action: 'task.' + kind,
-        targetType: 'run', targetId: runId, version: current.version,
-        summary: kind === 'retry' ? '重试失败工作项' : kind === 'answer' ? '回答澄清问题' : '按推荐选项继续只读分析' }, now.toISOString());
+        targetType: 'run', targetId: runId, version: current.version, summary }, now.toISOString());
       return { operationId, taskId: task.id, runId, version: current.version };
     });
   }

@@ -3,6 +3,10 @@ import type { Question } from './runtime';
 
 export type StoredQuestion = Question & { platformOwned?: true };
 
+export function answerSummary(answers: readonly QuestionAnswer[], optionSummary: string): string {
+  return answers.some((answer) => 'text' in answer) ? '已用文字回答' : optionSummary;
+}
+
 export const DELIVERY_QUESTION: Question = {
   id: 'q_delivery', prompt: '验证通过后，交付方式用哪一种？', noAssume: true,
   options: [

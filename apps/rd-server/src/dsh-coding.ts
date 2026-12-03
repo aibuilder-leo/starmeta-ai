@@ -137,7 +137,7 @@ export class DshCodingRuntime implements AgentRuntime {
         const waited = completion.catch((error: unknown) => { throw error; });
         void waited.catch(() => undefined);
         await Promise.race([
-          launch.request('session/prompt', { sessionId: launch.sessionId, text: promptFor(ctx) }).then(() => waited),
+          launch.request('session/prompt', { sessionId: launch.sessionId, text: buildDshTaskPrompt(ctx) }).then(() => waited),
           proxy.gatePending,
         ]);
       } finally { signal.removeEventListener('abort', abortTurn); child.off('exit', exit); }
@@ -267,7 +267,7 @@ export async function closeChild(child: ChildProcess, transport: JsonRpcLineTran
   transport.close();
 }
 
-function promptFor(ctx: AttemptContext): string {
+export function buildDshTaskPrompt(ctx: AttemptContext): string {
   const { configBinding: _binding, answers, knowledge = [], memories = [], skills = [], conventionsText, repoMap, ...snapshot } = ctx.snapshot;
   const systemsRule = ctx.snapshot.workKind === 'analysis' || ctx.snapshot.workKind === 'release'
     ? `\n已登记系统见 snapshot.systems（id/kind/name）；starmate_observe_open 只能使用这些 id，不要猜或访问未登记地址。` : '';

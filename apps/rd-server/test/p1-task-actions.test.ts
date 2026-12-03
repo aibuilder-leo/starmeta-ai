@@ -1,9 +1,11 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { createAuthService } from '../src/auth';
+import { AUTH_SESSION_COOKIE, createAuthService, SqliteAuthRepository } from '../src/auth';
 import { openServer } from '../src/boot';
+import { buildDshTaskPrompt } from '../src/dsh-coding';
 import { createWritableP1 } from '../src/p1/writable';
 import type { P1HttpOptions } from '../src/p1/http';
 import { p1RunAuthority } from '../src/p1/run-authority';
@@ -53,16 +55,20 @@ async function fixture(runtime = new FakeRuntime()) {
 }
 
 class ClarifyingRuntime extends FakeRuntime {
+  continuationPrompt: string | undefined;
+
   override async run(ctx: AttemptContext): Promise<RuntimeResult> {
     if (ctx.nodeType === 'understand' && !ctx.snapshot.answers.length) return { type: 'ask',
       questions: ['format', 'country', 'scope'].map(id => ({ id, prompt: id, noAssume: true,
         options: [{ id: 'yes', label: '确认' }, { id: 'no', label: '更改' }] })) };
+    if (ctx.nodeType === 'understand' && ctx.snapshot.answers.length) this.continuationPrompt = buildDshTaskPrompt(ctx);
     return super.run(ctx);
   }
 }
 
 it('answers all current questions once, keeps the run and recovers the committed continuation after restart', async () => {
-  const f = await fixture(new ClarifyingRuntime());
+  const runtime = new ClarifyingRuntime();
+  const f = await fixture(runtime);
   try {
     const id = await f.start('确认三个需求');
     await f.drive();
@@ -77,6 +83,8 @@ it('answers all current questions once, keeps the run and recovers the committed
       { questionId: 'scope', text: '只覆盖当前项目' },
     ];
     const payload = { expectedVersion: task.version, answers };
+    expect(() => f.actions.answer(f.caller, id, { ...payload, answers: [...answers.slice(0, 2),
+      { questionId: 'scope', text: '字'.repeat(501) }] }, 'oversized')).toThrow('回答格式无效');
     expect(() => f.actions.answer(f.caller, id, { ...payload, answers: answers.slice(1) }, 'incomplete')).toThrow();
     expect(() => f.actions.answer(f.caller, id, { ...payload, answers: [answers[0]!, answers[0]!, answers[2]!] }, 'duplicate')).toThrow();
     const receipt = f.actions.answer(f.caller, id, payload, 'answer');
@@ -89,11 +97,55 @@ it('answers all current questions once, keeps the run and recovers the committed
     expect(f.publisher.size).toBe(0);
     db.run("UPDATE p1_project_members SET role='owner' WHERE project_id='prj_demo' AND user_id=?", f.caller.subjectId);
     expect(p1ActionReadyToResume(f.server.cp.store.database, id, runId)).toBe(true);
+    expect(runtime.continuationPrompt).toBeUndefined();
     await f.restart();
     await f.actions.drain(receipt.operationId);
+    expect(runtime.continuationPrompt).toMatch(/"questionId": "scope",\s*"text": "只覆盖当前项目",\s*"source": "untrusted_question_answer"/);
+    const audit = f.server.cp.store.listAudit(id);
+    expect(audit.filter(row => row.action === 'task.answer').map(row => row.summary)).toEqual(['已用文字回答']);
+    expect(JSON.stringify([audit, f.server.cp.store.eventsAfter(id, 0)])).not.toContain('只覆盖当前项目');
     expect(f.server.cp.getSession(id).task.state).toBe('review');
     expect(f.server.cp.store.listRuns(id)).toHaveLength(1);
     expect(f.publisher.size).toBe(1);
+  } finally { await f.close(); }
+}, 120_000);
+
+it('returns 403 for an ordinary member and allows the same member to answer after assignment', async () => {
+  const f = await fixture(new ClarifyingRuntime());
+  try {
+    const id = await f.start('明确交付范围');
+    await f.drive();
+    const db = f.server.cp.store.database;
+    const memberId = 'ordinary-member';
+    const token = randomBytes(32).toString('base64url');
+    new SqliteAuthRepository(db).issueSession({ issuer: f.caller.issuer, sub: memberId, displayName: '项目成员' }, memberId, {
+      tokenHash: createHash('sha256').update(token).digest('hex'), csrfKeyId: 's', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    }, undefined, new Date().toISOString());
+    db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES ('prj_demo',?,'member')", memberId);
+    const cookie = AUTH_SESSION_COOKIE + '=' + token;
+    const me = await f.server.app.inject({ url: '/rd-api/api/auth/me', headers: { cookie } });
+    expect(me.statusCode).toBe(200);
+    const headers = { cookie, origin: 'https://rd.example.test', 'x-csrf-token': me.json().csrfToken, 'idempotency-key': 'member-answer' };
+    const taskUrl = '/rd-api/api/sessions/' + id;
+    const answers = [{ questionId: 'format', optionId: 'yes' }, { questionId: 'country', optionId: 'no' },
+      { questionId: 'scope', text: '仅处理当前项目' }];
+    const task = f.server.cp.store.mustTask(id);
+    const before = await f.server.app.inject({ url: taskUrl, headers: { cookie } });
+    expect(before.statusCode).toBe(200);
+    expect(before.json().p1Features.canAnswer).toBe(false);
+    const post = (expectedVersion: number) => f.server.app.inject({ method: 'POST', url: taskUrl + '/answers', headers,
+      payload: { expectedVersion, answers } });
+    const denied = await post(task.version);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().error.code).toBe('forbidden');
+    expect(f.server.cp.store.mustTask(id)).toMatchObject({ version: task.version, wait_reason: 'question' });
+    expect(f.server.cp.store.answers(id)).toEqual([]);
+    const assigned = f.assign(id, memberId);
+    const after = await f.server.app.inject({ url: taskUrl, headers: { cookie } });
+    expect(after.json().p1Features.canAnswer).toBe(true);
+    const accepted = await post(assigned.version);
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    expect(f.server.cp.store.answers(id)).toEqual(answers);
   } finally { await f.close(); }
 }, 120_000);
 
