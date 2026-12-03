@@ -1,0 +1,7 @@
+# Use a preview image built with STARMATE_P1_PREVIEW_BUILD=1 and pinned to a digest.
+image: ""
+imagePullSecret: ""
+
+# References to existing resources in the release namespace.
+oidcSecret: ""
+snapshotClaim: ""

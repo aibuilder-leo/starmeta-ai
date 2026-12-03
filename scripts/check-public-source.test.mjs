@@ -64,6 +64,25 @@ test('blocks internal files and endpoints without logging them', (t) => {
   assert.ok(!result.output.includes('private-runbook'));
 });
 
+test('allows the deployment templates and blocks deployed values and Secret manifests', (t) => {
+  const repo = fixture(t);
+  repo.write('deploy/README.md', '# Deployment\n');
+  repo.write('deploy/helm/starmeta/Chart.yaml', 'apiVersion: v2\nname: starmeta\n');
+  repo.write('deploy/helm/starmeta/values.yaml', 'oidcSecret: ""\n');
+  const template = 'deploy/helm/starmeta/templates/workbench.yaml';
+  repo.write(template, 'apiVersion: v1\nkind: Service\n');
+  const approved = repo.commit('Add public deployment templates');
+  const allowed = repo.scan(approved);
+  assert.equal(allowed.status, 0, allowed.output);
+
+  repo.write('deploy/helm/starmeta/values.override.yaml', 'oidcSecret: preview-settings\n');
+  repo.write(template, 'apiVersion: v1\nkind: Secret\n');
+  const blocked = repo.scan(repo.commit('Add private deployment inputs'));
+  assert.equal(blocked.status, 1, blocked.output);
+  assert.match(blocked.output, /1\s+Paths outside/);
+  assert.match(blocked.output, /1\s+Internal addresses/);
+});
+
 test('catches private files and credentials removed from the latest commit', (t) => {
   const repo = fixture(t);
   const fakeToken = ['ghp_', 'a9NC7YyGVbD6MSwBaeNa4KyJcYXW7KqZ3TT9'].join('');

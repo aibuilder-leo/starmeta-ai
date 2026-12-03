@@ -1,0 +1,111 @@
+{{- $image := required "image is required" .Values.image -}}
+{{- if not (regexMatch "^[^[:space:]@]+@sha256:[a-f0-9]{64}$" $image) -}}
+{{- fail "image must be pinned to a SHA-256 digest" -}}
+{{- end -}}
+{{- $oidcSecret := required "oidcSecret must reference an existing Secret" .Values.oidcSecret -}}
+{{- $snapshotClaim := required "snapshotClaim must reference an existing PVC" .Values.snapshotClaim -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name | quote }}
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name | quote }}
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        fsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: workbench
+          image: {{ $image | quote }}
+          command: ["/usr/bin/tini", "--", "/bin/sh", "-ec"]
+          args:
+            - |
+              if [ "${STARMATE_P1_PREVIEW_IMAGE:-0}" != "1" ]; then
+                echo "Build the workbench image with STARMATE_P1_PREVIEW_BUILD=1" >&2
+                exit 1
+              fi
+              exec /usr/local/bin/starmate-entrypoint
+          ports:
+            - name: http
+              containerPort: 4010
+          env:
+            - name: STARMATE_HOST
+              value: "0.0.0.0"
+            - name: STARMATE_PORT
+              value: "4010"
+            - name: STARMATE_P1_PREVIEW_DIR
+              value: "/data"
+            {{- range list "PUBLIC_ORIGIN" "OIDC_ISSUER" "OIDC_CLIENT_ID" "OIDC_CLIENT_SECRET" "CHALLENGE_KEY" "CSRF_KEY" }}
+            {{- $key := printf "STARMATE_P1_PREVIEW_%s" . }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $oidcSecret | quote }}
+                  key: {{ $key }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          volumeMounts:
+            - name: snapshot
+              mountPath: /data
+            - name: temporary
+              mountPath: /tmp
+      volumes:
+        - name: snapshot
+          persistentVolumeClaim:
+            claimName: {{ $snapshotClaim | quote }}
+        - name: temporary
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ .Chart.Name | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  ports:
+    - name: http
+      port: 4010
+      targetPort: http

@@ -1,0 +1,42 @@
+# 星伴部署
+
+使用 [Dockerfile](Dockerfile) 构建 RD 控制面镜像。[容器环境模板](env.example) 列出了常规控制面所用的配置项。OIDC 只读工作台可以通过 [Helm Chart](helm/starmeta/Chart.yaml) 部署。
+
+## 准备只读工作台
+
+1. 使用 `--build-arg STARMATE_P1_PREVIEW_BUILD=1` 构建镜像，将其发布到集群能拉取的镜像仓库。部署时使用 `registry.example.invalid/starmeta@sha256:<digest>` 形式的镜像引用。
+2. 在部署命名空间准备一个可由 UID/GID 10000 写入的 PVC。用工具准备独立的业务快照与查看者名单，再把生成的 `starmate-p1-preview.sqlite` 放在卷根目录。工作台使用 SQLite 保存登录状态，卷须可写。
+
+   ```sh
+   pnpm exec tsx apps/rd-server/scripts/p1-preview-prepare.ts \
+     --source "$SOURCE_DB" --shadow-dir "$SNAPSHOT_DIR" --viewers-file "$VIEWERS_FILE"
+   ```
+
+   `SOURCE_DB` 是获准用于预览的源数据库，`SNAPSHOT_DIR` 是输出目录，`VIEWERS_FILE` 是部署方维护的 [项目查看者清单](../apps/rd-server/src/p1/preview-snapshot.ts)。
+3. 在同一命名空间准备 OIDC Secret，填入下列环境变量键对应的值。两个会话保护密钥使用独立的 32 字节随机值，并以无填充 Base64URL 编码。
+
+   | Secret 键 | 内容 |
+   | --- | --- |
+   | `STARMATE_P1_PREVIEW_PUBLIC_ORIGIN` | 浏览器访问工作台的 HTTPS origin |
+   | `STARMATE_P1_PREVIEW_OIDC_ISSUER` | 身份提供方的 HTTPS issuer |
+   | `STARMATE_P1_PREVIEW_OIDC_CLIENT_ID` | OIDC 客户端 ID |
+   | `STARMATE_P1_PREVIEW_OIDC_CLIENT_SECRET` | OIDC 客户端凭证 |
+   | `STARMATE_P1_PREVIEW_CHALLENGE_KEY` | 登录挑战保护密钥 |
+   | `STARMATE_P1_PREVIEW_CSRF_KEY` | CSRF 保护密钥 |
+
+4. 为浏览器入口配置 HTTPS 路由，将请求转给本 Chart 的 ClusterIP Service 端口 `4010`。在身份提供方登记该 origin 下的 `/rd-api/api/auth/callback`。
+
+## 安装
+
+```sh
+helm upgrade --install starmeta deploy/helm/starmeta \
+  --namespace "$NAMESPACE" \
+  --set-string image="$IMAGE_REF" \
+  --set-string oidcSecret="$OIDC_SECRET_NAME" \
+  --set-string snapshotClaim="$SNAPSHOT_CLAIM_NAME" \
+  --wait
+```
+
+`NAMESPACE` 为已有部署命名空间。私有镜像可以通过 `imagePullSecret` 引用同一命名空间中的拉取凭证。升级使用单副本重建策略，避免两个控制面同时打开同一 SQLite 卷。
+
+通过 HTTPS 入口用 OIDC 账号登录，并验证账号只能查看已分配的项目。实际部署配置、数据库、身份信息和凭证保存在部署环境或 Git 忽略的 `.local/deploy/` 目录。Chart 在同一命名空间引用现有的快照 PVC 和 OIDC Secret。
