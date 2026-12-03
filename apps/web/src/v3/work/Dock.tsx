@@ -93,7 +93,7 @@ function BlockingQuestions({ session, refresh, notify }: {
     });
   };
   return (
-    <form className="v3-dock" aria-label="阻塞问题" data-testid="dock" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+    <form className="v3-dock v3-dock-questions" aria-label="阻塞问题" data-testid="dock" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       {session.questions.map((question) => {
         const answer = drafts.get(question.id);
         const writing = answer !== undefined && 'text' in answer;

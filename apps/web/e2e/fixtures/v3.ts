@@ -7,6 +7,8 @@ export const hash = `sha256:${'a'.repeat(64)}`;
 
 export interface V3FixtureOptions {
   codeHostKind?: 'github' | 'gitlab' | 'fake';
+  /** 覆盖演示项目的字段（例如本地路径展示地址与远端仓库标识）。 */
+  projectOverrides?: Record<string, unknown>;
   projectRegistration?: { allowed: boolean; issuer: string };
   sessions?: boolean;
   employees?: boolean;
@@ -130,7 +132,7 @@ export function sessionView(overrides: Record<string, unknown> = {}) {
 /** 安装 v3 界面所需的所有 API 路由；未列出的读取返回空对象。 */
 export async function installRoutes(page: Page, options: V3FixtureOptions = {}): Promise<void> {
   const visibleProjects = options.projects === false ? [] : [{ ...project, codeHostKind: options.codeHostKind,
-    displayHttpUrl: options.codeHostKind ? 'https://code.example.test/prj/demo' : project.displayHttpUrl }];
+    displayHttpUrl: options.codeHostKind ? 'https://code.example.test/prj/demo' : project.displayHttpUrl, ...options.projectOverrides }];
   const sessions = [sessionCard('tsk_1', 'W-214', '实现健康检查接口', 'waiting', 'gate'), sessionCard('tsk_2', 'W-215', '评审支付 MR', 'review', 'review', { workKind: 'review' })];
   const employees = options.secondEmployee ? [employee('emp_1', '阿程'), employee('emp_2', '阿审')] : [employee('emp_1', '阿程')];
   const systems = [{ id: 'sys_1', projectId: 'prj_demo', kind: 'monitor', name: '监控', url: 'https://monitor.example.com', environment: 'staging',

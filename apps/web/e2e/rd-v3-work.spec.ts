@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { parseV3Route } from '../src/v3/router';
 import { dutyView, installRoutes, sessionView } from './fixtures/v3';
 
@@ -308,6 +308,98 @@ for (const [kind, term, goal, displayId] of [
     await expect(result).toContainText(`已以员工账号发到 ${term}`);
   });
 }
+
+test.describe('派活框的评审目标核对', () => {
+  const sessionsRoute = async (page: Page) => {
+    await page.route('**/rd-api/api/sessions', (route) => route.fulfill({ status: 201, json: { task: { id: 'tsk_1' } } }));
+  };
+
+  test('链接后紧跟英文句号或逗号时仍识别编号', async ({ page }) => {
+    await installRoutes(page, { codeHostKind: 'github' });
+    await sessionsRoute(page);
+    await page.goto('/#/v3/desk');
+    const ask = page.getByTestId('ask-box');
+    for (const goal of ['Please review https://code.example.test/prj/demo/pull/42.', '评审 https://code.example.test/prj/demo/pull/42, 谢谢']) {
+      await ask.getByRole('textbox').fill(goal);
+      await expect(ask.getByRole('status')).toHaveText('已识别 PR 编号 42');
+      await expect(ask.getByRole('button', { name: '发送' })).toBeEnabled();
+    }
+  });
+
+  test('同时出现不同的评审编号与链接时不发送', async ({ page }) => {
+    await installRoutes(page, { codeHostKind: 'gitlab' });
+    await sessionsRoute(page);
+    await page.goto('/#/v3/desk');
+    const ask = page.getByTestId('ask-box');
+    await ask.getByRole('textbox').fill('评审 MR!42，对照 https://code.example.test/prj/demo/-/merge_requests/41');
+    await expect(ask.getByRole('status')).toHaveText('识别到多个评审目标（41、42），请只保留一个。');
+    await expect(ask.getByRole('button', { name: '发送' })).toBeDisabled();
+    await ask.getByRole('textbox').fill('评审 MR!42，对照 https://code.example.test/prj/demo/-/merge_requests/42');
+    await expect(ask.getByRole('status')).toHaveText('已识别 MR 编号 42');
+  });
+
+  test('展示地址为本地路径时按远端仓库标识核对链接', async ({ page }) => {
+    await installRoutes(page, { codeHostKind: 'github', projectOverrides: { displayHttpUrl: '/srv/repos/service', remoteProjectRef: 'Acme/Service' } });
+    await sessionsRoute(page);
+    await page.goto('/#/v3/desk');
+    const ask = page.getByTestId('ask-box');
+    const send = ask.getByRole('button', { name: '发送' });
+    await ask.getByRole('textbox').fill('评审 https://github.com/acme/tools/pull/42');
+    await expect(ask.getByRole('status')).toHaveText('请使用所选项目的 PR 链接。');
+    await expect(send).toBeDisabled();
+    await ask.getByRole('textbox').fill('评审 https://github.com/acme/service/pull/42');
+    await expect(ask.getByRole('status')).toHaveText('已识别 PR 编号 42');
+    const posted = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/sessions'));
+    await send.click();
+    expect((await posted).postDataJSON()).toMatchObject({ workKind: 'review', mergeRequestIid: 42 });
+  });
+
+  test('无法核对链接所属仓库时要求改用编号', async ({ page }) => {
+    await installRoutes(page, { codeHostKind: 'github', projectOverrides: { displayHttpUrl: '/srv/repos/service', remoteProjectRef: null } });
+    await sessionsRoute(page);
+    await page.goto('/#/v3/desk');
+    const ask = page.getByTestId('ask-box');
+    await ask.getByRole('textbox').fill('评审 https://github.com/acme/tools/pull/42');
+    await expect(ask.getByRole('status')).toHaveText('无法核对链接所属仓库，请改用编号写法，例如 PR 42。');
+    await expect(ask.getByRole('button', { name: '发送' })).toBeDisabled();
+    await ask.getByRole('textbox').fill('评审 PR 42');
+    await expect(ask.getByRole('status')).toHaveText('已识别 PR 编号 42');
+    await expect(ask.getByRole('button', { name: '发送' })).toBeEnabled();
+  });
+});
+
+test('较矮桌面窗口中三道长问题全部自己写后停靠区仍完整可用', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await installRoutes(page);
+  const base = sessionView();
+  const long = '这是一个很长的选项说明，用来让按钮在停靠区里换行并占用更多高度';
+  const questions = Array.from({ length: 3 }, (_, index) => ({
+    id: `q${index}`, prompt: `需要确认第 ${index + 1} 项`,
+    options: Array.from({ length: 6 }, (_, option) => ({ id: `o${option}`, label: `${long} ${option + 1}` })),
+  }));
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({
+    task: { ...base.task, waitReason: 'question' }, session: { ...base.session, gates: [], sandboxes: [] }, questions,
+  }) }));
+  await page.route(/\/rd-api\/api\/sessions\/tsk_1\/stream/, (route) => route.fulfill({ status: 204 }));
+  const submitted: unknown[] = [];
+  await page.route('**/rd-api/api/sessions/tsk_1/answers', (route) => { submitted.push(route.request().postDataJSON()); return route.fulfill({ json: {} }); });
+  await page.goto('/#/v3/w/tsk_1');
+  const dock = page.getByTestId('dock');
+  const groups = dock.getByRole('group');
+  for (let index = 0; index < 3; index += 1) {
+    await groups.nth(index).getByRole('button', { name: '自己写' }).click();
+    await groups.nth(index).getByRole('textbox', { name: '你的回答' }).fill(`回答 ${index + 1}`);
+  }
+  // 停靠区整体留在窗口内（不会把第一道题推出顶部），超出部分在停靠区内部滚动。
+  const box = await dock.boundingBox();
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(720);
+  await expect(groups.first().locator('legend')).toBeVisible();
+  const submit = dock.getByRole('button', { name: '提交回答' });
+  await expect(submit).toBeInViewport();
+  await submit.click();
+  await expect.poll(() => submitted.length).toBe(1);
+});
 
 test('员工能力使用绑定项目共有的术语，混合或未知平台回退到合并请求', async ({ page }) => {
   await installRoutes(page);
