@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canStartReplacementExecution, ExecutionEvent, ExecutionInput, ExecutionResult, ExecutionSpec,
+import { AnswersBody, canStartReplacementExecution, executionAnswers, ExecutionEvent, ExecutionInput, ExecutionResult, ExecutionSpec, WpsAction,
   ExecutionHandleStates, ExecutionTransition, planHash, PublishedPlanInput, transitionExecution } from '../src/rd';
 
 const hash = `sha256:${'a'.repeat(64)}`;
@@ -18,6 +18,22 @@ const spec = () => ({
 });
 
 describe('execution contracts', () => {
+  it('accepts one option or a bounded free-text answer per entry and marks free text in the execution input', () => {
+    const option = { questionId: 'q1', optionId: 'o' };
+    const text = { questionId: 'q2', text: '自己的回答' };
+    const body = { expectedVersion: 1, answers: [option, { ...text, text: '  自己的回答  ' }] };
+    const action = { actionId: 'a', sender: { userId: 'user', name: '用户' }, sessionId: 's', kind: 'answer' };
+    expect(AnswersBody.parse(body).answers).toEqual([option, text]);
+    expect(WpsAction.parse({ ...action, ...body })).toMatchObject({ answers: [option, text] });
+    for (const invalid of [{ questionId: 'q' }, { ...text, text: ' ' }, { ...text, text: 'a'.repeat(501) }, { ...text, optionId: 'o' }]) {
+      expect(AnswersBody.safeParse({ ...body, answers: [invalid] }).success).toBe(false);
+      expect(WpsAction.safeParse({ ...action, ...body, answers: [invalid] }).success).toBe(false);
+    }
+    const marked = [option, { ...text, source: 'untrusted_question_answer' }];
+    expect(ExecutionInput.parse({ ...input(), answers: executionAnswers([option, text]) }).answers).toEqual(marked);
+    expect(ExecutionInput.safeParse({ ...input(), answers: [text] }).success).toBe(false);
+  });
+
   it('uses strict serializable specs and sanitized inputs', () => {
     expect(ExecutionSpec.parse(spec())).toEqual(spec());
     expect(ExecutionInput.parse(input())).toEqual(input());

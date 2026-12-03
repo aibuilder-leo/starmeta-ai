@@ -6,7 +6,7 @@ import { MenuIcon, NavIcon, ThemeIcon } from './icons';
 import { parseV3Route } from './router';
 import type { Overview } from './types';
 import { employeeTone, userStateOf } from './status';
-import { Avatar, Button, Dialog, Dot, Toast, useToast } from './ui';
+import { Avatar, Button, Dialog, Dot, InlineError, Toast, useAction, useToast } from './ui';
 import { Desk } from './desk/Desk';
 import { NewEmployeeDialog } from './employee/EmployeePage';
 import { WorkList } from './work/WorkList';
@@ -16,7 +16,6 @@ import { ProjectPage } from './project/ProjectPage';
 import { ReleasePage } from './release/ReleasePage';
 import { DutiesPage } from './duty/DutiesPage';
 import { TeamBoard } from './work/TeamBoard';
-import { ProposalsPage } from './proposal/ProposalsPage';
 import { SettingsPage } from './settings/SettingsPage';
 import './v3.css';
 
@@ -60,6 +59,10 @@ export function V3App() {
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
+
+  useEffect(() => {
+    if (route.name === 'proposals') location.replace(v3Link('/w?kind=proposal'));
+  }, [route.name]);
 
   useEffect(() => {
     applyTheme(theme);
@@ -126,15 +129,15 @@ export function V3App() {
 
   const page = (() => {
     switch (route.name) {
-      case 'work': return <WorkList overview={overview} onChanged={refresh} />;
+      case 'work': return <WorkList kind={route.kind} overview={overview} onChanged={refresh} />;
       case 'work-item': return <WorkPage key={route.requestedDeliveryVersion === undefined ? route.id : JSON.stringify([route.id, route.requestedDeliveryVersion])}
-        id={route.id} requestedDeliveryVersion={route.requestedDeliveryVersion} onChanged={refresh} notify={notify} />;
+        id={route.id} projects={overview?.projects} requestedDeliveryVersion={route.requestedDeliveryVersion} onChanged={refresh} notify={notify} />;
       case 'employee': return <EmployeePage key={route.id} id={route.id} overview={overview} onChanged={refresh} notify={notify} />;
-      case 'project': return <ProjectPage key={route.id} id={route.id} overview={overview} onChanged={refresh} notify={notify} />;
-      case 'release': return <ReleasePage id={route.id} notify={notify} />;
-      case 'team': return <TeamBoard id={route.id} notify={notify} />;
+      case 'project': return <ProjectPage key={route.id} id={route.id} tab={route.tab ?? 'overview'} overview={overview} onChanged={refresh} notify={notify} />;
+      case 'release': return <ReleasePage key={route.id} id={route.id} notify={notify} />;
+      case 'team': return <TeamBoard key={route.id} id={route.id} notify={notify} />;
       case 'duties': return <DutiesPage overview={overview} notify={notify} />;
-      case 'proposals': return <ProposalsPage onChanged={refresh} notify={notify} />;
+      case 'proposals': return null;
       case 'settings': return <SettingsPage overview={overview} onChanged={refresh} notify={notify} />;
       default: return <Desk overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify} />;
     }
@@ -176,11 +179,10 @@ export function V3App() {
           </NavLink>
           <NavLink path="/w" active={route.name === 'work' || route.name === 'work-item'} testId="nav-work"><NavIcon name="work" />工作项</NavLink>
           {!readOnly && <NavLink path="/duties" active={route.name === 'duties'} testId="nav-duties"><NavIcon name="duties" />值守</NavLink>}
-          {!readOnly && <NavLink path="/proposals" active={route.name === 'proposals'} testId="nav-proposals"><NavIcon name="proposals" />提议</NavLink>}
           <div className="v3-nav-gap" />
           {(overview?.projects ?? []).length > 0 && <div className="v3-nav-group" data-testid="nav-group-projects">项目</div>}
           {overview?.projects?.map((project) => (
-            <NavLink key={project.id} path={`/p/${encodeURIComponent(project.id)}`} active={route.name === 'project' && route.id === project.id}>
+            <NavLink key={project.id} path={`/p/${encodeURIComponent(project.id)}${route.name === 'project' && route.tab ? `/${route.tab}` : ''}`} active={route.name === 'project' && route.id === project.id}>
               <NavIcon name="project" /><span className="v3-ellipsis">{project.name}</span>
             </NavLink>
           ))}
@@ -238,11 +240,10 @@ function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, n
   const codeHostKind = selectedCodeHost ?? defaultPublisher;
   const [remoteProjectRef, setRemoteProjectRef] = useState('');
   const [conventionsText, setConventionsText] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { run, busy, error: actionError, clear } = useAction('接入项目失败');
   const submit = async () => {
     if (busy || !name.trim() || !repoPath.trim() || (ownerIssuer && !ownerSub.trim())) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       const res = await api.createProject({
         ...(ownerIssuer ? { firstOwner: { issuer: ownerIssuer, sub: ownerSub.trim() } } : {}),
         name: name.trim(),
@@ -255,9 +256,7 @@ function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, n
       notify(`已接入项目 ${res.project.name}`);
       setName(''); setRepoPath(''); setRemoteProjectRef(''); setConventionsText('');
       onCreated(res.project.id);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '接入项目失败');
-    } finally { setBusy(false); }
+    });
   };
   return (
     <Dialog open title="接入项目仓库" onClose={onClose} testId="new-project-dialog">
@@ -275,6 +274,7 @@ function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, n
         <div className="v3-dialog-actions">
           <Button onClick={onClose}>取消</Button>
           <Button kind="primary" disabled={busy || !name.trim() || !repoPath.trim() || Boolean(ownerIssuer && !ownerSub.trim())} onClick={() => void submit()} testId="new-project-submit">接入</Button>
+          <InlineError message={actionError} onRetry={!busy && name.trim() && repoPath.trim() && (!ownerIssuer || ownerSub.trim()) ? submit : undefined} onDismiss={clear} />
         </div>
       </div>
     </Dialog>

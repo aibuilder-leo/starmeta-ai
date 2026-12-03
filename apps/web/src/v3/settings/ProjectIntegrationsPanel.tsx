@@ -13,7 +13,7 @@ type BindingInput = P1CodeHostBindingInput | P1WpsBindingInput | P1WpsMemberBind
 type Read<T> = { status: 'loading' | 'failed' | 'hidden' } | { status: 'ready'; data: T };
 
 export interface ProjectIntegrationsPanelProps {
-  projects: readonly MemberProject[];
+  project: MemberProject;
   notify: (message: string) => void;
 }
 
@@ -40,17 +40,8 @@ function useIntegrationRead<T>(path: string) {
   return { view, refresh };
 }
 
-export function ProjectIntegrationsPanel({ projects, notify }: ProjectIntegrationsPanelProps) {
-  const selector = useId();
-  const [projectId, setProjectId] = useState('');
-  const project = projects.find(({ id }) => id === projectId) ?? projects[0];
-  if (!project) return <Section title="项目连接"><p className="v3-muted">没有可管理的项目。</p></Section>;
-  return <Section title="项目连接" actions={projects.length > 1 ? <div className="v3-work-actions">
-    <label htmlFor={selector}>连接所属项目</label>
-    <select id={selector} className="v3-select" value={project.id} onChange={(event) => setProjectId(event.target.value)}>
-      {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-    </select>
-  </div> : <span className="v3-muted">{project.name}</span>}>
+export function ProjectIntegrationsPanel({ project, notify }: ProjectIntegrationsPanelProps) {
+  return <Section title="项目连接">
     <ProjectIntegrationSettings key={project.id} projectId={project.id} notify={notify} />
   </Section>;
 }

@@ -15,7 +15,7 @@ test.describe('P0-B v3 界面修复', () => {
       ] } });
     });
     await page.goto('/#/v3/e/emp_1');
-    await page.getByTestId('employee-tab-history').click();
+    await page.getByTestId('employee-tab-work').click();
     const history = page.getByTestId('employee-history');
     await expect(history).toContainText('第一页工作项');
     await page.getByRole('button', { name: '加载更多' }).click();
@@ -43,7 +43,7 @@ test.describe('P0-B v3 界面修复', () => {
       return route.fulfill({ json: { memory: item } });
     });
     await page.goto('/#/v3/e/emp_1');
-    await page.getByTestId('employee-tab-memory').click();
+    await page.getByTestId('employee-tab-growth').click();
     await page.getByTestId('employee-memory-confirm').getByRole('button', { name: '确认生效' }).click();
     await expect(page.getByTestId('employee-memory-confirm')).toContainText('已生效');
     await page.getByTestId('employee-memory-reject').getByRole('button', { name: '不采用' }).click();
@@ -94,7 +94,7 @@ test.describe('P0-B v3 界面修复', () => {
     await page.route('**/rd-api/api/projects/*/systems/*/login', (route) => route.fulfill({
       json: { url, expiresAt: new Date(Date.now() + 180_000).toISOString() },
     }));
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     const trigger = page.getByRole('button', { name: '重新登录' });
     await trigger.focus();
     await page.keyboard.press('Enter');
@@ -164,6 +164,48 @@ test.describe('P0-B v3 界面修复', () => {
     await theme.click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   });
+});
+
+test('工作台、工作项和员工页的文字在明暗主题均清晰可读', async ({ page }) => {
+  await installRoutes(page);
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    for (const path of ['/v3', '/v3/w/tsk_1', '/v3/e/emp_1']) {
+      await page.goto('/#' + path);
+      const app = page.locator('.v3-app');
+      await expect(app).toBeVisible();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      const ratios = await app.evaluate((element) => {
+        const css = getComputedStyle(element);
+        const canvas = document.createElement('canvas');
+        const brush = canvas.getContext('2d')!;
+        function luminance(...tokens: string[]) {
+          brush.clearRect(0, 0, 1, 1);
+          for (const token of tokens) {
+            brush.fillStyle = css.getPropertyValue(token).trim();
+            brush.fillRect(0, 0, 1, 1);
+          }
+          const rgb = Array.from(brush.getImageData(0, 0, 1, 1).data).slice(0, 3).map((channel) => {
+            const value = channel / 255;
+            return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]!;
+        }
+        const pairs = [['--fg-3', '--bg-2'], ['--warn', '--warn-bg'], ['--ok', '--ok-bg'], ['--err', '--err-bg']] as const;
+        return pairs.map(([fg, bg]) => {
+          const a = luminance(fg);
+          const b = luminance('--bg', bg);
+          return { fg, bg, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+        });
+      });
+      for (const { fg, bg, ratio } of ratios) expect(ratio, [path, theme, fg, bg].join(' ')).toBeGreaterThanOrEqual(4.5);
+      if (path.includes('/w/')) {
+        await expect(page.locator('.v3-sandbox-note')).toHaveCSS('font-size', '12.5px');
+        await expect(page.getByTestId('stop-work')).toBeVisible();
+        await expect(page.getByTestId('timeline').locator('.v3-tiny').first()).toHaveCSS('font-size', '12px');
+      }
+    }
+  }
 });
 
 test.describe('v3 常驻研发员工界面', () => {
@@ -341,20 +383,61 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(metrics).toContainText('60%');
     await expect(metrics).toContainText('费用未知');
     // 能力范围的名称与说明分开、可分别定位。
-    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提 MR');
+    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提交 合并请求');
     await expect(page.getByText('职责只说明分工，不授予权限', { exact: false })).toBeVisible();
-    await expect(page.getByRole('switch', { name: '写代码并提 MR' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('switch', { name: '写代码并提交 合并请求' })).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('employee-tab-connections').click();
     await expect(page.getByRole('region', { name: '工作项' })).toHaveCount(0);
     await expect(page.getByText('不能做的事')).toBeVisible();
     await expect(page.getByText('读取或输出凭证')).toBeVisible();
-    await page.getByTestId('employee-tab-memory').click();
+    await page.getByTestId('employee-tab-growth').click();
     await expect(page.getByText('还没有已生效的记忆')).toBeVisible();
+  });
+
+  test('员工页五个页签可用键盘依次切换，页头保留当前工作和近七天指标', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/e/emp_1');
+    const tabs = page.getByRole('tablist');
+    const labels = ['概览', '工作', '成长', '值守', '连接与权限'];
+    await expect(tabs.getByRole('tab')).toHaveText(labels);
+    await tabs.getByRole('tab', { name: '概览' }).focus();
+    for (const label of labels.slice(1)) {
+      await page.keyboard.press('ArrowRight');
+      const tab = tabs.getByRole('tab', { name: label, exact: true });
+      await expect(tab).toBeFocused();
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+    }
+    await expect(page.getByText('不能做的事')).toBeVisible();
+    const header = page.getByRole('heading', { name: '阿程' }).locator('xpath=ancestor::header');
+    await expect(header.getByRole('link', { name: /W-214.*实现健康检查接口.*等你确认/ })).toHaveAttribute('href', '#/v3/w/W-214');
+    const summary = header.getByTestId('employee-metrics-summary');
+    await expect(summary.locator('span')).toHaveText(['近 7 天', '采纳 3', '首次通过率 60%', '周用量 2 小时 / 60 小时']);
+    await expect(page.getByTestId('employee-metrics')).toHaveCount(0);
+    await page.keyboard.press('Home');
+    await expect(tabs.getByRole('tab', { name: '概览' })).toBeFocused();
+    await expect(page.getByTestId('employee-metrics')).toContainText('无人干预完成率');
+  });
+
+  test('员工值守按员工 ID 显示职责，无匹配时显示空态', async ({ page }) => {
+    await installRoutes(page);
+    const colleagueDuty = dutyView({ id: 'trg_other', name: '同名员工的职责', employeeId: 'emp_2' });
+    let duties = [dutyView(), colleagueDuty];
+    await page.route('**/rd-api/api/duties', (route) => route.fulfill({ json: { duties } }));
+    await page.goto('/#/v3/e/emp_1');
+    const dutiesTab = page.getByRole('tab', { name: '值守' });
+    await dutiesTab.click();
+    await expect(page.getByTestId('duty-trg_1')).toBeVisible();
+    await expect(page.getByTestId('duty-trg_other')).toHaveCount(0);
+    await expect(page.getByTestId('duty-trg_1').getByRole('button')).toHaveCount(0);
+    duties = [colleagueDuty];
+    await page.getByRole('tab', { name: '概览' }).click();
+    await dutiesTab.click();
+    await expect(page.getByTestId('duties-empty')).toHaveText('这名员工还没有值守职责。');
   });
 
   test('项目页：系统登记卡片与只读确认校验', async ({ page }) => {
     await installRoutes(page);
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     await expect(page.getByTestId('system-card-sys_1')).toContainText('监控');
     await expect(page.getByTestId('system-card-sys_1')).toContainText('只读账号已确认');
     // S4 已接通：发布环境清单以只读核对卡片出现（生产目标只展示，不可发布）。
@@ -540,7 +623,7 @@ test.describe('v3 常驻研发员工界面', () => {
 
   test('项目页：发布环境清单核对卡片（入口接通才渲染）', async ({ page }) => {
     await installRoutes(page);
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     await expect(page.getByTestId('project-deploy-targets')).toBeVisible();
     await expect(page.getByTestId('deploy-target-staging')).toContainText('非生产');
     await expect(page.getByTestId('deploy-target-staging')).toContainText('需确认');
@@ -550,7 +633,7 @@ test.describe('v3 常驻研发员工界面', () => {
 
   test('项目页：发布清单读取失败时整节不渲染（入口即能力）', async ({ page }) => {
     await installRoutes(page, { deployTargetsOff: true });
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     await expect(page.getByText('监控、日志、流水线地址登记')).toBeVisible();
     await expect(page.getByText('发布环境清单')).toHaveCount(0);
     await expect(page.getByTestId('project-deploy-targets')).toHaveCount(0);
@@ -616,28 +699,71 @@ test.describe('v3 值守与提议（S2–S3）', () => {
     await expect(page.getByTestId('duties-failed').getByRole('button', { name: '重试' })).toBeVisible();
   });
 
-  test('提议页：固定结构、同意开工与不做都调用接口', async ({ page }) => {
+  test('旧提议地址重定向到工作项，五种类型可筛选并保留浏览历史', async ({ page }) => {
     await installRoutes(page);
-    let decision: Record<string, unknown> | undefined;
-    await page.route('**/rd-api/api/sessions/tsk_9/proposal/decision', (route) => {
-      decision = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-        proposal: proposalView({ state: decision?.decision === 'accept' ? 'done' : 'cancelled' }),
-        session: decision?.decision === 'accept' ? { id: 'tsk_10', publicNumber: 'W-301' } : null }) });
-    });
+    const kinds = ['code', 'review', 'analysis', 'release', 'proposal'];
+    const cards = kinds.map((kind, index) => ({ ...sessionView().task,
+      id: 'task_' + kind, publicNumber: 'W-' + index, title: '任务 ' + kind, employee: { id: 'emp_1', name: '阿程' },
+      sourceKind: 'web', sourceRef: {}, kind: kind === 'review' ? 'review' : 'coding',
+      workKind: index < 2 ? undefined : kind,
+    }));
+    await page.route('**/rd-api/api/sessions?view=*', (route) => route.fulfill({ json: { tasks: cards } }));
     await page.goto('/#/v3/proposals');
-    const card = page.getByTestId('proposal-tsk_9');
+    await expect(page).toHaveURL(/#\/v3\/w\?kind=proposal$/);
+    await expect(page.getByRole('navigation').getByRole('link', { name: '提议' })).toHaveCount(0);
+    const filter = page.getByRole('combobox', { name: '类型筛选' });
+    const titles = page.getByTestId('work-list-table').getByRole('link');
+    await expect(filter).toHaveValue('proposal');
+    await expect(titles).toHaveText(['任务 proposal']);
+    for (const kind of kinds.slice(0, -1)) {
+      await filter.selectOption(kind);
+      await expect(titles).toHaveText(['任务 ' + kind]);
+    }
+    await page.goBack();
+    await expect(filter).toHaveValue('analysis');
+    await filter.selectOption('');
+    await expect(titles).toHaveCount(5);
+    await page.goto('/#/v3/w?kind=unknown');
+    await expect(filter).toHaveValue('');
+    await expect(titles).toHaveCount(5);
+  });
+
+  test('提议工作项停靠区保留报告和来源，按各提议的版本决定开工或不做', async ({ page }) => {
+    await installRoutes(page);
+    const proposals = [proposalView(), proposalView({ id: 'tsk_other', publicNumber: 'W-302', version: 8 })];
+    await page.route('**/rd-api/api/proposals', (route) => route.fulfill({ json: { proposals: proposals.filter((p) => p.state === 'review') } }));
+    const decisions: Array<{ id: string; expectedVersion: number; decision: string; note?: string }> = [];
+    for (const proposal of proposals) {
+      await page.route('**/rd-api/api/sessions/' + proposal.publicNumber, (route) => route.fulfill({ json: sessionView({
+        task: { ...sessionView().task, id: proposal.id, publicNumber: proposal.publicNumber, title: proposal.title,
+          state: proposal.state, waitReason: 'review', workKind: 'proposal', version: proposal.version },
+        session: { gates: [], sandboxes: [] },
+      }) }));
+      await page.route('**/rd-api/api/sessions/' + proposal.id + '/proposal/decision', (route) => {
+        const body = route.request().postDataJSON();
+        decisions.push({ id: proposal.id, ...body });
+        proposal.state = body.decision === 'accept' ? 'done' : 'cancelled';
+        return route.fulfill({ json: { proposal, session: body.decision === 'accept' ? { id: 'tsk_10', publicNumber: 'W-301' } : null } });
+      });
+    }
+    await page.goto('/#/v3/w/W-300');
+    const card = page.getByTestId('dock').getByTestId('proposal-tsk_9');
     await expect(card).toContainText('W-300');
     await expect(card).toContainText('原因');
     await expect(card).toContainText('依赖公告 CVE-2030-1');
     await expect(card).toContainText('没有改代码，也没有发布。');
     await expect(card).toContainText('来源：issue#7');
-    // 不做：带版本与决定提交。
-    await page.getByTestId('proposal-reject-tsk_9').click();
-    await expect.poll(() => decision?.decision).toBe('reject');
-    expect(decision?.expectedVersion).toBe(4);
-    await page.getByTestId('proposal-accept-tsk_9').click();
-    await expect.poll(() => decision?.decision).toBe('accept');
+    await expect(page.getByTestId('proposal-tsk_other')).toHaveCount(0);
+    await card.getByRole('button', { name: '不做' }).click();
+    await expect(card).toHaveCount(0);
+    await page.goto('/#/v3/w/W-302');
+    const next = page.getByTestId('proposal-tsk_other');
+    await next.getByRole('button', { name: '同意，开工' }).click();
+    await expect(next).toHaveCount(0);
+    expect(decisions).toEqual([
+      { id: 'tsk_9', expectedVersion: 4, decision: 'reject', note: '影响可接受，不做' },
+      { id: 'tsk_other', expectedVersion: 8, decision: 'accept' },
+    ]);
   });
 });
 
@@ -711,9 +837,127 @@ test.describe('v3 团队任务板（S5）', () => {
     await page.getByTestId('duty-dialog-submit').click();
     await expect.poll(() => createdTrigger?.name).toBe('GitHub PR 自动初审');
 
-    await page.goto('/#/v3/p/prj_demo');
+    await page.goto('/#/v3/p/prj_demo/run');
     await page.getByTestId('edit-deploy-targets-open').click();
     await page.getByTestId('deploy-targets-submit').click();
     await expect.poll(() => Array.isArray(savedTargets?.targets)).toBe(true);
+  });
+});
+
+test.describe('工作项操作失败的行内反馈', () => {
+  const gateApi = '**/rd-api/api/sessions/*/gates/*/decision';
+  const failure = (message: string) => ({ status: 503, json: { error: { code: 'unavailable', message } } });
+
+  test('刷新团队任务后保留其他行的错误，切换团队清除旧错误', async ({ page }) => {
+    await installRoutes(page);
+    const team = teamView();
+    await page.route('**/rd-api/api/sessions/tsk_1/team', route => route.fulfill({ json: team }));
+    await page.route('**/rd-api/api/sessions/*/team/tasks/tt_2/update', route => route.fulfill(failure('任务领取失败')));
+    await page.route('**/rd-api/api/sessions/*/team/tasks/tt_1/update', route => {
+      team.tasks[0]!.state = 'done';
+      return route.fulfill({ json: team });
+    });
+    await page.goto('/#/v3/team/tsk_1');
+    await page.getByTestId('team-task-claim-T2').click();
+    const error = page.getByTestId('team-task-T2').getByRole('alert');
+    await expect(error).toHaveText(/任务领取失败/);
+    await page.getByTestId('team-task-complete-T1').click();
+    await expect(page.getByTestId('team-task-T1')).toContainText('已完成');
+    await expect(error).toBeVisible();
+    await page.evaluate(() => { location.hash = '#/v3/team/tsk_2'; });
+    await expect(page.getByTestId('team-task-complete-T1')).toBeVisible();
+    await expect(error).toHaveCount(0);
+  });
+
+  test('改正类型失败后保留实际类型，可重试，转为只读后收起错误', async ({ page }) => {
+    await installRoutes(page);
+    const base = sessionView();
+    let kind = 'code';
+    let readOnly = false;
+    const requests: string[] = [];
+    await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({ json: sessionView({
+      plan: null, task: { ...base.task, workKind: kind }, session: { ...base.session, gates: [], sandboxes: [] },
+      p1Features: { readOnlyPreview: readOnly },
+    }) }));
+    await page.route('**/rd-api/api/sessions/tsk_1/stream', route => route.fulfill({ status: 204 }));
+    await page.route('**/rd-api/api/sessions/tsk_1/work-kind', route => {
+      requests.push(route.request().postDataJSON().workKind);
+      if (requests.length !== 2) return route.fulfill(failure('类型改正失败'));
+      kind = requests[1]!;
+      return route.fulfill({ json: {} });
+    });
+    await page.route('**/rd-api/api/sessions/tsk_1/messages', route => {
+      readOnly = true;
+      return route.fulfill({ json: {} });
+    });
+    await page.goto('/#/v3/w/tsk_1');
+    const select = page.getByRole('combobox', { name: '改正工作项类型' });
+    const error = page.getByRole('alert').filter({ hasText: '类型改正失败' });
+    await select.selectOption('analysis');
+    await expect(error).toBeVisible();
+    await expect(select).toHaveValue('code');
+    await error.getByRole('button', { name: '重试' }).click();
+    await expect(select).toHaveValue('analysis');
+    await expect(error).toHaveCount(0);
+    expect(requests).toEqual(['analysis', 'analysis']);
+    await select.selectOption('code');
+    await expect(error).toBeVisible();
+    await page.getByPlaceholder(/补充要求/).fill('刷新工作项');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(select).toHaveCount(0);
+    await expect(error).toHaveCount(0);
+  });
+
+  test('闸门批准失败后错误常驻直到关闭', async ({ page }) => {
+    await installRoutes(page);
+    await page.route(gateApi, route => route.fulfill(failure('审批暂时不可用')));
+    await page.clock.install();
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    await dock.getByRole('button', { name: '批准', exact: true }).click();
+    const alert = dock.getByRole('alert');
+    await expect(alert).toContainText('审批暂时不可用');
+    await page.clock.fastForward(3000);
+    await expect(alert).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: '审批暂时不可用' })).toHaveCount(0);
+    await alert.getByRole('button', { name: '关闭' }).click();
+    await expect(alert).toHaveCount(0);
+  });
+
+  test('重试同一闸门成功后清除错误', async ({ page }) => {
+    await installRoutes(page);
+    const decisions: unknown[] = [];
+    await page.route(gateApi, route => {
+      decisions.push(route.request().postDataJSON());
+      return route.fulfill(decisions.length === 1 ? failure('稍后再试') : { json: {} });
+    });
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    await dock.getByRole('button', { name: '批准', exact: true }).click();
+    await dock.getByRole('alert').getByRole('button', { name: '重试' }).click();
+    await expect(dock.getByRole('alert')).toHaveCount(0);
+    expect(decisions).toHaveLength(2);
+    expect(decisions[1]).toEqual(decisions[0]);
+    await expect(page.getByRole('status').filter({ hasText: '已批准' })).toBeVisible();
+  });
+
+  test('审批和补充要求同时失败时可以分别关闭', async ({ page }) => {
+    await installRoutes(page);
+    await page.route(gateApi, route => route.fulfill(failure('审批未成功')));
+    await page.route('**/rd-api/api/sessions/*/messages', route => route.fulfill(failure('发送未成功')));
+    await page.goto('/#/v3/w/tsk_1');
+    await page.getByTestId('dock').getByRole('button', { name: '批准', exact: true }).click();
+    await page.getByPlaceholder(/补充要求/).fill('请核对变更');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    const gateError = page.getByRole('alert').filter({ hasText: '审批未成功' });
+    const sendError = page.getByRole('alert').filter({ hasText: '发送未成功' });
+    await expect(gateError).toBeVisible();
+    await expect(sendError).toBeVisible();
+    await gateError.getByRole('button', { name: '关闭' }).click();
+    await expect(gateError).toHaveCount(0);
+    await expect(sendError).toBeVisible();
+    await expect(page.getByPlaceholder(/补充要求/)).toHaveValue('请核对变更');
+    await sendError.getByRole('button', { name: '关闭' }).click();
+    await expect(sendError).toHaveCount(0);
   });
 });

@@ -6,7 +6,7 @@ import { ErrorCodes, RdError } from './errors';
 import { AcceptanceCheck, ContentHash, GitCommitSha, RepositoryPath, ReviewReport } from './evidence';
 import { GateAction, GateRuleId } from './gate-policy';
 import { RunnerKind } from './runner';
-import { DeliveryKind, TaskKind } from './schemas';
+import { DeliveryKind, OptionAnswer, TaskKind, TextAnswer, type QuestionAnswer } from './schemas';
 import { AuthorizationSnapshot, AutonomyPolicy } from './session';
 
 const nonAbsolute = z.string().min(1).refine((value) => !value.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(value), 'Absolute paths are not permitted');
@@ -29,10 +29,16 @@ export const ExecutionPlanDraft = z.object({
 }).strict();
 export type ExecutionPlanDraft = z.infer<typeof ExecutionPlanDraft>;
 
+const ExecutionAnswer = z.union([OptionAnswer, TextAnswer.extend({ source: z.literal('untrusted_question_answer') })]);
+
+export function executionAnswers(answers: QuestionAnswer[]): z.infer<typeof ExecutionAnswer>[] {
+  return answers.map((answer) => 'text' in answer ? { ...answer, source: 'untrusted_question_answer' } : answer);
+}
+
 export const ExecutionInput = z.object({
   goal: z.string().min(1).max(4000), taskKind: TaskKind, publicNumber: nonAbsolute, baseSha: GitCommitSha,
   planConfirmed: z.boolean(), planHash: ContentHash.nullable(),
-  answers: z.array(z.object({ questionId: z.string().min(1), optionId: z.string().min(1) }).strict()),
+  answers: z.array(ExecutionAnswer),
   plan: ExecutionPlanDraft.nullable(), notes: z.array(z.unknown()), rework: z.array(z.unknown()),
   previousReport: z.object({ source: z.literal('untrusted_previous_report'), deliveryVersion: z.number().int().positive(),
     reportHash: ContentHash, report: ReviewReport }).strict().nullable(),

@@ -64,7 +64,9 @@ describe('synthetic remote transport', () => {
         taskId: 'task', runId: 'run', attemptId: 'attempt', epoch: 1, nodeType: 'understand',
         cwd: place.cwd, home: place.home, fence: () => undefined,
         snapshot: { goal: `合成任务 Bearer ${secret} ${opened.dir}/private`, planHash: null, planConfirmed: false,
-          allowedPaths: [], answers: [], delivery: null, publicNumber: 'T-1001', taskKind: 'coding', baseSha,
+          allowedPaths: [], answers: [{ questionId: 'q', text: `仅梳理范围 token=${secret}` },
+            { questionId: 'q2', text: `${'a'.repeat(492)} token=x` }, { questionId: 'q3', text: '\u0007' }],
+          delivery: null, publicNumber: 'T-1001', taskKind: 'coding', baseSha,
           configBinding: { employeeId: 'emp', revisionId: 'rev', bundlePath: `${opened.dir}/bundle`, bundleHash: sha256('fixture') },
           protectedPaths: ['.git/**'], commands: [], environmentCapabilities: ['read_code'], publisherCapabilities: [],
           autonomyPolicy: 'v2_publish', gateDecisions: { approved: [], rejected: [] }, migrationDirs: [],
@@ -74,6 +76,8 @@ describe('synthetic remote transport', () => {
             title: '发布规范', text: `发布目录 ${opened.dir}/private token=${secret} 其余内容保留。` })] },
       };
       const input = makeExecutionInput(ctx, opened.dir); const bundle = exportBundle(place.cwd, place.home, opened.dir, baseSha);
+      expect(input.answers[0]).toMatchObject({ questionId: 'q', source: 'untrusted_question_answer', text: expect.stringContaining('仅梳理范围') });
+      expect(input.answers[2]).toMatchObject({ questionId: 'q3', text: '[REDACTED]' });
       const transmitted = input.knowledge![0]!;
       expect(transmitted.text).not.toContain(opened.dir); expect(transmitted.text).not.toContain(secret);
       expect(transmitted.text).toContain('其余内容保留');

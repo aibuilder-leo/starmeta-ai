@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA } from './schema';
 import { migrateP1Batches } from './p1/migrations';
 import type { P1MigrationPlan } from './p1/migration-plan';
-import { migrateRdConfiguration, migrateV2Sessions, migrateV3Triggers, migrateV4Runners, migrateV5Knowledge, migrateV6KnowledgeSnapshots, migrateV7Resident, migrateV8Duties, migrateMetrics } from './migrations';
+import { migrateRdConfiguration, migrateV2Sessions, migrateV3Triggers, migrateV4Runners, migrateV5Knowledge, migrateV6KnowledgeSnapshots, migrateV7Resident, migrateV8Duties, migrateMetrics, migrateQuestionAnswers } from './migrations';
 
 export class Db {
   constructor(readonly raw: DatabaseSync) {}
@@ -65,6 +65,7 @@ export function openDatabase(path: string, options: { p1?: P1MigrationPlan } = {
     migrateV8Duties(db);
     migrateMetrics(db);
     if (options.p1) migrateP1Batches(db, options.p1.batches, options.p1.beforeBatch);
+    migrateQuestionAnswers(db);
     return db;
   } catch (error) {
     raw.close();
