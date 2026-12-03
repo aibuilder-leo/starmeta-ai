@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { post, rd, RdApiError } from '../../studio/api';
-import { v3Link } from '../copy';
+import { changeRequestTerm, v3Link, type CodeHostKind } from '../copy';
 import { Button, Chip, ListShell, Section } from '../ui';
 
-export interface GrowthProject { id: string; name: string }
+export interface GrowthProject { id: string; name: string; codeHostKind?: CodeHostKind }
 interface GrowthItem { id: string; at: string; kind: string; memoryId: string; revision: number; taskId: string | null }
 interface GrowthPage { items: GrowthItem[]; nextBefore: string | null }
 interface MemoryDetail {
@@ -54,12 +54,13 @@ export function GrowthPanel({ employeeId, projects, notify }: {
         {projects.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
       </select></label>
     )}>
-      <ProjectGrowth key={employeeId + '/' + project.id} employeeId={employeeId} projectId={project.id} notify={notify} />
+      <ProjectGrowth key={employeeId + '/' + project.id} employeeId={employeeId} project={project} notify={notify} />
     </Section>
   );
 }
 
-function ProjectGrowth({ employeeId, projectId, notify }: { employeeId: string; projectId: string; notify: (message: string) => void }) {
+function ProjectGrowth({ employeeId, project, notify }: { employeeId: string; project: GrowthProject; notify: (message: string) => void }) {
+  const projectId = project.id;
   const [page, setPage] = useState<GrowthPage | 'loading' | 'failed'>('loading');
   const [selected, setSelected] = useState<GrowthItem | null>(null);
   const [reload, setReload] = useState(0);
@@ -123,12 +124,13 @@ function ProjectGrowth({ employeeId, projectId, notify }: { employeeId: string; 
       )}
       {moreError && <p role="alert" className="v3-error">{moreError}</p>}
       {page.nextBefore && <Button disabled={loadingMore} onClick={() => void next()}>{loadingMore ? '加载中…' : '加载较早记录'}</Button>}
-      {selected && <GrowthMemory key={selected.id} item={selected} projectId={projectId} notify={notify} onChanged={refresh} />}
+      {selected && <GrowthMemory key={selected.id} item={selected} project={project} notify={notify} onChanged={refresh} />}
     </div>
   );
 }
 
-function GrowthMemory({ item, projectId, notify, onChanged }: { item: GrowthItem; projectId: string; notify: (message: string) => void; onChanged: () => void }) {
+function GrowthMemory({ item, project, notify, onChanged }: { item: GrowthItem; project: GrowthProject; notify: (message: string) => void; onChanged: () => void }) {
+  const projectId = project.id;
   const [record, setRecord] = useState<{ memory: MemoryDetail; writebackAvailable: boolean } | 'loading' | 'failed'>('loading');
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
@@ -174,16 +176,17 @@ function GrowthMemory({ item, projectId, notify, onChanged }: { item: GrowthItem
           {memory.canForget && <Button kind="ghost" disabled={busy} onClick={() => void change('forget')}>{memory.state === 'proposed' ? '不采用' : '遗忘'}</Button>}
         </div>}
         {record.writebackAvailable && memory.scope === 'project' && (
-          <GrowthProposals memory={memory} projectId={projectId} notify={notify} onChanged={onChanged} />
+          <GrowthProposals memory={memory} project={project} notify={notify} onChanged={onChanged} />
         )}
       </div>
     </Section>
   );
 }
 
-function GrowthProposals({ memory, projectId, notify, onChanged }: {
-  memory: MemoryDetail; projectId: string; notify: (message: string) => void; onChanged: () => void;
+function GrowthProposals({ memory, project, notify, onChanged }: {
+  memory: MemoryDetail; project: GrowthProject; notify: (message: string) => void; onChanged: () => void;
 }) {
+  const projectId = project.id;
   const [items, setItems] = useState<Proposal[] | 'loading' | 'failed'>('loading');
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -248,7 +251,7 @@ function GrowthProposals({ memory, projectId, notify, onChanged }: {
                   <span className="v3-tiny"> 经验修订 v{item.memoryRevision}</span>
                   {review && !item.previewAvailable && <p className="v3-tiny">预览待核验，暂不可批准。</p>}
                   {item.reasonCode && <p className="v3-tiny">{reasons[item.reasonCode] ?? '需检查写回回执'}</p>}
-                  {item.status === 'published' && item.externalRef && <div className="v3-wrap">已确认的 PR/MR 编号 {item.externalRef}</div>}
+                  {item.status === 'published' && item.externalRef && <div className="v3-wrap">已确认的 {changeRequestTerm(project.codeHostKind)} 编号 {item.externalRef}</div>}
                 </div>
                 <div className="v3-work-actions">
                   {item.previewAvailable && <Button kind="ghost" disabled={busy} onClick={() => void readPreview(item)}>{visible ? '收起差异' : '查看冻结差异'}</Button>}

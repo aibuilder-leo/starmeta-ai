@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { dutyEventLabels } from '../copy';
 import { DutyTable } from './DutyTable';
 import type { DutyView, Overview } from '../types';
 import { Button, Dialog } from '../ui';
@@ -154,7 +155,7 @@ function DutyDialog({ open, initial, overview, onClose, onSaved, notify }: {
           <>
             <label>事件平台<select value={provider} onChange={(e) => setProvider(e.target.value as typeof provider)}><option value="gitlab">GitLab</option><option value="github">GitHub</option></select></label>
             <label>事件类型<select value={event} onChange={(e) => setEvent(e.target.value as typeof event)}>
-              <option value="mr_opened">MR / PR 创建</option><option value="issue_assigned">Issue 指派给该员工</option><option value="mr_comment">MR / PR 评论</option><option value="pipeline_failed">流水线失败</option><option value="issue_labeled">Issue 打标签</option>
+              {Object.entries(dutyEventLabels(provider)).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select></label>
             {event === 'issue_labeled' && <label>标签名<input value={label} onChange={(e) => setLabel(e.target.value)} /></label>}
           </>

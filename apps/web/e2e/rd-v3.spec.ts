@@ -383,9 +383,9 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(metrics).toContainText('60%');
     await expect(metrics).toContainText('费用未知');
     // 能力范围的名称与说明分开、可分别定位。
-    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提 MR');
+    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提交 合并请求');
     await expect(page.getByText('职责只说明分工，不授予权限', { exact: false })).toBeVisible();
-    await expect(page.getByRole('switch', { name: '写代码并提 MR' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('switch', { name: '写代码并提交 合并请求' })).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('employee-tab-connections').click();
     await expect(page.getByRole('region', { name: '工作项' })).toHaveCount(0);
     await expect(page.getByText('不能做的事')).toBeVisible();

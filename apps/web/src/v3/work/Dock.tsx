@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AnalysisReport, QuestionAnswer, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
-import { gateRuleLabel, v3Link } from '../copy';
+import { copy, gateRuleLabel, v3Link, type CodeHostKind } from '../copy';
 import { ProposalDock } from '../proposal/ProposalsPage';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import type { V3Session } from '../types';
@@ -118,8 +118,8 @@ function BlockingQuestions({ session, refresh, notify }: {
   );
 }
 
-export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notify }: {
-  session: V3Session; gate?: V3Session['session']['gates'][number]; reviewDelivery?: V3Session['deliveries'][number];
+export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, refresh, notify }: {
+  session: V3Session; codeHostKind: CodeHostKind; gate?: V3Session['session']['gates'][number]; reviewDelivery?: V3Session['deliveries'][number];
   commentIds?: string[] | undefined; refresh: () => void; notify: (message: string) => void;
 }) {
   const task = session.task;
@@ -228,9 +228,11 @@ export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notif
     );
   }
   if (failure) {
+    const reason = failure.code === 'verification_failed' && !session.mr && (task.workKind ?? 'code') === 'code'
+      ? copy.failure.verifyFailed(codeHostKind, failure.message) : failure.message;
     return (
       <div className="v3-dock v3-dock-fail" role="region" aria-label="失败" data-testid="dock">
-        <strong>没有完成：{failure.message}</strong>
+        <strong>没有完成：{reason}</strong>
         <div className="v3-dock-actions">
           <Button onClick={() => void retry()}>重试</Button>
           <Button kind="ghost" onClick={async () => {

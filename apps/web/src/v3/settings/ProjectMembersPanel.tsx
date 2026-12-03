@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProjectRole } from '@starmeta-ai/contracts/rd';
 import { rd, RdApiError } from '../../studio/api';
+import { roleLabels } from '../copy';
 import { Button, Chip, Dialog, ListShell, Section } from '../ui';
 
 export interface MemberProject { id: string; name: string }
@@ -15,7 +16,6 @@ type Draft =
   | { kind: 'edit'; userId: string; displayName: string; role: ProjectRole }
   | { kind: 'remove'; userId: string; displayName: string; transferToUserId: string };
 
-const roleLabels: Record<ProjectRole, string> = { owner: '负责人', approver: '审批人', member: '成员', viewer: '只读' };
 const readFailure = (error: unknown): ReadState => {
   if (error instanceof RdApiError) {
     if (error.status === 401) return { status: 'signed_out', message: '请登录后查看项目成员。' };

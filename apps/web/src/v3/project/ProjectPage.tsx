@@ -6,7 +6,7 @@ import type { ProjectTab } from '../router';
 import { ProjectIntegrationsPanel } from '../settings/ProjectIntegrationsPanel';
 import { ProjectMembersPanel } from '../settings/ProjectMembersPanel';
 import { LoginSessionButton } from '../LoginSessionDialog';
-import { copy, systemKindLabel, v3Link } from '../copy';
+import { changeRequestTerm, copy, systemKindLabel, v3Link } from '../copy';
 import type { DeployTargetView, Overview, ProjectSystemView } from '../types';
 import { Button, Chip, Dialog, ListShell, Section, Tabs } from '../ui';
 
@@ -249,7 +249,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
       </div>
       <Dialog open={cloudDialog} title="确认代码检出到云端沙箱" onClose={() => setCloudDialog(false)} testId="cloud-confirm">
         <p>确认后，这个项目的代码会检出到云端沙箱，员工在沙箱里读写代码、运行命令；员工读到的代码会发给已配置的模型服务。</p>
-        <p className="v3-tiny">沙箱里没有模型凭证和各系统的连接凭证；推送和创建 MR 由平台在验证通过后完成。确认会写入审计，之后可以撤销。</p>
+        <p className="v3-tiny">沙箱里没有模型凭证和各系统的连接凭证；推送和创建 {changeRequestTerm(project.codeHostKind)} 由平台在验证通过后完成。确认会写入审计，之后可以撤销。</p>
         <div className="v3-dialog-actions"><Button onClick={() => setCloudDialog(false)}>取消</Button><Button kind="primary" disabled={cloudBusy} onClick={() => void setCloud(true)} testId="cloud-confirm-submit">确认</Button></div>
       </Dialog>
       <SystemDialog open={editingSystem !== null} initial={editingSystem === 'new' ? null : editingSystem} projectId={id} onClose={() => setEditingSystem(null)} onSaved={() => { setEditingSystem(null); refresh(); }} notify={notify} />

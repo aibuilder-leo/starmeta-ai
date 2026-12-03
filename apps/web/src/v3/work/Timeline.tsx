@@ -1,16 +1,16 @@
 import { useState } from 'react';
-import { copy, eventText } from '../copy';
+import { copy, eventText, type CodeHostKind } from '../copy';
 import type { TimelineEvent, V3Session } from '../types';
 import { Avatar, Time } from '../ui';
 
-export function Timeline({ session }: { session: V3Session }) {
+export function Timeline({ session, codeHostKind }: { session: V3Session; codeHostKind: CodeHostKind }) {
   const task = session.task;
   return (
     <div className="v3-timeline-scroll" data-testid="timeline">
       {session.timeline.length === 0 && <p className="v3-empty">{copy.empty.inbox}</p>}
       {groupTimeline(session.timeline).map((entry) => entry.kind === 'actions'
         ? <ActionGroup key={entry.key} items={entry.items} employee={task.employeeName ?? '员工'} />
-        : <TimelineEntry key={entry.event.eventId} type={entry.event.type} summary={entry.event.summary} at={entry.event.at} employee={task.employeeName ?? '员工'} />)}
+        : <TimelineEntry key={entry.event.eventId} type={entry.event.type} text={eventText(entry.event.type, entry.event.summary, codeHostKind)} at={entry.event.at} employee={task.employeeName ?? '员工'} />)}
     </div>
   );
 }
@@ -100,8 +100,7 @@ function ActionGroup({ items, employee }: { items: TimelineEvent[]; employee: st
   );
 }
 
-function TimelineEntry({ type, summary, at, employee }: { type: string; summary: string; at: string; employee: string }) {
-  const text = eventText(type, summary);
+function TimelineEntry({ type, text, at, employee }: { type: string; text: string; at: string; employee: string }) {
   if (humanTypes.test(type)) {
     return <div className="v3-tl-human"><div className="v3-bubble">{text}</div><div className="v3-tiny"><Time value={at} /></div></div>;
   }

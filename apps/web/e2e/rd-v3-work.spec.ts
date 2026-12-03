@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { parseV3Route } from '../src/v3/router';
-import { installRoutes, sessionView } from './fixtures/v3';
+import { dutyView, installRoutes, sessionView } from './fixtures/v3';
 
 const loginRoute = '**/rd-api/api/projects/prj_demo/systems/sys_1/login';
 const exampleAddress = 'https://workstation.example.invalid/login/test-only';
@@ -256,3 +256,75 @@ for (const count of [1, 3]) {
       index === 1 ? { questionId: id, text: '先出分析报告' } : { questionId: id, optionId: 'yes' }) }]);
   });
 }
+
+for (const [kind, term, goal, displayId] of [
+  ['github', 'PR', 'https://code.example.test/prj/demo/pull/42', '#42'],
+  ['gitlab', 'MR', '请评审 https://code.example.test/prj/demo/-/merge_requests/42', '!42'],
+  ['fake', '合并请求', '评审合并请求 42', '42（模拟）'],
+] as const) {
+  test(`按工作项所属项目使用 ${kind} 术语并识别评审目标`, async ({ page }) => {
+    await installRoutes(page, { codeHostKind: kind });
+    const base = sessionView();
+    await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({
+      task: { ...base.task, projectId: 'prj_demo', workKind: 'review', state: 'done', waitReason: null, deliveryVersion: 1 },
+      session: { ...base.session, gates: [], sandboxes: [] },
+      mr: { iid: 42, sha: 'c'.repeat(40), simulated: kind === 'fake', url: null },
+      report: { taskKind: 'review', findings: [] },
+      deliveries: [{ version: 1, kind: 'report', status: 'accepted' }],
+      timeline: [{ ...base.timeline[0], type: 'review.published', summary: '已发布' }],
+    }) }));
+    await page.route('**/rd-api/api/sessions/tsk_1/stream', (route) => route.fulfill({ status: 204 }));
+    await page.route('**/rd-api/api/sessions', (route) => route.fulfill({ status: 201, json: { task: { id: 'tsk_1' } } }));
+
+    await page.goto('/#/v3/e/emp_1');
+    await expect(page.getByRole('switch', { name: `评审 ${term}`, exact: true })).toBeVisible();
+    if (kind !== 'fake') {
+      await page.route('**/rd-api/api/duties', (route) => route.fulfill({ json: { duties: [
+        dutyView({ kind: 'gitlab_event', spec: { kind: 'gitlab_event', provider: kind, event: 'mr_opened' } }),
+      ] } }));
+      await page.getByRole('tab', { name: '值守', exact: true }).click();
+      await expect(page.getByTestId('duty-trg_1')).toContainText(`${term} 创建`);
+    }
+    await page.getByTestId('nav-desk').click();
+    const ask = page.getByTestId('ask-box');
+    if (kind === 'github') {
+      await ask.getByRole('textbox').fill('评审 https://code.example.test/prj/demo/issues/42');
+      await expect(ask.getByRole('button', { name: '发送' })).toBeDisabled();
+      await ask.getByRole('textbox').fill('评审 https://code.example.test/prj/other/pull/42');
+      await expect(ask.getByRole('status')).toHaveText('请使用所选项目的 PR 链接。');
+      await expect(ask.getByRole('button', { name: '发送' })).toBeDisabled();
+    }
+    await ask.getByRole('textbox').fill(goal);
+    await expect(ask.getByRole('status')).toHaveText(`已识别 ${term} 编号 42`);
+    const posted = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/sessions'));
+    await ask.getByRole('button', { name: '发送' }).click();
+    expect((await posted).postDataJSON()).toMatchObject({ projectId: 'prj_demo', workKind: 'review', mergeRequestIid: 42 });
+
+    await expect(page.getByTestId('timeline')).toContainText(`评审意见已发到 ${term}`);
+    await page.getByTestId('work-tab-result').click();
+    const result = page.getByTestId('result');
+    await expect(result.getByRole('heading', { name: term, exact: true })).toBeVisible();
+    await expect(result.getByText(displayId, { exact: true })).toBeVisible();
+    await expect(result).toContainText(`已以员工账号发到 ${term}`);
+  });
+}
+
+test('员工能力使用绑定项目共有的术语，混合或未知平台回退到合并请求', async ({ page }) => {
+  await installRoutes(page);
+  const first = { id: 'prj_a', name: '项目 A', codeHostKind: 'github' };
+  let second: { id: string; name: string; codeHostKind?: string } | undefined;
+  await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+    projects: second ? [first, second] : [first], publisher: 'github', employees: [],
+  } }));
+  await page.route('**/rd-api/api/employees/emp_1', (route) => route.fulfill({ json: { employee: {
+    id: 'emp_1', name: '阿程', state: 'ready', skills: ['code', 'review'], projectIds: ['prj_a', 'prj_b'],
+  } } }));
+
+  for (const [platform, term] of [['github', 'PR'], ['gitlab', '合并请求'], ['unknown', '合并请求'], ['hidden', '合并请求']] as const) {
+    second = platform === 'hidden' ? undefined : { id: 'prj_b', name: '项目 B',
+      ...(platform === 'unknown' ? {} : { codeHostKind: platform }) };
+    await page.goto(`/?platform=${platform}#/v3/e/emp_1`);
+    await expect(page.getByRole('link', { name: '项目 A', exact: true })).toBeVisible();
+    await expect(page.getByRole('switch', { name: `评审 ${term}`, exact: true })).toBeVisible();
+  }
+});

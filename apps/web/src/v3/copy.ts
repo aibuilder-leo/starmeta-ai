@@ -1,4 +1,24 @@
-import type { WorkKind } from '@starmeta-ai/contracts/rd';
+import type { EmployeeSkill, ProjectRole, WorkKind } from '@starmeta-ai/contracts/rd';
+
+import type { Project } from './types';
+
+export type CodeHostKind = Project['codeHostKind'];
+
+export function changeRequestTerm(kind?: CodeHostKind): 'PR' | 'MR' | '合并请求' {
+  if (kind === 'github') return 'PR';
+  if (kind === 'gitlab') return 'MR';
+  return '合并请求';
+}
+
+export function dutyEventLabels(kind: CodeHostKind): Record<string, string> {
+  const term = changeRequestTerm(kind);
+  return {
+    mr_opened: `${term} 创建`, issue_assigned: 'Issue 指派给该员工', mr_comment: `${term} 评论`,
+    pipeline_failed: '流水线失败', issue_labeled: 'Issue 打标签',
+  };
+}
+
+export const roleLabels: Record<ProjectRole, string> = { owner: '负责人', approver: '审批人', member: '成员', viewer: '只读' };
 
 /** v3 入口前缀：`#/v3` 下的路由（设计规范 §10 的原型路由加 v3 前缀）。 */
 export const v3Link = (path: string): string => `#/v3${path}`;
@@ -24,7 +44,7 @@ export const copy = {
     screenshot: '页面截图读取失败',
     observeUnavailable: '没有结论：需要查看的系统都没能读取',
     loginExpired: (name: string) => `${name}的登录已过期，没有读取`,
-    verifyFailed: '平台验证没有通过，没有创建 MR',
+    verifyFailed: (kind: CodeHostKind, message = '平台验证没有通过') => `${message}，没有创建 ${changeRequestTerm(kind)}`,
     sandboxReleaseUnconfirmed: '沙箱还没有确认回收，暂时不能在这个项目开始新的改代码工作',
     publishTarget: (name: string) => `${name}不在可发布的非生产环境清单内`,
     noEmployee: (skill: string) => `没有在线且具备${skill}的员工绑定了这个项目`,
@@ -59,19 +79,21 @@ export function runtimeText(id: unknown): string {
   if (id === 'dsh') return 'DSH 运行时';
   return '待确认';
 }
-export const capabilityLabel = {
-  code: '写代码并提 MR', review: '评审 MR', observe: '查看监控和日志做问题分析', release: '触发非生产发布',
-} as const;
+export function capabilityLabel(skill: EmployeeSkill, kind: CodeHostKind): string {
+  const term = changeRequestTerm(kind);
+  return { code: `写代码并提交 ${term}`, review: `评审 ${term}`, observe: '查看监控和日志做问题分析', release: '触发非生产发布' }[skill];
+}
 export const skillShort = { code: '开发', review: '评审', observe: '运行分析', release: '发布' } as const;
-export const eventSummary: Record<string, string> = {
+export const eventSummary: Record<string, string | ((kind: CodeHostKind) => string)> = {
   'run.opened': '开始理解', 'session.assigned': '已指派员工', 'plan.published': '计划已公示',
   'verify.started': '开始平台验证', 'verify.finished': '平台验证完成', 'sandbox.verified': '验证沙箱完成',
-  'candidate.rejected': '候选检测未通过，候选作废', 'review.published': '评审意见已发到 MR',
+  'candidate.rejected': '候选检测未通过，候选作废', 'review.published': (kind) => `评审意见已发到 ${changeRequestTerm(kind)}`,
   'session.derived': '由分析工作项转入', 'task.derived': '已转为开发工作项',
   'session.work_kind_changed': '工作项类型已改正', 'question.asked': '需要你回答', 'request.opened': '需要你处理',
 };
-export function eventText(type: string, summary: string): string {
-  return eventSummary[type] ?? summary;
+export function eventText(type: string, summary: string, kind?: CodeHostKind): string {
+  const label = eventSummary[type];
+  return typeof label === 'function' ? label(kind) : label ?? summary;
 }
 
 export const employeeStateLabel: Record<string, string> = {

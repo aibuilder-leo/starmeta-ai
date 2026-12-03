@@ -6,6 +6,7 @@ export const commitSha = 'c'.repeat(40);
 export const hash = `sha256:${'a'.repeat(64)}`;
 
 export interface V3FixtureOptions {
+  codeHostKind?: 'github' | 'gitlab' | 'fake';
   projectRegistration?: { allowed: boolean; issuer: string };
   sessions?: boolean;
   employees?: boolean;
@@ -128,6 +129,8 @@ export function sessionView(overrides: Record<string, unknown> = {}) {
 
 /** 安装 v3 界面所需的所有 API 路由；未列出的读取返回空对象。 */
 export async function installRoutes(page: Page, options: V3FixtureOptions = {}): Promise<void> {
+  const visibleProjects = options.projects === false ? [] : [{ ...project, codeHostKind: options.codeHostKind,
+    displayHttpUrl: options.codeHostKind ? 'https://code.example.test/prj/demo' : project.displayHttpUrl }];
   const sessions = [sessionCard('tsk_1', 'W-214', '实现健康检查接口', 'waiting', 'gate'), sessionCard('tsk_2', 'W-215', '评审支付 MR', 'review', 'review', { workKind: 'review' })];
   const employees = options.secondEmployee ? [employee('emp_1', '阿程'), employee('emp_2', '阿审')] : [employee('emp_1', '阿程')];
   const systems = [{ id: 'sys_1', projectId: 'prj_demo', kind: 'monitor', name: '监控', url: 'https://monitor.example.com', environment: 'staging',
@@ -149,7 +152,7 @@ export async function installRoutes(page: Page, options: V3FixtureOptions = {}):
     model: { name: 'deepseek-v4', baseConfigured: true }, publisher: 'fake',
     sessions: { inbox: [sessions[0]], active: [sessions[0]], recent: [sessions[1]] },
     employees: options.employeesFailed ? [] : employees, employeesFailed: Boolean(options.employeesFailed),
-    projects: options.projects === false ? [] : [project],
+    projects: visibleProjects,
     triggers: [], pending: { count: 1, items: [{ id: 'hr_1', taskId: 'tsk_1', publicNumber: 'W-214', type: 'review', title: '实现健康检查接口', waitMinutes: 3 }] },
     terminals: { emp_1: { sessionId: 'tsk_1', publicNumber: 'W-214', tail: ['$ npm test', 'STARMATE_RESULT passed=1 failed=0'] } },
   }) }));
@@ -176,9 +179,7 @@ export async function installRoutes(page: Page, options: V3FixtureOptions = {}):
   await page.route('**/rd-api/api/employees/emp_1', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ employee: employee('emp_1', '阿程') }) }));
   await page.route('**/rd-api/api/employees/*/skills', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ employee: employee('emp_1', '阿程') }) }));
   await page.route('**/rd-api/api/employees/*/state', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ employee: employee('emp_1', '阿程') }) }));
-  await page.route('**/rd-api/api/projects', (route) => options.projects === false
-    ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projects: [] }) })
-    : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projects: [project] }) }));
+  await page.route('**/rd-api/api/projects', (route) => route.fulfill({ json: { projects: visibleProjects } }));
   await page.route('**/rd-api/api/projects/*/systems', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ systems }) }));
   // 发布环境清单（S4）：读取失败即入口未接通，项目页不渲染这一节。
   await page.route('**/rd-api/api/projects/*/deploy-targets', (route) => options.deployTargetsOff

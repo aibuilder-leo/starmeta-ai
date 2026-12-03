@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { capabilityLabel, copy, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
+import { capabilityLabel, changeRequestTerm, copy, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
 import { MetricsDetails, MetricsSummary, useMetrics } from '../MetricsPanel';
 import { rdIdentity } from '../../rd-transport';
 import { DutyTable } from '../duty/DutyTable';
 import { GrowthPanel } from './GrowthPanel';
-import type { Overview, SessionCard, V3Employee } from '../types';
+import type { Overview, Project, SessionCard, V3Employee } from '../types';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { employeeTone, userStateLabelOf } from '../status';
 import { Avatar, Button, Chip, DefinitionList, Dot, Dialog, ListShell, Section, Switch, Tabs } from '../ui';
@@ -13,6 +13,11 @@ import { Avatar, Button, Chip, DefinitionList, Dot, Dialog, ListShell, Section, 
 type Tab = 'overview' | 'work' | 'growth' | 'duties' | 'connections';
 
 const skills = ['code', 'review', 'observe', 'release'] as const;
+
+function commonCodeHost(projects: readonly Project[], expectedCount: number) {
+  const kind = projects[0]?.codeHostKind;
+  return projects.length === expectedCount && projects.every((project) => project.codeHostKind === kind) ? kind : undefined;
+}
 
 function connectionState(value: unknown): string {
   return typeof value === 'string' && Object.hasOwn(loginStateLabel, value) ? loginStateLabel[value as keyof typeof loginStateLabel] : '状态未知';
@@ -61,6 +66,10 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   if (!employee) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;
 
   const responsibility = employee.responsibility || employee.scopeText;
+  const projectIds = employee.projectIds ?? (employee.projectId ? [employee.projectId] : []);
+  const employeeProjects = (overview?.projects ?? []).filter((project) => projectIds.includes(project.id));
+  const codeHostKind = commonCodeHost(employeeProjects, projectIds.length);
+  const term = changeRequestTerm(codeHostKind);
   const current = overview?.active?.find((item) => item.employee.id === employee.id);
   const toggleSkill = async (skill: string, on: boolean) => {
     const next = on ? [...(employee.skills ?? []), skill] : (employee.skills ?? []).filter((item) => item !== skill);
@@ -104,8 +113,8 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
           <Section title="能力范围">
             {skills.map((skill) => (
               <div key={skill} className="v3-row">
-                <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel[skill]}</span><span className="v3-tiny">{skill === 'code' ? '可写代码并创建任务分支、提 MR' : skill === 'review' ? '只读检出 MR 头提交并发表评审意见' : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
-                <Switch checked={(employee.skills ?? []).includes(skill)} onChange={(on) => void toggleSkill(skill, on)} label={capabilityLabel[skill]} />
+                <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel(skill, codeHostKind)}</span><span className="v3-tiny">{skill === 'code' ? `可写代码并创建任务分支、提交 ${term}` : skill === 'review' ? `只读检出 ${term} 头提交并发表评审意见` : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
+                <Switch checked={(employee.skills ?? []).includes(skill)} onChange={(on) => void toggleSkill(skill, on)} label={capabilityLabel(skill, codeHostKind)} />
               </div>
             ))}
           </Section>
@@ -129,7 +138,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
         </Section>
       )}
       {tab === 'growth' && (growthEnabled === undefined ? <ListShell state="loading">{null}</ListShell> : growthEnabled
-        ? <GrowthPanel employeeId={employee.id} projects={(overview?.projects ?? []).filter((project) => employee.projectIds?.includes(project.id)).map(({ id: projectId, name }) => ({ id: projectId, name }))} notify={notify} />
+        ? <GrowthPanel employeeId={employee.id} projects={employeeProjects} notify={notify} />
         : <MemoryTab employeeId={employee.id} notify={notify} />)}
       {tab === 'work' && <HistoryTab employeeId={employee.id} />}
       {tab === 'duties' && <DutyTable employeeId={employee.id} />}
@@ -239,12 +248,13 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
   const [responsibility, setResponsibility] = useState('');
   const [selected, setSelected] = useState<string[]>(['code', 'review']);
   const [projectIds, setProjectIds] = useState<string[]>([]);
-  const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [templates, setTemplates] = useState<Awaited<ReturnType<typeof api.employeeTemplates>>['templates']>();
   const [templateId, setTemplateId] = useState('');
   const [templatesError, setTemplatesError] = useState(false);
   const [busy, setBusy] = useState(false);
   const template = templates?.find((item) => item.id === templateId);
+  const codeHostKind = commonCodeHost(projects.filter((project) => projectIds.includes(project.id)), projectIds.length);
   const availableSkills = template ? skills.filter((skill) => template.skills.includes(skill)) : skills;
   useEffect(() => {
     if (!open) return;
@@ -266,7 +276,7 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
   useEffect(() => {
     if (!open) return;
     api.projects().then((value) => {
-      setProjects(value.projects.map((project) => ({ id: project.id, name: project.name })));
+      setProjects(value.projects);
       if (value.projects.length === 1) setProjectIds([value.projects[0]!.id]);
     }).catch(() => setProjects([]));
   }, [open]);
@@ -297,7 +307,7 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
         {templatesError && <p role="alert">岗位目录暂不可用。</p>}
         <div className="v3-form-label">能力范围</div>
         {availableSkills.map((skill) => (
-          <label key={skill} className="v3-check"><input type="checkbox" checked={selected.includes(skill)} onChange={(event) => setSelected(event.target.checked ? [...selected, skill] : selected.filter((item) => item !== skill))} />{capabilityLabel[skill]}</label>
+          <label key={skill} className="v3-check"><input type="checkbox" checked={selected.includes(skill)} onChange={(event) => setSelected(event.target.checked ? [...selected, skill] : selected.filter((item) => item !== skill))} />{capabilityLabel(skill, codeHostKind)}</label>
         ))}
         <div className="v3-form-label">项目</div>
         {projects.map((project) => (

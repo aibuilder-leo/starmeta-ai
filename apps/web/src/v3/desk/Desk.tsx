@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { inferWorkKind } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
 import { MetricsPanel } from '../MetricsPanel';
-import { copy, v3Link } from '../copy';
+import { changeRequestTerm, copy, v3Link } from '../copy';
 import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { toneOf, userStateLabelOf, attentionText } from '../status';
 import { Avatar, Button, Chip, Dot, ListShell, Status, Time } from '../ui';
@@ -156,6 +156,22 @@ function EmployeeCard({ employee, sessions, inbox, recent, terminals }: {
   );
 }
 
+function reviewReference(goal: string) {
+  const urls = /https?:\/\/[^\s<>()，。；！？]+/giu;
+  for (const [link] of goal.matchAll(urls)) {
+    if (!URL.canParse(link)) continue;
+    const url = new URL(link);
+    const match = /^(\/.+?)\/(?:pull|(?:-\/)?merge_requests)\/([1-9]\d*)(?:\/|$)/u.exec(url.pathname);
+    if (match && Number.isSafeInteger(Number(match[2]))) {
+      return { iid: Number(match[2]), repo: url.origin + match[1], instruction: goal.replace(link, '').trim() };
+    }
+  }
+  const shorthand = /(?:\bPR\s*#?\s*|\bMR\s*!?\s*|合并请求\s*[#!]?\s*|!)([1-9]\d*)\b/iu.exec(goal.replace(urls, ''));
+  if (shorthand && Number.isSafeInteger(Number(shorthand[1]))) {
+    return { iid: Number(shorthand[1]), repo: undefined, instruction: goal.replace(shorthand[0], '').trim() };
+  }
+}
+
 /** 派活输入框：自动指派 / 选人 / 项目 / ⌘+Enter 发送。 */
 function AskBox({ projects, requireProject, employees, onChanged, notify, disabledReason }: {
   projects: Project[];
@@ -172,18 +188,27 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
   const textarea = useRef<HTMLTextAreaElement | null>(null);
 
   const projectId = projects.some((project) => project.id === chosenProject) ? chosenProject : projects.length === 1 ? projects[0]!.id : '';
+  const project = projects.find((item) => item.id === projectId);
+  const reference = requireProject ? undefined : reviewReference(goal);
+  const instruction = reference?.instruction ?? goal.trim();
+  const workKind = requireProject ? 'code' : reference && !instruction ? 'review' : inferWorkKind(instruction);
+  const term = changeRequestTerm(project?.codeHostKind);
+  const displayUrl = project?.displayHttpUrl;
+  const repoUrl = displayUrl && /^https?:\/\//iu.test(displayUrl) && URL.canParse(displayUrl) ? new URL(displayUrl) : null;
+  const repo = repoUrl && repoUrl.origin + repoUrl.pathname.replace(/\/$/u, '').replace(/\.git$/u, '');
+  const mismatchedRepo = workKind === 'review' && reference?.repo && repo && (project?.codeHostKind === 'github'
+    ? reference.repo.toLowerCase() !== repo.toLowerCase() : reference.repo !== repo);
   const ready = employees.filter((employee) => employee.state === 'ready' && (!requireProject || employee.projectIds.includes(projectId)));
   const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
   const disabled = Boolean(disabledReason);
-  const canSend = goal.trim().length > 0 && !busy && !disabled && (!requireProject || Boolean(projectId));
+  const reviewReady = workKind !== 'review' || (reference !== undefined && !mismatchedRepo);
+  const canSend = goal.trim().length > 0 && !busy && !disabled && reviewReady && (!requireProject || Boolean(projectId));
 
   const send = async () => {
     if (!canSend) return;
     setBusy(true);
     try {
-      // v3 工作项：类型由共享纯函数推断；评审目标从 `!<编号>` 解析（头提交由平台回读冻结）。
-      const workKind = requireProject ? 'code' : inferWorkKind(goal.trim());
-      const mergeRequestIid = workKind === 'review' ? Number(/MR!?\s*(\d+)|!(\d+)/.exec(goal)?.[1] ?? /MR!?\s*(\d+)|!(\d+)/.exec(goal)?.[2] ?? 0) || undefined : undefined;
+      const mergeRequestIid = workKind === 'review' ? reference?.iid : undefined;
       const result = await api.createSession({
         goal: goal.trim(), ...(projectId ? { projectId } : {}),
         workKind,
@@ -229,6 +254,9 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
         </select>
         <Button kind="primary" onClick={() => void send()} disabled={!canSend}>{selected.length > 1 ? '交给他们' : '发送'}</Button>
       </div>
+      {workKind === 'review' && <div className="v3-ask-hint" role="status">{mismatchedRepo
+        ? `请使用所选项目的 ${term} 链接。`
+        : reference ? `已识别 ${term} 编号 ${reference.iid}` : `请填写 ${term} 链接或编号。`}</div>}
       <div className="v3-ask-hint">{disabledReason ?? (requireProject ? '选择项目后，可自动指派或指定一名员工完成开发任务。' : selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
     </div>
   );

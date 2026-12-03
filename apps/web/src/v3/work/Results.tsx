@@ -1,17 +1,19 @@
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
-import { copy, v3Link } from '../copy';
+import { changeRequestTerm, copy, v3Link, type CodeHostKind } from '../copy';
 import type { DeliveryView, V3Session } from '../types';
 import { Chip, DefinitionList, Section, Time } from '../ui';
 import { CompareFrozenDeliveries, FrozenDeliveryEvidence, FrozenDeliveryReview, PublishedDeliveryStatus } from './DeliveryReview';
 import { FalsePassPanel } from './FalsePassPanel';
 
-export function Results({ session, requestedDeliveryVersion, reviewVersion, commentSelection, onSelection }: {
+export function Results({ session, codeHostKind, requestedDeliveryVersion, reviewVersion, commentSelection, onSelection }: {
   session: V3Session;
+  codeHostKind: CodeHostKind;
   requestedDeliveryVersion?: number | undefined;
   reviewVersion?: number | undefined;
   commentSelection: Readonly<Record<number, string[]>>;
   onSelection: (version: number, ids: string[]) => void;
 }) {
+  const term = changeRequestTerm(codeHostKind);
   const selected = session.deliveries.find((delivery) => delivery.version === requestedDeliveryVersion);
   const deliveries = requestedDeliveryVersion === undefined ? session.deliveries : selected ? [selected] : [];
   const preview = session.p1Features?.readOnlyPreview === true;
@@ -36,9 +38,9 @@ export function Results({ session, requestedDeliveryVersion, reviewVersion, comm
     <div className="v3-results" data-testid="result">
       {versions}
       {session.mr && (requestedDeliveryVersion === undefined || requestedDeliveryVersion === session.task.deliveryVersion) && (
-        <Section title="MR">
+        <Section title={term}>
           <DefinitionList items={[
-            { label: 'MR', value: <span className="v3-mono">!{session.mr.iid}{session.mr.simulated ? '（模拟）' : ''}</span> },
+            { label: term, value: <span className="v3-mono">{codeHostKind === 'github' ? '#' : codeHostKind === 'gitlab' ? '!' : ''}{session.mr.iid}{session.mr.simulated ? '（模拟）' : ''}</span> },
             { label: '候选提交', value: <span className="v3-mono">{session.mr.sha.slice(0, 12)}</span> },
             { label: '平台验证', value: session.evidence?.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
             { label: '未验证项', value: (session.evidence?.checks ?? []).filter((check) => check.result === 'unverified').map((check) => check.text).join('；') || '无' },
@@ -47,7 +49,7 @@ export function Results({ session, requestedDeliveryVersion, reviewVersion, comm
         </Section>
       )}
       {session.p1Features?.deliveryComments && session.deliveries.length > 1 && <CompareFrozenDeliveries taskId={session.task.id} versions={session.deliveries.map((delivery) => delivery.version)} />}
-      {review && <Section title="评审意见"><ReviewResult report={review} /></Section>}
+      {review && <Section title="评审意见"><ReviewResult report={review} codeHostKind={codeHostKind} /></Section>}
       {analysis && <Section title="分析报告"><AnalysisResult report={analysis} /></Section>}
       {session.p1Features?.falsePass && deliveries.filter((delivery) => delivery.kind === 'report').map((delivery) =>
         <FalsePassPanel key={delivery.version} taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />)}
@@ -120,7 +122,7 @@ function PreviewDelivery({ delivery }: { delivery: DeliveryView }) {
   </Section>;
 }
 
-function ReviewResult({ report, preview = false }: { report: ReviewReport; preview?: boolean }) {
+function ReviewResult({ report, preview = false, codeHostKind }: { report: ReviewReport; preview?: boolean; codeHostKind?: CodeHostKind }) {
   const blocking = report.findings.filter((finding) => finding.level === 'blocking').length;
   const suggestions = report.findings.length - blocking;
   return (
@@ -129,7 +131,7 @@ function ReviewResult({ report, preview = false }: { report: ReviewReport; previ
         <Chip tone={blocking ? 'err' : 'muted'}>阻塞 {blocking}</Chip>
         <Chip tone="run">建议 {suggestions}</Chip>
         <span className="v3-grow" />
-        {!preview && <span className="v3-tiny">已以员工账号发到 MR</span>}
+        {!preview && <span className="v3-tiny">已以员工账号发到 {changeRequestTerm(codeHostKind)}</span>}
       </div>
       {report.findings.length === 0 && <p className="v3-tiny">本次没有可行动的意见。</p>}
       {report.findings.map((finding) => (

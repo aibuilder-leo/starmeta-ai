@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { copy, v3Link } from '../copy';
+import { copy, dutyEventLabels, v3Link } from '../copy';
 import { RdApiError } from '../../studio/api';
 import type { DutyView } from '../types';
 import { Button, Chip, ListShell, Section, Time } from '../ui';
@@ -18,7 +18,11 @@ const kindLabel: Record<DutyView['kind'], string> = { schedule: '定时', gitlab
 
 function triggerText(duty: DutyView): string {
   if (duty.spec.kind === 'schedule') return `${duty.spec.cron ?? ''} · ${duty.spec.timeZone === 'UTC' ? 'UTC' : '上海时间'}`;
-  if (duty.spec.kind === 'gitlab_event') return `事件：${duty.spec.provider === 'github' ? 'GitHub ' : ''}${duty.spec.event ?? ''}`;
+  if (duty.spec.kind === 'gitlab_event') {
+    const provider = duty.spec.provider ?? 'gitlab';
+    const event = duty.spec.event ?? '';
+    return `事件：${provider === 'github' ? 'GitHub' : 'GitLab'} ${dutyEventLabels(provider)[event] ?? event}`;
+  }
   if (duty.spec.kind === 'alert') return '告警入站地址';
   return '带令牌的入站地址';
 }

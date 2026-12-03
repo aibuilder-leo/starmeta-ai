@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, openSessionStream } from '../api';
-import type { V3Session } from '../types';
+import type { Overview, V3Session } from '../types';
 import { Button, Tabs } from '../ui';
 import { Dock } from './Dock';
 import { InputBox } from './InputBox';
@@ -11,10 +11,10 @@ import { TeamMembersDialog } from './TeamMembersDialog';
 import { PhaseProgress, Timeline } from './Timeline';
 import { WorkHeader } from './WorkHeader';
 
-interface WorkPageProps { id: string; requestedDeliveryVersion?: number; onChanged: () => void; notify: (message: string) => void }
+interface WorkPageProps { id: string; projects: Overview['projects'] | undefined; requestedDeliveryVersion?: number; onChanged: () => void; notify: (message: string) => void }
 
 /** 工作项详情：过程记录 + 停靠区 + 输入框 + 沙箱实况 / 计划 / 成果。 */
-export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: WorkPageProps) {
+export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, notify }: WorkPageProps) {
   void onChanged;
   const [session, setSession] = useState<V3Session | null>(null);
   const [state, setState] = useState<'loading' | 'failed' | 'empty' | 'ready'>('loading');
@@ -72,6 +72,7 @@ export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: Wo
   if (state === 'loading' && !session) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;
   if (state === 'failed') return <div className="v3-page"><div className="v3-error" role="alert">读取失败：{error} <Button kind="ghost" onClick={refresh}>重试</Button></div></div>;
   if (!session || !task) return <div className="v3-page"><div className="v3-empty">工作项不存在。</div></div>;
+  const codeHostKind = projects?.find((project) => project.id === task.projectId)?.codeHostKind;
   const visibleTab = readOnly && tab === 'sandbox' ? 'result' : tab;
 
   return (
@@ -83,8 +84,8 @@ export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: Wo
 
       <div className="v3-work-grid" data-testid="work-grid">
         <section className="v3-timeline" aria-label="过程记录">
-          <Timeline session={session} />
-          {!readOnly && hasDock && <Dock session={session} gate={pendingGate} reviewDelivery={reviewDelivery} commentIds={reviewDelivery ? commentSelection[reviewDelivery.version] : undefined} refresh={refresh} notify={notify} />}
+          <Timeline session={session} codeHostKind={codeHostKind} />
+          {!readOnly && hasDock && <Dock session={session} codeHostKind={codeHostKind} gate={pendingGate} reviewDelivery={reviewDelivery} commentIds={reviewDelivery ? commentSelection[reviewDelivery.version] : undefined} refresh={refresh} notify={notify} />}
           {!readOnly && <InputBox session={session} refresh={refresh} notify={notify} />}
         </section>
 
@@ -94,7 +95,7 @@ export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: Wo
           <div className="v3-panel-body">
             {visibleTab === 'sandbox' && <SandboxPanel session={session} />}
             {visibleTab === 'plan' && <PlanPanel session={session} />}
-            {visibleTab === 'result' && <Results session={session} requestedDeliveryVersion={requestedDeliveryVersion} reviewVersion={reviewDelivery?.version}
+            {visibleTab === 'result' && <Results session={session} codeHostKind={codeHostKind} requestedDeliveryVersion={requestedDeliveryVersion} reviewVersion={reviewDelivery?.version}
               commentSelection={commentSelection} onSelection={(version, ids) => setCommentSelection((previous) => ({ ...previous, [version]: ids }))} />}
           </div>
         </section>

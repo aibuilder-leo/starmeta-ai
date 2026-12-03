@@ -131,7 +131,7 @@ export function V3App() {
     switch (route.name) {
       case 'work': return <WorkList kind={route.kind} overview={overview} onChanged={refresh} />;
       case 'work-item': return <WorkPage key={route.requestedDeliveryVersion === undefined ? route.id : JSON.stringify([route.id, route.requestedDeliveryVersion])}
-        id={route.id} requestedDeliveryVersion={route.requestedDeliveryVersion} onChanged={refresh} notify={notify} />;
+        id={route.id} projects={overview?.projects} requestedDeliveryVersion={route.requestedDeliveryVersion} onChanged={refresh} notify={notify} />;
       case 'employee': return <EmployeePage key={route.id} id={route.id} overview={overview} onChanged={refresh} notify={notify} />;
       case 'project': return <ProjectPage key={route.id} id={route.id} tab={route.tab ?? 'overview'} overview={overview} onChanged={refresh} notify={notify} />;
       case 'release': return <ReleasePage id={route.id} notify={notify} />;
