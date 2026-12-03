@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, openSessionStream } from '../api';
-import { v3Link } from '../copy';
-import { toneOf, userStateLabelOf } from '../status';
 import type { Overview, V3Session } from '../types';
-import { Button, Section, Status, Tabs } from '../ui';
+import { Button, Tabs } from '../ui';
+import { ChildTasks } from './ChildTasks';
 import { Dock } from './Dock';
 import { InputBox } from './InputBox';
 import { PlanPanel } from './PlanPanel';
@@ -84,21 +83,7 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
       <TeamMembersDialog open={teamDialog} session={session} onClose={() => setTeamDialog(false)} onSaved={() => { setTeamDialog(false); refresh(); }} notify={notify} />
 
       <PhaseProgress session={session} />
-      {!!session.session.children?.length && (
-        <Section title="子任务">
-          <ul className="v3-rows">
-            {session.session.children.map(child => (
-              <li key={child.id} className="v3-row v3-gap">
-                <div className="v3-stack v3-grow">
-                  <a href={v3Link(`/w/${encodeURIComponent(child.id)}`)}>{child.publicNumber} · {child.goal}</a>
-                  {child.state === 'queued' && child.queueReason && <span className="v3-tiny">{child.queueReason}</span>}
-                </div>
-                <Status tone={toneOf(child.state, child.waitReason)}>{userStateLabelOf(child.state, child.waitReason)}</Status>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
+      <ChildTasks tasks={session.session.children} />
 
       <div className="v3-work-grid" data-testid="work-grid">
         <section className="v3-timeline" aria-label="过程记录">

@@ -146,7 +146,7 @@ import type { Publisher, PublishRequest, PublishResult } from './publisher';
 import type { AgentRuntime, AttemptContext, PlanDraft, Question, ReviewRuntime } from './runtime';
 import type { CodeHost } from './codehost';
 import { FakeRuntime, GatePendingError, RuntimeFailure } from './runtime';
-import { CONFIRM_ASSUMPTIONS_QUESTION, platformQuestion, untrustedQuestion, validateQuestionAnswers, type StoredQuestion } from './platform-questions';
+import { CONFIRM_ASSUMPTIONS_QUESTION, answerSummary, platformQuestion, untrustedQuestion, validateQuestionAnswers, type StoredQuestion } from './platform-questions';
 import type {
   EmployeeRow,
   EvidenceRow,
@@ -4142,7 +4142,7 @@ ${report.data.action}`
     const updated = this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason,
       ...(assumed ? { read_only_reason: 'question_timeout' } : confirmsAssumptions && task.read_only_reason === 'question_timeout' ? { read_only_reason: null } : {}) });
     const summary = assumed ? '超时后按推荐选项作只读假设'
-      : answers.some((answer) => 'text' in answer) ? '已用文字回答' : '已收到澄清，继续整理计划';
+      : answerSummary(answers, '已收到澄清，继续整理计划');
     if (assumptions) {
       this.store.event({ taskId: task.id, runId: run.id, type: 'question.assumed', payload: { summary, assumptions } });
     } else {
