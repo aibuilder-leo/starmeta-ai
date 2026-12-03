@@ -1,53 +1,15 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { copy, v3Link } from '../copy';
+import { DutyTable } from './DutyTable';
 import type { DutyView, Overview } from '../types';
-import { Button, Chip, Dialog, ListShell, Section, Time } from '../ui';
-
-const stateLabel: Record<DutyView['state'], string> = {
-  draft: '草稿', trial: '试运行', enabled: '启用中', paused: '已暂停', auto_paused: '连续失败已自动暂停', disabled: '已停用',
-};
-const stateTone = (state: DutyView['state']): 'muted' | 'run' | 'ok' | 'warn' | 'err' => {
-  if (state === 'enabled') return 'ok';
-  if (state === 'auto_paused') return 'err';
-  if (state === 'paused' || state === 'trial') return 'warn';
-  return 'muted';
-};
-const kindLabel: Record<DutyView['kind'], string> = { schedule: '定时', gitlab_event: '事件', api: '接口', alert: '告警' };
-
-function triggerText(duty: DutyView): string {
-  if (duty.spec.kind === 'schedule') return `${duty.spec.cron ?? ''} · ${duty.spec.timeZone === 'UTC' ? 'UTC' : '上海时间'}`;
-  if (duty.spec.kind === 'gitlab_event') return `事件：${duty.spec.provider === 'github' ? 'GitHub ' : ''}${duty.spec.event ?? ''}`;
-  if (duty.spec.kind === 'alert') return '告警入站地址';
-  return '带令牌的入站地址';
-}
+import { Button, Dialog } from '../ui';
 
 /** 值守页（S2，FR-7.5）：职责总表、新建/编辑与启停；连续失败自动暂停由平台写原因。 */
 export function DutiesPage({ overview, notify }: { overview?: Overview | null; notify: (message: string) => void }) {
-  const [duties, setDuties] = useState<DutyView[] | null>(null);
-  const [state, setState] = useState<'loading' | 'failed' | 'empty' | 'ready'>('loading');
-  const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<DutyView | 'new' | null>(null);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
-
-  useEffect(() => {
-    let cancelled = false;
-    setState('loading');
-    api.duties().then((value) => {
-      if (cancelled) return;
-      setDuties(value.duties);
-      setState(value.duties.length ? 'ready' : 'empty');
-      setError(undefined);
-    }).catch((readError) => {
-      if (cancelled) return;
-      setDuties(null);
-      setError(readError instanceof Error ? readError.message : '请求失败');
-      setState('failed');
-    });
-    return () => { cancelled = true; };
-  }, [revision]);
 
   const toggle = async (duty: DutyView) => {
     setBusy(duty.id);
@@ -68,50 +30,7 @@ export function DutiesPage({ overview, notify }: { overview?: Overview | null; n
         <span className="v3-muted v3-grow">职责总表</span>
         <Button kind="primary" testId="duty-new-open" onClick={() => setEditing('new')}>+ 新建职责</Button>
       </header>
-      <ListShell state={state} error={error} onRetry={refresh} empty={copy.empty.inbox} testId="duties">
-        <div className="v3-stack" data-testid="duties">
-          <Section title="职责">
-            <ul className="v3-rows">
-              {(duties ?? []).map((duty) => (
-                <li key={duty.id} className="v3-row" data-testid={`duty-${duty.id}`}>
-                  <div className="v3-stack v3-grow">
-                    <div className="v3-row v3-gap">
-                      <strong className="v3-ellipsis">{duty.name}</strong>
-                      <Chip tone={stateTone(duty.state)}>{stateLabel[duty.state]}</Chip>
-                      <Chip tone="muted">{kindLabel[duty.kind]}</Chip>
-                      {duty.mode === 'propose' ? <Chip tone="muted">只提议</Chip> : <Chip tone="muted">直接做</Chip>}
-                    </div>
-                    <div className="v3-row v3-gap v3-tiny">
-                      <span>员工：{duty.employeeName ?? duty.employeeId}</span>
-                      <span>范围：{duty.projectName ?? duty.projectId}</span>
-                      <span>触发：{triggerText(duty)}</span>
-                    </div>
-                    <div className="v3-row v3-gap v3-tiny">
-                      <span>今日 {duty.todayCount}/{duty.dailyLimit}</span>
-                      <span>同时进行上限 {duty.maxConcurrency}</span>
-                      <span>连续失败 {duty.consecutiveFailures}/{duty.consecutiveFailureLimit}</span>
-                      <span>最近一次：{duty.lastRun ? `${duty.lastRun.outcome} · ` : '没有'}{duty.lastRun && <Time value={duty.lastRun.at} />}</span>
-                    </div>
-                    {duty.stateReason === 'consecutive_failures' && <p className="v3-tiny">连续失败已自动暂停，恢复前不会触发。</p>}
-                  </div>
-                  <div className="v3-row v3-gap">
-                    {duty.lastRun?.public_number && duty.lastRun.session_id && (
-                      <a className="v3-btn v3-btn-ghost" href={v3Link(`/w/${encodeURIComponent(duty.lastRun.session_id)}`)}>最近工作项</a>
-                    )}
-                    <Button kind="ghost" testId={`duty-edit-${duty.id}`} onClick={() => setEditing(duty)}>编辑</Button>
-                    <Button disabled={busy === duty.id || duty.state === 'disabled'} onClick={() => void toggle(duty)} testId={`duty-toggle-${duty.id}`}>
-                      {duty.state === 'enabled' ? '暂停' : duty.state === 'paused' || duty.state === 'auto_paused' ? '恢复' : '启用'}
-                    </Button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </Section>
-          <Section title="说明">
-            <p className="v3-tiny">员工暂停、离线或本周主动工作时长达到 60 小时上限时职责不触发；错过的定时不补跑；同一外部事件只创建一个工作项。连续失败 3 次自动暂停，由人恢复。</p>
-          </Section>
-        </div>
-      </ListShell>
+      <DutyTable revision={revision} busy={busy} onEdit={setEditing} onToggle={toggle} />
       <DutyDialog open={editing !== null} initial={editing === 'new' ? null : editing} overview={overview ?? null} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); refresh(); }} notify={notify} />
     </div>
   );

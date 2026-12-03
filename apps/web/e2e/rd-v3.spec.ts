@@ -15,7 +15,7 @@ test.describe('P0-B v3 界面修复', () => {
       ] } });
     });
     await page.goto('/#/v3/e/emp_1');
-    await page.getByTestId('employee-tab-history').click();
+    await page.getByTestId('employee-tab-work').click();
     const history = page.getByTestId('employee-history');
     await expect(history).toContainText('第一页工作项');
     await page.getByRole('button', { name: '加载更多' }).click();
@@ -43,7 +43,7 @@ test.describe('P0-B v3 界面修复', () => {
       return route.fulfill({ json: { memory: item } });
     });
     await page.goto('/#/v3/e/emp_1');
-    await page.getByTestId('employee-tab-memory').click();
+    await page.getByTestId('employee-tab-growth').click();
     await page.getByTestId('employee-memory-confirm').getByRole('button', { name: '确认生效' }).click();
     await expect(page.getByTestId('employee-memory-confirm')).toContainText('已生效');
     await page.getByTestId('employee-memory-reject').getByRole('button', { name: '不采用' }).click();
@@ -390,8 +390,49 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(page.getByRole('region', { name: '工作项' })).toHaveCount(0);
     await expect(page.getByText('不能做的事')).toBeVisible();
     await expect(page.getByText('读取或输出凭证')).toBeVisible();
-    await page.getByTestId('employee-tab-memory').click();
+    await page.getByTestId('employee-tab-growth').click();
     await expect(page.getByText('还没有已生效的记忆')).toBeVisible();
+  });
+
+  test('员工页五个页签可用键盘依次切换，页头保留当前工作和近七天指标', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/e/emp_1');
+    const tabs = page.getByRole('tablist');
+    const labels = ['概览', '工作', '成长', '值守', '连接与权限'];
+    await expect(tabs.getByRole('tab')).toHaveText(labels);
+    await tabs.getByRole('tab', { name: '概览' }).focus();
+    for (const label of labels.slice(1)) {
+      await page.keyboard.press('ArrowRight');
+      const tab = tabs.getByRole('tab', { name: label, exact: true });
+      await expect(tab).toBeFocused();
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+    }
+    await expect(page.getByText('不能做的事')).toBeVisible();
+    const header = page.getByRole('heading', { name: '阿程' }).locator('xpath=ancestor::header');
+    await expect(header.getByRole('link', { name: /W-214.*实现健康检查接口.*等你确认/ })).toHaveAttribute('href', '#/v3/w/W-214');
+    const summary = header.getByTestId('employee-metrics-summary');
+    await expect(summary.locator('span')).toHaveText(['近 7 天', '采纳 3', '首次通过率 60%', '周用量 2 小时 / 60 小时']);
+    await expect(page.getByTestId('employee-metrics')).toHaveCount(0);
+    await page.keyboard.press('Home');
+    await expect(tabs.getByRole('tab', { name: '概览' })).toBeFocused();
+    await expect(page.getByTestId('employee-metrics')).toContainText('无人干预完成率');
+  });
+
+  test('员工值守按员工 ID 显示职责，无匹配时显示空态', async ({ page }) => {
+    await installRoutes(page);
+    const colleagueDuty = dutyView({ id: 'trg_other', name: '同名员工的职责', employeeId: 'emp_2' });
+    let duties = [dutyView(), colleagueDuty];
+    await page.route('**/rd-api/api/duties', (route) => route.fulfill({ json: { duties } }));
+    await page.goto('/#/v3/e/emp_1');
+    const dutiesTab = page.getByRole('tab', { name: '值守' });
+    await dutiesTab.click();
+    await expect(page.getByTestId('duty-trg_1')).toBeVisible();
+    await expect(page.getByTestId('duty-trg_other')).toHaveCount(0);
+    await expect(page.getByTestId('duty-trg_1').getByRole('button')).toHaveCount(0);
+    duties = [colleagueDuty];
+    await page.getByRole('tab', { name: '概览' }).click();
+    await dutiesTab.click();
+    await expect(page.getByTestId('duties-empty')).toHaveText('这名员工还没有值守职责。');
   });
 
   test('项目页：系统登记卡片与只读确认校验', async ({ page }) => {

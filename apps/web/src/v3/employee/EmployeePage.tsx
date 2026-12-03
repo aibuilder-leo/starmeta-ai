@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { capabilityLabel, copy, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
-import { MetricsPanel } from '../MetricsPanel';
+import { MetricsDetails, MetricsSummary, useMetrics } from '../MetricsPanel';
 import { rdIdentity } from '../../rd-transport';
+import { DutyTable } from '../duty/DutyTable';
 import { GrowthPanel } from './GrowthPanel';
 import type { Overview, SessionCard, V3Employee } from '../types';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
-import { employeeTone } from '../status';
+import { employeeTone, userStateLabelOf } from '../status';
 import { Avatar, Button, Chip, DefinitionList, Dot, Dialog, ListShell, Section, Switch, Tabs } from '../ui';
 
-type Tab = 'overview' | 'connections' | 'memory' | 'history';
+type Tab = 'overview' | 'work' | 'growth' | 'duties' | 'connections';
 
 const skills = ['code', 'review', 'observe', 'release'] as const;
 
@@ -26,10 +27,11 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   const [tab, setTab] = useState<Tab>('overview');
   const [connections, setConnections] = useState<Awaited<ReturnType<typeof api.connections>> | 'failed' | null>(null);
   const [revision, setRevision] = useState(0);
-  const [growthEnabled, setGrowthEnabled] = useState(false);
+  const metrics = useMetrics(employee?.id ?? null, revision);
+  const [growthEnabled, setGrowthEnabled] = useState<boolean>();
   useEffect(() => {
     let cancelled = false;
-    void rdIdentity().then((identity) => { if (!cancelled) setGrowthEnabled(identity?.features?.growth === true); }).catch(() => undefined);
+    void rdIdentity().then((identity) => { if (!cancelled) setGrowthEnabled(identity?.features?.growth === true); }).catch(() => { if (!cancelled) setGrowthEnabled(false); });
     return () => { cancelled = true; };
   }, []);
   const refresh = useCallback(() => { setRevision((value) => value + 1); onChanged(); }, [onChanged]);
@@ -58,6 +60,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   if (state === 'failed') return <div className="v3-page"><div className="v3-error" role="alert">读取失败：{error} <Button kind="ghost" onClick={refresh}>重试</Button></div></div>;
   if (!employee) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;
 
+  const responsibility = employee.responsibility || employee.scopeText;
   const current = overview?.active?.find((item) => item.employee.id === employee.id);
   const toggleSkill = async (skill: string, on: boolean) => {
     const next = on ? [...(employee.skills ?? []), skill] : (employee.skills ?? []).filter((item) => item !== skill);
@@ -71,25 +74,33 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
 
   return (
     <div className="v3-page">
-      <header className="v3-employee-head">
-        <Avatar name={employee.name} color={employee.color} id={employee.id} size="lg" />
-        <div className="v3-grow">
-          <h1>{employee.name}</h1>
-          <div className="v3-subline">全栈研发 · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span></div>
+      <header className="v3-employee-header">
+        <div className="v3-employee-head">
+          <Avatar name={employee.name} color={employee.color} id={employee.id} size="lg" />
+          <div className="v3-grow">
+            <h1>{employee.name}</h1>
+            <div className="v3-subline">全栈研发 · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span>{responsibility && ' · ' + responsibility}</div>
+          </div>
+          <div className="v3-work-actions">
+            <Button onClick={async () => {
+              try { await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' }); notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活'); refresh(); }
+              catch (stopError) { notify(stopError instanceof Error ? stopError.message : '操作失败'); }
+            }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</Button>
+            <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>
+          </div>
         </div>
-        <div className="v3-work-actions">
-          <Button onClick={async () => {
-            try { await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' }); notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活'); refresh(); }
-            catch (stopError) { notify(stopError instanceof Error ? stopError.message : '操作失败'); }
-          }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</Button>
-          <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>
-        </div>
+        <p className="v3-employee-current">正在做 {current
+          ? <a href={v3Link(`/w/${encodeURIComponent(current.publicNumber)}`)}>{current.publicNumber} {current.title} · {userStateLabelOf(current.state, current.waitReason)}</a>
+          : overview?.active ? '没有正在执行的工作项' : '工作项状态待确认'}</p>
+        <MetricsSummary metrics={metrics} />
       </header>
-      <Tabs tabs={[{ id: 'overview' as Tab, label: '概览' }, { id: 'connections' as Tab, label: '连接与权限' }, { id: 'memory' as Tab, label: '记忆' }, { id: 'history' as Tab, label: '履历' }]} value={tab} onChange={setTab} testIdPrefix="employee-tab" />
+      <Tabs<Tab> tabs={[
+        { id: 'overview', label: '概览' }, { id: 'work', label: '工作' }, { id: 'growth', label: '成长' },
+        { id: 'duties', label: '值守' }, { id: 'connections', label: '连接与权限' },
+      ]} value={tab} onChange={setTab} testIdPrefix="employee-tab" />
       {tab === 'overview' && (
         <div className="v3-stack">
-          <MetricsPanel employeeId={employee.id} refreshKey={revision} />
-          <Section title="职责"><p>{employee.responsibility || employee.scopeText || '—'}</p><p className="v3-tiny">职责只说明分工，不授予权限；实际能做的事以能力范围和各系统账号的权限为准。</p></Section>
+          <Section title="职责"><p>{responsibility || '—'}</p><p className="v3-tiny">职责只说明分工，不授予权限；实际能做的事以能力范围和各系统账号的权限为准。</p></Section>
           <Section title="能力范围">
             {skills.map((skill) => (
               <div key={skill} className="v3-row">
@@ -99,7 +110,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
             ))}
           </Section>
           <Section title="工位"><DefinitionList items={[{ label: '状态', value: employeeStateLabel[employee.state] ?? '状态未知' }, { label: '项目', value: (employee.projectIds ?? []).map((id) => overview?.projects?.find((project) => project.id === id)?.name ?? id).join('、') || '—' }, { label: '运行', value: runtimeText(overview?.runtime?.id) }]} /></Section>
-          <Section title="正在做">{current ? <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(current.publicNumber)}`)}><span className="v3-grow">{current.title}</span><span className="v3-mono">{current.publicNumber}</span></a> : <p className="v3-muted">{overview?.active ? '没有正在执行的工作项' : '工作项状态待确认'}</p>}</Section>
+          <MetricsDetails employeeId={employee.id} metrics={metrics} />
         </div>
       )}
       {tab === 'connections' && (
@@ -117,10 +128,11 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
           )}
         </Section>
       )}
-      {tab === 'memory' && (growthEnabled
+      {tab === 'growth' && (growthEnabled === undefined ? <ListShell state="loading">{null}</ListShell> : growthEnabled
         ? <GrowthPanel employeeId={employee.id} projects={(overview?.projects ?? []).filter((project) => employee.projectIds?.includes(project.id)).map(({ id: projectId, name }) => ({ id: projectId, name }))} notify={notify} />
         : <MemoryTab employeeId={employee.id} notify={notify} />)}
-      {tab === 'history' && <HistoryTab employeeId={employee.id} />}
+      {tab === 'work' && <HistoryTab employeeId={employee.id} />}
+      {tab === 'duties' && <DutyTable employeeId={employee.id} />}
     </div>
   );
 }
