@@ -5,7 +5,7 @@ import { MetricsPanel } from '../MetricsPanel';
 import { changeRequestTerm, copy, v3Link } from '../copy';
 import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { toneOf, userStateLabelOf, attentionText } from '../status';
-import { Avatar, Button, Chip, Dot, ListShell, Status, Time } from '../ui';
+import { Avatar, Button, Chip, Dot, InlineError, ListShell, Status, Time, useAction } from '../ui';
 import { PublishedDeliveryStatus } from '../work/DeliveryReview';
 
 interface DeskProps {
@@ -184,7 +184,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
   const [goal, setGoal] = useState('');
   const [selectedIds, setSelected] = useState<string[]>([]);
   const [chosenProject, setProject] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { run, busy, error: actionError, clear } = useAction('派活失败');
   const textarea = useRef<HTMLTextAreaElement | null>(null);
 
   const projectId = projects.some((project) => project.id === chosenProject) ? chosenProject : projects.length === 1 ? projects[0]!.id : '';
@@ -206,8 +206,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
 
   const send = async () => {
     if (!canSend) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       const mergeRequestIid = workKind === 'review' ? reference?.iid : undefined;
       const result = await api.createSession({
         goal: goal.trim(), ...(projectId ? { projectId } : {}),
@@ -221,11 +220,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
       notify('已派活');
       location.hash = v3Link(`/w/${encodeURIComponent(result.task.publicNumber ?? result.task.id)}`);
       onChanged();
-    } catch (error) {
-      notify(error instanceof Error ? error.message : '派活失败');
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -253,6 +248,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
           {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select>
         <Button kind="primary" onClick={() => void send()} disabled={!canSend}>{selected.length > 1 ? '交给他们' : '发送'}</Button>
+        <InlineError message={actionError} onRetry={canSend ? send : undefined} onDismiss={clear} />
       </div>
       {workKind === 'review' && <div className="v3-ask-hint" role="status">{mismatchedRepo
         ? `请使用所选项目的 ${term} 链接。`

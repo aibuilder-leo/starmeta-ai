@@ -4,7 +4,7 @@ import { formatHours } from '../MetricsPanel';
 import { api } from '../api';
 import { copy, publisherLabel, runtimeText } from '../copy';
 import type { Overview } from '../types';
-import { Button, DefinitionList, Dialog, ListShell, Section, Switch } from '../ui';
+import { ActionButton, Button, DefinitionList, Dialog, ListShell, Section, Switch } from '../ui';
 
 export function SettingsPage({ overview, onChanged, notify }: {
   overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
@@ -12,7 +12,6 @@ export function SettingsPage({ overview, onChanged, notify }: {
   const [audit, setAudit] = useState<Awaited<ReturnType<typeof api.audit>>['items'] | Error | null>(null);
   const [auditRevision, setAuditRevision] = useState(0);
   const [requestedStop, setRequestedStop] = useState<boolean | null>(null);
-  const [saving, setSaving] = useState(false);
   const model = overview?.model ?? overview?.connections?.model;
   const publisher = overview?.publisher ?? overview?.connections?.publisher;
   const sandbox = overview?.sandbox;
@@ -26,16 +25,13 @@ export function SettingsPage({ overview, onChanged, notify }: {
   }, [overview, auditRevision]);
 
   const toggle = async () => {
-    if (requestedStop === null || typeof killSwitch !== 'boolean' || saving) return;
+    if (requestedStop === null || typeof killSwitch !== 'boolean') return;
     if (requestedStop === killSwitch) { setRequestedStop(null); return; }
-    setSaving(true);
-    try {
-      await api.setKillSwitch(requestedStop);
-      notify(requestedStop ? '已紧急停用：1 分钟内停止全部员工与沙箱' : '已解除紧急停用；暂停的工作项需要单独继续');
-      setRequestedStop(null);
-      onChanged();
-    } catch (toggleError) { notify(toggleError instanceof Error ? toggleError.message : '操作失败'); }
-    finally { setSaving(false); }
+
+    await api.setKillSwitch(requestedStop);
+    notify(requestedStop ? '已紧急停用：1 分钟内停止全部员工与沙箱' : '已解除紧急停用；暂停的工作项需要单独继续');
+    setRequestedStop(null);
+    onChanged();
   };
 
   return (
@@ -80,7 +76,7 @@ export function SettingsPage({ overview, onChanged, notify }: {
       <Dialog open={requestedStop !== null} title={requestedStop ? '紧急停用' : '解除紧急停用'} onClose={() => setRequestedStop(null)} testId="kill-switch-dialog">
         <p>{requestedStop ? '立即停用全部员工、停止在途工作项并回收沙箱。未确认回收的沙箱会保持未完成状态。' : '解除后员工恢复为停用前的状态；已停止的工作项不会自动恢复。'}</p>
         {typeof killSwitch !== 'boolean' && <p role="status">紧急停用状态待确认。</p>}
-        <div className="v3-dialog-actions"><Button onClick={() => setRequestedStop(null)}>取消</Button><Button danger kind="primary" disabled={saving || typeof killSwitch !== 'boolean'} onClick={() => void toggle()}>{requestedStop ? '立即停用' : '解除紧急停用'}</Button></div>
+        <div className="v3-dialog-actions"><Button onClick={() => setRequestedStop(null)}>取消</Button><ActionButton danger kind="primary" disabled={typeof killSwitch !== 'boolean'} action={toggle}>{requestedStop ? '立即停用' : '解除紧急停用'}</ActionButton></div>
       </Dialog>
     </div>
   );

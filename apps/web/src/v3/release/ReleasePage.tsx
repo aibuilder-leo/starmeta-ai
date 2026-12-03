@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { copy, v3Link } from '../copy';
 import type { ReleaseView } from '../types';
-import { Button, Chip, DefinitionList, ListShell, Section, Time } from '../ui';
+import { Button, Chip, DefinitionList, InlineError, ListShell, Section, Time, useAction } from '../ui';
 
 const stateLabel: Record<ReleaseView['state'], string> = {
   requested: '已记录，等待触发', triggered: '已触发流水线', unknown: '结果不明，先核对',
@@ -25,7 +25,9 @@ export function ReleasePage({ id, notify }: { id: string; notify: (message: stri
   const [release, setRelease] = useState<ReleaseView | null>(null);
   const [state, setState] = useState<'loading' | 'failed' | 'empty' | 'ready'>('loading');
   const [error, setError] = useState<string | undefined>(undefined);
-  const [busy, setBusy] = useState(false);
+  const reconcileAction = useAction('核对失败');
+  const watchAction = useAction('回看失败');
+  const busy = reconcileAction.busy || watchAction.busy;
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
 
@@ -48,24 +50,20 @@ export function ReleasePage({ id, notify }: { id: string; notify: (message: stri
   }, [id, revision]);
 
   const reconcile = async () => {
-    setBusy(true);
-    try {
+    await reconcileAction.run(async () => {
       const result = await api.reconcileRelease(id);
       notify(`核对结果：${stateLabel[result.release.state]}`);
       refresh();
-    } catch (reconcileError) { notify(reconcileError instanceof Error ? reconcileError.message : '核对失败'); }
-    finally { setBusy(false); }
+    });
   };
 
   const watch = async () => {
-    setBusy(true);
-    try {
+    await watchAction.run(async () => {
       // 回看观察由平台从登记系统读取；这里只提交“现在回看”，没有成功观察时记录只能是异常。
       const result = await api.watchRelease(id, { observationIds: [] });
       notify(result.outcome === 'ok' ? '回看正常' : '没有成功的回看观察，发布记录记为异常');
       refresh();
-    } catch (watchError) { notify(watchError instanceof Error ? watchError.message : '回看失败'); }
-    finally { setBusy(false); }
+    });
   };
 
   return (
@@ -90,7 +88,9 @@ export function ReleasePage({ id, notify }: { id: string; notify: (message: stri
               ]} />
               <div className="v3-row v3-gap">
                 <Button kind="primary" disabled={busy} onClick={() => void reconcile()} testId="release-reconcile">重新核对</Button>
+                <InlineError message={reconcileAction.error} onRetry={!busy ? reconcile : undefined} onDismiss={reconcileAction.clear} />
                 <Button disabled={busy || release.state !== 'succeeded'} onClick={() => void watch()} testId="release-watch">发布后回看</Button>
+                <InlineError message={watchAction.error} onRetry={!busy && release.state === 'succeeded' ? watch : undefined} onDismiss={watchAction.clear} />
                 <span className="v3-tiny">核对只读回读远端状态，不会重复触发流水线；平台不提供回滚。</span>
               </div>
             </Section>

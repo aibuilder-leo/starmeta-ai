@@ -3,7 +3,7 @@ import { api } from '../api';
 import { copy, dutyEventLabels, v3Link } from '../copy';
 import { RdApiError } from '../../studio/api';
 import type { DutyView } from '../types';
-import { Button, Chip, ListShell, Section, Time } from '../ui';
+import { ActionButton, Button, Chip, ListShell, Section, Time } from '../ui';
 
 const stateLabel: Record<DutyView['state'], string> = {
   draft: '草稿', trial: '试运行', enabled: '启用中', paused: '已暂停', auto_paused: '连续失败已自动暂停', disabled: '已停用',
@@ -27,17 +27,18 @@ function triggerText(duty: DutyView): string {
   return '带令牌的入站地址';
 }
 
-export function DutyTable({ employeeId, revision = 0, busy, onEdit, onToggle }: {
-  employeeId?: string; revision?: number; busy?: string | null;
-  onEdit?: (duty: DutyView) => void; onToggle?: (duty: DutyView) => void;
+export function DutyTable({ employeeId, revision = 0, onEdit, onToggle }: {
+  employeeId?: string; revision?: number;
+  onEdit?: (duty: DutyView) => void; onToggle?: (duty: DutyView) => Promise<void>;
 }) {
   const [duties, setDuties] = useState<DutyView[] | null>(null);
   const [error, setError] = useState<string>();
+  const [reloading, setReloading] = useState(false);
   const [retry, setRetry] = useState(0);
   const refresh = () => setRetry((value) => value + 1);
   useEffect(() => {
     let cancelled = false;
-    setDuties(null);
+    setReloading(true);
     setError(undefined);
     api.duties().then((value) => {
       if (cancelled) return;
@@ -47,7 +48,7 @@ export function DutyTable({ employeeId, revision = 0, busy, onEdit, onToggle }: 
       setDuties(null);
       setError(readError instanceof RdApiError && [403, 404].includes(readError.status)
         ? '当前无法查看值守职责。' : readError instanceof Error ? readError.message : '请求失败');
-    });
+    }).finally(() => { if (!cancelled) setReloading(false); });
     return () => { cancelled = true; };
   }, [revision, retry]);
 
@@ -84,10 +85,10 @@ export function DutyTable({ employeeId, revision = 0, busy, onEdit, onToggle }: 
                   {duty.lastRun?.public_number && duty.lastRun.session_id && (
                     <a className="v3-btn v3-btn-ghost" href={v3Link(`/w/${encodeURIComponent(duty.lastRun.session_id)}`)}>最近工作项</a>
                   )}
-                  {onEdit && <Button kind="ghost" testId={`duty-edit-${duty.id}`} onClick={() => onEdit(duty)}>编辑</Button>}
-                  {onToggle && <Button disabled={busy === duty.id || duty.state === 'disabled'} onClick={() => void onToggle(duty)} testId={`duty-toggle-${duty.id}`}>
+                  {onEdit && <Button kind="ghost" disabled={reloading} testId={`duty-edit-${duty.id}`} onClick={() => onEdit(duty)}>编辑</Button>}
+                  {onToggle && <ActionButton disabled={reloading || duty.state === 'disabled'} action={() => onToggle(duty)} testId={`duty-toggle-${duty.id}`}>
                     {duty.state === 'enabled' ? '暂停' : duty.state === 'paused' || duty.state === 'auto_paused' ? '恢复' : '启用'}
-                  </Button>}
+                  </ActionButton>}
                 </div>
               </li>
             ))}

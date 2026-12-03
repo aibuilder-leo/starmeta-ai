@@ -5,47 +5,49 @@ import { copy, gateRuleLabel, v3Link, type CodeHostKind } from '../copy';
 import { ProposalDock } from '../proposal/ProposalsPage';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import type { V3Session } from '../types';
-import { Button, Chip, DefinitionList } from '../ui';
+import { ActionButton, Button, Chip, DefinitionList, InlineError, useAction } from '../ui';
 
 function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: {
-  accept: () => Promise<boolean>;
-  rejectDecision: (note: string, recurrences: Array<{ memoryId: string; revision: number }>) => Promise<boolean>;
+  accept: () => Promise<void>;
+  rejectDecision: (note: string, recurrences: Array<{ memoryId: string; revision: number }>) => Promise<void>;
   labels: { accept: string; reject: string; reason: string; confirm: string };
   recurrenceOptions?: NonNullable<V3Session['session']['memories']> | undefined;
 }) {
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
+  const approval = useAction('处理失败');
+  const rejection = useAction('处理失败');
+  const busy = approval.busy || rejection.busy;
   const [recurrences, setRecurrences] = useState<string[]>([]);
   const reject = useRef<HTMLButtonElement>(null);
   const reason = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (rejecting) reason.current?.focus(); }, [rejecting]);
 
   const close = () => {
+    rejection.clear();
     setRejecting(false);
     setNote('');
     setRecurrences([]);
     requestAnimationFrame(() => reject.current?.focus());
   };
-  const submit = async (decision: 'accept' | 'reject') => {
-    setBusy(true);
-    try {
-      const selected = (recurrenceOptions ?? []).filter((memory) => recurrences.includes(memory.id))
-        .map(({ id, revision }) => ({ memoryId: id, revision }));
-      const accepted = await (decision === 'reject' ? rejectDecision(note.trim(), selected) : accept());
-      if (accepted && decision === 'reject') close();
-    } finally { setBusy(false); }
+  const confirmRejection = () => {
+    if (busy || !note.trim()) return;
+    const selected = (recurrenceOptions ?? []).filter((memory) => recurrences.includes(memory.id))
+      .map(({ id, revision }) => ({ memoryId: id, revision }));
+    void rejection.run(() => rejectDecision(note.trim(), selected), close);
   };
+  const approve = () => { if (!busy && !rejecting) void approval.run(accept); };
   return (
     <>
       <div className="v3-dock-actions">
-        <Button kind="primary" disabled={rejecting || busy} onClick={() => void submit('accept')}>{labels.accept}</Button>
+        <Button kind="primary" disabled={rejecting || busy} onClick={approve}>{labels.accept}</Button>
+        <InlineError message={approval.error} onRetry={!busy && !rejecting ? approve : undefined} onDismiss={approval.clear} />
         <button ref={reject} type="button" className="v3-btn v3-btn-default" disabled={rejecting || busy} aria-expanded={rejecting}
           onClick={() => setRejecting(true)}>{labels.reject}</button>
       </div>
       {rejecting && <form className="v3-form v3-gate-reject" onSubmit={(event) => {
         event.preventDefault();
-        if (!busy && note.trim()) void submit('reject');
+        confirmRejection();
       }} onKeyDown={(event) => {
         if (event.key === 'Escape' && !busy) { event.preventDefault(); close(); }
       }}>
@@ -61,6 +63,7 @@ function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: 
         <div className="v3-dock-actions">
           <Button disabled={busy} onClick={close}>取消</Button>
           <Button type="submit" danger kind="primary" disabled={busy || !note.trim()}>{labels.confirm}</Button>
+          <InlineError message={rejection.error} onRetry={!busy && note.trim() ? confirmRejection : undefined} onDismiss={rejection.clear} />
         </div>
       </form>}
     </>
@@ -71,7 +74,7 @@ function BlockingQuestions({ session, refresh, notify }: {
   session: V3Session; refresh: () => void; notify: (message: string) => void;
 }) {
   const [drafts, setDrafts] = useState<Map<string, QuestionAnswer>>(() => new Map());
-  const [busy, setBusy] = useState(false);
+  const { run, busy, error, clear } = useAction('回答失败');
   const select = (answer: QuestionAnswer) => setDrafts((old) => new Map(old).set(answer.questionId, answer));
   const answers = session.questions.flatMap<QuestionAnswer>(({ id }) => {
     const answer = drafts.get(id);
@@ -81,19 +84,16 @@ function BlockingQuestions({ session, refresh, notify }: {
     return text ? [{ questionId: id, text }] : [];
   });
   const complete = answers.length === session.questions.length;
-  const submit = async () => {
+  const submit = () => {
     if (busy || !complete) return;
-    setBusy(true);
-    try {
-      await api.answer(session.task.id, { expectedVersion: session.task.version, answers });
+    void run(() => api.answer(session.task.id, { expectedVersion: session.task.version, answers }), () => {
       setDrafts(new Map());
       notify('已回答');
       refresh();
-    } catch (error) { notify(error instanceof Error ? error.message : '回答失败'); }
-    finally { setBusy(false); }
+    });
   };
   return (
-    <form className="v3-dock" aria-label="阻塞问题" data-testid="dock" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <form className="v3-dock" aria-label="阻塞问题" data-testid="dock" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       {session.questions.map((question) => {
         const answer = drafts.get(question.id);
         const writing = answer !== undefined && 'text' in answer;
@@ -113,6 +113,7 @@ function BlockingQuestions({ session, refresh, notify }: {
         </fieldset>;
       })}
       <Button kind="primary" type="submit" disabled={busy || !complete}>提交回答</Button>
+      <InlineError message={error} onRetry={!busy && complete ? submit : undefined} onDismiss={clear} />
       <p className="v3-note">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
     </form>
   );
@@ -130,44 +131,28 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
   const loginSystemId = analysisReport?.unreadSystems?.[0];
 
   const decideGate = async (decision: 'approve' | 'reject', note?: string) => {
-    if (!gate) return false;
-    try {
-      await api.decideGate(task.id, gate.id, { expectedVersion: task.version, decision, ...(note ? { note } : {}) });
-      notify(decision === 'approve' ? '已批准' : '已拒绝');
-      refresh();
-      return true;
-    } catch (error) {
-      notify(error instanceof Error ? error.message : '处理失败');
-      return false;
-    }
+    if (!gate) return;
+    await api.decideGate(task.id, gate.id, { expectedVersion: task.version, decision, ...(note ? { note } : {}) });
+    notify(decision === 'approve' ? '已批准' : '已拒绝');
+    refresh();
   };
   const decideDelivery = async (decision: 'accept' | 'reject', comment?: string, recurrences?: Array<{ memoryId: string; revision: number }>) => {
-    if (!reviewDelivery) return false;
-    try {
-      await api.decideDelivery(task.id, reviewDelivery.version, { expectedVersion: task.version, decision, ...(comment ? { comment } : {}),
-        ...(decision === 'reject' && commentIds?.length ? { commentIds } : {}),
-        ...(decision === 'reject' && recurrences?.length ? { recurringMemoryRevisionIds: recurrences } : {}) });
-      notify(decision === 'accept' ? '已通过该成果' : '已退回返工');
-      refresh();
-      return true;
-    } catch (error) {
-      notify(error instanceof Error ? error.message : '处理失败');
-      return false;
-    }
+    if (!reviewDelivery) return;
+    await api.decideDelivery(task.id, reviewDelivery.version, { expectedVersion: task.version, decision, ...(comment ? { comment } : {}),
+      ...(decision === 'reject' && commentIds?.length ? { commentIds } : {}),
+      ...(decision === 'reject' && recurrences?.length ? { recurringMemoryRevisionIds: recurrences } : {}) });
+    notify(decision === 'accept' ? '已通过该成果' : '已退回返工');
+    refresh();
   };
   const derive = async () => {
-    try {
-      const derived = await api.derive(task.id, { requestId: crypto.randomUUID() });
-      notify(`已转为开发工作项 ${derived.task.publicNumber}`);
-      location.hash = v3Link(`/w/${encodeURIComponent(derived.task.publicNumber)}`);
-    } catch (error) { notify(error instanceof Error ? error.message : '转开发失败'); }
+    const derived = await api.derive(task.id);
+    notify(`已转为开发工作项 ${derived.task.publicNumber}`);
+    location.hash = v3Link(`/w/${encodeURIComponent(derived.task.publicNumber)}`);
   };
   const retry = async () => {
-    try {
-      await api.retry(task.id, { expectedVersion: task.version });
-      notify('已重试');
-      refresh();
-    } catch (error) { notify(error instanceof Error ? error.message : '重试失败'); }
+    await api.retry(task.id, { expectedVersion: task.version });
+    notify('已重试');
+    refresh();
   };
 
   if (gate) {
@@ -200,9 +185,9 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
         <strong>分析报告待你看</strong>
         <p className="v3-tl-text">{analysisReport.conclusion}</p>
         <div className="v3-dock-actions">
-          <Button kind="primary" onClick={() => void derive()}>同意结论，转成开发工作项</Button>
+          <ActionButton kind="primary" action={derive} fallback="转开发失败">同意结论，转成开发工作项</ActionButton>
           <LoginSessionButton key={`${task.id}:${loginSystemId ?? ''}`} projectId={task.projectId} systemId={loginSystemId} notify={notify} />
-          <Button kind="ghost" onClick={() => void decideDelivery('reject', '不处理，关闭')}>不处理，关闭</Button>
+          <ActionButton kind="ghost" action={() => decideDelivery('reject', '不处理，关闭')}>不处理，关闭</ActionButton>
         </div>
       </div>
     );
@@ -216,8 +201,16 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
         {proposed.map((mem) => (
           <div key={mem.id} className="v3-row v3-gap" data-testid={`proposed-convention-${mem.id}`}>
             <span className="v3-tiny v3-grow">记为项目约定？「{mem.text}」</span>
-            <Button kind="ghost" onClick={async () => { try { await api.confirmMemory(mem.id, mem.version); notify('已保存为项目约定'); refresh(); } catch (e) { notify(e instanceof Error ? e.message : '保存失败'); } }}>记住</Button>
-            <Button kind="ghost" onClick={async () => { try { await api.forgetMemory(mem.id, mem.version); notify('仅用于本次工作项'); refresh(); } catch (e) { notify(e instanceof Error ? e.message : '操作失败'); } }}>只用于这次</Button>
+            <ActionButton kind="ghost" fallback="保存失败" action={async () => {
+              await api.confirmMemory(mem.id, mem.version);
+              notify('已保存为项目约定');
+              refresh();
+            }}>记住</ActionButton>
+            <ActionButton kind="ghost" fallback="操作失败" action={async () => {
+              await api.forgetMemory(mem.id, mem.version);
+              notify('仅用于本次工作项');
+              refresh();
+            }}>只用于这次</ActionButton>
           </div>
         ))}
         <DecisionActions key={reviewDelivery.version} accept={() => decideDelivery('accept')} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
@@ -234,11 +227,12 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
       <div className="v3-dock v3-dock-fail" role="region" aria-label="失败" data-testid="dock">
         <strong>没有完成：{reason}</strong>
         <div className="v3-dock-actions">
-          <Button onClick={() => void retry()}>重试</Button>
-          <Button kind="ghost" onClick={async () => {
-            try { await api.stop(task.id, { expectedVersion: task.version, intent: 'cancel' }); notify('已结束该工作项'); refresh(); }
-            catch (stopError) { notify(stopError instanceof Error ? stopError.message : '结束失败'); }
-          }}>结束</Button>
+          <ActionButton action={retry} fallback="重试失败">重试</ActionButton>
+          <ActionButton kind="ghost" fallback="结束失败" action={async () => {
+            await api.stop(task.id, { expectedVersion: task.version, intent: 'cancel' });
+            notify('已结束该工作项');
+            refresh();
+          }}>结束</ActionButton>
         </div>
       </div>
     );

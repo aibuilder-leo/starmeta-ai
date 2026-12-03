@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { v3Link } from '../copy';
 import type { TeamView } from '../types';
-import { Button, Chip, ListShell, Section, Time } from '../ui';
+import { ActionButton, Chip, ListShell, Section, Time } from '../ui';
 
 const roleLabel: Record<string, string> = { lead: '组长', member: '成员' };
 const stateLabel: Record<string, string> = { invited: '已邀请', working: '进行中', done: '已完成', left: '已离开' };
@@ -22,7 +22,7 @@ export function TeamBoard({ id, notify }: { id: string; notify: (message: string
 
   useEffect(() => {
     let cancelled = false;
-    setState('loading');
+    setState((previous) => previous === 'ready' ? 'ready' : 'loading');
     api.team(id).then((value) => {
       if (cancelled) return;
       setTeam(value);
@@ -46,11 +46,9 @@ export function TeamBoard({ id, notify }: { id: string; notify: (message: string
   const advance = async (taskId: string, action: 'claim' | 'complete') => {
     const task = team?.tasks.find((item) => item.id === taskId);
     if (!task) return;
-    try {
-      await api.teamTaskUpdate(id, taskId, { expectedRevision: task.revision, action });
-      notify(action === 'claim' ? '已领取任务' : '任务已完成');
-      refresh();
-    } catch (updateError) { notify(updateError instanceof Error ? updateError.message : '操作失败'); }
+    await api.teamTaskUpdate(id, taskId, { expectedRevision: task.revision, action });
+    notify(action === 'claim' ? '已领取任务' : '任务已完成');
+    refresh();
   };
 
   return (
@@ -102,8 +100,8 @@ export function TeamBoard({ id, notify }: { id: string; notify: (message: string
                         </div>
                       </div>
                       <div className="v3-row v3-gap">
-                        {task.state === 'todo' && <Button onClick={() => void advance(task.id, 'claim')} testId={`team-task-claim-${task.key}`}>领取</Button>}
-                        {task.state === 'doing' && <Button kind="primary" onClick={() => void advance(task.id, 'complete')} testId={`team-task-complete-${task.key}`}>完成</Button>}
+                        {task.state === 'todo' && <ActionButton action={() => advance(task.id, 'claim')} testId={`team-task-claim-${task.key}`}>领取</ActionButton>}
+                        {task.state === 'doing' && <ActionButton kind="primary" action={() => advance(task.id, 'complete')} testId={`team-task-complete-${task.key}`}>完成</ActionButton>}
                       </div>
                     </li>
                   ))}

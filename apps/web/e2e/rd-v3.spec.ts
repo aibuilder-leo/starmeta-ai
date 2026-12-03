@@ -843,3 +843,121 @@ test.describe('v3 团队任务板（S5）', () => {
     await expect.poll(() => Array.isArray(savedTargets?.targets)).toBe(true);
   });
 });
+
+test.describe('工作项操作失败的行内反馈', () => {
+  const gateApi = '**/rd-api/api/sessions/*/gates/*/decision';
+  const failure = (message: string) => ({ status: 503, json: { error: { code: 'unavailable', message } } });
+
+  test('刷新团队任务后保留其他行的错误，切换团队清除旧错误', async ({ page }) => {
+    await installRoutes(page);
+    const team = teamView();
+    await page.route('**/rd-api/api/sessions/tsk_1/team', route => route.fulfill({ json: team }));
+    await page.route('**/rd-api/api/sessions/*/team/tasks/tt_2/update', route => route.fulfill(failure('任务领取失败')));
+    await page.route('**/rd-api/api/sessions/*/team/tasks/tt_1/update', route => {
+      team.tasks[0]!.state = 'done';
+      return route.fulfill({ json: team });
+    });
+    await page.goto('/#/v3/team/tsk_1');
+    await page.getByTestId('team-task-claim-T2').click();
+    const error = page.getByTestId('team-task-T2').getByRole('alert');
+    await expect(error).toHaveText(/任务领取失败/);
+    await page.getByTestId('team-task-complete-T1').click();
+    await expect(page.getByTestId('team-task-T1')).toContainText('已完成');
+    await expect(error).toBeVisible();
+    await page.evaluate(() => { location.hash = '#/v3/team/tsk_2'; });
+    await expect(page.getByTestId('team-task-complete-T1')).toBeVisible();
+    await expect(error).toHaveCount(0);
+  });
+
+  test('改正类型失败后保留实际类型，可重试，转为只读后收起错误', async ({ page }) => {
+    await installRoutes(page);
+    const base = sessionView();
+    let kind = 'code';
+    let readOnly = false;
+    const requests: string[] = [];
+    await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({ json: sessionView({
+      plan: null, task: { ...base.task, workKind: kind }, session: { ...base.session, gates: [], sandboxes: [] },
+      p1Features: { readOnlyPreview: readOnly },
+    }) }));
+    await page.route('**/rd-api/api/sessions/tsk_1/stream', route => route.fulfill({ status: 204 }));
+    await page.route('**/rd-api/api/sessions/tsk_1/work-kind', route => {
+      requests.push(route.request().postDataJSON().workKind);
+      if (requests.length !== 2) return route.fulfill(failure('类型改正失败'));
+      kind = requests[1]!;
+      return route.fulfill({ json: {} });
+    });
+    await page.route('**/rd-api/api/sessions/tsk_1/messages', route => {
+      readOnly = true;
+      return route.fulfill({ json: {} });
+    });
+    await page.goto('/#/v3/w/tsk_1');
+    const select = page.getByRole('combobox', { name: '改正工作项类型' });
+    const error = page.getByRole('alert').filter({ hasText: '类型改正失败' });
+    await select.selectOption('analysis');
+    await expect(error).toBeVisible();
+    await expect(select).toHaveValue('code');
+    await error.getByRole('button', { name: '重试' }).click();
+    await expect(select).toHaveValue('analysis');
+    await expect(error).toHaveCount(0);
+    expect(requests).toEqual(['analysis', 'analysis']);
+    await select.selectOption('code');
+    await expect(error).toBeVisible();
+    await page.getByPlaceholder(/补充要求/).fill('刷新工作项');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(select).toHaveCount(0);
+    await expect(error).toHaveCount(0);
+  });
+
+  test('闸门批准失败后错误常驻直到关闭', async ({ page }) => {
+    await installRoutes(page);
+    await page.route(gateApi, route => route.fulfill(failure('审批暂时不可用')));
+    await page.clock.install();
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    await dock.getByRole('button', { name: '批准', exact: true }).click();
+    const alert = dock.getByRole('alert');
+    await expect(alert).toContainText('审批暂时不可用');
+    await page.clock.fastForward(3000);
+    await expect(alert).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: '审批暂时不可用' })).toHaveCount(0);
+    await alert.getByRole('button', { name: '关闭' }).click();
+    await expect(alert).toHaveCount(0);
+  });
+
+  test('重试同一闸门成功后清除错误', async ({ page }) => {
+    await installRoutes(page);
+    const decisions: unknown[] = [];
+    await page.route(gateApi, route => {
+      decisions.push(route.request().postDataJSON());
+      return route.fulfill(decisions.length === 1 ? failure('稍后再试') : { json: {} });
+    });
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    await dock.getByRole('button', { name: '批准', exact: true }).click();
+    await dock.getByRole('alert').getByRole('button', { name: '重试' }).click();
+    await expect(dock.getByRole('alert')).toHaveCount(0);
+    expect(decisions).toHaveLength(2);
+    expect(decisions[1]).toEqual(decisions[0]);
+    await expect(page.getByRole('status').filter({ hasText: '已批准' })).toBeVisible();
+  });
+
+  test('审批和补充要求同时失败时可以分别关闭', async ({ page }) => {
+    await installRoutes(page);
+    await page.route(gateApi, route => route.fulfill(failure('审批未成功')));
+    await page.route('**/rd-api/api/sessions/*/messages', route => route.fulfill(failure('发送未成功')));
+    await page.goto('/#/v3/w/tsk_1');
+    await page.getByTestId('dock').getByRole('button', { name: '批准', exact: true }).click();
+    await page.getByPlaceholder(/补充要求/).fill('请核对变更');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    const gateError = page.getByRole('alert').filter({ hasText: '审批未成功' });
+    const sendError = page.getByRole('alert').filter({ hasText: '发送未成功' });
+    await expect(gateError).toBeVisible();
+    await expect(sendError).toBeVisible();
+    await gateError.getByRole('button', { name: '关闭' }).click();
+    await expect(gateError).toHaveCount(0);
+    await expect(sendError).toBeVisible();
+    await expect(page.getByPlaceholder(/补充要求/)).toHaveValue('请核对变更');
+    await sendError.getByRole('button', { name: '关闭' }).click();
+    await expect(sendError).toHaveCount(0);
+  });
+});

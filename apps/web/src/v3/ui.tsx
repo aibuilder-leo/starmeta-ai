@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { type ComponentProps, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { Tone } from './status';
 
@@ -11,6 +11,53 @@ export function Button({ children, onClick, kind = 'default', danger = false, di
       {children}
     </button>
   );
+}
+
+export function InlineError({ message, onRetry, onDismiss }: {
+  message: string | null; onRetry?: (() => void) | undefined; onDismiss: () => void;
+}) {
+  if (message === null) return null;
+  return <div className="v3-error" role="alert">
+    <span>{message}</span>
+    {onRetry && <Button kind="ghost" onClick={onRetry}>重试</Button>}
+    <Button kind="ghost" onClick={onDismiss}>关闭</Button>
+  </div>;
+}
+
+export function useAction(fallback = '操作失败') {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const clear = useCallback(() => setError(null), []);
+  async function run(operation: () => Promise<unknown>, onSuccess?: () => void): Promise<boolean> {
+    if (pending.current) return false;
+    pending.current = true;
+    setBusy(true);
+    try {
+      await operation();
+      clear();
+      onSuccess?.();
+      return true;
+    } catch (problem) {
+      setError(problem instanceof Error && problem.message ? problem.message : fallback);
+      return false;
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  return { run, busy, error, clear };
+}
+
+export function ActionButton({ action, fallback, disabled, children, ...props }: Omit<ComponentProps<typeof Button>, 'onClick' | 'type'> & {
+  action: () => Promise<unknown>; fallback?: string;
+}) {
+  const { run, busy, error, clear } = useAction(fallback);
+  const execute = () => { void run(action); };
+  return <>
+    <Button {...props} disabled={disabled || busy} onClick={execute}>{children}</Button>
+    <InlineError message={error} onRetry={disabled || busy ? undefined : execute} onDismiss={clear} />
+  </>;
 }
 
 export function IconButton({ label, children, onClick }: { label: string; children: ReactNode; onClick?: () => void }) {

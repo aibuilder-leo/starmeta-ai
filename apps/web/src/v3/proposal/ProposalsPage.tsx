@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { ProposalView } from '../types';
-import { Button, Chip, DefinitionList, ListShell, Section, Time } from '../ui';
+import { ActionButton, Chip, DefinitionList, ListShell, Section, Time } from '../ui';
 
 export function ProposalDock({ taskId, version, refresh, notify }: {
   taskId: string; version: number; refresh: () => void; notify: (message: string) => void;
@@ -37,8 +37,7 @@ export function ProposalDock({ taskId, version, refresh, notify }: {
         : '提案不做，已关闭');
       setProposal(result.proposal);
       refresh();
-    } catch (decideError) { notify(decideError instanceof Error ? decideError.message : '操作失败'); }
-    finally { setBusy(false); }
+    } finally { setBusy(false); }
   };
 
   if (loading || error !== undefined) return <ListShell state={loading ? 'loading' : 'failed'} error={error} onRetry={() => setRetry((value) => value + 1)}>{null}</ListShell>;
@@ -62,10 +61,10 @@ export function ProposalDock({ taskId, version, refresh, notify }: {
             { label: '已做的事', value: proposal.report?.done ?? '没有改代码，也没有发布。' },
           ]} />
           <div className="v3-row v3-gap">
-            <Button kind="primary" disabled={busy} onClick={() => void decide('accept')}
-              testId={`proposal-accept-${proposal.id}`}>同意，开工</Button>
-            <Button disabled={busy} onClick={() => void decide('reject')}
-              testId={`proposal-reject-${proposal.id}`}>不做</Button>
+            <ActionButton kind="primary" disabled={busy} action={() => decide('accept')}
+              testId={`proposal-accept-${proposal.id}`}>同意，开工</ActionButton>
+            <ActionButton disabled={busy} action={() => decide('reject')}
+              testId={`proposal-reject-${proposal.id}`}>不做</ActionButton>
           </div>
         </div>
       </Section>

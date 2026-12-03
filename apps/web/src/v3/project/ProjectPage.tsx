@@ -8,7 +8,7 @@ import { ProjectMembersPanel } from '../settings/ProjectMembersPanel';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import { changeRequestTerm, copy, systemKindLabel, v3Link } from '../copy';
 import type { DeployTargetView, Overview, ProjectSystemView } from '../types';
-import { Button, Chip, Dialog, ListShell, Section, Tabs } from '../ui';
+import { ActionButton, Button, Chip, Dialog, ListShell, Section, Tabs } from '../ui';
 
 
 function VerificationSettings({ project, onClose, onSaved }: {
@@ -86,6 +86,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
     return () => { active = false; };
   }, []);
   const [systems, setSystems] = useState<ProjectSystemView[] | null>(null);
+  const [systemsRefreshing, setSystemsRefreshing] = useState(false);
   const [targets, setTargets] = useState<DeployTargetView[] | null>(null);
   const [targetsOff, setTargetsOff] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -93,10 +94,8 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
   const [targetsDialog, setTargetsDialog] = useState(false);
   const [cloudDialog, setCloudDialog] = useState(false);
   const [verificationOpen, setVerificationOpen] = useState(false);
-  const [cloudBusy, setCloudBusy] = useState(false);
   const [conventions, setConventions] = useState('');
   const [conventionsDirty, setConventionsDirty] = useState(false);
-  const [savingConventions, setSavingConventions] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = () => { setRevision((value) => value + 1); onChanged(); };
 
@@ -107,10 +106,12 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
 
   useEffect(() => {
     let cancelled = false;
-    if (tab !== 'run') return;
-    setSystems(null);
+    if (tab !== 'run') { setSystems(null); setTargets(null); return; }
+    setSystemsRefreshing(true);
+    setError(null);
     api.systems(id).then((value) => { if (!cancelled) { setSystems(value.systems); setError(null); } })
-      .catch((readError) => { if (!cancelled) { setSystems(null); setError(readError instanceof Error ? readError.message : '请求失败'); } });
+      .catch((readError) => { if (!cancelled) { setSystems(null); setError(readError instanceof Error ? readError.message : '请求失败'); } })
+      .finally(() => { if (!cancelled) setSystemsRefreshing(false); });
     // 发布环境清单（S4）：读取失败即入口未接通，整节不渲染，不显示旧数据。
     api.deployTargets(id).then((value) => { if (!cancelled) { setTargets(value.targets); setTargetsOff(false); } })
       .catch(() => { if (!cancelled) { setTargets(null); setTargetsOff(true); } });
@@ -119,35 +120,24 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
 
   const setCloud = async (allowed: boolean) => {
     if (!project) return;
-    setCloudBusy(true);
-    try {
-      await api.updateProjectCloud(project.id, { expectedVersion: project.version, allowed, ...(allowed ? { acknowledgeUpload: true as const } : {}) });
-      notify(allowed ? '已确认：代码会检出到云端沙箱' : '已撤销确认：不能再创建会检出代码的工作项');
-      setCloudDialog(false);
-      refresh();
-    } catch (cloudError) { notify(cloudError instanceof Error ? cloudError.message : '保存失败'); }
-    finally { setCloudBusy(false); }
+    await api.updateProjectCloud(project.id, { expectedVersion: project.version, allowed, ...(allowed ? { acknowledgeUpload: true as const } : {}) });
+    notify(allowed ? '已确认：代码会检出到云端沙箱' : '已撤销确认：不能再创建会检出代码的工作项');
+    setCloudDialog(false);
+    refresh();
   };
 
   const saveConventions = async () => {
-    if (!project || savingConventions) return;
-    setSavingConventions(true);
-    try {
-      await api.updateProject(project.id, { expectedVersion: project.version, conventionsText: conventions });
-      notify('项目约定已保存，对新工作项生效');
-      setConventionsDirty(false);
-      refresh();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存项目约定失败');
-    } finally { setSavingConventions(false); }
+    if (!project) return;
+    await api.updateProject(project.id, { expectedVersion: project.version, conventionsText: conventions });
+    notify('项目约定已保存，对新工作项生效');
+    setConventionsDirty(false);
+    refresh();
   };
 
   const removeSystem = async (system: ProjectSystemView) => {
-    try {
-      await api.deleteSystem(id, system.id);
-      notify(`已移除 ${system.name}`);
-      refresh();
-    } catch (err) { notify(err instanceof Error ? err.message : '删除失败'); }
+    await api.deleteSystem(id, system.id);
+    notify(`已移除 ${system.name}`);
+    refresh();
   };
 
   if (!project) return <div className="v3-page"><div className="v3-empty">项目不存在。</div></div>;
@@ -192,7 +182,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
               <div className="v3-dl-row"><dt>任务分支</dt><dd className="v3-mono">starmate/&lt;工作项编号&gt;</dd></div>
               <div className="v3-dl-row"><dt>验证命令</dt><dd>{project.commands?.map((command) => command.command).join('；') || '—'}</dd></div>
               <div className="v3-dl-row"><dt>云端检出确认</dt><dd>{project.cloudAllowed
-                ? <><Chip tone="ok">已确认</Chip> <Button kind="ghost" disabled={cloudBusy} onClick={() => void setCloud(false)}>撤销确认</Button></>
+                ? <><Chip tone="ok">已确认</Chip> <ActionButton kind="ghost" action={() => setCloud(false)} fallback="保存失败">撤销确认</ActionButton></>
                 : <><Chip tone="warn">未确认：不能创建会检出代码的工作项</Chip> <Button kind="primary" onClick={() => setCloudDialog(true)} testId="cloud-confirm-open">确认</Button></>}</dd></div>
             </dl>
             <Button onClick={() => setVerificationOpen(true)}>编辑验证配置</Button>
@@ -208,8 +198,8 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
                     <div className="v3-row"><span className="v3-tiny">账号：{system.accountLabel || '—'}</span><span className="v3-grow" /><span className="v3-tiny">{system.readOnlyConfirmed ? '只读账号已确认' : '未确认只读'}</span></div>
                     <div className="v3-row v3-gap">
                       <span className="v3-tiny v3-grow v3-ellipsis">怎么看：{system.howTo || '—'}</span>
-                      <Button kind="ghost" onClick={() => setEditingSystem(system)}>编辑</Button>
-                      <Button kind="ghost" onClick={() => void removeSystem(system)}>删除</Button>
+                      <Button kind="ghost" disabled={systemsRefreshing} onClick={() => setEditingSystem(system)}>编辑</Button>
+                      <ActionButton kind="ghost" disabled={systemsRefreshing} action={() => removeSystem(system)} fallback="删除失败">删除</ActionButton>
                       <LoginSessionButton key={`${id}:${system.id}`} kind="ghost" projectId={id} systemId={system.id} notify={notify} />
                     </div>
                   </div>
@@ -238,7 +228,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
           )}
         </>}
         {visibleTab === 'conventions' && (
-          <Section title="项目约定" actions={conventionsDirty ? <Button kind="primary" disabled={savingConventions} onClick={() => void saveConventions()} testId="save-conventions">保存约定</Button> : undefined}>
+          <Section title="项目约定" actions={conventionsDirty ? <ActionButton kind="primary" action={saveConventions} fallback="保存项目约定失败" testId="save-conventions">保存约定</ActionButton> : undefined}>
             <div className="v3-form">
               <p className="v3-tiny">仓库约定文件：<span className="v3-mono">{project.conventionsRef ?? 'README.md'}</span>；下方手写约定会在工作项启动时作为项目数据注入。</p>
               <textarea rows={3} maxLength={8000} value={conventions} placeholder="填写项目编码规范、目录边界、验证要求等"
@@ -250,7 +240,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
       <Dialog open={cloudDialog} title="确认代码检出到云端沙箱" onClose={() => setCloudDialog(false)} testId="cloud-confirm">
         <p>确认后，这个项目的代码会检出到云端沙箱，员工在沙箱里读写代码、运行命令；员工读到的代码会发给已配置的模型服务。</p>
         <p className="v3-tiny">沙箱里没有模型凭证和各系统的连接凭证；推送和创建 {changeRequestTerm(project.codeHostKind)} 由平台在验证通过后完成。确认会写入审计，之后可以撤销。</p>
-        <div className="v3-dialog-actions"><Button onClick={() => setCloudDialog(false)}>取消</Button><Button kind="primary" disabled={cloudBusy} onClick={() => void setCloud(true)} testId="cloud-confirm-submit">确认</Button></div>
+        <div className="v3-dialog-actions"><Button onClick={() => setCloudDialog(false)}>取消</Button><ActionButton kind="primary" action={() => setCloud(true)} fallback="保存失败" testId="cloud-confirm-submit">确认</ActionButton></div>
       </Dialog>
       <SystemDialog open={editingSystem !== null} initial={editingSystem === 'new' ? null : editingSystem} projectId={id} onClose={() => setEditingSystem(null)} onSaved={() => { setEditingSystem(null); refresh(); }} notify={notify} />
       <DeployTargetsDialog open={targetsDialog} projectVersion={project.version} projectId={id} initial={targets ?? []} systems={systems ?? []} onClose={() => setTargetsDialog(false)} onSaved={() => { setTargetsDialog(false); refresh(); }} notify={notify} />
@@ -268,7 +258,6 @@ function SystemDialog({ open, initial, projectId, onClose, onSaved, notify }: {
   const [howTo, setHowTo] = useState('');
   const [environment, setEnvironment] = useState('');
   const [readOnlyConfirmed, setReadOnlyConfirmed] = useState(false);
-  const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!open) return;
     if (initial) {
@@ -280,22 +269,17 @@ function SystemDialog({ open, initial, projectId, onClose, onSaved, notify }: {
     }
   }, [open, initial]);
   const submit = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      if (initial) {
-        await api.updateSystem(projectId, initial.id, {
-          expectedVersion: initial.version ?? 1, kind, name: name.trim(), url: url.trim(),
-          environment: environment.trim(), accountLabel, howTo, readOnlyConfirmed: kind === 'pipeline' ? true : readOnlyConfirmed,
-        });
-        notify('已更新系统地址');
-      } else {
-        await api.createSystem(projectId, { kind, name: name.trim(), url: url.trim(), environment: environment.trim(), accountLabel, howTo, readOnlyConfirmed: kind === 'pipeline' ? true : readOnlyConfirmed });
-        notify('已登记地址');
-      }
-      onSaved();
-    } catch (error) { notify(error instanceof Error ? error.message : '保存失败'); }
-    finally { setBusy(false); }
+    if (initial) {
+      await api.updateSystem(projectId, initial.id, {
+        expectedVersion: initial.version ?? 1, kind, name: name.trim(), url: url.trim(),
+        environment: environment.trim(), accountLabel, howTo, readOnlyConfirmed: kind === 'pipeline' ? true : readOnlyConfirmed,
+      });
+      notify('已更新系统地址');
+    } else {
+      await api.createSystem(projectId, { kind, name: name.trim(), url: url.trim(), environment: environment.trim(), accountLabel, howTo, readOnlyConfirmed: kind === 'pipeline' ? true : readOnlyConfirmed });
+      notify('已登记地址');
+    }
+    onSaved();
   };
   return (
     <Dialog open={open} title={initial ? '编辑系统地址' : '登记系统地址'} onClose={onClose} testId="system-dialog">
@@ -308,7 +292,7 @@ function SystemDialog({ open, initial, projectId, onClose, onSaved, notify }: {
         <label>怎么看<textarea value={howTo} rows={2} maxLength={1000} onChange={(event) => setHowTo(event.target.value)} /></label>
         {kind !== 'pipeline' && <label className="v3-check"><input type="checkbox" checked={readOnlyConfirmed} onChange={(event) => setReadOnlyConfirmed(event.target.checked)} />我确认这是只读账号</label>}
         <p className="v3-tiny">监控和日志必须使用只读账号；未勾选不能保存。没有登记的系统，员工不会也不能去访问。</p>
-        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><Button kind="primary" onClick={() => void submit()} disabled={busy || !name.trim() || !url.trim() || !environment.trim() || (kind !== 'pipeline' && !readOnlyConfirmed)}>保存</Button></div>
+        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><ActionButton kind="primary" action={submit} fallback="保存失败" disabled={!name.trim() || !url.trim() || !environment.trim() || (kind !== 'pipeline' && !readOnlyConfirmed)}>保存</ActionButton></div>
       </div>
     </Dialog>
   );
@@ -319,31 +303,24 @@ function DeployTargetsDialog({ open, projectId, projectVersion, initial, systems
   onClose: () => void; onSaved: () => void; notify: (message: string) => void;
 }) {
   const [items, setItems] = useState<DeployTargetView[]>([]);
-  const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (open) setItems(initial.filter((t) => t.class === 'nonprod').map((t) => ({ ...t })));
   }, [open, initial]);
   const addRow = () => setItems([...items, { id: `env-${items.length + 1}`, name: `staging-${items.length + 1}`, class: 'nonprod', ref: 'main', watchSystemIds: systems.filter((s) => s.kind !== 'pipeline').slice(0, 1).map((s) => s.id), watchMinutes: 5, autoApprove: false }]);
   const save = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api.replaceDeployTargets(projectId, {
-        expectedVersion: projectVersion,
-        targets: items.map((t) => ({
-          id: t.id.trim(),
-          name: t.name.trim(),
-          class: 'nonprod' as const,
-          trigger: { ref: t.ref.trim() || 'main', variables: {} },
-          watch: { systemIds: t.watchSystemIds, minutes: Math.max(0, Math.min(120, Number(t.watchMinutes) || 5)) },
-          autoApprove: t.autoApprove,
-        })),
-      });
-      notify('非生产发布环境清单已保存');
-      onSaved();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存发布环境失败');
-    } finally { setBusy(false); }
+    await api.replaceDeployTargets(projectId, {
+      expectedVersion: projectVersion,
+      targets: items.map((t) => ({
+        id: t.id.trim(),
+        name: t.name.trim(),
+        class: 'nonprod' as const,
+        trigger: { ref: t.ref.trim() || 'main', variables: {} },
+        watch: { systemIds: t.watchSystemIds, minutes: Math.max(0, Math.min(120, Number(t.watchMinutes) || 5)) },
+        autoApprove: t.autoApprove,
+      })),
+    });
+    notify('非生产发布环境清单已保存');
+    onSaved();
   };
   return (
     <Dialog open={open} title="编辑非生产发布环境清单" onClose={onClose} testId="deploy-targets-dialog">
@@ -366,7 +343,7 @@ function DeployTargetsDialog({ open, projectId, projectVersion, initial, systems
         <div><Button onClick={addRow}>+ 添加非生产环境</Button></div>
         <div className="v3-dialog-actions">
           <Button onClick={onClose}>取消</Button>
-          <Button kind="primary" disabled={busy || items.some((t) => !t.id.trim() || !t.name.trim())} onClick={() => void save()} testId="deploy-targets-submit">保存</Button>
+          <ActionButton kind="primary" disabled={items.some((t) => !t.id.trim() || !t.name.trim())} action={save} fallback="保存发布环境失败" testId="deploy-targets-submit">保存</ActionButton>
         </div>
       </div>
     </Dialog>

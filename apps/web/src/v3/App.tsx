@@ -6,7 +6,7 @@ import { MenuIcon, NavIcon, ThemeIcon } from './icons';
 import { parseV3Route } from './router';
 import type { Overview } from './types';
 import { employeeTone, userStateOf } from './status';
-import { Avatar, Button, Dialog, Dot, Toast, useToast } from './ui';
+import { Avatar, Button, Dialog, Dot, InlineError, Toast, useAction, useToast } from './ui';
 import { Desk } from './desk/Desk';
 import { NewEmployeeDialog } from './employee/EmployeePage';
 import { WorkList } from './work/WorkList';
@@ -134,8 +134,8 @@ export function V3App() {
         id={route.id} projects={overview?.projects} requestedDeliveryVersion={route.requestedDeliveryVersion} onChanged={refresh} notify={notify} />;
       case 'employee': return <EmployeePage key={route.id} id={route.id} overview={overview} onChanged={refresh} notify={notify} />;
       case 'project': return <ProjectPage key={route.id} id={route.id} tab={route.tab ?? 'overview'} overview={overview} onChanged={refresh} notify={notify} />;
-      case 'release': return <ReleasePage id={route.id} notify={notify} />;
-      case 'team': return <TeamBoard id={route.id} notify={notify} />;
+      case 'release': return <ReleasePage key={route.id} id={route.id} notify={notify} />;
+      case 'team': return <TeamBoard key={route.id} id={route.id} notify={notify} />;
       case 'duties': return <DutiesPage overview={overview} notify={notify} />;
       case 'proposals': return null;
       case 'settings': return <SettingsPage overview={overview} onChanged={refresh} notify={notify} />;
@@ -240,11 +240,10 @@ function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, n
   const codeHostKind = selectedCodeHost ?? defaultPublisher;
   const [remoteProjectRef, setRemoteProjectRef] = useState('');
   const [conventionsText, setConventionsText] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { run, busy, error: actionError, clear } = useAction('接入项目失败');
   const submit = async () => {
     if (busy || !name.trim() || !repoPath.trim() || (ownerIssuer && !ownerSub.trim())) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       const res = await api.createProject({
         ...(ownerIssuer ? { firstOwner: { issuer: ownerIssuer, sub: ownerSub.trim() } } : {}),
         name: name.trim(),
@@ -257,9 +256,7 @@ function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, n
       notify(`已接入项目 ${res.project.name}`);
       setName(''); setRepoPath(''); setRemoteProjectRef(''); setConventionsText('');
       onCreated(res.project.id);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '接入项目失败');
-    } finally { setBusy(false); }
+    });
   };
   return (
     <Dialog open title="接入项目仓库" onClose={onClose} testId="new-project-dialog">
@@ -277,6 +274,7 @@ function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, n
         <div className="v3-dialog-actions">
           <Button onClick={onClose}>取消</Button>
           <Button kind="primary" disabled={busy || !name.trim() || !repoPath.trim() || Boolean(ownerIssuer && !ownerSub.trim())} onClick={() => void submit()} testId="new-project-submit">接入</Button>
+          <InlineError message={actionError} onRetry={!busy && name.trim() && repoPath.trim() && (!ownerIssuer || ownerSub.trim()) ? submit : undefined} onDismiss={clear} />
         </div>
       </div>
     </Dialog>

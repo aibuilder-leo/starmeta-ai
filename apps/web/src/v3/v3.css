@@ -57,7 +57,7 @@
 .v3-page-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 20px; }
 .v3-page-head h1 { font-size: 18px; font-weight: 600; margin: 0; }
 .v3-alert { background: var(--err-bg); color: var(--text-err); border-bottom: 1px solid var(--line); padding: 8px 32px; font-size: 12.5px; }
-.v3-error { background: var(--err-bg); color: var(--text-err); border-radius: 8px; padding: 10px 14px; margin: 8px 0; display: flex; gap: 10px; align-items: center; }
+.v3-error { overflow-wrap: anywhere; flex-wrap: wrap; background: var(--err-bg); color: var(--text-err); border-radius: 8px; padding: 10px 14px; margin: 8px 0; display: flex; gap: 10px; align-items: center; }
 .v3-empty { color: var(--fg-3); font-size: 12.5px; padding: 14px 0; }
 .v3-skeleton { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; }
 .v3-skeleton span { display: block; height: 12px; border-radius: 4px; background: var(--bg-3); }
@@ -187,7 +187,8 @@
 .v3-dock { background: var(--warn-bg); border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; flex: none; }
 .v3-dock-fail { background: var(--err-bg); }
 .v3-dock-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.v3-input { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--line-2); border-radius: 10px; padding: 8px; flex: none; }
+.v3-input { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; border: 1px solid var(--line-2); border-radius: 10px; padding: 8px; flex: none; }
+.v3-input > .v3-error { flex-basis: 100%; margin: 0; }
 .v3-input textarea { flex: 1; border: 0; outline: 0; resize: vertical; font: inherit; background: transparent; color: var(--fg); }
 .v3-panel { border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .v3-panel > .v3-tabs { padding-inline: 12px; flex: none; }

@@ -8,7 +8,7 @@ import { GrowthPanel } from './GrowthPanel';
 import type { Overview, Project, SessionCard, V3Employee } from '../types';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { employeeTone, userStateLabelOf } from '../status';
-import { Avatar, Button, Chip, DefinitionList, Dot, Dialog, ListShell, Section, Switch, Tabs } from '../ui';
+import { ActionButton, Avatar, Button, Chip, DefinitionList, Dot, Dialog, InlineError, ListShell, Section, Switch, Tabs, useAction } from '../ui';
 
 type Tab = 'overview' | 'work' | 'growth' | 'duties' | 'connections';
 
@@ -21,6 +21,15 @@ function commonCodeHost(projects: readonly Project[], expectedCount: number) {
 
 function connectionState(value: unknown): string {
   return typeof value === 'string' && Object.hasOwn(loginStateLabel, value) ? loginStateLabel[value as keyof typeof loginStateLabel] : '状态未知';
+}
+
+function CapabilitySwitch({ checked, label, update }: { checked: boolean; label: string; update: (on: boolean) => Promise<void> }) {
+  const action = useAction('更新失败');
+  const toggle = () => { void action.run(() => update(!checked)); };
+  return <>
+    <Switch checked={checked} label={label} onChange={toggle} />
+    <InlineError message={action.error} onRetry={action.busy ? undefined : toggle} onDismiss={action.clear} />
+  </>;
 }
 
 export function EmployeePage({ id, overview, onChanged, notify }: {
@@ -74,11 +83,9 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   const toggleSkill = async (skill: string, on: boolean) => {
     const next = on ? [...(employee.skills ?? []), skill] : (employee.skills ?? []).filter((item) => item !== skill);
     if (next.length === 0) { notify('至少保留一项能力'); return; }
-    try {
-      await api.updateEmployeeSkills(employee.id, { expectedVersion: employee.version, skills: next });
-      notify('能力范围已更新：新工作项立即生效，在途工作项在下一个检查点收紧');
-      refresh();
-    } catch (updateError) { notify(updateError instanceof Error ? updateError.message : '更新失败'); }
+    await api.updateEmployeeSkills(employee.id, { expectedVersion: employee.version, skills: next });
+    notify('能力范围已更新：新工作项立即生效，在途工作项在下一个检查点收紧');
+    refresh();
   };
 
   return (
@@ -91,10 +98,11 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
             <div className="v3-subline">全栈研发 · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span>{responsibility && ' · ' + responsibility}</div>
           </div>
           <div className="v3-work-actions">
-            <Button onClick={async () => {
-              try { await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' }); notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活'); refresh(); }
-              catch (stopError) { notify(stopError instanceof Error ? stopError.message : '操作失败'); }
-            }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</Button>
+            <ActionButton key={employee.state} action={async () => {
+              await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' });
+              notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活');
+              refresh();
+            }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</ActionButton>
             <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>
           </div>
         </div>
@@ -114,7 +122,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
             {skills.map((skill) => (
               <div key={skill} className="v3-row">
                 <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel(skill, codeHostKind)}</span><span className="v3-tiny">{skill === 'code' ? `可写代码并创建任务分支、提交 ${term}` : skill === 'review' ? `只读检出 ${term} 头提交并发表评审意见` : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
-                <Switch checked={(employee.skills ?? []).includes(skill)} onChange={(on) => void toggleSkill(skill, on)} label={capabilityLabel(skill, codeHostKind)} />
+                <CapabilitySwitch key={String((employee.skills ?? []).includes(skill))} checked={(employee.skills ?? []).includes(skill)} update={(on) => toggleSkill(skill, on)} label={capabilityLabel(skill, codeHostKind)} />
               </div>
             ))}
           </Section>
@@ -150,7 +158,12 @@ function MemoryTab({ employeeId, notify }: { employeeId: string; notify: (messag
   const [items, setItems] = useState<MemoryRecord[] | 'failed' | null>(null);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
-  const refresh = () => { setItems(null); setRevision((value) => value + 1); };
+  const [reloading, setReloading] = useState(false);
+  const refresh = () => {
+    setItems((current) => current === 'failed' ? null : current);
+    setReloading(true);
+    setRevision((value) => value + 1);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -158,7 +171,8 @@ function MemoryTab({ employeeId, notify }: { employeeId: string; notify: (messag
       .then(({ memories }) => {
         if (!cancelled) setItems(memories.filter((memory) => memory.state === 'proposed' || memory.state === 'active'));
       })
-      .catch(() => { if (!cancelled) setItems('failed'); });
+      .catch(() => { if (!cancelled) setItems('failed'); })
+      .finally(() => { if (!cancelled) setReloading(false); });
     return () => { cancelled = true; };
   }, [employeeId, revision]);
 
@@ -169,8 +183,6 @@ function MemoryTab({ employeeId, notify }: { employeeId: string; notify: (messag
       if (action === 'confirm') await api.confirmMemory(memory.id, memory.version);
       else await api.forgetMemory(memory.id, memory.version);
       notify(action === 'confirm' ? '记忆已生效' : memory.state === 'proposed' ? '已不采用' : '已遗忘');
-    } catch (error) {
-      notify(error instanceof Error ? error.message : '操作失败');
     } finally {
       setBusy(false);
       refresh();
@@ -184,8 +196,8 @@ function MemoryTab({ employeeId, notify }: { employeeId: string; notify: (messag
       <div className="v3-work-actions">
         <Chip tone={memory.state === 'active' ? 'ok' : 'muted'}>{memory.state === 'active' ? '已生效' : '待确认'}</Chip>
         <span className="v3-tiny">{memoryScopeLabel[memory.scope] ?? '范围未知'}</span>
-        {memory.state === 'proposed' && <Button kind="primary" disabled={busy || memory.version === undefined} onClick={() => void decide(memory, 'confirm')}>确认生效</Button>}
-        <Button kind="ghost" disabled={busy || memory.version === undefined} onClick={() => void decide(memory, 'forget')}>{memory.state === 'proposed' ? '不采用' : '遗忘'}</Button>
+        {memory.state === 'proposed' && <ActionButton kind="primary" disabled={busy || reloading || memory.version === undefined} action={() => decide(memory, 'confirm')}>确认生效</ActionButton>}
+        <ActionButton kind="ghost" disabled={busy || reloading || memory.version === undefined} action={() => decide(memory, 'forget')}>{memory.state === 'proposed' ? '不采用' : '遗忘'}</ActionButton>
       </div>
     </li>
   ))}</ul>;
@@ -252,7 +264,6 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
   const [templates, setTemplates] = useState<Awaited<ReturnType<typeof api.employeeTemplates>>['templates']>();
   const [templateId, setTemplateId] = useState('');
   const [templatesError, setTemplatesError] = useState(false);
-  const [busy, setBusy] = useState(false);
   const template = templates?.find((item) => item.id === templateId);
   const codeHostKind = commonCodeHost(projects.filter((project) => projectIds.includes(project.id)), projectIds.length);
   const availableSkills = template ? skills.filter((skill) => template.skills.includes(skill)) : skills;
@@ -282,16 +293,12 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
   }, [open]);
 
   const submit = async () => {
-    if (!name.trim() || selected.length === 0 || projectIds.length === 0 || busy || templatesError || (templates !== undefined && !template)) return;
-    setBusy(true);
-    try {
-      await api.createEmployee({ requestId: crypto.randomUUID(), name: name.trim(), responsibility, skills: selected, projectIds, ...(template ? { templateId: template.id } : {}) });
-      notify('已创建员工；正在拉起工位');
-      setName(''); setResponsibility('');
-      onCreated();
-      onClose();
-    } catch (error) { notify(error instanceof Error ? error.message : '创建失败'); }
-    finally { setBusy(false); }
+    if (!name.trim() || selected.length === 0 || projectIds.length === 0 || templatesError || (templates !== undefined && !template)) return;
+    await api.createEmployee({ name: name.trim(), responsibility, skills: selected, projectIds, ...(template ? { templateId: template.id } : {}) });
+    notify('已创建员工；正在拉起工位');
+    setName(''); setResponsibility('');
+    onCreated();
+    onClose();
   };
 
   return (
@@ -314,7 +321,7 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
           <label key={project.id} className="v3-check"><input type="checkbox" checked={projectIds.includes(project.id)} onChange={(event) => setProjectIds(event.target.checked ? [...projectIds, project.id] : projectIds.filter((item) => item !== project.id))} />{project.name}</label>
         ))}
         <p className="v3-tiny">职责文字只说明分工，不授予权限；生产发布和合并不在可选项内。创建任一步失败可在原记录上重试。</p>
-        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><Button kind="primary" onClick={() => void submit()} disabled={busy || templatesError || (templates !== undefined && !template) || !name.trim() || selected.length === 0 || projectIds.length === 0}>创建</Button></div>
+        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><ActionButton kind="primary" action={submit} fallback="创建失败" disabled={templatesError || (templates !== undefined && !template) || !name.trim() || selected.length === 0 || projectIds.length === 0}>创建</ActionButton></div>
       </div>
     </Dialog>
   );

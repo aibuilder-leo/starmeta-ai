@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import { Button, Dialog } from './ui';
+import { Button, Dialog, InlineError } from './ui';
 
 export interface LoginSession {
   url: string;
@@ -13,6 +13,7 @@ export function LoginSessionButton({ projectId, systemId, kind = 'default', noti
   projectId?: string | null; systemId?: string; kind?: 'default' | 'ghost'; notify: (message: string) => void;
 }) {
   const [view, setView] = useState<SessionView | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const request = useRef(0);
   useEffect(() => () => { request.current++; }, []);
   const close = useCallback(() => {
@@ -27,16 +28,20 @@ export function LoginSessionButton({ projectId, systemId, kind = 'default', noti
     setView('loading');
     try {
       const session = await api.loginSession(projectId, systemId);
-      if (request.current === attempt) setView(Date.parse(session.expiresAt) > Date.now() ? session : 'expired');
+      if (request.current === attempt) {
+        setError(null);
+        setView(Date.parse(session.expiresAt) > Date.now() ? session : 'expired');
+      }
     } catch (error) {
       if (request.current !== attempt) return;
       close();
-      notify(error instanceof Error ? error.message : '无法打开登录会话');
+      setError(error instanceof Error ? error.message : '无法打开登录会话');
     }
   };
 
   return <>
     <Button kind={kind} onClick={() => void open()}>重新登录</Button>
+    <InlineError message={error} onRetry={view ? undefined : open} onDismiss={() => setError(null)} />
     {view && <LoginSessionDialog session={view} onClose={close} onExpire={expire} />}
   </>;
 }

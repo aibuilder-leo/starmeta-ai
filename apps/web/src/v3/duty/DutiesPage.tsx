@@ -3,25 +3,20 @@ import { api } from '../api';
 import { dutyEventLabels } from '../copy';
 import { DutyTable } from './DutyTable';
 import type { DutyView, Overview } from '../types';
-import { Button, Dialog } from '../ui';
+import { ActionButton, Button, Dialog } from '../ui';
 
 /** 值守页（S2，FR-7.5）：职责总表、新建/编辑与启停；连续失败自动暂停由平台写原因。 */
 export function DutiesPage({ overview, notify }: { overview?: Overview | null; notify: (message: string) => void }) {
-  const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<DutyView | 'new' | null>(null);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
 
   const toggle = async (duty: DutyView) => {
-    setBusy(duty.id);
-    try {
-      const event = duty.state === 'enabled' ? 'pause' : duty.state === 'paused' || duty.state === 'auto_paused' ? 'resume' : 'enable';
-      await api.setTriggerState(duty.id, { expectedVersion: duty.version, event,
-        ...(event === 'enable' && ((duty.mode === 'act' && duty.workKind === 'code') || duty.workKind === 'release') ? { acknowledgeCodingAutonomy: true as const } : {}) });
-      notify(event === 'pause' ? '已暂停职责' : '已启用职责');
-      refresh();
-    } catch (toggleError) { notify(toggleError instanceof Error ? toggleError.message : '操作失败'); }
-    finally { setBusy(null); }
+    const event = duty.state === 'enabled' ? 'pause' : duty.state === 'paused' || duty.state === 'auto_paused' ? 'resume' : 'enable';
+    await api.setTriggerState(duty.id, { expectedVersion: duty.version, event,
+      ...(event === 'enable' && ((duty.mode === 'act' && duty.workKind === 'code') || duty.workKind === 'release') ? { acknowledgeCodingAutonomy: true as const } : {}) });
+    notify(event === 'pause' ? '已暂停职责' : '已启用职责');
+    refresh();
   };
 
   return (
@@ -31,7 +26,7 @@ export function DutiesPage({ overview, notify }: { overview?: Overview | null; n
         <span className="v3-muted v3-grow">职责总表</span>
         <Button kind="primary" testId="duty-new-open" onClick={() => setEditing('new')}>+ 新建职责</Button>
       </header>
-      <DutyTable revision={revision} busy={busy} onEdit={setEditing} onToggle={toggle} />
+      <DutyTable revision={revision} onEdit={setEditing} onToggle={toggle} />
       <DutyDialog open={editing !== null} initial={editing === 'new' ? null : editing} overview={overview ?? null} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); refresh(); }} notify={notify} />
     </div>
   );
@@ -54,7 +49,6 @@ function DutyDialog({ open, initial, overview, onClose, onSaved, notify }: {
   const [mode, setMode] = useState<'act' | 'propose'>('propose');
   const [goalTemplate, setGoalTemplate] = useState('处理值守事件：{{text}}');
   const [dailyLimit, setDailyLimit] = useState(10);
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -92,45 +86,39 @@ function DutyDialog({ open, initial, overview, onClose, onSaved, notify }: {
   };
 
   const submit = async () => {
-    if (busy || !name.trim() || !goalTemplate.trim()) return;
-    setBusy(true);
-    try {
-      const spec = buildSpec();
-      if (initial) {
-        await api.updateTrigger(initial.id, {
-          expectedVersion: initial.version,
-          name: name.trim(),
-          spec,
-          workKind,
-          mode,
-          goalTemplate: goalTemplate.trim(),
-          dailyLimit: Number(dailyLimit) || 10,
-        });
-        notify('职责已更新');
-      } else {
-        await api.createTrigger({
-          requestId: crypto.randomUUID(),
-          name: name.trim(),
-          spec,
-          taskKind: workKind === 'code' ? 'coding' : 'review',
-          workKind,
-          mode,
-          duty: true,
-          employeeId: employeeId || employees[0]?.id || 'emp_1',
-          projectId: projectId || projects[0]?.id || 'prj_demo',
-          goalTemplate: goalTemplate.trim(),
-          runnerPref: 'auto',
-          budget: { maxWallMs: 4 * 60 * 60 * 1000, maxModelCostMilli: 0, maxRetries: 3 },
-          dailyLimit: Number(dailyLimit) || 10,
-          maxConcurrency: 2,
-          consecutiveFailureLimit: 3,
-        });
-        notify('已新建值守职责');
-      }
-      onSaved();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存职责失败');
-    } finally { setBusy(false); }
+    if (!name.trim() || !goalTemplate.trim()) return;
+    const spec = buildSpec();
+    if (initial) {
+      await api.updateTrigger(initial.id, {
+        expectedVersion: initial.version,
+        name: name.trim(),
+        spec,
+        workKind,
+        mode,
+        goalTemplate: goalTemplate.trim(),
+        dailyLimit: Number(dailyLimit) || 10,
+      });
+      notify('职责已更新');
+    } else {
+      await api.createTrigger({
+        name: name.trim(),
+        spec,
+        taskKind: workKind === 'code' ? 'coding' : 'review',
+        workKind,
+        mode,
+        duty: true,
+        employeeId: employeeId || employees[0]?.id || 'emp_1',
+        projectId: projectId || projects[0]?.id || 'prj_demo',
+        goalTemplate: goalTemplate.trim(),
+        runnerPref: 'auto',
+        budget: { maxWallMs: 4 * 60 * 60 * 1000, maxModelCostMilli: 0, maxRetries: 3 },
+        dailyLimit: Number(dailyLimit) || 10,
+        maxConcurrency: 2,
+        consecutiveFailureLimit: 3,
+      });
+      notify('已新建值守职责');
+    }
+    onSaved();
   };
 
   return (
@@ -170,7 +158,7 @@ function DutyDialog({ open, initial, overview, onClose, onSaved, notify }: {
         <label>目标模板（支持 &#123;&#123;text&#125;&#125;）<textarea rows={2} value={goalTemplate} onChange={(e) => setGoalTemplate(e.target.value)} /></label>
         <div className="v3-dialog-actions">
           <Button onClick={onClose}>取消</Button>
-          <Button kind="primary" disabled={busy || !name.trim() || !goalTemplate.trim()} onClick={() => void submit()} testId="duty-dialog-submit">保存</Button>
+          <ActionButton kind="primary" disabled={!name.trim() || !goalTemplate.trim()} action={submit} fallback="保存职责失败" testId="duty-dialog-submit">保存</ActionButton>
         </div>
       </div>
     </Dialog>
