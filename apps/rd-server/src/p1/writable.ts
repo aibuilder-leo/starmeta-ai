@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { capabilitiesOf, requestHash } from '@starmeta-ai/contracts/rd';
+import { readEmployeeTemplate, templateRoot } from '../agent-config';
 import { SqliteAuthRepository } from '../auth';
 import type { OpenOptions } from '../boot';
 import { P1DeliveryDecisions } from './delivery-decisions';
@@ -9,6 +11,8 @@ import type { p1AuthConfigFromEnv } from './preview-auth-config';
 import { ProjectMemberships, recordP1Audit, SqliteProjectAccess, type ProjectOwnerClaim } from './project-access';
 import type { P1HttpOptions } from './http';
 import { createReworkExecution } from './rework-execution';
+import { createWritableStartRequests } from './start-execution';
+import { createWritableGateDecisions } from './gate-execution';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
   Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[] }): NonNullable<OpenOptions['p1']> {
@@ -30,6 +34,20 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       return {
         auth: options.auth(new SqliteAuthRepository(db)), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
+        start: createWritableStartRequests(db, access, cp),
+        gates: createWritableGateDecisions(db, access, cp),
+        employeeRoles: {
+          async list() {
+            const { template } = await readEmployeeTemplate(templateRoot('fullstack-engineer'));
+            if (!capabilitiesOf(['code']).every(capability => template.capabilityCeiling.includes(capability))) return [];
+            return [{ id: template.templateId, name: template.displayName, revision: template.templateVersion, skills: ['code'] }];
+          },
+          async hire(caller, body, _template, key) {
+            const scope = [caller.issuer, caller.subjectId, body.projectIds];
+            return cp.createEmployee({ ...body, requestId: 'p1:' + requestHash([...scope, body.requestId]) },
+              'p1.hire.' + requestHash([...scope, key]));
+          },
+        },
         decisions: new P1DeliveryDecisions(db, access, { audit: recordP1Audit, executionPort: port, applyResult: port.applyResult }),
       };
     },

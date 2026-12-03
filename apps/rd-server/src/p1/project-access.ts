@@ -77,6 +77,16 @@ export function recordP1Audit(db: Db, caller: CallerContext, entry: {
 export class SqliteProjectAccess implements ProjectAccess {
   constructor(private readonly db: Db, private readonly allowLocal = false) {}
 
+  allows(caller: CallerContext, action: ProjectAction, resource: ProjectAccessResource): boolean {
+    try {
+      this.require(caller, action, resource);
+      return true;
+    } catch (error) {
+      if (error instanceof ProjectAccessError && (error.code === 'forbidden' || error.code === 'not_found')) return false;
+      throw error;
+    }
+  }
+
   private role(caller: CallerContext, projectId: string): ProjectRole | undefined {
     if (caller.kind === 'local' && this.allowLocal) {
       return this.db.get('SELECT id FROM projects WHERE id = ?', projectId) ? 'owner' : undefined;

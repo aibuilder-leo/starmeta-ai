@@ -20,8 +20,8 @@ export const api = {
   },
   metrics: (employeeId?: string) => rd<MetricsView & { falsePass?: { workItemCount: number; deliveryVersionCount: number; deliveries: Array<{ taskId: string; deliveryVersion: number }>; truncated: boolean } }>(`/api/metrics${employeeId ? `?${new URLSearchParams({ employeeId })}` : ''}`),
   session: (id: string) => rd<V3Session>(`/api/sessions/${encodeURIComponent(id)}`),
-  createSession: (body: { requestId: string; goal: string; projectId?: string; employeeId?: string; workKind?: string; target?: unknown; mergeRequestIid?: number; memberEmployeeIds?: string[] }) =>
-    post<{ task: { id: string; publicNumber: string } }>('/api/sessions', body),
+  createSession: (body: { goal: string; projectId?: string; employeeId?: string; workKind?: string; target?: unknown; mergeRequestIid?: number; memberEmployeeIds?: string[] }) =>
+    post<{ task: { id: string; publicNumber: string } }>('/api/sessions', body, true),
   message: (id: string, body: { expectedVersion: number; text: string }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/messages`, body),
   stop: (id: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, body),
   decideGate: (id: string, gateId: string, body: { expectedVersion: number; decision: 'approve' | 'reject'; note?: string }) =>

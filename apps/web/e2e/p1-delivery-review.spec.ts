@@ -55,16 +55,18 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
   let allowOldReads!: () => void;
   const waitForSubmission = new Promise<void>((resolve) => { allowOldReads = resolve; });
   let reworked = false;
+  let accepted = false;
+  let canDecideDelivery = true;
   await page.route(/\/rd-api\/api\/sessions\/(?:tsk_1|W-214)$/, (route) => {
     const base = sessionView();
     return route.fulfill({ json: sessionView({
-      task: { ...base.task, state: 'review', waitReason: 'review', version: reworked ? 9 : 7, deliveryVersion: reworked ? 2 : 1 },
+      task: { ...base.task, state: accepted ? 'done' : 'review', waitReason: accepted ? null : 'review', version: reworked ? 9 : 7, deliveryVersion: reworked ? 2 : 1 },
       session: { ...base.session, gates: [], sandboxes: [] },
-      p1Features: { deliveryComments: true, falsePass: false, observations: false },
+      p1Features: { deliveryComments: true, falsePass: false, observations: false, canDecideDelivery },
       deliveries: [
         { version: 1, kind: 'coding', status: reworked ? 'rejected' : 'submitted', baseSha, commitSha, submittedAt: now,
           reworkComment: reworked ? rejectedWith : null, codingArtifacts: frozen },
-        ...(reworked ? [{ version: 2, kind: 'coding', status: 'submitted', baseSha, commitSha: nextCommitSha,
+        ...(reworked ? [{ version: 2, kind: 'coding', status: accepted ? 'accepted' : 'submitted', baseSha, commitSha: nextCommitSha,
           submittedAt: now, reworkComment: null }] : []),
       ],
     }) });
@@ -114,7 +116,8 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
     const body = request.postDataJSON() as { commentIds?: string[] };
     writes.push({ path, body, key: headers['idempotency-key']! });
     for (const note of notes) if (body.commentIds?.includes(note.id)) note.reviewId = 'review_v1';
-    reworked = true;
+    if (path.includes('/2/')) accepted = true;
+    else reworked = true;
     return route.fulfill({ json: { task: { id: 'tsk_1' } } });
   });
 
@@ -170,7 +173,18 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
   await expect(savedRow.getByText('已提交返工', { exact: true })).toBeVisible();
   await expect(results.getByRole('listitem').filter({ hasText: kept.text }).getByText('已提交返工', { exact: true })).toHaveCount(0);
   await expect(savedRow.getByRole('checkbox')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '通过', exact: true })).toHaveCount(0);
   expect(writes).toHaveLength(2);
+  await versions.getByRole('link', { name: 'v2' }).click();
+  canDecideDelivery = false;
+  await page.reload();
+  await expect(results.getByRole('heading', { name: '开发成果 v2', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '通过', exact: true })).toHaveCount(0);
+  canDecideDelivery = true;
+  await page.reload();
+  await page.getByTestId('dock').getByRole('button', { name: '通过', exact: true }).click();
+  await expect(results.getByText('已通过', { exact: true })).toBeVisible();
+  expect(writes[2]).toMatchObject({ path: '/rd-api/api/sessions/tsk_1/deliveries/2/decision', body: { decision: 'accept', expectedVersion: 9 } });
 });
 
 test('A4 labels a missing compare object and leaves redacted text without an inline anchor', async ({ page }) => {

@@ -47,24 +47,26 @@ function fixture() {
       tx.run('UPDATE tasks SET state=? WHERE id=?', receipt.state === 'failed' ? 'failed' : 'running', command.taskId);
     }
   });
-  const service = () => new P1StartRequests(db, access, { createQueuedTask: create, applyResult, port: { dispatch, reconcile }, now: () => at });
+  const service = () => new P1StartRequests(db, access, {
+    prepareTask: async (body, actor) => tx => create(tx, body, actor), applyResult, port: { dispatch, reconcile }, now: () => at,
+  });
   return { db, create, dispatch, reconcile, applyResult, service };
 }
 
 describe('P1 project-scoped dispatch', () => {
-  it('checks project and associated employee scope before creation and scopes replay to the current actor', () => {
+  it('checks project and associated employee scope before creation and scopes replay to the current actor', async () => {
     const { db, create, dispatch, service } = fixture();
     const start = service();
-    expect(() => start.start(caller('other'), input, 'key')).toThrowError(expect.objectContaining({ code: 'not_found' }));
-    expect(() => start.start(caller('viewer'), input, 'key')).toThrowError(expect.objectContaining({ code: 'forbidden' }));
-    expect(() => start.start(caller('first'), { ...input, memberEmployeeIds: ['employee-b'] }, 'key'))
+    await expect(start.start(caller('other'), input, 'key')).rejects.toThrowError(expect.objectContaining({ code: 'not_found' }));
+    await expect(start.start(caller('viewer'), input, 'key')).rejects.toThrowError(expect.objectContaining({ code: 'forbidden' }));
+    await expect(start.start(caller('first'), { ...input, memberEmployeeIds: ['employee-b'] }, 'key')).rejects
       .toThrowError(expect.objectContaining({ code: 'not_found' }));
     expect(create).not.toHaveBeenCalled();
-    const first = start.start(caller('first'), input, 'key');
-    expect(start.start(caller('first'), input, 'key')).toEqual(first);
-    expect(start.start(caller('first'), input, 'another-key')).toEqual(first);
-    expect(() => start.start(caller('first'), { ...input, goal: 'changed' }, 'key')).toThrowError(expect.objectContaining({ code: 'idempotency_conflict' }));
-    expect(start.start(caller('second'), input, 'key').operationId).not.toBe(first.operationId);
+    const first = await start.start(caller('first'), input, 'key');
+    expect(await start.start(caller('first'), input, 'key')).toEqual(first);
+    expect(await start.start(caller('first'), input, 'another-key')).toEqual(first);
+    await expect(start.start(caller('first'), { ...input, goal: 'changed' }, 'key')).rejects.toThrowError(expect.objectContaining({ code: 'idempotency_conflict' }));
+    expect((await start.start(caller('second'), input, 'key')).operationId).not.toBe(first.operationId);
     expect(dispatch).not.toHaveBeenCalled();
     expect(db.get('SELECT created_by_user_id,responsible_user_id,initiator_user_id FROM tasks WHERE id=?', first.task.id))
       .toEqual({ created_by_user_id: 'first', responsible_user_id: 'first', initiator_user_id: 'first' });
@@ -75,10 +77,10 @@ describe('P1 project-scoped dispatch', () => {
   it('rechecks membership before dispatch and resolves an ambiguous external receipt only by operation id', async () => {
     const { db, service, dispatch, reconcile, applyResult } = fixture();
     const start = service();
-    const first = start.start(caller('first'), input, 'key');
-    const second = start.start(caller('second'), input, 'key');
+    const first = await start.start(caller('first'), input, 'key');
+    const second = await start.start(caller('second'), input, 'key');
     db.run("DELETE FROM p1_project_members WHERE user_id='second'");
-    expect(() => start.start(caller('second'), input, 'key')).toThrowError(expect.objectContaining({ code: 'not_found' }));
+    await expect(start.start(caller('second'), input, 'key')).rejects.toThrowError(expect.objectContaining({ code: 'not_found' }));
     await start.drain();
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ operationId: first.operationId, taskId: first.task.id }));
@@ -90,5 +92,22 @@ describe('P1 project-scoped dispatch', () => {
     const duplicate = await reconcile(first.operationId);
     expect(start.applyExecutionResult(first.operationId, duplicate)).toEqual(duplicate);
     expect(applyResult).toHaveBeenCalledTimes(2);
+  });
+
+  it('dispatches the next queued task while an earlier task keeps returning the same running receipt', async () => {
+    const { db, service, dispatch, reconcile } = fixture();
+    const start = service();
+    const first = await start.start(caller('first'), input, 'key');
+    const running: ExecutionReceipt = { operationId: first.operationId, traceId: caller('first').traceId, updatedAt: at, state: 'running' };
+    dispatch.mockResolvedValueOnce(running);
+    reconcile.mockResolvedValueOnce(running);
+    await start.drain(1);
+    const second = await start.start(caller('second'), input, 'key');
+    db.run('UPDATE p1_start_operations SET updated_at=? WHERE operation_id=?', '2026-12-01T10:00:00.000Z', first.operationId);
+    db.run('UPDATE p1_start_operations SET updated_at=? WHERE operation_id=?', '2026-12-01T11:00:00.000Z', second.operationId);
+    await start.drain(1);
+    await start.drain(1);
+    expect(reconcile).toHaveBeenCalledExactlyOnceWith(first.operationId);
+    expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ operationId: second.operationId }));
   });
 });

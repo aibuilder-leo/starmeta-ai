@@ -6,14 +6,14 @@ import type { P1Growth } from './growth';
 import { ProjectAccessError, recordP1Audit, type SqliteProjectAccess } from './project-access';
 
 type StartCommand = Extract<ExecutionCommand, { kind: 'start' }>;
-type WorkRequest = CreateSessionBody & { projectId: string };
+export type WorkRequest = CreateSessionBody & { projectId: string };
 type StartView = { task: { id: string; publicNumber: string }; operationId: string };
 type Operation = { operation_id: string; command_json: string; command_digest: string; actor_issuer: string;
   state: 'queued' | ExecutionReceipt['state']; receipt_json: string | null; receipt_digest: string | null };
 
 interface P1StartOptions {
   /** Persists one queued V3 task and its immutable execution spec inside the supplied transaction. */
-  createQueuedTask(db: Db, body: WorkRequest, caller: CallerContext): { taskId: string; executionSpecId: string };
+  prepareTask(body: WorkRequest, caller: CallerContext): Promise<(db: Db) => { taskId: string; executionSpecId: string }>;
   /** Applies a validated receipt to that same task in the supplied transaction. */
   applyResult(db: Db, command: StartCommand, result: ExecutionReceipt): void;
   port: ExecutionPort;
@@ -41,10 +41,11 @@ export class P1StartRequests {
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
-  start(caller: CallerContext, body: WorkRequest, key: string): StartView {
-    return this.db.tx(() => {
+  async start(caller: CallerContext, body: WorkRequest, key: string, checkSession?: () => void): Promise<StartView> {
+    const digest = requestHash(body);
+    const check = () => {
+      checkSession?.();
       this.authorize(caller, body);
-      const digest = requestHash(body);
       const previous = this.db.all<{ operation_id: string; task_id: string; request_digest: string }>(`
         SELECT operation_id,task_id,request_digest FROM p1_start_operations
          WHERE project_id=? AND actor_issuer=? AND actor_id=? AND (request_id=? OR request_key=?)`,
@@ -55,7 +56,15 @@ export class P1StartRequests {
         return this.view(existing.task_id, body.projectId, existing.operation_id);
       }
       if (this.killed()) throw new ProjectAccessError('forbidden');
-      const { taskId, executionSpecId } = this.options.createQueuedTask(this.db, body, caller);
+    };
+    const replay = check();
+    if (replay) return replay;
+    // Preparation may read the repository, employee bundle and knowledge. No execution or sandbox is started.
+    const insert = await this.options.prepareTask(body, caller);
+    return this.db.tx(() => {
+      const concurrent = check();
+      if (concurrent) return concurrent;
+      const { taskId, executionSpecId } = insert(this.db);
       const queued = this.db.get<{ version: number; employee_id: string; base_sha: string }>(
         "SELECT version,employee_id,base_sha FROM tasks WHERE id=? AND project_id=? AND state='queued'", taskId, body.projectId);
       if (!queued || !/^[0-9a-f]{40,64}$/.test(queued.base_sha)) throw new ProjectAccessError('validation');
@@ -141,6 +150,9 @@ export class P1StartRequests {
           return;
         }
         this.db.run("UPDATE p1_start_operations SET state='unknown',updated_at=? WHERE operation_id=?", this.now(), row.operation_id);
+      } else {
+        // Move a polled operation to the end of the scan even when its receipt is unchanged.
+        this.db.run('UPDATE p1_start_operations SET updated_at=? WHERE operation_id=?', this.now(), row.operation_id);
       }
       return { command, dispatch: row.state === 'queued' };
     });

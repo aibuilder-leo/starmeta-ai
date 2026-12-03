@@ -184,8 +184,16 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.get('/api/environments', async () => cp.listEnvironments());
   app.post('/api/environments/:id/config', async (req, reply) => send(reply, cp.updateEnvironment((req.params as { id: string }).id, parse(UpdateEnvironmentBody, req.body), idem(req.headers['idempotency-key']))));
-  app.post('/api/projects/:id/config', async (req, reply) => send(reply, cp.updateProject((req.params as { id: string }).id, parse(UpdateProjectBody, req.body), idem(req.headers['idempotency-key']))));
-  app.post('/api/projects/:id/cloud', async (req, reply) => send(reply, cp.updateProjectCloud((req.params as { id: string }).id, parse(UpdateProjectCloudBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/projects/:id/config', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return send(reply, cp.updateProject(id, parse(UpdateProjectBody, req.body),
+      idem(req.headers['idempotency-key']), p1?.projectOwner(req, id)));
+  });
+  app.post('/api/projects/:id/cloud', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return send(reply, cp.updateProjectCloud(id, parse(UpdateProjectCloudBody, req.body),
+      idem(req.headers['idempotency-key']), p1?.projectOwner(req, id)));
+  });
   // v3 系统登记（技术方案第 8 章）：监控 / 日志必须只读确认，URL 必须 https，同项目名称唯一。
   app.get('/api/projects/:id/systems', async (req) => cp.listProjectSystems((req.params as { id: string }).id));
   app.post('/api/projects/:id/systems', async (req, reply) => send(reply,
@@ -347,7 +355,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.post('/api/tasks', async (req, reply) => {
     const body = parse(CreateTaskBody, req.body);
-    if (p1) return reply.code(202).send(p1.start(req, { ...body, runnerPref: 'auto' }));
+    if (p1) return reply.code(202).send(await p1.start(req, { ...body, runnerPref: 'auto' }));
     const result = await cp.createTask(body, idem(req.headers['idempotency-key']));
     return reply.code(result.status).send(result.body);
   });
@@ -360,7 +368,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.post('/api/sessions', async (req, reply) => {
     const body = parse(CreateSessionBody, req.body);
-    if (p1) return reply.code(202).send(p1.start(req, body));
+    if (p1) return reply.code(202).send(await p1.start(req, body));
     return send(reply, cp.createSession(body, idem(req.headers['idempotency-key'])));
   });
   // v3 分析报告转开发工作项：新工作项有独立授权与计划，来源标明转入。

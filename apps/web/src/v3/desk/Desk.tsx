@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { inferWorkKind } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
 import { MetricsPanel } from '../MetricsPanel';
@@ -26,6 +26,8 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
   const recentResults = preview?.recentResults;
   const employees = overview?.employees ?? [];
   const projects = overview?.projects ?? [];
+  const requireProject = overview?.dispatchableProjectIds !== undefined || overview?.projectRegistration !== undefined;
+  const dispatchProjects = requireProject ? projects.filter((project) => overview?.dispatchableProjectIds?.includes(project.id)) : projects;
   const loading = state === 'loading';
   const online = employees.filter((employee) => employee.state === 'ready').length;
   const killSwitch = overview?.killSwitch ?? overview?.connections?.killSwitch;
@@ -39,7 +41,8 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
           {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {inbox.length} 件等你
         </span>}
       </header>
-      {!preview && <AskBox projects={projects} employees={employees} onChanged={onChanged} notify={notify} disabledReason={dispatchHint} />}
+      {!preview && <AskBox projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={onChanged} notify={notify}
+        disabledReason={dispatchHint ?? (requireProject && !dispatchProjects.length ? '当前没有可派活的项目。' : undefined)} />}
       {preview ? <section className="v3-block" aria-label="指标">
         <div className="v3-block-head"><h3>指标</h3></div>
         <MetricsPanel refreshKey={refreshKey} preview />
@@ -154,37 +157,35 @@ function EmployeeCard({ employee, sessions, inbox, recent, terminals }: {
 }
 
 /** 派活输入框：自动指派 / 选人 / 项目 / ⌘+Enter 发送。 */
-function AskBox({ projects, employees, onChanged, notify, disabledReason }: {
+function AskBox({ projects, requireProject, employees, onChanged, notify, disabledReason }: {
   projects: Project[];
+  requireProject: boolean;
   employees: V3Employee[];
   onChanged: () => void;
   notify: (message: string) => void;
   disabledReason?: string;
 }) {
   const [goal, setGoal] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
-  const [projectId, setProjectId] = useState<string>('');
+  const [selectedIds, setSelected] = useState<string[]>([]);
+  const [chosenProject, setProject] = useState('');
   const [busy, setBusy] = useState(false);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
 
-  useEffect(() => {
-    if (!projectId && projects.length === 1) setProjectId(projects[0]!.id);
-  }, [projects, projectId]);
-
-  const ready = employees.filter((employee) => employee.state === 'ready');
+  const projectId = projects.some((project) => project.id === chosenProject) ? chosenProject : projects.length === 1 ? projects[0]!.id : '';
+  const ready = employees.filter((employee) => employee.state === 'ready' && (!requireProject || employee.projectIds.includes(projectId)));
+  const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
   const disabled = Boolean(disabledReason);
-  const canSend = goal.trim().length > 0 && !busy && !disabled;
+  const canSend = goal.trim().length > 0 && !busy && !disabled && (!requireProject || Boolean(projectId));
 
   const send = async () => {
     if (!canSend) return;
     setBusy(true);
     try {
-      const requestId = crypto.randomUUID();
       // v3 工作项：类型由共享纯函数推断；评审目标从 `!<编号>` 解析（头提交由平台回读冻结）。
-      const workKind = inferWorkKind(goal.trim());
+      const workKind = requireProject ? 'code' : inferWorkKind(goal.trim());
       const mergeRequestIid = workKind === 'review' ? Number(/MR!?\s*(\d+)|!(\d+)/.exec(goal)?.[1] ?? /MR!?\s*(\d+)|!(\d+)/.exec(goal)?.[2] ?? 0) || undefined : undefined;
       const result = await api.createSession({
-        requestId, goal: goal.trim(), ...(projectId ? { projectId } : {}),
+        goal: goal.trim(), ...(projectId ? { projectId } : {}),
         workKind,
         ...(selected.length >= 1 ? { employeeId: selected[0] } : {}),
         ...(selected.length > 1 ? { memberEmployeeIds: selected.slice(1) } : {}),
@@ -204,7 +205,7 @@ function AskBox({ projects, employees, onChanged, notify, disabledReason }: {
 
   return (
     <div className={`v3-ask${disabled ? ' v3-ask-disabled' : ''}`} data-testid="ask-box">
-      <textarea ref={textarea} value={goal} disabled={disabled} placeholder="一句话说清要做什么；⌘/Ctrl + Enter 发送" rows={2}
+      <textarea ref={textarea} value={goal} disabled={disabled} placeholder={requireProject ? '描述要交付的开发任务' : '一句话说清要做什么；⌘/Ctrl + Enter 发送'} rows={2}
         onChange={(event) => setGoal(event.target.value)}
         onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void send(); } }} />
       <div className="v3-ask-row">
@@ -216,19 +217,19 @@ function AskBox({ projects, employees, onChanged, notify, disabledReason }: {
           {ready.map((employee) => (
             <button key={employee.id} type="button" className={`v3-person${selected.includes(employee.id) ? ' v3-person-active' : ''}`}
               aria-pressed={selected.includes(employee.id)}
-              onClick={() => setSelected((curr) => curr.includes(employee.id) ? curr.filter((x) => x !== employee.id) : [...curr, employee.id])}>
+              onClick={() => setSelected(selected.includes(employee.id) ? selected.filter((id) => id !== employee.id) : requireProject ? [employee.id] : [...selected, employee.id])}>
               <Avatar name={employee.name} color={employee.color} id={employee.id} />
               {employee.name}
             </button>
           ))}
         </div>
-        <select className="v3-select" aria-label="项目" value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+        <select className="v3-select" aria-label="项目" value={projectId} onChange={(event) => { setProject(event.target.value); setSelected([]); }}>
           {projects.length !== 1 && <option value="">选择项目</option>}
           {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select>
         <Button kind="primary" onClick={() => void send()} disabled={!canSend}>{selected.length > 1 ? '交给他们' : '发送'}</Button>
       </div>
-      <div className="v3-ask-hint">{disabledReason ?? (selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
+      <div className="v3-ask-hint">{disabledReason ?? (requireProject ? '选择项目后，可自动指派或指定一名员工完成开发任务。' : selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
     </div>
   );
 }

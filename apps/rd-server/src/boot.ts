@@ -167,7 +167,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let operationRecovery: Promise<void> | undefined;
   const recoverP1Operations = () => {
     if (!p1 || operationRecovery) return;
-    operationRecovery = Promise.allSettled([p1.decisions.drain(), p1.start?.drain(), p1.growth?.writeback?.drain()])
+    operationRecovery = Promise.allSettled([p1.decisions.drain(), p1.start?.drain(), p1.gates?.drain(), p1.growth?.writeback?.drain()])
       .then(() => undefined).finally(() => { operationRecovery = undefined; });
   };
   const operationTimer = p1 && cp.background ? setInterval(recoverP1Operations, 3000) : undefined;
