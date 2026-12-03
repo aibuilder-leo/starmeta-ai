@@ -166,6 +166,48 @@ test.describe('P0-B v3 界面修复', () => {
   });
 });
 
+test('工作台、工作项和员工页的文字在明暗主题均清晰可读', async ({ page }) => {
+  await installRoutes(page);
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    for (const path of ['/v3', '/v3/w/tsk_1', '/v3/e/emp_1']) {
+      await page.goto('/#' + path);
+      const app = page.locator('.v3-app');
+      await expect(app).toBeVisible();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      const ratios = await app.evaluate((element) => {
+        const css = getComputedStyle(element);
+        const canvas = document.createElement('canvas');
+        const brush = canvas.getContext('2d')!;
+        function luminance(...tokens: string[]) {
+          brush.clearRect(0, 0, 1, 1);
+          for (const token of tokens) {
+            brush.fillStyle = css.getPropertyValue(token).trim();
+            brush.fillRect(0, 0, 1, 1);
+          }
+          const rgb = Array.from(brush.getImageData(0, 0, 1, 1).data).slice(0, 3).map((channel) => {
+            const value = channel / 255;
+            return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]!;
+        }
+        const pairs = [['--fg-3', '--bg-2'], ['--warn', '--warn-bg'], ['--ok', '--ok-bg'], ['--err', '--err-bg']] as const;
+        return pairs.map(([fg, bg]) => {
+          const a = luminance(fg);
+          const b = luminance('--bg', bg);
+          return { fg, bg, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+        });
+      });
+      for (const { fg, bg, ratio } of ratios) expect(ratio, [path, theme, fg, bg].join(' ')).toBeGreaterThanOrEqual(4.5);
+      if (path.includes('/w/')) {
+        await expect(page.locator('.v3-sandbox-note')).toHaveCSS('font-size', '12.5px');
+        await expect(page.getByTestId('stop-work')).toBeVisible();
+        await expect(page.getByTestId('timeline').locator('.v3-tiny').first()).toHaveCSS('font-size', '12px');
+      }
+    }
+  }
+});
+
 test.describe('v3 常驻研发员工界面', () => {
   test('外壳与工作台：模拟标识、派活框、等你处理与员工卡片', async ({ page }) => {
     await installRoutes(page);

@@ -162,7 +162,7 @@ function GrowthMemory({ item, projectId, notify, onChanged }: { item: GrowthItem
   return (
     <Section title="经验详情" actions={<Chip tone={memory.state === 'active' ? 'ok' : 'muted'}>{memory.purgePending ? '正在清除' : memoryStates[memory.state]}</Chip>}>
       <div className="v3-stack">
-        {memory.text && <p style={{ overflowWrap: 'anywhere' }}>{memory.text}</p>}
+        {memory.text && <p className="v3-wrap">{memory.text}</p>}
         {memory.sourceTaskId && <a href={taskLink(memory.sourceTaskId, memory.sourceDeliveryVersion)}>
           查看最初的{memory.sourceDeliveryVersion ? ` v${memory.sourceDeliveryVersion} 成果` : '工作项'}
         </a>}
@@ -248,7 +248,7 @@ function GrowthProposals({ memory, projectId, notify, onChanged }: {
                   <span className="v3-tiny"> 经验修订 v{item.memoryRevision}</span>
                   {review && !item.previewAvailable && <p className="v3-tiny">预览待核验，暂不可批准。</p>}
                   {item.reasonCode && <p className="v3-tiny">{reasons[item.reasonCode] ?? '需检查写回回执'}</p>}
-                  {item.status === 'published' && item.externalRef && <div style={{ overflowWrap: 'anywhere' }}>已确认的 PR/MR 编号 {item.externalRef}</div>}
+                  {item.status === 'published' && item.externalRef && <div className="v3-wrap">已确认的 PR/MR 编号 {item.externalRef}</div>}
                 </div>
                 <div className="v3-work-actions">
                   {item.previewAvailable && <Button kind="ghost" disabled={busy} onClick={() => void readPreview(item)}>{visible ? '收起差异' : '查看冻结差异'}</Button>}
@@ -256,7 +256,7 @@ function GrowthProposals({ memory, projectId, notify, onChanged }: {
                   {review && <Button kind="ghost" disabled={busy} onClick={() => void decide('reject')}>退回提案</Button>}
                 </div>
               </div>
-              {visible && <pre tabIndex={0} aria-label="冻结写回差异" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}><code>{visible.patch}</code></pre>}
+              {visible && <pre tabIndex={0} aria-label="冻结写回差异" className="v3-code-line"><code>{visible.patch}</code></pre>}
             </li>;
           })}</ul>
         )

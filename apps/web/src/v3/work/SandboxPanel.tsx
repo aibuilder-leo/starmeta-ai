@@ -136,10 +136,10 @@ export function SandboxPanel({ session }: { session: V3Session }) {
                   <pre className="v3-browser-text">{observation.text.slice(0, 4000)}</pre>
                 </div>
               ))}
-          <p className="v3-tiny">{copy.browserNote}</p>
+          <p className="v3-note">{copy.browserNote}</p>
         </div>
       )}
-      <p className="v3-tiny v3-sandbox-note">{copy.sandboxNote}</p>
+      <p className="v3-note v3-sandbox-note">{copy.sandboxNote}</p>
     </div>
   );
 }

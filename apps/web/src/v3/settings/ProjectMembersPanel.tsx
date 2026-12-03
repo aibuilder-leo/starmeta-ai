@@ -141,12 +141,12 @@ function ProjectRoster({ project, currentUserId, notify }: {
     {(read.status === 'denied' || read.status === 'missing' || read.status === 'signed_out') && <p role="status" className="v3-muted">{read.message}</p>}
     {roster && <>
       <div className="v3-row">
-        <p className="v3-grow" style={{ overflowWrap: 'anywhere' }}>我的用户 ID <span className="v3-mono">{currentUserId}</span></p>
+        <p className="v3-grow v3-wrap">我的用户 ID <span className="v3-mono">{currentUserId}</span></p>
         <Button kind="primary" onClick={() => open({ kind: 'add', userId: '', role: 'member' })}>添加成员</Button>
       </div>
       {members.length === 0 ? <p className="v3-muted">项目还没有成员记录。</p> : <ul className="v3-rows" aria-label="项目成员列表">
         {members.map((member) => <li key={member.userId} className="v3-row">
-          <div className="v3-grow" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+          <div className="v3-grow v3-wrap">
             <div>{member.displayName}{member.userId === currentUserId && '（我）'}</div>
             <div className="v3-mono v3-tiny">{member.userId}</div>
           </div>
@@ -165,7 +165,7 @@ function ProjectRoster({ project, currentUserId, notify }: {
         {draft.kind === 'add' ? <label>用户 ID
           <input value={draft.userId} required maxLength={160} autoComplete="off" spellCheck={false} disabled={pending}
             onChange={(event) => setDraft({ ...draft, userId: event.target.value })} />
-        </label> : <p style={{ overflowWrap: 'anywhere' }}>{currentTarget?.displayName ?? draft.displayName} <span className="v3-mono v3-tiny">{draft.userId}</span></p>}
+        </label> : <p className="v3-wrap">{currentTarget?.displayName ?? draft.displayName} <span className="v3-mono v3-tiny">{draft.userId}</span></p>}
         {draft.kind === 'edit' && currentTarget && <p className="v3-tiny">当前角色 {roleLabels[currentTarget.role]}</p>}
         {draft.kind === 'remove' ? <>
           <label>在办工作接手人（可选）

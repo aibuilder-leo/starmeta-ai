@@ -34,7 +34,6 @@ const screenshotReason: Record<UnavailableReason, string> = {
   missing_artifact: '留存的截图不可用。',
 };
 const observationTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' });
-const wrap = { overflowWrap: 'anywhere' } as const;
 
 function displayUrl(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -123,12 +122,12 @@ function ObservationCard({ observation, path }: { observation: Observation; path
   const timestamp = Date.parse(observation.capturedAt);
   const screenshot = observation.screenshot;
   const headingId = useId();
-  return <article aria-labelledby={headingId} className="v3-browser-shot" style={{ minWidth: 0 }}>
-    <h3 id={headingId} style={wrap}>{system}</h3>
+  return <article aria-labelledby={headingId} className="v3-browser-shot">
+    <h3 id={headingId} className="v3-wrap">{system}</h3>
     <DefinitionList items={[
-      { label: '登记地址', value: <span className="v3-mono" style={wrap}>{registeredUrl ?? '—'}</span> },
+      { label: '登记地址', value: <span className="v3-mono v3-wrap">{registeredUrl ?? '—'}</span> },
       ...(observedUrl && observedUrl !== registeredUrl
-        ? [{ label: '观察地址', value: <span className="v3-mono" style={wrap}>{observedUrl}</span> }] : []),
+        ? [{ label: '观察地址', value: <span className="v3-mono v3-wrap">{observedUrl}</span> }] : []),
       { label: '观察时间', value: Number.isFinite(timestamp)
         ? <time dateTime={observation.capturedAt}>{observationTime.format(timestamp)}</time> : '—' },
     ]} />
@@ -137,7 +136,7 @@ function ObservationCard({ observation, path }: { observation: Observation; path
         ? screenshotReason[screenshot.reason] ?? '截图不可用。'
         : '这次观察没有可查看的截图。'}</p>}
     {observation.textAvailable !== false && observation.text.length > 0
-      ? <pre className="v3-browser-text" style={wrap} tabIndex={0} aria-label={system + '的观察文本'}>{observation.text}</pre>
+      ? <pre className="v3-browser-text v3-wrap" tabIndex={0} aria-label={system + '的观察文本'}>{observation.text}</pre>
       : <p className="v3-tiny">观察文本不可用。</p>}
   </article>;
 }
@@ -190,7 +189,6 @@ function Screenshot({ path, system }: { path: string; system: string }) {
         {preview.status === 'unavailable' && <p role="status" className="v3-muted">截图已不可用。</p>}
         {preview.status === 'failed' && <p role="alert" className="v3-error">读取截图失败。</p>}
         {preview.status === 'ready' && <img src={preview.src} alt={system + '的观察截图'}
-          style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
           onError={() => { URL.revokeObjectURL(preview.src); setPreview({ status: 'failed' }); }} />}
       </>}
     </div>

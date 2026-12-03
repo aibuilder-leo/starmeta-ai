@@ -140,7 +140,7 @@ export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notif
         ]} />
         {canApprove && <DecisionActions key={gate.id} accept={() => decideGate('approve')} rejectDecision={(note) => decideGate('reject', note)}
           labels={{ accept: '批准', reject: '拒绝', reason: '拒绝理由', confirm: '确认拒绝' }} />}
-        <p className="v3-tiny">未批准前不会执行这次操作。</p>
+        <p className="v3-note">未批准前不会执行这次操作。</p>
       </div>
     );
   }
@@ -151,7 +151,7 @@ export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notif
         <div className="v3-dock-actions">
           {question.options.map((option) => <Button key={option.id} kind={option.recommended ? 'primary' : 'default'} onClick={() => void answer(option.id)}>{option.label}{option.recommended ? '（推荐）' : ''}</Button>)}
         </div>
-        <p className="v3-tiny">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
+        <p className="v3-note">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
       </div>
     );
   }
@@ -184,7 +184,7 @@ export function Dock({ session, gate, reviewDelivery, commentIds, refresh, notif
         <DecisionActions key={reviewDelivery.version} accept={() => decideDelivery('accept')} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
           recurrenceOptions={session.p1Features?.growth ? session.session.memories : undefined}
           labels={{ accept: '通过', reject: '退回返工', reason: '返工理由', confirm: '确认退回' }} />
-        <p className="v3-tiny">返工在原工作项里继续，产生新版本。{Boolean(commentIds?.length) && ' 将一并提交 ' + commentIds!.length + ' 条行评。'}</p>
+        <p className="v3-note">返工在原工作项里继续，产生新版本。{Boolean(commentIds?.length) && ' 将一并提交 ' + commentIds!.length + ' 条行评。'}</p>
       </div>
     );
   }
