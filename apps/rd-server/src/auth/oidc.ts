@@ -14,14 +14,17 @@ export interface OidcConfig {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
+  /** Permit an HTTP browser callback for an explicitly configured read-only preview. */
+  allowHttpRedirect?: boolean;
   /** Test-only: permit HTTP for a synthetic issuer on a literal loopback address. */
   allowHttpLoopback?: boolean;
 }
 
-function secureUrl(value: string, allowHttpLoopback = false): URL {
+function oidcUrl(value: string, http?: 'loopback' | 'callback'): URL {
   const url = new URL(value);
-  const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === '[::1]');
-  if ((url.protocol !== 'https:' && !(allowHttpLoopback && loopback)) || url.username || url.password || url.hash) {
+  const loopback = url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+  const allowHttp = http === 'callback' || (http === 'loopback' && loopback);
+  if ((url.protocol !== 'https:' && !(allowHttp && url.protocol === 'http:')) || url.username || url.password || url.hash) {
     throw new Error('auth_oidc_url_invalid');
   }
   return url;
@@ -39,8 +42,9 @@ function displayName(...claims: unknown[]): string {
 }
 
 export function createOidcClient(options: OidcConfig): OidcClient {
-  const issuer = secureUrl(options.issuer, options.allowHttpLoopback);
-  const redirect = secureUrl(options.redirectUri);
+  const testHttp = options.allowHttpLoopback ? 'loopback' : undefined;
+  const issuer = oidcUrl(options.issuer, testHttp);
+  const redirect = oidcUrl(options.redirectUri, options.allowHttpRedirect ? 'callback' : undefined);
   if (issuer.search || redirect.search || !options.clientId.trim() || !options.clientSecret.trim()) {
     throw new Error('auth_oidc_config_invalid');
   }
@@ -56,7 +60,7 @@ export function createOidcClient(options: OidcConfig): OidcClient {
         throw new Error('auth_oidc_metadata_invalid');
       }
       for (const endpoint of [metadata.authorization_endpoint, metadata.token_endpoint, metadata.jwks_uri]) {
-        const url = secureUrl(endpoint, options.allowHttpLoopback);
+        const url = oidcUrl(endpoint, testHttp);
         if (options.allowHttpLoopback && url.origin !== issuer.origin) throw new Error('auth_oidc_test_origin_invalid');
       }
       return client;

@@ -112,3 +112,54 @@ it('shows real SQLite snapshot rows only to the authorized company identity and 
   expect((await app.inject({ method: 'POST', url: '/rd-api/api/auth/logout', headers: mutation })).statusCode).toBe(204);
   expect((await app.inject({ url: '/rd-api/api/overview', headers: { cookie } })).statusCode).toBe(401);
 });
+
+it('handles HTTP preview login, callback errors and read-only session requests with its own cookies', async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'p1-preview-http-auth-'));
+  cleanups.push(() => removeTestDir(dir));
+  const sourcePath = join(dir, 'backup.sqlite');
+  const source = openDatabase(sourcePath);
+  source.raw.exec('PRAGMA journal_mode=DELETE');
+  source.raw.close();
+  const shadowDir = join(dir, 'snapshot');
+  mkdirSync(shadowDir);
+  await prepareP1PreviewSnapshot({ sourcePath, shadowDir, viewers: [] });
+  const publicOrigin = origin.replace('https:', 'http:');
+  const httpRedirect = new URL(redirectUri.pathname, publicOrigin);
+  const server = openP1PreviewServer({ shadowDir, redirectUri: httpRedirect, auth: (repository) =>
+    createAuthService({ repository, publicOrigin, allowHttpPreview: true, now: () => Date.parse(at),
+      challengeKeys: { activeId: 'challenge', keys: { challenge: Buffer.alloc(32, 21) } },
+      csrfKeys: { activeId: 'csrf', keys: { csrf: Buffer.alloc(32, 22) } },
+      oidc: {
+        async authorize({ state }) { return issuer + '/authorize?' + new URLSearchParams({ state }); },
+        async exchange({ url }) {
+          if (url.origin !== publicOrigin || url.searchParams.get('code') !== 'fixture-code') throw new Error('invalid fixture callback');
+          return { issuer, sub: 'allowed', displayName: '只读预览用户', expiresAt: Date.parse(expiresAt) };
+        },
+      },
+    }) });
+  cleanups.push(() => server.release());
+  const { app } = server;
+  const callback = async (code: string) => {
+    const login = await app.inject('/rd-api/api/auth/login');
+    expect(login.statusCode).toBe(303);
+    expect(login.cookies).toEqual([expect.objectContaining({ name: 'rd-preview-login-tx', httpOnly: true })]);
+    const state = new URL(login.headers.location!).searchParams.get('state')!;
+    return app.inject({ url: httpRedirect.pathname + '?' + new URLSearchParams({ state, code }),
+      cookies: { 'rd-preview-login-tx': login.cookies[0]!.value } });
+  };
+  const failed = await callback('invalid-code');
+  expect(failed.statusCode).toBe(401);
+  expect(failed.cookies).toEqual([expect.objectContaining({ name: 'rd-preview-login-tx', maxAge: 0 })]);
+  const signedIn = await callback('fixture-code');
+  expect(signedIn.statusCode).toBe(303);
+  const session = signedIn.cookies.find((cookie) => cookie.name === 'rd-preview-session')!;
+  expect(session.httpOnly).toBe(true);
+  expect(session.secure).not.toBe(true);
+  const cookies = { [session.name]: session.value };
+  const me = await app.inject({ url: '/rd-api/api/auth/me', cookies });
+  expect(me.statusCode).toBe(200);
+  expect(me.json()).toMatchObject({ displayName: '只读预览用户', features: { readOnlyPreview: true } });
+  const write = await app.inject({ method: 'POST', url: '/rd-api/api/projects', cookies,
+    headers: { origin: publicOrigin, 'x-csrf-token': me.json().csrfToken }, payload: {} });
+  expect(write.statusCode).toBe(403);
+});

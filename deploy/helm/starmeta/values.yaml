@@ -5,3 +5,6 @@ imagePullSecret: ""
 # References to existing resources in the release namespace.
 oidcSecret: ""
 snapshotClaim: ""
+
+# Opt in only for an internal read-only workbench with a registered HTTP callback.
+allowHttp: false

@@ -23,6 +23,8 @@ pnpm dev
 
 使用 Kubernetes 时，见[部署目录](deploy/README.md)中的通用 Helm Chart 和准备步骤。
 
+内网只读预览可以显式设置 `STARMATE_P1_PREVIEW_ALLOW_HTTP=1`，将 `STARMATE_P1_PREVIEW_PUBLIC_ORIGIN` 设置为 HTTP 地址，并在身份提供方登记对应的 HTTP 回调。OIDC 提供方和令牌请求仍使用 HTTPS，浏览器到应用的授权码和会话 Cookie 经 HTTP 明文传输。
+
 ## 可写工作台的项目授权与返工
 
 在本地将 `STARMATE_P1_MODE=writable` 传给 RD 服务，将 `VITE_RD_AUTH_MODE=oidc` 传给 Web 构建。容器可使用 `--build-arg STARMATE_P1_WRITABLE_BUILD=1` 构建对应镜像。通过服务端环境设置 `STARMATE_P1_PUBLIC_ORIGIN`、`STARMATE_P1_OIDC_ISSUER`、`STARMATE_P1_OIDC_CLIENT_ID`、`STARMATE_P1_OIDC_CLIENT_SECRET`、`STARMATE_P1_CHALLENGE_KEY` 和 `STARMATE_P1_CSRF_KEY`。最后两项分别使用独立的 32 字节随机值，以无填充 Base64URL 编码。OIDC 回调使用同一公开地址下的 `/rd-api/api/auth/callback`。

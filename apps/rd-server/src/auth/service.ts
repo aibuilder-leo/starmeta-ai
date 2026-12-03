@@ -39,12 +39,12 @@ export function readAuthCookie(header: string | undefined, name: string): string
   return token;
 }
 
-function authCookie(name: string, value: string, maxAge: number): string {
-  return `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+function authCookie(name: string, value: string, maxAge: number, secure: boolean): string {
+  return `${name}=${value}; Path=/; ${secure ? 'Secure; ' : ''}HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
 
 export function clearAuthCookie(name: typeof AUTH_SESSION_COOKIE | typeof AUTH_LOGIN_COOKIE): string {
-  return authCookie(name, '', 0);
+  return authCookie(name, '', 0, true);
 }
 
 export interface AuthKeys {
@@ -78,6 +78,7 @@ export interface AuthRedirect {
 }
 
 export interface AuthService {
+  readonly cookies: { readonly session: string; readonly login: string; readonly clearLogin: string };
   login(input: { returnTo?: string; transactionToken?: string }): Promise<AuthRedirect>;
   callback(input: { url: URL; transactionToken?: string; sessionToken?: string }): Promise<AuthRedirect>;
   authenticate(sessionToken: string | undefined): AuthSession | undefined;
@@ -92,6 +93,7 @@ export interface AuthServiceOptions {
   publicOrigin: string;
   challengeKeys: AuthKeys;
   csrfKeys: AuthKeys;
+  allowHttpPreview?: boolean;
   now?: () => number;
   randomBytes?: (size: number) => Uint8Array;
 }
@@ -120,16 +122,20 @@ function unsealChallenge(key: Buffer, challenge: LoginChallenge): { verifier: st
   return secret;
 }
 
-function tokenHash(token: string | undefined): string | undefined {
-  return token && COOKIE_TOKEN.test(token) ? hash(token) : undefined;
-}
-
 export function createAuthService(options: AuthServiceOptions): AuthService {
   const { repository, oidc } = options;
   const publicUrl = new URL(options.publicOrigin);
-  if (publicUrl.protocol !== 'https:' || publicUrl.username || publicUrl.password || publicUrl.pathname !== '/' || publicUrl.search || publicUrl.hash) {
+  const secure = publicUrl.protocol === 'https:';
+  if ((!secure && !(options.allowHttpPreview && publicUrl.protocol === 'http:')) ||
+      publicUrl.username || publicUrl.password || publicUrl.pathname !== '/' || publicUrl.search || publicUrl.hash) {
     throw new Error('auth_public_origin_invalid');
   }
+  const loginCookie = secure ? AUTH_LOGIN_COOKIE : 'rd-preview-login-tx';
+  const sessionCookie = secure ? AUTH_SESSION_COOKIE : 'rd-preview-session';
+  const clearLoginCookie = authCookie(loginCookie, '', 0, secure);
+  // HTTP preview credentials must never become usable in HTTPS mode, even when the database is reused.
+  const credentialHash = secure ? hash : (value: string) => hash(`rd.auth.preview-http.v1\0${value}`);
+  const tokenHash = (token: string | undefined) => token && COOKIE_TOKEN.test(token) ? credentialHash(token) : undefined;
   const challengeKeys = keyring(options.challengeKeys);
   const csrfKeys = keyring(options.csrfKeys);
   for (const challengeKey of challengeKeys.keys.values()) {
@@ -151,6 +157,7 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
   }
 
   return {
+    cookies: { session: sessionCookie, login: loginCookie, clearLogin: clearLoginCookie },
     async login({ returnTo, transactionToken }) {
       const target = loginReturnTo(returnTo);
       if (target === undefined) throw new AuthError('validation');
@@ -163,11 +170,11 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
       try { location = await oidc.authorize({ state, nonce, codeChallenge }); }
       catch { throw new AuthError('auth_unavailable'); }
       const started = now();
-      const hashes = { stateHash: hash(state), transactionHash: hash(transaction) };
+      const hashes = { stateHash: credentialHash(state), transactionHash: credentialHash(transaction) };
       repository.beginChallenge({ ...hashes, nonceHash: hash(nonce),
         verifierCiphertext: sealChallenge(challengeKeys.key, random(12), hashes, verifier, nonce),
         keyId: challengeKeys.activeId, returnTo: target, expiresAt: iso(started + LOGIN_SECONDS * 1000) }, tokenHash(transactionToken), iso(started));
-      return { location, cookies: [authCookie(AUTH_LOGIN_COOKIE, transaction, LOGIN_SECONDS)] };
+      return { location, cookies: [authCookie(loginCookie, transaction, LOGIN_SECONDS, secure)] };
     },
 
     async callback({ url, transactionToken, sessionToken }) {
@@ -190,10 +197,10 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
         const expiresAt = Math.min(issued + SESSION_SECONDS * 1000, identity.expiresAt);
         const token = createToken();
         repository.issueSession(identity, 'usr_' + createToken(), {
-          tokenHash: hash(token), csrfKeyId: csrfKeys.activeId, expiresAt: iso(expiresAt),
+          tokenHash: credentialHash(token), csrfKeyId: csrfKeys.activeId, expiresAt: iso(expiresAt),
         }, tokenHash(sessionToken), iso(issued));
-        return { location, cookies: [clearAuthCookie(AUTH_LOGIN_COOKIE),
-          authCookie(AUTH_SESSION_COOKIE, token, Math.floor((expiresAt - issued) / 1000))] };
+        return { location, cookies: [clearLoginCookie,
+          authCookie(sessionCookie, token, Math.floor((expiresAt - issued) / 1000), secure)] };
       } catch {
         // Never forward issuer errors, callback parameters, tokens or even an exception cause to the HTTP layer.
         throw new AuthError('auth_required', true);
@@ -221,7 +228,7 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
 
     logout(session) {
       repository.revokeSession(session.tokenHash, iso(now()));
-      return clearAuthCookie(AUTH_SESSION_COOKIE);
+      return authCookie(sessionCookie, '', 0, secure);
     },
   };
 }

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { migrateAuth, SqliteAuthRepository } from '../src/auth';
 import { Db } from '../src/db';
-import { previewAuthConfigFromEnv } from '../src/p1/preview-auth-config';
+import { p1AuthConfigFromEnv, previewAuthConfigFromEnv } from '../src/p1/preview-auth-config';
 
 const valid = {
   STARMATE_P1_PREVIEW_PUBLIC_ORIGIN: 'https://preview.example.test:8443/',
@@ -33,6 +33,17 @@ describe('previewAuthConfigFromEnv', () => {
   it.each(Object.keys(valid))('fails closed when %s is absent', (name) => {
     expect(() => previewAuthConfigFromEnv({ ...valid, [name]: undefined }))
       .toThrow(`p1_preview_auth_config_invalid:${name}`);
+  });
+
+  it('allows only an explicit read-only HTTP callback while the issuer still requires HTTPS', () => {
+    const env = { ...valid, STARMATE_P1_PREVIEW_ALLOW_HTTP: '1', STARMATE_P1_PREVIEW_PUBLIC_ORIGIN: 'http://preview.example.test:8080' };
+    expect(previewAuthConfigFromEnv(env).redirectUri.href).toBe('http://preview.example.test:8080/rd-api/api/auth/callback');
+    expect(() => previewAuthConfigFromEnv({ ...env, STARMATE_P1_PREVIEW_OIDC_ISSUER: 'http://login.example.test/oidc' }))
+      .toThrow('p1_preview_auth_config_invalid:STARMATE_P1_PREVIEW_OIDC_ISSUER');
+    const writableEnv = Object.fromEntries(Object.entries(valid).map(([name, value]) => [name.replace('P1_PREVIEW_', 'P1_'), value]));
+    expect(() => p1AuthConfigFromEnv({ ...writableEnv, STARMATE_P1_PUBLIC_ORIGIN: env.STARMATE_P1_PREVIEW_PUBLIC_ORIGIN,
+      STARMATE_P1_PREVIEW_ALLOW_HTTP: env.STARMATE_P1_PREVIEW_ALLOW_HTTP }, 'writable'))
+      .toThrow('p1_auth_config_invalid:STARMATE_P1_PUBLIC_ORIGIN');
   });
 
   it.each([

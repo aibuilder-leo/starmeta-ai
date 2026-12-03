@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
-import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
+import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
 import type { P1DeliveryComments } from './delivery-comments';
 import type { P1FalsePass } from './false-pass';
@@ -129,9 +129,9 @@ const assignment = z.object({ userId, expectedVersion: expectedVersion.positive(
 
 type Identity = { caller: CallerContext; session: AuthSession };
 
-export function sendP1Error(error: unknown, reply: FastifyReply): boolean {
+export function sendP1Error(error: unknown, reply: FastifyReply, auth?: AuthService): boolean {
   if (error instanceof AuthError) {
-    if (error.clearTransactionCookie) reply.header('Set-Cookie', clearAuthCookie(AUTH_LOGIN_COOKIE));
+    if (error.clearTransactionCookie) reply.header('Set-Cookie', auth?.cookies.clearLogin ?? clearAuthCookie(AUTH_LOGIN_COOKIE));
     if (error.code === 'auth_required') reply.header('Link', '</rd-api/api/auth/login>; rel="login"');
     const statuses = { auth_required: 401, auth_unavailable: 503, forbidden: 403, validation: 400 };
     reply.header('Cache-Control', 'no-store').code(statuses[error.code]).send({ error: { code: error.code, message: error.message } });
@@ -169,7 +169,7 @@ export class P1Http {
   authorize(req: FastifyRequest): void {
     const route = req.routeOptions.url;
     if (req.method === 'GET' && (route === '/api/auth/login' || route === '/api/auth/callback')) return;
-    const token = readAuthCookie(req.headers.cookie, AUTH_SESSION_COOKIE);
+    const token = readAuthCookie(req.headers.cookie, this.options.auth.cookies.session);
     const session = this.options.auth.authenticate(token);
     if (!session) throw new AuthError('auth_required');
     const caller: CallerContext = { kind: 'user', subjectId: session.userId, issuer: session.issuer, traceId: randomUUID() };
@@ -375,7 +375,7 @@ export class P1Http {
     app.get('/api/auth/login', async (req, reply) => {
       reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
       const { returnTo } = loginQuery.parse(req.query);
-      const transactionToken = readAuthCookie(req.headers.cookie, AUTH_LOGIN_COOKIE);
+      const transactionToken = readAuthCookie(req.headers.cookie, this.options.auth.cookies.login);
       const result = await this.options.auth.login({ ...(returnTo === undefined ? {} : { returnTo }), ...(transactionToken ? { transactionToken } : {}) });
       return reply.header('Set-Cookie', result.cookies).header('Location', result.location).code(303).send();
     });
@@ -384,8 +384,8 @@ export class P1Http {
       const url = new URL(this.options.redirectUri);
       const queryStart = req.url.indexOf('?');
       if (queryStart !== -1) url.search = req.url.slice(queryStart);
-      const transactionToken = readAuthCookie(req.headers.cookie, AUTH_LOGIN_COOKIE);
-      const sessionToken = readAuthCookie(req.headers.cookie, AUTH_SESSION_COOKIE);
+      const transactionToken = readAuthCookie(req.headers.cookie, this.options.auth.cookies.login);
+      const sessionToken = readAuthCookie(req.headers.cookie, this.options.auth.cookies.session);
       const result = await this.options.auth.callback({ url, ...(transactionToken ? { transactionToken } : {}), ...(sessionToken ? { sessionToken } : {}) });
       return reply.header('Set-Cookie', result.cookies).header('Location', result.location).code(303).send();
     });

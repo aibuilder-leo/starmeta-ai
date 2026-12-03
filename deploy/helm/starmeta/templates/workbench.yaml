@@ -4,6 +4,9 @@
 {{- end -}}
 {{- $oidcSecret := required "oidcSecret must reference an existing Secret" .Values.oidcSecret -}}
 {{- $snapshotClaim := required "snapshotClaim must reference an existing PVC" .Values.snapshotClaim -}}
+{{- if not (kindIs "bool" .Values.allowHttp) -}}
+{{- fail "allowHttp must be a boolean" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -59,6 +62,10 @@ spec:
               value: "4010"
             - name: STARMATE_P1_PREVIEW_DIR
               value: "/data"
+            {{- if .Values.allowHttp }}
+            - name: STARMATE_P1_PREVIEW_ALLOW_HTTP
+              value: "1"
+            {{- end }}
             {{- range list "PUBLIC_ORIGIN" "OIDC_ISSUER" "OIDC_CLIENT_ID" "OIDC_CLIENT_SECRET" "CHALLENGE_KEY" "CSRF_KEY" }}
             {{- $key := printf "STARMATE_P1_PREVIEW_%s" . }}
             - name: {{ $key }}
