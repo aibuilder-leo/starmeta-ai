@@ -90,7 +90,7 @@ it('dispatches as the owner and lets another approver return and accept two veri
     expect((await alice.write('POST', project + '/cloud', consent, 'cloud')).statusCode).toBe(200);
     expect((await alice.read('/overview')).json().dispatchableProjectIds).toEqual([projectId]);
 
-    const task = { requestId: 'pair-fix', goal: '修复健康检查并补测试【依赖】', projectId, workKind: 'code', runnerPref: 'auto' };
+    const task = { requestId: 'pair-fix', goal: '修复健康检查并补测试【需要澄清】【依赖】', projectId, workKind: 'code', runnerPref: 'auto' };
     const created = await alice.write('POST', '/sessions', task, 'new-task');
     expect(created.statusCode, created.body).toBe(202);
     const id = created.json().task.id as string;
@@ -114,6 +114,15 @@ it('dispatches as the owner and lets another approver return and accept two veri
       expect(approved.statusCode, approved.body).toBe(200);
       expect(approved.json().decidedBy).toBe(bob.userId);
     }
+    const clarification = await waitFor(state => state.task.waitReason === 'question');
+    expect(clarification.p1Features.canAnswer).toBe(false);
+    expect((await alice.read(path)).json().p1Features.canAnswer).toBe(true);
+    const answer = { expectedVersion: clarification.task.version, answers: clarification.questions.map(
+      (question: { id: string; options: Array<{ id: string }> }) => ({ questionId: question.id, optionId: question.options[0]!.id })) };
+    expect((await bob.write('POST', path + '/answers', answer, 'clarification')).statusCode).toBe(403);
+    const answered = await alice.write('POST', path + '/answers', answer, 'clarification');
+    expect(answered.statusCode, answered.body).toBe(200);
+    expect((await alice.write('POST', path + '/answers', answer, 'clarification')).json()).toEqual(answered.json());
     await approve(await waitFor(hasGate));
     const v1 = await waitFor(state => state.task.state === 'review');
     expect(v1.p1Features.canDecideDelivery).toBe(true);

@@ -184,7 +184,10 @@ export class P1StartRequests {
         if (receipt.state === 'succeeded' || receipt.state === 'failed') throw new ProjectAccessError('version_conflict');
         return previous;
       }
-      if ((previous.state === 'accepted' || previous.state === 'running') && receipt.state === 'unknown') return previous;
+      if ((previous.state === 'accepted' || previous.state === 'running') && receipt.state === 'unknown' &&
+        !(receipt.reasonCode === 'attempt_outcome_unconfirmed' && this.db.get(`SELECT 1 FROM tasks t JOIN runs r ON r.task_id=t.id
+          WHERE t.id=? AND r.id=? AND t.stopping=1 AND t.state='waiting' AND t.wait_reason='resource' AND r.ended_at IS NULL`,
+        command.taskId, command.payload.executionSpecId))) return previous;
       if (previous.state === 'running' && receipt.state === 'accepted') return previous;
     }
     this.options.applyResult(this.db, command, receipt);

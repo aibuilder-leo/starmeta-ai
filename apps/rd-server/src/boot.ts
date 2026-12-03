@@ -164,19 +164,27 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   const wpsClient = opts.wpsClient ?? new FakeWpsClient();
   const scheduler = new Scheduler(cp, opts.questionTimeoutMs, [new WpsOutboxChannel(wpsClient), ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
   if (cp.background) scheduler.start();
-  let operationRecovery: Promise<void> | undefined;
-  const recoverP1Operations = () => {
-    if (!p1 || operationRecovery) return;
-    operationRecovery = Promise.allSettled([p1.decisions.drain(), p1.start?.drain(), p1.gates?.drain(), p1.growth?.writeback?.drain()])
-      .then(() => undefined).finally(() => { operationRecovery = undefined; });
-  };
-  const operationTimer = p1 && cp.background ? setInterval(recoverP1Operations, 3000) : undefined;
-  if (operationTimer) { operationTimer.unref(); recoverP1Operations(); }
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
     ...(opts.trustProxyUser !== undefined ? { trustProxyUser: opts.trustProxyUser } : {}),
     ...(p1 ? { p1 } : {}),
   });
+  let operationRecovery: Promise<void> | undefined;
+  const recoverP1Operations = () => {
+    if (!p1 || operationRecovery) return;
+    const actions = p1.taskActions;
+    const resumeActions = async () => {
+      if (!actions) return;
+      await actions.timeoutQuestions(new Date(), opts.questionTimeoutMs ?? 30 * 60_000);
+      await actions.drain();
+    };
+    operationRecovery = Promise.allSettled([p1.decisions.drain(), p1.start?.drain(), p1.gates?.drain(), p1.growth?.writeback?.drain(),
+      resumeActions(), actions && cp.reconcileP1Children()]).then(results => {
+        if (results.some(result => result.status === 'rejected')) app.log.error('P1 operation recovery failed; pending operations will be checked again');
+      }).finally(() => { operationRecovery = undefined; });
+  };
+  const operationTimer = p1 && cp.background ? setInterval(recoverP1Operations, 3000) : undefined;
+  if (operationTimer) { operationTimer.unref(); recoverP1Operations(); }
   const recoverP1Growth = () => {
     try { p1?.growth?.growth.drainReviews(); }
     catch { app.log.error('P1 growth review recovery failed'); }

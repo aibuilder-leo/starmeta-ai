@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, openSessionStream } from '../api';
+import { v3Link } from '../copy';
+import { toneOf, userStateLabelOf } from '../status';
 import type { Overview, V3Session } from '../types';
-import { Button, Tabs } from '../ui';
+import { Button, Section, Status, Tabs } from '../ui';
 import { Dock } from './Dock';
 import { InputBox } from './InputBox';
 import { PlanPanel } from './PlanPanel';
@@ -67,7 +69,8 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
     ? session.deliveries.find((delivery) => delivery.status === 'submitted'
       && (!session.task.deliveryVersion || delivery.version === session.task.deliveryVersion)
       && (requestedDeliveryVersion === undefined || delivery.version === requestedDeliveryVersion)) : undefined;
-  const hasDock = Boolean((task?.workKind === 'proposal' && task.state === 'waiting') || pendingGate || task?.waitReason === 'question' || reviewDelivery || session?.failure || task?.failure || task?.state === 'review');
+  const hasDock = Boolean((task?.workKind === 'proposal' && task.state === 'waiting') || pendingGate || task?.waitReason === 'question'
+    || (session?.p1Features && task?.waitReason === 'publish') || reviewDelivery || session?.failure || task?.failure || task?.state === 'review');
 
   if (state === 'loading' && !session) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;
   if (state === 'failed') return <div className="v3-page"><div className="v3-error" role="alert">读取失败：{error} <Button kind="ghost" onClick={refresh}>重试</Button></div></div>;
@@ -81,6 +84,21 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
       <TeamMembersDialog open={teamDialog} session={session} onClose={() => setTeamDialog(false)} onSaved={() => { setTeamDialog(false); refresh(); }} notify={notify} />
 
       <PhaseProgress session={session} />
+      {!!session.session.children?.length && (
+        <Section title="子任务">
+          <ul className="v3-rows">
+            {session.session.children.map(child => (
+              <li key={child.id} className="v3-row v3-gap">
+                <div className="v3-stack v3-grow">
+                  <a href={v3Link(`/w/${encodeURIComponent(child.id)}`)}>{child.publicNumber} · {child.goal}</a>
+                  {child.state === 'queued' && child.queueReason && <span className="v3-tiny">{child.queueReason}</span>}
+                </div>
+                <Status tone={toneOf(child.state, child.waitReason)}>{userStateLabelOf(child.state, child.waitReason)}</Status>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
 
       <div className="v3-work-grid" data-testid="work-grid">
         <section className="v3-timeline" aria-label="过程记录">

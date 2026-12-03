@@ -43,7 +43,7 @@ it('bootstraps a v10 owner before their first login and preserves membership acr
     active = undefined;
     const first = active = reopen(currentClaim.sub);
     const db = first.cp.store.database;
-    expect(db.get('SELECT MAX(version) AS version FROM schema_migrations')).toEqual({ version: 11 });
+    expect(db.get('SELECT MAX(version) AS version FROM schema_migrations')).toEqual({ version: 12 });
     const owner = db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', issuer, currentClaim.sub)!;
     new SqliteAuthRepository(db).issueSession({ issuer, sub: currentClaim.sub, displayName: 'Owner' }, 'fallback-id', {
       tokenHash: createHash('sha256').update(token).digest('hex'), csrfKeyId: 'csrf', expiresAt: '2026-12-02T00:00:00.000Z',

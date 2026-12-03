@@ -825,23 +825,24 @@ export class Store {
     this.db.run('UPDATE attempts SET status = ?, end_reason = ?, ended_at = ? WHERE id = ?', status, endReason, this.now(), id);
   }
 
-  markLostAttempts(): number {
+  markLostAttempts(runId?: string): number {
     const result = this.db.run(
-      `UPDATE attempts SET status = 'lost', end_reason = 'server_restart', ended_at = ? WHERE location = 'local' AND status IN ('starting', 'running', 'stopping')`,
-      this.now(),
+      `UPDATE attempts SET status = 'lost', end_reason = 'server_restart', ended_at = ? WHERE location = 'local' AND status IN ('starting', 'running', 'stopping')
+        AND (? IS NULL OR run_id=?)`,
+      this.now(), runId ?? null, runId ?? null,
     );
     return result.changes;
   }
 
-  stopAttempts(taskId: string, reason: string): void {
+  stopAttempts(taskId: string, reason: string, runId?: string): void {
     this.db.run(
       `UPDATE attempts SET
         status = CASE WHEN location = 'cloud' AND EXISTS (SELECT 1 FROM execution_handles h WHERE h.attempt_id = attempts.id
           AND h.state NOT IN ('succeeded','failed','stopped_confirmed')) THEN 'stopping' ELSE 'stopped' END,
         end_reason = ?, ended_at = CASE WHEN location = 'cloud' AND EXISTS (SELECT 1 FROM execution_handles h
           WHERE h.attempt_id = attempts.id AND h.state NOT IN ('succeeded','failed','stopped_confirmed')) THEN NULL ELSE ? END
-        WHERE task_id = ? AND status IN ('starting', 'running', 'stopping')`,
-      reason, this.now(), taskId,
+        WHERE task_id = ? AND (? IS NULL OR run_id=?) AND status IN ('starting', 'running', 'stopping')`,
+      reason, this.now(), taskId, runId ?? null, runId ?? null,
     );
   }
 

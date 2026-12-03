@@ -351,9 +351,10 @@ describe('P1 delivery decisions', () => {
         expect(wake).not.toHaveBeenCalled();
         expect(db.all('SELECT id FROM attempts WHERE run_id=?', run.id)).toEqual([{ id: attempt.id }]);
         const driver = vi.spyOn(resumed.cp, 'isDrivingTask').mockReturnValue(true);
-        expect(await port.reconcile(operationId!)).toMatchObject({ state: 'running' });
+        expect(await port.reconcile(operationId!)).toMatchObject({ state: 'unknown', reasonCode: 'attempt_outcome_unconfirmed' });
+        expect(wake).not.toHaveBeenCalled();
         driver.mockRestore();
-        resumed.cp.store.systemPatch(task.id, { state: 'waiting', wait_reason: 'gate' });
+        resumed.cp.store.systemPatch(task.id, { state: 'waiting', wait_reason: 'gate', stopping: 0 });
         expect(await port.reconcile(operationId!)).toMatchObject({ state: 'running', result: { runId: run.id } });
         expect(resumed.cp.store.mustTask(task.id).wait_reason).toBe('gate');
         expect(db.all('SELECT id FROM attempts WHERE run_id=?', run.id)).toEqual([{ id: attempt.id }]);

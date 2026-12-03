@@ -60,8 +60,8 @@ export class ExecutionStore {
   settledBefore(at: string): ExecutionHandleRow[] {
     return this.db.all<ExecutionHandleRow>("SELECT * FROM execution_handles WHERE runner_kind = 'cloud' AND state IN ('succeeded','failed','stopped_confirmed') AND updated_at <= ?", at);
   }
-  settleLocalAfterRestart(): void {
-    for (const row of this.unsettled().filter((item) => item.runner_kind === 'local')) {
+  settleLocalAfterRestart(runId?: string): void {
+    for (const row of this.unsettled().filter((item) => item.runner_kind === 'local' && (runId === undefined || item.run_id === runId))) {
       let current = row;
       if (current.state === 'submitting') { this.transition(current.id, 'reject'); continue; }
       if (current.state === 'accepted' || current.state === 'running') current = this.transition(current.id, 'cancel');
