@@ -89,6 +89,8 @@ const protectedWriteRoutes = new Set([
   'POST /api/employees',
   'POST /api/sessions',
   'POST /api/tasks',
+  'POST /api/projects/:id/cloud',
+  'POST /api/projects/:id/config',
   'POST /api/sessions/:id/gates/:gateId/decision',
   'PUT /api/projects/:id/members/:userId',
   'DELETE /api/projects/:id/members/:userId',
@@ -191,19 +193,30 @@ export class P1Http {
     if (!this.options.start) throw new ProjectAccessError('not_found');
     if (!body.projectId || body.requestId.length > 180) throw new ProjectAccessError('validation');
     const { caller, session } = this.identity(req);
-    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
-    return this.options.start.start(caller, { ...body, projectId: body.projectId }, requestKey(req));
+    return this.options.start.start(caller, { ...body, projectId: body.projectId }, requestKey(req), () => {
+      if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    });
   }
 
-  decideGate(req: FastifyRequest, taskId: string, gateId: string, body: GateDecisionBody) {
+  async decideGate(req: FastifyRequest, taskId: string, gateId: string, body: GateDecisionBody) {
     if (!this.options.gates) throw new ProjectAccessError('not_found');
     const { caller, session } = this.identity(req);
     if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
-    return this.options.gates.decide(caller, taskId, gateId, body, requestKey(req));
+    const receipt = this.options.gates.decide(caller, taskId, gateId, body, requestKey(req));
+    await this.options.gates.drain(gateId);
+    return receipt;
   }
 
   sessionView(req: FastifyRequest, ref: string, value: ReturnType<ControlPlane['getSession']>) {
-    const taskId = this.authorizeTask(this.identity(req).caller, ref);
+    const { caller } = this.identity(req);
+    const taskId = this.authorizeTask(caller, ref);
+    const task = this.options.access.task(taskId);
+    const canDecideDelivery = !this.options.preview && this.options.access.allows(caller, 'decide_delivery', {
+      projectId: task.project_id, kind: 'task', taskId,
+    });
+    const approvableGateIds = this.options.gates ? value.session.gates.filter(g => g.state === 'pending' &&
+      this.options.access.allows(caller, 'approve_gate', { projectId: task.project_id, kind: 'gate', taskId, resourceId: g.id }))
+      .map(g => g.id) : [];
     const growth = this.options.growth?.growth;
     const verification = this.options.preview?.workbench.verificationForTask(taskId);
     const deliveries = verification ? value.deliveries.map((delivery) => {
@@ -211,7 +224,7 @@ export class P1Http {
       return version?.kind === delivery.kind && version.reportHash === delivery.reportHash
         ? { ...delivery, previewVerification: version.verification } : delivery;
     }) : value.deliveries;
-    return { ...value, deliveries, p1Features: this.features(), deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    return { ...value, deliveries, p1Features: { ...this.features(), canDecideDelivery, approvableGateIds }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
@@ -234,13 +247,15 @@ export class P1Http {
     if (!after) throw new AuthError('auth_required');
     if (JSON.stringify(before) !== JSON.stringify(after)) throw new ProjectAccessError('forbidden');
     const preview = this.options.preview;
+    const { caller } = this.identity(req);
     return preview ? { ...value, preview: {
       preparedAt: preview.preparedAt,
       sourceModifiedAt: preview.sourceModifiedAt,
       recentResults: preview.workbench.recentResults(after),
-    } } : { ...value, projectRegistration: {
-      allowed: canRegisterProject(cp.store.database, this.identity(req).caller, this.options.platformAdmins ?? []),
-      issuer: this.identity(req).caller.issuer,
+    } } : { ...value, dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
+      this.options.access.allows(caller, 'dispatch', { projectId, kind: 'project' })) : [], projectRegistration: {
+      allowed: canRegisterProject(cp.store.database, caller, this.options.platformAdmins ?? []),
+      issuer: caller.issuer,
     } };
   }
 
@@ -248,6 +263,12 @@ export class P1Http {
     const { caller, session } = this.identity(req);
     if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
     return registerOwnedProject(cp, caller, this.options.platformAdmins ?? [], req.body, requestKey(req));
+  }
+
+  projectOwner(req: FastifyRequest, projectId: string): CallerContext {
+    const { caller } = this.identity(req);
+    this.options.access.require(caller, 'manage_project', { projectId, kind: 'project' });
+    return caller;
   }
 
   streamScope(req: FastifyRequest): readonly string[] | undefined {

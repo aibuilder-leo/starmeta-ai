@@ -10,6 +10,63 @@ const unauthenticated = { status: 401, json: { error: { code: 'auth_required', m
 
 const streamEnded = (route: Route) => route.fulfill({ status: 204 });
 
+test('an OIDC member dispatches only in an allowed project and a retry keeps the original request', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  await context.addCookies([{ name: 'rd_test_session', value: 'dispatcher', url: baseURL, httpOnly: true }]);
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/sessions/*/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: {
+    userId: 'dispatcher', displayName: '派活成员', csrfToken: 'synthetic-dispatch-csrf',
+  } }));
+  const projects = [{ id: 'prj_read', name: '只读项目' }, { id: 'prj_demo', name: '可派项目' }];
+  let dispatchableProjectIds: string[] = [];
+  await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+    projects, dispatchableProjectIds, inbox: [], active: [], recent: [], employees: [], employeesFailed: false,
+  } }));
+  const writes: Array<{ requestId: string; projectId: string; goal: string }> = [];
+  await page.route('**/rd-api/api/sessions', async (route) => {
+    const headers = await route.request().allHeaders();
+    expect(headers.cookie).toContain('rd_test_session=dispatcher');
+    expect(headers.authorization).toBeUndefined();
+    expect(headers['x-csrf-token']).toBe('synthetic-dispatch-csrf');
+    const body = route.request().postDataJSON();
+    expect(headers['idempotency-key']).toBe(body.requestId);
+    writes.push(body);
+    if (writes.length === 1) return route.abort('failed');
+    return route.fulfill({ status: 202, json: { task: { id: 'tsk_1', publicNumber: 'W-214' } } });
+  });
+  let approvableGateIds: string[] = [];
+  await page.route('**/rd-api/api/sessions/W-214', (route) => route.fulfill({ json: sessionView({
+    p1Features: { deliveryComments: false, falsePass: false, observations: false, approvableGateIds },
+  }) }));
+
+  await page.goto('/#/v3');
+  const form = page.getByTestId('ask-box');
+  await expect(form).toContainText('当前没有可派活的项目');
+  await expect(form.getByRole('textbox')).toBeDisabled();
+  dispatchableProjectIds = ['prj_demo'];
+  await page.reload();
+  await expect(form.getByRole('combobox')).toHaveValue('prj_demo');
+  await expect(form.getByRole('option', { name: '只读项目' })).toHaveCount(0);
+  await form.getByRole('textbox').fill('为服务补上健康检查');
+  await form.getByRole('button', { name: '发送' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  await form.getByRole('button', { name: '发送' }).click();
+  await expect(page).toHaveURL(/#\/v3\/w\/W-214$/);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[0]).toMatchObject({ projectId: 'prj_demo', goal: '为服务补上健康检查' });
+  const gate = page.getByTestId('dock');
+  await expect(gate).toContainText('等待同项目审批人处理');
+  await expect(gate.getByRole('button', { name: '批准', exact: true })).toHaveCount(0);
+  await expect(gate.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0);
+  approvableGateIds = ['gate_1'];
+  await page.reload();
+  await expect(gate.getByRole('button', { name: '批准', exact: true })).toBeEnabled();
+  await expect(gate.getByRole('button', { name: '拒绝', exact: true })).toBeEnabled();
+});
+
 test('a 401 preserves the full delivery link and signing in requires an explicit click', async ({ page, baseURL }) => {
   if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
   const target = new URL(deepLink, baseURL).href;

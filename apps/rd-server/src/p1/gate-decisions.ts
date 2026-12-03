@@ -25,6 +25,7 @@ export type P1GateTransition = (db: Db, input: Readonly<P1GateTransitionInput>) 
 
 export interface P1GateDecisionsOptions {
   apply: P1GateTransition;
+  resume?: (gateId?: string) => Promise<void>;
   now?: () => string;
 }
 
@@ -105,10 +106,14 @@ export class P1GateDecisions {
   private readonly apply: P1GateTransition;
   private readonly now: () => string;
 
-  constructor(private readonly db: Db, private readonly access: SqliteProjectAccess, options: P1GateDecisionsOptions) {
+  constructor(private readonly db: Db, private readonly access: SqliteProjectAccess, private readonly options: P1GateDecisionsOptions) {
     if (typeof options.apply !== 'function') throw new Error('p1_gate_transition_required');
     this.apply = options.apply;
     this.now = options.now ?? (() => new Date().toISOString());
+  }
+
+  async drain(gateId?: string): Promise<void> {
+    await this.options.resume?.(gateId);
   }
 
   decide(caller: CallerContext, taskRef: string, gateId: string, input: GateDecisionBody, key: string | undefined): P1GateDecisionReceipt {

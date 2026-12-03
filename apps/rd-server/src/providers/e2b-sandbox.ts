@@ -35,7 +35,7 @@ export interface E2bSandboxOptions {
   apiUrl: string;
   apiKey: string;
   templateId: string;
-  /** E2B / CubeSandbox 实例内 envd 守护进程地址模板（例如 `https://49983-{sandboxId}.e2b.app`）；未配置时保持失败关闭。 */
+  /** HTTPS gateway implementing the StarMate JSON /commands contract for one sandbox. */
   envdUrlTemplate?: string;
   /** 沙箱存活时长上限（E2B 默认 900 秒、上限 86400 秒）。 */
   timeoutSeconds?: number;
@@ -51,11 +51,12 @@ export class E2bSandboxError extends Error {
   }
 }
 
-interface E2bSandboxState {
-  sandboxId: string;
-  createdAt: string;
-  running: boolean;
-  hasInternet: boolean;
+function validateEndpoint(value: string): void {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new E2bSandboxError('e2b_rejected', '沙箱服务地址无效'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new E2bSandboxError('e2b_rejected', '沙箱服务需要不含凭据的 HTTPS 地址');
+  }
 }
 
 export class E2bCompatibleSandboxProvider implements SandboxProvider {
@@ -63,11 +64,16 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutSeconds: number;
   private readonly requestTimeoutMs: number;
-  private readonly sandboxes = new Map<string, E2bSandboxState>();
+  private readonly instanceTokens = new Map<string, string>();
   private admission: { available: boolean; reason?: string } = { available: false, reason: 'admission_probe_not_run' };
 
   constructor(private readonly options: E2bSandboxOptions) {
     if (!options.apiUrl || !options.apiKey || !options.templateId) throw new E2bSandboxError('e2b_unavailable', '沙箱连接尚未配置');
+    validateEndpoint(options.apiUrl);
+    if (options.envdUrlTemplate) {
+      if (!options.envdUrlTemplate.includes('{sandboxId}')) throw new E2bSandboxError('e2b_rejected', '沙箱命令网关地址缺少实例占位符');
+      validateEndpoint(options.envdUrlTemplate.replaceAll('{sandboxId}', 'sandbox'));
+    }
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutSeconds = Math.min(86_400, Math.max(900, options.timeoutSeconds ?? 3_600));
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
@@ -77,7 +83,8 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
     this.admission = result;
   }
 
-  health(): SandboxHealth {
+  health(purpose?: SandboxAcquireRequest['purpose']): SandboxHealth {
+    if (purpose === 'verify') return { available: false, reason: 'independent_verifier_unavailable' };
     return this.admission.available ? { available: true } : { available: false, reason: this.admission.reason ?? 'admission_probe_failed' };
   }
 
@@ -102,6 +109,7 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
 
   async acquire(req: SandboxAcquireRequest): Promise<SandboxHandle> {
     if (!this.health().available) throw new E2bSandboxError('e2b_unavailable', '沙箱提供方不可用，未创建沙箱');
+    if (req.purpose === 'verify') throw new E2bSandboxError('e2b_not_supported', '该网关无法提供独立候选校验，请使用已准入的 Pod 验证沙箱');
     // K-3：没有按主机白名单；白名单非空时拒绝，绝不把“按主机放行”降级成“全通”。
     if (req.egress.length > 0) {
       throw new E2bSandboxError('e2b_not_supported', '该后端不支持出网白名单，需断网运行或改用 Pod 后端');
@@ -110,13 +118,16 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
       templateID: this.options.templateId,
       metadata: { taskId: req.taskId, employeeId: req.employeeId, purpose: req.purpose, epoch: String(req.epoch) },
       timeout: this.timeoutSeconds,
+      secure: true,
       allowInternetAccess: false,
     } });
     if (!created.ok) throw new E2bSandboxError('e2b_rejected', '沙箱创建被拒绝');
-    const json = await created.json() as { sandboxID?: unknown; sandboxId?: unknown };
+    const json = await created.json() as { sandboxID?: unknown; sandboxId?: unknown; envdAccessToken?: unknown };
     const sandboxId = typeof json.sandboxID === 'string' ? json.sandboxID : typeof json.sandboxId === 'string' ? json.sandboxId : '';
-    if (!sandboxId) throw new E2bSandboxError('e2b_rejected', '沙箱创建未返回标识');
-    this.sandboxes.set(sandboxId, { sandboxId, createdAt: new Date().toISOString(), running: true, hasInternet: false });
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sandboxId)) throw new E2bSandboxError('e2b_unknown_outcome', '沙箱创建未返回可识别的实例');
+    if (typeof json.envdAccessToken === 'string' && /^[\x21-\x7e]+$/.test(json.envdAccessToken) && json.envdAccessToken !== this.options.apiKey) {
+      this.instanceTokens.set(sandboxId, json.envdAccessToken);
+    }
     return { sandboxId, remoteRef: sandboxId };
   }
 
@@ -140,11 +151,13 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
 
   private async runEnvdShell(sandboxId: string, command: string, timeoutMs: number, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     const url = this.envdUrl(sandboxId, '/commands');
+    const instanceToken = this.instanceTokens.get(sandboxId);
+    if (!instanceToken) throw new E2bSandboxError('e2b_unavailable', '缺少当前沙箱的实例授权');
     let res: Response;
     try {
       res = await this.fetchImpl(url, {
         method: 'POST',
-        headers: { 'x-api-key': this.options.apiKey, 'content-type': 'application/json' },
+        headers: { 'X-Access-Token': instanceToken, 'content-type': 'application/json' },
         body: JSON.stringify({ cmd: '/bin/sh', args: ['-c', command], timeoutMs }),
         redirect: 'error',
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs + 5_000)]) : AbortSignal.timeout(timeoutMs + 5_000),
@@ -279,21 +292,16 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
   }
 
   async exec(sandboxId: string, req: SandboxExecRequest, onOutput: (chunk: SandboxExecChunk) => void): Promise<SandboxExecResult> {
+    if (req.readOnly) throw new E2bSandboxError('e2b_not_supported', '该网关无法强制只读挂载检出目录');
     this.envdUrl(sandboxId, '/commands');
     const started = Date.now();
     const command = req.argv ? req.argv.map(shellQuote).join(' ') : req.shell ?? '';
     if (!command.trim()) throw new E2bSandboxError('e2b_rejected', '命令不能为空');
     const cwd = this.checkedPath(req.cwd);
-    const wrapped = req.readOnly
-      ? `rm -rf /tmp/ro && cp -a /workspace /tmp/ro && chmod -R a-w /tmp/ro && ( cd /tmp/ro && ${guardPath(cwd)}cd ${shellQuote('./' + cwd)} && ${command} )`
-      : `cd /workspace && ${guardPath(cwd)}cd ${shellQuote('./' + cwd)} && ${command}`;
+    const wrapped = `cd /workspace && ${guardPath(cwd)}cd ${shellQuote('./' + cwd)} && ${command}`;
     const result = await this.runEnvdShell(sandboxId, wrapped, req.timeoutMs, req.signal);
     if (result.stdout) onOutput({ stream: 'stdout', text: result.stdout });
     if (result.stderr) onOutput({ stream: 'stderr', text: result.stderr });
-    if (req.readOnly) {
-      const verify = await this.runEnvdShell(sandboxId, 'cd /workspace && git status --porcelain', 30_000);
-      if (verify.exitCode !== 0 || verify.stdout.trim() !== '') throw new E2bSandboxError('e2b_rejected', '只读命令改动了检出目录');
-    }
     const durationMs = Date.now() - started;
     if (result.exitCode === 124) return { exitCode: 124, status: 'timeout', durationMs };
     if (req.signal?.aborted) return { exitCode: result.exitCode, status: 'cancelled', durationMs };
@@ -314,10 +322,11 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
   }
 
   async release(sandboxId: string): Promise<{ confirmed: boolean }> {
+    this.instanceTokens.delete(sandboxId);
     // 删除后以 `get` 回读：只有明确 404 才算回收确认（技术方案 5.1a）。
     await this.request(`/sandboxes/${encodeURIComponent(sandboxId)}`, { method: 'DELETE' }).catch(() => undefined);
     const readback = await this.request(`/sandboxes/${encodeURIComponent(sandboxId)}`).catch(() => undefined);
-    if (readback?.status === 404) { this.sandboxes.delete(sandboxId); return { confirmed: true }; }
+    if (readback?.status === 404) return { confirmed: true };
     return { confirmed: false };
   }
 
@@ -333,13 +342,14 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
   }
 }
 
-/** 从服务端环境变量装配 E2B 兼容后端；缺任何一项返回 `undefined`（不回退）。 */
+/** 未选择 E2B 时交由启动器选择其它后端；部分配置属于部署错误。 */
 export function e2bSandboxFromEnv(env: NodeJS.ProcessEnv = process.env, deps: { fetchImpl?: typeof fetch } = {}): E2bCompatibleSandboxProvider | undefined {
   const apiUrl = env.STARMATE_E2B_API_URL?.trim();
   const apiKey = env.STARMATE_E2B_API_KEY?.trim();
   const templateId = env.STARMATE_E2B_TEMPLATE_ID?.trim();
-  if (!apiUrl || !apiKey || !templateId) return undefined;
   const envdUrlTemplate = env.STARMATE_E2B_ENVD_URL_TEMPLATE?.trim();
+  if (!apiUrl && !apiKey && !templateId && !envdUrlTemplate) return undefined;
+  if (!apiUrl || !apiKey || !templateId) throw new E2bSandboxError('e2b_unavailable', 'E2B 管理地址、服务令牌和模板必须同时配置');
   const provider = new E2bCompatibleSandboxProvider({
     apiUrl, apiKey, templateId,
     ...(envdUrlTemplate ? { envdUrlTemplate } : {}),

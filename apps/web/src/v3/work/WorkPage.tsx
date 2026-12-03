@@ -60,9 +60,13 @@ export function WorkPage({ id, requestedDeliveryVersion, onChanged, notify }: Wo
   }, [session, tabInitialized]);
 
   const task = session?.task;
-  const pendingGate = session?.session.gates.find((gate) => gate.state === 'pending');
+  const pendingGates = session?.session.gates.filter((gate) => gate.state === 'pending') ?? [];
+  const pendingGate = pendingGates.find((gate) => session?.p1Features?.approvableGateIds?.includes(gate.id)) ?? pendingGates[0];
   // 只有工作项本身在待审时才显示待审停靠区；评审自动完成后交付记录可能仍是 submitted。
-  const reviewDelivery = session?.task.state === 'review' ? session.deliveries.find((delivery) => delivery.status === 'submitted') : undefined;
+  const reviewDelivery = session?.task.state === 'review' && session.p1Features?.canDecideDelivery !== false
+    ? session.deliveries.find((delivery) => delivery.status === 'submitted'
+      && (!session.task.deliveryVersion || delivery.version === session.task.deliveryVersion)
+      && (requestedDeliveryVersion === undefined || delivery.version === requestedDeliveryVersion)) : undefined;
   const hasDock = Boolean(pendingGate || task?.waitReason === 'question' || reviewDelivery || session?.failure || task?.failure || task?.state === 'review');
   // 评审绑定 MR 头提交，不能与其他类型互相改正（服务端同样拒绝）；只在开发与分析之间改正。
   const canCorrectKind = Boolean(session && !session.plan && task && task.workKind !== 'review' && ['understanding', 'queued', 'waiting'].includes(task.state));
@@ -435,17 +439,18 @@ function Dock({ session, gate, reviewDelivery, commentIds, refresh, notify }: {
   };
 
   if (gate) {
+    const canApprove = !session.p1Features || session.p1Features.approvableGateIds?.includes(gate.id);
     return (
       <div className="v3-dock" role="region" aria-label="待处理" data-testid="dock">
-        <strong>需要你确认：{gateRuleLabel[gate.ruleId] ?? gate.ruleId}</strong>
+        <strong>{canApprove ? '需要你确认' : '等待同项目审批人处理'}：{gateRuleLabel[gate.ruleId] ?? gate.ruleId}</strong>
         <DefinitionList items={[
           { label: '做什么', value: gate.summary.what },
           { label: '为什么', value: gate.summary.why },
           { label: '范围', value: gate.summary.scope.join('、') || '—' },
           { label: '未批准', value: gate.summary.consequence },
         ]} />
-        <DecisionActions key={gate.id} accept={() => decideGate('approve')} rejectDecision={(note) => decideGate('reject', note)}
-          labels={{ accept: '批准', reject: '拒绝', reason: '拒绝理由', confirm: '确认拒绝' }} />
+        {canApprove && <DecisionActions key={gate.id} accept={() => decideGate('approve')} rejectDecision={(note) => decideGate('reject', note)}
+          labels={{ accept: '批准', reject: '拒绝', reason: '拒绝理由', confirm: '确认拒绝' }} />}
         <p className="v3-tiny">未批准前不会执行这次操作。</p>
       </div>
     );
@@ -487,7 +492,7 @@ function Dock({ session, gate, reviewDelivery, commentIds, refresh, notify }: {
             <Button kind="ghost" onClick={async () => { try { await api.forgetMemory(mem.id, mem.version); notify('仅用于本次工作项'); refresh(); } catch (e) { notify(e instanceof Error ? e.message : '操作失败'); } }}>只用于这次</Button>
           </div>
         ))}
-        <DecisionActions key={task.id} accept={() => decideDelivery('accept')} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
+        <DecisionActions key={reviewDelivery.version} accept={() => decideDelivery('accept')} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
           recurrenceOptions={session.p1Features?.growth ? session.session.memories : undefined}
           labels={{ accept: '通过', reject: '退回返工', reason: '返工理由', confirm: '确认退回' }} />
         <p className="v3-tiny">返工在原工作项里继续，产生新版本。{Boolean(commentIds?.length) && ' 将一并提交 ' + commentIds!.length + ' 条行评。'}</p>
@@ -775,11 +780,14 @@ function Results({ session, requestedDeliveryVersion, reviewVersion, commentSele
             { label: '提交时间', value: <Time value={delivery.submittedAt} /> },
           ]} />
           {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
+          {session.p1Features && !session.p1Features.deliveryComments && delivery.codingArtifacts &&
+            <FrozenDeliveryEvidence evidence={delivery.codingArtifacts} />}
           {session.p1Features?.falsePass && <FalsePassPanel taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />}
           {session.p1Features?.deliveryComments && <FrozenDeliveryReview taskId={session.task.id} version={delivery.version} evidence={delivery.codingArtifacts} refreshKey={session.task.version}
             selected={commentSelection[delivery.version]} onSelection={reviewVersion === delivery.version ? (ids) => onSelection(delivery.version, ids) : undefined} />}
           {session.deliveryDecisions?.filter((decision) => decision.deliveryVersion === delivery.version).map((decision) => (
             <p key={decision.id} className="v3-tiny">{decision.decidedBy} · <Time value={decision.decidedAt} />
+              {decision.comment && decision.comment !== delivery.reworkComment && ' · ' + decision.comment}
               {decision.reworkState && reworkLabels[decision.reworkState] && ' · ' + reworkLabels[decision.reworkState]}
               {decision.needsReconciliation && decision.reworkState !== 'unknown' ? ' · 正在核对回执' : ''}
             </p>

@@ -105,7 +105,7 @@ export interface SandboxCandidate {
 
 export interface SandboxProvider {
   readonly id: SandboxProviderId;
-  health(): SandboxHealth;
+  health(purpose?: SandboxPurpose): SandboxHealth;
   describe(): SandboxDescription;
   acquire(req: SandboxAcquireRequest): Promise<SandboxHandle>;
   importBundle(sandboxId: string, bundlePath: string, digest: string, checkout: string): Promise<void>;

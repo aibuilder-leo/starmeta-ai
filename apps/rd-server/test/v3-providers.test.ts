@@ -12,6 +12,7 @@ import {
   AgentkitBrowserProvider, AgentkitWorkstationProvider, type AgentkitDeploymentClient, type ComputerBrokerClient,
 } from '../src/providers/agentkit-workstation';
 import { E2bCompatibleSandboxProvider, e2bSandboxFromEnv } from '../src/providers/e2b-sandbox';
+import { inspectKsadkConfiguration } from '../scripts/ksadk-preflight';
 
 /**
  * V13 提供方回归：全部用注入的 fetch / exec / 客户端，**不连接真实集群、AgentKit 或 E2B**。
@@ -406,6 +407,31 @@ describe('V13b AgentKit 工位与浏览器（合成客户端）', () => {
 });
 
 describe('V13c E2B 兼容沙箱（合成 HTTP）', () => {
+  it('checks KSADK configuration offline and reports only flags', () => {
+    const env = { E2B_API_URL: 'https://manager.example.invalid', E2B_DOMAIN: 'instances.example.invalid',
+      E2B_API_KEY: 'fixture-management-only', KSADK_SANDBOX_TEMPLATE_ID: 'fixture-template',
+      KSADK_SANDBOX_ALLOW_INTERNET_ACCESS: 'false' };
+    const checked = inspectKsadkConfiguration(env);
+    expect(checked).toMatchObject({ configurationComplete: true, deliveryVerification: 'requires_admitted_pod' });
+    for (const value of [env.E2B_API_KEY, env.E2B_DOMAIN, env.E2B_API_URL]) expect(JSON.stringify(checked)).not.toContain(value);
+    expect(inspectKsadkConfiguration({ ...env, KSADK_SANDBOX_ALLOW_INTERNET_ACCESS: undefined }).configurationComplete).toBe(false);
+    expect(inspectKsadkConfiguration({ ...env, KSADK_SANDBOX_BACKEND: 'local_process' }).configurationComplete).toBe(false);
+    expect(inspectKsadkConfiguration({ ...env, E2B_DOMAIN: undefined, KSADK_SANDBOX_BACKEND: '  E2B ' }).configurationComplete).toBe(true);
+    expect(inspectKsadkConfiguration({ ...env, E2B_DOMAIN: 'https://wrong.invalid' }).configurationComplete).toBe(false);
+    expect(inspectKsadkConfiguration({ ...env, E2B_API_URL: 'https://user@manager.example.invalid' }).configurationComplete).toBe(false);
+    expect(() => e2bSandboxFromEnv({ STARMATE_E2B_API_URL: env.E2B_API_URL })).toThrow();
+  });
+
+  it.each([undefined, 'manager-only'])('refuses instance requests when secure creation has no separate token', async (envdAccessToken) => {
+    let requests = 0;
+    const sandbox = new E2bCompatibleSandboxProvider({ apiUrl: 'https://manager.invalid', apiKey: 'manager-only', templateId: 'tmpl',
+      envdUrlTemplate: 'https://{sandboxId}.commands.invalid',
+      fetchImpl: (async () => { requests++; return Response.json({ sandboxID: 'sbx', envdAccessToken }); }) as typeof fetch });
+    sandbox.setAdmission({ available: true });
+    const handle = await sandbox.acquire({ taskId: 'task', employeeId: 'employee', epoch: 1, purpose: 'work', egress: [], limits });
+    await expect(sandbox.readFile(handle.sandboxId, 'file.txt')).rejects.toMatchObject({ code: 'e2b_unavailable' });
+    expect(requests).toBe(1);
+  });
   it('出网白名单非空时拒绝（不把按主机放行降级为全通）', async () => {
     const sandbox = new E2bCompatibleSandboxProvider({ apiUrl: 'https://e2b.example.com', apiKey: 'key', templateId: 'tmpl_1',
       fetchImpl: (async () => new Response('{}', { status: 201 })) as unknown as typeof fetch });
@@ -440,15 +466,22 @@ describe('V13c E2B 兼容沙箱（合成 HTTP）', () => {
       .rejects.toMatchObject({ code: 'e2b_not_supported' });
   });
 
-  it('配置 envd 地址模板后可执行文件读写与只读/读写命令，且路径穿越被拒绝', async () => {
+  it('命令网关只接收所属实例的令牌，可读写文件；拒绝只读执行及独立验证', async () => {
     const commands: string[] = [];
     const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
       const url = typeof input === 'string' ? input : String(input);
+      const headers = new Headers(init.headers);
+      if (url.endsWith('/sandboxes') && init.method === 'POST') {
+        expect(headers.get('x-api-key')).toBe('key');
+        expect(JSON.parse(String(init.body))).toMatchObject({ secure: true, allowInternetAccess: false });
+        return Response.json({ sandboxID: 'sbx_1', envdAccessToken: 'instance-only' });
+      }
       if (url.endsWith('/commands')) {
+        expect(headers.has('x-api-key')).toBe(false);
+        expect(headers.get('x-access-token')).toBe('instance-only');
         const payload = JSON.parse(String(init.body)) as { args: string[] };
         const script = payload.args[1] ?? '';
         commands.push(script);
-        if (script.includes('git status --porcelain')) return new Response(JSON.stringify({ exitCode: 0, stdout: '', stderr: '' }), { status: 200 });
         if (script.includes('head -c')) return new Response(JSON.stringify({ exitCode: 0, stdout: Buffer.from('hello e2b\n').toString('base64'), stderr: '' }), { status: 200 });
         return new Response(JSON.stringify({ exitCode: 0, stdout: 'ok\n', stderr: '' }), { status: 200 });
       }
@@ -459,14 +492,24 @@ describe('V13c E2B 兼容沙箱（合成 HTTP）', () => {
       envdUrlTemplate: 'https://49983-{sandboxId}.e2b.example.com', fetchImpl,
     });
     sandbox.setAdmission({ available: true });
+    const req = { taskId: 'tsk_1', employeeId: 'emp_1', purpose: 'work' as const, epoch: 1, egress: [], limits };
+    expect(sandbox.health('verify')).toEqual({ available: false, reason: 'independent_verifier_unavailable' });
+    await expect(sandbox.acquire({ ...req, purpose: 'verify' })).rejects.toMatchObject({ code: 'e2b_not_supported' });
+    await sandbox.acquire(req);
+    await expect(sandbox.readFile('sbx_2', 'file.txt')).rejects.toMatchObject({ code: 'e2b_unavailable' });
     await sandbox.writeFile('sbx_1', 'src/hello.txt', 'hello e2b\n');
     expect(await sandbox.readFile('sbx_1', 'src/hello.txt')).toEqual({ text: 'hello e2b\n', truncated: false });
     const chunks: string[] = [];
-    const execRes = await sandbox.exec('sbx_1', { shell: 'echo ok', cwd: '.', timeoutMs: 3000, readOnly: true }, (c) => chunks.push(c.text));
+    const before = commands.length;
+    await expect(sandbox.exec('sbx_1', { shell: 'ls', cwd: '.', timeoutMs: 3000, readOnly: true }, () => {}))
+      .rejects.toMatchObject({ code: 'e2b_not_supported' });
+    expect(commands).toHaveLength(before);
+    const execRes = await sandbox.exec('sbx_1', { shell: 'echo ok', cwd: '.', timeoutMs: 3000, readOnly: false }, (c) => chunks.push(c.text));
     expect(execRes.status).toBe('exited');
     expect(chunks.join('')).toContain('ok');
-    expect(commands.some((c) => c.includes('/tmp/ro'))).toBe(true);
     await expect(sandbox.readFile('sbx_1', '../secret')).rejects.toMatchObject({ code: 'e2b_rejected' });
+    await sandbox.release('sbx_1');
+    await expect(sandbox.readFile('sbx_1', 'file.txt')).rejects.toMatchObject({ code: 'e2b_unavailable' });
   });
 
   it('Pod WebSocket v5 通道正确解码 stdout/stderr 与退出码状态帧', async () => {

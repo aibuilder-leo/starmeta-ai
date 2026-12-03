@@ -29,6 +29,22 @@ pnpm dev
 
 迁移已有项目时，可通过服务端的 `STARMATE_P1_PROJECT_OWNERS` 指定首任负责人。填写 JSON 数组，每项含 `projectId`、与当前 OIDC 配置一致的 `issuer` 和负责人的 `sub`。服务启动时为尚无负责人的项目登记一次；负责人后续移交由项目成员管理接口维护。
 
+在 `/#/v3` 中，管理员接入测试仓库后，项目负责人可以确认云端检出、配置必需测试、为项目添加研发员工并指定审批人。项目成员派发开发任务，遇到高风险操作时，由同项目的另一位负责人或审批人决定。审阅人可以退回第一版，在同一工作项核对第二版的提交、验证结果与原意见，再验收。
+
+真实 GitHub 交付要求受管检出的 `origin`、项目登记的远端仓库标识与发布器配置指向同一仓库。部署时使用 DSH 模型运行时和已准入的远端沙箱，并在项目中登记实际能验证改动的测试命令。可用 `pnpm exec vitest run apps/rd-server/test/p1-two-person-delivery.test.ts` 复验双人流程。此测试使用独立会话、本地 Git、模拟沙箱和模拟 PR。
+
+## KSADK 与交付沙箱
+
+使用 KSADK 的部署可先运行星伴的离线配置检查。它检查指定的管理 API、模板、管理凭据和断网设置，填写实例域名时也会校验格式。退出码 0 表示配置通过检查，2 表示配置缺失或无效。该命令不创建虚拟机，只输出检查结果。
+
+```sh
+pnpm exec tsx apps/rd-server/scripts/ksadk-preflight.ts
+```
+
+KSADK 的 E2B 后端使用官方 SDK。星伴试点要求明确填写 `E2B_API_URL`、`E2B_API_KEY`、`KSADK_SANDBOX_TEMPLATE_ID` 并设置 `KSADK_SANDBOX_ALLOW_INTERNET_ACCESS=false`。常规 SDK 工厂可以省略 `E2B_DOMAIN`。KSADK 专用工作进程使用 `ExplicitE2BConnection` 时须明确指定实例域名。星伴的 `STARMATE_E2B_ENVD_URL_TEMPLATE` 用于已部署的 JSON `/commands` 兼容网关，操作工作沙箱时使用管理端为该实例返回的 `envdAccessToken`。KSADK 原生实例的命令协议需要 SDK 客户端。
+
+双人交付使用已准入的 Pod 提供方。它为工作与验证分配独立沙箱，在只读挂载上执行受限操作，并在回收时向集群确认。E2B 兼容网关目前拒绝只读执行与独立候选验证。预发提供方探针使用 `pnpm exec tsx apps/rd-server/scripts/provider-probe/index.ts --provider=pod --real`，需要试点授权和专用集群身份。
+
 ## 开源门禁
 
 提交前，从包含完整 Git 历史的工作区运行检查。将校验过的 Gitleaks 8.30.1 放入 PATH，或通过 `STARMETA_GITLEAKS` 指定程序路径。 [Gitleaks 发布包](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)

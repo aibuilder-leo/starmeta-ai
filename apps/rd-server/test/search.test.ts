@@ -55,7 +55,8 @@ it.each([false, true])('filters scope, case and limits for literal searches (san
 it('E2B sends ordinary metacharacters as data and preserves requested search semantics', async () => {
   const scripts: string[] = [];
   const provider = new E2bCompatibleSandboxProvider({ apiUrl: 'https://api.invalid', apiKey: 'synthetic', templateId: 'tmpl',
-    envdUrlTemplate: 'https://{sandboxId}.invalid', fetchImpl: (async (_input, init) => {
+    envdUrlTemplate: 'https://{sandboxId}.invalid', fetchImpl: (async (input, init) => {
+      if (String(input).endsWith('/sandboxes')) return Response.json({ sandboxID: 'fake', envdAccessToken: 'instance-only' });
       const { cmd, args } = JSON.parse(String(init?.body)) as { cmd: string; args: string[] };
       expect(cmd).toBe('/bin/sh');
       expect(args[0]).toBe('-c');
@@ -65,6 +66,9 @@ it('E2B sends ordinary metacharacters as data and preserves requested search sem
       return Response.json({ exitCode: 0, stdout: './src/main.ts\0' + '2:value literal\r\n' });
     }) as typeof fetch,
   });
+  provider.setAdmission({ available: true });
+  await provider.acquire({ taskId: 'search', employeeId: 'employee', purpose: 'work', epoch: 1, egress: [],
+    limits: SANDBOX_LIMITS });
   const data = "cost: '$value [a-z]";
   expect(await provider.search('fake', data, ['.'], { regex: true, ignoreCase: true, glob: 'src/**/*.ts', maxResults: 9 }))
     .toEqual([{ path: 'src/main.ts', line: 2, text: 'value literal\r' }]);

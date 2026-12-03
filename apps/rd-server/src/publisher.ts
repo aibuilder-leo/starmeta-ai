@@ -24,9 +24,20 @@ export interface PublishRequest {
 export interface PublishResult { simulated: boolean; pushed: boolean; iid: number | null; url: string | null; sha: string }
 export interface Publisher {
   readonly mode: 'fake' | 'gitlab' | 'github';
+  /** Matches the project registration and checkout to the actual transport selected at startup. */
+  matchesRepository?(externalRef: string, checkoutOrigin: string): boolean;
   publish(req: PublishRequest): Promise<PublishResult>;
   /** Read-only remote observation used by R2 publish reconciliation; never mutates the remote. */
   inspect(req: PublishRequest): Promise<PublishObservation>;
+}
+
+function repositoryUrl(raw: string): URL | undefined {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || /%|\\/.test(url.pathname)) return;
+    url.pathname = url.pathname.replace(/\/$/, '').replace(/\.git$/, '');
+    return url;
+  } catch { return undefined; }
 }
 
 function assertRequest(req: PublishRequest) {
@@ -172,6 +183,13 @@ export class GitlabPublisher implements Publisher {
   private readonly fetchImpl: typeof fetch;
   private readonly pushImpl: (req: PublishRequest) => Promise<void>;
   private readonly projectUrl: string;
+
+  matchesRepository(externalRef: string, checkoutOrigin: string): boolean {
+    const push = repositoryUrl(this.options.httpRemote);
+    const api = repositoryUrl(this.options.baseUrl);
+    return externalRef === this.options.projectId && !!push && push.origin === api?.origin &&
+      push.href === repositoryUrl(checkoutOrigin)?.href;
+  }
 
   constructor(private readonly options: GitlabPublisherOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -386,6 +404,14 @@ export class GithubPublisher implements Publisher {
   private readonly pushImpl: (req: PublishRequest) => Promise<void>;
   private readonly repoUrl: string;
   private readonly owner: string;
+
+  matchesRepository(externalRef: string, checkoutOrigin: string): boolean {
+    const push = repositoryUrl(this.options.httpRemote);
+    const api = repositoryUrl(this.options.baseUrl ?? 'https://api.github.com');
+    const targetOrigin = api?.origin === 'https://api.github.com' ? 'https://github.com' : api?.origin;
+    return externalRef === this.options.repo && !!push && push.origin === targetOrigin &&
+      push.pathname === '/' + externalRef && push.href === repositoryUrl(checkoutOrigin)?.href;
+  }
 
   constructor(private readonly options: GithubPublisherOptions) {
     const parts = options.repo.trim().split('/').filter(Boolean);
