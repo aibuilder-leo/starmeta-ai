@@ -64,6 +64,24 @@ test('blocks internal files and endpoints without logging them', (t) => {
   assert.ok(!result.output.includes('private-runbook'));
 });
 
+test('allows public Helm templates while blocking deployment overrides and Secret manifests', (t) => {
+  const repo = fixture(t);
+  const chart = 'deploy/helm/starmate-preprod';
+  repo.write(chart + '/Chart.yaml', 'apiVersion: v2\nname: example\nversion: 0.1.0\n');
+  repo.write(chart + '/values.yaml', 'redis:\n  enabled: false\n');
+  repo.write(chart + '/templates/preview-service.yaml', 'apiVersion: v1\nkind: Service\n');
+  const approved = repo.commit('Add public Helm sources');
+  const allowed = repo.scan(approved);
+  assert.equal(allowed.status, 0, allowed.output);
+
+  repo.write(chart + '/preprod-values.yaml', 'redis:\n  enabled: true\n');
+  repo.write(chart + '/templates/site-secret.yaml', 'apiVersion: v1\nkind: Secret\n');
+  const rejected = repo.scan(repo.commit('Add deployment-only fixtures'));
+  assert.equal(rejected.status, 1, rejected.output);
+  assert.match(rejected.output, /2\s+Paths outside the public source allowlist/);
+  assert.match(rejected.output, /1\s+Internal addresses, local paths or Kubernetes Secret manifests/);
+});
+
 test('catches private files and credentials removed from the latest commit', (t) => {
   const repo = fixture(t);
   const fakeToken = ['ghp_', 'a9NC7YyGVbD6MSwBaeNa4KyJcYXW7KqZ3TT9'].join('');

@@ -1,0 +1,116 @@
+{{- if .Values.preview.enabled }}
+{{- $preview := .Values.preview -}}
+{{- $name := include "starmate-preprod.previewName" . -}}
+{{- $clientSecret := required "preview.oidc.clientSecretName is required" $preview.oidc.clientSecretName -}}
+{{- $sessionSecret := required "preview.oidc.sessionSecretName is required" $preview.oidc.sessionSecretName -}}
+{{- $claim := required "preview.snapshotClaim is required" $preview.snapshotClaim -}}
+{{- $origin := trimSuffix "/" (required "preview.publicOrigin is required" $preview.publicOrigin) -}}
+{{- if not (regexMatch "^https://[A-Za-z0-9.-]+(:[0-9]+)?$" $origin) -}}
+{{- fail "preview.publicOrigin must be an HTTPS origin without a path, query or fragment" -}}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with $preview.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: preview
+          image: {{ include "starmate-preprod.image" $preview.image }}
+          command: ["/usr/bin/tini", "--", "/bin/sh", "-ec"]
+          args:
+            - |
+              if [ "$(printenv STARMATE_P1_PREVIEW_IMAGE)" != 1 ]; then
+                printf '%s\n' 'StarMate requires the OIDC preview image' >&2
+                exit 1
+              fi
+              exec /usr/local/bin/starmate-entrypoint
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 4010
+          env:
+            - name: STARMATE_HOST
+              value: "0.0.0.0"
+            - name: STARMATE_PORT
+              value: "4010"
+            - name: STARMATE_P1_PREVIEW_DIR
+              value: "/preview/data"
+            - name: STARMATE_P1_PREVIEW_PUBLIC_ORIGIN
+              value: {{ $origin | quote }}
+            - name: STARMATE_P1_PREVIEW_OIDC_ISSUER
+              value: {{ required "preview.oidc.issuer is required" $preview.oidc.issuer | quote }}
+            - name: STARMATE_P1_PREVIEW_OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $clientSecret | quote }}
+                  key: client-id
+            - name: STARMATE_P1_PREVIEW_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $clientSecret | quote }}
+                  key: client-secret
+            - name: STARMATE_P1_PREVIEW_CHALLENGE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $sessionSecret | quote }}
+                  key: challenge-key
+            - name: STARMATE_P1_PREVIEW_CSRF_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $sessionSecret | quote }}
+                  key: csrf-key
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          {{- with $preview.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: preview
+              mountPath: /preview
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: preview
+          persistentVolumeClaim:
+            claimName: {{ $claim | quote }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

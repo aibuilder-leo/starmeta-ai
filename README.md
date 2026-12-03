@@ -21,6 +21,8 @@ pnpm dev
 
 可使用 `deploy/Dockerfile`，传入构建参数 `STARMATE_P1_PREVIEW_BUILD=1`。部署方通过环境变量提供 OIDC issuer、client ID、client Secret、公开 HTTPS 地址及会话保护密钥。将公开 HTTPS 地址加上 `/rd-api/api/auth/callback` 后登记到身份提供方。项目访问由服务端按账号和项目权限校验。
 
+[预发 Helm 部署目录](deploy/helm/starmate-preprod/README.md)支持复用现有 HTTPS 入口、Secret 和独立影子卷，也可在同一 release 启用内部 Redis。
+
 ## 可写工作台的项目授权与返工
 
 在本地将 `STARMATE_P1_MODE=writable` 传给 RD 服务，将 `VITE_RD_AUTH_MODE=oidc` 传给 Web 构建。容器可使用 `--build-arg STARMATE_P1_WRITABLE_BUILD=1` 构建对应镜像。通过服务端环境设置 `STARMATE_P1_PUBLIC_ORIGIN`、`STARMATE_P1_OIDC_ISSUER`、`STARMATE_P1_OIDC_CLIENT_ID`、`STARMATE_P1_OIDC_CLIENT_SECRET`、`STARMATE_P1_CHALLENGE_KEY` 和 `STARMATE_P1_CSRF_KEY`。最后两项分别使用独立的 32 字节随机值，以无填充 Base64URL 编码。OIDC 回调使用同一公开地址下的 `/rd-api/api/auth/callback`。

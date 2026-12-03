@@ -1,0 +1,17 @@
+{{- if .Values.preview.enabled }}
+{{- $name := include "starmate-preprod.previewName" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: 4010
+{{- end }}

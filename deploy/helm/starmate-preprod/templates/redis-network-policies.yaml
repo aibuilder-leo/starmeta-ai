@@ -1,0 +1,51 @@
+{{- if .Values.redis.enabled }}
+{{- $name := include "starmate-preprod.redisName" . -}}
+{{- if not .Values.redis.ingressPeers -}}
+{{- fail "redis.ingressPeers must select the Redis client pods" -}}
+{{- end -}}
+{{- range .Values.redis.ingressPeers -}}
+{{- if not (and .podSelector (or .podSelector.matchLabels .podSelector.matchExpressions)) -}}
+{{- fail "each redis.ingressPeers entry must include a non-empty podSelector" -}}
+{{- end -}}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        {{- toYaml .Values.redis.ingressPeers | nindent 8 }}
+      ports:
+        - port: 6379
+          protocol: TCP
+{{- with .Values.redis.clientEgressPodSelector }}
+{{- if not (or .matchLabels .matchExpressions) -}}
+{{- fail "redis.clientEgressPodSelector must select specific pods" -}}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-to-redis" ($.Release.Name | trunc 48 | trimSuffix "-") }}
+spec:
+  podSelector:
+    {{- toYaml . | nindent 4 }}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $name }}
+      ports:
+        - port: 6379
+          protocol: TCP
+{{- end }}
+{{- end }}
