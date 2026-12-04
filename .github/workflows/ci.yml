@@ -76,6 +76,8 @@ jobs:
       - run: pnpm build
       - run: pnpm test:ui
       - run: pnpm --filter @starmeta-ai/web test:ui --config playwright.oidc.config.ts
+      - name: Browser with writable OIDC and real RD backend
+        run: pnpm --filter @starmeta-ai/web exec tsx e2e/rd-p1-bff-integration.ts
       - run: pnpm exec vitest run apps/rd-server/test/growth.test.ts
   sandbox-image:
     name: Pod sandbox image build and smoke

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { oidcMode } from '../../rd-transport';
 import { api, openSessionStream } from '../api';
 import type { Overview, V3Session } from '../types';
 import { Button, Tabs } from '../ui';
@@ -89,7 +90,7 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
         <section className="v3-timeline" aria-label="过程记录">
           <Timeline session={session} codeHostKind={codeHostKind} />
           {!readOnly && hasDock && <Dock session={session} codeHostKind={codeHostKind} gate={pendingGate} reviewDelivery={reviewDelivery} commentIds={reviewDelivery ? commentSelection[reviewDelivery.version] : undefined} refresh={refresh} notify={notify} />}
-          {!readOnly && <InputBox session={session} refresh={refresh} notify={notify} />}
+          {!readOnly && !oidcMode && <InputBox session={session} refresh={refresh} notify={notify} />}
         </section>
 
         <section className="v3-panel" aria-label="工作项面板">

@@ -1,7 +1,7 @@
 import { StrictMode, Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LiteApp } from './lite/App';
-import { needsRdLogin, onRdLoginRequired, rdLoginHref } from './rd-transport';
+import { needsRdLogin, oidcMode, onRdLoginRequired, rdLoginHref } from './rd-transport';
 import './reset.css';
 
 // X9: the default entry only loads v2-lite. Studio and the hidden v2 regression entry are
@@ -13,8 +13,8 @@ const V3App = lazy(() => import('./v3/App').then((module) => ({ default: module.
 
 type Entry = 'studio' | 'v2' | 'v3' | 'lite';
 
-/** #/studio → v1 studio, #/v2 → hidden v2 regression entry, everything else → v2-lite. */
 function entryOf(): Entry {
+  if (oidcMode) return 'v3';
   const hash = location.hash;
   if (hash.startsWith('#/studio')) return 'studio';
   if (hash === '#/v2' || hash.startsWith('#/v2/') || hash.startsWith('#/v2?')) return 'v2';

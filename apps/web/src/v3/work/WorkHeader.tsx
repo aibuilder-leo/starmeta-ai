@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
 import { v3Link, workKindLabel } from '../copy';
 import { toneOf, userStateLabelOf } from '../status';
@@ -39,6 +40,7 @@ function WorkKindSelect({ task, refresh, notify }: { task: V3Session['task'] } &
 export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify }: WorkHeaderProps) {
   const task = session.task;
   const parent = session.session.parent;
+  const canUseLegacyWrites = !readOnly && !oidcMode;
   // 评审绑定 MR 头提交，不能与其他类型互相改正（服务端同样拒绝）；只在开发与分析之间改正。
   const canCorrectKind = Boolean(!session.plan && task.workKind !== 'review' && ['understanding', 'queued', 'waiting'].includes(task.state));
 
@@ -67,18 +69,18 @@ export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify }: W
         </div>
       </div>
       <div className="v3-work-actions">
-        {!readOnly && canCorrectKind && <WorkKindSelect key={task.workKind ?? 'code'} task={task} refresh={refresh} notify={notify} />}
+        {canUseLegacyWrites && canCorrectKind && <WorkKindSelect key={task.workKind ?? 'code'} task={task} refresh={refresh} notify={notify} />}
         {/* 入口即能力：组过队的工作项显示团队任务板，进行中开发工作项可拉人协作/调整成员。 */}
         {Boolean((session.session as unknown as { team?: { members?: unknown[] } } | null)?.team?.members?.length) && (
           <a className="v3-btn v3-btn-ghost" href={v3Link(`/team/${encodeURIComponent(task.id)}`)} data-testid="open-team-board">团队</a>
         )}
-        {!readOnly && (task.workKind ?? 'code') === 'code' && ['understanding', 'running', 'waiting', 'queued'].includes(task.state) && (
+        {canUseLegacyWrites && (task.workKind ?? 'code') === 'code' && ['understanding', 'running', 'waiting', 'queued'].includes(task.state) && (
           <Button kind="ghost" testId="open-team-dialog" onClick={onOpenTeam}>
             {(session.session as unknown as { team?: { members?: unknown[] } } | null)?.team?.members?.length ? '调整成员' : '拉人协作'}
           </Button>
         )}
         <Status tone={toneOf(task.state, task.waitReason)}>{userStateLabelOf(task.state, task.waitReason)}</Status>
-        {!readOnly && ['understanding', 'running', 'verifying', 'waiting', 'queued'].includes(task.state) && <ActionButton danger testId="stop-work" action={onStop} fallback="停止失败">停止</ActionButton>}
+        {canUseLegacyWrites && ['understanding', 'running', 'verifying', 'waiting', 'queued'].includes(task.state) && <ActionButton danger testId="stop-work" action={onStop} fallback="停止失败">停止</ActionButton>}
       </div>
     </header>
   );

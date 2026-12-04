@@ -113,9 +113,10 @@ export class AutomationStore {
       VALUES(?,?,?,?,?,?,?,?)`, id('trun'), input.triggerId, input.inboundId, input.slotKey ?? null, input.sessionId ?? null,
     input.outcome, input.trial ? 1 : 0, input.at);
   }
-  runs(triggerId: string): TriggerRunRow[] {
+  runs(triggerId: string, projectId?: string): TriggerRunRow[] {
     return this.db.all(`SELECT r.*, t.public_number FROM trigger_runs r LEFT JOIN tasks t ON t.id = r.session_id
-      WHERE r.trigger_id = ? ORDER BY r.at DESC, r.rowid DESC LIMIT 20`, triggerId);
+      WHERE r.trigger_id = ? AND (? IS NULL OR r.session_id IS NULL OR t.project_id = ?)
+      ORDER BY r.at DESC, r.rowid DESC LIMIT 20`, triggerId, projectId ?? null, projectId ?? null);
   }
   dailyCreated(triggerId: string, now: Date): number {
     const [start, end] = shanghaiDayRange(now);

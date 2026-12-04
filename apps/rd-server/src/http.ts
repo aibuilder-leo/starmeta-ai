@@ -195,7 +195,11 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       idem(req.headers['idempotency-key']), p1?.projectOwner(req, id)));
   });
   // v3 系统登记（技术方案第 8 章）：监控 / 日志必须只读确认，URL 必须 https，同项目名称唯一。
-  app.get('/api/projects/:id/systems', async (req) => cp.listProjectSystems((req.params as { id: string }).id));
+  app.get('/api/projects/:id/systems', async (req) => {
+    const { id } = req.params as { id: string };
+    p1?.requireProjectRead(req, id);
+    return cp.listProjectSystems(id);
+  });
   app.post('/api/projects/:id/systems', async (req, reply) => send(reply,
     cp.createProjectSystem((req.params as { id: string }).id, parse(ProjectSystemBody, req.body), idem(req.headers['idempotency-key']))));
   app.put('/api/projects/:id/systems/:sid', async (req, reply) => {
@@ -247,7 +251,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/employees', async (req) => cp.listEmployees(p1?.projectScope(req)));
   app.get('/api/employees/:id', async (req) => cp.getEmployee((req.params as { id: string }).id, p1?.projectScope(req)));
   // 连接与权限：只读展示账号标识与状态，不接收凭证（PRD FR-3.11～3.13）。
-  app.get('/api/employees/:id/connections', async (req) => cp.employeeConnections((req.params as { id: string }).id));
+  app.get('/api/employees/:id/connections', async (req) => cp.employeeConnections((req.params as { id: string }).id, p1?.projectScope(req)));
   app.post('/api/employees', async (req, reply) => {
     if (p1) {
       const result = await p1.hire(req);
@@ -322,7 +326,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/hooks/github', githubInbound);
   app.post('/api/inbound/github', githubInbound);
   // 值守职责与提议（S2–S3）：职责总表、待处理提案与提案决定。
-  app.get('/api/duties', async () => cp.listDuties());
+  app.get('/api/duties', async (req) => cp.listDuties(p1?.projectScope(req)));
   app.get('/api/proposals', async () => cp.listProposals());
   app.post('/api/sessions/:id/proposal/decision', async (req, reply) => send(reply,
     cp.decideProposal((req.params as { id: string }).id, parse(ProposalDecisionBody, req.body), idem(req.headers['idempotency-key']))));
@@ -520,7 +524,11 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     }).strict(), req.body), idem(req.headers['idempotency-key']))));
   // v3 沙箱实况（技术方案第 8 章）：留存输出分页、SSE 与相对基线的有界脱敏 diff。
   // v3 非生产发布（S4）：清单外与生产环境由契约层拒绝；未设免确认时先开 nonprod_release 闸门。
-  app.get('/api/projects/:id/deploy-targets', async (req) => cp.listDeployTargets((req.params as { id: string }).id));
+  app.get('/api/projects/:id/deploy-targets', async (req) => {
+    const { id } = req.params as { id: string };
+    p1?.requireProjectRead(req, id);
+    return cp.listDeployTargets(id);
+  });
   app.put('/api/projects/:id/deploy-targets', async (req, reply) => send(reply,
     cp.replaceDeployTargets((req.params as { id: string }).id, parse(z.object({
       expectedVersion: z.number().int().positive(),

@@ -168,6 +168,7 @@ export interface DeployTargetView {
 
 export interface Overview {
   dispatchableProjectIds?: string[];
+  manageableProjectIds?: string[];
   projectRegistration?: { allowed: boolean; issuer: string };
   preview?: PreviewWorkbenchInfo;
   inbox: V3SessionCard[] | null; active: V3SessionCard[] | null; recent: V3SessionCard[] | null;

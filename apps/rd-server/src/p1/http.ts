@@ -65,9 +65,13 @@ const protectedReadRoutes = new Set([
   '/api/audit',
   '/api/overview',
   '/api/projects',
+  '/api/projects/:id/systems',
+  '/api/projects/:id/deploy-targets',
   '/api/employees',
   '/api/employees/:id',
+  '/api/employees/:id/connections',
   '/api/employee-templates',
+  '/api/duties',
   ...p1GrowthReadRoutes,
   ...p1IntegrationReadRoutes,
   '/api/tasks',
@@ -296,8 +300,10 @@ export class P1Http {
       preparedAt: preview.preparedAt,
       sourceModifiedAt: preview.sourceModifiedAt,
       recentResults: preview.workbench.recentResults(after),
-    } } : { ...value, dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
-      this.options.access.allows(caller, 'dispatch', { projectId, kind: 'project' })) : [], projectRegistration: {
+    } } : { ...value, ...cp.runtimeStatus(), dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
+      this.options.access.allows(caller, 'dispatch', { projectId, kind: 'project' })) : [],
+    manageableProjectIds: after.filter((projectId) => this.options.access.allows(caller, 'manage_project', { projectId, kind: 'project' })),
+    projectRegistration: {
       allowed: canRegisterProject(cp.store.database, caller, this.options.platformAdmins ?? []),
       issuer: caller.issuer,
     } };
@@ -313,6 +319,10 @@ export class P1Http {
     const { caller } = this.identity(req);
     this.options.access.require(caller, 'manage_project', { projectId, kind: 'project' });
     return caller;
+  }
+
+  requireProjectRead(req: FastifyRequest, projectId: string): void {
+    this.options.access.require(this.identity(req).caller, 'read', { projectId, kind: 'project' });
   }
 
   streamScope(req: FastifyRequest): readonly string[] | undefined {
@@ -339,10 +349,9 @@ export class P1Http {
   }
 
   metricsScope(req: FastifyRequest, projectId?: string): { authorizedProjectIds: readonly string[]; includeFalsePass: boolean } {
-    if (!this.options.preview && !this.options.falsePass) throw new ProjectAccessError('not_found');
     const { caller } = this.identity(req);
     if (projectId !== undefined) this.options.access.require(caller, 'read', { projectId, kind: 'project' });
-    return { authorizedProjectIds: this.options.access.visibleProjectIds(caller), includeFalsePass: !this.options.preview };
+    return { authorizedProjectIds: this.options.access.visibleProjectIds(caller), includeFalsePass: !this.options.preview && Boolean(this.options.falsePass) };
   }
 
   audit(req: FastifyRequest, ref?: string) {
