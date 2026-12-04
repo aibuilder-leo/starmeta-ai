@@ -1,12 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from '../agent-config';
 import type { InboundEnvelope } from '@starmeta-ai/contracts/rd';
 import {
   ErrorCodes, EmployeeSkill, EnvironmentDefinition, AgentCapability, KnowledgeBinding, RdError,
-  requestHash, type Budget, type TaskKind, type WorkKind, type ReviewTarget, type SessionBudget,
-  type SourceKind,
+  requestHash, type KnowledgeSnapshot, type Budget, type TaskKind, type WorkKind, type ReviewTarget,
+  type SessionBudget, type SourceKind,
 } from '@starmeta-ai/contracts/rd';
 import type { ReviewProjectSnapshot } from '../review-target';
 import type { EmployeeRow, ProjectRow, TaskRow } from '../store';
+import type { SandboxProvider } from '../providers/sandbox';
 import type { ControlPlaneDeps } from './deps';
 
 export function projectKnowledge(settingsJson: string): KnowledgeBinding | null {
@@ -22,6 +24,9 @@ export function projectKnowledge(settingsJson: string): KnowledgeBinding | null 
 export function budgetOf(task: TaskRow): Budget & { maxModelCostMilli?: number } {
   return JSON.parse(task.budget_json) as Budget & { maxModelCostMilli?: number };
 }
+
+/** v2-lite 预置员工的固定幂等标识（创建、重启自愈识别都用它）。 */
+export const PRESET_EMPLOYEE_REQUEST_ID = 'preset:fullstack-engineer';
 
 /** `external_ops.result_json` 中的发布核对记录（只在 waiting/publish 期间存在）。 */
 export interface PublishReconcileRecord {
@@ -70,9 +75,37 @@ export interface SessionInsertOptions {
   p1Start?: { traceId: string };
 }
 
+/** 创建工作项时已拉取的沙箱；任务 id 预先分配，保证沙箱行能引用真实工作项。 */
+export interface AcquiredSandbox {
+  taskId: string;
+  sandboxId: string;
+  provider: SandboxProvider;
+}
+
+export interface PreparedSession {
+  employee: EmployeeRow; project: ReviewProjectSnapshot; environment: EnvironmentDefinition;
+  configuration: CompiledEmployeeConfiguration; baseSha: string; knowledge: KnowledgeSnapshot;
+}
+
 export function caps(ready: boolean, projectBound: boolean) {
   const code = ready && projectBound ? 'ready' : 'missing';
   return { readCode: ready ? 'ready' : 'missing', editCode: code, runTests: code, deliverMr: code };
+}
+
+/**
+ * 模拟提供方把沙箱放在本机 Git 工作区，暴露 `workspacePath` / `sandboxHome` 供模型回合
+ * 的 Git 操作使用；真实提供方没有这两个方法，返回 `undefined` 时保持控制面工作区。
+ */
+export function sandboxLocalWorkspace(provider: SandboxProvider, sandboxId: string): { cwd: string; home: string } | undefined {
+  const candidate = provider as unknown as { workspacePath?: (id: string) => string; sandboxHome?: (id: string) => string };
+  if (typeof candidate.workspacePath !== 'function') return undefined;
+  try {
+    const cwd = candidate.workspacePath(sandboxId);
+    const home = typeof candidate.sandboxHome === 'function' ? candidate.sandboxHome(sandboxId) : cwd;
+    return { cwd, home };
+  } catch {
+    return undefined;
+  }
 }
 
 /** 员工能力范围（v3）；空值或无法解析时按 v2 的“整模板上限”处理，避免意外扩权或崩溃。 */
@@ -124,6 +157,10 @@ export function sandboxEgress(project: ProjectRow): string[] {
 
 export function killSwitch(deps: ControlPlaneDeps): boolean {
   return deps.store.getSetting('kill_switch') === true;
+}
+
+export function storeId(): string {
+  return `tsk_${randomUUID().slice(0, 8)}`;
 }
 
 export async function idempotent<T>(deps: ControlPlaneDeps, key: string | undefined, body: unknown, fn: () => Promise<{ status: number; body: T }>, persisted: (value: T) => unknown = (value) => value): Promise<{ status: number; body: T }> {

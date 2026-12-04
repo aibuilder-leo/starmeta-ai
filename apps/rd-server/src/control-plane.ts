@@ -1,18 +1,18 @@
 import {
   reworkBinding, requireReworkAuthority, type DeliveryDecisionBody, type P1DecisionContext,
 } from './p1/delivery-decisions';
-import { recordP1Audit, SqliteProjectAccess } from './p1/project-access';
+import { SqliteProjectAccess } from './p1/project-access';
 import {
-  adoptP1ChildTrees, bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, p1ChildSource,
-  p1IntegrationProof, rebindP1ChildParent, registeredChildTasks,
+  adoptP1ChildTrees, bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, p1IntegrationProof,
+  rebindP1ChildParent, registeredChildTasks,
 } from './p1/child-execution';
-import type { CallerContext, AgentCapability } from '@starmeta-ai/contracts/rd';
+import type { CallerContext, EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
 import type { Db } from './db';
 import type { P1GateTransitionInput } from './p1/gate-decisions';
 import type { WorkRequest } from './p1/start-requests';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   compileEmployeeConfiguration, loadEmployeeConfiguration, templateRoot, TEMPLATE_ROOTS,
   DEFAULT_TEMPLATE_ID, type CompiledEmployeeConfiguration,
@@ -28,18 +28,18 @@ import { SkillCatalog } from './skill-catalog';
 import type { FrozenMemory, FrozenSkill } from './knowledge-store';
 import { sandboxAvailable } from './runtime-sandbox';
 import {
-  ErrorCodes, AnswersBody, type ExecutionCommand, EnvironmentDefinition, AuthorizationSnapshot,
-  degradeSnapshotReadOnly, GateAction, type GatePolicy, gateActionDigest, chooseRunner,
-  validateChildSessions, aggregateChildren, pathWithin, inferTaskKind, taskKindOf, skillLabel,
-  InboundEnvelope, parseMention, renderGoalTemplate, resolveAssignee, snapshotCapabilities,
+  ErrorCodes, AnswersBody, type ExecutionCommand, AuthorizationSnapshot, degradeSnapshotReadOnly,
+  GateAction, type GatePolicy, gateActionDigest, chooseRunner, validateChildSessions,
+  aggregateChildren, pathWithin, inferTaskKind, taskKindOf, skillLabel, InboundEnvelope,
+  parseMention, renderGoalTemplate, resolveAssignee, snapshotCapabilities,
   canStartReplacementExecution, validatePolicyTightening, transitionGate, canonicalJson,
-  budgetExceeded, classifyPublish, deletionGateRules, deletionStats, KnowledgeBinding,
-  nextBudgetLimit, sha256, type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor,
-  inheritBudget, initialBudget, planHash, requestHash, runOpenFor, transitionEmployee,
-  transitionTask, transitionTrigger, requiresFirstEnableApproval, type TriggerDefinition,
-  type CreateMemoryBody, type CorrectMemoryBody, type InstallSkillBody, type KnowledgeHit,
-  type KnowledgeSnapshot, WpsSettings, WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction,
-  type TaskKind, type ProjectCommand, type AcceptanceCheck, type RuntimeBinding, type ReviewReport,
+  budgetExceeded, classifyPublish, deletionGateRules, deletionStats, nextBudgetLimit, sha256,
+  type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor, inheritBudget, initialBudget,
+  planHash, requestHash, runOpenFor, transitionEmployee, transitionTask, transitionTrigger,
+  requiresFirstEnableApproval, type TriggerDefinition, type CreateMemoryBody,
+  type CorrectMemoryBody, type InstallSkillBody, type KnowledgeHit, type KnowledgeSnapshot,
+  WpsSettings, WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction, type TaskKind,
+  type ProjectCommand, type AcceptanceCheck, type RuntimeBinding, type ReviewReport,
   type DeliveryKind, type TaskListView, type TaskState, type WaitReason, type WorkKind, WorkTarget,
   type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
   type UpdateEmployeeSkillsBody, type GateDecisionBody, type GateRuleId, type Checkpoint,
@@ -47,9 +47,9 @@ import {
   type TriggerSpec, type UpdateTriggerBody, type UpdateProjectCloudBody,
   type UpdateProjectKnowledgeBody, type SetSessionRunnerBody, type ChildSessionRequest,
   type PublishObservation, type ReconcilePublishBody, type SandboxView, AnalysisReport,
-  analysisReportIssues, confidenceCeiling, sameOrigin, ProjectSystem, type SystemKind,
-  type SystemLoginState, type SetTeamBody, teamTaskIssues, type TeamTask, type TeamHandoff,
-  type DeployTarget, type ReleaseRecord, ProposalReport, type ProposalDecisionBody,
+  analysisReportIssues, confidenceCeiling, type SystemKind, type SetTeamBody, teamTaskIssues,
+  type TeamTask, type TeamHandoff, type DeployTarget, type ReleaseRecord, ProposalReport,
+  type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
 import type { Publisher, PublishRequest, PublishResult } from './publisher';
 import type { AgentRuntime, AttemptContext, PlanDraft, Question, ReviewRuntime } from './runtime';
@@ -83,16 +83,15 @@ import type { LocalRunner } from './runners/local';
 import { RemoteOutcomeUnknown, type RemoteRunner } from './runners/remote';
 import { FakeRemoteClient } from './runners/fake-remote';
 import { FakeWorkstationProvider, type WorkstationProvider } from './providers/workstation';
-import { SANDBOX_LIMITS, type SandboxProvider, type SandboxReconcileState } from './providers/sandbox';
-import { BrowserProviderError, FakeBrowserProvider, type BrowserProvider } from './providers/browser';
+import { SANDBOX_LIMITS, type SandboxProvider } from './providers/sandbox';
+import { FakeBrowserProvider, type BrowserProvider } from './providers/browser';
 import {
   AnalysisReportFailure, OBSERVE_UNAVAILABLE_MESSAGE, ObservationFailure, ObservationService,
   renderAnalysisReport, type ObserveRuntime,
 } from './observations';
-import { createSandboxOutput } from './sandbox-output';
-import { contentHash, localWorkspaceBackend, sandboxWorkspaceBackend } from './runtime-files';
+import { contentHash, localWorkspaceBackend } from './runtime-files';
 import { buildRepoMap } from './repo-map';
-import type { ProjectSystemRow, SandboxRow, TeamMemberInput, TeamTaskRow } from './v3-store';
+import type { SandboxRow, TeamMemberInput, TeamTaskRow } from './v3-store';
 import type { TeamToolkit } from './runtime-proxy';
 import { FakePipeline, type PipelineProvider } from './pipeline';
 import {
@@ -104,7 +103,10 @@ import { p1ActionReadyToResume } from './p1/task-action-binding';
 import { runDailyBackup, type BackupManifest } from './backup';
 import type { KnowledgeSearchClient } from './knowledge/agentkit';
 import { memorySyncClientFromEnv, type RemoteMemorySyncClient } from './knowledge/memory-provider';
+import * as sandboxes from './control-plane/sandboxes';
 import * as overview from './control-plane/overview';
+import * as projects from './control-plane/projects';
+import * as systems from './control-plane/systems';
 import * as memory from './control-plane/memory';
 import * as shared from './control-plane/shared';
 import * as authority from './control-plane/authority';
@@ -115,16 +117,10 @@ export { failureAttentionText, FAILURE_ATTENTION_TEXT, GENERIC_FAILURE_ATTENTION
 
 const SCOPE_RE = /顺便|另外再|再加一个|另外做/;
 
-/** `GET /api/sessions/:id/sandboxes/:sid/diff` 的单次返回上限；超出部分只标记省略。 */
-const SANDBOX_DIFF_MAX_BYTES = 64 * 1024;
-
 function titleOf(goal: string): string {
   const line = goal.split('\n')[0]?.trim() || '未命名任务';
   return line.length > 40 ? `${line.slice(0, 40)}…` : line;
 }
-
-/** v2-lite 预置员工的固定幂等标识（创建、重启自愈识别都用它）。 */
-const PRESET_EMPLOYEE_REQUEST_ID = 'preset:fullstack-engineer';
 
 /** R2 发布核对退避：15 s、1 min、5 min、15 min、60 min；用完 5 次后只保留手动入口。 */
 const PUBLISH_RECONCILE_BACKOFF_MS = [15_000, 60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
@@ -133,35 +129,8 @@ type PublishReconcileOutcome = 'published' | 'retried' | 'conflict' | 'still_unk
 
 const shortShaOf = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : null);
 
-/** 创建工作项时已拉取的沙箱；任务 id 预先分配，保证沙箱行能引用真实工作项。 */
-interface AcquiredSandbox {
-  taskId: string;
-  sandboxId: string;
-  provider: SandboxProvider;
-}
-interface PreparedSession {
-  employee: EmployeeRow; project: ReviewProjectSnapshot; environment: EnvironmentDefinition;
-  configuration: CompiledEmployeeConfiguration; baseSha: string; knowledge: KnowledgeSnapshot;
-}
-
 class IntegrationConflict extends Error {
   constructor(readonly paths: string[]) { super('integration_conflict'); }
-}
-
-/**
- * 模拟提供方把沙箱放在本机 Git 工作区，暴露 `workspacePath` / `sandboxHome` 供模型回合
- * 的 Git 操作使用；真实提供方没有这两个方法，返回 `undefined` 时保持控制面工作区。
- */
-function sandboxLocalWorkspace(provider: SandboxProvider, sandboxId: string): { cwd: string; home: string } | undefined {
-  const candidate = provider as unknown as { workspacePath?: (id: string) => string; sandboxHome?: (id: string) => string };
-  if (typeof candidate.workspacePath !== 'function') return undefined;
-  try {
-    const cwd = candidate.workspacePath(sandboxId);
-    const home = typeof candidate.sandboxHome === 'function' ? candidate.sandboxHome(sandboxId) : cwd;
-    return { cwd, home };
-  } catch {
-    return undefined;
-  }
 }
 
 /** 各工作项类型用于“是否仍具备该能力”的代表能力（与技术方案 3.2 的能力范围一致）。 */
@@ -194,8 +163,7 @@ export class ControlPlane {
   readonly releases: ReleaseService;
   /** 分析报告可引用的“平台读到过的变更”：按工作项记录 `starmate_changes_recent` 的返回值。 */
   private readonly recentChangeRefs = new Map<string, Set<string>>();
-  /** 最近一次登录状态巡检时间；调度器每 10 分钟最多巡检一次（技术方案 9.2）。 */
-  private lastLoginPatrolAt: Date | undefined;
+
   /** 每日备份：同一 UTC 日期只做一次（技术方案 9.1）。 */
   private lastBackupDay: string | undefined;
   background = false;
@@ -331,13 +299,7 @@ export class ControlPlane {
   }
 
   private async releaseAllSandboxes(p1Only = false): Promise<void> {
-    const provider = this.sandboxProvider;
-    if (!provider) return;
-    for (const sandbox of this.store.v3.sandboxesInStates(['acquiring', 'ready', 'releasing', 'release_unconfirmed'])) {
-      if (p1Only && !this.isP1Sandbox(sandbox, provider.id)) continue;
-      await this.releaseSandboxWithProvider(provider, sandbox).catch(() => undefined);
-    }
-    await this.settleSandboxReleases();
+    return sandboxes.releaseAllSandboxes(this.deps, p1Only);
   }
 
   private async interrupt(taskId: string, runId?: string) {
@@ -482,9 +444,12 @@ export class ControlPlane {
       store, view, runtime, publisher, localRunner, remoteRunner,
       configurations: this.configurations, sandboxProvider, workspace,
       controllers: this.controllers, memorySync, skillCatalog: this.skillCatalog, knowledge,
-      state: this.state,
+      state: this.state, sandboxReleases: this.sandboxReleases,
+      sandboxReleaseRetries: this.sandboxReleaseRetries, observations: this.observations,
+      recentChangeRefs: this.recentChangeRefs, browserProvider: this.browserProvider,
       lifecycle: {
         stop: (ref, body, key) => this.stop(ref, body, key),
+        interrupt: (taskId, runId) => this.interrupt(taskId, runId),
       },
     };
   }
@@ -658,7 +623,7 @@ export class ControlPlane {
    * 其他员工一律不动，紧急停用开启时不重试，一次启动只重试一次、不循环。
    */
   async ensurePresetEmployee(): Promise<void> {
-    const preset = this.store.employeeByRequest(PRESET_EMPLOYEE_REQUEST_ID);
+    const preset = this.store.employeeByRequest(shared.PRESET_EMPLOYEE_REQUEST_ID);
     if (this.store.listEmployees().length > 0) {
       if (preset?.state === 'needs_setup' && !this.killSwitch()) await this.retryPresetSetup(preset);
       return;
@@ -668,12 +633,12 @@ export class ControlPlane {
       const projectIds = this.store.listProjects().map((project) => project.id);
       if (projectIds.length === 0) return;
       await this.createEmployee({
-        requestId: PRESET_EMPLOYEE_REQUEST_ID,
+        requestId: shared.PRESET_EMPLOYEE_REQUEST_ID,
         name: '全栈研发',
         responsibility: '负责全栈研发：编码实现与交付、代码评审、基于监控与日志的运行问题分析。',
         skills: ['code', 'review', 'observe'],
         projectIds,
-      }, PRESET_EMPLOYEE_REQUEST_ID);
+      }, shared.PRESET_EMPLOYEE_REQUEST_ID);
     } catch {
       // Startup must survive a failed preset; the employee (if created) stays needs_setup.
       this.store.audit('employee.preset_failed', '预置员工创建失败，员工停在待配置状态', {});
@@ -822,31 +787,11 @@ export class ControlPlane {
   }
 
   private releaseConfirmedTreeLock(task: TaskRow): void {
-    if (this.state.p1Active && task.state === 'waiting' && task.wait_reason === 'resource' &&
-      this.store.database.get(`SELECT 1 FROM run_events e JOIN runs r ON r.id=e.run_id AND r.ended_at IS NULL
-        WHERE e.task_id=? AND e.type IN ('p1.restart.interrupted','p1.action.revoked') AND json_extract(e.payload_json,'$.epoch')=?`, task.id, task.lease_epoch)) return;
-    const handles = this.store.executions.forSession(task.id);
-    for (const handle of handles.filter((item) => canStartReplacementExecution(item.state))) {
-      const attempt = this.store.mustAttempt(handle.attempt_id);
-      if (attempt.status === 'stopping') this.store.finishAttempt(attempt.id, 'stopped', 'remote_confirmed');
-    }
-    if (handles.every((item) => canStartReplacementExecution(item.state))) {
-      this.store.systemPatch(task.id, { stopping: 0 });
-    }
-    const root = task.root_task_id ?? task.id;
-    const parent = this.store.mustTask(root);
-    if (['stopped', 'failed', 'cancelled', 'done'].includes(parent.state) && !this.replacementBlocked(parent)) {
-      if (parent.stopping) this.store.systemPatch(root, { stopping: 0 });
-      this.store.releaseSlot(root);
-    }
+    return sandboxes.releaseConfirmedTreeLock(this.deps, task);
   }
 
   private replacementBlocked(task: TaskRow): boolean {
-    const sessions = task.parent_task_id ? [task] : this.store.tree(task.id);
-    // 沙箱回收未确认时保持写锁（技术方案 5.1：停止未确认不释放锁）。
-    if (sessions.some((session) => this.store.v3.sandboxesForTask(session.id)
-      .some((sandbox) => sandbox.state === 'releasing' || sandbox.state === 'release_unconfirmed'))) return true;
-    return sessions.some((session) => this.store.executions.forSession(session.id).some((handle) => !canStartReplacementExecution(handle.state)));
+    return sandboxes.replacementBlocked(this.deps, task);
   }
 
   /**
@@ -947,10 +892,6 @@ export class ControlPlane {
     return overview.employeeConnections(this.deps, id);
   }
 
-  private projectViewOf(project: ProjectRow) {
-    return overview.projectViewOf(project);
-  }
-
   listProjects(projectIds?: readonly string[]) {
     return overview.listProjects(this.deps, projectIds);
   }
@@ -968,75 +909,15 @@ export class ControlPlane {
     codeHostKind?: 'fake' | 'gitlab' | 'github';
     remoteProjectRef?: string;
   }, reuseExisting = false) {
-    const resolvedPath = resolve(body.repoPath.trim());
-    if (!existsSync(resolvedPath)) throw new RdError(ErrorCodes.validation, '仓库本地路径不存在');
-    const baseBranch = (body.baseBranch ?? 'main').trim();
-    try {
-      this.workspace.resolveBaseline(resolvedPath, baseBranch);
-    } catch {
-      throw new RdError(ErrorCodes.validation, '无法在该路径解析有效的 Git 基线分支');
-    }
-    const existing = this.store.getProject(id);
-    if (existing) {
-      if (!reuseExisting) throw new RdError(ErrorCodes.conflict, '项目已存在');
-      return { project: this.projectViewOf(existing), inserted: false };
-    }
-    const commands = body.commands ?? [{ id: 'test-1', kind: 'test' as const, command: 'node --version', cwd: '.', required: false, timeoutMs: 30000, resultFormat: 'exit_code' as const }];
-    this.store.insertProject({
-      id,
-      name: body.name.trim(),
-      displayHttpUrl: body.displayHttpUrl?.trim() || resolvedPath,
-      baseBranch,
-      repoPath: resolvedPath,
-      testCommands: commands.map((c) => c.command),
-      protectedPaths: body.protectedPaths ?? ['.git/**'],
-      conventionsRef: body.conventionsRef ?? 'README.md',
-      gitlabId: body.remoteProjectRef ?? null,
-      commands,
-      settings: {
-        ...(body.conventionsText ? { conventionsText: body.conventionsText } : {}),
-        ...(body.codeHostKind ? { codeHostKind: body.codeHostKind } : {}),
-        ...(body.remoteProjectRef ? { remoteProjectRef: body.remoteProjectRef } : {}),
-      },
-    });
-    return { project: this.projectViewOf(this.store.mustProject(id)), inserted: true };
+    return projects.registerProject(this.deps, id, body, reuseExisting);
   }
 
   async createProject(body: Parameters<ControlPlane['registerProject']>[1], key?: string) {
-    return this.idempotent(key ?? body.requestId, { op: 'project.create', ...body }, async () => {
-      const id = `prj_${contentHash(`${body.requestId}:${resolve(body.repoPath.trim())}`).slice(-10)}`;
-      const { project, inserted } = this.registerProject(id, body, true);
-      if (inserted) {
-        for (const emp of this.store.listEmployees()) {
-          if (emp.request_id === PRESET_EMPLOYEE_REQUEST_ID) this.store.bindEmployeeProject(emp.id, id);
-        }
-        this.store.audit('project.created', `接入项目 ${body.name.trim()}`, {});
-      }
-      return { status: 201, body: { project, projects: this.listProjects().projects } };
-    });
+    return projects.createProject(this.deps, body, key);
   }
 
   async updateProjectKnowledge(id: string, body: UpdateProjectKnowledgeBody, key?: string) {
-    return this.idempotent(key, { op: 'project.knowledge', id, ...body }, async () => {
-      const current = this.store.mustProject(id);
-      if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '项目配置已变化');
-      const settings = JSON.parse(current.settings_json) as Record<string, unknown>;
-      if (body.knowledgeBaseId === null) {
-        delete settings.knowledge;
-      } else {
-        const existing = shared.projectKnowledge(current.settings_json);
-        const destinationChanged = existing?.knowledgeBaseId !== body.knowledgeBaseId;
-        const acknowledged = destinationChanged ? body.acknowledgeExternalContent === true : existing?.externalContentAcknowledged === true;
-        if (body.enabled && !acknowledged) throw new RdError(ErrorCodes.unauthorized_action, '启用知识库前需要确认内容会发送到外部服务');
-        settings.knowledge = KnowledgeBinding.parse({
-          provider: 'agentkit', knowledgeBaseId: body.knowledgeBaseId, enabled: body.enabled,
-          externalContentAcknowledged: acknowledged,
-        });
-      }
-      const updated = this.store.updateProject(id, body.expectedVersion, { settings });
-      this.store.audit('project.knowledge', body.knowledgeBaseId ? (body.enabled ? '绑定知识库' : '停用知识库') : '解除知识库绑定', {});
-      return { status: 200, body: { project: this.listProjects().projects.find((item) => item.id === updated.id) } };
-    });
+    return projects.updateProjectKnowledge(this.deps, id, body, key);
   }
 
   listRunners() {
@@ -1044,38 +925,7 @@ export class ControlPlane {
   }
 
   async updateProjectCloud(id: string, body: UpdateProjectCloudBody, key?: string, caller?: CallerContext) {
-    const operationKey = caller && key ? 'p1.cloud.' + requestHash([caller.issuer, caller.subjectId, id, key]) : key;
-    return this.idempotent(operationKey, { op: 'project.cloud', id, ...body }, async () => {
-      const current = this.store.mustProject(id);
-      if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '项目配置已变化');
-      const settings = JSON.parse(current.settings_json) as Record<string, unknown>;
-      if (body.allowed && settings.cloudAllowed !== true && body.acknowledgeUpload !== true) {
-        throw new RdError(ErrorCodes.unauthorized_action, '首次上传需要确认');
-      }
-      const updated = this.store.atomic(() => {
-        const project = this.store.updateProject(id, body.expectedVersion, { settings: { ...settings, cloudAllowed: body.allowed,
-          cloudFirstApproved: body.allowed ? true : settings.cloudFirstApproved === true } });
-        if (caller) recordP1Audit(this.store.database, caller, { projectId: id, action: 'project.cloud', targetType: 'project',
-          targetId: id, version: project.version, summary: body.allowed ? '确认项目云端检出' : '撤销项目云端检出' }, new Date().toISOString());
-        return project;
-      });
-      if (body.allowed && body.acknowledgeUpload) this.store.audit('project.cloud_upload_ack', '确认上传项目代码到运行器', {});
-      if (!body.allowed) {
-        const active = this.store.tasksIn(['understanding', 'running', 'verifying'])
-          .filter((task) => task.project_id === id && task.selected_runner === 'cloud')
-          .sort((a, b) => Number(Boolean(b.parent_task_id)) - Number(Boolean(a.parent_task_id)));
-        const roots = [...new Set(active.map((task) => task.root_task_id ?? task.id))];
-        for (const root of roots) this.fenceTreeRoot(root);
-        for (const root of roots) {
-          const fresh = this.store.mustTask(root);
-          if (['understanding', 'running', 'verifying'].includes(fresh.state)) {
-            await this.stop(fresh.id, { expectedVersion: fresh.version, intent: 'pause' }, `cloud-off-${randomUUID()}`);
-          }
-        }
-      }
-      this.store.audit('project.cloud', body.allowed ? '允许云端运行' : '项目改为仅本地', {});
-      return { status: 200, body: { project: this.listProjects().projects.find((item) => item.id === updated.id) } };
-    });
+    return projects.updateProjectCloud(this.deps, id, body, key, caller);
   }
 
   async listTemplates() {
@@ -1091,31 +941,7 @@ export class ControlPlane {
   }
 
   async updateEnvironment(id: string, body: { expectedVersion: number; dependencyPolicy?: 'none' | 'approved_commands'; capabilities?: AgentCapability[]; protectedPaths?: string[] }, key?: string) {
-    return this.idempotent(key, { id, ...body }, async () => {
-      if (id !== 'env_local') throw new RdError(ErrorCodes.not_found, '环境不存在');
-      const current = this.environment();
-      if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '环境配置已更新，请刷新');
-      const next = EnvironmentDefinition.parse({ ...current, version: current.version + 1,
-        dependencyPolicy: body.dependencyPolicy ?? current.dependencyPolicy, capabilities: body.capabilities ?? current.capabilities,
-        protectedPaths: [...new Set(['.git/**', ...(body.protectedPaths ?? current.protectedPaths)])] });
-      this.store.setSetting('environment_local', next);
-      const reduced = current.capabilities.some((capability) => !next.capabilities.includes(capability)) || (current.dependencyPolicy === 'approved_commands' && next.dependencyPolicy === 'none') || next.protectedPaths.some((path) => !current.protectedPaths.includes(path));
-      if (reduced) {
-        const active = this.store.tasksIn(['understanding', 'running', 'verifying'])
-          .sort((a, b) => Number(Boolean(b.parent_task_id)) - Number(Boolean(a.parent_task_id)));
-        for (const task of active) {
-          this.store.bumpEpoch(task.id);
-          this.store.stopAttempts(task.id, 'environment_authorization_reduced');
-          this.store.releaseSlot(task.id);
-          const run = this.store.listRuns(task.id).find((item) => item.ended_at === null);
-          if (run) this.store.patchRun(run.id, { status: 'paused', ended_at: null, end_reason: 'environment_authorization_reduced' });
-          this.store.systemPatch(task.id, { state: 'stopped', wait_reason: null, stopping: 1 });
-        }
-        for (const task of active) await this.interrupt(task.id);
-        for (const task of active) this.releaseConfirmedTreeLock(this.store.mustTask(task.id));
-      }
-      return { status: 200, body: this.listEnvironments() };
-    });
+    return projects.updateEnvironment(this.deps, id, body, key);
   }
 
   async updateProject(id: string, body: {
@@ -1129,154 +955,44 @@ export class ControlPlane {
     codeHostKind?: 'fake' | 'gitlab' | 'github';
     remoteProjectRef?: string | null;
   }, key?: string, caller?: CallerContext) {
-    const operationKey = caller && key ? 'p1.project.' + requestHash([caller.issuer, caller.subjectId, id, key]) : key;
-    return this.idempotent(operationKey, { id, ...body }, async () => {
-      const current = this.store.mustProject(id);
-      if (body.baseBranch) this.workspace.resolveBaseline(current.repo_path, body.baseBranch);
-      const settings = JSON.parse(current.settings_json || '{}') as Record<string, unknown>;
-      const nextSettings = {
-        ...settings,
-        ...(body.egress !== undefined ? { egress: body.egress } : {}),
-        ...(body.conventionsText !== undefined ? { conventionsText: body.conventionsText } : {}),
-        ...(body.codeHostKind !== undefined ? { codeHostKind: body.codeHostKind } : {}),
-        ...(body.remoteProjectRef !== undefined ? { remoteProjectRef: body.remoteProjectRef } : {}),
-      };
-      this.store.atomic(() => {
-        const updated = this.store.updateProject(id, body.expectedVersion, {
-          ...(body.name !== undefined ? { name: body.name.trim() } : {}),
-          ...(body.baseBranch !== undefined ? { baseBranch: body.baseBranch } : {}),
-          ...(body.commands !== undefined ? { commands: body.commands } : {}),
-          ...(body.protectedPaths !== undefined ? { protectedPaths: body.protectedPaths } : {}),
-          settings: nextSettings,
-        });
-        if (caller) recordP1Audit(this.store.database, caller, { projectId: id, action: 'project.config', targetType: 'project',
-          targetId: id, version: updated.version, summary: '更新项目配置' }, new Date().toISOString());
-      });
-      return { status: 200, body: this.listProjects(caller ? [id] : undefined) };
-    });
+    return projects.updateProject(this.deps, id, body, key, caller);
   }
 
   // ---------------------------------------------------------------- v3 系统登记（project_systems）
 
-  private projectSystemView(system: ProjectSystemRow) {
-    return {
-      id: system.id, projectId: system.project_id, kind: system.kind, name: system.name, url: system.url,
-      environment: system.environment, accountLabel: system.account_label, howTo: system.how_to,
-      readOnlyConfirmed: Boolean(system.read_only_confirmed), version: system.version,
-      createdAt: system.created_at, updatedAt: system.updated_at,
-    };
-  }
-
-  /** 契约校验（https、monitor / log 必须只读确认）+ 同项目名称唯一。 */
-  private projectSystemInput(projectId: string, input: {
-    kind: SystemKind; name: string; url: string; environment: string; accountLabel: string; howTo: string; readOnlyConfirmed: boolean;
-  }, selfId?: string): ProjectSystem {
-    const result = ProjectSystem.safeParse({ id: selfId ?? 'pending', ...input });
-    if (!result.success) {
-      throw new RdError(ErrorCodes.validation, '系统登记字段不正确', {
-        issues: result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
-      });
-    }
-    const parsed = result.data;
-    const duplicate = this.store.v3.systemsForProject(projectId).find((system) => system.name === parsed.name && system.id !== (selfId ?? ''));
-    if (duplicate) throw new RdError(ErrorCodes.conflict, '同一项目内系统名称不能重复', { systemId: duplicate.id });
-    return parsed;
-  }
-
-  private mustProjectSystem(projectId: string, systemId: string): ProjectSystemRow {
-    const system = this.store.v3.mustSystem(systemId);
-    if (system.project_id !== projectId) throw new RdError(ErrorCodes.not_found, '系统登记不存在');
-    return system;
-  }
-
-  /** 提供方只需要登记字段；数据库行不进入提供方接口。 */
-  private clientSystem(row: ProjectSystemRow): ProjectSystem {
-    return {
-      id: row.id, kind: row.kind, name: row.name, url: row.url, environment: row.environment,
-      accountLabel: row.account_label, howTo: row.how_to, readOnlyConfirmed: Boolean(row.read_only_confirmed),
-    };
-  }
-
   listProjectSystems(projectId: string) {
-    this.store.mustProject(projectId);
-    return { systems: this.store.v3.systemsForProject(projectId).map((system) => this.projectSystemView(system)) };
+    return systems.listProjectSystems(this.deps, projectId);
   }
 
   async createProjectSystem(projectId: string, body: {
     kind: SystemKind; name: string; url: string; environment: string; accountLabel: string; howTo: string; readOnlyConfirmed: boolean;
   }, key?: string) {
-    return this.idempotent(key, { op: 'create_project_system', projectId, ...body }, async () => {
-      this.store.mustProject(projectId);
-      const parsed = this.projectSystemInput(projectId, body);
-      const row = this.store.v3.insertSystem({ projectId, kind: parsed.kind, name: parsed.name, url: parsed.url,
-        environment: parsed.environment, accountLabel: parsed.accountLabel, howTo: parsed.howTo, readOnlyConfirmed: parsed.readOnlyConfirmed });
-      this.store.audit('project.system.create', `登记系统 ${parsed.name}`, {});
-      return { status: 201, body: this.projectSystemView(row) };
-    });
+    return systems.createProjectSystem(this.deps, projectId, body, key);
   }
 
   async updateProjectSystem(projectId: string, systemId: string, body: { expectedVersion: number } & Partial<{
     kind: SystemKind; name: string; url: string; environment: string; accountLabel: string; howTo: string; readOnlyConfirmed: boolean;
   }>, key?: string) {
-    return this.idempotent(key, { op: 'update_project_system', projectId, systemId, ...body }, async () => {
-      const current = this.mustProjectSystem(projectId, systemId);
-      // 合并后再整体校验：只读确认不能通过只改 kind 绕过。
-      const merged = this.projectSystemInput(projectId, {
-        kind: body.kind ?? current.kind, name: body.name ?? current.name, url: body.url ?? current.url,
-        environment: body.environment ?? current.environment, accountLabel: body.accountLabel ?? current.account_label,
-        howTo: body.howTo ?? current.how_to, readOnlyConfirmed: body.readOnlyConfirmed ?? Boolean(current.read_only_confirmed),
-      }, systemId);
-      const row = this.store.v3.updateSystem(systemId, body.expectedVersion, { kind: merged.kind, name: merged.name, url: merged.url,
-        environment: merged.environment, accountLabel: merged.accountLabel, howTo: merged.howTo, readOnlyConfirmed: merged.readOnlyConfirmed });
-      this.store.audit('project.system.update', `修改系统登记 ${merged.name}`, {});
-      return { status: 200, body: this.projectSystemView(row) };
-    });
+    return systems.updateProjectSystem(this.deps, projectId, systemId, body, key);
   }
 
   async deleteProjectSystem(projectId: string, systemId: string, body: { expectedVersion: number }, key?: string) {
-    return this.idempotent(key, { op: 'delete_project_system', projectId, systemId, ...body }, async () => {
-      const current = this.mustProjectSystem(projectId, systemId);
-      this.store.v3.deleteSystem(systemId, body.expectedVersion);
-      this.store.audit('project.system.delete', `删除系统登记 ${current.name}`, {});
-      return { status: 200, body: { ok: true, systemId } };
-    });
+    return systems.deleteProjectSystem(this.deps, projectId, systemId, body, key);
   }
 
   /** 一次性登录会话地址：只给人打开，不进入模型输入，也不保存任何凭证。 */
   async systemLoginSession(projectId: string, systemId: string) {
-    const system = this.mustProjectSystem(projectId, systemId);
-    const employee = this.store.listEmployees().find((item) => this.store.employeeProjects(item.id).includes(projectId));
-    if (!employee) throw new RdError(ErrorCodes.not_ready, '项目没有绑定员工，不能创建登录会话');
-    const session = await this.browserProvider.loginSession(employee.id, this.clientSystem(system));
-    this.store.audit('project.system.login_session', `打开系统登录会话 ${system.name}`, { employeeId: employee.id });
-    return { systemId, url: session.url, expiresAt: session.expiresAt, simulated: this.browserProvider.id === 'fake' };
+    return systems.systemLoginSession(this.deps, projectId, systemId);
   }
 
   /** 登录状态：每次读取都更新 `system_logins`，不可用时返回明确状态而不是缓存。 */
   async systemLoginState(projectId: string, systemId: string, employeeId: string) {
-    const system = this.mustProjectSystem(projectId, systemId);
-    this.store.mustEmployee(employeeId);
-    if (!this.store.employeeProjects(employeeId).includes(projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
-    const state = await this.browserProvider.loginState(employeeId, this.clientSystem(system));
-    const row = this.store.v3.setSystemLogin({ systemId, employeeId, state });
-    return { systemId, employeeId, state: row.state, checkedAt: row.checked_at };
+    return systems.systemLoginState(this.deps, projectId, systemId, employeeId);
   }
 
   /** 每 10 分钟一次登录状态巡检（技术方案 9.2）；调度器按节拍调用。 */
   async patrolSystemLogins(now = new Date()): Promise<void> {
-    if (this.lastLoginPatrolAt && now.getTime() - this.lastLoginPatrolAt.getTime() < 10 * 60_000) return;
-    this.lastLoginPatrolAt = now;
-    for (const project of this.store.listProjects()) {
-      const employees = this.store.listEmployees().filter((employee) => employee.state !== 'disabled' && this.store.employeeProjects(employee.id).includes(project.id));
-      for (const system of this.store.v3.systemsForProject(project.id)) {
-        for (const employee of employees) {
-          let state: SystemLoginState;
-          try { state = await this.browserProvider.loginState(employee.id, this.clientSystem(system)); }
-          catch { state = 'unreachable'; }
-          this.store.v3.setSystemLogin({ systemId: system.id, employeeId: employee.id, state, checkedAt: now.toISOString() });
-        }
-      }
-    }
+    return systems.patrolSystemLogins(this.deps, now);
   }
 
   // ---------------------------------------------------------------- v3 分析流程（页面观察）
@@ -1286,90 +1002,7 @@ export class ControlPlane {
    * 失败观察。模型只能引用平台留存的观察 id，不能自造。
    */
   observeRuntime(task: TaskRow): ObserveRuntime {
-    const employeeId = task.employee_id;
-    const projectId = task.project_id;
-    let refs = this.recentChangeRefs.get(task.id);
-    if (!refs) { refs = new Set<string>(); this.recentChangeRefs.set(task.id, refs); }
-    const changes = refs;
-    const pages = new Map<string, ProjectSystemRow>();
-    const systemOfPage = (pageId: string): ProjectSystemRow => {
-      const system = pages.get(pageId);
-      if (!system) throw new RdError(ErrorCodes.not_found, '页面不存在或已关闭');
-      return system;
-    };
-    /** 读取失败也留一条失败观察（文字为空），并返回固定错误；调用方不得把失败当成功。 */
-    const failObservation = (system: ProjectSystemRow, url: string, reason: string): RdError => {
-      this.observations.recordFailure({ taskId: task.id, systemId: system.id, url, reason });
-      const summary = reason === 'cross_origin'
-        ? '页面跳出已登记系统的同源范围，已关闭并记录失败观察'
-        : `系统页面读取失败（${reason}），已记录失败观察`;
-      this.store.event({ taskId: task.id, runId: null, type: 'observe.failed', payload: { summary, systemId: system.id } });
-      return new ObservationFailure(summary);
-    };
-    const assertObservedOrigin = async (system: ProjectSystemRow, pageId: string, url: string, login?: SystemLoginState): Promise<void> => {
-      const same = sameOrigin(system.url, url);
-      const loginOk = login === undefined || login === 'ok';
-      if (same && loginOk) {
-        this.store.v3.setSystemLogin({ systemId: system.id, employeeId, state: 'ok' });
-        return;
-      }
-      await this.browserProvider.close(pageId).catch(() => undefined);
-      pages.delete(pageId);
-      throw failObservation(system, url, same ? `login_${login}` : 'cross_origin');
-    };
-    const providerReason = (error: unknown): string => error instanceof BrowserProviderError ? error.code : 'provider_failed';
-    return {
-      systems: async () => this.store.v3.systemsForProject(projectId)
-        .map((system) => ({ id: system.id, kind: system.kind, name: system.name, environment: system.environment })),
-      open: async ({ systemId, pathAndQuery }) => {
-        const system = this.mustProjectSystem(projectId, systemId);
-        let page;
-        try { page = await this.browserProvider.open(employeeId, this.clientSystem(system), pathAndQuery ?? '/'); }
-        catch (error) { throw failObservation(system, system.url, providerReason(error)); }
-        await assertObservedOrigin(system, page.pageId, page.url, page.login);
-        pages.set(page.pageId, system);
-        return page;
-      },
-      act: async ({ pageId, action }) => {
-        const system = systemOfPage(pageId);
-        let result;
-        try { result = await this.browserProvider.act(pageId, action); }
-        catch (error) {
-          await this.browserProvider.close(pageId).catch(() => undefined);
-          pages.delete(pageId);
-          throw failObservation(system, system.url, providerReason(error));
-        }
-        await assertObservedOrigin(system, pageId, result.url);
-        pages.set(pageId, system);
-        return result;
-      },
-      capture: async ({ pageId }) => {
-        const system = systemOfPage(pageId);
-        let captured;
-        try { captured = await this.browserProvider.capture(pageId); }
-        catch (error) { throw failObservation(system, system.url, providerReason(error)); }
-        await assertObservedOrigin(system, pageId, captured.url);
-        pages.set(pageId, system);
-        const stored = this.observations.capture({ taskId: task.id, systemId: system.id, url: captured.url,
-          text: captured.text, screenshotPath: captured.screenshotPath });
-        this.store.v3.setSystemLogin({ systemId: system.id, employeeId, state: 'ok' });
-        return { observationId: stored.row.id, url: captured.url, modelText: stored.modelText, textBytes: stored.textBytes, truncated: stored.truncated };
-      },
-      changesRecent: async ({ hours }) => {
-        const recent = this.recentChangesFor(task, hours);
-        // 平台记录“模型实际看到过的变更”，分析报告只能引用这些 ref。
-        for (const change of recent) { changes.add(change.ref); changes.add(change.sha); }
-        return recent;
-      },
-    };
-  }
-
-  /** 模拟代码托管的近期变更：确定性合成数据，只读，不含凭证与真实地址。 */
-  private recentChangesFor(task: TaskRow, hours: number): Array<{ ref: string; title: string; mergedAt: string; sha: string }> {
-    const project = this.store.mustProject(task.project_id);
-    const baseSha = this.workspace.resolveBaseline(project.repo_path, project.base_branch);
-    const mergedAt = new Date(Date.now() - Math.max(1, Math.min(hours, 1)) * 60 * 60 * 1000).toISOString();
-    return [{ ref: 'MR!1', title: '合成变更：上游超时修复', mergedAt, sha: baseSha }];
+    return systems.observeRuntime(this.deps, task);
   }
 
   // ---------------------------------------------------------------- v3 分析报告转开发工作项
@@ -1568,28 +1201,11 @@ export class ControlPlane {
   }
 
   private assertP1StartEnvironment(project: ProjectRow): void {
-    if ((JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
-      throw new RdError(ErrorCodes.conflict, '项目未确认代码会检出到云端沙箱', { reason: 'cloud_upload_not_confirmed' });
-    }
-    if (!this.sandboxProvider?.health().available) throw new RdError(ErrorCodes.not_ready, '工作沙箱不可用');
-    if (!this.sandboxProvider.health('verify').available) throw new RdError(ErrorCodes.not_ready, '当前沙箱提供方尚不支持独立候选验证');
-    this.assertP1Repository(project);
+    return authority.assertP1StartEnvironment(this.deps, project);
   }
 
   private assertP1Repository(project: ProjectRow): void {
-    const settings = JSON.parse(project.settings_json) as { codeHostKind?: string; remoteProjectRef?: string };
-    if (this.publisher.mode === 'fake') {
-      if (settings.codeHostKind === 'github' || settings.codeHostKind === 'gitlab' || settings.remoteProjectRef) {
-        throw new RdError(ErrorCodes.not_ready, '项目已登记远端仓库，请配置对应的代码发布连接');
-      }
-      return;
-    }
-    const origin = git(project.repo_path, ['remote', 'get-url', 'origin'], this.workspace.dataDir);
-    if (this.runtime.id !== 'dsh' || !this.sandboxProvider || this.sandboxProvider.id === 'fake' ||
-      settings.codeHostKind !== this.publisher.mode || !project.gitlab_id || project.gitlab_id !== settings.remoteProjectRef ||
-      origin.status !== 0 || !this.publisher.matchesRepository?.(project.gitlab_id, origin.stdout.trim())) {
-      throw new RdError(ErrorCodes.unauthorized_action, '项目仓库、真实运行环境与发布连接尚未匹配');
-    }
+    return authority.assertP1Repository(this.deps, project);
   }
 
   private assertP1PublishActor(task: TaskRow): void {
@@ -2209,7 +1825,7 @@ ${report.data.action}`
     return memory.knowledgeForSession(this.deps, project, body, session);
   }
 
-  private async prepareSession(body: shared.InsertSessionBody, session?: shared.SessionInsertOptions): Promise<PreparedSession> {
+  private async prepareSession(body: shared.InsertSessionBody, session?: shared.SessionInsertOptions): Promise<shared.PreparedSession> {
       if (this.killSwitch()) throw new RdError(ErrorCodes.unauthorized_action, '紧急停用中，不能派新任务');
       const employee = this.store.mustEmployee(body.employeeId);
       if (employee.state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工尚未就绪，不能派代码任务', { state: employee.state });
@@ -2350,295 +1966,75 @@ ${report.data.action}`
       return { status: this.background ? 202 : 201, body: this.project(task.id) };
   }
 
-  /** v3 契约字段任一出现即视为 v3 工作项；v2-lite 请求体不带这些字段。 */
   private requestedSandbox(body: shared.InsertSessionBody): boolean {
-    return body.workKind !== undefined || body.target !== undefined || body.memberEmployeeIds !== undefined;
+    return sandboxes.requestedSandbox(body);
   }
 
   private sandboxEgress(project: ProjectRow): string[] {
     return shared.sandboxEgress(project);
   }
 
-  /**
-   * 创建工作项前拉取沙箱并导入固定基线（技术方案 2.3 / 5.1）：提供方未装配或
-   * `health().available=false` 时明确失败，绝不回退到本机无隔离执行。
-   */
-  private async acquireSessionSandbox(body: shared.InsertSessionBody, prepared: PreparedSession): Promise<AcquiredSandbox | undefined> {
-    if (!this.requestedSandbox(body)) return undefined;
-    // 提案只由平台起草、不跑模型回合，不需要沙箱，也不写仓库（FR-6.27）。
-    if (body.workKind === 'proposal') return undefined;
-    // AC-V3-12：项目未确认“代码会检出到云端沙箱”时不能创建工作项；界面不能绕过。
-    if ((JSON.parse(prepared.project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
-      throw new RdError(ErrorCodes.conflict, '项目未确认代码会检出到云端沙箱，不能创建会检出代码的工作项', { reason: 'cloud_upload_not_confirmed' });
-    }
-    const provider = this.sandboxProvider;
-    if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: 'sandbox_provider_not_configured' });
-    const health = provider.health();
-    if (!health.available) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: health.reason ?? 'sandbox_provider_unavailable' });
-    const taskId = this.storeId();
-    const sandboxId = await this.provisionSandbox({ taskId, employeeId: prepared.employee.id, project: prepared.project,
-      baseSha: prepared.baseSha, epoch: 1 });
-    return { taskId, sandboxId, provider };
+  private async acquireSessionSandbox(body: shared.InsertSessionBody, prepared: shared.PreparedSession): Promise<shared.AcquiredSandbox | undefined> {
+    return sandboxes.acquireSessionSandbox(this.deps, body, prepared);
   }
 
-  /** 拉取沙箱 → 记 `acquiring` 行 → 导入固定基线 → `ready`；任何一步失败都不回退本机后端。 */
   private async provisionSandbox(input: { taskId: string; employeeId: string; project: ProjectRow; baseSha: string; epoch: number; sourceRepo?: string }): Promise<string> {
-    const provider = this.sandboxProvider;
-    if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: 'sandbox_provider_not_configured' });
-    const health = provider.health();
-    if (!health.available) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: health.reason ?? 'sandbox_provider_unavailable' });
-    let handle: { sandboxId: string; remoteRef: string };
-    try {
-      handle = await provider.acquire({ taskId: input.taskId, employeeId: input.employeeId, purpose: 'work', epoch: input.epoch,
-        egress: this.sandboxEgress(input.project), limits: SANDBOX_LIMITS });
-    } catch {
-      throw new RdError(ErrorCodes.not_ready, '沙箱拉取失败，未创建工作项', { reason: 'sandbox_acquire_failed' });
-    }
-    const sandbox = this.store.v3.insertSandbox({ id: handle.sandboxId, taskId: input.taskId, employeeId: input.employeeId, purpose: 'work',
-      provider: provider.id, remoteRef: handle.remoteRef, state: 'acquiring', imageRef: provider.describe().id, baseSha: input.baseSha });
-    this.recordReworkSandbox(input.taskId, input.epoch, sandbox.id);
-    try {
-      const bundle = this.exportBaselineBundle(input.sourceRepo ?? input.project.repo_path, input.baseSha, handle.sandboxId);
-      await provider.importBundle(handle.sandboxId, bundle.path, bundle.digest, input.baseSha);
-      this.store.v3.updateSandbox(handle.sandboxId, { state: 'ready' });
-    } catch {
-      await this.releaseSandboxWithProvider(provider, sandbox);
-      throw new RdError(ErrorCodes.not_ready, '沙箱基线导入失败，未创建工作项', { reason: 'sandbox_import_failed' });
-    }
-    return handle.sandboxId;
+    return sandboxes.provisionSandbox(this.deps, input);
   }
 
-  /** 基线 bundle 由控制面导出并绑定摘要；沙箱只按摘要检出固定基线。 */
-  private exportBaselineBundle(repoPath: string, baseSha: string, sandboxId: string): { path: string; digest: string } {
-    const home = join(this.workspace.dataDir, 'sandbox-homes', `baseline-${sandboxId}`);
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    return exportBundle(repoPath, home, this.workspace.dataDir, baseSha);
-  }
-
-  /** 工作项是否显式绑定沙箱后端；缺失即本机后端（v2/v2-lite 旧行不受影响）。 */
   private childInputRepository(task: TaskRow, project: ProjectRow): string {
-    return (this.state.p1Active && task.parent_task_id ? p1ChildSource(this.store.database, task) : undefined) ?? project.repo_path;
+    return sandboxes.childInputRepository(this.deps, task, project);
   }
 
   private sandboxBackendOf(task: TaskRow): 'sandbox' | 'local' {
-    if (!task.runtime_binding_json) return 'local';
-    try {
-      const binding = JSON.parse(task.runtime_binding_json) as { workspaceBackend?: unknown };
-      return binding.workspaceBackend === 'sandbox' ? 'sandbox' : 'local';
-    } catch {
-      return 'local';
-    }
+    return sandboxes.sandboxBackendOf(task);
   }
 
-  /**
-   * 尝试上下文注入：只有显式沙箱后端的工作项才拿到 `WorkspaceBackend` 与执行句柄。
-   * 提供方不可用时失败关闭（不回退本机无隔离执行）；停止后继续 / 失败重试会按同一
-   * 固定基线重新拉取沙箱。
-   */
   private async attemptSandbox(task: TaskRow, seed?: { sha: string; repo: string }): Promise<{ sandboxId: string; provider: SandboxProvider } | undefined> {
-    if (this.sandboxBackendOf(task) !== 'sandbox') return undefined;
-    if (this.state.p1Active && task.parent_task_id) {
-      this.assertEpoch(task.id, task.lease_epoch);
-      this.assertP1StartEnvironment(this.store.mustProject(task.project_id));
-    }
-    const provider = this.sandboxProvider;
-    if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，不能执行', { reason: 'sandbox_provider_not_configured' });
-    const health = provider.health();
-    if (!health.available) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，不能执行', { reason: health.reason ?? 'sandbox_provider_unavailable' });
-    const existing = this.store.v3.sandboxesForTask(task.id).find((row) => row.purpose === 'work' && ['acquiring', 'ready'].includes(row.state));
-    if (existing && (!seed || existing.base_sha === seed.sha)) {
-      this.recordReworkSandbox(task.id, task.lease_epoch, existing.id);
-      return { sandboxId: existing.id, provider };
-    }
-    if (existing) {
-      await this.releaseSandboxWithProvider(provider, existing);
-      if (this.store.v3.mustSandbox(existing.id).state !== 'released') throw new RdError(ErrorCodes.not_ready, '上一版工作沙箱尚未确认回收');
-    }
-    const project = this.store.mustProject(task.project_id);
-    if (!task.base_sha) throw new RdError(ErrorCodes.conflict, '固定基线缺失，不能拉取沙箱');
-    const sandboxId = await this.provisionSandbox({ taskId: task.id, employeeId: task.employee_id, project,
-      baseSha: seed?.sha ?? task.base_sha, epoch: task.lease_epoch, sourceRepo: seed?.repo ?? this.childInputRepository(task, project) });
-    this.store.event({ taskId: task.id, runId: null, type: 'sandbox.acquired', payload: { sandboxId, summary: '已重新拉取工作沙箱' } });
-    return { sandboxId, provider };
+    return sandboxes.attemptSandbox(this.deps, task, seed);
   }
 
-  /** A bound rework edits the frozen rejected delivery. The original task base remains the policy and verification baseline. */
   private reworkSandboxSeed(task: TaskRow, run: RunRow): { sha: string; repo: string } | undefined {
-    if (this.state.p1Active && run.trigger === 'retry' && task.workspace_path && task.home_path) {
-      const sha = this.p1RetrySeedSha(task, run.id);
-      if (gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) !== sha ||
-          gitOk(task.workspace_path, ['status', '--porcelain'], task.home_path)) {
-        throw new RdError(ErrorCodes.fenced, '重试工作区与冻结候选不一致');
-      }
-      return { sha, repo: task.workspace_path };
-    }
-    if (this.state.p1Active && run.trigger === 'start' && task.workspace_path && task.home_path && this.sandboxBackendOf(task) === 'sandbox') {
-      const failed = this.failedP1Candidate(task, run.id);
-      if (failed) {
-        if (gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) !== failed.sha ||
-            gitOk(task.workspace_path, ['status', '--porcelain'], task.home_path)) {
-          throw new RdError(ErrorCodes.fenced, '工作区与本次验证失败的候选不一致');
-        }
-        return { sha: failed.sha, repo: task.workspace_path };
-      }
-    }
-    if (task.work_kind !== 'code' || task.delivery_version < 2 || this.sandboxBackendOf(task) !== 'sandbox') return;
-    const opening = this.store.database.get<{ decisionId: string }>(
-      "SELECT json_extract(payload_json,'$.decisionId') AS decisionId FROM run_events WHERE run_id=? AND type='run.opened' AND json_extract(payload_json,'$.operationId') IS NOT NULL",
-      run.id);
-    if (!opening) return;
-    const proof = this.store.database.get<{ sha: string }>(`
-      SELECT e.commit_sha AS sha FROM reviews r
-      JOIN evidence e ON e.id=r.evidence_id AND e.task_id=r.task_id AND e.delivery_version=r.delivery_version
-      JOIN artifacts a ON a.evidence_id=e.id AND a.task_id=r.task_id AND a.delivery_version=r.delivery_version
-      WHERE r.id=? AND r.task_id=? AND r.delivery_version=? AND r.decision='reject' AND e.passed=1
-        AND a.kind='coding_delivery' AND a.sha256=e.commit_sha AND a.base_sha=e.base_sha AND e.base_sha=?`,
-      opening.decisionId, task.id, task.delivery_version - 1, task.base_sha);
-    // A verification retry within this same run continues its last platform-tested candidate.
-    const retry = this.store.database.get<{ sha: string }>(`
-      SELECT e.commit_sha AS sha FROM run_events v JOIN evidence e ON e.id=json_extract(v.payload_json,'$.evidenceId')
-      WHERE v.task_id=? AND v.run_id=? AND v.type='verify.finished' AND e.task_id=v.task_id AND e.delivery_version=?
-        AND e.passed=0 AND e.base_sha=? AND e.commit_sha=json_extract(v.payload_json,'$.sha') ORDER BY v.id DESC LIMIT 1`,
-      task.id, run.id, task.delivery_version, task.base_sha);
-    const sha = retry?.sha ?? proof?.sha;
-    if (!proof || !sha || !task.workspace_path || !task.home_path ||
-      gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) !== sha ||
-      (retry && git(task.workspace_path, ['merge-base', '--is-ancestor', proof.sha, sha], task.home_path).status !== 0) ||
-      gitOk(task.workspace_path, ['status', '--porcelain'], task.home_path)) {
-      throw new RdError(ErrorCodes.conflict, '返工工作区与已验证的上一版交付不一致');
-    }
-    return { sha, repo: task.workspace_path };
+    return sandboxes.reworkSandboxSeed(this.deps, task, run);
   }
 
-  /** 把沙箱句柄与文件后端注入模型回合上下文；没有沙箱时保持本机后端。 */
   private attachSandboxContext(context: AttemptContext, sandbox: { sandboxId: string; provider: SandboxProvider }): void {
-    const output = createSandboxOutput({ sandboxId: sandbox.sandboxId, store: this.store, paths: [this.workspace.dataDir] });
-    context.sandbox = { sandboxId: sandbox.sandboxId, provider: sandbox.provider, output };
-    context.workspaceBackend = sandboxWorkspaceBackend(context, sandbox.provider, sandbox.sandboxId);
-    // 模拟提供方的沙箱是本机 Git 工作区：FakeRuntime 的提交与 `git log` 必须落在沙箱内，
-    // 才能得到真实的候选提交与 diff。真实提供方不暴露本机路径，保持控制面工作区不变。
-    const local = sandboxLocalWorkspace(sandbox.provider, sandbox.sandboxId);
-    if (local) { context.cwd = local.cwd; context.home = local.home; }
+    return sandboxes.attachSandboxContext(this.deps, context, sandbox);
   }
 
   private sandboxView(sandbox: SandboxRow): SandboxView {
-    return {
-      id: sandbox.id,
-      purpose: sandbox.purpose,
-      state: sandbox.state,
-      label: sandbox.purpose === 'verify' ? '验证沙箱' : '工作沙箱',
-      employeeId: sandbox.employee_id,
-      hasTerminal: true,
-      hasFiles: true,
-      hasBrowser: false,
-      outputTruncated: Boolean(sandbox.output_truncated),
-    };
-  }
-
-  private sandboxOf(sessionRef: string, sandboxId: string): { task: TaskRow; sandbox: SandboxRow } {
-    const task = this.store.mustTaskByRef(sessionRef);
-    const sandbox = this.store.v3.mustSandbox(sandboxId);
-    if (sandbox.task_id !== task.id) throw new RdError(ErrorCodes.not_found, '沙箱不存在');
-    return { task, sandbox };
+    return sandboxes.sandboxView(sandbox);
   }
 
   /** 分页读取留存输出（`after` 为上一页最后一条的 seq）。 */
   sandboxOutputView(sessionRef: string, sandboxId: string, afterSeq = 0) {
-    const { sandbox } = this.sandboxOf(sessionRef, sandboxId);
-    const chunks = this.store.v3.sandboxOutput(sandbox.id, Number.isFinite(afterSeq) ? Math.max(0, Math.trunc(afterSeq)) : 0);
-    return {
-      sandbox: this.sandboxView(sandbox),
-      chunks: chunks.map((row) => ({ sandboxId: row.sandbox_id, seq: row.seq, stream: row.stream, text: row.text, at: row.at })),
-      stats: this.store.v3.sandboxOutputStats(sandbox.id),
-    };
+    return sandboxes.sandboxOutputView(this.deps, sessionRef, sandboxId, afterSeq);
   }
 
   /** 相对固定基线的改动：有界、脱敏；读取失败即不可用，不返回缓存的旧内容。 */
   sandboxDiff(sessionRef: string, sandboxId: string) {
-    const { task, sandbox } = this.sandboxOf(sessionRef, sandboxId);
-    if (!task.workspace_path || !task.home_path || !task.base_sha) throw new RdError(ErrorCodes.conflict, '工作区尚未准备');
-    const baseSha = task.base_sha;
-    const raw = gitOk(task.workspace_path, ['diff', '--no-color', '--unified=3', baseSha], task.home_path);
-    const sanitized = sanitizeEvidenceText(raw, { maxBytes: SANDBOX_DIFF_MAX_BYTES, paths: [this.workspace.dataDir] });
-    const numstat = gitOk(task.workspace_path, ['diff', '--numstat', baseSha], task.home_path);
-    const files = numstat.split('\n').filter(Boolean).slice(0, 200).map((line) => {
-      const [additions, deletions, ...rest] = line.split('\t');
-      return { path: rest.join('\t'), additions: additions === '-' ? 0 : Number(additions) || 0,
-        deletions: deletions === '-' ? 0 : Number(deletions) || 0, binary: additions === '-' };
-    });
-    return { sandbox: this.sandboxView(sandbox), baseSha, files, patch: sanitized.text,
-      redacted: sanitized.redacted, truncated: sanitized.truncated };
+    return sandboxes.sandboxDiff(this.deps, sessionRef, sandboxId);
   }
 
-  /** 串行化每个工作项的沙箱回收；停止路径与调度器共享同一个 Promise。 */
   private scheduleSandboxRelease(taskId: string): Promise<void> {
-    const previous = this.sandboxReleases.get(taskId) ?? Promise.resolve();
-    const work = previous.catch(() => undefined).then(() => this.releaseTaskSandboxes(taskId));
-    this.sandboxReleases.set(taskId, work);
-    void work.catch(() => undefined).finally(() => {
-      if (this.sandboxReleases.get(taskId) === work) this.sandboxReleases.delete(taskId);
-    });
-    return work;
+    return sandboxes.scheduleSandboxRelease(this.deps, taskId);
   }
 
   private recordReworkSandbox(taskId: string, epoch: number, sandboxId: string): void {
-    const claim = this.store.database.get<{ run_id: string }>(`
-      SELECT run_id FROM run_events WHERE task_id=? AND type='p1.rework.woken'
-      AND json_extract(payload_json,'$.epoch')=? AND NOT EXISTS (
-        SELECT 1 FROM run_events WHERE task_id=? AND type='p1.rework.sandbox' AND json_extract(payload_json,'$.sandboxId')=?)`,
-    taskId, epoch, taskId, sandboxId);
-    if (claim) this.store.event({ taskId, runId: claim.run_id, type: 'p1.rework.sandbox', payload: { sandboxId, epoch } });
-  }
-
-  private isP1Sandbox(sandbox: SandboxRow, providerId: string): boolean {
-    if (sandbox.provider !== providerId) return false;
-    const child = this.store.getTask(sandbox.task_id);
-    if (child?.parent_task_id && this.store.listRuns(child.id).some(run => p1ChildBinding(this.store.database, child.id, run.id))) return true;
-    return Boolean(this.store.database.get(`SELECT 1 FROM run_events WHERE task_id=?
-      AND (type='p1.start.spec' OR (type='p1.rework.sandbox' AND json_extract(payload_json,'$.sandboxId')=?))`, sandbox.task_id, sandbox.id));
+    return sandboxes.recordReworkSandbox(this.deps, taskId, epoch, sandboxId);
   }
 
   private async releaseTaskSandboxes(taskId: string, p1Only = false): Promise<void> {
-    const provider = this.sandboxProvider;
-    if (!provider) return;
-    for (const sandbox of this.store.v3.sandboxesForTask(taskId).filter((row) => !['released', 'failed'].includes(row.state))) {
-      if (p1Only && !this.isP1Sandbox(sandbox, provider.id)) continue;
-      await this.releaseSandboxWithProvider(provider, sandbox);
-    }
-    const task = this.store.getTask(taskId);
-    if (task) this.releaseConfirmedTreeLock(task);
+    return sandboxes.releaseTaskSandboxes(this.deps, taskId, p1Only);
   }
 
-  /** 回收一个沙箱：未确认时保持 `release_unconfirmed` 与写锁，由调度器退避重试。 */
   private async releaseSandboxWithProvider(provider: SandboxProvider, sandbox: SandboxRow): Promise<void> {
-    if (!sandbox.remote_ref) {
-      this.store.v3.updateSandbox(sandbox.id, { state: 'failed', releasedAt: new Date().toISOString() });
-      return;
-    }
-    this.store.v3.updateSandbox(sandbox.id, { state: 'releasing' });
-    let confirmed: boolean;
-    try {
-      confirmed = (await provider.release(sandbox.id)).confirmed;
-    } catch {
-      confirmed = false;
-    }
-    if (confirmed) {
-      this.store.v3.updateSandbox(sandbox.id, { state: 'released', releasedAt: new Date().toISOString() });
-      this.sandboxReleaseRetries.delete(sandbox.id);
-      // 回收确认后释放该工作项的写锁；未确认时保持锁，由调度器退避重试（技术方案 5.1 / 9.3）。
-      const task = this.store.getTask(sandbox.task_id);
-      if (task) this.releaseConfirmedTreeLock(task);
-      return;
-    }
-    this.store.v3.updateSandbox(sandbox.id, { state: 'release_unconfirmed' });
-    const attempts = (this.sandboxReleaseRetries.get(sandbox.id)?.attempts ?? 0) + 1;
-    const backoff = Math.min(60_000 * 2 ** (attempts - 1), 15 * 60_000);
-    this.sandboxReleaseRetries.set(sandbox.id, { attempts, nextAt: Date.now() + backoff });
+    return sandboxes.releaseSandboxWithProvider(this.deps, provider, sandbox);
   }
 
   /** 等待本进程内所有沙箱回收结束（停止、关机与测试用）。 */
   async settleSandboxReleases(): Promise<void> {
-    await Promise.allSettled([...this.sandboxReleases.values()]);
+    return sandboxes.settleSandboxReleases(this.deps);
   }
 
   /**
@@ -2646,56 +2042,15 @@ ${report.data.action}`
    * `release_unconfirmed` 调用提供方 `reconcile`；回收未确认的按退避持续重试。
    */
   async reconcileSandboxes(now = new Date(), p1Only = false): Promise<void> {
-    const provider = this.sandboxProvider;
-    if (!provider) return;
-    const failures: unknown[] = [];
-    for (const sandbox of this.store.v3.sandboxesInStates(['acquiring', 'releasing', 'release_unconfirmed'])) {
-      if (p1Only && !this.isP1Sandbox(sandbox, provider.id)) continue;
-      // Work sandboxes are recorded before their task is inserted. Only acquisition can still be in progress.
-      if (sandbox.state === 'acquiring' && !this.store.getTask(sandbox.task_id)) continue;
-      const retry = this.sandboxReleaseRetries.get(sandbox.id);
-      if (retry && now.getTime() < retry.nextAt) continue;
-      let state: SandboxReconcileState;
-      try {
-        state = sandbox.remote_ref ? await provider.reconcile(sandbox.remote_ref) : 'unknown';
-      } catch {
-        state = 'unknown';
-      }
-      try {
-        if (sandbox.state === 'acquiring') {
-          if (state === 'alive') this.store.v3.updateSandbox(sandbox.id, { state: 'ready' });
-          else if (state === 'gone') this.store.v3.updateSandbox(sandbox.id, { state: 'failed', releasedAt: now.toISOString() });
-          continue;
-        }
-        if (state === 'gone') {
-          this.store.v3.updateSandbox(sandbox.id, { state: 'released', releasedAt: now.toISOString() });
-          this.sandboxReleaseRetries.delete(sandbox.id);
-          const task = this.store.getTask(sandbox.task_id);
-          if (task) this.releaseConfirmedTreeLock(task);
-          continue;
-        }
-        await this.releaseSandboxWithProvider(provider, this.store.v3.mustSandbox(sandbox.id));
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length) throw failures[0];
+    return sandboxes.reconcileSandboxes(this.deps, now, p1Only);
   }
 
   /** 孤儿沙箱：工作项已终态但沙箱未 `released` 的，发起回收。 */
   async reclaimOrphanSandboxes(p1Only = false): Promise<void> {
-    const provider = this.sandboxProvider;
-    if (!provider) return;
-    for (const sandbox of this.store.v3.sandboxesInStates(['acquiring', 'ready', 'releasing', 'release_unconfirmed'])) {
-      if (p1Only && !this.isP1Sandbox(sandbox, provider.id)) continue;
-      const task = this.store.getTask(sandbox.task_id);
-      if (!task || !['done', 'partial', 'cancelled'].includes(task.state)) continue;
-      if (this.sandboxReleaseRetries.has(sandbox.id)) continue;
-      await this.releaseSandboxWithProvider(provider, sandbox);
-    }
+    return sandboxes.reclaimOrphanSandboxes(this.deps, p1Only);
   }
 
-  private insertPreparedSession(body: shared.InsertSessionBody, request: unknown, prepared: PreparedSession, session?: shared.SessionInsertOptions, sandbox?: AcquiredSandbox): TaskRow {
+  private insertPreparedSession(body: shared.InsertSessionBody, request: unknown, prepared: shared.PreparedSession, session?: shared.SessionInsertOptions, sandbox?: shared.AcquiredSandbox): TaskRow {
       const { employee, project, environment, configuration, baseSha } = prepared;
       if (session?.runnerPref === 'cloud' && (JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
         throw new RdError(ErrorCodes.conflict, '该项目不允许云端运行');
@@ -3021,13 +2376,13 @@ ${report.data.action}`
       const knowledge = await this.knowledgeForSession(project,
         { goal: teamTask?.subject ?? root.goal, taskKind: root.task_kind } as shared.InsertSessionBody,
         { rootTaskId: root.id } as shared.SessionInsertOptions);
-      const prepared: PreparedSession = { employee, project, environment, configuration, baseSha: root.base_sha!, knowledge };
+      const prepared: shared.PreparedSession = { employee, project, environment, configuration, baseSha: root.base_sha!, knowledge };
       const provider = this.sandboxProvider;
       if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，不能启动成员', { reason: 'sandbox_provider_not_configured' });
       if (!provider.health().available) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，不能启动成员', { reason: provider.health().reason ?? 'sandbox_provider_unavailable' });
       const taskId = this.storeId();
       const sandboxId = await this.provisionSandbox({ taskId, employeeId: employee.id, project, baseSha: root.base_sha!, epoch: 1 });
-      const sandbox: AcquiredSandbox = { taskId, sandboxId, provider };
+      const sandbox: shared.AcquiredSandbox = { taskId, sandboxId, provider };
       const insertBody: shared.InsertSessionBody = {
         goal: teamTask?.subject ?? `团队任务：${root.goal}`,
         employeeId: employee.id,
@@ -3851,36 +3206,11 @@ ${report.data.action}`
   }
 
   private failedP1Candidate(task: TaskRow, runId: string): { id: string; sha: string } | undefined {
-    return this.store.database.get<{ id: string; sha: string }>(`SELECT e.id, e.commit_sha AS sha FROM run_events v
-      JOIN evidence e ON e.id=json_extract(v.payload_json,'$.evidenceId') AND e.task_id=v.task_id AND e.commit_sha=json_extract(v.payload_json,'$.sha')
-      WHERE v.task_id=? AND v.run_id=? AND v.type='verify.finished' AND e.passed=0 AND e.delivery_version=? AND e.base_sha=?
-      ORDER BY v.id DESC LIMIT 1`, task.id, runId, task.delivery_version || 1, task.base_sha);
+    return sandboxes.failedP1Candidate(this.deps, task, runId);
   }
 
   private p1RetrySeedSha(task: TaskRow, runId: string): string {
-    const db = this.store.database;
-    const binding = db.get<{ source_evidence_id: string | null }>(
-      "SELECT source_evidence_id FROM p1_task_actions WHERE task_id=? AND run_id=? AND kind='retry'", task.id, runId);
-    if (!binding || !task.base_sha) throw new RdError(ErrorCodes.fenced, '缺少本次重试的候选绑定');
-    // A further automatic repair in this run continues its own, most recently verified candidate.
-    const recent = this.failedP1Candidate(task, runId);
-    if (recent) return recent.sha;
-    if (binding.source_evidence_id) {
-      const source = db.get<{ sha: string }>(`SELECT commit_sha AS sha FROM evidence
-        WHERE id=? AND task_id=? AND delivery_version=? AND base_sha=? AND passed=0`,
-      binding.source_evidence_id, task.id, task.delivery_version || 1, task.base_sha);
-      if (!source) throw new RdError(ErrorCodes.fenced, '重试候选证据不匹配');
-      return source.sha;
-    }
-    if (task.delivery_version < 2) return task.base_sha;
-    const rejected = db.get<{ sha: string }>(`SELECT e.commit_sha AS sha FROM reviews r JOIN evidence e
-      ON e.id=r.evidence_id AND e.task_id=r.task_id AND e.delivery_version=r.delivery_version
-      JOIN artifacts a ON a.evidence_id=e.id AND a.task_id=e.task_id AND a.delivery_version=e.delivery_version
-      WHERE r.task_id=? AND r.delivery_version=? AND r.decision='reject' AND e.base_sha=? AND e.passed=1
-        AND a.kind='coding_delivery' AND a.sha256=e.commit_sha AND a.base_sha=e.base_sha`,
-    task.id, task.delivery_version - 1, task.base_sha);
-    if (!rejected) throw new RdError(ErrorCodes.fenced, '重试未找到原退回版本');
-    return rejected.sha;
+    return sandboxes.p1RetrySeedSha(this.deps, task, runId);
   }
 
   /** Called inside the same transaction as the retry operation. Workspace and sandbox IO happens after commit. */
@@ -4730,7 +4060,7 @@ ${report.data.action}`
           const employee = { ...this.store.mustEmployee(task.employee_id), active_revision_id: task.revision_id };
           const rootKnowledge = this.store.knowledgeSnapshots.forTask(task.id);
           if (!rootKnowledge) throw new RdError(ErrorCodes.conflict, '根会话知识快照缺失');
-          const prepared: PreparedSession = { employee, project: projectSnapshot, environment: frozenEnvironment, configuration,
+          const prepared: shared.PreparedSession = { employee, project: projectSnapshot, environment: frozenEnvironment, configuration,
             baseSha: task.base_sha!, knowledge: rootKnowledge.snapshot };
           for (const child of extras.children) {
             const body: shared.InsertSessionBody = { goal: child.goal, employeeId: task.employee_id, projectId: task.project_id,
@@ -6031,11 +5361,7 @@ ${report.data.action}`
   }
 
   private fenceTreeRoot(rootId: string): void {
-    const root = this.store.mustTask(rootId);
-    if (!this.store.children(rootId).length || root.stopping || !['queued', 'understanding', 'running', 'verifying', 'waiting'].includes(root.state)) return;
-    this.store.bumpEpoch(rootId);
-    this.controllers.get(rootId)?.abort();
-    this.store.systemPatch(rootId, { stopping: 1 });
+    return authority.fenceTreeRoot(this.deps, rootId);
   }
 
   private integrateChildren(task: TaskRow, nodeId: string): void {
@@ -6139,7 +5465,7 @@ ${report.data.action}`
   }
 
   private storeId(): string {
-    return `tsk_${randomUUID().slice(0, 8)}`;
+    return shared.storeId();
   }
 
   private async idempotent<T>(key: string | undefined, body: unknown, fn: () => Promise<{ status: number; body: T }>, persisted: (value: T) => unknown = (value) => value): Promise<{ status: number; body: T }> {

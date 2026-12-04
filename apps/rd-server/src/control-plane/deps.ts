@@ -7,6 +7,8 @@ import type { Workspace } from '../workspace';
 import type { LocalRunner } from '../runners/local';
 import type { RemoteRunner } from '../runners/remote';
 import type { SandboxProvider } from '../providers/sandbox';
+import type { BrowserProvider } from '../providers/browser';
+import type { ObservationService } from '../observations';
 import type { KnowledgeSearchClient } from '../knowledge/agentkit';
 import type { RemoteMemorySyncClient } from '../knowledge/memory-provider';
 
@@ -23,10 +25,13 @@ interface ControlPlaneState {
   p1Active: boolean;
   shuttingDown: boolean;
   reconciling: Promise<void> | undefined;
+  /** 上次工位登录巡检，用于限频。 */
+  lastLoginPatrolAt?: Date;
 }
 
 interface LifecycleActions {
   stop(ref: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }, key: string | undefined): Promise<unknown>;
+  interrupt(taskId: string, runId?: string): Promise<void>;
 }
 
 export interface ControlPlaneDeps {
@@ -44,5 +49,10 @@ export interface ControlPlaneDeps {
   readonly skillCatalog: SkillCatalog;
   readonly knowledge: KnowledgeSearchClient;
   readonly state: ControlPlaneState;
+  readonly sandboxReleases: Map<string, Promise<void>>;
+  readonly sandboxReleaseRetries: Map<string, { attempts: number; nextAt: number }>;
+  readonly observations: ObservationService;
+  readonly recentChangeRefs: Map<string, Set<string>>;
+  readonly browserProvider: BrowserProvider;
   readonly lifecycle: LifecycleActions;
 }
