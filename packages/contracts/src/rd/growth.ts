@@ -3,12 +3,20 @@ import { MemoryStates } from './states';
 
 export const GROWTH_SUMMARY_LIMIT = 200;
 const taskNumber = z.string().min(1).nullable();
+const growthId = z.string().min(1).max(200);
+const revisionNumber = z.number().int().positive();
+export const GrowthMemoryQuery = z.strictObject({
+  projectId: growthId, employeeId: growthId.optional(),
+  revision: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(revisionNumber).optional(),
+});
+export const GrowthRevisionContent = z.strictObject({ revision: revisionNumber, text: z.string().max(500).nullable() });
+export type GrowthRevisionContent = z.infer<typeof GrowthRevisionContent>;
 export const GrowthTimelineItem = z.strictObject({
   id: z.string().min(1), at: z.iso.datetime(), kind: z.string().min(1), memoryId: z.string().min(1),
   revision: z.number().int().positive(), taskId: z.string().min(1).nullable(),
   summary: z.string().refine((text) => Array.from(text).length <= GROWTH_SUMMARY_LIMIT).nullable(),
   state: z.enum(MemoryStates), useCount: z.number().int().nonnegative(),
-  sourceTaskPublicNumber: taskNumber, lastUsedTaskPublicNumber: taskNumber,
+  sourceTaskPublicNumber: taskNumber, lastUsedTaskPublicNumber: taskNumber, taskPublicNumber: taskNumber.optional(),
   version: z.number().int().positive(), canConfirm: z.boolean(), canForget: z.boolean(),
 }).refine((entry) => entry.state !== 'purged' || entry.summary === null, { path: ['summary'] });
 export type GrowthTimelineItem = z.infer<typeof GrowthTimelineItem>;

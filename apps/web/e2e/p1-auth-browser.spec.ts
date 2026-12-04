@@ -195,7 +195,7 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
     summary, state: 'active', version: 2, useCount: 2, sourceTaskPublicNumber: 'W-101',
     lastUsedTaskPublicNumber: 'W-202', canConfirm: false, canForget: false,
   });
-  const a = event('a', '03', '甲项目的经验正文');
+  const a = { ...event('a', '03', '甲项目的经验正文'), revision: 2, taskPublicNumber: 'W-101' };
   const b = event('b', '04', '乙项目的经验正文');
   await page.route('**/rd-api/api/employees/emp_1/growth?*', async (route) => {
     const query = new URL(route.request().url()).searchParams;
@@ -211,13 +211,22 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
       return route.fulfill({ json: { items: [item], nextBefore: id + '-cursor' } });
     }
     expect(before).toBe(id + '-cursor');
-    const older = id === 'alpha' ? event('a-old', '01', '甲项目更早的记录') : event('b-old', '02', '乙项目更早的记录');
-    return route.fulfill({ json: { items: [id === 'alpha' ? { ...a, state: 'proposed', canConfirm: true } : b, older], nextBefore: null } });
+    const older = id === 'alpha'
+      ? { ...event('a-old', '01', '甲项目更早的记录'), kind: 'memory.used', memoryId: 'a', taskPublicNumber: 'W-150' }
+      : event('b-old', '02', '乙项目更早的记录');
+    return route.fulfill({ json: { items: [id === 'alpha' ? { ...a, state: writes.length ? 'active' : 'proposed', canConfirm: !writes.length } : b, older],
+      nextBefore: id === 'beta' ? 'beta-final' : null } });
   });
-  await page.route('**/rd-api/api/memories/a/growth?*', (route) => route.fulfill({ json: { writebackAvailable: true,
-    memory: { id: 'a', revision: 1, text: '修订正文详情', state: 'proposed', scope: 'project', purgePending: false, sourceTaskId: 'tsk_1',
-      stats: { numerator: 0, denominator: 0, rate: null, revision: 1 }, canRequestWriteback: false, canReviewWriteback: true },
-  } }));
+  await page.route('**/rd-api/api/memories/a/growth?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('employeeId')).toBe('emp_1');
+    const revision = Number(query.get('revision'));
+    return route.fulfill({ json: { writebackAvailable: true, memory: {
+      id: 'a', revision: 2, text: '修订正文详情', state: 'proposed', scope: 'project', purgePending: false, sourceTaskId: 'tsk_1',
+      selectedRevision: { revision, text: revision === 1 ? '历史修订的完整正文' : '修订正文详情' },
+      stats: { numerator: 0, denominator: 0, rate: null, revision }, canRequestWriteback: false, canReviewWriteback: true,
+    } } });
+  });
   await page.route('**/rd-api/api/memories/a/repository-proposals?*', (route) => route.fulfill({ json: { proposals: [] } }));
   await page.route('**/rd-api/api/memories/a/growth/decision', (route) => {
     writes.push(route.request().postDataJSON());
@@ -229,6 +238,10 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
   const summaries = list.locator('.v3-growth-summary .v3-wrap');
   await expect(summaries).toHaveText([b.summary, a.summary]);
   expect([...new Set(reads.map(([id]) => id))].sort()).toEqual(['alpha', 'beta']);
+  const betaReads = () => reads.filter(([id]) => id === 'beta');
+  const betaInitialReads = betaReads();
+  expect(betaInitialReads.length).toBeGreaterThan(0);
+  expect(betaInitialReads.every(([, before]) => before === null)).toBe(true);
   const beta = page.getByRole('checkbox', { name: '乙项目' });
   await beta.focus();
   await beta.press('Space');
@@ -240,11 +253,19 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
   await page.getByRole('button', { name: '加载更多记录' }).click();
   await expect(summaries).toHaveText([b.summary, a.summary, '乙项目更早的记录', '甲项目更早的记录']);
   expect(reads.filter(([, before]) => before)).toEqual([['alpha', 'alpha-cursor'], ['beta', 'beta-cursor']]);
+  const historical = list.getByRole('listitem').filter({ hasText: '甲项目更早的记录' });
+  await expect(historical.getByRole('link', { name: '关联工作项 W-150' })).toHaveAttribute('href', /\/w\/W-150$/);
+  await historical.getByRole('button', { name: /甲项目更早的记录/ }).click();
+  await expect(historical.getByText('历史修订的完整正文')).toBeVisible();
+  await expect(historical.getByText('修订正文详情', { exact: true })).toHaveCount(0);
+  await expect(historical.getByText(/修订 v1 的同类返工/)).toBeVisible();
+  await expect(historical.getByText('仓库写回使用当前修订 v2。')).toBeVisible();
   const row = list.getByRole('listitem').filter({ hasText: a.summary });
   const reader = list.getByRole('listitem').filter({ hasText: b.summary });
   await expect(reader.getByRole('button', { name: '确认生效' })).toHaveCount(0);
   await expect(row.getByText('使用 2 次')).toBeVisible();
   await expect(row.getByRole('link', { name: '来源工作项 W-101' })).toHaveAttribute('href', /\/w\/W-101$/);
+  await expect(row.getByRole('link', { name: /关联工作项/ })).toHaveCount(0);
   await expect(row.getByRole('link', { name: '最近使用 W-202' })).toHaveAttribute('href', /\/w\/W-202$/);
   const expand = row.getByRole('button', { name: new RegExp(a.summary) });
   await expand.focus();
@@ -265,10 +286,13 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
   await expect(row.getByText('已生效')).toBeVisible();
   await expect(row.getByRole('button', { name: '确认生效' })).toHaveCount(0);
   expect(writes).toEqual([{ projectId: 'alpha', action: 'confirm', expectedVersion: 2 }]);
+  await expect(list.getByText('乙项目更早的记录')).toBeVisible();
+  expect(betaReads()).toEqual([...betaInitialReads, ['beta', 'beta-cursor']]);
   betaRevoked = true;
   await page.getByRole('button', { name: '加载更多记录' }).click();
   await expect(reader).toHaveCount(0);
   await expect(beta).toHaveCount(0);
+  expect(betaReads()).toEqual([...betaInitialReads, ['beta', 'beta-cursor'], ['beta', 'beta-final']]);
   await expect(row).toBeVisible();
 });
 

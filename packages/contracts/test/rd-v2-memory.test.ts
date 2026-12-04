@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfirmMemoryBody, CreateMemoryBody, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
+import { ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
 import type { MemoryRecord } from '../src/rd';
 
 const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | null, text: string, useCount = 0): MemoryRecord => ({
@@ -14,10 +14,19 @@ describe('memories', () => {
     const valid = (entry: unknown) =>
       GrowthTimelinePage.safeParse({ items: [entry], nextBefore: null }).success;
     expect(valid(item)).toBe(true);
+    expect(valid({ ...item, taskPublicNumber: 'W-123' })).toBe(true);
+    expect(valid({ ...item, taskPublicNumber: '' })).toBe(false);
     expect(valid({ ...item, summary: item.summary + '字' })).toBe(false);
     expect(valid({ ...item, useCount: -1 })).toBe(false);
     expect(valid({ ...item, state: 'purged' })).toBe(false);
     expect(valid({ ...item, state: 'purged', summary: null })).toBe(true);
+  });
+  it('accepts historical growth selections with or without an employee and permits withheld revision text', () => {
+    expect(GrowthMemoryQuery.parse({ projectId: 'p', revision: '1' })).toEqual({ projectId: 'p', revision: 1 });
+    expect(GrowthMemoryQuery.parse({ projectId: 'p', employeeId: 'e' })).toEqual({ projectId: 'p', employeeId: 'e' });
+    expect(GrowthMemoryQuery.safeParse({ projectId: 'p', revision: '0' }).success).toBe(false);
+    expect(GrowthRevisionContent.parse({ revision: 2, text: null }).text).toBeNull();
+    expect(GrowthRevisionContent.safeParse({ revision: 1, text: '甲'.repeat(501) }).success).toBe(false);
   });
   it('transitions without restoring purged content', () => {
     expect(transitionMemory('active', 'forget')).toBe('forgotten');

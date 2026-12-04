@@ -1,6 +1,6 @@
 import {
   DeliveryEventV1, ErrorCodes, GROWTH_SUMMARY_LIMIT, RdError, memorySetHash, requestHash,
-  type CallerContext, type GrowthTimelineItem, type MemoryRecord,
+  type CallerContext, type GrowthRevisionContent, type GrowthTimelineItem, type MemoryRecord,
 } from '@starmeta-ai/contracts/rd';
 import { ZodError } from 'zod';
 import type { Db } from '../db';
@@ -211,18 +211,28 @@ export class P1Growth {
     });
   }
 
-  memoryDetails(caller: CallerContext, input: { projectId: string; memoryId: string; revision?: number }) {
+  memoryDetails(caller: CallerContext, input: { projectId: string; memoryId: string; employeeId?: string; revision?: number }) {
     const role = projectRole(this.access, caller, input.projectId, READ_ROLES);
     const row = growthMemory(this.db, input.projectId, input.memoryId);
+    if (input.employeeId) {
+      this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
+      if (row.scope === 'employee' && row.scope_ref !== input.employeeId) throw new RdError(ErrorCodes.not_found, '记忆不存在或不可见');
+    }
     const revision = input.revision ?? row.revision;
+    const available = !row.purge_pending && row.state !== 'purged';
+    const selectedRevision = this.db.get<GrowthRevisionContent>(`
+      SELECT revision, CASE WHEN ? THEN text END AS text FROM memory_revisions
+      WHERE memory_id=? AND revision=? AND ((scope='project' AND scope_ref=?) OR (scope='employee' AND scope_ref=?))`,
+    available ? 1 : 0, row.id, revision, input.projectId, input.employeeId ?? memoryEmployee(this.db, row));
+    if (!selectedRevision) throw new RdError(ErrorCodes.not_found, '经验修订不存在');
     const source = this.db.get<{ task_id: string; delivery_version: number }>(
       'SELECT source_task_id AS task_id, delivery_version FROM memory_sources WHERE memory_id=? AND project_id=?', row.id, input.projectId);
     const sourceTaskId = source?.task_id ?? (row.source_session_id && this.db.get(
       'SELECT id FROM tasks WHERE id=? AND project_id=?', row.source_session_id, input.projectId) ? row.source_session_id : null);
     const manager = role === 'owner' || role === 'approver';
-    const available = !row.purge_pending && row.state !== 'purged';
     return {
       id: row.id, text: available ? row.text : null, state: row.state, version: row.version, revision: row.revision,
+      selectedRevision: { revision: selectedRevision.revision, text: selectedRevision.text === null ? null : growthText(selectedRevision.text) },
       scope: row.scope, purgePending: Boolean(row.purge_pending), sourceTaskId, sourceDeliveryVersion: source?.delivery_version ?? null,
       stats: { ...this.recurrence(caller, { projectId: input.projectId, memoryId: row.id, revision }), revision },
       ...memoryActions(manager && available, row.state),
@@ -374,7 +384,7 @@ export class P1Growth {
         JOIN p1_growth_freezes f ON f.task_id=t.id AND f.project_id=t.project_id AND f.root_task_id=COALESCE(t.root_task_id,t.id)
         WHERE t.project_id=? AND t.employee_id=? AND m.origin_project_id=t.project_id
       ), page AS (
-        SELECT a.id,a.at,a.kind,a.memoryId,a.revision,related.id AS taskId,
+        SELECT a.id,a.at,a.kind,a.memoryId,a.revision,related.id AS taskId,related.public_number AS taskPublicNumber,
           m.state,m.version,m.revision AS currentRevision,m.purge_pending AS purgePending,
           CASE WHEN m.state<>'purged' AND m.purge_pending=0 THEN r.text END AS revisionText,
           source.public_number AS sourceTaskPublicNumber
