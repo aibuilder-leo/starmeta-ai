@@ -9,6 +9,7 @@ import type { Workspace } from '../workspace';
 import type { gateForAttempt } from '../gates';
 import type { LocalRunner } from '../runners/local';
 import type { RemoteRunner } from '../runners/remote';
+import type { WorkstationProvider } from '../providers/workstation';
 import type { SandboxProvider } from '../providers/sandbox';
 import type { BrowserProvider } from '../providers/browser';
 import type { ObservationService } from '../observations';
@@ -39,6 +40,7 @@ interface ControlPlaneState {
 
 interface LifecycleActions {
   dispatch(taskId: string, epoch: number): Promise<void>;
+  onSessionSettled(taskId: string): void;
   stop(ref: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }, key: string | undefined): Promise<unknown>;
   prepareSession(body: InsertSessionBody, session?: SessionInsertOptions): Promise<PreparedSession>;
   insertPreparedSession(body: InsertSessionBody, request: unknown, prepared: PreparedSession, session?: SessionInsertOptions, sandbox?: AcquiredSandbox): TaskRow;
@@ -68,9 +70,12 @@ export interface ControlPlaneDeps {
   readonly sandboxReleases: Map<string, Promise<void>>;
   readonly sandboxReleaseRetries: Map<string, { attempts: number; nextAt: number }>;
   readonly releases: ReleaseService;
+  readonly drives: Map<string, Promise<void>>;
+  readonly integrationHook: ((input: { parentWorkspace: string; home: string; childKey: string }) => void) | undefined;
   readonly observations: ObservationService;
   readonly recentChangeRefs: Map<string, Set<string>>;
   readonly browserProvider: BrowserProvider;
+  readonly workstationProvider: () => WorkstationProvider;
   readonly inbound: InboundDispatcher;
   readonly lifecycle: LifecycleActions;
 }

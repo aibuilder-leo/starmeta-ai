@@ -10,8 +10,8 @@ import {
 import { contentHash } from '../runtime-files';
 import * as sandboxes from './sandboxes';
 import * as overview from './overview';
-import * as shared from './shared';
 import * as authority from './authority';
+import * as shared from './shared';
 import type { ControlPlaneDeps } from './deps';
 
 export function registerProject(deps: ControlPlaneDeps, id: string, body: {

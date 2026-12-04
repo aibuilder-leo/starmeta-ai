@@ -92,6 +92,10 @@ export interface PreparedSession {
   configuration: CompiledEmployeeConfiguration; baseSha: string; knowledge: KnowledgeSnapshot;
 }
 
+export class IntegrationConflict extends Error {
+  constructor(readonly paths: string[]) { super('integration_conflict'); }
+}
+
 export function caps(ready: boolean, projectBound: boolean) {
   const code = ready && projectBound ? 'ready' : 'missing';
   return { readCode: ready ? 'ready' : 'missing', editCode: code, runTests: code, deliverMr: code };
@@ -112,6 +116,11 @@ export function sandboxLocalWorkspace(provider: SandboxProvider, sandboxId: stri
     return undefined;
   }
 }
+
+/** 各工作项类型用于“是否仍具备该能力”的代表能力（与技术方案 3.2 的能力范围一致）。 */
+export const WORK_KIND_CAPABILITY: Record<WorkKind, AgentCapability> = {
+  code: 'edit_code', review: 'comment_mr', analysis: 'observe_systems', release: 'trigger_pipeline', proposal: 'edit_code',
+};
 
 /** 员工能力范围（v3）；空值或无法解析时按 v2 的“整模板上限”处理，避免意外扩权或崩溃。 */
 export function parseEmployeeSkills(skillsJson: string | null | undefined): EmployeeSkill[] {
