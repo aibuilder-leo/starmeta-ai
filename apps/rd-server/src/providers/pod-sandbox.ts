@@ -25,8 +25,8 @@ import { SANDBOX_READ_MAX_BYTES } from './sandbox';
 export interface PodSandboxOptions {
   /** 形如 `https://kubernetes.default.svc`；只从服务端环境变量读取。 */
   apiServerUrl: string;
-  /** 服务账号令牌；只从服务端环境变量读取，绝不进入证据、日志或错误。 */
-  token: string;
+  /** 令牌或投影令牌读取器。每次请求重新读取，绝不进入证据、日志或错误。 */
+  token: string | (() => string);
   /** 只允许这一个命名空间；其它命名空间一律拒绝。 */
   namespace: string;
   /** 项目构建镜像，按摘要固定（`image@sha256:…`）。 */
@@ -68,6 +68,12 @@ const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
 const NETWORK_API = '/apis/networking.k8s.io/v1';
 const CORE_API = '/api/v1';
 const sandboxResourceName = (sandboxId: string) => 'starmate-sbx-' + sandboxId.replaceAll('_', '-');
+
+function podAuthorization(token: PodSandboxOptions['token']): string {
+  const value = typeof token === 'function' ? token() : token;
+  if (!value || /\s/.test(value)) throw new PodSandboxError('pod_sandbox_unavailable', '沙箱集群凭证不可用');
+  return `Bearer ${value}`;
+}
 
 /** Pod 标签：对账与孤儿清理按标签查询，不解析 Pod 名之外的信息。 */
 export function sandboxLabels(input: { taskId: string; sandboxId: string; purpose: string }): Record<string, string> {
@@ -149,8 +155,8 @@ export function buildPodManifest(input: PodManifestInput) {
           seccompProfile: { type: 'RuntimeDefault' },
         },
         resources: {
-          requests: { cpu, memory: memoryMi, ephemeralStorage: ephemeralMi },
-          limits: { cpu, memory: memoryMi, ephemeralStorage: ephemeralMi },
+          requests: { cpu, memory: memoryMi, 'ephemeral-storage': ephemeralMi },
+          limits: { cpu, memory: memoryMi, 'ephemeral-storage': ephemeralMi },
         },
         volumeMounts: [
           { name: 'workspace', mountPath: workspace },
@@ -165,7 +171,7 @@ export function buildPodManifest(input: PodManifestInput) {
           runAsNonRoot: true, runAsUser: 10000, allowPrivilegeEscalation: false,
           readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] }, seccompProfile: { type: 'RuntimeDefault' },
         },
-        resources: { requests: { cpu, memory: memoryMi, ephemeralStorage: ephemeralMi }, limits: { cpu, memory: memoryMi, ephemeralStorage: ephemeralMi } },
+        resources: { requests: { cpu, memory: memoryMi, 'ephemeral-storage': ephemeralMi }, limits: { cpu, memory: memoryMi, 'ephemeral-storage': ephemeralMi } },
         volumeMounts: [
           { name: 'workspace', mountPath: workspace, readOnly: true },
           { name: 'verify-tmp', mountPath: TMP },
@@ -301,7 +307,7 @@ export class PodSandboxProvider implements SandboxProvider {
     try {
       return await this.fetchImpl(this.url(path, api), {
         method: init.method ?? 'GET',
-        headers: { authorization: `Bearer ${this.options.token}`, 'content-type': 'application/json' },
+        headers: { authorization: podAuthorization(this.options.token), 'content-type': 'application/json' },
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
         redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -548,7 +554,7 @@ const POD_EXEC_V4 = 'v4.channel.k8s.io';
 export function createWebSocketPodExecChannel(options: {
   apiServerUrl: string;
   namespace: string;
-  token: string;
+  token: PodSandboxOptions['token'];
   createSocket?: (url: string, protocols: string[], headers: Record<string, string>) => WebSocketLike;
 }): PodExecChannel {
   const wsBase = options.apiServerUrl.replace(/\/$/, '').replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
@@ -570,7 +576,7 @@ export function createWebSocketPodExecChannel(options: {
         const stderrDecoder = new TextDecoder('utf-8');
         let ws: WebSocketLike;
         try {
-          ws = openSocket(url, protocols, { authorization: `Bearer ${options.token}` });
+          ws = openSocket(url, protocols, { authorization: podAuthorization(options.token) });
           ws.binaryType = 'arraybuffer';
         } catch {
           rejectResult(new PodSandboxError('pod_sandbox_unavailable', '无法建立沙箱执行通道'));
@@ -642,12 +648,13 @@ export function createWebSocketPodExecChannel(options: {
 }
 
 /**
- * 从服务端环境变量装配 Pod 沙箱提供方。凭证只来自环境变量；缺任何一项都返回
+ * 从服务端环境变量装配 Pod 沙箱提供方。支持 Kubernetes 投影令牌文件；缺少配置则返回
  * `undefined`（由调用方决定“未配置即失败”，本函数绝不回退到本机执行）。
  */
 export function podSandboxFromEnv(env: NodeJS.ProcessEnv = process.env, deps: { fetchImpl?: typeof fetch; execChannel?: PodExecChannel } = {}): PodSandboxProvider | undefined {
   const apiServerUrl = env.STARMATE_K8S_API_URL?.trim();
-  const token = env.STARMATE_K8S_TOKEN?.trim();
+  const tokenFile = env.STARMATE_K8S_TOKEN_FILE?.trim();
+  const token = env.STARMATE_K8S_TOKEN?.trim() || (tokenFile ? () => readFileSync(tokenFile, 'utf8').trim() : undefined);
   const namespace = env.STARMATE_K8S_SANDBOX_NAMESPACE?.trim();
   const image = env.STARMATE_K8S_SANDBOX_IMAGE?.trim();
   const serviceAccount = env.STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT?.trim();

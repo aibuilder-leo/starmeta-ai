@@ -67,7 +67,7 @@ function e2bChecks(): ProbeCheck[] {
 }
 
 const PROVIDERS = {
-  pod: { title: 'PodSandboxProvider（V13a）', checks: podChecks, requiredEnv: ['STARMATE_K8S_API_URL', 'STARMATE_K8S_TOKEN', 'STARMATE_K8S_SANDBOX_NAMESPACE', 'STARMATE_K8S_SANDBOX_IMAGE', 'STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT', 'STARMATE_K8S_SANDBOX_NODE_SELECTOR'] },
+  pod: { title: 'PodSandboxProvider（V13a）', checks: podChecks, requiredEnv: ['STARMATE_K8S_API_URL', 'STARMATE_K8S_SANDBOX_NAMESPACE', 'STARMATE_K8S_SANDBOX_IMAGE', 'STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT', 'STARMATE_K8S_SANDBOX_NODE_SELECTOR'] },
   agentkit: { title: 'Workstation/Browser 真实实现（V13b）', checks: agentkitChecks, requiredEnv: ['STARMATE_AGENTKIT_DEPLOYMENT_URL', 'STARMATE_AGENTKIT_TOKEN'] },
   e2b: { title: 'E2bCompatibleSandboxProvider（V13c）', checks: e2bChecks, requiredEnv: ['STARMATE_E2B_API_URL', 'STARMATE_E2B_API_KEY', 'STARMATE_E2B_TEMPLATE_ID'] },
 } as const;
@@ -89,7 +89,10 @@ async function main(argv: string[]): Promise<number> {
         process.stderr.write(`[${provider}] 真实环境探针未获授权：需要用户显式授权并设置 STARMATE_PROVIDER_PROBE_AUTHORIZED=1\n`);
         return 2;
       }
-      const missing = definition.requiredEnv.filter((name) => !process.env[name]?.trim());
+      const missing: string[] = definition.requiredEnv.filter((name) => !process.env[name]?.trim());
+      if (provider === 'pod' && !process.env.STARMATE_K8S_TOKEN?.trim() && !process.env.STARMATE_K8S_TOKEN_FILE?.trim()) {
+        missing.push('STARMATE_K8S_TOKEN 或 STARMATE_K8S_TOKEN_FILE');
+      }
       if (missing.length) {
         process.stderr.write(`[${provider}] 缺少环境变量：${missing.join('、')}\n`);
         return 2;

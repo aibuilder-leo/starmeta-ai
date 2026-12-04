@@ -114,6 +114,10 @@ describe('V13a Pod 沙箱提供方（合成运行时）', () => {
     expect(spec.securityContext).toMatchObject({ runAsNonRoot: true, runAsUser: 10000, seccompProfile: { type: 'RuntimeDefault' } });
     expect(security).toMatchObject({ runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } });
     expect(container.image).toBe(image);
+    for (const item of manifest.spec.containers) {
+      expect(item.resources.requests).toMatchObject({ 'ephemeral-storage': '2048Mi' });
+      expect(item.resources.limits).toMatchObject({ 'ephemeral-storage': '2048Mi' });
+    }
     // 只有 workspace / tmp / home 三个可写 emptyDir，且不挂宿主机目录与 Secret。
     expect((container.volumeMounts as Array<{ mountPath: string }>).map((mount) => mount.mountPath).sort()).toEqual(['/home/starmate', '/tmp', '/workspace']);
     const volumes = spec.volumes as Array<Record<string, unknown>>;
@@ -328,6 +332,33 @@ describe('V13a Pod 沙箱提供方（合成运行时）', () => {
     expect(podSandboxFromEnv({})).toBeUndefined();
     expect(e2bSandboxFromEnv({})).toBeUndefined();
     expect(podSandboxFromEnv({ STARMATE_K8S_API_URL: 'https://k8s.example.com', STARMATE_K8S_TOKEN: 't', STARMATE_K8S_SANDBOX_NAMESPACE: 'ns' })).toBeUndefined();
+  });
+
+  it('每次请求读取当前投影令牌', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starmate-token-rotation-'));
+    const path = join(root, 'token');
+    const seen: Array<string | null> = [];
+    const sandbox = podSandboxFromEnv({
+      STARMATE_K8S_API_URL: 'https://k8s.example.com', STARMATE_K8S_TOKEN_FILE: path,
+      STARMATE_K8S_SANDBOX_NAMESPACE: 'starmate-sandbox', STARMATE_K8S_SANDBOX_IMAGE: image,
+      STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT: 'starmate-sandbox', STARMATE_K8S_SANDBOX_NODE_SELECTOR: 'dedicated=sandbox',
+    }, { fetchImpl: async (_url, init) => {
+      seen.push(new Headers(init?.headers).get('authorization'));
+      return new Response(null, { status: 404 });
+    } })!;
+    try {
+      writeFileSync(path, 'first-fixture-token\n');
+      await sandbox.reconcile('fixture-pod');
+      expect(seen.length).toBeGreaterThan(0);
+      expect(new Set(seen)).toEqual(new Set(['Bearer first-fixture-token']));
+      seen.length = 0;
+      writeFileSync(path, 'second-fixture-token\n');
+      await sandbox.reconcile('fixture-pod');
+      expect(seen.length).toBeGreaterThan(0);
+      expect(new Set(seen)).toEqual(new Set(['Bearer second-fixture-token']));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

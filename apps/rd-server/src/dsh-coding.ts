@@ -222,6 +222,7 @@ export class DshCodingRuntime implements AgentRuntime {
     child.stderr?.resume();
     if (!child.stdout || !child.stdin) throw new Error('runtime.missing_stdio');
     const transport = new JsonRpcLineTransport(child.stdout, child.stdin);
+    child.stdin.on('error', () => transport.close());
     transport.start(); child.once('exit', () => transport.close()); child.once('error', () => transport.close());
     const request = (method: string, params: object = {}) => transport.request(method, params, ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000));
     let closing: Promise<void> | undefined;
