@@ -1,5 +1,6 @@
 import {
-  DeliveryEventV1, ErrorCodes, RdError, memorySetHash, requestHash, type CallerContext, type MemoryRecord,
+  DeliveryEventV1, ErrorCodes, GROWTH_SUMMARY_LIMIT, RdError, memorySetHash, requestHash,
+  type CallerContext, type GrowthTimelineItem, type MemoryRecord,
 } from '@starmeta-ai/contracts/rd';
 import { ZodError } from 'zod';
 import type { Db } from '../db';
@@ -16,6 +17,10 @@ export { migrateP1Growth } from './growth-schema';
 
 const CONSUMER = 'p1_memory_growth_v1';
 const READ_ROLES = ['owner', 'approver', 'member', 'viewer'] as const;
+
+function memoryActions(canManage: boolean, state: MemoryRecord['state']) {
+  return { canConfirm: canManage && state === 'proposed', canForget: canManage && (state === 'proposed' || state === 'active') };
+}
 
 type ReviewReplay = { status: 'processed'; memoryId: string | null } | { status: 'legacy_link_required' | 'invalid' };
 export interface RecurringRevision { memoryId: string; revision: number }
@@ -220,8 +225,7 @@ export class P1Growth {
       id: row.id, text: available ? row.text : null, state: row.state, version: row.version, revision: row.revision,
       scope: row.scope, purgePending: Boolean(row.purge_pending), sourceTaskId, sourceDeliveryVersion: source?.delivery_version ?? null,
       stats: { ...this.recurrence(caller, { projectId: input.projectId, memoryId: row.id, revision }), revision },
-      canConfirm: manager && available && row.state === 'proposed',
-      canForget: manager && available && (row.state === 'proposed' || row.state === 'active'),
+      ...memoryActions(manager && available, row.state),
       canRequestWriteback: role === 'owner' && available && row.scope === 'project' && row.state === 'active' && sourceTaskId !== null,
       canReviewWriteback: manager,
       currentActorId: caller.subjectId,
@@ -352,26 +356,52 @@ export class P1Growth {
   }
 
   growthHistory(caller: CallerContext, input: { projectId: string; employeeId: string; before?: GrowthCursor; limit?: number }) {
-    this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
+    const { role } = this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
     const limit = input.limit ?? 30;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || (input.before && (!input.before.at || !input.before.id))) {
       throw new RdError(ErrorCodes.validation, '经验时间线游标或页长无效');
     }
-    const items = this.db.all<{ id: string; at: string; kind: string; memoryId: string; revision: number; taskId: string | null }>(`
+    type HistoryRow = Omit<GrowthTimelineItem, 'summary' | 'canConfirm' | 'canForget'> & {
+      revisionText: string | null; currentRevision: number; purgePending: number;
+    };
+    const rows = this.db.all<HistoryRow>(`
       WITH timeline AS (
-        SELECT id,at,kind,memory_id AS memoryId,revision,task_id AS taskId
+        SELECT id,at,kind,memory_id AS memoryId,revision,task_id AS taskId,project_id AS projectId,employee_id AS employeeId
         FROM p1_growth_activity WHERE project_id=? AND employee_id=?
         UNION ALL
-        SELECT 'use:'||u.memory_id||':'||u.session_id,u.at,'memory.used',u.memory_id,u.revision,u.session_id
+        SELECT 'use:'||u.memory_id||':'||u.session_id,u.at,'memory.used',u.memory_id,u.revision,u.session_id,t.project_id,t.employee_id
         FROM memory_uses u JOIN tasks t ON t.id=u.session_id JOIN memories m ON m.id=u.memory_id
         JOIN p1_growth_freezes f ON f.task_id=t.id AND f.project_id=t.project_id AND f.root_task_id=COALESCE(t.root_task_id,t.id)
         WHERE t.project_id=? AND t.employee_id=? AND m.origin_project_id=t.project_id
+      ), page AS (
+        SELECT a.id,a.at,a.kind,a.memoryId,a.revision,related.id AS taskId,
+          m.state,m.version,m.revision AS currentRevision,m.purge_pending AS purgePending,
+          CASE WHEN m.state<>'purged' AND m.purge_pending=0 THEN r.text END AS revisionText,
+          source.public_number AS sourceTaskPublicNumber
+        FROM timeline a JOIN memories m ON m.id=a.memoryId AND m.origin_project_id=a.projectId
+          AND ((m.scope='project' AND m.scope_ref=a.projectId) OR (m.scope='employee' AND m.scope_ref=a.employeeId))
+        LEFT JOIN memory_revisions r ON r.memory_id=m.id AND r.revision=a.revision
+          AND ((r.scope='project' AND r.scope_ref=a.projectId) OR (r.scope='employee' AND r.scope_ref=a.employeeId))
+        LEFT JOIN memory_sources s ON s.memory_id=m.id AND s.project_id=m.origin_project_id
+        LEFT JOIN tasks source ON source.id=COALESCE(s.source_task_id,m.source_session_id) AND source.project_id=m.origin_project_id
+        LEFT JOIN tasks related ON related.id=a.taskId AND related.project_id=m.origin_project_id
+        WHERE (? IS NULL OR (a.at,a.id)<(?,?)) ORDER BY a.at DESC,a.id DESC LIMIT ?
+      ), uses AS (
+        SELECT u.memory_id,t.public_number,COUNT(*) OVER (PARTITION BY u.memory_id) AS useCount,
+          ROW_NUMBER() OVER (PARTITION BY u.memory_id ORDER BY u.at DESC,u.session_id DESC) AS position
+        FROM memory_uses u JOIN tasks t ON t.id=u.session_id AND t.project_id=?
+        WHERE u.memory_id IN (SELECT memoryId FROM page)
       )
-      SELECT * FROM timeline WHERE (? IS NULL OR (at,id)<(?,?)) ORDER BY at DESC,id DESC LIMIT ?`,
+      SELECT page.*,COALESCE(uses.useCount,0) AS useCount,uses.public_number AS lastUsedTaskPublicNumber
+      FROM page LEFT JOIN uses ON uses.memory_id=page.memoryId AND uses.position=1 ORDER BY page.at DESC,page.id DESC`,
     input.projectId, input.employeeId, input.projectId, input.employeeId,
-    input.before?.at ?? null, input.before?.at ?? null, input.before?.id ?? null, limit + 1);
-    const page = items.slice(0, limit);
-    const last = page.at(-1);
-    return { items: page, nextBefore: last && items.length > limit ? { at: last.at, id: last.id } : null };
+    input.before?.at ?? null, input.before?.at ?? null, input.before?.id ?? null, limit + 1, input.projectId);
+    const manager = caller.kind === 'user' && (role === 'owner' || role === 'approver');
+    const items = rows.slice(0, limit).map(({ revisionText, currentRevision, purgePending, ...item }): GrowthTimelineItem => ({
+      ...item, summary: revisionText === null ? null : Array.from(growthText(revisionText)).slice(0, GROWTH_SUMMARY_LIMIT).join(''),
+      ...memoryActions(manager && !purgePending && revisionText !== null && item.revision === currentRevision, item.state),
+    }));
+    const last = items.at(-1);
+    return { items, nextBefore: last && rows.length > limit ? { at: last.at, id: last.id } : null };
   }
 }

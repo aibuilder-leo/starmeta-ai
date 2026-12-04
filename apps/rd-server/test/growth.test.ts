@@ -1,7 +1,7 @@
 import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CallerContext, DeliveryEventV1, sha256, type ExecutionCommand, type ExecutionReceipt } from '@starmeta-ai/contracts/rd';
+import { CallerContext, DeliveryEventV1, sha256, type ExecutionCommand, type ExecutionReceipt, type GrowthTimelinePage } from '@starmeta-ai/contracts/rd';
 import { describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import fixture from '../../../packages/contracts/test/fixtures/rd-p1-contract-fixtures.json';
@@ -409,6 +409,45 @@ describe('P1 A6 memory growth v13', () => {
 });
 
 describe('P1 A6 growth HTTP plugin', () => {
+  it('returns scoped revision summaries, current actions and the most recent visible work item', async () => {
+    const { db, growth } = harness();
+    const app = Fastify();
+    registerP1GrowthRoutes(app, { growth }, (req) => req.headers['x-test-actor'] === 'member' ? member : approver);
+    const history = async (actor: string) => {
+      const response = await app.inject({ url: '/api/employees/' + employeeId + '/growth?projectId=' + alpha, headers: { 'x-test-actor': actor } });
+      expect(response.statusCode).toBe(200);
+      return response.json<GrowthTimelinePage>().items;
+    };
+    try {
+      const original = '检查边界条件'.repeat(55);
+      addReview(db, 'long_lesson', { comment: original, evidenceId: 'ev_growth' });
+      addEvent(db, 'long_event', 'long_lesson');
+      const created = growth.replayReview('long_event');
+      if (created.status !== 'processed' || !created.memoryId) throw new Error('Expected the test lesson');
+      const id = created.memoryId;
+      expect(await history('approver')).toMatchObject([{ memoryId: id, summary: original.slice(0, 200), state: 'proposed',
+        useCount: 0, sourceTaskPublicNumber: 'T-' + task, lastUsedTaskPublicNumber: null, canConfirm: true, canForget: true }]);
+      expect(await history('member')).toMatchObject([{ canConfirm: false, canForget: false }]);
+      expect(() => growth.decideMemory(member, { projectId: alpha, memoryId: id, action: 'confirm', expectedVersion: 1 }, 'invalid'))
+        .toThrow(expect.objectContaining({ code: 'forbidden' }));
+      growth.updateMemory(approver, { projectId: alpha, memoryId: id, action: 'confirm', expectedVersion: 1 });
+      growth.updateMemory(approver, { projectId: alpha, memoryId: id, action: 'correct', expectedVersion: 2, text: '先检查请求边界，再验证结果。' });
+      for (const [taskId, project, usedAt] of [['first', alpha, earlier], ['last', alpha, at], ['private', beta, '2027-01-01T00:00:00Z']] as const) {
+        addTask(db, taskId, project);
+        db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,2,?,?)', id, taskId, usedAt);
+      }
+      const items = await history('approver');
+      expect(items.find((entry) => entry.kind === 'memory.correct')).toMatchObject({ summary: '先检查请求边界，再验证结果。',
+        revision: 2, state: 'active', useCount: 2, lastUsedTaskPublicNumber: 'T-last', canConfirm: false, canForget: true });
+      expect(items.find((entry) => entry.kind === 'lesson.proposed')).toMatchObject({ revision: 1, version: 3,
+        summary: original.slice(0, 200), canConfirm: false, canForget: false });
+      db.run('UPDATE memory_revisions SET scope_ref=? WHERE memory_id=? AND revision=1', beta, id);
+      expect((await history('approver')).find((entry) => entry.kind === 'lesson.proposed')?.summary).toBeNull();
+      db.run('UPDATE memories SET purge_pending=1 WHERE id=?', id);
+      expect((await history('approver')).every((entry) => entry.summary === null && !entry.canConfirm && !entry.canForget)).toBe(true);
+    } finally { await app.close(); db.raw.close(); }
+  });
+
   it('scopes history cursors and replays a memory action without creating a second decision', async () => {
     const { db, growth } = harness();
     const app = Fastify();

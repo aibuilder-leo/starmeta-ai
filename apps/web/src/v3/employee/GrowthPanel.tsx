@@ -1,16 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { GrowthTimelinePage, type GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../../studio/api';
 import { changeRequestTerm, v3Link, type CodeHostKind } from '../copy';
 import { Button, Chip, InlineError, ListShell, Section, useAction } from '../ui';
 
 export interface GrowthProject { id: string; name: string; codeHostKind?: CodeHostKind }
-interface GrowthItem { id: string; at: string; kind: string; memoryId: string; revision: number; taskId: string | null }
-interface GrowthPage { items: GrowthItem[]; nextBefore: string | null }
 interface MemoryDetail {
-  id: string; text: string | null; state: 'proposed' | 'active' | 'forgotten' | 'purged'; version: number; revision: number;
+  id: string; text: string | null; state: GrowthItem['state']; revision: number;
   scope: 'project' | 'employee'; purgePending: boolean; sourceTaskId: string | null; sourceDeliveryVersion: number | null;
   stats: { numerator: number; denominator: number; rate: number | null; revision: number };
-  canConfirm: boolean; canForget: boolean; canRequestWriteback: boolean; canReviewWriteback: boolean; currentActorId: string;
+  canRequestWriteback: boolean; canReviewWriteback: boolean; currentActorId: string;
 }
 interface Proposal {
   id: string;
@@ -20,7 +19,7 @@ interface Proposal {
 }
 
 const activityLabels: Record<string, string> = {
-  'lesson.proposed': '从审阅提取经验', 'memory.confirm': '经验已确认', 'memory.used': '工作项引用经验',
+  'lesson.proposed': '从审阅提取经验', 'memory.confirm': '学到了经验', 'memory.used': '工作项引用经验',
   'memory.correct': '经验已纠正', 'memory.forget': '经验已遗忘', 'lesson.recurred': '登记同类返工',
   'proposal.requested': '发起仓库写回', 'proposal.awaiting_review': '写回待审阅',
   'proposal.rejected': '写回已退回', 'proposal.publishing': '写回发布中', 'proposal.published': '写回已发布',
@@ -41,100 +40,153 @@ const memoryPath = (memoryId: string) => `/api/memories/${encodeURIComponent(mem
 const taskLink = (taskId: string, version?: number | null) =>
   v3Link(`/w/${encodeURIComponent(taskId)}${version ? `?delivery=${version}` : ''}`);
 
-export function GrowthPanel({ employeeId, projects, notify }: {
-  employeeId: string; projects: readonly GrowthProject[]; notify: (message: string) => void;
-}) {
-  const projectSelect = useId();
-  const [chosen, setChosen] = useState('');
-  const project = projects.find(({ id }) => id === chosen) ?? projects[0];
-  if (!project) return <Section title="成长"><p className="v3-muted">没有可查看成长记录的项目。</p></Section>;
-  return (
-    <Section title="成长" actions={projects.length > 1 && (
-      <label htmlFor={projectSelect}>项目 <select id={projectSelect} value={project.id} onChange={(event) => setChosen(event.target.value)}>
-        {projects.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
-      </select></label>
-    )}>
-      <ProjectGrowth key={employeeId + '/' + project.id} employeeId={employeeId} project={project} notify={notify} />
-    </Section>
-  );
+type ProjectHistory = GrowthTimelinePage & { failed?: true; denied?: true };
+
+async function readGrowth(employeeId: string, projectId: string, signal: AbortSignal, previous?: ProjectHistory): Promise<ProjectHistory> {
+  const params = new URLSearchParams({ projectId });
+  if (previous?.nextBefore) params.set('before', previous.nextBefore);
+  try {
+    const page = GrowthTimelinePage.parse(await rd<unknown>('/api/employees/' + encodeURIComponent(employeeId) + '/growth?' + params, { signal }));
+    const items = new Map(previous?.items.map((item) => [item.id, item]));
+    for (const item of page.items) items.set(item.id, item);
+    return { items: [...items.values()], nextBefore: page.nextBefore };
+  } catch (error) {
+    if (error instanceof RdApiError && [401, 403, 404].includes(error.status)) {
+      return { items: [], nextBefore: null, denied: true };
+    }
+    return { items: previous?.items ?? [], nextBefore: previous?.nextBefore ?? null, failed: true };
+  }
 }
 
-function ProjectGrowth({ employeeId, project, notify }: { employeeId: string; project: GrowthProject; notify: (message: string) => void }) {
-  const projectId = project.id;
-  const [page, setPage] = useState<GrowthPage | 'loading' | 'failed'>('loading');
-  const [selected, setSelected] = useState<GrowthItem | null>(null);
-  const [reload, setReload] = useState(0);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [moreError, setMoreError] = useState<string | null>(null);
-  const request = useRef<AbortController | null>(null);
+interface GrowthProps { employeeId: string; projects: readonly GrowthProject[]; notify: (message: string) => void }
 
-  function query(before?: string) {
-    const params = new URLSearchParams({ projectId });
-    if (before) params.set('before', before);
-    return `/api/employees/${encodeURIComponent(employeeId)}/growth?${params}`;
-  }
+export function GrowthPanel(props: GrowthProps) {
+  if (!props.projects.length) return <Section title="成长"><p className="v3-muted">没有可查看成长记录的项目。</p></Section>;
+  // A membership change discards the paginated data and open details for the previous scope.
+  const scope = JSON.stringify([props.employeeId, ...props.projects.map((project) => project.id).sort()]);
+  return <EmployeeGrowth key={scope} {...props} />;
+}
+
+function EmployeeGrowth({ employeeId, projects, notify }: GrowthProps) {
+  const [projectIds] = useState(() => projects.map((project) => project.id));
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const [pages, setPages] = useState<Record<string, ProjectHistory>>({});
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const pending = useRef(false);
+  const refresh = () => setRevision((value) => value + 1);
 
   useEffect(() => {
     const controller = new AbortController();
     request.current = controller;
-    setPage('loading');
+    pending.current = false;
+    setPages({});
+    setLoading(true);
     setLoadingMore(false);
-    setMoreError(null);
-    rd<GrowthPage>(`/api/employees/${encodeURIComponent(employeeId)}/growth?${new URLSearchParams({ projectId })}`, { signal: controller.signal })
-      .then((result) => { if (!controller.signal.aborted) setPage(result); })
-      .catch(() => { if (!controller.signal.aborted) setPage('failed'); });
+    void Promise.all(projectIds.map(async (id) =>
+      [id, await readGrowth(employeeId, id, controller.signal)] as const)).then((entries) => {
+      if (controller.signal.aborted) return;
+      setPages(Object.fromEntries(entries));
+      setLoading(false);
+    });
     return () => controller.abort();
-  }, [employeeId, projectId, reload]);
+  }, [employeeId, projectIds, revision]);
 
-  async function next() {
-    if (typeof page === 'string' || !page.nextBefore || loadingMore) return;
-    const signal = request.current?.signal;
+  const visible = projects.filter((project) => !pages[project.id]?.denied);
+  const selected = visible.filter((project) => !excluded.includes(project.id));
+  const entries = selected.flatMap((project) => (pages[project.id]?.items ?? []).map((item) => ({ project, item })))
+    .sort((a, b) => Date.parse(b.item.at) - Date.parse(a.item.at) || b.item.id.localeCompare(a.item.id) || a.project.id.localeCompare(b.project.id));
+  const hasMore = selected.some(({ id }) => pages[id]?.nextBefore);
+  const errors = selected.filter(({ id }) => pages[id]?.failed);
+
+  async function load(ids: string[]) {
+    const controller = request.current;
+    if (!controller || controller.signal.aborted || pending.current || !ids.length) return;
+    pending.current = true;
     setLoadingMore(true);
-    setMoreError(null);
     try {
-      const nextPage = await rd<GrowthPage>(query(page.nextBefore), { signal });
-      if (!signal?.aborted) setPage({ items: [...page.items, ...nextPage.items], nextBefore: nextPage.nextBefore });
-    } catch (error) {
-      if (!signal?.aborted) {
-        if (error instanceof RdApiError && [401, 403, 404].includes(error.status)) {
-          setPage('failed');
-          setSelected(null);
-        } else {
-          setMoreError(message(error));
-        }
-      }
-    } finally { if (!signal?.aborted) setLoadingMore(false); }
+      const results = await Promise.all(ids.map(async (id) =>
+        [id, await readGrowth(employeeId, id, controller.signal, pages[id])] as const));
+      if (!controller.signal.aborted) setPages((previous) => ({ ...previous, ...Object.fromEntries(results) }));
+    } finally {
+      if (!controller.signal.aborted) { pending.current = false; setLoadingMore(false); }
+    }
+  }
+  function filter(id: string) {
+    setExpanded(null);
+    setExcluded((previous) => previous.includes(id) ? previous.filter((key) => key !== id) : [...previous, id]);
   }
 
-  const refresh = () => setReload((value) => value + 1);
-  if (typeof page === 'string') return <ListShell state={page === 'failed' ? 'failed' : 'loading'} onRetry={refresh}>{null}</ListShell>;
-  return (
-    <div className="v3-stack">
-      {page.items.length === 0 ? <p className="v3-muted">这个项目还没有成长记录。</p> : (
-        <ol className="v3-rows" aria-label="成长时间线">
-          {page.items.map((item) => (
-            <li className="v3-row" key={item.id}>
-              <div className="v3-grow"><div>{activityLabels[item.kind] ?? '经验记录已更新'}</div>
-                <time className="v3-tiny" dateTime={item.at}>{date.format(new Date(item.at))}</time></div>
-              <Button kind={selected?.id === item.id ? 'primary' : 'ghost'} onClick={() => setSelected(item)}>查看经验</Button>
-              {item.taskId && <a href={taskLink(item.taskId)}>来源工作项</a>}
-            </li>
-          ))}
-        </ol>
-      )}
-      {moreError && <p role="alert" className="v3-error">{moreError}</p>}
-      {page.nextBefore && <Button disabled={loadingMore} onClick={() => void next()}>{loadingMore ? '加载中…' : '加载较早记录'}</Button>}
-      {selected && <GrowthMemory key={selected.id} item={selected} project={project} notify={notify} onChanged={refresh} />}
+  return <Section title="成长"><div className="v3-stack">
+    {!loading && visible.length > 0 && <fieldset className="v3-growth-filter"><legend>筛选项目</legend>
+      {visible.map((project) => <label key={project.id}>
+        <input type="checkbox" checked={!excluded.includes(project.id)} onChange={() => filter(project.id)} /> {project.name}
+      </label>)}
+    </fieldset>}
+    {loading ? <ListShell state="loading">{null}</ListShell> : <>
+      {!visible.length && <p className="v3-muted">没有可查看成长记录的项目。</p>}
+      {visible.length > 0 && !selected.length && <p className="v3-muted">勾选项目可查看其成长记录。</p>}
+      {selected.length > 0 && !entries.length && !errors.length && <p className="v3-muted">
+        {selected.length === 1 ? '这个项目还没有成长记录。' : '所选项目还没有成长记录。'}
+      </p>}
+      {errors.map(({ id, name }) => <div role="alert" key={id} className="v3-error">
+        {name}的成长记录读取失败。<Button kind="ghost" disabled={loadingMore} onClick={() => void load([id])}>重试</Button>
+      </div>)}
+      {entries.length > 0 && <ol className="v3-rows" aria-label="成长时间线">{entries.map(({ project, item }) => {
+        const key = JSON.stringify([project.id, item.id]);
+        return <GrowthRow key={key} item={item} project={project} expanded={expanded === key}
+          toggle={() => setExpanded(expanded === key ? null : key)} notify={notify} onChanged={refresh} />;
+      })}</ol>}
+      {hasMore && <Button disabled={loadingMore} onClick={() => void load(selected.filter(({ id }) => pages[id]?.nextBefore).map(({ id }) => id))}>
+        {loadingMore ? '加载中…' : '加载更多记录'}
+      </Button>}
+    </>}
+  </div></Section>;
+}
+
+function GrowthRow({ item, project, expanded, toggle, notify, onChanged }: {
+  item: GrowthItem; project: GrowthProject; expanded: boolean; toggle: () => void;
+  notify: (message: string) => void; onChanged: () => void;
+}) {
+  const detailsId = useId();
+  const action = useAction();
+  function decide(decision: 'confirm' | 'forget') {
+    void action.run(async () => {
+      try {
+        await post(memoryPath(item.memoryId) + '/growth/decision', { projectId: project.id, action: decision, expectedVersion: item.version });
+      } catch (error) {
+        if (error instanceof RdApiError && [401, 403, 404, 409].includes(error.status)) onChanged();
+        throw error;
+      }
+      notify(decision === 'confirm' ? '项目经验已生效' : '项目经验已遗忘');
+      onChanged();
+    });
+  }
+  return <li className="v3-growth-entry">
+    <button type="button" className="v3-growth-summary" aria-expanded={expanded} aria-controls={expanded ? detailsId : undefined} onClick={toggle}>
+      <span className="v3-tiny"><time dateTime={item.at}>{date.format(new Date(item.at))}</time> · {project.name}</span>
+      <span><strong>{activityLabels[item.kind] ?? '经验记录已更新'}</strong> <Chip tone={item.state === 'active' ? 'ok' : 'muted'}>{memoryStates[item.state]}</Chip></span>
+      {item.summary && <span className="v3-wrap">{item.summary}</span>}
+    </button>
+    <div className="v3-work-actions v3-growth-meta">
+      {item.sourceTaskPublicNumber && <a href={taskLink(item.sourceTaskPublicNumber)}>来源工作项 {item.sourceTaskPublicNumber}</a>}
+      {!item.sourceTaskPublicNumber && item.taskId && <a href={taskLink(item.taskId)}>关联工作项</a>}
+      <span>使用 {item.useCount} 次</span>
+      {item.lastUsedTaskPublicNumber && <a href={taskLink(item.lastUsedTaskPublicNumber)}>最近使用 {item.lastUsedTaskPublicNumber}</a>}
+      {item.canConfirm && <Button kind="primary" disabled={action.busy} onClick={() => decide('confirm')}>确认生效</Button>}
+      {item.canForget && <Button kind="ghost" disabled={action.busy} onClick={() => decide('forget')}>{item.state === 'proposed' ? '不采用' : '遗忘'}</Button>}
     </div>
-  );
+    <InlineError message={action.error} onDismiss={action.clear} />
+    {expanded && <div id={detailsId}><GrowthMemory item={item} project={project} notify={notify} onChanged={onChanged} /></div>}
+  </li>;
 }
 
 function GrowthMemory({ item, project, notify, onChanged }: { item: GrowthItem; project: GrowthProject; notify: (message: string) => void; onChanged: () => void }) {
   const projectId = project.id;
   const [record, setRecord] = useState<{ memory: MemoryDetail; writebackAvailable: boolean } | 'loading' | 'failed'>('loading');
-  const confirm = useAction();
-  const forget = useAction();
-  const busy = confirm.busy || forget.busy;
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -150,19 +202,6 @@ function GrowthMemory({ item, project, notify, onChanged }: { item: GrowthItem; 
   const refresh = () => setReload((value) => value + 1);
   if (typeof record === 'string') return <ListShell state={record === 'failed' ? 'failed' : 'loading'} onRetry={refresh}>{null}</ListShell>;
   const { memory } = record;
-  const change = async (action: 'confirm' | 'forget') => {
-    try {
-      await post(memoryPath(memory.id) + '/growth/decision', { projectId, action, expectedVersion: memory.version });
-      notify(action === 'confirm' ? '项目经验已生效' : '项目经验已遗忘');
-      refresh();
-      onChanged();
-    } catch (error) {
-      if (error instanceof RdApiError && [401, 403, 404, 409].includes(error.status)) refresh();
-      throw error;
-    }
-  };
-  const confirmMemory = () => { void confirm.run(() => change('confirm')); };
-  const forgetMemory = () => { void forget.run(() => change('forget')); };
   const { numerator, denominator, rate, revision } = memory.stats;
   return (
     <Section title="经验详情" actions={<Chip tone={memory.state === 'active' ? 'ok' : 'muted'}>{memory.purgePending ? '正在清除' : memoryStates[memory.state]}</Chip>}>
@@ -174,16 +213,6 @@ function GrowthMemory({ item, project, notify, onChanged }: { item: GrowthItem; 
         <p>修订 v{revision} 的同类返工 {numerator}/{denominator}
           {rate === null ? ' · 少于 5 个已审阅工作项，暂不显示比例' : ` · ${new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(rate)}`}
         </p>
-        {(memory.canConfirm || memory.canForget) && <div className="v3-work-actions">
-          {memory.canConfirm && <>
-            <Button kind="primary" disabled={busy} onClick={confirmMemory}>确认生效</Button>
-            <InlineError message={confirm.error} onRetry={busy ? undefined : confirmMemory} onDismiss={confirm.clear} />
-          </>}
-          {memory.canForget && <>
-            <Button kind="ghost" disabled={busy} onClick={forgetMemory}>{memory.state === 'proposed' ? '不采用' : '遗忘'}</Button>
-            <InlineError message={forget.error} onRetry={busy ? undefined : forgetMemory} onDismiss={forget.clear} />
-          </>}
-        </div>}
         {record.writebackAvailable && memory.scope === 'project' && (
           <GrowthProposals memory={memory} project={project} notify={notify} onChanged={onChanged} />
         )}

@@ -3,6 +3,9 @@ import { ErrorCodes, RdError } from './errors';
 export const EmployeeStates = ['creating', 'needs_setup', 'ready', 'offline', 'paused', 'disabled'] as const;
 export type EmployeeState = (typeof EmployeeStates)[number];
 
+export const MemoryStates = ['proposed', 'active', 'forgotten', 'purged'] as const;
+export type MemoryState = (typeof MemoryStates)[number];
+
 export const TaskStates = [
   'understanding',
   'waiting',
