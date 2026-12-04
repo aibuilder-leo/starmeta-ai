@@ -81,6 +81,58 @@ describe('HTTP P1 company login and project access', () => {
     expect(db.get('SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 1 });
     const overview = await app.inject({ url: '/api/overview', headers: { cookie } });
     expect(overview.json().projectRegistration).toEqual({ allowed: false, issuer });
+    expect((await app.inject({ url: '/api/users?query=owner', headers: { cookie } })).statusCode).toBe(403);
+  });
+
+  it('searches only logged-in accounts in the current issuer and resolves selected user IDs for registration', async () => {
+    const { app, db } = await fixture([{ issuer, sub: 'owner-sub' }]);
+    const repository = new SqliteAuthRepository(db, { indexVerifiedEmail: true });
+    function login(id: string, displayName: string, realm = issuer) {
+      repository.issueSession({ issuer: realm, sub: 'subject-' + id, displayName, verifiedEmail: 'directory-' + id + '@example.test' }, id,
+        { tokenHash: 'hash-' + id, csrfKeyId: 'csrf', expiresAt }, undefined, now.toISOString());
+    }
+    for (let i = 0; i < 23; i++) login('person-' + i, 'Alpha ' + String(i).padStart(2, '0'));
+    login('foreign', 'Alpha 00', 'https://other.example.test');
+    login('percent', '%literal');
+    db.run('INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)', 'placeholder', issuer, 'pending', 'Alpha 00');
+    repository.revokeSession('hash-person-0', now.toISOString());
+    const search = (q: string) => app.inject({ url: '/api/users?' + new URLSearchParams({ query: q }), headers: { cookie } });
+    repository.issueSession({ issuer, sub: 'email-alias', displayName: 'alias@example.test' }, 'mail-alias',
+      { tokenHash: 'hash-email-alias', csrfKeyId: 'csrf', expiresAt }, undefined, now.toISOString());
+    expect((await search('alias@')).json().users).toEqual([]);
+    expect((await search('alias')).json().users).toEqual([{ userId: 'mail-alias', displayName: 'alias@example.test', issuer }]);
+    login('at-team', '@研发一组');
+    login('staff-name', '陈敏@产品部');
+    expect((await search('@研')).json().users).toEqual([{ userId: 'at-team', displayName: '@研发一组', issuer }]);
+    expect((await search('陈敏@')).json().users).toEqual([{ userId: 'staff-name', displayName: '陈敏@产品部', issuer }]);
+    for (let i = 0; i < 21; i++) login('alias-' + i, `staff@alias${i}.example.test`);
+    login('staff-team', 'staff@业务组');
+    expect((await search('staff@')).json().users).toEqual([{ userId: 'staff-team', displayName: 'staff@业务组', issuer }]);
+    const matches = await search('aLpHa');
+    expect(matches.statusCode).toBe(200);
+    const users = matches.json().users as Array<{ userId: string; displayName: string; issuer: string }>;
+    expect(users).toHaveLength(20);
+    expect(users[0]).toEqual({ userId: 'person-0', displayName: 'Alpha 00', issuer });
+    expect(users.at(-1)?.userId).toBe('person-19');
+    expect((await search('DIRECTORY-person-0@')).json().users).toEqual([users[0]]);
+    repository.issueSession({ issuer, sub: 'subject-person-0', displayName: 'Alpha 00' }, 'unused-existing-user-id',
+      { tokenHash: 'hash-person-0-next-login', csrfKeyId: 'csrf', expiresAt }, undefined, now.toISOString());
+    expect((await search('DIRECTORY-person-0@')).json().users).toEqual([]);
+    expect((await search('Alpha 00')).json().users).toEqual([users[0]]);
+    expect((await search('directory-foreign')).json().users).toEqual([]);
+    expect((await search('%')).json().users).toEqual([{ userId: 'percent', displayName: '%literal', issuer }]);
+    expect((await search('lpha')).json().users).toEqual([]);
+    const me = (await app.inject({ url: '/api/auth/me', headers: { cookie } })).json();
+    const headers = { cookie, origin, 'x-csrf-token': me.csrfToken, 'idempotency-key': 'select-owner' };
+    const repoPath = db.get<{ repo_path: string }>('SELECT repo_path FROM projects WHERE id=?', 'prj_demo')!.repo_path;
+    const post = (userId: string) => app.inject({ method: 'POST', url: '/api/projects', headers,
+      payload: { requestId: 'select-owner', name: 'Directory fixture', repoPath, firstOwner: { userId } } });
+    for (const id of ['foreign', 'placeholder']) expect((await post(id)).statusCode).toBe(422);
+    const selected = await post('person-0');
+    expect(selected.statusCode).toBe(201);
+    expect(selected.json().ownerUserId).toBe('person-0');
+    expect((await post('person-0')).json()).toEqual(selected.json());
+    expect(db.all('SELECT user_id FROM p1_project_members WHERE project_id=?', selected.json().project.id)).toEqual([{ user_id: 'person-0' }]);
   });
 
   it('registers one project, designated owner, membership version, audit and replay record atomically', async () => {

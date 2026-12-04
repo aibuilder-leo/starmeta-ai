@@ -2,7 +2,10 @@ import {
   ClientSecretBasic, allowInsecureRequests, authorizationCodeGrant, buildAuthorizationUrl, discovery,
   enableNonRepudiationChecks, type Configuration,
 } from 'openid-client';
+import { z } from 'zod';
 import type { AuthIdentity } from './repository';
+
+const directoryEmail = z.email().max(254);
 
 export interface OidcClient {
   authorize(input: { state: string; nonce: string; codeChallenge: string }): Promise<string>;
@@ -86,7 +89,9 @@ export function createOidcClient(options: OidcConfig): OidcClient {
         throw new Error('auth_oidc_claims_invalid');
       }
       const tokenExpiresAt = tokens.expires_in === undefined ? Infinity : Date.now() + tokens.expires_in * 1000;
+      const email = claims.email_verified === true ? directoryEmail.safeParse(claims.email) : undefined;
       return { issuer: claims.iss, sub: claims.sub, displayName: displayName(claims.name, claims.preferred_username),
+        ...(email?.success ? { verifiedEmail: email.data } : {}),
         expiresAt: Math.min(claims.exp * 1000, tokenExpiresAt) };
     },
   };

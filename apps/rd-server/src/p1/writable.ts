@@ -3,8 +3,9 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { capabilitiesOf, requestHash } from '@starmeta-ai/contracts/rd';
 import { readEmployeeTemplate, templateRoot } from '../agent-config';
-import { SqliteAuthRepository } from '../auth';
+import { SqliteAuthRepository, upgradeAuthDirectory } from '../auth';
 import type { OpenOptions } from '../boot';
+import type { Db } from '../db';
 import { P1DeliveryDecisions } from './delivery-decisions';
 import { p1MigrationPlan } from './migration-plan';
 import type { p1AuthConfigFromEnv } from './preview-auth-config';
@@ -22,6 +23,11 @@ import { P1WorkbenchObservations } from './workbench-observations';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
   Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean }): NonNullable<OpenOptions['p1']> {
+  const backup = (db: Db, label: string) => {
+    const backups = join(dataDir, 'backups');
+    mkdirSync(backups, { recursive: true, mode: 0o700 });
+    db.run('VACUUM INTO ?', join(backups, `pre-p1-${label}-${randomUUID()}.sqlite`));
+  };
   return {
     migrationPlan: p1MigrationPlan(13, {
       11(db) {
@@ -35,19 +41,16 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         db.exec(`CREATE INDEX IF NOT EXISTS p1_growth_review_cursor ON p1_domain_events(cursor)
           WHERE kind IN ('delivery.accepted','delivery.rejected')`);
       },
-    }, (db, version) => {
-      const backups = join(dataDir, 'backups');
-      mkdirSync(backups, { recursive: true, mode: 0o700 });
-      db.run('VACUUM INTO ?', join(backups, `pre-p1-v${version}-${randomUUID()}.sqlite`));
-    }),
+    }, (db, version) => backup(db, 'v' + version)),
     http(db, cp) {
+      upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));
       const access = new SqliteProjectAccess(db);
       const memberships = new ProjectMemberships(db, access);
       if (options.existingProjectOwners?.length) memberships.claimExistingProjects(options.existingProjectOwners);
       const port = createReworkExecution(db, cp);
       const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access);
       return {
-        auth: options.auth(new SqliteAuthRepository(db)), redirectUri: options.redirectUri, access,
+        auth: options.auth(new SqliteAuthRepository(db, { indexVerifiedEmail: true })), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
         ...(growth ? { growth: { growth } } : {}),
         falsePass: new P1FalsePass(db, access),

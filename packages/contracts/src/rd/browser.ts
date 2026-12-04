@@ -2,6 +2,7 @@ export * from './errors';
 export * from './states';
 export * from './schemas';
 export * from './configuration';
+export * from './project-directory';
 export * from './evidence';
 export * from './gate-policy';
 export * from './session';

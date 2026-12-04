@@ -14,6 +14,7 @@ export interface AuthIdentity {
   issuer: string;
   sub: string;
   displayName: string;
+  verifiedEmail?: string;
 }
 
 interface SessionRecord {
@@ -32,6 +33,21 @@ export interface AuthRepository {
   issueSession(identity: AuthIdentity, newUserId: string, session: SessionRecord, previousTokenHash: string | undefined, now: string): void;
   findSession(tokenHash: string, now: string): StoredAuthSession | undefined;
   revokeSession(tokenHash: string, now: string): void;
+}
+
+function createDirectoryTables(db: Db): void {
+  db.exec(`CREATE TABLE auth_directory_emails (
+    user_id TEXT PRIMARY KEY REFERENCES auth_users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS auth_sessions_by_user ON auth_sessions(user_id);`);
+}
+
+/** Older writable databases predate the optional email index. Back up once before adding it. */
+export function upgradeAuthDirectory(db: Db, beforeChange: () => void): void {
+  if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_directory_emails'")) return;
+  beforeChange();
+  db.tx(() => createDirectoryTables(db));
 }
 
 /** Called inside the first batch's migration transaction. */
@@ -64,10 +80,11 @@ export function migrateAuth(db: Db): void {
     );
     CREATE INDEX auth_challenges_expires ON auth_challenges(expires_at);
   `);
+  createDirectoryTables(db);
 }
 
 export class SqliteAuthRepository implements AuthRepository {
-  constructor(private readonly db: Db) {}
+  constructor(private readonly db: Db, private readonly options: { indexVerifiedEmail?: boolean } = {}) {}
 
   beginChallenge(challenge: LoginChallenge, previousTransactionHash: string | undefined, now: string): void {
     this.db.tx(() => {
@@ -102,6 +119,14 @@ export class SqliteAuthRepository implements AuthRepository {
         ON CONFLICT(issuer, sub) DO UPDATE SET display_name = excluded.display_name RETURNING id`,
       newUserId, identity.issuer, identity.sub, identity.displayName);
       if (!user) throw new Error('auth_user_not_saved');
+      if (this.options.indexVerifiedEmail) {
+        if (identity.verifiedEmail) {
+          this.db.run(`INSERT INTO auth_directory_emails(user_id,email) VALUES (?,?)
+            ON CONFLICT(user_id) DO UPDATE SET email=excluded.email`, user.id, identity.verifiedEmail);
+        } else {
+          this.db.run('DELETE FROM auth_directory_emails WHERE user_id=?', user.id);
+        }
+      }
       if (previousTokenHash) this.revokeSession(previousTokenHash, now);
       this.db.run(`INSERT INTO auth_sessions (token_hash, user_id, csrf_key_id, expires_at) VALUES (?, ?, ?, ?)`,
         session.tokenHash, user.id, session.csrfKeyId, session.expiresAt);

@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { AUTH_SESSION_COOKIE, createAuthService, SqliteAuthRepository } from '../src/auth';
 import { openServer, type OpenedServer } from '../src/boot';
@@ -52,6 +55,8 @@ it('bootstraps a v10 owner before their first login and preserves membership acr
     const initial = await members(first);
     expect(initial.statusCode).toBe(200);
     expect(initial.json()).toEqual({ version: 1, members: [{ userId: owner.id, displayName: 'Owner', role: 'owner', version: 1 }] });
+    // Reopen a writable growth database created before the account directory was added.
+    db.exec('DROP TABLE auth_directory_emails');
     await first.release();
     active = undefined;
 
@@ -60,6 +65,16 @@ it('bootstraps a v10 owner before their first login and preserves membership acr
     const nextDb = next.cp.store.database;
     expect(nextDb.get("SELECT COUNT(*) AS n FROM audit_log WHERE action='member.claim'")).toEqual({ n: 1 });
     expect(nextDb.get('SELECT id FROM auth_users WHERE sub=?', 'another-sub')).toBeUndefined();
+    const snapshots = join(legacy.dir, 'backups');
+    const directoryBackups = readdirSync(snapshots).filter(file => file.startsWith('pre-p1-owner-directory-'));
+    expect(directoryBackups).toHaveLength(1);
+    const saved = new DatabaseSync(join(snapshots, directoryBackups[0]!), { readOnly: true });
+    try {
+      expect(saved.prepare("SELECT name FROM sqlite_master WHERE name='auth_directory_emails'").get()).toBeUndefined();
+      expect(saved.prepare("SELECT name FROM sqlite_master WHERE name='p1_growth_review_cursor'").get()).toEqual({ name: 'p1_growth_review_cursor' });
+      expect(saved.prepare('SELECT id FROM auth_users WHERE sub=?').get(currentClaim.sub)).toMatchObject({ id: owner.id });
+    } finally { saved.close(); }
+    expect(nextDb.get('SELECT COUNT(*) AS n FROM auth_directory_emails')).toEqual({ n: 0 });
   } finally {
     await active?.release();
     removeTestDir(legacy.dir);
