@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AuthorizationSnapshot, AuthorizationSnapshotV3, CreateSessionBody, degradeSnapshotReadOnly, EXTERNAL_EFFECT_CAPABILITIES,
-  SourceKind, WRITE_CAPABILITIES,
+  registeredReviewRepository, SourceKind, WRITE_CAPABILITIES,
 } from '../src/rd';
 import type { SessionWorkView } from '../src/rd';
 
@@ -22,6 +22,33 @@ const v3Snapshot = {
 const sha = 'c'.repeat(40);
 
 describe('v3 sessions', () => {
+  it('accepts repository-qualified review targets and existing number-only requests', () => {
+    const body = { requestId: 'r', goal: '评审', workKind: 'review' };
+    const github = { provider: 'github', repository: 'Acme/Service', iid: 7 };
+    const gitlab = { provider: 'gitlab', repository: 'Group/Subgroup/Service', iid: 7 };
+    expect(CreateSessionBody.parse({ ...body, mergeRequestIid: 7 })).not.toHaveProperty('reviewTarget');
+    for (const reviewTarget of [github, gitlab]) {
+      expect(CreateSessionBody.parse({ ...body, reviewTarget }).reviewTarget).toEqual(reviewTarget);
+      expect(CreateSessionBody.parse({ ...body, reviewTarget, mergeRequestIid: 7 }).mergeRequestIid).toBe(7);
+    }
+    for (const invalid of [
+      { reviewTarget: { ...github, repository: 'only-name' } }, { reviewTarget: { ...github, repository: 'one/two/three' } },
+      { reviewTarget: { ...gitlab, repository: 'Group/../Service' } }, { reviewTarget: { ...github, provider: 'fake' } },
+      { reviewTarget: { ...github, iid: 0 } }, { reviewTarget: github, mergeRequestIid: 8 },
+      { reviewTarget: github, target: { type: 'merge_request', iid: 8, headSha: sha } },
+      { reviewTarget: github, workKind: 'code' },
+    ]) expect(CreateSessionBody.safeParse({ ...body, ...invalid }).success).toBe(false);
+  });
+
+  it('resolves registered paths, clone URLs and GitLab numeric references for a linked review', () => {
+    const displayHttpUrl = 'https://code.example.test/Group/Sub/Service.git';
+    expect(registeredReviewRepository({ displayHttpUrl, remoteProjectRef: '42' }, 'gitlab')).toEqual({
+      repository: 'Group/Sub/Service', origin: 'https://code.example.test',
+    });
+    expect(registeredReviewRepository({ displayHttpUrl, remoteProjectRef: 'New/Service' }, 'github')?.repository).toBe('New/Service');
+    expect(registeredReviewRepository({ displayHttpUrl: '/local/checkout', remoteProjectRef: '42' }, 'gitlab')).toBeUndefined();
+  });
+
   it('adds derived and proposal sources', () => {
     expect(SourceKind.options).toEqual(['web', 'im_wps', 'schedule', 'gitlab_event', 'api', 'parent', 'derived', 'proposal']);
     expect(SourceKind.safeParse('derived').success).toBe(true);

@@ -13,6 +13,7 @@ export * from './evidence';
 export * from './runtime-files';
 export * from './gate';
 export * from './session';
+export * from './review-target';
 export * from './session-list';
 export * from './metrics';
 export * from './preview-workbench';

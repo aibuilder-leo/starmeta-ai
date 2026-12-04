@@ -258,6 +258,7 @@ test.describe('v3 常驻研发员工界面', () => {
     await page.getByTestId('ask-box').getByRole('button', { name: '发送' }).click();
     await expect.poll(() => body?.workKind).toBe('review');
     expect(body?.mergeRequestIid).toBe(231);
+    expect(body).not.toHaveProperty('reviewTarget');
     expect(body?.memberEmployeeIds).toBeUndefined();
   });
 

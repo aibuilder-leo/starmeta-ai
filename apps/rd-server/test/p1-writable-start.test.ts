@@ -48,6 +48,10 @@ it('starts through company HTTP and recovers the committed command as one verifi
     const request = { method: 'POST' as const, url: '/rd-api/api/sessions',
       headers: { cookie, origin, 'idempotency-key': 'company-first', 'x-csrf-token': csrfToken },
       payload: { requestId: 'company-first', projectId: 'prj_demo', goal: '实现健康检查接口', workKind: 'code' } };
+    const review = await first.app.inject({ ...request, headers: { ...request.headers, 'idempotency-key': 'company-review' },
+      payload: { requestId: 'company-review', projectId: 'prj_demo', goal: '评审', reviewTarget: { provider: 'github', repository: 'Acme/Service', iid: 7 } } });
+    expect(review.statusCode).toBe(400);
+    expect(review.json().error.code).toBe('validation');
     const unconfirmed = await first.app.inject(request);
     expect(unconfirmed.statusCode, unconfirmed.body).toBe(409);
     acknowledgeCloud(first);

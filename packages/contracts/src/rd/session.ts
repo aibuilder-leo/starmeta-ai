@@ -8,6 +8,7 @@ import { RunnerPreference, type RunnerKind } from './runner';
 import { ChildSessionRequest } from './child-session';
 import { ProjectEgress } from './release';
 import { WorkKind, WorkTarget, taskKindOf, type SourceCategory } from './workitem';
+import { ReviewTarget } from './review-target';
 import type { SandboxView } from './sandbox';
 import type { TeamMember } from './team';
 export { RunnerKind, RunnerPreference } from './runner';
@@ -108,12 +109,23 @@ export const CreateSessionBody = z.object({
   workKind: WorkKind.optional(), target: WorkTarget.optional(),
   /** v3 评审：只给 MR 编号，头提交由平台从代码托管回读并冻结（界面无法提供头提交）。 */
   mergeRequestIid: z.number().int().positive().optional(),
+  reviewTarget: ReviewTarget.optional(),
   employeeId: z.string().min(1).optional(), projectId: z.string().min(1).optional(),
   memberEmployeeIds: z.array(z.string().min(1)).max(3).optional(),
   runnerPref: RunnerPreference.default('auto'), sourceTaskId: z.string().min(1).optional(),
   sourceDeliveryVersion: z.number().int().positive().optional(),
 }).strict().superRefine((value, ctx) => {
-  const derivedTaskKind = value.taskKind ?? (value.workKind ? taskKindOf(value.workKind) : inferTaskKind(value.goal));
+  const workKind = value.workKind ?? (value.reviewTarget ? 'review' : undefined);
+  const derivedTaskKind = value.taskKind ?? (workKind ? taskKindOf(workKind) : inferTaskKind(value.goal));
+  if (value.reviewTarget) {
+    if ((value.workKind && value.workKind !== 'review') || derivedTaskKind !== 'review') {
+      ctx.addIssue({ code: 'custom', path: ['reviewTarget'], message: 'Review targets require a review work item' });
+    }
+    if ((value.mergeRequestIid !== undefined && value.mergeRequestIid !== value.reviewTarget.iid) ||
+      (value.target && (value.target.type !== 'merge_request' || value.target.iid !== value.reviewTarget.iid))) {
+      ctx.addIssue({ code: 'custom', path: ['reviewTarget', 'iid'], message: 'Review target must agree with other target fields' });
+    }
+  }
   if (value.taskKind !== undefined && value.workKind !== undefined && value.taskKind !== taskKindOf(value.workKind)) {
     ctx.addIssue({ code: 'custom', path: ['taskKind'], message: 'taskKind must match workKind' });
   }

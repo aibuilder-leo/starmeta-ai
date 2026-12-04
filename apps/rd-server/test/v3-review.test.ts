@@ -68,9 +68,9 @@ interface ReviewFixture {
 }
 
 /** 打开带 FakeCodeHost 与自定义评审运行时的服务；MR 头提交在种子仓库就绪后回填。 */
-async function openReview(build: (baseSha: string, attempt: number) => ReviewReport): Promise<ReviewFixture> {
+async function openReview(build: (baseSha: string, attempt: number) => ReviewReport, projectRef = 'prj_demo'): Promise<ReviewFixture> {
   const runtime = new ReviewRuntime(build);
-  const codeHost = new FakeCodeHost({ mergeRequests: { [`prj_demo:${MR_IID}`]: {
+  const codeHost = new FakeCodeHost({ mergeRequests: { [`${projectRef}:${MR_IID}`]: {
     iid: MR_IID, title: '合成分支：修复导出', description: '合成 MR', sourceBranch: 'feature/export',
     targetBranch: 'main', headSha: PLACEHOLDER_SHA, state: 'opened', author: 'starmate-demo',
   } } });
@@ -79,7 +79,7 @@ async function openReview(build: (baseSha: string, attempt: number) => ReviewRep
   const project = opened.cp.store.mustProject('prj_demo');
   const home = `${project.repo_path}-home`;
   const baseSha = gitOk(project.repo_path, ['rev-parse', 'HEAD'], home);
-  codeHost.setHeadSha('prj_demo', MR_IID, baseSha);
+  codeHost.setHeadSha(projectRef, MR_IID, baseSha);
   const employee = await opened.cp.createEmployee(CreateEmployeeV3Body.parse({
     requestId: 'req-review-employee', name: '小审', responsibility: '只读代码评审',
     skills: ['review'], projectIds: ['prj_demo'],
@@ -96,6 +96,69 @@ async function openReview(build: (baseSha: string, attempt: number) => ReviewRep
     },
   };
 }
+
+function postReview(opened: Opened, requestId: string, fields: Record<string, unknown>) {
+  return opened.app.inject({ method: 'POST', url: '/api/sessions', headers: { authorization: 'Bearer dev-session', 'idempotency-key': requestId },
+    payload: { requestId, projectId: 'prj_demo', goal: '评审这个改动', ...fields } });
+}
+
+describe('review dispatch repository binding', () => {
+  it.each([
+    ['github', 'Acme/Service', 'acme/SERVICE'], ['gitlab', 'Group/Subgroup/Service', 'Group/Subgroup/Service'],
+  ] as const)('freezes the %s target from the current registration via HTTP', async (provider, registered, repository) => {
+    const { opened, codeHost, baseSha } = await openReview(sha => reviewReport(sha, TWO_FINDINGS), registered);
+    try {
+      const project = opened.cp.store.mustProject('prj_demo');
+      await opened.cp.updateProject(project.id, { expectedVersion: project.version, codeHostKind: provider, remoteProjectRef: registered }, 'bind-repository');
+      const reviewTarget = { provider, repository, iid: MR_IID };
+      const created = await postReview(opened, 'qualified', { reviewTarget });
+      expect(created.statusCode).toBe(201);
+      const task = opened.cp.store.mustTask(created.json().task.id);
+      expect(task).toMatchObject({ work_kind: 'review', base_sha: baseSha });
+      expect(JSON.parse(task.target_json!)).toEqual({ type: 'merge_request', iid: MR_IID, headSha: baseSha });
+      expect(JSON.parse(task.project_snapshot_json!)).toMatchObject({ gitlab_id: project.gitlab_id, reviewProjectRef: registered });
+      expect(codeHost.calls[0]).toMatchObject({ method: 'mergeRequest', projectRef: registered, iid: MR_IID });
+      expect(codeHost.calls.every(call => call.projectRef === registered)).toBe(true);
+
+      const moved = await postReview(opened, 'explicit-head', { reviewTarget, mergeRequestIid: MR_IID,
+        target: { type: 'merge_request', iid: MR_IID, headSha: PLACEHOLDER_SHA } });
+      expect(moved.statusCode).toBe(409);
+      expect(opened.cp.store.taskByRequest('explicit-head')).toBeUndefined();
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+
+  it('rejects cross-repository, cross-provider and unverifiable HTTP requests before contacting the code host', async () => {
+    const { opened, codeHost } = await openReview(sha => reviewReport(sha, TWO_FINDINGS));
+    try {
+      const project = opened.cp.store.mustProject('prj_demo');
+      await opened.cp.updateProject(project.id, { expectedVersion: project.version, codeHostKind: 'gitlab', remoteProjectRef: 'Group/Service' }, 'bind-repository');
+      for (const [provider, repository] of [['gitlab', 'Group/Other'], ['gitlab', 'group/Service'], ['github', 'Group/Service']]) {
+        const id = 'mismatch-' + provider + '-' + repository;
+        const response = await postReview(opened, id, { workKind: 'review', mergeRequestIid: MR_IID, reviewTarget: { provider, repository, iid: MR_IID } });
+        expect(response.statusCode).toBe(400);
+        expect(response.json().error.code).toBe('review_target_repository_mismatch');
+        expect(response.body).not.toContain(repository);
+        expect(opened.cp.store.taskByRequest(id)).toBeUndefined();
+      }
+      await opened.cp.updateProject(project.id, { expectedVersion: opened.cp.store.mustProject(project.id).version, remoteProjectRef: null }, 'clear-repository');
+      const response = await postReview(opened, 'unverifiable', { reviewTarget: { provider: 'gitlab', repository: 'Group/Service', iid: MR_IID } });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.code).toBe('review_target_unverifiable');
+      expect(opened.cp.store.taskByRequest('unverifiable')).toBeUndefined();
+      expect(codeHost.calls).toEqual([]);
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+
+  it('keeps number-only HTTP reviews working on legacy projects without a registered repository', async () => {
+    const { opened, codeHost, baseSha } = await openReview(sha => reviewReport(sha, TWO_FINDINGS));
+    try {
+      const response = await postReview(opened, 'number-only', { workKind: 'review', mergeRequestIid: MR_IID });
+      expect(response.statusCode).toBe(201);
+      expect(opened.cp.store.mustTask(response.json().task.id).base_sha).toBe(baseSha);
+      expect(codeHost.calls[0]).toMatchObject({ method: 'mergeRequest', projectRef: 'prj_demo', iid: MR_IID });
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+});
 
 function reviewConfiguration(): CompiledEmployeeConfiguration {
   return { template: {
