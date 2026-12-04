@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { AuditPage } from '@starmeta-ai/contracts/rd';
 import { buildHttp } from '../src/http';
 import { createAuthService, migrateAuth, SqliteAuthRepository, AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE } from '../src/auth';
 import { P1DeliveryDecisions, migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
@@ -187,6 +188,31 @@ describe('HTTP P1 company login and project access', () => {
     });
     expect(response.body).not.toContain('foreign-');
     expect((await app.inject({ url: '/rd-api/api/overview' })).statusCode).toBe(401);
+  });
+
+  it('rechecks project membership on every filtered audit page', async () => {
+    const { app, db } = await fixture();
+    const at = '2026-12-01T11:00:00.000Z';
+    for (const [project, action, summary] of [
+      ['prj_demo', 'review.accept', 'older'], ['other', 'review.accept', 'foreign'],
+      ['prj_demo', 'review.accept', 'newer'], ['prj_demo', 'review.reject', 'different action'],
+    ] as const) db.run('INSERT INTO audit_log(at,action,summary,project_id) VALUES (?,?,?,?)', at, action, summary, project);
+    const url = '/api/audit?action=review.accept&limit=1';
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    const invalid = await app.inject({ url: url + '&unknown-filter=raw-query', headers: { cookie } });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toEqual({ error: { code: 'validation', message: '审计筛选条件无效' } });
+    const one = await app.inject({ url, headers: { cookie } });
+    expect(one.statusCode).toBe(200);
+    const first = one.json<AuditPage>();
+    expect(first.items).toMatchObject([{ summary: 'newer', projectId: 'prj_demo', actorKind: 'legacy_unknown' }]);
+    expect(first.nextBefore).toEqual(expect.any(String));
+    const next = url + '&before=' + encodeURIComponent(first.nextBefore!);
+    const two = await app.inject({ url: next, headers: { cookie } });
+    expect(two.json<AuditPage>()).toMatchObject({ items: [{ summary: 'older' }], nextBefore: null });
+    expect(two.body).not.toContain('foreign');
+    db.run('DELETE FROM p1_project_members WHERE project_id=? AND user_id=?', 'prj_demo', 'owner-id');
+    expect((await app.inject({ url: next, headers: { cookie } })).json()).toEqual({ items: [], nextBefore: null });
   });
 
   it('checks Origin, CSRF, actor-scoped replay and logs out the captured session', async () => {

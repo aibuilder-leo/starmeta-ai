@@ -20,6 +20,7 @@ export * from './budget';
 export * from './publish';
 export * from './workitem';
 export * from './observation';
+export * from './audit';
 export * from './release';
 export * from './sandbox';
 export * from './team';

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { requestHash, type CallerContext, type ProjectAccessResource, type ProjectAction, type ProjectRole, TerminalTaskStates } from '@starmeta-ai/contracts/rd';
+import { requestHash, type AuditQuery, type CallerContext, type ProjectAccessResource, type ProjectAction, type ProjectRole, TerminalTaskStates } from '@starmeta-ai/contracts/rd';
+import { readAuditPage } from '../audit-page';
 import type { Db } from '../db';
 import type { ProjectAccess } from './ports';
 
@@ -121,14 +122,8 @@ export class SqliteProjectAccess implements ProjectAccess {
     return task;
   }
 
-  auditForProjects(projectIds: readonly string[], taskId: string | null) {
-    return this.db.all<{ id: number; at: string; action: string; summary: string; projectId: string; actorKind: string; actorId: string | null; traceId: string | null }>(
-      "SELECT a.id,a.at,a.action,a.summary,COALESCE(a.project_id,t.project_id) AS projectId,COALESCE(a.actor_kind,'legacy_unknown') AS actorKind,a.actor_subject_id AS actorId,a.trace_id AS traceId " +
-      'FROM audit_log a LEFT JOIN tasks t ON t.id=a.task_id ' +
-      'WHERE (a.project_id IS NULL OR t.project_id IS NULL OR a.project_id=t.project_id) ' +
-      'AND COALESCE(a.project_id,t.project_id) IN (SELECT value FROM json_each(?)) AND (? IS NULL OR t.id=?) ORDER BY a.id DESC LIMIT 100',
-      JSON.stringify(projectIds), taskId, taskId,
-    );
+  auditForProjects(projectIds: readonly string[], query: AuditQuery) {
+    return readAuditPage(this.db, query, projectIds);
   }
 
   assertTaskRelationships(taskId: string, projectId: string): void {

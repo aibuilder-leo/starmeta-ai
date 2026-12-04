@@ -558,3 +558,34 @@ test('企业工作项与只读快照都不请求全局提议清单或提供未�
   }
   expect(proposalReads).toEqual([]);
 });
+
+test('企业审计按当前项目显示，撤权后旧记录移除，预发快照不读取审计', async ({ page }) => {
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: { userId: 'owner', displayName: '项目主管', csrfToken: 'test' } }));
+  let accessible = true;
+  let preview = false;
+  let reads = 0;
+  await page.route('**/rd-api/api/overview', route => route.fulfill({ json: {
+    projects: accessible ? [{ id: 'one', name: '甲项目' }] : [], employees: [],
+    ...(preview ? { preview: { preparedAt: '2026-12-02T00:00:00Z', sourceModifiedAt: '2026-12-01T00:00:00Z', recentResults: [] } } : {}),
+  } }));
+  await page.route('**/rd-api/api/audit*', route => {
+    reads++;
+    return route.fulfill({ json: { items: accessible ? [{ id: 1, at: '2026-12-01T12:00:00Z', action: 'member.claim', summary: '甲项目授权记录' }] : [], nextBefore: null } });
+  });
+  await page.goto('/#/v3/settings');
+  await expect(page.getByText('项目主管', { exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: '审计' }).click();
+  await expect(page.getByText('甲项目授权记录')).toBeVisible();
+  accessible = false;
+  await expect(page.getByText('还没有审计记录。')).toBeVisible({ timeout: 12000 });
+  await expect(page.getByText('甲项目授权记录')).toHaveCount(0);
+  const allowedReads = reads;
+  preview = true;
+  await page.reload();
+  await expect(page.getByText(/预发只读数据/)).toBeVisible();
+  await page.getByRole('tab', { name: '审计' }).click();
+  await expect(page.getByText('预发快照不提供审计记录。')).toBeVisible();
+  expect(reads).toBe(allowedReads);
+});

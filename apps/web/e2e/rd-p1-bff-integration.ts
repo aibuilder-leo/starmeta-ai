@@ -137,8 +137,11 @@ try {
   await owner.getByTestId('new-employee-dialog').getByRole('button', { name: '取消' }).click();
 
   await owner.getByTestId('nav-settings').click();
+  await owner.getByRole('tab', { name: '运行', exact: true }).click();
   await expect(owner.getByText('模拟发布器', { exact: true })).toBeVisible();
+  await owner.getByRole('tab', { name: '审计', exact: true }).click();
   await expect(owner.getByText('更新项目配置', { exact: true })).toBeVisible();
+  await owner.getByRole('tab', { name: '紧急停用', exact: true }).click();
   await expect(owner.getByRole('switch', { name: '紧急停用' })).toHaveCount(0);
   await owner.getByTestId('nav-desk').click();
   const ask = owner.getByTestId('ask-box');

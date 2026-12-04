@@ -1,17 +1,24 @@
 import { useEffect, useState } from 'react';
 import { DEFAULT_EMPLOYEE_BUDGET, initialBudget } from '@starmeta-ai/contracts/rd/browser';
-import { oidcMode } from '../../rd-transport';
+import { oidcMode, rdIdentity } from '../../rd-transport';
 import { formatHours } from '../MetricsPanel';
 import { api } from '../api';
 import { copy, publisherLabel, runtimeText } from '../copy';
 import type { Overview } from '../types';
-import { ActionButton, Button, DefinitionList, Dialog, ListShell, Section, Switch } from '../ui';
+import { ActionButton, Button, DefinitionList, Dialog, Section, Switch, Tabs } from '../ui';
+import { AuditPanel } from './AuditPanel';
+
+type SettingsTab = 'account' | 'runtime' | 'budget' | 'stop' | 'audit';
+const tabs: Array<{ id: SettingsTab; label: string }> = [
+  { id: 'account', label: '账号' }, { id: 'runtime', label: '运行' }, { id: 'budget', label: '预算' },
+  { id: 'stop', label: '紧急停用' }, { id: 'audit', label: '审计' },
+];
 
 export function SettingsPage({ overview, onChanged, notify }: {
   overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
 }) {
-  const [audit, setAudit] = useState<Awaited<ReturnType<typeof api.audit>>['items'] | Error | null>(null);
-  const [auditRevision, setAuditRevision] = useState(0);
+  const [tab, setTab] = useState<SettingsTab>('account');
+  const [account, setAccount] = useState('正在读取…');
   const [requestedStop, setRequestedStop] = useState<boolean | null>(null);
   const model = overview?.model ?? overview?.connections?.model;
   const publisher = overview?.publisher ?? overview?.connections?.publisher;
@@ -20,10 +27,10 @@ export function SettingsPage({ overview, onChanged, notify }: {
 
   useEffect(() => {
     let cancelled = false;
-    api.audit().then((value) => { if (!cancelled) setAudit(value.items.slice(0, 20)); })
-      .catch((readError) => { if (!cancelled) setAudit(readError instanceof Error ? readError : new Error('请求失败')); });
+    rdIdentity().then(identity => { if (!cancelled) setAccount(identity?.displayName ?? '本机工作区'); })
+      .catch(() => { if (!cancelled) setAccount('账号信息暂不可用'); });
     return () => { cancelled = true; };
-  }, [overview, auditRevision]);
+  }, []);
 
   const toggle = async () => {
     if (requestedStop === null || typeof killSwitch !== 'boolean') return;
@@ -38,43 +45,44 @@ export function SettingsPage({ overview, onChanged, notify }: {
   return (
     <div className="v3-page">
       <header className="v3-page-head"><h1>设置</h1>{overview?.runtime?.simulated && <span className="v3-muted">{copy.simulated}</span>}</header>
-      <div className="v3-stack">
-        <Section title="模型连接">
-          <DefinitionList items={[
-            { label: '模型', value: model?.name ?? '—' },
-            { label: '路由', value: overview?.runtime?.simulated ? '模拟运行' : typeof model?.baseConfigured === 'boolean' ? (model.baseConfigured ? '已配置' : '未配置') : '待确认' },
-            { label: '凭证', value: '只由服务端环境变量提供，界面不显示' },
-          ]} />
-        </Section>
-        <Section title="运行">
-          <DefinitionList items={[
-            { label: '运行时', value: runtimeText(overview?.runtime?.id) },
-            { label: '沙箱', value: sandbox ? `${sandbox.id} · ${sandbox.isolation} · ${sandbox.network}` : sandbox === null ? '未配置' : '待确认' },
-            { label: '发布器', value: publisher && Object.hasOwn(publisherLabel, publisher) ? publisherLabel[publisher as keyof typeof publisherLabel] : '待确认' },
-          ]} />
-        </Section>
-        <Section title="预算">
+      <Tabs tabs={tabs} value={tab} onChange={setTab} />
+      <div className="v3-stack" role="tabpanel" aria-label={tabs.find(option => option.id === tab)?.label}>
+        {tab === 'account' && <Section title="账号"><DefinitionList items={[{ label: '当前账号', value: account }]} /></Section>}
+        {tab === 'runtime' && <>
+          <Section title="模型连接">
+            <DefinitionList items={[
+              { label: '模型', value: model?.name ?? '—' },
+              { label: '路由', value: overview?.runtime?.simulated ? '模拟运行' : typeof model?.baseConfigured === 'boolean' ? (model.baseConfigured ? '已配置' : '未配置') : '待确认' },
+              { label: '凭证', value: '只由服务端环境变量提供，界面不显示' },
+            ]} />
+          </Section>
+          <Section title="运行">
+            <DefinitionList items={[
+              { label: '运行时', value: runtimeText(overview?.runtime?.id) },
+              { label: '沙箱', value: sandbox ? `${sandbox.id} · ${sandbox.isolation} · ${sandbox.network}` : sandbox === null ? '未配置' : '待确认' },
+              { label: '发布器', value: publisher && Object.hasOwn(publisherLabel, publisher) ? publisherLabel[publisher as keyof typeof publisherLabel] : '待确认' },
+            ]} />
+          </Section>
+        </>}
+        {tab === 'budget' && <Section title="预算">
           <DefinitionList items={[
             { label: '每名员工每周用量上限', value: formatHours(DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs) },
             { label: '同时进行的工作项', value: `${DEFAULT_EMPLOYEE_BUDGET.maxConcurrentWorkItems} 个` },
             { label: '单个工作项运行上限', value: formatHours(initialBudget().maxWallMs) },
           ]} />
           <p className="v3-tiny">默认值；修改需要确认。</p>
-        </Section>
-        <Section title="紧急停用">
+        </Section>}
+        {tab === 'stop' && <Section title="紧急停用">
           <div className="v3-row">
             <div className="v3-grow"><p>{typeof killSwitch !== 'boolean' ? '紧急停用状态待确认。' : killSwitch ? '全局紧急停用已开启。' : '全局紧急停用已关闭。'}</p>
               {!oidcMode && <p className="v3-tiny">开启后 1 分钟内停止全部工作项、回收沙箱并拒绝新工作；未确认回收的沙箱会如实显示。</p>}
             </div>
             {!oidcMode && typeof killSwitch === 'boolean' && <Switch checked={killSwitch} onChange={setRequestedStop} label="紧急停用" />}
           </div>
-        </Section>
-        <Section title="审计">
-          <ListShell state={audit === null ? 'loading' : audit instanceof Error ? 'failed' : audit.length ? 'ready' : 'empty'}
-            error={audit instanceof Error ? audit.message : undefined} empty="还没有审计记录。" onRetry={() => { setAudit(null); setAuditRevision((value) => value + 1); }}>
-            {Array.isArray(audit) && <ul className="v3-rows">{audit.map((item) => <li key={item.id} className="v3-row"><span className="v3-mono v3-tiny">{item.at.slice(11, 19)}</span><span className="v3-grow">{item.summary}</span><span className="v3-tiny">{item.action}</span></li>)}</ul>}
-          </ListShell>
-        </Section>
+        </Section>}
+        {tab === 'audit' && !overview && <p role="status">正在读取项目权限…</p>}
+        {tab === 'audit' && overview && (overview.preview ? <Section title="审计"><p className="v3-muted">预发快照不提供审计记录。</p></Section>
+          : <AuditPanel key={JSON.stringify((overview.projects ?? []).map(project => project.id).sort())} />)}
       </div>
       <Dialog open={requestedStop !== null} title={requestedStop ? '紧急停用' : '解除紧急停用'} onClose={() => setRequestedStop(null)} testId="kill-switch-dialog">
         <p>{requestedStop ? '立即停用全部员工、停止在途工作项并回收沙箱。未确认回收的沙箱会保持未完成状态。' : '解除后员工恢复为停用前的状态；已停止的工作项不会自动恢复。'}</p>

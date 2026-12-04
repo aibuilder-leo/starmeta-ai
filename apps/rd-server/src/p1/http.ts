@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
+import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
 import type { P1DeliveryComments } from './delivery-comments';
@@ -354,10 +354,10 @@ export class P1Http {
     return { authorizedProjectIds: this.options.access.visibleProjectIds(caller), includeFalsePass: !this.options.preview && Boolean(this.options.falsePass) };
   }
 
-  audit(req: FastifyRequest, ref?: string) {
+  audit(req: FastifyRequest, query: AuditQuery) {
     const { caller } = this.identity(req);
-    const taskId = ref === undefined ? null : this.authorizeTask(caller, ref);
-    return { items: this.options.access.auditForProjects(this.projectScope(req), taskId) };
+    const scopedQuery = query.taskId === undefined ? query : { ...query, taskId: this.authorizeTask(caller, query.taskId) };
+    return this.options.access.auditForProjects(this.projectScope(req), scopedQuery);
   }
 
   observations(req: FastifyRequest, taskId: string) {

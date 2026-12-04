@@ -4,8 +4,10 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { computeMetrics } from './metrics';
+import { readAuditPage } from './audit-page';
 import {
   AnswersBody,
+  AuditQuery,
   MetricsQuery,
   SessionListQuery,
   CreateEmployeeBody,
@@ -622,11 +624,9 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     return send(reply, cp.setKillSwitch(body.enabled, idem(req.headers['idempotency-key'])));
   });
   app.get('/api/audit', async (req) => {
-    if (p1) {
-      const { taskId } = parse(z.object({ taskId: z.string().min(1).optional() }).strict(), req.query);
-      return p1.audit(req, taskId);
-    }
-    return cp.audit((req.query as { taskId?: string }).taskId);
+    const query = AuditQuery.safeParse(req.query);
+    if (!query.success) throw new RdError(ErrorCodes.validation, '审计筛选条件无效');
+    return p1 ? p1.audit(req, query.data) : readAuditPage(cp.store.database, query.data);
   });
   if (staticRoot) {
     app.setNotFoundHandler(async (req, reply) => {
