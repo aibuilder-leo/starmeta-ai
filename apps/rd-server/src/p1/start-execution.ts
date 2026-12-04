@@ -1,13 +1,14 @@
 import { ExecutionCommand, ExecutionResults, RdError, requestHash, type CallerContext, type ExecutionReceipt } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { Db } from '../db';
+import type { P1Growth } from './growth';
 import { ProjectAccessError, type SqliteProjectAccess } from './project-access';
 import { P1StartRequests } from './start-requests';
 
 type StartCommand = Extract<ExecutionCommand, { kind: 'start' }>;
 
 /** Both dispatch and recovery inspect the same transaction-bound first run before waking it. */
-export function createWritableStartRequests(db: Db, access: SqliteProjectAccess, cp: ControlPlane): P1StartRequests {
+export function createWritableStartRequests(db: Db, access: SqliteProjectAccess, cp: ControlPlane, growth?: P1Growth): P1StartRequests {
   function readCommand(operationId: string) {
     const row = db.get<{ command_json: string; command_digest: string; actor_issuer: string }>(
       'SELECT command_json,command_digest,actor_issuer FROM p1_start_operations WHERE operation_id=?', operationId);
@@ -84,7 +85,8 @@ export function createWritableStartRequests(db: Db, access: SqliteProjectAccess,
   }
 
   return new P1StartRequests(db, access, {
-    prepareTask: (body, caller) => cp.prepareP1Start(body, caller),
+    prepareTask: (body, caller) => cp.prepareP1Start(body, caller, Boolean(growth)),
+    ...(growth ? { growth } : {}),
     port: { dispatch: cmd => run(cmd.operationId, cmd), reconcile: id => run(id) },
     applyResult(tx, command, receipt) {
       if (receipt.state === 'succeeded') {

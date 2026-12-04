@@ -127,7 +127,7 @@ try {
   await owner.getByRole('tab', { name: '工作', exact: true }).click();
   await expect(owner.getByText('还没有履历记录', { exact: true })).toBeVisible();
   await owner.getByRole('tab', { name: '成长', exact: true }).click();
-  await expect(owner.getByText('当前环境尚未开通员工成长记录。')).toBeVisible();
+  await expect(owner.getByText('这个项目还没有成长记录。')).toBeVisible();
   await owner.getByRole('tab', { name: '值守', exact: true }).click();
   await expect(owner.getByText(dutyName, { exact: true })).toBeVisible();
   await owner.getByRole('tab', { name: '连接与权限', exact: true }).click();
