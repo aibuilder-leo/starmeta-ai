@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
 import { dutyEventLabels } from '../copy';
 import { DutyTable } from './DutyTable';
@@ -24,9 +25,9 @@ export function DutiesPage({ overview, notify }: { overview?: Overview | null; n
       <header className="v3-page-head">
         <h1>值守</h1>
         <span className="v3-muted v3-grow">职责总表</span>
-        <Button kind="primary" testId="duty-new-open" onClick={() => setEditing('new')}>+ 新建职责</Button>
+        {!oidcMode && <Button kind="primary" testId="duty-new-open" onClick={() => setEditing('new')}>+ 新建职责</Button>}
       </header>
-      <DutyTable revision={revision} onEdit={setEditing} onToggle={toggle} />
+      {(!oidcMode || (overview && !overview.preview)) && <DutyTable revision={revision} {...(!oidcMode ? { onEdit: setEditing, onToggle: toggle } : {})} />}
       <DutyDialog open={editing !== null} initial={editing === 'new' ? null : editing} overview={overview ?? null} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); refresh(); }} notify={notify} />
     </div>
   );

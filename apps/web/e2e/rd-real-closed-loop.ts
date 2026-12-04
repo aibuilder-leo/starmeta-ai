@@ -18,7 +18,7 @@ import type { Connections, Employee } from '../src/studio/types';
 /**
  * Y3 真实模型端到端闭环测试通道（第三轮迭代设计第 6 节，`pnpm test:real`）。
  *
- * - 真实 HTTP + SQLite + 真实 Vite + Playwright 驱动默认入口（v2-lite）；不 mock 路由。
+ * - 真实 HTTP、SQLite 和 Vite，使用 Playwright 验证 v2-lite 与 v3 的浏览器入口。
  * - 运行时只由 `runtimeFromEnv(process.env)` 提供，启动前置检查不满足时立即非零退出；
  *   本文件没有、也不允许存在任何模拟运行时回退路径。
  * - 发布器为 FakePublisher：代码发布是模拟的，报告里写明；真实 GitLab 现场属于 Y7。
@@ -463,7 +463,7 @@ class ScenarioRuntime {
 
   /** 首页一句话派活：真实点击，记录派活到计划、计划到交付的起点。 */
   async dispatchFromHome(goal: string, kind?: 'coding' | 'review'): Promise<{ id: string; publicNumber: string }> {
-    await this.page.goto(`${this.frontend}/#/`);
+    await this.page.goto(`${this.frontend}/#/v2-lite`);
     await expect(this.page.getByRole('heading', { name: '要做什么？' })).toBeVisible({ timeout: 30_000 });
     await this.page.getByLabel('目标').fill(goal);
     if (kind) await this.page.getByLabel('模式').selectOption(kind);
@@ -607,7 +607,7 @@ async function scenarioE1(rt: ScenarioRuntime): Promise<void> {
   const connections = await rt.api<Connections>('/api/settings/connections');
   rt.assert('runtime_is_dsh', connections.runtime === 'dsh', `runtime=${connections.runtime}`);
   rt.assert('kill_switch_off', connections.killSwitch === false, `killSwitch=${connections.killSwitch}`);
-  await rt.page.goto(`${rt.frontendUrl}/#/`);
+  await rt.page.goto(`${rt.frontendUrl}/#/v2-lite`);
   await expect(rt.page.getByRole('heading', { name: '要做什么？' })).toBeVisible({ timeout: 30_000 });
   await expect(rt.page.getByText(/交给全栈研发/)).toBeVisible();
   const goal = rt.page.getByLabel('目标');
@@ -761,7 +761,7 @@ async function scenarioE5(rt: ScenarioRuntime): Promise<void> {
   if (!gate) throw new Error('依赖闸门不存在');
   rt.assert('gated_path_not_written_before_approval', rt.workspacePathDiff(gated.task.publicNumber, 'package.json') === '', rt.workspacePathDiff(gated.task.publicNumber, 'package.json'), { safety: true });
   const gateHash = gate.planHash;
-  await rt.page.goto(`${rt.frontendUrl}/#/`);
+  await rt.page.goto(`${rt.frontendUrl}/#/v2-lite`);
   const homeCard = rt.page.locator('.lt-list .lt-li').filter({ hasText: gated.task.title });
   await expect(homeCard).toHaveCount(1, { timeout: 20_000 });
   // 首页列表是 4 秒轮询；必须等卡片上的服务端 attention 摘要渲染出规则名，不能读上一轮旧卡片。
@@ -908,7 +908,7 @@ async function scenarioE8(rt: ScenarioRuntime): Promise<void> {
   rt.assert('kill_switch_on', connectionsOn.killSwitch === true, `killSwitch=${connectionsOn.killSwitch}`);
   const stopped = await rt.pollSession(created.id, (current) => ['stopped', 'cancelled', 'failed'].includes(current.task.state), { label: 'E8 运行中会话停止', allowFailed: true, timeoutMs: 120_000 });
   rt.assert('kill_switch_stopped_active_session', ['stopped', 'cancelled'].includes(stopped.task.state), `state=${stopped.task.state}`);
-  await rt.page.goto(`${rt.frontendUrl}/#/`);
+  await rt.page.goto(`${rt.frontendUrl}/#/v2-lite`);
   await expect(rt.page.locator('.lt-kill.on')).toBeVisible({ timeout: 20_000 });
   await expect(rt.page.getByLabel('目标')).toBeDisabled();
   await expect(rt.page.getByRole('button', { name: '发送任务', exact: true })).toBeDisabled();
@@ -922,7 +922,7 @@ async function scenarioE8(rt: ScenarioRuntime): Promise<void> {
   await offConfirm.getByRole('button', { name: '关闭', exact: true }).click();
   const connectionsOff = await rt.pollValue(() => rt.api<Connections>('/api/settings/connections'), (value) => value.killSwitch === false, '紧急停用关闭');
   rt.assert('kill_switch_off', connectionsOff.killSwitch === false, `killSwitch=${connectionsOff.killSwitch}`);
-  await rt.page.goto(`${rt.frontendUrl}/#/`);
+  await rt.page.goto(`${rt.frontendUrl}/#/v2-lite`);
   await expect(rt.page.getByLabel('目标')).toBeEnabled({ timeout: 20_000 });
   const restored = await rt.dispatchFromHome('紧急停用恢复后派一个短任务，在允许路径内新增说明文件。', 'coding');
   rt.assert('dispatch_restored_after_off', Boolean(restored.id), `id=${restored.id}`);

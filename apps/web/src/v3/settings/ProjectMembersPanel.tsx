@@ -1,3 +1,4 @@
+import { browserRequestId } from '../../browser-request-id';
 import { useEffect, useRef, useState } from 'react';
 import type { ProjectRole } from '@starmeta-ai/contracts/rd';
 import { rd, RdApiError } from '../../studio/api';
@@ -95,7 +96,7 @@ function ProjectRoster({ project, currentUserId, notify }: {
       ? { expectedVersion: roster.version, ...(draft.transferToUserId ? { transferToUserId: draft.transferToUserId } : {}) }
       : { expectedVersion: roster.version, role: draft.role };
     const fingerprint = JSON.stringify([method, url, body]);
-    const key = requestKeys.current.get(fingerprint) ?? crypto.randomUUID();
+    const key = requestKeys.current.get(fingerprint) ?? browserRequestId();
     requestKeys.current.set(fingerprint, key);
     setPending(true);
     setNotice(null);

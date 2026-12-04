@@ -1,3 +1,4 @@
+import { browserRequestId } from '../browser-request-id';
 import { rdFetch } from '../rd-transport';
 import { rd, post } from '../studio/api';
 import { openOverviewStream, openSessionStream } from '../v2/stream';
@@ -67,9 +68,9 @@ export const api = {
   createSystem: (projectId: string, body: Record<string, unknown>) =>
     post<{ system: ProjectSystemView }>(`/api/projects/${encodeURIComponent(projectId)}/systems`, body),
   updateSystem: (projectId: string, systemId: string, body: Record<string, unknown>) =>
-    rd<{ system: ProjectSystemView }>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}`, { method: 'PUT', body, idempotencyKey: crypto.randomUUID() }),
+    rd<{ system: ProjectSystemView }>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}`, { method: 'PUT', body, idempotencyKey: browserRequestId() }),
   deleteSystem: (projectId: string, systemId: string) =>
-    rd<unknown>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}`, { method: 'DELETE', idempotencyKey: crypto.randomUUID() }),
+    rd<unknown>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}`, { method: 'DELETE', idempotencyKey: browserRequestId() }),
   loginSession: (projectId: string, systemId: string) =>
     post<{ url: string; expiresAt: string }>(`/api/projects/${encodeURIComponent(projectId)}/systems/${encodeURIComponent(systemId)}/login`, {}),
   loginState: (projectId: string, systemId: string, employeeId: string) =>
@@ -78,7 +79,7 @@ export const api = {
   deployTargets: (projectId: string) =>
     rd<{ targets: DeployTargetView[] }>(`/api/projects/${encodeURIComponent(projectId)}/deploy-targets`),
   replaceDeployTargets: (projectId: string, body: { expectedVersion: number; targets: Array<{ id: string; name: string; class: 'nonprod'; trigger: { ref: string; variables: Record<string, string> }; watch: { systemIds: string[]; minutes: number }; autoApprove: boolean }> }) =>
-    rd<{ targets: DeployTargetView[] }>(`/api/projects/${encodeURIComponent(projectId)}/deploy-targets`, { method: 'PUT', body, idempotencyKey: crypto.randomUUID() }),
+    rd<{ targets: DeployTargetView[] }>(`/api/projects/${encodeURIComponent(projectId)}/deploy-targets`, { method: 'PUT', body, idempotencyKey: browserRequestId() }),
   /** 非生产发布记录：目标、提交、流水线观察与回看结论。 */
   release: (id: string) => rd<{ release: ReleaseView }>(`/api/releases/${encodeURIComponent(id)}`),
   /** 发布结果核对：只读回读远端状态，不重复触发。 */

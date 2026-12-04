@@ -1,6 +1,6 @@
 import { expect, test, type Route } from '@playwright/test';
 import { build } from 'vite';
-import { baseSha, installRoutes, sessionView } from './fixtures/v3';
+import { baseSha, employee, installRoutes, sessionView } from './fixtures/v3';
 
 const deepLink = '/#/v3/w/tsk_1?delivery=1&source=wps';
 const loginPath = '/rd-api/api/auth/login';
@@ -169,6 +169,107 @@ test('员工成长只读取当前身份可见的项目，无项目权限时不�
   await page.getByRole('tab', { name: '成长' }).click();
   await expect(page.getByText('没有可查看成长记录的项目。')).toBeVisible();
   expect(reads).toHaveLength(authorizedReads);
+});
+
+test('成长时间线合并可见项目、独立翻页，并在行内处理经验', async ({ page }) => {
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: {
+    userId: 'reviewer', displayName: '经验审阅人', csrfToken: 'test', features: { growth: true },
+  } }));
+  const projects = [{ id: 'alpha', name: '甲项目' }, { id: 'beta', name: '乙项目' }];
+  await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+    projects, active: [], recent: [], inbox: [], employees: [],
+  } }));
+  await page.route('**/rd-api/api/employees/emp_1', (route) => route.fulfill({ json: {
+    employee: { ...employee('emp_1', '阿程'), projectIds: ['alpha', 'beta', 'hidden'] },
+  } }));
+  const reads: Array<[string, string | null]> = [];
+  const writes: unknown[] = [];
+  let betaRevoked = false;
+  const arrived = new Set<string>();
+  let bothReady!: () => void;
+  const concurrent = new Promise<void>((resolve) => { bothReady = resolve; });
+  const event = (id: string, day: string, summary: string) => ({
+    id, at: '2026-12-' + day + 'T09:00:00Z', kind: 'lesson.proposed', memoryId: id, revision: 1, taskId: 'tsk_1',
+    summary, state: 'active', version: 2, useCount: 2, sourceTaskPublicNumber: 'W-101',
+    lastUsedTaskPublicNumber: 'W-202', canConfirm: false, canForget: false,
+  });
+  const a = event('a', '03', '甲项目的经验正文');
+  const b = event('b', '04', '乙项目的经验正文');
+  await page.route('**/rd-api/api/employees/emp_1/growth?*', async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const id = query.get('projectId')!;
+    const before = query.get('before');
+    reads.push([id, before]);
+    if (id === 'beta' && betaRevoked) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } });
+    if (!before) {
+      arrived.add(id);
+      if (arrived.has('alpha') && arrived.has('beta')) bothReady();
+      await concurrent;
+      const item = id === 'alpha' ? { ...a, state: writes.length ? 'active' : 'proposed', canConfirm: !writes.length } : b;
+      return route.fulfill({ json: { items: [item], nextBefore: id + '-cursor' } });
+    }
+    expect(before).toBe(id + '-cursor');
+    const older = id === 'alpha' ? event('a-old', '01', '甲项目更早的记录') : event('b-old', '02', '乙项目更早的记录');
+    return route.fulfill({ json: { items: [id === 'alpha' ? { ...a, state: 'proposed', canConfirm: true } : b, older], nextBefore: null } });
+  });
+  await page.route('**/rd-api/api/memories/a/growth?*', (route) => route.fulfill({ json: { writebackAvailable: true,
+    memory: { id: 'a', revision: 1, text: '修订正文详情', state: 'proposed', scope: 'project', purgePending: false, sourceTaskId: 'tsk_1',
+      stats: { numerator: 0, denominator: 0, rate: null, revision: 1 }, canRequestWriteback: false, canReviewWriteback: true },
+  } }));
+  await page.route('**/rd-api/api/memories/a/repository-proposals?*', (route) => route.fulfill({ json: { proposals: [] } }));
+  await page.route('**/rd-api/api/memories/a/growth/decision', (route) => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: 'a', version: 3, state: 'active' } });
+  });
+  await page.goto('/#/v3/e/emp_1');
+  await page.getByRole('tab', { name: '成长' }).click();
+  const list = page.getByRole('list', { name: '成长时间线' });
+  const summaries = list.locator('.v3-growth-summary .v3-wrap');
+  await expect(summaries).toHaveText([b.summary, a.summary]);
+  expect([...new Set(reads.map(([id]) => id))].sort()).toEqual(['alpha', 'beta']);
+  const beta = page.getByRole('checkbox', { name: '乙项目' });
+  await beta.focus();
+  await beta.press('Space');
+  await expect(summaries).toHaveText([a.summary]);
+  await page.getByRole('button', { name: '加载更多记录' }).click();
+  await expect(summaries).toHaveText([a.summary, '甲项目更早的记录']);
+  expect(reads.filter(([, before]) => before)).toEqual([['alpha', 'alpha-cursor']]);
+  await beta.check();
+  await page.getByRole('button', { name: '加载更多记录' }).click();
+  await expect(summaries).toHaveText([b.summary, a.summary, '乙项目更早的记录', '甲项目更早的记录']);
+  expect(reads.filter(([, before]) => before)).toEqual([['alpha', 'alpha-cursor'], ['beta', 'beta-cursor']]);
+  const row = list.getByRole('listitem').filter({ hasText: a.summary });
+  const reader = list.getByRole('listitem').filter({ hasText: b.summary });
+  await expect(reader.getByRole('button', { name: '确认生效' })).toHaveCount(0);
+  await expect(row.getByText('使用 2 次')).toBeVisible();
+  await expect(row.getByRole('link', { name: '来源工作项 W-101' })).toHaveAttribute('href', /\/w\/W-101$/);
+  await expect(row.getByRole('link', { name: '最近使用 W-202' })).toHaveAttribute('href', /\/w\/W-202$/);
+  const expand = row.getByRole('button', { name: new RegExp(a.summary) });
+  await expand.focus();
+  await expand.press('Enter');
+  await expect(row.getByText('修订正文详情')).toBeVisible();
+  await expect(row.getByText('这条经验还没有写回提案。')).toBeVisible();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    }
+  }
+  await expand.press('Enter');
+  await expect(row.getByText('修订正文详情')).toHaveCount(0);
+  await row.getByRole('button', { name: '确认生效' }).press('Enter');
+  await expect(row.getByText('已生效')).toBeVisible();
+  await expect(row.getByRole('button', { name: '确认生效' })).toHaveCount(0);
+  expect(writes).toEqual([{ projectId: 'alpha', action: 'confirm', expectedVersion: 2 }]);
+  betaRevoked = true;
+  await page.getByRole('button', { name: '加载更多记录' }).click();
+  await expect(reader).toHaveCount(0);
+  await expect(beta).toHaveCount(0);
+  await expect(row).toBeVisible();
 });
 
 test('a 401 preserves the full delivery link and signing in requires an explicit click', async ({ page, baseURL }) => {

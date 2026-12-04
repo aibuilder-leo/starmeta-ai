@@ -1,3 +1,4 @@
+import { browserRequestId } from '../browser-request-id';
 import { useEffect, useState } from 'react';
 import { GateLevel, defaultGatePolicy, isAtLeastAsStrict, validatePolicyTightening } from '@starmeta-ai/contracts/rd/browser';
 import type { GatePolicy } from '@starmeta-ai/contracts/rd';
@@ -140,7 +141,7 @@ function Gates() {
     if (!valid.ok) { setError(valid.issues.map((issue) => `${issue.ruleId}: ${issue.reason}`).join('；')); return; }
     setBusy(true); setError(''); setNotice('');
     try {
-      const updated = await rd<GatePolicy>('/api/settings/gate-policy', { method: 'PUT', body: policy, idempotencyKey: crypto.randomUUID() });
+      const updated = await rd<GatePolicy>('/api/settings/gate-policy', { method: 'PUT', body: policy, idempotencyKey: browserRequestId() });
       setPolicy(updated); setInitial(updated); setNotice('已保存高风险规则');
     } catch (err) {
       const detail = err && typeof err === 'object' && 'details' in err ? (err as { details?: { issues?: unknown } }).details?.issues : undefined;

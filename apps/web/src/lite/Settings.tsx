@@ -1,3 +1,4 @@
+import { browserRequestId } from '../browser-request-id';
 import { useState } from 'react';
 import type { ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { post, RdApiError } from '../studio/api';
@@ -135,7 +136,7 @@ export function Settings({ tab, connections, projects, changed, notify }: {
     if (busy || !newPrjName.trim() || !newPrjPath.trim()) return;
     setBusy(true); setError('');
     try {
-      await post('/api/projects', { requestId: crypto.randomUUID(), name: newPrjName.trim(), repoPath: newPrjPath.trim(), baseBranch: newPrjBranch.trim() || 'main' });
+      await post('/api/projects', { requestId: browserRequestId(), name: newPrjName.trim(), repoPath: newPrjPath.trim(), baseBranch: newPrjBranch.trim() || 'main' });
       setAddingProject(false); setNewPrjName(''); setNewPrjPath('');
       notify('已接入新仓库');
       changed();

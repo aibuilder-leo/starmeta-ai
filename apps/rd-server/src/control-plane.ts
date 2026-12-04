@@ -887,8 +887,8 @@ export class ControlPlane {
    * 员工“连接与权限”只读视图（PRD FR-3.11～3.13）：逐系统展示账号标识、读范围、
    * 登录状态与“不能做的事”。接口永不接收、不返回凭证；凭证只由管理员通过服务端配置。
    */
-  employeeConnections(id: string) {
-    return overview.employeeConnections(this.deps, id);
+  employeeConnections(id: string, visibleProjectIds?: readonly string[]) {
+    return overview.employeeConnections(this.deps, id, visibleProjectIds);
   }
 
   listProjects(projectIds?: readonly string[]) {
@@ -1578,13 +1578,13 @@ export class ControlPlane {
   // ---------------------------------------------------------------- 值守职责与提议（S2–S3）
 
   /** 值守页：职责总表（FR-7.5）。只读；连续失败与最近一次运行一起返回。 */
-  listDuties() {
-    const duties = this.store.automation.triggers().filter((trigger) => trigger.duty === 1);
+  listDuties(projectIds?: readonly string[]) {
+    const duties = this.store.automation.triggers().filter((trigger) => trigger.duty === 1 && (projectIds?.includes(trigger.project_id) ?? true));
     return {
       duties: duties.map((trigger) => {
         const employee = this.store.getEmployee(trigger.employee_id);
         const project = this.store.getProject(trigger.project_id);
-        const runs = this.store.automation.runs(trigger.id);
+        const runs = this.store.automation.runs(trigger.id, projectIds === undefined ? undefined : trigger.project_id);
         return {
           id: trigger.id, name: trigger.name, kind: trigger.kind, spec: JSON.parse(trigger.spec_json) as TriggerSpec,
           goalTemplate: trigger.goal_template,
@@ -3438,6 +3438,10 @@ ${report.data.action}`
    */
   async overview(projectIds?: readonly string[]) {
     return overview.overview(this.deps, projectIds);
+  }
+
+  runtimeStatus() {
+    return overview.runtimeStatus(this.deps);
   }
 
   /** 分析工作项的页面观察留存（复核 F10）：文字只作数据返回，截图给 artifact 引用。 */

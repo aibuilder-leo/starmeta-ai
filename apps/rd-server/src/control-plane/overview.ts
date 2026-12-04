@@ -89,10 +89,12 @@ export async function getEmployee(deps: ControlPlaneDeps, id: string, projectIds
  * 员工“连接与权限”只读视图（PRD FR-3.11～3.13）：逐系统展示账号标识、读范围、
  * 登录状态与“不能做的事”。接口永不接收、不返回凭证；凭证只由管理员通过服务端配置。
  */
-export function employeeConnections(deps: ControlPlaneDeps, id: string) {
+export function employeeConnections(deps: ControlPlaneDeps, id: string, visibleProjectIds?: readonly string[]) {
   const employee = deps.store.mustEmployee(id);
+  const projectIds = deps.store.employeeProjects(id).filter((projectId) => visibleProjectIds?.includes(projectId) ?? true);
+  if (visibleProjectIds && !projectIds.length) throw new RdError(ErrorCodes.not_found, '员工不存在');
   const logins = deps.store.v3.listSystemLogins(id);
-  const systems = deps.store.employeeProjects(id).flatMap((projectId) =>
+  const systems = projectIds.flatMap((projectId) =>
     deps.store.v3.systemsForProject(projectId).map((system) => {
       const login = logins.find((row) => row.system_id === system.id);
       return {
@@ -108,8 +110,10 @@ export function employeeConnections(deps: ControlPlaneDeps, id: string) {
     codeHost: {
       mode: deps.view.publisher === 'fake' ? 'fake' : 'real',
       configured: deps.view.publisher !== 'fake',
-      projectId: (deps.view.publisher === 'github' ? deps.view.github?.repo : deps.view.gitlab.projectId) || null,
-      tokenPresent: deps.view.publisher === 'github' ? Boolean(deps.view.github?.tokenPresent) : deps.view.gitlab.tokenPresent,
+      ...(visibleProjectIds === undefined ? {
+        projectId: (deps.view.publisher === 'github' ? deps.view.github?.repo : deps.view.gitlab.projectId) || null,
+        tokenPresent: deps.view.publisher === 'github' ? Boolean(deps.view.github?.tokenPresent) : deps.view.gitlab.tokenPresent,
+      } : {}),
       accountLabel: null,
     },
     systems,
@@ -298,12 +302,18 @@ export async function overview(deps: ControlPlaneDeps, projectIds?: readonly str
       tail: deps.store.v3.sandboxOutput(sandbox.id).slice(-4).map((row) => `${row.stream === 'cmd' ? '$ ' : ''}${row.text}`),
     };
   }
+  return {
+    ...overview,
+    ...runtimeStatus(deps),
+    model: deps.view.model,
+  };
+}
+
+export function runtimeStatus(deps: ControlPlaneDeps) {
   const sandbox = deps.sandboxProvider?.describe();
   return {
     runtime: { id: deps.runtime.id, simulated: deps.runtime.id === 'fake' },
     sandbox: sandbox ? { id: sandbox.id, isolation: sandbox.isolation, network: sandbox.network } : null,
-    ...overview,
-    model: deps.view.model,
     publisher: deps.view.publisher,
   };
 }

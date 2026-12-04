@@ -115,6 +115,13 @@
 .v3-switch-on { background: var(--ok); }
 .v3-switch-on span { transform: translateX(12px); }
 .v3-rows { list-style: none; margin: 0; padding: 0; }
+.v3-growth-filter { min-width: 0; margin: 0; padding: 0; border: 0; }
+.v3-growth-filter legend { margin-bottom: 4px; font-weight: 600; }
+.v3-growth-filter label { display: inline-flex; align-items: center; gap: 4px; margin: 0 12px 4px 0; max-width: 100%; overflow-wrap: anywhere; }
+.v3-growth-entry { min-width: 0; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.v3-growth-summary { display: grid; width: 100%; gap: 5px; text-align: start; padding: 6px 4px; color: inherit; background: transparent; border: 0; border-radius: 4px; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.v3-growth-summary:hover { background: var(--bg-2); }
+.v3-growth-meta { padding: 4px; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .v3-row { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-bottom: 1px solid var(--line); font-size: 13px; min-width: 0; }
 .v3-row:hover { background: var(--bg-2); }
 .v3-row-title { display: block; font-size: 13px; }

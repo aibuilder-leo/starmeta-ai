@@ -24,6 +24,7 @@ describe('V14 Linux 容器隔离（bubblewrap 参数）', () => {
     expect(args).toContain('--unshare-net');
     expect(args).toContain('--unshare-user');
     expect(args).toContain('--unshare-pid');
+    expect(args).not.toContain('--proc');
     expect(args).toContain('--die-with-parent');
     expect(args).toContain('--tmpfs');
     expect(args).toContain('--clearenv');

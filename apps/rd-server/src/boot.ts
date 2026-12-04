@@ -139,7 +139,11 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   // v3 沙箱后端按显式环境变量装配：Pod（第一版主要后端）→ E2B 兼容（不依赖内网的项目）→
   // 模拟实现。真实后端未通过准入探针时 `health().available=false`，v3 工作项失败关闭，
   // 绝不回退到本机无隔离执行。
-  const sandboxProvider = opts.sandboxProvider ?? podSandboxFromEnv() ?? e2bSandboxFromEnv() ?? new FakeSandboxProvider({ dataDir });
+  const podSandbox = opts.sandboxProvider ? undefined : podSandboxFromEnv();
+  if (!opts.sandboxProvider && !podSandbox && process.env.STARMATE_K8S_SANDBOX_REQUIRED === '1') {
+    throw new Error('STARMATE_K8S_SANDBOX_REQUIRED requires a configured Kubernetes sandbox');
+  }
+  const sandboxProvider = opts.sandboxProvider ?? podSandbox ?? e2bSandboxFromEnv() ?? new FakeSandboxProvider({ dataDir });
   // v3 代码托管默认模拟：评审只读 MR 与发评论都不发真实请求。
   // 本地演示仓库时预置一个打开的示例 MR !1（头提交 = 演示仓库基线），使评审在全模拟下也能走通；
   // 显式指定项目仓库或代码托管时不预置。

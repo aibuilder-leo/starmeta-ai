@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AuthorizationSnapshot, CreateEmployeeV2Body, defaultGatePolicy, gateActionDigest } from '@starmeta-ai/contracts/rd';
 import { readEmployeeTemplate, type CompiledEmployeeConfiguration } from '../src/agent-config';
 import { Db } from '../src/db';
@@ -636,9 +636,23 @@ describe('R1 mass deletion and budget gates', () => {
   });
 
   it('opens a budget gate on wall-clock exhaustion, extends once on approval and completes', async () => {
-    const opened = tempServer();
+    let markExecutionStarted!: () => void;
+    const executionStarted = new Promise<void>((resolve) => { markExecutionStarted = resolve; });
+    const runtime = new FakeRuntime();
+    const opened = tempServer({ runtime: {
+      id: runtime.id,
+      run(ctx) {
+        const result = runtime.run(ctx);
+        if (ctx.nodeType === 'execute') markExecutionStarted();
+        return result;
+      },
+    } });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
-      const id = await triggerSession(opened, '【慢】墙钟预算测试', { maxWallMs: 1800, maxModelCostMilli: 0, maxRetries: 1 }, 'wall');
+      const session = triggerSession(opened, '【慢】墙钟预算测试', { maxWallMs: 1800, maxModelCostMilli: 0, maxRetries: 1 }, 'wall');
+      await Promise.race([executionStarted, session.then(() => { throw new Error('session settled before execution'); })]);
+      await vi.advanceTimersByTimeAsync(1800);
+      const id = await session;
       const waiting = opened.cp.getSession(id);
       expect(waiting.task.state).toBe('waiting');
       expect(waiting.task.waitReason).toBe('gate');
@@ -649,6 +663,7 @@ describe('R1 mass deletion and budget gates', () => {
       const before = budgetOfJson(opened, id);
       expect(before.budgetExtensions ?? 0).toBe(0);
       expect(before.costUnknown).toBe(true);
+      expect(before.spentMs).toBe(1800);
       const approved = await opened.cp.decideGate(id, gate.id, { expectedVersion: waiting.task.version, decision: 'approve' }, 'wall-approve');
       expect(approved.body.task.state).toBe('review');
       expect(approved.body.evidence?.passed).toBe(true);
@@ -656,7 +671,11 @@ describe('R1 mass deletion and budget gates', () => {
       expect(after.maxWallMs).toBe(3600);
       expect(after.budgetExtensions).toBe(1);
       expect(approved.body.timeline.some((event) => event.type === 'budget.extended')).toBe(true);
-    } finally { await opened.release(); removeTestDir(opened.dir); }
+    } finally {
+      vi.useRealTimers();
+      await opened.release();
+      removeTestDir(opened.dir);
+    }
   }, 30000);
 
   it('ends a rejected budget gate as non-retryable budget_exhausted', async () => {

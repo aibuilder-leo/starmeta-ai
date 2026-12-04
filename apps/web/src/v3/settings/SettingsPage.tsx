@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { DEFAULT_EMPLOYEE_BUDGET, initialBudget } from '@starmeta-ai/contracts/rd/browser';
+import { oidcMode } from '../../rd-transport';
 import { formatHours } from '../MetricsPanel';
 import { api } from '../api';
 import { copy, publisherLabel, runtimeText } from '../copy';
@@ -41,7 +42,7 @@ export function SettingsPage({ overview, onChanged, notify }: {
         <Section title="模型连接">
           <DefinitionList items={[
             { label: '模型', value: model?.name ?? '—' },
-            { label: '路由', value: typeof model?.baseConfigured === 'boolean' ? (model.baseConfigured ? '已配置' : '未配置') : '待确认' },
+            { label: '路由', value: overview?.runtime?.simulated ? '模拟运行' : typeof model?.baseConfigured === 'boolean' ? (model.baseConfigured ? '已配置' : '未配置') : '待确认' },
             { label: '凭证', value: '只由服务端环境变量提供，界面不显示' },
           ]} />
         </Section>
@@ -62,8 +63,10 @@ export function SettingsPage({ overview, onChanged, notify }: {
         </Section>
         <Section title="紧急停用">
           <div className="v3-row">
-            <div className="v3-grow"><p>{typeof killSwitch !== 'boolean' ? '紧急停用状态待确认。' : killSwitch ? '全局紧急停用已开启。解除后，暂停的工作项仍需单独继续。' : '需要中止执行时，可在这里停用全部员工与沙箱。'}</p><p className="v3-tiny">开启后 1 分钟内停止全部工作项、回收沙箱并拒绝新工作；未确认回收的沙箱会如实显示。</p></div>
-            {typeof killSwitch === 'boolean' && <Switch checked={killSwitch} onChange={setRequestedStop} label="紧急停用" />}
+            <div className="v3-grow"><p>{typeof killSwitch !== 'boolean' ? '紧急停用状态待确认。' : killSwitch ? '全局紧急停用已开启。' : '全局紧急停用已关闭。'}</p>
+              {!oidcMode && <p className="v3-tiny">开启后 1 分钟内停止全部工作项、回收沙箱并拒绝新工作；未确认回收的沙箱会如实显示。</p>}
+            </div>
+            {!oidcMode && typeof killSwitch === 'boolean' && <Switch checked={killSwitch} onChange={setRequestedStop} label="紧急停用" />}
           </div>
         </Section>
         <Section title="审计">

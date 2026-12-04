@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CreateTriggerBody } from '@starmeta-ai/contracts/rd';
 import { expect, it, vi } from 'vitest';
 import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService } from '../src/auth';
 import { openServer } from '../src/boot';
@@ -156,7 +157,7 @@ it('dispatches as the owner and lets another approver return and accept two veri
   }
 }, 150_000);
 
-it('checks project management and legacy duty/proposal access with the same two authenticated sessions', async () => {
+it('scopes project reads and duties without allowing legacy automation writes', async () => {
   const catalog = vi.fn<ProjectIntegrationPort['catalog']>(async (projectId) => [
     { projectId, connectionRef: 'team-code', type: 'github', label: projectId },
   ]);
@@ -178,6 +179,33 @@ it('checks project management and legacy duty/proposal access with the same two 
     const bobId = await register('bob');
     const project = '/projects/' + aliceId;
     const ownProject = '/projects/' + bobId;
+    const addDuty = async (client: typeof alice, projectId: string, name: string) => {
+      const employee = await client.write('POST', '/employees', { requestId: name, name, responsibility: '',
+        skills: ['code'], projectIds: [projectId], templateId: 'fullstack-engineer' }, name);
+      expect(employee.statusCode, employee.body).toBe(201);
+      const employeeId = employee.json<{ employee: { id: string } }>().employee.id;
+      await server.cp.createTrigger(CreateTriggerBody.parse({ requestId: name, name, projectId, employeeId,
+        goalTemplate: '检查样例项目', taskKind: 'review', mode: 'propose', duty: true,
+        spec: { kind: 'schedule', cron: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' },
+        budget: { maxWallMs: 60_000, maxModelCostMilli: 0, maxRetries: 1 },
+      }), name);
+      return employeeId;
+    };
+    const aliceEmployeeId = await addDuty(alice, aliceId, 'alice-duty');
+    await addDuty(bob, bobId, 'bob-duty');
+    const dutyProjects = async (client: typeof alice) => {
+      const response = await client.read('/duties');
+      expect(response.statusCode).toBe(200);
+      return response.json<{ duties: Array<{ projectId: string }> }>().duties.map(({ projectId }) => projectId).sort();
+    };
+    expect(await dutyProjects(alice)).toEqual([aliceId]);
+    expect(await dutyProjects(bob)).toEqual([bobId]);
+    const scopedReads = [project + '/systems', project + '/deploy-targets', '/employees/' + aliceEmployeeId + '/connections'];
+    for (const view of scopedReads) {
+      expect((await alice.read(view)).statusCode).toBe(200);
+      expect((await bob.read(view)).statusCode).toBe(404);
+    }
+
     expect((await bob.read('/auth/me')).json().features).toMatchObject({ projectMembers: true, projectIntegrations: true });
     expect((await bob.read(ownProject + '/members')).json().members).toMatchObject([{ userId: bob.userId, role: 'owner' }]);
     expect((await bob.read(ownProject + '/integrations/catalog')).json().connections).toEqual([
@@ -190,6 +218,8 @@ it('checks project management and legacy duty/proposal access with the same two 
     const grant = await alice.write('PUT', project + '/members/' + bob.userId, { role: 'member', expectedVersion: initial.version }, 'grant-member');
     expect(grant.statusCode, grant.body).toBe(200);
     expect((await bob.read('/projects')).json().projects.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining([aliceId, bobId]));
+    expect(await dutyProjects(bob)).toEqual([aliceId, bobId].sort());
+    for (const view of scopedReads) expect((await bob.read(view)).statusCode).toBe(200);
     for (const view of managementViews) expect((await bob.read(view)).statusCode).toBe(403);
     const team = (await alice.read(project + '/members')).json();
     const promote = await bob.write('PUT', project + '/members/' + bob.userId, { role: 'owner', expectedVersion: team.version }, 'self-promote');
@@ -203,7 +233,7 @@ it('checks project management and legacy duty/proposal access with the same two 
 
     const decide = vi.spyOn(server.cp, 'decideProposal');
     for (const client of [alice, bob]) {
-      expect((await client.read('/duties')).statusCode).toBe(404);
+      expect((await client.write('POST', '/triggers', {}, 'legacy-trigger')).statusCode).toBe(404);
       expect((await client.read('/proposals')).statusCode).toBe(404);
       const decision = await client.write('POST', '/sessions/proposal-id/proposal/decision', { expectedVersion: 1, decision: 'reject' }, 'decline');
       expect(decision.statusCode).toBe(404);

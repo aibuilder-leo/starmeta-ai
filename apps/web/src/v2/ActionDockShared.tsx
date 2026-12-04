@@ -1,3 +1,4 @@
+import { browserRequestId } from '../browser-request-id';
 import { useRef, useState } from 'react';
 import { rd, RdApiError } from '../studio/api';
 import { budgetDimensionLabels, errorText, formatBudgetLimit } from './common';
@@ -56,7 +57,7 @@ export function usePublishReconcile(view: SessionView, refresh: () => Promise<vo
   const reconcileNow = async () => {
     if (pending) return;
     const version = view.task.version;
-    if (!key.current || key.current.version !== version) key.current = { version, key: crypto.randomUUID() };
+    if (!key.current || key.current.version !== version) key.current = { version, key: browserRequestId() };
     const current = key.current.key;
     setPending(true); setNotice('');
     try {
