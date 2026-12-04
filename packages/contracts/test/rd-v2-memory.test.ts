@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfirmMemoryBody, CreateMemoryBody, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
+import { ConfirmMemoryBody, CreateMemoryBody, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
 import type { MemoryRecord } from '../src/rd';
 
 const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | null, text: string, useCount = 0): MemoryRecord => ({
@@ -7,6 +7,18 @@ const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | nul
   createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', lastUsedAt: null,
 });
 describe('memories', () => {
+  it('bounds growth summaries by Unicode character and omits purged text', () => {
+    const item = { id: 'event', at: '2026-12-01T00:00:00Z', kind: 'lesson.proposed', memoryId: 'm', revision: 1,
+      taskId: null, summary: '🌟'.repeat(200), state: 'proposed', useCount: 0, sourceTaskPublicNumber: null,
+      lastUsedTaskPublicNumber: null, version: 1, canConfirm: false, canForget: false };
+    const valid = (entry: unknown) =>
+      GrowthTimelinePage.safeParse({ items: [entry], nextBefore: null }).success;
+    expect(valid(item)).toBe(true);
+    expect(valid({ ...item, summary: item.summary + '字' })).toBe(false);
+    expect(valid({ ...item, useCount: -1 })).toBe(false);
+    expect(valid({ ...item, state: 'purged' })).toBe(false);
+    expect(valid({ ...item, state: 'purged', summary: null })).toBe(true);
+  });
   it('transitions without restoring purged content', () => {
     expect(transitionMemory('active', 'forget')).toBe('forgotten');
     expect(transitionMemory('forgotten', 'restore')).toBe('active');
