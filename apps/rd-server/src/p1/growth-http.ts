@@ -1,4 +1,4 @@
-import { ErrorCodes, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GrowthTimelinePage, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { sanitizeEvidenceText } from '../evidence-text';
@@ -74,8 +74,8 @@ export function registerP1GrowthRoutes(
     const scope = { projectId, employeeId: z.strictObject({ id }).parse(req.params).id };
     const result = options.growth.growthHistory(callerFor(req), { ...scope, limit,
       ...(before ? { before: decodeCursor(before, scope) } : {}) });
-    return { items: result.items, nextBefore: result.nextBefore
-      ? Buffer.from(JSON.stringify({ ...scope, ...result.nextBefore })).toString('base64url') : null };
+    return GrowthTimelinePage.parse({ items: result.items, nextBefore: result.nextBefore
+      ? Buffer.from(JSON.stringify({ ...scope, ...result.nextBefore })).toString('base64url') : null });
   });
   app.get(memory, async (req, reply) => {
     noStore(reply);

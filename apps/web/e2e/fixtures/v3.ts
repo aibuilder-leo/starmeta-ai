@@ -85,7 +85,7 @@ export function releaseView(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const employee = (id: string, name: string, state = 'ready', skills = ['code', 'review'], label = '开发·评审') => ({
+export const employee = (id: string, name: string, state = 'ready', skills = ['code', 'review'], label = '开发·评审') => ({
   id, name, state, templateId: 'fullstack-engineer', projectId: 'prj_demo', projectIds: ['prj_demo'],
   environmentId: 'env_local', version: 2, scopeText: '', responsibility: '负责结算服务的实现与评审', skills, skillLabel: label,
   caps: { readCode: 'ready', editCode: 'ready', runTests: 'ready', submitReport: 'ready', deliverMr: 'missing' },

@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import { ErrorCodes, RdError } from './errors';
 import { canonicalJson, sha256 } from './hash';
+import { MemoryStates, type MemoryState } from './states';
+export { MemoryStates, type MemoryState } from './states';
 
 export const MemoryScope = z.enum(['global', 'project', 'employee']);
 export type MemoryScope = z.infer<typeof MemoryScope>;
-export const MemoryStates = ['proposed', 'active', 'forgotten', 'purged'] as const;
-export type MemoryState = (typeof MemoryStates)[number];
 export function transitionMemory(from: MemoryState, event: 'confirm' | 'forget' | 'restore' | 'purge'): MemoryState {
   if (event === 'purge' && from !== 'purged') return 'purged';
   if (event === 'confirm' && from === 'proposed') return 'active';
