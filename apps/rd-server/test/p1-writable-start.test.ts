@@ -65,6 +65,8 @@ it('starts through company HTTP and recovers the committed command as one verifi
     expect(a.statusCode, a.body).toBe(202);
     expect(b.json()).toEqual(a.json());
     const { task: { id }, operationId } = a.json();
+    expect(db.get('SELECT project_id AS projectId,root_task_id AS rootTaskId FROM p1_growth_freezes WHERE task_id=?', id))
+      .toEqual({ projectId: 'prj_demo', rootTaskId: id });
     expect(db.get('SELECT employee_id,created_by_user_id,initiator_user_id FROM tasks WHERE id=?', id))
       .toEqual({ employee_id: employee.body.employee.id, created_by_user_id: userId, initiator_user_id: userId });
     await first.cp.dispatchQueued();

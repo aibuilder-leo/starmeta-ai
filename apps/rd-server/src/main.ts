@@ -37,7 +37,7 @@ const wired = publisherFromEnv(env);
 if (env.STARMATE_P1_MODE && env.STARMATE_P1_MODE !== 'writable') throw new Error('Invalid STARMATE_P1_MODE');
 const p1 = env.STARMATE_P1_MODE === 'writable'
   ? createWritableP1(dataDir, { ...p1AuthConfigFromEnv(env, 'writable'), platformAdmins: projectAdminsFromEnv(env),
-    existingProjectOwners: existingProjectOwnersFromEnv(env) })
+    existingProjectOwners: existingProjectOwnersFromEnv(env), growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1' })
   : undefined;
 const opened = openServer(dataDir, {
   ...(p1 ? { p1 } : {}),
