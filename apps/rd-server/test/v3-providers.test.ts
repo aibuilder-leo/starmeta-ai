@@ -110,13 +110,14 @@ describe('V13a Pod 沙箱提供方（合成运行时）', () => {
     const spec = manifest.spec as unknown as Record<string, unknown>;
     const container = (spec.containers as Array<Record<string, unknown>>)[0]!;
     const security = container.securityContext as Record<string, unknown>;
-    expect(spec).toMatchObject({ restartPolicy: 'Never', automountServiceAccountToken: false, hostNetwork: false, hostPID: false, hostIPC: false, serviceAccountName: 'starmate-sandbox' });
+    expect(spec).toMatchObject({ restartPolicy: 'Never', terminationGracePeriodSeconds: 5, automountServiceAccountToken: false, hostNetwork: false, hostPID: false, hostIPC: false, serviceAccountName: 'starmate-sandbox' });
     expect(spec.securityContext).toMatchObject({ runAsNonRoot: true, runAsUser: 10000, seccompProfile: { type: 'RuntimeDefault' } });
     expect(security).toMatchObject({ runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } });
     expect(container.image).toBe(image);
     for (const item of manifest.spec.containers) {
       expect(item.resources.requests).toMatchObject({ 'ephemeral-storage': '2048Mi' });
       expect(item.resources.limits).toMatchObject({ 'ephemeral-storage': '2048Mi' });
+      expect(item.env).toContainEqual({ name: 'GIT_CONFIG_VALUE_0', value: '/workspace' });
     }
     // 只有 workspace / tmp / home 三个可写 emptyDir，且不挂宿主机目录与 Secret。
     expect((container.volumeMounts as Array<{ mountPath: string }>).map((mount) => mount.mountPath).sort()).toEqual(['/home/starmate', '/tmp', '/workspace']);

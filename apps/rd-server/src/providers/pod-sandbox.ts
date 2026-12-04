@@ -111,6 +111,14 @@ export function buildPodManifest(input: PodManifestInput) {
   const memoryMi = `${Math.max(256, Math.trunc(input.limits.memoryMb))}Mi`;
   const ephemeralMi = `${Math.max(256, Math.trunc(input.limits.memoryMb / 2))}Mi`;
   const verification = input.purpose === 'verify';
+  // Kubernetes owns the volume root. Trust only this mounted checkout for Git.
+  const environment = [
+    { name: 'HOME', value: HOME },
+    { name: 'COREPACK_HOME', value: HOME + '/.cache/node/corepack' },
+    { name: 'GIT_CONFIG_COUNT', value: '1' },
+    { name: 'GIT_CONFIG_KEY_0', value: 'safe.directory' },
+    { name: 'GIT_CONFIG_VALUE_0', value: workspace },
+  ];
   return {
     apiVersion: 'v1',
     kind: 'Pod',
@@ -124,6 +132,7 @@ export function buildPodManifest(input: PodManifestInput) {
       // 生命周期：不重启；到工作项上限由 kubelet 终止，控制面按标签对账。
       restartPolicy: 'Never',
       activeDeadlineSeconds: Math.max(60, Math.trunc(input.limits.wallMs / 1000)),
+      terminationGracePeriodSeconds: 5,
       automountServiceAccountToken: false,
       serviceAccountName: input.serviceAccount,
       enableServiceLinks: false,
@@ -145,7 +154,7 @@ export function buildPodManifest(input: PodManifestInput) {
         imagePullPolicy: 'IfNotPresent',
         workingDir: workspace,
         command: ['/usr/bin/sleep', 'infinity'],
-        env: [{ name: 'HOME', value: HOME }, { name: 'COREPACK_HOME', value: HOME + '/.cache/node/corepack' }],
+        env: environment,
         securityContext: {
           runAsNonRoot: true,
           runAsUser: 10000,
@@ -166,7 +175,7 @@ export function buildPodManifest(input: PodManifestInput) {
       }, {
         name: 'verify', image: input.image, imagePullPolicy: 'IfNotPresent', workingDir: workspace,
         command: ['/usr/bin/sleep', 'infinity'],
-        env: [{ name: 'HOME', value: HOME }, { name: 'COREPACK_HOME', value: HOME + '/.cache/node/corepack' }],
+        env: environment,
         securityContext: {
           runAsNonRoot: true, runAsUser: 10000, allowPrivilegeEscalation: false,
           readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] }, seccompProfile: { type: 'RuntimeDefault' },
