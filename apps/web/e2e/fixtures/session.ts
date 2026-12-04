@@ -5,7 +5,7 @@ import type { GatePolicy, SessionAttention, TaskState } from '@starmeta-ai/contr
 import type { Connections } from '../../src/studio/types';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from '../../src/v2/types';
 
-/** Shared synthetic fixture for `rd-v2.spec.ts` (hidden v2 entry) and `rd-lite.spec.ts` (default entry). */
+/** Shared synthetic fixture for the v2 and v2-lite browser suites. */
 export const baseSha = 'a'.repeat(40), commitSha = 'b'.repeat(40), hash = `sha256:${'c'.repeat(64)}`;
 
 export const employee: EmployeeView = {

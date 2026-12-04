@@ -1,3 +1,4 @@
+import { browserRequestId } from '../../browser-request-id';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type {
   P1CodeHostBindingInput, P1IntegrationBindingView, P1IntegrationCatalogItem, P1IntegrationCatalogView,
@@ -148,7 +149,7 @@ function IntegrationBinding({ path, kind, choices = [], notify, children }: {
     } else if (kind === 'wps' && selected?.type === 'wps') body = { connectionRef: selected.connectionRef, expectedVersion };
     else return;
     const fingerprint = JSON.stringify([method, body]);
-    const key = keys.current.get(fingerprint) ?? crypto.randomUUID();
+    const key = keys.current.get(fingerprint) ?? browserRequestId();
     keys.current.set(fingerprint, key);
     const controller = new AbortController();
     mutation.current = controller;

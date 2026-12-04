@@ -218,8 +218,9 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
   const ready = employees.filter((employee) => employee.state === 'ready' && (!requireProject || employee.projectIds.includes(projectId)));
   const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
   const disabled = Boolean(disabledReason);
+  const needsCheckoutConfirmation = requireProject && project?.cloudAllowed === false;
   const reviewReady = workKind !== 'review' || !reviewProblem;
-  const canSend = goal.trim().length > 0 && !busy && !disabled && reviewReady && (!requireProject || Boolean(projectId));
+  const canSend = goal.trim().length > 0 && !busy && !disabled && !needsCheckoutConfirmation && reviewReady && (!requireProject || Boolean(projectId));
 
   const send = async () => {
     if (!canSend) return;
@@ -269,7 +270,8 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
         <InlineError message={actionError} onRetry={canSend ? send : undefined} onDismiss={clear} />
       </div>
       {workKind === 'review' && <div className="v3-ask-hint" role="status">{reviewProblem ?? `已识别 ${term} 编号 ${reference!.iid}`}</div>}
-      <div className="v3-ask-hint">{disabledReason ?? (requireProject ? '选择项目后，可自动指派或指定一名员工完成开发任务。' : selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
+      <div className="v3-ask-hint">{disabledReason ?? (needsCheckoutConfirmation ? <a href={v3Link(`/p/${encodeURIComponent(projectId)}/run`)}>派活前，请由项目负责人确认代码检出</a>
+        : requireProject ? '选择项目后，可自动指派或指定一名员工完成开发任务。' : selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
     </div>
   );
 }

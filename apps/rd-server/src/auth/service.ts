@@ -94,6 +94,7 @@ export interface AuthServiceOptions {
   challengeKeys: AuthKeys;
   csrfKeys: AuthKeys;
   allowHttpPreview?: boolean;
+  allowHttpStaging?: boolean;
   now?: () => number;
   randomBytes?: (size: number) => Uint8Array;
 }
@@ -126,15 +127,17 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
   const { repository, oidc } = options;
   const publicUrl = new URL(options.publicOrigin);
   const secure = publicUrl.protocol === 'https:';
-  if ((!secure && !(options.allowHttpPreview && publicUrl.protocol === 'http:')) ||
+  const allowHttp = options.allowHttpPreview || options.allowHttpStaging;
+  if ((!secure && !(allowHttp && publicUrl.protocol === 'http:')) ||
       publicUrl.username || publicUrl.password || publicUrl.pathname !== '/' || publicUrl.search || publicUrl.hash) {
     throw new Error('auth_public_origin_invalid');
   }
-  const loginCookie = secure ? AUTH_LOGIN_COOKIE : 'rd-preview-login-tx';
-  const sessionCookie = secure ? AUTH_SESSION_COOKIE : 'rd-preview-session';
+  const httpScope = options.allowHttpStaging ? 'staging' : 'preview';
+  const loginCookie = secure ? AUTH_LOGIN_COOKIE : `rd-${httpScope}-login-tx`;
+  const sessionCookie = secure ? AUTH_SESSION_COOKIE : `rd-${httpScope}-session`;
   const clearLoginCookie = authCookie(loginCookie, '', 0, secure);
-  // HTTP preview credentials must never become usable in HTTPS mode, even when the database is reused.
-  const credentialHash = secure ? hash : (value: string) => hash(`rd.auth.preview-http.v1\0${value}`);
+  // Keep each HTTP mode's credentials separate from each other and from HTTPS credentials.
+  const credentialHash = secure ? hash : (value: string) => hash(`rd.auth.${httpScope}-http.v1\0${value}`);
   const tokenHash = (token: string | undefined) => token && COOKIE_TOKEN.test(token) ? credentialHash(token) : undefined;
   const challengeKeys = keyring(options.challengeKeys);
   const csrfKeys = keyring(options.csrfKeys);

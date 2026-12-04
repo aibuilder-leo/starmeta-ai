@@ -1,4 +1,4 @@
-const oidcMode = import.meta.env.VITE_RD_AUTH_MODE === 'oidc';
+export const oidcMode = import.meta.env.VITE_RD_AUTH_MODE === 'oidc';
 const localBase = import.meta.env.VITE_RD_API ?? '/rd-api';
 const apiBase = oidcMode ? '/rd-api' : localBase;
 const localToken = import.meta.env.VITE_RD_AUTH_MODE === 'oidc'

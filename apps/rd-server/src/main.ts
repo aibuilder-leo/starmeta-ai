@@ -59,7 +59,7 @@ const opened = openServer(dataDir, {
 await opened.ready;
 await opened.app.listen({ host, port });
 process.stdout.write(`starmate-server http://${host}:${port} data=${dataDir} runtime=${wired.view.runtime} publisher=${wired.view.publisher}\n`);
-process.stdout.write('工作台：先另开 Web，打开 http://127.0.0.1:5173/（默认 v2-lite 界面；旧版工作台仍可用 #/studio）\n');
+process.stdout.write('工作台：启动 Web 后打开 http://127.0.0.1:5173/ 进入 v3。v2-lite 的入口为 /#/v2-lite。\n');
 
 let stopping = false;
 const shutdown = async () => { if (stopping) return; stopping = true; await opened.release(); process.exit(0); };

@@ -1,3 +1,5 @@
+import { hash as sha256 } from 'fast-sha256';
+import { browserRequestId } from '../browser-request-id';
 import { rdFetch } from '../rd-transport';
 
 export class RdApiError extends Error {
@@ -35,11 +37,11 @@ const pendingKeys = new Map<string, string>();
 /** Persist only a payload digest and request ID; never persist task text or credentials. */
 export async function post<T>(path: string, body?: Record<string, unknown>, withRequestId = false): Promise<T> {
   const bytes = new TextEncoder().encode(JSON.stringify([path, body ?? null]));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  const slot = `rd-request:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  const digest = crypto.subtle ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)) : sha256(bytes);
+  const slot = `rd-request:${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
   let key = pendingKeys.get(slot);
   try { key ??= sessionStorage.getItem(slot) ?? undefined; } catch { /* Memory fallback for unavailable browser storage. */ }
-  key ??= crypto.randomUUID();
+  key ??= browserRequestId();
   pendingKeys.set(slot, key);
   try { sessionStorage.setItem(slot, key); } catch { /* Keep the same request key for in-session retries. */ }
   const result = await rd<T>(path, { method: 'POST', body: withRequestId ? { ...body, requestId: key } : body, idempotencyKey: key });

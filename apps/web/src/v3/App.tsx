@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CloseIcon, PlusIcon, SettingsIcon } from '../lite/icons';
+import { oidcMode } from '../rd-transport';
 import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
 import { MenuIcon, NavIcon, ThemeIcon } from './icons';
@@ -113,6 +114,8 @@ export function V3App() {
   const readOnly = Boolean(preview);
   const registration = overview?.projectRegistration;
   const canCreateProject = overview !== null && !readOnly && (registration?.allowed ?? true);
+  const manageableProjectIds = overview?.manageableProjectIds;
+  const canCreateEmployee = !readOnly && (!oidcMode || (manageableProjectIds?.length ?? 0) > 0);
 
   useEffect(() => {
     if (readOnly) return;
@@ -194,7 +197,7 @@ export function V3App() {
               <span className="v3-ellipsis">{employee.name} · {employee.skillLabel || '未设定'}</span>
             </NavLink>
           ))}
-          {!readOnly && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-employee" onClick={() => setNewEmployee(true)}><PlusIcon size={16} />新建员工</button>}
+          {canCreateEmployee && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-employee" onClick={() => setNewEmployee(true)}><PlusIcon size={16} />新建员工</button>}
         </nav>
         <div className="v3-sidebar-foot">
           <NavLink path="/settings" active={route.name === 'settings'} testId="nav-settings"><SettingsIcon size={16} />设置</NavLink>
@@ -212,7 +215,7 @@ export function V3App() {
         {overviewError === 'failed' && <div className="v3-error" role="alert">读取失败：无法读取工作台数据。<Button kind="ghost" onClick={refresh}>重试</Button></div>}
         {page}
       </main>
-      {!readOnly && <NewEmployeeDialog open={newEmployee} onClose={() => setNewEmployee(false)} onCreated={refresh} notify={notify} />}
+      {canCreateEmployee && <NewEmployeeDialog open={newEmployee} allowedProjectIds={manageableProjectIds} onClose={() => setNewEmployee(false)} onCreated={refresh} notify={notify} />}
       {canCreateProject && newProject && <NewProjectDialog defaultPublisher={defaultPublisher} ownerIssuer={registration?.issuer} onClose={() => setNewProject(false)} onCreated={(projectId) => {
         setNewProject(false); refresh();
         if (!registration) location.hash = v3Link(`/p/${encodeURIComponent(projectId)}`);

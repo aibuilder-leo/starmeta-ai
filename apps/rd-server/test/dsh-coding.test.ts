@@ -3,14 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DshCodingRuntime, modelConfigFromEnv, turnFailureCode, PLATFORM_PROMPT } from '../src/dsh-coding';
-import { gitOk } from '../src/git';
+import { git, gitOk } from '../src/git';
 import { GatePendingError, type AttemptContext } from '../src/runtime';
 import { ensureSeedRepo, Workspace } from '../src/workspace';
 import { hire, tempServer, toPlan } from './helpers';
 import { startMockModel, sseText, sseToolCall, promptText, toolNamesSincePrompt, type MockModelHandle, type ModelBody, type MockModelRequest } from './helpers/mock-model';
 import { compileEmployeeConfiguration, loadEmployeeConfiguration } from '../src/agent-config';
 import { runtimeTools } from '../src/runtime-proxy';
-import { contentHash } from '../src/runtime-files';
+import { contentHash, localWorkspaceBackend } from '../src/runtime-files';
+import { PodSandboxProvider } from '../src/providers/pod-sandbox';
 import { makeKnowledgeHit, type RuntimeBinding, type RuntimeLoadReceipt } from '@starmeta-ai/contracts/rd';
 
 const SECRET = 'sk-test-secret';
@@ -30,7 +31,7 @@ describe('DSH 编码运行时', () => {
     binding = { employeeId: compiled.manifest.employeeId, revisionId: compiled.manifest.revisionId, bundlePath: compiled.bundlePath, bundleHash: compiled.manifest.bundleHash };
     process.env.GITLAB_TOKEN = GITLAB;
     mock = await startMockModel({
-      frames: (body) => body.model === 'hang-model' ? null : script(body),
+      frames: script,
       reject: (body) => body.model === 'fail-auth' ? 401 : undefined,
     });
     seen = mock.seen;
@@ -249,6 +250,44 @@ describe('DSH 编码运行时', () => {
     }
   });
 
+  it('在独立工作沙箱提交候选，控制面检出保持原提交', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-dsh-remote-commit-'));
+    try {
+      const repo = ensureSeedRepo(join(dir, 'repo'));
+      const workspace = new Workspace(dir);
+      const control = workspace.prepare({ repoPath: repo.path, publicNumber: 'T-101', branch: 'starmate/T-101' });
+      const remote = workspace.prepare({ repoPath: repo.path, publicNumber: 'T-102', branch: 'starmate/T-102' });
+      const provider = new PodSandboxProvider({
+        apiServerUrl: 'https://k8s.example.invalid', token: 'fixture-token', namespace: 'fixture',
+        image: `registry.example.invalid/fixture@sha256:${'a'.repeat(64)}`, serviceAccount: 'fixture',
+      });
+      provider.exec = async (_sandbox, request, onOutput) => {
+        if (request.argv?.[0] !== 'git') throw new Error('expected platform Git command');
+        const result = git(remote.cwd, request.argv.slice(1), remote.home);
+        onOutput({ stream: 'stdout', text: result.stdout });
+        return { status: 'exited', exitCode: result.status, durationMs: 0 };
+      };
+      const input = attempt({
+        taskId: 'tsk_remote_commit', runId: 'run_remote_commit', nodeType: 'execute', cwd: control.cwd, home: control.home,
+        goal: '写说明文件', planConfirmed: true, allowedPaths: ['src/**'],
+      });
+      input.workspaceBackend = localWorkspaceBackend({ ...input, cwd: remote.cwd, home: remote.home });
+      input.sandbox = { provider, sandboxId: 'fixture', output: {
+        sandboxId: 'fixture', chunks: [], truncated: false, modelOutput: () => '',
+        emit() { throw new Error('the model did not request command execution'); },
+      } };
+      const result = await runtime.run(input);
+      expect(result).toEqual({
+        type: 'submit_delivery', claimedSha: gitOk(remote.cwd, ['rev-parse', 'HEAD'], remote.home),
+        changedPaths: ['src/starmate-note.txt'],
+      });
+      expect(gitOk(control.cwd, ['rev-parse', 'HEAD'], control.home)).toBe(repo.sha);
+      expect(existsSync(join(control.cwd, 'src/starmate-note.txt'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('命中闸门立即结束 DSH 回合，未写文件或产生提交', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'starmate-dsh-gate-'));
     try {
@@ -356,18 +395,27 @@ describe('DSH 编码运行时', () => {
 
   it('运行中停止撤销模型代理并等待子进程退出，任务不写仓库', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'starmate-dsh-stop-'));
-    const stopped = new DshCodingRuntime({ baseUrl, model: 'hang-model', apiKey: SECRET, timeoutMs: 20_000 });
+    let receiveModelRequest!: (request: MockModelRequest) => void;
+    const modelRequest = new Promise<MockModelRequest>((resolve) => { receiveModelRequest = resolve; });
+    const hangingModel = await startMockModel({ frames: () => null, onRequest: receiveModelRequest });
+    const stopped = new DshCodingRuntime({ baseUrl: hangingModel.baseUrl, model: 'hang-model', apiKey: SECRET, timeoutMs: 20_000 });
     try {
       const repo = ensureSeedRepo(join(dir, 'repo'));
       const place = new Workspace(dir).readView({ repoPath: repo.path, publicNumber: 'T-stop', baseSha: repo.sha });
       const running = stopped.run(attempt({ taskId: 'tsk_stop', runId: 'run_stop', nodeType: 'understand', cwd: place.cwd, home: place.home, goal: '停止探针', planConfirmed: false }));
-      const rejected = expect(running).rejects.toMatchObject({ code: 'runtime_cancelled' });
-      for (let i = 0; i < 100 && !seen.some((item) => item.body.model === 'hang-model'); i++) await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(seen.some((item) => item.body.model === 'hang-model')).toBe(true);
+      const request = await Promise.race([
+        modelRequest,
+        running.then(() => { throw new Error('DSH stopped before sending the model request'); }),
+      ]);
+      expect(request.body.model).toBe('hang-model');
       await stopped.stop('tsk_stop');
-      await rejected;
+      await expect(running).rejects.toMatchObject({ code: 'runtime_cancelled' });
       expect(gitOk(place.cwd, ['status', '--porcelain'], place.home)).toBe('');
-    } finally { await stopped.close(); rmSync(dir, { recursive: true, force: true }); }
+    } finally {
+      await stopped.close();
+      await hangingModel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 30_000);
 
   it('控制面用模拟模型走完澄清、确认、执行和待验收', async () => {

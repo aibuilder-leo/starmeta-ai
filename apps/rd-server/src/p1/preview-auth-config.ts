@@ -48,7 +48,9 @@ export function p1AuthConfigFromEnv(env: NodeJS.ProcessEnv, mode: 'preview' | 'w
     clientSecret: prefix + 'OIDC_CLIENT_SECRET', challengeKey: prefix + 'CHALLENGE_KEY', csrfKey: prefix + 'CSRF_KEY',
   };
   const allowHttpPreview = mode === 'preview' && env.STARMATE_P1_PREVIEW_ALLOW_HTTP === '1';
-  const publicOrigin = authUrl(required(env, settings.origin), settings.origin, allowHttpPreview).origin;
+  const allowHttpStaging = mode === 'writable' && env.STARMATE_P1_STAGING_ALLOW_HTTP === '1';
+  const allowHttpRedirect = allowHttpPreview || allowHttpStaging;
+  const publicOrigin = authUrl(required(env, settings.origin), settings.origin, allowHttpRedirect).origin;
   const issuer = required(env, settings.issuer);
   authUrl(issuer, settings.issuer);
   const clientId = required(env, settings.clientId);
@@ -58,12 +60,12 @@ export function p1AuthConfigFromEnv(env: NodeJS.ProcessEnv, mode: 'preview' | 'w
   if (challengeKey.equals(csrfKey)) throw invalid(settings.csrfKey);
 
   const redirectUri = new URL('/rd-api/api/auth/callback', publicOrigin);
-  const oidc = createOidcClient({ issuer, clientId, clientSecret, redirectUri: redirectUri.href, allowHttpRedirect: allowHttpPreview });
+  const oidc = createOidcClient({ issuer, clientId, clientSecret, redirectUri: redirectUri.href, allowHttpRedirect });
   const challengeKeys = keyring(challengeKey);
   const csrfKeys = keyring(csrfKey);
   return {
     redirectUri,
-    auth: (repository) => createAuthService({ repository, oidc, publicOrigin, challengeKeys, csrfKeys, allowHttpPreview }),
+    auth: (repository) => createAuthService({ repository, oidc, publicOrigin, challengeKeys, csrfKeys, allowHttpPreview, allowHttpStaging }),
   };
 }
 

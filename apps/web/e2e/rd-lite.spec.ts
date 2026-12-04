@@ -79,12 +79,12 @@ function publishWaiting(view: SessionView) {
   view.deliveries = [{ version: 1, kind: 'coding', status: 'submitted', baseSha, mr: { iid: 7, url: 'https://example.invalid/mr/7', simulated: true, sha: commitSha } }];
 }
 
-test('U1 default entry keeps only home, session and settings; hidden entries and legacy links are absent', async ({ page }) => {
-  // X1：即使时间线里存在旧格式记忆事件，默认界面也不得出现记忆文字（首页与对话流）。
+test('U1 v2-lite keeps only home, session and settings; hidden entries and legacy links are absent', async ({ page }) => {
+  // X1：即使时间线里存在旧格式记忆事件，v2-lite 也不展示这些事件。
   await fixture(page, { customize: (view) => {
     view.timeline.push({ eventId: 2, type: 'memory.remembered', summary: '已记住：请补充边界用例', at: '2026-11-09T10:01:00.000Z' });
   } });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await expect(page.getByRole('heading', { name: '要做什么？' })).toBeVisible();
   for (const text of ['已记住', '记忆']) {
     await expect(page.getByText(text)).toHaveCount(0);
@@ -92,7 +92,7 @@ test('U1 default entry keeps only home, session and settings; hidden entries and
   for (const name of ['全部会话', '员工', '自动任务', '知识', '运行器', '高风险规则', '审计', 'WPS', '技能', '记忆', '旧版任务']) {
     await expect(page.getByRole('link', { name, exact: true })).toHaveCount(0);
   }
-  await expect(page.locator('a[href^="#/studio"], a[href^="#/v2"]')).toHaveCount(0);
+  await expect(page.locator('a[href^="#/studio"], a[href="#/v2"], a[href^="#/v2/"]')).toHaveCount(0);
   await expect(page.getByText('即将推出')).toHaveCount(0);
   await expect(page.getByText('即将开放')).toHaveCount(0);
   await expect(nav(page)).toBeVisible();
@@ -102,7 +102,9 @@ test('U1 default entry keeps only home, session and settings; hidden entries and
   await expect(settingsNav(page)).toContainText('项目');
   await expect(settingsNav(page)).toContainText('模型连接');
   await expect(settingsNav(page)).toContainText('紧急停用');
-  await expect(page.locator('a[href^="#/studio"], a[href^="#/v2"]')).toHaveCount(0);
+  await expect(page.locator('a[href^="#/studio"], a[href="#/v2"], a[href^="#/v2/"]')).toHaveCount(0);
+  await page.getByRole('link', { name: /新会话/ }).click();
+  await expect(page.getByRole('heading', { name: '要做什么？' })).toBeVisible();
   await page.goto('/#/s/T-2001');
   for (const text of ['已记住', '记忆']) {
     await expect(page.getByText(text)).toHaveCount(0);
@@ -114,7 +116,7 @@ test('U1 default entry keeps only home, session and settings; hidden entries and
 
 test('U2a a single project dispatch carries only goal and requestId', async ({ page }) => {
   const { calls } = await fixture(page);
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await expect(page.getByLabel('项目')).toHaveCount(0);
   await page.getByLabel('目标').fill('修复导出 CSV 乱码');
   await page.getByRole('button', { name: '发送任务' }).click();
@@ -131,7 +133,7 @@ test('U2a a single project dispatch carries only goal and requestId', async ({ p
 test('U2b multiple projects require an explicit choice and send projectId', async ({ page }) => {
   const projects = [{ ...project }, { ...project, id: 'project_2', name: '计费服务', version: 1 }];
   const { calls } = await fixture(page, { projects });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await expect(page.getByLabel('项目')).toBeVisible();
   await page.getByLabel('目标').fill('梳理计费对账超时配置');
   await page.getByRole('button', { name: '发送任务' }).click();
@@ -146,20 +148,20 @@ test('U2b multiple projects require an explicit choice and send projectId', asyn
 
 test('U3 auto mode omits taskKind; explicit modes send it', async ({ page }) => {
   const { calls } = await fixture(page);
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await page.getByLabel('目标').fill('自动判断模式');
   await page.getByRole('button', { name: '发送任务' }).click();
   await expect.poll(() => calls.length).toBe(1);
   expect(calls[0]!.body.taskKind).toBeUndefined();
   await expect(page).toHaveURL(/#\/s\/T-2001/);
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await page.getByLabel('模式').selectOption('coding');
   await page.getByLabel('目标').fill('明确改代码');
   await page.getByRole('button', { name: '发送任务' }).click();
   await expect.poll(() => calls.length).toBe(2);
   expect(calls[1]!.body.taskKind).toBe('coding');
   await expect(page).toHaveURL(/#\/s\/T-2001/);
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await page.getByLabel('模式').selectOption('review');
   await page.getByLabel('目标').fill('明确只读评审');
   await page.getByRole('button', { name: '发送任务' }).click();
@@ -188,7 +190,7 @@ test('U4 every state maps to the four user statuses, its dot and its sidebar gro
   const cards: SessionCard[] = cases.map(({ title, number, state, waitReason }) =>
     extraCard(title, state, { id: `session_${number}`, publicNumber: number, waitReason: waitReason ?? null, deliveryVersion: 1 }));
   await fixture(page, { extraCards: cards, customize: (view) => { view.task.state = 'cancelled'; view.task.waitReason = null; view.task.title = '主会话已结束'; } });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   for (const item of cases) {
     const row = nav(page).locator('.lt-si').filter({ hasText: item.title });
     await expect(row).toBeVisible();
@@ -212,7 +214,7 @@ test('U4 every state maps to the four user statuses, its dot and its sidebar gro
 test('U5 v1 tasks stay out of the lists and open a read-only notice without actions', async ({ page }) => {
   const legacy = extraCard('旧版历史任务', 'running', { id: 'session_legacy', publicNumber: 'T-3101', autonomyPolicy: 'v1_confirm' });
   await fixture(page, { extraCards: [legacy] });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await expect(nav(page)).toBeVisible();
   await expect(nav(page).getByText('旧版历史任务')).toHaveCount(0);
   await fixture(page, { customize: (view) => { view.session.autonomyPolicy = 'v1_confirm'; } });
@@ -395,7 +397,7 @@ test('U11a a failed session read shows the error and retry without old content',
 
 test('U11b a failed project read disables dispatch on home', async ({ page }) => {
   await fixture(page, { projectFailure: true });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await expect(page.getByRole('alert').filter({ hasText: '项目读取失败' })).toBeVisible();
   await expect(page.getByRole('button', { name: '发送任务' })).toBeDisabled();
   await page.getByLabel('目标').fill('这不会被发送');
@@ -500,7 +502,7 @@ test('U13 the kill switch shows a banner, blocks dispatch and can be turned off 
   await page.getByRole('switch', { name: '紧急停用' }).click();
   await page.getByRole('dialog', { name: '开启紧急停用' }).getByRole('button', { name: '开启', exact: true }).click();
   await expect.poll(() => calls.at(-1)?.body).toEqual({ enabled: true });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await expect(page.locator('.lt-kill.on')).toContainText('紧急停用已开启');
   await expect(page.getByLabel('目标')).toBeDisabled();
   await expect(page.getByLabel('目标')).toHaveAttribute('placeholder', /紧急停用已开启/);
@@ -510,7 +512,7 @@ test('U13 the kill switch shows a banner, blocks dispatch and can be turned off 
   await page.getByRole('switch', { name: '紧急停用' }).click();
   await page.getByRole('dialog', { name: '关闭紧急停用' }).getByRole('button', { name: '关闭', exact: true }).click();
   await expect.poll(() => calls.at(-1)?.body).toEqual({ enabled: false });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await expect(page.locator('.lt-kill.on')).toHaveCount(0);
   await expect(page.getByLabel('目标')).toBeEnabled();
 });
@@ -551,7 +553,7 @@ test('U14b publish conflict keeps the fixed copy, hides retry and the remote err
 test('U15 390px has no horizontal overflow, overlays close with Esc, dark theme and arrow-key tabs work', async ({ page }) => {
   await fixture(page, { customize: review });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('button', { name: '菜单', exact: true }).click();
   await expect(page.locator('.lt.navopen')).toHaveCount(1);
@@ -572,7 +574,7 @@ test('U15 390px has no horizontal overflow, overlays close with Esc, dark theme 
   await page.getByRole('tab', { name: '计划' }).focus();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: '变更' })).toHaveAttribute('aria-selected', 'true');
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await page.getByRole('button', { name: '切换深色主题' }).click();
   await expect(page.locator('.lt')).toHaveAttribute('data-theme', 'dark');
   await page.screenshot({ path: resolve(screens, 'u15-home-dark-1440.png') });
@@ -617,7 +619,7 @@ test('F3 a queue reason shows 排队中 (grey dot, still grouped under 进行中
     view.session.gates = [];
     view.allowedActions = ['cancel', 'message', 'pause'];
   } });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   const sidebarRow = nav(page).locator('.lt-si').filter({ hasText: '升级依赖并补充说明' });
   await expect(sidebarRow).toBeVisible();
   await expect(sidebarRow.locator('.lt-dot')).toHaveClass(/^lt-dot\s*$/);
@@ -643,7 +645,7 @@ test('F3b an unknown queue reason only says 排队中 and never shows the raw se
     view.session.gates = [];
     view.allowedActions = ['cancel', 'message', 'pause'];
   } });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   const homeRow = page.locator('.lt-list .lt-li').filter({ hasText: '升级依赖并补充说明' });
   await expect(homeRow).toContainText('排队中');
   await expect(homeRow).not.toContainText('未知的排队原因');
@@ -715,7 +717,7 @@ test('X3 a not-ready preset employee blocks dispatch, shows the server reason an
   const notReady = { ...employee, id: 'emp_1', name: '全栈研发', state: 'needs_setup',
     setup: { failedStep: 'configuration', message: '无法读取仓库状态' } };
   const { calls } = await fixture(page, { employees: [notReady] });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   const banner = page.locator('.lt-warn');
   await expect(banner).toContainText('全栈研发尚未就绪');
   await expect(banner).toContainText('无法读取仓库状态');
@@ -734,7 +736,7 @@ test('X3 a not-ready preset employee blocks dispatch, shows the server reason an
 
 test('X3b a ready employee keeps dispatch enabled and shows no readiness banner', async ({ page }) => {
   const { calls } = await fixture(page);
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   await expect(page.getByRole('heading', { name: '要做什么？' })).toBeVisible();
   await expect(page.locator('.lt-warn')).toHaveCount(0);
   await page.getByLabel('目标').fill('修复导出中文乱码');
@@ -747,7 +749,7 @@ test('X8 the need list shows the server attention summary and the plan card show
   await fixture(page, { attention: { kind: 'gate', text: '变更依赖' }, customize: (view) => {
     view.plan!.progress = { phase: 'executing' };
   } });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   const homeRow = page.locator('.lt-list .lt-li').filter({ hasText: '升级依赖并补充说明' });
   await expect(homeRow).toContainText('变更依赖');
   await expect(homeRow).not.toContainText('要你确认');
@@ -764,7 +766,7 @@ test('X8b a finished session shows no in-progress phase and keeps the fallback n
     view.plan!.progress = null;
     view.timeline = [{ eventId: 1, type: 'plan.published', summary: '计划已公示，按计划执行', at: '2026-11-09T10:00:00.000Z' }];
   } });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   const homeRow = page.locator('.lt-list .lt-li').filter({ hasText: '升级依赖并补充说明' });
   await expect(homeRow).toContainText('交付 v1 待你审阅');
   await page.goto('/#/s/T-2001');
@@ -798,7 +800,7 @@ test('Y1-6 gate rule names match the server table and lite shows one name on hom
   // 按行比较：拼接处（“变更依赖”+“变更依赖”）不算出现旧文案，但独立一行出现旧文案就失败。
   const staleLine = async (locator: ReturnType<typeof page.locator>) => (await locator.innerText()).split('\n')
     .map((line) => line.trim()).some((line) => line.includes('依赖变更'));
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   const homeRow = page.locator('.lt-list .lt-li').filter({ hasText: '升级依赖并补充说明' });
   await expect(homeRow).toContainText(canonical);
   expect(await staleLine(homeRow)).toBe(false);
@@ -865,7 +867,7 @@ test('Y1-7 an employee read failure shows the fixed failure copy and retry while
     sessionPosts += 1;
     return route.fulfill({ status: 500, json: { error: { code: 'conflict', message: '员工状态未知，暂时不能派活' } } });
   });
-  await page.goto('/#/');
+  await page.goto('/#/v2-lite');
   const failure = page.getByRole('alert').filter({ hasText: '员工状态读取失败' });
   await expect(failure).toBeVisible();
   await expect(failure.getByRole('button', { name: '重试', exact: true })).toBeVisible();

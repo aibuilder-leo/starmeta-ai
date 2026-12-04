@@ -153,7 +153,9 @@ export function bwrapLaunchArgs(options: SandboxLaunchOptions): { args: string[]
     '--die-with-parent', '--new-session', '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup',
     // 网络命名空间：无论哪种模式都不共享宿主网络（unix socket 经文件系统绑定进入）。
     '--unshare-net',
-    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--clearenv',
+    // A pod can mask entries under /proc, which prevents mounting a new procfs
+    // in the nested user namespace. The sandbox needs no process filesystem.
+    '--dev', '/dev', '--tmpfs', '/tmp', '--clearenv',
   ];
   // Bubblewrap creates any missing destination parents inside the sandbox.
   for (const path of [...new Set([...systemRead, ...read])]) {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { capabilityLabel, changeRequestTerm, copy, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
 import { MetricsDetails, MetricsSummary, useMetrics } from '../MetricsPanel';
-import { rdIdentity } from '../../rd-transport';
+import { oidcMode, rdIdentity } from '../../rd-transport';
 import { DutyTable } from '../duty/DutyTable';
 import { GrowthPanel } from './GrowthPanel';
 import type { Overview, Project, SessionCard, V3Employee } from '../types';
@@ -64,12 +64,12 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   }, [id, revision]);
 
   useEffect(() => {
-    if (tab !== 'connections') return;
+    if (tab !== 'connections' || overview?.preview) return;
     let cancelled = false;
     setConnections(null);
     api.connections(id).then((value) => { if (!cancelled) setConnections(value); }).catch(() => { if (!cancelled) setConnections('failed'); });
     return () => { cancelled = true; };
-  }, [id, tab, revision]);
+  }, [id, tab, revision, overview?.preview]);
 
   if (state === 'failed') return <div className="v3-page"><div className="v3-error" role="alert">读取失败：{error} <Button kind="ghost" onClick={refresh}>重试</Button></div></div>;
   if (!employee) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;
@@ -98,12 +98,12 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
             <div className="v3-subline">全栈研发 · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span>{responsibility && ' · ' + responsibility}</div>
           </div>
           <div className="v3-work-actions">
-            <ActionButton key={employee.state} action={async () => {
+            {!oidcMode && <ActionButton key={employee.state} action={async () => {
               await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' });
               notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活');
               refresh();
-            }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</ActionButton>
-            <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>
+            }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</ActionButton>}
+            {!overview?.preview && <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>}
           </div>
         </div>
         <p className="v3-employee-current">正在做 {current
@@ -113,7 +113,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
       </header>
       <Tabs<Tab> tabs={[
         { id: 'overview', label: '概览' }, { id: 'work', label: '工作' }, { id: 'growth', label: '成长' },
-        { id: 'duties', label: '值守' }, { id: 'connections', label: '连接与权限' },
+        ...(overview?.preview ? [] : [{ id: 'duties' as const, label: '值守' }, { id: 'connections' as const, label: '连接与权限' }]),
       ]} value={tab} onChange={setTab} testIdPrefix="employee-tab" />
       {tab === 'overview' && (
         <div className="v3-stack">
@@ -122,7 +122,8 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
             {skills.map((skill) => (
               <div key={skill} className="v3-row">
                 <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel(skill, codeHostKind)}</span><span className="v3-tiny">{skill === 'code' ? `可写代码并创建任务分支、提交 ${term}` : skill === 'review' ? `只读检出 ${term} 头提交并发表评审意见` : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
-                <CapabilitySwitch key={String((employee.skills ?? []).includes(skill))} checked={(employee.skills ?? []).includes(skill)} update={(on) => toggleSkill(skill, on)} label={capabilityLabel(skill, codeHostKind)} />
+                {oidcMode ? <Chip tone={employee.skills?.includes(skill) ? 'ok' : 'muted'}>{employee.skills?.includes(skill) ? '已授权' : '未授权'}</Chip>
+                  : <CapabilitySwitch key={String((employee.skills ?? []).includes(skill))} checked={(employee.skills ?? []).includes(skill)} update={(on) => toggleSkill(skill, on)} label={capabilityLabel(skill, codeHostKind)} />}
               </div>
             ))}
           </Section>
@@ -130,7 +131,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
           <MetricsDetails employeeId={employee.id} metrics={metrics} />
         </div>
       )}
-      {tab === 'connections' && (
+      {tab === 'connections' && !overview?.preview && (
         <Section title="连接与权限">
           {connections === null || connections === 'failed' ? <ListShell state={connections === 'failed' ? 'failed' : 'loading'} onRetry={refresh}>{null}</ListShell> : (
             <>
@@ -147,9 +148,9 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
       )}
       {tab === 'growth' && (growthEnabled === undefined ? <ListShell state="loading">{null}</ListShell> : growthEnabled
         ? <GrowthPanel employeeId={employee.id} projects={employeeProjects} notify={notify} />
-        : <MemoryTab employeeId={employee.id} notify={notify} />)}
+        : oidcMode ? <p className="v3-empty">当前环境尚未开通员工成长记录。</p> : <MemoryTab employeeId={employee.id} notify={notify} />)}
       {tab === 'work' && <HistoryTab employeeId={employee.id} />}
-      {tab === 'duties' && <DutyTable employeeId={employee.id} />}
+      {tab === 'duties' && !overview?.preview && <DutyTable employeeId={employee.id} />}
     </div>
   );
 }
@@ -253,8 +254,8 @@ function HistoryTab({ employeeId }: { employeeId: string }) {
 }
 
 /** 新建员工弹窗：只有名字、职责、能力范围、项目四项。 */
-export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
-  open: boolean; onClose: () => void; onCreated: () => void; notify: (message: string) => void;
+export function NewEmployeeDialog({ open, allowedProjectIds, onClose, onCreated, notify }: {
+  open: boolean; allowedProjectIds?: readonly string[]; onClose: () => void; onCreated: () => void; notify: (message: string) => void;
 }) {
   const [name, setName] = useState('');
   const [responsibility, setResponsibility] = useState('');
@@ -265,8 +266,12 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
   const [templateId, setTemplateId] = useState('');
   const [templatesError, setTemplatesError] = useState(false);
   const template = templates?.find((item) => item.id === templateId);
-  const codeHostKind = commonCodeHost(projects.filter((project) => projectIds.includes(project.id)), projectIds.length);
+  const availableProjects = projects.filter((project) => allowedProjectIds?.includes(project.id) ?? true);
+  const selectedProjectIds = availableProjects.filter((project) => projectIds.includes(project.id)).map((project) => project.id);
+  const selectedProjects = selectedProjectIds.length === 0 && availableProjects.length === 1 ? [availableProjects[0]!.id] : selectedProjectIds;
+  const codeHostKind = commonCodeHost(availableProjects.filter((project) => selectedProjects.includes(project.id)), selectedProjects.length);
   const availableSkills = template ? skills.filter((skill) => template.skills.includes(skill)) : skills;
+  const unavailableTemplate = templatesError || ((oidcMode || templates !== undefined) && !template);
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -293,8 +298,8 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
   }, [open]);
 
   const submit = async () => {
-    if (!name.trim() || selected.length === 0 || projectIds.length === 0 || templatesError || (templates !== undefined && !template)) return;
-    await api.createEmployee({ name: name.trim(), responsibility, skills: selected, projectIds, ...(template ? { templateId: template.id } : {}) });
+    if (!name.trim() || selected.length === 0 || selectedProjects.length === 0 || unavailableTemplate) return;
+    await api.createEmployee({ name: name.trim(), responsibility, skills: selected, projectIds: selectedProjects, ...(template ? { templateId: template.id } : {}) });
     notify('已创建员工；正在拉起工位');
     setName(''); setResponsibility('');
     onCreated();
@@ -317,11 +322,11 @@ export function NewEmployeeDialog({ open, onClose, onCreated, notify }: {
           <label key={skill} className="v3-check"><input type="checkbox" checked={selected.includes(skill)} onChange={(event) => setSelected(event.target.checked ? [...selected, skill] : selected.filter((item) => item !== skill))} />{capabilityLabel(skill, codeHostKind)}</label>
         ))}
         <div className="v3-form-label">项目</div>
-        {projects.map((project) => (
-          <label key={project.id} className="v3-check"><input type="checkbox" checked={projectIds.includes(project.id)} onChange={(event) => setProjectIds(event.target.checked ? [...projectIds, project.id] : projectIds.filter((item) => item !== project.id))} />{project.name}</label>
+        {availableProjects.map((project) => (
+          <label key={project.id} className="v3-check"><input type="checkbox" checked={selectedProjects.includes(project.id)} disabled={availableProjects.length === 1} onChange={(event) => setProjectIds(event.target.checked ? [...selectedProjects, project.id] : selectedProjects.filter((item) => item !== project.id))} />{project.name}</label>
         ))}
         <p className="v3-tiny">职责文字只说明分工，不授予权限；生产发布和合并不在可选项内。创建任一步失败可在原记录上重试。</p>
-        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><ActionButton kind="primary" action={submit} fallback="创建失败" disabled={templatesError || (templates !== undefined && !template) || !name.trim() || selected.length === 0 || projectIds.length === 0}>创建</ActionButton></div>
+        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><ActionButton kind="primary" action={submit} fallback="创建失败" disabled={unavailableTemplate || !name.trim() || selected.length === 0 || selectedProjects.length === 0}>创建</ActionButton></div>
       </div>
     </Dialog>
   );

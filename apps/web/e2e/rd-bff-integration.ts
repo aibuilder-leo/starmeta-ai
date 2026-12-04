@@ -241,7 +241,7 @@ try {
   expect(responses.filter((response) => response.status >= 400)).toEqual([]);
   await page.screenshot({ path: join(artifacts, 'coding-accepted.png'), fullPage: true });
 
-  await page.goto(`${frontend}/#/`);
+  await page.goto(`${frontend}/#/v2-lite`);
   await expect(page.getByRole('heading', { name: '要做什么？' })).toBeVisible();
   await page.getByLabel('目标').fill('【依赖】升级依赖并补充说明');
   const v2Create = page.waitForResponse((response) => response.url().endsWith('/api/sessions') && response.request().method() === 'POST');
@@ -426,7 +426,7 @@ try {
   expect((await api<{ environments: Array<{ id: string; capabilities: string[] }> }>('/api/environments')).environments
     .find((item) => item.id === 'env_local')?.capabilities).not.toContain('create_mr');
   const writesBeforePublish = publisher.writeCalls;
-  await page.goto(`${frontend}/#/`);
+  await page.goto(`${frontend}/#/v2-lite`);
   await page.getByLabel('目标').fill('BFF 发布结果核对合成任务');
   publisher.failNext('unknown_after_push');
   const publishCreate = page.waitForResponse((response) => response.url().endsWith('/api/sessions') && response.request().method() === 'POST');
@@ -505,7 +505,7 @@ try {
     expect(seeded.employees[0]).toMatchObject({ name: '全栈研发', templateId: 'fullstack-engineer', state: 'ready' });
     const presetEmployeeId = seeded.employees[0]!.id;
 
-    await presetPage.goto(`${presetFrontend}/#/`);
+    await presetPage.goto(`${presetFrontend}/#/v2-lite`);
     await expect(presetPage.getByRole('heading', { name: '要做什么？' })).toBeVisible();
     await expect(presetPage.getByText(/交给全栈研发/)).toBeVisible();
     await presetPage.getByLabel('模式').selectOption('coding');
@@ -582,7 +582,7 @@ try {
     expect(brokenEmployees.employees[0]?.setup?.message).toBe('无法读取仓库状态');
     const recoveryEmployeeId = brokenEmployees.employees[0]!.id;
 
-    await recoveryPage.goto(`${recoveryFrontend}/#/`);
+    await recoveryPage.goto(`${recoveryFrontend}/#/v2-lite`);
     await expect(recoveryPage.getByRole('heading', { name: '要做什么？' })).toBeVisible();
     const notReady = recoveryPage.locator('.lt-warn');
     await expect(notReady).toContainText('全栈研发尚未就绪');
@@ -656,7 +656,7 @@ try {
   expect(v3Output.stats.bytes).toBeGreaterThan(0);
 
   // 界面：侧栏、工作台、工作项详情与终端都用真实接口（没有 page.route）。
-  await page.goto(`${frontend}/#/v3`);
+  await page.goto(frontend);
   await expect(page.getByTestId('simulated-badge')).toHaveText('模拟运行');
   await expect(page.getByTestId('employee-card-' + v3Employee.employee.id)).toContainText('小云');
   await expect(page.getByTestId('inbox-' + v3Session.task.publicNumber)).toContainText('实现一个健康检查接口');

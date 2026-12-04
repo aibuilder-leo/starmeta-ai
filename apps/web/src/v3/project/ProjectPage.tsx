@@ -1,6 +1,7 @@
+import { browserRequestId } from '../../browser-request-id';
 import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS, type ProjectCommand } from '@starmeta-ai/contracts/rd/browser';
 import { useEffect, useState } from 'react';
-import { rdIdentity, type RdIdentity } from '../../rd-transport';
+import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
 import type { ProjectTab } from '../router';
 import { ProjectIntegrationsPanel } from '../settings/ProjectIntegrationsPanel';
@@ -62,7 +63,7 @@ function VerificationSettings({ project, onClose, onSaved }: {
             </fieldset>
           ))}
           <button type="button" disabled={commands.length >= 20} onClick={() => setCommands((current) => [...current, {
-            id: 'verify-' + crypto.randomUUID(), command: '', kind: 'test', cwd: '.', required: true,
+            id: 'verify-' + browserRequestId(), command: '', kind: 'test', cwd: '.', required: true,
             timeoutMs: DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, resultFormat: 'exit_code',
           }])}>添加验证命令</button>
           <label>沙箱出网白名单<textarea rows={4} value={egress} onChange={(e) => setEgress(e.target.value)}
@@ -79,6 +80,9 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
   id: string; tab: ProjectTab; overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
 }) {
   const project = overview?.projects?.find((item) => item.id === id) ?? null;
+  const readOnly = Boolean(overview?.preview);
+  const projectFound = project !== null;
+  const canManage = !readOnly && (overview?.manageableProjectIds?.includes(id) ?? !oidcMode);
   const [identity, setIdentity] = useState<RdIdentity>();
   useEffect(() => {
     let active = true;
@@ -106,7 +110,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
 
   useEffect(() => {
     let cancelled = false;
-    if (tab !== 'run') { setSystems(null); setTargets(null); return; }
+    if (tab !== 'run' || !projectFound || readOnly) { setSystems(null); setTargets(null); return; }
     setSystemsRefreshing(true);
     setError(null);
     api.systems(id).then((value) => { if (!cancelled) { setSystems(value.systems); setError(null); } })
@@ -116,7 +120,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
     api.deployTargets(id).then((value) => { if (!cancelled) { setTargets(value.targets); setTargetsOff(false); } })
       .catch(() => { if (!cancelled) { setTargets(null); setTargetsOff(true); } });
     return () => { cancelled = true; };
-  }, [id, revision, tab]);
+  }, [id, projectFound, readOnly, revision, tab]);
 
   const setCloud = async (allowed: boolean) => {
     if (!project) return;
@@ -140,13 +144,14 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
     refresh();
   };
 
+  if (!overview) return <div className="v3-page"><ListShell state="loading">{null}</ListShell></div>;
   if (!project) return <div className="v3-page"><div className="v3-empty">项目不存在。</div></div>;
 
   const tabs: Array<{ id: ProjectTab; label: string }> = [
     { id: 'overview', label: '概览' },
     ...(identity?.features?.projectMembers ? [{ id: 'members' as const, label: '成员' }] : []),
     ...(identity?.features?.projectIntegrations ? [{ id: 'integrations' as const, label: '连接' }] : []),
-    { id: 'run', label: '运行' }, { id: 'conventions', label: '约定与知识' },
+    ...(!readOnly ? [{ id: 'run' as const, label: '运行' }] : []), { id: 'conventions', label: '约定与知识' },
   ];
   const visibleTab = tabs.some((item) => item.id === tab) ? tab : 'overview';
   const activeItems = overview?.active?.filter((item) => item.projectId === id);
@@ -182,13 +187,13 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
               <div className="v3-dl-row"><dt>任务分支</dt><dd className="v3-mono">starmate/&lt;工作项编号&gt;</dd></div>
               <div className="v3-dl-row"><dt>验证命令</dt><dd>{project.commands?.map((command) => command.command).join('；') || '—'}</dd></div>
               <div className="v3-dl-row"><dt>云端检出确认</dt><dd>{project.cloudAllowed
-                ? <><Chip tone="ok">已确认</Chip> <ActionButton kind="ghost" action={() => setCloud(false)} fallback="保存失败">撤销确认</ActionButton></>
-                : <><Chip tone="warn">未确认：不能创建会检出代码的工作项</Chip> <Button kind="primary" onClick={() => setCloudDialog(true)} testId="cloud-confirm-open">确认</Button></>}</dd></div>
+                ? <><Chip tone="ok">已确认</Chip> {canManage && <ActionButton kind="ghost" action={() => setCloud(false)} fallback="保存失败">撤销确认</ActionButton>}</>
+                : <><Chip tone="warn">未确认：不能创建会检出代码的工作项</Chip> {canManage && <Button kind="primary" onClick={() => setCloudDialog(true)} testId="cloud-confirm-open">确认</Button>}</>}</dd></div>
             </dl>
-            <Button onClick={() => setVerificationOpen(true)}>编辑验证配置</Button>
+            {canManage && <Button onClick={() => setVerificationOpen(true)}>编辑验证配置</Button>}
             {verificationOpen && <VerificationSettings key={project.id + ':' + project.version} project={project} onClose={() => setVerificationOpen(false)} onSaved={refresh} />}
           </Section>
-          <Section title="监控、日志、流水线地址登记" actions={<Button onClick={() => setEditingSystem('new')}>登记地址</Button>}>
+          <Section title="监控、日志、流水线地址登记" actions={!oidcMode ? <Button onClick={() => setEditingSystem('new')}>登记地址</Button> : undefined}>
             <ListShell state={systems === null ? (error ? 'failed' : 'loading') : systems.length ? 'ready' : 'empty'} error={error ?? undefined} onRetry={refresh} empty={copy.empty.systems} testId="project-systems">
               <div className="v3-card-grid">
                 {(systems ?? []).map((system) => (
@@ -198,9 +203,11 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
                     <div className="v3-row"><span className="v3-tiny">账号：{system.accountLabel || '—'}</span><span className="v3-grow" /><span className="v3-tiny">{system.readOnlyConfirmed ? '只读账号已确认' : '未确认只读'}</span></div>
                     <div className="v3-row v3-gap">
                       <span className="v3-tiny v3-grow v3-ellipsis">怎么看：{system.howTo || '—'}</span>
-                      <Button kind="ghost" disabled={systemsRefreshing} onClick={() => setEditingSystem(system)}>编辑</Button>
-                      <ActionButton kind="ghost" disabled={systemsRefreshing} action={() => removeSystem(system)} fallback="删除失败">删除</ActionButton>
-                      <LoginSessionButton key={`${id}:${system.id}`} kind="ghost" projectId={id} systemId={system.id} notify={notify} />
+                      {!oidcMode && <>
+                        <Button kind="ghost" disabled={systemsRefreshing} onClick={() => setEditingSystem(system)}>编辑</Button>
+                        <ActionButton kind="ghost" disabled={systemsRefreshing} action={() => removeSystem(system)} fallback="删除失败">删除</ActionButton>
+                        <LoginSessionButton key={`${id}:${system.id}`} kind="ghost" projectId={id} systemId={system.id} notify={notify} />
+                      </>}
                     </div>
                   </div>
                 ))}
@@ -209,7 +216,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
           </Section>
           {/* 入口即能力：发布环境清单（S4）读取失败即整节不渲染，不显示“当期未接通”以外的假入口。 */}
           {!targetsOff && (
-            <Section title="发布环境清单" actions={<Button testId="edit-deploy-targets-open" onClick={() => setTargetsDialog(true)}>编辑发布环境</Button>}>
+            <Section title="发布环境清单" actions={!oidcMode ? <Button testId="edit-deploy-targets-open" onClick={() => setTargetsDialog(true)}>编辑发布环境</Button> : undefined}>
               <ListShell state={targets === null ? 'loading' : targets.length ? 'ready' : 'empty'} empty="还没有非生产发布环境"
                 testId="project-deploy-targets">
                 <ul className="v3-rows" data-testid="project-deploy-targets">
@@ -228,10 +235,10 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
           )}
         </>}
         {visibleTab === 'conventions' && (
-          <Section title="项目约定" actions={conventionsDirty ? <ActionButton kind="primary" action={saveConventions} fallback="保存项目约定失败" testId="save-conventions">保存约定</ActionButton> : undefined}>
+          <Section title="项目约定" actions={canManage && conventionsDirty ? <ActionButton kind="primary" action={saveConventions} fallback="保存项目约定失败" testId="save-conventions">保存约定</ActionButton> : undefined}>
             <div className="v3-form">
               <p className="v3-tiny">仓库约定文件：<span className="v3-mono">{project.conventionsRef ?? 'README.md'}</span>；下方手写约定会在工作项启动时作为项目数据注入。</p>
-              <textarea rows={3} maxLength={8000} value={conventions} placeholder="填写项目编码规范、目录边界、验证要求等"
+              <textarea rows={3} maxLength={8000} readOnly={!canManage} value={conventions} placeholder="填写项目编码规范、目录边界、验证要求等"
                 onChange={(e) => { setConventions(e.target.value); setConventionsDirty(true); }} />
             </div>
           </Section>

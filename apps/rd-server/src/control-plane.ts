@@ -1160,10 +1160,12 @@ export class ControlPlane {
    * 员工“连接与权限”只读视图（PRD FR-3.11～3.13）：逐系统展示账号标识、读范围、
    * 登录状态与“不能做的事”。接口永不接收、不返回凭证；凭证只由管理员通过服务端配置。
    */
-  employeeConnections(id: string) {
+  employeeConnections(id: string, visibleProjectIds?: readonly string[]) {
     const employee = this.store.mustEmployee(id);
+    const projectIds = this.store.employeeProjects(id).filter((projectId) => visibleProjectIds?.includes(projectId) ?? true);
+    if (visibleProjectIds && !projectIds.length) throw new RdError(ErrorCodes.not_found, '员工不存在');
     const logins = this.store.v3.listSystemLogins(id);
-    const systems = this.store.employeeProjects(id).flatMap((projectId) =>
+    const systems = projectIds.flatMap((projectId) =>
       this.store.v3.systemsForProject(projectId).map((system) => {
         const login = logins.find((row) => row.system_id === system.id);
         return {
@@ -1179,8 +1181,10 @@ export class ControlPlane {
       codeHost: {
         mode: this.view.publisher === 'fake' ? 'fake' : 'real',
         configured: this.view.publisher !== 'fake',
-        projectId: (this.view.publisher === 'github' ? this.view.github?.repo : this.view.gitlab.projectId) || null,
-        tokenPresent: this.view.publisher === 'github' ? Boolean(this.view.github?.tokenPresent) : this.view.gitlab.tokenPresent,
+        ...(visibleProjectIds === undefined ? {
+          projectId: (this.view.publisher === 'github' ? this.view.github?.repo : this.view.gitlab.projectId) || null,
+          tokenPresent: this.view.publisher === 'github' ? Boolean(this.view.github?.tokenPresent) : this.view.gitlab.tokenPresent,
+        } : {}),
         accountLabel: null,
       },
       systems,
@@ -2257,13 +2261,13 @@ export class ControlPlane {
   // ---------------------------------------------------------------- 值守职责与提议（S2–S3）
 
   /** 值守页：职责总表（FR-7.5）。只读；连续失败与最近一次运行一起返回。 */
-  listDuties() {
-    const duties = this.store.automation.triggers().filter((trigger) => trigger.duty === 1);
+  listDuties(projectIds?: readonly string[]) {
+    const duties = this.store.automation.triggers().filter((trigger) => trigger.duty === 1 && (projectIds?.includes(trigger.project_id) ?? true));
     return {
       duties: duties.map((trigger) => {
         const employee = this.store.getEmployee(trigger.employee_id);
         const project = this.store.getProject(trigger.project_id);
-        const runs = this.store.automation.runs(trigger.id);
+        const runs = this.store.automation.runs(trigger.id, projectIds === undefined ? undefined : trigger.project_id);
         return {
           id: trigger.id, name: trigger.name, kind: trigger.kind, spec: JSON.parse(trigger.spec_json) as TriggerSpec,
           goalTemplate: trigger.goal_template,
@@ -4822,12 +4826,18 @@ ${report.data.action}`
         tail: this.store.v3.sandboxOutput(sandbox.id).slice(-4).map((row) => `${row.stream === 'cmd' ? '$ ' : ''}${row.text}`),
       };
     }
+    return {
+      ...overview,
+      ...this.runtimeStatus(),
+      model: this.view.model,
+    };
+  }
+
+  runtimeStatus() {
     const sandbox = this.sandboxProvider?.describe();
     return {
       runtime: { id: this.runtime.id, simulated: this.runtime.id === 'fake' },
       sandbox: sandbox ? { id: sandbox.id, isolation: sandbox.isolation, network: sandbox.network } : null,
-      ...overview,
-      model: this.view.model,
       publisher: this.view.publisher,
     };
   }
