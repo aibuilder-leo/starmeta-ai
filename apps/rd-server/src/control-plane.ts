@@ -1175,13 +1175,13 @@ export class ControlPlane {
         assignment: assigned };
   }
 
-  async prepareP1Start(body: WorkRequest, caller: CallerContext) {
+  async prepareP1Start(body: WorkRequest, caller: CallerContext, deferContextFreeze = false) {
     if ((body.workKind && body.workKind !== 'code') || body.taskKind === 'review' || body.memberEmployeeIds?.length ||
       (body.target && body.target.type !== 'none') || body.mergeRequestIid || body.reviewTarget || body.runnerPref === 'cloud') {
       throw new RdError(ErrorCodes.validation, '此工作台支持向单名员工派发开发任务');
     }
     const { assignedBody, assignment } = await this.assignSession({ ...body, workKind: 'code', taskKind: 'coding' }, body.projectId, true);
-    const session = { assignment, runnerPref: 'local', p1Start: { traceId: caller.traceId } };
+    const session = { assignment, runnerPref: 'local', p1Start: { traceId: caller.traceId, deferContextFreeze } };
     const prepared = await this.prepareSession(assignedBody, session);
     const internalRequestId = 'p1:' + requestHash([body.projectId, caller.issuer, caller.subjectId, body.requestId]);
     return () => {
@@ -2090,7 +2090,7 @@ ${report.data.action}`
           child_scope_json: session.childScope ? JSON.stringify(session.childScope) : null,
           source_kind: session.sourceKind ?? 'web', source_ref_json: JSON.stringify(session.sourceRef ?? {}),
           inbound_event_id: session.inboundEventId ?? null, trigger_id: session.triggerId ?? null, trial: session.trial ? 1 : 0 } : {}) });
-      if (session) this.store.knowledge.freeze(task.id, { projectId: project.id, employeeId: employee.id,
+      if (session && !session.p1Start?.deferContextFreeze) this.store.knowledge.freeze(task.id, { projectId: project.id, employeeId: employee.id,
         templateId: employee.template_id, rootId: session.rootTaskId });
       const knowledgeSnapshot = this.store.knowledgeSnapshots.insert(task.id, project.id, prepared.knowledge);
       this.store.audit('knowledge.retrieved', `冻结本次会话知识快照（${knowledgeSnapshot.snapshot.status}，${knowledgeSnapshot.snapshot.hits.length} 段）`,

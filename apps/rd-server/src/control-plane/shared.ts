@@ -72,7 +72,7 @@ export interface SessionInsertOptions {
   childKey?: string;
   childScope?: string[];
   /** Company dispatch commits the task before its work sandbox is acquired. */
-  p1Start?: { traceId: string };
+  p1Start?: { traceId: string; deferContextFreeze?: boolean };
 }
 
 /** 创建工作项时已拉取的沙箱；任务 id 预先分配，保证沙箱行能引用真实工作项。 */
