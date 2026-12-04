@@ -24,8 +24,8 @@ import { acceptanceMappingProblem } from './acceptance-mapping';
 import { git, gitOk } from './git';
 import { sanitizeEvidenceText } from './evidence-text';
 import { publishDescription, reviewNotes, extractReviewMarker } from './publish-description';
-import { SkillCatalog, skillContentHash } from './skill-catalog';
-import type { FrozenMemory, FrozenSkill, MemoryRow } from './knowledge-store';
+import { SkillCatalog } from './skill-catalog';
+import type { FrozenMemory, FrozenSkill } from './knowledge-store';
 import { sandboxAvailable } from './runtime-sandbox';
 import {
   ErrorCodes, AnswersBody, type ExecutionCommand, EnvironmentDefinition, AuthorizationSnapshot,
@@ -33,25 +33,23 @@ import {
   validateChildSessions, aggregateChildren, pathWithin, inferTaskKind, taskKindOf, skillLabel,
   InboundEnvelope, parseMention, renderGoalTemplate, resolveAssignee, snapshotCapabilities,
   canStartReplacementExecution, validatePolicyTightening, transitionGate, canonicalJson,
-  budgetExceeded, classifyPublish, deletionGateRules, deletionStats, initialMemoryState,
-  KnowledgeBinding, memoryToMarkdown, nextBudgetLimit, sha256, type SessionListQuery, RdError,
-  SINGLE_NODE_TYPES, httpStatusFor, inheritBudget, initialBudget, planHash, requestHash, runOpenFor,
-  transitionEmployee, transitionTask, transitionTrigger, requiresFirstEnableApproval,
-  type TriggerDefinition, type CreateMemoryBody, type CorrectMemoryBody, type MemoryScope,
-  type InstallSkillBody, type KnowledgeHit, type KnowledgeSnapshot, WpsSettings,
-  WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction, type TaskKind, type ProjectCommand,
-  type AcceptanceCheck, type RuntimeBinding, type ReviewReport, type DeliveryKind,
-  type TaskListView, type TaskState, type WaitReason, type WorkKind, WorkTarget,
-  type CreateSessionBody, type ReviewTarget, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
+  budgetExceeded, classifyPublish, deletionGateRules, deletionStats, KnowledgeBinding,
+  nextBudgetLimit, sha256, type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor,
+  inheritBudget, initialBudget, planHash, requestHash, runOpenFor, transitionEmployee,
+  transitionTask, transitionTrigger, requiresFirstEnableApproval, type TriggerDefinition,
+  type CreateMemoryBody, type CorrectMemoryBody, type InstallSkillBody, type KnowledgeHit,
+  type KnowledgeSnapshot, WpsSettings, WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction,
+  type TaskKind, type ProjectCommand, type AcceptanceCheck, type RuntimeBinding, type ReviewReport,
+  type DeliveryKind, type TaskListView, type TaskState, type WaitReason, type WorkKind, WorkTarget,
+  type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
   type UpdateEmployeeSkillsBody, type GateDecisionBody, type GateRuleId, type Checkpoint,
   type SessionBudget, type CreateTriggerBody, type FireTriggerBody, type TriggerStateBody,
   type TriggerSpec, type UpdateTriggerBody, type UpdateProjectCloudBody,
   type UpdateProjectKnowledgeBody, type SetSessionRunnerBody, type ChildSessionRequest,
-  type SourceKind, type PublishObservation, type ReconcilePublishBody, type SandboxView,
-  AnalysisReport, analysisReportIssues, confidenceCeiling, sameOrigin, ProjectSystem,
-  type SystemKind, type SystemLoginState, type SetTeamBody, teamTaskIssues, type TeamTask,
-  type TeamHandoff, type DeployTarget, type ReleaseRecord, ProposalReport,
-  type ProposalDecisionBody,
+  type PublishObservation, type ReconcilePublishBody, type SandboxView, AnalysisReport,
+  analysisReportIssues, confidenceCeiling, sameOrigin, ProjectSystem, type SystemKind,
+  type SystemLoginState, type SetTeamBody, teamTaskIssues, type TeamTask, type TeamHandoff,
+  type DeployTarget, type ReleaseRecord, ProposalReport, type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
 import type { Publisher, PublishRequest, PublishResult } from './publisher';
 import type { AgentRuntime, AttemptContext, PlanDraft, Question, ReviewRuntime } from './runtime';
@@ -106,9 +104,10 @@ import { p1ActionReadyToResume } from './p1/task-action-binding';
 import { runDailyBackup, type BackupManifest } from './backup';
 import type { KnowledgeSearchClient } from './knowledge/agentkit';
 import { memorySyncClientFromEnv, type RemoteMemorySyncClient } from './knowledge/memory-provider';
-import { knowledgeBindingAllowsSnapshot, knowledgeQuery, retrieveKnowledge } from './knowledge/service';
 import * as overview from './control-plane/overview';
+import * as memory from './control-plane/memory';
 import * as shared from './control-plane/shared';
+import * as authority from './control-plane/authority';
 import type { ServerConfigView, ControlPlaneDeps } from './control-plane/deps';
 
 export type { ServerConfigView } from './control-plane/deps';
@@ -134,29 +133,6 @@ type PublishReconcileOutcome = 'published' | 'retried' | 'conflict' | 'still_unk
 
 const shortShaOf = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : null);
 
-interface InsertSessionBody {
-  goal: string; employeeId: string; projectId: string; requestId: string; taskKind?: TaskKind;
-  sourceTaskId?: string; sourceDeliveryVersion?: number;
-  /** v3 契约字段：任一出现即按 v3 工作项创建（沙箱后端）；v2-lite 不传。 */
-  workKind?: WorkKind; target?: unknown; memberEmployeeIds?: string[]; mergeRequestIid?: number;
-  reviewTarget?: ReviewTarget;
-}
-interface SessionInsertOptions {
-  assignment: { employeeId: string; via: string; reassignedFrom?: string; reassignReason?: string };
-  runnerPref: string;
-  sourceKind?: SourceKind;
-  sourceRef?: InboundEnvelope['refs'];
-  inboundEventId?: string;
-  triggerId?: string;
-  trial?: boolean;
-  budget?: SessionBudget;
-  parentTaskId?: string;
-  rootTaskId?: string;
-  childKey?: string;
-  childScope?: string[];
-  /** Company dispatch commits the task before its work sandbox is acquired. */
-  p1Start?: { traceId: string };
-}
 /** 创建工作项时已拉取的沙箱；任务 id 预先分配，保证沙箱行能引用真实工作项。 */
 interface AcquiredSandbox {
   taskId: string;
@@ -195,15 +171,14 @@ const WORK_KIND_CAPABILITY: Record<WorkKind, AgentCapability> = {
 
 export class ControlPlane {
   private readonly deps: ControlPlaneDeps;
+  private readonly state: ControlPlaneDeps['state'] = { p1Active: false, shuttingDown: false, reconciling: undefined };
   private readonly configurations = new Map<string, CompiledEmployeeConfiguration>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly drives = new Map<string, Promise<void>>();
   private readonly budgetAborts = new Map<string, 'wall_ms' | 'model_cost'>();
   /** R2: at most one publish reconciliation per session (auto scheduler and manual entry share this). */
   private readonly publishReconciles = new Map<string, Promise<PublishReconcileOutcome>>();
-  private reconciling: Promise<void> | undefined;
-  private shuttingDown = false;
-  private p1Active = false;
+
   /** 每个工作项串行执行的沙箱回收；调度器与停止路径共享，`shutdown` 会等待全部完成。 */
   private readonly sandboxReleases = new Map<string, Promise<void>>();
   /** 回收未确认的退避：沙箱 id → 已尝试次数与最早重试时间（技术方案 9.2）。 */
@@ -228,7 +203,7 @@ export class ControlPlane {
   private async dispatch(taskId: string, epoch: number): Promise<void> {
     const task = this.store.mustTask(taskId);
     if (task.lease_epoch !== epoch) return;
-    if (this.p1Active && task.parent_task_id) {
+    if (this.state.p1Active && task.parent_task_id) {
       const run = this.store.openRun(task.id);
       if (!p1ChildBinding(this.store.database, task.id, run.id)) {
         throw new RdError(ErrorCodes.fenced, '子任务缺少与原计划匹配的企业执行记录');
@@ -310,19 +285,19 @@ export class ControlPlane {
     this.drives.set(taskId, work);
     void work.finally(() => {
       if (this.drives.get(taskId) === work) this.drives.delete(taskId);
-      if (this.background && !this.shuttingDown) void this.dispatchQueued();
+      if (this.background && !this.state.shuttingDown) void this.dispatchQueued();
     });
     if (!this.background) await work;
   }
 
   async dispatchQueued(): Promise<void> {
     // Company dispatch has its own authorization and durable operation queue, including recovery.
-    if (this.p1Active) return;
+    if (this.state.p1Active) return;
     const queued = this.store.tasksIn(['queued']).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.public_number.localeCompare(b.public_number));
     for (const task of queued) await this.dispatch(task.id, task.lease_epoch);
   }
   async reconcileP1Children(): Promise<void> {
-    if (!this.p1Active || this.shuttingDown) return;
+    if (!this.state.p1Active || this.state.shuttingDown) return;
     adoptP1ChildTrees(this.store, (parent, runId) => {
       p1RunAuthority(this.store.database, parent.id, runId);
       this.assertP1StartEnvironment(this.store.mustProject(parent.project_id));
@@ -346,11 +321,11 @@ export class ControlPlane {
   }
 
   async shutdown(skipLegacyWork = false) {
-    this.shuttingDown = true;
+    this.state.shuttingDown = true;
     for (const controller of this.controllers.values()) controller.abort();
     await this.runtime.close?.();
     await Promise.allSettled([...this.drives.values()]);
-    await this.reconciling?.catch(() => undefined);
+    await this.state.reconciling?.catch(() => undefined);
     // 关机回收全部沙箱；未确认的保留 `release_unconfirmed`，下次启动由调度器对账。
     await this.releaseAllSandboxes(skipLegacyWork);
   }
@@ -505,12 +480,17 @@ export class ControlPlane {
     this.releases = new ReleaseService({ store, pipeline: pipelineProvider, ...(codeHost ? { codeHost } : {}) });
     this.deps = {
       store, view, runtime, publisher, localRunner, remoteRunner,
-      configurations: this.configurations, sandboxProvider,
+      configurations: this.configurations, sandboxProvider, workspace,
+      controllers: this.controllers, memorySync, skillCatalog: this.skillCatalog, knowledge,
+      state: this.state,
+      lifecycle: {
+        stop: (ref, body, key) => this.stop(ref, body, key),
+      },
     };
   }
 
   boot(skipLegacyWork = false): void {
-    this.p1Active = skipLegacyWork;
+    this.state.p1Active = skipLegacyWork;
     for (const employee of this.store.listEmployees().filter((item) => item.state === 'creating')) {
       this.store.patchEmployee(employee.id, employee.version, { state: 'needs_setup', setup_json: JSON.stringify({ failedStep: 'interrupted', message: '服务重启中断初始化，请重试就绪检查' }) });
     }
@@ -728,9 +708,9 @@ export class ControlPlane {
   }
 
   async reconcileExecutions(now: Date): Promise<void> {
-    if (this.reconciling) return this.reconciling;
-    this.reconciling = this.reconcileRemoteExecutions(now);
-    try { await this.reconciling; } finally { this.reconciling = undefined; }
+    if (this.state.reconciling) return this.state.reconciling;
+    this.state.reconciling = this.reconcileRemoteExecutions(now);
+    try { await this.state.reconciling; } finally { this.state.reconciling = undefined; }
   }
 
   private async reconcileRemoteExecutions(now: Date): Promise<void> {
@@ -842,7 +822,7 @@ export class ControlPlane {
   }
 
   private releaseConfirmedTreeLock(task: TaskRow): void {
-    if (this.p1Active && task.state === 'waiting' && task.wait_reason === 'resource' &&
+    if (this.state.p1Active && task.state === 'waiting' && task.wait_reason === 'resource' &&
       this.store.database.get(`SELECT 1 FROM run_events e JOIN runs r ON r.id=e.run_id AND r.ended_at IS NULL
         WHERE e.task_id=? AND e.type IN ('p1.restart.interrupted','p1.action.revoked') AND json_extract(e.payload_json,'$.epoch')=?`, task.id, task.lease_epoch)) return;
     const handles = this.store.executions.forSession(task.id);
@@ -1621,7 +1601,7 @@ export class ControlPlane {
     const task = this.store.mustTask(command.taskId);
     const run = this.store.mustRun(command.payload.executionSpecId);
     if (task.stopping || task.project_id !== command.projectId || run.task_id !== task.id || run.ended_at ||
-      this.drives.has(task.id) || this.shuttingDown || this.store.listRuns(task.id).at(-1)?.id !== run.id) return;
+      this.drives.has(task.id) || this.state.shuttingDown || this.store.listRuns(task.id).at(-1)?.id !== run.id) return;
     const db = this.store.database;
     const spec = db.get(`SELECT 1 FROM run_events WHERE task_id=? AND run_id=? AND type='p1.start.spec'
       AND json_extract(payload_json,'$.epoch')=? AND json_extract(payload_json,'$.baseSha')=?
@@ -1726,7 +1706,7 @@ export class ControlPlane {
         }));
         const assignment = resolveAssignee({ goal: '', explicitEmployeeId: explicit?.id, projectId: projectId!, taskKind, employees: candidates });
         if (!assignment.ok) throw new RdError(ErrorCodes.not_ready, '没有可接活的员工');
-        const body: InsertSessionBody = { goal, employeeId: assignment.employeeId, projectId: projectId!, taskKind, requestId: `inbound:${envelope.dedupeKey}` };
+        const body: shared.InsertSessionBody = { goal, employeeId: assignment.employeeId, projectId: projectId!, taskKind, requestId: `inbound:${envelope.dedupeKey}` };
         const assigned = { employeeId: assignment.employeeId, via: assignment.via,
           ...(assignment.reassignedFrom ? { reassignedFrom: assignment.reassignedFrom } : {}),
           ...(assignment.reassignReason ? { reassignReason: assignment.reassignReason } : {}) };
@@ -1957,7 +1937,7 @@ export class ControlPlane {
         if (!goal.trim()) throw new RdError(ErrorCodes.validation, '自动规则生成的目标不能为空');
         // 工作项类型只来自规则配置：事件正文是外部数据，不能改变类型或权限（AC-V3-16）。
         const mergeRequestIid = event.refs.mergeRequestIid ? Number(event.refs.mergeRequestIid) : undefined;
-        const body: InsertSessionBody = { goal, employeeId: trigger.employee_id, projectId: trigger.project_id,
+        const body: shared.InsertSessionBody = { goal, employeeId: trigger.employee_id, projectId: trigger.project_id,
           // 只提议的职责把提案本身作为工作项（只读类型）；直接做则用规则配置的工作项类型。
           taskKind: trigger.mode === 'propose' ? taskKindOf('proposal') : trigger.task_kind, requestId: `inbound:${event.dedupeKey}`,
           ...(trigger.mode === 'propose' ? { workKind: 'proposal' as const } : trigger.work_kind ? { workKind: trigger.work_kind } : {}),
@@ -2225,22 +2205,11 @@ ${report.data.action}`
     }
   }
 
-  private async knowledgeForSession(project: ProjectRow, body: InsertSessionBody, session?: SessionInsertOptions): Promise<KnowledgeSnapshot> {
-      const binding = shared.projectKnowledge(project.settings_json);
-      if (session?.rootTaskId) {
-        const root = this.store.knowledgeSnapshots.forTask(session.rootTaskId);
-        if (!root) throw new RdError(ErrorCodes.conflict, '根会话知识快照缺失');
-        if (!knowledgeBindingAllowsSnapshot(root.snapshot, binding)) {
-          throw new RdError(ErrorCodes.conflict, '知识库绑定已变更，请新开会话');
-        }
-        return root.snapshot;
-      }
-      return retrieveKnowledge({ binding, client: this.knowledge,
-        query: knowledgeQuery(body.goal, body.taskKind ?? 'coding', project.name),
-        createdAt: new Date().toISOString() });
+  private async knowledgeForSession(project: ProjectRow, body: shared.InsertSessionBody, session?: shared.SessionInsertOptions): Promise<KnowledgeSnapshot> {
+    return memory.knowledgeForSession(this.deps, project, body, session);
   }
 
-  private async prepareSession(body: InsertSessionBody, session?: SessionInsertOptions): Promise<PreparedSession> {
+  private async prepareSession(body: shared.InsertSessionBody, session?: shared.SessionInsertOptions): Promise<PreparedSession> {
       if (this.killSwitch()) throw new RdError(ErrorCodes.unauthorized_action, '紧急停用中，不能派新任务');
       const employee = this.store.mustEmployee(body.employeeId);
       if (employee.state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工尚未就绪，不能派代码任务', { state: employee.state });
@@ -2356,7 +2325,7 @@ ${report.data.action}`
     };
   }
 
-  private async insertSession(body: InsertSessionBody, request: unknown, session?: SessionInsertOptions) {
+  private async insertSession(body: shared.InsertSessionBody, request: unknown, session?: shared.SessionInsertOptions) {
       const previous = this.store.taskByRequest(body.requestId);
       if (previous) {
         if (previous.request_hash !== requestHash(request)) throw new RdError(ErrorCodes.idempotency_conflict, 'requestId 已用于不同请求');
@@ -2382,7 +2351,7 @@ ${report.data.action}`
   }
 
   /** v3 契约字段任一出现即视为 v3 工作项；v2-lite 请求体不带这些字段。 */
-  private requestedSandbox(body: InsertSessionBody): boolean {
+  private requestedSandbox(body: shared.InsertSessionBody): boolean {
     return body.workKind !== undefined || body.target !== undefined || body.memberEmployeeIds !== undefined;
   }
 
@@ -2394,7 +2363,7 @@ ${report.data.action}`
    * 创建工作项前拉取沙箱并导入固定基线（技术方案 2.3 / 5.1）：提供方未装配或
    * `health().available=false` 时明确失败，绝不回退到本机无隔离执行。
    */
-  private async acquireSessionSandbox(body: InsertSessionBody, prepared: PreparedSession): Promise<AcquiredSandbox | undefined> {
+  private async acquireSessionSandbox(body: shared.InsertSessionBody, prepared: PreparedSession): Promise<AcquiredSandbox | undefined> {
     if (!this.requestedSandbox(body)) return undefined;
     // 提案只由平台起草、不跑模型回合，不需要沙箱，也不写仓库（FR-6.27）。
     if (body.workKind === 'proposal') return undefined;
@@ -2448,7 +2417,7 @@ ${report.data.action}`
 
   /** 工作项是否显式绑定沙箱后端；缺失即本机后端（v2/v2-lite 旧行不受影响）。 */
   private childInputRepository(task: TaskRow, project: ProjectRow): string {
-    return (this.p1Active && task.parent_task_id ? p1ChildSource(this.store.database, task) : undefined) ?? project.repo_path;
+    return (this.state.p1Active && task.parent_task_id ? p1ChildSource(this.store.database, task) : undefined) ?? project.repo_path;
   }
 
   private sandboxBackendOf(task: TaskRow): 'sandbox' | 'local' {
@@ -2468,7 +2437,7 @@ ${report.data.action}`
    */
   private async attemptSandbox(task: TaskRow, seed?: { sha: string; repo: string }): Promise<{ sandboxId: string; provider: SandboxProvider } | undefined> {
     if (this.sandboxBackendOf(task) !== 'sandbox') return undefined;
-    if (this.p1Active && task.parent_task_id) {
+    if (this.state.p1Active && task.parent_task_id) {
       this.assertEpoch(task.id, task.lease_epoch);
       this.assertP1StartEnvironment(this.store.mustProject(task.project_id));
     }
@@ -2495,7 +2464,7 @@ ${report.data.action}`
 
   /** A bound rework edits the frozen rejected delivery. The original task base remains the policy and verification baseline. */
   private reworkSandboxSeed(task: TaskRow, run: RunRow): { sha: string; repo: string } | undefined {
-    if (this.p1Active && run.trigger === 'retry' && task.workspace_path && task.home_path) {
+    if (this.state.p1Active && run.trigger === 'retry' && task.workspace_path && task.home_path) {
       const sha = this.p1RetrySeedSha(task, run.id);
       if (gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) !== sha ||
           gitOk(task.workspace_path, ['status', '--porcelain'], task.home_path)) {
@@ -2503,7 +2472,7 @@ ${report.data.action}`
       }
       return { sha, repo: task.workspace_path };
     }
-    if (this.p1Active && run.trigger === 'start' && task.workspace_path && task.home_path && this.sandboxBackendOf(task) === 'sandbox') {
+    if (this.state.p1Active && run.trigger === 'start' && task.workspace_path && task.home_path && this.sandboxBackendOf(task) === 'sandbox') {
       const failed = this.failedP1Candidate(task, run.id);
       if (failed) {
         if (gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) !== failed.sha ||
@@ -2726,7 +2695,7 @@ ${report.data.action}`
     }
   }
 
-  private insertPreparedSession(body: InsertSessionBody, request: unknown, prepared: PreparedSession, session?: SessionInsertOptions, sandbox?: AcquiredSandbox): TaskRow {
+  private insertPreparedSession(body: shared.InsertSessionBody, request: unknown, prepared: PreparedSession, session?: shared.SessionInsertOptions, sandbox?: AcquiredSandbox): TaskRow {
       const { employee, project, environment, configuration, baseSha } = prepared;
       if (session?.runnerPref === 'cloud' && (JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
         throw new RdError(ErrorCodes.conflict, '该项目不允许云端运行');
@@ -3050,8 +3019,8 @@ ${report.data.action}`
       const environment = (project as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? this.environment();
       // 成员子会话复用根工作项的知识快照（K1：快照在创建时冻结，绑定变化只影响新会话）。
       const knowledge = await this.knowledgeForSession(project,
-        { goal: teamTask?.subject ?? root.goal, taskKind: root.task_kind } as InsertSessionBody,
-        { rootTaskId: root.id } as SessionInsertOptions);
+        { goal: teamTask?.subject ?? root.goal, taskKind: root.task_kind } as shared.InsertSessionBody,
+        { rootTaskId: root.id } as shared.SessionInsertOptions);
       const prepared: PreparedSession = { employee, project, environment, configuration, baseSha: root.base_sha!, knowledge };
       const provider = this.sandboxProvider;
       if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，不能启动成员', { reason: 'sandbox_provider_not_configured' });
@@ -3059,7 +3028,7 @@ ${report.data.action}`
       const taskId = this.storeId();
       const sandboxId = await this.provisionSandbox({ taskId, employeeId: employee.id, project, baseSha: root.base_sha!, epoch: 1 });
       const sandbox: AcquiredSandbox = { taskId, sandboxId, provider };
-      const insertBody: InsertSessionBody = {
+      const insertBody: shared.InsertSessionBody = {
         goal: teamTask?.subject ?? `团队任务：${root.goal}`,
         employeeId: employee.id,
         projectId: root.project_id,
@@ -3347,268 +3316,77 @@ ${report.data.action}`
     this.store.event({ taskId: task.id, runId, type: 'request.opened', payload: { type: 'publish', summary: '发布后回看没有成功的观察' } });
   }
 
-  private memoryText(text: string, max = 500): string {
-    const sanitized = sanitizeEvidenceText(text.trim(), { maxBytes: max * 4, paths: [this.workspace.dataDir] }).text.trim().slice(0, max);
-    if (!sanitized) throw new RdError(ErrorCodes.validation, '内容不能为空');
-    return sanitized;
-  }
-
-  private assertMemoryScope(scope: MemoryScope, scopeRef: string | null): void {
-    if (scope === 'global' && scopeRef !== null) throw new RdError(ErrorCodes.validation, '全局记忆不需要范围');
-    if (scope !== 'global' && !scopeRef) throw new RdError(ErrorCodes.validation, '请选择范围');
-    if (scope === 'project' && scopeRef) this.store.mustProject(scopeRef);
-    if (scope === 'employee' && scopeRef) this.store.mustEmployee(scopeRef);
-  }
-
   listMemories(filter: { scope?: string; scopeRef?: string; state?: string; q?: string } = {}) {
-    return { memories: this.store.knowledge.memories().filter((row) =>
-      (!filter.scope || row.scope === filter.scope) && (!filter.scopeRef || row.scope_ref === filter.scopeRef) &&
-      (!filter.state || row.state === filter.state) && (!filter.q || row.text.toLowerCase().includes(filter.q.toLowerCase())))
-      .map((row) => this.store.knowledge.memoryJson(row)) };
+    return memory.listMemories(this.deps, filter);
   }
 
   private knowledgeView(taskId: string) {
-    const stored = this.store.knowledgeSnapshots.forTask(taskId);
-    if (!stored) return null;
-    const { status, provider, knowledgeBaseId, queryHash, hits, reason, snapshotHash, createdAt } = stored.snapshot;
-    return { snapshotId: stored.id, status, provider, knowledgeBaseId, queryHash, hits,
-      ...(reason ? { reason } : {}), snapshotHash, createdAt };
+    return memory.knowledgeView(this.deps, taskId);
   }
 
   private knowledgeHits(task: TaskRow): KnowledgeHit[] {
-    const stored = this.store.knowledgeSnapshots.forTask(task.id);
-    if (!stored || stored.snapshot.status !== 'ready') return [];
-    const binding = shared.projectKnowledge(this.store.mustProject(task.project_id).settings_json);
-    if (!knowledgeBindingAllowsSnapshot(stored.snapshot, binding)) {
-      throw new RdError(ErrorCodes.conflict, '知识库绑定已变更，请新开会话');
-    }
-    return stored.snapshot.hits;
+    return memory.knowledgeHits(this.deps, task);
   }
 
   getMemory(id: string) {
-    const row = this.store.knowledge.mustMemory(id);
-    return { memory: this.store.knowledge.memoryJson(row), revisions: this.store.knowledge.revisions(id),
-      uses: this.store.knowledge.uses(id), events: this.store.knowledge.events(id) };
+    return memory.getMemory(this.deps, id);
   }
 
   createMemory(body: CreateMemoryBody, key?: string) {
-    return this.idempotent(key, { op: 'memory.create', ...body }, async () => {
-      const hash = requestHash(body); const old = this.store.knowledge.memoryByRequest(body.requestId);
-      if (old) {
-        if (old.request_hash !== hash) throw new RdError(ErrorCodes.idempotency_conflict, 'requestId 已用于不同记忆');
-        return { status: 200, body: this.getMemory(old.id) };
-      }
-      this.assertMemoryScope(body.scope, body.scopeRef ?? null);
-      const row = this.store.atomic(() => {
-        const created = this.store.knowledge.createMemory({ scope: body.scope, scopeRef: body.scopeRef ?? null,
-          text: this.memoryText(body.text), state: 'active', sourceKind: 'manual', requestId: body.requestId, requestHash: hash });
-        this.store.audit('memory.create', '创建记忆', {}); return created;
-      });
-      return { status: 201, body: this.getMemory(row.id) };
-    });
+    return memory.createMemory(this.deps, body, key);
   }
 
   correctMemory(id: string, body: CorrectMemoryBody, key?: string) {
-    return this.idempotent(key, { op: 'memory.correct', id, ...body }, async () => {
-      const row = this.store.knowledge.mustMemory(id);
-      if (row.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '记忆已变化');
-      const scope = body.scope ?? row.scope;
-      const scopeRef = body.scopeRef === undefined ? (scope === 'global' ? null : row.scope_ref) : body.scopeRef;
-      this.assertMemoryScope(scope, scopeRef);
-      this.store.atomic(() => { this.store.knowledge.revise(row, { text: this.memoryText(body.text), scope, scopeRef });
-        this.store.audit('memory.correct', '纠正记忆', {}); });
-      return { status: 200, body: this.getMemory(id) };
-    });
+    return memory.correctMemory(this.deps, id, body, key);
   }
 
   private remember(task: TaskRow, runId: string, text: string, scope: 'project' | 'employee', callId: string) {
-    this.assertEpoch(task.id, task.lease_epoch);
-    const key = `${runId}:${callId}`;
-    return this.store.atomic(() => {
-      const previous = this.store.knowledge.rememberCall(key);
-      if (previous) return { accepted: true, memoryId: previous };
-      if (this.store.knowledge.rememberCount(runId) >= 3) throw new RdError(ErrorCodes.unauthorized_action, '每个运行最多记住三条');
-      const value = this.memoryText(text);
-      const project = this.store.mustProject(task.project_id);
-      const state = initialMemoryState(JSON.parse(project.settings_json) as { memory?: { requireConfirm?: boolean } });
-      const created = this.store.knowledge.createMemory({ scope, scopeRef: scope === 'project' ? task.project_id : task.employee_id,
-        text: value, state, sourceKind: 'session_summary', sessionId: task.id });
-      this.store.knowledge.recordRemember(key, runId, created.id);
-      this.store.event({ taskId: task.id, runId, type: 'memory.remembered',
-        payload: { memoryId: created.id, summary: state === 'active' ? `已记住：${value}` : '已记录待确认的项目约定' } });
-      return { accepted: true, memoryId: created.id };
-    });
+    return memory.remember(this.deps, task, runId, text, scope, callId);
   }
 
   private rememberReview(task: TaskRow, text: string): void {
-    const value = this.memoryText(text);
-    const settings = JSON.parse(this.store.mustProject(task.project_id).settings_json) as { memory?: { requireConfirm?: boolean } };
-    const state = initialMemoryState(settings);
-    const created = this.store.knowledge.createMemory({ scope: 'project', scopeRef: task.project_id, text: value,
-      state, sourceKind: 'review_comment', sessionId: task.id, quote: value });
-    this.store.event({ taskId: task.id, runId: this.store.listRuns(task.id).at(-1)?.id ?? null, type: 'memory.remembered',
-      payload: { memoryId: created.id, summary: state === 'active' ? `已记住：${value}` : '已记录待确认的项目约定' } });
+    return memory.rememberReview(this.deps, task, text);
   }
 
   private async canRemember(task: TaskRow): Promise<boolean> {
-    if (task.autonomy_policy !== 'v2_publish') return false;
-    if (!task.runtime_binding_json) throw new RdError(ErrorCodes.conflict, '会话工程师配置缺失');
-    const binding = JSON.parse(task.runtime_binding_json) as RuntimeBinding;
-    const configuration = await loadEmployeeConfiguration(binding.bundlePath);
-    if (configuration.manifest.bundleHash !== binding.bundleHash || configuration.manifest.employeeId !== task.employee_id ||
-      configuration.manifest.revisionId !== binding.revisionId) throw new RdError(ErrorCodes.conflict, '会话工程师配置不匹配');
-    return configuration.template.toolCeiling.includes('starmate_remember');
+    return memory.canRemember(task);
   }
 
   async changeMemory(id: string, body: { expectedVersion: number; purge?: boolean }, event: 'forget' | 'restore' | 'confirm', key?: string) {
-    return this.idempotent<ReturnType<ControlPlane['getMemory']> | { status: 'purge_pending'; affectedSessions: Array<{ id: string; publicNumber: string }> }>(key, { op: `memory.${event}`, id, ...body }, async () => {
-      const row = this.store.knowledge.mustMemory(id);
-      if (row.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '记忆已变化');
-      if (event === 'forget' && body.purge) {
-        if (row.state === 'purged' || row.purge_pending) throw new RdError(ErrorCodes.conflict, '记忆已清除或正在清除');
-        const affected = this.store.knowledge.tasksUsing(id).map((item) => this.store.mustTask(item.id));
-        const live = affected.filter((task) => ['understanding', 'running', 'verifying'].includes(task.state) ||
-          this.store.executions.forSession(task.id).some((handle) => !canStartReplacementExecution(handle.state)));
-        if (live.length) {
-          this.store.atomic(() => {
-            this.store.knowledge.changeMemory(row, 'purge', true);
-            for (const task of live.filter((item) => ['understanding', 'running', 'verifying'].includes(item.state))) {
-              this.store.bumpEpoch(task.id); this.store.systemPatch(task.id, { stopping: 1 }); this.controllers.get(task.id)?.abort();
-            }
-          });
-          const roots = [...new Set(live.map((task) => task.root_task_id ?? task.id))];
-          for (const root of roots) {
-            const task = this.store.mustTask(root);
-            if (['queued', 'understanding', 'running', 'verifying', 'waiting'].includes(task.state) &&
-              (task.state !== 'waiting' || ['gate', 'question'].includes(task.wait_reason ?? ''))) {
-              await this.stop(root, { expectedVersion: task.version, intent: 'pause' }, `purge-${randomUUID()}`);
-            }
-          }
-          return { status: 202, body: { status: 'purge_pending', affectedSessions: affected.map((task) => ({ id: task.id, publicNumber: task.public_number })) } };
-        }
-        this.finalizeMemoryPurge(row);
-        await this.memorySync.deleteMemory(id, row.scope, row.scope_ref);
-        return { status: 200, body: this.getMemory(id) };
-      }
-      this.store.atomic(() => { this.store.knowledge.changeMemory(row, event); this.store.audit(`memory.${event}`, '更新记忆', {}); });
-      const updated = this.store.knowledge.mustMemory(id);
-      if (event === 'confirm' || event === 'restore') await this.memorySync.saveConfirmed(this.store.knowledge.memoryJson(updated));
-      if (event === 'forget') await this.memorySync.deleteMemory(id, updated.scope, updated.scope_ref);
-      return { status: 200, body: this.getMemory(id) };
-    });
-  }
-
-  private finalizeMemoryPurge(row: MemoryRow): void {
-    const client = this.remoteRunner.client instanceof FakeRemoteClient ? this.remoteRunner.client : new FakeRemoteClient(this.workspace.dataDir);
-    for (const request of this.store.knowledge.requestsUsing(row.id)) {
-      if (!canStartReplacementExecution(request.state as Parameters<typeof canStartReplacementExecution>[0])) throw new RdError(ErrorCodes.conflict, '执行尚未确认停止');
-      if (request.remote_ref?.startsWith('sim_')) client.redactMemory(request.remote_ref, row.id);
-    }
-    for (const call of this.store.knowledge.rememberedExecutions(row.id)) {
-      if (call.remote_ref.startsWith('sim_')) client.redactRemember(call.remote_ref, call.request_key.slice(call.run_id.length + 1));
-    }
-    this.store.atomic(() => { this.store.knowledge.finalizePurge(row); this.store.audit('memory.purge', '清除记忆原文', {}); });
+    return memory.changeMemory(this.deps, id, body, event, key);
   }
 
   async finalizeMemoryPurges(): Promise<void> {
-    for (const row of this.store.knowledge.pending()) {
-      const tasks = this.store.knowledge.tasksUsing(row.id).map((item) => this.store.mustTask(item.id));
-      if (tasks.some((task) => this.store.executions.forSession(task.id).some((handle) => !canStartReplacementExecution(handle.state)))) continue;
-      this.finalizeMemoryPurge(row);
-    }
+    return memory.finalizeMemoryPurges(this.deps);
   }
 
   exportMemories(filter: { scope?: string; scopeRef?: string; format?: string }) {
-    const items = this.listMemories(filter).memories.filter((item) => item.state !== 'purged');
-    if (filter.format === 'md') return { contentType: 'text/markdown; charset=utf-8', content: memoryToMarkdown(items) };
-    if (filter.format && filter.format !== 'json') throw new RdError(ErrorCodes.validation, '导出格式无效');
-    const scope = filter.scope && ['global', 'project', 'employee'].includes(filter.scope) ? filter.scope as MemoryScope : undefined;
-    return { contentType: 'application/json; charset=utf-8', content: JSON.stringify({ schemaVersion: 1, exportedAt: new Date().toISOString(),
-      ...(scope ? { scope } : {}), items }, null, 2) };
+    return memory.exportMemories(this.deps, filter);
   }
 
   listSkillCatalog() {
-    return { skills: this.skillCatalog.list().map(({ package: _pkg, ...item }) => item) };
+    return memory.listSkillCatalog(this.deps);
   }
   listInstalledSkills() {
-    return { skills: this.store.knowledge.installed().map((item) => ({ id: item.id, skillId: item.skill_id, version: item.version,
-      contentHash: item.content_hash, scope: item.scope, scopeRef: item.scope_ref, source: item.source, installedAt: item.installed_at })) };
+    return memory.listInstalledSkills(this.deps);
   }
   listLocalSkills() {
-    return { skills: this.store.knowledge.localSkills().map((row) => ({ id: row.id, skillId: row.skill_id, version: row.version,
-      title: row.title, summary: row.summary, category: row.category, content: row.content, contentHash: row.content_hash,
-      sourceSessionId: row.source_session_id, state: row.state, createdAt: row.created_at, updatedAt: row.updated_at, versionNo: row.version_no })) };
+    return memory.listLocalSkills(this.deps);
   }
   async installSkill(body: InstallSkillBody, key?: string) {
-    return this.idempotent(key, { op: 'skill.install', ...body }, async () => {
-      const hash = requestHash(body); const previous = this.store.knowledge.installByRequest(body.requestId);
-      if (previous) {
-        if (previous.request_hash !== hash) throw new RdError(ErrorCodes.idempotency_conflict, 'requestId 已用于不同安装');
-        return { status: 200, body: { install: this.listInstalledSkills().skills.find((item) => item.id === previous.id) ?? null } };
-      }
-      if (body.scope === 'global' && body.scopeRef) throw new RdError(ErrorCodes.validation, '全局安装不需要范围');
-      if (body.scope === 'project' && body.scopeRef) this.store.mustProject(body.scopeRef);
-      if (body.scope === 'engineer_config' && !Object.hasOwn(TEMPLATE_ROOTS, body.scopeRef ?? '')) throw new RdError(ErrorCodes.not_found, '岗位模板不存在');
-      const local = this.store.knowledge.localSkillVersion(body.skillId, body.version);
-      const installed = local
-        ? this.skillCatalog.installLocal({ skillId: local.skill_id, version: local.version, content: local.content, contentHash: local.content_hash })
-        : this.skillCatalog.installCatalog(body.skillId, body.version);
-      const row = this.store.atomic(() => {
-        const created = this.store.knowledge.insertInstall({ skillId: body.skillId, version: body.version,
-          contentHash: installed.manifest.contentHash!, scope: body.scope, scopeRef: body.scopeRef ?? null, source: installed.source,
-          requestId: body.requestId, requestHash: hash });
-        this.store.audit('skill.install', '安装技能', {}); return created;
-      });
-      return { status: 201, body: { install: this.listInstalledSkills().skills.find((item) => item.id === row.id) ?? null } };
-    });
+    return memory.installSkill(this.deps, body, key);
   }
   async removeSkill(id: string, key?: string) {
-    return this.idempotent(key, { op: 'skill.remove', id }, async () => {
-      this.store.atomic(() => { this.store.knowledge.removeInstall(id); this.store.audit('skill.remove', '移除技能', {}); });
-      return { status: 200, body: { removed: true } };
-    });
+    return memory.removeSkill(this.deps, id, key);
   }
   async packageSkill(ref: string, key?: string) {
-    return this.idempotent(key, { op: 'skill.package', ref }, async () => {
-      const task = this.store.mustTaskByRef(ref);
-      if (task.autonomy_policy !== 'v2_publish' || !['review', 'done'].includes(task.state) || !task.delivery_version || !task.plan_version_id) {
-        throw new RdError(ErrorCodes.conflict, '只有已交付的 v2 会话可以打包技能');
-      }
-      const plan = this.store.mustPlan(task.plan_version_id);
-      const stages = JSON.parse(plan.stages_json) as Array<{ name: string; detail: string }>;
-      const acceptance = JSON.parse(plan.acceptance_json) as string[];
-      const title = this.memoryText(task.title, 120);
-      const summary = this.memoryText(task.goal, 300);
-      const content = this.memoryText(`# ${title}\n\n${summary}\n\n## 方法\n${stages.map((stage) => `- ${stage.name}: ${stage.detail}`).join('\n')}\n\n## 检查\n${acceptance.map((item) => `- ${item}`).join('\n')}`, 8000);
-      const contentHash = skillContentHash([{ relativePath: 'SKILL.md', sha256: sha256(content) }]);
-      const row = this.store.atomic(() => {
-        const created = this.store.knowledge.insertLocal({ skillId: `local-${randomUUID()}`, version: '1.0.0',
-          title, summary, category: 'other', content, contentHash, sourceSessionId: task.id });
-        this.store.audit('skill.package', '创建本地技能草稿', { taskId: task.id }); return created;
-      });
-      return { status: 201, body: { skill: this.listLocalSkills().skills.find((item) => item.id === row.id) } };
-    });
+    return memory.packageSkill(this.deps, ref, key);
   }
   async editLocalSkill(id: string, body: { expectedVersion: number; title: string; summary: string; content: string }, key?: string) {
-    return this.idempotent(key, { op: 'skill.edit', id, ...body }, async () => {
-      const row = this.store.knowledge.localSkill(id);
-      if (!row) throw new RdError(ErrorCodes.not_found, '技能草稿不存在');
-      if (row.version_no !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '草稿已变化');
-      const content = this.memoryText(body.content, 8000);
-      this.store.atomic(() => { this.store.knowledge.editLocal(row, { title: this.memoryText(body.title, 120),
-        summary: this.memoryText(body.summary, 300), content, contentHash: skillContentHash([{ relativePath: 'SKILL.md', sha256: sha256(content) }]) });
-        this.store.audit('skill.edit', '编辑本地技能草稿', {}); });
-      return { status: 200, body: { skill: this.listLocalSkills().skills.find((item) => item.id === id) } };
-    });
+    return memory.editLocalSkill(this.deps, id, body, key);
   }
   async activateLocalSkill(id: string, body: { expectedVersion: number }, key?: string) {
-    return this.idempotent(key, { op: 'skill.activate', id, ...body }, async () => {
-      const row = this.store.knowledge.localSkill(id);
-      if (!row) throw new RdError(ErrorCodes.not_found, '技能草稿不存在');
-      if (row.version_no !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '草稿已变化');
-      this.store.atomic(() => { this.store.knowledge.activateLocal(row); this.store.audit('skill.activate', '确认本地技能', {}); });
-      return { status: 200, body: { skill: this.listLocalSkills().skills.find((item) => item.id === id) } };
-    });
+    return memory.activateLocalSkill(this.deps, id, body, key);
   }
 
   async updateGatePolicy(policy: GatePolicy, key: string | undefined) {
@@ -3671,7 +3449,7 @@ ${report.data.action}`
 
   async wakeP1Gate(taskId: string, version: number, epoch: number): Promise<void> {
     const task = this.store.mustTask(taskId);
-    if (this.shuttingDown || this.drives.has(taskId) || task.stopping || task.version !== version ||
+    if (this.state.shuttingDown || this.drives.has(taskId) || task.stopping || task.version !== version ||
       task.lease_epoch !== epoch || !['running', 'verifying'].includes(task.state) || this.killSwitch() ||
       this.store.mustEmployee(task.employee_id).state !== 'ready') return;
     this.assertEpoch(taskId, epoch);
@@ -4145,7 +3923,7 @@ ${report.data.action}`
 
   async wakeP1TaskAction(taskId: string, runId: string, epoch: number, operationId: string): Promise<void> {
     const task = this.store.mustTask(taskId);
-    if (this.shuttingDown || this.drives.has(task.id) || task.stopping || task.lease_epoch !== epoch ||
+    if (this.state.shuttingDown || this.drives.has(task.id) || task.stopping || task.lease_epoch !== epoch ||
         !p1ActionReadyToResume(this.store.database, taskId, runId, operationId)) return;
     this.assertP1StartEnvironment(this.store.mustProject(task.project_id));
     this.assertEpoch(task.id, epoch);
@@ -4584,7 +4362,7 @@ ${report.data.action}`
     } catch (error) {
       let task = this.store.mustTask(taskId);
       if (task.lease_epoch !== epoch || !['understanding', 'running', 'verifying'].includes(task.state)) return;
-      if (this.shuttingDown && this.store.executions.forSession(taskId).some((handle) => handle.runner_kind === 'cloud' && !canStartReplacementExecution(handle.state))) return;
+      if (this.state.shuttingDown && this.store.executions.forSession(taskId).some((handle) => handle.runner_kind === 'cloud' && !canStartReplacementExecution(handle.state))) return;
       if (error instanceof RemoteOutcomeUnknown) {
         this.store.event({ taskId, runId: null, type: 'runner.connection_lost',
           payload: { summary: '运行器连接中断，等待租约与停止确认' } });
@@ -4955,14 +4733,14 @@ ${report.data.action}`
           const prepared: PreparedSession = { employee, project: projectSnapshot, environment: frozenEnvironment, configuration,
             baseSha: task.base_sha!, knowledge: rootKnowledge.snapshot };
           for (const child of extras.children) {
-            const body: InsertSessionBody = { goal: child.goal, employeeId: task.employee_id, projectId: task.project_id,
-              taskKind: task.task_kind, ...(this.p1Active ? { workKind: 'code' as const } : {}), requestId: `child:${task.id}:${child.childKey}` };
+            const body: shared.InsertSessionBody = { goal: child.goal, employeeId: task.employee_id, projectId: task.project_id,
+              taskKind: task.task_kind, ...(this.state.p1Active ? { workKind: 'code' as const } : {}), requestId: `child:${task.id}:${child.childKey}` };
             const inserted = this.insertPreparedSession(body, body, prepared, { assignment: { employeeId: task.employee_id, via: 'explicit' },
-              runnerPref: this.p1Active ? 'local' : child.runnerPref, sourceKind: 'parent', sourceRef: { dependsOn: JSON.stringify(child.dependsOn) },
-              ...(this.p1Active ? { p1Start: { traceId: task.trace_id } } : {}),
+              runnerPref: this.state.p1Active ? 'local' : child.runnerPref, sourceKind: 'parent', sourceRef: { dependsOn: JSON.stringify(child.dependsOn) },
+              ...(this.state.p1Active ? { p1Start: { traceId: task.trace_id } } : {}),
               parentTaskId: task.id, rootTaskId: task.root_task_id ?? task.id, childKey: child.childKey, childScope: child.allowedPaths,
               trial: Boolean(task.trial), budget: { maxWallMs: share, maxModelCostMilli: cost, maxRetries: budget.maxVerifyFails } });
-            if (this.p1Active) {
+            if (this.state.p1Active) {
               p1RunAuthority(this.store.database, task.id, run.id);
               bindP1Child(this.store.database, task, run.id, inserted, this.store.openRun(inserted.id).id, child);
             }
@@ -4984,7 +4762,7 @@ ${report.data.action}`
         }
       });
       if (childIds.length) {
-        if (this.p1Active) await this.reconcileP1Children();
+        if (this.state.p1Active) await this.reconcileP1Children();
         else {
           await Promise.all(childIds.map((id) => this.dispatch(id, this.store.mustTask(id).lease_epoch)));
           await this.dispatchQueued();
@@ -5301,7 +5079,7 @@ ${report.data.action}`
         this.store.patchNode(node.id, { status: 'pending', ended_at: null });
         // Enterprise rework edits the rejected aggregate in the root sandbox. Its old
         // children describe the first delivery, not the newer candidate being repaired.
-        const treeDelivery = (!this.p1Active || deliveryVersion === 1) && this.store.children(fresh.id).length > 0;
+        const treeDelivery = (!this.state.p1Active || deliveryVersion === 1) && this.store.children(fresh.id).length > 0;
         this.store.patchNode(this.store.nodeByType(fresh.id, treeDelivery ? 'integrate' : 'execute').id,
           { status: 'active', started_at: new Date().toISOString(), ended_at: null });
         this.store.systemPatch(fresh.id, { state: next.state, wait_reason: next.waitReason, checkpoint: 'execute' });
@@ -5674,8 +5452,8 @@ ${report.data.action}`
       this.assertEpoch(task.id, task.lease_epoch);
       this.assertDelivery(task, plan.delivery as DeliveryKind);
       const current = this.store.mustTask(task.id);
-      if (this.p1Active) this.assertP1PublishActor(current);
-      if (this.p1Active && this.publisher.mode !== 'fake') {
+      if (this.state.p1Active) this.assertP1PublishActor(current);
+      if (this.state.p1Active && this.publisher.mode !== 'fake') {
         if (this.sandboxBackendOf(current) !== 'sandbox') throw new RdError(ErrorCodes.unauthorized_action, '此交付未绑定独立工作沙箱');
         this.assertP1Repository(this.projectSnapshot(current));
         this.assertP1Repository(this.store.mustProject(current.project_id));
@@ -5714,7 +5492,7 @@ ${report.data.action}`
       try {
         const result = await this.publisher.publish(request);
         try { guard(); } catch (error) {
-          if (this.p1Active) throw new RdError(ErrorCodes.conflict, '发布回执需要核对', { outcome: 'unknown', operation: 'verify_push' });
+          if (this.state.p1Active) throw new RdError(ErrorCodes.conflict, '发布回执需要核对', { outcome: 'unknown', operation: 'verify_push' });
           throw error;
         }
         return result;
@@ -5914,7 +5692,7 @@ ${report.data.action}`
     this.assertPlanAuthorization(fresh, plan, evidence);
     const check = () => {
       authorize?.();
-      if (this.p1Active) {
+      if (this.state.p1Active) {
         const run = this.boundP1Run(fresh);
         if (!run) throw new RdError(ErrorCodes.fenced, '当前运行缺少企业授权记录');
         p1RunAuthority(this.store.database, fresh.id, run.id);
@@ -5944,7 +5722,7 @@ ${report.data.action}`
       .filter((sha): sha is string => Boolean(sha));
     const verdict = classifyPublish({ delivery: plan.delivery as 'push' | 'merge_request', expectedSha: evidence.commit_sha,
       expectedDescription: request.description, priorShas, observed });
-    if (this.p1Active && verdict === 'published' && plan.delivery === 'merge_request' && !observed.mr?.url) {
+    if (this.state.p1Active && verdict === 'published' && plan.delivery === 'merge_request' && !observed.mr?.url) {
       return this.recordPublishReconcileAttempt(fresh, pushKey, op.state, record, checkedAt, reason);
     }
     if (verdict === 'published') return this.confirmPublish(fresh, plan, evidence, pushKey, record, observed);
@@ -6036,7 +5814,7 @@ ${report.data.action}`
     } catch (error) {
       if (error instanceof RdError && error.details?.outcome === 'unknown') {
         this.enterPublishWait(fresh.id, typeof error.details.operation === 'string' ? error.details.operation : 'publish');
-        if (this.p1Active) return this.recordPublishReconcileAttempt(fresh, pushKey, 'unknown', record, checkedAt, reason);
+        if (this.state.p1Active) return this.recordPublishReconcileAttempt(fresh, pushKey, 'unknown', record, checkedAt, reason);
         return 'still_unknown';
       }
       this.failPublishRetry(fresh.id, error);
@@ -6227,9 +6005,9 @@ ${report.data.action}`
       this.store.event({ taskId: parent.id, runId: this.store.listRuns(parent.id).at(-1)?.id ?? null,
         type: 'children.updated', payload: { childId: task.id, state: task.state, needsAttention: aggregate.needsAttention,
           summary: aggregate.needsAttention ? `需要你处理（子会话 ${task.public_number}）` : '子会话状态已更新' } });
-      if (this.background) void (this.p1Active ? this.reconcileP1Children() : this.dispatchQueued());
+      if (this.background) void (this.state.p1Active ? this.reconcileP1Children() : this.dispatchQueued());
       if (aggregate.settled && parent.state === 'running' && !parent.stopping && !this.drives.has(parent.id)) {
-        if (!this.p1Active || this.store.listRuns(task.id).some(run => p1ChildBinding(this.store.database, task.id, run.id))) {
+        if (!this.state.p1Active || this.store.listRuns(task.id).some(run => p1ChildBinding(this.store.database, task.id, run.id))) {
           void this.dispatch(parent.id, parent.lease_epoch);
         }
       }
@@ -6263,7 +6041,7 @@ ${report.data.action}`
   private integrateChildren(task: TaskRow, nodeId: string): void {
     if (!task.workspace_path || !task.home_path || !task.base_sha) throw new RdError(ErrorCodes.conflict, '父会话工作区缺失');
     const children = this.store.children(task.id);
-    if (this.p1Active && children.some(child => child.state !== 'done')) {
+    if (this.state.p1Active && children.some(child => child.state !== 'done')) {
       throw new RdError(ErrorCodes.conflict, '子任务尚未全部交付，无法发布父任务');
     }
     if (!children.length || !aggregateChildren(children.map((child) => ({ state: child.state, waitReason: child.wait_reason }))).settled) {
@@ -6284,7 +6062,7 @@ ${report.data.action}`
     for (const child of ordered) {
       const evidence = this.store.latestEvidence(child.id);
       if (!child.workspace_path || !evidence?.passed) throw new RdError(ErrorCodes.conflict, '子会话缺少可信验证结果');
-      if (this.p1Active) {
+      if (this.state.p1Active) {
         const proof = p1IntegrationProof(this.store.database, child, this.store.openRun(task.id).id);
         if (!proof || proof.sha !== evidence.commit_sha || proof.repo !== child.workspace_path || evidence.base_sha !== child.base_sha) {
           throw new RdError(ErrorCodes.conflict, '子会话缺少独立验证回执');
@@ -6349,27 +6127,11 @@ ${report.data.action}`
   }
 
   private assertCurrentTaskAuthorization(task: TaskRow): void {
-    if (task.trigger_id && this.store.automation.getTrigger(task.trigger_id)?.state === 'disabled') {
-      throw new RdError(ErrorCodes.not_ready, '来源规则已停用，自动授权已撤回');
-    }
-    const current = this.environment();
-    const required: AgentCapability[] = task.task_kind === 'review'
-      ? (task.work_kind === 'analysis' ? ['read_code', 'submit_report', 'observe_systems'] : ['read_code', 'submit_report'])
-      : ['read_code', 'edit_code', 'run_tests'];
-    if (!required.every((capability) => current.capabilities.includes(capability)) || (task.task_kind === 'coding' && current.dependencyPolicy !== 'approved_commands')) throw new RdError(ErrorCodes.not_ready, '当前环境授权已收紧，任务不能继续');
+    return authority.assertCurrentTaskAuthorization(this.deps, task);
   }
 
   private assertEpoch(taskId: string, epoch: number): void {
-    const task = this.store.mustTask(taskId);
-    if (this.p1Active && task.parent_task_id) {
-      const parent = this.store.mustTask(task.parent_task_id);
-      if (parent.stopping || !['understanding', 'running', 'verifying'].includes(parent.state)) {
-        throw new RdError(ErrorCodes.fenced, '父任务已暂停或结束');
-      }
-      p1RunAuthority(this.store.database, task.id, this.store.openRun(task.id).id);
-    }
-    this.assertCurrentTaskAuthorization(task);
-    if (task.lease_epoch !== epoch || this.killSwitch() || this.store.mustEmployee(task.employee_id).state !== 'ready' || this.controllers.get(taskId)?.signal.aborted) throw new RdError(ErrorCodes.fenced, '租约已失效', { epoch: task.lease_epoch });
+    return authority.assertEpoch(this.deps, taskId, epoch);
   }
 
   private killSwitch(): boolean {
@@ -6381,31 +6143,7 @@ ${report.data.action}`
   }
 
   private async idempotent<T>(key: string | undefined, body: unknown, fn: () => Promise<{ status: number; body: T }>, persisted: (value: T) => unknown = (value) => value): Promise<{ status: number; body: T }> {
-    if (!key) throw new RdError(ErrorCodes.validation, '缺少 Idempotency-Key');
-    const hash = requestHash(body);
-    const existing = this.store.getIdem(key);
-    if (existing) {
-      if (existing.request_hash !== hash) {
-        throw new RdError(ErrorCodes.idempotency_conflict, '相同 Idempotency-Key 的请求内容不同');
-      }
-      if (existing.response_json && existing.status) {
-        return { status: existing.status, body: JSON.parse(existing.response_json) as T };
-      }
-      throw new RdError(ErrorCodes.idempotency_conflict, '相同 Idempotency-Key 正在处理');
-    }
-    try {
-      this.store.insertIdem(key, hash);
-    } catch {
-      throw new RdError(ErrorCodes.idempotency_conflict, '相同 Idempotency-Key 正在处理');
-    }
-    try {
-      const result = await fn();
-      this.store.completeIdem(key, result.status, persisted(result.body));
-      return result;
-    } catch (error) {
-      this.store.deleteIdem(key);
-      throw error;
-    }
+    return shared.idempotent<T>(this.deps, key, body, fn, persisted);
   }
 
   private employeeJson(employee: EmployeeRow, allowedProjects?: readonly string[]) {

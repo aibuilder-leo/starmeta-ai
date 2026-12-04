@@ -1,6 +1,9 @@
 import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from '../agent-config';
+import type { InboundEnvelope } from '@starmeta-ai/contracts/rd';
 import {
-  EmployeeSkill, EnvironmentDefinition, AgentCapability, KnowledgeBinding, type Budget,
+  ErrorCodes, EmployeeSkill, EnvironmentDefinition, AgentCapability, KnowledgeBinding, RdError,
+  requestHash, type Budget, type TaskKind, type WorkKind, type ReviewTarget, type SessionBudget,
+  type SourceKind,
 } from '@starmeta-ai/contracts/rd';
 import type { ReviewProjectSnapshot } from '../review-target';
 import type { EmployeeRow, ProjectRow, TaskRow } from '../store';
@@ -40,6 +43,31 @@ export function publishReconcileRecord(resultJson: string | null): PublishReconc
       },
     };
   } catch { return { operation: 'publish', reconcile: { attempts: 0, nextAt: null, lastCheckedAt: null, autoExhausted: false } }; }
+}
+
+export interface InsertSessionBody {
+  goal: string; employeeId: string; projectId: string; requestId: string; taskKind?: TaskKind;
+  sourceTaskId?: string; sourceDeliveryVersion?: number;
+  /** v3 契约字段：任一出现即按 v3 工作项创建（沙箱后端）；v2-lite 不传。 */
+  workKind?: WorkKind; target?: unknown; memberEmployeeIds?: string[]; mergeRequestIid?: number;
+  reviewTarget?: ReviewTarget;
+}
+
+export interface SessionInsertOptions {
+  assignment: { employeeId: string; via: string; reassignedFrom?: string; reassignReason?: string };
+  runnerPref: string;
+  sourceKind?: SourceKind;
+  sourceRef?: InboundEnvelope['refs'];
+  inboundEventId?: string;
+  triggerId?: string;
+  trial?: boolean;
+  budget?: SessionBudget;
+  parentTaskId?: string;
+  rootTaskId?: string;
+  childKey?: string;
+  childScope?: string[];
+  /** Company dispatch commits the task before its work sandbox is acquired. */
+  p1Start?: { traceId: string };
 }
 
 export function caps(ready: boolean, projectBound: boolean) {
@@ -96,4 +124,32 @@ export function sandboxEgress(project: ProjectRow): string[] {
 
 export function killSwitch(deps: ControlPlaneDeps): boolean {
   return deps.store.getSetting('kill_switch') === true;
+}
+
+export async function idempotent<T>(deps: ControlPlaneDeps, key: string | undefined, body: unknown, fn: () => Promise<{ status: number; body: T }>, persisted: (value: T) => unknown = (value) => value): Promise<{ status: number; body: T }> {
+  if (!key) throw new RdError(ErrorCodes.validation, '缺少 Idempotency-Key');
+  const hash = requestHash(body);
+  const existing = deps.store.getIdem(key);
+  if (existing) {
+    if (existing.request_hash !== hash) {
+      throw new RdError(ErrorCodes.idempotency_conflict, '相同 Idempotency-Key 的请求内容不同');
+    }
+    if (existing.response_json && existing.status) {
+      return { status: existing.status, body: JSON.parse(existing.response_json) as T };
+    }
+    throw new RdError(ErrorCodes.idempotency_conflict, '相同 Idempotency-Key 正在处理');
+  }
+  try {
+    deps.store.insertIdem(key, hash);
+  } catch {
+    throw new RdError(ErrorCodes.idempotency_conflict, '相同 Idempotency-Key 正在处理');
+  }
+  try {
+    const result = await fn();
+    deps.store.completeIdem(key, result.status, persisted(result.body));
+    return result;
+  } catch (error) {
+    deps.store.deleteIdem(key);
+    throw error;
+  }
 }
