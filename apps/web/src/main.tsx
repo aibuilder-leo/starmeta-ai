@@ -1,21 +1,18 @@
 import { StrictMode, Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { LiteApp } from './lite/App';
 import { needsRdLogin, oidcMode, onRdLoginRequired, rdLoginHref } from './rd-transport';
 import './reset.css';
 
-// X9: the default entry only loads v2-lite. Studio and the hidden v2 regression entry are
-// split into their own chunks; studio.css is imported by StudioApp so it loads with it.
+const LiteApp = lazy(() => import('./lite/App').then((module) => ({ default: module.LiteApp })));
 const StudioApp = lazy(() => import('./studio/StudioApp').then((module) => ({ default: module.StudioApp })));
 const V2App = lazy(() => import('./v2/App').then((module) => ({ default: module.V2App })));
-// v3 常驻研发员工界面：隐藏入口，懒加载，不改默认入口的首屏体积。
 const V3App = lazy(() => import('./v3/App').then((module) => ({ default: module.V3App })));
 
 type Entry = 'studio' | 'v2' | 'v3' | 'lite';
 
 function entryOf(): Entry {
-  if (oidcMode) return 'v3';
   const hash = location.hash;
+  if (oidcMode || !hash || hash === '#/') return 'v3';
   if (hash.startsWith('#/studio')) return 'studio';
   if (hash === '#/v2' || hash.startsWith('#/v2/') || hash.startsWith('#/v2?')) return 'v2';
   if (hash === '#/v3' || hash.startsWith('#/v3/') || hash.startsWith('#/v3?')) return 'v3';
@@ -48,7 +45,7 @@ function Root() {
   if (entry === 'studio') return <Suspense fallback={<Loading />}><StudioApp /></Suspense>;
   if (entry === 'v2') return <Suspense fallback={<Loading />}><V2App /></Suspense>;
   if (entry === 'v3') return <Suspense fallback={<Loading />}><V3App /></Suspense>;
-  return <LiteApp />;
+  return <Suspense fallback={<Loading />}><LiteApp /></Suspense>;
 }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>);

@@ -594,11 +594,13 @@ test.describe('v3 常驻研发员工界面', () => {
     expect(detailOverflow).toBeLessThanOrEqual(0);
   });
 
-  test('默认入口仍是 v2-lite，v3 只在隐藏入口出现', async ({ page }) => {
+  test('根地址和空白路由默认打开 v3 工作台', async ({ page }) => {
     await installRoutes(page);
     await page.goto('/');
-    await expect(page.getByTestId('simulated-badge')).toHaveCount(0);
-    await page.goto('/#/v3');
+    await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible();
+    await expect(page.getByTestId('simulated-badge')).toBeVisible();
+    await page.goto('/#/');
+    await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible();
     await expect(page.getByTestId('simulated-badge')).toBeVisible();
   });
 

@@ -73,11 +73,13 @@ type LiteRoute =
   | { name: 'settings'; tab?: string }
   | { name: 'missing' };
 
+const liteHome = '#/v2-lite';
+
 function readLiteRoute(): LiteRoute {
   const raw = location.hash.replace(/^#/, '') || '/';
   const [path = '/'] = raw.split('?');
   const parts = path.split('/').filter(Boolean);
-  if (parts.length === 0) return { name: 'home' };
+  if (parts.length === 0 || path === '/v2-lite' || path === '/v2-lite/') return { name: 'home' };
   if (parts[0] === 's' && parts[1]) return { name: 's', id: decodeURIComponent(parts[1]) };
   if (parts[0] === 'settings') return { name: 'settings', tab: parts[1] };
   return { name: 'missing' };
@@ -113,7 +115,7 @@ export function LiteApp() {
     toastTimer.current = setTimeout(() => setToast(''), 2200);
   }, []);
   const startNewSession = useCallback(() => {
-    if (route.name !== 'home') location.hash = '#/';
+    if (route.name !== 'home') location.hash = liteHome;
     setFocusTick((value) => value + 1);
   }, [route.name]);
   useEffect(() => {
@@ -152,7 +154,7 @@ export function LiteApp() {
     <button className="lt-icon-btn lt-menu-btn" aria-label="菜单" onClick={() => setDrawer(true)}><MenuIcon size={16} /></button>
     <aside className="lt-side">
       <div className="lt-side-top"><span className="lt-mark">星</span><b>{productName}</b><span className="lt-fg4 lt-sm">· 全栈研发</span></div>
-      <a className="lt-newbtn" href="#/" aria-keyshortcuts="Meta+N" onClick={(event) => { if (route.name === 'home') event.preventDefault(); startNewSession(); }}>
+      <a className="lt-newbtn" href={liteHome} aria-keyshortcuts="Meta+N" onClick={(event) => { if (route.name === 'home') event.preventDefault(); startNewSession(); }}>
         <PlusIcon size={14} />新会话<kbd>⌘N</kbd>
       </a>
       <nav className="lt-sess" aria-label="会话">
@@ -184,7 +186,7 @@ export function LiteApp() {
         {route.name === 'home' && <Home data={data} changed={refresh} killSwitch={killSwitch} focusTick={focusTick} />}
         {route.name === 's' && <SessionPage key={route.id} id={route.id} projects={data.projects} runtime={data.connections?.runtime} changed={refresh} notify={notify} />}
         {route.name === 'settings' && <Settings tab={route.tab} connections={data.connections} projects={data.projects} changed={refresh} notify={notify} />}
-        {route.name === 'missing' && <div className="lt-wrap"><h1>页面不存在</h1><p className="lt-fg3">检查地址，或<a href="#/" style={{ textDecoration: 'underline' }}>回首页</a>。</p></div>}
+        {route.name === 'missing' && <div className="lt-wrap"><h1>页面不存在</h1><p className="lt-fg3">检查地址，或<a href={liteHome} style={{ textDecoration: 'underline' }}>回首页</a>。</p></div>}
       </div>
     </div>
     <div className={`lt-toast${toast ? ' show' : ''}`} role="status">{toast}</div>
