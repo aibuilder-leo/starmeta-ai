@@ -1,3 +1,4 @@
+import { browserRequestId } from '../../browser-request-id';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { RdApiError, rd } from '../../studio/api';
 import { Button, Chip, Dialog, Section, Time } from '../ui';
@@ -69,7 +70,7 @@ function FalsePassActions({ path, canEdit, onChanged }: { path: string; canEdit:
     const body = { expectedVersion: editor.expectedVersion, reason: reason.trim(),
       ...(editor.kind === 'mark' ? { evidence: evidence.trim() } : {}) };
     const payload = JSON.stringify([method, body]);
-    if (pending.current?.payload !== payload) pending.current = { payload, key: crypto.randomUUID() };
+    if (pending.current?.payload !== payload) pending.current = { payload, key: browserRequestId() };
     const controller = new AbortController();
     mutation.current = controller;
     setBusy(true);

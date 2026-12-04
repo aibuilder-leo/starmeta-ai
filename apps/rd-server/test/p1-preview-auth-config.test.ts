@@ -12,6 +12,7 @@ const valid = {
   STARMATE_P1_PREVIEW_CHALLENGE_KEY: Buffer.alloc(32, 1).toString('base64url'),
   STARMATE_P1_PREVIEW_CSRF_KEY: Buffer.alloc(32, 2).toString('base64url'),
 } satisfies NodeJS.ProcessEnv;
+const writable = Object.fromEntries(Object.entries(valid).map(([name, value]) => [name.replace('P1_PREVIEW_', 'P1_'), value]));
 
 describe('previewAuthConfigFromEnv', () => {
   it('constructs the fixed same-origin callback and auth service locally', () => {
@@ -35,15 +36,26 @@ describe('previewAuthConfigFromEnv', () => {
       .toThrow(`p1_preview_auth_config_invalid:${name}`);
   });
 
-  it('allows only an explicit read-only HTTP callback while the issuer still requires HTTPS', () => {
+  it('scopes the preview HTTP opt-in to the preview profile and requires an HTTPS issuer', () => {
     const env = { ...valid, STARMATE_P1_PREVIEW_ALLOW_HTTP: '1', STARMATE_P1_PREVIEW_PUBLIC_ORIGIN: 'http://preview.example.test:8080' };
     expect(previewAuthConfigFromEnv(env).redirectUri.href).toBe('http://preview.example.test:8080/rd-api/api/auth/callback');
     expect(() => previewAuthConfigFromEnv({ ...env, STARMATE_P1_PREVIEW_OIDC_ISSUER: 'http://login.example.test/oidc' }))
       .toThrow('p1_preview_auth_config_invalid:STARMATE_P1_PREVIEW_OIDC_ISSUER');
-    const writableEnv = Object.fromEntries(Object.entries(valid).map(([name, value]) => [name.replace('P1_PREVIEW_', 'P1_'), value]));
-    expect(() => p1AuthConfigFromEnv({ ...writableEnv, STARMATE_P1_PUBLIC_ORIGIN: env.STARMATE_P1_PREVIEW_PUBLIC_ORIGIN,
+    expect(() => p1AuthConfigFromEnv({ ...writable, STARMATE_P1_PUBLIC_ORIGIN: env.STARMATE_P1_PREVIEW_PUBLIC_ORIGIN,
       STARMATE_P1_PREVIEW_ALLOW_HTTP: env.STARMATE_P1_PREVIEW_ALLOW_HTTP }, 'writable'))
       .toThrow('p1_auth_config_invalid:STARMATE_P1_PUBLIC_ORIGIN');
+  });
+
+  it('accepts the writable HTTP callback only with the staging opt-in and an HTTPS issuer', () => {
+    const origin = 'http://rd.example.test';
+    const env = { ...writable, STARMATE_P1_PUBLIC_ORIGIN: origin };
+    expect(() => p1AuthConfigFromEnv(env, 'writable')).toThrow('p1_auth_config_invalid:STARMATE_P1_PUBLIC_ORIGIN');
+    const staged = { ...env, STARMATE_P1_STAGING_ALLOW_HTTP: '1' };
+    expect(p1AuthConfigFromEnv(staged, 'writable').redirectUri.href).toBe(origin + '/rd-api/api/auth/callback');
+    expect(() => p1AuthConfigFromEnv({ ...staged, STARMATE_P1_OIDC_ISSUER: 'http://login.example.test' }, 'writable'))
+      .toThrow('p1_auth_config_invalid:STARMATE_P1_OIDC_ISSUER');
+    expect(() => previewAuthConfigFromEnv({ ...valid, STARMATE_P1_PREVIEW_PUBLIC_ORIGIN: origin,
+      STARMATE_P1_STAGING_ALLOW_HTTP: '1' })).toThrow('p1_preview_auth_config_invalid:STARMATE_P1_PREVIEW_PUBLIC_ORIGIN');
   });
 
   it.each([

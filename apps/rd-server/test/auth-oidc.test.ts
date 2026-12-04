@@ -146,33 +146,41 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
     } finally { db.raw.close(); }
   });
 
-  it('completes a signed HTTP preview callback and isolates its credentials from HTTPS sessions', async () => {
+  it.each([
+    { mode: 'preview', options: { allowHttpPreview: true }, differentMode: { allowHttpStaging: true } },
+    { mode: 'staging', options: { allowHttpStaging: true }, differentMode: { allowHttpPreview: true } },
+  ])('completes a signed HTTP $mode callback and isolates its credentials', async ({ mode, options, differentMode }) => {
     const db = database();
     try {
       const httpRedirect = new URL(redirectUri);
       httpRedirect.protocol = 'http:';
       const httpOidcConfig = { ...issuer.config, redirectUri: httpRedirect.href };
       expect(() => createOidcClient(httpOidcConfig)).toThrow('auth_oidc_url_invalid');
-      const auth = setup(db, { publicOrigin: httpRedirect.origin, allowHttpPreview: true,
-        oidc: createOidcClient({ ...httpOidcConfig, allowHttpRedirect: true }) });
+      const http = { publicOrigin: httpRedirect.origin, oidc: createOidcClient({ ...httpOidcConfig, allowHttpRedirect: true }) };
+      const auth = setup(db, { ...http, ...options });
+      const otherHttp = setup(db, { ...http, ...differentMode });
       const secure = setup(db);
       const login = await auth.login({});
-      expect(login.cookies[0]).toMatch(/^rd-preview-login-tx=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/);
+      expect(login.cookies[0]).toMatch(new RegExp(`^rd-${mode}-login-tx=[^;]+; Path=/; HttpOnly; SameSite=Lax; Max-Age=600$`));
       const transactionToken = cookieName(login, auth.cookies.login);
       const url = issuer.callback(login.location, {}, false, httpRedirect.href);
       const secureUrl = new URL(url);
       secureUrl.protocol = 'https:';
       await expect(secure.callback({ url: secureUrl, transactionToken })).rejects.toMatchObject({ code: 'auth_required' });
+      await expect(otherHttp.callback({ url, transactionToken })).rejects.toMatchObject({ code: 'auth_required' });
       const result = await auth.callback({ url, transactionToken });
       const token = cookieName(result, auth.cookies.session);
       const session = auth.authenticate(token)!;
       expect(session.displayName).toBe('测试用户');
       expect(secure.authenticate(token)).toBeUndefined();
+      expect(otherHttp.authenticate(token)).toBeUndefined();
+      expect(() => auth.requireCsrf(session, session.csrfToken, httpRedirect.origin)).not.toThrow();
+      expect(() => auth.requireCsrf(session, session.csrfToken, secureUrl.origin)).toThrow('当前请求未通过安全校验');
       expect(result.cookies).toEqual([
-        'rd-preview-login-tx=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0',
-        expect.stringMatching(/^rd-preview-session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/),
+        `rd-${mode}-login-tx=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+        expect.stringMatching(new RegExp(`^rd-${mode}-session=[^;]+; Path=/; HttpOnly; SameSite=Lax; Max-Age=[0-9]+$`)),
       ]);
-      expect(auth.logout(session)).toBe('rd-preview-session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+      expect(auth.logout(session)).toBe(`rd-${mode}-session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
       expect(auth.authenticate(token)).toBeUndefined();
     } finally { db.raw.close(); }
   });

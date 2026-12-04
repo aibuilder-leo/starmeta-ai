@@ -1,3 +1,4 @@
+import { browserRequestId } from '../../browser-request-id';
 import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS, type ProjectCommand } from '@starmeta-ai/contracts/rd/browser';
 import { useEffect, useState } from 'react';
 import { rdIdentity, type RdIdentity } from '../../rd-transport';
@@ -62,7 +63,7 @@ function VerificationSettings({ project, onClose, onSaved }: {
             </fieldset>
           ))}
           <button type="button" disabled={commands.length >= 20} onClick={() => setCommands((current) => [...current, {
-            id: 'verify-' + crypto.randomUUID(), command: '', kind: 'test', cwd: '.', required: true,
+            id: 'verify-' + browserRequestId(), command: '', kind: 'test', cwd: '.', required: true,
             timeoutMs: DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, resultFormat: 'exit_code',
           }])}>添加验证命令</button>
           <label>沙箱出网白名单<textarea rows={4} value={egress} onChange={(e) => setEgress(e.target.value)}
