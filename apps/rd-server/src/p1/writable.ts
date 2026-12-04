@@ -14,19 +14,26 @@ import { createReworkExecution } from './rework-execution';
 import { createWritableStartRequests } from './start-execution';
 import { createWritableGateDecisions } from './gate-execution';
 import { migrateP1ChildExecutions } from './child-execution';
+import { P1FalsePass } from './false-pass';
+import { P1Growth } from './growth';
 import { isP1BoundRun } from './run-authority';
 import { migrateP1TaskActions, P1TaskActions } from './task-actions';
+import { P1WorkbenchObservations } from './workbench-observations';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
-  Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[] }): NonNullable<OpenOptions['p1']> {
+  Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean }): NonNullable<OpenOptions['p1']> {
   return {
-    migrationPlan: p1MigrationPlan(12, {
+    migrationPlan: p1MigrationPlan(13, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
       },
       12(db) {
         migrateP1TaskActions(db);
         migrateP1ChildExecutions(db, isP1BoundRun);
+      },
+      13(db) {
+        db.exec(`CREATE INDEX IF NOT EXISTS p1_growth_review_cursor ON p1_domain_events(cursor)
+          WHERE kind IN ('delivery.accepted','delivery.rejected')`);
       },
     }, (db, version) => {
       const backups = join(dataDir, 'backups');
@@ -38,10 +45,14 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       const memberships = new ProjectMemberships(db, access);
       if (options.existingProjectOwners?.length) memberships.claimExistingProjects(options.existingProjectOwners);
       const port = createReworkExecution(db, cp);
+      const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access);
       return {
         auth: options.auth(new SqliteAuthRepository(db)), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
-        start: createWritableStartRequests(db, access, cp),
+        ...(growth ? { growth: { growth } } : {}),
+        falsePass: new P1FalsePass(db, access),
+        observations: new P1WorkbenchObservations(db, access, { dataDir }),
+        start: createWritableStartRequests(db, access, cp, growth),
         taskActions: new P1TaskActions(db, access, cp),
         gates: createWritableGateDecisions(db, access, cp),
         employeeRoles: {

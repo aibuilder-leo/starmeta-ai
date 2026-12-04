@@ -181,13 +181,13 @@ export function SettingsPage({ tab, data, changed }: { tab: string; data: Overvi
   useEffect(() => {
     if (tab !== 'safety') return;
     const controller = new AbortController();
-    void rd<{ items: Audit[] }>('/api/audit', { signal: controller.signal }).then((result) => setAudit(result.items)).catch((err: unknown) => { if (!controller.signal.aborted) setError(errorText(err)); });
+    void rd<{ items: Audit[] }>('/api/audit?limit=100', { signal: controller.signal }).then((result) => setAudit(result.items)).catch((err: unknown) => { if (!controller.signal.aborted) setError(errorText(err)); });
     return () => controller.abort();
   }, [tab]);
   const toggle = async () => {
     if (!data.connections || !window.confirm(data.connections.killSwitch ? '解除紧急停用？' : '紧急停用将暂停运行中的任务，确认继续？')) return;
     setBusy(true); setError('');
-    try { await post('/api/settings/kill-switch', { enabled: !data.connections.killSwitch }); changed(); const result = await rd<{ items: Audit[] }>('/api/audit'); setAudit(result.items); }
+    try { await post('/api/settings/kill-switch', { enabled: !data.connections.killSwitch }); changed(); const result = await rd<{ items: Audit[] }>('/api/audit?limit=100'); setAudit(result.items); }
     catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   };
   return <div className="v2-wrap"><h1>设置</h1><p className="v2-muted">工程师、运行环境和安全边界。</p><div className="v2-settings"><nav>{settingsTabs.map(([key, label]) => <a className={tab === key ? 'on' : ''} href={routeLink(`/settings/${key}`)} key={key}>{label}</a>)}</nav><div>

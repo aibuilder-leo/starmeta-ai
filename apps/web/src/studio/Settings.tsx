@@ -22,7 +22,7 @@ export function Settings({ connections, onChanged }: { connections: Connections;
     const current = () => mounted.current && request.current === controller && !controller.signal.aborted;
     try {
       const [a, e] = await Promise.all([
-        rd<{ items: typeof audit }>('/api/audit', { signal: controller.signal }),
+        rd<{ items: typeof audit }>('/api/audit?limit=100', { signal: controller.signal }),
         rd<{ environments: Environment[] }>('/api/environments', { signal: controller.signal }),
       ]);
       if (!current()) return;
