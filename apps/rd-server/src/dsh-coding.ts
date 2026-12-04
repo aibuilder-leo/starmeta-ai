@@ -9,9 +9,9 @@ import { once } from 'node:events';
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol';
 import { ErrorCodes, executionAnswers, RdError, RuntimeLoadReceipt, WPS_CONTEXT_HEADING, type RuntimeBinding } from '@starmeta-ai/contracts/rd';
 import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from './agent-config';
-import { gitOk } from './git';
+import { git } from './git';
 import { buildSandboxLaunch, minimalChildEnvironment } from './runtime-sandbox';
-import { checkedRepositoryPath, contentHash } from './runtime-files';
+import { checkedRepositoryPath, checkedSandboxPath, contentHash } from './runtime-files';
 import { openRuntimeProxy } from './runtime-proxy';
 import { GatePendingError, RuntimeFailure, type RuntimeFailureCode, type AgentRuntime, type AttemptContext, type RuntimeResult } from './runtime';
 
@@ -146,7 +146,7 @@ export class DshCodingRuntime implements AgentRuntime {
       const result = proxy.result();
       if (!result) throw new RuntimeFailure(proxy.failure() ?? 'runtime_missing_finish');
       if (result.type !== 'submit_delivery') return result;
-      try { return this.commitDelivery(ctx); }
+      try { return await this.commitDelivery(ctx); }
       catch (error) {
         if (error instanceof GatePendingError) return { type: 'gate_pending', gateId: error.gateId };
         throw error;
@@ -236,18 +236,48 @@ export class DshCodingRuntime implements AgentRuntime {
     } catch (error) { await close(); throw error; }
   }
 
-  private commitDelivery(ctx: AttemptContext): RuntimeResult {
+  private async commitDelivery(ctx: AttemptContext): Promise<RuntimeResult> {
     if (ctx.snapshot.taskKind === 'review' || !ctx.cwd || !ctx.home) throw new Error('runtime.delivery_not_authorized');
+    const target = ctx.sandbox?.provider.id === 'fake' ? undefined : ctx.sandbox;
+    const cwd = ctx.cwd;
+    const home = ctx.home;
+    const runGit = async (args: string[]) => {
+      ctx.fence(ctx.epoch); ctx.signal?.throwIfAborted();
+      if (!target) {
+        const result = git(cwd, ['--literal-pathspecs', ...args], home);
+        if (result.status !== 0) throw new RdError(ErrorCodes.validation, '无法提交工作区中的候选改动');
+        return result.stdout;
+      }
+      let output = '';
+      let truncated = false;
+      const result = await target.provider.exec(target.sandboxId, {
+        argv: ['git', '--literal-pathspecs', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false',
+          '-c', 'user.name=starmate', '-c', 'user.email=starmate@localhost', ...args],
+        cwd: '.', timeoutMs: 30_000, readOnly: false, signal: ctx.signal,
+      }, chunk => {
+        if (chunk.stream !== 'stdout' || truncated) return;
+        output += chunk.text;
+        truncated = Buffer.byteLength(output) > 1024 * 1024;
+      });
+      ctx.fence(ctx.epoch); ctx.signal?.throwIfAborted();
+      if (truncated || result.status !== 'exited' || result.exitCode !== 0) {
+        throw new RdError(ErrorCodes.validation, '无法提交工作沙箱中的候选改动');
+      }
+      return output;
+    };
     ctx.fence(ctx.epoch); ctx.signal?.throwIfAborted();
-    const tracked = gitOk(ctx.cwd, ['diff', '--name-only', 'HEAD'], ctx.home);
-    const untracked = gitOk(ctx.cwd, ['ls-files', '--others', '--exclude-standard'], ctx.home);
-    const paths = [...new Set([...tracked.split('\n'), ...untracked.split('\n')].filter(Boolean))];
-    if (!paths.length) throw new Error('没有可提交的改动');
-    paths.forEach((path) => checkedRepositoryPath(ctx, path, true));
-    gitOk(ctx.cwd, ['add', '--', ...paths], ctx.home);
+    const tracked = await runGit(['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', 'HEAD']);
+    const untracked = await runGit(['ls-files', '--others', '--exclude-standard', '-z']);
+    const paths = [...new Set([...tracked.split('\0'), ...untracked.split('\0')].filter(Boolean))];
+    if (!paths.length) throw new RdError(ErrorCodes.validation, '没有可提交的改动');
+    const checkPath = target ? checkedSandboxPath : checkedRepositoryPath;
+    paths.forEach(path => checkPath(ctx, path, true));
+    await runGit(['add', '--', ...paths]);
     ctx.fence(ctx.epoch); ctx.signal?.throwIfAborted();
-    gitOk(ctx.cwd, ['commit', '-m', `starmate: ${ctx.snapshot.publicNumber} ${ctx.attemptId}`], ctx.home);
-    return { type: 'submit_delivery', claimedSha: gitOk(ctx.cwd, ['rev-parse', 'HEAD'], ctx.home), changedPaths: paths };
+    await runGit(['commit', '-m', `starmate: ${ctx.snapshot.publicNumber} ${ctx.attemptId}`]);
+    const claimedSha = (await runGit(['rev-parse', 'HEAD'])).trim();
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(claimedSha)) throw new RdError(ErrorCodes.validation, '候选提交标识无效');
+    return { type: 'submit_delivery', claimedSha, changedPaths: paths };
   }
 }
 

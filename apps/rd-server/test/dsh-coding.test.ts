@@ -3,14 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DshCodingRuntime, modelConfigFromEnv, turnFailureCode, PLATFORM_PROMPT } from '../src/dsh-coding';
-import { gitOk } from '../src/git';
+import { git, gitOk } from '../src/git';
 import { GatePendingError, type AttemptContext } from '../src/runtime';
 import { ensureSeedRepo, Workspace } from '../src/workspace';
 import { hire, tempServer, toPlan } from './helpers';
 import { startMockModel, sseText, sseToolCall, promptText, toolNamesSincePrompt, type MockModelHandle, type ModelBody, type MockModelRequest } from './helpers/mock-model';
 import { compileEmployeeConfiguration, loadEmployeeConfiguration } from '../src/agent-config';
 import { runtimeTools } from '../src/runtime-proxy';
-import { contentHash } from '../src/runtime-files';
+import { contentHash, localWorkspaceBackend } from '../src/runtime-files';
+import { PodSandboxProvider } from '../src/providers/pod-sandbox';
 import { makeKnowledgeHit, type RuntimeBinding, type RuntimeLoadReceipt } from '@starmeta-ai/contracts/rd';
 
 const SECRET = 'sk-test-secret';
@@ -244,6 +245,44 @@ describe('DSH 编码运行时', () => {
       expect(message).toContain('starmate: T-13');
       expect(message).not.toContain(SECRET);
       expect(message).not.toContain(GITLAB);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('在独立工作沙箱提交候选，控制面检出保持原提交', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-dsh-remote-commit-'));
+    try {
+      const repo = ensureSeedRepo(join(dir, 'repo'));
+      const workspace = new Workspace(dir);
+      const control = workspace.prepare({ repoPath: repo.path, publicNumber: 'T-101', branch: 'starmate/T-101' });
+      const remote = workspace.prepare({ repoPath: repo.path, publicNumber: 'T-102', branch: 'starmate/T-102' });
+      const provider = new PodSandboxProvider({
+        apiServerUrl: 'https://k8s.example.invalid', token: 'fixture-token', namespace: 'fixture',
+        image: `registry.example.invalid/fixture@sha256:${'a'.repeat(64)}`, serviceAccount: 'fixture',
+      });
+      provider.exec = async (_sandbox, request, onOutput) => {
+        if (request.argv?.[0] !== 'git') throw new Error('expected platform Git command');
+        const result = git(remote.cwd, request.argv.slice(1), remote.home);
+        onOutput({ stream: 'stdout', text: result.stdout });
+        return { status: 'exited', exitCode: result.status, durationMs: 0 };
+      };
+      const input = attempt({
+        taskId: 'tsk_remote_commit', runId: 'run_remote_commit', nodeType: 'execute', cwd: control.cwd, home: control.home,
+        goal: '写说明文件', planConfirmed: true, allowedPaths: ['src/**'],
+      });
+      input.workspaceBackend = localWorkspaceBackend({ ...input, cwd: remote.cwd, home: remote.home });
+      input.sandbox = { provider, sandboxId: 'fixture', output: {
+        sandboxId: 'fixture', chunks: [], truncated: false, modelOutput: () => '',
+        emit() { throw new Error('the model did not request command execution'); },
+      } };
+      const result = await runtime.run(input);
+      expect(result).toEqual({
+        type: 'submit_delivery', claimedSha: gitOk(remote.cwd, ['rev-parse', 'HEAD'], remote.home),
+        changedPaths: ['src/starmate-note.txt'],
+      });
+      expect(gitOk(control.cwd, ['rev-parse', 'HEAD'], control.home)).toBe(repo.sha);
+      expect(existsSync(join(control.cwd, 'src/starmate-note.txt'))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
