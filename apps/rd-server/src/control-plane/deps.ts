@@ -1,5 +1,7 @@
 import type { CompiledEmployeeConfiguration } from '../agent-config';
 import type { SkillCatalog } from '../skill-catalog';
+import type { AnswersBody } from '@starmeta-ai/contracts/rd';
+import type { CreateSessionBody, GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import type { Publisher } from '../publisher';
 import type { AgentRuntime } from '../runtime';
 import type { Store, TaskRow } from '../store';
@@ -13,6 +15,10 @@ import type { ObservationService } from '../observations';
 import type { ReleaseService } from '../release';
 import type { KnowledgeSearchClient } from '../knowledge/agentkit';
 import type { RemoteMemorySyncClient } from '../knowledge/memory-provider';
+import type { InboundDispatcher } from '../inbound';
+import type {
+  InsertSessionBody, SessionInsertOptions, PreparedSession, AcquiredSandbox,
+} from './shared';
 
 export interface ServerConfigView {
   gitlab: { baseUrl: string; tokenPresent: boolean; projectId: string; httpRemoteConfigured: boolean };
@@ -32,8 +38,15 @@ interface ControlPlaneState {
 }
 
 interface LifecycleActions {
+  dispatch(taskId: string, epoch: number): Promise<void>;
   stop(ref: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }, key: string | undefined): Promise<unknown>;
+  prepareSession(body: InsertSessionBody, session?: SessionInsertOptions): Promise<PreparedSession>;
+  insertPreparedSession(body: InsertSessionBody, request: unknown, prepared: PreparedSession, session?: SessionInsertOptions, sandbox?: AcquiredSandbox): TaskRow;
+  createSession(body: CreateSessionBody, key: string | undefined): Promise<{ body: { task: { id: string; publicNumber: string } } }>;
+  answer(ref: string, input: AnswersBody, key: string | undefined): Promise<unknown>;
+  decideGate(ref: string, gateId: string, body: GateDecisionBody, key: string | undefined, via?: 'web' | 'im_wps'): Promise<unknown>;
   interrupt(taskId: string, runId?: string): Promise<void>;
+  reworkFromInbound(task: TaskRow, text: string): TaskRow;
   gate(task: TaskRow, runId: string, allowVerifying?: boolean): ReturnType<typeof gateForAttempt>;
 }
 
@@ -58,5 +71,6 @@ export interface ControlPlaneDeps {
   readonly observations: ObservationService;
   readonly recentChangeRefs: Map<string, Set<string>>;
   readonly browserProvider: BrowserProvider;
+  readonly inbound: InboundDispatcher;
   readonly lifecycle: LifecycleActions;
 }

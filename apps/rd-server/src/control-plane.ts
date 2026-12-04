@@ -6,12 +6,14 @@ import {
   adoptP1ChildTrees, bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, p1IntegrationProof,
   rebindP1ChildParent, registeredChildTasks,
 } from './p1/child-execution';
-import type { CallerContext, EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
+import type {
+  CallerContext, EnvironmentDefinition, AgentCapability, InboundEnvelope, WpsSettings,
+} from '@starmeta-ai/contracts/rd';
 import type { Db } from './db';
 import type { P1GateTransitionInput } from './p1/gate-decisions';
 import type { WorkRequest } from './p1/start-requests';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   compileEmployeeConfiguration, loadEmployeeConfiguration, templateRoot, TEMPLATE_ROOTS,
@@ -30,25 +32,22 @@ import { sandboxAvailable } from './runtime-sandbox';
 import {
   ErrorCodes, AnswersBody, type ExecutionCommand, AuthorizationSnapshot, degradeSnapshotReadOnly,
   GateAction, type GatePolicy, gateActionDigest, chooseRunner, validateChildSessions,
-  aggregateChildren, pathWithin, inferTaskKind, taskKindOf, skillLabel, InboundEnvelope,
-  parseMention, renderGoalTemplate, resolveAssignee, snapshotCapabilities,
-  canStartReplacementExecution, validatePolicyTightening, transitionGate, canonicalJson,
-  budgetExceeded, classifyPublish, deletionGateRules, deletionStats, nextBudgetLimit, sha256,
-  type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor, inheritBudget, initialBudget,
-  planHash, requestHash, runOpenFor, transitionEmployee, transitionTask, transitionTrigger,
-  requiresFirstEnableApproval, type TriggerDefinition, type CreateMemoryBody,
-  type CorrectMemoryBody, type InstallSkillBody, type KnowledgeHit, type KnowledgeSnapshot,
-  WpsSettings, WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction, type TaskKind,
-  type ProjectCommand, type AcceptanceCheck, type RuntimeBinding, type ReviewReport,
+  aggregateChildren, pathWithin, inferTaskKind, taskKindOf, skillLabel, parseMention,
+  resolveAssignee, snapshotCapabilities, canStartReplacementExecution, validatePolicyTightening,
+  transitionGate, canonicalJson, budgetExceeded, classifyPublish, deletionGateRules, deletionStats,
+  nextBudgetLimit, sha256, type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor,
+  inheritBudget, initialBudget, planHash, requestHash, runOpenFor, transitionEmployee,
+  transitionTask, transitionTrigger, type CreateMemoryBody, type CorrectMemoryBody,
+  type InstallSkillBody, type KnowledgeHit, type KnowledgeSnapshot, type WpsMessage, type WpsAction,
+  type TaskKind, type ProjectCommand, type AcceptanceCheck, type RuntimeBinding, type ReviewReport,
   type DeliveryKind, type TaskListView, type TaskState, type WaitReason, type WorkKind, WorkTarget,
   type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
   type UpdateEmployeeSkillsBody, type GateDecisionBody, type GateRuleId, type Checkpoint,
-  type SessionBudget, type CreateTriggerBody, type FireTriggerBody, type TriggerStateBody,
-  type TriggerSpec, type UpdateTriggerBody, type UpdateProjectCloudBody,
-  type UpdateProjectKnowledgeBody, type SetSessionRunnerBody, type ChildSessionRequest,
-  type PublishObservation, type ReconcilePublishBody, type SandboxView, AnalysisReport,
-  analysisReportIssues, confidenceCeiling, type SystemKind, type SetTeamBody, teamTaskIssues,
-  type TeamTask, type TeamHandoff, type DeployTarget, type ReleaseRecord, ProposalReport,
+  type CreateTriggerBody, type FireTriggerBody, type TriggerStateBody, type UpdateTriggerBody,
+  type UpdateProjectCloudBody, type UpdateProjectKnowledgeBody, type SetSessionRunnerBody,
+  type ChildSessionRequest, type PublishObservation, type ReconcilePublishBody, type SandboxView,
+  AnalysisReport, analysisReportIssues, confidenceCeiling, type SystemKind, type SetTeamBody,
+  teamTaskIssues, type TeamTask, type TeamHandoff, type DeployTarget, type ReleaseRecord,
   type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
 import type { Publisher, PublishRequest, PublishResult } from './publisher';
@@ -66,12 +65,7 @@ import type {
   EmployeeRow, EvidenceRow, NodeRow, PlanRow, ProjectRow, RunRow, Store, TaskRow,
 } from './store';
 import type { TriggerRow } from './automation-store';
-import {
-  ingest, ingestDirect, proposalReasonFingerprint, skipReasonText, type InboundOptions,
-  type InboundResult,
-} from './inbound';
-import { ingestGitlab } from './gitlab-inbound';
-import { ingestGithub } from './github-inbound';
+import type { InboundOptions, InboundResult } from './inbound';
 import { verifyCandidate, type VerifyResult } from './verify';
 import {
   describeSandboxVerifyRunner, describeSelectedRunner, runSandboxVerification,
@@ -105,6 +99,7 @@ import * as sandboxes from './control-plane/sandboxes';
 import * as overview from './control-plane/overview';
 import * as projects from './control-plane/projects';
 import * as systems from './control-plane/systems';
+import * as duties from './control-plane/duties';
 import * as memory from './control-plane/memory';
 import * as release from './control-plane/release';
 import * as shared from './control-plane/shared';
@@ -115,11 +110,6 @@ export type { ServerConfigView } from './control-plane/deps';
 export { failureAttentionText, FAILURE_ATTENTION_TEXT, GENERIC_FAILURE_ATTENTION_TEXT } from './control-plane/overview';
 
 const SCOPE_RE = /顺便|另外再|再加一个|另外做/;
-
-function titleOf(goal: string): string {
-  const line = goal.split('\n')[0]?.trim() || '未命名任务';
-  return line.length > 40 ? `${line.slice(0, 40)}…` : line;
-}
 
 /** R2 发布核对退避：15 s、1 min、5 min、15 min、60 min；用完 5 次后只保留手动入口。 */
 const PUBLISH_RECONCILE_BACKOFF_MS = [15_000, 60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
@@ -445,9 +435,17 @@ export class ControlPlane {
       sandboxReleaseRetries: this.sandboxReleaseRetries, releases: this.releases,
       observations: this.observations, recentChangeRefs: this.recentChangeRefs,
       browserProvider: this.browserProvider,
+      inbound: { store, ingestEnvelope: (envelope, triggerId, options) => this.ingestEnvelope(envelope, triggerId, options) },
       lifecycle: {
+        dispatch: (taskId, epoch) => this.dispatch(taskId, epoch),
         stop: (ref, body, key) => this.stop(ref, body, key),
+        prepareSession: (body, session) => this.prepareSession(body, session),
+        insertPreparedSession: (body, request, prepared, session, sandbox) => this.insertPreparedSession(body, request, prepared, session, sandbox),
+        createSession: (body, key) => this.createSession(body, key),
+        answer: (ref, input, key) => this.answer(ref, input, key),
+        decideGate: (ref, gateId, body, key, via) => this.decideGate(ref, gateId, body, key, via),
         interrupt: (taskId, runId) => this.interrupt(taskId, runId),
+        reworkFromInbound: (task, text) => this.reworkFromInbound(task, text),
         gate: (task, runId, allowVerifying) => this.gate(task, runId, allowVerifying),
       },
     };
@@ -1239,10 +1237,6 @@ export class ControlPlane {
     return event ? JSON.parse(event.payload_json) as { employeeId: string; via: string; reassignedFrom?: string; reassignReason?: string } : null;
   }
 
-  private triggerJson(trigger: TriggerRow, detail = false) {
-    return overview.triggerJson(this.deps, trigger, detail);
-  }
-
   listTriggers() {
     return overview.listTriggers(this.deps);
   }
@@ -1250,420 +1244,67 @@ export class ControlPlane {
     return overview.getTrigger(this.deps, id);
   }
   inboundSettings() {
-    return { gitlab: { enabled: this.store.getSetting('inbound.gitlab.enabled') === true, secretConfigured: Boolean(process.env.STARMATE_GITLAB_WEBHOOK_SECRET) },
-      wps: { ...this.wpsSettings(), secretConfigured: Boolean(process.env.STARMATE_WPS_SIGNING_SECRET) } };
+    return duties.inboundSettings(this.deps);
   }
 
   wpsSettings(): WpsSettings {
-    return WpsSettings.parse({ enabled: this.store.getSetting('inbound.wps.enabled') === true,
-      ownerUserIds: this.store.getSetting('inbound.wps.ownerUserIds') ?? [],
-      botName: this.store.getSetting('inbound.wps.botName') ?? '星伴',
-      chatProjects: this.store.getSetting('inbound.wps.chatProjects') ?? {} });
+    return duties.wpsSettings(this.deps);
   }
 
   updateWpsSettings(settings: WpsSettings) {
-    for (const projectId of Object.values(settings.chatProjects)) this.store.mustProject(projectId);
-    this.store.atomic(() => {
-      this.store.setSetting('inbound.wps.enabled', settings.enabled);
-      this.store.setSetting('inbound.wps.ownerUserIds', settings.ownerUserIds);
-      this.store.setSetting('inbound.wps.botName', settings.botName);
-      this.store.setSetting('inbound.wps.chatProjects', settings.chatProjects);
-      this.store.audit('wps.settings', '更新 WPS 模拟连接设置', {});
-    });
-    return this.inboundSettings();
+    return duties.updateWpsSettings(this.deps, settings);
   }
 
   async ingestWps(message: WpsMessage): Promise<InboundResult> {
-    const settings = this.wpsSettings();
-    if (!settings.ownerUserIds.includes(message.sender.userId)) {
-      this.store.atomic(() => {
-        const key = `im_wps:${message.messageId}`;
-        if (this.store.automation.inboundByKey(key)) return;
-        const envelope = InboundEnvelope.parse({ source: 'im_wps', dedupeKey: key, occurredAt: message.sentAt,
-          actor: { kind: 'im_user', externalId: message.sender.userId }, text: '', refs: { chatId: message.chatId, messageId: message.messageId } });
-        const inbound = this.store.automation.insertInbound(envelope, null, new Date().toISOString(), sha256(canonicalJson(message.context)));
-        this.store.automation.setInboundOutcome(inbound.id, 'ignored', null);
-        this.store.audit('wps.ignored', '忽略未映射的 WPS 发送者', {});
-      });
-      return { outcome: 'ignored' };
-    }
-    const employees = this.store.listEmployees();
-    const allowedNames = [settings.botName, ...employees.map((employee) => employee.name)]
-      .filter((name) => message.mentions.some((mention) => mention.name === name));
-    const mention = parseMention(message.text, allowedNames);
-    const projectId = Object.prototype.hasOwnProperty.call(settings.chatProjects, message.chatId) ? settings.chatProjects[message.chatId] :
-      this.store.listProjects().length === 1 ? this.store.listProjects()[0]!.id : undefined;
-    const original = mention?.goalWithoutMention.trim() ?? '';
-    // The synthetic sender supplies only pre-mention context; every line remains untrusted data.
-    const lines = message.context.slice(-20).map((item) => {
-      const name = typeof item.sender === 'string' ? item.sender : item.sender.name;
-      return sanitizeEvidenceText(`${name}: ${item.text}`, { maxBytes: 17000 }).text.replace(/[\r\n]+/g, ' ').slice(0, 200);
-    });
-    const goal = `${original}${lines.length ? `\n\n${WPS_CONTEXT_HEADING}\n${lines.join('\n')}` : ''}`.slice(0, 4000);
-    const envelope = InboundEnvelope.parse({ source: 'im_wps', dedupeKey: `im_wps:${message.messageId}`, occurredAt: message.sentAt,
-      actor: { kind: 'im_user', externalId: message.sender.userId }, text: goal, refs: { chatId: message.chatId, messageId: message.messageId },
-      ...(projectId ? { projectHint: projectId } : {}) });
-    const contextDigest = sha256(canonicalJson(message.context));
-    const explicit = mention && mention.name !== settings.botName ? employees.find((employee) => employee.name === mention.name) : undefined;
-    const disposition = !mention || !original ? 'ignored' : !projectId ? 'needs_project' : 'create';
-    return ingestDirect({
-      store: this.store, killSwitch: () => this.killSwitch(),
-      authorized: () => {
-        const current = this.wpsSettings();
-        return current.enabled && current.ownerUserIds.includes(message.sender.userId);
-      },
-      prepare: async () => {
-        const taskKind = inferTaskKind(original);
-        const candidates = await Promise.all(this.store.listEmployees().map(async (employee) => {
-          const configuration = await this.configuration(employee).catch(() => null);
-          return { id: employee.id, name: employee.name, state: configuration ? employee.state : 'needs_setup' as const,
-            projectIds: this.store.employeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [] };
-        }));
-        const assignment = resolveAssignee({ goal: '', explicitEmployeeId: explicit?.id, projectId: projectId!, taskKind, employees: candidates });
-        if (!assignment.ok) throw new RdError(ErrorCodes.not_ready, '没有可接活的员工');
-        const body: shared.InsertSessionBody = { goal, employeeId: assignment.employeeId, projectId: projectId!, taskKind, requestId: `inbound:${envelope.dedupeKey}` };
-        const assigned = { employeeId: assignment.employeeId, via: assignment.via,
-          ...(assignment.reassignedFrom ? { reassignedFrom: assignment.reassignedFrom } : {}),
-          ...(assignment.reassignReason ? { reassignReason: assignment.reassignReason } : {}) };
-        return { body, assignment: assigned, prepared: await this.prepareSession(body) };
-      },
-      insert: (prepared, inboundId) => {
-        const employee = this.store.mustEmployee(prepared.body.employeeId);
-        const current = this.wpsSettings();
-        const projects = this.store.listProjects();
-        const currentProject = Object.prototype.hasOwnProperty.call(current.chatProjects, message.chatId) ? current.chatProjects[message.chatId] :
-          projects.length === 1 ? projects[0]!.id : undefined;
-        if (employee.state !== 'ready' || employee.active_revision_id !== prepared.prepared.employee.active_revision_id ||
-          currentProject !== prepared.body.projectId ||
-          !this.store.employeeProjects(employee.id).includes(prepared.body.projectId) ||
-          this.store.mustProject(prepared.body.projectId).version !== prepared.prepared.project.version ||
-          this.environment().version !== prepared.prepared.environment.version) throw new RdError(ErrorCodes.version_conflict, '来源配置已变化，请重试');
-        return this.insertPreparedSession(prepared.body, prepared.body, prepared.prepared, {
-          assignment: prepared.assignment, runnerPref: 'auto', sourceKind: 'im_wps', sourceRef: envelope.refs, inboundEventId: inboundId,
-        });
-      },
-      dispatch: (task) => this.dispatch(task.id, task.lease_epoch),
-    }, envelope, contextDigest, disposition);
+    return duties.ingestWps(this.deps, message);
   }
 
   async actWps(action: WpsAction) {
-    if (!this.wpsSettings().ownerUserIds.includes(action.sender.userId)) {
-      const key = `wps-action:${action.actionId}`;
-      if (!this.store.getIdem(key)) {
-        await this.idempotent(key, action, async () => {
-          this.store.audit('wps.action_ignored', '忽略未映射的 WPS 操作', {});
-          return { status: 200, body: { outcome: 'ignored' } };
-        });
-      }
-      return { outcome: 'ignored' };
-    }
-    const result = await this.idempotent<{ outcome: string; summary?: string }>(`wps-action:${action.actionId}`, action, async () => {
-      if (this.killSwitch() || !this.wpsSettings().enabled || !this.wpsSettings().ownerUserIds.includes(action.sender.userId)) {
-        return { status: 200, body: { outcome: 'ignored' } };
-      }
-      const task = this.store.mustTaskByRef(action.sessionId);
-      if (task.source_kind !== 'im_wps') throw new RdError(ErrorCodes.unauthorized_action, '来源不支持 WPS 操作');
-      const cardKey = action.kind === 'gate_decision' ? `${task.id}:gate.opened:${action.gateId}` :
-        this.store.automation.outboxForSession(task.id).filter((row) => row.kind === 'question.asked').at(-1)?.dedupe_key ?? '';
-      const knownMessage = action.messageId && this.store.automation.outboxForSession(task.id)
-        .some((row) => row.dedupe_key === cardKey && row.external_ref === action.messageId) ? action.messageId : undefined;
-      let outcome = 'applied';
-      if (action.kind === 'gate_decision') {
-        const gate = this.store.gates(task.id).find((item) => item.id === action.gateId);
-        if (!gate || gate.state !== 'pending' || gate.epoch !== task.lease_epoch || task.version !== action.expectedVersion ||
-          task.state !== 'waiting' || task.wait_reason !== 'gate') outcome = 'stale';
-        else {
-          const rules = (JSON.parse(gate.summary_json) as { ruleIds: string[] }).ruleIds;
-          const gateAction = GateAction.parse(JSON.parse(gate.action_json));
-          if (rules.includes('out_of_scope') || gateAction.kind === 'push' || gateAction.kind === 'delete_paths' || gateAction.kind === 'budget') outcome = 'web_required';
-        }
-      }
-      if (outcome === 'applied') {
-        try {
-          if (action.kind === 'gate_decision') await this.decideGate(task.id, action.gateId,
-            { expectedVersion: action.expectedVersion, decision: action.decision, note: action.note }, `wps-gate:${action.actionId}`, 'im_wps');
-          else await this.answer(task.id, { expectedVersion: action.expectedVersion, answers: action.answers }, `wps-answer:${action.actionId}`);
-        } catch (error) {
-          if (error instanceof RdError && ['version_conflict', 'conflict', 'illegal_transition', 'fenced'].includes(error.code)) outcome = 'stale';
-          else throw error;
-        }
-      }
-      const summary = outcome === 'stale' ? '状态已变化，请到 Web 查看' : outcome === 'web_required' ? '请到 Web 处理' : '已处理';
-      this.store.automation.enqueueWpsUpdate(task, action.actionId, knownMessage, cardKey, summary);
-      this.store.audit('wps.action', summary, { taskId: task.id });
-      return { status: 200, body: { outcome, summary } };
-    });
-    return result.body;
+    return duties.actWps(this.deps, action);
   }
 
   getWpsSource(ref: string) {
-    const task = this.store.mustTaskByRef(ref);
-    if (task.source_kind !== 'im_wps') throw new RdError(ErrorCodes.not_found, '没有 WPS 来源');
-    const source = JSON.parse(task.source_ref_json) as { chatId: string; messageId: string };
-    const inbound = task.inbound_event_id ? this.store.automation.inboundById(task.inbound_event_id) : undefined;
-    return { source: { ...source, sentAt: inbound?.occurred_at ?? task.created_at, goal: task.goal },
-      cards: this.store.automation.outboxForSession(task.id).map((row) => ({ kind: row.kind, state: row.state,
-        at: row.created_at, summary: (JSON.parse(row.payload_json) as { summary: string }).summary,
-        card: JSON.parse(row.payload_json) as unknown })) };
+    return duties.getWpsSource(this.deps, ref);
   }
 
   async createTrigger(body: CreateTriggerBody, key: string | undefined) {
-    return this.idempotent(key, { op: 'create_trigger', ...body }, async () => {
-      const previous = this.store.automation.triggerByRequest(body.requestId);
-      if (previous) {
-        if (previous.request_hash !== requestHash(body)) throw new RdError(ErrorCodes.idempotency_conflict, 'requestId 已用于不同规则');
-        return { status: 201, body: { trigger: this.triggerJson(previous), apiToken: undefined as string | undefined } };
-      }
-      const employee = this.store.mustEmployee(body.employeeId);
-      this.store.mustProject(body.projectId);
-      if (!this.store.employeeProjects(employee.id).includes(body.projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
-      const token = body.spec.kind === 'api' ? randomBytes(32).toString('base64url') : undefined;
-      const created = this.store.atomic(() => {
-        const trigger = this.store.automation.insertTrigger(body, body.requestId, requestHash(body), token ? sha256(token) : null);
-        this.store.automation.triggerEvent(trigger.id, 'trigger.created', { state: 'draft' });
-        this.store.audit('trigger.create', `创建自动规则 ${trigger.name}`, { employeeId: employee.id });
-        return trigger;
-      });
-      return { status: 201, body: { trigger: this.triggerJson(created), apiToken: token } };
-    }, ({ trigger }) => ({ trigger }));
+    return duties.createTrigger(this.deps, body, key);
   }
 
   async updateTrigger(id: string, body: UpdateTriggerBody, key: string | undefined) {
-    return this.idempotent(key, { op: 'update_trigger', id, ...body }, async () => {
-      const current = this.store.automation.mustTrigger(id);
-      if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '规则已变化，请刷新后重试');
-      if (current.state === 'disabled') throw new RdError(ErrorCodes.illegal_transition, '已停用的规则不能修改');
-      if (body.spec && body.spec.kind !== current.kind) throw new RdError(ErrorCodes.validation, '改变规则类型需要新建规则');
-      const patch: Record<string, string | number | null> = {};
-      if (body.name !== undefined) patch.name = body.name;
-      if (body.spec !== undefined) { patch.spec_json = JSON.stringify(body.spec); patch.next_run_at = null; }
-      if (body.goalTemplate !== undefined) patch.goal_template = body.goalTemplate;
-      if (body.runnerPref !== undefined) patch.runner_pref = body.runnerPref;
-      if (body.budget !== undefined) patch.budget_json = JSON.stringify(body.budget);
-      if (body.dailyLimit !== undefined) patch.daily_limit = body.dailyLimit;
-      if (body.maxConcurrency !== undefined) patch.max_concurrency = body.maxConcurrency;
-      if (body.consecutiveFailureLimit !== undefined) patch.consecutive_failure_limit = body.consecutiveFailureLimit;
-      // v3 值守字段：类型、处理方式（直接做 / 只提议）与是否算值守职责。
-      if (body.workKind !== undefined) patch.work_kind = body.workKind;
-      if (body.mode !== undefined) patch.mode = body.mode;
-      if (body.duty !== undefined) patch.duty = body.duty ? 1 : 0;
-      if (current.state === 'enabled' && current.task_kind === 'coding') { patch.state = 'paused'; patch.state_reason = 'needs_reconfirm'; }
-      const updated = this.store.atomic(() => {
-        const rule = this.store.automation.patchTrigger(id, current.version, patch);
-        this.store.automation.triggerEvent(id, 'trigger.config_updated', { version: rule.version, state: rule.state });
-        this.store.audit('trigger.update', '更新自动规则', { employeeId: rule.employee_id });
-        return rule;
-      });
-      return { status: 200, body: { trigger: this.triggerJson(updated, true) } };
-    });
+    return duties.updateTrigger(this.deps, id, body, key);
   }
 
   async setTriggerState(id: string, body: TriggerStateBody, key: string | undefined) {
-    return this.idempotent<{ trigger: ReturnType<ControlPlane['triggerJson']>; trial?: InboundResult }>(key, { op: 'trigger_state', id, ...body }, async () => {
-      const current = this.store.automation.mustTrigger(id);
-      if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '规则已变化，请刷新后重试');
-      if (body.event === 'start_trial') {
-        transitionTrigger(current.state, body.event);
-        const spec = JSON.parse(current.spec_json) as TriggerSpec;
-        const now = new Date();
-        const envelope = InboundEnvelope.parse({
-          source: spec.kind, dedupeKey: `trial:${id}:${current.version + 1}`, occurredAt: now.toISOString(),
-          actor: { kind: 'local_user', externalId: 'owner' },
-          text: spec.kind === 'schedule' ? '' : body.sample?.text ?? '', refs: body.sample?.refs ?? {}, triggerId: id,
-        });
-        const result = await this.ingestEnvelope(envelope, id, { trial: true, expectedVersion: current.version, now });
-        return { status: 200, body: { trigger: this.triggerJson(this.store.automation.mustTrigger(id), true), trial: result } };
-      }
-      const next = transitionTrigger(current.state, body.event);
-      const enabling = next === 'enabled';
-      // 首次启用需要人确认：只有“直接做且会改代码”的职责或发布职责（技术方案 3.7）。
-      // 只提议（mode='propose'）不写代码、不发布，因此不需要这次确认。
-      const needsApproval = requiresFirstEnableApproval({
-        workKind: current.work_kind ?? undefined, taskKind: current.task_kind, mode: current.mode,
-      } as TriggerDefinition);
-      if (enabling && needsApproval && current.work_kind !== 'release' &&
-        currentGatePolicy(this.store).rules.find((rule) => rule.id === 'first_coding_trigger')?.level !== 'confirm') {
-        throw new RdError(ErrorCodes.unauthorized_action, '自动改代码已被闸门策略禁止');
-      }
-      const needsAck = enabling && needsApproval && current.approved_version !== current.version;
-      if (needsAck && body.acknowledgeCodingAutonomy !== true) throw new RdError(ErrorCodes.unauthorized_action, '启用自动改代码规则需要确认自主执行');
-      const approved = current.approved_version === current.version || (needsAck && body.acknowledgeCodingAutonomy === true);
-      const interrupted: string[] = [];
-      const updated = this.store.atomic(() => {
-        const rule = this.store.automation.patchTrigger(id, current.version, {
-          state: next, state_reason: body.event === 'auto_pause' ? 'consecutive_failures' : null,
-          approved_version: approved ? current.version + 1 : current.approved_version,
-        });
-        this.store.automation.triggerEvent(id, 'trigger.state_changed', { state: next, event: body.event });
-        if (needsAck) {
-          // first_coding_trigger is rule-bound, so its approval is audited rather than stored in session gates.
-          this.store.audit('trigger.coding_enable_ack', '已确认自动改代码', { employeeId: current.employee_id });
-          this.store.automation.triggerEvent(id, 'trigger.coding_enable_ack', { version: rule.version });
-        }
-        this.store.audit('trigger.state', `规则状态 ${next}`, { employeeId: current.employee_id });
-        if (next === 'disabled') {
-          const affected = this.store.tasksIn(['queued', 'understanding', 'running', 'verifying', 'waiting', 'review', 'failed', 'stopped'])
-            .filter((task) => task.trigger_id === id);
-          for (const task of affected) {
-            this.store.bumpEpoch(task.id);
-            if (['understanding', 'running', 'verifying'].includes(task.state)) {
-              const stopped = transitionTask(task.state, task.wait_reason, 'pause', task.autonomy_policy);
-              this.store.stopAttempts(task.id, 'trigger_disabled');
-              this.store.releaseSlot(task.id);
-              const run = this.store.listRuns(task.id).find((item) => item.ended_at === null);
-              if (run) this.store.patchRun(run.id, { status: 'paused', end_reason: 'trigger_disabled' });
-              this.store.systemPatch(task.id, { state: stopped.state, wait_reason: stopped.waitReason, stopping: 0 });
-              interrupted.push(task.id);
-            }
-            this.store.event({ taskId: task.id, runId: null, type: 'trigger.disabled', payload: { summary: '来源规则已停用，自动授权已撤回' } });
-          }
-        }
-        return rule;
-      });
-      await Promise.all(interrupted.map((taskId) => this.interrupt(taskId)));
-      return { status: 200, body: { trigger: this.triggerJson(updated, true) } };
-    });
+    return duties.setTriggerState(this.deps, id, body, key);
   }
 
   verifyTriggerToken(triggerId: string, token: string, localToken: string): boolean {
-    const trigger = this.store.automation.getTrigger(triggerId);
-    if (!token || token === localToken || trigger?.kind !== 'api' || !trigger.api_token_hash) return false;
-    const actual = Buffer.from(sha256(token)); const expected = Buffer.from(trigger.api_token_hash);
-    return actual.length === expected.length && timingSafeEqual(actual, expected);
+    return duties.verifyTriggerToken(this.deps, triggerId, token, localToken);
   }
 
   async fireTrigger(triggerId: string, body: FireTriggerBody) {
-    const trigger = this.store.automation.mustTrigger(triggerId);
-    if (trigger.kind !== 'api') throw new RdError(ErrorCodes.validation, '该规则不是 API 规则');
-    const envelope = InboundEnvelope.parse({
-      source: 'api', dedupeKey: `api:${triggerId}:${body.externalId}`, occurredAt: new Date().toISOString(),
-      actor: { kind: 'api_client', externalId: triggerId }, text: body.text,
-      refs: { ...body.refs, ...(body.targetRef !== undefined ? { targetRef: body.targetRef } : {}) }, triggerId,
-    });
-    return this.ingestEnvelope(envelope, triggerId);
+    return duties.fireTrigger(this.deps, triggerId, body);
   }
 
   async ingestEnvelope(envelope: InboundEnvelope, triggerId: string, options: InboundOptions = {}) {
-    return ingest({
-      store: this.store,
-      killSwitch: () => this.killSwitch(),
-      prepare: async (trigger, event) => {
-        const goal = renderGoalTemplate(trigger.goal_template, { text: event.text, ...event.refs });
-        if (!goal.trim()) throw new RdError(ErrorCodes.validation, '自动规则生成的目标不能为空');
-        // 工作项类型只来自规则配置：事件正文是外部数据，不能改变类型或权限（AC-V3-16）。
-        const mergeRequestIid = event.refs.mergeRequestIid ? Number(event.refs.mergeRequestIid) : undefined;
-        const body: shared.InsertSessionBody = { goal, employeeId: trigger.employee_id, projectId: trigger.project_id,
-          // 只提议的职责把提案本身作为工作项（只读类型）；直接做则用规则配置的工作项类型。
-          taskKind: trigger.mode === 'propose' ? taskKindOf('proposal') : trigger.task_kind, requestId: `inbound:${event.dedupeKey}`,
-          ...(trigger.mode === 'propose' ? { workKind: 'proposal' as const } : trigger.work_kind ? { workKind: trigger.work_kind } : {}),
-          ...(mergeRequestIid && Number.isInteger(mergeRequestIid) && mergeRequestIid > 0 ? { mergeRequestIid } : {}) };
-        return { body, prepared: await this.prepareSession(body) };
-      },
-      insert: (trigger, event, prepared, inboundId, trial) => {
-        const task = this.insertPreparedSession(prepared.body, prepared.body, prepared.prepared, {
-          assignment: { employeeId: trigger.employee_id, via: 'explicit' }, runnerPref: trigger.runner_pref,
-          sourceKind: event.source, sourceRef: { ...event.refs, ...(trigger.mode === 'propose' ? { reasonFingerprint: proposalReasonFingerprint(event) } : {}) },
-          inboundEventId: inboundId, triggerId: trigger.id, trial,
-          budget: JSON.parse(trigger.budget_json) as SessionBudget,
-        });
-        // 只提议：平台按固定结构起草提案，工作项停在“等你决定”，不跑模型回合、不写代码、不发布。
-        if (trigger.mode === 'propose') this.recordProposal(task, trigger, event);
-        return task;
-      },
-      rework: (task, text) => this.reworkFromInbound(task, text),
-      dispatch: (task) => this.dispatch(task.id, task.lease_epoch),
-    }, envelope, triggerId, options);
+    return duties.ingestEnvelope(this.deps, envelope, triggerId, options);
   }
 
   // ---------------------------------------------------------------- 值守职责与提议（S2–S3）
 
   /** 值守页：职责总表（FR-7.5）。只读；连续失败与最近一次运行一起返回。 */
   listDuties(projectIds?: readonly string[]) {
-    const duties = this.store.automation.triggers().filter((trigger) => trigger.duty === 1 && (projectIds?.includes(trigger.project_id) ?? true));
-    return {
-      duties: duties.map((trigger) => {
-        const employee = this.store.getEmployee(trigger.employee_id);
-        const project = this.store.getProject(trigger.project_id);
-        const runs = this.store.automation.runs(trigger.id, projectIds === undefined ? undefined : trigger.project_id);
-        return {
-          id: trigger.id, name: trigger.name, kind: trigger.kind, spec: JSON.parse(trigger.spec_json) as TriggerSpec,
-          goalTemplate: trigger.goal_template,
-          workKind: trigger.work_kind, mode: trigger.mode, duty: trigger.duty === 1, state: trigger.state,
-          stateReason: trigger.state_reason,
-          employeeId: trigger.employee_id, employeeName: employee?.name ?? null,
-          projectId: trigger.project_id, projectName: project?.name ?? null,
-          dailyLimit: trigger.daily_limit, maxConcurrency: trigger.max_concurrency,
-          consecutiveFailureLimit: trigger.consecutive_failure_limit, consecutiveFailures: trigger.consecutive_failures,
-          todayCount: this.store.automation.dailyCreated(trigger.id, new Date()),
-          nextRunAt: trigger.next_run_at, lastRun: runs[0] ?? null, version: trigger.version,
-        };
-      }),
-    };
+    return duties.listDuties(this.deps, projectIds);
   }
 
-  /** 提案视图（FR-6.26 的固定结构由平台生成并校验）。 */
   private proposalView(task: TaskRow) {
-    const artifact = this.store.artifacts(task.id).find((item) => item.kind === 'proposal');
-    const report = artifact ? ProposalReport.safeParse(JSON.parse(artifact.data_json)) : null;
-    const refs = JSON.parse(task.source_ref_json) as { reasonFingerprint?: string; targetRef?: string; event?: string };
-    return {
-      id: task.id, publicNumber: task.public_number, title: task.title, state: task.state,
-      triggerId: task.trigger_id, employeeId: task.employee_id,
-      source: { kind: task.source_kind, targetRef: refs.targetRef ?? null, event: refs.event ?? null },
-      reasonFingerprint: report?.success ? report.data.reasonFingerprint : refs.reasonFingerprint ?? null,
-      report: report?.success ? report.data : null,
-      version: task.version, createdAt: task.created_at,
-    };
+    return duties.proposalView(this.deps, task);
   }
 
   /** 待处理提案：未处理期间同一事由不重复提案（FR-6.28）。 */
   listProposals() {
-    return { proposals: this.store.tasksIn(['understanding', 'waiting', 'review', 'running'])
-      .filter((task) => task.work_kind === 'proposal')
-      .sort((a, b) => b.created_at.localeCompare(a.created_at)).map((task) => this.proposalView(task)) };
-  }
-
-  /**
-   * 平台起草提案（FR-6.26 / FR-6.27）：固定结构，正文只作不可信引用；
-   * 工作项停在 `review` 等人决定，**不写代码、不发布**。重复提案由 `openProposal` 去重。
-   */
-  private recordProposal(task: TaskRow, trigger: TriggerRow, envelope: InboundEnvelope): void {
-    const project = this.store.getProject(trigger.project_id);
-    let matchedPaths: string[] = [];
-    if (project?.repo_path && existsSync(project.repo_path)) {
-      try {
-        const files = gitOk(project.repo_path, ['ls-files'], this.workspace.dataDir).split('\n').filter(Boolean);
-        const tokens = `${trigger.goal_template} ${envelope.text}`.toLowerCase().match(/[a-z0-9_.-]{3,40}/g) ?? [];
-        const needleSet = new Set(tokens);
-        matchedPaths = files.filter((file) => {
-          const lower = file.toLowerCase();
-          const base = lower.split('/').at(-1)?.replace(/\.[a-z0-9]+$/, '') ?? '';
-          return (base.length >= 3 && needleSet.has(base)) || [...needleSet].some((tok) => tok.includes('/') && lower.includes(tok));
-        }).slice(0, 6);
-      } catch { /* fallback to metadata-only impact */ }
-    }
-    const impactSuffix = matchedPaths.length ? `；关联代码文件：${matchedPaths.join('、')}` : '';
-    const report: ProposalReport = {
-      title: titleOf(trigger.name),
-      reason: `来源：${envelope.source}${envelope.refs.targetRef ? ` ${envelope.refs.targetRef}` : ''}。${envelope.text.trim().slice(0, 500) || '事件未提供正文'}`.slice(0, 2000),
-      impact: `项目：${project?.name ?? trigger.project_id}；规则：${trigger.name}${impactSuffix}`.slice(0, 2000),
-      action: renderGoalTemplate(trigger.goal_template, { text: envelope.text, ...envelope.refs }).slice(0, 2000) || '按事由评估后开工',
-      risk: '需要人决定是否开工；提案本身不改代码、不发布。',
-      done: '没有改代码，也没有发布。',
-      reasonFingerprint: proposalReasonFingerprint(envelope),
-    };
-    this.store.putArtifact({ taskId: task.id, deliveryVersion: task.delivery_version || 1, kind: 'proposal', path: '', sha256: '',
-      baseSha: task.base_sha ?? '', data: report });
-    // 第一条过程记录写明来源与原始链接（FR-7.3）。
-    this.store.event({ taskId: task.id, runId: null, type: 'session.source',
-      payload: { summary: `来源：${envelope.source}${envelope.refs.targetRef ? ` ${envelope.refs.targetRef}` : ''}`, source: envelope.source, targetRef: envelope.refs.targetRef ?? null } });
-    this.store.event({ taskId: task.id, runId: null, type: 'proposal.drafted', payload: { summary: '已起草提案，等你决定', reasonFingerprint: report.reasonFingerprint } });
-    this.store.systemPatch(task.id, { state: 'review', wait_reason: 'review', work_kind: 'proposal' });
-    const run = this.store.listRuns(task.id).find((item) => item.ended_at === null);
-    if (run) this.store.patchRun(run.id, { status: 'waiting', ended_at: null });
-    this.store.openHuman(task.id, 'review', { title: '提案待你决定' });
-    this.store.event({ taskId: task.id, runId: null, type: 'request.opened', payload: { type: 'review', summary: '提案待你决定' } });
-    this.store.audit('proposal.drafted', `起草提案 ${task.public_number}`, { taskId: task.id, employeeId: task.employee_id });
+    return duties.listProposals(this.deps);
   }
 
   /**
@@ -1673,51 +1314,17 @@ export class ControlPlane {
   async decideProposal(ref: string, body: ProposalDecisionBody, key: string | undefined): Promise<{
     status: number; body: { proposal: ReturnType<ControlPlane['proposalView']>; session: unknown };
   }> {
-    return this.idempotent<{ proposal: ReturnType<ControlPlane['proposalView']>; session: unknown }>(key, { op: 'proposal.decide', ref, ...body }, async () => {
-      const task = this.store.mustTaskByRef(ref);
-      this.assertVersion(task, body.expectedVersion);
-      if (task.work_kind !== 'proposal') throw new RdError(ErrorCodes.validation, '只有提案可以这样处理');
-      if (!['review', 'waiting'].includes(task.state)) throw new RdError(ErrorCodes.conflict, '提案已处理，请刷新后重试');
-      const artifact = this.store.artifacts(task.id).find((item) => item.kind === 'proposal');
-      const report = artifact ? ProposalReport.safeParse(JSON.parse(artifact.data_json)) : null;
-      if (body.decision === 'reject') {
-        const cancelled = transitionTask(task.state, task.wait_reason, 'cancel', task.autonomy_policy);
-        this.store.resolveHuman(task.id, 'review');
-        this.store.systemPatch(task.id, { state: cancelled.state, wait_reason: cancelled.waitReason });
-        this.store.event({ taskId: task.id, runId: null, type: 'proposal.rejected', payload: { summary: '提案不做，已关闭', note: body.note?.slice(0, 1000) ?? '' } });
-        this.store.audit('proposal.reject', `提案不做 ${task.public_number}`, { taskId: task.id, employeeId: task.employee_id });
-        return { status: 200, body: { proposal: this.proposalView(this.store.mustTask(task.id)), session: null } };
-      }
-      const goal = report?.success
-        ? `【由提案 ${task.public_number} 开工】${report.data.title}
-
-${report.data.action}`
-        : `【由提案 ${task.public_number} 开工】${task.goal}`;
-      // 同意开工：新建独立的开发工作项（独立授权与计划），来源标明由提案转入。
-      const derived = await this.createSession({ requestId: `proposal:${task.id}`, goal: goal.slice(0, 4000),
-        projectId: task.project_id, workKind: 'code', runnerPref: 'auto' }, `${key ?? 'proposal'}:session`);
-      this.store.systemPatch(derived.body.task.id, { derived_from: task.id, source_kind: 'derived',
-        source_ref_json: JSON.stringify({ derivedFrom: task.id, proposalId: task.id }) });
-      this.store.event({ taskId: derived.body.task.id, runId: null, type: 'session.derived',
-        payload: { summary: `由提案 ${task.public_number} 开工`, derivedFrom: task.id } });
-      this.store.resolveHuman(task.id, 'review');
-      this.store.event({ taskId: task.id, runId: null, type: 'proposal.accepted',
-        payload: { summary: `同意开工，已转为开发工作项 ${derived.body.task.publicNumber}`, derivedTo: derived.body.task.id } });
-      const done = transitionTask(this.store.mustTask(task.id).state, 'review', 'mark_done', task.autonomy_policy);
-      this.store.systemPatch(task.id, { state: done.state, wait_reason: done.waitReason });
-      this.store.audit('proposal.accept', `同意开工 ${task.public_number}`, { taskId: task.id, employeeId: task.employee_id });
-      return { status: 200, body: { proposal: this.proposalView(this.store.mustTask(task.id)), session: derived.body.task } };
-    });
+    return duties.decideProposal(this.deps, ref, body, key);
   }
 
   /** 统一入站入口（S2）：GitLab 事件由合成验签、去重后按规则映射；正文只作数据。 */
   async ingestGitlabInbound(payload: unknown, eventType: string, uuid: string) {
-    return ingestGitlab(this, payload, eventType, uuid);
+    return duties.ingestGitlabInbound(this.deps, payload, eventType, uuid);
   }
 
   /** GitHub Webhook 入站入口：HMAC-SHA256 验签后按同一去重/限流/类型锁规则投递。 */
   async ingestGithubInbound(payload: unknown, eventType: string, deliveryId: string) {
-    return ingestGithub(this, payload, eventType, deliveryId);
+    return duties.ingestGithubInbound(this.deps, payload, eventType, deliveryId);
   }
 
   /**
@@ -1725,28 +1332,7 @@ ${report.data.action}`
    * 成功一次即清零。只改规则状态，不重跑失败的工作项。
    */
   async patrolTriggerFailures(): Promise<void> {
-    for (const trigger of this.store.automation.triggers()) {
-      const failures = this.store.automation.consecutiveFailures(trigger.id);
-      if (trigger.state === 'enabled' && failures >= trigger.consecutive_failure_limit) {
-        this.store.atomic(() => {
-          const current = this.store.automation.mustTrigger(trigger.id);
-          if (current.state !== 'enabled') return;
-          const next = transitionTrigger(current.state, 'auto_pause');
-          this.store.automation.patchTrigger(trigger.id, current.version, { state: next, state_reason: 'consecutive_failures',
-            consecutive_failures: failures, next_run_at: null });
-          this.store.automation.triggerEvent(trigger.id, 'trigger.auto_paused', { failures, limit: current.consecutive_failure_limit });
-          this.store.audit('trigger.auto_pause', '连续失败已自动暂停', { employeeId: current.employee_id });
-        });
-        continue;
-      }
-      if (trigger.consecutive_failures !== failures) {
-        this.store.atomic(() => {
-          const current = this.store.automation.mustTrigger(trigger.id);
-          if (current.consecutive_failures === failures) return;
-          this.store.automation.patchTrigger(trigger.id, current.version, { consecutive_failures: failures });
-        });
-      }
-    }
+    return duties.patrolTriggerFailures(this.deps);
   }
 
   /**
@@ -1769,17 +1355,7 @@ ${report.data.action}`
 
   /** 跳过的定时只记一次运行记录，不补跑（FR-7.8）：调度器在没有可创建工作项时调用。 */
   recordMissedSlot(trigger: TriggerRow, slotKey: string, at: Date): void {
-    this.store.atomic(() => {
-      const inbound = this.store.automation.inboundByKey(slotKey);
-      if (inbound) return;
-      const envelope = InboundEnvelope.parse({ source: 'schedule', dedupeKey: slotKey, occurredAt: at.toISOString(),
-        actor: { kind: 'system', externalId: 'scheduler' }, text: '', refs: { scheduledAt: at.toISOString() }, triggerId: trigger.id });
-      const row = this.store.automation.insertInbound(envelope, trigger.id, new Date().toISOString());
-      this.store.automation.setInboundOutcome(row.id, 'skipped_missed', null, 'skipped_missed');
-      this.store.automation.insertRun({ triggerId: trigger.id, inboundId: row.id, outcome: 'skipped_missed', at: new Date().toISOString() });
-      this.store.automation.triggerEvent(trigger.id, 'trigger.limit', { outcome: 'skipped_missed' });
-      this.store.audit('trigger.limit', skipReasonText('skipped_missed'), { employeeId: trigger.employee_id });
-    });
+    return duties.recordMissedSlot(this.deps, trigger, slotKey, at);
   }
 
   async timeoutQuestions(now: Date, timeoutMs: number): Promise<void> {
@@ -2057,7 +1633,7 @@ ${report.data.action}`
       const task = this.store.insertTask({
         id: sandbox?.taskId ?? this.storeId(),
         public_number: publicNumber,
-        title: titleOf(body.goal),
+        title: shared.titleOf(body.goal),
         goal: body.goal,
         employee_id: employee.id,
         project_id: project.id,

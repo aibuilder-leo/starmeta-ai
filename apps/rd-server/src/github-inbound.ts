@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { InboundEnvelope, type TriggerSpec } from '@starmeta-ai/contracts/rd';
-import type { ControlPlane } from './control-plane';
+import type { InboundDispatcher } from './inbound';
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
@@ -15,7 +15,7 @@ export function verifyGithubSignature(rawBody: string, signatureHeader: string, 
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-export async function ingestGithub(cp: ControlPlane, payload: unknown, eventName: string, deliveryId: string) {
+export async function ingestGithub(cp: InboundDispatcher, payload: unknown, eventName: string, deliveryId: string) {
   const body = object(payload);
   const repoFullName = string(object(body.repository).full_name);
   if (!repoFullName || !deliveryId) return { outcome: 'ignored', results: [] };

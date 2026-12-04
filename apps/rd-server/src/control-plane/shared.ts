@@ -21,6 +21,11 @@ export function projectKnowledge(settingsJson: string): KnowledgeBinding | null 
   }
 }
 
+export function titleOf(goal: string): string {
+  const line = goal.split('\n')[0]?.trim() || '未命名任务';
+  return line.length > 40 ? `${line.slice(0, 40)}…` : line;
+}
+
 export function budgetOf(task: TaskRow): Budget & { maxModelCostMilli?: number } {
   return JSON.parse(task.budget_json) as Budget & { maxModelCostMilli?: number };
 }
