@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { inferWorkKind } from '@starmeta-ai/contracts/rd/browser';
+import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, type ReviewTarget } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
 import { MetricsPanel } from '../MetricsPanel';
 import { changeRequestTerm, copy, v3Link } from '../copy';
@@ -156,20 +156,22 @@ function EmployeeCard({ employee, sessions, inbox, recent, terminals }: {
   );
 }
 
-interface ReviewTarget { iid: number; repo?: string }
+interface ReviewReference { iid: number; link?: { origin: string; target: ReviewTarget } }
 
 /** Collect every review target in the goal; the caller must reject ambiguous or unverifiable targets. */
-function reviewReferences(goal: string): { targets: ReviewTarget[]; instruction: string } {
+function reviewReferences(goal: string): { targets: ReviewReference[]; instruction: string } {
   const urls = /https?:\/\/[^\s<>()，。；！？]+/giu;
-  const targets: ReviewTarget[] = [];
+  const targets: ReviewReference[] = [];
   let instruction = goal;
   for (const [raw] of goal.matchAll(urls)) {
     const link = raw.replace(/[.,;:!?'"\])}]+$/u, '');
     if (!URL.canParse(link)) continue;
     const url = new URL(link);
-    const match = /^(\/.+?)\/(?:pull|(?:-\/)?merge_requests)\/([1-9]\d*)(?:\/|$)/u.exec(url.pathname);
-    if (!match || !Number.isSafeInteger(Number(match[2]))) continue;
-    targets.push({ iid: Number(match[2]), repo: url.origin + match[1] });
+    const match = /^\/(.+?)\/(pull|(?:-\/)?merge_requests)\/([1-9]\d*)(?:\/|$)/u.exec(url.pathname);
+    if (!match || !Number.isSafeInteger(Number(match[3]))) continue;
+    const iid = Number(match[3]);
+    const provider = match[2] === 'pull' ? 'github' : 'gitlab';
+    targets.push({ iid, link: { origin: url.origin, target: { provider, repository: match[1]!, iid } } });
     instruction = instruction.replace(raw, '');
   }
   for (const match of goal.replace(urls, '').matchAll(/(?:\bPR\s*#?\s*|\bMR\s*!?\s*|合并请求\s*[#!]?\s*|!)([1-9]\d*)\b/giu)) {
@@ -178,23 +180,6 @@ function reviewReferences(goal: string): { targets: ReviewTarget[]; instruction:
     instruction = instruction.replace(match[0], '');
   }
   return { targets, instruction: instruction.trim() };
-}
-
-/** Repository path of the selected project, from its public URL or its registered remote reference. */
-function projectRepository(project: Project | undefined): { origin?: string; path: string } | undefined {
-  const display = project?.displayHttpUrl;
-  if (display && /^https?:\/\//iu.test(display) && URL.canParse(display)) {
-    const url = new URL(display);
-    return { origin: url.origin, path: url.pathname.replace(/\/$/u, '').replace(/\.git$/u, '') };
-  }
-  const ref = project?.remoteProjectRef?.trim().replace(/^\/+|\/+$/gu, '').replace(/\.git$/u, '');
-  return ref && ref.includes('/') ? { path: '/' + ref } : undefined;
-}
-
-function sameRepository(link: string, repo: { origin?: string; path: string }, caseInsensitive: boolean): boolean {
-  const url = new URL(link);
-  const fold = (value: string) => caseInsensitive ? value.toLowerCase() : value;
-  return (!repo.origin || fold(url.origin) === fold(repo.origin)) && fold(url.pathname) === fold(repo.path);
 }
 
 /** 派活输入框：自动指派 / 选人 / 项目 / ⌘+Enter 发送。 */
@@ -220,14 +205,15 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
   const instruction = reference?.instruction ?? goal.trim();
   const workKind = requireProject ? 'code' : reference && !instruction ? 'review' : inferWorkKind(instruction);
   const term = changeRequestTerm(project?.codeHostKind);
-  const links = parsed?.targets.flatMap((target) => target.repo ? [target.repo] : []) ?? [];
-  const repository = projectRepository(project);
-  const caseInsensitive = project?.codeHostKind === 'github';
+  const links = parsed?.targets.flatMap(reference => reference.link ? [reference.link] : []) ?? [];
+  const provider = project?.codeHostKind;
+  const repository = project && (provider === 'github' || provider === 'gitlab') ? registeredReviewRepository(project, provider) : undefined;
   const reviewProblem = workKind !== 'review' ? undefined
     : !reference ? `请填写 ${term} 链接或编号。`
       : iids.length > 1 ? `识别到多个评审目标（${iids.join('、')}），请只保留一个。`
         : links.length && !repository ? `无法核对链接所属仓库，请改用编号写法，例如 ${term} ${reference.iid}。`
-          : links.some((link) => !sameRepository(link, repository!, caseInsensitive)) ? `请使用所选项目的 ${term} 链接。`
+          : repository && links.some(link => link.target.provider !== provider || (repository.origin && link.origin !== repository.origin) ||
+            !matchesReviewRepository(link.target, repository.repository)) ? `请使用所选项目的 ${term} 链接。`
             : undefined;
   const ready = employees.filter((employee) => employee.state === 'ready' && (!requireProject || employee.projectIds.includes(projectId)));
   const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
@@ -245,6 +231,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
         ...(selected.length >= 1 ? { employeeId: selected[0] } : {}),
         ...(selected.length > 1 ? { memberEmployeeIds: selected.slice(1) } : {}),
         ...(mergeRequestIid ? { mergeRequestIid } : {}),
+        ...(workKind === 'review' && links[0] ? { reviewTarget: links[0].target } : {}),
       });
       setGoal('');
       setSelected([]);

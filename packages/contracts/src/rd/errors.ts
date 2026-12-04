@@ -2,6 +2,8 @@
 
 export const ErrorCodes = {
   validation: 'validation',
+  review_target_repository_mismatch: 'review_target_repository_mismatch',
+  review_target_unverifiable: 'review_target_unverifiable',
   auth_required: 'auth_required',
   forbidden: 'forbidden',
   not_found: 'not_found',

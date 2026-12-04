@@ -3,6 +3,7 @@ import { rd, post } from '../studio/api';
 import { openOverviewStream, openSessionStream } from '../v2/stream';
 import type { Connections } from '../studio/types';
 import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
+import type { CreateSessionBody } from '@starmeta-ai/contracts/rd/browser';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
   SessionCard, SystemLoginView, TeamView, TriggerView, V3Employee, V3Session,
@@ -20,7 +21,7 @@ export const api = {
   },
   metrics: (employeeId?: string) => rd<MetricsView & { falsePass?: { workItemCount: number; deliveryVersionCount: number; deliveries: Array<{ taskId: string; deliveryVersion: number }>; truncated: boolean } }>(`/api/metrics${employeeId ? `?${new URLSearchParams({ employeeId })}` : ''}`),
   session: (id: string) => rd<V3Session>(`/api/sessions/${encodeURIComponent(id)}`),
-  createSession: (body: { goal: string; projectId?: string; employeeId?: string; workKind?: string; target?: unknown; mergeRequestIid?: number; memberEmployeeIds?: string[] }) =>
+  createSession: (body: Pick<CreateSessionBody, 'goal' | 'projectId' | 'employeeId' | 'workKind' | 'target' | 'mergeRequestIid' | 'reviewTarget' | 'memberEmployeeIds'>) =>
     post<{ task: { id: string; publicNumber: string } }>('/api/sessions', body, true),
   message: (id: string, body: { expectedVersion: number; text: string }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/messages`, body),
   stop: (id: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, body),

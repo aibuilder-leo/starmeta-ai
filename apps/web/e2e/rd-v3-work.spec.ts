@@ -378,7 +378,10 @@ for (const [kind, term, goal, displayId] of [
     await expect(ask.getByRole('status')).toHaveText(`已识别 ${term} 编号 42`);
     const posted = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/sessions'));
     await ask.getByRole('button', { name: '发送' }).click();
-    expect((await posted).postDataJSON()).toMatchObject({ projectId: 'prj_demo', workKind: 'review', mergeRequestIid: 42 });
+    const payload = (await posted).postDataJSON();
+    expect(payload).toMatchObject({ projectId: 'prj_demo', workKind: 'review', mergeRequestIid: 42 });
+    if (kind === 'fake') expect(payload).not.toHaveProperty('reviewTarget');
+    else expect(payload.reviewTarget).toEqual({ provider: kind, repository: 'prj/demo', iid: 42 });
 
     await expect(page.getByTestId('timeline')).toContainText(`评审意见已发到 ${term}`);
     await page.getByTestId('work-tab-result').click();
@@ -431,7 +434,36 @@ test.describe('派活框的评审目标核对', () => {
     await expect(ask.getByRole('status')).toHaveText('已识别 PR 编号 42');
     const posted = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/sessions'));
     await send.click();
-    expect((await posted).postDataJSON()).toMatchObject({ workKind: 'review', mergeRequestIid: 42 });
+    expect((await posted).postDataJSON()).toMatchObject({ workKind: 'review', mergeRequestIid: 42,
+      reviewTarget: { provider: 'github', repository: 'acme/service', iid: 42 } });
+  });
+
+  test('按链接平台和 GitLab 子组完整路径核对，键盘可提交匹配的目标', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('starmate-theme', 'system'));
+    await installRoutes(page, { codeHostKind: 'gitlab', projectOverrides: {
+      displayHttpUrl: 'https://code.example.test/Group/Sub/Service.git', remoteProjectRef: '42' } });
+    await sessionsRoute(page);
+    await page.goto('/#/v3/desk');
+    const ask = page.getByTestId('ask-box');
+    const input = ask.getByRole('textbox');
+    const send = ask.getByRole('button', { name: '发送' });
+    for (const path of ['Group/Sub/Service/pull/7', 'group/Sub/Service/-/merge_requests/7']) {
+      await input.fill('评审 https://code.example.test/' + path);
+      await expect(send).toBeDisabled();
+    }
+    await input.fill('评审 MR !7，https://code.example.test/Group/Sub/Service/-/merge_requests/7');
+    await expect(send).toBeEnabled();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      }
+    }
+    const posted = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/sessions'));
+    await input.press('Control+Enter');
+    expect((await posted).postDataJSON().reviewTarget).toEqual({ provider: 'gitlab', repository: 'Group/Sub/Service', iid: 7 });
   });
 
   test('无法核对链接所属仓库时要求改用编号', async ({ page }) => {

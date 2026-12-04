@@ -106,6 +106,7 @@ import {
   type SessionAttention,
   type SessionPhase,
   type CreateSessionBody,
+  type ReviewTarget,
   type CreateEmployeeV2Body,
   type CreateEmployeeV3Body,
   type UpdateEmployeeSkillsBody,
@@ -145,6 +146,7 @@ import {
 import type { Publisher, PublishRequest, PublishResult } from './publisher';
 import type { AgentRuntime, AttemptContext, PlanDraft, Question, ReviewRuntime } from './runtime';
 import type { CodeHost } from './codehost';
+import { bindReviewRepository, codeHostProjectRef, reviewSessionRequest, type ReviewProjectSnapshot } from './review-target';
 import { FakeRuntime, GatePendingError, RuntimeFailure } from './runtime';
 import { CONFIRM_ASSUMPTIONS_QUESTION, answerSummary, platformQuestion, untrustedQuestion, validateQuestionAnswers, type StoredQuestion } from './platform-questions';
 import type {
@@ -304,6 +306,7 @@ interface InsertSessionBody {
   sourceTaskId?: string; sourceDeliveryVersion?: number;
   /** v3 契约字段：任一出现即按 v3 工作项创建（沙箱后端）；v2-lite 不传。 */
   workKind?: WorkKind; target?: unknown; memberEmployeeIds?: string[]; mergeRequestIid?: number;
+  reviewTarget?: ReviewTarget;
 }
 interface SessionInsertOptions {
   assignment: { employeeId: string; via: string; reassignedFrom?: string; reassignReason?: string };
@@ -328,7 +331,7 @@ interface AcquiredSandbox {
   provider: SandboxProvider;
 }
 interface PreparedSession {
-  employee: EmployeeRow; project: ProjectRow; environment: EnvironmentDefinition;
+  employee: EmployeeRow; project: ReviewProjectSnapshot; environment: EnvironmentDefinition;
   configuration: CompiledEmployeeConfiguration; baseSha: string; knowledge: KnowledgeSnapshot;
 }
 
@@ -578,8 +581,8 @@ export class ControlPlane {
     await this.runtime.stop?.(taskId);
   }
 
-  private projectSnapshot(task: TaskRow): ProjectRow {
-    return task.project_snapshot_json ? JSON.parse(task.project_snapshot_json) as ProjectRow : this.store.mustProject(task.project_id);
+  private projectSnapshot(task: TaskRow): ReviewProjectSnapshot {
+    return task.project_snapshot_json ? JSON.parse(task.project_snapshot_json) as ReviewProjectSnapshot : this.store.mustProject(task.project_id);
   }
 
   private async configuration(employee: EmployeeRow): Promise<CompiledEmployeeConfiguration | null> {
@@ -1204,7 +1207,7 @@ export class ControlPlane {
       conventionsRef: project.conventions_ref,
       conventionsText: typeof settings.conventionsText === 'string' ? settings.conventionsText : '',
       codeHostKind: settings.codeHostKind ?? null,
-      remoteProjectRef: settings.remoteProjectRef ?? project.gitlab_id ?? null,
+      remoteProjectRef: settings.remoteProjectRef === undefined ? project.gitlab_id : settings.remoteProjectRef,
       egress: this.sandboxEgress(project),
       cloudAllowed: settings.cloudAllowed === true,
       cloudFirstApproved: settings.cloudFirstApproved === true,
@@ -1792,7 +1795,7 @@ export class ControlPlane {
       const projectId = body.projectId ?? (projects.length === 1 ? projects[0]!.id : undefined);
       if (!projectId) throw new RdError(ErrorCodes.validation, '请选择项目');
       this.store.mustProject(projectId);
-      const { assignedBody, assignment } = await this.assignSession(body, projectId);
+      const { assignedBody, assignment } = await this.assignSession(reviewSessionRequest(body), projectId);
       const result = await this.insertSession(assignedBody, body, { assignment, runnerPref: body.runnerPref });
       return { ...result, body: { ...result.body, assignment: this.sessionAssignment(result.body.task.id) ?? assignment } };
     });
@@ -1822,7 +1825,7 @@ export class ControlPlane {
 
   async prepareP1Start(body: WorkRequest, caller: CallerContext) {
     if ((body.workKind && body.workKind !== 'code') || body.taskKind === 'review' || body.memberEmployeeIds?.length ||
-      (body.target && body.target.type !== 'none') || body.mergeRequestIid || body.runnerPref === 'cloud') {
+      (body.target && body.target.type !== 'none') || body.mergeRequestIid || body.reviewTarget || body.runnerPref === 'cloud') {
       throw new RdError(ErrorCodes.validation, '此工作台支持向单名员工派发开发任务');
     }
     const { assignedBody, assignment } = await this.assignSession({ ...body, workKind: 'code', taskKind: 'coding' }, body.projectId, true);
@@ -2515,8 +2518,9 @@ ${report.data.action}`
       if (this.killSwitch()) throw new RdError(ErrorCodes.unauthorized_action, '紧急停用中，不能派新任务');
       const employee = this.store.mustEmployee(body.employeeId);
       if (employee.state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工尚未就绪，不能派代码任务', { state: employee.state });
-      const project = this.store.mustProject(body.projectId);
-      if (!this.store.employeeProjects(employee.id).includes(project.id)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
+      const registeredProject = this.store.mustProject(body.projectId);
+      if (!this.store.employeeProjects(employee.id).includes(registeredProject.id)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
+      const project = bindReviewRepository(registeredProject, body.reviewTarget, this.codeHost?.mode);
       const environment = this.environment();
       // v3 分析类工作项需要观察系统的能力；评审只读，编码需要写入与测试能力；发布需要触发流水线。
       const workKind = body.workKind ?? (body.taskKind === 'review' ? 'review' : 'code');
@@ -2571,12 +2575,12 @@ ${report.data.action}`
    * 创建评审工作项时冻结 MR 头提交（技术方案 7.2 第 1 条）：只读回读确认 MR 仍打开，
    * 且头提交与调用方给出的一致；头提交已变化即失败，避免评审错提交。
    */
-  private async freezeReviewHead(project: ProjectRow, target: { iid: number; headSha?: string }): Promise<string> {
+  private async freezeReviewHead(project: ReviewProjectSnapshot, target: { iid: number; headSha?: string }): Promise<string> {
     const codeHost = this.codeHost;
     if (!codeHost) throw new RdError(ErrorCodes.not_ready, '代码托管提供方不可用，未创建工作项', { reason: 'code_host_not_configured' });
     let mergeRequest: { state: string; headSha: string };
     try {
-      mergeRequest = await codeHost.mergeRequest(this.codeHostProjectRef(project), target.iid);
+      mergeRequest = await codeHost.mergeRequest(codeHostProjectRef(project), target.iid);
     } catch (error) {
       if (error instanceof RdError) throw error;
       throw new RdError(ErrorCodes.conflict, '读取 MR 失败，未创建工作项');
@@ -2586,11 +2590,6 @@ ${report.data.action}`
       throw new RdError(ErrorCodes.conflict, 'MR 头提交已变化，请刷新后重新创建评审', { expected: target.headSha, actual: mergeRequest.headSha });
     }
     return mergeRequest.headSha;
-  }
-
-  /** 代码托管项目标识：配置了 GitLab 项目 id 时用它，否则退回本地项目 id。 */
-  private codeHostProjectRef(project: ProjectRow): string {
-    return project.gitlab_id || project.id;
   }
 
   /** 评审评论以该员工的账号发出（账号标识即员工 id；令牌只从服务端环境变量读取）。 */
@@ -2612,7 +2611,7 @@ ${report.data.action}`
     if (!codeHost) throw new RdError(ErrorCodes.not_ready, '代码托管提供方不可用，不能读取评审 MR', { reason: 'code_host_not_configured' });
     const target = this.parseReviewTarget(task.target_json ? JSON.parse(task.target_json) : null);
     const project = this.projectSnapshot(task);
-    const projectRef = this.codeHostProjectRef(project);
+    const projectRef = codeHostProjectRef(project);
     const [mergeRequest, diff] = await Promise.all([
       codeHost.mergeRequest(projectRef, target.iid),
       codeHost.mergeRequestDiff(projectRef, target.iid),
@@ -5912,7 +5911,7 @@ ${report.data.action}`
     const codeHost = this.codeHost;
     if (!codeHost) throw new RdError(ErrorCodes.not_ready, '代码托管提供方不可用，不能发布评审意见', { reason: 'code_host_not_configured' });
     const project = this.projectSnapshot(task);
-    const projectRef = this.codeHostProjectRef(project);
+    const projectRef = codeHostProjectRef(project);
     const notes = reviewNotes({ publicNumber: task.public_number, deliveryVersion, report });
     const existing = new Set(this.store.v3.mrComments(task.id, deliveryVersion).map((row) => row.finding_key));
     const missing = notes.filter((note) => !existing.has(note.key));
@@ -6238,7 +6237,7 @@ ${report.data.action}`
     const report = JSON.parse(reportArtifact.data_json) as ReviewReport;
     const notes = reviewNotes({ publicNumber: fresh.public_number, deliveryVersion, report });
     const project = this.projectSnapshot(fresh);
-    const projectRef = this.codeHostProjectRef(project);
+    const projectRef = codeHostProjectRef(project);
     const account = this.reviewAccount(fresh);
     const opKey = this.reviewCommentsOpKey(fresh.id, deliveryVersion);
     const op = this.store.getOp(opKey);
