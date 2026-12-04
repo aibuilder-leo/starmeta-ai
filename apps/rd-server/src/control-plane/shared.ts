@@ -146,6 +146,11 @@ export function environment(deps: ControlPlaneDeps): EnvironmentDefinition {
     executor: 'local', profileVersion: '1.0.0', modelRouteRef: 'default', capabilities: [...AgentCapability.options], dependencyPolicy: 'approved_commands', protectedPaths: ['.git/**'] });
 }
 
+/** 评审评论以该员工的账号发出（账号标识即员工 id；令牌只从服务端环境变量读取）。 */
+export function reviewAccount(task: TaskRow): string {
+  return task.employee_id;
+}
+
 export function reviewCommentsOpKey(taskId: string, deliveryVersion: number): string {
   return `review_comments:${taskId}:v${deliveryVersion}`;
 }
@@ -153,6 +158,12 @@ export function reviewCommentsOpKey(taskId: string, deliveryVersion: number): st
 export function sandboxEgress(project: ProjectRow): string[] {
   const settings = JSON.parse(project.settings_json) as { egress?: unknown };
   return Array.isArray(settings.egress) ? settings.egress.filter((value): value is string => typeof value === 'string') : [];
+}
+
+export function assertVersion(task: TaskRow, expected: number): void {
+  if (task.version !== expected) {
+    throw new RdError(ErrorCodes.version_conflict, '任务已被更新，请刷新后重试', { currentVersion: task.version });
+  }
 }
 
 export function killSwitch(deps: ControlPlaneDeps): boolean {

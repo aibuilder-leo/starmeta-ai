@@ -20,6 +20,8 @@ import { gateRuleLabels } from '../gates';
 import * as shared from './shared';
 import type { ControlPlaneDeps } from './deps';
 
+export const shortShaOf = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : null);
+
 /**
  * X8/Y1-8: fixed failure-attention copy per platform failure code (never the raw failure message).
  * Covers the runtime failure codes, the review-report verification codes and the platform failure

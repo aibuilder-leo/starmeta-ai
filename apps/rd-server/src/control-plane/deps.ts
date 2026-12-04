@@ -2,13 +2,15 @@ import type { CompiledEmployeeConfiguration } from '../agent-config';
 import type { SkillCatalog } from '../skill-catalog';
 import type { Publisher } from '../publisher';
 import type { AgentRuntime } from '../runtime';
-import type { Store } from '../store';
+import type { Store, TaskRow } from '../store';
 import type { Workspace } from '../workspace';
+import type { gateForAttempt } from '../gates';
 import type { LocalRunner } from '../runners/local';
 import type { RemoteRunner } from '../runners/remote';
 import type { SandboxProvider } from '../providers/sandbox';
 import type { BrowserProvider } from '../providers/browser';
 import type { ObservationService } from '../observations';
+import type { ReleaseService } from '../release';
 import type { KnowledgeSearchClient } from '../knowledge/agentkit';
 import type { RemoteMemorySyncClient } from '../knowledge/memory-provider';
 
@@ -32,6 +34,7 @@ interface ControlPlaneState {
 interface LifecycleActions {
   stop(ref: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }, key: string | undefined): Promise<unknown>;
   interrupt(taskId: string, runId?: string): Promise<void>;
+  gate(task: TaskRow, runId: string, allowVerifying?: boolean): ReturnType<typeof gateForAttempt>;
 }
 
 export interface ControlPlaneDeps {
@@ -51,6 +54,7 @@ export interface ControlPlaneDeps {
   readonly state: ControlPlaneState;
   readonly sandboxReleases: Map<string, Promise<void>>;
   readonly sandboxReleaseRetries: Map<string, { attempts: number; nextAt: number }>;
+  readonly releases: ReleaseService;
   readonly observations: ObservationService;
   readonly recentChangeRefs: Map<string, Set<string>>;
   readonly browserProvider: BrowserProvider;

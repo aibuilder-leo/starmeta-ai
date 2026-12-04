@@ -94,9 +94,7 @@ import { buildRepoMap } from './repo-map';
 import type { SandboxRow, TeamMemberInput, TeamTaskRow } from './v3-store';
 import type { TeamToolkit } from './runtime-proxy';
 import { FakePipeline, type PipelineProvider } from './pipeline';
-import {
-  ReleaseService, deployTargetOf, releaseView, type ReleaseToolkit, type ReleaseView,
-} from './release';
+import { ReleaseService, deployTargetOf, type ReleaseToolkit, type ReleaseView } from './release';
 import { exportBundle, importCandidate } from './runners/bundle';
 import { isP1BoundRun, p1RunAuthority } from './p1/run-authority';
 import { p1ActionReadyToResume } from './p1/task-action-binding';
@@ -108,6 +106,7 @@ import * as overview from './control-plane/overview';
 import * as projects from './control-plane/projects';
 import * as systems from './control-plane/systems';
 import * as memory from './control-plane/memory';
+import * as release from './control-plane/release';
 import * as shared from './control-plane/shared';
 import * as authority from './control-plane/authority';
 import type { ServerConfigView, ControlPlaneDeps } from './control-plane/deps';
@@ -126,8 +125,6 @@ function titleOf(goal: string): string {
 const PUBLISH_RECONCILE_BACKOFF_MS = [15_000, 60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
 const PUBLISH_RECONCILE_MAX_ATTEMPTS = PUBLISH_RECONCILE_BACKOFF_MS.length;
 type PublishReconcileOutcome = 'published' | 'retried' | 'conflict' | 'still_unknown';
-
-const shortShaOf = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : null);
 
 class IntegrationConflict extends Error {
   constructor(readonly paths: string[]) { super('integration_conflict'); }
@@ -445,11 +442,13 @@ export class ControlPlane {
       configurations: this.configurations, sandboxProvider, workspace,
       controllers: this.controllers, memorySync, skillCatalog: this.skillCatalog, knowledge,
       state: this.state, sandboxReleases: this.sandboxReleases,
-      sandboxReleaseRetries: this.sandboxReleaseRetries, observations: this.observations,
-      recentChangeRefs: this.recentChangeRefs, browserProvider: this.browserProvider,
+      sandboxReleaseRetries: this.sandboxReleaseRetries, releases: this.releases,
+      observations: this.observations, recentChangeRefs: this.recentChangeRefs,
+      browserProvider: this.browserProvider,
       lifecycle: {
         stop: (ref, body, key) => this.stop(ref, body, key),
         interrupt: (taskId, runId) => this.interrupt(taskId, runId),
+        gate: (task, runId, allowVerifying) => this.gate(task, runId, allowVerifying),
       },
     };
   }
@@ -1903,9 +1902,8 @@ ${report.data.action}`
     return mergeRequest.headSha;
   }
 
-  /** 评审评论以该员工的账号发出（账号标识即员工 id；令牌只从服务端环境变量读取）。 */
   private reviewAccount(task: TaskRow): string {
-    return task.employee_id;
+    return shared.reviewAccount(task);
   }
 
   private reviewCommentsOpKey(taskId: string, deliveryVersion: number): string {
@@ -2472,63 +2470,27 @@ ${report.data.action}`
 
   // ---------------------------------------------------------------- 非生产发布（S4）
 
-  /** 发布工具注入模型回合；只有发布类工作项才有句柄。 */
   private attachReleaseToolkit(context: AttemptContext, task: TaskRow): void {
-    const toolkit = this.releaseToolkitFor(task);
-    if (toolkit) (context as AttemptContext & { release?: ReleaseToolkit }).release = toolkit;
+    return release.attachReleaseToolkit(this.deps, context, task);
   }
 
   releaseToolkitFor(task: TaskRow): ReleaseToolkit | undefined {
-    if (task.work_kind !== 'release') return undefined;
-    return {
-      request: async (input) => {
-        const result = await this.requestRelease(task.id, { targetId: input.targetId, sha: input.sha });
-        return {
-          releaseId: result.body.release.id, state: result.body.release.state,
-          pipelineId: result.body.release.pipelineId, gatePending: result.status === 202, outcomeUnknown: result.body.release.state === 'unknown',
-        };
-      },
-      status: async (input) => {
-        const view = this.getRelease(input.releaseId).release;
-        return { releaseId: view.id, state: view.state, pipelineId: view.pipelineId, observation: view.observed };
-      },
-      targets: () => this.releases.targets(task.project_id).filter((target) => target.class === 'nonprod')
-        .map((target) => ({ id: target.id, name: target.name, ref: target.trigger.ref })),
-    };
+    return release.releaseToolkitFor(this.deps, task);
   }
 
   /** 项目发布环境清单（只读）；Web 发布目标核对卡片据此渲染，生产目标不可发布。 */
   listDeployTargets(projectId: string) {
-    this.store.mustProject(projectId);
-    return {
-      targets: this.releases.targets(projectId).map((target) => ({
-        id: target.id, name: target.name, class: target.class, ref: target.trigger.ref,
-        watchSystemIds: target.watch.systemIds, watchMinutes: target.watch.minutes, autoApprove: target.autoApprove,
-      })),
-    };
+    return release.listDeployTargets(this.deps, projectId);
   }
 
   /** 整体替换发布环境清单（S4）；`expectedVersion` 是项目版本，避免覆盖别人的清单。 */
   async replaceDeployTargets(projectId: string, body: { expectedVersion: number; targets: DeployTarget[] }, key: string | undefined) {
-    return this.idempotent(key, { op: 'replace_deploy_targets', projectId, ...body }, async () => {
-      const project = this.store.mustProject(projectId);
-      if (project.version !== body.expectedVersion) {
-        throw new RdError(ErrorCodes.version_conflict, '项目配置已变化，请刷新后重试', { currentVersion: project.version });
-      }
-      const names = body.targets.map((target) => target.name);
-      if (new Set(names).size !== names.length) throw new RdError(ErrorCodes.validation, '发布环境名称不能重复');
-      this.store.v3.replaceDeployTargets(projectId, body.targets.map((target) => ({
-        id: target.id, name: target.name, class: target.class, trigger: target.trigger, watch: target.watch, autoApprove: target.autoApprove,
-      })));
-      this.store.audit('project.deploy_targets', '更新发布环境清单', { employeeId: null });
-      return { status: 200, body: this.listDeployTargets(projectId) };
-    });
+    return release.replaceDeployTargets(this.deps, projectId, body, key);
   }
 
   /** 发布记录视图：目标是清单里的条目；清单被删时按存储值展示，不伪造清单内。 */
   getRelease(releaseId: string): { release: ReleaseView } {
-    const row = this.store.v3.mustRelease(releaseId);
-    return { release: releaseView(row, this.store.v3.getDeployTarget(row.target_id) ?? null) };
+    return release.getRelease(this.deps, releaseId);
   }
 
   /**
@@ -2540,65 +2502,7 @@ ${report.data.action}`
   async requestRelease(ref: string, body: { targetId: string; sha: string; expectedVersion?: number }): Promise<{
     status: number; body: { release: ReleaseView };
   }> {
-    if (this.killSwitch()) throw new RdError(ErrorCodes.unauthorized_action, '紧急停用中，不能发布');
-    const task = this.store.mustTaskByRef(ref);
-    if (body.expectedVersion !== undefined) this.assertVersion(task, body.expectedVersion);
-    const employee = this.store.mustEmployee(task.employee_id);
-    if (employee.state !== 'ready') throw new RdError(ErrorCodes.unauthorized_action, '员工不在线，不能发布', { state: employee.state });
-    const authorization = await this.releases.authorize({ task, targetId: body.targetId, sha: body.sha });
-    const existing = authorization.existing;
-    // 同一 (taskId, targetId, sha) 已有记录：只回读，不再触发（幂等键就是发布粒度）。
-    if (existing) {
-      if (existing.state === 'conflict') throw new RdError(ErrorCodes.conflict, '发布记录已标记冲突，不能再次触发', { releaseId: existing.id });
-      if (existing.state !== 'not_triggered' && existing.state !== 'failed') {
-        return { status: 200, body: this.getRelease(existing.id) };
-      }
-    }
-    const openRun = this.store.listRuns(task.id).find((item) => item.ended_at === null) ?? this.store.openRun(task.id);
-    if (!authorization.target.autoApprove) {
-      // 未设免确认：开闸门。批准前不会有发布记录，也不会有任何流水线调用。
-      // 闸门打开后工作项进入 waiting/gate；无论调用方是模型工具还是接口，状态都一致。
-      try {
-        this.gate(task, openRun.id)({ action: { kind: 'release', targetId: authorization.target.id, sha: body.sha }, ruleIds: ['nonprod_release'] });
-      } catch (error) {
-        if (!(error instanceof GatePendingError)) throw error;
-        const current = this.store.mustTask(task.id);
-        if (!['waiting', 'stopped', 'failed'].includes(current.state)) {
-          const next = transitionTask(current.state, current.wait_reason, 'gate_open', current.autonomy_policy);
-          this.store.systemPatch(task.id, { state: next.state, wait_reason: next.waitReason });
-        }
-        this.store.patchNode(this.store.nodeByType(task.id, 'execute').id, { status: 'waiting', ended_at: null });
-        this.store.patchRun(openRun.id, { status: 'waiting', ended_at: null });
-        this.store.event({ taskId: task.id, runId: openRun.id, type: 'task.updated', payload: { summary: '等待人工确认', gateId: error.gateId } });
-        throw error;
-      }
-    }
-    const record = this.releases.createRecord({ task, target: authorization.target, sha: body.sha, opKey: authorization.opKey });
-    this.store.event({ taskId: task.id, runId: openRun.id, type: 'release.requested',
-      payload: { summary: `请求发布到 ${authorization.target.name}`, releaseId: record.id, targetId: authorization.target.id, sha: shortShaOf(body.sha) } });
-    const triggered = await this.releases.triggerRecord({
-      task, target: authorization.target, release: record, account: this.reviewAccount(task),
-    });
-    if (triggered.unknown) {
-      this.enterReleaseWait(task.id, record.id, openRun.id);
-      return { status: 202, body: this.getRelease(record.id) };
-    }
-    this.store.event({ taskId: task.id, runId: openRun.id, type: 'release.triggered',
-      payload: { summary: `已触发发布到 ${authorization.target.name}`, releaseId: record.id, pipelineId: triggered.pipelineId } });
-    this.store.audit('release.triggered', '触发非生产发布', { taskId: task.id });
-    return { status: 201, body: this.getRelease(record.id) };
-  }
-
-  /** 触发结果不明：进入 `waiting/publish`，先只读回读；不重试触发。 */
-  private enterReleaseWait(taskId: string, releaseId: string, runId: string): void {
-    const task = this.store.mustTask(taskId);
-    const next = transitionTask(task.state, task.wait_reason, 'publish_unknown', task.autonomy_policy);
-    this.store.systemPatch(taskId, { state: next.state, wait_reason: next.waitReason });
-    this.store.patchRun(runId, { status: 'waiting', ended_at: null });
-    this.store.releaseSlot(taskId);
-    this.store.openHuman(taskId, 'publish', { title: '发布结果待核对', releaseId, operation: 'release' });
-    this.store.event({ taskId, runId, type: 'release.unknown', payload: { summary: '发布结果尚未确认，先核对远端状态', releaseId } });
-    this.store.event({ taskId, runId, type: 'request.opened', payload: { type: 'publish', summary: '发布结果待核对' } });
+    return release.requestRelease(this.deps, ref, body);
   }
 
   /**
@@ -2606,21 +2510,7 @@ ${report.data.action}`
    * `not_triggered` 才允许重新请求。
    */
   async reconcileRelease(releaseId: string, key: string | undefined) {
-    return this.idempotent(key, { op: 'reconcile_release', releaseId }, async () => {
-      const release = this.store.v3.mustRelease(releaseId);
-      const task = this.store.mustTask(release.task_id);
-      const { result, observation, release: updated } = await this.releases.reconcile({ task, release });
-      const runId = this.store.listRuns(task.id).find((item) => item.ended_at === null)?.id ?? task.id;
-      this.store.event({ taskId: task.id, runId, type: 'release.reconciled',
-        payload: { summary: `发布核对结果：${result}`, releaseId, result } });
-      if (result === 'conflict' && !['failed', 'done', 'cancelled'].includes(task.state)) {
-        const next = transitionTask(task.state, task.wait_reason, 'publish_conflict', task.autonomy_policy);
-        this.store.systemPatch(task.id, { state: next.state, wait_reason: next.waitReason });
-        this.store.event({ taskId: task.id, runId, type: 'release.conflict',
-          payload: { summary: '流水线运行的提交与批准的提交不一致', releaseId, observationSha: shortShaOf(observation.sha ?? '') } });
-      }
-      return { status: 200, body: { release: releaseView(updated, this.store.v3.getDeployTarget(release.target_id) ?? null), result } };
-    });
+    return release.reconcileRelease(this.deps, releaseId, key);
   }
 
   /**
@@ -2628,47 +2518,11 @@ ${report.data.action}`
    * `anomaly` 并转“等你处理”。回看不改变已发布的提交，也不调用回滚。
    */
   async watchRelease(releaseId: string, body: { observationIds: string[]; note?: string }, key: string | undefined) {
-    return this.idempotent(key, { op: 'watch_release', releaseId, ...body }, async () => {
-      const release = this.store.v3.mustRelease(releaseId);
-      const task = this.store.mustTask(release.task_id);
-      const { release: updated, outcome, missingSystemIds } = this.releases.watch({
-        task, release, observationIds: body.observationIds, ...(body.note === undefined ? {} : { note: body.note }),
-      });
-      const runId = this.store.listRuns(task.id).find((item) => item.ended_at === null)?.id ?? task.id;
-      if (outcome === 'ok') {
-        this.store.event({ taskId: task.id, runId, type: 'release.watched',
-          payload: { summary: '发布后回看正常', releaseId, observationIds: body.observationIds.length } });
-      } else {
-        this.store.openHuman(task.id, 'publish', { title: '发布后回看没有成功的观察', releaseId, missingSystemIds });
-        this.store.event({ taskId: task.id, runId, type: 'release.anomaly',
-          payload: { summary: '没有一条成功的回看观察，发布记录记为异常', releaseId, missingSystemIds } });
-      }
-      return { status: 200, body: { release: releaseView(updated, this.store.v3.getDeployTarget(release.target_id) ?? null), outcome, missingSystemIds } };
-    });
+    return release.watchRelease(this.deps, releaseId, body, key);
   }
 
-  /** 发布记录提交（`starmate_finish(release_record)`）：平台核对目标、提交与回看观察后才落记录。 */
   private finishRelease(task: TaskRow, record: ReleaseRecord, runId: string, nodeId: string): void {
-    if (task.work_kind !== 'release') throw new RdError(ErrorCodes.unauthorized_action, '只有发布类工作项可以提交发布记录');
-    const accepted = this.releases.acceptRecord({ task, record });
-    this.store.putArtifact({ taskId: task.id, deliveryVersion: task.delivery_version || 1, kind: 'release_record', path: '', sha256: '',
-      baseSha: task.base_sha!, data: accepted.record });
-    this.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });
-    this.store.event({ taskId: task.id, runId, type: 'release.recorded',
-      payload: { summary: accepted.record.outcome === 'ok' ? '发布记录已提交' : '发布记录记为异常，等你处理', releaseId: accepted.release.id } });
-    if (accepted.record.outcome === 'ok') {
-      const done = transitionTask('review', 'review', 'mark_done', task.autonomy_policy);
-      this.store.systemPatch(task.id, { state: done.state, wait_reason: done.waitReason });
-      this.store.releaseSlot(task.id);
-      this.store.event({ taskId: task.id, runId, type: 'task.updated', payload: { summary: '发布工作项已完成' } });
-      return;
-    }
-    // 回看没有成功的观察：记录只能是异常并转“等你处理”，不能写成正常完成。
-    const waiting = transitionTask(task.state, task.wait_reason, 'publish_unknown', task.autonomy_policy);
-    this.store.systemPatch(task.id, { state: waiting.state, wait_reason: waiting.waitReason });
-    this.store.releaseSlot(task.id);
-    this.store.openHuman(task.id, 'publish', { title: '发布后回看没有成功的观察', releaseId: accepted.release.id });
-    this.store.event({ taskId: task.id, runId, type: 'request.opened', payload: { type: 'publish', summary: '发布后回看没有成功的观察' } });
+    return release.finishRelease(this.deps, task, record, runId, nodeId);
   }
 
   listMemories(filter: { scope?: string; scopeRef?: string; state?: string; q?: string } = {}) {
@@ -5092,7 +4946,7 @@ ${report.data.action}`
     this.store.resolveHuman(current.id, 'publish');
     const run = this.store.openRun(current.id);
     this.store.event({ taskId: current.id, runId: run.id, type: 'publish.confirmed',
-      payload: { operation: record.operation, sha: shortShaOf(evidence.commit_sha), summary: '发布结果已确认' } });
+      payload: { operation: record.operation, sha: overview.shortShaOf(evidence.commit_sha), summary: '发布结果已确认' } });
     this.finishCodingDelivery(current, plan, evidence, run, this.store.nodeByType(current.id, 'verify'), mr, evidence.delivery_version, true);
   }
 
@@ -5216,7 +5070,7 @@ ${report.data.action}`
     this.store.openHuman(taskId, 'publish', { title: '发布结果待核对', operation, sha: evidence?.commit_sha ?? null });
     // 只记录操作、分支与短 SHA；绝不记录远端错误文本。
     this.store.event({ taskId, runId: run?.id ?? null, type: 'publish.unknown',
-      payload: { operation, branch: task.branch, sha: shortShaOf(evidence?.commit_sha) } });
+      payload: { operation, branch: task.branch, sha: overview.shortShaOf(evidence?.commit_sha) } });
     this.store.event({ taskId, runId: run?.id ?? null, type: 'request.opened', payload: { type: 'publish', summary: '发布结果待核对' } });
     const current = this.store.mustTask(taskId);
     if (current.source_kind === 'im_wps') this.store.automation.enqueue(current, 'publish.unknown', String(current.version), '发布结果待核对');
@@ -5436,9 +5290,7 @@ ${report.data.action}`
   }
 
   private assertVersion(task: TaskRow, expected: number): void {
-    if (task.version !== expected) {
-      throw new RdError(ErrorCodes.version_conflict, '任务已被更新，请刷新后重试', { currentVersion: task.version });
-    }
+    return shared.assertVersion(task, expected);
   }
 
   private assertDelivery(task: TaskRow, delivery: DeliveryKind): void {
