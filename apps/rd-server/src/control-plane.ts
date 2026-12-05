@@ -17,10 +17,10 @@ import {
   type UpdateProjectKnowledgeBody, type SetSessionRunnerBody, type ReconcilePublishBody,
   type SystemKind, type SetTeamBody, type TeamTask, type DeployTarget, type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
-import type { Publisher } from './publisher';
+import type { Publisher, PublishResult } from './publisher';
 import type { AgentRuntime } from './runtime';
 import type { CodeHost } from './codehost';
-import type { RunRow, Store, TaskRow } from './store';
+import type { EvidenceRow, PlanRow, RunRow, Store, TaskRow } from './store';
 import type { TriggerRow } from './automation-store';
 import type { InboundOptions, InboundResult } from './inbound';
 import type { Workspace } from './workspace';
@@ -37,6 +37,7 @@ import type { BackupManifest } from './backup';
 import type { KnowledgeSearchClient } from './knowledge/agentkit';
 import { memorySyncClientFromEnv, type RemoteMemorySyncClient } from './knowledge/memory-provider';
 import * as sessions from './control-plane/sessions';
+import * as authority from './control-plane/authority';
 import * as team from './control-plane/team';
 import * as maintenance from './control-plane/maintenance';
 import * as sandboxes from './control-plane/sandboxes';
@@ -812,6 +813,14 @@ export class ControlPlane {
 
   private async drive(taskId: string, epoch: number): Promise<void> {
     return sessions.drive(this.deps, taskId, epoch);
+  }
+
+  private assertEpoch(taskId: string, epoch: number): void {
+    return authority.assertEpoch(this.deps, taskId, epoch);
+  }
+
+  private async reconcilePublish(task: TaskRow, plan: PlanRow, evidence: EvidenceRow, authorize?: () => void): Promise<PublishResult> {
+    return deliveries.reconcilePublish(this.deps, task, plan, evidence, authorize);
   }
 
   // ---------------------------------------------------------------------------
