@@ -7,7 +7,7 @@ import {
   type SessionBudget, type SourceKind,
 } from '@starmeta-ai/contracts/rd';
 import type { ReviewProjectSnapshot } from '../review-target';
-import type { EmployeeRow, ProjectRow, TaskRow } from '../store';
+import type { EmployeeRow, PlanRow, ProjectRow, TaskRow } from '../store';
 import type { SandboxProvider } from '../providers/sandbox';
 import type { ControlPlaneDeps } from './deps';
 
@@ -172,6 +172,12 @@ export function reviewCommentsOpKey(taskId: string, deliveryVersion: number): st
 export function sandboxEgress(project: ProjectRow): string[] {
   const settings = JSON.parse(project.settings_json) as { egress?: unknown };
   return Array.isArray(settings.egress) ? settings.egress.filter((value): value is string => typeof value === 'string') : [];
+}
+
+export function currentPlan(deps: ControlPlaneDeps, task: TaskRow): PlanRow {
+  const plan = task.plan_version_id ? deps.store.getPlan(task.plan_version_id) : deps.store.latestPlan(task.id);
+  if (!plan) throw new RdError(ErrorCodes.conflict, '还没有计划');
+  return plan;
 }
 
 export function assertVersion(task: TaskRow, expected: number): void {

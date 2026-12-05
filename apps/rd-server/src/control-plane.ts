@@ -25,23 +25,22 @@ import { SkillCatalog } from './skill-catalog';
 import type { FrozenMemory, FrozenSkill } from './knowledge-store';
 import {
   ErrorCodes, AnswersBody, type ExecutionCommand, AuthorizationSnapshot, degradeSnapshotReadOnly,
-  GateAction, type GatePolicy, gateActionDigest, chooseRunner, validateChildSessions,
-  aggregateChildren, pathWithin, inferTaskKind, taskKindOf, parseMention, resolveAssignee,
-  snapshotCapabilities, canStartReplacementExecution, validatePolicyTightening, transitionGate,
-  canonicalJson, budgetExceeded, classifyPublish, deletionGateRules, deletionStats, nextBudgetLimit,
-  sha256, type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor, inheritBudget,
-  initialBudget, planHash, requestHash, runOpenFor, transitionTask, transitionTrigger,
-  type CreateMemoryBody, type CorrectMemoryBody, type InstallSkillBody, type KnowledgeHit,
-  type KnowledgeSnapshot, type WpsMessage, type WpsAction, type TaskKind, type ProjectCommand,
-  type AcceptanceCheck, type RuntimeBinding, type ReviewReport, type DeliveryKind,
-  type TaskListView, type TaskState, type WaitReason, WorkTarget, type CreateSessionBody,
-  type CreateEmployeeV2Body, type CreateEmployeeV3Body, type UpdateEmployeeSkillsBody,
-  type GateDecisionBody, type GateRuleId, type Checkpoint, type CreateTriggerBody,
-  type FireTriggerBody, type TriggerStateBody, type UpdateTriggerBody, type UpdateProjectCloudBody,
-  type UpdateProjectKnowledgeBody, type SetSessionRunnerBody, type ChildSessionRequest,
-  type PublishObservation, type ReconcilePublishBody, AnalysisReport, analysisReportIssues,
-  confidenceCeiling, type SystemKind, type SetTeamBody, type TeamTask, type DeployTarget,
-  type ReleaseRecord, type ProposalDecisionBody,
+  type GatePolicy, gateActionDigest, chooseRunner, validateChildSessions, aggregateChildren,
+  pathWithin, inferTaskKind, taskKindOf, parseMention, resolveAssignee, snapshotCapabilities,
+  canStartReplacementExecution, budgetExceeded, classifyPublish, deletionGateRules, deletionStats,
+  nextBudgetLimit, sha256, type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor,
+  inheritBudget, initialBudget, planHash, requestHash, runOpenFor, transitionTask,
+  transitionTrigger, type CreateMemoryBody, type CorrectMemoryBody, type InstallSkillBody,
+  type KnowledgeHit, type KnowledgeSnapshot, type WpsMessage, type WpsAction, type TaskKind,
+  type ProjectCommand, type AcceptanceCheck, type RuntimeBinding, type ReviewReport,
+  type DeliveryKind, type TaskListView, type TaskState, type WaitReason, WorkTarget,
+  type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
+  type UpdateEmployeeSkillsBody, type GateDecisionBody, type GateRuleId, type Checkpoint,
+  type CreateTriggerBody, type FireTriggerBody, type TriggerStateBody, type UpdateTriggerBody,
+  type UpdateProjectCloudBody, type UpdateProjectKnowledgeBody, type SetSessionRunnerBody,
+  type ChildSessionRequest, type PublishObservation, type ReconcilePublishBody, AnalysisReport,
+  analysisReportIssues, confidenceCeiling, type SystemKind, type SetTeamBody, type TeamTask,
+  type DeployTarget, type ReleaseRecord, type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
 import type { Publisher, PublishRequest, PublishResult } from './publisher';
 import type { AgentRuntime, AttemptContext, PlanDraft, Question, ReviewRuntime } from './runtime';
@@ -64,7 +63,7 @@ import {
   describeSandboxVerifyRunner, describeSelectedRunner, runSandboxVerification,
 } from './command-runners';
 import type { Workspace } from './workspace';
-import { currentGatePolicy, gateForAttempt, openCandidateGates, openPlatformGate } from './gates';
+import { currentGatePolicy, openCandidateGates, openPlatformGate } from './gates';
 import { deletionEntriesFromCommit } from './deletion';
 import type { LocalRunner } from './runners/local';
 import { RemoteOutcomeUnknown, type RemoteRunner } from './runners/remote';
@@ -97,6 +96,7 @@ import * as systems from './control-plane/systems';
 import * as duties from './control-plane/duties';
 import * as memory from './control-plane/memory';
 import * as sessionView from './control-plane/session-view';
+import * as gates from './control-plane/gates';
 import * as release from './control-plane/release';
 import * as authority from './control-plane/authority';
 import * as shared from './control-plane/shared';
@@ -344,7 +344,7 @@ export class ControlPlane {
         decideGate: (ref, gateId, body, key, via) => this.decideGate(ref, gateId, body, key, via),
         interrupt: (taskId, runId) => this.interrupt(taskId, runId),
         reworkFromInbound: (task, text) => this.reworkFromInbound(task, text),
-        gate: (task, runId, allowVerifying) => this.gate(task, runId, allowVerifying),
+        gate: (task, runId, allowVerifying) => gates.gate(this.deps, task, runId, allowVerifying),
       },
     };
   }
@@ -1443,7 +1443,9 @@ export class ControlPlane {
     return team.teamToolkitFor(this.deps, task);
   }
 
-  getGatePolicy() { return currentGatePolicy(this.store); }
+  getGatePolicy() {
+    return gates.getGatePolicy(this.deps);
+  }
 
   // ---------------------------------------------------------------- 非生产发布（S4）
 
@@ -1572,181 +1574,19 @@ export class ControlPlane {
   }
 
   async updateGatePolicy(policy: GatePolicy, key: string | undefined) {
-    return this.idempotent(key, { op: 'gate_policy.update', policy }, async () => {
-      const previous = currentGatePolicy(this.store);
-      const validation = validatePolicyTightening(previous, policy);
-      if (!validation.ok) throw new RdError(ErrorCodes.validation, '闸门策略不能放宽', { issues: validation.issues });
-      this.store.atomic(() => {
-        this.store.setSetting('gate_policy', policy);
-        if (policy.rules.find((rule) => rule.id === 'first_coding_trigger')?.level === 'forbid') {
-          for (const trigger of this.store.automation.triggers().filter((item) => item.state === 'enabled' && item.task_kind === 'coding')) {
-            this.store.automation.patchTrigger(trigger.id, trigger.version, { state: transitionTrigger(trigger.state, 'pause'),
-              state_reason: 'policy_forbidden', approved_version: trigger.approved_version === trigger.version ? trigger.version + 1 : trigger.approved_version });
-            this.store.automation.triggerEvent(trigger.id, 'trigger.policy_paused', { reason: 'policy_forbidden' });
-            this.store.audit('trigger.policy_pause', '闸门策略禁止自动改代码', { employeeId: trigger.employee_id });
-          }
-        }
-        this.store.audit('gate_policy.update', '更新闸门策略', {});
-      });
-      if (canonicalJson(previous) !== canonicalJson(policy)) {
-        const roots = [...new Set(this.store.executions.unsettled().filter((handle) => handle.runner_kind === 'cloud')
-          .map((handle) => {
-            const task = this.store.mustTask(handle.session_id);
-            return task.root_task_id ?? task.id;
-          }))];
-        for (const root of roots) this.fenceTreeRoot(root);
-        for (const root of roots) {
-          const task = this.store.mustTask(root);
-          if (['queued', 'understanding', 'running', 'verifying', 'waiting'].includes(task.state) &&
-            (task.state !== 'waiting' || task.wait_reason === 'gate' || task.wait_reason === 'question')) {
-            await this.stop(task.id, { expectedVersion: task.version, intent: 'pause' }, `policy-tighten-${randomUUID()}`);
-          }
-        }
-      }
-      return { status: 200, body: policy };
-    });
+    return gates.updateGatePolicy(this.deps, policy, key);
   }
 
   async decideGate(ref: string, gateId: string, body: GateDecisionBody, key: string | undefined, via: 'web' | 'im_wps' = 'web') {
-    return this.idempotent(key, { op: 'gate.decide', ref, gateId, ...body, via }, async () => {
-      const result = this.store.atomic(() => this.applyWorkflowGate(ref, gateId, body, via));
-      if (result.stopped) this.onSessionSettled(result.taskId);
-      else await this.dispatch(result.taskId, result.epoch);
-      return { status: 200, body: this.getSession(result.taskId) };
-    });
+    return gates.decideGate(this.deps, ref, gateId, body, key, via);
   }
 
   applyP1Gate(db: Db, input: Readonly<P1GateTransitionInput>): number {
-    if (db !== this.store.database || !db.raw.isTransaction) throw new Error('p1_gate_transaction_required');
-    const result = this.applyWorkflowGate(input.taskId, input.gateId, input.request, 'web', input);
-    const task = this.store.mustTask(input.taskId);
-    if (!result.stopped) {
-      const runId = this.store.openRun(task.id).id;
-      const lastAttempt = db.get<{ id: number }>('SELECT COALESCE(MAX(rowid),0) AS id FROM attempts WHERE run_id=?', runId)!.id;
-      this.store.event({ taskId: task.id, runId, type: 'p1.gate.resume',
-        payload: { gateId: input.gateId, version: task.version, epoch: task.lease_epoch, lastAttempt } });
-    }
-    return task.version;
+    return gates.applyP1Gate(this.deps, db, input);
   }
 
   async wakeP1Gate(taskId: string, version: number, epoch: number): Promise<void> {
-    const task = this.store.mustTask(taskId);
-    if (this.state.shuttingDown || this.drives.has(taskId) || task.stopping || task.version !== version ||
-      task.lease_epoch !== epoch || !['running', 'verifying'].includes(task.state) || this.killSwitch() ||
-      this.store.mustEmployee(task.employee_id).state !== 'ready') return;
-    this.assertEpoch(taskId, epoch);
-    await this.dispatch(taskId, epoch);
-  }
-
-  private applyWorkflowGate(ref: string, gateId: string, body: GateDecisionBody, via: 'web' | 'im_wps', p1?: Readonly<P1GateTransitionInput>) {
-    if (this.killSwitch()) throw new RdError(ErrorCodes.unauthorized_action, '紧急停用中，不能批准');
-    const task = this.store.mustTaskByRef(ref);
-    this.assertVersion(task, body.expectedVersion);
-    this.assertCurrentTaskAuthorization(task);
-    if (this.store.mustEmployee(task.employee_id).state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工当前不能继续任务');
-    if (runOpenFor('gate_decision').newRun) throw new RdError(ErrorCodes.conflict, '闸门决定不能新开 Run');
-    const gate = this.store.mustGate(gateId);
-    if (task.state !== 'waiting' || task.wait_reason !== 'gate' || gate.state !== (p1?.state ?? 'pending') || gate.session_id !== task.id || gate.epoch !== task.lease_epoch) throw new RdError(ErrorCodes.conflict, '闸门已失效');
-    const plan = this.currentPlan(task);
-    if (gate.plan_hash !== plan.plan_hash) throw new RdError(ErrorCodes.conflict, '闸门计划已失效');
-    const run = this.store.openRun(task.id);
-    const action = GateAction.parse(JSON.parse(gate.action_json));
-    const summary = JSON.parse(gate.summary_json) as { ruleIds: GateRuleId[]; phase?: 'execute' | 'verify' };
-    const ruleIds = summary.ruleIds;
-    // A child may extend its budget only within the parent's remaining share; otherwise treat the request as rejected.
-    let budgetCapReason: string | null = null;
-    if (body.decision !== 'reject' && action.kind === 'budget') {
-      if (action.dimension === 'retries') throw new RdError(ErrorCodes.validation, '重试次数预算不支持追加');
-      if (task.parent_task_id) {
-        const parentBudget = shared.budgetOf(this.store.mustTask(task.parent_task_id));
-        const remaining = action.dimension === 'wall_ms'
-          ? Math.max(0, parentBudget.maxWallMs - parentBudget.spentMs)
-          : Math.max(0, (parentBudget.maxModelCostMilli ?? 0) - (parentBudget.spentModelCostMilli ?? 0));
-        const budget = shared.budgetOf(task);
-        const base = action.dimension === 'wall_ms'
-          ? budget.baseWallMs ?? budget.maxWallMs
-          : budget.baseModelCostMilli ?? budget.maxModelCostMilli ?? 0;
-        // Cumulative extensions, not just this approval, must stay within the parent's remaining share.
-        const cumulative = Math.max(0, action.limit - base);
-        if (cumulative > remaining) budgetCapReason = '子会话追加预算不能超过父会话剩余份额';
-      }
-    }
-    const approved = body.decision !== 'reject' && !budgetCapReason;
-    const effectiveDecision = body.decision !== 'reject' && budgetCapReason ? 'reject' as const : body.decision;
-    const decisionNote = budgetCapReason ? (body.note ?? budgetCapReason) : body.note;
-    if (p1 && budgetCapReason) throw new RdError(ErrorCodes.validation, budgetCapReason);
-    if (!p1) this.store.decideGate(gate.id, transitionGate(gate.state, effectiveDecision), decisionNote, via);
-    this.store.resolveHuman(task.id, 'gate');
-    let planId = plan.id;
-    let budgetJson: string | null = null;
-    if (approved && action.kind === 'budget') {
-      const budget = shared.budgetOf(task);
-      const nextBudget = { ...budget, budgetExtensions: (budget.budgetExtensions ?? 0) + 1 };
-      if (action.dimension === 'wall_ms') nextBudget.maxWallMs = action.limit;
-      else nextBudget.maxModelCostMilli = action.limit;
-      budgetJson = JSON.stringify(nextBudget);
-    }
-    if (approved && ruleIds.includes('out_of_scope')) {
-      if (action.kind !== 'write_paths' && action.kind !== 'delete_paths') throw new RdError(ErrorCodes.validation, '闸门不含路径');
-      const allowedPaths = [...new Set([...(JSON.parse(plan.allowed_paths_json) as string[]), ...action.paths])];
-      if (task.parent_task_id) {
-        const scope = JSON.parse(task.child_scope_json ?? '[]') as string[];
-        if (allowedPaths.some((path) => !pathWithin(path.endsWith('/**') ? path.slice(0, -3) : path, scope))) {
-          throw new RdError(ErrorCodes.unauthorized_action, '子会话不能扩大分配范围');
-        }
-      }
-      const draft = { goal: plan.goal, context: JSON.parse(plan.context_json) as unknown,
-        stages: JSON.parse(plan.stages_json) as unknown, acceptance: JSON.parse(plan.acceptance_json) as unknown,
-        acceptanceChecks: JSON.parse(plan.acceptance_checks_json) as unknown, allowedPaths,
-        forbidden: JSON.parse(plan.forbidden_json) as unknown, delivery: plan.delivery,
-        children: (JSON.parse(plan.extras_json) as { children?: ChildSessionRequest[] }).children ?? [] };
-      const hash = planHash(draft);
-      const oldAuthorization = AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json ?? 'null'));
-      const authorization = AuthorizationSnapshot.parse({ ...oldAuthorization, planHash: hash, allowedPaths,
-        approvedGateIds: [...new Set([...oldAuthorization.approvedGateIds, gate.id])] });
-      const revised = this.store.insertPlan({ taskId: task.id, ...draft, planHash: hash, status: 'published',
-        authorization, extras: JSON.parse(plan.extras_json) as unknown });
-      planId = revised.id;
-      this.store.supersedeGates(task.id);
-      this.store.event({ taskId: task.id, runId: run.id, type: 'plan.revised',
-        payload: { fromPlanId: plan.id, toPlanId: revised.id, planHash: hash, reason: 'gate_approved', gateId: gate.id } });
-    }
-    if (body.note) this.store.addInput(task.id, approved ? 'note' : 'gate_rejected', body.note);
-    if (action.kind === 'budget' && !approved) {
-      const stopped = transitionTask(task.state, task.wait_reason, 'budget_stop', task.autonomy_policy);
-      const reason = budgetCapReason ?? '预算追加被拒绝';
-      this.store.patchTask(task.id, task.version, { state: stopped.state, wait_reason: stopped.waitReason,
-        failure_json: JSON.stringify({ code: 'budget_exhausted', message: reason, retryable: false, recoveryAction: 'new_session', checkpoint: task.checkpoint }) });
-      this.store.patchRun(run.id, { status: 'failed', ended_at: new Date().toISOString(), end_reason: 'budget_exhausted' });
-      this.store.releaseSlot(task.id);
-      this.store.event({ taskId: task.id, runId: run.id, type: 'budget.rejected', payload: {
-        dimension: action.dimension, reason, summary: budgetCapReason ?? '预算追加被拒绝' } });
-      this.store.event({ taskId: task.id, runId: run.id, type: 'task.updated', payload: { summary: reason, code: 'budget_exhausted' } });
-      this.store.audit('gate.budget_stop', '拒绝预算追加，任务结束', { taskId: task.id });
-      return { taskId: task.id, epoch: task.lease_epoch, stopped: true };
-    }
-    const next = transitionTask(task.state, task.wait_reason, approved ? 'gate_approve' : 'gate_reject', task.autonomy_policy);
-    this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason, plan_version_id: planId,
-      ...(budgetJson ? { budget_json: budgetJson } : {}) });
-    if (budgetJson) {
-      this.store.event({ taskId: task.id, runId: run.id, type: 'budget.extended', payload: {
-        dimension: action.kind === 'budget' ? action.dimension : null,
-        limit: action.kind === 'budget' ? action.limit : null, summary: '已追加预算' } });
-    }
-    this.store.patchRun(run.id, { status: 'running', ended_at: null });
-    const verify = approved && (summary.phase === 'verify' || (summary.phase === undefined && action.kind === 'push'));
-    // Resume the node that was suspended, so budget gates opened during understand/prepare continue correctly.
-    const resumeNode = verify ? 'verify'
-      : task.checkpoint === 'understand' ? 'understand'
-        : task.checkpoint === 'prepare' ? 'prepare_workspace' : 'execute';
-    this.store.patchNode(this.store.nodeByType(task.id, resumeNode).id, { status: 'active', ended_at: null });
-    if (verify) {
-      const verifying = transitionTask('running', null, 'start_verify', task.autonomy_policy);
-      this.store.systemPatch(task.id, { state: verifying.state, wait_reason: verifying.waitReason });
-    }
-    this.store.event({ taskId: task.id, runId: run.id, type: 'gate.decided', payload: { gateId, decision: effectiveDecision, summary: '已处理闸门' } });
-    if (!p1) this.store.audit('gate.decide', '处理闸门', { taskId: task.id });
-    return { taskId: task.id, epoch: task.lease_epoch, stopped: false };
+    return gates.wakeP1Gate(this.deps, taskId, version, epoch);
   }
 
   pending(projectIds?: readonly string[]) {
@@ -2683,40 +2523,15 @@ export class ControlPlane {
   }
 
   private checkpoint(task: TaskRow, runId: string, kind: Checkpoint['kind'], stageIndex: number, hash?: string): void {
-    if (task.autonomy_policy !== 'v2_publish') return;
-    const planHashValue = hash ?? this.currentPlan(task).plan_hash;
-    const head = task.workspace_path && task.home_path ? gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) : null;
-    const digest = head === null ? sha256('no-workspace') : this.workspace.digest(task.workspace_path!, task.home_path!);
-    this.store.insertCheckpoint(task.id, runId, task.lease_epoch, kind, head, digest, planHashValue, stageIndex);
+    return gates.checkpoint(this.deps, task, runId, kind, stageIndex, hash);
   }
 
   private renewAuthorization(task: TaskRow, runId: string, inTransaction = false): void {
-    if (task.autonomy_policy !== 'v2_publish' || !task.plan_version_id) return;
-    const plan = this.currentPlan(task);
-    if (!plan.authorization_json) return;
-    const previous = AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json));
-    if (previous.epoch === task.lease_epoch) return;
-    const env = this.environment();
-    const authorization = AuthorizationSnapshot.parse({ ...previous, epoch: task.lease_epoch,
-      capabilities: previous.capabilities.filter((capability) => env.capabilities.includes(capability)),
-      protectedPaths: [...new Set([...previous.protectedPaths, ...env.protectedPaths])],
-      commands: env.dependencyPolicy === 'approved_commands' ? previous.commands : [], approvedGateIds: [] });
-    const revise = () => {
-      const revised = this.store.insertPlan({ taskId: task.id, goal: plan.goal, context: JSON.parse(plan.context_json) as unknown,
-        stages: JSON.parse(plan.stages_json) as unknown, acceptance: JSON.parse(plan.acceptance_json) as unknown,
-        acceptanceChecks: JSON.parse(plan.acceptance_checks_json) as unknown, allowedPaths: JSON.parse(plan.allowed_paths_json) as unknown,
-        forbidden: JSON.parse(plan.forbidden_json) as unknown, delivery: plan.delivery, planHash: plan.plan_hash,
-        status: 'published', authorization, extras: JSON.parse(plan.extras_json) as unknown });
-      this.store.systemPatch(task.id, { plan_version_id: revised.id });
-      this.store.event({ taskId: task.id, runId, type: 'plan.revised', payload: { fromPlanId: plan.id, toPlanId: revised.id, planHash: plan.plan_hash, reason: 'epoch_renewed' } });
-    };
-    if (inTransaction) revise(); else this.store.atomic(revise);
+    return gates.renewAuthorization(this.deps, task, runId, inTransaction);
   }
 
   private gate(task: TaskRow, runId: string, allowVerifying = false) {
-    return gateForAttempt({ store: this.store, taskId: task.id, runId, epoch: task.lease_epoch, allowVerifying,
-      checkpoint: () => this.checkpoint(this.store.mustTask(task.id), runId, 'before_gate', allowVerifying ? 3 : 2),
-      fence: () => this.assertEpoch(task.id, task.lease_epoch) });
+    return gates.gate(this.deps, task, runId, allowVerifying);
   }
 
   private async driveSteps(taskId: string, epoch: number): Promise<void> {
@@ -4200,9 +4015,7 @@ export class ControlPlane {
   }
 
   private currentPlan(task: TaskRow): PlanRow {
-    const plan = task.plan_version_id ? this.store.getPlan(task.plan_version_id) : this.store.latestPlan(task.id);
-    if (!plan) throw new RdError(ErrorCodes.conflict, '还没有计划');
-    return plan;
+    return shared.currentPlan(this.deps, task);
   }
 
   private resumableHandle(task: TaskRow, nodeId: string) {
