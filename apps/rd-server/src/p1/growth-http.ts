@@ -1,4 +1,4 @@
-import { ErrorCodes, GrowthTimelinePage, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GrowthMemoryQuery, GrowthTimelinePage, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { sanitizeEvidenceText } from '../evidence-text';
@@ -31,7 +31,6 @@ const historyQuery = projectOnly.extend({
   before: z.string().max(1024).regex(/^[A-Za-z0-9_-]+$/).optional(),
   limit: queryVersion.refine((value) => value <= 100).optional(),
 });
-const memoryQuery = projectOnly.extend({ revision: queryVersion.optional() });
 const memoryDecisionFields = projectOnly.extend({ expectedVersion: version });
 const memoryDecision = z.discriminatedUnion('action', [
   memoryDecisionFields.extend({ action: z.enum(['confirm', 'forget']) }),
@@ -79,8 +78,8 @@ export function registerP1GrowthRoutes(
   });
   app.get(memory, async (req, reply) => {
     noStore(reply);
-    const { projectId, revision } = memoryQuery.parse(req.query);
-    return { memory: options.growth.memoryDetails(callerFor(req), { projectId, memoryId: memoryId(req), revision }),
+    const query = GrowthMemoryQuery.parse(req.query);
+    return { memory: options.growth.memoryDetails(callerFor(req), { ...query, memoryId: memoryId(req) }),
       writebackAvailable: Boolean(options.writeback) };
   });
   app.post(memory + '/decision', async (req, reply) => {

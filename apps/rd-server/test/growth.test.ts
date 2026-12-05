@@ -434,17 +434,33 @@ describe('P1 A6 growth HTTP plugin', () => {
       growth.updateMemory(approver, { projectId: alpha, memoryId: id, action: 'correct', expectedVersion: 2, text: '先检查请求边界，再验证结果。' });
       for (const [taskId, project, usedAt] of [['first', alpha, earlier], ['last', alpha, at], ['private', beta, '2027-01-01T00:00:00Z']] as const) {
         addTask(db, taskId, project);
+        db.run('INSERT INTO p1_growth_freezes(task_id,project_id,root_task_id) VALUES (?,?,?)', taskId, project, taskId);
         db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,2,?,?)', id, taskId, usedAt);
       }
       const items = await history('approver');
+      expect(items.find(entry => entry.kind === 'memory.used' && entry.taskId === 'first')).toMatchObject({
+        taskPublicNumber: 'T-first', sourceTaskPublicNumber: 'T-' + task, lastUsedTaskPublicNumber: 'T-last',
+      });
+      expect(items.some(entry => entry.taskPublicNumber === 'T-private')).toBe(false);
       expect(items.find((entry) => entry.kind === 'memory.correct')).toMatchObject({ summary: '先检查请求边界，再验证结果。',
         revision: 2, state: 'active', useCount: 2, lastUsedTaskPublicNumber: 'T-last', canConfirm: false, canForget: true });
       expect(items.find((entry) => entry.kind === 'lesson.proposed')).toMatchObject({ revision: 1, version: 3,
         summary: original.slice(0, 200), canConfirm: false, canForget: false });
+      const historical = { projectId: alpha, memoryId: id, employeeId, revision: 1 };
+      const detail = await app.inject({ url: '/api/memories/' + id + '/growth?projectId=' + alpha + '&employeeId=' + employeeId + '&revision=1' });
+      expect(detail.statusCode).toBe(200);
+      expect(detail.json().memory).toMatchObject({ revision: 2, text: '先检查请求边界，再验证结果。',
+        selectedRevision: { revision: 1, text: original }, stats: { revision: 1 } });
+      expect(() => growth.memoryDetails(outsider, historical)).toThrow(expect.objectContaining({ code: 'not_found' }));
+      expect(() => growth.memoryDetails(member, { ...historical, employeeId: 'outside_employee' })).toThrow(expect.objectContaining({ code: 'not_found' }));
       db.run('UPDATE memory_revisions SET scope_ref=? WHERE memory_id=? AND revision=1', beta, id);
       expect((await history('approver')).find((entry) => entry.kind === 'lesson.proposed')?.summary).toBeNull();
+      expect(() => growth.memoryDetails(member, historical)).toThrow(expect.objectContaining({ code: 'not_found' }));
       db.run('UPDATE memories SET purge_pending=1 WHERE id=?', id);
       expect((await history('approver')).every((entry) => entry.summary === null && !entry.canConfirm && !entry.canForget)).toBe(true);
+      expect(growth.memoryDetails(member, { ...historical, revision: 2 })).toMatchObject({
+        text: null, selectedRevision: { revision: 2, text: null }, canRequestWriteback: false,
+      });
     } finally { await app.close(); db.raw.close(); }
   });
 

@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { GrowthTimelinePage, type GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { GrowthTimelinePage, type GrowthRevisionContent, type GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../../studio/api';
 import { changeRequestTerm, v3Link, type CodeHostKind } from '../copy';
 import { Button, Chip, InlineError, ListShell, Section, useAction } from '../ui';
@@ -7,6 +7,7 @@ import { Button, Chip, InlineError, ListShell, Section, useAction } from '../ui'
 export interface GrowthProject { id: string; name: string; codeHostKind?: CodeHostKind }
 interface MemoryDetail {
   id: string; text: string | null; state: GrowthItem['state']; revision: number;
+  selectedRevision?: GrowthRevisionContent;
   scope: 'project' | 'employee'; purgePending: boolean; sourceTaskId: string | null; sourceDeliveryVersion: number | null;
   stats: { numerator: number; denominator: number; rate: number | null; revision: number };
   canRequestWriteback: boolean; canReviewWriteback: boolean; currentActorId: string;
@@ -40,7 +41,7 @@ const memoryPath = (memoryId: string) => `/api/memories/${encodeURIComponent(mem
 const taskLink = (taskId: string, version?: number | null) =>
   v3Link(`/w/${encodeURIComponent(taskId)}${version ? `?delivery=${version}` : ''}`);
 
-type ProjectHistory = GrowthTimelinePage & { failed?: true; denied?: true };
+type ProjectHistory = GrowthTimelinePage & { failed?: true; denied?: true; loading?: true };
 
 async function readGrowth(employeeId: string, projectId: string, signal: AbortSignal, previous?: ProjectHistory): Promise<ProjectHistory> {
   const params = new URLSearchParams({ projectId });
@@ -72,49 +73,47 @@ function EmployeeGrowth({ employeeId, projects, notify }: GrowthProps) {
   const [excluded, setExcluded] = useState<string[]>([]);
   const [pages, setPages] = useState<Record<string, ProjectHistory>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const request = useRef<AbortController | null>(null);
-  const pending = useRef(false);
-  const refresh = () => setRevision((value) => value + 1);
+  const requests = useRef(new Map<string, AbortController>());
+  const mounted = useRef(false);
+
+  const loadProject = useCallback(async (id: string, previous?: ProjectHistory) => {
+    const active = requests.current.get(id);
+    if (!mounted.current || (previous && active)) return;
+    active?.abort();
+    const controller = new AbortController();
+    requests.current.set(id, controller);
+    setPages(pages => ({ ...pages, [id]: { items: previous?.items ?? [], nextBefore: previous?.nextBefore ?? null, loading: true } }));
+    const result = await readGrowth(employeeId, id, controller.signal, previous);
+    if (!controller.signal.aborted) {
+      requests.current.delete(id);
+      setPages(pages => ({ ...pages, [id]: result }));
+    }
+  }, [employeeId]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    request.current = controller;
-    pending.current = false;
-    setPages({});
-    setLoading(true);
-    setLoadingMore(false);
-    void Promise.all(projectIds.map(async (id) =>
-      [id, await readGrowth(employeeId, id, controller.signal)] as const)).then((entries) => {
-      if (controller.signal.aborted) return;
-      setPages(Object.fromEntries(entries));
-      setLoading(false);
+    let current = true;
+    mounted.current = true;
+    const active = requests.current;
+    void Promise.all(projectIds.map(id => loadProject(id))).then(() => {
+      if (current) setLoading(false);
     });
-    return () => controller.abort();
-  }, [employeeId, projectIds, revision]);
+    return () => {
+      current = false;
+      mounted.current = false;
+      for (const controller of active.values()) controller.abort();
+      active.clear();
+    };
+  }, [loadProject, projectIds]);
 
   const visible = projects.filter((project) => !pages[project.id]?.denied);
   const selected = visible.filter((project) => !excluded.includes(project.id));
   const entries = selected.flatMap((project) => (pages[project.id]?.items ?? []).map((item) => ({ project, item })))
     .sort((a, b) => Date.parse(b.item.at) - Date.parse(a.item.at) || b.item.id.localeCompare(a.item.id) || a.project.id.localeCompare(b.project.id));
   const hasMore = selected.some(({ id }) => pages[id]?.nextBefore);
+  const loadingMore = selected.some(({ id }) => pages[id]?.loading);
   const errors = selected.filter(({ id }) => pages[id]?.failed);
 
-  async function load(ids: string[]) {
-    const controller = request.current;
-    if (!controller || controller.signal.aborted || pending.current || !ids.length) return;
-    pending.current = true;
-    setLoadingMore(true);
-    try {
-      const results = await Promise.all(ids.map(async (id) =>
-        [id, await readGrowth(employeeId, id, controller.signal, pages[id])] as const));
-      if (!controller.signal.aborted) setPages((previous) => ({ ...previous, ...Object.fromEntries(results) }));
-    } finally {
-      if (!controller.signal.aborted) { pending.current = false; setLoadingMore(false); }
-    }
-  }
   function filter(id: string) {
     setExpanded(null);
     setExcluded((previous) => previous.includes(id) ? previous.filter((key) => key !== id) : [...previous, id]);
@@ -129,30 +128,33 @@ function EmployeeGrowth({ employeeId, projects, notify }: GrowthProps) {
     {loading ? <ListShell state="loading">{null}</ListShell> : <>
       {!visible.length && <p className="v3-muted">没有可查看成长记录的项目。</p>}
       {visible.length > 0 && !selected.length && <p className="v3-muted">勾选项目可查看其成长记录。</p>}
-      {selected.length > 0 && !entries.length && !errors.length && <p className="v3-muted">
+      {selected.length > 0 && !entries.length && !errors.length && !loadingMore && <p className="v3-muted">
         {selected.length === 1 ? '这个项目还没有成长记录。' : '所选项目还没有成长记录。'}
       </p>}
       {errors.map(({ id, name }) => <div role="alert" key={id} className="v3-error">
-        {name}的成长记录读取失败。<Button kind="ghost" disabled={loadingMore} onClick={() => void load([id])}>重试</Button>
+        {name}的成长记录读取失败。<Button kind="ghost" onClick={() => void loadProject(id, pages[id])}>重试</Button>
       </div>)}
       {entries.length > 0 && <ol className="v3-rows" aria-label="成长时间线">{entries.map(({ project, item }) => {
         const key = JSON.stringify([project.id, item.id]);
-        return <GrowthRow key={key} item={item} project={project} expanded={expanded === key}
-          toggle={() => setExpanded(expanded === key ? null : key)} notify={notify} onChanged={refresh} />;
+        return <GrowthRow key={key} item={item} project={project} employeeId={employeeId} expanded={expanded === key}
+          toggle={() => setExpanded(expanded === key ? null : key)} notify={notify} onChanged={() => void loadProject(project.id)} />;
       })}</ol>}
-      {hasMore && <Button disabled={loadingMore} onClick={() => void load(selected.filter(({ id }) => pages[id]?.nextBefore).map(({ id }) => id))}>
+      {hasMore && <Button disabled={loadingMore} onClick={() => {
+        for (const { id } of selected) if (pages[id]?.nextBefore) void loadProject(id, pages[id]);
+      }}>
         {loadingMore ? '加载中…' : '加载更多记录'}
       </Button>}
     </>}
   </div></Section>;
 }
 
-function GrowthRow({ item, project, expanded, toggle, notify, onChanged }: {
-  item: GrowthItem; project: GrowthProject; expanded: boolean; toggle: () => void;
+function GrowthRow({ item, project, employeeId, expanded, toggle, notify, onChanged }: {
+  item: GrowthItem; project: GrowthProject; employeeId: string; expanded: boolean; toggle: () => void;
   notify: (message: string) => void; onChanged: () => void;
 }) {
   const detailsId = useId();
   const action = useAction();
+  const related = item.taskPublicNumber ?? item.taskId;
   function decide(decision: 'confirm' | 'forget') {
     void action.run(async () => {
       try {
@@ -173,18 +175,19 @@ function GrowthRow({ item, project, expanded, toggle, notify, onChanged }: {
     </button>
     <div className="v3-work-actions v3-growth-meta">
       {item.sourceTaskPublicNumber && <a href={taskLink(item.sourceTaskPublicNumber)}>来源工作项 {item.sourceTaskPublicNumber}</a>}
-      {!item.sourceTaskPublicNumber && item.taskId && <a href={taskLink(item.taskId)}>关联工作项</a>}
+      {related && related !== item.sourceTaskPublicNumber && related !== item.lastUsedTaskPublicNumber &&
+        <a href={taskLink(related)}>关联工作项{item.taskPublicNumber ? ' ' + item.taskPublicNumber : ''}</a>}
       <span>使用 {item.useCount} 次</span>
       {item.lastUsedTaskPublicNumber && <a href={taskLink(item.lastUsedTaskPublicNumber)}>最近使用 {item.lastUsedTaskPublicNumber}</a>}
       {item.canConfirm && <Button kind="primary" disabled={action.busy} onClick={() => decide('confirm')}>确认生效</Button>}
       {item.canForget && <Button kind="ghost" disabled={action.busy} onClick={() => decide('forget')}>{item.state === 'proposed' ? '不采用' : '遗忘'}</Button>}
     </div>
     <InlineError message={action.error} onDismiss={action.clear} />
-    {expanded && <div id={detailsId}><GrowthMemory item={item} project={project} notify={notify} onChanged={onChanged} /></div>}
+    {expanded && <div id={detailsId}><GrowthMemory item={item} project={project} employeeId={employeeId} notify={notify} onChanged={onChanged} /></div>}
   </li>;
 }
 
-function GrowthMemory({ item, project, notify, onChanged }: { item: GrowthItem; project: GrowthProject; notify: (message: string) => void; onChanged: () => void }) {
+function GrowthMemory({ item, project, employeeId, notify, onChanged }: { item: GrowthItem; project: GrowthProject; employeeId: string; notify: (message: string) => void; onChanged: () => void }) {
   const projectId = project.id;
   const [record, setRecord] = useState<{ memory: MemoryDetail; writebackAvailable: boolean } | 'loading' | 'failed'>('loading');
   const [reload, setReload] = useState(0);
@@ -192,21 +195,24 @@ function GrowthMemory({ item, project, notify, onChanged }: { item: GrowthItem; 
   useEffect(() => {
     const controller = new AbortController();
     setRecord('loading');
-    const params = new URLSearchParams({ projectId, revision: String(item.revision) });
+    const params = new URLSearchParams({ projectId, employeeId, revision: String(item.revision) });
     rd<{ memory: MemoryDetail; writebackAvailable: boolean }>(memoryPath(item.memoryId) + '/growth?' + params, { signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setRecord(result); })
       .catch(() => { if (!controller.signal.aborted) setRecord('failed'); });
     return () => controller.abort();
-  }, [item.memoryId, item.revision, projectId, reload]);
+  }, [employeeId, item.memoryId, item.revision, projectId, reload]);
 
   const refresh = () => setReload((value) => value + 1);
   if (typeof record === 'string') return <ListShell state={record === 'failed' ? 'failed' : 'loading'} onRetry={refresh}>{null}</ListShell>;
   const { memory } = record;
   const { numerator, denominator, rate, revision } = memory.stats;
+  const displayed = memory.selectedRevision ?? { revision: memory.revision, text: memory.text };
   return (
     <Section title="经验详情" actions={<Chip tone={memory.state === 'active' ? 'ok' : 'muted'}>{memory.purgePending ? '正在清除' : memoryStates[memory.state]}</Chip>}>
       <div className="v3-stack">
-        {memory.text && <p className="v3-wrap">{memory.text}</p>}
+        {!memory.purgePending && memory.state !== 'purged' && (displayed.revision === item.revision
+          ? displayed.text && <p className="v3-wrap">{displayed.text}</p>
+          : <p className="v3-muted">此修订的完整正文暂不可用。</p>)}
         {memory.sourceTaskId && <a href={taskLink(memory.sourceTaskId, memory.sourceDeliveryVersion)}>
           查看最初的{memory.sourceDeliveryVersion ? ` v${memory.sourceDeliveryVersion} 成果` : '工作项'}
         </a>}
@@ -214,7 +220,8 @@ function GrowthMemory({ item, project, notify, onChanged }: { item: GrowthItem; 
           {rate === null ? ' · 少于 5 个已审阅工作项，暂不显示比例' : ` · ${new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(rate)}`}
         </p>
         {record.writebackAvailable && memory.scope === 'project' && (
-          <GrowthProposals memory={memory} project={project} notify={notify} onChanged={onChanged} />
+          <>{memory.revision !== item.revision && <p className="v3-muted">仓库写回使用当前修订 v{memory.revision}。</p>}
+            <GrowthProposals memory={memory} project={project} notify={notify} onChanged={onChanged} /></>
         )}
       </div>
     </Section>
