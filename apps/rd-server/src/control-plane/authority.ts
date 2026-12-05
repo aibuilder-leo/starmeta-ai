@@ -1,0 +1,110 @@
+import { git } from '../git';
+import type { EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
+import {
+  ErrorCodes, AuthorizationSnapshot, gateActionDigest, RdError, type DeliveryKind, type GateRuleId,
+} from '@starmeta-ai/contracts/rd';
+import type { EvidenceRow, PlanRow, ProjectRow, TaskRow } from '../store';
+import { currentGatePolicy } from '../gates';
+import { p1RunAuthority } from '../p1/run-authority';
+import * as shared from './shared';
+import type { ControlPlaneDeps } from './deps';
+
+export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: ProjectRow): void {
+  if ((JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
+    throw new RdError(ErrorCodes.conflict, '项目未确认代码会检出到云端沙箱', { reason: 'cloud_upload_not_confirmed' });
+  }
+  if (!deps.sandboxProvider?.health().available) throw new RdError(ErrorCodes.not_ready, '工作沙箱不可用');
+  if (!deps.sandboxProvider.health('verify').available) throw new RdError(ErrorCodes.not_ready, '当前沙箱提供方尚不支持独立候选验证');
+  assertP1Repository(deps, project);
+}
+
+export function assertP1Repository(deps: ControlPlaneDeps, project: ProjectRow): void {
+  const settings = JSON.parse(project.settings_json) as { codeHostKind?: string; remoteProjectRef?: string };
+  if (deps.publisher.mode === 'fake') {
+    if (settings.codeHostKind === 'github' || settings.codeHostKind === 'gitlab' || settings.remoteProjectRef) {
+      throw new RdError(ErrorCodes.not_ready, '项目已登记远端仓库，请配置对应的代码发布连接');
+    }
+    return;
+  }
+  const origin = git(project.repo_path, ['remote', 'get-url', 'origin'], deps.workspace.dataDir);
+  if (deps.runtime.id !== 'dsh' || !deps.sandboxProvider || deps.sandboxProvider.id === 'fake' ||
+    settings.codeHostKind !== deps.publisher.mode || !project.gitlab_id || project.gitlab_id !== settings.remoteProjectRef ||
+    origin.status !== 0 || !deps.publisher.matchesRepository?.(project.gitlab_id, origin.stdout.trim())) {
+    throw new RdError(ErrorCodes.unauthorized_action, '项目仓库、真实运行环境与发布连接尚未匹配');
+  }
+}
+
+export function assertP1PublishActor(deps: ControlPlaneDeps, task: TaskRow): void {
+  const run = deps.store.openRun(task.id);
+  p1RunAuthority(deps.store.database, task.id, run.id);
+}
+
+/** Publish authorization shared by the normal verify path and the publish reconciliation path. */
+export function assertPlanAuthorization(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow): void {
+  const current = deps.store.mustTask(task.id);
+  if (current.autonomy_policy === 'v2_publish') {
+    if (plan.status !== 'published' || current.plan_version_id !== plan.id || evidence.plan_version_id !== plan.id || !plan.authorization_json) {
+      throw new RdError(ErrorCodes.plan_not_confirmed, '公示计划已失效');
+    }
+    const authorization = AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json));
+    if (authorization.planHash !== plan.plan_hash || authorization.epoch !== current.lease_epoch) {
+      throw new RdError(ErrorCodes.unauthorized_action, '授权哈希或租约与计划不一致');
+    }
+    const level = currentGatePolicy(deps.store).rules.find((rule) => rule.id === 'push_branch')?.level;
+    if (!level || level === 'forbid') throw new RdError(ErrorCodes.unauthorized_action, '推送已被策略禁止');
+    if (level === 'confirm') {
+      const digest = gateActionDigest({ kind: 'push', branch: current.branch });
+      const approved = deps.store.gates(task.id).find((gate) => gate.epoch === current.lease_epoch &&
+        gate.action_digest === digest && ['approved', 'approved_with_changes'].includes(gate.state) &&
+        (JSON.parse(gate.summary_json) as { ruleIds: GateRuleId[] }).ruleIds.includes('push_branch'));
+      if (!approved) throw new RdError(ErrorCodes.unauthorized_action, '推送尚未确认');
+    }
+  } else {
+    if (plan.status !== 'confirmed') throw new RdError(ErrorCodes.plan_not_confirmed, '计划未确认，不能推送');
+    const approval = deps.store.activeApproval(task.id);
+    if (!approval || approval.plan_hash !== plan.plan_hash) throw new RdError(ErrorCodes.unauthorized_action, '授权哈希与计划不一致');
+  }
+}
+
+export function fenceTreeRoot(deps: ControlPlaneDeps, rootId: string): void {
+  const root = deps.store.mustTask(rootId);
+  if (!deps.store.children(rootId).length || root.stopping || !['queued', 'understanding', 'running', 'verifying', 'waiting'].includes(root.state)) return;
+  deps.store.bumpEpoch(rootId);
+  deps.controllers.get(rootId)?.abort();
+  deps.store.systemPatch(rootId, { stopping: 1 });
+}
+
+export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: DeliveryKind): void {
+  if ((task.trial || task.read_only_reason) && (delivery === 'push' || delivery === 'merge_request')) throw new RdError(ErrorCodes.unauthorized_action, '试运行或只读假设会话不能发布');
+  // v3：分析类交付分析报告，发布类交付发布记录，评审类交付评审报告；都必须是只读类型。
+  if (task.task_kind === 'review' && (task.work_kind === 'analysis' ? delivery !== 'analysis_report'
+    : task.work_kind === 'release' ? delivery !== 'release_record' : delivery !== 'report')) throw new RdError(ErrorCodes.unauthorized_action, '只读任务禁止代码发布');
+  const environment = (shared.projectSnapshot(deps, task) as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
+  const current = shared.environment(deps);
+  if ((delivery === 'push' || delivery === 'merge_request') && (!environment.capabilities.includes('publish_branch') || !current.capabilities.includes('publish_branch'))) throw new RdError(ErrorCodes.unauthorized_action, '任务环境未授权推送分支');
+  if (delivery === 'merge_request' && (!environment.capabilities.includes('create_mr') || !current.capabilities.includes('create_mr'))) throw new RdError(ErrorCodes.unauthorized_action, '任务环境未授权创建 MR');
+}
+
+export function assertCurrentTaskAuthorization(deps: ControlPlaneDeps, task: TaskRow): void {
+  if (task.trigger_id && deps.store.automation.getTrigger(task.trigger_id)?.state === 'disabled') {
+    throw new RdError(ErrorCodes.not_ready, '来源规则已停用，自动授权已撤回');
+  }
+  const current = shared.environment(deps);
+  const required: AgentCapability[] = task.task_kind === 'review'
+    ? (task.work_kind === 'analysis' ? ['read_code', 'submit_report', 'observe_systems'] : ['read_code', 'submit_report'])
+    : ['read_code', 'edit_code', 'run_tests'];
+  if (!required.every((capability) => current.capabilities.includes(capability)) || (task.task_kind === 'coding' && current.dependencyPolicy !== 'approved_commands')) throw new RdError(ErrorCodes.not_ready, '当前环境授权已收紧，任务不能继续');
+}
+
+export function assertEpoch(deps: ControlPlaneDeps, taskId: string, epoch: number): void {
+  const task = deps.store.mustTask(taskId);
+  if (deps.state.p1Active && task.parent_task_id) {
+    const parent = deps.store.mustTask(task.parent_task_id);
+    if (parent.stopping || !['understanding', 'running', 'verifying'].includes(parent.state)) {
+      throw new RdError(ErrorCodes.fenced, '父任务已暂停或结束');
+    }
+    p1RunAuthority(deps.store.database, task.id, deps.store.openRun(task.id).id);
+  }
+  assertCurrentTaskAuthorization(deps, task);
+  if (task.lease_epoch !== epoch || shared.killSwitch(deps) || deps.store.mustEmployee(task.employee_id).state !== 'ready' || deps.controllers.get(taskId)?.signal.aborted) throw new RdError(ErrorCodes.fenced, '租约已失效', { epoch: task.lease_epoch });
+}

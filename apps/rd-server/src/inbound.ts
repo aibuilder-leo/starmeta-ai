@@ -15,6 +15,11 @@ export interface InboundOptions {
   reviewTaskId?: string;
   reviewBranch?: string;
 }
+export interface InboundDispatcher {
+  readonly store: Store;
+  ingestEnvelope(envelope: InboundEnvelope, triggerId: string, options?: InboundOptions): Promise<InboundResult>;
+}
+
 export interface InboundHost<Prepared> {
   store: Store;
   killSwitch(): boolean;
