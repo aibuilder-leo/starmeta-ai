@@ -4,7 +4,7 @@ import { rd, post } from '../studio/api';
 import { openOverviewStream, openSessionStream } from '../v2/stream';
 import type { Connections } from '../studio/types';
 import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
-import type { CreateSessionBody } from '@starmeta-ai/contracts/rd/browser';
+import { AuditPage, type CreateSessionBody } from '@starmeta-ai/contracts/rd/browser';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
   SessionCard, SystemLoginView, TeamView, TriggerView, V3Employee, V3Session,
@@ -112,7 +112,10 @@ export const api = {
   gatePolicy: () => rd<{ version: string; rules: Array<{ id: string; level: string; params: Record<string, unknown> }> }>('/api/settings/gate-policy'),
   killSwitch: () => rd<{ enabled: boolean }>('/api/settings/kill-switch/status').catch(() => ({ enabled: false })),
   setKillSwitch: (enabled: boolean) => post<unknown>('/api/settings/kill-switch', { enabled }),
-  audit: (taskId?: string) => rd<{ items: Array<{ id: number; at: string; action: string; summary: string }> }>(`/api/audit${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`),
+  audit: async (filters: { taskId?: string; action?: string; since?: string; before?: string } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams(filters).toString();
+    return AuditPage.parse(await rd<unknown>('/api/audit' + (query ? '?' + query : ''), signal ? { signal } : {}));
+  },
   templates: () => rd<{ templates: Array<{ id: string; name: string; version: string; selectable: boolean }> }>('/api/templates'),
   employeeMemories: (employeeId: string) =>
     rd<{ memories: MemoryRecord[] }>(`/api/memories?${new URLSearchParams({ scope: 'employee', scopeRef: employeeId })}`),

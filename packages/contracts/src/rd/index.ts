@@ -33,6 +33,7 @@ export * from './publish';
 // v3 常驻研发员工（OQ-RD13）：工作项、分析观察、发布、沙箱、团队。
 export * from './workitem';
 export * from './observation';
+export * from './audit';
 export * from './release';
 export * from './sandbox';
 export * from './team';

@@ -243,6 +243,28 @@ test('policy offers only safe levels and saves the updated policy', async ({ pag
   expect((calls[0]?.body.rules as GatePolicy['rules']).find((rule) => rule.id === 'dependency_change')?.level).toBe('forbid');
 });
 
+test('T18 keeps the latest 100 safety audit entries before and after toggling the kill switch', async ({ page }) => {
+  const { calls } = await fixture(page);
+  await page.route('**/rd-api/api/audit*', route => {
+    const newest = calls.some(call => call.path === '/api/settings/kill-switch') ? 103 : 102;
+    const limit = Number(new URL(route.request().url()).searchParams.get('limit') ?? 50);
+    const items = Array.from({ length: Math.min(limit, newest) }, (_, index) => ({
+      id: newest - index, at: '2026-11-09T02:00:00.000Z', action: 'config', summary: `审计记录 ${newest - index}`,
+    }));
+    return route.fulfill({ json: { items } });
+  });
+  await page.goto('/#/v2/settings/safety');
+  const rows = page.locator('.v2-settings .v2-check-row');
+  await expect(rows).toHaveCount(100);
+  await expect(rows.first()).toContainText('审计记录 102');
+  await expect(rows.last()).toContainText('审计记录 3');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: '紧急停用', exact: true }).click();
+  await expect(rows.first()).toContainText('审计记录 103');
+  await expect(rows).toHaveCount(100);
+  await expect(rows.last()).toContainText('审计记录 4');
+});
+
 test('wiki remains an honest future empty state', async ({ page }) => {
   await fixture(page);
   await page.goto('/#/v2/knowledge/wiki'); await expect(page.getByText('将在后续版本开放', { exact: false })).toBeVisible();

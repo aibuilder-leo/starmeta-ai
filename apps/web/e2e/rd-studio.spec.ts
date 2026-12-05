@@ -204,9 +204,15 @@ test('AC-RD-A16: environment policy changes produce an explicit versioned update
 test('AC-RD-A37/A43: settings read failures keep environment and audit unavailable until retry succeeds', async ({ page }) => {
   const state = await fixture(page);
   let failed = true;
-  await page.route('**/rd-api/api/audit', (route) => failed
-    ? route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: '合成审计读取失败' } } })
-    : route.fulfill({ status: 200, json: { items: [{ id: 1, at: '2026-11-09T02:00:00.000Z', action: 'config', summary: '合成环境配置已保存' }] } }));
+  const audit = Array.from({ length: 75 }, (_, index) => ({
+    id: 75 - index, at: '2026-11-09T02:00:00.000Z', action: 'config',
+    summary: index === 74 ? '合成环境配置已保存' : `合成配置变更 ${75 - index}`,
+  }));
+  await page.route('**/rd-api/api/audit*', route => {
+    if (failed) return route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: '合成审计读取失败' } } });
+    const limit = Number(new URL(route.request().url()).searchParams.get('limit') ?? 50);
+    return route.fulfill({ json: { items: audit.slice(0, limit) } });
+  });
   await page.goto('/#/studio/settings');
   await expect(page.getByRole('alert').filter({ hasText: '环境与审计暂不可用' })).toBeVisible();
   await expect(page.getByText('暂无记录', { exact: true })).toHaveCount(0);
@@ -216,6 +222,7 @@ test('AC-RD-A37/A43: settings read failures keep environment and audit unavailab
   await page.getByRole('button', { name: '重新读取设置', exact: true }).click();
   await expect(page.getByText('修改环境策略 · v1', { exact: true })).toBeVisible();
   await expect(page.getByText('合成环境配置已保存', { exact: true })).toBeVisible();
+  await expect(page.locator('.rd-settings-audit-list li')).toHaveCount(75);
   await expect(page.getByRole('alert')).toHaveCount(0);
   expect(state.calls).toHaveLength(0);
 });

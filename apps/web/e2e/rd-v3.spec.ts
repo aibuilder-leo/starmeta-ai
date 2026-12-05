@@ -120,9 +120,11 @@ test.describe('P0-B v3 界面修复', () => {
       publisher, projects: [], employees: [],
     } }));
     await page.goto('/#/v3/settings');
+    await page.getByRole('tab', { name: '运行', exact: true }).click();
     await expect(page.locator('.v3-dl-row').filter({ has: page.getByText('运行时', { exact: true }) })).toContainText('DSH 运行时');
     await expect(page.getByText('pod · container-shared-kernel · allowlist')).toBeVisible();
     await expect(page.getByText('GitLab（真实）')).toBeVisible();
+    await page.getByRole('tab', { name: '预算' }).click();
     await expect(page.getByText('2 小时', { exact: true })).toBeVisible();
 
     await page.getByTestId('nav-new-project').click();
@@ -131,6 +133,7 @@ test.describe('P0-B v3 界面修复', () => {
     await page.keyboard.press('Escape');
     publisher = 'fake';
     await page.reload();
+    await page.getByRole('tab', { name: '运行', exact: true }).click();
     await expect(page.getByText('模拟发布器')).toBeVisible();
     await page.getByTestId('nav-new-project').click();
     await expect(platform).toHaveValue('fake');
@@ -467,11 +470,15 @@ test.describe('v3 常驻研发员工界面', () => {
   test('设置页：紧急停用需要确认，审计可见', async ({ page }) => {
     await installRoutes(page);
     await page.goto('/#/v3/settings');
+    await page.getByRole('tab', { name: '运行', exact: true }).click();
     await expect(page.getByText('模型连接')).toBeVisible();
+    await page.getByRole('tab', { name: '审计' }).click();
     await expect(page.getByText('派活 W-214')).toBeVisible();
     // 预算三行去重：默认值说明只出现一次。
+    await page.getByRole('tab', { name: '预算' }).click();
     await expect(page.getByText('默认值；修改需要确认。')).toBeVisible();
     await expect(page.getByText('（默认值，修改需确认）')).toHaveCount(0);
+    await page.getByRole('tab', { name: '紧急停用' }).click();
     await page.getByRole('switch', { name: '紧急停用' }).click();
     const dialog = page.getByTestId('kill-switch-dialog');
     await expect(dialog).toContainText('立即停用全部员工');
@@ -488,13 +495,16 @@ test.describe('v3 常驻研发员工界面', () => {
       ? route.fulfill({ json: { items: [] } })
       : route.fulfill({ status: 503, json: { error: { message: '审计暂不可用' } } }));
     await page.goto('/#/v3/settings');
+    await page.getByRole('tab', { name: '运行', exact: true }).click();
     await expect(page.getByText('项目模型', { exact: true })).toBeVisible();
     for (const label of ['路由', '运行时', '沙箱']) {
       const row = page.locator('.v3-dl-row').filter({ has: page.getByText(label, { exact: true }) });
       await expect(row.locator('dd')).toHaveText('待确认');
     }
+    await page.getByRole('tab', { name: '紧急停用' }).click();
     await expect(page.getByText('紧急停用状态待确认。')).toBeVisible();
     await expect(page.getByRole('switch', { name: '紧急停用' })).toHaveCount(0);
+    await page.getByRole('tab', { name: '审计' }).click();
     const audit = page.locator('section').filter({ has: page.getByRole('heading', { name: '审计', exact: true }) });
     await expect(audit.getByRole('alert')).toContainText('审计暂不可用');
     await expect(audit.locator('[aria-busy="true"]')).toHaveCount(0);
@@ -508,12 +518,75 @@ test.describe('v3 常驻研发员工界面', () => {
       sandbox: null, connections: { model: { baseConfigured: false }, killSwitch: true, publisher: 'github' },
     } }));
     await page.reload();
+    await page.getByRole('tab', { name: '紧急停用' }).click();
     await expect(page.getByRole('switch', { name: '紧急停用' })).toHaveAttribute('aria-checked', 'true');
+    await page.getByRole('tab', { name: '运行', exact: true }).click();
     for (const label of ['路由', '沙箱']) {
       const row = page.locator('.v3-dl-row').filter({ has: page.getByText(label, { exact: true }) });
       await expect(row.locator('dd')).toHaveText('未配置');
     }
     await expect(page.getByText('GitHub（真实）', { exact: true })).toBeVisible();
+  });
+
+  test('审计按动作与本地日期筛选，前后翻页均保留过滤条件', async ({ page }) => {
+    await installRoutes(page);
+    const at = '2026-12-01T20:04:05.000Z';
+    const requests: URLSearchParams[] = [];
+    await page.route('**/rd-api/api/audit*', route => {
+      const params = new URL(route.request().url()).searchParams;
+      requests.push(params);
+      const nextBefore = JSON.stringify({ id: 9, until: params.get('before') });
+      const second = params.get('before')?.startsWith('{');
+      return route.fulfill({ json: { items: [{ id: second ? 8 : 9, at, action: 'gate.decide',
+        summary: second ? '上一条决定' : params.has('action') ? '筛选后的决定' : '初始记录' }],
+        nextBefore: params.has('action') && !second ? nextBefore : null } });
+    });
+    await page.goto('/#/v3/settings');
+    const account = page.getByRole('tab', { name: '账号' });
+    await expect(account).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('本机工作区', { exact: true })).toBeVisible();
+    expect(requests).toHaveLength(0);
+    await account.focus();
+    await account.press('End');
+    const list = page.getByRole('list', { name: '审计记录' });
+    await expect(list).toContainText('初始记录');
+    const initialRequestCount = requests.length;
+    expect(initialRequestCount).toBeGreaterThan(0);
+    expect(requests.every(params => params.toString() === '')).toBe(true);
+    await page.getByLabel('开始日期').fill('10000-01-01');
+    await expect(page.getByRole('alert')).toHaveText('日期超出可查询范围。');
+    await expect(page.getByRole('button', { name: '筛选' })).toBeDisabled();
+    await expect(list).toContainText('初始记录');
+    await page.getByLabel('动作', { exact: true }).fill('gate.decide');
+    await page.getByLabel('开始日期').fill('2026-12-01');
+    await page.getByLabel('结束日期').fill('2026-11-30');
+    await expect(page.getByRole('alert')).toHaveText('结束日期应在开始日期当天或之后。');
+    expect(requests).toHaveLength(initialRequestCount);
+    await page.getByLabel('结束日期').fill('2026-12-02');
+    await page.getByRole('button', { name: '筛选', exact: true }).press('Enter');
+    await expect(list).toContainText('筛选后的决定');
+    const [since, until, formatted] = await page.evaluate(value => [
+      new Date('2026-12-01T00:00:00').toISOString(), new Date('2026-12-03T00:00:00').toISOString(),
+      new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit',
+        minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date(value)),
+    ], at);
+    expect(Object.fromEntries(requests.at(-1)!)).toEqual({ action: 'gate.decide', since, before: until });
+    await expect(list.locator('time')).toHaveText(formatted!);
+    await expect(list.locator('time')).toHaveAttribute('datetime', at);
+    await page.getByRole('button', { name: '下一页' }).press('Enter');
+    await expect(list).toContainText('上一条决定');
+    expect(Object.fromEntries(requests.at(-1)!)).toEqual({ action: 'gate.decide', since, before: JSON.stringify({ id: 9, until }) });
+    await expect(list).not.toContainText('筛选后的决定');
+    await page.getByRole('button', { name: '上一页' }).press('Enter');
+    await expect(list).toContainText('筛选后的决定');
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      }
+    }
   });
 
   test('过程记录：连续动作折叠为“N 个动作”，员工消息带名字与时间', async ({ page }) => {
