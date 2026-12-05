@@ -111,6 +111,27 @@ function cookieName(result: AuthRedirect, name: string): string {
 }
 
 describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
+  it('only indexes a verified email from a signed identity and removes it when verification is absent', async () => {
+    const db = database();
+    try {
+      const auth = setup(db, { repository: new SqliteAuthRepository(db, { indexVerifiedEmail: true }) });
+      for (const [claims, expected] of [
+        [{ email: 'verified@example.test', email_verified: true }, 'verified@example.test'],
+        [{ email: 'changed@example.test', email_verified: false }, null],
+        [{ email: 'missing-verification@example.test' }, null],
+        [{}, null],
+        [{ email: 'invalid', email_verified: true }, null],
+        [{ email: 'unverified@example.test' }, null],
+      ] as const) {
+        const login = await auth.login({});
+        expect(new URL(login.location).searchParams.getAll('scope')).toEqual(['openid profile']);
+        const callback = await auth.callback({ url: issuer.callback(login.location, claims), transactionToken: cookieName(login, AUTH_LOGIN_COOKIE) });
+        expect(auth.authenticate(cookieName(callback, AUTH_SESSION_COOKIE))).not.toHaveProperty('verifiedEmail');
+        expect(db.get<{ email: string }>('SELECT email FROM auth_directory_emails')?.email ?? null).toBe(expected);
+      }
+    } finally { db.raw.close(); }
+  });
+
   it('uses signed code/PKCE, restores the deep link, and keeps user identity stable through a rename', async () => {
     const db = database();
     try {

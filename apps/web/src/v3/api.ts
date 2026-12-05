@@ -1,4 +1,5 @@
 import { browserRequestId } from '../browser-request-id';
+import { DirectoryAccounts, type FirstProjectOwner } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../rd-transport';
 import { rd, post } from '../studio/api';
 import { openOverviewStream, openSessionStream } from '../v2/stream';
@@ -55,8 +56,10 @@ export const api = {
   retryEmployeeSetup: (id: string) => post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/setup/retry`, {}),
   connections: (id: string) => rd<{ employeeId: string; credentialsAccepted: boolean; codeHost: Record<string, unknown>; systems: Array<Record<string, unknown>>; cannot: string[] }>(`/api/employees/${encodeURIComponent(id)}/connections`),
   projects: () => rd<{ projects: Project[] }>('/api/projects'),
+  projectOwnerDirectory: async (query: string, signal: AbortSignal) =>
+    DirectoryAccounts.parse(await rd<unknown>('/api/users?' + new URLSearchParams({ query }), { signal })).users,
   createProject: (body: {
-    name: string; repoPath: string; displayHttpUrl?: string; firstOwner?: { issuer: string; sub: string };
+    name: string; repoPath: string; displayHttpUrl?: string; firstOwner?: FirstProjectOwner;
     baseBranch?: string; conventionsText?: string; codeHostKind?: 'fake' | 'gitlab' | 'github'; remoteProjectRef?: string;
   }) => post<{ project: Pick<Project, 'id' | 'name'> }>('/api/projects', body, true),
   /** 项目级“代码会检出到云端沙箱”确认（PRD FR-4.2）；首次确认必须带 acknowledgeUpload。 */

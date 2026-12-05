@@ -9,6 +9,7 @@ export * from './states';
 export * from './graph';
 export * from './schemas';
 export * from './configuration';
+export * from './project-directory';
 export * from './evidence';
 export * from './runtime-files';
 export * from './gate';

@@ -37,6 +37,8 @@ test('A2 platform administrator assigns the first owner and safely retries proje
   await dialog.getByLabel('项目名称').fill('团队工作台');
   await dialog.getByLabel('本地 Git 仓库路径').fill('/fixture/repo');
   const submit = dialog.getByTestId('new-project-submit');
+  await expect(submit).toBeEnabled();
+  await dialog.getByText('高级选项（手填 OIDC sub）').click();
   await expect(submit).toBeDisabled();
   await dialog.getByLabel('首任负责人', { exact: false }).fill('project-owner');
   await submit.click();
@@ -45,7 +47,61 @@ test('A2 platform administrator assigns the first owner and safely retries proje
   await expect(dialog).toHaveCount(0);
   expect(requests).toHaveLength(2);
   expect(requests[0]).toBe(requests[1]);
-  await expect(page).not.toHaveURL(/\/p\/created$/);
+  await expect(page).toHaveURL(/\/p\/created\/run$/);
+  await expect(page.getByText('项目不存在或当前账号不可见。')).toBeVisible();
+});
+
+test('新建项目默认本人，管理员可按前缀选择已登录账号，普通成员没有入口', async ({ page }) => {
+  const issuer = 'https://identity.example.test';
+  await installRoutes(page, { projectRegistration: { allowed: true, issuer } });
+  await page.route('**/rd-api/api/sessions/stream', route => route.fulfill({ status: 204 }));
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: { userId: 'admin', displayName: '项目管理员', csrfToken } }));
+  const queries: string[] = [];
+  await page.route('**/rd-api/api/users?*', route => {
+    const query = new URL(route.request().url()).searchParams.get('query')!;
+    queries.push(query);
+    return route.fulfill({ json: { users: [{ userId: 'colleague-id', displayName: '王工', issuer }] } });
+  });
+  const submitted: unknown[] = [];
+  await page.route('**/rd-api/api/projects', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    submitted.push(route.request().postDataJSON().firstOwner);
+    return route.fulfill({ status: 201, json: { project: { id: 'prj_demo', name: '演示项目' } } });
+  });
+  await page.goto('/#/v3');
+  for (const chooseOther of [false, true]) {
+    await page.getByTestId('nav-new-project').click();
+    const dialog = page.getByTestId('new-project-dialog');
+    await expect(dialog.getByText('已选负责人 项目管理员')).toBeVisible();
+    await dialog.getByLabel('项目名称').fill('目录测试');
+    await dialog.getByLabel('本地 Git 仓库路径').fill('/fixture/repo');
+    if (chooseOther) {
+      await dialog.getByRole('searchbox', { name: '搜索负责人' }).fill('王');
+      const option = dialog.getByRole('button', { name: /王工/ });
+      await option.focus();
+      await option.press('Enter');
+      await expect(dialog.getByText('已选负责人 王工')).toBeVisible();
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const colorScheme of ['dark', 'light'] as const) {
+          await page.emulateMedia({ colorScheme });
+          await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        }
+      }
+    }
+    await dialog.getByTestId('new-project-submit').press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(/\/p\/prj_demo\/run$/);
+    await expect(page.getByRole('tab', { name: '运行' })).toHaveAttribute('aria-selected', 'true');
+  }
+  expect(queries).toEqual(['王']);
+  expect(submitted).toEqual([{ userId: 'admin' }, { userId: 'colleague-id' }]);
+  await installRoutes(page, { projectRegistration: { allowed: false, issuer } });
+  await page.reload();
+  await expect(page.getByRole('tab', { name: '运行' })).toBeVisible();
+  await expect(page.getByTestId('nav-new-project')).toHaveCount(0);
+  await expect(page.getByRole('searchbox', { name: '搜索负责人' })).toHaveCount(0);
 });
 
 test('A5 owner binds project-scoped connections and retries the same confirmed operation', async ({ page, context, baseURL }) => {

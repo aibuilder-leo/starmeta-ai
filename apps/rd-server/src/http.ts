@@ -176,6 +176,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   p1?.register(app);
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
   app.get('/api/templates', async () => cp.listTemplates());
+  if (p1) app.get('/api/users', async (req) => p1.users(req, cp));
   app.get('/api/projects', async (req) => cp.listProjects(p1?.projectScope(req)));
   app.post('/api/projects', async (req, reply) => {
     if (p1) {

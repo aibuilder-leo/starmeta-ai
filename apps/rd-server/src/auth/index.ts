@@ -1,4 +1,4 @@
-export { migrateAuth, SqliteAuthRepository } from './repository';
+export { migrateAuth, SqliteAuthRepository, upgradeAuthDirectory } from './repository';
 export type { AuthIdentity, AuthRepository, LoginChallenge, StoredAuthSession } from './repository';
 export { createOidcClient } from './oidc';
 export type { OidcClient, OidcConfig } from './oidc';

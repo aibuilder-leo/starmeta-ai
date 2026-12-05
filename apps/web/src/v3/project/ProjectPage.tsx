@@ -81,7 +81,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
 }) {
   const project = overview?.projects?.find((item) => item.id === id) ?? null;
   const readOnly = Boolean(overview?.preview);
-  const projectFound = project !== null;
+  const visibleProjectId = project?.id;
   const canManage = !readOnly && (overview?.manageableProjectIds?.includes(id) ?? !oidcMode);
   const [identity, setIdentity] = useState<RdIdentity>();
   useEffect(() => {
@@ -110,17 +110,17 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
 
   useEffect(() => {
     let cancelled = false;
-    if (tab !== 'run' || !projectFound || readOnly) { setSystems(null); setTargets(null); return; }
+    if (tab !== 'run' || !visibleProjectId || readOnly) { setSystems(null); setTargets(null); return; }
     setSystemsRefreshing(true);
     setError(null);
-    api.systems(id).then((value) => { if (!cancelled) { setSystems(value.systems); setError(null); } })
+    api.systems(visibleProjectId).then((value) => { if (!cancelled) { setSystems(value.systems); setError(null); } })
       .catch((readError) => { if (!cancelled) { setSystems(null); setError(readError instanceof Error ? readError.message : '请求失败'); } })
       .finally(() => { if (!cancelled) setSystemsRefreshing(false); });
     // 发布环境清单（S4）：读取失败即入口未接通，整节不渲染，不显示旧数据。
-    api.deployTargets(id).then((value) => { if (!cancelled) { setTargets(value.targets); setTargetsOff(false); } })
+    api.deployTargets(visibleProjectId).then((value) => { if (!cancelled) { setTargets(value.targets); setTargetsOff(false); } })
       .catch(() => { if (!cancelled) { setTargets(null); setTargetsOff(true); } });
     return () => { cancelled = true; };
-  }, [id, projectFound, readOnly, revision, tab]);
+  }, [visibleProjectId, readOnly, revision, tab]);
 
   const setCloud = async (allowed: boolean) => {
     if (!project) return;
@@ -145,7 +145,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
   };
 
   if (!overview) return <div className="v3-page"><ListShell state="loading">{null}</ListShell></div>;
-  if (!project) return <div className="v3-page"><div className="v3-empty">项目不存在。</div></div>;
+  if (!project) return <div className="v3-page"><div className="v3-empty">项目不存在或当前账号不可见。</div></div>;
 
   const tabs: Array<{ id: ProjectTab; label: string }> = [
     { id: 'overview', label: '概览' },

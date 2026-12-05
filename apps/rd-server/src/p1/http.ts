@@ -15,7 +15,7 @@ import type { P1TaskActions } from './task-actions';
 import type { P1GateDecisions } from './gate-decisions';
 import type { P1PreviewWorkbench } from './preview-workbench';
 import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess } from './project-access';
-import { canRegisterProject, registerOwnedProject, type PlatformAdmin } from './project-admin';
+import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type PlatformAdmin } from './project-admin';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -62,6 +62,7 @@ const taskReadRoutes = new Set([
 
 const protectedReadRoutes = new Set([
   '/api/auth/me',
+  '/api/users',
   '/api/audit',
   '/api/overview',
   '/api/projects',
@@ -307,6 +308,10 @@ export class P1Http {
       allowed: canRegisterProject(cp.store.database, caller, this.options.platformAdmins ?? []),
       issuer: caller.issuer,
     } };
+  }
+
+  users(req: FastifyRequest, cp: ControlPlane) {
+    return projectOwnerDirectory(cp.store.database, this.identity(req).caller, this.options.platformAdmins ?? [], req.query);
   }
 
   createProject(req: FastifyRequest, cp: ControlPlane) {
