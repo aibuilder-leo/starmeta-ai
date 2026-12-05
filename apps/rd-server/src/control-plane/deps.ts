@@ -4,6 +4,7 @@ import type { AnswersBody } from '@starmeta-ai/contracts/rd';
 import type { CreateSessionBody, GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import type { Publisher } from '../publisher';
 import type { AgentRuntime } from '../runtime';
+import type { CodeHost } from '../codehost';
 import type { Store, TaskRow } from '../store';
 import type { Workspace } from '../workspace';
 import type { gateForAttempt } from '../gates';
@@ -19,6 +20,7 @@ import type { RemoteMemorySyncClient } from '../knowledge/memory-provider';
 import type { InboundDispatcher } from '../inbound';
 import type {
   InsertSessionBody, SessionInsertOptions, PreparedSession, AcquiredSandbox,
+  PublishReconcileOutcome,
 } from './shared';
 
 export interface ServerConfigView {
@@ -50,6 +52,7 @@ interface LifecycleActions {
   interrupt(taskId: string, runId?: string): Promise<void>;
   reworkFromInbound(task: TaskRow, text: string): TaskRow;
   gate(task: TaskRow, runId: string, allowVerifying?: boolean): ReturnType<typeof gateForAttempt>;
+  beginScopeUpgrade(task: TaskRow, comment: string): Promise<void>;
 }
 
 export interface ControlPlaneDeps {
@@ -72,8 +75,10 @@ export interface ControlPlaneDeps {
   readonly releases: ReleaseService;
   readonly drives: Map<string, Promise<void>>;
   readonly integrationHook: ((input: { parentWorkspace: string; home: string; childKey: string }) => void) | undefined;
+  readonly codeHost: CodeHost | undefined;
   readonly observations: ObservationService;
   readonly recentChangeRefs: Map<string, Set<string>>;
+  readonly publishReconciles: Map<string, Promise<PublishReconcileOutcome>>;
   readonly browserProvider: BrowserProvider;
   readonly workstationProvider: () => WorkstationProvider;
   readonly inbound: InboundDispatcher;

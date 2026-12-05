@@ -3,12 +3,13 @@ import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from '.
 import type { InboundEnvelope } from '@starmeta-ai/contracts/rd';
 import {
   ErrorCodes, EmployeeSkill, EnvironmentDefinition, AgentCapability, KnowledgeBinding, RdError,
-  requestHash, type KnowledgeSnapshot, type Budget, type TaskKind, type WorkKind, type ReviewTarget,
-  type SessionBudget, type SourceKind,
+  requestHash, type KnowledgeSnapshot, type Budget, type TaskKind, type WorkKind, WorkTarget,
+  type ReviewTarget, type SessionBudget, type SourceKind,
 } from '@starmeta-ai/contracts/rd';
 import type { ReviewProjectSnapshot } from '../review-target';
-import type { EmployeeRow, PlanRow, ProjectRow, TaskRow } from '../store';
+import type { EmployeeRow, PlanRow, ProjectRow, RunRow, TaskRow } from '../store';
 import type { SandboxProvider } from '../providers/sandbox';
+import { isP1BoundRun } from '../p1/run-authority';
 import type { ControlPlaneDeps } from './deps';
 
 export function projectKnowledge(settingsJson: string): KnowledgeBinding | null {
@@ -32,6 +33,8 @@ export function budgetOf(task: TaskRow): Budget & { maxModelCostMilli?: number }
 
 /** v2-lite 预置员工的固定幂等标识（创建、重启自愈识别都用它）。 */
 export const PRESET_EMPLOYEE_REQUEST_ID = 'preset:fullstack-engineer';
+
+export type PublishReconcileOutcome = 'published' | 'retried' | 'conflict' | 'still_unknown';
 
 /** `external_ops.result_json` 中的发布核对记录（只在 waiting/publish 期间存在）。 */
 export interface PublishReconcileRecord {
@@ -155,9 +158,29 @@ export function modelRouteConfigured(deps: ControlPlaneDeps): boolean {
   return deps.view.model?.baseConfigured === true && Boolean(deps.view.model.name);
 }
 
+export function boundP1Run(deps: ControlPlaneDeps, task: TaskRow): RunRow | undefined {
+  const run = deps.store.listRuns(task.id).at(-1);
+  return run && !run.ended_at && isP1BoundRun(deps.store.database, task.id, run.id) ? run : undefined;
+}
+
 export function environment(deps: ControlPlaneDeps): EnvironmentDefinition {
   return EnvironmentDefinition.parse(deps.store.getSetting('environment_local') ?? { schemaVersion: 1, environmentId: 'env_local', version: 1,
     executor: 'local', profileVersion: '1.0.0', modelRouteRef: 'default', capabilities: [...AgentCapability.options], dependencyPolicy: 'approved_commands', protectedPaths: ['.git/**'] });
+}
+
+/**
+ * v3 评审工作项必须绑定一个 MR。界面只给 MR 编号（没有头提交），头提交由
+ * `freezeReviewHead` 从代码托管回读并冻结；显式给出头提交时必须与回读一致。
+ */
+export function parseReviewTarget(target: unknown): { iid: number; headSha?: string } {
+  const parsed = WorkTarget.safeParse(target);
+  if (parsed.success && parsed.data.type === 'merge_request') return { iid: parsed.data.iid, headSha: parsed.data.headSha };
+  const raw = target as { iid?: unknown; headSha?: unknown } | null;
+  if (raw && typeof raw.iid === 'number' && Number.isInteger(raw.iid) && raw.iid > 0 &&
+    (raw.headSha === undefined || (typeof raw.headSha === 'string' && /^[0-9a-f]{40,64}$/.test(raw.headSha)))) {
+    return { iid: raw.iid, ...(raw.headSha === undefined ? {} : { headSha: raw.headSha as string }) };
+  }
+  throw new RdError(ErrorCodes.validation, '评审工作项必须绑定一个 MR');
 }
 
 /** 评审评论以该员工的账号发出（账号标识即员工 id；令牌只从服务端环境变量读取）。 */
@@ -172,6 +195,12 @@ export function reviewCommentsOpKey(taskId: string, deliveryVersion: number): st
 export function sandboxEgress(project: ProjectRow): string[] {
   const settings = JSON.parse(project.settings_json) as { egress?: unknown };
   return Array.isArray(settings.egress) ? settings.egress.filter((value): value is string => typeof value === 'string') : [];
+}
+
+export function endRun(deps: ControlPlaneDeps, taskId: string, status: string, reason: string) {
+  const run = deps.store.listRuns(taskId).filter((item) => item.ended_at === null).at(-1);
+  if (!run) throw new RdError(ErrorCodes.conflict, '没有可结束的 Run');
+  return deps.store.patchRun(run.id, { status, ended_at: new Date().toISOString(), end_reason: reason });
 }
 
 export function currentPlan(deps: ControlPlaneDeps, task: TaskRow): PlanRow {

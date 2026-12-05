@@ -1,7 +1,10 @@
 import { git } from '../git';
-import type { AgentCapability } from '@starmeta-ai/contracts/rd';
-import { ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
-import type { ProjectRow, TaskRow } from '../store';
+import type { EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
+import {
+  ErrorCodes, AuthorizationSnapshot, gateActionDigest, RdError, type DeliveryKind, type GateRuleId,
+} from '@starmeta-ai/contracts/rd';
+import type { EvidenceRow, PlanRow, ProjectRow, TaskRow } from '../store';
+import { currentGatePolicy } from '../gates';
 import { p1RunAuthority } from '../p1/run-authority';
 import * as shared from './shared';
 import type { ControlPlaneDeps } from './deps';
@@ -31,12 +34,55 @@ export function assertP1Repository(deps: ControlPlaneDeps, project: ProjectRow):
   }
 }
 
+export function assertP1PublishActor(deps: ControlPlaneDeps, task: TaskRow): void {
+  const run = deps.store.openRun(task.id);
+  p1RunAuthority(deps.store.database, task.id, run.id);
+}
+
+/** Publish authorization shared by the normal verify path and the publish reconciliation path. */
+export function assertPlanAuthorization(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow): void {
+  const current = deps.store.mustTask(task.id);
+  if (current.autonomy_policy === 'v2_publish') {
+    if (plan.status !== 'published' || current.plan_version_id !== plan.id || evidence.plan_version_id !== plan.id || !plan.authorization_json) {
+      throw new RdError(ErrorCodes.plan_not_confirmed, '公示计划已失效');
+    }
+    const authorization = AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json));
+    if (authorization.planHash !== plan.plan_hash || authorization.epoch !== current.lease_epoch) {
+      throw new RdError(ErrorCodes.unauthorized_action, '授权哈希或租约与计划不一致');
+    }
+    const level = currentGatePolicy(deps.store).rules.find((rule) => rule.id === 'push_branch')?.level;
+    if (!level || level === 'forbid') throw new RdError(ErrorCodes.unauthorized_action, '推送已被策略禁止');
+    if (level === 'confirm') {
+      const digest = gateActionDigest({ kind: 'push', branch: current.branch });
+      const approved = deps.store.gates(task.id).find((gate) => gate.epoch === current.lease_epoch &&
+        gate.action_digest === digest && ['approved', 'approved_with_changes'].includes(gate.state) &&
+        (JSON.parse(gate.summary_json) as { ruleIds: GateRuleId[] }).ruleIds.includes('push_branch'));
+      if (!approved) throw new RdError(ErrorCodes.unauthorized_action, '推送尚未确认');
+    }
+  } else {
+    if (plan.status !== 'confirmed') throw new RdError(ErrorCodes.plan_not_confirmed, '计划未确认，不能推送');
+    const approval = deps.store.activeApproval(task.id);
+    if (!approval || approval.plan_hash !== plan.plan_hash) throw new RdError(ErrorCodes.unauthorized_action, '授权哈希与计划不一致');
+  }
+}
+
 export function fenceTreeRoot(deps: ControlPlaneDeps, rootId: string): void {
   const root = deps.store.mustTask(rootId);
   if (!deps.store.children(rootId).length || root.stopping || !['queued', 'understanding', 'running', 'verifying', 'waiting'].includes(root.state)) return;
   deps.store.bumpEpoch(rootId);
   deps.controllers.get(rootId)?.abort();
   deps.store.systemPatch(rootId, { stopping: 1 });
+}
+
+export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: DeliveryKind): void {
+  if ((task.trial || task.read_only_reason) && (delivery === 'push' || delivery === 'merge_request')) throw new RdError(ErrorCodes.unauthorized_action, '试运行或只读假设会话不能发布');
+  // v3：分析类交付分析报告，发布类交付发布记录，评审类交付评审报告；都必须是只读类型。
+  if (task.task_kind === 'review' && (task.work_kind === 'analysis' ? delivery !== 'analysis_report'
+    : task.work_kind === 'release' ? delivery !== 'release_record' : delivery !== 'report')) throw new RdError(ErrorCodes.unauthorized_action, '只读任务禁止代码发布');
+  const environment = (shared.projectSnapshot(deps, task) as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
+  const current = shared.environment(deps);
+  if ((delivery === 'push' || delivery === 'merge_request') && (!environment.capabilities.includes('publish_branch') || !current.capabilities.includes('publish_branch'))) throw new RdError(ErrorCodes.unauthorized_action, '任务环境未授权推送分支');
+  if (delivery === 'merge_request' && (!environment.capabilities.includes('create_mr') || !current.capabilities.includes('create_mr'))) throw new RdError(ErrorCodes.unauthorized_action, '任务环境未授权创建 MR');
 }
 
 export function assertCurrentTaskAuthorization(deps: ControlPlaneDeps, task: TaskRow): void {

@@ -1,7 +1,4 @@
-import {
-  reworkBinding, requireReworkAuthority, type DeliveryDecisionBody, type P1DecisionContext,
-} from './p1/delivery-decisions';
-import { SqliteProjectAccess } from './p1/project-access';
+import type { DeliveryDecisionBody, P1DecisionContext } from './p1/delivery-decisions';
 import {
   bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, rebindP1ChildParent,
 } from './p1/child-execution';
@@ -12,37 +9,32 @@ import type { Db } from './db';
 import type { P1GateTransitionInput } from './p1/gate-decisions';
 import type { WorkRequest } from './p1/start-requests';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from './agent-config';
-import {
-  verifyReviewReport, renderReviewReport, ReviewReportError, type ReviewCheck,
-} from './review-report';
+import { ReviewReportError } from './review-report';
 import { acceptanceMappingProblem } from './acceptance-mapping';
 import { gitOk } from './git';
-import { publishDescription, reviewNotes, extractReviewMarker } from './publish-description';
 import { SkillCatalog } from './skill-catalog';
 import type { FrozenMemory, FrozenSkill } from './knowledge-store';
 import {
   ErrorCodes, AnswersBody, type ExecutionCommand, AuthorizationSnapshot, degradeSnapshotReadOnly,
-  type GatePolicy, gateActionDigest, chooseRunner, validateChildSessions, aggregateChildren,
-  pathWithin, inferTaskKind, taskKindOf, parseMention, resolveAssignee, snapshotCapabilities,
-  canStartReplacementExecution, budgetExceeded, classifyPublish, deletionGateRules, deletionStats,
-  nextBudgetLimit, sha256, type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor,
-  inheritBudget, initialBudget, planHash, requestHash, runOpenFor, transitionTask,
-  transitionTrigger, type CreateMemoryBody, type CorrectMemoryBody, type InstallSkillBody,
-  type KnowledgeHit, type KnowledgeSnapshot, type WpsMessage, type WpsAction, type TaskKind,
-  type ProjectCommand, type AcceptanceCheck, type RuntimeBinding, type ReviewReport,
-  type DeliveryKind, type TaskListView, type TaskState, type WaitReason, WorkTarget,
-  type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
+  type GatePolicy, chooseRunner, validateChildSessions, aggregateChildren, pathWithin,
+  inferTaskKind, taskKindOf, parseMention, resolveAssignee, snapshotCapabilities,
+  canStartReplacementExecution, budgetExceeded, deletionGateRules, deletionStats, nextBudgetLimit,
+  sha256, type SessionListQuery, RdError, SINGLE_NODE_TYPES, httpStatusFor, inheritBudget,
+  initialBudget, planHash, requestHash, runOpenFor, transitionTask, transitionTrigger,
+  type CreateMemoryBody, type CorrectMemoryBody, type InstallSkillBody, type KnowledgeHit,
+  type KnowledgeSnapshot, type WpsMessage, type WpsAction, type TaskKind, type ProjectCommand,
+  type AcceptanceCheck, type RuntimeBinding, type ReviewReport, type DeliveryKind,
+  type TaskListView, type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
   type UpdateEmployeeSkillsBody, type GateDecisionBody, type GateRuleId, type Checkpoint,
   type CreateTriggerBody, type FireTriggerBody, type TriggerStateBody, type UpdateTriggerBody,
   type UpdateProjectCloudBody, type UpdateProjectKnowledgeBody, type SetSessionRunnerBody,
-  type ChildSessionRequest, type PublishObservation, type ReconcilePublishBody, AnalysisReport,
-  analysisReportIssues, confidenceCeiling, type SystemKind, type SetTeamBody, type TeamTask,
-  type DeployTarget, type ReleaseRecord, type ProposalDecisionBody,
+  type ChildSessionRequest, type ReconcilePublishBody, AnalysisReport, type SystemKind,
+  type SetTeamBody, type TeamTask, type DeployTarget, type ReleaseRecord, type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
-import type { Publisher, PublishRequest, PublishResult } from './publisher';
+import type { Publisher, PublishResult } from './publisher';
 import type { AgentRuntime, AttemptContext, PlanDraft, Question, ReviewRuntime } from './runtime';
 import type { CodeHost } from './codehost';
 import {
@@ -72,8 +64,7 @@ import { FakeWorkstationProvider, type WorkstationProvider } from './providers/w
 import { SANDBOX_LIMITS, type SandboxProvider } from './providers/sandbox';
 import { FakeBrowserProvider, type BrowserProvider } from './providers/browser';
 import {
-  AnalysisReportFailure, OBSERVE_UNAVAILABLE_MESSAGE, ObservationFailure, ObservationService,
-  renderAnalysisReport, type ObserveRuntime,
+  AnalysisReportFailure, ObservationFailure, ObservationService, type ObserveRuntime,
 } from './observations';
 import { contentHash, localWorkspaceBackend } from './runtime-files';
 import { buildRepoMap } from './repo-map';
@@ -82,7 +73,7 @@ import type { TeamToolkit } from './runtime-proxy';
 import { FakePipeline, type PipelineProvider } from './pipeline';
 import { ReleaseService, deployTargetOf, type ReleaseToolkit, type ReleaseView } from './release';
 import { exportBundle, importCandidate } from './runners/bundle';
-import { isP1BoundRun, p1RunAuthority } from './p1/run-authority';
+import { p1RunAuthority } from './p1/run-authority';
 import { p1ActionReadyToResume } from './p1/task-action-binding';
 import { runDailyBackup, type BackupManifest } from './backup';
 import type { KnowledgeSearchClient } from './knowledge/agentkit';
@@ -98,6 +89,7 @@ import * as memory from './control-plane/memory';
 import * as sessionView from './control-plane/session-view';
 import * as gates from './control-plane/gates';
 import * as release from './control-plane/release';
+import * as deliveries from './control-plane/deliveries';
 import * as authority from './control-plane/authority';
 import * as shared from './control-plane/shared';
 import type { ServerConfigView, ControlPlaneDeps } from './control-plane/deps';
@@ -107,11 +99,6 @@ export { failureAttentionText, FAILURE_ATTENTION_TEXT, GENERIC_FAILURE_ATTENTION
 
 const SCOPE_RE = /顺便|另外再|再加一个|另外做/;
 
-/** R2 发布核对退避：15 s、1 min、5 min、15 min、60 min；用完 5 次后只保留手动入口。 */
-const PUBLISH_RECONCILE_BACKOFF_MS = [15_000, 60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
-const PUBLISH_RECONCILE_MAX_ATTEMPTS = PUBLISH_RECONCILE_BACKOFF_MS.length;
-type PublishReconcileOutcome = 'published' | 'retried' | 'conflict' | 'still_unknown';
-
 export class ControlPlane {
   private readonly deps: ControlPlaneDeps;
   private readonly state: ControlPlaneDeps['state'] = { p1Active: false, shuttingDown: false, reconciling: undefined };
@@ -120,7 +107,7 @@ export class ControlPlane {
   private readonly drives = new Map<string, Promise<void>>();
   private readonly budgetAborts = new Map<string, 'wall_ms' | 'model_cost'>();
   /** R2: at most one publish reconciliation per session (auto scheduler and manual entry share this). */
-  private readonly publishReconciles = new Map<string, Promise<PublishReconcileOutcome>>();
+  private readonly publishReconciles = new Map<string, Promise<shared.PublishReconcileOutcome>>();
 
   /** 每个工作项串行执行的沙箱回收；调度器与停止路径共享，`shutdown` 会等待全部完成。 */
   private readonly sandboxReleases = new Map<string, Promise<void>>();
@@ -329,9 +316,9 @@ export class ControlPlane {
       controllers: this.controllers, memorySync, skillCatalog: this.skillCatalog, knowledge,
       state: this.state, sandboxReleases: this.sandboxReleases,
       sandboxReleaseRetries: this.sandboxReleaseRetries, releases: this.releases,
-      drives: this.drives, integrationHook, observations: this.observations,
-      recentChangeRefs: this.recentChangeRefs, browserProvider: this.browserProvider,
-      workstationProvider: () => this.workstationProvider,
+      drives: this.drives, integrationHook, codeHost, observations: this.observations,
+      recentChangeRefs: this.recentChangeRefs, publishReconciles: this.publishReconciles,
+      browserProvider: this.browserProvider, workstationProvider: () => this.workstationProvider,
       inbound: { store, ingestEnvelope: (envelope, triggerId, options) => this.ingestEnvelope(envelope, triggerId, options) },
       lifecycle: {
         dispatch: (taskId, epoch) => this.dispatch(taskId, epoch),
@@ -343,8 +330,9 @@ export class ControlPlane {
         answer: (ref, input, key) => this.answer(ref, input, key),
         decideGate: (ref, gateId, body, key, via) => this.decideGate(ref, gateId, body, key, via),
         interrupt: (taskId, runId) => this.interrupt(taskId, runId),
-        reworkFromInbound: (task, text) => this.reworkFromInbound(task, text),
+        reworkFromInbound: (task, text) => deliveries.reworkFromInbound(this.deps, task, text),
         gate: (task, runId, allowVerifying) => gates.gate(this.deps, task, runId, allowVerifying),
+        beginScopeUpgrade: (task, comment) => this.beginScopeUpgrade(task, comment),
       },
     };
   }
@@ -387,8 +375,7 @@ export class ControlPlane {
   }
 
   private boundP1Run(task: TaskRow): RunRow | undefined {
-    const run = this.store.listRuns(task.id).at(-1);
-    return run && !run.ended_at && isP1BoundRun(this.store.database, task.id, run.id) ? run : undefined;
+    return shared.boundP1Run(this.deps, task);
   }
 
   /** Called once under the data-directory lock, before any new attempt is dispatched. */
@@ -910,15 +897,6 @@ export class ControlPlane {
     return authority.assertP1StartEnvironment(this.deps, project);
   }
 
-  private assertP1Repository(project: ProjectRow): void {
-    return authority.assertP1Repository(this.deps, project);
-  }
-
-  private assertP1PublishActor(task: TaskRow): void {
-    const run = this.store.openRun(task.id);
-    p1RunAuthority(this.store.database, task.id, run.id);
-  }
-
   async wakeP1Start(command: Extract<ExecutionCommand, { kind: 'start' }>): Promise<void> {
     const task = this.store.mustTask(command.taskId);
     const run = this.store.mustRun(command.payload.executionSpecId);
@@ -1151,19 +1129,8 @@ export class ControlPlane {
       return { employee, project, environment, configuration, baseSha, knowledge };
   }
 
-  /**
-   * v3 评审工作项必须绑定一个 MR。界面只给 MR 编号（没有头提交），头提交由
-   * `freezeReviewHead` 从代码托管回读并冻结；显式给出头提交时必须与回读一致。
-   */
   private parseReviewTarget(target: unknown): { iid: number; headSha?: string } {
-    const parsed = WorkTarget.safeParse(target);
-    if (parsed.success && parsed.data.type === 'merge_request') return { iid: parsed.data.iid, headSha: parsed.data.headSha };
-    const raw = target as { iid?: unknown; headSha?: unknown } | null;
-    if (raw && typeof raw.iid === 'number' && Number.isInteger(raw.iid) && raw.iid > 0 &&
-      (raw.headSha === undefined || (typeof raw.headSha === 'string' && /^[0-9a-f]{40,64}$/.test(raw.headSha)))) {
-      return { iid: raw.iid, ...(raw.headSha === undefined ? {} : { headSha: raw.headSha as string }) };
-    }
-    throw new RdError(ErrorCodes.validation, '评审工作项必须绑定一个 MR');
+    return shared.parseReviewTarget(target);
   }
 
   /**
@@ -1185,14 +1152,6 @@ export class ControlPlane {
       throw new RdError(ErrorCodes.conflict, 'MR 头提交已变化，请刷新后重新创建评审', { expected: target.headSha, actual: mergeRequest.headSha });
     }
     return mergeRequest.headSha;
-  }
-
-  private reviewAccount(task: TaskRow): string {
-    return shared.reviewAccount(task);
-  }
-
-  private reviewCommentsOpKey(taskId: string, deliveryVersion: number): string {
-    return shared.reviewCommentsOpKey(taskId, deliveryVersion);
   }
 
   /**
@@ -1297,10 +1256,6 @@ export class ControlPlane {
 
   private recordReworkSandbox(taskId: string, epoch: number, sandboxId: string): void {
     return sandboxes.recordReworkSandbox(this.deps, taskId, epoch, sandboxId);
-  }
-
-  private async releaseTaskSandboxes(taskId: string, p1Only = false): Promise<void> {
-    return sandboxes.releaseTaskSandboxes(this.deps, taskId, p1Only);
   }
 
   private async releaseSandboxWithProvider(provider: SandboxProvider, sandbox: SandboxRow): Promise<void> {
@@ -1526,10 +1481,6 @@ export class ControlPlane {
 
   private remember(task: TaskRow, runId: string, text: string, scope: 'project' | 'employee', callId: string) {
     return memory.remember(this.deps, task, runId, text, scope, callId);
-  }
-
-  private rememberReview(task: TaskRow, text: string): void {
-    return memory.rememberReview(this.deps, task, text);
   }
 
   private async canRemember(task: TaskRow): Promise<boolean> {
@@ -2018,160 +1969,12 @@ export class ControlPlane {
   }
 
   async decide(ref: string, deliveryVersion: number, body: DeliveryDecisionBody, key: string | undefined, context?: P1DecisionContext) {
-    if (context) return this.decideP1(ref, deliveryVersion, body, key, context);
-    const { commentIds, recurringMemoryRevisionIds, ...legacyBody } = body;
-    if (commentIds?.length || recurringMemoryRevisionIds?.length) throw new RdError(ErrorCodes.validation, '此决定尚未启用批注或经验关联');
-    return this.idempotent(key, { op: 'decide', ref, ...legacyBody, deliveryVersion }, async () => {
-      const task = this.store.mustTaskByRef(ref);
-      this.assertVersion(task, body.expectedVersion);
-      if (task.state !== 'review' || task.delivery_version !== deliveryVersion) {
-        throw new RdError(ErrorCodes.illegal_transition, '当前交付版本不能验收');
-      }
-      if (task.autonomy_policy === 'v2_publish' && body.decision === 'partial') throw new RdError(ErrorCodes.conflict, 'v2 会话不支持部分完成');
-      if (body.decision === 'reject' && (this.killSwitch() || this.store.mustEmployee(task.employee_id).state !== 'ready')) throw new RdError(ErrorCodes.not_ready, '员工或环境当前不能返工');
-      if (body.decision === 'reject') this.assertCurrentTaskAuthorization(task);
-      const evidence = this.store.latestEvidence(task.id);
-      const checks = evidence ? JSON.parse(evidence.checks_json) as Array<{ result: string }> : [];
-      if (body.decision === 'partial' && !checks.some((check) => check.result === 'unverified')) {
-        throw new RdError(ErrorCodes.unauthorized_action, '没有未验证项，不能标记部分完成');
-      }
-      this.store.addInput(task.id, 'review', body.comment ?? body.decision);
-      if (task.autonomy_policy === 'v2_publish' && body.decision === 'reject' && body.comment?.trim()) {
-        this.store.atomic(() => this.rememberReview(task, body.comment!));
-      }
-      this.store.insertReview({
-        taskId: task.id,
-        deliveryVersion,
-        evidenceId: evidence?.id ?? null,
-        decision: body.decision,
-        comment: body.comment ?? '',
-        scopeChange: body.scopeChange ?? 'none',
-      });
-      this.store.resolveHuman(task.id, 'review');
-      if (body.decision === 'accept') {
-        const next = transitionTask(task.state, task.wait_reason, 'accept', task.autonomy_policy);
-        this.endRun(task.id, 'succeeded', 'accept');
-        this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason });
-        this.onSessionSettled(task.id);
-        this.store.audit('task.accept', '验收通过', { taskId: task.id });
-        return { status: 200, body: this.project(task.id) };
-      }
-      if (body.decision === 'partial') {
-        const next = transitionTask(task.state, task.wait_reason, 'partial', task.autonomy_policy);
-        this.endRun(task.id, 'succeeded', 'partial');
-        this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason });
-        this.store.audit('task.partial', '部分完成', { taskId: task.id });
-        return { status: 200, body: this.project(task.id) };
-      }
-      if ((body.scopeChange ?? 'none') === 'expand') {
-        await this.beginScopeUpgrade(task, body.comment ?? '扩大范围');
-        this.store.audit('task.reject_expand', '扩范围打回', { taskId: task.id });
-        return { status: 200, body: this.project(task.id) };
-      }
-      const reworked = this.startRework(task);
-      await this.dispatch(task.id, reworked.lease_epoch);
-      return { status: 200, body: this.project(task.id) };
-    });
-  }
-
-  private async decideP1(ref: string, deliveryVersion: number, body: DeliveryDecisionBody, key: string | undefined, context: P1DecisionContext) {
-    let task!: TaskRow;
-    let evidenceId: string | null = null;
-    const saved = context.decisions.commit(this.store.database, context.caller, key, body, () => {
-      task = this.store.mustTaskByRef(ref);
-      const delivery = this.store.artifacts(task.id).find((item) => item.delivery_version === deliveryVersion &&
-        (item.kind === 'coding_delivery' || item.kind === 'report'));
-      if (!delivery) throw new RdError(ErrorCodes.not_found, '交付版本不存在');
-      evidenceId = delivery.evidence_id;
-      const { responsible_user_id } = task as TaskRow & { responsible_user_id?: string | null };
-      return { taskId: task.id, projectId: task.project_id, deliveryVersion, evidenceId, responsibleUserId: responsible_user_id ?? null };
-    }, (_target, at, operationId) => {
-      this.assertVersion(task, body.expectedVersion);
-      if (task.state !== 'review' || task.delivery_version !== deliveryVersion) {
-        throw new RdError(ErrorCodes.version_conflict, '当前交付版本不能验收', { currentVersion: task.version });
-      }
-      if (task.autonomy_policy === 'v2_publish' && body.decision === 'partial') throw new RdError(ErrorCodes.conflict, 'v2 会话不支持部分完成');
-      if (body.decision === 'reject') {
-        if (body.scopeChange === 'expand') throw new RdError(ErrorCodes.validation, '扩大范围需要新的授权，不能作为普通返工提交');
-        if (this.killSwitch() || this.store.mustEmployee(task.employee_id).state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工或环境当前不能返工');
-        this.assertCurrentTaskAuthorization(task);
-      }
-      if (body.decision === 'partial') {
-        const evidence = this.store.latestEvidence(task.id);
-        const checks = evidence?.id === evidenceId && evidence ? JSON.parse(evidence.checks_json) as Array<{ result: string }> : [];
-        if (!checks.some((check) => check.result === 'unverified')) throw new RdError(ErrorCodes.unauthorized_action, '没有未验证项，不能标记部分完成');
-      }
-      this.store.addInput(task.id, 'review', body.comment ?? body.decision);
-      if (!context.growth && task.autonomy_policy === 'v2_publish' && body.decision === 'reject' && body.comment?.trim()) {
-        this.rememberReview(task, body.comment);
-      }
-      const decisionId = this.store.insertReview({
-        taskId: task.id, deliveryVersion, evidenceId, decision: body.decision,
-        comment: body.comment ?? '', scopeChange: body.scopeChange ?? 'none', decidedBy: context.caller.subjectId, decidedAt: at,
-      });
-      if (body.recurringMemoryRevisionIds?.length) {
-        if (!context.growth || body.decision !== 'reject') throw new RdError(ErrorCodes.validation, '只有退回时可登记已应用的同类返工经验');
-        context.growth.recordRecurrences(context.caller, decisionId, body.recurringMemoryRevisionIds);
-      }
-      this.store.resolveHuman(task.id, 'review');
-      if (body.decision === 'reject') {
-        if (!operationId) throw new RdError(ErrorCodes.conflict, '返工决定缺少操作号');
-        this.startRework(task, true, { operationId, decisionId });
-      } else {
-        const next = transitionTask(task.state, task.wait_reason, body.decision, task.autonomy_policy);
-        this.endRun(task.id, 'succeeded', body.decision);
-        this.store.patchTask(task.id, body.expectedVersion, { state: next.state, wait_reason: next.waitReason });
-      }
-      return { decisionId, response: this.project(task.id) };
-    });
-    if (!saved.replay && saved.operationId) await context.decisions.dispatchAfterCommit(saved.operationId);
-    if (!saved.replay && body.decision !== 'reject') await this.releaseTaskSandboxes(task.id, true);
-    return { status: 200, body: saved.body };
-  }
-
-  private startRework(task: TaskRow, inTransaction = false, binding?: { operationId: string; decisionId: string }, endedRun?: RunRow): TaskRow {
-    const next = transitionTask(task.state, task.wait_reason, endedRun ? 'resume' : 'rework', task.autonomy_policy);
-    const pending = binding ? transitionTask(next.state, next.waitReason, 'block', task.autonomy_policy) : next;
-    const epoch = this.store.bumpEpoch(task.id);
-    const previous = endedRun ?? this.endRun(task.id, 'failed', 'rework');
-    const open = runOpenFor('rework');
-    const budget = inheritBudget(shared.budgetOf(this.store.mustTask(task.id)));
-    const run = this.store.insertRun({ taskId: task.id, parentRunId: previous.id, trigger: open.trigger ?? 'rework' });
-    const priorReviewNode = this.store.nodeByType(task.id, 'await_review').id;
-    this.store.appendNodes(task.id, priorReviewNode, ['execute', 'verify', 'publish', 'await_review'], 'active');
-    this.store.patchNode(priorReviewNode, { status: 'succeeded', ended_at: new Date().toISOString() });
-    this.store.patchTask(task.id, this.store.mustTask(task.id).version, {
-      state: pending.state, wait_reason: pending.waitReason, delivery_version: task.delivery_version + 1,
-      checkpoint: 'execute', budget_json: JSON.stringify(budget),
-    });
-    this.renewAuthorization(this.store.mustTask(task.id), run.id, inTransaction);
-    this.store.event({ taskId: task.id, runId: run.id, type: 'run.opened', payload: {
-      runId: run.id, parentRunId: previous.id, trigger: 'rework', summary: '按原授权返工', ...(binding && { ...binding, epoch }),
-    } });
-    this.store.audit('task.rework', '纯纠错打回', { taskId: task.id });
-    return this.store.mustTask(task.id);
+    return deliveries.decide(this.deps, ref, deliveryVersion, body, key, context);
   }
 
   /** Upgrade queued intents from the previous P1 format before their first dispatch. Historical uncertain writes stay in reconciliation. */
   bindLegacyQueuedRework(command: Extract<ExecutionCommand, { kind: 'rework' }>): void {
-    const db = this.store.database;
-    if (!db.raw.isTransaction) throw new RdError(ErrorCodes.conflict, '返工绑定需要待派发事务');
-    if (reworkBinding(db, command)) return;
-    const intent = db.get(`SELECT 1 FROM p1_rework_commands c
-      JOIN p1_delivery_decision_requests d ON d.decision_id=c.decision_id
-      WHERE c.operation_id=? AND c.state='queued' AND c.receipt_json IS NULL AND c.request_hash=?
-        AND d.project_id=? AND d.task_id=? AND d.decision_id=? AND d.delivery_version=?`,
-      command.operationId, requestHash(command), command.projectId, command.taskId, command.payload.decisionId, command.deliveryVersion);
-    const task = this.store.mustTask(command.taskId);
-    const last = this.store.listRuns(task.id).at(-1);
-    if (!intent || task.project_id !== command.projectId || task.state !== 'waiting' || task.wait_reason !== 'resource' ||
-      task.stopping || task.delivery_version !== command.deliveryVersion || !last?.ended_at || last.end_reason !== 'rework') {
-      throw new RdError(ErrorCodes.conflict, '旧返工指令与当前任务状态不匹配');
-    }
-    requireReworkAuthority(db, new SqliteProjectAccess(db), command);
-    this.assertEpoch(task.id, task.lease_epoch);
-    this.assertCurrentTaskAuthorization(task);
-    this.startRework(task, true, { operationId: command.operationId, decisionId: command.payload.decisionId }, last);
+    return deliveries.bindLegacyQueuedRework(this.deps, command);
   }
 
   isDrivingTask(taskId: string): boolean {
@@ -2180,63 +1983,11 @@ export class ControlPlane {
 
   /** Claim the transaction-bound run. A restart can resume an acknowledged run only before its first attempt. */
   async wakeP1Rework(command: ExecutionCommand): Promise<void> {
-    if (command.kind !== 'rework') throw new RdError(ErrorCodes.validation, '操作类型不匹配');
-    const db = this.store.database;
-    const epoch = db.tx(() => {
-      const binding = reworkBinding(db, command);
-      if (!binding) throw new RdError(ErrorCodes.conflict, '未找到返工决定对应的运行');
-      const task = this.store.mustTask(command.taskId);
-      const run = this.store.mustRun(binding.runId);
-      if (task.lease_epoch !== binding.epoch || task.stopping || run.ended_at ||
-        task.delivery_version !== command.deliveryVersion + 1 || this.store.openRun(task.id).id !== run.id) return;
-      const woken = db.get("SELECT id FROM run_events WHERE task_id=? AND run_id=? AND type='p1.rework.woken'", task.id, run.id);
-      const waitingForLock = woken && task.state === 'waiting' && task.wait_reason === 'resource' && task.checkpoint === 'execute' &&
-        db.get("SELECT 1 FROM attempts WHERE run_id=? AND status='exited' AND end_reason='lock'", run.id) &&
-        !db.get("SELECT 1 FROM attempts WHERE run_id=? AND (status<>'exited' OR COALESCE(end_reason,'')<>'lock')", run.id);
-      if (woken) {
-        if (this.drives.has(task.id) || (!waitingForLock && (task.state !== 'running' || task.checkpoint !== 'execute' ||
-          db.get('SELECT 1 FROM attempts WHERE run_id=? LIMIT 1', run.id)))) return;
-      } else if (task.state !== 'waiting' || task.wait_reason !== 'resource') return;
-      requireReworkAuthority(db, new SqliteProjectAccess(db), command);
-      this.assertEpoch(task.id, binding.epoch);
-      this.assertCurrentTaskAuthorization(task);
-      if (task.task_kind !== 'review' && !this.store.acquireWriteLock(task.id, run.id)) return;
-      if (!woken || waitingForLock) {
-        const next = transitionTask(task.state, task.wait_reason, 'resume', task.autonomy_policy);
-        this.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason });
-        if (waitingForLock) this.store.resolveHuman(task.id, 'resource');
-      }
-      if (!woken) {
-        this.store.event({ taskId: task.id, runId: run.id, type: 'p1.rework.woken', payload: {
-          operationId: command.operationId, decisionId: command.payload.decisionId, epoch: binding.epoch,
-        } });
-      }
-      return binding.epoch;
-    });
-    if (epoch !== undefined) await this.dispatch(command.taskId, epoch);
-  }
-
-  private reworkFromInbound(task: TaskRow, text: string): TaskRow {
-    if (task.state !== 'review' || this.killSwitch() || this.store.mustEmployee(task.employee_id).state !== 'ready') throw new RdError(ErrorCodes.not_ready, '当前不能返工');
-    this.assertCurrentTaskAuthorization(task);
-    const evidence = this.store.latestEvidence(task.id);
-    this.store.addInput(task.id, 'review', text);
-    this.store.insertReview({ taskId: task.id, deliveryVersion: task.delivery_version, evidenceId: evidence?.id ?? null, decision: 'reject', comment: text, scopeChange: 'none' });
-    this.store.resolveHuman(task.id, 'review');
-    return this.startRework(task, true);
+    return deliveries.wakeP1Rework(this.deps, command);
   }
 
   async replayPublish(ref: string, key: string | undefined) {
-    return this.idempotent(key, { ref, op: 'publish' }, async () => {
-      const task = this.store.mustTaskByRef(ref);
-      if (task.autonomy_policy === 'v2_publish') throw new RdError(ErrorCodes.unauthorized_action, 'v2 发布对账暂不可用');
-      if (this.killSwitch() || !['verifying', 'review'].includes(task.state)) throw new RdError(ErrorCodes.unauthorized_action, '当前不能发布对账');
-      const evidence = this.store.latestEvidence(task.id);
-      if (!evidence) throw new RdError(ErrorCodes.conflict, '还没有可对账的证据');
-      const plan = this.currentPlan(task);
-      const result = await this.reconcilePublish(task, plan, evidence);
-      return { status: 200, body: { mr: result, runId: this.store.listRuns(task.id).at(-1)?.id ?? null } };
-    });
+    return deliveries.replayPublish(this.deps, ref, key);
   }
 
   eventsAfter(ref: string, afterId: number) {
@@ -3105,396 +2856,17 @@ export class ControlPlane {
     this.store.atomic(() => this.finishCodingDelivery(fresh, plan, evidence, run, node, mr, deliveryVersion));
   }
 
-  /** Shared delivery tail: frozen artifacts, nodes, Run, review hand-off. `publishedAlready` is used after an out-of-band publish confirmation. */
   private finishCodingDelivery(fresh: TaskRow, plan: PlanRow, evidence: EvidenceRow, run: RunRow, node: NodeRow,
     mr: PublishResult | null, deliveryVersion: number, publishedAlready = false): void {
-    const frozenEvidence = this.evidenceJson(evidence);
-    const abandonedChildren = this.store.children(fresh.id).filter((child) => child.state === 'cancelled')
-      .map((child) => ({ childKey: child.child_key, goal: child.goal }));
-    this.store.putArtifact({ taskId: fresh.id, evidenceId: evidence.id, deliveryVersion, kind: 'coding_delivery', path: '', sha256: evidence.commit_sha, baseSha: fresh.base_sha!,
-      data: { mr, evidence: frozenEvidence, codingArtifacts: frozenEvidence.codingArtifacts, ...(abandonedChildren.length ? { abandonedChildren } : {}) } });
-    this.store.patchNode(node.id, { status: 'succeeded', ended_at: new Date().toISOString() });
-    const publish = this.store.nodeByType(fresh.id, 'publish');
-    this.store.patchNode(publish.id, { status: plan.delivery === 'diff' ? 'skipped' : 'succeeded', ended_at: new Date().toISOString() });
-    const review = this.store.nodeByType(fresh.id, 'await_review');
-    this.store.patchNode(review.id, { status: 'waiting', started_at: new Date().toISOString(), ended_at: null });
-    const passed = publishedAlready
-      ? { state: 'review' as TaskState, waitReason: 'review' as WaitReason }
-      : transitionTask(this.store.mustTask(fresh.id).state, null, 'verify_pass', fresh.autonomy_policy);
-    const runRow = this.store.openRun(fresh.id);
-    this.store.patchRun(runRow.id, { status: 'waiting', ended_at: null });
-    this.store.releaseSlot(fresh.id);
-    this.store.systemPatch(fresh.id, { state: passed.state, wait_reason: passed.waitReason, delivery_version: deliveryVersion });
-    if (fresh.parent_task_id) {
-      const done = transitionTask(passed.state, passed.waitReason, 'mark_done', fresh.autonomy_policy);
-      this.store.patchNode(review.id, { status: 'succeeded', ended_at: new Date().toISOString() });
-      this.store.patchRun(runRow.id, { status: 'succeeded', ended_at: new Date().toISOString(), end_reason: 'handed_to_parent' });
-      this.store.systemPatch(fresh.id, { state: done.state, wait_reason: done.waitReason });
-      this.store.audit('session.handed_to_parent', '已将验证通过的候选交回父会话', { taskId: fresh.id });
-      this.store.event({ taskId: fresh.id, runId: run.id, type: 'session.handed_to_parent', payload: { summary: '已交回父会话', evidenceId: evidence.id } });
-      this.onSessionSettled(fresh.id);
-      return;
-    }
-    this.store.openHuman(fresh.id, 'review', { title: '待验收', evidenceId: evidence.id });
-    if (mr) {
-      this.store.event({
-        taskId: fresh.id,
-        runId: run.id,
-        type: 'mr.updated',
-        payload: { iid: mr.iid, url: mr.url, simulated: mr.simulated, sha: mr.sha, summary: mr.simulated ? '已记录模拟 MR' : '已创建或更新 MR' },
-      });
-    }
-    this.store.event({ taskId: fresh.id, runId: run.id, type: 'request.opened', payload: { type: 'review', evidenceId: evidence.id, summary: '待验收' } });
+    return deliveries.finishCodingDelivery(this.deps, fresh, plan, evidence, run, node, mr, deliveryVersion, publishedAlready);
   }
 
   private async verifyReport(task: TaskRow, plan: PlanRow, nodeId: string, attemptId: string) {
-    if (task.work_kind === 'analysis') {
-      await this.verifyAnalysisReport(task, plan, nodeId, attemptId);
-      return;
-    }
-    // v3 评审工作项（沙箱后端）：平台验证 + 分级报告 + 发布评论；v2 只读评审保持原语义。
-    const v3Review = this.sandboxBackendOf(task) === 'sandbox' && task.work_kind === 'review';
-    const draft = this.store.artifacts(task.id).find((item) => item.kind === 'report_draft');
-    if (!draft || !task.base_sha || !task.workspace_path || !task.home_path) throw new Error('report.missing');
-    if (gitOk(task.workspace_path, ['status', '--porcelain'], task.home_path) || gitOk(task.workspace_path, ['rev-parse', 'HEAD'], task.home_path) !== task.base_sha) throw new Error('report.workspace_modified');
-    const context = JSON.parse(plan.context_json) as { requiredSectionIds?: unknown };
-    const requiredSectionIds = Array.isArray(context.requiredSectionIds) && context.requiredSectionIds.every((value) => typeof value === 'string') ? context.requiredSectionIds as string[] : undefined;
-    if (!requiredSectionIds?.length) throw new RdError(ErrorCodes.validation, '评审计划缺少必需覆盖章节');
-    this.store.systemPatch(task.id, { checkpoint: 'execute' });
-    const platform = v3Review ? await this.verifyReviewPlatform(task) : undefined;
-    const result = await verifyReviewReport({
-      report: JSON.parse(draft.data_json) as ReviewReport, repoPath: task.workspace_path, baseSha: task.base_sha, home: task.home_path,
-      requiredSectionIds, requireFindingLevels: v3Review,
-    });
-    this.assertEpoch(task.id, task.lease_epoch);
-    const deliveryVersion = task.delivery_version || 1;
-    const evidence = this.store.insertEvidence({ taskId: task.id, deliveryVersion, planVersionId: plan.id, commitSha: task.base_sha, baseSha: task.base_sha,
-      tests: platform?.tests ?? [], rangeCheck: 'pass', checks: [...(platform?.checks ?? []), ...result.checks],
-      replayCmd: platform ? '(平台在独立验证沙箱运行项目验证命令)' : '(只读审查，不执行仓库命令)', passed: true });
-    const directory = join(this.workspace.dataDir, 'artifacts', task.public_number, `v${deliveryVersion}`);
-    mkdirSync(directory, { recursive: true });
-    const path = join(directory, 'review.json');
-    writeFileSync(path, JSON.stringify(result.report, null, 2), { mode: 0o600 });
-    writeFileSync(join(directory, 'review.md'), renderReviewReport(result.report), { mode: 0o600 });
-    this.store.putArtifact({ taskId: task.id, evidenceId: evidence.id, deliveryVersion, kind: 'report', path, sha256: result.reportHash, baseSha: task.base_sha, data: result.report });
-    this.store.finishAttempt(attemptId, 'exited', 'report_integrity_pass');
-    this.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });
-    this.store.patchNode(this.store.nodeByType(task.id, 'publish').id, { status: 'skipped', ended_at: new Date().toISOString() });
-    const reviewNode = this.store.nodeByType(task.id, 'await_review');
-    this.store.patchNode(reviewNode.id, { status: 'waiting', started_at: new Date().toISOString() });
-    this.store.patchRun(this.store.openRun(task.id).id, { status: 'waiting', ended_at: null });
-    this.store.releaseSlot(task.id);
-    if (v3Review) {
-      // 评论发布期间保持 `verifying`；结果不明先只读回读，再只补缺失的（技术方案 7.2 第 5 步）。
-      const target = this.parseReviewTarget(task.target_json ? JSON.parse(task.target_json) : null);
-      let comments: number;
-      try {
-        comments = await this.publishReviewComments(task, target, result.report, deliveryVersion);
-      } catch (error) {
-        if (error instanceof RdError && error.details?.outcome === 'unknown') {
-          this.enterPublishWait(task.id, 'post_review');
-          return;
-        }
-        throw error;
-      }
-      // 评审类默认不需要人审：评论发出后到 done，保留可写返工意见的入口。
-      this.store.systemPatch(task.id, { state: 'review', wait_reason: 'review', delivery_version: deliveryVersion, failure_json: null });
-      this.store.patchNode(reviewNode.id, { status: 'succeeded', ended_at: new Date().toISOString() });
-      this.store.resolveHuman(task.id, 'review');
-      const done = transitionTask('review', 'review', 'mark_done', task.autonomy_policy);
-      this.store.systemPatch(task.id, { state: done.state, wait_reason: done.waitReason });
-      this.store.event({ taskId: task.id, runId: null, type: 'review.published',
-        payload: { iid: target.iid, comments, summary: `已以员工账号发出 ${comments} 条评审意见` } });
-      this.store.audit('review.published', `评审意见已发到 MR !${target.iid}`, { taskId: task.id });
-      this.onSessionSettled(task.id);
-      return;
-    }
-    this.store.systemPatch(task.id, { state: 'review', wait_reason: 'review', delivery_version: deliveryVersion, failure_json: null });
-    this.store.openHuman(task.id, 'review', { title: '审查报告待验收', evidenceId: evidence.id });
-    this.store.event({ taskId: task.id, runId: this.store.openRun(task.id).id, type: 'request.opened', payload: { type: 'review', evidenceId: evidence.id, summary: '报告证据完整性通过，语义结论待验收' } });
-  }
-
-  /**
-   * 评审的平台验证（PRD FR-6.7 / 技术方案 7.2 第 2 条）：在独立的验证沙箱对冻结的
-   * MR 头提交运行项目 test 命令，结果作为证据提供给员工。提供方不可用即失败关闭。
-   */
-  private async verifyReviewPlatform(task: TaskRow): Promise<{ tests: unknown[]; checks: ReviewCheck[] }> {
-    const project = this.projectSnapshot(task);
-    const commands = JSON.parse(project.commands_json) as ProjectCommand[];
-    if (!commands.some((command) => command.kind === 'test')) {
-      return { tests: [], checks: [{ text: '平台验证', result: 'unverified', basis: '项目未配置验证命令；评审结论只基于只读代码证据' }] };
-    }
-    const provider = this.sandboxProvider;
-    if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，评审不能验证', { reason: 'sandbox_provider_not_configured' });
-    if (!task.base_sha || !task.workspace_path || !task.home_path) throw new RdError(ErrorCodes.conflict, '工作区缺失，不能验证');
-    const bundle = exportBundle(task.workspace_path, task.home_path, this.workspace.dataDir, task.base_sha);
-    const result = await runSandboxVerification({
-      provider, taskId: task.id, employeeId: task.employee_id, epoch: task.lease_epoch,
-      egress: this.sandboxEgress(project), limits: SANDBOX_LIMITS,
-      baseSha: task.base_sha, candidateSha: task.base_sha, bundle, commands,
-      acceptance: [], acceptanceChecks: [], allowedPaths: ['**'], protectedPaths: [],
-      controlPlane: { cwd: task.workspace_path, home: task.home_path },
-      signal: this.controllers.get(task.id)?.signal,
-      hooks: {
-        onAcquired: (handle) => { this.store.v3.insertSandbox({ id: handle.sandboxId, taskId: task.id, employeeId: task.employee_id, purpose: 'verify',
-          provider: provider.id, remoteRef: handle.remoteRef, state: 'acquiring', imageRef: provider.describe().id, baseSha: task.base_sha! });
-          this.recordReworkSandbox(task.id, task.lease_epoch, handle.sandboxId); },
-        onReady: (sandboxId) => { this.store.v3.updateSandbox(sandboxId, { state: 'ready' }); },
-        onImportFailed: (sandboxId) => { this.store.v3.updateSandbox(sandboxId, { state: 'failed', releasedAt: new Date().toISOString() }); },
-        onReleased: (sandboxId, confirmed) => {
-          this.store.v3.updateSandbox(sandboxId, { state: confirmed ? 'released' : 'release_unconfirmed', releasedAt: confirmed ? new Date().toISOString() : null });
-        },
-      },
-    });
-    this.assertEpoch(task.id, task.lease_epoch);
-    if (result.unavailable) throw new RdError(ErrorCodes.not_ready, '验证沙箱不可用，评审未通过', { reason: 'sandbox_provider_unavailable' });
-    const runner = describeSandboxVerifyRunner(provider);
-    this.store.audit('verify.runner', `项目命令执行单元 ${runner.id}@${runner.version}（评审：独立验证沙箱）`, { taskId: task.id });
-    const testIds = new Set(commands.filter((command) => command.kind === 'test').map((command) => command.id));
-    const tests = result.tests.filter((record) => testIds.has(record.commandId));
-    const testsPassed = tests.length > 0 && tests.every((test) => test.status === 'pass') && result.checks.at(-1)?.result === 'pass';
-    return {
-      tests: result.tests,
-      checks: [{
-        text: '平台在独立验证沙箱对 MR 头提交运行项目验证命令',
-        result: tests.some((test) => test.status === 'fail') ? 'fail' : testsPassed ? 'pass' : 'unverified',
-        basis: '命令结果只证明执行过的检查；评审语义结论仍需人工验收',
-      }, ...result.checks],
-    };
-  }
-
-  /**
-   * 发布评审意见：先按平台 `mr_comments` 幂等记录补发缺失的评论（同一 finding key 不重复），
-   * 结果不明抛 `conflict{outcome:'unknown'}`，由 waiting/publish 的只读核对补齐。
-   */
-  private async publishReviewComments(task: TaskRow, target: { iid: number; headSha?: string }, report: ReviewReport, deliveryVersion: number): Promise<number> {
-    const codeHost = this.codeHost;
-    if (!codeHost) throw new RdError(ErrorCodes.not_ready, '代码托管提供方不可用，不能发布评审意见', { reason: 'code_host_not_configured' });
-    const project = this.projectSnapshot(task);
-    const projectRef = codeHostProjectRef(project);
-    const notes = reviewNotes({ publicNumber: task.public_number, deliveryVersion, report });
-    const existing = new Set(this.store.v3.mrComments(task.id, deliveryVersion).map((row) => row.finding_key));
-    const missing = notes.filter((note) => !existing.has(note.key));
-    const opKey = this.reviewCommentsOpKey(task.id, deliveryVersion);
-    this.store.upsertOp({ taskId: task.id, kind: 'review_comments', key: opKey, requestHash: requestHash({ taskId: task.id, deliveryVersion, keys: notes.map((note) => note.key).sort() }), state: 'pending', result: null });
-    try {
-      const posted = missing.length ? await codeHost.postReview(projectRef, target.iid, target.headSha!, missing, this.reviewAccount(task)) : [];
-      for (const note of posted) this.store.v3.insertMrComment({ taskId: task.id, deliveryVersion, findingKey: note.key, remoteNoteId: note.noteId });
-      this.store.updateOp(opKey, 'done', { operation: 'post_review', comments: notes.length });
-      return notes.length;
-    } catch (error) {
-      const unknown = error instanceof RdError && error.details?.outcome === 'unknown';
-      this.store.updateOp(opKey, unknown ? 'unknown' : 'failed', { operation: 'post_review' });
-      throw error;
-    }
-  }
-
-  /** 分析工作项的必需系统：项目下全部 monitor / log 记录 + 告警来源的 systemId（技术方案 7.3 第 1 条）。 */
-  private requiredSystemIds(task: TaskRow): string[] {
-    const project = this.store.mustProject(task.project_id);
-    const ids = this.store.v3.systemsForProject(project.id)
-      .filter((system) => system.kind === 'monitor' || system.kind === 'log').map((system) => system.id);
-    const target = task.target_json ? JSON.parse(task.target_json) as WorkTarget : null;
-    if (target?.type === 'alert' && target.systemId && !ids.includes(target.systemId)) ids.push(target.systemId);
-    return ids;
-  }
-
-  /**
-   * 分析报告的平台校验（技术方案 7.3）：引用必须是平台留存的观察 / 固定基线的代码位置 /
-   * 平台读到过的变更；可信度不高于平台上限；`unreadSystems` 由平台填写；全部必需系统
-   * 都失败时工作项失败并写“没有结论”。
-   */
-  private async verifyAnalysisReport(task: TaskRow, plan: PlanRow, nodeId: string, attemptId: string): Promise<void> {
-    const draft = this.store.artifacts(task.id).find((item) => item.kind === 'report_draft');
-    if (!draft) throw new Error('report.missing');
-    const parsed = AnalysisReport.safeParse(JSON.parse(draft.data_json));
-    if (!parsed.success) throw new AnalysisReportFailure('validation', `分析报告字段不合法：${parsed.error.issues.map((issue) => issue.message).join('；')}`);
-    const report = parsed.data;
-    this.store.systemPatch(task.id, { checkpoint: 'execute' });
-    const requiredSystems = this.requiredSystemIds(task);
-    if (requiredSystems.length === 0) throw new AnalysisReportFailure('validation', '项目没有登记监控 / 日志系统，没有可分析的必需系统');
-    const observations = this.observations.successfulObservationIds(task.id);
-    const changes = this.recentChangeRefs.get(task.id) ?? new Set<string>();
-    const issues = analysisReportIssues(report, { observations, changes });
-    if (issues.length) throw new AnalysisReportFailure('validation', `分析报告引用校验未通过（${issues.join('、')}）：已确认结论只能引用平台留存的观察、固定基线的代码位置或平台读到过的变更`);
-    const readSystems = this.observations.readSystems(task.id);
-    const ceiling = confidenceCeiling({ requiredSystems, readSystems, claims: report.claims });
-    const confidenceRank = { low: 0, medium: 1, high: 2 } as const;
-    if (confidenceRank[report.confidence] > confidenceRank[ceiling]) throw new AnalysisReportFailure('validation', `分析结论可信度 ${report.confidence} 超过平台上限 ${ceiling}`);
-    // 全部必需系统都读取失败：工作项失败并写固定文案（不产出“没有依据的结论”）。
-    if (!readSystems.some((systemId) => requiredSystems.includes(systemId))) {
-      throw new AnalysisReportFailure('observe_unavailable', OBSERVE_UNAVAILABLE_MESSAGE);
-    }
-    const platformReport: AnalysisReport = { ...report, unreadSystems: requiredSystems.filter((systemId) => !readSystems.includes(systemId)) };
-    const deliveryVersion = task.delivery_version || 1;
-    const evidence = this.store.insertEvidence({
-      taskId: task.id, deliveryVersion, planVersionId: plan.id, commitSha: task.base_sha!, baseSha: task.base_sha!,
-      tests: [], rangeCheck: 'pass', checks: [], replayCmd: '(只读分析，不执行仓库命令)', passed: true,
-    });
-    const directory = join(this.workspace.dataDir, 'artifacts', task.public_number, `v${deliveryVersion}`);
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const path = join(directory, 'analysis.json');
-    const serialized = JSON.stringify(platformReport, null, 2);
-    writeFileSync(path, serialized, { mode: 0o600 });
-    writeFileSync(join(directory, 'analysis.md'), renderAnalysisReport(platformReport), { mode: 0o600 });
-    this.store.putArtifact({ taskId: task.id, evidenceId: evidence.id, deliveryVersion, kind: 'report', path, sha256: contentHash(serialized), baseSha: task.base_sha!, data: platformReport });
-    this.store.finishAttempt(attemptId, 'exited', 'analysis_report_integrity_pass');
-    this.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });
-    this.store.patchNode(this.store.nodeByType(task.id, 'publish').id, { status: 'skipped', ended_at: new Date().toISOString() });
-    this.store.patchNode(this.store.nodeByType(task.id, 'await_review').id, { status: 'waiting', started_at: new Date().toISOString() });
-    this.store.patchRun(this.store.openRun(task.id).id, { status: 'waiting', ended_at: null });
-    this.store.releaseSlot(task.id);
-    this.store.systemPatch(task.id, { state: 'review', wait_reason: 'review', delivery_version: deliveryVersion, failure_json: null });
-    this.store.openHuman(task.id, 'review', { title: '分析报告待验收', evidenceId: evidence.id });
-    this.store.event({ taskId: task.id, runId: this.store.openRun(task.id).id, type: 'request.opened', payload: { type: 'review', evidenceId: evidence.id, summary: '分析报告引用与可信度通过平台校验，结论待验收' } });
-  }
-
-  /** Publish authorization shared by the normal verify path and the publish reconciliation path. */
-  private assertPlanAuthorization(task: TaskRow, plan: PlanRow, evidence: EvidenceRow): void {
-    const current = this.store.mustTask(task.id);
-    if (current.autonomy_policy === 'v2_publish') {
-      if (plan.status !== 'published' || current.plan_version_id !== plan.id || evidence.plan_version_id !== plan.id || !plan.authorization_json) {
-        throw new RdError(ErrorCodes.plan_not_confirmed, '公示计划已失效');
-      }
-      const authorization = AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json));
-      if (authorization.planHash !== plan.plan_hash || authorization.epoch !== current.lease_epoch) {
-        throw new RdError(ErrorCodes.unauthorized_action, '授权哈希或租约与计划不一致');
-      }
-      const level = currentGatePolicy(this.store).rules.find((rule) => rule.id === 'push_branch')?.level;
-      if (!level || level === 'forbid') throw new RdError(ErrorCodes.unauthorized_action, '推送已被策略禁止');
-      if (level === 'confirm') {
-        const digest = gateActionDigest({ kind: 'push', branch: current.branch });
-        const approved = this.store.gates(task.id).find((gate) => gate.epoch === current.lease_epoch &&
-          gate.action_digest === digest && ['approved', 'approved_with_changes'].includes(gate.state) &&
-          (JSON.parse(gate.summary_json) as { ruleIds: GateRuleId[] }).ruleIds.includes('push_branch'));
-        if (!approved) throw new RdError(ErrorCodes.unauthorized_action, '推送尚未确认');
-      }
-    } else {
-      if (plan.status !== 'confirmed') throw new RdError(ErrorCodes.plan_not_confirmed, '计划未确认，不能推送');
-      const approval = this.store.activeApproval(task.id);
-      if (!approval || approval.plan_hash !== plan.plan_hash) throw new RdError(ErrorCodes.unauthorized_action, '授权哈希与计划不一致');
-    }
-  }
-
-  /** The exact publish request and live fence used by both `reconcilePublish` and the R2 reconcile path. */
-  /** Pure construction of the publish request; read-only inspection uses it without the writable guard. */
-  private buildPublishRequest(task: TaskRow, plan: PlanRow, evidence: EvidenceRow, guard?: () => void): PublishRequest {
-    const fresh = this.store.mustTask(task.id);
-    if (!fresh.workspace_path) throw new RdError(ErrorCodes.conflict, '没有工作区，不能推送');
-    const project = this.projectSnapshot(fresh);
-    let previousReview: PublishRequest['previousReview'];
-    if (plan.delivery === 'merge_request' && evidence.delivery_version > 1 && this.store.database.get(
-      "SELECT 1 FROM run_events WHERE task_id=? AND run_id=? AND type='run.opened' AND json_extract(payload_json,'$.operationId') IS NOT NULL",
-      fresh.id, this.store.openRun(fresh.id).id,
-    )) {
-      const prior = this.store.artifacts(fresh.id).find(a => a.kind === 'coding_delivery' && a.delivery_version === evidence.delivery_version - 1);
-      const mr = prior && JSON.parse(prior.data_json).mr as PublishResult | null;
-      if (!prior || !mr || typeof mr.url !== 'string' || !mr.url || !mr.iid || mr.sha !== prior.sha256) {
-        throw new RdError(ErrorCodes.conflict, '找不到上一交付版本的冻结评审记录');
-      }
-      previousReview = { iid: mr.iid, url: mr.url, sha: mr.sha };
-    }
-    return {
-      ...(previousReview ? { previousReview } : {}),
-      ...(guard ? { guard } : {}),
-      signal: this.controllers.get(task.id)?.signal,
-      taskId: fresh.id,
-      publicNumber: fresh.public_number,
-      branch: fresh.branch,
-      sha: evidence.commit_sha,
-      title: fresh.title,
-      // 平台生成的验证记录（方案第 7 章）：只用证据字段，确定性，便于 R2 对账比较。
-      description: publishDescription({
-        publicNumber: fresh.public_number,
-        planHash: plan.plan_hash,
-        baseSha: evidence.base_sha,
-        commitSha: evidence.commit_sha,
-        rangeCheck: evidence.range_check,
-        passed: evidence.passed === 1,
-        testsJson: evidence.tests_json,
-        checksJson: evidence.checks_json,
-        evidenceId: evidence.id,
-      }),
-      delivery: plan.delivery as DeliveryKind,
-      targetBranch: project.base_branch,
-      repoPath: project.repo_path,
-      cwd: fresh.workspace_path,
-    };
-  }
-
-  private publishRequest(task: TaskRow, plan: PlanRow, evidence: EvidenceRow, authorize?: () => void): { request: PublishRequest; guard: () => void } {
-    const guard = () => {
-      authorize?.();
-      this.assertEpoch(task.id, task.lease_epoch);
-      this.assertDelivery(task, plan.delivery as DeliveryKind);
-      const current = this.store.mustTask(task.id);
-      if (this.state.p1Active) this.assertP1PublishActor(current);
-      if (this.state.p1Active && this.publisher.mode !== 'fake') {
-        if (this.sandboxBackendOf(current) !== 'sandbox') throw new RdError(ErrorCodes.unauthorized_action, '此交付未绑定独立工作沙箱');
-        this.assertP1Repository(this.projectSnapshot(current));
-        this.assertP1Repository(this.store.mustProject(current.project_id));
-      }
-      if (!['verifying', 'review'].includes(current.state) || this.store.mustEmployee(current.employee_id).state !== 'ready') throw new RdError(ErrorCodes.unauthorized_action, '当前任务不可发布');
-      if (this.store.latestEvidence(task.id)?.id !== evidence.id || (current.delivery_version || 1) !== evidence.delivery_version) throw new RdError(ErrorCodes.fenced, '交付已有新版本，旧证据不可发布');
-      this.assertPlanAuthorization(task, plan, evidence);
-    };
-    guard();
-    return { request: this.buildPublishRequest(task, plan, evidence, guard), guard };
+    return deliveries.verifyReport(this.deps, task, plan, nodeId, attemptId);
   }
 
   private async reconcilePublish(task: TaskRow, plan: PlanRow, evidence: EvidenceRow, authorize?: () => void): Promise<PublishResult> {
-    if (task.trial || task.read_only_reason) throw new RdError(ErrorCodes.unauthorized_action, '试运行或只读假设会话不能发布');
-    this.assertDelivery(task, plan.delivery as DeliveryKind);
-    if (plan.delivery !== 'push' && plan.delivery !== 'merge_request') {
-      throw new RdError(ErrorCodes.unauthorized_action, '计划未授权推送');
-    }
-    this.assertPlanAuthorization(task, plan, evidence);
-    if (evidence.passed !== 1 || evidence.range_check !== 'pass') {
-      throw new RdError(ErrorCodes.unauthorized_action, '验证未通过，不能推送');
-    }
-    const tests = JSON.parse(evidence.tests_json) as Array<{ unknown: number; failed: number; exitCode: number | null }>;
-    if (tests.some((test) => test.unknown > 0 || test.failed > 0 || test.exitCode !== 0)) {
-      throw new RdError(ErrorCodes.unauthorized_action, '存在未执行或失败的检查，不能推送');
-    }
-    const fresh = this.store.mustTask(task.id);
-    const { request, guard } = this.publishRequest(task, plan, evidence, authorize);
-    const pushKey = `push:${fresh.branch}:${evidence.commit_sha}`;
-    const pushHash = requestHash({ key: pushKey, sha: evidence.commit_sha });
-    const seenPush = this.store.getOp(pushKey);
-    if (seenPush?.state !== 'done') {
-      this.store.upsertOp({ taskId: fresh.id, kind: 'push', key: pushKey, requestHash: pushHash, state: 'pending', result: null });
-    }
-    const publish = async () => {
-      try {
-        const result = await this.publisher.publish(request);
-        try { guard(); } catch (error) {
-          if (this.state.p1Active) throw new RdError(ErrorCodes.conflict, '发布回执需要核对', { outcome: 'unknown', operation: 'verify_push' });
-          throw error;
-        }
-        return result;
-      }
-      catch (error) {
-        const unknown = error instanceof RdError && error.details?.outcome === 'unknown';
-        this.store.upsertOp({ taskId: fresh.id, kind: 'push', key: pushKey, requestHash: pushHash, state: unknown ? 'unknown' : 'failed', result: { operation: error instanceof RdError ? error.details?.operation ?? 'publish' : 'publish' } });
-        if (plan.delivery === 'merge_request') this.store.upsertOp({ taskId: fresh.id, kind: 'create_mr', key: `create_mr:${fresh.branch}`, requestHash: requestHash({ branch: fresh.branch }), state: unknown ? 'unknown' : 'failed', result: null });
-        throw error;
-      }
-    };
-    if (plan.delivery === 'push') {
-      const result = await publish();
-      this.store.upsertOp({ taskId: fresh.id, kind: 'push', key: pushKey, requestHash: pushHash, state: 'done', result });
-      return result;
-    }
-    const mrKey = `create_mr:${fresh.branch}`;
-    const existing = this.store.getOp(mrKey);
-    if (existing?.state === 'done' && existing.result_json && (JSON.parse(existing.result_json) as PublishResult).sha === evidence.commit_sha) return JSON.parse(existing.result_json) as PublishResult;
-    this.store.upsertOp({ taskId: fresh.id, kind: 'create_mr', key: mrKey, requestHash: requestHash({ branch: fresh.branch }), state: 'pending', result: null });
-    const result = await publish();
-    this.store.atomic(() => {
-      this.store.upsertOp({ taskId: fresh.id, kind: 'push', key: pushKey, requestHash: pushHash, state: 'done', result: { pushed: true, sha: evidence.commit_sha } });
-      this.store.upsertOp({ taskId: fresh.id, kind: 'create_mr', key: mrKey, requestHash: requestHash({ branch: fresh.branch }), state: 'done', result });
-    });
-    return result;
+    return deliveries.reconcilePublish(this.deps, task, plan, evidence, authorize);
   }
 
   // ---------------------------------------------------------------------------
@@ -3503,383 +2875,24 @@ export class ControlPlane {
 
   /** 手动入口：POST /api/sessions/:id/publish/reconcile（需要 Idempotency-Key）。 */
   async reconcilePublishSession(ref: string, body: ReconcilePublishBody, key: string | undefined) {
-    return this.idempotent(key, { op: 'publish.reconcile', ref, ...body }, async () => {
-      const task = this.store.mustTaskByRef(ref);
-      this.assertVersion(task, body.expectedVersion);
-      const outcome = task.work_kind === 'review' ? await this.reconcileReviewComments(task, 'manual') : await this.reconcileUnknownPublish(task, 'manual');
-      return { status: 200, body: { ...this.getSession(task.id), outcome } };
-    });
+    return deliveries.reconcilePublishSession(this.deps, ref, body, key);
   }
 
   async reconcileP1PublishSession(ref: string, body: ReconcilePublishBody, key: string | undefined, authorize: () => void) {
-    authorize();
-    const task = this.store.mustTaskByRef(ref);
-    if (!key) throw new RdError(ErrorCodes.validation, '缺少 Idempotency-Key');
-    const opKey = 'manual:' + task.id + ':' + key;
-    const digest = requestHash({ taskId: task.id, ...body });
-    const db = this.store.database;
-    const prior = db.get<{ request_hash: string; result_json: string }>(
-      "SELECT request_hash,result_json FROM external_ops WHERE idempotency_key=? AND kind='p1_publish_reconcile' AND task_id=?", opKey, task.id);
-    if (prior && prior.request_hash !== digest) throw new RdError(ErrorCodes.idempotency_conflict, '核对请求已变化');
-    type Intent = { runId: string; epoch: number; evidenceId: string; outcome?: PublishReconcileOutcome };
-    let intent: Intent;
-    if (prior) {
-      intent = JSON.parse(prior.result_json) as Intent;
-      if (intent.outcome) return { status: 200, body: { outcome: intent.outcome } };
-    } else {
-      this.assertVersion(task, body.expectedVersion);
-      const run = this.boundP1Run(task);
-      const evidence = this.store.latestEvidence(task.id);
-      if (!run || !evidence || task.state !== 'waiting' || task.wait_reason !== 'publish') throw new RdError(ErrorCodes.conflict, '当前没有待核对的发布');
-      intent = { runId: run.id, epoch: task.lease_epoch, evidenceId: evidence.id };
-      this.store.upsertOp({ taskId: task.id, kind: 'p1_publish_reconcile', key: opKey, requestHash: digest, state: 'pending', result: intent });
-    }
-    const run = this.store.mustRun(intent.runId);
-    let outcome: PublishReconcileOutcome;
-    if (db.get("SELECT 1 FROM artifacts WHERE task_id=? AND evidence_id=? AND kind='coding_delivery'", task.id, intent.evidenceId) &&
-      db.get("SELECT 1 FROM run_events WHERE run_id=? AND type IN ('request.opened','session.handed_to_parent') AND json_extract(payload_json,'$.evidenceId')=?", run.id, intent.evidenceId)) {
-      outcome = 'published';
-    } else if (run.end_reason === 'publish_conflict') {
-      outcome = 'conflict';
-    } else {
-      if (this.boundP1Run(task)?.id !== run.id || task.lease_epoch !== intent.epoch || this.store.latestEvidence(task.id)?.id !== intent.evidenceId) {
-        throw new RdError(ErrorCodes.fenced, '核对的交付版本已变化');
-      }
-      outcome = await this.reconcileUnknownPublish(task, 'manual', new Date(), authorize);
-    }
-    authorize();
-    this.store.updateOp(opKey, 'done', { ...intent, outcome });
-    return { status: 200, body: { outcome } };
+    return deliveries.reconcileP1PublishSession(this.deps, ref, body, key, authorize);
   }
 
   /** 自动核对：对到期的 waiting/publish 会话做只读核对（Scheduler 在 reconcileExecutions 之后调用）。 */
   async reconcilePublishes(now: Date, p1Only = false): Promise<void> {
-    const failures: unknown[] = [];
-    for (const task of this.store.tasksIn(['waiting'])) {
-      if (task.autonomy_policy !== 'v2_publish' || task.wait_reason !== 'publish') continue;
-      try {
-        if (p1Only && !this.boundP1Run(task)) continue;
-        const view = this.publishReconcileView(task);
-        if (!view || view.autoExhausted || view.attempts >= PUBLISH_RECONCILE_MAX_ATTEMPTS) continue;
-        if (view.nextAt && Date.parse(view.nextAt) > now.getTime()) continue;
-        if (this.publishReconciles.has(task.id)) continue;
-        if (task.work_kind === 'review') await this.reconcileReviewComments(task, 'auto', now);
-        else await this.reconcileUnknownPublish(task, 'auto', now);
-      } catch (error) { failures.push(error); }
-    }
-    if (failures.length) throw failures[0];
+    return deliveries.reconcilePublishes(this.deps, now, p1Only);
   }
 
-  /**
-   * 评审评论结果不明时的只读核对（技术方案 7.2 第 5 步）：用 `listOwnNotes` 回读自己的
-   * 去重标记，只补发缺失的评论；补齐后评审完成（`review:review:mark_done`）。
-   * 读取或写入仍不明时按退避重试，达到上限后只保留手动入口。
-   */
-  private async reconcileReviewComments(task: TaskRow, reason: 'auto' | 'manual', now = new Date()): Promise<PublishReconcileOutcome> {
-    const running = this.publishReconciles.get(task.id);
-    if (running) await running.catch(() => undefined);
-    const work = this.runReviewReconcile(task, reason, now);
-    this.publishReconciles.set(task.id, work);
-    try { return await work; } finally { if (this.publishReconciles.get(task.id) === work) this.publishReconciles.delete(task.id); }
-  }
-
-  private async runReviewReconcile(task: TaskRow, reason: 'auto' | 'manual', now: Date): Promise<PublishReconcileOutcome> {
-    const fresh = this.store.mustTask(task.id);
-    if (fresh.work_kind !== 'review' || fresh.state !== 'waiting' || fresh.wait_reason !== 'publish') {
-      throw new RdError(ErrorCodes.conflict, '当前会话不在评审意见待核对状态');
-    }
-    const codeHost = this.codeHost;
-    if (!codeHost) throw new RdError(ErrorCodes.not_ready, '代码托管提供方不可用，不能核对评审意见', { reason: 'code_host_not_configured' });
-    const target = this.parseReviewTarget(fresh.target_json ? JSON.parse(fresh.target_json) : null);
-    const reportArtifact = this.store.artifacts(fresh.id).find((item) => item.kind === 'report');
-    if (!reportArtifact) throw new RdError(ErrorCodes.conflict, '评审报告缺失，不能核对评论');
-    const deliveryVersion = fresh.delivery_version || 1;
-    const report = JSON.parse(reportArtifact.data_json) as ReviewReport;
-    const notes = reviewNotes({ publicNumber: fresh.public_number, deliveryVersion, report });
-    const project = this.projectSnapshot(fresh);
-    const projectRef = codeHostProjectRef(project);
-    const account = this.reviewAccount(fresh);
-    const opKey = this.reviewCommentsOpKey(fresh.id, deliveryVersion);
-    const op = this.store.getOp(opKey);
-    const record = shared.publishReconcileRecord(op?.result_json ?? null);
-    let own: Array<{ noteId: string; marker: string }>;
-    try {
-      own = await codeHost.listOwnNotes(projectRef, target.iid, account);
-    } catch {
-      return this.recordPublishReconcileAttempt(fresh, opKey, op?.state ?? 'unknown', record, now, reason);
-    }
-    const markers = new Set(own.map((note) => note.marker));
-    const missing = notes.filter((note) => !markers.has(extractReviewMarker(note.body) ?? ''));
-    // 回读到的评论也要落平台幂等记录（只补缺失，不重复发）。
-    const keyByMarker = new Map(notes.map((note) => [extractReviewMarker(note.body) ?? '', note.key]));
-    for (const ownNote of own) {
-      const key = keyByMarker.get(ownNote.marker);
-      if (key) this.store.v3.insertMrComment({ taskId: fresh.id, deliveryVersion, findingKey: key, remoteNoteId: ownNote.noteId });
-    }
-    try {
-      const posted = missing.length ? await codeHost.postReview(projectRef, target.iid, target.headSha!, missing, account) : [];
-      for (const note of posted) this.store.v3.insertMrComment({ taskId: fresh.id, deliveryVersion, findingKey: note.key, remoteNoteId: note.noteId });
-    } catch (error) {
-      const unknown = error instanceof RdError && error.details?.outcome === 'unknown';
-      this.store.updateOp(opKey, unknown ? 'unknown' : 'failed', { operation: 'post_review' });
-      if (unknown) return this.recordPublishReconcileAttempt(fresh, opKey, 'unknown', record, now, reason);
-      throw error;
-    }
-    this.store.atomic(() => {
-      const current = this.store.mustTask(fresh.id);
-      this.assertEpoch(current.id, current.lease_epoch);
-      this.store.updateOp(opKey, 'done', { operation: 'post_review', comments: notes.length });
-      this.store.resolveHuman(current.id, 'publish');
-      this.store.patchNode(this.store.nodeByType(current.id, 'await_review').id, { status: 'succeeded', ended_at: new Date().toISOString() });
-      // waiting/publish → review → done；评审类默认不需要人审。
-      this.store.systemPatch(current.id, { state: 'review', wait_reason: 'review', delivery_version: deliveryVersion, failure_json: null });
-      const done = transitionTask('review', 'review', 'mark_done', current.autonomy_policy);
-      this.store.systemPatch(current.id, { state: done.state, wait_reason: done.waitReason });
-      this.store.event({ taskId: current.id, runId: null, type: 'review.published',
-        payload: { iid: target.iid, comments: notes.length, summary: '评审意见已回读补齐' } });
-      this.store.audit('review.published', `评审意见已补发到 MR !${target.iid}`, { taskId: current.id });
-      this.onSessionSettled(current.id);
-    });
-    return 'published';
-  }
-
-  /** 同一会话同时只允许一个核对；手动与自动入口共用。 */
-  private async reconcileUnknownPublish(task: TaskRow, reason: 'auto' | 'manual', now = new Date(), authorize?: () => void): Promise<PublishReconcileOutcome> {
-    const running = this.publishReconciles.get(task.id);
-    if (running) { const outcome = await running; authorize?.(); return outcome; }
-    const work = this.runPublishReconcile(task, reason, now, authorize);
-    this.publishReconciles.set(task.id, work);
-    try { return await work; } finally { if (this.publishReconciles.get(task.id) === work) this.publishReconciles.delete(task.id); }
-  }
-
-  private async runPublishReconcile(task: TaskRow, reason: 'auto' | 'manual', now: Date, authorize?: () => void): Promise<PublishReconcileOutcome> {
-    const fresh = this.store.mustTask(task.id);
-    // 前置校验：任一不满足都抛 conflict，且不改状态。
-    if (fresh.autonomy_policy !== 'v2_publish' || fresh.state !== 'waiting' || fresh.wait_reason !== 'publish') {
-      throw new RdError(ErrorCodes.conflict, '当前会话不在发布待核对状态');
-    }
-    const plan = this.currentPlan(fresh);
-    const evidence = this.store.latestEvidence(fresh.id);
-    if (!evidence) throw new RdError(ErrorCodes.conflict, '没有可核对的发布证据');
-    if ((fresh.delivery_version || 1) !== evidence.delivery_version) throw new RdError(ErrorCodes.conflict, '交付版本已变化，不能自动核对');
-    const pushKey = `push:${fresh.branch}:${evidence.commit_sha}`;
-    const op = this.store.getOp(pushKey);
-    if (!op || !['unknown', 'pending'].includes(op.state)) throw new RdError(ErrorCodes.conflict, '没有待核对的推送记录');
-    this.assertPlanAuthorization(fresh, plan, evidence);
-    const check = () => {
-      authorize?.();
-      if (this.state.p1Active) {
-        const run = this.boundP1Run(fresh);
-        if (!run) throw new RdError(ErrorCodes.fenced, '当前运行缺少企业授权记录');
-        p1RunAuthority(this.store.database, fresh.id, run.id);
-        this.assertP1Repository(this.projectSnapshot(fresh));
-        this.assertP1Repository(this.store.mustProject(fresh.project_id));
-        const current = this.store.mustTask(fresh.id);
-        if (current.lease_epoch !== fresh.lease_epoch || this.store.latestEvidence(fresh.id)?.id !== evidence.id ||
-          current.state !== fresh.state || current.wait_reason !== fresh.wait_reason) throw new RdError(ErrorCodes.fenced, '发布上下文已变化');
-        this.assertPlanAuthorization(fresh, plan, evidence);
-      }
-    };
-    check();
-    const record = shared.publishReconcileRecord(op.result_json);
-    // 只读请求：不调用可写 guard；读取失败按退避重试，绝不因此写远端。
-    const request = this.buildPublishRequest(fresh, plan, evidence);
-    const checkedAt = now;
-    let observed: PublishObservation;
-    try { observed = await this.publisher.inspect(request); }
-    catch { check(); return this.recordPublishReconcileAttempt(fresh, pushKey, op.state, record, checkedAt, reason); }
-    check();
-    if (request.previousReview && (observed.mr?.iid !== request.previousReview.iid || observed.mr.url !== request.previousReview.url ||
-      (observed.branchSha !== request.previousReview.sha && observed.branchSha !== evidence.commit_sha))) {
-      return this.failPublishConflict(fresh, pushKey, record, observed, checkedAt);
-    }
-    const priorShas = this.store.externalOps(fresh.id, 'push').filter((item) => item.state === 'done')
-      .map((item) => /^push:.*:([0-9a-f]{40,64})$/.exec(item.idempotency_key)?.[1])
-      .filter((sha): sha is string => Boolean(sha));
-    const verdict = classifyPublish({ delivery: plan.delivery as 'push' | 'merge_request', expectedSha: evidence.commit_sha,
-      expectedDescription: request.description, priorShas, observed });
-    if (this.state.p1Active && verdict === 'published' && plan.delivery === 'merge_request' && !observed.mr?.url) {
-      return this.recordPublishReconcileAttempt(fresh, pushKey, op.state, record, checkedAt, reason);
-    }
-    if (verdict === 'published') return this.confirmPublish(fresh, plan, evidence, pushKey, record, observed);
-    if (verdict === 'conflict') return this.failPublishConflict(fresh, pushKey, record, observed, checkedAt);
-    return this.retryPublish(fresh, plan, evidence, pushKey, op.state, record, checkedAt, reason, authorize);
-  }
-
-  /** published：记录已确认的远端结果，走交付收尾（不再跑 verify），进入待审。 */
-  private confirmPublish(fresh: TaskRow, plan: PlanRow, evidence: EvidenceRow, pushKey: string,
-    record: shared.PublishReconcileRecord, observed: PublishObservation): PublishReconcileOutcome {
-    this.assertEpoch(fresh.id, fresh.lease_epoch);
-    // Record the remote operation and move the session in one transaction: a crash must not leave
-    // waiting/publish with a finished push record that the next reconcile would reject forever.
-    this.store.atomic(() => this.confirmPublishInTransaction(fresh, plan, evidence, pushKey, record, observed));
-    return 'published';
-  }
-
-  private confirmPublishInTransaction(fresh: TaskRow, plan: PlanRow, evidence: EvidenceRow, pushKey: string,
-    record: shared.PublishReconcileRecord, observed: PublishObservation): void {
-    const current = this.store.mustTask(fresh.id);
-    const mrKey = `create_mr:${fresh.branch}`;
-    const priorMrOp = this.store.getOp(mrKey);
-    let priorMr: Partial<PublishResult> | null = null;
-    if (priorMrOp?.result_json) {
-      try { priorMr = JSON.parse(priorMrOp.result_json) as Partial<PublishResult>; } catch { priorMr = null; }
-    }
-    const iid = plan.delivery === 'merge_request' ? observed.mr?.iid ?? null : null;
-    const url = observed.mr?.url ?? (priorMr && priorMr.iid === iid && typeof priorMr.url === 'string' ? priorMr.url : null);
-    const mr: PublishResult = { simulated: this.publisher.mode === 'fake', pushed: true, iid, url: iid ? url : null, sha: evidence.commit_sha };
-    this.store.updateOp(pushKey, 'done', plan.delivery === 'push' ? mr : { pushed: true, sha: evidence.commit_sha });
-    if (plan.delivery === 'merge_request') {
-      // 结果写入观察到的 MR 信息；观察不到的 URL 保留原值（可能为 null），不猜测。
-      this.store.updateOp(mrKey, 'done', { ...mr, ...(observed.mr ? { description: observed.mr.description, state: observed.mr.state } : {}) });
-    }
-    const confirmed = transitionTask(current.state, current.wait_reason, 'publish_confirmed', current.autonomy_policy);
-    this.store.systemPatch(current.id, { state: confirmed.state, wait_reason: confirmed.waitReason });
-    this.store.resolveHuman(current.id, 'publish');
-    const run = this.store.openRun(current.id);
-    this.store.event({ taskId: current.id, runId: run.id, type: 'publish.confirmed',
-      payload: { operation: record.operation, sha: overview.shortShaOf(evidence.commit_sha), summary: '发布结果已确认' } });
-    this.finishCodingDelivery(current, plan, evidence, run, this.store.nodeByType(current.id, 'verify'), mr, evidence.delivery_version, true);
-  }
-
-  /** conflict：远端被他人改动/任务 MR 已关闭或多个 MR。只记录，不推送、不改 MR。 */
-  private failPublishConflict(fresh: TaskRow, pushKey: string, record: shared.PublishReconcileRecord,
-    observed: PublishObservation, checkedAt: Date): PublishReconcileOutcome {
-    this.assertEpoch(fresh.id, fresh.lease_epoch);
-    this.store.atomic(() => this.failPublishConflictInTransaction(fresh, pushKey, record, observed, checkedAt));
-    return 'conflict';
-  }
-
-  private failPublishConflictInTransaction(fresh: TaskRow, pushKey: string, record: shared.PublishReconcileRecord,
-    observed: PublishObservation, checkedAt: Date): void {
-    const current = this.store.mustTask(fresh.id);
-    const reason = observed.multipleOpenMrs ? 'multiple_mrs'
-      : observed.mr && observed.mr.state !== 'opened' ? 'mr_closed' : 'remote_diverged';
-    const message = reason === 'multiple_mrs' ? '远端存在多个任务 MR，平台未覆盖；请人工处理后新开会话'
-      : reason === 'mr_closed' ? '任务 MR 已关闭、合并或锁定，平台未覆盖；请人工处理后新开会话'
-        : '远端分支已被他人改动，平台未覆盖；请人工处理后新开会话';
-    this.store.updateOp(pushKey, 'failed', { operation: record.operation, reason });
-    this.store.resolveHuman(current.id, 'publish');
-    const nowIso = checkedAt.toISOString();
-    this.store.patchNode(this.store.nodeByType(current.id, 'publish').id, { status: 'failed', ended_at: nowIso });
-    const run = this.store.listRuns(current.id).find((item) => item.ended_at === null);
-    if (run) this.store.patchRun(run.id, { status: 'failed', ended_at: nowIso, end_reason: 'publish_conflict' });
-    this.store.releaseSlot(current.id);
-    const failed = transitionTask(current.state, current.wait_reason, 'publish_conflict', current.autonomy_policy);
-    this.store.systemPatch(current.id, { state: failed.state, wait_reason: failed.waitReason,
-      failure_json: JSON.stringify({ code: 'publish_conflict', message, retryable: false, recoveryAction: 'manual', checkpoint: current.checkpoint }) });
-    this.store.event({ taskId: current.id, runId: run?.id ?? null, type: 'publish.conflict', payload: { summary: message, reason } });
-    this.store.audit('publish.conflict', '发布核对发现远端冲突，未覆盖远端', { taskId: current.id });
-    this.onSessionSettled(current.id);
-  }
-
-  /** absent/partial：紧急停用或员工未就绪时只读核对并顺延；否则用同一份证据补发（不重跑验证、不递增 epoch）。 */
-  private async retryPublish(fresh: TaskRow, plan: PlanRow, evidence: EvidenceRow, pushKey: string, opState: string,
-    record: shared.PublishReconcileRecord, checkedAt: Date, reason: 'auto' | 'manual', authorize?: () => void): Promise<PublishReconcileOutcome> {
-    if (this.killSwitch() || this.store.mustEmployee(fresh.employee_id).state !== 'ready') {
-      return this.recordPublishReconcileAttempt(fresh, pushKey, opState, record, checkedAt, reason);
-    }
-    this.assertEpoch(fresh.id, fresh.lease_epoch);
-    const verifying = transitionTask(fresh.state, fresh.wait_reason, 'publish_retry', fresh.autonomy_policy);
-    this.store.systemPatch(fresh.id, { state: verifying.state, wait_reason: verifying.waitReason });
-    this.store.resolveHuman(fresh.id, 'publish');
-    let mr: PublishResult;
-    try {
-      // 直接复用 reconcilePublish：同一证据、同一份授权与推送闸门，不调用 verifyCandidate，不递增 epoch。
-      mr = await this.reconcilePublish(this.store.mustTask(fresh.id), plan, evidence, authorize);
-    } catch (error) {
-      if (error instanceof RdError && error.details?.outcome === 'unknown') {
-        this.enterPublishWait(fresh.id, typeof error.details.operation === 'string' ? error.details.operation : 'publish');
-        if (this.state.p1Active) return this.recordPublishReconcileAttempt(fresh, pushKey, 'unknown', record, checkedAt, reason);
-        return 'still_unknown';
-      }
-      this.failPublishRetry(fresh.id, error);
-      throw error;
-    }
-    const current = this.store.mustTask(fresh.id);
-    this.store.atomic(() => this.finishCodingDelivery(current, plan, evidence, this.store.openRun(current.id),
-      this.store.nodeByType(current.id, 'verify'), mr, evidence.delivery_version));
-    return 'retried';
-  }
-
-  /** 补发时遇到明确的拒绝/异常：按现有失败语义收尾，避免会话卡在 verifying。 */
-  private failPublishRetry(taskId: string, error: unknown): void {
-    const current = this.store.mustTask(taskId);
-    if (current.state !== 'verifying') return;
-    const code = error instanceof RdError ? error.code : 'execution_failed';
-    this.store.releaseSlot(taskId);
-    const run = this.store.listRuns(taskId).find((item) => item.ended_at === null);
-    if (run) this.store.patchRun(run.id, { status: 'failed', ended_at: new Date().toISOString(), end_reason: 'publish_retry_failed' });
-    const failed = transitionTask(current.state, null, 'runtime_fail', current.autonomy_policy);
-    this.store.systemPatch(taskId, { state: failed.state, wait_reason: failed.waitReason,
-      failure_json: JSON.stringify({ code, message: '发布补发失败；已保留验证证据，可重试', retryable: true, recoveryAction: 'retry', checkpoint: current.checkpoint }) });
-    this.onSessionSettled(taskId);
-    this.store.event({ taskId, runId: run?.id ?? null, type: 'task.updated', payload: { summary: '发布补发失败', code } });
-  }
-
-  /** 仍未确认（读取失败、紧急停用、员工未就绪）：写入退避记录，达到上限后只保留手动入口。 */
-  private recordPublishReconcileAttempt(fresh: TaskRow, pushKey: string, opState: string,
-    record: shared.PublishReconcileRecord, checkedAt: Date, reason: 'auto' | 'manual'): PublishReconcileOutcome {
-    const attempts = record.reconcile.attempts + 1;
-    const exhausted = attempts >= PUBLISH_RECONCILE_MAX_ATTEMPTS && !record.reconcile.autoExhausted;
-    const nextAt = attempts >= PUBLISH_RECONCILE_MAX_ATTEMPTS
-      ? null : new Date(checkedAt.getTime() + PUBLISH_RECONCILE_BACKOFF_MS[attempts - 1]!).toISOString();
-    this.store.updateOp(pushKey, opState, {
-      operation: record.operation,
-      reconcile: { attempts, nextAt, lastCheckedAt: checkedAt.toISOString(), autoExhausted: record.reconcile.autoExhausted || exhausted },
-    });
-    if (exhausted) {
-      this.store.event({ taskId: fresh.id, runId: null, type: 'publish.auto_reconcile_exhausted',
-        payload: { attempts, summary: '自动核对已达上限，请到 Web 手动核对' } });
-      this.store.audit('publish.auto_reconcile_exhausted', reason === 'auto' ? '发布自动核对达到上限' : '发布手动核对达到上限', { taskId: fresh.id });
-    }
-    return 'still_unknown';
-  }
-
-  /** 进入 waiting/publish：节点与 Run 等待、释放槽位、人工待办、事件与 WPS 卡片。 */
   private enterPublishWait(taskId: string, operation: string): void {
-    const task = this.store.mustTask(taskId);
-    const evidence = this.store.latestEvidence(taskId);
-    const now = new Date();
-    if (evidence) {
-      // 评审评论与推送使用各自的幂等记录键；结果不明时都先只读核对。
-      const opKey = task.work_kind === 'review'
-        ? this.reviewCommentsOpKey(task.id, evidence.delivery_version)
-        : `push:${task.branch}:${evidence.commit_sha}`;
-      const existing = this.store.getOp(opKey);
-      this.store.updateOp(opKey, existing?.state ?? 'unknown', {
-        operation,
-        reconcile: { attempts: 0, nextAt: new Date(now.getTime() + PUBLISH_RECONCILE_BACKOFF_MS[0]).toISOString(), lastCheckedAt: null, autoExhausted: false },
-      });
-    }
-    this.store.patchNode(this.store.nodeByType(taskId, 'verify').id, { status: 'succeeded', ended_at: now.toISOString() });
-    this.store.patchNode(this.store.nodeByType(taskId, 'publish').id, { status: 'waiting', ended_at: null });
-    const run = this.store.listRuns(taskId).find((item) => item.ended_at === null);
-    if (run) this.store.patchRun(run.id, { status: 'waiting', ended_at: null });
-    this.store.releaseSlot(taskId);
-    const next = transitionTask(task.state, task.wait_reason, 'publish_unknown', task.autonomy_policy);
-    this.store.systemPatch(taskId, { state: next.state, wait_reason: next.waitReason });
-    this.store.openHuman(taskId, 'publish', { title: '发布结果待核对', operation, sha: evidence?.commit_sha ?? null });
-    // 只记录操作、分支与短 SHA；绝不记录远端错误文本。
-    this.store.event({ taskId, runId: run?.id ?? null, type: 'publish.unknown',
-      payload: { operation, branch: task.branch, sha: overview.shortShaOf(evidence?.commit_sha) } });
-    this.store.event({ taskId, runId: run?.id ?? null, type: 'request.opened', payload: { type: 'publish', summary: '发布结果待核对' } });
-    const current = this.store.mustTask(taskId);
-    if (current.source_kind === 'im_wps') this.store.automation.enqueue(current, 'publish.unknown', String(current.version), '发布结果待核对');
+    return deliveries.enterPublishWait(this.deps, taskId, operation);
   }
 
-  private publishReconcileView(task: TaskRow): { operation: string; attempts: number; nextAt: string | null; lastCheckedAt: string | null; autoExhausted: boolean } | null {
-    return overview.publishReconcileView(this.deps, task);
-  }
-
-  /** 重启检测：verifying 会话存在待确认的推送 / 评审评论记录。 */
   private interruptedPublishOp(task: TaskRow): boolean {
-    const evidence = this.store.latestEvidence(task.id);
-    if (!evidence) return false;
-    const op = this.store.getOp(task.work_kind === 'review'
-      ? this.reviewCommentsOpKey(task.id, task.delivery_version || 1)
-      : `push:${task.branch}:${evidence.commit_sha}`);
-    return Boolean(op && (op.state === 'pending' || op.state === 'unknown'));
+    return deliveries.interruptedPublishOp(this.deps, task);
   }
 
   private async beginScopeUpgrade(task: TaskRow, comment: string): Promise<void> {
@@ -3965,9 +2978,7 @@ export class ControlPlane {
   }
 
   private endRun(taskId: string, status: string, reason: string) {
-    const run = this.store.listRuns(taskId).filter((item) => item.ended_at === null).at(-1);
-    if (!run) throw new RdError(ErrorCodes.conflict, '没有可结束的 Run');
-    return this.store.patchRun(run.id, { status, ended_at: new Date().toISOString(), end_reason: reason });
+    return shared.endRun(this.deps, taskId, status, reason);
   }
 
   private onSessionSettled(taskId: string): void {
@@ -4032,14 +3043,7 @@ export class ControlPlane {
   }
 
   private assertDelivery(task: TaskRow, delivery: DeliveryKind): void {
-    if ((task.trial || task.read_only_reason) && (delivery === 'push' || delivery === 'merge_request')) throw new RdError(ErrorCodes.unauthorized_action, '试运行或只读假设会话不能发布');
-    // v3：分析类交付分析报告，发布类交付发布记录，评审类交付评审报告；都必须是只读类型。
-    if (task.task_kind === 'review' && (task.work_kind === 'analysis' ? delivery !== 'analysis_report'
-      : task.work_kind === 'release' ? delivery !== 'release_record' : delivery !== 'report')) throw new RdError(ErrorCodes.unauthorized_action, '只读任务禁止代码发布');
-    const environment = (this.projectSnapshot(task) as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? this.environment();
-    const current = this.environment();
-    if ((delivery === 'push' || delivery === 'merge_request') && (!environment.capabilities.includes('publish_branch') || !current.capabilities.includes('publish_branch'))) throw new RdError(ErrorCodes.unauthorized_action, '任务环境未授权推送分支');
-    if (delivery === 'merge_request' && (!environment.capabilities.includes('create_mr') || !current.capabilities.includes('create_mr'))) throw new RdError(ErrorCodes.unauthorized_action, '任务环境未授权创建 MR');
+    return authority.assertDelivery(this.deps, task, delivery);
   }
 
   private assertCurrentTaskAuthorization(task: TaskRow): void {
@@ -4060,10 +3064,6 @@ export class ControlPlane {
 
   private async idempotent<T>(key: string | undefined, body: unknown, fn: () => Promise<{ status: number; body: T }>, persisted: (value: T) => unknown = (value) => value): Promise<{ status: number; body: T }> {
     return shared.idempotent<T>(this.deps, key, body, fn, persisted);
-  }
-
-  private evidenceJson(evidence: EvidenceRow) {
-    return overview.evidenceJson(this.deps, evidence);
   }
 
   private project(taskId: string) {
