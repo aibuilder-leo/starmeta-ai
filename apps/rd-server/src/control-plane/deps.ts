@@ -38,9 +38,12 @@ interface ControlPlaneState {
   reconciling: Promise<void> | undefined;
   /** 上次工位登录巡检，用于限频。 */
   lastLoginPatrolAt?: Date;
+  /** 完成每日备份的 UTC 日期。 */
+  lastBackupDay?: string;
 }
 
 interface LifecycleActions {
+  drive(taskId: string, epoch: number): Promise<void>;
   dispatch(taskId: string, epoch: number): Promise<void>;
   onSessionSettled(taskId: string): void;
   stop(ref: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }, key: string | undefined): Promise<unknown>;
@@ -79,6 +82,8 @@ export interface ControlPlaneDeps {
   readonly observations: ObservationService;
   readonly recentChangeRefs: Map<string, Set<string>>;
   readonly publishReconciles: Map<string, Promise<PublishReconcileOutcome>>;
+  readonly inBackground: () => boolean;
+  readonly budgetAborts: Map<string, 'wall_ms' | 'model_cost'>;
   readonly browserProvider: BrowserProvider;
   readonly workstationProvider: () => WorkstationProvider;
   readonly inbound: InboundDispatcher;

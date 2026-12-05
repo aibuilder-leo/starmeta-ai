@@ -11,8 +11,8 @@ import {
 import type { TaskRow } from '../store';
 import { currentGatePolicy, gateForAttempt } from '../gates';
 import * as sessionView from './session-view';
-import * as authority from './authority';
 import * as shared from './shared';
+import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
 
 export function getGatePolicy(deps: ControlPlaneDeps) { return currentGatePolicy(deps.store); }

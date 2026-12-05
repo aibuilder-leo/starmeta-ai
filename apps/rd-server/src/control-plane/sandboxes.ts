@@ -13,8 +13,8 @@ import { createSandboxOutput } from '../sandbox-output';
 import { sandboxWorkspaceBackend } from '../runtime-files';
 import type { SandboxRow } from '../v3-store';
 import { exportBundle } from '../runners/bundle';
-import * as authority from './authority';
 import * as shared from './shared';
+import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
 
 /** `GET /api/sessions/:id/sandboxes/:sid/diff` 的单次返回上限；超出部分只标记省略。 */

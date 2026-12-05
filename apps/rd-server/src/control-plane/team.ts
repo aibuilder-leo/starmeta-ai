@@ -16,8 +16,8 @@ import { p1ActionReadyToResume } from '../p1/task-action-binding';
 import * as sandboxes from './sandboxes';
 import * as overview from './overview';
 import * as memory from './memory';
-import * as authority from './authority';
 import * as shared from './shared';
+import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
 
 export async function reconcileP1Children(deps: ControlPlaneDeps): Promise<void> {

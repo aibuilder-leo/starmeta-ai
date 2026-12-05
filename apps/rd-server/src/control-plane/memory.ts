@@ -13,8 +13,8 @@ import { FakeRemoteClient } from '../runners/fake-remote';
 import {
   knowledgeBindingAllowsSnapshot, knowledgeQuery, retrieveKnowledge,
 } from '../knowledge/service';
-import * as authority from './authority';
 import * as shared from './shared';
+import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
 
 export async function knowledgeForSession(deps: ControlPlaneDeps, project: ProjectRow, body: shared.InsertSessionBody, session?: shared.SessionInsertOptions): Promise<KnowledgeSnapshot> {

@@ -30,8 +30,8 @@ import * as overview from './overview';
 import * as memory from './memory';
 import * as sessionView from './session-view';
 import * as gates from './gates';
-import * as authority from './authority';
 import * as shared from './shared';
+import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
 
 /** R2 发布核对退避：15 s、1 min、5 min、15 min、60 min；用完 5 次后只保留手动入口。 */

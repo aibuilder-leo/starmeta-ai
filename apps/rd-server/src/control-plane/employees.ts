@@ -13,8 +13,8 @@ import {
 import type { EmployeeRow, TaskRow } from '../store';
 import { readOnlyProbe } from '../workspace';
 import * as overview from './overview';
-import * as authority from './authority';
 import * as shared from './shared';
+import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
 
 async function setup(deps: ControlPlaneDeps, employee: EmployeeRow, templateVersion?: string) {
