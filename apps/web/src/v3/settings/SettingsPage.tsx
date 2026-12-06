@@ -19,6 +19,7 @@ export function SettingsPage({ overview, onChanged, notify }: {
 }) {
   const [tab, setTab] = useState<SettingsTab>('account');
   const [account, setAccount] = useState('正在读取…');
+  const [canStop, setCanStop] = useState(!oidcMode);
   const [requestedStop, setRequestedStop] = useState<boolean | null>(null);
   const model = overview?.model ?? overview?.connections?.model;
   const publisher = overview?.publisher ?? overview?.connections?.publisher;
@@ -27,7 +28,11 @@ export function SettingsPage({ overview, onChanged, notify }: {
 
   useEffect(() => {
     let cancelled = false;
-    rdIdentity().then(identity => { if (!cancelled) setAccount(identity?.displayName ?? '本机工作区'); })
+    rdIdentity().then(identity => {
+      if (cancelled) return;
+      setAccount(identity?.displayName ?? '本机工作区');
+      if (oidcMode) setCanStop(Boolean(identity?.platformAdmin && identity.features?.killSwitch));
+    })
       .catch(() => { if (!cancelled) setAccount('账号信息暂不可用'); });
     return () => { cancelled = true; };
   }, []);
@@ -75,9 +80,10 @@ export function SettingsPage({ overview, onChanged, notify }: {
         {tab === 'stop' && <Section title="紧急停用">
           <div className="v3-row">
             <div className="v3-grow"><p>{typeof killSwitch !== 'boolean' ? '紧急停用状态待确认。' : killSwitch ? '全局紧急停用已开启。' : '全局紧急停用已关闭。'}</p>
-              {!oidcMode && <p className="v3-tiny">开启后 1 分钟内停止全部工作项、回收沙箱并拒绝新工作；未确认回收的沙箱会如实显示。</p>}
+              {canStop ? <p className="v3-tiny">开启后 1 分钟内停止全部工作项、回收沙箱并拒绝新工作；未确认回收的沙箱会如实显示。</p>
+                : <p className="v3-tiny">只有平台管理员可以开启或解除紧急停用。</p>}
             </div>
-            {!oidcMode && typeof killSwitch === 'boolean' && <Switch checked={killSwitch} onChange={setRequestedStop} label="紧急停用" />}
+            {canStop && typeof killSwitch === 'boolean' && <Switch checked={killSwitch} onChange={setRequestedStop} label="紧急停用" />}
           </div>
         </Section>}
         {tab === 'audit' && !overview && <p role="status">正在读取项目权限…</p>}

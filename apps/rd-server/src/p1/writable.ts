@@ -20,6 +20,7 @@ import { P1Growth } from './growth';
 import { isP1BoundRun } from './run-authority';
 import { migrateP1TaskActions, P1TaskActions } from './task-actions';
 import { P1WorkbenchObservations } from './workbench-observations';
+import { P1Operations } from './operations';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
   Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean }): NonNullable<OpenOptions['p1']> {
@@ -57,6 +58,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         observations: new P1WorkbenchObservations(db, access, { dataDir }),
         start: createWritableStartRequests(db, access, cp, growth),
         taskActions: new P1TaskActions(db, access, cp),
+        operations: new P1Operations(db, access, options.platformAdmins ?? []),
         gates: createWritableGateDecisions(db, access, cp),
         employeeRoles: {
           async list() {

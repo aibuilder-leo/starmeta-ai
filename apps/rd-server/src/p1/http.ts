@@ -16,6 +16,7 @@ import type { P1GateDecisions } from './gate-decisions';
 import type { P1PreviewWorkbench } from './preview-workbench';
 import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess } from './project-access';
 import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type PlatformAdmin } from './project-admin';
+import type { P1Operations, P1OperationsPort } from './operations';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -41,6 +42,7 @@ export interface P1HttpOptions {
   taskActions?: P1TaskActions;
   gates?: P1GateDecisions;
   employeeRoles?: P1EmployeeRoleDirectory;
+  operations?: P1Operations;
   preview?: { preparedAt: string; sourceModifiedAt: string; workbench: P1PreviewWorkbench };
 }
 
@@ -98,6 +100,8 @@ const protectedWriteRoutes = new Set([
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',
   'POST /api/projects/:id/config',
+  'POST /api/settings/kill-switch',
+  'POST /api/employees/:id/state',
   'POST /api/sessions/:id/gates/:gateId/decision',
   'POST /api/sessions/:id/answers',
   'POST /api/tasks/:id/answers',
@@ -190,8 +194,22 @@ export class P1Http {
     }
   }
 
+  private operations(): P1Operations {
+    if (!this.options.operations || this.options.preview) throw new ProjectAccessError('not_found');
+    return this.options.operations;
+  }
+
+  killSwitch(req: FastifyRequest, port: P1OperationsPort, enabled: boolean) {
+    return this.operations().killSwitch(this.identity(req).caller, port, enabled, requestKey(req));
+  }
+
+  employeeState(req: FastifyRequest, port: P1OperationsPort, employeeId: string, body: { expectedVersion: number; state: 'paused' | 'disabled' | 'ready' }) {
+    return this.operations().employeeState(this.identity(req).caller, port, employeeId, body, requestKey(req));
+  }
+
   features() {
-    return { deliveryComments: Boolean(this.options.comments), falsePass: Boolean(this.options.falsePass), observations: Boolean(this.options.observations),
+    return { killSwitch: Boolean(this.options.operations) && !this.options.preview, employeeState: Boolean(this.options.operations) && !this.options.preview,
+      deliveryComments: Boolean(this.options.comments), falsePass: Boolean(this.options.falsePass), observations: Boolean(this.options.observations),
       growth: Boolean(this.options.growth), projectMembers: !this.options.preview, projectIntegrations: Boolean(this.options.integrations),
       employeeRoles: Boolean(this.options.employeeRoles), ...(this.options.preview ? { readOnlyPreview: true } : {}) };
   }
@@ -405,8 +423,9 @@ export class P1Http {
     });
     app.get('/api/auth/me', async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
-      const { userId, displayName, csrfToken } = this.identity(req).session;
-      return { userId, displayName, csrfToken, features: this.features() };
+      const { caller, session: { userId, displayName, csrfToken } } = this.identity(req);
+      const platformAdmin = Boolean(this.options.operations?.isPlatformAdmin(caller)) && !this.options.preview;
+      return { userId, displayName, csrfToken, platformAdmin, features: this.features() };
     });
     app.post('/api/auth/logout', async (req, reply) => {
       return reply.header('Cache-Control', 'no-store').header('Set-Cookie', this.options.auth.logout(this.identity(req).session)).code(204).send();

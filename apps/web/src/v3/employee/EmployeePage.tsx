@@ -43,9 +43,14 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   const [revision, setRevision] = useState(0);
   const metrics = useMetrics(employee?.id ?? null, revision);
   const [growthEnabled, setGrowthEnabled] = useState<boolean>();
+  const [stateControl, setStateControl] = useState<{ enabled: boolean; admin: boolean }>({ enabled: !oidcMode, admin: !oidcMode });
   useEffect(() => {
     let cancelled = false;
-    void rdIdentity().then((identity) => { if (!cancelled) setGrowthEnabled(identity?.features?.growth === true); }).catch(() => { if (!cancelled) setGrowthEnabled(false); });
+    void rdIdentity().then((identity) => {
+      if (cancelled) return;
+      setGrowthEnabled(identity?.features?.growth === true);
+      if (oidcMode) setStateControl({ enabled: identity?.features?.employeeState === true, admin: identity?.platformAdmin === true });
+    }).catch(() => { if (!cancelled) setGrowthEnabled(false); });
     return () => { cancelled = true; };
   }, []);
   const refresh = useCallback(() => { setRevision((value) => value + 1); onChanged(); }, [onChanged]);
@@ -80,6 +85,8 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
   const codeHostKind = commonCodeHost(employeeProjects, projectIds.length);
   const term = changeRequestTerm(codeHostKind);
   const current = overview?.active?.find((item) => item.employee.id === employee.id);
+  const canChangeState = !overview?.preview && stateControl.enabled && (stateControl.admin
+    || (projectIds.length > 0 && projectIds.every((projectId) => overview?.manageableProjectIds?.includes(projectId) ?? !oidcMode)));
   const toggleSkill = async (skill: string, on: boolean) => {
     const next = on ? [...(employee.skills ?? []), skill] : (employee.skills ?? []).filter((item) => item !== skill);
     if (next.length === 0) { notify('至少保留一项能力'); return; }
@@ -98,7 +105,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
             <div className="v3-subline">全栈研发 · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span>{responsibility && ' · ' + responsibility}</div>
           </div>
           <div className="v3-work-actions">
-            {!oidcMode && <ActionButton key={employee.state} action={async () => {
+            {canChangeState && <ActionButton key={employee.state} action={async () => {
               await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' });
               notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活');
               refresh();

@@ -279,7 +279,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.post('/api/employees/:id/state', async (req, reply) => {
     const body = parse(EmployeeStateBody, req.body);
-    const result = await cp.setEmployeeState((req.params as { id: string }).id, body, idem(req.headers['idempotency-key']));
+    const { id } = req.params as { id: string };
+    const result = p1 ? await p1.employeeState(req, cp, id, body) : await cp.setEmployeeState(id, body, idem(req.headers['idempotency-key']));
     return reply.code(result.status).send(result.body);
   });
   app.get('/api/tasks', async (req) => {
@@ -622,6 +623,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.post('/api/settings/kill-switch', async (req, reply) => {
     const body = parse(KillSwitchBody, req.body);
+    if (p1) return send(reply, p1.killSwitch(req, cp, body.enabled));
     return send(reply, cp.setKillSwitch(body.enabled, idem(req.headers['idempotency-key'])));
   });
   app.get('/api/audit', async (req) => {
