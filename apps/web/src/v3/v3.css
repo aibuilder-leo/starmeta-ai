@@ -316,3 +316,17 @@
   .v3-work-table td[data-label]::before { content: attr(data-label); margin-right: 6px; color: var(--text-secondary); }
 }
 @media (prefers-reduced-motion: reduce) { .v3-sidebar { transition: none; } }
+
+/* 就绪清单（T15）与工作台底部的一行指标。 */
+.v3-readiness { border: 1px solid var(--line-2); border-radius: 10px; padding: 16px 18px; margin-bottom: 8px; background: var(--bg); }
+.v3-readiness-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.v3-readiness-head h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.v3-readiness-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.v3-readiness-item { display: flex; align-items: center; gap: 10px; min-height: 40px; border-top: 1px solid var(--line); padding: 6px 0; }
+.v3-readiness-item:first-child { border-top: 0; }
+.v3-readiness-mark { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--line-2); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex: none; }
+.v3-readiness-done .v3-readiness-mark { border-color: var(--tone-ok); background: var(--tone-ok); color: #fff; }
+.v3-readiness-done .v3-grow { color: var(--text-secondary); }
+.v3-link-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.v3-metrics-line { display: flex; flex-wrap: wrap; gap: 4px 0; margin: 28px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--text-secondary); }
+.v3-metrics-line > span + span::before { content: '·'; margin: 0 8px; color: var(--fg-4); }

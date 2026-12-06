@@ -2,6 +2,37 @@ import { expect, test } from '@playwright/test';
 import { dutyView, installRoutes, proposalView, releaseView, sessionView, teamView } from './fixtures/v3';
 
 test.describe('P0-B v3 界面修复', () => {
+  test('T15 工作台在项目未就绪时显示就绪清单，就绪后恢复派活框，指标只占底部一行', async ({ page }) => {
+    await installRoutes(page, { projectOverrides: { cloudAllowed: false, commands: [] } });
+    await page.goto('/#/v3/desk');
+    const checklist = page.getByTestId('readiness-checklist');
+    await expect(checklist).toBeVisible();
+    await expect(page.getByTestId('ask-box')).toHaveCount(0);
+    await expect(checklist.getByTestId('readiness-project')).toContainText('已完成');
+    await expect(checklist.getByTestId('readiness-checkout').getByRole('link', { name: '去确认' })).toHaveAttribute('href', '#/v3/p/prj_demo/run');
+    await expect(checklist.getByTestId('readiness-tests').getByRole('link', { name: '去配置' })).toHaveAttribute('href', '#/v3/p/prj_demo/run');
+    await expect(checklist.getByTestId('readiness-employee')).toContainText('已完成');
+    await expect(checklist.getByTestId('readiness-approver')).toHaveCount(0);
+    await page.goto('/#/v3/p/prj_demo');
+    await expect(page.getByTestId('project-readiness').getByTestId('readiness-checkout')).toContainText('去确认');
+  });
+
+  test('T15 没有项目时清单直接打开接入项目；全部就绪时不出现清单', async ({ page }) => {
+    await installRoutes(page, { projects: false });
+    await page.goto('/#/v3/desk');
+    await page.getByTestId('readiness-project').getByRole('button', { name: '接入项目' }).click();
+    await expect(page.getByTestId('new-project-dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await installRoutes(page);
+    await page.reload();
+    await expect(page.getByTestId('ask-box')).toBeVisible();
+    await expect(page.getByTestId('readiness-checklist')).toHaveCount(0);
+    const metrics = page.getByTestId('desk-metrics');
+    await expect(metrics).toHaveText(/近 7 天被采纳的成果 3 件.*首次通过率 60%（5 件已评审）/);
+    await expect(metrics).not.toContainText('样本不足');
+  });
+
   test('U2 员工履历使用独立 API 并续页', async ({ page }) => {
     await installRoutes(page);
     const cursor = JSON.stringify({ updatedAt: '2026-12-01T00:00:00.000Z', id: 'old' });

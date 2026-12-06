@@ -2,6 +2,7 @@ import { browserRequestId } from '../../browser-request-id';
 import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS, type ProjectCommand } from '@starmeta-ai/contracts/rd/browser';
 import { useEffect, useState } from 'react';
 import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
+import { ReadinessChecklist } from '../desk/ReadinessChecklist';
 import { api } from '../api';
 import type { ProjectTab } from '../router';
 import { ProjectIntegrationsPanel } from '../settings/ProjectIntegrationsPanel';
@@ -161,9 +162,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
       <Tabs tabs={tabs} value={visibleTab} onChange={(next) => { location.hash = v3Link(`/p/${encodeURIComponent(id)}/${next}`); }} testIdPrefix="project-tab" />
       <div className="v3-stack">
         {visibleTab === 'overview' && <>
-          <Section title="项目就绪度">
-            <p>云端检出{project.cloudAllowed ? '已确认' : '待确认'} · 验证命令{project.commands?.some((command) => command.kind === 'test' && command.required) ? '已配置' : '待配置'}</p>
-          </Section>
+          <ReadinessChecklist project={project} employees={overview?.employees ?? []} title="项目就绪度" testId="project-readiness" />
           <Section title="进行中的工作项">
             <ListShell state={!activeItems ? 'failed' : activeItems.length ? 'ready' : 'empty'} error="无法读取工作项" onRetry={refresh} empty="本项目没有进行中的工作项。">
               <ul className="v3-rows">{activeItems?.map((item) => <li key={item.id} className="v3-row">

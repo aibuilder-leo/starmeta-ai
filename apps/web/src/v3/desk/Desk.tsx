@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
 import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, type ReviewTarget } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
-import { MetricsPanel } from '../MetricsPanel';
+import { MetricsLine, MetricsPanel } from '../MetricsPanel';
+import { projectReady, ReadinessChecklist } from './ReadinessChecklist';
 import { changeRequestTerm, copy, v3Link } from '../copy';
 import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { toneOf, userStateLabelOf, attentionText } from '../status';
@@ -15,10 +16,12 @@ interface DeskProps {
   onRetry: () => void;
   onChanged: () => void;
   notify: (message: string) => void;
+  onNewProject?: (() => void) | undefined;
+  onNewEmployee?: (() => void) | undefined;
 }
 
 /** 工作台：概况一行、派活输入框、等你处理、员工现在在做什么、最近成果。 */
-export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }: DeskProps) {
+export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, onNewProject, onNewEmployee }: DeskProps) {
   const inbox = overview?.inbox ?? [];
   const active = overview?.active ?? [];
   const recent = overview?.recent ?? [];
@@ -31,6 +34,10 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
   const loading = state === 'loading';
   const online = employees.filter((employee) => employee.state === 'ready').length;
   const killSwitch = overview?.killSwitch ?? overview?.connections?.killSwitch;
+  const canPrepare = !preview && state === 'ready' && !killSwitch && (!requireProject || (overview?.manageableProjectIds?.length ?? 0) > 0 || overview?.projectRegistration?.allowed === true);
+  const anyReady = dispatchProjects.some((project) => projectReady(project, employees));
+  const checklistProject = dispatchProjects.find((project) => overview?.manageableProjectIds?.includes(project.id) ?? true) ?? dispatchProjects[0];
+  const showChecklist = canPrepare && !anyReady && (!requireProject || dispatchProjects.length > 0 || projects.length === 0);
   const dispatchHint = loading ? '正在读取工作台…' : state === 'failed' ? '工作台读取失败，重试后可以派活。' : killSwitch ? '紧急停用中，不能派新工作。' : undefined;
 
   return (
@@ -41,12 +48,13 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
           {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {inbox.length} 件等你
         </span>}
       </header>
-      {!preview && <AskBox projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={onChanged} notify={notify}
+      {showChecklist && <ReadinessChecklist project={checklistProject} employees={employees} onNewProject={onNewProject} onNewEmployee={onNewEmployee} />}
+      {!preview && !showChecklist && <AskBox projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={onChanged} notify={notify}
         disabledReason={dispatchHint ?? (requireProject && !dispatchProjects.length ? '当前没有可派活的项目。' : undefined)} />}
-      {preview ? <section className="v3-block" aria-label="指标">
+      {preview && <section className="v3-block" aria-label="指标">
         <div className="v3-block-head"><h3>指标</h3></div>
         <MetricsPanel refreshKey={refreshKey} preview />
-      </section> : <MetricsPanel refreshKey={refreshKey} />}
+      </section>}
 
       <section className="v3-block">
         <div className="v3-block-head"><h3>等你处理</h3>{state === 'ready' && <span className="v3-muted">{inbox.length} 项</span>}</div>
@@ -116,6 +124,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
           </ul>
         </ListShell>}
       </section>
+      {!preview && <MetricsLine refreshKey={refreshKey} />}
     </div>
   );
 }
@@ -218,7 +227,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
   const ready = employees.filter((employee) => employee.state === 'ready' && (!requireProject || employee.projectIds.includes(projectId)));
   const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
   const disabled = Boolean(disabledReason);
-  const needsCheckoutConfirmation = requireProject && project?.cloudAllowed === false;
+  const needsCheckoutConfirmation = project?.cloudAllowed === false && (requireProject || workKind === 'code' || workKind === 'review');
   const reviewReady = workKind !== 'review' || !reviewProblem;
   const canSend = goal.trim().length > 0 && !busy && !disabled && !needsCheckoutConfirmation && reviewReady && (!requireProject || Boolean(projectId));
 
