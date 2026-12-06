@@ -61,6 +61,7 @@ import { statusOf, type ControlPlane } from './control-plane';
 import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
+import { corsOriginAllowed } from './startup-guard';
 
 export function formatSse(events: Array<{ id: number; type: string; payload: unknown }>, snapshot?: unknown): string {
   let body = '';
@@ -108,6 +109,8 @@ export interface HttpOptions {
   staticDir?: string;
   /** 仅当显式置 true 时才读取受信任反向代理注入的 `x-forwarded-user` 操作人标识。 */
   trustProxyUser?: boolean;
+  /** 非企业模式下额外允许跨源调用的来源；回环来源始终允许。 */
+  allowedOrigins?: readonly string[];
   p1?: P1HttpOptions;
 }
 
@@ -124,8 +127,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.addHook('onRequest', async (req, reply) => {
     reply.header('X-Starmate-API', '1');
     if (p1) reply.header('Cache-Control', 'private, no-store');
-    if (!p1) {
-      reply.header('Access-Control-Allow-Origin', req.headers.origin ?? '*');
+    if (!p1 && corsOriginAllowed(req.headers.origin, options.allowedOrigins ?? [])) {
+      reply.header('Access-Control-Allow-Origin', req.headers.origin).header('Vary', 'Origin');
       reply.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Forwarded-User');
       reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
     }

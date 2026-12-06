@@ -7,12 +7,12 @@ import { knowledgeClientFromEnv, type KnowledgeSearchClient } from './knowledge/
 import { createWritableP1 } from './p1/writable';
 import { p1AuthConfigFromEnv } from './p1/preview-auth-config';
 import { existingProjectOwnersFromEnv, projectAdminsFromEnv } from './p1/project-admin';
+import { allowedOriginsFromEnv, serviceTokenFromEnv } from './startup-guard';
 
 const env = process.env;
 const dataDir = resolve(env.STARMATE_DATA_DIR || '.local/rd-data');
 const host = env.STARMATE_HOST || '127.0.0.1';
 const port = Number(env.STARMATE_PORT || env.PORT || 4010);
-const authToken = env.STARMATE_DEV_SESSION || env.STARMATE_AUTH_TOKEN || 'dev-session';
 const defaultStaticDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
 const staticDir = env.STARMATE_STATIC_DIR ? resolve(env.STARMATE_STATIC_DIR) : (existsSync(join(defaultStaticDir, 'index.html')) ? defaultStaticDir : undefined);
 
@@ -23,6 +23,16 @@ if (env.STARMATE_RUNTIME === 'dsh') {
     process.stderr.write(`${error instanceof Error ? error.message : 'DSH 模型配置不完整'}\n`);
     process.exit(1);
   }
+}
+
+let authToken: string;
+let allowedOrigins: string[];
+try {
+  authToken = serviceTokenFromEnv(env, host, env.STARMATE_P1_MODE === 'writable');
+  allowedOrigins = allowedOriginsFromEnv(env);
+} catch (error) {
+  process.stderr.write(`${error instanceof Error ? error.message : '访问边界配置无效'}\n`);
+  process.exit(1);
 }
 
 mkdirSync(dataDir, { recursive: true });
@@ -42,6 +52,7 @@ const p1 = env.STARMATE_P1_MODE === 'writable'
 const opened = openServer(dataDir, {
   ...(p1 ? { p1 } : {}),
   authToken,
+  allowedOrigins,
   backgroundTasks: true,
   baseBranch: env.STARMATE_PROJECT_BASE_BRANCH,
   projectName: env.STARMATE_PROJECT_NAME,

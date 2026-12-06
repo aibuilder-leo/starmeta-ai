@@ -72,6 +72,8 @@ export interface OpenOptions {
   staticDir?: string;
   /** 显式信任网关透传的用户身份请求头。 */
   trustProxyUser?: boolean;
+  /** 非企业模式下允许跨源调用的来源；回环地址始终允许。 */
+  allowedOrigins?: readonly string[];
 }
 
 export interface OpenedServer {
@@ -171,6 +173,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
     ...(opts.trustProxyUser !== undefined ? { trustProxyUser: opts.trustProxyUser } : {}),
+    ...(opts.allowedOrigins ? { allowedOrigins: opts.allowedOrigins } : {}),
     ...(p1 ? { p1 } : {}),
   });
   let operationRecovery: Promise<void> | undefined;

@@ -123,7 +123,7 @@ jobs:
       - name: Check packaged Web, isolated filesystem and authenticated API
         shell: bash
         run: |
-          token=ci-control-plane-smoke
+          token="ci-control-plane-smoke-$(openssl rand -hex 16)"
           container=$(docker run --detach --read-only --cap-drop ALL --security-opt no-new-privileges \
             --publish 127.0.0.1::4010 \
             --tmpfs /tmp:uid=10000,gid=10000,mode=0700 \
