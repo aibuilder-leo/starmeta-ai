@@ -53,9 +53,17 @@ export interface PlanView {
   authorization?: { epoch: number; capabilities: string[]; allowedPaths: string[] } | null;
 }
 
+/** 待处理事项的可处理人（企业模式，T13）。 */
+export interface AttentionHandling {
+  kind: 'gate' | 'review' | 'question' | 'publish' | 'failed'; since: string; actionableByMe: boolean;
+  handlers: Array<{ userId: string; displayName: string; role: 'owner' | 'approver' | 'member' | 'viewer' }>;
+  reason?: 'initiator_cannot_approve' | 'role_required' | 'responsible_only';
+}
+
 export interface V3Session {
   p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean; canDecideDelivery?: boolean;
-    canAnswer?: boolean; canRetry?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[] };
+    canAnswer?: boolean; canRetry?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[]; canRemind?: boolean };
+  handling?: AttentionHandling;
   deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null; needsReconciliation?: number }>;
   task: {
     id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; target?: WorkTarget | null;

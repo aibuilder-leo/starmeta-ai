@@ -56,6 +56,8 @@ export const api = {
   retryEmployeeSetup: (id: string) => post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/setup/retry`, {}),
   connections: (id: string) => rd<{ employeeId: string; credentialsAccepted: boolean; codeHost: Record<string, unknown>; systems: Array<Record<string, unknown>>; cannot: string[] }>(`/api/employees/${encodeURIComponent(id)}/connections`),
   projects: () => rd<{ projects: Project[] }>('/api/projects'),
+  remindAttention: (taskId: string) => post<{ recipients: number; deduplicated: boolean; remindedAt: string; nextAllowedAt: string }>(
+    `/api/sessions/${encodeURIComponent(taskId)}/attention/remind`, {}),
   projectMembers: (projectId: string) => rd<{ version: number; members: Array<{ userId: string; displayName: string; role: 'owner' | 'approver' | 'member' | 'viewer'; version: number }> }>(
     `/api/projects/${encodeURIComponent(projectId)}/members`),
   projectOwnerDirectory: async (query: string, signal: AbortSignal) =>

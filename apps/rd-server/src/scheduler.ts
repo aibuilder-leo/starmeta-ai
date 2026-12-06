@@ -62,7 +62,7 @@ export class Scheduler {
       for (const maintain of [
         () => this.cp.reconcileSandboxes(now, true), () => this.cp.reclaimOrphanSandboxes(true),
         () => this.cp.recoverP1InterruptedWork(), () => this.cp.finalizeMemoryPurges(),
-        () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true),
+        () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true), () => this.outbox.tick(now),
       ]) {
         try { await maintain(); } catch (error) { failures.push(error); }
       }

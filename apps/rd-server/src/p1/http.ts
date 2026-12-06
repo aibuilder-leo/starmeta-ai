@@ -18,6 +18,7 @@ import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess }
 import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type PlatformAdmin } from './project-admin';
 import type { P1Operations, P1OperationsPort } from './operations';
 import { MAX_ATTENTION_ITEMS, type P1Attention } from './attention';
+import { P1AttentionRemind } from './attention-remind';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -111,6 +112,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/sessions/:id/retry',
   'POST /api/tasks/:id/retry',
   'POST /api/sessions/:id/publish/reconcile',
+  'POST /api/sessions/:id/attention/remind',
   'PUT /api/projects/:id/members/:userId',
   'DELETE /api/projects/:id/members/:userId',
   'PUT /api/sessions/:id/responsible-user',
@@ -162,8 +164,13 @@ export function sendP1Error(error: unknown, reply: FastifyReply, auth?: AuthServ
 
 export class P1Http {
   private readonly identities = new WeakMap<FastifyRequest, Identity>();
+  private readonly reminders: P1AttentionRemind | undefined;
 
-  constructor(private readonly options: P1HttpOptions) {}
+  constructor(private readonly options: P1HttpOptions) {
+    const integrations = options.integrations;
+    this.reminders = integrations && options.attention && !options.preview
+      ? new P1AttentionRemind(integrations.db, options.access, integrations.port, options.attention) : undefined;
+  }
 
   private identity(req: FastifyRequest): Identity {
     const known = this.identities.get(req);
@@ -295,7 +302,8 @@ export class P1Http {
         ? { ...delivery, previewVerification: version.verification } : delivery;
     }) : value.deliveries;
     const handling = this.options.preview ? undefined : this.options.attention?.().forTask(caller, taskId);
-    return { ...value, deliveries, ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    const canRemind = Boolean(handling && !handling.actionableByMe && handling.handlers.length && this.reminders?.available(task.project_id));
+    return { ...value, deliveries, ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
@@ -460,6 +468,11 @@ export class P1Http {
       return this.options.memberships.delete(this.identity(req).caller, id, target, {
         expectedVersion: data.expectedVersion, ...(data.transferToUserId ? { transferToUserId: data.transferToUserId } : {}),
       }, requestKey(req));
+    });
+    app.post('/api/sessions/:id/attention/remind', async (req) => {
+      if (!this.reminders) throw new ProjectAccessError('not_found');
+      requestKey(req);
+      return this.reminders.remind(this.identity(req).caller, (req.params as { id: string }).id);
     });
     app.put('/api/sessions/:id/responsible-user', async (req) => {
       return this.options.memberships.assign(this.identity(req).caller, (req.params as { id: string }).id, assignment.parse(req.body), requestKey(req));

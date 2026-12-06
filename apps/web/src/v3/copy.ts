@@ -25,6 +25,12 @@ export function dutyEventLabels(kind: CodeHostKind): Record<string, string> {
 
 export const roleLabels: Record<ProjectRole, string> = { owner: '负责人', approver: '审批人', member: '成员', viewer: '只读' };
 
+export const attentionReasonText = {
+  initiator_cannot_approve: '发起人不能批准自己的高风险操作',
+  role_required: '需要项目负责人或审批人处理',
+  responsible_only: '只有任务负责人或项目负责人可以处理',
+} as const;
+
 /** v3 入口前缀：`#/v3` 下的路由（设计规范 §10 的原型路由加 v3 前缀）。 */
 export const v3Link = (path: string): string => `#/v3${path}`;
 

@@ -6,7 +6,8 @@ import { CreateTriggerBody } from '@starmeta-ai/contracts/rd';
 import { expect, it, vi } from 'vitest';
 import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService } from '../src/auth';
 import { openServer } from '../src/boot';
-import type { ProjectIntegrationPort } from '../src/p1/ports';
+import type { P1IntegrationBindingRecord, P1IntegrationTarget, ProjectIntegrationPort } from '../src/p1/ports';
+import type { FakeWpsClient } from '../src/wps-outbox';
 import { createWritableP1 } from '../src/p1/writable';
 import { FakePublisher } from '../src/publisher';
 import { removeTestDir } from './helpers';
@@ -245,30 +246,35 @@ it('scopes project reads and duties without allowing legacy automation writes', 
   }
 });
 
-it('tells each member who can handle a pending gate, why they cannot, and since when (T13)', async () => {
-  const { dir, server, signIn } = openPair();
-  try {
-    await server.ready;
-    const alice = await signIn('alice');
-    const bob = await signIn('bob');
-    const registered = await alice.write('POST', '/projects', { requestId: 'attention-repo', name: '测试项目',
-      repoPath: server.cp.store.mustProject('prj_demo').repo_path, codeHostKind: 'fake', firstOwner: { issuer, sub: 'alice' } }, 'register');
-    const projectId = registered.json().project.id as string;
-    const project = '/projects/' + projectId;
-    expect((await alice.write('POST', '/employees', { name: '开发同事', requestId: 'attention-employee', responsibility: '修复',
-      skills: ['code'], projectIds: [projectId], templateId: 'fullstack-engineer' }, 'hire')).statusCode).toBe(201);
-    const roster = (await alice.read(project + '/members')).json();
-    expect((await alice.write('PUT', project + '/members/' + bob.userId, { role: 'approver', expectedVersion: roster.version }, 'approver')).statusCode).toBe(200);
-    const config = { expectedVersion: (await alice.read('/projects')).json().projects[0].version,
-      commands: [{ id: 'test-1', kind: 'test', command: 'node test/check.mjs', cwd: '.', required: true, resultFormat: 'starmate' }] };
-    expect((await alice.write('POST', project + '/config', config, 'config')).statusCode).toBe(200);
-    const consent = { expectedVersion: (await alice.read('/projects')).json().projects[0].version, allowed: true, acknowledgeUpload: true };
-    expect((await alice.write('POST', project + '/cloud', consent, 'cloud')).statusCode).toBe(200);
-    const created = await alice.write('POST', '/sessions', { requestId: 'attention-fix', goal: '修复健康检查【依赖】', projectId, workKind: 'code', runnerPref: 'auto' }, 'task');
-    expect(created.statusCode, created.body).toBe(202);
-    const path = '/sessions/' + (created.json().task.id as string);
-    await expect.poll(async () => (await alice.read(path)).json().handling?.kind, { timeout: 45_000, interval: 150 }).toBe('gate');
+async function openGate({ server, signIn }: ReturnType<typeof openPair>, label: string) {
+  await server.ready;
+  const alice = await signIn('alice');
+  const bob = await signIn('bob');
+  const registered = await alice.write('POST', '/projects', { requestId: label + '-repo', name: '测试项目',
+    repoPath: server.cp.store.mustProject('prj_demo').repo_path, codeHostKind: 'fake', firstOwner: { issuer, sub: 'alice' } }, label + '-register');
+  const projectId = registered.json().project.id as string;
+  const project = '/projects/' + projectId;
+  expect((await alice.write('POST', '/employees', { name: '开发同事', requestId: label + '-employee', responsibility: '修复',
+    skills: ['code'], projectIds: [projectId], templateId: 'fullstack-engineer' }, label + '-hire')).statusCode).toBe(201);
+  const roster = (await alice.read(project + '/members')).json();
+  expect((await alice.write('PUT', project + '/members/' + bob.userId, { role: 'approver', expectedVersion: roster.version }, label + '-approver')).statusCode).toBe(200);
+  const config = { expectedVersion: (await alice.read('/projects')).json().projects[0].version,
+    commands: [{ id: 'test-1', kind: 'test', command: 'node test/check.mjs', cwd: '.', required: true, resultFormat: 'starmate' }] };
+  expect((await alice.write('POST', project + '/config', config, label + '-config')).statusCode).toBe(200);
+  const consent = { expectedVersion: (await alice.read('/projects')).json().projects[0].version, allowed: true, acknowledgeUpload: true };
+  expect((await alice.write('POST', project + '/cloud', consent, label + '-cloud')).statusCode).toBe(200);
+  const created = await alice.write('POST', '/sessions', { requestId: label + '-fix', goal: '修复健康检查【依赖】', projectId, workKind: 'code', runnerPref: 'auto' }, label + '-task');
+  expect(created.statusCode, created.body).toBe(202);
+  const path = '/sessions/' + (created.json().task.id as string);
+  await expect.poll(async () => (await alice.read(path)).json().handling?.kind, { timeout: 45_000, interval: 150 }).toBe('gate');
+  return { alice, bob, path, project, projectId };
+}
 
+it('tells each member who can handle a pending gate, why they cannot, and since when (T13)', async () => {
+  const pair = openPair();
+  const { dir, server } = pair;
+  try {
+    const { alice, bob, path, project } = await openGate(pair, 'attention');
     const mine = (await alice.read(path)).json();
     const gate = mine.session.gates.find((item: { state: string }) => item.state === 'pending');
     expect(mine.handling).toMatchObject({ kind: 'gate', actionableByMe: false, reason: 'initiator_cannot_approve',
@@ -276,6 +282,7 @@ it('tells each member who can handle a pending gate, why they cannot, and since 
     expect(Date.parse(mine.handling.since)).toBe(Date.parse(server.cp.store.database.get<{ created_at: string }>('SELECT created_at FROM gates WHERE id=?', gate.id)!.created_at));
     expect((await bob.read(path)).json().handling).toMatchObject({ kind: 'gate', actionableByMe: true });
     expect((await bob.read(path)).json().handling.reason).toBeUndefined();
+    expect(mine.p1Features.canRemind).toBe(false);
     const inbox = (await alice.read('/overview')).json().sessions.inbox;
     expect(inbox.find((item: { id: string }) => item.id === mine.task.id).handling).toEqual(mine.handling);
 
@@ -283,6 +290,47 @@ it('tells each member who can handle a pending gate, why they cannot, and since 
     expect((await alice.write('PUT', project + '/members/' + bob.userId, { role: 'viewer', expectedVersion: next.version }, 'viewer')).statusCode).toBe(200);
     expect((await alice.read(path)).json().handling.handlers).toEqual([]);
     expect((await bob.read(path)).json().handling).toMatchObject({ actionableByMe: false, reason: 'role_required' });
+    expect((await alice.write('POST', path + '/attention/remind', {}, 'no-wps')).statusCode).toBe(404);
+  } finally {
+    await server.release();
+    removeTestDir(dir);
+  }
+});
+
+it('reminds handlers with a verified WPS identity once per wait and sends only platform text (T14)', async () => {
+  const bindings = new Map<string, P1IntegrationBindingRecord>();
+  const key = (target: P1IntegrationTarget) => target.projectId + ':' + target.kind + ':' + (target.kind === 'wps_member' ? target.userId : '');
+  const port: ProjectIntegrationPort = {
+    async catalog() { return []; }, async verify() { return null; },
+    readBinding: (_db, target) => bindings.get(key(target)) ?? null,
+    writeBinding: () => 'applied',
+  };
+  const pair = openPair(port);
+  const { dir, server } = pair;
+  try {
+    const { alice, bob, path, projectId } = await openGate(pair, 'remind');
+    const checkedAt = '2027-01-01T00:00:00.000Z';
+    bindings.set(key({ projectId, kind: 'wps' }), { target: { projectId, kind: 'wps' },
+      view: { state: 'ready', version: 1, checkedAt, connectionRef: 'wps-conn', tenantId: 'tenant-1' } });
+    bindings.set(key({ projectId, kind: 'wps_member', userId: bob.userId }), { target: { projectId, kind: 'wps_member', userId: bob.userId },
+      view: { state: 'verified', version: 1, checkedAt, userId: bob.userId, tenantId: 'tenant-1', wpsUserId: 'wps-bob' }, wpsBindingVersion: 1 });
+    expect((await alice.read(path)).json().p1Features.canRemind).toBe(true);
+    expect((await bob.read(path)).json().p1Features.canRemind).toBe(false);
+
+    const first = await alice.write('POST', path + '/attention/remind', {}, 'remind-1');
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json()).toMatchObject({ recipients: 1, deduplicated: false });
+    const again = await alice.write('POST', path + '/attention/remind', {}, 'remind-2');
+    expect(again.json()).toMatchObject({ recipients: 1, deduplicated: true });
+    expect((await bob.write('POST', path + '/attention/remind', {}, 'remind-bob')).statusCode).toBe(422);
+    const rows = server.cp.store.database.all<{ payload_json: string; target_json: string }>("SELECT payload_json, target_json FROM outbox WHERE kind='attention.remind'");
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.target_json)).toEqual({ tenantId: 'tenant-1', wpsUserId: 'wps-bob' });
+    expect(rows[0]!.payload_json).not.toContain('修复健康检查');
+    await server.scheduler.tick(new Date());
+    const wps = server.wpsClient as FakeWpsClient;
+    expect(wps.userCards.map((item) => item.wpsUserId)).toEqual(['wps-bob']);
+    expect(server.cp.store.database.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action='p1.attention_remind'")).toEqual({ n: 1 });
   } finally {
     await server.release();
     removeTestDir(dir);

@@ -644,3 +644,32 @@ test('the sidebar shows the signed-in account and signs out through the CSRF-pro
   await expect(page.getByRole('link', { name: '使用公司账号登录' })).toBeVisible();
   expect(logouts).toEqual(['synthetic-logout-csrf']);
 });
+
+test('a member who cannot approve sees who can, why, how long it has waited, and can remind them once (T14)', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  await context.addCookies([{ name: 'rd_test_session', value: 'dispatcher', url: baseURL, httpOnly: true }]);
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/sessions/*/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: { userId: 'dispatcher', displayName: '派活成员', csrfToken: 'synthetic-remind-csrf' } }));
+  const since = new Date(Date.now() - 3 * 3600_000).toISOString();
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: { ...sessionView({
+    p1Features: { deliveryComments: false, falsePass: false, observations: false, approvableGateIds: [], canRemind: true },
+  }), handling: { kind: 'gate', since, actionableByMe: false, reason: 'initiator_cannot_approve',
+    handlers: [{ userId: 'u-li', displayName: '李四', role: 'approver' }, { userId: 'u-wang', displayName: '王五', role: 'owner' }] } } }));
+  const reminders: string[] = [];
+  await page.route('**/rd-api/api/sessions/tsk_1/attention/remind', async (route) => {
+    reminders.push((await route.request().allHeaders())['x-csrf-token'] ?? '');
+    return route.fulfill({ json: { recipients: 2, deduplicated: false, remindedAt: new Date().toISOString(), nextAllowedAt: new Date().toISOString() } });
+  });
+
+  await page.goto('/#/v3/w/tsk_1');
+  const notice = page.getByTestId('dock').getByTestId('handler-notice');
+  await expect(notice).toContainText('等李四（审批人）、王五（负责人）处理');
+  await expect(notice).toContainText('发起人不能批准自己的高风险操作');
+  await expect(notice).toContainText('已等 3 小时');
+  await expect(page.getByTestId('dock').getByRole('button', { name: '批准' })).toHaveCount(0);
+  await notice.getByRole('button', { name: '提醒他们' }).click();
+  await expect(page.getByText('已提醒 2 人')).toBeVisible();
+  expect(reminders).toEqual(['synthetic-remind-csrf']);
+});
