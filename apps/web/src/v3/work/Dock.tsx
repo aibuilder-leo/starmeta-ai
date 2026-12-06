@@ -124,9 +124,9 @@ function BlockingQuestions({ session, refresh, notify }: {
   );
 }
 
-export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, refresh, notify }: {
+export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, refresh, notify, onViewChanges }: {
   session: V3Session; codeHostKind: CodeHostKind; gate?: V3Session['session']['gates'][number]; reviewDelivery?: V3Session['deliveries'][number];
-  commentIds?: string[] | undefined; refresh: () => void; notify: (message: string) => void;
+  commentIds?: string[] | undefined; refresh: () => void; notify: (message: string) => void; onViewChanges?: (() => void) | undefined;
 }) {
   const task = session.task;
   const failure = session.failure ?? task.failure;
@@ -212,7 +212,7 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     return (
       <div className="v3-dock" role="region" aria-label="成果待审" data-testid="dock">
         <DockTitle handling={session.handling}>成果 v{reviewDelivery.version} 待审</DockTitle>
-        {reviewReport && <ReviewSummary report={reviewReport} />}
+        {reviewReport ? <ReviewSummary report={reviewReport} /> : <DeliverySummary session={session} delivery={reviewDelivery} onViewChanges={onViewChanges} />}
         {proposed.map((mem) => (
           <div key={mem.id} className="v3-row v3-gap" data-testid={`proposed-convention-${mem.id}`}>
             <span className="v3-tiny v3-grow">记为项目约定？「{mem.text}」</span>
@@ -256,6 +256,24 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     );
   }
   return null;
+}
+
+/** 成果待审的一行摘要：改动规模、平台验证结论、范围检查，附“查看改动”入口。 */
+function DeliverySummary({ session, delivery, onViewChanges }: { session: V3Session; delivery: V3Session['deliveries'][number]; onViewChanges?: (() => void) | undefined }) {
+  const files = delivery.codingArtifacts?.status === 'available' ? delivery.codingArtifacts.files : undefined;
+  const additions = files?.reduce((sum, file) => sum + (file.additions ?? 0), 0) ?? 0;
+  const deletions = files?.reduce((sum, file) => sum + (file.deletions ?? 0), 0) ?? 0;
+  const evidence = session.evidence;
+  const parts = [
+    files ? `改动 ${files.length} 个文件 +${additions} −${deletions}` : undefined,
+    evidence ? (evidence.passed ? '平台验证通过' : '平台验证未通过') : undefined,
+    evidence?.rangeCheck === 'pass' ? '改动都在计划范围内' : evidence?.rangeCheck ? '有计划外改动' : undefined,
+  ].filter(Boolean);
+  if (!parts.length && !onViewChanges) return null;
+  return <p className="v3-dock-summary" data-testid="dock-summary">
+    {parts.map((part, index) => <span key={index} className={part === '平台验证未通过' || part === '有计划外改动' ? 'v3-text-err' : undefined}>{part}</span>)}
+    {onViewChanges && <button type="button" className="v3-tl-link" onClick={onViewChanges}>查看改动</button>}
+  </p>;
 }
 
 function DockTitle({ handling, children }: { handling: V3Session['handling']; children: ReactNode }) {

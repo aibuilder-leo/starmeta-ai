@@ -386,3 +386,31 @@
 .v3-review-comment-btn { width: 20px; height: 18px; border-radius: 4px; border: 1px solid var(--line-2); background: var(--bg); color: var(--accent); font-size: 12px; line-height: 1; cursor: pointer; opacity: 0; }
 .v3-review-row:hover .v3-review-comment-btn, .v3-review-comment-btn:focus-visible, .v3-review-row:focus .v3-review-comment-btn { opacity: 1; }
 .v3-review-empty { padding: 8px 12px; margin: 0; }
+
+.v3-dock-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 0; margin: 0; font-size: 12.5px; color: var(--fg-2); }
+.v3-dock-summary > span + span::before, .v3-dock-summary > span + button::before { content: '·'; margin: 0 8px; color: var(--fg-4); }
+.v3-dock-summary > button { margin-left: 12px; }
+.v3-text-err { color: var(--text-err); }
+
+/* 审阅工作台（T10）。 */
+.v3-review-bar { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; margin: 0 0 10px; font-size: 12.5px; }
+.v3-review-workbench { display: grid; grid-template-columns: minmax(140px, 200px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.v3-review-files { position: sticky; top: 0; }
+.v3-review-files ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.v3-review-files button { display: flex; gap: 6px; width: 100%; border: 0; background: transparent; padding: 3px 6px; border-radius: 5px; font: inherit; font-size: 12px; color: var(--fg-2); cursor: pointer; text-align: left; min-width: 0; }
+.v3-review-files button:hover, .v3-review-files-active button { background: var(--bg-3); color: var(--fg); }
+.v3-review-file-select { display: none; width: 100%; }
+.v3-review-diffs { min-width: 0; }
+.v3-review-thread { padding: 6px 10px 8px 94px; background: var(--bg-2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; font-family: var(--font); font-size: 12.5px; }
+.v3-review-comment { border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 10px; background: var(--bg); }
+.v3-review-comment p { margin: 2px 0 0; white-space: pre-wrap; }
+.v3-review-draft { border-color: var(--accent); }
+@media (max-width: 760px) {
+  .v3-review-workbench { grid-template-columns: minmax(0, 1fr); }
+  .v3-review-files ul { display: none; }
+  .v3-review-file-select { display: block; }
+  .v3-review-thread { padding-left: 10px; }
+}
+
+.v3-review-verify { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+.v3-review-verify-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 4px; }

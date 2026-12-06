@@ -62,6 +62,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
             { label: '提交时间', value: <Time value={delivery.submittedAt} /> },
           ]} />
           {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
+          {delivery.version === session.task.deliveryVersion && session.evidence && <VerificationBlock evidence={session.evidence} />}
           {session.p1Features && !session.p1Features.deliveryComments && delivery.codingArtifacts &&
             <FrozenDeliveryEvidence evidence={delivery.codingArtifacts} />}
           {session.p1Features?.falsePass && <FalsePassPanel taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />}
@@ -78,6 +79,22 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
       ))}
     </div>
   );
+}
+
+/** 审阅时的验证与范围：逐条命令的退出码与耗时、未验证项、范围检查（T10）。 */
+function VerificationBlock({ evidence }: { evidence: NonNullable<V3Session['evidence']> }) {
+  const unverified = evidence.checks.filter((check) => check.result === 'unverified');
+  return <div className="v3-review-verify" data-testid="review-verification">
+    <p className="v3-review-verify-head"><strong>验证</strong>{evidence.passed ? <Chip tone="ok">平台验证通过</Chip> : <Chip tone="err">平台验证未通过</Chip>}
+      {evidence.rangeCheck && <span className="v3-tiny">范围：{evidence.rangeCheck === 'pass' ? '全部改动在计划公示的路径内' : '有计划外改动'}</span>}</p>
+    {(evidence.tests ?? []).length > 0 && <ul className="v3-rows">{evidence.tests!.map((test) => <li key={test.commandId} className="v3-row">
+      <span aria-hidden="true">{test.exitCode === 0 ? '✓' : '✗'}</span>
+      <code className="v3-grow v3-ellipsis">{test.cmd ?? test.commandId}</code>
+      <span className="v3-tiny">退出码 {test.exitCode ?? '—'}</span>
+      {typeof test.durationMs === 'number' && <span className="v3-tiny">{(test.durationMs / 1000).toFixed(1)} 秒</span>}
+    </li>)}</ul>}
+    {unverified.map((check, index) => <p key={index} className="v3-tiny">! 未验证：{check.text}</p>)}
+  </div>;
 }
 
 const reworkLabels: Record<string, string> = {

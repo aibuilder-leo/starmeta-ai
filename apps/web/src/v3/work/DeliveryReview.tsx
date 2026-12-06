@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { parsePatch, type DiffRow } from './diff';
+import { DiffView } from './DiffView';
 import type { CandidateAnchor, CandidateCompareResult, CodingArtifacts } from '@starmeta-ai/contracts/rd';
 import { post, rd } from '../../studio/api';
 import type { DeliveryView } from '../types';
@@ -102,6 +104,17 @@ export function FrozenDeliveryEvidence({ evidence, onAnchor }: {
   </>;
 }
 
+const reviewedKey = (taskId: string, version: number) => `starmate:reviewed:${taskId}:${version}`;
+
+function readReviewed(key: string): string[] {
+  try { const value = JSON.parse(sessionStorage.getItem(key) ?? '[]') as unknown; return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []; }
+  catch { return []; }
+}
+
+/**
+ * 审阅工作台（T10）：文件列表与“已看”、默认展开的逐行差异、行内批注，键盘 j/k 切文件、n/p 跳改动、c 在当前行批注。
+ * 行评接口与退回时附带行评的逻辑不变。
+ */
 export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, selected, onSelection }: {
   taskId: string;
   version: number;
@@ -117,6 +130,9 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [reviewed, setReviewed] = useState<string[]>(() => readReviewed(reviewedKey(taskId, version)));
+  const [activeFile, setActiveFile] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
   const path = deliveryPath(taskId, version) + '/comments';
   useEffect(() => {
     const request = new AbortController();
@@ -132,6 +148,24 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
     };
   }, [path, refreshKey, commentRevision]);
 
+  const patch = evidence?.status === 'available' && evidence.patch.status === 'available' ? evidence.patch : undefined;
+  const textFiles = new Set((evidence?.files ?? []).filter((file) => !file.binary).map((file) => file.path));
+  const parsed = patch ? parsePatch(patch.text, { commentable: patch.redacted ? new Set() : textFiles, dropPartialLastLine: patch.truncated }) : [];
+  const byPath = new Map(parsed.map((file) => [file.path, file]));
+  const files = evidence?.status === 'available' ? evidence.files : [];
+  const additions = files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
+  const deletions = files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
+
+  const markReviewed = (file: string, value: boolean) => {
+    const next = value ? [...new Set([...reviewed, file])] : reviewed.filter((item) => item !== file);
+    setReviewed(next);
+    try { sessionStorage.setItem(reviewedKey(taskId, version), JSON.stringify(next)); } catch { /* Review progress stays in memory. */ }
+  };
+  const openComment = (file: string, at: { side: CandidateAnchor['side']; line: number }) => {
+    if (!evidence) return;
+    setAnchor({ baseSha: evidence.baseSha, commitSha: evidence.commitSha, path: file, side: at.side, line: at.line });
+    setNote('');
+  };
   const submit = async () => {
     if (!anchor || !note.trim() || busy) return;
     setBusy(true);
@@ -147,19 +181,89 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
     finally { setBusy(false); }
   };
 
-  return <Section title="冻结差异与行评">
-    <FrozenDeliveryEvidence evidence={evidence} onAnchor={setAnchor} />
-    {anchor && <form className="v3-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <label>行内批注 · {anchor.path} · {anchor.side === 'old' ? '旧行' : '新行'} {anchor.line}
-        <textarea required rows={2} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} />
-      </label>
-      <div className="v3-row v3-gap">
-        <Button type="submit" kind="primary" disabled={busy || !note.trim()}>保存批注</Button>
-        <Button disabled={busy} onClick={() => { setAnchor(undefined); setNote(''); }}>取消</Button>
+  const focusFile = (index: number) => {
+    const target = Math.max(0, Math.min(files.length - 1, index));
+    setActiveFile(target);
+    root.current?.querySelectorAll<HTMLElement>('.v3-review-file')[target]?.querySelector<HTMLElement>('.v3-review-toggle')?.focus();
+  };
+  const focusChange = (direction: 1 | -1) => {
+    const rows = [...(root.current?.querySelectorAll<HTMLElement>('.v3-review-row[data-kind="add"], .v3-review-row[data-kind="del"]') ?? [])];
+    if (!rows.length) return;
+    const current = rows.findIndex((row) => row === document.activeElement);
+    const next = rows[current === -1 ? (direction === 1 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, current + direction))];
+    next?.focus();
+    const file = next?.closest<HTMLElement>('.v3-review-file')?.dataset.path;
+    const index = files.findIndex((item) => item.path === file);
+    if (index >= 0) setActiveFile(index);
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (event.metaKey || event.ctrlKey || event.altKey || target.closest('textarea, input, select')) return;
+    if (event.key === 'j' || event.key === 'k') { event.preventDefault(); focusFile(activeFile + (event.key === 'j' ? 1 : -1)); }
+    else if (event.key === 'n' || event.key === 'p') { event.preventDefault(); focusChange(event.key === 'n' ? 1 : -1); }
+    else if (event.key === 'c') {
+      const row = target.closest<HTMLElement>('.v3-review-row');
+      const file = row?.closest<HTMLElement>('.v3-review-file')?.dataset.path;
+      const [side, line] = row?.dataset.line?.split(':') ?? [];
+      if (file && (side === 'old' || side === 'new') && line && !patch?.redacted) { event.preventDefault(); openComment(file, { side, line: Number(line) }); }
+    }
+  };
+
+  const at = (file: string, row: DiffRow) => row.anchor ? (item: { path: string; side: string; line: number }) =>
+    item.path === file && item.side === row.anchor!.side && item.line === row.anchor!.line : undefined;
+  const below = (file: string, row: DiffRow) => {
+    const match = at(file, row);
+    if (!match) return null;
+    const saved = (comments ?? []).filter((comment) => match(comment.anchor));
+    const composing = anchor && match(anchor);
+    if (!saved.length && !composing) return null;
+    return <div className="v3-review-thread">
+      {saved.map((comment) => <div key={comment.id} className="v3-review-comment"><span className="v3-tiny">{comment.authorUserId} · <Time value={comment.createdAt} /></span><p>{comment.text}</p></div>)}
+      {composing && <form className="v3-form v3-review-comment v3-review-draft" onSubmit={(event) => { event.preventDefault(); void submit(); }}
+        onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); setAnchor(undefined); } }}>
+        <label>行内批注 · {anchor.path} · {anchor.side === 'old' ? '旧行' : '新行'} {anchor.line}
+          <textarea autoFocus required rows={2} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} />
+        </label>
+        <div className="v3-row v3-gap">
+          <Button type="submit" kind="primary" disabled={busy || !note.trim()}>保存批注</Button>
+          <Button disabled={busy} onClick={() => { setAnchor(undefined); setNote(''); }}>取消</Button>
+        </div>
+      </form>}
+    </div>;
+  };
+
+  return <Section title="审阅改动">
+    {evidence?.status !== 'available' ? <p className="v3-tiny">该版本没有可核验的冻结差异，可以提交整版意见。</p> : <>
+      <p className="v3-review-bar" data-testid="review-summary">
+        <span>{files.length} 个文件</span><span>已看 {files.filter((file) => reviewed.includes(file.path)).length}</span>
+        <span><span className="v3-review-add">+{additions}</span> <span className="v3-review-del">−{deletions}</span></span>
+        <span className="v3-tiny">j/k 切换文件 · n/p 上下处改动 · c 批注当前行</span>
+      </p>
+      {(patch?.truncated || evidence.filesTruncated) && <p className="v3-tiny">差异已截断，只显示已记录的部分。</p>}
+      {patch?.redacted && <p className="v3-tiny">文本差异已脱敏，不能逐行批注。</p>}
+      <div className="v3-review-workbench" ref={root} onKeyDown={onKeyDown} data-testid="review-workbench">
+        <nav className="v3-review-files" aria-label="改动文件">
+          <select className="v3-select v3-review-file-select" aria-label="切换文件" value={files[activeFile]?.path ?? ''} onChange={(event) => focusFile(files.findIndex((file) => file.path === event.target.value))}>
+            {files.map((file) => <option key={file.path} value={file.path}>{file.path}</option>)}
+          </select>
+          <ul>{files.map((file, index) => <li key={file.path} className={index === activeFile ? 'v3-review-files-active' : undefined}>
+            <button type="button" onClick={() => focusFile(index)}><span aria-hidden="true">{reviewed.includes(file.path) ? '✓' : '·'}</span>
+              <span className="v3-ellipsis v3-mono">{file.path}</span></button>
+          </li>)}</ul>
+        </nav>
+        <div className="v3-review-diffs" aria-label="版本差异">
+          {files.map((file, index) => <DiffView key={file.path} active={index === activeFile} binary={file.binary}
+            stats={file.binary ? undefined : { additions: file.additions ?? 0, deletions: file.deletions ?? 0 }}
+            file={byPath.get(file.path) ?? { path: file.path, rows: [], additions: 0, deletions: 0 }}
+            reviewed={reviewed.includes(file.path)} onReviewed={(value) => markReviewed(file.path, value)}
+            onComment={patch && !patch.redacted ? openComment : undefined} below={below} />)}
+          {files.length === 0 && <p className="v3-tiny">该版本没有记录文件变更。</p>}
+        </div>
       </div>
-    </form>}
+    </>}
+    {anchor && !byPath.get(anchor.path) && <p className="v3-tiny">批注位置不在当前差异中。</p>}
     {error && <p role="alert">{error}</p>}
-    {comments?.length ? <ul className="v3-rows">
+    {comments?.length ? <ul className="v3-rows" aria-label="行评">
       {comments.map((comment) => <li key={comment.id}>
         <p><code>{comment.anchor.path}</code> · {comment.anchor.side === 'old' ? '旧行' : '新行'} {comment.anchor.line}
           {' · '}{comment.authorUserId} · <Time value={comment.createdAt} /></p>

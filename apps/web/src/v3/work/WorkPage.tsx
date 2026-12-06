@@ -93,7 +93,8 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
             setTab('sandbox');
             setSandboxFocus({ ...target, nonce: Date.now() });
           }} />
-          {!readOnly && hasDock && <Dock session={session} codeHostKind={codeHostKind} gate={pendingGate} reviewDelivery={reviewDelivery} commentIds={reviewDelivery ? commentSelection[reviewDelivery.version] : undefined} refresh={refresh} notify={notify} />}
+          {!readOnly && hasDock && <Dock session={session} codeHostKind={codeHostKind} gate={pendingGate} reviewDelivery={reviewDelivery} commentIds={reviewDelivery ? commentSelection[reviewDelivery.version] : undefined} refresh={refresh} notify={notify}
+            onViewChanges={() => setTab('result')} />}
           {!readOnly && !oidcMode && <InputBox session={session} refresh={refresh} notify={notify} />}
         </section>
 

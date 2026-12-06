@@ -81,7 +81,8 @@ export interface V3Session {
   questions: QuestionView[];
   report: (ReviewReport | AnalysisReport) | null;
   mr: { iid: number; url: string | null; simulated: boolean; sha: string } | null;
-  evidence: { passed: boolean; checks: Array<{ text: string; result: string }> } | null;
+  evidence: { passed: boolean; checks: Array<{ text: string; result: string }>; rangeCheck?: string;
+    tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number }> } | null;
   session: {
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];
