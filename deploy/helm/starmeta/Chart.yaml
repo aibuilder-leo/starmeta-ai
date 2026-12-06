@@ -1,5 +1,5 @@
 apiVersion: v2
 name: starmeta
-description: StarMate OIDC read-only workbench
+description: StarMate OIDC workbench (read-only preview or writable enterprise mode)
 type: application
-version: 0.1.0
+version: 0.2.0

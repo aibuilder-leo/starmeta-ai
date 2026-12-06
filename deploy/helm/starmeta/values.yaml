@@ -1,10 +1,36 @@
-# Use a preview image built with STARMATE_P1_PREVIEW_BUILD=1 and pinned to a digest.
+# preview: OIDC read-only workbench (image built with STARMATE_P1_PREVIEW_BUILD=1).
+# writable: enterprise workbench (image built with STARMATE_P1_WRITABLE_BUILD=1).
+mode: preview
+
+# Image pinned to a digest, for example registry.example.invalid/starmeta@sha256:<digest>.
 image: ""
 imagePullSecret: ""
 
-# References to existing resources in the release namespace.
+# Preview mode: references to existing resources in the release namespace.
 oidcSecret: ""
 snapshotClaim: ""
 
-# Opt in only for an internal read-only workbench with a registered HTTP callback.
+# Opt in only for an internal workbench with a registered HTTP callback.
 allowHttp: false
+
+# Writable mode.
+writable:
+  # Existing Secret loaded as environment variables: the public origin, OIDC
+  # issuer and client settings and both session protection values. The exact
+  # entry names are listed in deploy/README.md.
+  authSecret: ""
+  # Optional Secret for model, code host and sandbox settings (see deploy/env.example).
+  runtimeSecret: ""
+  # PVC for the SQLite database, WAL and local backups. Writable by UID/GID 10000.
+  dataClaim: ""
+  # Optional second PVC that receives a verified copy of every daily backup.
+  backupMirrorClaim: ""
+  # Service account used to create sandbox pods. Leave empty to disable token mounting.
+  serviceAccountName: ""
+  logLevel: info
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 4Gi

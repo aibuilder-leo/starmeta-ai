@@ -1,10 +1,11 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db';
-import { dailyBackupName, runDailyBackup, verifyBackup, restoreBackupTo, DAILY_BACKUP_RETENTION } from '../src/backup';
+import { dailyBackupName, latestBackup, runDailyBackup, verifyBackup, verifyBackupIn, restoreBackupTo, DAILY_BACKUP_RETENTION } from '../src/backup';
 import { bwrapLaunchArgs, minimalChildEnvironment, sandboxPlatform } from '../src/runtime-sandbox';
 import { removeTestDir } from './helpers';
 
@@ -162,6 +163,30 @@ describe('V14 每日备份与恢复', () => {
       mkdirSync(join(dir, 'backups'), { recursive: true });
       writeFileSync(join(dir, 'backups', 'starmate-1999-01-01.sqlite'), 'x');
       expect(() => verifyBackup(dir, 'starmate-1999-01-01.sqlite')).toThrow('backup.not_found');
+    } finally { removeTestDir(dir); }
+  });
+
+  it('把快照写入异地副本并校验摘要；异地写入失败不影响本机备份，演练脚本可恢复最新副本', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-backup-mirror-'));
+    try {
+      const db = openDatabase(join(dir, 'starmate.sqlite'));
+      const mirrorDir = join(dir, 'mirror');
+      try {
+        const now = new Date('2026-11-20T03:00:00.000Z');
+        const result = runDailyBackup(db, { dataDir: dir, now: () => now, mirrorDir });
+        expect(result).toMatchObject({ mirrored: true });
+        expect(verifyBackupIn(mirrorDir, result.manifest.file).sha256).toBe(result.manifest.sha256);
+        expect(latestBackup(mirrorDir)).toBe(result.manifest.file);
+        writeFileSync(join(dir, 'not-a-directory'), 'x');
+        const failed = runDailyBackup(db, { dataDir: dir, now: () => new Date('2026-11-21T03:00:00.000Z'), mirrorDir: join(dir, 'not-a-directory', 'mirror') });
+        expect(failed).toMatchObject({ mirrored: false, mirrorError: 'backup.mirror_failed' });
+        expect(verifyBackup(dir, failed.manifest.file).integrity).toBe('ok');
+      } finally { db.raw.close(); }
+      const drill = spawnSync(process.execPath, ['--import', 'tsx', join(repoRoot, 'apps/rd-server/scripts/backup-drill.ts'), '--dir', mirrorDir], { encoding: 'utf8' });
+      expect(drill.status, drill.stderr).toBe(0);
+      expect(JSON.parse(drill.stdout)).toMatchObject({ ok: true, file: 'starmate-2026-11-20.sqlite', integrity: 'ok' });
+      const empty = spawnSync(process.execPath, ['--import', 'tsx', join(repoRoot, 'apps/rd-server/scripts/backup-drill.ts'), '--dir', join(dir, 'missing')], { encoding: 'utf8' });
+      expect(empty.status).toBe(2);
     } finally { removeTestDir(dir); }
   });
 });

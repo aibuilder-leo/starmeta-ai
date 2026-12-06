@@ -2,11 +2,22 @@
 {{- if not (regexMatch "^[^[:space:]@]+@sha256:[a-f0-9]{64}$" $image) -}}
 {{- fail "image must be pinned to a SHA-256 digest" -}}
 {{- end -}}
-{{- $oidcSecret := required "oidcSecret must reference an existing Secret" .Values.oidcSecret -}}
-{{- $snapshotClaim := required "snapshotClaim must reference an existing PVC" .Values.snapshotClaim -}}
 {{- if not (kindIs "bool" .Values.allowHttp) -}}
 {{- fail "allowHttp must be a boolean" -}}
 {{- end -}}
+{{- $mode := .Values.mode | default "preview" -}}
+{{- if not (has $mode (list "preview" "writable")) -}}
+{{- fail "mode must be preview or writable" -}}
+{{- end -}}
+{{- $writable := eq $mode "writable" -}}
+{{- $w := .Values.writable | default dict -}}
+{{- if $writable }}
+{{- $_ := required "writable.authSecret must reference an existing Secret" $w.authSecret -}}
+{{- $_ := required "writable.dataClaim must reference an existing PVC" $w.dataClaim -}}
+{{- else }}
+{{- $_ := required "oidcSecret must reference an existing Secret" .Values.oidcSecret -}}
+{{- $_ := required "snapshotClaim must reference an existing PVC" .Values.snapshotClaim -}}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,7 +26,9 @@ metadata:
   labels:
     app.kubernetes.io/name: {{ .Chart.Name | quote }}
     app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: {{ $mode | quote }}
 spec:
+  # SQLite and the data-directory lock allow exactly one writer.
   replicas: 1
   strategy:
     type: Recreate
@@ -29,7 +42,13 @@ spec:
         app.kubernetes.io/name: {{ .Chart.Name | quote }}
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
     spec:
+      {{- if and $writable $w.serviceAccountName }}
+      serviceAccountName: {{ $w.serviceAccountName | quote }}
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
+      terminationGracePeriodSeconds: {{ ternary 90 30 $writable }}
       {{- with .Values.imagePullSecret }}
       imagePullSecrets:
         - name: {{ . | quote }}
@@ -47,10 +66,17 @@ spec:
           command: ["/usr/bin/tini", "--", "/bin/sh", "-ec"]
           args:
             - |
+              {{- if $writable }}
+              if [ "${STARMATE_P1_WRITABLE_IMAGE:-0}" != "1" ]; then
+                echo "Build the workbench image with STARMATE_P1_WRITABLE_BUILD=1" >&2
+                exit 1
+              fi
+              {{- else }}
               if [ "${STARMATE_P1_PREVIEW_IMAGE:-0}" != "1" ]; then
                 echo "Build the workbench image with STARMATE_P1_PREVIEW_BUILD=1" >&2
                 exit 1
               fi
+              {{- end }}
               exec /usr/local/bin/starmate-entrypoint
           ports:
             - name: http
@@ -60,6 +86,20 @@ spec:
               value: "0.0.0.0"
             - name: STARMATE_PORT
               value: "4010"
+            {{- if $writable }}
+            - name: STARMATE_DATA_DIR
+              value: "/data"
+            - name: STARMATE_LOG_LEVEL
+              value: {{ $w.logLevel | default "info" | quote }}
+            {{- if $w.backupMirrorClaim }}
+            - name: STARMATE_BACKUP_MIRROR_DIR
+              value: "/backup-mirror"
+            {{- end }}
+            {{- if .Values.allowHttp }}
+            - name: STARMATE_P1_STAGING_ALLOW_HTTP
+              value: "1"
+            {{- end }}
+            {{- else }}
             - name: STARMATE_P1_PREVIEW_DIR
               value: "/data"
             {{- if .Values.allowHttp }}
@@ -71,9 +111,23 @@ spec:
             - name: {{ $key }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ $oidcSecret | quote }}
+                  name: {{ $.Values.oidcSecret | quote }}
                   key: {{ $key }}
             {{- end }}
+            {{- end }}
+          {{- if $writable }}
+          envFrom:
+            - secretRef:
+                name: {{ $w.authSecret | quote }}
+            {{- with $w.runtimeSecret }}
+            - secretRef:
+                name: {{ . | quote }}
+            {{- end }}
+          {{- with $w.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -84,23 +138,38 @@ spec:
               path: /healthz
               port: http
             periodSeconds: 2
-            failureThreshold: 30
-          readinessProbe:
+            failureThreshold: {{ ternary 90 30 $writable }}
+          livenessProbe:
             httpGet:
               path: /healthz
               port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: {{ ternary "/readyz" "/healthz" $writable | quote }}
+              port: http
             periodSeconds: 5
           volumeMounts:
-            - name: snapshot
+            - name: data
               mountPath: /data
             - name: temporary
               mountPath: /tmp
+            {{- if and $writable $w.backupMirrorClaim }}
+            - name: backup-mirror
+              mountPath: /backup-mirror
+            {{- end }}
       volumes:
-        - name: snapshot
+        - name: data
           persistentVolumeClaim:
-            claimName: {{ $snapshotClaim | quote }}
+            claimName: {{ ternary $w.dataClaim .Values.snapshotClaim $writable | quote }}
         - name: temporary
           emptyDir: {}
+        {{- if and $writable $w.backupMirrorClaim }}
+        - name: backup-mirror
+          persistentVolumeClaim:
+            claimName: {{ $w.backupMirrorClaim | quote }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

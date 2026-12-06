@@ -42,3 +42,39 @@ helm upgrade --install starmeta deploy/helm/starmeta \
 `NAMESPACE` 为已有部署命名空间。私有镜像可以通过 `imagePullSecret` 引用同一命名空间中的拉取凭证。升级使用单副本重建策略，避免两个控制面同时打开同一 SQLite 卷。
 
 通过配置的入口用 OIDC 账号登录，并验证账号只能查看已分配的项目。实际部署配置、数据库、身份信息和凭证保存在部署环境或 Git 忽略的 `.local/deploy/` 目录。Chart 在同一命名空间引用现有的快照 PVC 和 OIDC Secret。
+
+## 可写企业工作台
+
+1. 使用 `--build-arg STARMATE_P1_WRITABLE_BUILD=1` 构建镜像并按摘要固定引用。
+2. 准备 UID/GID 10000 可写的数据 PVC。建议再准备一块位于其他存储上的 PVC 作为备份异地副本。
+3. 准备认证 Secret，键名即环境变量名：`STARMATE_P1_PUBLIC_ORIGIN`、`STARMATE_P1_OIDC_ISSUER`、`STARMATE_P1_OIDC_CLIENT_ID`、`STARMATE_P1_OIDC_CLIENT_SECRET`、`STARMATE_P1_CHALLENGE_KEY`、`STARMATE_P1_CSRF_KEY`，以及可选的 `STARMATE_P1_PLATFORM_ADMINS`、`STARMATE_P1_PROJECT_OWNERS`。模型、代码托管与沙箱配置放在另一个 Secret，键名见 [容器环境模板](env.example)。
+4. 安装：
+
+   ```sh
+   helm upgrade --install starmeta deploy/helm/starmeta \
+     --namespace "$NAMESPACE" \
+     --set mode=writable \
+     --set-string image="$IMAGE_REF" \
+     --set-string writable.authSecret="$AUTH_SECRET_NAME" \
+     --set-string writable.runtimeSecret="$RUNTIME_SECRET_NAME" \
+     --set-string writable.dataClaim="$DATA_CLAIM_NAME" \
+     --set-string writable.backupMirrorClaim="$MIRROR_CLAIM_NAME" \
+     --wait
+   ```
+
+   使用 Pod 沙箱时，用 `writable.serviceAccountName` 指定有权在沙箱命名空间创建 Pod 的服务账号。
+
+平台管理员可以在“设置 → 紧急停用”中停止全部工作项。员工所属全部项目的负责人或平台管理员可以暂停员工。两种操作都会以操作人身份写入项目审计。
+
+## 探针、日志与备份
+
+- `/healthz` 只表示进程存活。`/readyz` 检查数据库可读、启动完成和调度器近期成功运行，失败时返回 503。可写模式的就绪探针使用 `/readyz`。
+- 服务向标准输出写一行一个 JSON 的日志（错误写标准错误），包括 `http_request`、`scheduler_tick_failed`、`backup_completed`、`backup_mirror_failed` 等事件。错误只输出类型、错误码和脱敏后的摘要。用 `STARMATE_LOG_LEVEL`（`debug`、`info`、`warn`、`error`、`silent`）调整级别。
+- 每日备份写入数据目录的 `backups/`，保留 7 份。设置 `STARMATE_BACKUP_MIRROR_DIR` 后，每份备份复制到该目录并校验摘要。复制失败时本机备份仍然保留，同时写审计 `backup.mirror_failed` 和错误日志。
+- 定期做恢复演练。下面的命令校验最新备份，恢复到临时文件后检查完整性和关键表行数，不改动在线数据库。退出码 0 表示通过。
+
+  ```sh
+  pnpm exec tsx apps/rd-server/scripts/backup-drill.ts --dir /backup-mirror
+  ```
+
+  正式恢复时先停止服务（单副本缩容到 0），把校验过的备份复制为数据目录中的 `starmate.sqlite`，再启动服务。
