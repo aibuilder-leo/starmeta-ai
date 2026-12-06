@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { InboundEnvelope, type TriggerSpec } from '@starmeta-ai/contracts/rd';
-import type { ControlPlane } from './control-plane';
+import type { InboundDispatcher } from './inbound';
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
@@ -16,7 +16,7 @@ function labels(value: unknown): string[] {
   return Array.isArray(value) ? value.map((item) => typeof item === 'string' ? item : string(object(item).title || object(item).name)).filter(Boolean) : [];
 }
 
-export async function ingestGitlab(cp: ControlPlane, payload: unknown, eventType: string, uuid: string) {
+export async function ingestGitlab(cp: InboundDispatcher, payload: unknown, eventType: string, uuid: string) {
   const body = object(payload);
   const projectId = string(object(body.project).id || body.project_id);
   const project = cp.store.listProjects().find((item) => item.gitlab_id && item.gitlab_id === projectId);
