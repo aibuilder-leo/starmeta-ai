@@ -8,7 +8,7 @@ import { Dock } from './Dock';
 import { InputBox } from './InputBox';
 import { PlanPanel } from './PlanPanel';
 import { Results } from './Results';
-import { SandboxPanel } from './SandboxPanel';
+import { SandboxPanel, type SandboxFocus } from './SandboxPanel';
 import { TeamMembersDialog } from './TeamMembersDialog';
 import { PhaseProgress, Timeline } from './Timeline';
 import { WorkHeader } from './WorkHeader';
@@ -26,6 +26,7 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
   const [teamDialog, setTeamDialog] = useState(false);
   const [revision, setRevision] = useState(0);
   const [commentSelection, setCommentSelection] = useState<Record<number, string[]>>({});
+  const [sandboxFocus, setSandboxFocus] = useState<SandboxFocus>();
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
 
   useEffect(() => {
@@ -88,7 +89,10 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
 
       <div className="v3-work-grid" data-testid="work-grid">
         <section className="v3-timeline" aria-label="过程记录">
-          <Timeline session={session} codeHostKind={codeHostKind} />
+          <Timeline session={session} codeHostKind={codeHostKind} onFocus={readOnly ? undefined : (target) => {
+            setTab('sandbox');
+            setSandboxFocus({ ...target, nonce: Date.now() });
+          }} />
           {!readOnly && hasDock && <Dock session={session} codeHostKind={codeHostKind} gate={pendingGate} reviewDelivery={reviewDelivery} commentIds={reviewDelivery ? commentSelection[reviewDelivery.version] : undefined} refresh={refresh} notify={notify} />}
           {!readOnly && !oidcMode && <InputBox session={session} refresh={refresh} notify={notify} />}
         </section>
@@ -97,7 +101,7 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
           <Tabs tabs={[...(readOnly ? [] : [{ id: 'sandbox' as const, label: '沙箱实况' }]), { id: 'plan' as const, label: '计划' }, { id: 'result' as const, label: '成果' }]}
             value={visibleTab} onChange={setTab} testIdPrefix="work-tab" />
           <div className="v3-panel-body">
-            {visibleTab === 'sandbox' && <SandboxPanel session={session} />}
+            {visibleTab === 'sandbox' && <SandboxPanel session={session} focus={sandboxFocus} />}
             {visibleTab === 'plan' && <PlanPanel session={session} />}
             {visibleTab === 'result' && <Results session={session} codeHostKind={codeHostKind} requestedDeliveryVersion={requestedDeliveryVersion} reviewVersion={reviewDelivery?.version}
               commentSelection={commentSelection} onSelection={(version, ids) => setCommentSelection((previous) => ({ ...previous, [version]: ids }))} />}

@@ -37,7 +37,8 @@ export interface DeliveryView {
   previewVerification?: PreviewDeliveryVerification;
 }
 
-export interface TimelineEvent { eventId: number; type: string; summary: string; at: string; deliveryVersion?: number }
+export interface TimelineEvent { eventId: number; type: string; summary: string; at: string; deliveryVersion?: number;
+  activity?: { tool: 'read' | 'search' | 'write' | 'command'; path?: string; exitCode?: number; failed?: boolean }; ruleIds?: string[] }
 
 export interface QuestionView { id: string; prompt: string; options: Array<{ id: string; label: string; recommended?: boolean }> }
 

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { parseV3Route } from '../src/v3/router';
-import { dutyView, installRoutes, sessionView } from './fixtures/v3';
+import { baseSha, dutyView, installRoutes, sessionView } from './fixtures/v3';
 
 const loginRoute = '**/rd-api/api/projects/prj_demo/systems/sys_1/login';
 const exampleAddress = 'https://workstation.example.invalid/login/test-only';
@@ -531,4 +531,55 @@ test('员工能力使用绑定项目共有的术语，混合或未知平台回�
     await expect(page.getByRole('link', { name: '项目 A', exact: true })).toBeVisible();
     await expect(page.getByRole('switch', { name: term === '合并请求' ? '评审合并请求' : `评审 ${term}`, exact: true })).toBeVisible();
   }
+});
+
+test('T17 过程记录合并查看与平台步骤，写入可跳到文件改动，终端按命令分块', async ({ page }) => {
+  await installRoutes(page);
+  const at = '2026-11-12T01:00:00.000Z';
+  const event = (eventId: number, type: string, summary: string, extra: Record<string, unknown> = {}) => ({ eventId, type, summary, at, ...extra });
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({ timeline: [
+    event(1, 'session.assigned', '已指派员工'), event(2, 'run.opened', '开始理解'), event(3, 'session.dispatched', '已派往本地'),
+    event(4, 'agent.action', '查看 README.md', { activity: { tool: 'read', path: 'README.md' } }),
+    event(5, 'agent.action', '查看 src/health.ts', { activity: { tool: 'read', path: 'src/health.ts' } }),
+    event(6, 'agent.action', '搜索 src', { activity: { tool: 'search', path: 'src' } }),
+    event(7, 'agent.action', '写入 src/health.ts', { activity: { tool: 'write', path: 'src/health.ts' } }),
+    event(8, 'agent.action', '运行命令 test-1（退出码 1）', { activity: { tool: 'command', exitCode: 1 } }),
+    event(9, 'gate.opened', '需要人工确认', { ruleIds: ['dependency_change'] }),
+    event(10, 'request.opened', '需要人工确认'), event(11, 'task.updated', '等待人工确认'),
+  ] }) }));
+  await page.route('**/rd-api/api/sessions/*/sandboxes/*/output*', (route) => route.fulfill({ json: {
+    sandbox: sessionView().session.sandboxes[0], stats: { bytes: 80, chunks: 4, lastSeq: 4, truncated: false }, chunks: [
+      { sandboxId: 'sbx_1', seq: 1, stream: 'cmd', text: '$ git status\n', at },
+      { sandboxId: 'sbx_1', seq: 2, stream: 'stdout', text: 'clean\n', at },
+      { sandboxId: 'sbx_1', seq: 3, stream: 'cmd', text: '$ npm test\n', at },
+      { sandboxId: 'sbx_1', seq: 4, stream: 'stdout', text: 'STARMATE_RESULT passed=0 failed=1\n', at },
+    ] } }));
+  await page.route('**/rd-api/api/sessions/*/sandboxes/*/diff', (route) => route.fulfill({ json: { sandbox: sessionView().session.sandboxes[0], baseSha,
+    files: [{ path: 'src/health.ts', additions: 1, deletions: 1, binary: false }], redacted: false, truncated: false,
+    patch: 'diff --git a/src/health.ts b/src/health.ts\n--- a/src/health.ts\n+++ b/src/health.ts\n@@ -1,2 +1,2 @@\n-export const health = 0;\n+export const health = 1;\n export default health;\n' } }));
+  await page.goto('/#/v3/w/tsk_1');
+  const timeline = page.getByTestId('timeline');
+  await expect(timeline.getByTestId('timeline-quiet').first()).toContainText('平台处理 3 步');
+  const reads = timeline.getByTestId('timeline-reads');
+  await expect(reads).toContainText('查看了 3 个文件');
+  await reads.getByRole('button').click();
+  await expect(reads).toContainText('src/health.ts');
+  await expect(timeline).toContainText('需要人工确认：变更依赖');
+  await expect(timeline.getByText('等待人工确认')).toHaveCount(0);
+  const failedCommand = timeline.getByTestId('timeline-tool').filter({ hasText: '退出码 1' });
+  await expect(failedCommand).toHaveClass(/v3-tl-tool-failed/);
+
+  const blocks = page.getByTestId('terminal-block');
+  await expect(blocks).toHaveCount(2);
+  await expect(blocks.nth(0).getByRole('button', { name: /git status/ })).toHaveAttribute('aria-expanded', 'false');
+  await expect(blocks.nth(1).getByRole('button', { name: /npm test/ })).toHaveAttribute('aria-expanded', 'true');
+  await expect(blocks.nth(1)).toHaveClass(/v3-term-block-failed/);
+
+  await timeline.getByRole('button', { name: '写入 src/health.ts' }).click();
+  await expect(page.getByTestId('sandbox-view-files')).toHaveAttribute('aria-pressed', 'true');
+  const file = page.getByTestId('diff').getByRole('region', { name: 'src/health.ts' });
+  await expect(file).toHaveClass(/v3-review-file-active/);
+  await expect(file.locator('.v3-review-row[data-kind="add"]')).toContainText('export const health = 1;');
+  await expect(file.locator('.v3-review-row[data-kind="del"]')).toContainText('export const health = 0;');
+  await expect(file.locator('.v3-review-row[data-kind="ctx"] .v3-review-no').nth(1)).toHaveText('2');
 });
