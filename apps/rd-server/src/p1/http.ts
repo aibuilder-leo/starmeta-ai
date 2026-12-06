@@ -17,6 +17,7 @@ import type { P1PreviewWorkbench } from './preview-workbench';
 import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess } from './project-access';
 import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type PlatformAdmin } from './project-admin';
 import type { P1Operations, P1OperationsPort } from './operations';
+import { MAX_ATTENTION_ITEMS, type P1Attention } from './attention';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -43,6 +44,8 @@ export interface P1HttpOptions {
   gates?: P1GateDecisions;
   employeeRoles?: P1EmployeeRoleDirectory;
   operations?: P1Operations;
+  /** 每次请求新建一个，用于计算待处理事项的可处理人（T13）。 */
+  attention?: () => P1Attention;
   preview?: { preparedAt: string; sourceModifiedAt: string; workbench: P1PreviewWorkbench };
 }
 
@@ -291,7 +294,8 @@ export class P1Http {
       return version?.kind === delivery.kind && version.reportHash === delivery.reportHash
         ? { ...delivery, previewVerification: version.verification } : delivery;
     }) : value.deliveries;
-    return { ...value, deliveries, p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    const handling = this.options.preview ? undefined : this.options.attention?.().forTask(caller, taskId);
+    return { ...value, deliveries, ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
@@ -319,13 +323,26 @@ export class P1Http {
       preparedAt: preview.preparedAt,
       sourceModifiedAt: preview.sourceModifiedAt,
       recentResults: preview.workbench.recentResults(after),
-    } } : { ...value, ...cp.runtimeStatus(), dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
+    } } : { ...value, ...this.withHandling(caller, value), ...cp.runtimeStatus(), dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
       this.options.access.allows(caller, 'dispatch', { projectId, kind: 'project' })) : [],
     manageableProjectIds: after.filter((projectId) => this.options.access.allows(caller, 'manage_project', { projectId, kind: 'project' })),
     projectRegistration: {
       allowed: canRegisterProject(cp.store.database, caller, this.options.platformAdmins ?? []),
       issuer: caller.issuer,
     } };
+  }
+
+  private withHandling(caller: CallerContext, value: { sessions?: { inbox: Array<{ id: string }>; active: Array<{ id: string }>; recent: Array<{ id: string }> } }) {
+    const attention = this.options.attention?.();
+    if (!attention || !value.sessions) return {};
+    let budget = MAX_ATTENTION_ITEMS;
+    const add = <T extends { id: string }>(items: T[]) => items.map((item) => {
+      if (budget <= 0) return item;
+      budget -= 1;
+      const handling = attention.forTask(caller, item.id);
+      return handling ? { ...item, handling } : item;
+    });
+    return { sessions: { inbox: add(value.sessions.inbox), active: value.sessions.active, recent: value.sessions.recent } };
   }
 
   users(req: FastifyRequest, cp: ControlPlane) {

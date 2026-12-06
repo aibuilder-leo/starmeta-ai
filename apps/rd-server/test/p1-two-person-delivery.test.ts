@@ -244,3 +244,47 @@ it('scopes project reads and duties without allowing legacy automation writes', 
     removeTestDir(dir);
   }
 });
+
+it('tells each member who can handle a pending gate, why they cannot, and since when (T13)', async () => {
+  const { dir, server, signIn } = openPair();
+  try {
+    await server.ready;
+    const alice = await signIn('alice');
+    const bob = await signIn('bob');
+    const registered = await alice.write('POST', '/projects', { requestId: 'attention-repo', name: '测试项目',
+      repoPath: server.cp.store.mustProject('prj_demo').repo_path, codeHostKind: 'fake', firstOwner: { issuer, sub: 'alice' } }, 'register');
+    const projectId = registered.json().project.id as string;
+    const project = '/projects/' + projectId;
+    expect((await alice.write('POST', '/employees', { name: '开发同事', requestId: 'attention-employee', responsibility: '修复',
+      skills: ['code'], projectIds: [projectId], templateId: 'fullstack-engineer' }, 'hire')).statusCode).toBe(201);
+    const roster = (await alice.read(project + '/members')).json();
+    expect((await alice.write('PUT', project + '/members/' + bob.userId, { role: 'approver', expectedVersion: roster.version }, 'approver')).statusCode).toBe(200);
+    const config = { expectedVersion: (await alice.read('/projects')).json().projects[0].version,
+      commands: [{ id: 'test-1', kind: 'test', command: 'node test/check.mjs', cwd: '.', required: true, resultFormat: 'starmate' }] };
+    expect((await alice.write('POST', project + '/config', config, 'config')).statusCode).toBe(200);
+    const consent = { expectedVersion: (await alice.read('/projects')).json().projects[0].version, allowed: true, acknowledgeUpload: true };
+    expect((await alice.write('POST', project + '/cloud', consent, 'cloud')).statusCode).toBe(200);
+    const created = await alice.write('POST', '/sessions', { requestId: 'attention-fix', goal: '修复健康检查【依赖】', projectId, workKind: 'code', runnerPref: 'auto' }, 'task');
+    expect(created.statusCode, created.body).toBe(202);
+    const path = '/sessions/' + (created.json().task.id as string);
+    await expect.poll(async () => (await alice.read(path)).json().handling?.kind, { timeout: 45_000, interval: 150 }).toBe('gate');
+
+    const mine = (await alice.read(path)).json();
+    const gate = mine.session.gates.find((item: { state: string }) => item.state === 'pending');
+    expect(mine.handling).toMatchObject({ kind: 'gate', actionableByMe: false, reason: 'initiator_cannot_approve',
+      handlers: [{ userId: bob.userId, role: 'approver' }] });
+    expect(Date.parse(mine.handling.since)).toBe(Date.parse(server.cp.store.database.get<{ created_at: string }>('SELECT created_at FROM gates WHERE id=?', gate.id)!.created_at));
+    expect((await bob.read(path)).json().handling).toMatchObject({ kind: 'gate', actionableByMe: true });
+    expect((await bob.read(path)).json().handling.reason).toBeUndefined();
+    const inbox = (await alice.read('/overview')).json().sessions.inbox;
+    expect(inbox.find((item: { id: string }) => item.id === mine.task.id).handling).toEqual(mine.handling);
+
+    const next = (await alice.read(project + '/members')).json();
+    expect((await alice.write('PUT', project + '/members/' + bob.userId, { role: 'viewer', expectedVersion: next.version }, 'viewer')).statusCode).toBe(200);
+    expect((await alice.read(path)).json().handling.handlers).toEqual([]);
+    expect((await bob.read(path)).json().handling).toMatchObject({ actionableByMe: false, reason: 'role_required' });
+  } finally {
+    await server.release();
+    removeTestDir(dir);
+  }
+});
