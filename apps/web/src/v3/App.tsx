@@ -5,6 +5,7 @@ import { oidcMode } from '../rd-transport';
 import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
 import { MenuIcon, NavIcon, ThemeIcon } from './icons';
+import { AccountCard } from './AccountCard';
 import { parseV3Route } from './router';
 import type { Overview } from './types';
 import { employeeTone, userStateOf } from './status';
@@ -207,6 +208,7 @@ export function V3App() {
             <ThemeIcon theme={theme} />
           </button>
         </div>
+        <AccountCard manageableCount={manageableProjectIds?.length ?? 0} />
       </aside>
       {menuOpen && <div className="v3-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
       <main className={route.name === 'work-item' ? 'v3-main v3-main-work' : 'v3-main'} inert={menuOpen}>
