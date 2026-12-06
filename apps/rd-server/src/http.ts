@@ -62,6 +62,9 @@ import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
 import { corsOriginAllowed } from './startup-guard';
+import { errorSummary, log } from './log';
+
+export interface Readiness { ok: boolean; checks: Record<string, { ok: boolean; detail?: string }> }
 
 export function formatSse(events: Array<{ id: number; type: string; payload: unknown }>, snapshot?: unknown): string {
   let body = '';
@@ -111,6 +114,8 @@ export interface HttpOptions {
   trustProxyUser?: boolean;
   /** 非企业模式下额外允许跨源调用的来源；回环来源始终允许。 */
   allowedOrigins?: readonly string[];
+  /** 就绪探针：数据库可读、启动完成、调度器在近期成功运行。缺省只检查进程存活。 */
+  readiness?: () => Readiness;
   p1?: P1HttpOptions;
 }
 
@@ -134,7 +139,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     }
     if (req.method === 'OPTIONS') return reply.code(204).send();
     const pathname = (req.url ?? '/').split('?')[0] ?? '/';
-    if (pathname === '/healthz') return;
+    if (pathname === '/healthz' || pathname === '/readyz') return;
     if (staticRoot && req.method === 'GET' && !pathname.startsWith('/api/') && !pathname.startsWith('/hooks/') && !pathname.startsWith('/internal/')) {
       return;
     }
@@ -163,7 +168,14 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (/^[A-Za-z0-9._@-]{1,120}$/.test(actor)) reply.header('X-Starmate-Actor', actor);
     }
   });
-  app.setErrorHandler((error, _req, reply) => {
+  app.addHook('onResponse', async (req, reply) => {
+    const route = req.routeOptions.url;
+    if (route === '/healthz' || route === '/readyz') return;
+    const fields = { method: req.method, route: route ?? 'unmatched', status: reply.statusCode, ms: Math.round(reply.elapsedTime) };
+    if (reply.statusCode >= 500) log.error('http_request', fields);
+    else if (route?.startsWith('/api/') || route?.startsWith('/hooks/')) log.info('http_request', fields);
+  });
+  app.setErrorHandler((error, req, reply) => {
     if (options.p1 && sendP1Error(error, reply, options.p1.auth)) return;
     if (p1 && error instanceof z.ZodError) return reply.code(400).send({ error: { code: 'validation', message: '请求格式无效' } });
     if (p1 && error instanceof RdError && (error.code === ErrorCodes.forbidden || error.code === ErrorCodes.auth_required)) {
@@ -171,6 +183,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     }
     // Raw runtime/provider errors can contain private content; return only mapped codes.
     const mapped = statusOf(error);
+    if (mapped.status >= 500) log.error('http_unhandled_error', { route: req.routeOptions.url ?? 'unmatched', error: errorSummary(error) });
     return reply.code(mapped.status).send(mapped.body);
   });
 
@@ -178,6 +191,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
 
   p1?.register(app);
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
+  app.get('/readyz', async (_req, reply) => {
+    const value = options.readiness?.() ?? { ok: true, checks: {} };
+    return reply.code(value.ok ? 200 : 503).header('Cache-Control', 'no-store').send({ service: 'starmate-server', ...value });
+  });
   app.get('/api/templates', async () => cp.listTemplates());
   if (p1) app.get('/api/users', async (req) => p1.users(req, cp));
   app.get('/api/projects', async (req) => cp.listProjects(p1?.projectScope(req)));

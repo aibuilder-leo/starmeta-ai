@@ -1,11 +1,21 @@
 import { InboundEnvelope, MISSED_SCHEDULE_GRACE_MS, nextCronSlot, scheduleSlotKey, type TriggerSpec } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from './control-plane';
 import { OutboxWorker, type OutboxChannel } from './outbox';
+import { errorSummary, log } from './log';
+
+export class SchedulerTickError extends Error {
+  constructor(readonly failures: unknown[]) { super(`${failures.length} scheduler task(s) failed`); this.name = 'SchedulerTickError'; }
+}
+
+export interface SchedulerHealth { running: boolean; lastTickAt: string | null; lastSuccessAt: string | null; consecutiveFailures: number }
 
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | undefined;
   private active: Promise<void> | undefined;
   private readonly outbox: OutboxWorker;
+  private lastTickAt: Date | null = null;
+  private lastSuccessAt: Date | null = null;
+  private consecutiveFailures = 0;
 
   constructor(private readonly cp: ControlPlane, private readonly questionTimeoutMs = 30 * 60_000, channels: OutboxChannel[] = [],
     outboxTimeoutMs = 15_000, private readonly maintenanceOnly = false) {
@@ -15,8 +25,8 @@ export class Scheduler {
   start(): void {
     if (this.timer) return;
     // 启动时先对账一次（技术方案 9.2），再进入周期调度。
-    void this.tick(new Date()).catch(() => console.error('scheduler tick failed'));
-    this.timer = setInterval(() => { void this.tick(new Date()).catch(() => console.error('scheduler tick failed')); }, 15_000);
+    void this.tick(new Date()).catch(() => undefined);
+    this.timer = setInterval(() => { void this.tick(new Date()).catch(() => undefined); }, 15_000);
     this.timer.unref();
   }
   async stop(): Promise<void> {
@@ -24,10 +34,27 @@ export class Scheduler {
     this.timer = undefined;
     await this.active?.catch(() => undefined);
   }
+  health(): SchedulerHealth {
+    return { running: Boolean(this.timer), lastTickAt: this.lastTickAt?.toISOString() ?? null,
+      lastSuccessAt: this.lastSuccessAt?.toISOString() ?? null, consecutiveFailures: this.consecutiveFailures };
+  }
   async tick(now: Date): Promise<void> {
     if (this.active) return this.active;
     this.active = this.run(now);
-    try { await this.active; } finally { this.active = undefined; }
+    try {
+      await this.active;
+      this.lastSuccessAt = new Date();
+      if (this.consecutiveFailures) log.info('scheduler_recovered', { previousFailures: this.consecutiveFailures });
+      this.consecutiveFailures = 0;
+    } catch (error) {
+      this.consecutiveFailures += 1;
+      const failures = error instanceof SchedulerTickError ? error.failures : [error];
+      log.error('scheduler_tick_failed', { consecutiveFailures: this.consecutiveFailures, failures: failures.map(errorSummary) });
+      throw failures[0];
+    } finally {
+      this.lastTickAt = new Date();
+      this.active = undefined;
+    }
   }
   private async run(now: Date): Promise<void> {
     if (this.maintenanceOnly) {
@@ -39,7 +66,7 @@ export class Scheduler {
       ]) {
         try { await maintain(); } catch (error) { failures.push(error); }
       }
-      if (failures.length) throw failures[0];
+      if (failures.length) throw new SchedulerTickError(failures);
       return;
     }
     const failures: unknown[] = [];
@@ -88,6 +115,6 @@ export class Scheduler {
     }
     try { await this.cp.timeoutQuestions(now, this.questionTimeoutMs); } catch (error) { failures.push(error); }
     try { await this.outbox.tick(now); } catch (error) { failures.push(error); }
-    if (failures.length) throw failures[0];
+    if (failures.length) throw new SchedulerTickError(failures);
   }
 }
