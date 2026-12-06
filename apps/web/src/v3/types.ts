@@ -7,6 +7,7 @@ export type { EmployeeView, Project, SessionCard, TriggerView, EmployeeSkill, Sa
 
 /** v3 只读视图增量：工作项类型 / 目标 / 沙箱 / 员工能力范围（服务端 V3–V4 已返回）。 */
 export type V3SessionCard = SessionCard & {
+  handling?: AttentionHandling;
   taskKind?: TaskKind;
   workKind?: WorkKind;
   target?: WorkTarget | null;

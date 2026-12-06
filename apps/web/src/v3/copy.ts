@@ -25,6 +25,9 @@ export function dutyEventLabels(kind: CodeHostKind): Record<string, string> {
 
 export const roleLabels: Record<ProjectRole, string> = { owner: '负责人', approver: '审批人', member: '成员', viewer: '只读' };
 
+/** 等待超过这个时长的事项在工作台上加琥珀标记（T12）。 */
+export const LONG_WAIT_MS = 4 * 3600_000;
+
 export const attentionReasonText = {
   initiator_cannot_approve: '发起人不能批准自己的高风险操作',
   role_required: '需要项目负责人或审批人处理',

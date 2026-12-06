@@ -1,6 +1,6 @@
 import { expect, test, type Route } from '@playwright/test';
 import { build } from 'vite';
-import { baseSha, employee, installRoutes, sessionView } from './fixtures/v3';
+import { baseSha, employee, installRoutes, sessionCard, sessionView } from './fixtures/v3';
 
 const deepLink = '/#/v3/w/tsk_1?delivery=1&source=wps';
 const loginPath = '/rd-api/api/auth/login';
@@ -672,4 +672,39 @@ test('a member who cannot approve sees who can, why, how long it has waited, and
   await notice.getByRole('button', { name: '提醒他们' }).click();
   await expect(page.getByText('已提醒 2 人')).toBeVisible();
   expect(reminders).toEqual(['synthetic-remind-csrf']);
+});
+
+test('the desk splits waiting work into mine and others, sorted by wait with a long-wait mark (T12)', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  await context.addCookies([{ name: 'rd_test_session', value: 'dispatcher', url: baseURL, httpOnly: true }]);
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: { userId: 'dispatcher', displayName: '派活成员', csrfToken: 'synthetic-desk-csrf' } }));
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
+  const handling = (hours: number, actionableByMe: boolean) => ({ kind: 'gate', since: ago(hours), actionableByMe,
+    handlers: actionableByMe ? [{ userId: 'dispatcher', displayName: '派活成员', role: 'approver' }] : [{ userId: 'u-li', displayName: '李四', role: 'approver' }],
+    ...(actionableByMe ? {} : { reason: 'initiator_cannot_approve' }) });
+  const inbox = [
+    sessionCard('tsk_a', 'W-301', '短等待', 'waiting', 'gate', { handling: handling(0.5, true) }),
+    sessionCard('tsk_b', 'W-302', '长等待', 'waiting', 'gate', { handling: handling(5, true) }),
+    sessionCard('tsk_c', 'W-303', '等审批人', 'waiting', 'gate', { handling: handling(2, false) }),
+  ];
+  await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+    projects: [], dispatchableProjectIds: [], sessions: { inbox, active: [], recent: [] }, employees: [], employeesFailed: false,
+  } }));
+
+  await page.goto('/#/v3/desk');
+  const mine = page.getByTestId('desk-inbox-mine');
+  await expect(page.getByRole('heading', { name: '等我' })).toBeVisible();
+  await expect(mine.locator('a.v3-row')).toHaveCount(2);
+  await expect(mine.locator('a.v3-row').first()).toHaveAttribute('data-testid', 'inbox-W-302');
+  await expect(page.getByTestId('inbox-wait-W-302')).toHaveText('已等 5 小时');
+  await expect(page.getByTestId('inbox-wait-W-302')).toHaveClass(/v3-wait-long/);
+  await expect(page.getByTestId('inbox-wait-W-301')).not.toHaveClass(/v3-wait-long/);
+  const others = page.getByTestId('desk-inbox-others');
+  const toggle = others.getByRole('button', { name: /等别人/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('inbox-W-303')).toHaveCount(0);
+  await toggle.click();
+  await expect(page.getByTestId('inbox-W-303')).toContainText('等 李四');
 });

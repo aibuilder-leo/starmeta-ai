@@ -3,10 +3,10 @@ import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, typ
 import { api } from '../api';
 import { MetricsLine, MetricsPanel } from '../MetricsPanel';
 import { projectReady, ReadinessChecklist } from './ReadinessChecklist';
-import { changeRequestTerm, copy, v3Link, withTerm } from '../copy';
+import { changeRequestTerm, copy, LONG_WAIT_MS, v3Link, withTerm } from '../copy';
 import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { toneOf, userStateLabelOf, attentionText } from '../status';
-import { Avatar, Button, Chip, Dot, InlineError, ListShell, Status, Time, useAction } from '../ui';
+import { Avatar, Button, Chip, Dot, InlineError, ListShell, Status, Time, useAction, useNow, waitText } from '../ui';
 import { PublishedDeliveryStatus } from '../work/DeliveryReview';
 
 interface DeskProps {
@@ -56,26 +56,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
         <MetricsPanel refreshKey={refreshKey} preview />
       </section>}
 
-      <section className="v3-block">
-        <div className="v3-block-head"><h3>等你处理</h3>{state === 'ready' && <span className="v3-muted">{inbox.length} 项</span>}</div>
-        <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : inbox.length ? 'ready' : 'empty'}
-          error={undefined} onRetry={onRetry} empty={copy.empty.inbox} testId="desk-inbox">
-          <ul className="v3-rows">
-            {inbox.map((item) => (
-              <li key={item.id}>
-                <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(item.publicNumber)}`)} data-testid={`inbox-${item.publicNumber}`}>
-                  <Dot tone={toneOf(item.state, item.waitReason)} />
-                  <span className="v3-grow v3-ellipsis">
-                    <span className="v3-row-title">{item.title}</span>
-                    <span className="v3-subline">{item.publicNumber} · {attentionText(item.attention ?? undefined, item.state, item.waitReason) ?? userStateLabelOf(item.state, item.waitReason)} · {item.employee.name}</span>
-                  </span>
-                  <Time value={item.updatedAt} />
-                </a>
-              </li>
-            ))}
-          </ul>
-        </ListShell>
-      </section>
+      <InboxSections inbox={inbox} state={state} onRetry={onRetry} />
 
       <section className="v3-block">
         <div className="v3-block-head"><h3>员工现在在做什么</h3>{state === 'ready' && !overview?.employeesFailed && <span className="v3-muted">{employees.length} 名员工</span>}</div>
@@ -127,6 +108,50 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
       {!preview && <MetricsLine refreshKey={refreshKey} />}
     </div>
   );
+}
+
+const waitingSince = (item: V3SessionCard) => item.handling?.since ?? item.updatedAt;
+
+/** 等我 / 等别人（T12）：按等待时长降序；超过阈值加琥珀标记。非企业模式没有处理人信息，全部算“等我”。 */
+function InboxSections({ inbox, state, onRetry }: { inbox: V3SessionCard[]; state: DeskProps['state']; onRetry: () => void }) {
+  const [othersOpen, setOthersOpen] = useState(false);
+  const now = useNow();
+  const sorted = [...inbox].sort((a, b) => Date.parse(waitingSince(a) ?? '') - Date.parse(waitingSince(b) ?? ''));
+  const mine = sorted.filter((item) => item.handling?.actionableByMe !== false);
+  const others = sorted.filter((item) => item.handling?.actionableByMe === false);
+  const loading = state === 'loading';
+  const row = (item: V3SessionCard) => {
+    const since = waitingSince(item);
+    const long = since ? now - Date.parse(since) > LONG_WAIT_MS : false;
+    const handlers = item.handling && !item.handling.actionableByMe ? item.handling.handlers.map((handler) => handler.displayName).filter(Boolean).join('、') : '';
+    return <li key={item.id}>
+      <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(item.publicNumber)}`)} data-testid={`inbox-${item.publicNumber}`}>
+        <Dot tone={toneOf(item.state, item.waitReason)} />
+        <span className="v3-grow v3-ellipsis">
+          <span className="v3-row-title">{item.title}</span>
+          <span className="v3-subline">{item.publicNumber} · {attentionText(item.attention ?? undefined, item.state, item.waitReason) ?? userStateLabelOf(item.state, item.waitReason)} · {item.employee.name}{handlers && ` · 等 ${handlers}`}</span>
+        </span>
+        {since ? <span className={long ? 'v3-wait v3-wait-long' : 'v3-wait'} data-testid={`inbox-wait-${item.publicNumber}`}>{waitText(since, now)}</span> : <Time value={item.updatedAt} />}
+      </a>
+    </li>;
+  };
+  return <>
+    <section className="v3-block">
+      <div className="v3-block-head"><h3>{others.length ? '等我' : '等你处理'}</h3>{state === 'ready' && <span className="v3-muted">{mine.length} 项</span>}</div>
+      <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : mine.length ? 'ready' : 'empty'}
+        error={undefined} onRetry={onRetry} empty={copy.empty.inbox} testId="desk-inbox">
+        <ul className="v3-rows" data-testid="desk-inbox-mine">{mine.map(row)}</ul>
+      </ListShell>
+    </section>
+    {state === 'ready' && others.length > 0 && <section className="v3-block" data-testid="desk-inbox-others">
+      <div className="v3-block-head">
+        <button type="button" className="v3-disclosure" aria-expanded={othersOpen} onClick={() => setOthersOpen(!othersOpen)}>
+          <span aria-hidden="true">{othersOpen ? '▾' : '▸'}</span><h3>等别人</h3><span className="v3-muted">{others.length} 项</span>
+        </button>
+      </div>
+      {othersOpen && <ul className="v3-rows">{others.map(row)}</ul>}
+    </section>}
+  </>;
 }
 
 function EmployeeCard({ employee, sessions, inbox, recent, terminals }: {
