@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AuditPage } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
 import { Button, ListShell, Section } from '../ui';
+import { auditActionLabel, auditFilterActions, auditSummaryText } from './auditLabels';
 
 const emptyFilters = { action: '', start: '', end: '' };
 const localTime = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit',
@@ -49,8 +50,10 @@ export function AuditPanel() {
       setFilters({ ...(action ? { action } : {}), ...(since ? { since } : {}), ...(until ? { before: until } : {}) });
       setCursors([]);
     }}>
-      <label>动作<input value={draft.action} maxLength={160} placeholder="例如 gate.decide"
-        onChange={event => setDraft({ ...draft, action: event.target.value })} /></label>
+      <label>动作<select aria-label="动作" value={draft.action} onChange={event => setDraft({ ...draft, action: event.target.value })}>
+        <option value="">全部动作</option>
+        {auditFilterActions.map(action => <option key={action} value={action}>{auditActionLabel[action] ?? action}</option>)}
+      </select></label>
       <label>开始日期<input type="date" value={draft.start} onChange={event => setDraft({ ...draft, start: event.target.value })} /></label>
       <label>结束日期<input type="date" value={draft.end} onChange={event => setDraft({ ...draft, end: event.target.value })} /></label>
       <Button type="submit" disabled={Boolean(dateError)}>筛选</Button>
@@ -60,7 +63,7 @@ export function AuditPanel() {
       error={page instanceof Error ? page.message : undefined} empty="还没有审计记录。" onRetry={() => setRetry(value => value + 1)}>
       {data && <ul aria-label="审计记录" className="v3-rows">{data.items.map(item => <li key={item.id} className="v3-row v3-audit-row">
         <time className="v3-mono v3-tiny" dateTime={item.at}>{localTime.format(new Date(item.at))}</time>
-        <span className="v3-grow v3-wrap">{item.summary}</span><span className="v3-tiny v3-wrap">{item.action}</span>
+        <span className="v3-grow v3-wrap">{auditSummaryText(item.summary)}</span><span className="v3-tiny v3-wrap" title={item.action}>{auditActionLabel[item.action] ?? item.action}</span>
       </li>)}</ul>}
     </ListShell>
     {(cursors.length > 0 || next) && <div className="v3-work-actions" aria-label="审计分页">

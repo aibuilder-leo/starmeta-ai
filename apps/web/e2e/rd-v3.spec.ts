@@ -2,6 +2,28 @@ import { expect, test } from '@playwright/test';
 import { dutyView, installRoutes, proposalView, releaseView, sessionView, teamView } from './fixtures/v3';
 
 test.describe('P0-B v3 界面修复', () => {
+  test('2.1 闸门写明命中的规则、不重复说明；审计显示中文动作与状态；值守空态写明用途', async ({ page }) => {
+    await installRoutes(page);
+    await page.route('**/rd-api/api/audit*', (route) => route.fulfill({ json: { items: [
+      { id: 2, at: '2026-12-01T08:00:00.000Z', action: 'employee.create', summary: '创建员工 阿程 → ready' },
+      { id: 1, at: '2026-12-01T07:00:00.000Z', action: 'knowledge.retrieved', summary: '冻结本次会话知识快照（not_configured，0 段）' },
+    ], nextBefore: null } }));
+    await page.route('**/rd-api/api/triggers', (route) => route.fulfill({ json: { triggers: [] } }));
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    await expect(dock).toContainText('命中闸门规则「变更依赖」');
+    await expect(dock).not.toContainText('matched rule');
+    await expect(dock.getByText(/未批准前不会执行/)).toHaveCount(1);
+    await page.goto('/#/v3/settings');
+    await page.getByRole('tab', { name: '审计' }).click();
+    const rows = page.getByRole('list', { name: '审计记录' });
+    await expect(rows).toContainText('创建员工 阿程（在线）');
+    await expect(rows).toContainText('冻结本次会话知识快照（未配置知识库，0 段）');
+    await expect(rows).toContainText('创建员工');
+    await expect(rows).not.toContainText('not_configured');
+    await expect(page.getByRole('combobox', { name: '动作' })).toHaveValue('');
+  });
+
   test('T15 工作台在项目未就绪时显示就绪清单，就绪后恢复派活框，指标只占底部一行', async ({ page }) => {
     await installRoutes(page, { projectOverrides: { cloudAllowed: false, commands: [] } });
     await page.goto('/#/v3/desk');
@@ -418,9 +440,9 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(metrics).toContainText('60%');
     await expect(metrics).toContainText('费用未知');
     // 能力范围的名称与说明分开、可分别定位。
-    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提交 合并请求');
+    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提交合并请求');
     await expect(page.getByText('职责只说明分工，不授予权限', { exact: false })).toBeVisible();
-    await expect(page.getByRole('switch', { name: '写代码并提交 合并请求' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('switch', { name: '写代码并提交合并请求' })).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('employee-tab-connections').click();
     await expect(page.getByRole('region', { name: '工作项' })).toHaveCount(0);
     await expect(page.getByText('不能做的事')).toBeVisible();
@@ -588,7 +610,7 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(page.getByRole('alert')).toHaveText('日期超出可查询范围。');
     await expect(page.getByRole('button', { name: '筛选' })).toBeDisabled();
     await expect(list).toContainText('初始记录');
-    await page.getByLabel('动作', { exact: true }).fill('gate.decide');
+    await page.getByLabel('动作', { exact: true }).selectOption('gate.decide');
     await page.getByLabel('开始日期').fill('2026-12-01');
     await page.getByLabel('结束日期').fill('2026-11-30');
     await expect(page.getByRole('alert')).toHaveText('结束日期应在开始日期当天或之后。');

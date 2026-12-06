@@ -55,7 +55,7 @@ export function DutyTable({ employeeId, revision = 0, onEdit, onToggle }: {
   const visible = (duties ?? []).filter((duty) => employeeId === undefined || duty.employeeId === employeeId);
   const state = error !== undefined ? 'failed' : duties === null ? 'loading' : visible.length ? 'ready' : 'empty';
   return (
-    <ListShell state={state} error={error} onRetry={refresh} empty={employeeId ? '这名员工还没有值守职责。' : copy.empty.inbox} testId="duties">
+    <ListShell state={state} error={error} onRetry={refresh} empty={employeeId ? '这名员工还没有值守职责。' : copy.empty.duties} testId="duties">
       <div className="v3-stack" data-testid="duties">
         <Section title="职责">
           <ul className="v3-rows">

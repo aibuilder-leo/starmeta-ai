@@ -28,7 +28,9 @@ function scopeOf(action: GateAction): string[] {
 }
 
 function summaryOf(ruleIds: GateRuleId[], action: GateAction, phase: GatePhase, what: string) {
-  return { ruleIds, what, why: 'matched rule', scope: scopeOf(action), consequence: '未批准前不会执行该操作', phase };
+  const rules = ruleIds.map((id) => gateRuleLabels[id] ?? id).join('、');
+  const why = `命中闸门规则「${rules}」，${phase === 'verify' ? '验证阶段' : '执行阶段'}需要人工确认`;
+  return { ruleIds, what, why, scope: scopeOf(action), consequence: '未批准前不会执行该操作', phase };
 }
 
 /** Inserting a gate, its human request, checkpoint and events. Callers own the transaction. */

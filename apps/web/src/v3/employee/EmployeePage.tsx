@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { capabilityLabel, changeRequestTerm, copy, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
+import { capabilityLabel, changeRequestTerm, copy, withTerm, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
 import { MetricsDetails, MetricsSummary, useMetrics } from '../MetricsPanel';
 import { oidcMode, rdIdentity } from '../../rd-transport';
 import { DutyTable } from '../duty/DutyTable';
@@ -128,7 +128,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
           <Section title="能力范围">
             {skills.map((skill) => (
               <div key={skill} className="v3-row">
-                <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel(skill, codeHostKind)}</span><span className="v3-tiny">{skill === 'code' ? `可写代码并创建任务分支、提交 ${term}` : skill === 'review' ? `只读检出 ${term} 头提交并发表评审意见` : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
+                <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel(skill, codeHostKind)}</span><span className="v3-tiny">{skill === 'code' ? withTerm(`可写代码并创建任务分支、提交 ${term}`) : skill === 'review' ? withTerm(`只读检出 ${term} 头提交并发表评审意见`) : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
                 {oidcMode ? <Chip tone={employee.skills?.includes(skill) ? 'ok' : 'muted'}>{employee.skills?.includes(skill) ? '已授权' : '未授权'}</Chip>
                   : <CapabilitySwitch key={String((employee.skills ?? []).includes(skill))} checked={(employee.skills ?? []).includes(skill)} update={(on) => toggleSkill(skill, on)} label={capabilityLabel(skill, codeHostKind)} />}
               </div>

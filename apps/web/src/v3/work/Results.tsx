@@ -1,5 +1,5 @@
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
-import { changeRequestTerm, copy, v3Link, type CodeHostKind } from '../copy';
+import { changeRequestTerm, copy, v3Link, withTerm, type CodeHostKind } from '../copy';
 import type { DeliveryView, V3Session } from '../types';
 import { Chip, DefinitionList, Section, Time } from '../ui';
 import { CompareFrozenDeliveries, FrozenDeliveryEvidence, FrozenDeliveryReview, PublishedDeliveryStatus } from './DeliveryReview';
@@ -131,7 +131,7 @@ function ReviewResult({ report, preview = false, codeHostKind }: { report: Revie
         <Chip tone={blocking ? 'err' : 'muted'}>阻塞 {blocking}</Chip>
         <Chip tone="run">建议 {suggestions}</Chip>
         <span className="v3-grow" />
-        {!preview && <span className="v3-tiny">已以员工账号发到 {changeRequestTerm(codeHostKind)}</span>}
+        {!preview && <span className="v3-tiny">{withTerm(`已以员工账号发到 ${changeRequestTerm(codeHostKind)}`)}</span>}
       </div>
       {report.findings.length === 0 && <p className="v3-tiny">本次没有可行动的意见。</p>}
       {report.findings.map((finding) => (

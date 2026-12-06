@@ -741,7 +741,7 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     if (session && !session.p1Start?.deferContextFreeze) deps.store.knowledge.freeze(task.id, { projectId: project.id, employeeId: employee.id,
       templateId: employee.template_id, rootId: session.rootTaskId });
     const knowledgeSnapshot = deps.store.knowledgeSnapshots.insert(task.id, project.id, prepared.knowledge);
-    deps.store.audit('knowledge.retrieved', `冻结本次会话知识快照（${knowledgeSnapshot.snapshot.status}，${knowledgeSnapshot.snapshot.hits.length} 段）`,
+    deps.store.audit('knowledge.retrieved', `冻结本次会话知识快照（${knowledgeStatusText[knowledgeSnapshot.snapshot.status] ?? '状态未知'}，${knowledgeSnapshot.snapshot.hits.length} 段）`,
       { taskId: task.id });
     if (body.sourceTaskId) deps.store.addInput(task.id, 'source_report', JSON.stringify({ taskId: body.sourceTaskId, deliveryVersion: body.sourceDeliveryVersion }));
     deps.store.createWorkflow(task.id, SINGLE_NODE_TYPES);
@@ -2123,3 +2123,5 @@ function resumableHandle(deps: ControlPlaneDeps, task: TaskRow, nodeId: string) 
   if (['submitting', 'accepted', 'running', 'succeeded'].includes(handle.state)) return handle;
   throw new RdError(ErrorCodes.conflict, '原执行尚未确认停止');
 }
+
+const knowledgeStatusText: Record<string, string> = { ready: '已检索', empty: '无命中', not_configured: '未配置知识库', disabled: '已关闭', unavailable: '知识库不可用' };

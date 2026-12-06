@@ -165,13 +165,13 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
         <strong>{canApprove ? '需要你确认' : '等待同项目审批人处理'}：{gateRuleLabel[gate.ruleId] ?? gate.ruleId}</strong>
         <DefinitionList items={[
           { label: '做什么', value: gate.summary.what },
-          { label: '为什么', value: gate.summary.why },
+          { label: '为什么', value: gate.summary.why === 'matched rule' || gate.summary.why === '匹配规则'
+            ? `命中闸门规则「${(gate.summary.ruleIds.length ? gate.summary.ruleIds : [gate.ruleId]).map((id) => gateRuleLabel[id] ?? id).join('、')}」，需要人工确认` : gate.summary.why },
           { label: '范围', value: gate.summary.scope.join('、') || '—' },
           { label: '未批准', value: gate.summary.consequence },
         ]} />
         {canApprove && <DecisionActions key={gate.id} accept={() => decideGate('approve')} rejectDecision={(note) => decideGate('reject', note)}
           labels={{ accept: '批准', reject: '拒绝', reason: '拒绝理由', confirm: '确认拒绝' }} />}
-        <p className="v3-note">未批准前不会执行这次操作。</p>
       </div>
     );
   }

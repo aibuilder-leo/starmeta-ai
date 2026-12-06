@@ -3,7 +3,7 @@ import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, typ
 import { api } from '../api';
 import { MetricsLine, MetricsPanel } from '../MetricsPanel';
 import { projectReady, ReadinessChecklist } from './ReadinessChecklist';
-import { changeRequestTerm, copy, v3Link } from '../copy';
+import { changeRequestTerm, copy, v3Link, withTerm } from '../copy';
 import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { toneOf, userStateLabelOf, attentionText } from '../status';
 import { Avatar, Button, Chip, Dot, InlineError, ListShell, Status, Time, useAction } from '../ui';
@@ -218,11 +218,11 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
   const provider = project?.codeHostKind;
   const repository = project && (provider === 'github' || provider === 'gitlab') ? registeredReviewRepository(project, provider) : undefined;
   const reviewProblem = workKind !== 'review' ? undefined
-    : !reference ? `请填写 ${term} 链接或编号。`
+    : !reference ? withTerm(`请填写 ${term} 链接或编号。`)
       : iids.length > 1 ? `识别到多个评审目标（${iids.join('、')}），请只保留一个。`
-        : links.length && !repository ? `无法核对链接所属仓库，请改用编号写法，例如 ${term} ${reference.iid}。`
+        : links.length && !repository ? withTerm(`无法核对链接所属仓库，请改用编号写法，例如 ${term} ${reference.iid}。`)
           : repository && links.some(link => link.target.provider !== provider || (repository.origin && link.origin !== repository.origin) ||
-            !matchesReviewRepository(link.target, repository.repository)) ? `请使用所选项目的 ${term} 链接。`
+            !matchesReviewRepository(link.target, repository.repository)) ? withTerm(`请使用所选项目的 ${term} 链接。`)
             : undefined;
   const ready = employees.filter((employee) => employee.state === 'ready' && (!requireProject || employee.projectIds.includes(projectId)));
   const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
@@ -278,7 +278,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
         <Button kind="primary" onClick={() => void send()} disabled={!canSend}>{selected.length > 1 ? '交给他们' : '发送'}</Button>
         <InlineError message={actionError} onRetry={canSend ? send : undefined} onDismiss={clear} />
       </div>
-      {workKind === 'review' && <div className="v3-ask-hint" role="status">{reviewProblem ?? `已识别 ${term} 编号 ${reference!.iid}`}</div>}
+      {workKind === 'review' && <div className="v3-ask-hint" role="status">{reviewProblem ?? withTerm(`已识别 ${term} 编号 ${reference!.iid}`)}</div>}
       <div className="v3-ask-hint">{disabledReason ?? (needsCheckoutConfirmation ? <a href={v3Link(`/p/${encodeURIComponent(projectId)}/run`)}>派活前，请由项目负责人确认代码检出</a>
         : requireProject ? '选择项目后，可自动指派或指定一名员工完成开发任务。' : selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
     </div>

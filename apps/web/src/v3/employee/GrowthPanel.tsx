@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { GrowthTimelinePage, type GrowthRevisionContent, type GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../../studio/api';
-import { changeRequestTerm, v3Link, type CodeHostKind } from '../copy';
+import { changeRequestTerm, v3Link, withTerm, type CodeHostKind } from '../copy';
 import { Button, Chip, InlineError, ListShell, Section, useAction } from '../ui';
 
 export interface GrowthProject { id: string; name: string; codeHostKind?: CodeHostKind }
@@ -323,7 +323,7 @@ function GrowthProposals({ memory, project, notify, onChanged }: {
                   <span className="v3-tiny"> 经验修订 v{item.memoryRevision}</span>
                   {review && !item.previewAvailable && <p className="v3-tiny">预览待核验，暂不可批准。</p>}
                   {item.reasonCode && <p className="v3-tiny">{reasons[item.reasonCode] ?? '需检查写回回执'}</p>}
-                  {item.status === 'published' && item.externalRef && <div className="v3-wrap">已确认的 {changeRequestTerm(project.codeHostKind)} 编号 {item.externalRef}</div>}
+                  {item.status === 'published' && item.externalRef && <div className="v3-wrap">{withTerm(`已确认的 ${changeRequestTerm(project.codeHostKind)} 编号 ${item.externalRef}`)}</div>}
                 </div>
                 <div className="v3-work-actions">
                   {item.previewAvailable && actionButton(item.id + ':preview', visible ? '收起差异' : '查看冻结差异', () => readPreview(item), 'ghost')}

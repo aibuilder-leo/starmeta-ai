@@ -357,7 +357,7 @@ for (const [kind, term, goal, displayId] of [
     await page.route('**/rd-api/api/sessions', (route) => route.fulfill({ status: 201, json: { task: { id: 'tsk_1' } } }));
 
     await page.goto('/#/v3/e/emp_1');
-    await expect(page.getByRole('switch', { name: `评审 ${term}`, exact: true })).toBeVisible();
+    await expect(page.getByRole('switch', { name: term === '合并请求' ? '评审合并请求' : `评审 ${term}`, exact: true })).toBeVisible();
     if (kind !== 'fake') {
       await page.route('**/rd-api/api/duties', (route) => route.fulfill({ json: { duties: [
         dutyView({ kind: 'gitlab_event', spec: { kind: 'gitlab_event', provider: kind, event: 'mr_opened' } }),
@@ -375,7 +375,7 @@ for (const [kind, term, goal, displayId] of [
       await expect(ask.getByRole('button', { name: '发送' })).toBeDisabled();
     }
     await ask.getByRole('textbox').fill(goal);
-    await expect(ask.getByRole('status')).toHaveText(`已识别 ${term} 编号 42`);
+    await expect(ask.getByRole('status')).toHaveText(term === '合并请求' ? '已识别合并请求编号 42' : `已识别 ${term} 编号 42`);
     const posted = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/sessions'));
     await ask.getByRole('button', { name: '发送' }).click();
     const payload = (await posted).postDataJSON();
@@ -383,12 +383,12 @@ for (const [kind, term, goal, displayId] of [
     if (kind === 'fake') expect(payload).not.toHaveProperty('reviewTarget');
     else expect(payload.reviewTarget).toEqual({ provider: kind, repository: 'prj/demo', iid: 42 });
 
-    await expect(page.getByTestId('timeline')).toContainText(`评审意见已发到 ${term}`);
+    await expect(page.getByTestId('timeline')).toContainText(term === '合并请求' ? '评审意见已发到合并请求' : `评审意见已发到 ${term}`);
     await page.getByTestId('work-tab-result').click();
     const result = page.getByTestId('result');
     await expect(result.getByRole('heading', { name: term, exact: true })).toBeVisible();
     await expect(result.getByText(displayId, { exact: true })).toBeVisible();
-    await expect(result).toContainText(`已以员工账号发到 ${term}`);
+    await expect(result).toContainText(term === '合并请求' ? '已以员工账号发到合并请求' : `已以员工账号发到 ${term}`);
   });
 }
 
@@ -529,6 +529,6 @@ test('员工能力使用绑定项目共有的术语，混合或未知平台回�
       ...(platform === 'unknown' ? {} : { codeHostKind: platform }) };
     await page.goto(`/?platform=${platform}#/v3/e/emp_1`);
     await expect(page.getByRole('link', { name: '项目 A', exact: true })).toBeVisible();
-    await expect(page.getByRole('switch', { name: `评审 ${term}`, exact: true })).toBeVisible();
+    await expect(page.getByRole('switch', { name: term === '合并请求' ? '评审合并请求' : `评审 ${term}`, exact: true })).toBeVisible();
   }
 });
