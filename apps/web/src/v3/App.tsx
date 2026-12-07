@@ -6,7 +6,7 @@ import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
 import { MenuIcon, NavIcon, ThemeIcon } from './icons';
 import { AccountCard } from './AccountCard';
-import { newNotifications, notificationSupported, readNotificationPrefs } from './notifications';
+import { loadNotificationPrefs, newNotifications, notificationSupported, readNotificationPrefs } from './notifications';
 import { parseV3Route } from './router';
 import type { Overview } from './types';
 import { employeeTone, userStateOf } from './status';
@@ -93,6 +93,8 @@ export function V3App() {
   }, [theme]);
 
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  // 登录后从账号读一次通知偏好，写入本浏览器副本供通知判断使用（T20）。
+  useEffect(() => { void loadNotificationPrefs(api.notificationPrefs); }, []);
   // 实时推送连上时，概览只作 30 秒兜底读取；推送断开或只读预览时每 5 秒读取一次（2-H）。
   const streamLive = useRef(false);
   const seenInbox = useRef<Set<string> | null>(null);

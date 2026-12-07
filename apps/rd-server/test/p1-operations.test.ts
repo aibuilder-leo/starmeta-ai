@@ -66,8 +66,32 @@ it('lets only platform admins stop the platform and only owners or admins pause 
     expect(resumed.statusCode, resumed.body).toBe(200);
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action='p1.employee_state' AND project_id='prj_demo'")).toEqual({ n: 2 });
     expect((await post(owner, '/api/employees/emp_missing/state', { expectedVersion: 1, state: 'paused' }, 'missing')).statusCode).toBe(404);
+    const prefs = { enabled: true, gate: false, review: true, failed: true, question: true };
+    const put = await server.app.inject({ method: 'PUT', url: '/rd-api/api/me/notification-prefs', payload: prefs,
+      headers: { cookie: owner.cookie, origin, 'idempotency-key': 'prefs', 'x-csrf-token': owner.me.csrfToken } });
+    expect(put.statusCode, put.body).toBe(200);
+    const read = (who: typeof owner) => server.app.inject({ url: '/rd-api/api/me/notification-prefs', headers: { cookie: who.cookie } });
+    expect((await read(owner)).json().prefs).toEqual(prefs);
+    expect((await read(admin)).json().prefs).toMatchObject({ enabled: false, gate: true });
   } finally {
     await server.release();
     removeTestDir(dir);
+  }
+});
+
+it('stores notification preferences per account in writable mode and as one local account otherwise (T20)', async () => {
+  const local = (await import('./helpers')).tempServer({ authToken: 'token' });
+  try {
+    await local.ready;
+    const headers = { authorization: 'Bearer token' };
+    expect((await local.app.inject({ url: '/api/me/notification-prefs', headers })).json().prefs).toMatchObject({ enabled: false });
+    const saved = await local.app.inject({ method: 'PUT', url: '/api/me/notification-prefs', headers,
+      payload: { enabled: true, gate: true, review: false, failed: true, question: true } });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect((await local.app.inject({ url: '/api/me/notification-prefs', headers })).json().prefs).toMatchObject({ enabled: true, review: false });
+    expect((await local.app.inject({ method: 'PUT', url: '/api/me/notification-prefs', headers, payload: { enabled: 'yes' } })).statusCode).toBe(400);
+  } finally {
+    await local.release();
+    removeTestDir(local.dir);
   }
 });

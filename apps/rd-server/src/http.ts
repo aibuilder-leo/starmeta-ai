@@ -62,6 +62,7 @@ import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
 import { corsOriginAllowed } from './startup-guard';
+import { NotificationPrefs, readNotificationPrefs, writeNotificationPrefs } from './notification-prefs';
 import { errorSummary, log } from './log';
 
 export interface Readiness { ok: boolean; checks: Record<string, { ok: boolean; detail?: string }> }
@@ -197,6 +198,13 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     return reply.code(value.ok ? 200 : 503).header('Cache-Control', 'no-store').send({ service: 'starmate-server', ...value });
   });
   app.get('/api/templates', async () => cp.listTemplates());
+  const prefsKey = (req: FastifyRequest) => p1 ? p1.userKey(req) : 'local';
+  app.get('/api/me/notification-prefs', async (req) => ({ prefs: readNotificationPrefs(cp.store.database, prefsKey(req)) }));
+  app.put('/api/me/notification-prefs', async (req) => {
+    const parsed = NotificationPrefs.safeParse(req.body);
+    if (!parsed.success) throw new RdError(ErrorCodes.validation, '通知偏好格式无效');
+    return { prefs: writeNotificationPrefs(cp.store.database, prefsKey(req), parsed.data) };
+  });
   if (p1) app.get('/api/users', async (req) => p1.users(req, cp));
   app.get('/api/projects', async (req) => cp.listProjects(p1?.projectScope(req)));
   app.post('/api/projects', async (req, reply) => {

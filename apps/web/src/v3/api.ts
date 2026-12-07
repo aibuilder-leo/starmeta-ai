@@ -6,6 +6,7 @@ import { openOverviewStream, openSessionStream } from '../v2/stream';
 import type { Connections } from '../studio/types';
 import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
 import { AuditPage, type CreateSessionBody } from '@starmeta-ai/contracts/rd/browser';
+import type { NotificationPrefs } from './notifications';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
   SessionCard, SystemLoginView, TeamView, TriggerView, V3Employee, V3Session,
@@ -56,6 +57,9 @@ export const api = {
   retryEmployeeSetup: (id: string) => post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/setup/retry`, {}),
   connections: (id: string) => rd<{ employeeId: string; credentialsAccepted: boolean; codeHost: Record<string, unknown>; systems: Array<Record<string, unknown>>; cannot: string[] }>(`/api/employees/${encodeURIComponent(id)}/connections`),
   projects: () => rd<{ projects: Project[] }>('/api/projects'),
+  notificationPrefs: () => rd<{ prefs: NotificationPrefs }>('/api/me/notification-prefs'),
+  saveNotificationPrefs: (prefs: NotificationPrefs) =>
+    rd<{ prefs: NotificationPrefs }>('/api/me/notification-prefs', { method: 'PUT', body: prefs, idempotencyKey: browserRequestId() }),
   remindAttention: (taskId: string) => post<{ recipients: number; deduplicated: boolean; remindedAt: string; nextAllowedAt: string }>(
     `/api/sessions/${encodeURIComponent(taskId)}/attention/remind`, {}),
   projectMembers: (projectId: string) => rd<{ version: number; members: Array<{ userId: string; displayName: string; role: 'owner' | 'approver' | 'member' | 'viewer'; version: number }> }>(

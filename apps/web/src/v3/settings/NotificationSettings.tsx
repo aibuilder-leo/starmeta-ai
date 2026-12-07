@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { notificationSupported, readNotificationPrefs, saveNotificationPrefs, type NotificationPrefs } from '../notifications';
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { loadNotificationPrefs, notificationSupported, readNotificationPrefs, saveNotificationPrefs, type NotificationPrefs } from '../notifications';
 import { Button, Section, Switch } from '../ui';
 
 const labels: Array<[keyof Omit<NotificationPrefs, 'enabled'>, string]> = [
@@ -10,7 +11,16 @@ const labels: Array<[keyof Omit<NotificationPrefs, 'enabled'>, string]> = [
 export function NotificationSettings() {
   const [prefs, setPrefs] = useState(readNotificationPrefs);
   const [permission, setPermission] = useState(() => notificationSupported() ? Notification.permission : 'unsupported');
-  const update = (next: NotificationPrefs) => { setPrefs(next); saveNotificationPrefs(next); };
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void loadNotificationPrefs(api.notificationPrefs).then((value) => { if (!cancelled) setPrefs(value); });
+    return () => { cancelled = true; };
+  }, []);
+  const update = (next: NotificationPrefs) => {
+    setPrefs(next); saveNotificationPrefs(next); setError(null);
+    api.saveNotificationPrefs(next).catch(() => setError('偏好没有保存到账号，只在本浏览器生效。'));
+  };
   const enable = async (on: boolean) => {
     if (on && notificationSupported() && Notification.permission === 'default') setPermission(await Notification.requestPermission());
     update({ ...prefs, enabled: on });
@@ -26,6 +36,7 @@ export function NotificationSettings() {
       {labels.map(([id, label]) => <li key={id} className="v3-row"><span className="v3-grow">{label}</span>
         <Switch checked={prefs[id]} onChange={(on) => update({ ...prefs, [id]: on })} label={label} /></li>)}
     </ul>}
+    {error && <p className="v3-tiny" role="status">{error}</p>}
     {permission === 'default' && !prefs.enabled && <Button kind="ghost" onClick={() => void enable(true)}>开启浏览器通知</Button>}
   </Section>;
 }

@@ -13,6 +13,15 @@ export function saveNotificationPrefs(prefs: NotificationPrefs): void {
   try { localStorage.setItem(key, JSON.stringify(prefs)); } catch { /* Preferences stay in memory. */ }
 }
 
+/** 服务端按账号保存的偏好；读取失败时退回本浏览器的副本。 */
+export async function loadNotificationPrefs(read: () => Promise<{ prefs: NotificationPrefs }>): Promise<NotificationPrefs> {
+  try {
+    const { prefs } = await read();
+    saveNotificationPrefs(prefs);
+    return prefs;
+  } catch { return readNotificationPrefs(); }
+}
+
 export function notificationSupported(): boolean {
   return 'Notification' in globalThis;
 }

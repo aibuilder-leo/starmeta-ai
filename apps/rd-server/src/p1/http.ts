@@ -85,6 +85,7 @@ const protectedReadRoutes = new Set([
   '/api/sessions',
   '/api/sessions/stream',
   '/api/projects/:id/members',
+  '/api/me/notification-prefs',
   ...taskReadRoutes,
   '/api/sessions/:id/deliveries/compare',
   '/api/sessions/:id/deliveries/:deliveryVersion/comments',
@@ -113,6 +114,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/tasks/:id/retry',
   'POST /api/sessions/:id/publish/reconcile',
   'POST /api/sessions/:id/attention/remind',
+  'PUT /api/me/notification-prefs',
   'PUT /api/projects/:id/members/:userId',
   'DELETE /api/projects/:id/members/:userId',
   'PUT /api/sessions/:id/responsible-user',
@@ -312,6 +314,12 @@ export class P1Http {
     const known = this.identities.get(req);
     if (!known || !this.options.auth.sessionActive(known.session)) return false;
     try { this.authorizeTask(known.caller, ref); return true; } catch { return false; }
+  }
+
+  /** 偏好存储使用的账号键：签发方与账号 ID。 */
+  userKey(req: FastifyRequest): string {
+    const { caller } = this.identity(req);
+    return `${caller.issuer}\u0000${caller.subjectId}`;
   }
 
   projectScope(req: FastifyRequest): readonly string[] {

@@ -22,10 +22,10 @@ describe('T19 change request state', () => {
       }
       for (const id of ['a', 'b']) db.run(`INSERT INTO external_ops(op_id,task_id,kind,request_hash,idempotency_key,state,result_json,created_at,updated_at)
         VALUES (?,?,'create_mr','h',?,'done','{}',?,?)`, 'op' + id, id, 'create_mr:starmate/' + id, instant, instant);
-      expect(MetricsView.parse(computeMetrics(store, { days: 7, now }))).toMatchObject({ acceptedCount: 3, mergedCount: 0, acceptedAwaitingMerge: 2 });
+      expect(MetricsView.parse(computeMetrics(store, { days: 7, now }))).toMatchObject({ acceptedCount: 1, mergedCount: 0, acceptedAwaitingMerge: 2, sampleSize: { accepted: 3 } });
       db.run("INSERT INTO change_request_states(task_id,iid,state,checked_at) VALUES ('a',1,'merged',?)", instant);
       db.run("INSERT INTO change_request_states(task_id,iid,state,checked_at) VALUES ('b',2,'closed',?)", instant);
-      expect(computeMetrics(store, { days: 7, now })).toMatchObject({ acceptedCount: 3, mergedCount: 1, acceptedAwaitingMerge: 0 });
+      expect(computeMetrics(store, { days: 7, now })).toMatchObject({ acceptedCount: 2, mergedCount: 1, acceptedAwaitingMerge: 0 });
     } finally { db.raw.close(); }
   });
 
