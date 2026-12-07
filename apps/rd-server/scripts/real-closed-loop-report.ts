@@ -1,0 +1,64 @@
+/**
+ * F1 现场报告：读取一次运行的数据目录，输出脱敏结论（工作项编号、交付版本、候选提交、PR 编号、验证结果、令牌扫描命中数）。
+ *   node --import tsx apps/rd-server/scripts/real-closed-loop-report.ts --data <数据目录> [--out .local/real-runs/<日期>]
+ * 令牌扫描使用当前环境里的 GITHUB_TOKEN、STARMATE_MODEL_API_KEY、STARMATE_K8S_TOKEN 等的值，只报告命中数。
+ */
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+
+const SECRET_NAMES = ['GITHUB_TOKEN', 'STARMATE_MODEL_API_KEY', 'STARMATE_K8S_TOKEN', 'STARMATE_P1_OIDC_CLIENT_SECRET', 'STARMATE_WPS_APP_SECRET', 'GITLAB_TOKEN'];
+
+export interface LoopReport {
+  generatedAt: string;
+  workItems: Array<{ publicNumber: string; state: string; deliveryVersion: number; candidates: string[]; pullRequest: number | null; verificationPassed: boolean[]; decisions: string[] }>;
+  tokenScan: { secretsChecked: number; hits: number; filesScanned: number };
+}
+
+function* files(dir: string): Generator<string> {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const stat = statSync(path);
+    if (stat.isDirectory()) { if (name !== '.git' && name !== 'node_modules') yield* files(path); }
+    else if (stat.size < 50 * 1024 * 1024) yield path;
+  }
+}
+
+export function buildLoopReport(dataDir: string, env: NodeJS.ProcessEnv, now = new Date()): LoopReport {
+  const db = new DatabaseSync(join(dataDir, 'starmate.sqlite'), { readOnly: true });
+  try {
+    const tasks = db.prepare('SELECT id, public_number, state, delivery_version, branch FROM tasks ORDER BY created_at').all() as Array<{ id: string; public_number: string; state: string; delivery_version: number; branch: string }>;
+    const workItems = tasks.map((task) => {
+      const evidence = db.prepare('SELECT commit_sha, passed FROM evidence WHERE task_id=? ORDER BY delivery_version, rowid').all(task.id) as Array<{ commit_sha: string; passed: number }>;
+      const mr = db.prepare("SELECT result_json FROM external_ops WHERE idempotency_key=? AND state='done'").get('create_mr:' + task.branch) as { result_json: string | null } | undefined;
+      const iid = mr?.result_json ? (JSON.parse(mr.result_json) as { iid?: unknown }).iid : null;
+      const decisions = (db.prepare('SELECT delivery_version, decision FROM reviews WHERE task_id=? ORDER BY rowid').all(task.id) as Array<{ delivery_version: number; decision: string }>)
+        .map((item) => `v${item.delivery_version}:${item.decision}`);
+      return { publicNumber: task.public_number, state: task.state, deliveryVersion: task.delivery_version,
+        candidates: [...new Set(evidence.map((item) => item.commit_sha.slice(0, 12)))], pullRequest: typeof iid === 'number' ? iid : null,
+        verificationPassed: evidence.map((item) => item.passed === 1), decisions };
+    });
+    const secrets = SECRET_NAMES.map((name) => env[name]?.trim()).filter((value): value is string => Boolean(value && value.length >= 8));
+    let hits = 0, filesScanned = 0;
+    if (secrets.length) for (const path of files(dataDir)) {
+      filesScanned += 1;
+      const content = readFileSync(path).toString('latin1');
+      for (const secret of secrets) if (content.includes(secret)) hits += 1;
+    }
+    return { generatedAt: now.toISOString(), workItems, tokenScan: { secretsChecked: secrets.length, hits, filesScanned } };
+  } finally { db.close(); }
+}
+
+function arg(name: string) { const index = process.argv.indexOf(name); return index === -1 ? undefined : process.argv[index + 1]; }
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const data = arg('--data');
+  if (!data) { process.stderr.write('用法：real-closed-loop-report.ts --data <数据目录> [--out <目录>]\n'); process.exit(2); }
+  const report = buildLoopReport(resolve(data), process.env);
+  const out = resolve(arg('--out') ?? join('.local', 'real-runs', report.generatedAt.slice(0, 10)));
+  mkdirSync(out, { recursive: true, mode: 0o700 });
+  writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
+  process.stdout.write(JSON.stringify({ out: 'report.json', workItems: report.workItems.length, tokenHits: report.tokenScan.hits }) + '\n');
+  process.exitCode = report.tokenScan.hits ? 1 : 0;
+}

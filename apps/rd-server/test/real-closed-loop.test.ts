@@ -1,0 +1,58 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { openDatabase } from '../src/db';
+import { realLoopPreflight } from '../scripts/real-closed-loop-preflight';
+import { buildLoopReport } from '../scripts/real-closed-loop-report';
+import { removeTestDir } from './helpers';
+
+it('reports missing configuration and authorization without echoing values', async () => {
+  const result = await realLoopPreflight({ GITHUB_TOKEN: 'ghp_secretvalue123456' }, (async () => { throw new Error('no network'); }) as never);
+  expect(result.code).toBe(2);
+  expect(JSON.stringify(result)).not.toContain('ghp_secretvalue123456');
+  expect(result.checks.find((check) => check.id === 'operator_authorization')?.passed).toBe(false);
+});
+
+it('passes only when every check passes with read-only requests', async () => {
+  const sha = 'a'.repeat(40);
+  const requests: string[] = [];
+  const fetchImpl = (async (url: URL | string, init: RequestInit) => {
+    requests.push(`${init.method} ${String(url)}`);
+    const path = new URL(String(url)).pathname;
+    const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
+    if (path.endsWith('/models')) return json({ data: [] });
+    if (path === '/repos/acme/svc') return json({ default_branch: 'main', permissions: { pull: true } });
+    if (path === '/repos/acme/svc/branches/main') return json({ protected: true, commit: { sha } });
+    return json([]);
+  }) as never;
+  const env = { STARMATE_REAL_LOOP_AUTHORIZED: '1', STARMATE_RUNTIME: 'dsh', STARMATE_MODEL_BASE_URL: 'https://model.example.test/v1', STARMATE_MODEL_NAME: 'm',
+    STARMATE_PUBLISHER: 'github', GITHUB_REPO: 'acme/svc', GITHUB_TOKEN: 't'.repeat(20), GITHUB_HTTP_REMOTE: 'https://github.com/acme/svc.git',
+    STARMATE_K8S_API_URL: 'https://k8s.example.test', STARMATE_K8S_SANDBOX_NAMESPACE: 'ns', STARMATE_K8S_SANDBOX_IMAGE: 'img@sha256:' + 'b'.repeat(64),
+    STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT: 'sa', STARMATE_K8S_TOKEN: 'k', STARMATE_K8S_SANDBOX_REQUIRED: '1',
+    STARMATE_P1_PUBLIC_ORIGIN: 'https://rd.example.test', STARMATE_P1_OIDC_ISSUER: 'https://id.example.test', STARMATE_P1_OIDC_CLIENT_ID: 'c',
+    STARMATE_P1_OIDC_CLIENT_SECRET: 's', STARMATE_P1_CHALLENGE_KEY: 'k', STARMATE_P1_CSRF_KEY: 'k' };
+  const result = await realLoopPreflight(env, fetchImpl);
+  expect(result.checks.filter((check) => !check.passed)).toEqual([]);
+  expect(result.code).toBe(0);
+  expect(requests.every((request) => request.startsWith('GET '))).toBe(true);
+});
+
+it('summarizes a run and counts token leaks without printing them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-loop-report-'));
+  try {
+    const db = openDatabase(join(dir, 'starmate.sqlite'));
+    const at = '2026-12-01T00:00:00.000Z';
+    db.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,created_at,updated_at,delivery_version)
+      VALUES ('t1','W-1','t','t','e','p','done','starmate/W-1','t','{}',?,?,2)`, at, at);
+    db.run(`INSERT INTO external_ops(op_id,task_id,kind,request_hash,idempotency_key,state,result_json,created_at,updated_at)
+      VALUES ('o','t1','create_mr','h','create_mr:starmate/W-1','done','{"iid":7}',?,?)`, at, at);
+    db.run("INSERT INTO reviews (id,task_id,delivery_version,decision,scope_change,decided_by,decided_at) VALUES ('r1','t1',1,'reject','none','human',?)", at);
+    db.raw.close();
+    writeFileSync(join(dir, 'leak.log'), 'oops ghp_leakedtoken1234567');
+    const report = buildLoopReport(dir, { GITHUB_TOKEN: 'ghp_leakedtoken1234567' });
+    expect(report.workItems).toEqual([{ publicNumber: 'W-1', state: 'done', deliveryVersion: 2, candidates: [], pullRequest: 7, verificationPassed: [], decisions: ['v1:reject'] }]);
+    expect(report.tokenScan).toMatchObject({ secretsChecked: 1, hits: 1 });
+    expect(JSON.stringify(report)).not.toContain('ghp_leaked');
+  } finally { removeTestDir(dir); }
+});
