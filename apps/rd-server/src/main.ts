@@ -8,6 +8,7 @@ import { createWritableP1 } from './p1/writable';
 import { p1AuthConfigFromEnv } from './p1/preview-auth-config';
 import { existingProjectOwnersFromEnv, projectAdminsFromEnv } from './p1/project-admin';
 import { allowedOriginsFromEnv, serviceTokenFromEnv } from './startup-guard';
+import { officialWpsClientFromEnv } from './wps-official';
 
 const env = process.env;
 const dataDir = resolve(env.STARMATE_DATA_DIR || '.local/rd-data');
@@ -27,7 +28,9 @@ if (env.STARMATE_RUNTIME === 'dsh') {
 
 let authToken: string;
 let allowedOrigins: string[];
+let wpsClient: ReturnType<typeof officialWpsClientFromEnv>;
 try {
+  wpsClient = officialWpsClientFromEnv(env);
   authToken = serviceTokenFromEnv(env, host, env.STARMATE_P1_MODE === 'writable');
   allowedOrigins = allowedOriginsFromEnv(env);
 } catch (error) {
@@ -53,6 +56,7 @@ const opened = openServer(dataDir, {
   ...(p1 ? { p1 } : {}),
   authToken,
   allowedOrigins,
+  ...(wpsClient ? { wpsClient } : {}),
   backgroundTasks: true,
   baseBranch: env.STARMATE_PROJECT_BASE_BRANCH,
   projectName: env.STARMATE_PROJECT_NAME,
