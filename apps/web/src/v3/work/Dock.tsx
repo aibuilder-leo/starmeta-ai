@@ -166,12 +166,12 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     return <section className="v3-dock" data-testid="dock" aria-label="待处理">
       <strong>计划待确认</strong>
       <p className="v3-tiny">这是升级前创建的任务。确认后按下面这份计划执行，不会再次询问。</p>
-      <DefinitionList items={[
+      <div className="v3-dock-plan" tabIndex={0} aria-label="待确认的计划"><DefinitionList items={[
         { label: '允许修改', value: plan.allowedPaths.length ? plan.allowedPaths.join('、') : '不修改文件' },
         { label: '验收条件', value: plan.acceptance.length ? <ul className="v3-plain-list">{plan.acceptance.map((item, index) => <li key={index}>{item}</li>)}</ul> : '—' },
         { label: '交付方式', value: deliveryLabel[plan.delivery ?? ''] ?? plan.delivery ?? '—' },
         ...(plan.forbidden.length ? [{ label: '禁止', value: plan.forbidden.join('、') }] : []),
-      ]} />
+      ]} /></div>
       <div className="v3-row v3-gap">
         <ActionButton kind="primary" fallback="确认失败" testId="confirm-plan" action={async () => {
           await api.start(task.id, { expectedVersion: task.version, planVersionId: plan.id });
