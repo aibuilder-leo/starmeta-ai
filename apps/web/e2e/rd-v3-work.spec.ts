@@ -583,3 +583,19 @@ test('T17 过程记录合并查看与平台步骤，写入可跳到文件改动�
   await expect(file.locator('.v3-review-row[data-kind="del"]')).toContainText('export const health = 0;');
   await expect(file.locator('.v3-review-row[data-kind="ctx"] .v3-review-no').nth(1)).toHaveText('2');
 });
+
+test('3-C 窄屏工作项页把面板收为底部按钮，点开为全屏层并可返回', async ({ page }) => {
+  await installRoutes(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#/v3/w/tsk_1');
+  const panel = page.getByRole('region', { name: '工作项面板' });
+  await expect(panel).toBeHidden();
+  const bar = page.getByRole('navigation', { name: '工作项面板入口' });
+  await bar.getByRole('button', { name: '计划' }).click();
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: '返回过程记录' }).click();
+  await expect(panel).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(panel).toBeVisible();
+  await expect(bar).toBeHidden();
+});

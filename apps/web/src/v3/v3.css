@@ -422,3 +422,16 @@
 
 .v3-review-verify { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
 .v3-review-verify-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 4px; }
+
+/* 窄屏工作项页（3-C）：右侧面板收为底部按钮，点开为全屏层。 */
+.v3-panel-close, .v3-work-mobile-bar { display: none; }
+@media (max-width: 760px) {
+  .v3-work-grid > .v3-panel { display: none; }
+  .v3-work-grid > .v3-panel.v3-panel-open { display: flex; position: fixed; inset: 0; z-index: 40; border-radius: 0; background: var(--bg); padding-top: 8px; }
+  .v3-panel-open .v3-panel-close { display: inline-flex; align-self: flex-start; margin: 4px 12px 8px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); color: var(--fg); height: 32px; padding: 0 12px; align-items: center; font: inherit; }
+  .v3-work-mobile-bar { display: flex; gap: 8px; position: sticky; bottom: 0; padding: 8px 0; background: var(--bg); border-top: 1px solid var(--line); }
+  .v3-work-mobile-bar .v3-btn, .v3-dock .v3-btn { height: 36px; flex: 1; }
+}
+/* 空态引导（3-C）。 */
+.v3-empty-guide { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.v3-empty-guide p { margin: 0; }

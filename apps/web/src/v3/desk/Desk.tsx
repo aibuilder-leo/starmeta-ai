@@ -61,7 +61,8 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
       <section className="v3-block">
         <div className="v3-block-head"><h3>员工现在在做什么</h3>{state === 'ready' && !overview?.employeesFailed && <span className="v3-muted">{employees.length} 名员工</span>}</div>
         <ListShell state={loading ? 'loading' : overview?.employeesFailed ? 'failed' : state === 'failed' ? 'failed' : employees.length ? 'ready' : 'empty'}
-          error={overview?.employeesFailed ? '员工读取失败' : undefined} onRetry={onRetry} empty={copy.empty.employees} testId="desk-employees">
+          error={overview?.employeesFailed ? '员工读取失败' : undefined} onRetry={onRetry} empty={<div className="v3-empty-guide"><p>{copy.empty.employees}。员工绑定项目后才能接活。</p>
+            {onNewEmployee && <Button onClick={onNewEmployee}>新建员工</Button>}</div>} testId="desk-employees">
           <div className="v3-card-grid">
             {employees.map((employee) => (
               <EmployeeCard key={employee.id} employee={employee} sessions={active} inbox={inbox} recent={preview ? [] : recent} terminals={overview?.terminals} />
@@ -90,7 +91,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
             })}
           </ul>
         </ListShell> : <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : recent.length ? 'ready' : 'empty'}
-          onRetry={onRetry} empty={copy.empty.recent} testId="desk-recent">
+          onRetry={onRetry} empty={<div className="v3-empty-guide"><p>{copy.empty.recent}</p><p className="v3-tiny">成果通过审阅后出现在这里。</p></div>} testId="desk-recent">
           <ul className="v3-rows">
             {recent.slice(0, 8).map((item) => (
               <li key={item.id}>

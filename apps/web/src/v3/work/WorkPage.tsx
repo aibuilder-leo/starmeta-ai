@@ -27,6 +27,8 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
   const [revision, setRevision] = useState(0);
   const [commentSelection, setCommentSelection] = useState<Record<number, string[]>>({});
   const [sandboxFocus, setSandboxFocus] = useState<SandboxFocus>();
+  // 窄屏（≤760px）时右侧面板收为底部按钮，点开为全屏层（3-C）。
+  const [panelOpen, setPanelOpen] = useState(false);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
 
   useEffect(() => {
@@ -91,14 +93,16 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
         <section className="v3-timeline" aria-label="过程记录">
           <Timeline session={session} codeHostKind={codeHostKind} onFocus={readOnly ? undefined : (target) => {
             setTab('sandbox');
+            setPanelOpen(true);
             setSandboxFocus({ ...target, nonce: Date.now() });
           }} />
           {!readOnly && hasDock && <Dock session={session} codeHostKind={codeHostKind} gate={pendingGate} reviewDelivery={reviewDelivery} commentIds={reviewDelivery ? commentSelection[reviewDelivery.version] : undefined} refresh={refresh} notify={notify}
-            onViewChanges={() => setTab('result')} />}
+            onViewChanges={() => { setTab('result'); setPanelOpen(true); }} />}
           {!readOnly && !oidcMode && <InputBox session={session} refresh={refresh} notify={notify} />}
         </section>
 
-        <section className="v3-panel" aria-label="工作项面板">
+        <section className={panelOpen ? 'v3-panel v3-panel-open' : 'v3-panel'} aria-label="工作项面板">
+          <button type="button" className="v3-panel-close" onClick={() => setPanelOpen(false)}>返回过程记录</button>
           <Tabs tabs={[...(readOnly ? [] : [{ id: 'sandbox' as const, label: '沙箱实况' }]), { id: 'plan' as const, label: '计划' }, { id: 'result' as const, label: '成果' }]}
             value={visibleTab} onChange={setTab} testIdPrefix="work-tab" />
           <div className="v3-panel-body">
@@ -108,6 +112,10 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
               commentSelection={commentSelection} onSelection={(version, ids) => setCommentSelection((previous) => ({ ...previous, [version]: ids }))} />}
           </div>
         </section>
+        <nav className="v3-work-mobile-bar" aria-label="工作项面板入口">
+          {[...(readOnly ? [] : [{ id: 'sandbox' as const, label: '沙箱实况' }]), { id: 'plan' as const, label: '计划' }, { id: 'result' as const, label: '成果' }].map((item) =>
+            <button key={item.id} type="button" className="v3-btn v3-btn-default" onClick={() => { setTab(item.id); setPanelOpen(true); }}>{item.label}</button>)}
+        </nav>
       </div>
     </div>
   );
