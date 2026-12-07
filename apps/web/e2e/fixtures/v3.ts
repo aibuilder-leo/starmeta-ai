@@ -143,6 +143,9 @@ export async function installRoutes(page: Page, options: V3FixtureOptions = {}):
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ view, tasks: view === 'inbox' ? sessions.slice(0, 1) : view === 'recent' ? sessions.slice(1) : sessions }) });
   });
   await page.route('**/rd-api/api/sessions/stream', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'event: sessions.updated\ndata: {}\n\n' }));
+  // T20 通知偏好：GET 返回默认值，PUT 原样回写。
+  await page.route('**/rd-api/api/me/notification-prefs', (route) => route.fulfill({ status: 200, json: { prefs: route.request().method() === 'PUT'
+    ? route.request().postDataJSON() : { enabled: false, gate: true, review: true, failed: true, question: true } } }));
   await page.route(/\/rd-api\/api\/metrics(?:\?|$)/, (route) => route.fulfill({ status: 200, json: {
     windowDays: 7, generatedAt: '2026-12-01T00:00:00.000Z', sampleSize: { reviewed: 5, accepted: 3 },
     acceptedCount: 3, firstPassRate: 0.6, averageReworkRounds: 0.5, noInterventionRate: null,

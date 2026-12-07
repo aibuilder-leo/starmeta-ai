@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RdApiError } from '../studio/api';
+import { RdApiError } from './http';
 import { v3Link } from './copy';
 import { api } from './api';
 import { Button, ListShell, Metric } from './ui';

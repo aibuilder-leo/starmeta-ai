@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { copy, dutyEventLabels, v3Link } from '../copy';
-import { RdApiError } from '../../studio/api';
+import { RdApiError } from '../http';
 import type { DutyView } from '../types';
 import { ActionButton, Button, Chip, ListShell, Section, Time } from '../ui';
 

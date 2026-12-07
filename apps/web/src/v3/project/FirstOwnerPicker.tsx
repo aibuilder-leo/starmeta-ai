@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DirectoryAccount, FirstProjectOwner } from '@starmeta-ai/contracts/rd/browser';
 import { rdIdentity } from '../../rd-transport';
-import { RdApiError } from '../../studio/api';
+import { RdApiError } from '../http';
 import { api } from '../api';
 import { Button } from '../ui';
 

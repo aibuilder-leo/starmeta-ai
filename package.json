@@ -19,7 +19,6 @@
     "test:e2e": "pnpm --filter @starmeta-ai/rd-server e2e:fake",
     "test:ui": "pnpm --filter @starmeta-ai/web test:ui",
     "test:bff": "pnpm --filter @starmeta-ai/web exec tsx e2e/rd-bff-integration.ts",
-    "test:real": "node --env-file=.local/deploy/model.env --import tsx apps/web/e2e/rd-real-closed-loop.ts",
     "check:redlines": "vitest run --config vitest.redlines.config.ts",
     "check:public-source": "node scripts/check-public-source.mjs",
     "test:public-source": "node --test scripts/check-public-source.test.mjs",

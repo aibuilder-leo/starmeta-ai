@@ -1,7 +1,7 @@
 import type {
   AnalysisReport, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
-import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from '../v2/types';
+import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
 
 export type { EmployeeView, Project, SessionCard, TriggerView, EmployeeSkill, SandboxView, WorkKind, WorkTarget, SessionAttention };
 

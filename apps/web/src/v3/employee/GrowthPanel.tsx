@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { GrowthTimelinePage, type GrowthRevisionContent, type GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
-import { post, rd, RdApiError } from '../../studio/api';
+import { post, rd, RdApiError } from '../http';
 import { changeRequestTerm, v3Link, withTerm, type CodeHostKind } from '../copy';
 import { Button, Chip, InlineError, ListShell, Section, useAction } from '../ui';
 

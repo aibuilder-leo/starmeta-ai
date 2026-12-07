@@ -1,7 +1,7 @@
 import { browserRequestId } from '../../browser-request-id';
 import { useEffect, useRef, useState } from 'react';
 import type { ProjectRole } from '@starmeta-ai/contracts/rd';
-import { rd, RdApiError } from '../../studio/api';
+import { rd, RdApiError } from '../http';
 import { roleLabels } from '../copy';
 import { Button, Chip, Dialog, ListShell, Section } from '../ui';
 

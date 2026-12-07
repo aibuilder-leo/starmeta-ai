@@ -1,9 +1,9 @@
 import { browserRequestId } from '../browser-request-id';
 import { DirectoryAccounts, type FirstProjectOwner } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../rd-transport';
-import { rd, post } from '../studio/api';
-import { openOverviewStream, openSessionStream } from '../v2/stream';
-import type { Connections } from '../studio/types';
+import { rd, post } from './http';
+import { openOverviewStream, openSessionStream } from './stream';
+import type { Connections } from './base-types';
 import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
 import { AuditPage, type CreateSessionBody } from '@starmeta-ai/contracts/rd/browser';
 import type { NotificationPrefs } from './notifications';

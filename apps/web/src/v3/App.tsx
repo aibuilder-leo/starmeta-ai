@@ -1,10 +1,9 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FirstProjectOwner } from '@starmeta-ai/contracts/rd/browser';
-import { CloseIcon, PlusIcon, SettingsIcon } from '../lite/icons';
 import { oidcMode } from '../rd-transport';
 import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
-import { MenuIcon, NavIcon, ThemeIcon } from './icons';
+import { CloseIcon, MenuIcon, NavIcon, PlusIcon, SettingsIcon, ThemeIcon } from './icons';
 import { AccountCard } from './AccountCard';
 import { loadNotificationPrefs, newNotifications, notificationSupported, readNotificationPrefs } from './notifications';
 import { parseV3Route } from './router';

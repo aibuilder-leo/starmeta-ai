@@ -1,5 +1,5 @@
 import type { AuthorizationSnapshot, Checkpoint, ExecutionHandleState, GateAction, GateRuleId, GateState, PlanProgress, RunnerKind, RunnerPreference, RuntimeLoadReceipt, SessionAttention, SessionBudget, SourceKind, TaskKind, TaskState, TriggerSpec, TriggerState, WaitReason } from '@starmeta-ai/contracts/rd';
-import type { Connections, Employee, Plan, Project as StudioProject, TaskCard, TaskView, TemplateView } from '../studio/types';
+import type { Connections, Employee, Plan, Project as StudioProject, TaskCard, TaskView, TemplateView } from './base-types';
 import type { KnowledgeBinding } from '@starmeta-ai/contracts/rd';
 
 export type { Connections, TemplateView };
