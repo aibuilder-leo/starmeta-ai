@@ -503,12 +503,13 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
 
 /** The exact publish request and live fence used by both `reconcilePublish` and the R2 reconcile path. */
 /** Pure construction of the publish request; read-only inspection uses it without the writable guard. */
-export function buildPublishRequest(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow, guard?: () => void): PublishRequest {
+/** `readOnly`：只读核对（如合并状态同步）不需要上一版评审记录，也不能打开运行。 */
+export function buildPublishRequest(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow, guard?: () => void, readOnly = false): PublishRequest {
   const fresh = deps.store.mustTask(task.id);
   if (!fresh.workspace_path) throw new RdError(ErrorCodes.conflict, '没有工作区，不能推送');
   const project = shared.projectSnapshot(deps, fresh);
   let previousReview: PublishRequest['previousReview'];
-  if (plan.delivery === 'merge_request' && evidence.delivery_version > 1 && deps.store.database.get(
+  if (!readOnly && plan.delivery === 'merge_request' && evidence.delivery_version > 1 && deps.store.database.get(
     "SELECT 1 FROM run_events WHERE task_id=? AND run_id=? AND type='run.opened' AND json_extract(payload_json,'$.operationId') IS NOT NULL",
     fresh.id, deps.store.openRun(fresh.id).id,
   )) {

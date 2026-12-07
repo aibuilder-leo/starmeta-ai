@@ -259,7 +259,7 @@ it('binds WPS for a project and its members over HTTP with the built-in port, th
   const client = { tenant: async () => 'tenant-1', userActive: async (id: string) => id === 'wps-bob' };
   let port: WpsIntegrationPort | undefined;
   const pair = openPair({
-    catalog: (projectId, signal) => port!.catalog(projectId), verify: (probe, signal) => port!.verify(probe, signal),
+    catalog: (projectId) => port!.catalog(projectId), verify: (probe, signal) => port!.verify(probe, signal),
     readBinding: (db, target) => (port ??= new WpsIntegrationPort(db, client)).readBinding(db, target),
     writeBinding: (db, binding, version) => (port ??= new WpsIntegrationPort(db, client)).writeBinding(db, binding, version),
   });

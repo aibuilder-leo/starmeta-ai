@@ -61,6 +61,8 @@ it('lets only platform admins stop the platform and only owners or admins pause 
     expect((await pause(outsider, 'outsider-pause', employee.version)).statusCode).toBe(403);
     const paused = await pause(owner, 'owner-pause', employee.version);
     expect(paused.statusCode, paused.body).toBe(200);
+    const scoped = (await server.app.inject({ url: '/rd-api/api/employees/' + employee.id, headers: { cookie: owner.cookie } })).json();
+    expect(paused.json()).toEqual({ ...scoped, employee: { ...scoped.employee, version: paused.json().employee.version } });
     expect(server.cp.store.mustEmployee(employee.id).state).toBe('paused');
     const resumed = await post(admin, `/api/employees/${employee.id}/state`, { expectedVersion: server.cp.store.mustEmployee(employee.id).version, state: 'ready' }, 'admin-resume-employee');
     expect(resumed.statusCode, resumed.body).toBe(200);

@@ -172,16 +172,20 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   const scheduler = new Scheduler(cp, opts.questionTimeoutMs, [new WpsOutboxChannel(wpsClient), ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
   if (cp.background) scheduler.start();
   let started = false;
+  const bootedAt = Date.now();
   const readiness = (): Readiness => {
     const checks: Readiness['checks'] = {};
     try { store.database.get('SELECT 1 AS ok'); checks.database = { ok: true }; }
     catch (error) { checks.database = { ok: false, detail: errorSummary(error).name }; }
     checks.startup = { ok: started, ...(started ? {} : { detail: 'starting' }) };
     if (cp.background) {
+      // 首轮给 2 分钟启动宽限；之后要求最近一次成功不超过 5 分钟，且连续失败少于 4 次。
       const health = scheduler.health();
+      const now = Date.now();
       const last = health.lastSuccessAt ? Date.parse(health.lastSuccessAt) : null;
-      const fresh = health.lastTickAt === null || (last !== null && Date.now() - last < 5 * 60_000) || health.consecutiveFailures < 4;
-      checks.scheduler = { ok: health.running && fresh, detail: `failures=${health.consecutiveFailures}` };
+      const fresh = last === null ? now - bootedAt < 2 * 60_000 : now - last < 5 * 60_000;
+      checks.scheduler = { ok: health.running && fresh && health.consecutiveFailures < 4,
+        detail: `failures=${health.consecutiveFailures}${last === null ? ' first_tick_pending' : ''}` };
     }
     return { ok: Object.values(checks).every((check) => check.ok), checks };
   };

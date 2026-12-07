@@ -62,10 +62,11 @@ export class Scheduler {
       for (const maintain of [
         () => this.cp.reconcileSandboxes(now, true), () => this.cp.reclaimOrphanSandboxes(true),
         () => this.cp.recoverP1InterruptedWork(), () => this.cp.finalizeMemoryPurges(),
-        () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true), () => this.outbox.tick(now), () => this.cp.syncChangeRequests(now),
+        () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true), () => this.outbox.tick(now),
       ]) {
         try { await maintain(); } catch (error) { failures.push(error); }
       }
+      void this.cp.syncChangeRequests(now).catch((error: unknown) => log.warn('change_request_sync_failed', { error: errorSummary(error) }));
       if (failures.length) throw new SchedulerTickError(failures);
       return;
     }
@@ -73,7 +74,8 @@ export class Scheduler {
     try { await this.cp.reconcileExecutions(now); } catch (error) { failures.push(error); }
     // R2：发布结果不明的会话按退避只读核对远端。
     try { await this.cp.reconcilePublishes(now); } catch (error) { failures.push(error); }
-    try { await this.cp.syncChangeRequests(now); } catch (error) { failures.push(error); }
+    // 合并状态核对逐条读远端，放到后台执行，不拖慢定时派活等后续步骤。
+    void this.cp.syncChangeRequests(now).catch((error: unknown) => log.warn('change_request_sync_failed', { error: errorSummary(error) }));
     // v3 沙箱对账：对 `acquiring` / `releasing` / `release_unconfirmed` 调用提供方 reconcile，
     // 未确认的回收按退避持续重试；工作项已终态但沙箱未 `released` 的发起孤儿回收（技术方案 9.2）。
     try { await this.cp.reconcileSandboxes(now); } catch (error) { failures.push(error); }

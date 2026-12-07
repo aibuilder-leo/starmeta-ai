@@ -309,7 +309,15 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/employees/:id/state', async (req, reply) => {
     const body = parse(EmployeeStateBody, req.body);
     const { id } = req.params as { id: string };
-    const result = p1 ? await p1.employeeState(req, cp, id, body) : await cp.setEmployeeState(id, body, idem(req.headers['idempotency-key']));
+    if (p1) {
+      const changed = await p1.employeeState(req, cp, id, body);
+      // 企业模式只返回按调用者项目范围裁剪的员工资料。
+      if (changed.status >= 300) return reply.code(changed.status).send(changed.body);
+      const scoped = await cp.getEmployee(id, p1.projectScope(req)).catch(() => undefined);
+      const row = cp.store.mustEmployee(id);
+      return reply.code(changed.status).send(scoped ?? { employee: { id: row.id, name: row.name, state: row.state, version: row.version } });
+    }
+    const result = await cp.setEmployeeState(id, body, idem(req.headers['idempotency-key']));
     return reply.code(result.status).send(result.body);
   });
   app.get('/api/tasks', async (req) => {
