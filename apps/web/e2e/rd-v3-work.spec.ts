@@ -599,3 +599,23 @@ test('3-C 窄屏工作项页把面板收为底部按钮，点开为全屏层并�
   await expect(panel).toBeVisible();
   await expect(bar).toBeHidden();
 });
+
+test('本地模式的成果页也有只读审阅工作台，没有行内批注入口', async ({ page }) => {
+  await installRoutes(page);
+  const base = sessionView();
+  const commitSha = 'c'.repeat(40);
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({
+    task: { ...base.task, state: 'done', waitReason: null, deliveryVersion: 1 },
+    session: { ...base.session, gates: [] },
+    deliveries: [{ version: 1, kind: 'coding', status: 'accepted', baseSha, commitSha, submittedAt: '2026-12-01T00:00:00.000Z', reworkComment: null,
+      codingArtifacts: { baseSha, commitSha, status: 'available', filesTruncated: false,
+        files: [{ path: 'src/health.ts', additions: 1, deletions: 1, binary: false }], totals: { files: 1, additions: 1, deletions: 1, binaryFiles: 0 },
+        patch: { status: 'available', truncated: false, redacted: false, text: 'diff --git a/src/health.ts b/src/health.ts\n--- a/src/health.ts\n+++ b/src/health.ts\n@@ -1 +1 @@\n-old\n+new\n' } } }],
+  }) }));
+  await page.goto('/#/v3/w/tsk_1?delivery=1');
+  const workbench = page.getByTestId('review-workbench');
+  await expect(workbench.locator('.v3-review-row[data-kind="add"]')).toContainText('new');
+  await expect(workbench.getByRole('button', { name: /^批注 / })).toHaveCount(0);
+  await workbench.getByRole('checkbox', { name: '已看' }).check();
+  await expect(page.getByTestId('review-summary')).toContainText('已看 1');
+});

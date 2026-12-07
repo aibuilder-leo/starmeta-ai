@@ -115,9 +115,11 @@ function readReviewed(key: string): string[] {
  * 审阅工作台（T10）：文件列表与“已看”、默认展开的逐行差异、行内批注，键盘 j/k 切文件、n/p 跳改动、c 在当前行批注。
  * 行评接口与退回时附带行评的逻辑不变。
  */
-export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, selected, onSelection }: {
+export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, selected, onSelection, comments: commentsEnabled = true }: {
   taskId: string;
   version: number;
+  /** 本地模式没有行评接口：只读审阅（差异、已看、键盘），不显示批注入口。 */
+  comments?: boolean;
   evidence?: CodingArtifacts | undefined;
   refreshKey?: number;
   selected?: readonly string[] | undefined;
@@ -135,6 +137,7 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
   const root = useRef<HTMLDivElement>(null);
   const path = deliveryPath(taskId, version) + '/comments';
   useEffect(() => {
+    if (!commentsEnabled) return;
     const request = new AbortController();
     commentsRead.current = request;
     rd<{ comments: DeliveryLineComment[] }>(path, { signal: request.signal }).then((result) => {
@@ -146,7 +149,7 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
       request.abort();
       if (commentsRead.current === request) commentsRead.current = null;
     };
-  }, [path, refreshKey, commentRevision]);
+  }, [path, refreshKey, commentRevision, commentsEnabled]);
 
   const patch = evidence?.status === 'available' && evidence.patch.status === 'available' ? evidence.patch : undefined;
   const textFiles = new Set((evidence?.files ?? []).filter((file) => !file.binary).map((file) => file.path));
@@ -205,7 +208,7 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
       const row = target.closest<HTMLElement>('.v3-review-row');
       const file = row?.closest<HTMLElement>('.v3-review-file')?.dataset.path;
       const [side, line] = row?.dataset.line?.split(':') ?? [];
-      if (file && (side === 'old' || side === 'new') && line && !patch?.redacted) { event.preventDefault(); openComment(file, { side, line: Number(line) }); }
+      if (commentsEnabled && file && (side === 'old' || side === 'new') && line && !patch?.redacted) { event.preventDefault(); openComment(file, { side, line: Number(line) }); }
     }
   };
 
@@ -237,7 +240,7 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
       <p className="v3-review-bar" data-testid="review-summary">
         <span>{files.length} 个文件</span><span>已看 {files.filter((file) => reviewed.includes(file.path)).length}</span>
         <span><span className="v3-review-add">+{additions}</span> <span className="v3-review-del">−{deletions}</span></span>
-        <span className="v3-tiny">j/k 切换文件 · n/p 上下处改动 · c 批注当前行</span>
+        <span className="v3-tiny">{commentsEnabled ? 'j/k 切换文件 · n/p 上下处改动 · c 批注当前行' : 'j/k 切换文件 · n/p 上下处改动'}</span>
       </p>
       {(patch?.truncated || evidence.filesTruncated) && <p className="v3-tiny">差异已截断，只显示已记录的部分。</p>}
       {patch?.redacted && <p className="v3-tiny">文本差异已脱敏，不能逐行批注。</p>}
@@ -256,7 +259,7 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
             stats={file.binary ? undefined : { additions: file.additions ?? 0, deletions: file.deletions ?? 0 }}
             file={byPath.get(file.path) ?? { path: file.path, rows: [], additions: 0, deletions: 0 }}
             reviewed={reviewed.includes(file.path)} onReviewed={(value) => markReviewed(file.path, value)}
-            onComment={patch && !patch.redacted ? openComment : undefined} below={below} />)}
+            onComment={commentsEnabled && patch && !patch.redacted ? openComment : undefined} below={below} />)}
           {files.length === 0 && <p className="v3-tiny">该版本没有记录文件变更。</p>}
         </div>
       </div>

@@ -66,6 +66,8 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
           ]} />
           {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
           {delivery.version === session.task.deliveryVersion && session.evidence && <VerificationBlock evidence={session.evidence} />}
+          {!session.p1Features && delivery.codingArtifacts && <FrozenDeliveryReview taskId={session.task.id} version={delivery.version}
+            evidence={delivery.codingArtifacts} comments={false} />}
           {session.p1Features && !session.p1Features.deliveryComments && delivery.codingArtifacts &&
             <FrozenDeliveryEvidence evidence={delivery.codingArtifacts} />}
           {session.p1Features?.falsePass && <FalsePassPanel taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />}
