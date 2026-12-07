@@ -92,6 +92,8 @@ export function V3App() {
   }, [theme]);
 
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  // 实时推送连上时，概览只作 30 秒兜底读取；推送断开或只读预览时每 5 秒读取一次（2-H）。
+  const streamLive = useRef(false);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -107,7 +109,7 @@ export function V3App() {
         setOverview(null);
         setOverviewError('failed');
       }
-      timer = setTimeout(() => void read(), 5000);
+      timer = setTimeout(() => void read(), streamLive.current ? 30_000 : 5000);
     };
     void read();
     return () => { controller.abort(); clearTimeout(timer); };
@@ -123,8 +125,8 @@ export function V3App() {
   useEffect(() => {
     if (readOnly) return;
     const controller = new AbortController();
-    openOverviewStream(refresh, controller.signal);
-    return () => controller.abort();
+    openOverviewStream(refresh, controller.signal, (connected) => { streamLive.current = connected; });
+    return () => { controller.abort(); streamLive.current = false; };
   }, [readOnly, refresh]);
 
   const currency = useMemo(() => {
