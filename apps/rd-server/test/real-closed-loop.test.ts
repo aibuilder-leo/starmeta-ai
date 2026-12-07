@@ -72,12 +72,15 @@ it('checks the base branch the service will use for an existing data directory',
   try {
     expect(deliveryBranch({ STARMATE_DATA_DIR: dir, STARMATE_PROJECT_BASE_BRANCH: 'release' })).toEqual({ branch: 'release' });
     const db = openDatabase(join(dir, 'starmate.sqlite'));
-    const insert = (id: string, branch: string) => db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json)
-      VALUES (?,?,?,?,?,?,?)`, id, id, 'local://x', branch, '/x', '[]', '[]');
-    insert('p1', 'main');
-    expect(deliveryBranch({ STARMATE_DATA_DIR: dir, STARMATE_PROJECT_BASE_BRANCH: 'release' })).toEqual({ branch: 'main' });
-    insert('p2', 'develop');
-    expect(deliveryBranch({ STARMATE_DATA_DIR: dir })).toEqual({ ambiguous: true });
+    const insert = (id: string, branch: string, repo?: string) => db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json,settings_json)
+      VALUES (?,?,?,?,?,?,?,?)`, id, id, 'local://x', branch, '/x', '[]', '[]', JSON.stringify(repo ? { codeHostKind: 'github', remoteProjectRef: repo } : {}));
+    const env = { STARMATE_DATA_DIR: dir, GITHUB_REPO: 'Acme/Service', STARMATE_PROJECT_BASE_BRANCH: 'main' };
+    insert('demo', 'main');
+    expect(deliveryBranch(env)).toEqual({ branch: 'main' });
+    insert('svc', 'release', 'acme/service');
+    expect(deliveryBranch(env)).toEqual({ branch: 'release' });
+    insert('svc2', 'develop', 'acme/service');
+    expect(deliveryBranch(env)).toEqual({ ambiguous: true });
     db.raw.close();
   } finally { removeTestDir(dir); }
 });

@@ -74,7 +74,7 @@ export function createOidcClient(options: OidcConfig): OidcClient {
   return {
     async authorize({ state, nonce, codeChallenge }) {
       const client = await getConfiguration();
-      return buildAuthorizationUrl(client, { redirect_uri: redirect.href, response_type: 'code', response_mode: 'query', scope: 'openid profile',
+      return buildAuthorizationUrl(client, { redirect_uri: redirect.href, response_type: 'code', response_mode: 'query', scope: 'openid profile email',
         state, nonce, code_challenge: codeChallenge, code_challenge_method: 'S256' }).href;
     },
 

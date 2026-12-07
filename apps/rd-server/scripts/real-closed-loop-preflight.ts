@@ -21,7 +21,10 @@ export function deliveryBranch(env: NodeJS.ProcessEnv): { branch?: string; ambig
   if (!existsSync(file)) return fallback ? { branch: fallback } : {};
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    const branches = (db.prepare('SELECT DISTINCT base_branch AS branch FROM projects').all() as Array<{ branch: string }>).map((row) => row.branch);
+    // 只看登记到目标仓库的项目；没有匹配项目时按新建项目处理，用启动默认值。
+    const repo = env.GITHUB_REPO?.trim().toLowerCase() ?? '';
+    const branches = (db.prepare(`SELECT DISTINCT base_branch AS branch FROM projects
+      WHERE lower(json_extract(settings_json, '$.remoteProjectRef')) = ?`).all(repo) as Array<{ branch: string }>).map((row) => row.branch);
     if (branches.length > 1) return { ambiguous: true };
     return branches[0] ? { branch: branches[0] } : fallback ? { branch: fallback } : {};
   } finally { db.close(); }
