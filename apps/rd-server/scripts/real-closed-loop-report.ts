@@ -3,7 +3,7 @@
  *   node --import tsx apps/rd-server/scripts/real-closed-loop-report.ts --data <数据目录> [--out .local/real-runs/<日期>]
  * 令牌扫描使用当前环境里的 GITHUB_TOKEN、STARMATE_MODEL_API_KEY、STARMATE_K8S_TOKEN 等的值，只报告命中数。
  */
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -13,15 +13,16 @@ const SECRET_NAMES = ['GITHUB_TOKEN', 'STARMATE_MODEL_API_KEY', 'STARMATE_K8S_TO
 export interface LoopReport {
   generatedAt: string;
   workItems: Array<{ publicNumber: string; state: string; deliveryVersion: number; candidates: string[]; pullRequest: number | null; verificationPassed: boolean[]; decisions: string[] }>;
-  tokenScan: { secretsChecked: number; hits: number; filesScanned: number };
+  tokenScan: { secretsChecked: number; hits: number; filesScanned: number; complete: boolean };
 }
 
 function* files(dir: string): Generator<string> {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
-    const stat = statSync(path);
+    // 不跟随符号链接：只递归真实目录、只读普通文件，悬空链接不会中止报告。
+    const stat = lstatSync(path);
     if (stat.isDirectory()) { if (name !== '.git' && name !== 'node_modules') yield* files(path); }
-    else if (stat.size < 50 * 1024 * 1024) yield path;
+    else if (stat.isFile() && stat.size < 50 * 1024 * 1024) yield path;
   }
 }
 
@@ -40,13 +41,20 @@ export function buildLoopReport(dataDir: string, env: NodeJS.ProcessEnv, now = n
         verificationPassed: evidence.map((item) => item.passed === 1), decisions };
     });
     const secrets = SECRET_NAMES.map((name) => env[name]?.trim()).filter((value): value is string => Boolean(value && value.length >= 8));
+    // 与 Pod 沙箱相同的优先级：没有直接令牌时读取投影令牌文件；读不到时标记扫描不完整。
+    let complete = true;
+    const tokenFile = env.STARMATE_K8S_TOKEN?.trim() ? undefined : env.STARMATE_K8S_TOKEN_FILE?.trim();
+    if (tokenFile) {
+      try { const value = readFileSync(tokenFile, 'utf8').trim(); if (value.length >= 8) secrets.push(value); }
+      catch { complete = false; }
+    }
     let hits = 0, filesScanned = 0;
     if (secrets.length) for (const path of files(dataDir)) {
       filesScanned += 1;
       const content = readFileSync(path).toString('latin1');
       for (const secret of secrets) if (content.includes(secret)) hits += 1;
     }
-    return { generatedAt: now.toISOString(), workItems, tokenScan: { secretsChecked: secrets.length, hits, filesScanned } };
+    return { generatedAt: now.toISOString(), workItems, tokenScan: { secretsChecked: secrets.length, hits, filesScanned, complete } };
   } finally { db.close(); }
 }
 
@@ -60,5 +68,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   mkdirSync(out, { recursive: true, mode: 0o700 });
   writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
   process.stdout.write(JSON.stringify({ out: 'report.json', workItems: report.workItems.length, tokenHits: report.tokenScan.hits }) + '\n');
-  process.exitCode = report.tokenScan.hits ? 1 : 0;
+  process.exitCode = report.tokenScan.hits || !report.tokenScan.complete ? 1 : 0;
 }

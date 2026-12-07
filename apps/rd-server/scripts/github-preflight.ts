@@ -5,12 +5,15 @@ interface GithubPreflightOptions {
   repo: string;
   branch?: string;
   token: string;
+  /** 企业 GitHub 的 API 地址；缺省为公共 GitHub。 */
+  baseUrl?: string;
   fetchImpl?: typeof fetch;
 }
 
 interface Check { id: string; passed: boolean; status?: number; count?: number }
 
-export async function githubPreflight({ repo, branch, token, fetchImpl = fetch }: GithubPreflightOptions): Promise<Check[]> {
+export async function githubPreflight({ repo, branch, token, baseUrl, fetchImpl = fetch }: GithubPreflightOptions): Promise<Check[]> {
+  const api = (baseUrl?.trim() || 'https://api.github.com').replace(/\/$/, '');
   const parts = repo.split('/');
   if (!token || parts.length !== 2 || !parts.every((part) => /^[\w.-]+$/.test(part) && part !== '.' && part !== '..')) {
     return [{ id: 'configuration', passed: false }];
@@ -19,7 +22,7 @@ export async function githubPreflight({ repo, branch, token, fetchImpl = fetch }
   const checks: Check[] = [];
   const get = async (path: string) => {
     try {
-      const response = await fetchImpl('https://api.github.com' + prefix + path, {
+      const response = await fetchImpl(api + prefix + path, {
         method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10_000),
         headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
       });

@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -22,20 +22,25 @@ it('passes only when every check passes with read-only requests', async () => {
     const path = new URL(String(url)).pathname;
     const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
     if (path.endsWith('/models')) return json({ data: [] });
-    if (path === '/repos/acme/svc') return json({ default_branch: 'main', permissions: { pull: true } });
-    if (path === '/repos/acme/svc/branches/main') return json({ protected: true, commit: { sha } });
+    if (path === '/api/v3/repos/acme/svc') return json({ default_branch: 'main', permissions: { pull: true } });
+    if (path === '/api/v3/repos/acme/svc/branches/release') return json({ protected: true, commit: { sha } });
     return json([]);
   }) as never;
   const env = { STARMATE_REAL_LOOP_AUTHORIZED: '1', STARMATE_RUNTIME: 'dsh', STARMATE_MODEL_BASE_URL: 'https://model.example.test/v1', STARMATE_MODEL_NAME: 'm',
     STARMATE_PUBLISHER: 'github', GITHUB_REPO: 'acme/svc', GITHUB_TOKEN: 't'.repeat(20), GITHUB_HTTP_REMOTE: 'https://github.com/acme/svc.git',
     STARMATE_K8S_API_URL: 'https://k8s.example.test', STARMATE_K8S_SANDBOX_NAMESPACE: 'ns', STARMATE_K8S_SANDBOX_IMAGE: 'img@sha256:' + 'b'.repeat(64),
-    STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT: 'sa', STARMATE_K8S_TOKEN: 'k', STARMATE_K8S_SANDBOX_REQUIRED: '1',
+    STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT: 'sa', STARMATE_K8S_TOKEN: 'k', STARMATE_K8S_SANDBOX_REQUIRED: '1', STARMATE_K8S_SANDBOX_NODE_SELECTOR: 'pool=sandbox',
+    STARMATE_PROJECT_BASE_BRANCH: 'release', GITHUB_BASE_URL: 'https://ghe.example.test/api/v3',
     STARMATE_P1_PUBLIC_ORIGIN: 'https://rd.example.test', STARMATE_P1_OIDC_ISSUER: 'https://id.example.test', STARMATE_P1_OIDC_CLIENT_ID: 'c',
-    STARMATE_P1_OIDC_CLIENT_SECRET: 's', STARMATE_P1_CHALLENGE_KEY: 'k', STARMATE_P1_CSRF_KEY: 'k' };
+    STARMATE_P1_OIDC_CLIENT_SECRET: 's', STARMATE_P1_CHALLENGE_KEY: Buffer.alloc(32, 1).toString('base64url'), STARMATE_P1_CSRF_KEY: Buffer.alloc(32, 2).toString('base64url') };
   const result = await realLoopPreflight(env, fetchImpl);
   expect(result.checks.filter((check) => !check.passed)).toEqual([]);
   expect(result.code).toBe(0);
   expect(requests.every((request) => request.startsWith('GET '))).toBe(true);
+  expect(requests.some((request) => request.includes('ghe.example.test/api/v3/repos/acme/svc/branches/release'))).toBe(true);
+  const invalid = await realLoopPreflight({ ...env, STARMATE_P1_CSRF_KEY: 'short', STARMATE_K8S_SANDBOX_NODE_SELECTOR: '' }, fetchImpl);
+  expect(invalid.code).toBe(2);
+  expect(invalid.checks.filter((check) => !check.passed).map((check) => check.id).sort()).toEqual(['enterprise_login_valid', 'pod_sandbox_node_selector']);
 });
 
 it('summarizes a run and counts token leaks without printing them', () => {
@@ -49,10 +54,15 @@ it('summarizes a run and counts token leaks without printing them', () => {
       VALUES ('o','t1','create_mr','h','create_mr:starmate/W-1','done','{"iid":7}',?,?)`, at, at);
     db.run("INSERT INTO reviews (id,task_id,delivery_version,decision,scope_change,decided_by,decided_at) VALUES ('r1','t1',1,'reject','none','human',?)", at);
     db.raw.close();
-    writeFileSync(join(dir, 'leak.log'), 'oops ghp_leakedtoken1234567');
-    const report = buildLoopReport(dir, { GITHUB_TOKEN: 'ghp_leakedtoken1234567' });
+    writeFileSync(join(dir, 'leak.log'), 'oops ghp_leakedtoken1234567 and projected-k8s-token-value');
+    mkdirSync(join(dir, 'workspaces'));
+    symlinkSync(join(dir, 'missing-target'), join(dir, 'workspaces', 'dangling'));
+    writeFileSync(join(dir, 'k8s-token'), 'projected-k8s-token-value');
+    const report = buildLoopReport(dir, { GITHUB_TOKEN: 'ghp_leakedtoken1234567', STARMATE_K8S_TOKEN_FILE: join(dir, 'k8s-token') });
     expect(report.workItems).toEqual([{ publicNumber: 'W-1', state: 'done', deliveryVersion: 2, candidates: [], pullRequest: 7, verificationPassed: [], decisions: ['v1:reject'] }]);
-    expect(report.tokenScan).toMatchObject({ secretsChecked: 1, hits: 1 });
+    expect(report.tokenScan).toMatchObject({ secretsChecked: 2, complete: true });
+    expect(report.tokenScan.hits).toBeGreaterThanOrEqual(2);
+    expect(buildLoopReport(dir, { STARMATE_K8S_TOKEN_FILE: join(dir, 'absent') }).tokenScan.complete).toBe(false);
     expect(JSON.stringify(report)).not.toContain('ghp_leaked');
   } finally { removeTestDir(dir); }
 });

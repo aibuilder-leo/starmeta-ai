@@ -6,6 +6,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { githubPreflight } from './github-preflight';
+import { p1AuthConfigFromEnv } from '../src/p1/preview-auth-config';
 
 export interface PreflightCheck { id: string; passed: boolean; detail?: string }
 
@@ -33,8 +34,10 @@ export async function realLoopPreflight(env: NodeJS.ProcessEnv, fetchImpl: typeo
   const github = missing('github_configuration', ['GITHUB_REPO', 'GITHUB_TOKEN', 'GITHUB_HTTP_REMOTE']);
   checks.push({ id: 'github_publisher_selected', passed: env.STARMATE_PUBLISHER === 'github', ...(env.STARMATE_PUBLISHER === 'github' ? {} : { detail: 'STARMATE_PUBLISHER 应为 github' }) });
   if (github && authorized) {
+    // 检查实际交付目标：项目基线优先，其次是 GitHub 基线配置。
+    const branch = env.STARMATE_PROJECT_BASE_BRANCH?.trim() || env.GITHUB_BASE_BRANCH?.trim();
     for (const check of await githubPreflight({ repo: env.GITHUB_REPO!.trim(), token: env.GITHUB_TOKEN!.trim(),
-      ...(env.GITHUB_BASE_BRANCH?.trim() ? { branch: env.GITHUB_BASE_BRANCH.trim() } : {}), fetchImpl })) {
+      ...(branch ? { branch } : {}), ...(env.GITHUB_BASE_URL?.trim() ? { baseUrl: env.GITHUB_BASE_URL.trim() } : {}), fetchImpl })) {
       checks.push({ id: 'github_' + check.id, passed: check.passed });
     }
   }
@@ -43,12 +46,19 @@ export async function realLoopPreflight(env: NodeJS.ProcessEnv, fetchImpl: typeo
     checks.push({ id: 'pod_sandbox_credentials', passed: Boolean(env.STARMATE_K8S_TOKEN?.trim() || env.STARMATE_K8S_TOKEN_FILE?.trim()) });
     checks.push({ id: 'pod_sandbox_image_pinned', passed: /@sha256:[a-f0-9]{64}$/.test(env.STARMATE_K8S_SANDBOX_IMAGE!.trim()) });
     checks.push({ id: 'pod_sandbox_required', passed: env.STARMATE_K8S_SANDBOX_REQUIRED === '1' });
+    // 与 Pod 沙箱装配相同的格式要求：缺少或格式不对时服务会拒绝启动。
+    checks.push({ id: 'pod_sandbox_node_selector', passed: /^([a-zA-Z0-9][a-zA-Z0-9./_-]{0,252})=([a-zA-Z0-9][a-zA-Z0-9._-]{0,61}[a-zA-Z0-9]|[a-zA-Z0-9])$/.test(env.STARMATE_K8S_SANDBOX_NODE_SELECTOR?.trim() ?? ''),
+      ...(env.STARMATE_K8S_SANDBOX_NODE_SELECTOR?.trim() ? {} : { detail: '缺少 STARMATE_K8S_SANDBOX_NODE_SELECTOR（key=value）' }) });
   }
 
-  missing('enterprise_login', ['STARMATE_P1_PUBLIC_ORIGIN', 'STARMATE_P1_OIDC_ISSUER', 'STARMATE_P1_OIDC_CLIENT_ID', 'STARMATE_P1_OIDC_CLIENT_SECRET', 'STARMATE_P1_CHALLENGE_KEY', 'STARMATE_P1_CSRF_KEY']);
+  if (missing('enterprise_login', ['STARMATE_P1_PUBLIC_ORIGIN', 'STARMATE_P1_OIDC_ISSUER', 'STARMATE_P1_OIDC_CLIENT_ID', 'STARMATE_P1_OIDC_CLIENT_SECRET', 'STARMATE_P1_CHALLENGE_KEY', 'STARMATE_P1_CSRF_KEY'])) {
+    // 使用服务启动时同一份校验（密钥长度与编码、HTTPS 等），不输出具体值。
+    try { p1AuthConfigFromEnv(env, 'writable'); checks.push({ id: 'enterprise_login_valid', passed: true }); }
+    catch { checks.push({ id: 'enterprise_login_valid', passed: false, detail: '企业登录配置无效，服务会拒绝启动' }); }
+  }
   checks.push({ id: 'runtime_is_dsh', passed: env.STARMATE_RUNTIME === 'dsh' });
 
-  const configMissing = checks.some((check) => !check.passed && (check.id.endsWith('_configuration') || check.id === 'operator_authorization' || check.id === 'enterprise_login'));
+  const configMissing = checks.some((check) => !check.passed && (check.id.endsWith('_configuration') || check.id === 'operator_authorization' || check.id === 'enterprise_login' || check.id === 'enterprise_login_valid' || check.id === 'pod_sandbox_node_selector'));
   return { code: configMissing ? 2 : checks.every((check) => check.passed) ? 0 : 1, checks };
 }
 
