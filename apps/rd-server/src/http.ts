@@ -436,7 +436,14 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/sessions/:id/answers', answerQuestions);
   app.post('/api/sessions/:id/messages', async (req, reply) => send(reply, cp.message((req.params as { id: string }).id, parse(MessageBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/stop', async (req, reply) => send(reply, cp.stop((req.params as { id: string }).id, parse(StopBody, req.body), idem(req.headers['idempotency-key']))));
-  app.post('/api/sessions/:id/resume', async (req, reply) => send(reply, cp.resume((req.params as { id: string }).id, parse(ResumeBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/resume', async (req, reply) => {
+    const ref = (req.params as { id: string }).id;
+    if (!p1) return send(reply, cp.resume(ref, parse(ResumeBody, req.body), idem(req.headers['idempotency-key'])));
+    const id = p1.resumeTarget(req, ref);
+    const key = idem(req.headers['idempotency-key']);
+    await cp.resume(id, parse(ResumeBody, req.body), key ? 'p1.resume.' + p1.userKey(req) + '.' + key : undefined);
+    return p1.sessionView(req, id, cp.getSession(id));
+  });
   app.post('/api/sessions/:id/runner', async (req, reply) => send(reply, cp.setSessionRunner((req.params as { id: string }).id, parse(SetSessionRunnerBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/recover', async (req, reply) => send(reply, cp.recoverSession((req.params as { id: string }).id, parse(RecoverSessionBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/retry', retryTask);
@@ -454,7 +461,14 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/tasks/:id/start', async (req, reply) => send(reply, cp.start((req.params as { id: string }).id, parse(StartBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/tasks/:id/messages', async (req, reply) => send(reply, cp.message((req.params as { id: string }).id, parse(MessageBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/tasks/:id/stop', async (req, reply) => send(reply, cp.stop((req.params as { id: string }).id, parse(StopBody, req.body), idem(req.headers['idempotency-key']))));
-  app.post('/api/tasks/:id/resume', async (req, reply) => send(reply, cp.resume((req.params as { id: string }).id, parse(ResumeBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/tasks/:id/resume', async (req, reply) => {
+    const ref = (req.params as { id: string }).id;
+    if (!p1) return send(reply, cp.resume(ref, parse(ResumeBody, req.body), idem(req.headers['idempotency-key'])));
+    const id = p1.resumeTarget(req, ref);
+    const key = idem(req.headers['idempotency-key']);
+    await cp.resume(id, parse(ResumeBody, req.body), key ? 'p1.resume.' + p1.userKey(req) + '.' + key : undefined);
+    return p1.sessionView(req, id, cp.getSession(id));
+  });
   app.post('/api/tasks/:id/retry', retryTask);
   app.post('/api/tasks/:id/deliveries/:deliveryVersion/decision', async (req, reply) => {
     const params = req.params as { id: string; deliveryVersion: string };
