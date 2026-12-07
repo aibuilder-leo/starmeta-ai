@@ -1,3 +1,4 @@
+import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
 import { CreateTriggerBody } from '@starmeta-ai/contracts/rd';
 import { expect, it, vi } from 'vitest';
 import type { P1IntegrationBindingRecord, P1IntegrationTarget, ProjectIntegrationPort } from '../src/p1/ports';
@@ -248,6 +249,32 @@ it('reminds handlers with a verified WPS identity once per wait and sends only p
     const wps = server.wpsClient as FakeWpsClient;
     expect(wps.userCards.map((item) => item.wpsUserId)).toEqual(['wps-bob']);
     expect(server.cp.store.database.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action='p1.attention_remind'")).toEqual({ n: 1 });
+  } finally {
+    await server.release();
+    removeTestDir(dir);
+  }
+});
+
+it('binds WPS for a project and its members over HTTP with the built-in port, then reminds through it', async () => {
+  const client = { tenant: async () => 'tenant-1', userActive: async (id: string) => id === 'wps-bob' };
+  let port: WpsIntegrationPort | undefined;
+  const pair = openPair({
+    catalog: (projectId, signal) => port!.catalog(projectId), verify: (probe, signal) => port!.verify(probe, signal),
+    readBinding: (db, target) => (port ??= new WpsIntegrationPort(db, client)).readBinding(db, target),
+    writeBinding: (db, binding, version) => (port ??= new WpsIntegrationPort(db, client)).writeBinding(db, binding, version),
+  });
+  const { dir, server } = pair;
+  try {
+    port = new WpsIntegrationPort(server.cp.store.database, client);
+    const { alice, bob, path, projectId } = await openGate(pair, 'wps-port');
+    const base = `/projects/${projectId}/integrations/wps`;
+    const project = await alice.write('PUT', base, { connectionRef: 'wps-official', expectedVersion: 0 }, 'wps-bind');
+    expect(project.statusCode, project.body).toBe(200);
+    expect((await alice.write('PUT', `${base}/members/${bob.userId}`, { wpsUserId: 'wps-nobody', expectedVersion: 0 }, 'wps-bad')).statusCode).not.toBe(200);
+    const member = await alice.write('PUT', `${base}/members/${bob.userId}`, { wpsUserId: 'wps-bob', expectedVersion: 0 }, 'wps-member');
+    expect(member.statusCode, member.body).toBe(200);
+    expect((await alice.read(path)).json().p1Features.canRemind).toBe(true);
+    expect((await alice.write('POST', path + '/attention/remind', {}, 'remind')).json()).toMatchObject({ recipients: 1 });
   } finally {
     await server.release();
     removeTestDir(dir);

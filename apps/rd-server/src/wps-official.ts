@@ -101,6 +101,18 @@ export class OfficialWpsClient implements WpsClient {
     return { messageId };
   }
 
+  /** 应用所属企业（核验成功才返回）。 */
+  async tenant(): Promise<string> { await this.credentials(); return this.opts.companyId; }
+
+  /** 成员在企业内存在且在职。 */
+  async userActive(userId: string): Promise<boolean> {
+    if (!boundedId(userId, 128)) return false;
+    const token = await this.credentials();
+    const path = `/v7/users/${encodeURIComponent(userId)}`;
+    const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) })).data);
+    return data?.id === userId && data.status === 'active';
+  }
+
   sendCard(chatId: string, card: WpsCard) { return this.send('chat', chatId, card); }
 
   async sendUserCard(tenantId: string, wpsUserId: string, card: WpsCard) {

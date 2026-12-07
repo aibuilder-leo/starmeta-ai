@@ -22,9 +22,11 @@ import { migrateP1TaskActions, P1TaskActions } from './task-actions';
 import { P1WorkbenchObservations } from './workbench-observations';
 import { P1Operations } from './operations';
 import { P1Attention } from './attention';
+import { WpsIntegrationPort } from './wps-integration-port';
+import type { OfficialWpsClient } from '../wps-official';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
-  Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean }): NonNullable<OpenOptions['p1']> {
+  Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean; wps?: OfficialWpsClient }): NonNullable<OpenOptions['p1']> {
   const backup = (db: Db, label: string) => {
     const backups = join(dataDir, 'backups');
     mkdirSync(backups, { recursive: true, mode: 0o700 });
@@ -61,6 +63,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         taskActions: new P1TaskActions(db, access, cp),
         operations: new P1Operations(db, access, options.platformAdmins ?? []),
         attention: () => new P1Attention(db, access),
+        ...(options.wps ? { integrations: { db, access, port: new WpsIntegrationPort(db, options.wps) } } : {}),
         gates: createWritableGateDecisions(db, access, cp),
         employeeRoles: {
           async list() {
