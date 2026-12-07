@@ -14,7 +14,7 @@ export const CHANGE_REQUEST_SYNC_LIMIT = 50;
  */
 export async function syncChangeRequests(deps: ControlPlaneDeps, now: Date, limit = CHANGE_REQUEST_SYNC_LIMIT): Promise<number> {
   const db = deps.store.database;
-  ensureChangeRequestTable(db);
+  if (!ensureChangeRequestTable(db)) return 0;
   const staleBefore = new Date(now.getTime() - CHANGE_REQUEST_SYNC_INTERVAL_MS).toISOString();
   const candidates = db.all<{ id: string }>(`SELECT t.id FROM tasks t
     LEFT JOIN change_request_states c ON c.task_id = t.id

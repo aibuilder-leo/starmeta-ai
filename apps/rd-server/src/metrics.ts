@@ -76,8 +76,7 @@ export function computeMetrics(store: Store, {
       ) THEN 1 END) AS unassisted
     FROM cohort c
   `, since, through, ...params)!;
-  ensureChangeRequestTable(store.database);
-  const merge = store.database.get<{ merged: number; awaiting: number }>(`
+  const merge = !ensureChangeRequestTable(store.database) ? { merged: 0, awaiting: 0 } : store.database.get<{ merged: number; awaiting: number }>(`
     WITH accepted AS (
       SELECT DISTINCT t.id FROM reviews r JOIN tasks t ON t.id = r.task_id
       WHERE r.decided_at BETWEEN ? AND ? AND r.decision = 'accept' AND ${where}
