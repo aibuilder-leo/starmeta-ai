@@ -7,6 +7,7 @@ import { copy, publisherLabel, runtimeText } from '../copy';
 import type { Overview } from '../types';
 import { ActionButton, Button, DefinitionList, Dialog, Section, Switch, Tabs } from '../ui';
 import { AuditPanel } from './AuditPanel';
+import { NotificationSettings } from './NotificationSettings';
 
 type SettingsTab = 'account' | 'runtime' | 'budget' | 'stop' | 'audit';
 const tabs: Array<{ id: SettingsTab; label: string }> = [
@@ -52,7 +53,10 @@ export function SettingsPage({ overview, onChanged, notify }: {
       <header className="v3-page-head"><h1>设置</h1>{overview?.runtime?.simulated && <span className="v3-muted">{copy.simulated}</span>}</header>
       <Tabs tabs={tabs} value={tab} onChange={setTab} />
       <div className="v3-stack" role="tabpanel" aria-label={tabs.find(option => option.id === tab)?.label}>
-        {tab === 'account' && <Section title="账号"><DefinitionList items={[{ label: '当前账号', value: account }]} /></Section>}
+        {tab === 'account' && <>
+          <Section title="账号"><DefinitionList items={[{ label: '当前账号', value: account }]} /></Section>
+          {!overview?.preview && <NotificationSettings />}
+        </>}
         {tab === 'runtime' && <>
           <Section title="模型连接">
             <DefinitionList items={[

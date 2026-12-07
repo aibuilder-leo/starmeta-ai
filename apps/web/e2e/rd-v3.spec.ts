@@ -1090,3 +1090,23 @@ test.describe('工作项操作失败的行内反馈', () => {
     await expect(sendError).toHaveCount(0);
   });
 });
+
+test('T20 浏览器通知默认关闭，授权后只为新出现的待处理事项弹一次', async ({ page, context }) => {
+  await context.grantPermissions(['notifications']);
+  await page.addInitScript(() => {
+    const shown: string[] = [];
+    (window as unknown as { __shown: string[] }).__shown = shown;
+    class FakeNotification { static permission = 'granted'; static requestPermission = async () => 'granted'; onclick: (() => void) | null = null;
+      constructor(title: string) { shown.push(title); } close() { /* synthetic */ } }
+    (window as unknown as { Notification: unknown }).Notification = FakeNotification;
+  });
+  await installRoutes(page);
+  await page.goto('/#/v3/settings');
+  const toggle = page.getByRole('switch', { name: '浏览器通知' });
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await toggle.click();
+  await expect(page.getByRole('switch', { name: '有成果等我审阅' })).toHaveAttribute('aria-checked', 'true');
+  await page.goto('/#/v3/desk');
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as unknown as { __shown: string[] }).__shown)).toEqual([]);
+});
