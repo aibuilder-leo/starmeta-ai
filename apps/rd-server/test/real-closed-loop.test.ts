@@ -94,6 +94,11 @@ it('checks the base branch the service will use for an existing data directory',
     db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json)
       VALUES ('boot','boot','local://x','release',?,'[]','[]')`, mounted);
     expect(deliveryBranch({ ...env, GITHUB_HTTP_REMOTE: 'https://github.com/acme/service' })).toEqual({ branch: 'release' });
+    // 企业模式只认显式登记：同一克隆登记成正式项目后，挂载的演示项目不再参与判断。
+    insert('formal', 'stable', 'acme/service');
+    expect(deliveryBranch({ ...env, GITHUB_HTTP_REMOTE: 'https://github.com/acme/service', STARMATE_P1_MODE: 'writable' })).toEqual({ branch: 'stable' });
+    db.run("DELETE FROM projects WHERE id='formal'");
+    expect(deliveryBranch({ ...env, GITHUB_HTTP_REMOTE: 'https://github.com/acme/service', STARMATE_P1_MODE: 'writable' })).toEqual({ branch: 'main' });
     db.raw.close();
   } finally { removeTestDir(dir); }
 });

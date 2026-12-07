@@ -37,8 +37,10 @@ export function deliveryBranch(env: NodeJS.ProcessEnv): { branch?: string; ambig
     const remote = normalizeRemote(env.GITHUB_HTTP_REMOTE);
     const rows = db.prepare(`SELECT base_branch AS branch, repo_path AS repoPath, json_extract(settings_json, '$.codeHostKind') AS host,
       lower(json_extract(settings_json, '$.remoteProjectRef')) AS ref FROM projects`).all() as Array<{ branch: string; repoPath: string; host: string | null; ref: string | null }>;
-    const matches = rows.filter((row) => row.ref ? row.host === 'github' && row.ref === repo
-      : Boolean(remote) && normalizeRemote(originOf(row.repoPath)) === remote);
+    // 显式登记优先；企业可写模式只认显式登记（与发布端规则一致），按 origin 匹配只用于非企业模式的挂载项目。
+    const registered = rows.filter((row) => row.host === 'github' && row.ref === repo);
+    const matches = registered.length || env.STARMATE_P1_MODE === 'writable' ? registered
+      : rows.filter((row) => !row.ref && Boolean(remote) && normalizeRemote(originOf(row.repoPath)) === remote);
     const branches = [...new Set(matches.map((row) => row.branch))];
     if (branches.length > 1) return { ambiguous: true };
     return branches[0] ? { branch: branches[0] } : fallback ? { branch: fallback } : {};
