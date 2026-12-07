@@ -248,5 +248,6 @@ test('T10 review workbench opens diffs by default, keeps reviewed files and supp
   await expect(workbench.getByRole('textbox', { name: /^行内批注/ })).toHaveCount(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('navigation', { name: '工作项面板入口' }).getByRole('button', { name: '成果' }).click();
   await expect(workbench.getByRole('combobox', { name: '切换文件' })).toBeVisible();
 });
