@@ -129,7 +129,6 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
     await expect.poll(() => oldReads).toBeGreaterThan(0);
     await expect(results.getByText('二进制文件', { exact: true })).toBeVisible();
     await expect(results.getByText('差异已截断，只显示已记录的部分。')).toBeVisible();
-    await results.getByText('展开文本差异', { exact: true }).click();
     await expect(results.getByRole('button', { name: '批注 src/removed.ts 旧行 1', exact: true })).toBeVisible();
     await expect(results.getByRole('button', { name: '批注 src/service.ts 新行 5', exact: true })).toBeVisible();
     await expect(results.getByRole('button', { name: '批注 src/service.ts 新行 23', exact: true })).toBeVisible();
@@ -141,7 +140,7 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
     expect(writes).toHaveLength(0);
     await results.getByRole('button', { name: '保存批注' }).press('Enter');
     await expect(savedRow).toBeVisible();
-    await expect(results.getByText(kept.text, { exact: true })).toBeVisible();
+    await expect(results.getByRole('list', { name: '行评' }).getByText(kept.text, { exact: true })).toBeVisible();
   } finally { allowOldReads(); }
   await savedRow.getByRole('checkbox', { name: '纳入本次返工' }).check();
   await expect(results.getByRole('listitem').filter({ hasText: kept.text }).getByRole('checkbox')).not.toBeChecked();
@@ -209,7 +208,46 @@ test('A4 labels a missing compare object and leaves redacted text without an inl
   await page.goto('/#/v3/w/tsk_1?delivery=1');
   const results = page.getByTestId('result');
   await expect(results.getByRole('status').filter({ hasText: '相关 Git 对象已不可用。' })).toBeVisible();
-  await results.getByText('展开文本差异', { exact: true }).click();
-  await expect(results.getByText('+return current;', { exact: true })).toBeVisible();
+  await expect(results.locator('.v3-review-row[data-kind="add"]').getByText('return current;', { exact: true })).toBeVisible();
   await expect(results.getByRole('button', { name: /^批注 / })).toHaveCount(0);
+});
+
+test('T10 review workbench opens diffs by default, keeps reviewed files and supports j/k/n/p/c keys', async ({ page }) => {
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', (route) => route.fulfill({ status: 204 }));
+  await page.route('**/rd-api/api/sessions/*/stream', (route) => route.fulfill({ status: 204 }));
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => {
+    const base = sessionView();
+    return route.fulfill({ json: sessionView({
+      task: { ...base.task, state: 'done', waitReason: null, deliveryVersion: 1 },
+      session: { ...base.session, gates: [], sandboxes: [] },
+      p1Features: { deliveryComments: true, falsePass: false, observations: false },
+      deliveries: [{ version: 1, kind: 'coding', status: 'accepted', baseSha, commitSha, submittedAt: now, reworkComment: null, codingArtifacts: frozen }],
+    }) });
+  });
+  await page.route(commentPath, (route) => route.fulfill({ json: { comments: [] } }));
+  await page.goto('/#/v3/w/tsk_1?delivery=1');
+  const workbench = page.getByTestId('review-workbench');
+  await expect(page.getByTestId('review-summary')).toContainText('3 个文件');
+  await expect(workbench.locator('.v3-review-row[data-kind="add"]').getByText('return current;', { exact: true })).toBeVisible();
+  const service = workbench.getByRole('region', { name: file });
+  await service.getByRole('checkbox', { name: '已看' }).check();
+  await expect(page.getByTestId('review-summary')).toContainText('已看 1');
+  await page.reload();
+  await expect(workbench.getByRole('region', { name: file }).getByRole('checkbox', { name: '已看' })).toBeChecked();
+
+  await workbench.getByRole('button', { name: 'assets/icon.png' }).first().click();
+  await page.keyboard.press('j');
+  await expect(workbench.getByRole('region', { name: 'src/removed.ts' })).toHaveClass(/v3-review-file-active/);
+  await page.keyboard.press('n');
+  await expect(page.locator(':focus')).toHaveAttribute('data-kind', 'del');
+  await page.keyboard.press('n');
+  await page.keyboard.press('c');
+  await expect(workbench.getByRole('textbox', { name: /^行内批注 · src\/service\.ts/ })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(workbench.getByRole('textbox', { name: /^行内批注/ })).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('navigation', { name: '工作项面板入口' }).getByRole('button', { name: '成果' }).click();
+  await expect(workbench.getByRole('combobox', { name: '切换文件' })).toBeVisible();
 });

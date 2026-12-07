@@ -43,6 +43,7 @@ test('A7 at 390px keyboard disclosure shows the authorized screenshot and keeps 
   });
 
   await page.goto('/#/v3/w/tsk_1');
+  await page.getByRole('navigation', { name: '工作项面板入口' }).getByRole('button', { name: '沙箱实况' }).press('Enter');
   await page.getByRole('button', { name: '浏览器', exact: true }).press('Enter');
   const browser = page.getByTestId('browser');
   const current = browser.getByRole('article', { name: '监控面板' });

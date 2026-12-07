@@ -22,7 +22,7 @@ import {
   type SetSessionRunnerBody, type ChildSessionRequest, AnalysisReport,
 } from '@starmeta-ai/contracts/rd';
 import type { PublishResult } from '../publisher';
-import type { AttemptContext, PlanDraft, Question, ReviewRuntime } from '../runtime';
+import type { AttemptContext, PlanDraft, Question, ReviewRuntime, ToolActivity } from '../runtime';
 import {
   bindReviewRepository, codeHostProjectRef, reviewSessionRequest, type ReviewProjectSnapshot,
 } from '../review-target';
@@ -60,6 +60,7 @@ import * as deliveries from './deliveries';
 import * as shared from './shared';
 import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
+import { errorSummary, log } from '../log';
 
 const SCOPE_RE = /顺便|另外再|再加一个|另外做/;
 
@@ -741,7 +742,7 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     if (session && !session.p1Start?.deferContextFreeze) deps.store.knowledge.freeze(task.id, { projectId: project.id, employeeId: employee.id,
       templateId: employee.template_id, rootId: session.rootTaskId });
     const knowledgeSnapshot = deps.store.knowledgeSnapshots.insert(task.id, project.id, prepared.knowledge);
-    deps.store.audit('knowledge.retrieved', `冻结本次会话知识快照（${knowledgeSnapshot.snapshot.status}，${knowledgeSnapshot.snapshot.hits.length} 段）`,
+    deps.store.audit('knowledge.retrieved', `冻结本次会话知识快照（${knowledgeStatusText[knowledgeSnapshot.snapshot.status] ?? '状态未知'}，${knowledgeSnapshot.snapshot.hits.length} 段）`,
       { taskId: task.id });
     if (body.sourceTaskId) deps.store.addInput(task.id, 'source_report', JSON.stringify({ taskId: body.sourceTaskId, deliveryVersion: body.sourceDeliveryVersion }));
     deps.store.createWorkflow(task.id, SINGLE_NODE_TYPES);
@@ -1321,6 +1322,7 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     if (!keepForRework) void sandboxes.scheduleSandboxRelease(deps, taskId).catch(() => undefined);
     const next = transitionTask(task.state, task.wait_reason, 'runtime_fail', task.autonomy_policy);
     const code = budgetExhausted ? 'budget_exhausted' : controller.signal.aborted ? 'execution_timeout' : error instanceof shared.IntegrationConflict ? 'integration_conflict' : error instanceof RdError || error instanceof ReviewReportError || error instanceof RuntimeFailure ? error.code : 'execution_failed';
+    log.warn('attempt_failed', { taskId, code, error: errorSummary(error) });
     // Y1-10: a task binding to older platform rules cannot be retried in place, because the
     // retried attempt would run under different platform rules than the frozen plan.
     const needsNewSession = code === 'runtime_task_configuration_changed';
@@ -1498,6 +1500,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     modelBudgetBlocked: () => deps.budgetAborts.get(task.id) === 'model_cost',
     gatePolicy: currentGatePolicy(deps.store),
     onLoadReceipt: (receipt) => { authority.assertEpoch(deps, task.id, task.lease_epoch); deps.store.saveRuntimeReceipt(task.id, attempt.id, receipt); },
+    onToolActivity: (activity) => recordToolActivity(deps, task.id, run.id, activity),
     ...(rememberEnabled ? { remember: (text: string, scope: 'project' | 'employee', callId: string) => memory.remember(deps, task, run.id, text, scope, callId) } : {}),
     snapshot: runtimeSnapshot(deps, deps.store.mustTask(task.id)),
     fence: (epoch) => authority.assertEpoch(deps, task.id, epoch),
@@ -1704,6 +1707,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
     modelBudgetBlocked: () => deps.budgetAborts.get(fresh.id) === 'model_cost',
     gatePolicy: currentGatePolicy(deps.store),
     onLoadReceipt: (receipt) => { authority.assertEpoch(deps, fresh.id, fresh.lease_epoch); deps.store.saveRuntimeReceipt(fresh.id, attempt.id, receipt); },
+    onToolActivity: (activity) => recordToolActivity(deps, fresh.id, run.id, activity),
     ...(rememberEnabled ? { remember: (text: string, scope: 'project' | 'employee', callId: string) => memory.remember(deps, fresh, run.id, text, scope, callId) } : {}),
     snapshot: runtimeSnapshot(deps, fresh, plan),
     fence: (epoch) => authority.assertEpoch(deps, fresh.id, epoch),
@@ -2122,4 +2126,16 @@ function resumableHandle(deps: ControlPlaneDeps, task: TaskRow, nodeId: string) 
   if (attempt.node_id !== nodeId || attempt.status !== 'running') return undefined;
   if (['submitting', 'accepted', 'running', 'succeeded'].includes(handle.state)) return handle;
   throw new RdError(ErrorCodes.conflict, '原执行尚未确认停止');
+}
+
+const knowledgeStatusText: Record<string, string> = { ready: '已检索', empty: '无命中', not_configured: '未配置知识库', disabled: '已关闭', unavailable: '知识库不可用' };
+
+const toolActivityText = { read: '查看', search: '搜索', write: '写入', command: '运行命令' } as const;
+
+/** 工具活动写入时间线（T17）：只记类别、路径、命令 ID 与退出码。 */
+function recordToolActivity(deps: ControlPlaneDeps, taskId: string, runId: string, activity: ToolActivity): void {
+  const target = activity.path ?? activity.commandId ?? '';
+  const exit = activity.exitCode === undefined || activity.exitCode === null ? '' : `（退出码 ${activity.exitCode}）`;
+  deps.store.event({ taskId, runId, type: 'agent.action', payload: {
+    summary: `${toolActivityText[activity.tool]}${target ? ' ' + target : ''}${exit}${activity.failed ? '，失败' : ''}`, ...activity } });
 }

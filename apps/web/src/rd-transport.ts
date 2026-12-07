@@ -8,7 +8,8 @@ export interface RdIdentity {
   userId: string;
   displayName: string;
   csrfToken: string;
-  features?: { growth: boolean; projectMembers: boolean; projectIntegrations: boolean; employeeRoles: boolean };
+  platformAdmin?: boolean;
+  features?: { growth: boolean; projectMembers: boolean; projectIntegrations: boolean; employeeRoles: boolean; killSwitch?: boolean; employeeState?: boolean };
 }
 
 let identity: RdIdentity | undefined;
@@ -47,9 +48,10 @@ async function readIdentity(): Promise<RdIdentity | undefined> {
   if (typeof value.userId !== 'string' || typeof value.displayName !== 'string' || typeof value.csrfToken !== 'string') {
     throw new Error('无法读取登录状态，请稍后重试');
   }
-  identity = { userId: value.userId, displayName: value.displayName, csrfToken: value.csrfToken,
+  identity = { userId: value.userId, displayName: value.displayName, csrfToken: value.csrfToken, platformAdmin: value.platformAdmin === true,
     features: { growth: value.features?.growth === true, projectMembers: value.features?.projectMembers === true,
-      projectIntegrations: value.features?.projectIntegrations === true, employeeRoles: value.features?.employeeRoles === true } };
+      projectIntegrations: value.features?.projectIntegrations === true, employeeRoles: value.features?.employeeRoles === true,
+      killSwitch: value.features?.killSwitch === true, employeeState: value.features?.employeeState === true } };
   return identity;
 }
 

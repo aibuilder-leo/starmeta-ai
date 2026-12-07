@@ -43,6 +43,21 @@ export function MetricsSummary({ metrics }: { metrics: MetricsRead }) {
   </p>;
 }
 
+/** 工作台底部的一行指标；样本不足时只写一句说明，不放大“样本不足”。 */
+export function MetricsLine({ refreshKey }: { refreshKey: number }) {
+  const { result, retry } = useMetrics(undefined, refreshKey);
+  if (result === null) return null;
+  if (typeof result === 'string') return <p className="v3-metrics-line v3-muted" data-testid="desk-metrics" role="status">近 7 天指标暂不可用。 <Button kind="ghost" onClick={retry}>重试</Button></p>;
+  const { windowDays, sampleSize, firstPassRate, noInterventionRate } = result;
+  const parts = [`近 ${windowDays} 天被采纳的成果 ${result.acceptedCount} 件`];
+  if (result.mergedCount !== undefined) parts.push(`已合并 ${result.mergedCount} · 待合并 ${result.acceptedAwaitingMerge ?? 0}`);
+  if (firstPassRate !== null) parts.push(`首次通过率 ${ratio.format(firstPassRate)}（${sampleSize.reviewed} 件已评审）`);
+  if (noInterventionRate !== null) parts.push(`无人干预完成率 ${ratio.format(noInterventionRate)}`);
+  if (result.falsePass) parts.push(`假通过 ${result.falsePass.deliveryVersionCount}`);
+  if (firstPassRate === null && noInterventionRate === null) parts.push('评审样本不足，暂不计算通过率');
+  return <p className="v3-metrics-line" data-testid="desk-metrics">{parts.map((part, index) => <span key={index}>{part}</span>)}</p>;
+}
+
 export function MetricsPanel({ employeeId, refreshKey, preview = false }: { employeeId?: string; refreshKey: number; preview?: boolean }) {
   const metrics = useMetrics(employeeId, refreshKey);
   return <MetricsDetails employeeId={employeeId} metrics={metrics} preview={preview} />;

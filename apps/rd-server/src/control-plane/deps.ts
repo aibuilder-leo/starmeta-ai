@@ -40,6 +40,8 @@ interface ControlPlaneState {
   lastLoginPatrolAt?: Date;
   /** 完成每日备份的 UTC 日期。 */
   lastBackupDay?: string;
+  /** 上次核对 PR/MR 合并状态的时间（T19），用于限频。 */
+  lastChangeRequestSyncAt?: number;
 }
 
 interface LifecycleActions {

@@ -8,7 +8,7 @@ import { ReviewReport, ProjectCommand, GateRuleId, ChildSessionRequest, Analysis
   RuntimeSearchTextInput, classifyCommand, intersectCapabilities, type WorkKind } from '@starmeta-ai/contracts/rd';
 import type { CompiledEmployeeConfiguration } from './agent-config';
 import type { DshModelConfig } from './dsh-coding';
-import type { AttemptContext, RuntimeResult, RuntimeFailureCode } from './runtime';
+import type { AttemptContext, RuntimeResult, RuntimeFailureCode, ToolActivity } from './runtime';
 import { GatePendingError } from './runtime';
 import { acceptanceMappingProblem } from './acceptance-mapping';
 import { executeProjectCommand } from './commands';
@@ -197,7 +197,37 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
   let rememberCalls = 0;
   let modelFailure: RuntimeFailureCode | undefined;
   const guard = () => { if (!live) throw new Error('runtime.identity_revoked'); signal.throwIfAborted(); ctx.fence(ctx.epoch); };
+  let activityCount = 0;
+  const activityOf = (name: string, args: Record<string, unknown>, result: unknown, failed: boolean): ToolActivity | undefined => {
+    const path = typeof args.path === 'string' ? args.path.slice(0, 300) : undefined;
+    const exitCode = result && typeof result === 'object' && 'exitCode' in result ? (result as { exitCode: number | null }).exitCode : undefined;
+    const base = { ...(path ? { path } : {}), ...(failed ? { failed } : {}) };
+    switch (name) {
+      case 'starmate_read_file': return { tool: 'read', ...base };
+      case 'starmate_list_dir': case 'starmate_search_text': return { tool: 'search', ...base };
+      case 'starmate_write_file': case 'starmate_edit_file': return { tool: 'write', ...base };
+      case 'starmate_run_command': return { tool: 'command', ...(typeof args.commandId === 'string' ? { commandId: args.commandId.slice(0, 120) } : {}), ...(exitCode !== undefined ? { exitCode } : {}), ...(failed ? { failed } : {}) };
+      case 'starmate_exec': return { tool: 'command', ...(exitCode !== undefined ? { exitCode } : {}), ...(failed ? { failed } : {}) };
+      default: return undefined;
+    }
+  };
+  const report = (name: string, args: Record<string, unknown>, result: unknown, failed: boolean) => {
+    const activity = ctx.onToolActivity && activityCount < 400 ? activityOf(name, args, result, failed) : undefined;
+    if (!activity) return;
+    activityCount += 1;
+    try { ctx.onToolActivity!(activity); } catch { /* Activity is best-effort and never changes the tool result. */ }
+  };
   async function call(name: string, args: Record<string, unknown>) {
+    try {
+      const result = await callTool(name, args);
+      report(name, args, result, false);
+      return result;
+    } catch (error) {
+      if (!(error instanceof GatePendingError)) report(name, args, undefined, true);
+      throw error;
+    }
+  }
+  async function callTool(name: string, args: Record<string, unknown>) {
     guard();
     if (!names.has(name)) throw new Error('工具不在当前权限交集');
     if (finish) throw new Error('回合已提交，不再接受工具副作用');

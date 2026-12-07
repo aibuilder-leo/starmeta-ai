@@ -96,7 +96,7 @@ const project = { id: 'prj_demo', name: '演示项目', displayHttpUrl: 'https:/
   version: 1, commands: [{ id: 'test-1', kind: 'test', command: 'node test/check.mjs', cwd: '.', required: true, timeoutMs: 30000, resultFormat: 'starmate' }],
   protectedPaths: ['.git/**'], cloudAllowed: true, cloudFirstApproved: true, conventionsRef: 'README.md' };
 
-const sessionCard = (id: string, publicNumber: string, title: string, state: string, waitReason: string | null, extra: Record<string, unknown> = {}) => ({
+export const sessionCard = (id: string, publicNumber: string, title: string, state: string, waitReason: string | null, extra: Record<string, unknown> = {}) => ({
   id, publicNumber, title, state, waitReason, kind: state === 'review' ? 'review' : 'coding', workKind: 'code',
   employeeId: 'emp_1', employeeName: '阿程', projectId: 'prj_demo', projectName: '演示项目', version: 3,
   deliveryVersion: 0, updatedAt: '2026-11-12T01:00:00.000Z', goal: title, branch: `starmate/${publicNumber}`,

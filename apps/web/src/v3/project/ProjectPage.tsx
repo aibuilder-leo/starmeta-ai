@@ -2,12 +2,13 @@ import { browserRequestId } from '../../browser-request-id';
 import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS, type ProjectCommand } from '@starmeta-ai/contracts/rd/browser';
 import { useEffect, useState } from 'react';
 import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
+import { ReadinessChecklist } from '../desk/ReadinessChecklist';
 import { api } from '../api';
 import type { ProjectTab } from '../router';
 import { ProjectIntegrationsPanel } from '../settings/ProjectIntegrationsPanel';
 import { ProjectMembersPanel } from '../settings/ProjectMembersPanel';
 import { LoginSessionButton } from '../LoginSessionDialog';
-import { changeRequestTerm, copy, systemKindLabel, v3Link } from '../copy';
+import { changeRequestTerm, copy, systemKindLabel, v3Link, withTerm } from '../copy';
 import type { DeployTargetView, Overview, ProjectSystemView } from '../types';
 import { ActionButton, Button, Chip, Dialog, ListShell, Section, Tabs } from '../ui';
 
@@ -161,9 +162,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
       <Tabs tabs={tabs} value={visibleTab} onChange={(next) => { location.hash = v3Link(`/p/${encodeURIComponent(id)}/${next}`); }} testIdPrefix="project-tab" />
       <div className="v3-stack">
         {visibleTab === 'overview' && <>
-          <Section title="项目就绪度">
-            <p>云端检出{project.cloudAllowed ? '已确认' : '待确认'} · 验证命令{project.commands?.some((command) => command.kind === 'test' && command.required) ? '已配置' : '待配置'}</p>
-          </Section>
+          <ReadinessChecklist project={project} employees={overview?.employees ?? []} title="项目就绪度" testId="project-readiness" />
           <Section title="进行中的工作项">
             <ListShell state={!activeItems ? 'failed' : activeItems.length ? 'ready' : 'empty'} error="无法读取工作项" onRetry={refresh} empty="本项目没有进行中的工作项。">
               <ul className="v3-rows">{activeItems?.map((item) => <li key={item.id} className="v3-row">
@@ -246,7 +245,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
       </div>
       <Dialog open={cloudDialog} title="确认代码检出到云端沙箱" onClose={() => setCloudDialog(false)} testId="cloud-confirm">
         <p>确认后，这个项目的代码会检出到云端沙箱，员工在沙箱里读写代码、运行命令；员工读到的代码会发给已配置的模型服务。</p>
-        <p className="v3-tiny">沙箱里没有模型凭证和各系统的连接凭证；推送和创建 {changeRequestTerm(project.codeHostKind)} 由平台在验证通过后完成。确认会写入审计，之后可以撤销。</p>
+        <p className="v3-tiny">{withTerm(`沙箱里没有模型凭证和各系统的连接凭证；推送和创建 ${changeRequestTerm(project.codeHostKind)} 由平台在验证通过后完成。确认会写入审计，之后可以撤销。`)}</p>
         <div className="v3-dialog-actions"><Button onClick={() => setCloudDialog(false)}>取消</Button><ActionButton kind="primary" action={() => setCloud(true)} fallback="保存失败" testId="cloud-confirm-submit">确认</ActionButton></div>
       </Dialog>
       <SystemDialog open={editingSystem !== null} initial={editingSystem === 'new' ? null : editingSystem} projectId={id} onClose={() => setEditingSystem(null)} onSaved={() => { setEditingSystem(null); refresh(); }} notify={notify} />

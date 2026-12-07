@@ -2,6 +2,59 @@ import { expect, test } from '@playwright/test';
 import { dutyView, installRoutes, proposalView, releaseView, sessionView, teamView } from './fixtures/v3';
 
 test.describe('P0-B v3 界面修复', () => {
+  test('2.1 闸门写明命中的规则、不重复说明；审计显示中文动作与状态；值守空态写明用途', async ({ page }) => {
+    await installRoutes(page);
+    await page.route('**/rd-api/api/audit*', (route) => route.fulfill({ json: { items: [
+      { id: 2, at: '2026-12-01T08:00:00.000Z', action: 'employee.create', summary: '创建员工 阿程 → ready' },
+      { id: 1, at: '2026-12-01T07:00:00.000Z', action: 'knowledge.retrieved', summary: '冻结本次会话知识快照（not_configured，0 段）' },
+    ], nextBefore: null } }));
+    await page.route('**/rd-api/api/triggers', (route) => route.fulfill({ json: { triggers: [] } }));
+    await page.goto('/#/v3/w/tsk_1');
+    const dock = page.getByTestId('dock');
+    await expect(dock).toContainText('命中闸门规则「变更依赖」');
+    await expect(dock).not.toContainText('matched rule');
+    await expect(dock.getByText(/未批准前不会执行/)).toHaveCount(1);
+    await page.goto('/#/v3/settings');
+    await page.getByRole('tab', { name: '审计' }).click();
+    const rows = page.getByRole('list', { name: '审计记录' });
+    await expect(rows).toContainText('创建员工 阿程（在线）');
+    await expect(rows).toContainText('冻结本次会话知识快照（未配置知识库，0 段）');
+    await expect(rows).toContainText('创建员工');
+    await expect(rows).not.toContainText('not_configured');
+    await expect(page.getByRole('combobox', { name: '动作' })).toHaveValue('');
+  });
+
+  test('T15 工作台在项目未就绪时显示就绪清单，就绪后恢复派活框，指标只占底部一行', async ({ page }) => {
+    await installRoutes(page, { projectOverrides: { cloudAllowed: false, commands: [] } });
+    await page.goto('/#/v3/desk');
+    const checklist = page.getByTestId('readiness-checklist');
+    await expect(checklist).toBeVisible();
+    await expect(page.getByTestId('ask-box')).toHaveCount(0);
+    await expect(checklist.getByTestId('readiness-project')).toContainText('已完成');
+    await expect(checklist.getByTestId('readiness-checkout').getByRole('link', { name: '去确认' })).toHaveAttribute('href', '#/v3/p/prj_demo/run');
+    await expect(checklist.getByTestId('readiness-tests').getByRole('link', { name: '去配置' })).toHaveAttribute('href', '#/v3/p/prj_demo/run');
+    await expect(checklist.getByTestId('readiness-employee')).toContainText('已完成');
+    await expect(checklist.getByTestId('readiness-approver')).toHaveCount(0);
+    await page.goto('/#/v3/p/prj_demo');
+    await expect(page.getByTestId('project-readiness').getByTestId('readiness-checkout')).toContainText('去确认');
+  });
+
+  test('T15 没有项目时清单直接打开接入项目；全部就绪时不出现清单', async ({ page }) => {
+    await installRoutes(page, { projects: false });
+    await page.goto('/#/v3/desk');
+    await page.getByTestId('readiness-project').getByRole('button', { name: '接入项目' }).click();
+    await expect(page.getByTestId('new-project-dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await installRoutes(page);
+    await page.reload();
+    await expect(page.getByTestId('ask-box')).toBeVisible();
+    await expect(page.getByTestId('readiness-checklist')).toHaveCount(0);
+    const metrics = page.getByTestId('desk-metrics');
+    await expect(metrics).toHaveText(/近 7 天被采纳的成果 3 件.*首次通过率 60%（5 件已评审）/);
+    await expect(metrics).not.toContainText('样本不足');
+  });
+
   test('U2 员工履历使用独立 API 并续页', async ({ page }) => {
     await installRoutes(page);
     const cursor = JSON.stringify({ updatedAt: '2026-12-01T00:00:00.000Z', id: 'old' });
@@ -387,9 +440,9 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(metrics).toContainText('60%');
     await expect(metrics).toContainText('费用未知');
     // 能力范围的名称与说明分开、可分别定位。
-    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提交 合并请求');
+    await expect(page.locator('.v3-capability-name').first()).toHaveText('写代码并提交合并请求');
     await expect(page.getByText('职责只说明分工，不授予权限', { exact: false })).toBeVisible();
-    await expect(page.getByRole('switch', { name: '写代码并提交 合并请求' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('switch', { name: '写代码并提交合并请求' })).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('employee-tab-connections').click();
     await expect(page.getByRole('region', { name: '工作项' })).toHaveCount(0);
     await expect(page.getByText('不能做的事')).toBeVisible();
@@ -557,7 +610,7 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(page.getByRole('alert')).toHaveText('日期超出可查询范围。');
     await expect(page.getByRole('button', { name: '筛选' })).toBeDisabled();
     await expect(list).toContainText('初始记录');
-    await page.getByLabel('动作', { exact: true }).fill('gate.decide');
+    await page.getByLabel('动作', { exact: true }).selectOption('gate.decide');
     await page.getByLabel('开始日期').fill('2026-12-01');
     await page.getByLabel('结束日期').fill('2026-11-30');
     await expect(page.getByRole('alert')).toHaveText('结束日期应在开始日期当天或之后。');
@@ -1036,4 +1089,24 @@ test.describe('工作项操作失败的行内反馈', () => {
     await sendError.getByRole('button', { name: '关闭' }).click();
     await expect(sendError).toHaveCount(0);
   });
+});
+
+test('T20 浏览器通知默认关闭，授权后只为新出现的待处理事项弹一次', async ({ page, context }) => {
+  await context.grantPermissions(['notifications']);
+  await page.addInitScript(() => {
+    const shown: string[] = [];
+    (window as unknown as { __shown: string[] }).__shown = shown;
+    class FakeNotification { static permission = 'granted'; static requestPermission = async () => 'granted'; onclick: (() => void) | null = null;
+      constructor(title: string) { shown.push(title); } close() { /* synthetic */ } }
+    (window as unknown as { Notification: unknown }).Notification = FakeNotification;
+  });
+  await installRoutes(page);
+  await page.goto('/#/v3/settings');
+  const toggle = page.getByRole('switch', { name: '浏览器通知' });
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await toggle.click();
+  await expect(page.getByRole('switch', { name: '有成果等我审阅' })).toHaveAttribute('aria-checked', 'true');
+  await page.goto('/#/v3/desk');
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as unknown as { __shown: string[] }).__shown)).toEqual([]);
 });

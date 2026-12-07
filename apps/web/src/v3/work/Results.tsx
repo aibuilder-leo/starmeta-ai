@@ -1,5 +1,5 @@
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
-import { changeRequestTerm, copy, v3Link, type CodeHostKind } from '../copy';
+import { changeRequestTerm, copy, v3Link, withTerm, type CodeHostKind } from '../copy';
 import type { DeliveryView, V3Session } from '../types';
 import { Chip, DefinitionList, Section, Time } from '../ui';
 import { CompareFrozenDeliveries, FrozenDeliveryEvidence, FrozenDeliveryReview, PublishedDeliveryStatus } from './DeliveryReview';
@@ -42,6 +42,9 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
           <DefinitionList items={[
             { label: term, value: <span className="v3-mono">{codeHostKind === 'github' ? '#' : codeHostKind === 'gitlab' ? '!' : ''}{session.mr.iid}{session.mr.simulated ? '（模拟）' : ''}</span> },
             { label: '候选提交', value: <span className="v3-mono">{session.mr.sha.slice(0, 12)}</span> },
+            ...(session.mr.changeRequest ? [{ label: '合并状态', value: <span data-testid="change-request-state">
+              <Chip tone={session.mr.changeRequest.state === 'merged' ? 'ok' : session.mr.changeRequest.state === 'closed' ? 'err' : 'muted'}>
+                {changeRequestStateLabel[session.mr.changeRequest.state]}</Chip> <span className="v3-tiny">核对于 <Time value={session.mr.changeRequest.checkedAt} /></span></span> }] : []),
             { label: '平台验证', value: session.evidence?.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
             { label: '未验证项', value: (session.evidence?.checks ?? []).filter((check) => check.result === 'unverified').map((check) => check.text).join('；') || '无' },
           ]} />
@@ -62,6 +65,9 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
             { label: '提交时间', value: <Time value={delivery.submittedAt} /> },
           ]} />
           {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
+          {delivery.version === session.task.deliveryVersion && session.evidence && <VerificationBlock evidence={session.evidence} />}
+          {!session.p1Features && delivery.codingArtifacts && <FrozenDeliveryReview taskId={session.task.id} version={delivery.version}
+            evidence={delivery.codingArtifacts} comments={false} />}
           {session.p1Features && !session.p1Features.deliveryComments && delivery.codingArtifacts &&
             <FrozenDeliveryEvidence evidence={delivery.codingArtifacts} />}
           {session.p1Features?.falsePass && <FalsePassPanel taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />}
@@ -79,6 +85,24 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
     </div>
   );
 }
+
+/** 审阅时的验证与范围：逐条命令的退出码与耗时、未验证项、范围检查（T10）。 */
+function VerificationBlock({ evidence }: { evidence: NonNullable<V3Session['evidence']> }) {
+  const unverified = evidence.checks.filter((check) => check.result === 'unverified');
+  return <div className="v3-review-verify" data-testid="review-verification">
+    <p className="v3-review-verify-head"><strong>验证</strong>{evidence.passed ? <Chip tone="ok">平台验证通过</Chip> : <Chip tone="err">平台验证未通过</Chip>}
+      {evidence.rangeCheck && <span className="v3-tiny">范围：{evidence.rangeCheck === 'pass' ? '全部改动在计划公示的路径内' : '有计划外改动'}</span>}</p>
+    {(evidence.tests ?? []).length > 0 && <ul className="v3-rows">{evidence.tests!.map((test) => <li key={test.commandId} className="v3-row">
+      <span aria-hidden="true">{test.exitCode === 0 ? '✓' : '✗'}</span>
+      <code className="v3-grow v3-ellipsis">{test.cmd ?? test.commandId}</code>
+      <span className="v3-tiny">退出码 {test.exitCode ?? '—'}</span>
+      {typeof test.durationMs === 'number' && <span className="v3-tiny">{(test.durationMs / 1000).toFixed(1)} 秒</span>}
+    </li>)}</ul>}
+    {unverified.map((check, index) => <p key={index} className="v3-tiny">! 未验证：{check.text}</p>)}
+  </div>;
+}
+
+const changeRequestStateLabel = { open: '已通过待合并', merged: '已合并', closed: '已关闭未合并', unknown: '状态待核对' } as const;
 
 const reworkLabels: Record<string, string> = {
   queued: '待派发返工', accepted: '已接收返工', running: '正在返工', unknown: '返工结果待核对',
@@ -131,7 +155,7 @@ function ReviewResult({ report, preview = false, codeHostKind }: { report: Revie
         <Chip tone={blocking ? 'err' : 'muted'}>阻塞 {blocking}</Chip>
         <Chip tone="run">建议 {suggestions}</Chip>
         <span className="v3-grow" />
-        {!preview && <span className="v3-tiny">已以员工账号发到 {changeRequestTerm(codeHostKind)}</span>}
+        {!preview && <span className="v3-tiny">{withTerm(`已以员工账号发到 ${changeRequestTerm(codeHostKind)}`)}</span>}
       </div>
       {report.findings.length === 0 && <p className="v3-tiny">本次没有可行动的意见。</p>}
       {report.findings.map((finding) => (

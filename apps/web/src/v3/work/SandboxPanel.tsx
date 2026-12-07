@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { parsePatch } from './diff';
+import { DiffView } from './DiffView';
 import { api, openSandboxStream } from '../api';
 import { copy } from '../copy';
 import type { SandboxDiffView, SandboxOutputPage, V3Session } from '../types';
 import { Button, Dot, Segmented, Time } from '../ui';
 import { ObservationEvidencePanel } from './ObservationEvidencePanel';
 
-export function SandboxPanel({ session }: { session: V3Session }) {
+export interface SandboxFocus { view: 'terminal' | 'files'; path?: string; nonce: number }
+
+export function SandboxPanel({ session, focus }: { session: V3Session; focus?: SandboxFocus | undefined }) {
   const sandboxes = session.session.sandboxes;
   const [sandboxId, setSandboxId] = useState(sandboxes[0]?.id ?? '');
   const [view, setView] = useState<'terminal' | 'files' | 'browser'>('terminal');
@@ -21,6 +25,11 @@ export function SandboxPanel({ session }: { session: V3Session }) {
   const analysis = session.task.workKind === 'analysis';
 
   useEffect(() => { setSandboxId(sandboxes[0]?.id ?? ''); }, [sandboxes]);
+  useEffect(() => { if (focus) setView(focus.view); }, [focus]);
+  useEffect(() => {
+    if (!focus?.path || view !== 'files' || !diff) return;
+    document.getElementById(diffAnchor(focus.path))?.scrollIntoView({ block: 'start' });
+  }, [focus, view, diff]);
   useEffect(() => { setOutput([]); setStats(null); setUnseen(false); setStick(true); }, [sandboxId]);
 
   // 首次加载 + SSE 续读：只追加 seq 更大的分片，不从头重复拉取（复核 F8）。
@@ -99,11 +108,7 @@ export function SandboxPanel({ session }: { session: V3Session }) {
             setStick(nextStick);
             if (nextStick) setUnseen(false);
           }}>
-            {output.map((chunk) => (
-              <div key={`${chunk.sandboxId}-${chunk.seq}`} className={`v3-term-line v3-term-${chunk.stream}`}>
-                {chunk.stream === 'cmd' ? <><span className="v3-term-prompt">$</span> {chunk.text.replace(/^\$ /, '')}</> : chunk.text}
-              </div>
-            ))}
+            <TerminalBlocks output={output} />
             {output.length === 0 && <div className="v3-term-line v3-muted">还没有输出。</div>}
             {stats?.truncated && <div className="v3-term-line v3-term-note">中间已省略较早输出；完整输出保留在留存记录里。</div>}
             {sandbox.state === 'ready' && <span className="v3-cursor" aria-hidden="true" />}
@@ -114,12 +119,12 @@ export function SandboxPanel({ session }: { session: V3Session }) {
       {view === 'files' && (
         <div className="v3-diff" data-testid="diff">
           {(diff?.files ?? []).length === 0 && <div className="v3-empty">相对基线还没有文件改动。</div>}
-          {(diff?.files ?? []).map((file) => (
-            <div key={file.path} className="v3-diff-file">
-              <div className="v3-diff-head"><span className="v3-mono">{file.path}</span><span className="v3-tiny">+{file.additions} −{file.deletions}{file.binary ? '（二进制）' : ''}</span></div>
-              <pre className="v3-diff-body">{filePatch(diff?.patch ?? '', file.path)}</pre>
-            </div>
-          ))}
+          {(() => {
+            const parsed = new Map(parsePatch(diff?.patch ?? '').map((file) => [file.path, file]));
+            return (diff?.files ?? []).map((file) => <DiffView key={file.path} id={diffAnchor(file.path)} active={focus?.path === file.path}
+              file={parsed.get(file.path) ?? { path: file.path, rows: [], additions: file.additions, deletions: file.deletions }}
+              binary={file.binary} stats={file} />);
+          })()}
           {diff?.truncated && <p className="v3-tiny">改动较大，已截断。</p>}
         </div>
       )}
@@ -144,10 +149,37 @@ export function SandboxPanel({ session }: { session: V3Session }) {
   );
 }
 
-/** 从 unified diff 里取出单个文件的片段（复核 F9：不再对整份补丁做行首过滤）。 */
-function filePatch(patch: string, path: string): string {
-  const blocks = patch.split(/^diff --git /m).slice(1);
-  const block = blocks.find((item) => item.includes(` a/${path} `) || item.includes(` b/${path}`));
-  if (!block) return '';
-  return block.split('\n').filter((line, index) => index === 0 || !line.startsWith('index ') && !line.startsWith('---') && !line.startsWith('+++')).slice(0, 200).join('\n');
+export const diffAnchor = (path: string) => 'v3-diff-' + encodeURIComponent(path);
+
+type Chunk = SandboxOutputPage['chunks'][number];
+const failedOutput = /STARMATE_RESULT passed=\d+ failed=[1-9]|exit(?:ed with)? code[: ]+[1-9]|退出码 [1-9]/i;
+
+/** 终端按命令分块（T17）：块头显示命令与输出行数；默认只展开最后一块；疑似失败的块头标红；可复制本块。 */
+function TerminalBlocks({ output }: { output: Chunk[] }) {
+  const blocks: Array<{ key: string; command: string | null; lines: Chunk[] }> = [];
+  for (const chunk of output) {
+    if (chunk.stream === 'cmd' || !blocks.length) blocks.push({ key: `${chunk.sandboxId}-${chunk.seq}`, command: chunk.stream === 'cmd' ? chunk.text.replace(/^\$ /, '') : null, lines: [] });
+    if (chunk.stream !== 'cmd') blocks[blocks.length - 1]!.lines.push(chunk);
+  }
+  return <>{blocks.map((block, index) => <TerminalBlock key={block.key} block={block} last={index === blocks.length - 1} />)}</>;
+}
+
+function TerminalBlock({ block, last }: { block: { command: string | null; lines: Chunk[] }; last: boolean }) {
+  const [open, setOpen] = useState(last);
+  useEffect(() => { if (last) setOpen(true); }, [last]);
+  const failed = block.lines.some((line) => failedOutput.test(line.text));
+  const copyBlock = () => { void navigator.clipboard?.writeText([block.command ? '$ ' + block.command : '', ...block.lines.map((line) => line.text)].filter(Boolean).join('\n')); };
+  return <div className={`v3-term-block${failed ? ' v3-term-block-failed' : ''}`} data-testid="terminal-block">
+    {block.command !== null && <div className="v3-term-block-head">
+      <button type="button" className="v3-term-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+        <span className="v3-term-line v3-term-cmd"><span className="v3-term-prompt">$</span> {block.command}</span>
+      </button>
+      <span className="v3-term-meta">{failed ? '失败 · ' : ''}{block.lines.length} 行</span>
+      <button type="button" className="v3-term-copy" onClick={copyBlock}>复制本块</button>
+    </div>}
+    {(open || block.command === null) && block.lines.map((chunk) => (
+      <div key={`${chunk.sandboxId}-${chunk.seq}`} className={`v3-term-line v3-term-${chunk.stream}`}>{chunk.text}</div>
+    ))}
+  </div>;
 }

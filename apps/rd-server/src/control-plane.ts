@@ -40,6 +40,7 @@ import * as sessions from './control-plane/sessions';
 import * as authority from './control-plane/authority';
 import * as team from './control-plane/team';
 import * as maintenance from './control-plane/maintenance';
+import * as changeRequests from './control-plane/change-requests';
 import * as sandboxes from './control-plane/sandboxes';
 import * as employees from './control-plane/employees';
 import * as overview from './control-plane/overview';
@@ -465,6 +466,14 @@ export class ControlPlane {
    * 每日备份（技术方案 9.1）：`VACUUM INTO` 一致快照 + 摘要清单 + 完整性校验，
    * 只保留最近 7 份。同一 UTC 日期只做一次；失败只记审计（不含路径与错误原文）。
    */
+  /** T19：每 10 分钟只读核对一次已通过交付的 PR/MR 合并状态。 */
+  async syncChangeRequests(now = new Date(), force = false): Promise<number> {
+    const last = this.deps.state.lastChangeRequestSyncAt;
+    if (!force && last !== undefined && now.getTime() - last < changeRequests.CHANGE_REQUEST_SYNC_INTERVAL_MS) return 0;
+    this.deps.state.lastChangeRequestSyncAt = now.getTime();
+    return changeRequests.syncChangeRequests(this.deps, now);
+  }
+
   async runDailyBackup(now = new Date()): Promise<BackupManifest | null> {
     return maintenance.runDailyBackupIfDue(this.deps, now);
   }

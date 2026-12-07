@@ -1,3 +1,4 @@
+import { changeRequestStateOf } from '../change-request-store';
 import { readFileSync } from 'node:fs';
 import { readEmployeeTemplate, templateRoot, TEMPLATE_ROOTS } from '../agent-config';
 import { sandboxAvailable, sandboxPlatform } from '../runtime-sandbox';
@@ -629,14 +630,19 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
     questions,
     answers: deps.store.answers(task.id),
     timeline: deps.store.eventsAfter(task.id, 0).map((event) => {
-      const payload = JSON.parse(event.payload_json) as { summary?: string; evidenceId?: string };
+      const payload = JSON.parse(event.payload_json) as { summary?: string; evidenceId?: string; tool?: unknown; path?: unknown; exitCode?: unknown; failed?: unknown; ruleIds?: unknown };
       const deliveryVersion = event.type === 'verify.finished' && typeof payload.evidenceId === 'string'
         ? evidenceById.get(payload.evidenceId)?.delivery_version : undefined;
+      const activity = event.type === 'agent.action' && typeof payload.tool === 'string' ? { tool: payload.tool,
+        ...(typeof payload.path === 'string' ? { path: payload.path } : {}),
+        ...(typeof payload.exitCode === 'number' ? { exitCode: payload.exitCode } : {}),
+        ...(payload.failed === true ? { failed: true } : {}) } : undefined;
       return { eventId: event.id, type: event.type, summary: payload.summary ?? event.type, at: event.at,
-        ...(deliveryVersion === undefined ? {} : { deliveryVersion }) };
+        ...(deliveryVersion === undefined ? {} : { deliveryVersion }), ...(activity ? { activity } : {}),
+        ...(event.type === 'gate.opened' && Array.isArray(payload.ruleIds) ? { ruleIds: payload.ruleIds.filter((id): id is string => typeof id === 'string') } : {}) };
     }),
     evidence: evidence ? evidenceJson(deps, evidence) : null,
-    mr: mr ? { iid: mr.iid, url: mr.url, simulated: mr.simulated, sha: mr.sha } : null,
+    mr: mr ? { iid: mr.iid, url: mr.url, simulated: mr.simulated, sha: mr.sha, ...(changeRequestStateOf(deps.store.database, task.id) ? { changeRequest: changeRequestStateOf(deps.store.database, task.id) } : {}) } : null,
     pending: pendingRow ? { type: pendingRow.type, title: (JSON.parse(pendingRow.payload_json) as { title?: string }).title ?? pendingRow.title } : null,
   };
 }

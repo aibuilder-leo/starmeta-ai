@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { AnalysisReport, QuestionAnswer, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
 import { copy, gateRuleLabel, v3Link, type CodeHostKind } from '../copy';
 import { ProposalDock } from '../proposal/ProposalsPage';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import type { V3Session } from '../types';
-import { ActionButton, Button, Chip, DefinitionList, InlineError, useAction } from '../ui';
+import { ActionButton, Button, Chip, DefinitionList, InlineError, useAction, useNow, waitText } from '../ui';
+import { HandlerNotice } from './HandlerNotice';
 
 function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: {
   accept: () => Promise<void>;
@@ -116,15 +117,16 @@ function BlockingQuestions({ session, refresh, notify }: {
       {canAnswer ? <>
         <Button kind="primary" type="submit" disabled={busy || !complete}>提交回答</Button>
         <InlineError message={error} onRetry={!busy && complete ? submit : undefined} onDismiss={clear} />
-      </> : <p className="v3-tiny">等待任务负责人或项目负责人回答。</p>}
+      </> : session.handling ? <HandlerNotice taskId={session.task.id} handling={session.handling} canRemind={Boolean(session.p1Features?.canRemind)} notify={notify} />
+        : <p className="v3-tiny">等待任务负责人或项目负责人回答。</p>}
       <p className="v3-note">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
     </form>
   );
 }
 
-export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, refresh, notify }: {
+export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, refresh, notify, onViewChanges }: {
   session: V3Session; codeHostKind: CodeHostKind; gate?: V3Session['session']['gates'][number]; reviewDelivery?: V3Session['deliveries'][number];
-  commentIds?: string[] | undefined; refresh: () => void; notify: (message: string) => void;
+  commentIds?: string[] | undefined; refresh: () => void; notify: (message: string) => void; onViewChanges?: (() => void) | undefined;
 }) {
   const task = session.task;
   const failure = session.failure ?? task.failure;
@@ -162,16 +164,17 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     const canApprove = !session.p1Features || session.p1Features.approvableGateIds?.includes(gate.id);
     return (
       <div className="v3-dock" role="region" aria-label="待处理" data-testid="dock">
-        <strong>{canApprove ? '需要你确认' : '等待同项目审批人处理'}：{gateRuleLabel[gate.ruleId] ?? gate.ruleId}</strong>
+        <DockTitle handling={session.handling}>{canApprove ? '需要你确认' : '等待同项目审批人处理'}：{gateRuleLabel[gate.ruleId] ?? gate.ruleId}</DockTitle>
         <DefinitionList items={[
           { label: '做什么', value: gate.summary.what },
-          { label: '为什么', value: gate.summary.why },
+          { label: '为什么', value: gate.summary.why === 'matched rule' || gate.summary.why === '匹配规则'
+            ? `命中闸门规则「${(gate.summary.ruleIds.length ? gate.summary.ruleIds : [gate.ruleId]).map((id) => gateRuleLabel[id] ?? id).join('、')}」，需要人工确认` : gate.summary.why },
           { label: '范围', value: gate.summary.scope.join('、') || '—' },
           { label: '未批准', value: gate.summary.consequence },
         ]} />
-        {canApprove && <DecisionActions key={gate.id} accept={() => decideGate('approve')} rejectDecision={(note) => decideGate('reject', note)}
-          labels={{ accept: '批准', reject: '拒绝', reason: '拒绝理由', confirm: '确认拒绝' }} />}
-        <p className="v3-note">未批准前不会执行这次操作。</p>
+        {canApprove ? <DecisionActions key={gate.id} accept={() => decideGate('approve')} rejectDecision={(note) => decideGate('reject', note)}
+          labels={{ accept: '批准', reject: '拒绝', reason: '拒绝理由', confirm: '确认拒绝' }} />
+          : <HandlerNotice taskId={task.id} handling={session.handling} canRemind={Boolean(session.p1Features?.canRemind)} notify={notify} />}
       </div>
     );
   }
@@ -208,8 +211,8 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     const proposed = session.session.proposedMemories ?? [];
     return (
       <div className="v3-dock" role="region" aria-label="成果待审" data-testid="dock">
-        <strong>成果 v{reviewDelivery.version} 待审</strong>
-        {reviewReport && <ReviewSummary report={reviewReport} />}
+        <DockTitle handling={session.handling}>成果 v{reviewDelivery.version} 待审</DockTitle>
+        {reviewReport ? <ReviewSummary report={reviewReport} /> : <DeliverySummary session={session} delivery={reviewDelivery} onViewChanges={onViewChanges} />}
         {proposed.map((mem) => (
           <div key={mem.id} className="v3-row v3-gap" data-testid={`proposed-convention-${mem.id}`}>
             <span className="v3-tiny v3-grow">记为项目约定？「{mem.text}」</span>
@@ -225,9 +228,11 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
             }}>只用于这次</ActionButton>
           </div>
         ))}
-        <DecisionActions key={reviewDelivery.version} accept={() => decideDelivery('accept')} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
-          recurrenceOptions={session.p1Features?.growth ? session.session.memories : undefined}
-          labels={{ accept: '通过', reject: '退回返工', reason: '返工理由', confirm: '确认退回' }} />
+        {session.p1Features?.canDecideDelivery === false
+          ? <HandlerNotice taskId={task.id} handling={session.handling} canRemind={Boolean(session.p1Features.canRemind)} notify={notify} />
+          : <DecisionActions key={reviewDelivery.version} accept={() => decideDelivery('accept')} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
+            recurrenceOptions={session.p1Features?.growth ? session.session.memories : undefined}
+            labels={{ accept: '通过', reject: '退回返工', reason: '返工理由', confirm: '确认退回' }} />}
         <p className="v3-note">返工在原工作项里继续，产生新版本。{Boolean(commentIds?.length) && ' 将一并提交 ' + commentIds!.length + ' 条行评。'}</p>
       </div>
     );
@@ -246,10 +251,34 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
             refresh();
           }}>结束</ActionButton>}
         </div>
+        {session.p1Features && !session.p1Features.canRetry && <HandlerNotice taskId={task.id} handling={session.handling} canRemind={Boolean(session.p1Features.canRemind)} notify={notify} />}
       </div>
     );
   }
   return null;
+}
+
+/** 成果待审的一行摘要：改动规模、平台验证结论、范围检查，附“查看改动”入口。 */
+function DeliverySummary({ session, delivery, onViewChanges }: { session: V3Session; delivery: V3Session['deliveries'][number]; onViewChanges?: (() => void) | undefined }) {
+  const files = delivery.codingArtifacts?.status === 'available' ? delivery.codingArtifacts.files : undefined;
+  const additions = files?.reduce((sum, file) => sum + (file.additions ?? 0), 0) ?? 0;
+  const deletions = files?.reduce((sum, file) => sum + (file.deletions ?? 0), 0) ?? 0;
+  const evidence = session.evidence;
+  const parts = [
+    files ? `改动 ${files.length} 个文件 +${additions} −${deletions}` : undefined,
+    evidence ? (evidence.passed ? '平台验证通过' : '平台验证未通过') : undefined,
+    evidence?.rangeCheck === 'pass' ? '改动都在计划范围内' : evidence?.rangeCheck ? '有计划外改动' : undefined,
+  ].filter(Boolean);
+  if (!parts.length && !onViewChanges) return null;
+  return <p className="v3-dock-summary" data-testid="dock-summary">
+    {parts.map((part, index) => <span key={index} className={part === '平台验证未通过' || part === '有计划外改动' ? 'v3-text-err' : undefined}>{part}</span>)}
+    {onViewChanges && <button type="button" className="v3-tl-link" onClick={onViewChanges}>查看改动</button>}
+  </p>;
+}
+
+function DockTitle({ handling, children }: { handling: V3Session['handling']; children: ReactNode }) {
+  const now = useNow();
+  return <div className="v3-dock-title"><strong>{children}</strong>{handling?.actionableByMe && <span className="v3-tiny">{waitText(handling.since, now)}</span>}</div>;
 }
 
 function ReviewSummary({ report }: { report: ReviewReport }) {

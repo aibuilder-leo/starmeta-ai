@@ -14,6 +14,10 @@ export function ThemeIcon({ theme }: { theme: 'dark' | 'light' | 'system' }) {
   return <Icon><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" /></Icon>;
 }
 
+export function LogoutIcon() {
+  return <Icon><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4" /></Icon>;
+}
+
 const paths = {
   desk: 'M3 4h18v15H3z M3 9h18 M9 9v10',
   work: 'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',

@@ -5,6 +5,8 @@ import { oidcMode } from '../rd-transport';
 import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
 import { MenuIcon, NavIcon, ThemeIcon } from './icons';
+import { AccountCard } from './AccountCard';
+import { loadNotificationPrefs, newNotifications, notificationSupported, readNotificationPrefs } from './notifications';
 import { parseV3Route } from './router';
 import type { Overview } from './types';
 import { employeeTone, userStateOf } from './status';
@@ -91,6 +93,11 @@ export function V3App() {
   }, [theme]);
 
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  // 登录后从账号读一次通知偏好，写入本浏览器副本供通知判断使用（T20）。
+  useEffect(() => { void loadNotificationPrefs(api.notificationPrefs); }, []);
+  // 实时推送连上时，概览只作 30 秒兜底读取；推送断开或只读预览时每 5 秒读取一次（2-H）。
+  const streamLive = useRef(false);
+  const seenInbox = useRef<Set<string> | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -101,12 +108,18 @@ export function V3App() {
         const sessions = next.sessions ?? { inbox: [], active: [], recent: [] };
         setOverview({ ...next, inbox: sessions.inbox, active: sessions.active, recent: sessions.recent });
         setOverviewError('ready');
+        const { keys, notices } = newNotifications(seenInbox.current, sessions.inbox, readNotificationPrefs());
+        seenInbox.current = keys;
+        if (notificationSupported() && Notification.permission === 'granted') for (const notice of notices) {
+          const shown = new Notification(notice.title, { body: notice.body, tag: notice.tag });
+          shown.onclick = () => { window.focus(); location.hash = v3Link(`/w/${encodeURIComponent(notice.publicNumber)}`); shown.close(); };
+        }
       } catch {
         if (controller.signal.aborted) return;
         setOverview(null);
         setOverviewError('failed');
       }
-      timer = setTimeout(() => void read(), 5000);
+      timer = setTimeout(() => void read(), streamLive.current ? 30_000 : 5000);
     };
     void read();
     return () => { controller.abort(); clearTimeout(timer); };
@@ -122,8 +135,8 @@ export function V3App() {
   useEffect(() => {
     if (readOnly) return;
     const controller = new AbortController();
-    openOverviewStream(refresh, controller.signal);
-    return () => controller.abort();
+    openOverviewStream(refresh, controller.signal, (connected) => { streamLive.current = connected; });
+    return () => { controller.abort(); streamLive.current = false; };
   }, [readOnly, refresh]);
 
   const currency = useMemo(() => {
@@ -144,7 +157,8 @@ export function V3App() {
       case 'duties': return <DutiesPage overview={overview} notify={notify} />;
       case 'proposals': return null;
       case 'settings': return <SettingsPage overview={overview} onChanged={refresh} notify={notify} />;
-      default: return <Desk overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify} />;
+      default: return <Desk overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify}
+        onNewProject={canCreateProject ? () => setNewProject(true) : undefined} onNewEmployee={canCreateEmployee ? () => setNewEmployee(true) : undefined} />;
     }
   })();
 
@@ -207,6 +221,7 @@ export function V3App() {
             <ThemeIcon theme={theme} />
           </button>
         </div>
+        <AccountCard manageableCount={manageableProjectIds?.length ?? 0} />
       </aside>
       {menuOpen && <div className="v3-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
       <main className={route.name === 'work-item' ? 'v3-main v3-main-work' : 'v3-main'} inert={menuOpen}>

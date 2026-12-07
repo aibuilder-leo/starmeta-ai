@@ -10,15 +10,29 @@ export function changeRequestTerm(kind?: CodeHostKind): 'PR' | 'MR' | '合并请
   return '合并请求';
 }
 
+/** 中文与 PR/MR 之间留空格，与“合并请求”之间不留（中文排版习惯）。 */
+export function withTerm(text: string): string {
+  return text.replace(/([\u3400-\u9fff]) (合并请求)/g, '$1$2').replace(/(合并请求) ([\u3400-\u9fff])/g, '$1$2');
+}
+
 export function dutyEventLabels(kind: CodeHostKind): Record<string, string> {
   const term = changeRequestTerm(kind);
   return {
-    mr_opened: `${term} 创建`, issue_assigned: 'Issue 指派给该员工', mr_comment: `${term} 评论`,
+    mr_opened: withTerm(`${term} 创建`), issue_assigned: 'Issue 指派给该员工', mr_comment: withTerm(`${term} 评论`),
     pipeline_failed: '流水线失败', issue_labeled: 'Issue 打标签',
   };
 }
 
 export const roleLabels: Record<ProjectRole, string> = { owner: '负责人', approver: '审批人', member: '成员', viewer: '只读' };
+
+/** 等待超过这个时长的事项在工作台上加琥珀标记（T12）。 */
+export const LONG_WAIT_MS = 4 * 3600_000;
+
+export const attentionReasonText = {
+  initiator_cannot_approve: '发起人不能批准自己的高风险操作',
+  role_required: '需要项目负责人或审批人处理',
+  responsible_only: '只有任务负责人或项目负责人可以处理',
+} as const;
 
 /** v3 入口前缀：`#/v3` 下的路由（设计规范 §10 的原型路由加 v3 前缀）。 */
 export const v3Link = (path: string): string => `#/v3${path}`;
@@ -30,6 +44,7 @@ export const copy = {
   retry: '重试',
   empty: {
     inbox: '没有需要你处理的事',
+    duties: '还没有值守职责。值守让员工按定时或事件自动接活。',
     active: '现在没有在进行的工作项',
     recent: '只统计真实工作；还没有完成的成果',
     employees: '还没有员工',
@@ -44,7 +59,7 @@ export const copy = {
     screenshot: '页面截图读取失败',
     observeUnavailable: '没有结论：需要查看的系统都没能读取',
     loginExpired: (name: string) => `${name}的登录已过期，没有读取`,
-    verifyFailed: (kind: CodeHostKind, message = '平台验证没有通过') => `${message}，没有创建 ${changeRequestTerm(kind)}`,
+    verifyFailed: (kind: CodeHostKind, message = '平台验证没有通过') => withTerm(`${message}，没有创建 ${changeRequestTerm(kind)}`),
     sandboxReleaseUnconfirmed: '沙箱还没有确认回收，暂时不能在这个项目开始新的改代码工作',
     publishTarget: (name: string) => `${name}不在可发布的非生产环境清单内`,
     noEmployee: (skill: string) => `没有在线且具备${skill}的员工绑定了这个项目`,
@@ -81,19 +96,23 @@ export function runtimeText(id: unknown): string {
 }
 export function capabilityLabel(skill: EmployeeSkill, kind: CodeHostKind): string {
   const term = changeRequestTerm(kind);
-  return { code: `写代码并提交 ${term}`, review: `评审 ${term}`, observe: '查看监控和日志做问题分析', release: '触发非生产发布' }[skill];
+  return withTerm({ code: `写代码并提交 ${term}`, review: `评审 ${term}`, observe: '查看监控和日志做问题分析', release: '触发非生产发布' }[skill]);
 }
 export const skillShort = { code: '开发', review: '评审', observe: '运行分析', release: '发布' } as const;
 export const eventSummary: Record<string, string | ((kind: CodeHostKind) => string)> = {
   'run.opened': '开始理解', 'session.assigned': '已指派员工', 'plan.published': '计划已公示',
   'verify.started': '开始平台验证', 'verify.finished': '平台验证完成', 'sandbox.verified': '验证沙箱完成',
-  'candidate.rejected': '候选检测未通过，候选作废', 'review.published': (kind) => `评审意见已发到 ${changeRequestTerm(kind)}`,
+  'candidate.rejected': '候选检测未通过，候选作废', 'review.published': (kind) => withTerm(`评审意见已发到 ${changeRequestTerm(kind)}`),
   'session.derived': '由分析工作项转入', 'task.derived': '已转为开发工作项',
   'session.work_kind_changed': '工作项类型已改正', 'question.asked': '需要你回答', 'request.opened': '需要你处理',
+  'plan.revised': '计划已按返工意见修订', 'plan.drafted': '计划草稿已生成', 'plan.confirmed': '计划已确认', 'memory.remembered': '已记下一条经验',
 };
 export function eventText(type: string, summary: string, kind?: CodeHostKind): string {
+  if (type === 'mr.updated') return summary.includes('模拟') ? '已记录模拟合并请求' : withTerm(`已创建或更新 ${changeRequestTerm(kind)}`);
   const label = eventSummary[type];
-  return typeof label === 'function' ? label(kind) : label ?? summary;
+  if (typeof label === 'function') return label(kind);
+  // 没有摘要的事件不显示内部事件名。
+  return label ?? (summary === type || /^[a-z_]+(\.[a-z_]+)+$/.test(summary) ? '平台记录了一次状态变化' : summary);
 }
 
 export const employeeStateLabel: Record<string, string> = {

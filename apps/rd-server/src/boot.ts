@@ -5,7 +5,8 @@ import type { ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { FakePublisher, GithubPublisher, GitlabPublisher, type Publisher } from './publisher';
 import { ControlPlane, type ServerConfigView } from './control-plane';
 import { openDatabase } from './db';
-import { buildHttp } from './http';
+import { buildHttp, type Readiness } from './http';
+import { errorSummary, log } from './log';
 import { acquireDataDirLock } from './lock';
 import { DshCodingRuntime, modelConfigFromEnv } from './dsh-coding';
 import { FakeRuntime, type AgentRuntime } from './runtime';
@@ -72,6 +73,8 @@ export interface OpenOptions {
   staticDir?: string;
   /** 显式信任网关透传的用户身份请求头。 */
   trustProxyUser?: boolean;
+  /** 非企业模式下允许跨源调用的来源；回环地址始终允许。 */
+  allowedOrigins?: readonly string[];
 }
 
 export interface OpenedServer {
@@ -168,9 +171,25 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   const wpsClient = opts.wpsClient ?? new FakeWpsClient();
   const scheduler = new Scheduler(cp, opts.questionTimeoutMs, [new WpsOutboxChannel(wpsClient), ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
   if (cp.background) scheduler.start();
+  let started = false;
+  const readiness = (): Readiness => {
+    const checks: Readiness['checks'] = {};
+    try { store.database.get('SELECT 1 AS ok'); checks.database = { ok: true }; }
+    catch (error) { checks.database = { ok: false, detail: errorSummary(error).name }; }
+    checks.startup = { ok: started, ...(started ? {} : { detail: 'starting' }) };
+    if (cp.background) {
+      const health = scheduler.health();
+      const last = health.lastSuccessAt ? Date.parse(health.lastSuccessAt) : null;
+      const fresh = health.lastTickAt === null || (last !== null && Date.now() - last < 5 * 60_000) || health.consecutiveFailures < 4;
+      checks.scheduler = { ok: health.running && fresh, detail: `failures=${health.consecutiveFailures}` };
+    }
+    return { ok: Object.values(checks).every((check) => check.ok), checks };
+  };
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
+    readiness,
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
     ...(opts.trustProxyUser !== undefined ? { trustProxyUser: opts.trustProxyUser } : {}),
+    ...(opts.allowedOrigins ? { allowedOrigins: opts.allowedOrigins } : {}),
     ...(p1 ? { p1 } : {}),
   });
   let operationRecovery: Promise<void> | undefined;
@@ -184,14 +203,15 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     };
     operationRecovery = Promise.allSettled([p1.decisions.drain(), p1.start?.drain(), p1.gates?.drain(), p1.growth?.writeback?.drain(),
       resumeActions(), actions && cp.reconcileP1Children()]).then(results => {
-        if (results.some(result => result.status === 'rejected')) app.log.error('P1 operation recovery failed; pending operations will be checked again');
+        const failed = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+        if (failed.length) log.error('p1_operation_recovery_failed', { failures: failed.map((result) => errorSummary(result.reason)) });
       }).finally(() => { operationRecovery = undefined; });
   };
   const operationTimer = p1 && cp.background ? setInterval(recoverP1Operations, 3000) : undefined;
   if (operationTimer) { operationTimer.unref(); recoverP1Operations(); }
   const recoverP1Growth = () => {
     try { p1?.growth?.growth.drainReviews(); }
-    catch { app.log.error('P1 growth review recovery failed'); }
+    catch (error) { log.error('p1_growth_recovery_failed', { error: errorSummary(error) }); }
   };
   const growthTimer = p1?.growth && cp.background ? setInterval(recoverP1Growth, 3000) : undefined;
   if (growthTimer) { growthTimer.unref(); recoverP1Growth(); }
@@ -201,7 +221,8 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     void cp.reconcileSandboxes(new Date()).catch(() => undefined);
   }
   // Preset employee creation is asynchronous (cp.boot() is sync); main/tests await `ready`.
-  const ready = opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve();
+  const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(() => { started = true; },
+    (error: unknown) => { log.error('startup_failed', { error: errorSummary(error) }); throw error; });
   return {
     cp,
     app,

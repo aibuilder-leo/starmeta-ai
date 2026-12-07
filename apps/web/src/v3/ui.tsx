@@ -228,6 +228,20 @@ function formatTime(date: Date, now: number) {
 }
 
 /** 相对时间；悬停显示完整时间。 */
+/** 共享的分钟时钟，相对时间与等待时长用它刷新。 */
+export function useNow(): number {
+  return useSyncExternalStore(subscribeToClock, getClockTime);
+}
+
+/** “已等 12 分钟 / 3 小时 / 2 天”。 */
+export function waitText(since: string, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - Date.parse(since)) / 60_000));
+  if (minutes < 1) return '刚开始等待';
+  if (minutes < 60) return `已等 ${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `已等 ${hours} 小时` : `已等 ${Math.floor(hours / 24)} 天`;
+}
+
 export function Time({ value }: { value: string | null | undefined }) {
   const now = useSyncExternalStore(subscribeToClock, getClockTime);
   const date = value ? new Date(value) : null;

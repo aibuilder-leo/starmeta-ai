@@ -242,3 +242,16 @@ export const P1InboundResult = z.discriminatedUnion('outcome', [
   z.strictObject({ outcome: z.literal('duplicate'), taskId: Id.optional() }),
 ]);
 export type P1InboundResult = z.infer<typeof P1InboundResult>;
+
+/** 待处理事项的可处理人（T13）：谁能处理、我能不能处理、从何时开始等待。 */
+export const AttentionKind = z.enum(['gate', 'review', 'question', 'publish', 'failed']);
+export const AttentionReason = z.enum(['initiator_cannot_approve', 'role_required', 'responsible_only']);
+export const AttentionHandler = z.strictObject({ userId: z.string().min(1), displayName: z.string(), role: ProjectRole });
+export const AttentionHandlers = z.strictObject({
+  kind: AttentionKind,
+  since: z.iso.datetime(),
+  actionableByMe: z.boolean(),
+  handlers: z.array(AttentionHandler).max(20),
+  reason: AttentionReason.optional(),
+});
+export type AttentionHandlers = z.infer<typeof AttentionHandlers>;

@@ -1,11 +1,21 @@
 import { InboundEnvelope, MISSED_SCHEDULE_GRACE_MS, nextCronSlot, scheduleSlotKey, type TriggerSpec } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from './control-plane';
 import { OutboxWorker, type OutboxChannel } from './outbox';
+import { errorSummary, log } from './log';
+
+export class SchedulerTickError extends Error {
+  constructor(readonly failures: unknown[]) { super(`${failures.length} scheduler task(s) failed`); this.name = 'SchedulerTickError'; }
+}
+
+export interface SchedulerHealth { running: boolean; lastTickAt: string | null; lastSuccessAt: string | null; consecutiveFailures: number }
 
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | undefined;
   private active: Promise<void> | undefined;
   private readonly outbox: OutboxWorker;
+  private lastTickAt: Date | null = null;
+  private lastSuccessAt: Date | null = null;
+  private consecutiveFailures = 0;
 
   constructor(private readonly cp: ControlPlane, private readonly questionTimeoutMs = 30 * 60_000, channels: OutboxChannel[] = [],
     outboxTimeoutMs = 15_000, private readonly maintenanceOnly = false) {
@@ -15,8 +25,8 @@ export class Scheduler {
   start(): void {
     if (this.timer) return;
     // 启动时先对账一次（技术方案 9.2），再进入周期调度。
-    void this.tick(new Date()).catch(() => console.error('scheduler tick failed'));
-    this.timer = setInterval(() => { void this.tick(new Date()).catch(() => console.error('scheduler tick failed')); }, 15_000);
+    void this.tick(new Date()).catch(() => undefined);
+    this.timer = setInterval(() => { void this.tick(new Date()).catch(() => undefined); }, 15_000);
     this.timer.unref();
   }
   async stop(): Promise<void> {
@@ -24,10 +34,27 @@ export class Scheduler {
     this.timer = undefined;
     await this.active?.catch(() => undefined);
   }
+  health(): SchedulerHealth {
+    return { running: Boolean(this.timer), lastTickAt: this.lastTickAt?.toISOString() ?? null,
+      lastSuccessAt: this.lastSuccessAt?.toISOString() ?? null, consecutiveFailures: this.consecutiveFailures };
+  }
   async tick(now: Date): Promise<void> {
     if (this.active) return this.active;
     this.active = this.run(now);
-    try { await this.active; } finally { this.active = undefined; }
+    try {
+      await this.active;
+      this.lastSuccessAt = new Date();
+      if (this.consecutiveFailures) log.info('scheduler_recovered', { previousFailures: this.consecutiveFailures });
+      this.consecutiveFailures = 0;
+    } catch (error) {
+      this.consecutiveFailures += 1;
+      const failures = error instanceof SchedulerTickError ? error.failures : [error];
+      log.error('scheduler_tick_failed', { consecutiveFailures: this.consecutiveFailures, failures: failures.map(errorSummary) });
+      throw failures[0];
+    } finally {
+      this.lastTickAt = new Date();
+      this.active = undefined;
+    }
   }
   private async run(now: Date): Promise<void> {
     if (this.maintenanceOnly) {
@@ -35,17 +62,18 @@ export class Scheduler {
       for (const maintain of [
         () => this.cp.reconcileSandboxes(now, true), () => this.cp.reclaimOrphanSandboxes(true),
         () => this.cp.recoverP1InterruptedWork(), () => this.cp.finalizeMemoryPurges(),
-        () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true),
+        () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true), () => this.outbox.tick(now), () => this.cp.syncChangeRequests(now),
       ]) {
         try { await maintain(); } catch (error) { failures.push(error); }
       }
-      if (failures.length) throw failures[0];
+      if (failures.length) throw new SchedulerTickError(failures);
       return;
     }
     const failures: unknown[] = [];
     try { await this.cp.reconcileExecutions(now); } catch (error) { failures.push(error); }
     // R2：发布结果不明的会话按退避只读核对远端。
     try { await this.cp.reconcilePublishes(now); } catch (error) { failures.push(error); }
+    try { await this.cp.syncChangeRequests(now); } catch (error) { failures.push(error); }
     // v3 沙箱对账：对 `acquiring` / `releasing` / `release_unconfirmed` 调用提供方 reconcile，
     // 未确认的回收按退避持续重试；工作项已终态但沙箱未 `released` 的发起孤儿回收（技术方案 9.2）。
     try { await this.cp.reconcileSandboxes(now); } catch (error) { failures.push(error); }
@@ -88,6 +116,6 @@ export class Scheduler {
     }
     try { await this.cp.timeoutQuestions(now, this.questionTimeoutMs); } catch (error) { failures.push(error); }
     try { await this.outbox.tick(now); } catch (error) { failures.push(error); }
-    if (failures.length) throw failures[0];
+    if (failures.length) throw new SchedulerTickError(failures);
   }
 }

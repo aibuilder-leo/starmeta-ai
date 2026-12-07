@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react';
 import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, type ReviewTarget } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
-import { MetricsPanel } from '../MetricsPanel';
-import { changeRequestTerm, copy, v3Link } from '../copy';
+import { MetricsLine, MetricsPanel } from '../MetricsPanel';
+import { projectReady, ReadinessChecklist } from './ReadinessChecklist';
+import { changeRequestTerm, copy, LONG_WAIT_MS, v3Link, withTerm } from '../copy';
 import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { toneOf, userStateLabelOf, attentionText } from '../status';
-import { Avatar, Button, Chip, Dot, InlineError, ListShell, Status, Time, useAction } from '../ui';
+import { Avatar, Button, Chip, Dot, InlineError, ListShell, Status, Time, useAction, useNow, waitText } from '../ui';
 import { PublishedDeliveryStatus } from '../work/DeliveryReview';
 
 interface DeskProps {
@@ -15,10 +16,12 @@ interface DeskProps {
   onRetry: () => void;
   onChanged: () => void;
   notify: (message: string) => void;
+  onNewProject?: (() => void) | undefined;
+  onNewEmployee?: (() => void) | undefined;
 }
 
 /** 工作台：概况一行、派活输入框、等你处理、员工现在在做什么、最近成果。 */
-export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }: DeskProps) {
+export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, onNewProject, onNewEmployee }: DeskProps) {
   const inbox = overview?.inbox ?? [];
   const active = overview?.active ?? [];
   const recent = overview?.recent ?? [];
@@ -31,6 +34,10 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
   const loading = state === 'loading';
   const online = employees.filter((employee) => employee.state === 'ready').length;
   const killSwitch = overview?.killSwitch ?? overview?.connections?.killSwitch;
+  const canPrepare = !preview && state === 'ready' && !killSwitch && (!requireProject || (overview?.manageableProjectIds?.length ?? 0) > 0 || overview?.projectRegistration?.allowed === true);
+  const anyReady = dispatchProjects.some((project) => projectReady(project, employees));
+  const checklistProject = dispatchProjects.find((project) => overview?.manageableProjectIds?.includes(project.id) ?? true) ?? dispatchProjects[0];
+  const showChecklist = canPrepare && !anyReady && (!requireProject || dispatchProjects.length > 0 || projects.length === 0);
   const dispatchHint = loading ? '正在读取工作台…' : state === 'failed' ? '工作台读取失败，重试后可以派活。' : killSwitch ? '紧急停用中，不能派新工作。' : undefined;
 
   return (
@@ -41,38 +48,21 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
           {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {inbox.length} 件等你
         </span>}
       </header>
-      {!preview && <AskBox projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={onChanged} notify={notify}
+      {showChecklist && <ReadinessChecklist project={checklistProject} employees={employees} onNewProject={onNewProject} onNewEmployee={onNewEmployee} />}
+      {!preview && !showChecklist && <AskBox projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={onChanged} notify={notify}
         disabledReason={dispatchHint ?? (requireProject && !dispatchProjects.length ? '当前没有可派活的项目。' : undefined)} />}
-      {preview ? <section className="v3-block" aria-label="指标">
+      {preview && <section className="v3-block" aria-label="指标">
         <div className="v3-block-head"><h3>指标</h3></div>
         <MetricsPanel refreshKey={refreshKey} preview />
-      </section> : <MetricsPanel refreshKey={refreshKey} />}
+      </section>}
 
-      <section className="v3-block">
-        <div className="v3-block-head"><h3>等你处理</h3>{state === 'ready' && <span className="v3-muted">{inbox.length} 项</span>}</div>
-        <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : inbox.length ? 'ready' : 'empty'}
-          error={undefined} onRetry={onRetry} empty={copy.empty.inbox} testId="desk-inbox">
-          <ul className="v3-rows">
-            {inbox.map((item) => (
-              <li key={item.id}>
-                <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(item.publicNumber)}`)} data-testid={`inbox-${item.publicNumber}`}>
-                  <Dot tone={toneOf(item.state, item.waitReason)} />
-                  <span className="v3-grow v3-ellipsis">
-                    <span className="v3-row-title">{item.title}</span>
-                    <span className="v3-subline">{item.publicNumber} · {attentionText(item.attention ?? undefined, item.state, item.waitReason) ?? userStateLabelOf(item.state, item.waitReason)} · {item.employee.name}</span>
-                  </span>
-                  <Time value={item.updatedAt} />
-                </a>
-              </li>
-            ))}
-          </ul>
-        </ListShell>
-      </section>
+      <InboxSections inbox={inbox} state={state} onRetry={onRetry} />
 
       <section className="v3-block">
         <div className="v3-block-head"><h3>员工现在在做什么</h3>{state === 'ready' && !overview?.employeesFailed && <span className="v3-muted">{employees.length} 名员工</span>}</div>
         <ListShell state={loading ? 'loading' : overview?.employeesFailed ? 'failed' : state === 'failed' ? 'failed' : employees.length ? 'ready' : 'empty'}
-          error={overview?.employeesFailed ? '员工读取失败' : undefined} onRetry={onRetry} empty={copy.empty.employees} testId="desk-employees">
+          error={overview?.employeesFailed ? '员工读取失败' : undefined} onRetry={onRetry} empty={<div className="v3-empty-guide"><p>{copy.empty.employees}。员工绑定项目后才能接活。</p>
+            {onNewEmployee && <Button onClick={onNewEmployee}>新建员工</Button>}</div>} testId="desk-employees">
           <div className="v3-card-grid">
             {employees.map((employee) => (
               <EmployeeCard key={employee.id} employee={employee} sessions={active} inbox={inbox} recent={preview ? [] : recent} terminals={overview?.terminals} />
@@ -101,7 +91,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
             })}
           </ul>
         </ListShell> : <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : recent.length ? 'ready' : 'empty'}
-          onRetry={onRetry} empty={copy.empty.recent} testId="desk-recent">
+          onRetry={onRetry} empty={<div className="v3-empty-guide"><p>{copy.empty.recent}</p><p className="v3-tiny">成果通过审阅后出现在这里。</p></div>} testId="desk-recent">
           <ul className="v3-rows">
             {recent.slice(0, 8).map((item) => (
               <li key={item.id}>
@@ -116,8 +106,53 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify }
           </ul>
         </ListShell>}
       </section>
+      {!preview && <MetricsLine refreshKey={refreshKey} />}
     </div>
   );
+}
+
+const waitingSince = (item: V3SessionCard) => item.handling?.since ?? item.updatedAt;
+
+/** 等我 / 等别人（T12）：按等待时长降序；超过阈值加琥珀标记。非企业模式没有处理人信息，全部算“等我”。 */
+function InboxSections({ inbox, state, onRetry }: { inbox: V3SessionCard[]; state: DeskProps['state']; onRetry: () => void }) {
+  const [othersOpen, setOthersOpen] = useState(false);
+  const now = useNow();
+  const sorted = [...inbox].sort((a, b) => Date.parse(waitingSince(a) ?? '') - Date.parse(waitingSince(b) ?? ''));
+  const mine = sorted.filter((item) => item.handling?.actionableByMe !== false);
+  const others = sorted.filter((item) => item.handling?.actionableByMe === false);
+  const loading = state === 'loading';
+  const row = (item: V3SessionCard) => {
+    const since = waitingSince(item);
+    const long = since ? now - Date.parse(since) > LONG_WAIT_MS : false;
+    const handlers = item.handling && !item.handling.actionableByMe ? item.handling.handlers.map((handler) => handler.displayName).filter(Boolean).join('、') : '';
+    return <li key={item.id}>
+      <a className="v3-row" href={v3Link(`/w/${encodeURIComponent(item.publicNumber)}`)} data-testid={`inbox-${item.publicNumber}`}>
+        <Dot tone={toneOf(item.state, item.waitReason)} />
+        <span className="v3-grow v3-ellipsis">
+          <span className="v3-row-title">{item.title}</span>
+          <span className="v3-subline">{item.publicNumber} · {attentionText(item.attention ?? undefined, item.state, item.waitReason) ?? userStateLabelOf(item.state, item.waitReason)} · {item.employee.name}{handlers && ` · 等 ${handlers}`}</span>
+        </span>
+        {since ? <span className={long ? 'v3-wait v3-wait-long' : 'v3-wait'} data-testid={`inbox-wait-${item.publicNumber}`}>{waitText(since, now)}</span> : <Time value={item.updatedAt} />}
+      </a>
+    </li>;
+  };
+  return <>
+    <section className="v3-block">
+      <div className="v3-block-head"><h3>{others.length ? '等我' : '等你处理'}</h3>{state === 'ready' && <span className="v3-muted">{mine.length} 项</span>}</div>
+      <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : mine.length ? 'ready' : 'empty'}
+        error={undefined} onRetry={onRetry} empty={copy.empty.inbox} testId="desk-inbox">
+        <ul className="v3-rows" data-testid="desk-inbox-mine">{mine.map(row)}</ul>
+      </ListShell>
+    </section>
+    {state === 'ready' && others.length > 0 && <section className="v3-block" data-testid="desk-inbox-others">
+      <div className="v3-block-head">
+        <button type="button" className="v3-disclosure" aria-expanded={othersOpen} onClick={() => setOthersOpen(!othersOpen)}>
+          <span aria-hidden="true">{othersOpen ? '▾' : '▸'}</span><h3>等别人</h3><span className="v3-muted">{others.length} 项</span>
+        </button>
+      </div>
+      {othersOpen && <ul className="v3-rows">{others.map(row)}</ul>}
+    </section>}
+  </>;
 }
 
 function EmployeeCard({ employee, sessions, inbox, recent, terminals }: {
@@ -209,16 +244,16 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
   const provider = project?.codeHostKind;
   const repository = project && (provider === 'github' || provider === 'gitlab') ? registeredReviewRepository(project, provider) : undefined;
   const reviewProblem = workKind !== 'review' ? undefined
-    : !reference ? `请填写 ${term} 链接或编号。`
+    : !reference ? withTerm(`请填写 ${term} 链接或编号。`)
       : iids.length > 1 ? `识别到多个评审目标（${iids.join('、')}），请只保留一个。`
-        : links.length && !repository ? `无法核对链接所属仓库，请改用编号写法，例如 ${term} ${reference.iid}。`
+        : links.length && !repository ? withTerm(`无法核对链接所属仓库，请改用编号写法，例如 ${term} ${reference.iid}。`)
           : repository && links.some(link => link.target.provider !== provider || (repository.origin && link.origin !== repository.origin) ||
-            !matchesReviewRepository(link.target, repository.repository)) ? `请使用所选项目的 ${term} 链接。`
+            !matchesReviewRepository(link.target, repository.repository)) ? withTerm(`请使用所选项目的 ${term} 链接。`)
             : undefined;
   const ready = employees.filter((employee) => employee.state === 'ready' && (!requireProject || employee.projectIds.includes(projectId)));
   const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
   const disabled = Boolean(disabledReason);
-  const needsCheckoutConfirmation = requireProject && project?.cloudAllowed === false;
+  const needsCheckoutConfirmation = project?.cloudAllowed === false && (requireProject || workKind === 'code' || workKind === 'review');
   const reviewReady = workKind !== 'review' || !reviewProblem;
   const canSend = goal.trim().length > 0 && !busy && !disabled && !needsCheckoutConfirmation && reviewReady && (!requireProject || Boolean(projectId));
 
@@ -269,7 +304,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
         <Button kind="primary" onClick={() => void send()} disabled={!canSend}>{selected.length > 1 ? '交给他们' : '发送'}</Button>
         <InlineError message={actionError} onRetry={canSend ? send : undefined} onDismiss={clear} />
       </div>
-      {workKind === 'review' && <div className="v3-ask-hint" role="status">{reviewProblem ?? `已识别 ${term} 编号 ${reference!.iid}`}</div>}
+      {workKind === 'review' && <div className="v3-ask-hint" role="status">{reviewProblem ?? withTerm(`已识别 ${term} 编号 ${reference!.iid}`)}</div>}
       <div className="v3-ask-hint">{disabledReason ?? (needsCheckoutConfirmation ? <a href={v3Link(`/p/${encodeURIComponent(projectId)}/run`)}>派活前，请由项目负责人确认代码检出</a>
         : requireProject ? '选择项目后，可自动指派或指定一名员工完成开发任务。' : selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
     </div>

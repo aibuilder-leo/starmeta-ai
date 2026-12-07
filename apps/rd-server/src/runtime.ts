@@ -86,6 +86,14 @@ export interface ReviewRuntime {
   verification: { status: 'not_run' | 'passed' | 'failed' | 'unavailable'; tests: unknown[]; evidenceId: string | null };
 }
 
+export interface ToolActivity {
+  tool: 'read' | 'search' | 'write' | 'command';
+  path?: string;
+  commandId?: string;
+  exitCode?: number | null;
+  failed?: boolean;
+}
+
 export interface AttemptContext {
   attemptId: string;
   taskId: string;
@@ -108,6 +116,8 @@ export interface AttemptContext {
   signal?: AbortSignal;
   onLoadReceipt?: (receipt: RuntimeLoadReceipt) => void | Promise<void>;
   remember?: (text: string, scope: 'project' | 'employee', callId: string) => unknown;
+  /** 工具活动的非敏感摘要（T17）：只含工具类别、仓库相对路径、命令 ID 与退出码，不含文件内容和命令输出。 */
+  onToolActivity?: (activity: ToolActivity) => void;
   /** Parent-owned cost meter. Prices come from server configuration, never from model output. */
   meter?: (input: { modelCostMilli: number }) => void;
   /** True after the platform aborted this attempt for exceeding its model-cost budget. */
@@ -372,11 +382,15 @@ export class FakeRuntime implements AgentRuntime {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
         const dependencies = typeof content.dependencies === 'object' && content.dependencies !== null ? content.dependencies as Record<string, unknown> : {};
-        writeRepositoryFile(ctx, 'package.json', JSON.stringify({ ...content, dependencies: { ...dependencies, 'starmate-fixture': '1.0.0' } }, null, 2) + '\n');
+        const manifest = JSON.stringify({ ...content, dependencies: { ...dependencies, 'starmate-fixture': '1.0.0' } }, null, 2) + '\n';
+        // 沙箱模式下写进沙箱工作区；写到控制面本机工作区会让返工导入候选时误判为本地改动。
+        if (ctx.workspaceBackend) await ctx.workspaceBackend.writeFile('package.json', manifest);
+        else writeRepositoryFile(ctx, 'package.json', manifest);
         paths.push('package.json');
       }
       if (this.scenarioGoal(ctx).includes('【越界】')) {
-        writeRepositoryFile(ctx, 'docs/starmate-note.md', `# ${ctx.snapshot.publicNumber}\n`);
+        if (ctx.workspaceBackend) await ctx.workspaceBackend.writeFile('docs/starmate-note.md', `# ${ctx.snapshot.publicNumber}\n`);
+        else writeRepositoryFile(ctx, 'docs/starmate-note.md', `# ${ctx.snapshot.publicNumber}\n`);
         paths.push('docs/starmate-note.md');
       }
     }
@@ -398,8 +412,15 @@ export class FakeRuntime implements AgentRuntime {
       else writeRepositoryFile(ctx, 'src/FAIL', 'fail\n');
       paths.push('src/FAIL');
     }
+    // 模拟的工具活动，让本地开发也能看到分组后的过程记录（T17）。
+    for (const read of ['README.md', 'package.json']) ctx.onToolActivity?.({ tool: 'read', path: read });
+    ctx.onToolActivity?.({ tool: 'search', path: 'src' });
+    for (const item of paths) ctx.onToolActivity?.({ tool: 'write', path: item });
     // v3：执行阶段的 `exec` 让模拟回归也能看到终端输出（沙箱内不启动真实进程）。
-    if (ctx.sandbox) await this.sandboxExec(ctx, 'npm test', false);
+    if (ctx.sandbox) {
+      await this.sandboxExec(ctx, 'npm test', false);
+      ctx.onToolActivity?.({ tool: 'command', exitCode: 0 });
+    }
     // v3 候选提交必须落在沙箱工作区（控制面随后用 `exportCandidate` 摘要校验）；
     // 模拟提供方给出本地检查点根，真实提供方没有本地路径时退回本机工作区（V13 实现）。
     const sandboxRepo = ctx.sandbox?.provider.workspacePath?.(ctx.sandbox.sandboxId);

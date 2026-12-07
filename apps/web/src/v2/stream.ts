@@ -44,6 +44,6 @@ export function openSessionStream(id: string, onEvent: () => void, onState: (con
   openStream(`/api/sessions/${encodeURIComponent(id)}/stream`, onEvent, onState, signal);
 }
 
-export function openOverviewStream(onEvent: () => void, signal: AbortSignal) {
-  openStream('/api/sessions/stream', onEvent, () => undefined, signal);
+export function openOverviewStream(onEvent: () => void, signal: AbortSignal, onState: (connected: boolean) => void = () => undefined) {
+  openStream('/api/sessions/stream', onEvent, onState, signal);
 }

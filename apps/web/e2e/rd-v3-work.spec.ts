@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { parseV3Route } from '../src/v3/router';
-import { dutyView, installRoutes, sessionView } from './fixtures/v3';
+import { baseSha, dutyView, installRoutes, sessionView } from './fixtures/v3';
 
 const loginRoute = '**/rd-api/api/projects/prj_demo/systems/sys_1/login';
 const exampleAddress = 'https://workstation.example.invalid/login/test-only';
@@ -357,7 +357,7 @@ for (const [kind, term, goal, displayId] of [
     await page.route('**/rd-api/api/sessions', (route) => route.fulfill({ status: 201, json: { task: { id: 'tsk_1' } } }));
 
     await page.goto('/#/v3/e/emp_1');
-    await expect(page.getByRole('switch', { name: `评审 ${term}`, exact: true })).toBeVisible();
+    await expect(page.getByRole('switch', { name: term === '合并请求' ? '评审合并请求' : `评审 ${term}`, exact: true })).toBeVisible();
     if (kind !== 'fake') {
       await page.route('**/rd-api/api/duties', (route) => route.fulfill({ json: { duties: [
         dutyView({ kind: 'gitlab_event', spec: { kind: 'gitlab_event', provider: kind, event: 'mr_opened' } }),
@@ -375,7 +375,7 @@ for (const [kind, term, goal, displayId] of [
       await expect(ask.getByRole('button', { name: '发送' })).toBeDisabled();
     }
     await ask.getByRole('textbox').fill(goal);
-    await expect(ask.getByRole('status')).toHaveText(`已识别 ${term} 编号 42`);
+    await expect(ask.getByRole('status')).toHaveText(term === '合并请求' ? '已识别合并请求编号 42' : `已识别 ${term} 编号 42`);
     const posted = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/sessions'));
     await ask.getByRole('button', { name: '发送' }).click();
     const payload = (await posted).postDataJSON();
@@ -383,12 +383,12 @@ for (const [kind, term, goal, displayId] of [
     if (kind === 'fake') expect(payload).not.toHaveProperty('reviewTarget');
     else expect(payload.reviewTarget).toEqual({ provider: kind, repository: 'prj/demo', iid: 42 });
 
-    await expect(page.getByTestId('timeline')).toContainText(`评审意见已发到 ${term}`);
+    await expect(page.getByTestId('timeline')).toContainText(term === '合并请求' ? '评审意见已发到合并请求' : `评审意见已发到 ${term}`);
     await page.getByTestId('work-tab-result').click();
     const result = page.getByTestId('result');
     await expect(result.getByRole('heading', { name: term, exact: true })).toBeVisible();
     await expect(result.getByText(displayId, { exact: true })).toBeVisible();
-    await expect(result).toContainText(`已以员工账号发到 ${term}`);
+    await expect(result).toContainText(term === '合并请求' ? '已以员工账号发到合并请求' : `已以员工账号发到 ${term}`);
   });
 }
 
@@ -529,6 +529,93 @@ test('员工能力使用绑定项目共有的术语，混合或未知平台回�
       ...(platform === 'unknown' ? {} : { codeHostKind: platform }) };
     await page.goto(`/?platform=${platform}#/v3/e/emp_1`);
     await expect(page.getByRole('link', { name: '项目 A', exact: true })).toBeVisible();
-    await expect(page.getByRole('switch', { name: `评审 ${term}`, exact: true })).toBeVisible();
+    await expect(page.getByRole('switch', { name: term === '合并请求' ? '评审合并请求' : `评审 ${term}`, exact: true })).toBeVisible();
   }
+});
+
+test('T17 过程记录合并查看与平台步骤，写入可跳到文件改动，终端按命令分块', async ({ page }) => {
+  await installRoutes(page);
+  const at = '2026-11-12T01:00:00.000Z';
+  const event = (eventId: number, type: string, summary: string, extra: Record<string, unknown> = {}) => ({ eventId, type, summary, at, ...extra });
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({ timeline: [
+    event(1, 'session.assigned', '已指派员工'), event(2, 'run.opened', '开始理解'), event(3, 'session.dispatched', '已派往本地'),
+    event(4, 'agent.action', '查看 README.md', { activity: { tool: 'read', path: 'README.md' } }),
+    event(5, 'agent.action', '查看 src/health.ts', { activity: { tool: 'read', path: 'src/health.ts' } }),
+    event(6, 'agent.action', '搜索 src', { activity: { tool: 'search', path: 'src' } }),
+    event(7, 'agent.action', '写入 src/health.ts', { activity: { tool: 'write', path: 'src/health.ts' } }),
+    event(8, 'agent.action', '运行命令 test-1（退出码 1）', { activity: { tool: 'command', exitCode: 1 } }),
+    event(9, 'gate.opened', '需要人工确认', { ruleIds: ['dependency_change'] }),
+    event(10, 'request.opened', '需要人工确认'), event(11, 'task.updated', '等待人工确认'),
+  ] }) }));
+  await page.route('**/rd-api/api/sessions/*/sandboxes/*/output*', (route) => route.fulfill({ json: {
+    sandbox: sessionView().session.sandboxes[0], stats: { bytes: 80, chunks: 4, lastSeq: 4, truncated: false }, chunks: [
+      { sandboxId: 'sbx_1', seq: 1, stream: 'cmd', text: '$ git status\n', at },
+      { sandboxId: 'sbx_1', seq: 2, stream: 'stdout', text: 'clean\n', at },
+      { sandboxId: 'sbx_1', seq: 3, stream: 'cmd', text: '$ npm test\n', at },
+      { sandboxId: 'sbx_1', seq: 4, stream: 'stdout', text: 'STARMATE_RESULT passed=0 failed=1\n', at },
+    ] } }));
+  await page.route('**/rd-api/api/sessions/*/sandboxes/*/diff', (route) => route.fulfill({ json: { sandbox: sessionView().session.sandboxes[0], baseSha,
+    files: [{ path: 'src/health.ts', additions: 1, deletions: 1, binary: false }], redacted: false, truncated: false,
+    patch: 'diff --git a/src/health.ts b/src/health.ts\n--- a/src/health.ts\n+++ b/src/health.ts\n@@ -1,2 +1,2 @@\n-export const health = 0;\n+export const health = 1;\n export default health;\n' } }));
+  await page.goto('/#/v3/w/tsk_1');
+  const timeline = page.getByTestId('timeline');
+  await expect(timeline.getByTestId('timeline-quiet').first()).toContainText('平台处理 3 步');
+  const reads = timeline.getByTestId('timeline-reads');
+  await expect(reads).toContainText('查看了 3 个文件');
+  await reads.getByRole('button').click();
+  await expect(reads).toContainText('src/health.ts');
+  await expect(timeline).toContainText('需要人工确认：变更依赖');
+  await expect(timeline.getByText('等待人工确认')).toHaveCount(0);
+  const failedCommand = timeline.getByTestId('timeline-tool').filter({ hasText: '退出码 1' });
+  await expect(failedCommand).toHaveClass(/v3-tl-tool-failed/);
+
+  const blocks = page.getByTestId('terminal-block');
+  await expect(blocks).toHaveCount(2);
+  await expect(blocks.nth(0).getByRole('button', { name: /git status/ })).toHaveAttribute('aria-expanded', 'false');
+  await expect(blocks.nth(1).getByRole('button', { name: /npm test/ })).toHaveAttribute('aria-expanded', 'true');
+  await expect(blocks.nth(1)).toHaveClass(/v3-term-block-failed/);
+
+  await timeline.getByRole('button', { name: '写入 src/health.ts' }).click();
+  await expect(page.getByTestId('sandbox-view-files')).toHaveAttribute('aria-pressed', 'true');
+  const file = page.getByTestId('diff').getByRole('region', { name: 'src/health.ts' });
+  await expect(file).toHaveClass(/v3-review-file-active/);
+  await expect(file.locator('.v3-review-row[data-kind="add"]')).toContainText('export const health = 1;');
+  await expect(file.locator('.v3-review-row[data-kind="del"]')).toContainText('export const health = 0;');
+  await expect(file.locator('.v3-review-row[data-kind="ctx"] .v3-review-no').nth(1)).toHaveText('2');
+});
+
+test('3-C 窄屏工作项页把面板收为底部按钮，点开为全屏层并可返回', async ({ page }) => {
+  await installRoutes(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#/v3/w/tsk_1');
+  const panel = page.getByRole('region', { name: '工作项面板' });
+  await expect(panel).toBeHidden();
+  const bar = page.getByRole('navigation', { name: '工作项面板入口' });
+  await bar.getByRole('button', { name: '计划' }).click();
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: '返回过程记录' }).click();
+  await expect(panel).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(panel).toBeVisible();
+  await expect(bar).toBeHidden();
+});
+
+test('本地模式的成果页也有只读审阅工作台，没有行内批注入口', async ({ page }) => {
+  await installRoutes(page);
+  const base = sessionView();
+  const commitSha = 'c'.repeat(40);
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({
+    task: { ...base.task, state: 'done', waitReason: null, deliveryVersion: 1 },
+    session: { ...base.session, gates: [] },
+    deliveries: [{ version: 1, kind: 'coding', status: 'accepted', baseSha, commitSha, submittedAt: '2026-12-01T00:00:00.000Z', reworkComment: null,
+      codingArtifacts: { baseSha, commitSha, status: 'available', filesTruncated: false,
+        files: [{ path: 'src/health.ts', additions: 1, deletions: 1, binary: false }], totals: { files: 1, additions: 1, deletions: 1, binaryFiles: 0 },
+        patch: { status: 'available', truncated: false, redacted: false, text: 'diff --git a/src/health.ts b/src/health.ts\n--- a/src/health.ts\n+++ b/src/health.ts\n@@ -1 +1 @@\n-old\n+new\n' } } }],
+  }) }));
+  await page.goto('/#/v3/w/tsk_1?delivery=1');
+  const workbench = page.getByTestId('review-workbench');
+  await expect(workbench.locator('.v3-review-row[data-kind="add"]')).toContainText('new');
+  await expect(workbench.getByRole('button', { name: /^批注 / })).toHaveCount(0);
+  await workbench.getByRole('checkbox', { name: '已看' }).check();
+  await expect(page.getByTestId('review-summary')).toContainText('已看 1');
 });

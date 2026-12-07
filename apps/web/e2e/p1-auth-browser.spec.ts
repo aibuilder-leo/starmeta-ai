@@ -1,6 +1,6 @@
 import { expect, test, type Route } from '@playwright/test';
 import { build } from 'vite';
-import { baseSha, employee, installRoutes, sessionView } from './fixtures/v3';
+import { baseSha, employee, installRoutes, sessionCard, sessionView } from './fixtures/v3';
 
 const deepLink = '/#/v3/w/tsk_1?delivery=1&source=wps';
 const loginPath = '/rd-api/api/auth/login';
@@ -599,7 +599,7 @@ test('企业审计按当前项目显示，撤权后旧记录移除，预发快�
     return route.fulfill({ json: { items: accessible ? [{ id: 1, at: '2026-12-01T12:00:00Z', action: 'member.claim', summary: '甲项目授权记录' }] : [], nextBefore: null } });
   });
   await page.goto('/#/v3/settings');
-  await expect(page.getByText('项目主管', { exact: true })).toBeVisible();
+  await expect(page.getByRole('tabpanel').getByText('项目主管', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: '审计' }).click();
   await expect(page.getByText('甲项目授权记录')).toBeVisible();
   accessible = false;
@@ -612,4 +612,99 @@ test('企业审计按当前项目显示，撤权后旧记录移除，预发快�
   await page.getByRole('tab', { name: '审计' }).click();
   await expect(page.getByText('预发快照不提供审计记录。')).toBeVisible();
   expect(reads).toBe(allowedReads);
+});
+
+test('the sidebar shows the signed-in account and signs out through the CSRF-protected endpoint', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  await context.addCookies([{ name: 'rd_test_session', value: 'admin', url: baseURL, httpOnly: true }]);
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  let signedIn = true;
+  await page.route('**/rd-api/api/auth/me', (route) => signedIn
+    ? route.fulfill({ json: { userId: 'admin', displayName: '平台值班', csrfToken: 'synthetic-logout-csrf', platformAdmin: true,
+      features: { growth: false, projectMembers: true, projectIntegrations: false, employeeRoles: false, killSwitch: true, employeeState: true } } })
+    : route.fulfill(unauthenticated));
+  await page.route('**/rd-api/api/overview', (route) => signedIn
+    ? route.fulfill({ json: { projects: [], inbox: [], active: [], recent: [], employees: [], employeesFailed: false, killSwitch: false } })
+    : route.fulfill(unauthenticated));
+  const logouts: string[] = [];
+  await page.route('**/rd-api/api/auth/logout', async (route) => {
+    logouts.push((await route.request().allHeaders())['x-csrf-token'] ?? '');
+    signedIn = false;
+    return route.fulfill({ status: 204 });
+  });
+
+  await page.goto('/#/v3/settings');
+  const account = page.getByTestId('account-card');
+  await expect(account).toContainText('平台值班');
+  await expect(account).toContainText('平台管理员');
+  await page.getByRole('tab', { name: '紧急停用' }).click();
+  await expect(page.getByRole('switch', { name: '紧急停用' })).toBeVisible();
+  await account.getByRole('button', { name: '退出登录' }).click();
+  await expect(page.getByRole('link', { name: '使用公司账号登录' })).toBeVisible();
+  expect(logouts).toEqual(['synthetic-logout-csrf']);
+});
+
+test('a member who cannot approve sees who can, why, how long it has waited, and can remind them once (T14)', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  await context.addCookies([{ name: 'rd_test_session', value: 'dispatcher', url: baseURL, httpOnly: true }]);
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/sessions/*/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: { userId: 'dispatcher', displayName: '派活成员', csrfToken: 'synthetic-remind-csrf' } }));
+  const since = new Date(Date.now() - 3 * 3600_000).toISOString();
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: { ...sessionView({
+    p1Features: { deliveryComments: false, falsePass: false, observations: false, approvableGateIds: [], canRemind: true },
+  }), handling: { kind: 'gate', since, actionableByMe: false, reason: 'initiator_cannot_approve',
+    handlers: [{ userId: 'u-li', displayName: '李四', role: 'approver' }, { userId: 'u-wang', displayName: '王五', role: 'owner' }] } } }));
+  const reminders: string[] = [];
+  await page.route('**/rd-api/api/sessions/tsk_1/attention/remind', async (route) => {
+    reminders.push((await route.request().allHeaders())['x-csrf-token'] ?? '');
+    return route.fulfill({ json: { recipients: 2, deduplicated: false, remindedAt: new Date().toISOString(), nextAllowedAt: new Date().toISOString() } });
+  });
+
+  await page.goto('/#/v3/w/tsk_1');
+  const notice = page.getByTestId('dock').getByTestId('handler-notice');
+  await expect(notice).toContainText('等李四（审批人）、王五（负责人）处理');
+  await expect(notice).toContainText('发起人不能批准自己的高风险操作');
+  await expect(notice).toContainText('已等 3 小时');
+  await expect(page.getByTestId('dock').getByRole('button', { name: '批准' })).toHaveCount(0);
+  await notice.getByRole('button', { name: '提醒他们' }).click();
+  await expect(page.getByText('已提醒 2 人')).toBeVisible();
+  expect(reminders).toEqual(['synthetic-remind-csrf']);
+});
+
+test('the desk splits waiting work into mine and others, sorted by wait with a long-wait mark (T12)', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  await context.addCookies([{ name: 'rd_test_session', value: 'dispatcher', url: baseURL, httpOnly: true }]);
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: { userId: 'dispatcher', displayName: '派活成员', csrfToken: 'synthetic-desk-csrf' } }));
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
+  const handling = (hours: number, actionableByMe: boolean) => ({ kind: 'gate', since: ago(hours), actionableByMe,
+    handlers: actionableByMe ? [{ userId: 'dispatcher', displayName: '派活成员', role: 'approver' }] : [{ userId: 'u-li', displayName: '李四', role: 'approver' }],
+    ...(actionableByMe ? {} : { reason: 'initiator_cannot_approve' }) });
+  const inbox = [
+    sessionCard('tsk_a', 'W-301', '短等待', 'waiting', 'gate', { handling: handling(0.5, true) }),
+    sessionCard('tsk_b', 'W-302', '长等待', 'waiting', 'gate', { handling: handling(5, true) }),
+    sessionCard('tsk_c', 'W-303', '等审批人', 'waiting', 'gate', { handling: handling(2, false) }),
+  ];
+  await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
+    projects: [], dispatchableProjectIds: [], sessions: { inbox, active: [], recent: [] }, employees: [], employeesFailed: false,
+  } }));
+
+  await page.goto('/#/v3/desk');
+  const mine = page.getByTestId('desk-inbox-mine');
+  await expect(page.getByRole('heading', { name: '等我' })).toBeVisible();
+  await expect(mine.locator('a.v3-row')).toHaveCount(2);
+  await expect(mine.locator('a.v3-row').first()).toHaveAttribute('data-testid', 'inbox-W-302');
+  await expect(page.getByTestId('inbox-wait-W-302')).toHaveText('已等 5 小时');
+  await expect(page.getByTestId('inbox-wait-W-302')).toHaveClass(/v3-wait-long/);
+  await expect(page.getByTestId('inbox-wait-W-301')).not.toHaveClass(/v3-wait-long/);
+  const others = page.getByTestId('desk-inbox-others');
+  const toggle = others.getByRole('button', { name: /等别人/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('inbox-W-303')).toHaveCount(0);
+  await toggle.click();
+  await expect(page.getByTestId('inbox-W-303')).toContainText('等 李四');
 });

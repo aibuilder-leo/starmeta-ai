@@ -7,6 +7,7 @@ export type { EmployeeView, Project, SessionCard, TriggerView, EmployeeSkill, Sa
 
 /** v3 只读视图增量：工作项类型 / 目标 / 沙箱 / 员工能力范围（服务端 V3–V4 已返回）。 */
 export type V3SessionCard = SessionCard & {
+  handling?: AttentionHandling;
   taskKind?: TaskKind;
   workKind?: WorkKind;
   target?: WorkTarget | null;
@@ -36,7 +37,8 @@ export interface DeliveryView {
   previewVerification?: PreviewDeliveryVerification;
 }
 
-export interface TimelineEvent { eventId: number; type: string; summary: string; at: string; deliveryVersion?: number }
+export interface TimelineEvent { eventId: number; type: string; summary: string; at: string; deliveryVersion?: number;
+  activity?: { tool: 'read' | 'search' | 'write' | 'command'; path?: string; exitCode?: number; failed?: boolean }; ruleIds?: string[] }
 
 export interface QuestionView { id: string; prompt: string; options: Array<{ id: string; label: string; recommended?: boolean }> }
 
@@ -53,9 +55,17 @@ export interface PlanView {
   authorization?: { epoch: number; capabilities: string[]; allowedPaths: string[] } | null;
 }
 
+/** 待处理事项的可处理人（企业模式，T13）。 */
+export interface AttentionHandling {
+  kind: 'gate' | 'review' | 'question' | 'publish' | 'failed'; since: string; actionableByMe: boolean;
+  handlers: Array<{ userId: string; displayName: string; role: 'owner' | 'approver' | 'member' | 'viewer' }>;
+  reason?: 'initiator_cannot_approve' | 'role_required' | 'responsible_only';
+}
+
 export interface V3Session {
   p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean; canDecideDelivery?: boolean;
-    canAnswer?: boolean; canRetry?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[] };
+    canAnswer?: boolean; canRetry?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[]; canRemind?: boolean };
+  handling?: AttentionHandling;
   deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null; needsReconciliation?: number }>;
   task: {
     id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; target?: WorkTarget | null;
@@ -70,8 +80,9 @@ export interface V3Session {
   deliveries: DeliveryView[];
   questions: QuestionView[];
   report: (ReviewReport | AnalysisReport) | null;
-  mr: { iid: number; url: string | null; simulated: boolean; sha: string } | null;
-  evidence: { passed: boolean; checks: Array<{ text: string; result: string }> } | null;
+  mr: { iid: number; url: string | null; simulated: boolean; sha: string; changeRequest?: { state: 'open' | 'merged' | 'closed' | 'unknown'; checkedAt: string } } | null;
+  evidence: { passed: boolean; checks: Array<{ text: string; result: string }>; rangeCheck?: string;
+    tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number }> } | null;
   session: {
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];

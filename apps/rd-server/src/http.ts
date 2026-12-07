@@ -61,6 +61,11 @@ import { statusOf, type ControlPlane } from './control-plane';
 import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
+import { corsOriginAllowed } from './startup-guard';
+import { NotificationPrefs, readNotificationPrefs, writeNotificationPrefs } from './notification-prefs';
+import { errorSummary, log } from './log';
+
+export interface Readiness { ok: boolean; checks: Record<string, { ok: boolean; detail?: string }> }
 
 export function formatSse(events: Array<{ id: number; type: string; payload: unknown }>, snapshot?: unknown): string {
   let body = '';
@@ -108,6 +113,10 @@ export interface HttpOptions {
   staticDir?: string;
   /** 仅当显式置 true 时才读取受信任反向代理注入的 `x-forwarded-user` 操作人标识。 */
   trustProxyUser?: boolean;
+  /** 非企业模式下额外允许跨源调用的来源；回环来源始终允许。 */
+  allowedOrigins?: readonly string[];
+  /** 就绪探针：数据库可读、启动完成、调度器在近期成功运行。缺省只检查进程存活。 */
+  readiness?: () => Readiness;
   p1?: P1HttpOptions;
 }
 
@@ -124,14 +133,14 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.addHook('onRequest', async (req, reply) => {
     reply.header('X-Starmate-API', '1');
     if (p1) reply.header('Cache-Control', 'private, no-store');
-    if (!p1) {
-      reply.header('Access-Control-Allow-Origin', req.headers.origin ?? '*');
+    if (!p1 && corsOriginAllowed(req.headers.origin, options.allowedOrigins ?? [])) {
+      reply.header('Access-Control-Allow-Origin', req.headers.origin).header('Vary', 'Origin');
       reply.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Forwarded-User');
       reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
     }
     if (req.method === 'OPTIONS') return reply.code(204).send();
     const pathname = (req.url ?? '/').split('?')[0] ?? '/';
-    if (pathname === '/healthz') return;
+    if (pathname === '/healthz' || pathname === '/readyz') return;
     if (staticRoot && req.method === 'GET' && !pathname.startsWith('/api/') && !pathname.startsWith('/hooks/') && !pathname.startsWith('/internal/')) {
       return;
     }
@@ -160,7 +169,15 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (/^[A-Za-z0-9._@-]{1,120}$/.test(actor)) reply.header('X-Starmate-Actor', actor);
     }
   });
-  app.setErrorHandler((error, _req, reply) => {
+  app.addHook('onResponse', async (req, reply) => {
+    const route = req.routeOptions.url;
+    if (route === '/healthz' || route === '/readyz') return;
+    const fields = { method: req.method, route: route ?? 'unmatched', status: reply.statusCode, ms: Math.round(reply.elapsedTime) };
+    if (reply.statusCode >= 500) log.error('http_request', fields);
+    else if (reply.statusCode >= 400 || (req.method !== 'GET' && req.method !== 'HEAD')) log.info('http_request', fields);
+    else log.debug('http_request', fields);
+  });
+  app.setErrorHandler((error, req, reply) => {
     if (options.p1 && sendP1Error(error, reply, options.p1.auth)) return;
     if (p1 && error instanceof z.ZodError) return reply.code(400).send({ error: { code: 'validation', message: '请求格式无效' } });
     if (p1 && error instanceof RdError && (error.code === ErrorCodes.forbidden || error.code === ErrorCodes.auth_required)) {
@@ -168,6 +185,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     }
     // Raw runtime/provider errors can contain private content; return only mapped codes.
     const mapped = statusOf(error);
+    if (mapped.status >= 500) log.error('http_unhandled_error', { route: req.routeOptions.url ?? 'unmatched', error: errorSummary(error) });
     return reply.code(mapped.status).send(mapped.body);
   });
 
@@ -175,7 +193,18 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
 
   p1?.register(app);
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
+  app.get('/readyz', async (_req, reply) => {
+    const value = options.readiness?.() ?? { ok: true, checks: {} };
+    return reply.code(value.ok ? 200 : 503).header('Cache-Control', 'no-store').send({ service: 'starmate-server', ...value });
+  });
   app.get('/api/templates', async () => cp.listTemplates());
+  const prefsKey = (req: FastifyRequest) => p1 ? p1.userKey(req) : 'local';
+  app.get('/api/me/notification-prefs', async (req) => ({ prefs: readNotificationPrefs(cp.store.database, prefsKey(req)) }));
+  app.put('/api/me/notification-prefs', async (req) => {
+    const parsed = NotificationPrefs.safeParse(req.body);
+    if (!parsed.success) throw new RdError(ErrorCodes.validation, '通知偏好格式无效');
+    return { prefs: writeNotificationPrefs(cp.store.database, prefsKey(req), parsed.data) };
+  });
   if (p1) app.get('/api/users', async (req) => p1.users(req, cp));
   app.get('/api/projects', async (req) => cp.listProjects(p1?.projectScope(req)));
   app.post('/api/projects', async (req, reply) => {
@@ -279,7 +308,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.post('/api/employees/:id/state', async (req, reply) => {
     const body = parse(EmployeeStateBody, req.body);
-    const result = await cp.setEmployeeState((req.params as { id: string }).id, body, idem(req.headers['idempotency-key']));
+    const { id } = req.params as { id: string };
+    const result = p1 ? await p1.employeeState(req, cp, id, body) : await cp.setEmployeeState(id, body, idem(req.headers['idempotency-key']));
     return reply.code(result.status).send(result.body);
   });
   app.get('/api/tasks', async (req) => {
@@ -622,6 +652,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.post('/api/settings/kill-switch', async (req, reply) => {
     const body = parse(KillSwitchBody, req.body);
+    if (p1) return send(reply, p1.killSwitch(req, cp, body.enabled));
     return send(reply, cp.setKillSwitch(body.enabled, idem(req.headers['idempotency-key'])));
   });
   app.get('/api/audit', async (req) => {

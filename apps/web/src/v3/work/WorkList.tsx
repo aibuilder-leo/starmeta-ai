@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { sourceCategory } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
-import { copy, sourceCategoryLabel, v3Link, workKindLabel } from '../copy';
+import { sourceCategoryLabel, v3Link, workKindLabel } from '../copy';
 import type { Overview, V3SessionCard, WorkKind } from '../types';
 import { attentionText, toneOf, userStateLabelOf } from '../status';
 import { Button, Dot, ListShell, Time } from '../ui';
@@ -71,7 +71,8 @@ export function WorkList({ kind, overview, onChanged }: {
         </select>
         <Button kind="ghost" onClick={onChanged}>刷新</Button>
       </header>
-      <ListShell state={state} error={error ?? undefined} onRetry={onChanged} empty={kind ? '没有符合筛选条件的工作项。' : copy.empty.recent} testId="work-list">
+      <ListShell state={state} error={error ?? undefined} onRetry={onChanged} empty={kind ? '没有符合筛选条件的工作项。' : <div className="v3-empty-guide"><p>还没有工作项。</p>
+        <a className="v3-btn v3-btn-default v3-link-btn" href={v3Link('/desk')}>去工作台派活</a></div>} testId="work-list">
         <table className="v3-table v3-work-table" aria-label="工作项列表" data-testid="work-list-table">
           <thead>
             <tr><th>编号</th><th>标题</th><th>类型</th><th>来源</th><th>员工</th><th>项目</th><th>状态</th><th>更新</th></tr>

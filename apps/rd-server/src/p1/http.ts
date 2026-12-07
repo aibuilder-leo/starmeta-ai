@@ -16,6 +16,9 @@ import type { P1GateDecisions } from './gate-decisions';
 import type { P1PreviewWorkbench } from './preview-workbench';
 import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess } from './project-access';
 import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type PlatformAdmin } from './project-admin';
+import type { P1Operations, P1OperationsPort } from './operations';
+import { MAX_ATTENTION_ITEMS, type P1Attention } from './attention';
+import { P1AttentionRemind } from './attention-remind';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -41,6 +44,9 @@ export interface P1HttpOptions {
   taskActions?: P1TaskActions;
   gates?: P1GateDecisions;
   employeeRoles?: P1EmployeeRoleDirectory;
+  operations?: P1Operations;
+  /** 每次请求新建一个，用于计算待处理事项的可处理人（T13）。 */
+  attention?: () => P1Attention;
   preview?: { preparedAt: string; sourceModifiedAt: string; workbench: P1PreviewWorkbench };
 }
 
@@ -79,6 +85,7 @@ const protectedReadRoutes = new Set([
   '/api/sessions',
   '/api/sessions/stream',
   '/api/projects/:id/members',
+  '/api/me/notification-prefs',
   ...taskReadRoutes,
   '/api/sessions/:id/deliveries/compare',
   '/api/sessions/:id/deliveries/:deliveryVersion/comments',
@@ -98,12 +105,16 @@ const protectedWriteRoutes = new Set([
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',
   'POST /api/projects/:id/config',
+  'POST /api/settings/kill-switch',
+  'POST /api/employees/:id/state',
   'POST /api/sessions/:id/gates/:gateId/decision',
   'POST /api/sessions/:id/answers',
   'POST /api/tasks/:id/answers',
   'POST /api/sessions/:id/retry',
   'POST /api/tasks/:id/retry',
   'POST /api/sessions/:id/publish/reconcile',
+  'POST /api/sessions/:id/attention/remind',
+  'PUT /api/me/notification-prefs',
   'PUT /api/projects/:id/members/:userId',
   'DELETE /api/projects/:id/members/:userId',
   'PUT /api/sessions/:id/responsible-user',
@@ -155,8 +166,13 @@ export function sendP1Error(error: unknown, reply: FastifyReply, auth?: AuthServ
 
 export class P1Http {
   private readonly identities = new WeakMap<FastifyRequest, Identity>();
+  private readonly reminders: P1AttentionRemind | undefined;
 
-  constructor(private readonly options: P1HttpOptions) {}
+  constructor(private readonly options: P1HttpOptions) {
+    const integrations = options.integrations;
+    this.reminders = integrations && options.attention && !options.preview
+      ? new P1AttentionRemind(integrations.db, options.access, integrations.port, options.attention) : undefined;
+  }
 
   private identity(req: FastifyRequest): Identity {
     const known = this.identities.get(req);
@@ -190,8 +206,22 @@ export class P1Http {
     }
   }
 
+  private operations(): P1Operations {
+    if (!this.options.operations || this.options.preview) throw new ProjectAccessError('not_found');
+    return this.options.operations;
+  }
+
+  killSwitch(req: FastifyRequest, port: P1OperationsPort, enabled: boolean) {
+    return this.operations().killSwitch(this.identity(req).caller, port, enabled, requestKey(req));
+  }
+
+  employeeState(req: FastifyRequest, port: P1OperationsPort, employeeId: string, body: { expectedVersion: number; state: 'paused' | 'disabled' | 'ready' }) {
+    return this.operations().employeeState(this.identity(req).caller, port, employeeId, body, requestKey(req));
+  }
+
   features() {
-    return { deliveryComments: Boolean(this.options.comments), falsePass: Boolean(this.options.falsePass), observations: Boolean(this.options.observations),
+    return { killSwitch: Boolean(this.options.operations) && !this.options.preview, employeeState: Boolean(this.options.operations) && !this.options.preview,
+      deliveryComments: Boolean(this.options.comments), falsePass: Boolean(this.options.falsePass), observations: Boolean(this.options.observations),
       growth: Boolean(this.options.growth), projectMembers: !this.options.preview, projectIntegrations: Boolean(this.options.integrations),
       employeeRoles: Boolean(this.options.employeeRoles), ...(this.options.preview ? { readOnlyPreview: true } : {}) };
   }
@@ -273,7 +303,9 @@ export class P1Http {
       return version?.kind === delivery.kind && version.reportHash === delivery.reportHash
         ? { ...delivery, previewVerification: version.verification } : delivery;
     }) : value.deliveries;
-    return { ...value, deliveries, p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    const handling = this.options.preview ? undefined : this.options.attention?.().forTask(caller, taskId);
+    const canRemind = Boolean(handling && !handling.actionableByMe && handling.handlers.length && this.reminders?.available(task.project_id));
+    return { ...value, deliveries, ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
@@ -282,6 +314,12 @@ export class P1Http {
     const known = this.identities.get(req);
     if (!known || !this.options.auth.sessionActive(known.session)) return false;
     try { this.authorizeTask(known.caller, ref); return true; } catch { return false; }
+  }
+
+  /** 偏好存储使用的账号键：签发方与账号 ID。 */
+  userKey(req: FastifyRequest): string {
+    const { caller } = this.identity(req);
+    return `${caller.issuer}\u0000${caller.subjectId}`;
   }
 
   projectScope(req: FastifyRequest): readonly string[] {
@@ -301,13 +339,26 @@ export class P1Http {
       preparedAt: preview.preparedAt,
       sourceModifiedAt: preview.sourceModifiedAt,
       recentResults: preview.workbench.recentResults(after),
-    } } : { ...value, ...cp.runtimeStatus(), dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
+    } } : { ...value, ...this.withHandling(caller, value), ...cp.runtimeStatus(), dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
       this.options.access.allows(caller, 'dispatch', { projectId, kind: 'project' })) : [],
     manageableProjectIds: after.filter((projectId) => this.options.access.allows(caller, 'manage_project', { projectId, kind: 'project' })),
     projectRegistration: {
       allowed: canRegisterProject(cp.store.database, caller, this.options.platformAdmins ?? []),
       issuer: caller.issuer,
     } };
+  }
+
+  private withHandling(caller: CallerContext, value: { sessions?: { inbox: Array<{ id: string }>; active: Array<{ id: string }>; recent: Array<{ id: string }> } }) {
+    const attention = this.options.attention?.();
+    if (!attention || !value.sessions) return {};
+    let budget = MAX_ATTENTION_ITEMS;
+    const add = <T extends { id: string }>(items: T[]) => items.map((item) => {
+      if (budget <= 0) return item;
+      budget -= 1;
+      const handling = attention.forTask(caller, item.id);
+      return handling ? { ...item, handling } : item;
+    });
+    return { sessions: { inbox: add(value.sessions.inbox), active: value.sessions.active, recent: value.sessions.recent } };
   }
 
   users(req: FastifyRequest, cp: ControlPlane) {
@@ -405,8 +456,9 @@ export class P1Http {
     });
     app.get('/api/auth/me', async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
-      const { userId, displayName, csrfToken } = this.identity(req).session;
-      return { userId, displayName, csrfToken, features: this.features() };
+      const { caller, session: { userId, displayName, csrfToken } } = this.identity(req);
+      const platformAdmin = Boolean(this.options.operations?.isPlatformAdmin(caller)) && !this.options.preview;
+      return { userId, displayName, csrfToken, platformAdmin, features: this.features() };
     });
     app.post('/api/auth/logout', async (req, reply) => {
       return reply.header('Cache-Control', 'no-store').header('Set-Cookie', this.options.auth.logout(this.identity(req).session)).code(204).send();
@@ -424,6 +476,11 @@ export class P1Http {
       return this.options.memberships.delete(this.identity(req).caller, id, target, {
         expectedVersion: data.expectedVersion, ...(data.transferToUserId ? { transferToUserId: data.transferToUserId } : {}),
       }, requestKey(req));
+    });
+    app.post('/api/sessions/:id/attention/remind', async (req) => {
+      if (!this.reminders) throw new ProjectAccessError('not_found');
+      requestKey(req);
+      return this.reminders.remind(this.identity(req).caller, (req.params as { id: string }).id);
     });
     app.put('/api/sessions/:id/responsible-user', async (req) => {
       return this.options.memberships.assign(this.identity(req).caller, (req.params as { id: string }).id, assignment.parse(req.body), requestKey(req));

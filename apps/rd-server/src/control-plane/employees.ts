@@ -189,7 +189,7 @@ export async function createEmployee(deps: ControlPlaneDeps, body: {
       return employee;
     });
     const employee = await setup(deps, created, templateVersion);
-    deps.store.audit('employee.create', `创建员工 ${employee.name} → ${employee.state}`, { employeeId: employee.id });
+    deps.store.audit('employee.create', `创建员工 ${employee.name}（${employeeStateText(employee.state)}）`, { employeeId: employee.id });
     return { status: 201, body: { employee: overview.employeeJson(deps, employee) } };
   });
 }
@@ -220,7 +220,7 @@ export async function setEmployeeState(deps: ControlPlaneDeps, id: string, body:
         if (!['stopped', 'failed', 'done', 'cancelled'].includes(fresh.state)) await deps.lifecycle.stop(fresh.id, { expectedVersion: fresh.version, intent: 'pause' }, `employee-${randomUUID()}`);
       }
     }
-    deps.store.audit('employee.state', `员工状态 ${state}`, { employeeId: id });
+    deps.store.audit('employee.state', `员工状态改为${employeeStateText(state)}`, { employeeId: id });
     return { status: 200, body: { employee: overview.employeeJson(deps, employee) } };
   });
 }
@@ -318,4 +318,11 @@ async function revokeSessionsLosingCapability(deps: ControlPlaneDeps, employeeId
       await deps.lifecycle.stop(fresh.id, { expectedVersion: fresh.version, intent: 'pause' }, `employee-capability-${randomUUID()}`);
     }
   }
+}
+
+const employeeStateWords: Record<string, string> = {
+  creating: '创建中', needs_setup: '未就绪', ready: '在线', paused: '已暂停', offline: '离线', stopped: '已停止', disabled: '已停用',
+};
+function employeeStateText(state: string): string {
+  return employeeStateWords[state] ?? '状态未知';
 }

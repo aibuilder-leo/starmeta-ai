@@ -503,7 +503,7 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
 
 /** The exact publish request and live fence used by both `reconcilePublish` and the R2 reconcile path. */
 /** Pure construction of the publish request; read-only inspection uses it without the writable guard. */
-function buildPublishRequest(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow, guard?: () => void): PublishRequest {
+export function buildPublishRequest(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow, guard?: () => void): PublishRequest {
   const fresh = deps.store.mustTask(task.id);
   if (!fresh.workspace_path) throw new RdError(ErrorCodes.conflict, '没有工作区，不能推送');
   const project = shared.projectSnapshot(deps, fresh);

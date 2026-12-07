@@ -1,5 +1,6 @@
 import { transitionTask } from '@starmeta-ai/contracts/rd';
 import { runDailyBackup, type BackupManifest } from '../backup';
+import { errorSummary, log } from '../log';
 import * as sessions from './sessions';
 import * as sandboxes from './sandboxes';
 import * as deliveries from './deliveries';
@@ -60,12 +61,19 @@ export async function runDailyBackupIfDue(deps: ControlPlaneDeps, now = new Date
   const day = now.toISOString().slice(0, 10);
   if (deps.state.lastBackupDay === day) return null;
   try {
-    const { manifest } = runDailyBackup(deps.store.database, { dataDir: deps.workspace.dataDir, now: () => now });
+    const mirrorDir = process.env.STARMATE_BACKUP_MIRROR_DIR?.trim() || undefined;
+    const { manifest, mirrored, mirrorError } = runDailyBackup(deps.store.database, { dataDir: deps.workspace.dataDir, now: () => now, ...(mirrorDir ? { mirrorDir } : {}) });
     deps.state.lastBackupDay = day;
-    deps.store.audit('backup.daily', '每日备份完成', {});
+    deps.store.audit('backup.daily', mirrored ? '每日备份完成，已写入异地副本' : '每日备份完成', {});
+    log.info('backup_completed', { file: manifest.file, bytes: manifest.bytes, mirrored });
+    if (mirrorError) {
+      deps.store.audit('backup.mirror_failed', '每日备份未能写入异地副本', {});
+      log.error('backup_mirror_failed', { file: manifest.file, error: mirrorError });
+    }
     return manifest;
-  } catch {
+  } catch (error) {
     deps.store.audit('backup.failed', '每日备份失败', {});
+    log.error('backup_failed', { error: errorSummary(error) });
     return null;
   }
 }
