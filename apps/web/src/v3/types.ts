@@ -84,6 +84,8 @@ export interface V3Session {
   evidence: { passed: boolean; checks: Array<{ text: string; result: string }>; rangeCheck?: string;
     tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number }> } | null;
   session: {
+    /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
+    autonomyPolicy?: 'v1_confirm' | 'v2_publish';
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];
     gates: GateView[];

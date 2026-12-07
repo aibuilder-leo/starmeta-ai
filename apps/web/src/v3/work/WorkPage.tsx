@@ -73,7 +73,8 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
     ? session.deliveries.find((delivery) => delivery.status === 'submitted'
       && (!session.task.deliveryVersion || delivery.version === session.task.deliveryVersion)
       && (requestedDeliveryVersion === undefined || delivery.version === requestedDeliveryVersion)) : undefined;
-  const hasDock = Boolean((task?.workKind === 'proposal' && task.state === 'waiting') || pendingGate || task?.waitReason === 'question'
+  const awaitingPlanConfirm = Boolean(!oidcMode && session?.session.autonomyPolicy === 'v1_confirm' && task?.state === 'waiting' && task.waitReason === 'plan' && session.plan);
+  const hasDock = Boolean(awaitingPlanConfirm || (task?.workKind === 'proposal' && task.state === 'waiting') || pendingGate || task?.waitReason === 'question'
     || (session?.p1Features && task?.waitReason === 'publish') || reviewDelivery || session?.failure || task?.failure || task?.state === 'review');
 
   if (state === 'loading' && !session) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;

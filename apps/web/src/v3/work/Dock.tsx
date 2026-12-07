@@ -160,6 +160,21 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     refresh();
   };
 
+  // 升级前在旧 Studio 创建、仍待确认计划的 v1 任务：确认后才开始执行，不自动批准。
+  if (session.session.autonomyPolicy === 'v1_confirm' && task.state === 'waiting' && task.waitReason === 'plan' && session.plan) {
+    const plan = session.plan;
+    return <section className="v3-dock" data-testid="dock" aria-label="待处理">
+      <strong>计划待确认</strong>
+      <p className="v3-tiny">这是升级前创建的任务，需要确认计划后才会开始执行。请在“计划”页签核对内容。</p>
+      <div className="v3-row v3-gap">
+        <ActionButton kind="primary" fallback="确认失败" testId="confirm-plan" action={async () => {
+          await api.start(task.id, { expectedVersion: task.version, planVersionId: plan.id });
+          notify('已确认计划，开始执行');
+          refresh();
+        }}>确认计划并开始</ActionButton>
+      </div>
+    </section>;
+  }
   if (gate) {
     const canApprove = !session.p1Features || session.p1Features.approvableGateIds?.includes(gate.id);
     return (
