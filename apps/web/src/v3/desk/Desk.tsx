@@ -37,7 +37,11 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
   const canPrepare = !preview && state === 'ready' && !killSwitch && (!requireProject || (overview?.manageableProjectIds?.length ?? 0) > 0 || overview?.projectRegistration?.allowed === true);
   const anyReady = dispatchProjects.some((project) => projectReady(project, employees));
   const checklistProject = dispatchProjects.find((project) => overview?.manageableProjectIds?.includes(project.id) ?? true) ?? dispatchProjects[0];
-  const showChecklist = canPrepare && !anyReady && (!requireProject || dispatchProjects.length > 0 || projects.length === 0);
+  // 本地模式可以派只读评审与分析，只有完全没有项目或没有检出确认时才用清单替换派活框；缺验证命令等只提示。
+  const reviewOnlyReady = !requireProject && dispatchProjects.some((project) => project.cloudAllowed &&
+    employees.some((employee) => employee.state === 'ready' && (employee.projectIds ?? []).includes(project.id)));
+  const showChecklist = canPrepare && !anyReady && !reviewOnlyReady && (!requireProject || dispatchProjects.length > 0 || projects.length === 0);
+  const showReadinessHint = canPrepare && !anyReady && reviewOnlyReady;
   const dispatchHint = loading ? '正在读取工作台…' : state === 'failed' ? '工作台读取失败，重试后可以派活。' : killSwitch ? '紧急停用中，不能派新工作。' : undefined;
 
   return (
@@ -49,6 +53,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
         </span>}
       </header>
       {showChecklist && <ReadinessChecklist project={checklistProject} employees={employees} onNewProject={onNewProject} onNewEmployee={onNewEmployee} />}
+      {showReadinessHint && checklistProject && <p className="v3-ask-hint" data-testid="readiness-hint">开发任务还需要配置必需的验证命令；现在可以先派评审或分析。 <a href={v3Link(`/p/${encodeURIComponent(checklistProject.id)}/run`)}>去配置</a></p>}
       {!preview && !showChecklist && <AskBox projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={onChanged} notify={notify}
         disabledReason={dispatchHint ?? (requireProject && !dispatchProjects.length ? '当前没有可派活的项目。' : undefined)} />}
       {preview && <section className="v3-block" aria-label="指标">

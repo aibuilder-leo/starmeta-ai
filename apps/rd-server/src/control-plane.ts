@@ -467,11 +467,14 @@ export class ControlPlane {
    * 只保留最近 7 份。同一 UTC 日期只做一次；失败只记审计（不含路径与错误原文）。
    */
   /** T19：每 10 分钟只读核对一次已通过交付的 PR/MR 合并状态。 */
+  private changeRequestSync: Promise<number> | undefined;
   async syncChangeRequests(now = new Date(), force = false): Promise<number> {
+    if (this.changeRequestSync) return 0;
     const last = this.deps.state.lastChangeRequestSyncAt;
     if (!force && last !== undefined && now.getTime() - last < changeRequests.CHANGE_REQUEST_SYNC_INTERVAL_MS) return 0;
     this.deps.state.lastChangeRequestSyncAt = now.getTime();
-    return changeRequests.syncChangeRequests(this.deps, now);
+    this.changeRequestSync = changeRequests.syncChangeRequests(this.deps, now);
+    try { return await this.changeRequestSync; } finally { this.changeRequestSync = undefined; }
   }
 
   async runDailyBackup(now = new Date()): Promise<BackupManifest | null> {

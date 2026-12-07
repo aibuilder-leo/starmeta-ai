@@ -31,7 +31,7 @@ export async function syncChangeRequests(deps: ControlPlaneDeps, now: Date, limi
     let iid: number | null = null;
     if (plan && evidence) {
       try {
-        const observed = await deps.publisher.inspect(buildPublishRequest(deps, task, plan, evidence));
+        const observed = await deps.publisher.inspect(buildPublishRequest(deps, task, plan, evidence, undefined, true));
         iid = observed.mr?.iid ?? null;
         state = !observed.mr ? 'unknown' : observed.mr.state === 'merged' ? 'merged' : observed.mr.state === 'closed' ? 'closed' : 'open';
       } catch (error) {

@@ -47,3 +47,18 @@ it('reports every failed scheduler task and exposes readiness separately from li
     removeTestDir(server.dir);
   }
 });
+
+it('reports not ready when the scheduler has not succeeded recently even without new failures', async () => {
+  const server = tempServer({ backgroundTasks: true });
+  try {
+    await server.ready;
+    const stale = new Date(Date.now() - 10 * 60_000).toISOString();
+    vi.spyOn(server.scheduler, 'health').mockReturnValue({ running: true, lastTickAt: stale, lastSuccessAt: stale, consecutiveFailures: 0 });
+    const ready = await server.app.inject({ url: '/readyz' });
+    expect(ready.statusCode).toBe(503);
+    expect(ready.json().checks.scheduler.ok).toBe(false);
+  } finally {
+    await server.release();
+    removeTestDir(server.dir);
+  }
+});

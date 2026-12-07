@@ -124,7 +124,7 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
         [{ email: 'unverified@example.test' }, null],
       ] as const) {
         const login = await auth.login({});
-        expect(new URL(login.location).searchParams.getAll('scope')).toEqual(['openid profile']);
+        expect(new URL(login.location).searchParams.getAll('scope')).toEqual(['openid profile email']);
         const callback = await auth.callback({ url: issuer.callback(login.location, claims), transactionToken: cookieName(login, AUTH_LOGIN_COOKIE) });
         expect(auth.authenticate(cookieName(callback, AUTH_SESSION_COOKIE))).not.toHaveProperty('verifiedEmail');
         expect(db.get<{ email: string }>('SELECT email FROM auth_directory_emails')?.email ?? null).toBe(expected);

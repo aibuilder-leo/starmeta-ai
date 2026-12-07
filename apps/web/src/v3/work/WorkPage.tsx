@@ -68,7 +68,8 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
   const pendingGates = session?.session.gates.filter((gate) => gate.state === 'pending') ?? [];
   const pendingGate = pendingGates.find((gate) => session?.p1Features?.approvableGateIds?.includes(gate.id)) ?? pendingGates[0];
   // 只有工作项本身在待审时才显示待审停靠区；评审自动完成后交付记录可能仍是 submitted。
-  const reviewDelivery = session?.task.state === 'review' && session.p1Features?.canDecideDelivery !== false
+  // 无验收权限的成员也拿到待审成果，停靠区据此显示谁能处理；验收按钮由停靠区按权限控制。
+  const reviewDelivery = session?.task.state === 'review'
     ? session.deliveries.find((delivery) => delivery.status === 'submitted'
       && (!session.task.deliveryVersion || delivery.version === session.task.deliveryVersion)
       && (requestedDeliveryVersion === undefined || delivery.version === requestedDeliveryVersion)) : undefined;

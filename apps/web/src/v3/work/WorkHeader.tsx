@@ -79,6 +79,11 @@ export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify }: W
             {(session.session as unknown as { team?: { members?: unknown[] } } | null)?.team?.members?.length ? '调整成员' : '拉人协作'}
           </Button>
         )}
+        {canUseLegacyWrites && task.state === 'stopped' && <ActionButton fallback="继续失败" testId="work-resume" action={async () => {
+          await api.resume(task.id, { expectedVersion: task.version });
+          notify('已继续');
+          refresh();
+        }}>继续</ActionButton>}
         <Status tone={toneOf(task.state, task.waitReason)}>{userStateLabelOf(task.state, task.waitReason)}</Status>
         {canUseLegacyWrites && ['understanding', 'running', 'verifying', 'waiting', 'queued'].includes(task.state) && <ActionButton danger testId="stop-work" action={onStop} fallback="停止失败">停止</ActionButton>}
       </div>

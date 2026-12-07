@@ -708,3 +708,31 @@ test('the desk splits waiting work into mine and others, sorted by wait with a l
   await toggle.click();
   await expect(page.getByTestId('inbox-W-303')).toContainText('等 李四');
 });
+
+test('a viewer without review rights sees who can review and the enterprise workbench without comments', async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
+  await context.addCookies([{ name: 'rd_test_session', value: 'viewer', url: baseURL, httpOnly: true }]);
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/sessions/*/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', (route) => route.fulfill({ json: { userId: 'viewer', displayName: '只读成员', csrfToken: 'synthetic-viewer-csrf' } }));
+  const base = sessionView();
+  const commitSha = 'c'.repeat(40);
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: { ...sessionView({
+    task: { ...base.task, state: 'review', waitReason: 'review', deliveryVersion: 1 },
+    session: { ...base.session, gates: [] },
+    p1Features: { deliveryComments: false, falsePass: false, observations: false, canDecideDelivery: false },
+    deliveries: [{ version: 1, kind: 'coding', status: 'submitted', baseSha, commitSha, submittedAt: '2026-12-01T00:00:00.000Z', reworkComment: null,
+      codingArtifacts: { baseSha, commitSha, status: 'available', filesTruncated: false,
+        files: [{ path: 'src/a.ts', additions: 1, deletions: 0, binary: false }], totals: { files: 1, additions: 1, deletions: 0, binaryFiles: 0 },
+        patch: { status: 'available', truncated: false, redacted: false, text: 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -0,0 +1 @@\n+ok\n' } } }],
+  }), handling: { kind: 'review', since: new Date(Date.now() - 2 * 3600_000).toISOString(), actionableByMe: false, reason: 'role_required',
+    handlers: [{ userId: 'u-li', displayName: '李四', role: 'approver' }] } } }));
+  await page.goto('/#/v3/w/tsk_1');
+  const dock = page.getByTestId('dock');
+  await expect(dock.getByTestId('handler-notice')).toContainText('等李四（审批人）处理');
+  await expect(dock.getByRole('button', { name: '通过', exact: true })).toHaveCount(0);
+  await page.getByTestId('work-tab-result').click();
+  await expect(page.getByTestId('review-workbench')).toBeVisible();
+  await expect(page.getByTestId('review-workbench').getByRole('button', { name: /^批注 / })).toHaveCount(0);
+});

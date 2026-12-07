@@ -1110,3 +1110,12 @@ test('T20 浏览器通知默认关闭，授权后只为新出现的待处理事�
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => (window as unknown as { __shown: string[] }).__shown)).toEqual([]);
 });
+
+test('就绪清单不挡只读评审：缺验证命令时保留派活框并提示去配置', async ({ page }) => {
+  await installRoutes(page, { projectOverrides: { commands: [] } });
+  await page.goto('/#/v3/desk');
+  await expect(page.getByTestId('ask-box')).toBeVisible();
+  await expect(page.getByTestId('readiness-checklist')).toHaveCount(0);
+  await expect(page.getByTestId('readiness-hint')).toContainText('去配置');
+});
+

@@ -28,6 +28,7 @@ export const api = {
     post<{ task: { id: string; publicNumber: string } }>('/api/sessions', body, true),
   message: (id: string, body: { expectedVersion: number; text: string }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/messages`, body),
   stop: (id: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, body),
+  resume: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/resume`, body),
   decideGate: (id: string, gateId: string, body: { expectedVersion: number; decision: 'approve' | 'reject'; note?: string }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/gates/${encodeURIComponent(gateId)}/decision`, body),
   answer: (id: string, body: AnswersBody) =>
