@@ -190,14 +190,18 @@ export function reworkSandboxSeed(deps: ControlPlaneDeps, task: TaskRow, run: Ru
   const opening = deps.store.database.get<{ decisionId: string }>(
     "SELECT json_extract(payload_json,'$.decisionId') AS decisionId FROM run_events WHERE run_id=? AND type='run.opened' AND json_extract(payload_json,'$.operationId') IS NOT NULL",
     run.id);
-  if (!opening) return;
+  // 本地模式的返工不经企业返工操作，没有 decisionId；取上一版最近一次退回作为返工依据。
+  const decisionId = opening?.decisionId ?? (deps.state.p1Active ? undefined : deps.store.database.get<{ id: string }>(
+    "SELECT id FROM reviews WHERE task_id=? AND delivery_version=? AND decision='reject' ORDER BY rowid DESC LIMIT 1",
+    task.id, task.delivery_version - 1)?.id);
+  if (!decisionId) return;
   const proof = deps.store.database.get<{ sha: string }>(`
       SELECT e.commit_sha AS sha FROM reviews r
       JOIN evidence e ON e.id=r.evidence_id AND e.task_id=r.task_id AND e.delivery_version=r.delivery_version
       JOIN artifacts a ON a.evidence_id=e.id AND a.task_id=r.task_id AND a.delivery_version=r.delivery_version
       WHERE r.id=? AND r.task_id=? AND r.delivery_version=? AND r.decision='reject' AND e.passed=1
         AND a.kind='coding_delivery' AND a.sha256=e.commit_sha AND a.base_sha=e.base_sha AND e.base_sha=?`,
-    opening.decisionId, task.id, task.delivery_version - 1, task.base_sha);
+    decisionId, task.id, task.delivery_version - 1, task.base_sha);
   // A verification retry within this same run continues its last platform-tested candidate.
   const retry = deps.store.database.get<{ sha: string }>(`
       SELECT e.commit_sha AS sha FROM run_events v JOIN evidence e ON e.id=json_extract(v.payload_json,'$.evidenceId')

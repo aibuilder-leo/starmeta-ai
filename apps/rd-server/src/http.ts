@@ -173,7 +173,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     if (route === '/healthz' || route === '/readyz') return;
     const fields = { method: req.method, route: route ?? 'unmatched', status: reply.statusCode, ms: Math.round(reply.elapsedTime) };
     if (reply.statusCode >= 500) log.error('http_request', fields);
-    else if (route?.startsWith('/api/') || route?.startsWith('/hooks/')) log.info('http_request', fields);
+    else if (reply.statusCode >= 400 || (req.method !== 'GET' && req.method !== 'HEAD')) log.info('http_request', fields);
+    else log.debug('http_request', fields);
   });
   app.setErrorHandler((error, req, reply) => {
     if (options.p1 && sendP1Error(error, reply, options.p1.auth)) return;

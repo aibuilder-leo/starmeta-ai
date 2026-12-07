@@ -382,11 +382,15 @@ export class FakeRuntime implements AgentRuntime {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
         const dependencies = typeof content.dependencies === 'object' && content.dependencies !== null ? content.dependencies as Record<string, unknown> : {};
-        writeRepositoryFile(ctx, 'package.json', JSON.stringify({ ...content, dependencies: { ...dependencies, 'starmate-fixture': '1.0.0' } }, null, 2) + '\n');
+        const manifest = JSON.stringify({ ...content, dependencies: { ...dependencies, 'starmate-fixture': '1.0.0' } }, null, 2) + '\n';
+        // 沙箱模式下写进沙箱工作区；写到控制面本机工作区会让返工导入候选时误判为本地改动。
+        if (ctx.workspaceBackend) await ctx.workspaceBackend.writeFile('package.json', manifest);
+        else writeRepositoryFile(ctx, 'package.json', manifest);
         paths.push('package.json');
       }
       if (this.scenarioGoal(ctx).includes('【越界】')) {
-        writeRepositoryFile(ctx, 'docs/starmate-note.md', `# ${ctx.snapshot.publicNumber}\n`);
+        if (ctx.workspaceBackend) await ctx.workspaceBackend.writeFile('docs/starmate-note.md', `# ${ctx.snapshot.publicNumber}\n`);
+        else writeRepositoryFile(ctx, 'docs/starmate-note.md', `# ${ctx.snapshot.publicNumber}\n`);
         paths.push('docs/starmate-note.md');
       }
     }

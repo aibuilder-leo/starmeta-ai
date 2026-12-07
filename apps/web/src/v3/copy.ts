@@ -105,11 +105,14 @@ export const eventSummary: Record<string, string | ((kind: CodeHostKind) => stri
   'candidate.rejected': '候选检测未通过，候选作废', 'review.published': (kind) => withTerm(`评审意见已发到 ${changeRequestTerm(kind)}`),
   'session.derived': '由分析工作项转入', 'task.derived': '已转为开发工作项',
   'session.work_kind_changed': '工作项类型已改正', 'question.asked': '需要你回答', 'request.opened': '需要你处理',
+  'plan.revised': '计划已按返工意见修订', 'plan.drafted': '计划草稿已生成', 'plan.confirmed': '计划已确认', 'memory.remembered': '已记下一条经验',
 };
 export function eventText(type: string, summary: string, kind?: CodeHostKind): string {
   if (type === 'mr.updated') return summary.includes('模拟') ? '已记录模拟合并请求' : withTerm(`已创建或更新 ${changeRequestTerm(kind)}`);
   const label = eventSummary[type];
-  return typeof label === 'function' ? label(kind) : label ?? summary;
+  if (typeof label === 'function') return label(kind);
+  // 没有摘要的事件不显示内部事件名。
+  return label ?? (summary === type || /^[a-z_]+(\.[a-z_]+)+$/.test(summary) ? '平台记录了一次状态变化' : summary);
 }
 
 export const employeeStateLabel: Record<string, string> = {

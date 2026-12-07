@@ -60,6 +60,7 @@ import * as deliveries from './deliveries';
 import * as shared from './shared';
 import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
+import { errorSummary, log } from '../log';
 
 const SCOPE_RE = /顺便|另外再|再加一个|另外做/;
 
@@ -1321,6 +1322,7 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     if (!keepForRework) void sandboxes.scheduleSandboxRelease(deps, taskId).catch(() => undefined);
     const next = transitionTask(task.state, task.wait_reason, 'runtime_fail', task.autonomy_policy);
     const code = budgetExhausted ? 'budget_exhausted' : controller.signal.aborted ? 'execution_timeout' : error instanceof shared.IntegrationConflict ? 'integration_conflict' : error instanceof RdError || error instanceof ReviewReportError || error instanceof RuntimeFailure ? error.code : 'execution_failed';
+    log.warn('attempt_failed', { taskId, code, error: errorSummary(error) });
     // Y1-10: a task binding to older platform rules cannot be retried in place, because the
     // retried attempt would run under different platform rules than the frozen plan.
     const needsNewSession = code === 'runtime_task_configuration_changed';
