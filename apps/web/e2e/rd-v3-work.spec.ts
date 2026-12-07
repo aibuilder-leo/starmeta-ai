@@ -626,12 +626,17 @@ test('升级前的 v1 任务在 v3 停靠区确认计划后才开始，不自动
   await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({
     task: { ...base.task, state: 'waiting', waitReason: 'plan', version: 4 },
     session: { ...base.session, gates: [], autonomyPolicy: 'v1_confirm' },
+    plan: { ...base.plan!, status: 'draft', authorization: null, allowedPaths: ['src/**'], acceptance: ['健康检查返回 200'], delivery: 'merge_request' },
   }) }));
   const starts: unknown[] = [];
   await page.route('**/rd-api/api/tasks/tsk_1/start', (route) => { starts.push(route.request().postDataJSON()); return route.fulfill({ json: { task: { id: 'tsk_1' } } }); });
   await page.goto('/#/v3/w/tsk_1');
   const dock = page.getByTestId('dock');
   await expect(dock).toContainText('计划待确认');
+  // 确认前就能看到要锁定的写入范围、验收条件和交付方式。
+  await expect(dock).toContainText('src/**');
+  await expect(dock).toContainText('健康检查返回 200');
+  await expect(dock).toContainText('推送并创建合并请求');
   expect(starts).toEqual([]);
   await dock.getByTestId('confirm-plan').click();
   await expect.poll(() => starts).toEqual([{ expectedVersion: 4, planVersionId: base.plan!.id }]);

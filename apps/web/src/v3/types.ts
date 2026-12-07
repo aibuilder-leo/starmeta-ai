@@ -51,6 +51,8 @@ export interface PlanView {
   acceptance: string[];
   allowedPaths: string[];
   forbidden: string[];
+  /** v1 草稿的交付方式（确认前展示）。 */
+  delivery?: 'none' | 'local_commit' | 'push' | 'merge_request' | string;
   extras?: { riskyActions?: Array<{ ruleId: GateRuleId; detail: string }>; assumptions?: string[]; apiChanges?: string[] };
   authorization?: { epoch: number; capabilities: string[]; allowedPaths: string[] } | null;
 }

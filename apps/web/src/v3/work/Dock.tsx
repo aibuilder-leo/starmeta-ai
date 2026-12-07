@@ -165,7 +165,13 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     const plan = session.plan;
     return <section className="v3-dock" data-testid="dock" aria-label="待处理">
       <strong>计划待确认</strong>
-      <p className="v3-tiny">这是升级前创建的任务，需要确认计划后才会开始执行。请在“计划”页签核对内容。</p>
+      <p className="v3-tiny">这是升级前创建的任务。确认后按下面这份计划执行，不会再次询问。</p>
+      <DefinitionList items={[
+        { label: '允许修改', value: plan.allowedPaths.length ? plan.allowedPaths.join('、') : '不修改文件' },
+        { label: '验收条件', value: plan.acceptance.length ? <ul className="v3-plain-list">{plan.acceptance.map((item, index) => <li key={index}>{item}</li>)}</ul> : '—' },
+        { label: '交付方式', value: deliveryLabel[plan.delivery ?? ''] ?? plan.delivery ?? '—' },
+        ...(plan.forbidden.length ? [{ label: '禁止', value: plan.forbidden.join('、') }] : []),
+      ]} />
       <div className="v3-row v3-gap">
         <ActionButton kind="primary" fallback="确认失败" testId="confirm-plan" action={async () => {
           await api.start(task.id, { expectedVersion: task.version, planVersionId: plan.id });
@@ -272,6 +278,8 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
   }
   return null;
 }
+
+const deliveryLabel: Record<string, string> = { none: '只出报告，不提交', local_commit: '本地提交', push: '推送任务分支', merge_request: '推送并创建合并请求' };
 
 /** 成果待审的一行摘要：改动规模、平台验证结论、范围检查，附“查看改动”入口。 */
 function DeliverySummary({ session, delivery, onViewChanges }: { session: V3Session; delivery: V3Session['deliveries'][number]; onViewChanges?: (() => void) | undefined }) {

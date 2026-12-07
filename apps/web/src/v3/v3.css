@@ -435,3 +435,5 @@
 /* 空态引导（3-C）。 */
 .v3-empty-guide { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .v3-empty-guide p { margin: 0; }
+
+.v3-plain-list { margin: 0; padding-left: 16px; }
