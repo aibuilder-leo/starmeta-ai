@@ -2,7 +2,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { parsePatch, type DiffRow } from './diff';
 import { DiffView } from './DiffView';
 import type { CandidateAnchor, CandidateCompareResult, CodingArtifacts } from '@starmeta-ai/contracts/rd';
-import { post, rd } from '../../studio/api';
+import { post, rd } from '../http';
 import type { DeliveryView } from '../types';
 import { Button, Chip, Section, Time } from '../ui';
 

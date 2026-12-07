@@ -13,7 +13,8 @@ export default defineConfig({
   webServer: {
     command: `pnpm exec vite --host 127.0.0.1 --port ${port} --strictPort`,
     url: baseURL,
-    env: { VITE_RD_AUTH_MODE: 'oidc' },
+    // 代理指向关闭的端口：没被模拟的请求不会打到本机正在运行的开发服务。
+    env: { VITE_RD_AUTH_MODE: 'oidc', STARMATE_URL: 'http://127.0.0.1:9' },
     timeout: 60_000,
   },
   reporter: [['list']],

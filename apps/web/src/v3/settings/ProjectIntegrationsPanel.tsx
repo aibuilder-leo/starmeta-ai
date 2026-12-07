@@ -4,7 +4,7 @@ import type {
   P1CodeHostBindingInput, P1IntegrationBindingView, P1IntegrationCatalogItem, P1IntegrationCatalogView,
   P1IntegrationDeleteInput, P1WpsBindingInput, P1WpsMemberBindingInput,
 } from '@starmeta-ai/contracts/rd';
-import { RdApiError, rd } from '../../studio/api';
+import { RdApiError, rd } from '../http';
 import { Button, Chip, Dialog, ListShell, Section, Time } from '../ui';
 import type { MemberProject } from './ProjectMembersPanel';
 

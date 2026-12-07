@@ -1,6 +1,6 @@
 import { browserRequestId } from '../../browser-request-id';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { RdApiError, rd } from '../../studio/api';
+import { RdApiError, rd } from '../http';
 import { Button, Chip, Dialog, Section, Time } from '../ui';
 
 interface FalsePassState {

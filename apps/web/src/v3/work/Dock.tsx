@@ -160,6 +160,27 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     refresh();
   };
 
+  // 升级前在旧 Studio 创建、仍待确认计划的 v1 任务：确认后才开始执行，不自动批准。
+  if (session.session.autonomyPolicy === 'v1_confirm' && task.state === 'waiting' && task.waitReason === 'plan' && session.plan) {
+    const plan = session.plan;
+    return <section className="v3-dock" data-testid="dock" aria-label="待处理">
+      <strong>计划待确认</strong>
+      <p className="v3-tiny">这是升级前创建的任务。确认后按下面这份计划执行，不会再次询问。</p>
+      <div className="v3-dock-plan" tabIndex={0} aria-label="待确认的计划"><DefinitionList items={[
+        { label: '允许修改', value: plan.allowedPaths.length ? plan.allowedPaths.join('、') : '不修改文件' },
+        { label: '验收条件', value: plan.acceptance.length ? <ul className="v3-plain-list">{plan.acceptance.map((item, index) => <li key={index}>{item}</li>)}</ul> : '—' },
+        { label: '交付方式', value: deliveryLabel[plan.delivery ?? ''] ?? plan.delivery ?? '—' },
+        ...(plan.forbidden.length ? [{ label: '禁止', value: plan.forbidden.join('、') }] : []),
+      ]} /></div>
+      <div className="v3-row v3-gap">
+        <ActionButton kind="primary" fallback="确认失败" testId="confirm-plan" action={async () => {
+          await api.start(task.id, { expectedVersion: task.version, planVersionId: plan.id });
+          notify('已确认计划，开始执行');
+          refresh();
+        }}>确认计划并开始</ActionButton>
+      </div>
+    </section>;
+  }
   if (gate) {
     const canApprove = !session.p1Features || session.p1Features.approvableGateIds?.includes(gate.id);
     return (
@@ -257,6 +278,8 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
   }
   return null;
 }
+
+const deliveryLabel: Record<string, string> = { none: '只出报告，不提交', local_commit: '本地提交', push: '推送任务分支', merge_request: '推送并创建合并请求' };
 
 /** 成果待审的一行摘要：改动规模、平台验证结论、范围检查，附“查看改动”入口。 */
 function DeliverySummary({ session, delivery, onViewChanges }: { session: V3Session; delivery: V3Session['deliveries'][number]; onViewChanges?: (() => void) | undefined }) {

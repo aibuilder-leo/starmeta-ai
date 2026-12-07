@@ -1,7 +1,7 @@
 import type {
   AnalysisReport, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
-import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from '../v2/types';
+import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
 
 export type { EmployeeView, Project, SessionCard, TriggerView, EmployeeSkill, SandboxView, WorkKind, WorkTarget, SessionAttention };
 
@@ -51,6 +51,8 @@ export interface PlanView {
   acceptance: string[];
   allowedPaths: string[];
   forbidden: string[];
+  /** v1 草稿的交付方式（确认前展示）。 */
+  delivery?: 'none' | 'local_commit' | 'push' | 'merge_request' | string;
   extras?: { riskyActions?: Array<{ ruleId: GateRuleId; detail: string }>; assumptions?: string[]; apiChanges?: string[] };
   authorization?: { epoch: number; capabilities: string[]; allowedPaths: string[] } | null;
 }
@@ -84,6 +86,8 @@ export interface V3Session {
   evidence: { passed: boolean; checks: Array<{ text: string; result: string }>; rangeCheck?: string;
     tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number }> } | null;
   session: {
+    /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
+    autonomyPolicy?: 'v1_confirm' | 'v2_publish';
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];
     gates: GateView[];

@@ -619,3 +619,27 @@ test('本地模式的成果页也有只读审阅工作台，没有行内批注�
   await workbench.getByRole('checkbox', { name: '已看' }).check();
   await expect(page.getByTestId('review-summary')).toContainText('已看 1');
 });
+
+test('升级前的 v1 任务在 v3 停靠区确认计划后才开始，不自动批准', async ({ page }) => {
+  await installRoutes(page);
+  const base = sessionView();
+  await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ json: sessionView({
+    task: { ...base.task, state: 'waiting', waitReason: 'plan', version: 4 },
+    session: { ...base.session, gates: [], autonomyPolicy: 'v1_confirm' },
+    plan: { ...base.plan!, status: 'draft', authorization: null, allowedPaths: ['src/**'], acceptance: ['健康检查返回 200', ...Array.from({ length: 40 }, (_, index) => `补充验收条件 ${index + 1}`)], delivery: 'merge_request' },
+  }) }));
+  const starts: unknown[] = [];
+  await page.route('**/rd-api/api/tasks/tsk_1/start', (route) => { starts.push(route.request().postDataJSON()); return route.fulfill({ json: { task: { id: 'tsk_1' } } }); });
+  await page.goto('/#/v3/w/tsk_1');
+  const dock = page.getByTestId('dock');
+  await expect(dock).toContainText('计划待确认');
+  // 确认前就能看到要锁定的写入范围、验收条件和交付方式。
+  await expect(dock).toContainText('src/**');
+  await expect(dock).toContainText('健康检查返回 200');
+  await expect(dock).toContainText('推送并创建合并请求');
+  expect(starts).toEqual([]);
+  // 计划很长时按钮仍可见、可用鼠标点击。
+  await expect(dock.getByTestId('confirm-plan')).toBeInViewport();
+  await dock.getByTestId('confirm-plan').click();
+  await expect.poll(() => starts).toEqual([{ expectedVersion: 4, planVersionId: base.plan!.id }]);
+});
