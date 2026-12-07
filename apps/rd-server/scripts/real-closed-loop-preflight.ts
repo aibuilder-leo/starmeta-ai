@@ -4,6 +4,7 @@
  *   node --env-file=.local/deploy/real-loop.env --import tsx apps/rd-server/scripts/real-closed-loop-preflight.ts
  */
 import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,16 +16,30 @@ export interface PreflightCheck { id: string; passed: boolean; detail?: string }
 
 const present = (env: NodeJS.ProcessEnv, names: string[]) => names.filter((name) => !env[name]?.trim());
 
+function originOf(repoPath: string): string | undefined {
+  try { return execFileSync('git', ['-C', repoPath, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim(); }
+  catch { return undefined; }
+}
+
+function normalizeRemote(value: string | undefined): string | undefined {
+  if (!value?.trim()) return undefined;
+  return value.trim().toLowerCase().replace(/\.git$/, '').replace(/\/$/, '').replace(/^https?:\/\/[^@/]*@/, 'https://');
+}
+
 export function deliveryBranch(env: NodeJS.ProcessEnv): { branch?: string; ambiguous?: true } {
   const fallback = env.STARMATE_PROJECT_BASE_BRANCH?.trim() || env.GITHUB_BASE_BRANCH?.trim() || undefined;
   const file = join(env.STARMATE_DATA_DIR?.trim() || '.local/rd-data', 'starmate.sqlite');
   if (!existsSync(file)) return fallback ? { branch: fallback } : {};
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    // 只看登记到目标仓库的项目；没有匹配项目时按新建项目处理，用启动默认值。
+    // 只看指向目标 GitHub 仓库的项目：显式登记的 GitHub 仓库标识，或启动时挂载、origin 与发布远端一致的项目。
     const repo = env.GITHUB_REPO?.trim().toLowerCase() ?? '';
-    const branches = (db.prepare(`SELECT DISTINCT base_branch AS branch FROM projects
-      WHERE lower(json_extract(settings_json, '$.remoteProjectRef')) = ?`).all(repo) as Array<{ branch: string }>).map((row) => row.branch);
+    const remote = normalizeRemote(env.GITHUB_HTTP_REMOTE);
+    const rows = db.prepare(`SELECT base_branch AS branch, repo_path AS repoPath, json_extract(settings_json, '$.codeHostKind') AS host,
+      lower(json_extract(settings_json, '$.remoteProjectRef')) AS ref FROM projects`).all() as Array<{ branch: string; repoPath: string; host: string | null; ref: string | null }>;
+    const matches = rows.filter((row) => row.ref ? row.host === 'github' && row.ref === repo
+      : Boolean(remote) && normalizeRemote(originOf(row.repoPath)) === remote);
+    const branches = [...new Set(matches.map((row) => row.branch))];
     if (branches.length > 1) return { ambiguous: true };
     return branches[0] ? { branch: branches[0] } : fallback ? { branch: fallback } : {};
   } finally { db.close(); }

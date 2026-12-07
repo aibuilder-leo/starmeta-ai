@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,8 +80,20 @@ it('checks the base branch the service will use for an existing data directory',
     expect(deliveryBranch(env)).toEqual({ branch: 'main' });
     insert('svc', 'release', 'acme/service');
     expect(deliveryBranch(env)).toEqual({ branch: 'release' });
+    db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json,settings_json)
+      VALUES ('gl','gl','local://x','hotfix','/x','[]','[]',?)`, JSON.stringify({ codeHostKind: 'gitlab', remoteProjectRef: 'acme/service' }));
+    expect(deliveryBranch(env)).toEqual({ branch: 'release' });
     insert('svc2', 'develop', 'acme/service');
     expect(deliveryBranch(env)).toEqual({ ambiguous: true });
+    db.run("DELETE FROM projects WHERE id IN ('svc','svc2')");
+    // 启动时挂载、没有显式仓库标识的项目：按 origin 与发布远端匹配，读取已保存的基线。
+    const mounted = join(dir, 'mounted');
+    mkdirSync(mounted);
+    execFileSync('git', ['init', '-q', mounted]);
+    execFileSync('git', ['-C', mounted, 'remote', 'add', 'origin', 'https://github.com/Acme/Service.git']);
+    db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json)
+      VALUES ('boot','boot','local://x','release',?,'[]','[]')`, mounted);
+    expect(deliveryBranch({ ...env, GITHUB_HTTP_REMOTE: 'https://github.com/acme/service' })).toEqual({ branch: 'release' });
     db.raw.close();
   } finally { removeTestDir(dir); }
 });
