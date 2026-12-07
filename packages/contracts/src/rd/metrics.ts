@@ -17,6 +17,9 @@ export const MetricsView = z.object({
   generatedAt: z.iso.datetime(),
   sampleSize: z.object({ reviewed: Count, accepted: Count }).strict(),
   acceptedCount: Count,
+  /** T19：已通过且 PR/MR 已合并；已通过但尚未确认合并。没有代码托管核对时省略。 */
+  mergedCount: Count.optional(),
+  acceptedAwaitingMerge: Count.optional(),
   firstPassRate: Ratio,
   averageReworkRounds: z.number().nonnegative().nullable(),
   noInterventionRate: Ratio,

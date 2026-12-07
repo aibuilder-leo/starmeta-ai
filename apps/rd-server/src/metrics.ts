@@ -1,3 +1,4 @@
+import { ensureChangeRequestTable } from './change-request-store';
 import { DEFAULT_EMPLOYEE_BUDGET, METRICS_MIN_RATIO_SAMPLE, type MetricsQuery, type MetricsView } from '@starmeta-ai/contracts/rd';
 import { queryFalsePassMetrics } from './p1/false-pass';
 import type { Store } from './store';
@@ -75,6 +76,17 @@ export function computeMetrics(store: Store, {
       ) THEN 1 END) AS unassisted
     FROM cohort c
   `, since, through, ...params)!;
+  ensureChangeRequestTable(store.database);
+  const merge = store.database.get<{ merged: number; awaiting: number }>(`
+    WITH accepted AS (
+      SELECT DISTINCT t.id FROM reviews r JOIN tasks t ON t.id = r.task_id
+      WHERE r.decided_at BETWEEN ? AND ? AND r.decision = 'accept' AND ${where}
+        AND EXISTS (SELECT 1 FROM external_ops o WHERE o.idempotency_key = 'create_mr:' || t.branch AND o.state = 'done')
+    )
+    SELECT COUNT(CASE WHEN c.state = 'merged' THEN 1 END) AS merged,
+      COUNT(CASE WHEN c.state IS NULL OR c.state IN ('open', 'unknown') THEN 1 END) AS awaiting
+    FROM accepted a LEFT JOIN change_request_states c ON c.task_id = a.id
+  `, since, through, ...params)!;
   const budgets = store.database.all<{ budget_json: string }>(`
     SELECT t.budget_json FROM tasks t WHERE t.updated_at BETWEEN ? AND ? AND ${where}
   `, since, through, ...params);
@@ -84,6 +96,7 @@ export function computeMetrics(store: Store, {
     windowDays: days, generatedAt: through,
     sampleSize: { reviewed: review.reviewed, accepted: review.accepted },
     acceptedCount: review.accepted,
+    ...(merge.merged + merge.awaiting > 0 ? { mergedCount: merge.merged, acceptedAwaitingMerge: merge.awaiting } : {}),
     firstPassRate: review.reviewed < METRICS_MIN_RATIO_SAMPLE ? null : review.firstPassed / review.reviewed,
     averageReworkRounds: review.averageReworkRounds,
     noInterventionRate: review.accepted < METRICS_MIN_RATIO_SAMPLE ? null : review.unassisted / review.accepted,

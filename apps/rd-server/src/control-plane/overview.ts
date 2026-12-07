@@ -1,3 +1,4 @@
+import { changeRequestStateOf } from '../change-request-store';
 import { readFileSync } from 'node:fs';
 import { readEmployeeTemplate, templateRoot, TEMPLATE_ROOTS } from '../agent-config';
 import { sandboxAvailable, sandboxPlatform } from '../runtime-sandbox';
@@ -641,7 +642,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
         ...(event.type === 'gate.opened' && Array.isArray(payload.ruleIds) ? { ruleIds: payload.ruleIds.filter((id): id is string => typeof id === 'string') } : {}) };
     }),
     evidence: evidence ? evidenceJson(deps, evidence) : null,
-    mr: mr ? { iid: mr.iid, url: mr.url, simulated: mr.simulated, sha: mr.sha } : null,
+    mr: mr ? { iid: mr.iid, url: mr.url, simulated: mr.simulated, sha: mr.sha, ...(changeRequestStateOf(deps.store.database, task.id) ? { changeRequest: changeRequestStateOf(deps.store.database, task.id) } : {}) } : null,
     pending: pendingRow ? { type: pendingRow.type, title: (JSON.parse(pendingRow.payload_json) as { title?: string }).title ?? pendingRow.title } : null,
   };
 }

@@ -117,11 +117,14 @@ export class FakePublisher implements Publisher {
     return { ...created };
   }
 
+  /** 模拟远端由人合并（T19 测试与本地演示用）。 */
+  readonly mergedBranches = new Set<string>();
+
   async inspect(req: PublishRequest): Promise<PublishObservation> {
     const mr = this.mrs.get(req.branch) ?? null;
     return {
       branchSha: this.remoteBranches.get(req.branch) ?? null,
-      mr: mr ? { iid: mr.iid, url: mr.url, sha: mr.sha, description: mr.description, state: 'opened' } : null,
+      mr: mr ? { iid: mr.iid, url: mr.url, sha: mr.sha, description: mr.description, state: this.mergedBranches.has(req.branch) ? 'merged' : 'opened' } : null,
       multipleOpenMrs: false,
     };
   }

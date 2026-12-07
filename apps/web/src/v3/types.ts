@@ -80,7 +80,7 @@ export interface V3Session {
   deliveries: DeliveryView[];
   questions: QuestionView[];
   report: (ReviewReport | AnalysisReport) | null;
-  mr: { iid: number; url: string | null; simulated: boolean; sha: string } | null;
+  mr: { iid: number; url: string | null; simulated: boolean; sha: string; changeRequest?: { state: 'open' | 'merged' | 'closed' | 'unknown'; checkedAt: string } } | null;
   evidence: { passed: boolean; checks: Array<{ text: string; result: string }>; rangeCheck?: string;
     tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number }> } | null;
   session: {

@@ -50,6 +50,7 @@ export function MetricsLine({ refreshKey }: { refreshKey: number }) {
   if (typeof result === 'string') return <p className="v3-metrics-line v3-muted" data-testid="desk-metrics" role="status">近 7 天指标暂不可用。 <Button kind="ghost" onClick={retry}>重试</Button></p>;
   const { windowDays, sampleSize, firstPassRate, noInterventionRate } = result;
   const parts = [`近 ${windowDays} 天被采纳的成果 ${result.acceptedCount} 件`];
+  if (result.mergedCount !== undefined) parts.push(`已合并 ${result.mergedCount} · 待合并 ${result.acceptedAwaitingMerge ?? 0}`);
   if (firstPassRate !== null) parts.push(`首次通过率 ${ratio.format(firstPassRate)}（${sampleSize.reviewed} 件已评审）`);
   if (noInterventionRate !== null) parts.push(`无人干预完成率 ${ratio.format(noInterventionRate)}`);
   if (result.falsePass) parts.push(`假通过 ${result.falsePass.deliveryVersionCount}`);

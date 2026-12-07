@@ -42,6 +42,9 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
           <DefinitionList items={[
             { label: term, value: <span className="v3-mono">{codeHostKind === 'github' ? '#' : codeHostKind === 'gitlab' ? '!' : ''}{session.mr.iid}{session.mr.simulated ? '（模拟）' : ''}</span> },
             { label: '候选提交', value: <span className="v3-mono">{session.mr.sha.slice(0, 12)}</span> },
+            ...(session.mr.changeRequest ? [{ label: '合并状态', value: <span data-testid="change-request-state">
+              <Chip tone={session.mr.changeRequest.state === 'merged' ? 'ok' : session.mr.changeRequest.state === 'closed' ? 'err' : 'muted'}>
+                {changeRequestStateLabel[session.mr.changeRequest.state]}</Chip> <span className="v3-tiny">核对于 <Time value={session.mr.changeRequest.checkedAt} /></span></span> }] : []),
             { label: '平台验证', value: session.evidence?.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
             { label: '未验证项', value: (session.evidence?.checks ?? []).filter((check) => check.result === 'unverified').map((check) => check.text).join('；') || '无' },
           ]} />
@@ -96,6 +99,8 @@ function VerificationBlock({ evidence }: { evidence: NonNullable<V3Session['evid
     {unverified.map((check, index) => <p key={index} className="v3-tiny">! 未验证：{check.text}</p>)}
   </div>;
 }
+
+const changeRequestStateLabel = { open: '已通过待合并', merged: '已合并', closed: '已关闭未合并', unknown: '状态待核对' } as const;
 
 const reworkLabels: Record<string, string> = {
   queued: '待派发返工', accepted: '已接收返工', running: '正在返工', unknown: '返工结果待核对',
