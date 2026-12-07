@@ -38,7 +38,8 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
   const anyReady = dispatchProjects.some((project) => projectReady(project, employees));
   const checklistProject = dispatchProjects.find((project) => overview?.manageableProjectIds?.includes(project.id) ?? true) ?? dispatchProjects[0];
   // 本地模式可以派只读评审与分析，只有完全没有项目或没有检出确认时才用清单替换派活框；缺验证命令等只提示。
-  const reviewOnlyReady = !requireProject && dispatchProjects.some((project) => project.cloudAllowed) && employees.some((employee) => employee.state === 'ready');
+  const reviewOnlyReady = !requireProject && dispatchProjects.some((project) => project.cloudAllowed &&
+    employees.some((employee) => employee.state === 'ready' && (employee.projectIds ?? []).includes(project.id)));
   const showChecklist = canPrepare && !anyReady && !reviewOnlyReady && (!requireProject || dispatchProjects.length > 0 || projects.length === 0);
   const showReadinessHint = canPrepare && !anyReady && reviewOnlyReady;
   const dispatchHint = loading ? '正在读取工作台…' : state === 'failed' ? '工作台读取失败，重试后可以派活。' : killSwitch ? '紧急停用中，不能派新工作。' : undefined;

@@ -4,6 +4,9 @@
  *   node --env-file=.local/deploy/real-loop.env --import tsx apps/rd-server/scripts/real-closed-loop-preflight.ts
  */
 import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { githubPreflight } from './github-preflight';
 import { p1AuthConfigFromEnv } from '../src/p1/preview-auth-config';
@@ -11,6 +14,18 @@ import { p1AuthConfigFromEnv } from '../src/p1/preview-auth-config';
 export interface PreflightCheck { id: string; passed: boolean; detail?: string }
 
 const present = (env: NodeJS.ProcessEnv, names: string[]) => names.filter((name) => !env[name]?.trim());
+
+export function deliveryBranch(env: NodeJS.ProcessEnv): { branch?: string; ambiguous?: true } {
+  const fallback = env.STARMATE_PROJECT_BASE_BRANCH?.trim() || env.GITHUB_BASE_BRANCH?.trim() || undefined;
+  const file = join(env.STARMATE_DATA_DIR?.trim() || '.local/rd-data', 'starmate.sqlite');
+  if (!existsSync(file)) return fallback ? { branch: fallback } : {};
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const branches = (db.prepare('SELECT DISTINCT base_branch AS branch FROM projects').all() as Array<{ branch: string }>).map((row) => row.branch);
+    if (branches.length > 1) return { ambiguous: true };
+    return branches[0] ? { branch: branches[0] } : fallback ? { branch: fallback } : {};
+  } finally { db.close(); }
+}
 
 export async function realLoopPreflight(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch): Promise<{ code: 0 | 1 | 2; checks: PreflightCheck[] }> {
   const checks: PreflightCheck[] = [];
@@ -34,8 +49,10 @@ export async function realLoopPreflight(env: NodeJS.ProcessEnv, fetchImpl: typeo
   const github = missing('github_configuration', ['GITHUB_REPO', 'GITHUB_TOKEN', 'GITHUB_HTTP_REMOTE']);
   checks.push({ id: 'github_publisher_selected', passed: env.STARMATE_PUBLISHER === 'github', ...(env.STARMATE_PUBLISHER === 'github' ? {} : { detail: 'STARMATE_PUBLISHER 应为 github' }) });
   if (github && authorized) {
-    // 检查实际交付目标：项目基线优先，其次是 GitHub 基线配置。
-    const branch = env.STARMATE_PROJECT_BASE_BRANCH?.trim() || env.GITHUB_BASE_BRANCH?.trim();
+    // 检查服务实际使用的交付目标：已有数据目录时读取已登记项目的基线（只读）；只有新数据目录才用启动默认值。
+    const target = deliveryBranch(env);
+    if (target.ambiguous) checks.push({ id: 'github_delivery_branch_known', passed: false, detail: '已登记项目的基线分支不一致，请指定项目后再检查' });
+    const branch = target.branch;
     for (const check of await githubPreflight({ repo: env.GITHUB_REPO!.trim(), token: env.GITHUB_TOKEN!.trim(),
       ...(branch ? { branch } : {}), ...(env.GITHUB_BASE_URL?.trim() ? { baseUrl: env.GITHUB_BASE_URL.trim() } : {}), fetchImpl })) {
       checks.push({ id: 'github_' + check.id, passed: check.passed });
@@ -58,7 +75,7 @@ export async function realLoopPreflight(env: NodeJS.ProcessEnv, fetchImpl: typeo
   }
   checks.push({ id: 'runtime_is_dsh', passed: env.STARMATE_RUNTIME === 'dsh' });
 
-  const configMissing = checks.some((check) => !check.passed && (check.id.endsWith('_configuration') || check.id === 'operator_authorization' || check.id === 'enterprise_login' || check.id === 'enterprise_login_valid' || check.id === 'pod_sandbox_node_selector'));
+  const configMissing = checks.some((check) => !check.passed && (check.id.endsWith('_configuration') || check.id === 'operator_authorization' || check.id === 'enterprise_login' || check.id === 'github_delivery_branch_known' || check.id === 'enterprise_login_valid' || check.id === 'pod_sandbox_node_selector'));
   return { code: configMissing ? 2 : checks.every((check) => check.passed) ? 0 : 1, checks };
 }
 

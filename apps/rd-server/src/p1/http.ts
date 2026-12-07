@@ -114,8 +114,6 @@ const protectedWriteRoutes = new Set([
   'POST /api/tasks/:id/retry',
   'POST /api/sessions/:id/publish/reconcile',
   'POST /api/sessions/:id/attention/remind',
-  'POST /api/sessions/:id/resume',
-  'POST /api/tasks/:id/resume',
   'PUT /api/me/notification-prefs',
   'PUT /api/projects/:id/members/:userId',
   'DELETE /api/projects/:id/members/:userId',
@@ -316,14 +314,6 @@ export class P1Http {
     const known = this.identities.get(req);
     if (!known || !this.options.auth.sessionActive(known.session)) return false;
     try { this.authorizeTask(known.caller, ref); return true; } catch { return false; }
-  }
-
-  /** 企业模式继续已暂停的工作项（紧急停用或暂停员工之后）：要求能操作该工作项。返回值为工作项 ID。 */
-  resumeTarget(req: FastifyRequest, ref: string): string {
-    if (this.options.preview) throw new ProjectAccessError('forbidden');
-    const { caller, session } = this.identity(req);
-    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
-    return this.options.access.requireTaskOperator(caller, ref).id;
   }
 
   /** 偏好存储使用的账号键：签发方与账号 ID。 */

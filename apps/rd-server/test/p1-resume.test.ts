@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { openPair } from './p1-pair';
 import { removeTestDir } from './helpers';
-it('resumes an enterprise work item stopped by the kill switch once it is lifted, only for its operators', async () => {
+it('keeps enterprise resume closed until a dedicated re-authorization exists', async () => {
   const pair = openPair(); const { server, signIn, dir } = pair;
   try {
   await server.ready;
@@ -25,11 +25,7 @@ it('resumes an enterprise work item stopped by the kill switch once it is lifted
   await server.cp.setKillSwitch(false, 'k2');
   view = (await alice.read(path)).json();
   expect(view.task.state).toBe('stopped');
-  const bob = await signIn('bob');
-  expect((await bob.write('POST', path + '/resume', { expectedVersion: view.task.version }, 'k-bob')).statusCode).toBe(404);
-  const resumed = await alice.write('POST', path + '/resume', { expectedVersion: view.task.version }, 'k-resume');
-  expect(resumed.statusCode, resumed.body).toBe(200);
-  expect(resumed.json().p1Features).toBeDefined();
-  await expect.poll(async () => (await alice.read(path)).json().task.state, { timeout: 20000 }).toBe('running');
+  // 企业模式的停用后恢复需要单独的授权操作（重新绑定新执行代次），在此之前写接口拒绝 resume。
+  expect((await alice.write('POST', path + '/resume', { expectedVersion: view.task.version }, 'k-resume')).statusCode).toBe(404);
   } finally { await server.release(); removeTestDir(dir); }
 });

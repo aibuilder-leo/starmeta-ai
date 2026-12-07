@@ -1118,3 +1118,4 @@ test('就绪清单不挡只读评审：缺验证命令时保留派活框并提�
   await expect(page.getByTestId('readiness-checklist')).toHaveCount(0);
   await expect(page.getByTestId('readiness-hint')).toContainText('去配置');
 });
+

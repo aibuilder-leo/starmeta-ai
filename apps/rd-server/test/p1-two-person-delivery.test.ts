@@ -256,7 +256,7 @@ it('reminds handlers with a verified WPS identity once per wait and sends only p
 });
 
 it('binds WPS for a project and its members over HTTP with the built-in port, then reminds through it', async () => {
-  const client = { tenant: async () => 'tenant-1', userActive: async (id: string) => id === 'wps-bob' };
+  const client = { tenant: async () => 'tenant-1', activeUserEmail: async (id: string) => ({ 'wps-bob': 'bob@example.test', 'wps-other': 'other@example.test' } as Record<string, string>)[id] };
   let port: WpsIntegrationPort | undefined;
   const pair = openPair({
     catalog: (projectId) => port!.catalog(projectId), verify: (probe, signal) => port!.verify(probe, signal),
@@ -268,9 +268,12 @@ it('binds WPS for a project and its members over HTTP with the built-in port, th
     port = new WpsIntegrationPort(server.cp.store.database, client);
     const { alice, bob, path, projectId } = await openGate(pair, 'wps-port');
     const base = `/projects/${projectId}/integrations/wps`;
+    server.cp.store.database.run('INSERT INTO auth_directory_emails(user_id,email) VALUES (?,?)', bob.userId, 'bob@example.test');
     const project = await alice.write('PUT', base, { connectionRef: 'wps-official', expectedVersion: 0 }, 'wps-bind');
     expect(project.statusCode, project.body).toBe(200);
     expect((await alice.write('PUT', `${base}/members/${bob.userId}`, { wpsUserId: 'wps-nobody', expectedVersion: 0 }, 'wps-bad')).statusCode).not.toBe(200);
+    // 在职但属于别人的 WPS 账号不能绑定给 bob。
+    expect((await alice.write('PUT', `${base}/members/${bob.userId}`, { wpsUserId: 'wps-other', expectedVersion: 0 }, 'wps-other')).statusCode).not.toBe(200);
     const member = await alice.write('PUT', `${base}/members/${bob.userId}`, { wpsUserId: 'wps-bob', expectedVersion: 0 }, 'wps-member');
     expect(member.statusCode, member.body).toBe(200);
     expect((await alice.read(path)).json().p1Features.canRemind).toBe(true);

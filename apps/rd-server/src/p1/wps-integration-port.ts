@@ -9,7 +9,7 @@ const CONNECTION = 'wps-official';
  * 核验时向 WPS 开放平台确认应用所属企业与成员在职。没有配置官方客户端时不装配。
  */
 export class WpsIntegrationPort implements ProjectIntegrationPort {
-  constructor(db: Db, private readonly client: Pick<OfficialWpsClient, 'tenant' | 'userActive'>) {
+  constructor(private readonly db: Db, private readonly client: Pick<OfficialWpsClient, 'tenant' | 'activeUserEmail'>) {
     db.exec(`CREATE TABLE IF NOT EXISTS p1_wps_bindings (project_id TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL,
       target_id TEXT NOT NULL, record_json TEXT NOT NULL, PRIMARY KEY(project_id, kind, target_id))`);
   }
@@ -23,7 +23,14 @@ export class WpsIntegrationPort implements ProjectIntegrationPort {
     if (probe.connectionRef !== CONNECTION) return null;
     try {
       if (probe.kind === 'wps') return { ...probe, tenantId: await this.client.tenant() };
-      if (probe.kind === 'wps_member') return probe.tenantId === await this.client.tenant() && await this.client.userActive(probe.wpsUserId) ? probe : null;
+      if (probe.kind === 'wps_member') {
+        // WPS 账号必须属于该成员：WPS 邮箱要与成员登录时已核验的邮箱一致。
+        if (probe.tenantId !== await this.client.tenant()) return null;
+        const email = await this.client.activeUserEmail(probe.wpsUserId);
+        const verified = email ? this.db.get(`SELECT 1 FROM auth_users u JOIN auth_directory_emails e ON e.user_id=u.id
+          WHERE u.issuer=? AND u.sub=? AND lower(e.email)=?`, probe.issuer, probe.sub, email) : undefined;
+        return verified ? probe : null;
+      }
     } catch { return null; }
     return null;
   }

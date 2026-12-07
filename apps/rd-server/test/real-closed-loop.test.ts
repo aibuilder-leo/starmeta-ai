@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { openDatabase } from '../src/db';
-import { realLoopPreflight } from '../scripts/real-closed-loop-preflight';
+import { deliveryBranch, realLoopPreflight } from '../scripts/real-closed-loop-preflight';
 import { buildLoopReport } from '../scripts/real-closed-loop-report';
 import { removeTestDir } from './helpers';
 
@@ -26,7 +26,7 @@ it('passes only when every check passes with read-only requests', async () => {
     if (path === '/api/v3/repos/acme/svc/branches/release') return json({ protected: true, commit: { sha } });
     return json([]);
   }) as never;
-  const env = { STARMATE_REAL_LOOP_AUTHORIZED: '1', STARMATE_RUNTIME: 'dsh', STARMATE_MODEL_BASE_URL: 'https://model.example.test/v1', STARMATE_MODEL_NAME: 'm',
+  const env = { STARMATE_DATA_DIR: mkdtempSync(join(tmpdir(), 'rd-loop-empty-')), STARMATE_REAL_LOOP_AUTHORIZED: '1', STARMATE_RUNTIME: 'dsh', STARMATE_MODEL_BASE_URL: 'https://model.example.test/v1', STARMATE_MODEL_NAME: 'm',
     STARMATE_PUBLISHER: 'github', GITHUB_REPO: 'acme/svc', GITHUB_TOKEN: 't'.repeat(20), GITHUB_HTTP_REMOTE: 'https://github.com/acme/svc.git',
     STARMATE_K8S_API_URL: 'https://k8s.example.test', STARMATE_K8S_SANDBOX_NAMESPACE: 'ns', STARMATE_K8S_SANDBOX_IMAGE: 'img@sha256:' + 'b'.repeat(64),
     STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT: 'sa', STARMATE_K8S_TOKEN: 'k', STARMATE_K8S_SANDBOX_REQUIRED: '1', STARMATE_K8S_SANDBOX_NODE_SELECTOR: 'pool=sandbox',
@@ -64,5 +64,20 @@ it('summarizes a run and counts token leaks without printing them', () => {
     expect(report.tokenScan.hits).toBeGreaterThanOrEqual(2);
     expect(buildLoopReport(dir, { STARMATE_K8S_TOKEN_FILE: join(dir, 'absent') }).tokenScan.complete).toBe(false);
     expect(JSON.stringify(report)).not.toContain('ghp_leaked');
+  } finally { removeTestDir(dir); }
+});
+
+it('checks the base branch the service will use for an existing data directory', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-loop-branch-'));
+  try {
+    expect(deliveryBranch({ STARMATE_DATA_DIR: dir, STARMATE_PROJECT_BASE_BRANCH: 'release' })).toEqual({ branch: 'release' });
+    const db = openDatabase(join(dir, 'starmate.sqlite'));
+    const insert = (id: string, branch: string) => db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json)
+      VALUES (?,?,?,?,?,?,?)`, id, id, 'local://x', branch, '/x', '[]', '[]');
+    insert('p1', 'main');
+    expect(deliveryBranch({ STARMATE_DATA_DIR: dir, STARMATE_PROJECT_BASE_BRANCH: 'release' })).toEqual({ branch: 'main' });
+    insert('p2', 'develop');
+    expect(deliveryBranch({ STARMATE_DATA_DIR: dir })).toEqual({ ambiguous: true });
+    db.raw.close();
   } finally { removeTestDir(dir); }
 });
