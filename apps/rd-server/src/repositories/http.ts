@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ErrorCodes, GithubAppConnection, RdError, RepositoryTokenConnection } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { P1Http } from '../p1/http';
-import type { RegisterRepository, RepositoryConnections } from './connections';
+import { repositoryWebUrl, type RegisterRepository, type RepositoryConnections } from './connections';
 import { githubSource, setGithubSource } from './github-source';
 
 const optionsPath = '/api/repository-connections/options';
@@ -67,7 +67,7 @@ export function registerRepositoryRoutes(app: FastifyInstance, cp: ControlPlane,
     if (!row) return { connection: null };
     return {
       connection: {
-        source: row.source, repository: row.repository, url: row.remote.slice(0, -4),
+        source: row.source, repository: row.repository, url: repositoryWebUrl(row.source, row.remote),
         github: row.source === 'ezone-token' ? null : {
           ...githubSource(db, id, row.remote),
           webhookConfigured: Boolean(process.env.STARMATE_GITHUB_WEBHOOK_SECRET),

@@ -122,7 +122,7 @@ export function employeeConnections(deps: ControlPlaneDeps, id: string, visibleP
   };
 }
 
-export function projectViewOf(project: ProjectRow) {
+export function projectViewOf(project: ProjectRow, displayHttpUrl = project.display_http_url) {
   const settings = JSON.parse(project.settings_json || '{}') as {
     cloudAllowed?: boolean;
     cloudFirstApproved?: boolean;
@@ -133,7 +133,7 @@ export function projectViewOf(project: ProjectRow) {
   return {
     id: project.id,
     name: project.name,
-    displayHttpUrl: project.display_http_url,
+    displayHttpUrl,
     baseBranch: project.base_branch,
     version: project.version,
     commands: JSON.parse(project.commands_json) as ProjectCommand[],
@@ -150,8 +150,10 @@ export function projectViewOf(project: ProjectRow) {
 }
 
 export function listProjects(deps: ControlPlaneDeps, projectIds?: readonly string[]) {
+  const projects = deps.store.listProjects(projectIds);
+  const ezoneUrls = deps.repositoryConnections?.ezoneWebUrls(projects.map(project => project.id));
   return {
-    projects: deps.store.listProjects(projectIds).map((project) => projectViewOf(project)),
+    projects: projects.map(project => projectViewOf(project, ezoneUrls?.get(project.id))),
   };
 }
 

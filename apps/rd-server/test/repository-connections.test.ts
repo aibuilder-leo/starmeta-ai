@@ -59,7 +59,9 @@ describe('repository onboarding', () => {
     expect(db.get<{ sealed_token: string }>('SELECT sealed_token FROM repository_connections WHERE project_id=?', id)?.sealed_token)
       .toEqual(expect.not.stringContaining(token));
     const status = await app.inject({ url: '/api/projects/' + id + '/repository-connection', headers: header });
-    expect(status.json().connection).toMatchObject({ source: 'github-token', repository: 'acme/widget', github: { enabled: false } });
+    expect(status.json().connection).toMatchObject({
+      source: 'github-token', repository: 'acme/widget', url: 'https://github.com/acme/widget', github: { enabled: false },
+    });
     expect(status.body).not.toContain(token);
     expect((await post(optionsPath, { ...input, token }, key)).json()).toEqual(linked.json());
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -70,16 +72,22 @@ describe('repository onboarding', () => {
 
   it('accepts an Ezone Git token and discovers the branch from the authenticated checkout', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ code: 403 }));
-    const { db, post, checkout, cp } = fixture(fetch, { ezoneOrigin: 'https://ezone.example.test' });
+    const { app, db, post, checkout, cp } = fixture(fetch, { ezoneOrigin: 'https://ezone.example.test' });
     const linked = await post(optionsPath, { source: 'ezone-token', repository: 'https://ezone.example.test/team/platform/widget.git', username: 'fixture', token });
     expect(linked.statusCode, linked.body).toBe(201);
     const { id } = linked.json().project;
+    const treeUrl = 'https://ezone.example.test/code/platform/widget/-/tree';
     expect(cp.store.mustProject(id).base_branch).toBe('main');
+    expect(cp.store.mustProject(id).display_http_url).toBe(treeUrl);
     expect(fetch).not.toHaveBeenCalled();
     expect(checkout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       username: 'fixture', token, remote: 'https://ezone.example.test/team/platform/widget.git',
     }));
     expect(db.get('SELECT sealed_token FROM repository_connections WHERE project_id=?', id)).toEqual({ sealed_token: null });
+    db.run('UPDATE projects SET display_http_url=? WHERE id=?', 'https://ezone.example.test/team/platform/widget', id);
+    const status = await app.inject({ url: '/api/projects/' + id + '/repository-connection', headers: header });
+    expect(status.json().connection.url).toBe(treeUrl);
+    expect(cp.listProjects([id]).projects[0]?.displayHttpUrl).toBe(treeUrl);
   });
 
   it('binds the GitHub authorization to its original request and checks the user installation grant', async () => {
