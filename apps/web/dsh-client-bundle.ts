@@ -6,16 +6,23 @@ const nativeIds = [
   '@deepseek-ai/dsh-api-gateway/client',
   '@deepseek-ai/dsh-api-session-controller/client',
   '@deepseek-ai/dsh-client-locale/client',
+  '@deepseek-ai/dsh-client-resources/client',
+  '@deepseek-ai/dsh-client-shortcuts/client',
   '@deepseek-ai/dsh-client-ui-chat/client',
+  '@deepseek-ai/dsh-client-ui-context-menu/client',
   '@deepseek-ai/dsh-client-ui-conversation/client',
   '@deepseek-ai/dsh-client-ui-file-drag/client',
   '@deepseek-ai/dsh-client-ui-renderer/client',
   '@deepseek-ai/dsh-client-ui-session/client',
+  '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client',
+  '@deepseek-ai/dsh-client-ui-sidebar-right/client',
 ] as const;
 const moduleIds = new Set<string>(nativeIds);
-const sharedDependencies = ['@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-slots'];
+const sharedDependencies = ['@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-dockkit', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-slots'];
 const virtual = '\0starmate-dsh-client:';
 const factory = 'factory:require=>{';
+const documentPreview = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client';
+const frontmatterChunk = 'starmate:dsh-document-frontmatter';
 
 /** DSH's published client plugins are browser factories. Link their literal imports at build time. */
 export function dshClientBundle(): Plugin {
@@ -25,12 +32,14 @@ export function dshClientBundle(): Plugin {
     enforce: 'pre',
     config: () => ({ optimizeDeps: { exclude: [...nativeIds], include: sharedDependencies } }),
     async resolveId(id, importer, options) {
+      if (id === frontmatterChunk && files.has(id)) return virtual + id;
       if (!moduleIds.has(id)) return;
       const resolved = await this.resolve(id, importer, { ...options, skipSelf: true });
       if (!resolved || resolved.external) return;
       const file = resolved.id.split('?')[0]!;
       if (!readFileSync(file, 'utf8').trimStart().startsWith('window.__ModuleLoader__.load(')) return;
       files.set(id, file);
+      if (id === documentPreview) files.set(frontmatterChunk, join(dirname(file), 'client.frontmatter-fields.js'));
       return virtual + id;
     },
     load(id) {
@@ -52,10 +61,14 @@ export function dshClientBundle(): Plugin {
           }
           const index = assets.push(join(dirname(file), 'assets', filename)) - 1;
           return `asset${index}`;
+        }).replace(/\brequire\.async\([`"']([^`"']+)[`"']\)/g, (_expression, name: string) => {
+          if (moduleId === documentPreview && name === './client.frontmatter-fields.js') return `import(${JSON.stringify(frontmatterChunk)})`;
+          return `Promise.reject(new Error(${JSON.stringify(`Unsupported DSH client chunk in ${moduleId}: ${name}`)}))`;
         });
       const dependencies = [...new Set([...body.matchAll(/\brequire\(["'`]([^"'`]+)["'`]\)/g)].map(match => match[1]!))];
       const names = [...new Set([...body.matchAll(/\bexports\.([\w$]+)=/g)].map(match => match[1]!))];
-      if (names.length === 0) throw new Error(`No DSH client exports found for ${moduleId}`);
+      const commonJsDefault = names.length === 0 && /\bmodule\.exports\s*=/.test(body);
+      if (names.length === 0 && !commonJsDefault) throw new Error(`No DSH client exports found for ${moduleId}`);
       return [
         ...assets.map((asset, index) => `import asset${index} from ${JSON.stringify(asset + '?url')};`),
         ...dependencies.map((dep, index) => `import * as dependency${index} from ${JSON.stringify(dep)};`),
@@ -65,7 +78,7 @@ export function dshClientBundle(): Plugin {
         '  return dependencies[id];',
         '});',
         ...names.filter(name => name !== 'default').map(name => `export const ${name} = moduleExports.${name};`),
-        ...(names.includes('default') ? ['export default moduleExports.default;'] : []),
+        ...(commonJsDefault ? ['export default moduleExports;'] : names.includes('default') ? ['export default moduleExports.default;'] : []),
       ].join('\n');
     },
   };

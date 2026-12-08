@@ -1,8 +1,7 @@
-import { MarkdownText, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { v3Link } from '../copy';
-import { CloseIcon, NavIcon, PlusIcon } from '../icons';
+import { NavIcon, PlusIcon } from '../icons';
 import { Button, InlineError } from '../ui';
 import { chatApi, openChatStream } from './transport';
 import { DshConversation } from './DshConversation';
@@ -10,7 +9,6 @@ import './chat.css';
 
 const chatLink = (id?: string) => v3Link(id ? '/chat/' + encodeURIComponent(id) : '/chat');
 const emptyTurns: readonly ChatTurn[] = [];
-const previewLabels: MarkdownLabels = { code: { copyLabel: '复制代码', copiedLabel: '已复制' }, footnotes: '脚注' };
 
 export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string) => void }) {
   const [chats, setChats] = useState<ChatSummary[]>([]);
@@ -18,9 +16,6 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
   const [problem, setProblem] = useState<string>();
   const [connection, setConnection] = useState<'connecting' | 'ready' | 'retrying'>('connecting');
   const [draftRevision, setDraftRevision] = useState(0);
-  const [previewId, setPreviewId] = useState<string>();
-  const previewRegion = useId();
-  const previewButton = useRef<HTMLButtonElement>(null);
   const draftChat = useRef<{ id?: string }>({});
   const listRequest = useRef<AbortController | undefined>(undefined);
 
@@ -62,15 +57,11 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
   const turns = current?.turns ?? emptyTurns;
   const last = turns.at(-1);
   const active = last?.state === 'running' ? last : undefined;
-  const replies = turns.filter(turn => turn.reply.trim());
-  const latestReply = replies.at(-1);
-  const preview = replies.find(turn => turn.id === previewId);
   const title = chats.find(chat => chat.id === id)?.title ?? current?.chat.title ?? '新对话';
   const disabled = Boolean(id && connection !== 'ready');
   const newChat = () => {
     draftChat.current = {};
     setDraftRevision(revision => revision + 1);
-    setPreviewId(undefined);
     location.hash = chatLink();
   };
   const send = async (text: string, signal?: AbortSignal) => {
@@ -98,10 +89,6 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
   const stop = async () => {
     if (active && id) await chatApi.stop(id, active.id);
   };
-  const closePreview = () => {
-    setPreviewId(undefined);
-    requestAnimationFrame(() => previewButton.current?.focus());
-  };
   const panel = problem ? <InlineError message={problem} onDismiss={newChat} />
     : id && !current ? <p role="status" className="v3-chat-loading">正在读取对话…</p>
       : turns.length ? undefined : <div className="v3-chat-welcome">
@@ -111,7 +98,7 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
       </div>;
 
   return <div className="v3-page v3-chat-page">
-    <div className="v3-chat-layout" data-preview-open={preview ? '' : undefined}>
+    <div className="v3-chat-layout">
       <aside className="v3-chat-sidebar">
         <header className="v3-chat-sidebar-head">
           <h1>对话</h1>
@@ -125,37 +112,20 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
         </nav>
       </aside>
       <section className="v3-chat" aria-label={title}>
-        <header className="v3-chat-head">
-          <div className="v3-chat-heading">
-            <span className="v3-chat-heading-icon"><NavIcon name="chat" /></span>
-            <h2 className="v3-ellipsis" title={title}>{title}</h2>
-          </div>
-          {id && connection === 'retrying' && !problem && <span className="v3-muted" role="status">正在重新连接…</span>}
-          {latestReply && <button ref={previewButton} type="button" className="v3-btn v3-btn-default"
-            aria-expanded={Boolean(preview)} aria-controls={preview ? previewRegion : undefined}
-            onClick={() => preview ? closePreview() : setPreviewId(latestReply.id)}>预览</button>}
-          {last && !active && <Button onClick={() => onDraft(last.text)}>转为工作项</Button>}
-        </header>
         <DshConversation key={id ?? draftRevision} chatId={id}
-          turns={turns} panel={panel} disabled={disabled || Boolean(problem)} send={send} stop={stop} />
+          turns={turns} panel={panel} disabled={disabled || Boolean(problem)} send={send} stop={stop}
+          header={preview => <header className="v3-chat-head">
+            <div className="v3-chat-heading">
+              <span className="v3-chat-heading-icon"><NavIcon name="chat" /></span>
+              <h2 className="v3-ellipsis" title={title}>{title}</h2>
+            </div>
+            {id && connection === 'retrying' && !problem && <span className="v3-muted" role="status">正在重新连接…</span>}
+            {preview && <button type="button" className="v3-btn v3-btn-default" aria-expanded={preview.expanded}
+              onClick={preview.toggle}>预览</button>}
+            {last && !active && <Button onClick={() => onDraft(last.text)}>转为工作项</Button>}
+          </header>} />
         {last?.state === 'cancelled' && <p className="v3-muted v3-chat-state" role="status">已停止回复</p>}
       </section>
-      {preview && <aside className="v3-chat-preview" id={previewRegion} aria-label="回复预览"
-        onKeyDown={event => { if (event.key === 'Escape') closePreview(); }}>
-        <header className="v3-chat-preview-head">
-          <h2>回复预览</h2>
-          <button type="button" className="v3-icon-btn" aria-label="关闭预览" title="关闭预览" autoFocus onClick={closePreview}>
-            <CloseIcon />
-          </button>
-        </header>
-        {replies.length > 1 && <select className="v3-chat-preview-source" aria-label="选择回复" value={preview.id}
-          onChange={event => setPreviewId(event.target.value)}>
-          {replies.map(turn => <option key={turn.id} value={turn.id}>{turn.text.replace(/\s+/gu, ' ').slice(0, 40)}</option>)}
-        </select>}
-        <div className="v3-chat-preview-body">
-          <MarkdownText text={preview.reply} streaming={preview.state === 'running'} labels={previewLabels} />
-        </div>
-      </aside>}
     </div>
   </div>;
 }

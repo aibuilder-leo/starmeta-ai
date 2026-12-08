@@ -1,25 +1,33 @@
 import { Context } from '@deepseek-ai/cordis';
 import {
-  MutableSessionEventSource, type ISessions, type SessionBinding, type SessionFace, type SessionSnapshot,
+  MutableSessionEventSource, type ISessions, type SessionBinding, type SessionFace, type SessionReference, type SessionSnapshot,
 } from '@deepseek-ai/dsh-api-session-controller/client';
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client';
+import { apply as installResources } from '@deepseek-ai/dsh-client-resources/client';
+import Shortcuts from '@deepseek-ai/dsh-client-shortcuts/client';
 import { apply as installChat } from '@deepseek-ai/dsh-client-ui-chat/client';
+import { apply as installContextMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client';
 import { apply as installConversation, type ConversationViewsProps } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import { apply as installFileDrag } from '@deepseek-ai/dsh-client-ui-file-drag/client';
 import { apply as installRenderer } from '@deepseek-ai/dsh-client-ui-renderer/client';
 import { apply as installSession } from '@deepseek-ai/dsh-client-ui-session/client';
+import { apply as installDocumentPreview } from '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client';
+import { apply as installRightbar } from '@deepseek-ai/dsh-client-ui-sidebar-right/client';
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { PropsRenderFactories, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
-import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ChatPrompt, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
 import { browserRequestId } from '../../browser-request-id';
 import { nativeEvents } from './native-events';
+import { createPreviewFiles } from './preview-files';
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
-  interface SlotMap {
-    main: { kind: 'keyed'; scope: 'root' };
-  }
+interface PreviewControl {
+  readonly expanded: boolean;
+  toggle(): void;
 }
+
+type ChatHeader = (preview?: PreviewControl) => ReactNode;
 
 function observable<T>(initial: T) {
   let value = initial;
@@ -40,10 +48,10 @@ function observable<T>(initial: T) {
 type NativeView = ReturnType<typeof createNativeView>;
 const idle = () => undefined;
 const accepted = { ok: true, value: { accepted: true } } as const;
-const chatPanel = createContext<ReactNode>(undefined);
+const chatFrame = createContext<{ panel?: ReactNode; header?: ChatHeader; hasPreview: boolean }>({ hasPreview: false });
 
 function ChatBody({ renderSlot }: ConversationViewsProps) {
-  return useContext(chatPanel) ?? renderSlot('conversation.session', {});
+  return useContext(chatFrame).panel ?? renderSlot('conversation.session', {});
 }
 
 function KeyboardHints() {
@@ -60,6 +68,9 @@ interface ChatActions {
 function createNativeView(chatId: string, actions: ChatActions) {
   const ctx = new Context();
   const sessionId = chatId as SessionId;
+  const files = createPreviewFiles(sessionId);
+  const panelInfo = observable({ activePanelId: null });
+  const rightbar = observable({ shown: false, track: false, fullscreen: false });
   const events = new MutableSessionEventSource();
   const status = observable<SessionSnapshot>({
     sessionId, running: false, pendingSubmissions: [], subagent: null, removed: false,
@@ -114,7 +125,23 @@ function createNativeView(chatId: string, actions: ChatActions) {
       loadOlder: async () => undefined, consumeOlder: idle, loadThrough: async () => undefined,
     },
   } as unknown as SessionBinding;
+  const retain: ISessions['retain'] = (id): SessionReference => {
+    if (id !== sessionId) throw new Error('预览只能使用当前会话');
+    let released = false;
+    const release = () => { released = true; };
+    return {
+      sessionId,
+      get binding() {
+        if (released) throw new Error('预览会话已释放');
+        return binding;
+      },
+      ready: Promise.resolve(binding),
+      release,
+      [Symbol.dispose]: release,
+    };
+  };
   const sessions = {
+    retain,
     binding: (id: SessionId) => id === sessionId ? binding : undefined,
     scope: (id: SessionId) => id === sessionId ? ctx : undefined,
     scopeOf: () => sessionId,
@@ -131,7 +158,7 @@ function createNativeView(chatId: string, actions: ChatActions) {
     get: () => ({ ...settings, set: async () => undefined }),
     developerTools: { enabled: observable(false) },
   });
-  provide('remote', { $on: () => idle });
+  provide('remote', { $on: () => idle, workspaceFiles: files.workspaceFiles });
   provide('remoteAccess', {
     source: (_kind: string, id: string, action: string) =>
       id === sessionId && (action === 'session/prompt' || action === 'session/cancel') ? allowed : denied,
@@ -139,64 +166,119 @@ function createNativeView(chatId: string, actions: ChatActions) {
   provide('connection', { state: observable({ phase: 'connected' }) });
   provide('fileUpload', {});
   provide('uiWorkspace', { openSession: idle });
-  provide('sidebarRight', { openResource: () => { throw new Error('对话无权访问项目文件'); } });
+  provide('layout', {
+    panelInfo,
+    openRightbar: (track: boolean, fullscreen: boolean) => rightbar.set({ shown: true, track, fullscreen }),
+    closeRightbar: () => rightbar.set({ shown: false, track: false, fullscreen: false }),
+  });
 
   installRenderer(ctx);
+  installResources(ctx);
+  ctx.effect(() => ctx.resources.register(files.provider));
   const locale = new LocaleRuntime(ctx, undefined, { languages: ['zh-CN'], preference: 'zh-CN' });
   ctx.effect(() => locale.addLanguage({ id: 'zh-CN', label: '简体中文', fallback: 'zh' }));
   ctx.effect(() => locale.register('conversation', 'zh-CN', { 'placeholder.default': '输入研发问题…' }));
   provide('locale', locale);
   ctx.slots.installLocale(locale);
   ctx.slots.provideRoot({
-    props: { useContextMenu: () => ({ getTriggerProps: () => ({}) }) },
-    hooks: { workspaces: observable({ phase: 'ready', items: [] }) },
+    hooks: { panelInfo, workspaces: observable({ phase: 'ready', items: [] }) },
   });
   installFileDrag(ctx);
   installSession(ctx);
   installConversation(ctx);
   installChat(ctx);
+  ctx.plugin(Shortcuts);
+  ctx.inject(['shortcuts'], (scope) => {
+    installContextMenus(scope);
+    scope.inject(['contextMenus'], (sidebarScope) => {
+      installRightbar(sidebarScope);
+      sidebarScope.inject(['sidebarRightTabs'], installDocumentPreview);
+    });
+  });
   ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
     name: 'conversation.composer.dock', id: 'starmate-keyboard-hints',
   }, KeyboardHints));
 
-  function Root({ renderFactorySlot }: PropsRenderFactories & PropsRenderSlots<'main'>) {
-    return <div className="v3-chat-native">
-      {renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false }, { slots: conversationSlots })}
-    </div>;
+  function Root({ renderFactorySlot, renderSlot }: PropsRenderFactories & PropsRenderSlots<'main' | 'rightbar' | 'shell.overlay'>) {
+    const { header, hasPreview } = useContext(chatFrame);
+    const presentation = useSyncExternalStore(rightbar.subscribe, rightbar.getSnapshot);
+    const frame = useRef<HTMLDivElement>(null);
+    const [frameWidth, setFrameWidth] = useState(0);
+    useLayoutEffect(() => {
+      const element = frame.current;
+      if (!element) return;
+      const measure = () => setFrameWidth(Math.floor(element.clientWidth));
+      const observer = new ResizeObserver(measure);
+      observer.observe(element);
+      measure();
+      return () => observer.disconnect();
+    }, []);
+    const width = Math.min(560, Math.max(300, Math.round(frameWidth * .44)));
+    const preview: PreviewControl = {
+      expanded: presentation.shown,
+      toggle() {
+        if (presentation.shown) ctx.sidebarRight.toggleExpanded();
+        else for (const file of files.latest()) ctx.sidebarRight.openResource(file.address);
+      },
+    };
+    return <>
+      {header?.(hasPreview || presentation.shown ? preview : undefined)}
+      <div className="v3-dsh-workspace" ref={frame} data-right-track={presentation.track ? '' : undefined}
+        style={{ gridTemplateColumns: presentation.track ? `minmax(0, 1fr) ${width}px` : undefined }}>
+        <div className="v3-chat-native">
+          {renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false }, { slots: conversationSlots })}
+        </div>
+        <div className="v3-dsh-rightbar" data-fullscreen={presentation.fullscreen ? '' : undefined}>
+          {renderSlot('rightbar', { width, viewportWidth: frameWidth, canShow: frameWidth >= 700 })}
+        </div>
+      </div>
+      {renderSlot('shell.overlay', {})}
+    </>;
   }
   // Declaring the main slot registers DSH's Conversation factory. Render the
   // factory inside StarMate without mounting DSH's workspace navigation.
-  ctx.slots.register({ name: 'root', children: { main: { kind: 'keyed', scope: 'root' } } }, Root);
+  ctx.slots.register({ name: 'root', children: {
+    main: { kind: 'keyed', scope: 'root' },
+    rightbar: { kind: 'single', scope: 'root' },
+    'shell.overlay': { kind: 'list', scope: 'root' },
+  } }, Root);
 
   let disposed = false;
   return {
     onReady(callback: () => void) {
       // ConversationController is installed by the native plugin. Rendering
       // its Composer before the service activates would fail slot injection.
-      ctx.inject(['conversation'], () => { if (!disposed) callback(); });
+      ctx.inject(['conversation', 'contextMenus', 'sidebarRight', 'documentPreviews'], () => {
+        if (!disposed) callback();
+      });
     },
     update(turns: readonly ChatTurn[]) {
       if (disposed) return;
+      files.update(turns);
       events.replace(nativeEvents(turns), false);
       status.set({ ...status.getSnapshot(), running: turns.at(-1)?.state === 'running' });
     },
     setDisabled(disabled: boolean) {
-      if (!disposed) ctx.conversation.blocks.set(sessionId, disabled ? { reason: '正在连接对话…' } : undefined);
+      if (disposed) return;
+      if (!disabled) files.ready();
+      ctx.conversation.blocks.set(sessionId, disabled ? { reason: '正在连接对话…' } : undefined);
     },
     render: () => disposed ? null : ctx.slots.renderSlot('root', {}),
     dispose: () => {
       // Lexical detaches the editor after the parent starts unmounting.
       // Keep its native services available until that commit has finished.
       disposed = true;
+      files.ready();
       queueMicrotask(() => { void ctx.root.fiber.dispose(); });
     },
   };
 }
 
-export function DshConversation({ chatId, turns, panel, disabled, send, stop }: {
+export function DshConversation({ chatId, turns, panel, header, disabled, send, stop }: {
   chatId?: string;
   turns: readonly ChatTurn[];
   panel?: ReactNode;
+  header: ChatHeader;
   disabled: boolean;
   send: ChatActions['send'];
   stop: ChatActions['stop'];
@@ -221,7 +303,10 @@ export function DshConversation({ chatId, turns, panel, disabled, send, stop }: 
   }, [chatId]);
   useEffect(() => { native?.update(turns); }, [native, turns]);
   useEffect(() => { native?.setDisabled(disabled); }, [native, disabled]);
-  return <chatPanel.Provider value={panel}>
-    {problem ? <p className="v3-error" role="alert">无法加载 DSH 对话界面，请刷新后重试。</p> : native?.render()}
-  </chatPanel.Provider>;
+  const hasPreview = turns.some(turn => turn.state !== 'running' && turn.reply.trim());
+  return <chatFrame.Provider value={{ panel, header, hasPreview }}>
+    {native?.render() ?? <>{header()}
+      {problem && <p className="v3-error" role="alert">无法加载 DSH 对话界面，请刷新后重试。</p>}
+    </>}
+  </chatFrame.Provider>;
 }
