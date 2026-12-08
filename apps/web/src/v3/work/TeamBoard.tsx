@@ -43,11 +43,11 @@ export function TeamBoard({ id, notify }: { id: string; notify: (message: string
     return team?.members.find((member) => member.employeeId === employeeId)?.name ?? employeeId;
   };
 
-  const advance = async (taskId: string, action: 'claim' | 'complete') => {
+  const advance = async (taskId: string, state: 'doing' | 'done') => {
     const task = team?.tasks.find((item) => item.id === taskId);
     if (!task) return;
-    await api.teamTaskUpdate(id, taskId, { expectedRevision: task.revision, action });
-    notify(action === 'claim' ? '已领取任务' : '任务已完成');
+    await api.teamTaskUpdate(id, taskId, { expectedRevision: task.revision, state });
+    notify(state === 'doing' ? '已领取任务' : '任务已完成');
     refresh();
   };
 
@@ -62,13 +62,13 @@ export function TeamBoard({ id, notify }: { id: string; notify: (message: string
                 {team.members.map((member) => (
                   <li key={member.employeeId} className="v3-row" data-testid={`team-member-${member.employeeId}`}>
                     <div className="v3-stack v3-grow">
-                      <div className="v3-row v3-gap">
+                      <div className="v3-hstack">
                         <strong className="v3-ellipsis">{member.name}</strong>
                         <Chip tone={member.role === 'lead' ? 'ok' : 'muted'}>{roleLabel[member.role]}</Chip>
                         <Chip tone={member.state === 'done' ? 'ok' : member.state === 'working' ? 'run' : 'muted'}>{stateLabel[member.state]}</Chip>
                       </div>
                       <div className="v3-tiny">{member.duty || '—'}</div>
-                      <div className="v3-row v3-gap v3-tiny">
+                      <div className="v3-hstack v3-tiny">
                         <span>沙箱：{member.sandboxes.length ? member.sandboxes.map((sandbox) => `${sandbox.label}:${sandbox.state}`).join('、') : '无'}</span>
                         <span>成员沙箱只对本人可见</span>
                       </div>
@@ -86,22 +86,22 @@ export function TeamBoard({ id, notify }: { id: string; notify: (message: string
                   {team.tasks.map((task) => (
                     <li key={task.id} className="v3-row" data-testid={`team-task-${task.key}`}>
                       <div className="v3-stack v3-grow">
-                        <div className="v3-row v3-gap">
+                        <div className="v3-hstack">
                           <span className="v3-mono v3-tiny">{task.key}</span>
                           <strong className="v3-ellipsis">{task.subject}</strong>
                           <Chip tone={task.state === 'done' ? 'ok' : task.state === 'doing' ? 'run' : 'muted'}>{taskStateLabel[task.state]}</Chip>
                           <Chip tone="muted">{kindLabel[task.kind]}</Chip>
                         </div>
                         <div className="v3-tiny">{task.description}</div>
-                        <div className="v3-row v3-gap v3-tiny">
+                        <div className="v3-hstack v3-tiny">
                           <span>负责人：{nameOf(task.ownerEmployeeId)}</span>
                           <span>写入范围：{task.writeScopes.length ? task.writeScopes.join('、') : '无'}</span>
                           <span>依赖：{task.blockedBy.length ? task.blockedBy.join('、') : '无'}</span>
                         </div>
                       </div>
-                      <div className="v3-row v3-gap">
-                        {task.state === 'todo' && <ActionButton action={() => advance(task.id, 'claim')} testId={`team-task-claim-${task.key}`}>领取</ActionButton>}
-                        {task.state === 'doing' && <ActionButton kind="primary" action={() => advance(task.id, 'complete')} testId={`team-task-complete-${task.key}`}>完成</ActionButton>}
+                      <div className="v3-hstack">
+                        {task.state === 'todo' && <ActionButton action={() => advance(task.id, 'doing')} testId={`team-task-claim-${task.key}`}>领取</ActionButton>}
+                        {task.state === 'doing' && <ActionButton kind="primary" action={() => advance(task.id, 'done')} testId={`team-task-complete-${task.key}`}>完成</ActionButton>}
                       </div>
                     </li>
                   ))}

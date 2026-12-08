@@ -91,8 +91,8 @@ export function FrozenDeliveryEvidence({ evidence, onAnchor }: {
     {patch && evidence && (onAnchor || patch.text) && lines.length > 0 && <details>
       <summary>展开文本差异</summary>
       <div className="v3-diff-scroll" aria-label="版本差异">
-        {lines.map((entry, index) => <div key={index} className="v3-row v3-gap v3-diff-line">
-          {onAnchor && entry.path && entry.side && entry.line && !patch.redacted && <button type="button"
+        {lines.map((entry, index) => <div key={index} className="v3-hstack v3-diff-line">
+          {onAnchor && entry.path && entry.side && entry.line && !patch.redacted && <button type="button" className="v3-diff-line-btn"
             aria-label={'批注 ' + entry.path + ' ' + (entry.side === 'old' ? '旧行 ' : '新行 ') + entry.line}
             onClick={() => onAnchor({ baseSha: evidence.baseSha, commitSha: evidence.commitSha, path: entry.path!, side: entry.side!, line: entry.line! })}>
             {entry.line}
@@ -227,7 +227,7 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
         <label>行内批注 · {anchor.path} · {anchor.side === 'old' ? '旧行' : '新行'} {anchor.line}
           <textarea autoFocus required rows={2} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} />
         </label>
-        <div className="v3-row v3-gap">
+        <div className="v3-hstack">
           <Button type="submit" kind="primary" disabled={busy || !note.trim()}>保存批注</Button>
           <Button disabled={busy} onClick={() => { setAnchor(undefined); setNote(''); }}>取消</Button>
         </div>
@@ -301,11 +301,11 @@ export function CompareFrozenDeliveries({ taskId, versions }: { taskId: string; 
 
   if (ordered.length < 2) return null;
   return <Section title="比较交付版本">
-    <div className="v3-row v3-gap">
-      <label>起始版本 <select value={from} onChange={(event) => { setResult(null); setError(undefined); setFrom(Number(event.target.value)); }}>
+    <div className="v3-hstack">
+      <label>起始版本 <select className="v3-select" value={from} onChange={(event) => { setResult(null); setError(undefined); setFrom(Number(event.target.value)); }}>
         {ordered.map((version) => <option key={version} value={version}>v{version}</option>)}
       </select></label>
-      <label>目标版本 <select value={to} onChange={(event) => { setResult(null); setError(undefined); setTo(Number(event.target.value)); }}>
+      <label>目标版本 <select className="v3-select" value={to} onChange={(event) => { setResult(null); setError(undefined); setTo(Number(event.target.value)); }}>
         {ordered.map((version) => <option key={version} value={version}>v{version}</option>)}
       </select></label>
     </div>
@@ -321,7 +321,7 @@ export function CompareFrozenDeliveries({ taskId, versions }: { taskId: string; 
       <p className="v3-mono">{result.fromSha.slice(0, 12)} → {result.toSha.slice(0, 12)}</p>
       {result.files.map((file) => <p key={file.path}><code>{file.path}</code> {file.binary ? '二进制' : '+' + file.additions + ' −' + file.deletions}</p>)}
       {result.filesTruncated && <p>文件列表已截断。</p>}
-      {result.patch.status === 'available' && <pre className="v3-code-line">{result.patch.text}</pre>}
+      {result.patch.status === 'available' && <pre className="v3-diff-box v3-code-line">{result.patch.text}</pre>}
       {result.patch.status === 'available' && result.patch.truncated && <p>文本差异已截断。</p>}
     </>}
   </Section>;

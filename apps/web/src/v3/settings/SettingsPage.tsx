@@ -92,7 +92,7 @@ export function SettingsPage({ overview, onChanged, notify }: {
           <p className="v3-tiny">默认值；修改需要确认。</p>
         </Section>}
         {tab === 'stop' && <Section title="紧急停用">
-          <div className="v3-row">
+          <div className="v3-hstack">
             <div className="v3-grow"><p>{typeof killSwitch !== 'boolean' ? '紧急停用状态待确认。' : killSwitch ? '全局紧急停用已开启。' : '全局紧急停用已关闭。'}</p>
               {canStop ? <p className="v3-tiny">开启后 1 分钟内停止全部工作项、回收沙箱并拒绝新工作；未确认回收的沙箱会如实显示。</p>
                 : <p className="v3-tiny">只有平台管理员可以开启或解除紧急停用。</p>}

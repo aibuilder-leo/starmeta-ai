@@ -188,7 +188,7 @@ function IntegrationBinding({ path, kind, choices = [], notify, children }: {
       暂时无法读取连接状态。 <Button kind="ghost" onClick={refresh}>重试</Button>
     </p>}
     {binding && shown && <>
-      <div className="v3-row v3-gap"><Chip tone={shown.tone}>{shown.text}</Chip>{displayTime && <span className="v3-tiny">上次核验 <Time value={displayTime} /></span>}</div>
+      <div className="v3-hstack"><Chip tone={shown.tone}>{shown.text}</Chip>{displayTime && <span className="v3-tiny">上次核验 <Time value={displayTime} /></span>}</div>
       {shown.tone === 'warn' && <p className="v3-tiny">平台连接尚未通过核验，请检查项目的连接配置。</p>}
       {!canBind && <p className="v3-muted">当前目录没有可用连接。</p>}
       {children?.(binding)}

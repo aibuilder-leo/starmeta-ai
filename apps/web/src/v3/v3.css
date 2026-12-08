@@ -83,6 +83,8 @@
 .v3-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .v3-wrap { overflow-wrap: anywhere; }
 .v3-grow { flex: 1; min-width: 0; }
+.v3-hstack { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.v3-gap { gap: 8px; }
 .v3-stack { display: flex; flex-direction: column; gap: 18px; }
 .v3-block { margin-top: 22px; }
 .v3-block-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
@@ -90,7 +92,7 @@
 .v3-section { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 16px; }
 .v3-section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .v3-section-head h3 { font-size: var(--fs-md); font-weight: 600; color: var(--fg); margin: 0; }
-.v3-btn { height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--bg); color: var(--fg); font-size: 12.5px; cursor: pointer; }
+.v3-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--bg); color: var(--fg); font-size: 12.5px; cursor: pointer; }
 .v3-btn:hover:not(:disabled) { background: var(--bg-2); }
 .v3-btn:disabled { opacity: .4; cursor: default; }
 .v3-btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 500; }
@@ -236,6 +238,11 @@
 .v3-diff-line { align-items: start; }
 .v3-code-line { white-space: pre-wrap; overflow-wrap: anywhere; }
 .v3-diff-body { margin: 0; padding: 6px 2px; white-space: pre-wrap; word-break: break-all; }
+.v3-diff-box { border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); padding: 8px 10px; max-height: 25rem; overflow: auto; font-family: var(--mono); font-size: 12px; }
+.v3-version-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.v3-version-nav a { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--bg); color: var(--fg-2); font-size: 12.5px; font-family: var(--mono); }
+.v3-version-nav a:hover { background: var(--bg-2); color: var(--fg); }
+.v3-version-nav a[aria-current='page'] { border-color: var(--accent); background: var(--accent-bg); color: var(--fg); font-weight: 500; }
 .v3-sandbox-note { margin: 8px 2px 0; }
 .v3-plan .v3-steps { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .v3-step { display: flex; gap: 10px; align-items: center; font-size: 13px; }
@@ -263,7 +270,9 @@
 .v3-employee-head h1 { font-size: var(--fs-xl); margin: 0; }
 .v3-form { display: flex; flex-direction: column; gap: 10px; }
 .v3-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--fg-2); }
-.v3-form input, .v3-form textarea, .v3-form select { border: 1px solid var(--line-2); border-radius: 6px; padding: 6px 8px; font: inherit; background: var(--bg); color: var(--fg); }
+.v3-form input:not([type='checkbox']):not([type='radio']), .v3-form textarea, .v3-form select { border: 1px solid var(--line-2); border-radius: 6px; padding: 6px 8px; font: inherit; background: var(--bg); color: var(--fg); }
+.v3-fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; }
+.v3-fieldset legend { padding: 0 4px; font-size: 12.5px; font-weight: 500; color: var(--fg-2); }
 .v3-form-label { font-size: 12.5px; color: var(--fg-2); margin-top: 4px; }
 .v3-owner-picker { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; }
 .v3-owner-picker legend { padding: 0 4px; color: var(--fg-2); }
@@ -277,7 +286,7 @@
 .v3-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .v3-memory-row { flex-wrap: wrap; }
 .v3-gate-reject { margin-top: 8px; }
-.v3-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #141416; color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 12.5px; z-index: 40; }
+.v3-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--fg); color: var(--bg); border: 1px solid var(--line-2); box-shadow: var(--pop); padding: 8px 14px; border-radius: 8px; font-size: 12.5px; max-width: calc(100vw - 32px); z-index: 50; }
 @media (max-width: 1100px) {
   .v3-main-work { height: auto; overflow: visible; }
   .v3-page.v3-work { height: auto; flex: none; padding: 20px 20px 48px; }
@@ -316,8 +325,7 @@
   .v3-work-head, .v3-employee-head, .v3-sandbox-head { flex-wrap: wrap; }
   .v3-page-head:has(> .v3-filter) { justify-content: space-between; }
   .v3-page-head > .v3-filter { order: 1; flex-basis: 100%; }
-  .v3-work-head > .v3-wrap { overflow-wrap: anywhere; }
-.v3-grow { flex-basis: 100%; }
+  .v3-work-head > .v3-wrap, .v3-work-head > .v3-grow { flex-basis: 100%; overflow-wrap: anywhere; }
   .v3-work-table { display: block; }
   .v3-work-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .v3-work-table tbody { display: block; }
@@ -392,6 +400,8 @@
 .v3-review-row.v3-review-hunk { background: var(--accent-bg); color: var(--text-secondary); }
 .v3-review-row.v3-review-hunk .v3-review-code { padding: 2px 0; }
 .v3-review-comment-btn { width: 20px; height: 18px; border-radius: 4px; border: 1px solid var(--line-2); background: var(--bg); color: var(--accent); font-size: 12px; line-height: 1; cursor: pointer; opacity: 0; }
+.v3-diff-line-btn { min-width: 36px; height: 20px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line-2); background: var(--bg); color: var(--fg-3); font-family: var(--mono); font-size: 11.5px; text-align: right; cursor: pointer; flex: none; }
+.v3-diff-line-btn:hover { border-color: var(--accent); color: var(--accent); }
 .v3-review-row:hover .v3-review-comment-btn, .v3-review-comment-btn:focus-visible, .v3-review-row:focus .v3-review-comment-btn { opacity: 1; }
 .v3-review-empty { padding: 8px 12px; margin: 0; }
 

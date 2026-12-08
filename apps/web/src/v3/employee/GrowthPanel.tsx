@@ -318,7 +318,7 @@ function GrowthProposals({ memory, project, notify, onChanged }: {
               decision === 'approve' ? '写回决定已提交' : '写回提案已退回',
             );
             return <li key={item.id} className="v3-stack">
-              <div className="v3-row">
+              <div className="v3-hstack">
                 <div className="v3-grow"><Chip tone={item.status === 'published' ? 'ok' : 'muted'}>{proposalLabels[item.status]}</Chip>
                   <span className="v3-tiny"> 经验修订 v{item.memoryRevision}</span>
                   {review && !item.previewAvailable && <p className="v3-tiny">预览待核验，暂不可批准。</p>}
@@ -332,7 +332,7 @@ function GrowthProposals({ memory, project, notify, onChanged }: {
                   {review && actionButton(item.id + ':reject', '退回提案', () => decide('reject'), 'ghost')}
                 </div>
               </div>
-              {visible && <pre tabIndex={0} aria-label="冻结写回差异" className="v3-code-line"><code>{visible.patch}</code></pre>}
+              {visible && <pre tabIndex={0} aria-label="冻结写回差异" className="v3-diff-box v3-code-line"><code>{visible.patch}</code></pre>}
             </li>;
           })}</ul>
         )

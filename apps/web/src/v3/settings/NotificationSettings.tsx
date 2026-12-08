@@ -26,7 +26,7 @@ export function NotificationSettings() {
     update({ ...prefs, enabled: on });
   };
   return <Section title="通知">
-    <div className="v3-row">
+    <div className="v3-hstack">
       <div className="v3-grow"><p>浏览器通知</p>
         <p className="v3-tiny">{permission === 'unsupported' ? '当前浏览器不支持通知。' : permission === 'denied' ? '浏览器已拒绝通知，请在浏览器设置里允许本站后再开启。'
           : '只在这个浏览器保存偏好；通知只含平台生成的一句话，点击打开对应工作项。'}</p></div>
