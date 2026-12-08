@@ -3,7 +3,6 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { z } from 'zod';
 import { CreateProjectBody, ErrorCodes, RdError, requestHash, type FirstProjectOwner, type GithubAppConnection,
   type RepositoryConnectionOptions, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
@@ -11,6 +10,8 @@ import { git, gitEnv } from '../git';
 import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
 import { GithubPublisher } from '../publisher';
 import { GithubCodeHost } from '../codehost';
+import { githubConnectorActor, githubConnectorFromEnv, githubItems, type GithubConnector } from './github-connector';
+import { setGithubSource } from './github-source';
 
 const githubApi = 'https://api.github.com';
 const githubWeb = 'https://github.com';
@@ -34,12 +35,14 @@ export interface RepositoryOptions {
   key?: Buffer;
   ezoneOrigin?: string;
   authorization?: GithubAuthorization;
+  connector?: GithubConnector;
   fetchImpl?: typeof fetch;
   checkout?: typeof checkoutRepository;
 }
 
 interface ConnectionRow {
   project_id: string;
+  actor: string;
   request_digest: string;
   source: Source;
   repository: string;
@@ -50,12 +53,6 @@ interface ConnectionRow {
 }
 
 type Subscription = ConnectionRow & { enabled_since: string; cursor_at: string };
-const githubItems = z.array(z.object({
-  number: z.number().int().positive(), title: z.string().min(1), created_at: z.iso.datetime(), updated_at: z.iso.datetime(),
-  user: z.object({ type: z.string(), login: z.string().max(100) }).nullable(),
-  pull_request: z.object({}).nullish(),
-}));
-
 function checkedOrigin(raw: string): string {
   const url = URL.parse(raw);
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
@@ -90,8 +87,9 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
     }
     authorization = { app, slug, clientId, clientSecret };
   }
+  const connector = githubConnectorFromEnv(env);
   return { origin, local, ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin: checkedOrigin(ezoneOrigin) } : {}),
-    ...(authorization ? { authorization } : {}) };
+    ...(authorization ? { authorization } : {}), ...(connector ? { connector } : {}) };
 }
 
 export function repositoryName(input: string, origin: string, minimumParts: number, maximumParts = 16): string {
@@ -121,6 +119,10 @@ export function repositoryWebUrl(source: Source, remote: string): string {
 
 async function checkoutRepository(input: { home: string; destination: string; remote: string; branch?: string; username: string; token: string }) {
   const authorization = 'Authorization: Basic ' + Buffer.from(input.username + ':' + input.token).toString('base64');
+  await cloneRepository(input, authorization);
+}
+
+async function cloneRepository(input: { home: string; destination: string; remote: string; branch?: string }, authorization: string) {
   const env = { ...gitEnv(input.home), GIT_CONFIG_COUNT: '5',
     GIT_CONFIG_KEY_3: 'http.extraHeader', GIT_CONFIG_VALUE_3: authorization,
     GIT_CONFIG_KEY_4: 'http.followRedirects', GIT_CONFIG_VALUE_4: 'false',
@@ -129,7 +131,7 @@ async function checkoutRepository(input: { home: string; destination: string; re
     await exec('git', ['clone', '--quiet', '--bare', '--single-branch', ...(input.branch ? ['--branch=' + input.branch] : []),
       '--', input.remote, input.destination], { env, timeout: 60_000, maxBuffer: 128_000 });
   } catch {
-    throw new RdError(ErrorCodes.not_ready, '仓库检出失败，请核对 Token 权限和基线分支');
+    throw new RdError(ErrorCodes.not_ready, '仓库检出失败，请核对连接权限和基线分支');
   }
 }
 
@@ -181,6 +183,7 @@ export class RepositoryConnections {
   githubPublisher(id: string): GithubPublisher | undefined {
     const row = this.connection(id);
     if (!row) return;
+    if (row.actor === githubConnectorActor) throw new RdError(ErrorCodes.not_ready, '该 GitHub 连接器只接收事件');
     if (row.source === 'ezone-token') throw new RdError(ErrorCodes.not_ready, 'Ezone 仓库已检出，尚未接通评审发布');
     return new GithubPublisher({ repo: row.repository, httpRemote: row.remote, token: () => this.githubToken(row), fetchImpl: this.fetchImpl });
   }
@@ -188,7 +191,45 @@ export class RepositoryConnections {
   githubCodeHost(id: string): GithubCodeHost | undefined {
     const row = this.connection(id);
     if (!row || row.source === 'ezone-token') return;
+    if (row.actor === githubConnectorActor) throw new RdError(ErrorCodes.not_ready, '该 GitHub 连接器只接收事件');
     return new GithubCodeHost({ installation: { repo: row.repository, token: () => this.githubToken(row) }, fetchImpl: this.fetchImpl });
+  }
+
+  async provisionGithubConnector(register: RegisterRepository) {
+    const connector = this.options.connector;
+    if (!connector) throw new Error('GitHub 连接器尚未配置');
+    const key = connector.repository.toLowerCase();
+    const existing = this.db.get<{ project_id: string }>(
+      'SELECT project_id FROM repository_connections WHERE actor=? AND operation_key=?', githubConnectorActor, key);
+    if (existing) return;
+
+    const repo = await connector.repositoryInfo();
+    const remote = githubWeb + '/' + routeRepo(repo.full_name) + '.git';
+    const parent = join(this.documents, 'repositories');
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+    const directory = mkdtempSync(join(parent, 'repo-'));
+    const destination = join(directory, 'checkout.git');
+    try {
+      await cloneRepository({ home: directory, destination, remote: connector.gitRemote, branch: repo.default_branch },
+        'Authorization: ' + connector.authorization);
+      if (git(destination, ['remote', 'set-url', 'origin', remote], directory).status !== 0 ||
+          git(destination, ['show-ref', '--verify', 'refs/heads/' + repo.default_branch], directory).status !== 0) {
+        throw new RdError(ErrorCodes.not_ready, 'GitHub 连接器未检出有效的基线分支');
+      }
+      const input = CreateProjectBody.parse({ requestId: githubConnectorActor + ':' + key,
+        name: repo.full_name.split('/').at(-1)!.slice(0, 80), repoPath: destination, displayHttpUrl: remote.slice(0, -4),
+        baseBranch: repo.default_branch, remoteProjectRef: repo.full_name, codeHostKind: 'github' });
+      register(input, projectId => {
+        this.db.run(`INSERT INTO repository_connections
+          (project_id,actor,operation_key,request_digest,source,repository,remote,provider_repo_id,installation_id)
+          VALUES (?,?,?,?,'github-app',?,?,?,?)`, projectId, githubConnectorActor, key, requestHash(input),
+          repo.full_name, remote, String(repo.id), repo.installation_id);
+        setGithubSource(this.db, projectId, true);
+      });
+    } catch (error) {
+      rmSync(directory, { recursive: true, force: true });
+      throw error;
+    }
   }
 
   private async githubToken(row: ConnectionRow, intake = false): Promise<string> {
@@ -215,16 +256,34 @@ export class RepositoryConnections {
     }
   }
 
-  private async pollGithub(source: Subscription, started: string, signal: AbortSignal) {
+  private async issuePages(source: Subscription, signal: AbortSignal) {
+    if (source.actor === githubConnectorActor) {
+      const connector = this.options.connector;
+      if (!connector || connector.repository.toLowerCase() !== source.repository.toLowerCase()) {
+        throw new RdError(ErrorCodes.not_ready, 'GitHub 连接器未配置该仓库');
+      }
+      const repo = await connector.repositoryInfo(signal);
+      if (String(repo.id) !== source.provider_repo_id || repo.installation_id !== source.installation_id) {
+        throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 连接器的仓库或安装已变化');
+      }
+      return (since: string, page: number) => connector.issues(repo.installation_id, since, page, signal);
+    }
     const headers = { authorization: 'Bearer ' + await this.githubToken(source, true), accept: 'application/vnd.github+json' };
     const api = githubApi + '/repos/' + routeRepo(source.repository);
     const repo = await this.request<{ id?: number }>(api, { headers, signal });
     if (String(repo?.id) !== source.provider_repo_id) throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 仓库标识已变化');
+    return async (since: string, page: number) => {
+      const query = new URLSearchParams({ state: 'all', sort: 'updated', direction: 'asc', per_page: '100', since, page: String(page) });
+      return githubItems.parse(await this.request(api + '/issues?' + query, { headers, signal }));
+    };
+  }
+
+  private async pollGithub(source: Subscription, started: string, signal: AbortSignal) {
+    const pageOf = await this.issuePages(source, signal);
     const since = new Date(Date.parse(source.cursor_at) - 5000).toISOString();
     let cursorAt = started;
     for (let page = 1; page <= 5; page += 1) {
-      const query = new URLSearchParams({ state: 'all', sort: 'updated', direction: 'asc', per_page: '100', since, page: String(page) });
-      const items = githubItems.parse(await this.request(api + '/issues?' + query, { headers, signal }));
+      const items = await pageOf(since, page);
       signal.throwIfAborted();
       this.db.tx(() => {
         for (const item of items) {

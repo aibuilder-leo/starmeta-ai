@@ -11,6 +11,7 @@ export interface GithubAppInstallation {
 
 const permissions = { contents: 'write', pull_requests: 'write' };
 const intakePermissions = { issues: 'read', pull_requests: 'read' };
+const connectorPermissions = { ...intakePermissions, contents: 'read' };
 
 function appJwt(appId: string, key: KeyObject): string {
   const now = Math.floor(Date.now() / 1000);
@@ -20,7 +21,9 @@ function appJwt(appId: string, key: KeyObject): string {
   return message + '.' + sign('RSA-SHA256', Buffer.from(message), key).toString('base64url');
 }
 
-export function githubAppFromEnv(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch): GithubAppInstallation | undefined {
+export function githubAppFromEnv(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch): (GithubAppInstallation & {
+  readAccess(): Promise<{ token: string; installationId: number }>;
+}) | undefined {
   const appId = env.GITHUB_APP_ID?.trim();
   const keyFile = env.GITHUB_APP_PRIVATE_KEY_FILE?.trim();
   if (!appId && !keyFile) return undefined;
@@ -87,11 +90,13 @@ export function githubAppFromEnv(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch
       || typeof fullName !== 'string' || fullName.toLowerCase() !== repo.toLowerCase()) {
       throw new RdError(ErrorCodes.unauthorized_action, 'GitHub App 未签发可用的单仓令牌');
     }
-    return { value: issued.token, refreshAt: Math.min(expiresAt - 60_000, Date.now() + 60_000) };
+    return { value: issued.token, installationId: id, refreshAt: Math.min(expiresAt - 60_000, Date.now() + 60_000) };
   };
 
   let cached: Awaited<ReturnType<typeof mint>> | undefined;
   let pending: ReturnType<typeof mint> | undefined;
+  let readCached: Awaited<ReturnType<typeof mint>> | undefined;
+  let readPending: ReturnType<typeof mint> | undefined;
   return {
     repo,
     installationId,
@@ -101,6 +106,13 @@ export function githubAppFromEnv(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch
       pending ??= mint().finally(() => { pending = undefined; });
       cached = await pending;
       return cached.value;
+    },
+    async readAccess() {
+      if (!readCached || readCached.refreshAt <= Date.now()) {
+        readPending ??= mint(connectorPermissions).finally(() => { readPending = undefined; });
+        readCached = await readPending;
+      }
+      return { token: readCached.value, installationId: readCached.installationId };
     },
   };
 }

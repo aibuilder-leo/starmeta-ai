@@ -68,6 +68,22 @@ it('rejects a mismatched grant, wrong remote and mixed static/App configuration'
   expect(wired.view.github).toEqual({ baseUrl: 'https://api.github.com', repo, tokenPresent: true, httpRemoteConfigured: true });
 });
 
+it('mints a separate read-only token for connector receipts and repository checkout', async () => {
+  const { env } = fixture();
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    if (new URL(String(input)).pathname === installationPath) return Response.json({ id: 123 });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      repositories: ['project'], permissions: { contents: 'read', issues: 'read', pull_requests: 'read' },
+    });
+    return issuedToken(repo);
+  });
+  const app = githubAppFromEnv(env, fetch)!;
+  const grant = { installationId: 123, token };
+  expect(await Promise.all([app.readAccess(), app.readAccess()])).toEqual([grant, grant]);
+  expect(await app.readAccess()).toEqual(grant);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 it('uses an App grant for repository reads and refuses a foreign repository before fetching', async () => {
   const { env } = fixture();
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {

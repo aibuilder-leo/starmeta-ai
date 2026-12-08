@@ -15,6 +15,15 @@
 - Ezone 管理员设置 `STARMATE_EZONE_ORIGIN` 后，可在「接入项目 → Ezone」使用用户名与具有仓库读取权限的 Git Token 进行 HTTPS 检出。令牌仅用于本次检出。Ezone 评审发布需要独立验证。
 - 在项目运行页打开「自动接收 GitHub Issue 和 PR」后，星伴从启用时间开始增量检查并去重。轮询需要仓库 Issues 和 Pull requests 读取权限。GitHub App 的事件令牌另申请这两项读取权限。需要实时接收时，可以在 GitHub 配置 Issues 和 Pull requests Webhook，将 Payload URL 指向公网可访问的 HTTPS 地址加 `/rd-api/hooks/github`，并设置 `STARMATE_GITHUB_WEBHOOK_SECRET`。已接收事件显示在项目的 GitHub 来源，派活仍由有项目权限的人确认。
 
+### 在公网节点池接收 GitHub 事件
+
+可写工作台可通过 Helm 的 `githubConnector.enabled` 启用独立连接器。使用 `githubConnector.nodeSelector` 和 `githubConnector.tolerations` 选择可以访问 `github.com` 和 `api.github.com` 的节点池。连接器使用 HTTPS 访问 GitHub，只提供同命名空间的 ClusterIP 服务。工作台入口可以继续使用已登记的内网 HTTP OIDC 回调。
+
+- `githubConnector.repository` 配置已授权的 `owner/repo`。GitHub App 安装仅选该仓库，并具备 Contents、Issues 和 Pull requests 读取权限。
+- `githubConnector.appSecret` 引用含 `app-id`、`app.pem` 的 Secret。私钥只挂载给连接器。`githubConnector.tokenSecret` 引用独立的 Secret，其中 `token` 为 32 个随机字节的十六进制表示，用于工作台访问连接器。
+- `githubConnector.ownerProject` 指定 `STARMATE_P1_PROJECT_OWNERS` 已登记的项目 ID。首次启动会为 GitHub 仓库创建项目、登记该 OIDC 项目负责人并开启收件。之后工作台每分钟检查一次新 Issue 和 PR，项目负责人可以关闭收件。
+- 连接器使用单仓只读安装令牌检出基线和接收事件。该连接支持查看来源与人工确认派活。推送分支和创建 PR 需要独立的 GitHub 发布接线。
+
 ## 准备只读工作台
 
 1. 使用 `--build-arg STARMATE_P1_PREVIEW_BUILD=1` 构建镜像，将其发布到集群能拉取的镜像仓库。部署时使用 `registry.example.invalid/starmeta@sha256:<digest>` 形式的镜像引用。

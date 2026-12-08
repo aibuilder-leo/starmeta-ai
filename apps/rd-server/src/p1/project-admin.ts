@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { CreateProjectBody, DirectoryAccounts, DirectoryQuery, FirstProjectOwner, OidcPrincipal, requestHash, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { Db } from '../db';
+import type { RegisterRepository } from '../repositories/connections';
+import { githubConnectorActor } from '../repositories/github-connector';
 import { ProjectAccessError, recordP1Audit, type ProjectOwnerClaim } from './project-access';
 
 export type PlatformAdmin = z.infer<typeof OidcPrincipal>;
@@ -59,6 +61,34 @@ export function projectOwnerDirectory(db: Db, caller: CallerContext, admins: rea
   return DirectoryAccounts.parse({ users });
 }
 
+function createOwnedProject(cp: ControlPlane, caller: CallerContext, project: CreateProjectBody, firstOwner: PlatformAdmin,
+  saveConnection?: (projectId: string) => void) {
+  const db = cp.store.database;
+  const id = 'prj_' + randomUUID();
+  const { project: created } = cp.registerProject(id, project);
+  saveConnection?.(id);
+  db.run('INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?) ON CONFLICT(issuer,sub) DO NOTHING',
+    randomUUID(), firstOwner.issuer, firstOwner.sub, '待登录的项目负责人');
+  const owner = db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', firstOwner.issuer, firstOwner.sub)!;
+  db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES (?,?,'owner')", id, owner.id);
+  db.run('UPDATE projects SET membership_version=1 WHERE id=?', id);
+  const at = new Date().toISOString();
+  recordP1Audit(db, caller, { projectId: id, targetType: 'project', targetId: id, action: 'project.created', version: 1, summary: '接入项目' }, at);
+  recordP1Audit(db, caller, { projectId: id, targetType: 'member', targetId: owner.id, action: 'member.claim', version: 1, summary: '登记首任项目负责人' }, at);
+  return { project: { id, name: created.name }, ownerUserId: owner.id, membershipVersion: 1 };
+}
+
+export function registerProvisionedGithubProject(cp: ControlPlane, firstOwner: ProjectOwnerClaim): RegisterRepository {
+  const db = cp.store.database;
+  return (body, save) => db.tx(() => {
+    const owner = db.get(`SELECT 1 FROM p1_project_members m JOIN auth_users u ON u.id=m.user_id
+      WHERE m.project_id=? AND m.role='owner' AND u.issuer=? AND u.sub=?`, firstOwner.projectId, firstOwner.issuer, firstOwner.sub);
+    if (!owner) throw new Error('github_connector_owner_claim_inactive');
+    const caller: CallerContext = { kind: 'service', issuer: 'starmate', subjectId: githubConnectorActor, traceId: randomUUID() };
+    return createOwnedProject(cp, caller, body, firstOwner, save).project;
+  });
+}
+
 export function registerOwnedProject(cp: ControlPlane, caller: CallerContext, admins: readonly PlatformAdmin[], rawBody: unknown, key: string,
   saveConnection?: (projectId: string) => void) {
   const db = cp.store.database;
@@ -78,20 +108,10 @@ export function registerOwnedProject(cp: ControlPlane, caller: CallerContext, ad
       return { status: 201, body: JSON.parse(prior.response_json) as unknown };
     }
 
-    const id = 'prj_' + randomUUID();
-    const { project: created } = cp.registerProject(id, project);
-    saveConnection?.(id);
-    db.run('INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?) ON CONFLICT(issuer,sub) DO NOTHING',
-      randomUUID(), firstOwner.issuer, firstOwner.sub, '待登录的项目负责人');
-    const owner = db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', firstOwner.issuer, firstOwner.sub)!;
-    db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES (?,?,'owner')", id, owner.id);
-    db.run('UPDATE projects SET membership_version=1 WHERE id=?', id);
-    const at = new Date().toISOString();
-    recordP1Audit(db, caller, { projectId: id, targetType: 'project', targetId: id, action: 'project.created', version: 1, summary: '接入项目' }, at);
-    recordP1Audit(db, caller, { projectId: id, targetType: 'member', targetId: owner.id, action: 'member.claim', version: 1, summary: '登记首任项目负责人' }, at);
-    const response = { project: { id, name: created.name }, ownerUserId: owner.id, membershipVersion: 1 };
+    const response = createOwnedProject(cp, caller, project, firstOwner, saveConnection);
     db.run(`INSERT INTO p1_membership_requests(issuer,subject_id,project_id,operation,target_id,request_key,request_hash,response_json)
-      VALUES (?,?,?,'create_project',?,?,?,?)`, caller.issuer, caller.subjectId, id, owner.id, key, hash, JSON.stringify(response));
+      VALUES (?,?,?,'create_project',?,?,?,?)`,
+      caller.issuer, caller.subjectId, response.project.id, response.ownerUserId, key, hash, JSON.stringify(response));
     return { status: 201, body: response };
   });
 }
