@@ -32,7 +32,7 @@ export function RepositorySource({ projectId, canManage, onDraft }: {
       });
     }} /> : undefined}>
     <a href={connection.url} target="_blank" rel="noreferrer">{connection.repository}</a>
-    {!source && <p className="v3-muted">已验证 Token 并检出仓库。Ezone 评审发布待接入。</p>}
+    {!source && <p className="v3-muted">已通过 Git HTTPS 检出仓库。Ezone 评审发布待接入。</p>}
     {source && <>
       <p className="v3-muted">{source.enabled ? '自动检查新建 Issue 和 PR。' : '开启后接收新建 Issue 和 PR。'}</p>
       {source.enabled && source.pollFailed && <p role="status" className="v3-muted">GitHub 同步失败，请检查连接和仓库读取权限。</p>}

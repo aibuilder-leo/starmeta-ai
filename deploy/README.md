@@ -12,7 +12,7 @@
 
 - GitHub 一键授权在以上 App 配置基础上填写 `GITHUB_APP_SLUG`、`GITHUB_APP_CLIENT_ID`、`GITHUB_APP_CLIENT_SECRET`。在 App 管理页启用 **Request user authorization (OAuth) during installation**，登记工作台的 HTTPS 地址加 `/rd-api/api/repository-connections/github/callback` 为 Callback URL。星伴校验登录者对同一个安装和仓库的权限后检出仓库。
 - 有 GitHub Token 的管理员可在「接入项目 → GitHub」选择 Token。企业部署配置独立的 `STARMATE_REPOSITORY_CREDENTIAL_KEY` 后，星伴按项目加密保存 Token，发布时使用该项目的连接。
-- Ezone 管理员设置 `STARMATE_EZONE_ORIGIN` 后，可在「接入项目 → Ezone」使用用户名与访问令牌验证并检出仓库。该入口提供仓库接入。Ezone 评审发布需要独立验证。
+- Ezone 管理员设置 `STARMATE_EZONE_ORIGIN` 后，可在「接入项目 → Ezone」使用用户名与具有仓库读取权限的 Git Token 进行 HTTPS 检出。令牌仅用于本次检出。Ezone 评审发布需要独立验证。
 - 在项目运行页打开「自动接收 GitHub Issue 和 PR」后，星伴从启用时间开始增量检查并去重。轮询需要仓库 Issues 和 Pull requests 读取权限。GitHub App 的事件令牌另申请这两项读取权限。需要实时接收时，可以在 GitHub 配置 Issues 和 Pull requests Webhook，将 Payload URL 指向公网可访问的 HTTPS 地址加 `/rd-api/hooks/github`，并设置 `STARMATE_GITHUB_WEBHOOK_SECRET`。已接收事件显示在项目的 GitHub 来源，派活仍由有项目权限的人确认。
 
 ## 准备只读工作台

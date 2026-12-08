@@ -68,19 +68,17 @@ describe('repository onboarding', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('verifies Ezone access on the deployment origin and discovers the branch from the checkout', async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-      expect(String(input)).toBe('https://ezone.example.test/v1/code/repos/team/platform/widget');
-      expect(new Headers(init?.headers).get('access_token')).toBe(token);
-      expect(new Headers(init?.headers).get('x-company-name')).toBe('team');
-      return Response.json({ code: 0, data: { name: 'widget' } });
-    });
+  it('accepts an Ezone Git token and discovers the branch from the authenticated checkout', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ code: 403 }));
     const { db, post, checkout, cp } = fixture(fetch, { ezoneOrigin: 'https://ezone.example.test' });
     const linked = await post(optionsPath, { source: 'ezone-token', repository: 'https://ezone.example.test/team/platform/widget.git', username: 'fixture', token });
     expect(linked.statusCode, linked.body).toBe(201);
     const { id } = linked.json().project;
     expect(cp.store.mustProject(id).base_branch).toBe('main');
-    expect(checkout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ username: 'fixture', remote: 'https://ezone.example.test/team/platform/widget.git' }));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(checkout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      username: 'fixture', token, remote: 'https://ezone.example.test/team/platform/widget.git',
+    }));
     expect(db.get('SELECT sealed_token FROM repository_connections WHERE project_id=?', id)).toEqual({ sealed_token: null });
   });
 

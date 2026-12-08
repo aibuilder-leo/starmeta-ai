@@ -318,12 +318,7 @@ export class RepositoryConnections {
       const token = input.source === 'github-app' ? await this.requireApp(input, origin).app.token() : input.token;
       let providerRepoId: string | null = null;
       let defaultBranch: string | undefined;
-      if (ezone) {
-        const response = await this.request<{ code?: number }>(remoteOrigin + '/v1/code/repos/' + routeRepo(repository), {
-          headers: { access_token: token, 'x-company-name': repository.split('/')[0]! },
-        });
-        if (response?.code !== 0) throw new RdError(ErrorCodes.unauthorized_action, 'Ezone Token 无权读取该仓库');
-      } else {
+      if (!ezone) {
         const headers = { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json' };
         if (input.source === 'github-token') {
           const user = await this.request<{ login?: string }>(githubApi + '/user', { headers });
