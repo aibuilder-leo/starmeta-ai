@@ -111,6 +111,14 @@ function routeRepo(repo: string): string {
   return repo.split('/').map(encodeURIComponent).join('/');
 }
 
+export function repositoryWebUrl(source: Source, remote: string): string {
+  const address = remote.slice(0, -4);
+  if (source !== 'ezone-token') return address;
+  const { origin, pathname } = new URL(address);
+  const codePath = pathname.split('/').slice(2).join('/');
+  return origin + '/code/' + codePath + '/-/tree';
+}
+
 async function checkoutRepository(input: { home: string; destination: string; remote: string; branch?: string; username: string; token: string }) {
   const authorization = 'Authorization: Basic ' + Buffer.from(input.username + ':' + input.token).toString('base64');
   const env = { ...gitEnv(input.home), GIT_CONFIG_COUNT: '5',
@@ -160,6 +168,14 @@ export class RepositoryConnections {
 
   connection(id: string): ConnectionRow | undefined {
     return this.db.get<ConnectionRow>('SELECT * FROM repository_connections WHERE project_id=?', id);
+  }
+
+  ezoneWebUrls(projectIds: readonly string[]): ReadonlyMap<string, string> {
+    const rows = this.db.all<Pick<ConnectionRow, 'project_id' | 'remote'>>(
+      "SELECT project_id,remote FROM repository_connections WHERE source='ezone-token' AND project_id IN (SELECT value FROM json_each(?))",
+      JSON.stringify(projectIds),
+    );
+    return new Map(rows.map(row => [row.project_id, repositoryWebUrl('ezone-token', row.remote)]));
   }
 
   githubPublisher(id: string): GithubPublisher | undefined {
@@ -346,7 +362,7 @@ export class RepositoryConnections {
         throw new RdError(ErrorCodes.not_ready, '仓库检出没有可用的基线分支');
       }
       const project = CreateProjectBody.parse({ requestId: key, name: input.name ?? repository.split('/').at(-1)!.slice(0, 80),
-        repoPath: destination, displayHttpUrl: remote.slice(0, -4), baseBranch: actual, remoteProjectRef: repository,
+        repoPath: destination, displayHttpUrl: repositoryWebUrl(input.source, remote), baseBranch: actual, remoteProjectRef: repository,
         ...(ezone ? {} : { codeHostKind: 'github' }) });
       guard();
       const result = register({ ...project, ...(input.firstOwner ? { firstOwner: input.firstOwner } : {}) }, projectId => {
