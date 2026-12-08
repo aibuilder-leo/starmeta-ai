@@ -130,7 +130,7 @@ function ProjectRoster({ project, currentUserId, notify }: {
     {read.status === 'failed' && <ListShell state="failed" error={read.message} onRetry={reread}>{null}</ListShell>}
     {(read.status === 'denied' || read.status === 'missing' || read.status === 'signed_out') && <p role="status" className="v3-muted">{read.message}</p>}
     {roster && <>
-      <div className="v3-row">
+      <div className="v3-hstack">
         <p className="v3-grow v3-wrap">我的用户 ID <span className="v3-mono">{currentUserId}</span></p>
         <Button kind="primary" onClick={() => open({ kind: 'add', userId: '', role: 'member' })}>添加成员</Button>
       </div>

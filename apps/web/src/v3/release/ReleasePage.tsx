@@ -86,7 +86,7 @@ export function ReleasePage({ id, notify }: { id: string; notify: (message: stri
                 { label: '回看系统', value: release.watchSystemIds.length ? `${release.watchSystemIds.length} 个 · ${release.watchMinutes} 分钟内` : '未配置' },
                 { label: '最近更新', value: <Time value={release.updatedAt} /> },
               ]} />
-              <div className="v3-row v3-gap">
+              <div className="v3-hstack">
                 <Button kind="primary" disabled={busy} onClick={() => void reconcile()} testId="release-reconcile">重新核对</Button>
                 <InlineError message={reconcileAction.error} onRetry={!busy ? reconcile : undefined} onDismiss={reconcileAction.clear} />
                 <Button disabled={busy || release.state !== 'succeeded'} onClick={() => void watch()} testId="release-watch">发布后回看</Button>

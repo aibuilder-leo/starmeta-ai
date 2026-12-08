@@ -26,7 +26,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
     </div>;
   }
   if (deliveries.length === 0) return <div className="v3-empty" data-testid="result">{preview ? '该工作项没有已发布的成果。' : copy.empty.deliveries}</div>;
-  const versions = session.deliveries.length > 1 ? <nav className="v3-row v3-gap" aria-label="成果版本">
+  const versions = session.deliveries.length > 1 ? <nav className="v3-version-nav" aria-label="成果版本">
     {session.deliveries.map((delivery) => <a key={delivery.version} aria-current={requestedDeliveryVersion === delivery.version ? 'page' : undefined}
       href={v3Link('/w/' + encodeURIComponent(session.task.publicNumber) + '?delivery=' + delivery.version)}>v{delivery.version}</a>)}
   </nav> : null;

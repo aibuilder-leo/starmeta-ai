@@ -918,7 +918,7 @@ test.describe('v3 团队任务板（S5）', () => {
     await expect(board).toContainText('导出实现完成，请评审');
     // 领取任务：带 revision 的并发更新。
     await page.getByTestId('team-task-claim-T2').click();
-    await expect.poll(() => update?.action).toBe('claim');
+    await expect.poll(() => update?.state).toBe('doing');
     expect(update?.expectedRevision).toBe(1);
   });
 
