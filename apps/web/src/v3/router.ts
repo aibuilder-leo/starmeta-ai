@@ -6,8 +6,9 @@ export type ProjectTab = typeof projectTabs[number];
 
 export type V3Route =
   | { name: 'desk' }
+  | { name: 'chat'; id?: string }
   | { name: 'work'; kind?: WorkKind }
-  | { name: 'work-item'; id: string; requestedDeliveryVersion?: number }
+  | { name: 'work-item'; id: string; requestedDeliveryVersion?: number; handoff?: boolean }
   | { name: 'employee'; id: string }
   | { name: 'project'; id: string; tab?: ProjectTab }
   | { name: 'release'; id: string }
@@ -30,10 +31,13 @@ export function parseV3Route(rawHash: string): V3Route {
   const parts = (queryStart === -1 ? hash : hash.slice(0, queryStart)).split('/').filter(Boolean);
   if (parts[0] === 'v3') parts.shift();
   try {
+    if (parts[0] === 'chat') return { name: 'chat', id: parts[1] ? decodeURIComponent(parts[1]) : undefined };
     if (parts[0] === 'w' && parts[1]) {
-      const requestedDeliveryVersion = queryStart === -1 ? undefined : deliveryVersion(hash.slice(queryStart + 1));
+      const query = queryStart === -1 ? '' : hash.slice(queryStart + 1);
+      const requestedDeliveryVersion = deliveryVersion(query);
+      const handoff = new URLSearchParams(query).get('handoff') === '1';
       return { name: 'work-item', id: decodeURIComponent(parts[1]),
-        ...(requestedDeliveryVersion === undefined ? {} : { requestedDeliveryVersion }) };
+        ...(requestedDeliveryVersion === undefined ? {} : { requestedDeliveryVersion }), ...(handoff ? { handoff } : {}) };
     }
     if (parts[0] === 'w') {
       const kinds = new URLSearchParams(queryStart === -1 ? '' : hash.slice(queryStart + 1)).getAll('kind');

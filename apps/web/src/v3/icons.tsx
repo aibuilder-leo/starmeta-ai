@@ -19,6 +19,7 @@ export function LogoutIcon() {
 }
 
 const paths = {
+  chat: 'M4 5h16v12H9l-5 4z M8 9h8 M8 13h5',
   desk: 'M3 4h18v15H3z M3 9h18 M9 9v10',
   work: 'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',
   duties: 'M2 12h5l3-7 4 14 3-7h5',

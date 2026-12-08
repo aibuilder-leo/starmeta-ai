@@ -2,7 +2,8 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openServer, publisherFromEnv, runtimeFromEnv } from './boot';
-import { modelConfigFromEnv } from './dsh-coding';
+import { DshCodingRuntime, modelConfigFromEnv, type DshModelConfig } from './dsh-coding';
+import { DshChatRuntime } from './chat/runtime';
 import { knowledgeClientFromEnv, type KnowledgeSearchClient } from './knowledge/agentkit';
 import { createWritableP1 } from './p1/writable';
 import { p1AuthConfigFromEnv } from './p1/preview-auth-config';
@@ -17,9 +18,10 @@ const port = Number(env.STARMATE_PORT || env.PORT || 4010);
 const defaultStaticDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
 const staticDir = env.STARMATE_STATIC_DIR ? resolve(env.STARMATE_STATIC_DIR) : (existsSync(join(defaultStaticDir, 'index.html')) ? defaultStaticDir : undefined);
 
+let modelConfig: DshModelConfig | undefined;
 if (env.STARMATE_RUNTIME === 'dsh') {
   try {
-    modelConfigFromEnv(env);
+    modelConfig = modelConfigFromEnv(env);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : 'DSH 模型配置不完整'}\n`);
     process.exit(1);
@@ -60,7 +62,8 @@ const opened = openServer(dataDir, {
   backgroundTasks: true,
   baseBranch: env.STARMATE_PROJECT_BASE_BRANCH,
   projectName: env.STARMATE_PROJECT_NAME,
-  runtime: runtimeFromEnv(env),
+  runtime: modelConfig ? new DshCodingRuntime(modelConfig) : runtimeFromEnv(env),
+  ...(modelConfig ? { chatRuntime: new DshChatRuntime(dataDir, modelConfig) } : {}),
   publisher: wired.publisher,
   knowledgeClient,
   projectRepo: env.STARMATE_PROJECT_REPO || null,

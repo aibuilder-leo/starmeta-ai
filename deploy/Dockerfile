@@ -2,7 +2,7 @@
 #
 # 账号与口令不写进镜像：所有凭证只经运行时环境变量或挂载的 Secret 注入。
 # OS 隔离固定为 bubblewrap；镜像里没有 bwrap 时真实运行时**拒绝启动**，不退回无隔离执行。
-ARG NODE_IMAGE=node:22-bookworm-slim
+ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 # 只装构建所需；锁文件冻结版本。
@@ -11,6 +11,7 @@ COPY packages ./packages
 COPY apps/rd-server ./apps/rd-server
 COPY apps/web ./apps/web
 COPY templates ./templates
+COPY patches ./patches
 RUN corepack enable && pnpm install --frozen-lockfile --prefer-offline
 ARG STARMATE_P1_PREVIEW_BUILD=0
 ARG STARMATE_P1_WRITABLE_BUILD=0

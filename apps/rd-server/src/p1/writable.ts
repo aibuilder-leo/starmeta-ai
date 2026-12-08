@@ -22,6 +22,7 @@ import { migrateP1TaskActions, P1TaskActions } from './task-actions';
 import { P1WorkbenchObservations } from './workbench-observations';
 import { P1Operations } from './operations';
 import { P1Attention } from './attention';
+import { P1Handoffs } from './handoffs';
 import { WpsIntegrationPort } from './wps-integration-port';
 import type { OfficialWpsClient } from '../wps-official';
 
@@ -33,7 +34,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
     db.run('VACUUM INTO ?', join(backups, `pre-p1-${label}-${randomUUID()}.sqlite`));
   };
   return {
-    migrationPlan: p1MigrationPlan(13, {
+    migrationPlan: p1MigrationPlan(14, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
       },
@@ -45,6 +46,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         db.exec(`CREATE INDEX IF NOT EXISTS p1_growth_review_cursor ON p1_domain_events(cursor)
           WHERE kind IN ('delivery.accepted','delivery.rejected')`);
       },
+      14() { /* The A fragment owns the handoff tables. */ },
     }, (db, version) => backup(db, 'v' + version)),
     http(db, cp) {
       upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));
@@ -63,6 +65,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         taskActions: new P1TaskActions(db, access, cp),
         operations: new P1Operations(db, access, options.platformAdmins ?? []),
         attention: () => new P1Attention(db, access),
+        handoffs: new P1Handoffs(cp.store, access, memberships),
         ...(options.wps ? { integrations: { db, access, port: new WpsIntegrationPort(db, options.wps) } } : {}),
         gates: createWritableGateDecisions(db, access, cp),
         employeeRoles: {

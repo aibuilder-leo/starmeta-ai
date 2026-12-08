@@ -1,3 +1,5 @@
+import { registerChat } from './chat/http';
+import type { ChatService } from './chat/service';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -118,10 +120,11 @@ export interface HttpOptions {
   /** 就绪探针：数据库可读、启动完成、调度器在近期成功运行。缺省只检查进程存活。 */
   readiness?: () => Readiness;
   p1?: P1HttpOptions;
+  chat?: ChatService;
 }
 
 export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOptions = {}): FastifyInstance {
-  const p1 = options.p1 ? new P1Http(options.p1) : undefined;
+  const p1 = options.p1 ? new P1Http(options.p1, options.chat) : undefined;
   const staticRoot = options.staticDir && existsSync(options.staticDir) ? resolve(options.staticDir) : null;
   const app = Fastify({
     logger: false,
@@ -192,6 +195,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   const idem = (header: string | string[] | undefined) => (Array.isArray(header) ? header[0] : header);
 
   p1?.register(app);
+  if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true });
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
   app.get('/readyz', async (_req, reply) => {
     const value = options.readiness?.() ?? { ok: true, checks: {} };

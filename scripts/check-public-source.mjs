@@ -23,6 +23,7 @@ const publicFiles = new Set([
   'deploy/helm/starmeta/templates/workbench.yaml',
   'deploy/sandbox/Dockerfile', 'deploy/sandbox/workspace-tool.mjs',
   'scripts/dev.mjs', 'scripts/check-public-source.mjs', 'scripts/check-public-source.test.mjs',
+  'patches/@deepseek-ai__dsh-app-boot@0.2.2-rc.5.patch',
   'templates/skills-catalog/keys/dev-catalog.pub',
 ]);
 

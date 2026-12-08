@@ -1,0 +1,213 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ErrorCodes, RdError, type ChatSend, type ChatSummary, type ChatTurn, type ChatView } from '@starmeta-ai/contracts/rd';
+import { Db } from '../db';
+import { DatabaseSync } from 'node:sqlite';
+import { chmodSync } from 'node:fs';
+import { syntheticHandoff, type HandoffDraftContext } from './handoff-prompt';
+
+const chatSchema = `
+CREATE TABLE IF NOT EXISTS chats (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chats_owner_updated ON chats(owner, updated_at);
+
+CREATE TABLE IF NOT EXISTS chat_turns (
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  reply TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('running', 'completed', 'cancelled', 'failed')),
+  created_at TEXT NOT NULL,
+  UNIQUE (chat_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS chat_turns_order ON chat_turns(chat_id, seq);
+`;
+
+export function openChatDatabase(path: string): Db {
+  const db = new Db(new DatabaseSync(path));
+  try {
+    if (path !== ':memory:') chmodSync(path, 0o600);
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
+    db.exec(chatSchema);
+    return db;
+  } catch (error) {
+    db.raw.close();
+    throw error;
+  }
+}
+
+export interface ChatRun {
+  chatId: string;
+  text: string;
+  signal: AbortSignal;
+  handoff?: HandoffDraftContext;
+  emit: (delta: string) => void;
+}
+
+export interface ChatRuntime {
+  run(input: ChatRun): Promise<void>;
+}
+
+export class FakeChatRuntime implements ChatRuntime {
+  async run({ text, emit, signal, handoff }: ChatRun): Promise<void> {
+    if (handoff) {
+      await delay(200, undefined, { signal });
+      emit(syntheticHandoff(handoff, text));
+      return;
+    }
+    emit('本地模拟回复：已收到你的消息。\n\n');
+    await delay(200, undefined, { signal });
+    emit(text);
+  }
+}
+
+type ActiveTurn = { turn: ChatTurn; controller: AbortController; done: Promise<void> };
+type ChatEvent = { type: 'snapshot'; data: ChatView } | { type: 'turn'; data: ChatTurn };
+
+const maximumReplyLength = 64_000;
+
+export class ChatService {
+  private readonly active = new Map<string, ActiveTurn>();
+  private readonly listeners = new Map<string, Set<(event: ChatEvent) => void>>();
+  private closing = false;
+
+  constructor(private readonly db: Db, private readonly runtime: ChatRuntime, private readonly stopped: () => boolean) {
+    db.run("UPDATE chat_turns SET state = 'failed' WHERE state = 'running'");
+  }
+
+  create(owner: string): ChatSummary {
+    const now = new Date().toISOString();
+    const chat = { id: randomUUID(), title: '新对话', createdAt: now, updatedAt: now };
+    this.db.run('INSERT INTO chats (id, owner, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+      chat.id, owner, chat.title, now, now);
+    return chat;
+  }
+
+  list(owner: string): ChatSummary[] {
+    return this.db.all<ChatSummary>(
+      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM chats WHERE owner = ? ORDER BY updated_at DESC, id', owner);
+  }
+
+  get(owner: string, id: string): ChatView {
+    const chat = this.requireChat(owner, id);
+    const turns = this.db.all<ChatTurn>(
+      'SELECT id, text, reply, state, created_at AS createdAt FROM chat_turns WHERE chat_id = ? ORDER BY seq', id);
+    const active = this.active.get(id);
+    if (active) {
+      const last = turns.at(-1);
+      if (last?.id === active.turn.id) turns[turns.length - 1] = { ...active.turn };
+    }
+    return { chat, turns };
+  }
+
+  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext): ChatTurn {
+    this.requireChat(owner, id);
+    const existing = this.db.get<ChatTurn>(
+      'SELECT id, text, reply, state, created_at AS createdAt FROM chat_turns WHERE chat_id = ? AND request_id = ?', id, request.requestId);
+    if (existing) {
+      if (existing.text !== request.text) throw new RdError(ErrorCodes.conflict, '此消息编号已被使用');
+      const active = this.active.get(id);
+      if (active?.turn.id === existing.id) return { ...active.turn };
+      return existing;
+    }
+    if (this.closing || this.stopped() || !authorized()) throw new RdError(ErrorCodes.forbidden, '当前无法开始对话');
+    if (this.active.has(id)) throw new RdError(ErrorCodes.conflict, '请等待当前回复完成');
+
+    const turn: ChatTurn = { id: randomUUID(), text: request.text, reply: '', state: 'running', createdAt: new Date().toISOString() };
+    this.db.tx(() => {
+      this.db.run(`UPDATE chats SET
+        title = CASE WHEN EXISTS (SELECT 1 FROM chat_turns WHERE chat_id = ?) THEN title ELSE ? END,
+        updated_at = ? WHERE id = ?`, id, turn.text.replace(/\s+/gu, ' ').slice(0, 60), turn.createdAt, id);
+      this.db.run('INSERT INTO chat_turns (id, chat_id, request_id, text, reply, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        turn.id, id, request.requestId, turn.text, turn.reply, turn.state, turn.createdAt);
+    });
+
+    const controller = new AbortController();
+    // Start after installing the active record, including for synchronous test runtimes.
+    const done = Promise.resolve().then(() => this.run(id, turn, controller, authorized, handoff));
+    this.active.set(id, { turn, controller, done });
+    this.publish(id, { type: 'turn', data: turn });
+    return { ...turn };
+  }
+
+  cancel(owner: string, id: string, turnId: string): void {
+    this.requireChat(owner, id);
+    const active = this.active.get(id);
+    if (active?.turn.id === turnId) active.controller.abort();
+  }
+
+  watch(owner: string, id: string, onEvent: (event: ChatEvent) => void): () => void {
+    const snapshot = this.get(owner, id);
+    const listeners = this.listeners.get(id) ?? new Set();
+    this.listeners.set(id, listeners);
+    listeners.add(onEvent);
+    onEvent({ type: 'snapshot', data: snapshot });
+    return () => {
+      listeners.delete(onEvent);
+      if (listeners.size === 0) this.listeners.delete(id);
+    };
+  }
+
+  async close(): Promise<void> {
+    this.closing = true;
+    const running = [...this.active.values()];
+    for (const { controller } of running) controller.abort();
+    await Promise.allSettled(running.map(({ done }) => done));
+  }
+
+  requireChat(owner: string, id: string): ChatSummary {
+    const chat = this.db.get<ChatSummary>(
+      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM chats WHERE id = ? AND owner = ?', id, owner);
+    if (!chat) throw new RdError(ErrorCodes.not_found, '对话不存在');
+    return chat;
+  }
+
+  private publish(id: string, event: ChatEvent): void {
+    for (const listener of this.listeners.get(id) ?? []) listener(event);
+  }
+
+  private async run(id: string, turn: ChatTurn, controller: AbortController, authorized: () => boolean, handoff?: HandoffDraftContext): Promise<void> {
+    const signal = controller.signal;
+    const allowed = () => !this.stopped() && authorized();
+    let update: ReturnType<typeof setTimeout> | undefined;
+    const check = setInterval(() => { if (!allowed()) controller.abort(); }, 1000);
+    check.unref();
+    try {
+      signal.throwIfAborted();
+      await this.runtime.run({
+        chatId: id,
+        text: turn.text,
+        signal,
+        ...(handoff ? { handoff } : {}),
+        emit: (delta) => {
+          if (signal.aborted || !allowed()) {
+            controller.abort();
+            return;
+          }
+          turn.reply += delta.slice(0, maximumReplyLength - turn.reply.length);
+          if (turn.reply.length >= maximumReplyLength) throw new Error('chat.response_too_long');
+          update ??= setTimeout(() => {
+            update = undefined;
+            this.publish(id, { type: 'turn', data: turn });
+          }, 40);
+        },
+      });
+      turn.state = signal.aborted ? 'cancelled' : 'completed';
+    } catch {
+      turn.state = signal.aborted ? 'cancelled' : 'failed';
+    } finally {
+      clearInterval(check);
+      clearTimeout(update);
+      this.active.delete(id);
+      this.db.run('UPDATE chat_turns SET reply = ?, state = ? WHERE id = ?', turn.reply, turn.state, turn.id);
+      this.publish(id, { type: 'turn', data: turn });
+    }
+  }
+}

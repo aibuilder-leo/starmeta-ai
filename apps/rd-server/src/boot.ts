@@ -1,3 +1,4 @@
+import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -39,6 +40,7 @@ export interface OpenOptions {
   integrationHook?: (input: { parentWorkspace: string; home: string; childKey: string }) => void;
   authToken?: string;
   runtime?: AgentRuntime;
+  chatRuntime?: ChatRuntime;
   publisher?: Publisher;
   projectRepo?: string | null;
   testCommands?: string[];
@@ -189,8 +191,13 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     }
     return { ok: Object.values(checks).every((check) => check.ok), checks };
   };
+  const chatRuntime = opts.chatRuntime ?? (runtime.id === 'fake' ? new FakeChatRuntime() : undefined);
+  const chatDb = chatRuntime ? openChatDatabase(join(dataDir, 'starmate-chats.sqlite')) : undefined;
+  // Conversations are private account data and live outside the project preview snapshot.
+  const chat = chatDb && chatRuntime ? new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true) : undefined;
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
+    ...(chat ? { chat } : {}),
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
     ...(opts.trustProxyUser !== undefined ? { trustProxyUser: opts.trustProxyUser } : {}),
     ...(opts.allowedOrigins ? { allowedOrigins: opts.allowedOrigins } : {}),
@@ -246,8 +253,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (growthTimer) clearInterval(growthTimer);
       await scheduler.stop();
       await operationRecovery;
+      await chat?.close();
       await cp.shutdown(Boolean(p1));
       await app.close();
+      chatDb?.raw.close();
       store.close();
       unlock();
     },

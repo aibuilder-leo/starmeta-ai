@@ -13,6 +13,7 @@ export interface SandboxLaunchOptions {
   proxyPort?: number;
   /** Coding commands may execute programs inside these roots; DSH needs only its Node binary. */
   executableRoots?: string[];
+  hiddenReadRoots?: string[];
   deniedReadRoots?: string[];
   deniedWriteRoots?: string[];
   /** Lock directory inodes (rename/unlink/chmod), while allowing child creation. */
@@ -103,6 +104,7 @@ export function buildSandboxLaunch(options: SandboxLaunchOptions): { command: st
     ]),
     '(deny network-inbound)',
     options.network === 'none' ? '(deny network-outbound)' : `(deny network-outbound (require-not (remote ip "localhost:${options.proxyPort}")))`,
+    ...(options.hiddenReadRoots ?? []).map((path) => `(deny file-read* ${deniedRule(path)})`),
     ...(options.deniedReadRoots ?? []).map((path) => `(deny file-read-data ${deniedRule(path)})`),
     ...(options.deniedWriteRoots ?? []).map((path) => `(deny file-write* ${deniedRule(path)})`),
     ...(options.lockedDirectories ?? []).map((path) => `(deny file-write* (literal ${JSON.stringify(canonical(path))}))`),

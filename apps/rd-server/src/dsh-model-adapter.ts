@@ -22,9 +22,9 @@ export class OpenAiCompletionsAdapter extends LlmAdapter {
         }),
       });
     } catch (error) {
-      throw new LlmError(redact(error instanceof Error ? error.message : '模型请求失败', key), 'UPSTREAM');
+      throw new LlmError(redact(error instanceof Error ? error.message : '模型请求失败', key), 'TRANSPORT');
     }
-    if (!response.ok || !response.body) throw new LlmError(`模型请求失败（HTTP ${response.status}）`, 'UPSTREAM');
+    if (!response.ok || !response.body) throw new LlmError(`模型请求失败（HTTP ${response.status}）`, `HTTP_${response.status}`);
     if (!response.headers.get('content-type')?.includes('text/event-stream')) throw new LlmError('模型响应不是 SSE', 'INVALID_RESPONSE');
     yield* parseCompletions(response.body);
   }

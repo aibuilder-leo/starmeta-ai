@@ -1,0 +1,86 @@
+import { randomBytes } from 'node:crypto';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import type { DshModelConfig } from '../dsh-coding';
+import { disabledSdkPlugins, dshSourceRoot, launchDsh } from '../dsh-process';
+import { authorized, body, json, openRuntimeListener } from '../runtime-http';
+import type { ChatRun, ChatRuntime } from './service';
+import { handoffPrompt } from './handoff-prompt';
+
+const profile = 'starmate-chat-v1';
+
+export class DshChatRuntime implements ChatRuntime {
+  constructor(private readonly dataDir: string, private readonly config: DshModelConfig, private readonly fetchImpl: typeof fetch = fetch) {}
+
+  async run(input: ChatRun): Promise<void> {
+    const { config } = this;
+    const { chatId, text, signal: userSignal } = input;
+    const directory = join(this.dataDir, 'chat-runtime', chatId);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const home = await realpath(directory);
+    const profileDir = join(home, 'profiles', profile);
+    await mkdir(profileDir, { recursive: true, mode: 0o700 });
+    const failed = new AbortController();
+    const timeout = config.timeoutMs ?? 180_000;
+    const signal = AbortSignal.any([userSignal, failed.signal, AbortSignal.timeout(timeout)]);
+    const token = randomBytes(32).toString('hex');
+    let modelCalled = false;
+    const proxy = await openRuntimeListener(home, (request, response) => { void (async () => {
+      if (!authorized(request.headers.authorization, token)) return json(response, 401, { error: 'unauthorized' });
+      if (request.url !== '/model/chat/completions' || request.method !== 'POST') return json(response, 404, { error: 'not_found' });
+      if (modelCalled) return json(response, 409, { error: 'model_already_called' });
+      modelCalled = true;
+      try {
+        const requested = await body(request) as { messages?: unknown[] };
+        if (!Array.isArray(requested.messages)) return json(response, 400, { error: 'invalid_prompt' });
+        const result = await this.fetchImpl(`${config.baseUrl}/chat/completions`, {
+          method: 'POST', redirect: 'error', signal,
+          headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) },
+          body: JSON.stringify({ model: config.model, stream: true, messages: requested.messages, ...(config.maxTokens ? { max_tokens: config.maxTokens } : {}) }),
+        });
+        if (!result.ok || !result.body || !result.headers.get('content-type')?.includes('text/event-stream')) {
+          return json(response, 502, { error: 'model_unavailable' });
+        }
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        await pipeline(result.body, response, { signal });
+      } catch {
+        if (response.headersSent) response.destroy();
+        else json(response, 502, { error: 'model_unavailable' });
+      }
+    })(); });
+    let worker: Awaited<ReturnType<typeof launchDsh>> | undefined;
+    try {
+      const disabled = [...disabledSdkPlugins, 'tool-fs', 'tool-working-directory', 'working-directory', 'session-title'];
+      await writeFile(join(profileDir, 'package.json'), JSON.stringify({
+        name: profile, private: true, dsh: { profile: { bundles: ['@deepseek-ai/dsh-sdk-minimal'] } },
+      }), { mode: 0o600 });
+      await writeFile(join(profileDir, 'cordis.patch.yml'), JSON.stringify([
+        ...disabled.map((id) => ({ id, disabled: true })),
+        { id: 'system-prompt', config: { includeHarnessIdentity: false, includeRuntimeContext: false } },
+        { id: 'sessions', config: { root: join(home, 'sessions'), compression: 'none' } },
+        { insert: [{ id: 'starmate-chat', name: join(dshSourceRoot, 'chat/worker.ts'), config: { port: proxy.port, token, home, chatId } }] },
+      ]), { mode: 0o600 });
+      worker = await launchDsh({ home, profile, proxy, signal });
+      let completed = false;
+      worker.transport.onNotification((method, params) => {
+        if (method === 'session.event' && params.sessionId === chatId) {
+          const event = params.event as { type?: string; data?: { reason?: { kind?: string } } };
+          if (event.type === 'turn/end') completed = event.data?.reason?.kind === 'completed';
+        }
+        if (method === 'starmate.chat.delta' && typeof params.text === 'string') {
+          try { input.emit(params.text); }
+          catch (error) { failed.abort(error); }
+        }
+      });
+      await worker.request('initialize');
+      await worker.request('session/prompt', { text: input.handoff ? handoffPrompt(input.handoff, text) : text });
+      await worker.request('session/wait', {}, timeout);
+      signal.throwIfAborted();
+      if (!completed) throw new Error('chat.turn_incomplete');
+    } finally {
+      await worker?.close();
+      await proxy.close();
+    }
+  }
+}

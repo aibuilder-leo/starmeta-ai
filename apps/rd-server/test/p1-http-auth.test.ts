@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AuditPage } from '@starmeta-ai/contracts/rd';
+import { ChatService, FakeChatRuntime, openChatDatabase } from '../src/chat/service';
 import { buildHttp } from '../src/http';
 import { createAuthService, migrateAuth, SqliteAuthRepository, AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE } from '../src/auth';
 import { P1DeliveryDecisions, migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
@@ -61,8 +62,10 @@ async function fixture(platformAdmins: PlatformAdmin[] = []) {
       return { status: 201, body: { employee: { id: 'employee-fixture' } } };
     },
   };
-  const app = buildHttp(opened.cp, 'legacy-test-session', { p1: { auth, redirectUri, access, memberships, decisions, employeeRoles, platformAdmins } });
-  cleanup.push(() => app.close());
+  const chatDb = openChatDatabase(':memory:');
+  const chat = new ChatService(chatDb, new FakeChatRuntime(), () => false);
+  const app = buildHttp(opened.cp, 'legacy-test-session', { chat, p1: { auth, redirectUri, access, memberships, decisions, employeeRoles, platformAdmins } });
+  cleanup.push(async () => { await chat.close(); await app.close(); chatDb.raw.close(); });
   return { app, chosen, db };
 }
 
@@ -70,6 +73,39 @@ const cookiePair = (headers: string[] | string | undefined, name: string) => [he
   .find((value) => value?.startsWith(name + '='))?.split(';')[0];
 
 describe('HTTP P1 company login and project access', () => {
+  it('keeps chat history, sending and cancellation private to the signed-in account', async () => {
+    const { app, db } = await fixture();
+    const other = Buffer.alloc(32, 12).toString('base64url');
+    new SqliteAuthRepository(db).issueSession({ issuer, sub: 'member-sub', displayName: '同事' }, 'member-id', {
+      tokenHash: createHash('sha256').update(other).digest('hex'), csrfKeyId: 'csrf', expiresAt,
+    }, undefined, now.toISOString());
+    const headersFor = async (session: string) => {
+      const cookies = { cookie: AUTH_SESSION_COOKIE + '=' + session };
+      const me = (await app.inject({ url: '/api/auth/me', headers: cookies })).json();
+      return { ...cookies, origin, 'x-csrf-token': me.csrfToken };
+    };
+    const owner = await headersFor(token);
+    const stranger = await headersFor(other);
+    expect((await app.inject({ method: 'POST', url: '/api/chats', headers: { cookie } })).statusCode).toBe(403);
+    const created = await app.inject({ method: 'POST', url: '/api/chats', headers: owner });
+    expect(created.statusCode).toBe(201);
+    const path = '/api/chats/' + created.json().id;
+    const payload = { text: '这是一段独立对话', requestId: randomUUID() };
+    const first = await app.inject({ method: 'POST', url: path + '/messages', headers: owner, payload });
+    expect(first.statusCode).toBe(202);
+    const turnId = first.json().id;
+    const duplicate = await app.inject({ method: 'POST', url: path + '/messages', headers: owner, payload });
+    expect(duplicate.json().id).toBe(turnId);
+    expect((await app.inject({ url: path + '/stream', headers: stranger })).statusCode).toBe(404);
+    expect((await app.inject({ url: path, headers: stranger })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: path + '/cancel', headers: stranger, payload: { turnId } })).statusCode).toBe(404);
+    expect((await app.inject({ url: '/api/chats', headers: stranger })).json().chats).toEqual([]);
+    const stopped = await app.inject({ method: 'POST', url: path + '/cancel', headers: owner, payload: { turnId } });
+    expect(stopped.statusCode).toBe(204);
+    await expect.poll(async () => (await app.inject({ url: path, headers: owner })).json().turns)
+      .toMatchObject([{ id: turnId, state: 'cancelled' }]);
+  });
+
   it('matches only explicitly registered issuer/sub pairs for platform registration', async () => {
     expect(projectAdminsFromEnv({})).toEqual([]);
     expect(() => projectAdminsFromEnv({ STARMATE_P1_PLATFORM_ADMINS: 'invalid' })).toThrow('p1_platform_admin_config_invalid');

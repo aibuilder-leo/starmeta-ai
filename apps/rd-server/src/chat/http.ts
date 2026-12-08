@@ -1,0 +1,64 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { ChatCancel, ChatId, ChatSend } from '@starmeta-ai/contracts/rd';
+import type { ChatService } from './service';
+import type { HandoffDraftContext } from './handoff-prompt';
+
+const defaultCollection = '/api/chats';
+
+function endpoints(collection: string) {
+  const chat = collection + '/:id';
+  return { chat, stream: chat + '/stream', messages: chat + '/messages', cancel: chat + '/cancel' };
+}
+
+export function chatRoutes(collection = defaultCollection) {
+  const { chat, stream, messages, cancel } = endpoints(collection);
+  return { read: [collection, chat, stream], write: [collection, messages, cancel].map(route => 'POST ' + route) };
+}
+
+type ChatIdentity = (request: FastifyRequest) => { owner: string; active: () => boolean; handoff?: () => HandoffDraftContext };
+
+const id = (request: FastifyRequest) => ChatId.parse((request.params as { id: string }).id);
+
+export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection): void {
+  const { chat, stream, messages, cancel } = endpoints(collection);
+  const streams = new Set<() => void>();
+  app.addHook('preClose', async () => { for (const end of streams) end(); });
+  app.get(collection, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send({ chats: service.list(identity(request).owner) }));
+  app.post(collection, async (request, reply) => reply.code(201).send(service.create(identity(request).owner)));
+  app.get(chat, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send(service.get(identity(request).owner, id(request))));
+  app.post(messages, async (request, reply) => {
+    const { owner, active, handoff } = identity(request);
+    return reply.code(202).send(service.send(owner, id(request), ChatSend.parse(request.body), active, handoff?.()));
+  });
+  app.post(cancel, async (request, reply) => {
+    service.cancel(identity(request).owner, id(request), ChatCancel.parse(request.body).turnId);
+    return reply.code(204).send();
+  });
+  app.get(stream, { exposeHeadRoute: false }, async (request, reply) => {
+    const { owner, active } = identity(request);
+    const chatId = id(request);
+    service.requireChat(owner, chatId);
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'X-Starmate-API': '1',
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'private, no-store',
+      'X-Accel-Buffering': 'no',
+    });
+    const stop = service.watch(owner, chatId, (event) => {
+      if (!active() || reply.raw.writableLength > 1_048_576) {
+        reply.raw.end();
+        return;
+      }
+      reply.raw.write(`event: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`);
+    });
+    const heartbeat = setInterval(() => {
+      if (active() && reply.raw.writableLength <= 1_048_576) reply.raw.write(': keep-alive\n\n');
+      else reply.raw.end();
+    }, 5000);
+    heartbeat.unref();
+    const end = () => reply.raw.end();
+    streams.add(end);
+    reply.raw.on('close', () => { streams.delete(end); clearInterval(heartbeat); stop(); });
+  });
+}

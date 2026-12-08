@@ -35,7 +35,8 @@ describe('P1 combined SQLite migrations', () => {
       for (let launch = 0; launch < 2; launch++) {
         const upgraded = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(upgraded)).toBe(13);
+          expect(version(upgraded)).toBe(14);
+          expect(tableExists(upgraded, 'p1_work_handoffs')).toBe(true);
           expect(tableExists(upgraded, 'p1_child_executions')).toBe(true);
           expect(tableExists(upgraded, 'p1_task_actions')).toBe(true);
           expect(tableExists(upgraded, 'p1_growth_activity')).toBe(true);

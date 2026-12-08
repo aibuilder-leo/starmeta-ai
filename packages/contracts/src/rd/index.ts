@@ -40,3 +40,5 @@ export * from './sandbox';
 export * from './team';
 export * from './p1';
 export * from './p1-integrations';
+export * from './chat';
+export * from './handoff';

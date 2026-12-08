@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FirstProjectOwner } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode } from '../rd-transport';
@@ -23,6 +24,8 @@ import { TeamBoard } from './work/TeamBoard';
 import { SettingsPage } from './settings/SettingsPage';
 import './v3.css';
 
+const ChatPage = lazy(() => import('./chat/ChatPage').then(module => ({ default: module.ChatPage })));
+
 export function readRoute() {
   return parseV3Route(location.hash);
 }
@@ -47,6 +50,7 @@ function applyTheme(theme: Theme): void {
 
 export function V3App() {
   const [route, setRoute] = useState(readRoute);
+  const [chatDraft, setChatDraft] = useState<{ text: string; revision: number }>();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [overviewError, setOverviewError] = useState<'loading' | 'failed' | 'ready'>('loading');
   const [revision, setRevision] = useState(0);
@@ -146,9 +150,16 @@ export function V3App() {
 
   const page = (() => {
     switch (route.name) {
+      case 'chat': return readOnly ? <div className="v3-page"><p>只读预览暂不提供对话。</p></div>
+        : overviewError === 'ready' ? <Suspense fallback={<p className="v3-page" role="status">正在打开对话…</p>}>
+          <ChatPage id={route.id} onDraft={(text) => {
+            setChatDraft(current => ({ text, revision: (current?.revision ?? 0) + 1 }));
+            location.hash = v3Link('/desk');
+          }} />
+        </Suspense> : null;
       case 'work': return <WorkList kind={route.kind} overview={overview} onChanged={refresh} />;
       case 'work-item': return <WorkPage key={route.requestedDeliveryVersion === undefined ? route.id : JSON.stringify([route.id, route.requestedDeliveryVersion])}
-        id={route.id} projects={overview?.projects} requestedDeliveryVersion={route.requestedDeliveryVersion} onChanged={refresh} notify={notify} />;
+        id={route.id} projects={overview?.projects} requestedDeliveryVersion={route.requestedDeliveryVersion} handoff={route.handoff} onChanged={refresh} notify={notify} />;
       case 'employee': return <EmployeePage key={route.id} id={route.id} overview={overview} onChanged={refresh} notify={notify} />;
       case 'project': return <ProjectPage key={route.id} id={route.id} tab={route.tab ?? 'overview'} overview={overview} onChanged={refresh} notify={notify} />;
       case 'release': return <ReleasePage key={route.id} id={route.id} notify={notify} />;
@@ -156,7 +167,7 @@ export function V3App() {
       case 'duties': return <DutiesPage overview={overview} notify={notify} />;
       case 'proposals': return null;
       case 'settings': return <SettingsPage overview={overview} onChanged={refresh} notify={notify} />;
-      default: return <Desk overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify}
+      default: return <Desk key={chatDraft?.revision ?? 0} initialGoal={chatDraft?.text} onDispatched={() => setChatDraft(undefined)} overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify}
         onNewProject={canCreateProject ? () => setNewProject(true) : undefined} onNewEmployee={canCreateEmployee ? () => setNewEmployee(true) : undefined} />;
     }
   })();
@@ -196,6 +207,7 @@ export function V3App() {
             <NavIcon name="desk" />工作台 {currency ? <ChipCount value={currency} /> : null}
           </NavLink>
           <NavLink path="/w" active={route.name === 'work' || route.name === 'work-item'} testId="nav-work"><NavIcon name="work" />工作项</NavLink>
+          {overviewError === 'ready' && !readOnly && <NavLink path="/chat" active={route.name === 'chat'} testId="nav-chat"><NavIcon name="chat" />对话</NavLink>}
           {!readOnly && <NavLink path="/duties" active={route.name === 'duties'} testId="nav-duties"><NavIcon name="duties" />值守</NavLink>}
           <div className="v3-nav-gap" />
           {(overview?.projects ?? []).length > 0 && <div className="v3-nav-group" data-testid="nav-group-projects">项目</div>}
@@ -223,7 +235,7 @@ export function V3App() {
         <AccountCard manageableCount={manageableProjectIds?.length ?? 0} />
       </aside>
       {menuOpen && <div className="v3-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
-      <main className={route.name === 'work-item' ? 'v3-main v3-main-work' : 'v3-main'} inert={menuOpen}>
+      <main className={route.name === 'work-item' ? 'v3-main v3-main-work' : route.name === 'chat' ? 'v3-main v3-main-chat' : 'v3-main'} inert={menuOpen}>
         <button ref={menuTrigger} type="button" className="v3-menu-btn" aria-label="打开导航" aria-controls="v3-sidebar" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><MenuIcon /></button>
         {preview && <div className="v3-alert" role="status">预发只读数据。源快照文件时间 <time dateTime={preview.sourceModifiedAt}>
           {new Date(preview.sourceModifiedAt).toLocaleString()}</time>。</div>}

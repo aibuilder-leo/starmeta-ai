@@ -3,7 +3,7 @@
   "templateId": "fullstack-engineer",
   "templateVersion": "2.1.0",
   "displayName": "全栈研发",
-  "engineCompatibility": "@deepseek-ai/dsh@0.2.0-rc.2",
+  "engineCompatibility": "@deepseek-ai/dsh@0.2.2-rc.5",
   "profileRequirement": "starmate-sdk-v1",
   "identityRef": "prompts/identity.md",
   "bibleRef": "prompts/bible.md",

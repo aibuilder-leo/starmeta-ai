@@ -14,6 +14,7 @@ import type { RuntimeBinding, RuntimeLoadReceipt } from '@starmeta-ai/contracts/
 import { loadEmployeeConfiguration } from './agent-config';
 import { OpenAiCompletionsAdapter } from './dsh-model-adapter';
 import { contentHash } from './runtime-files';
+import { DSH_ENGINE_VERSION } from './dsh-process';
 
 export const name = 'starmate-sdk-bridge';
 export const inject = ['llm', 'agents', 'tools', 'systemPrompt', 'agentPresets', 'skills'];
@@ -57,7 +58,7 @@ export async function apply(ctx: Context, config: WorkerConfig): Promise<void> {
       await (ctx.get('loader') as unknown as { await(): Promise<void> }).await();
       await sdk.initialize({ cwd: String(params.cwd), provider: 'starmate', model: 'proxy-bound' });
       initialized = true;
-      return { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.2.0-rc.2+starmate-bridge-v1' } };
+      return { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: `${DSH_ENGINE_VERSION}+starmate-bridge-v1` } };
     }
     if (!initialized) throw new Error('runtime.not_initialized');
     if (method === 'starmate/prepare') {
@@ -83,7 +84,7 @@ export async function apply(ctx: Context, config: WorkerConfig): Promise<void> {
       }));
       if (presets.composedPreset(handle.agent.ctx) !== presetId) throw new Error('runtime.preset_not_mounted');
       const sandboxKind = process.platform === 'linux' ? 'linux-bwrap' : 'macos-seatbelt';
-      receipt = { engineVersion: '0.2.0-rc.2', profile: 'starmate-sdk-v1', profileHash: config.profileHash, revisionId: config.binding.revisionId, bundleHash: config.binding.bundleHash, presetId, promptHash: contentHash(renderPrompt(assembly)), skillManifestHash: configuration.manifest.skillManifestHash, skills: loadedSkills, effectiveTools: actualTools, sessionId, resumed: params.resume === true, loadedAt: new Date().toISOString(), sandbox: sandboxKind, verification: 'loaded' };
+      receipt = { engineVersion: DSH_ENGINE_VERSION, profile: 'starmate-sdk-v1', profileHash: config.profileHash, revisionId: config.binding.revisionId, bundleHash: config.binding.bundleHash, presetId, promptHash: contentHash(renderPrompt(assembly)), skillManifestHash: configuration.manifest.skillManifestHash, skills: loadedSkills, effectiveTools: actualTools, sessionId, resumed: params.resume === true, loadedAt: new Date().toISOString(), sandbox: sandboxKind, verification: 'loaded' };
       return receipt;
     }
     if (method === 'session/prompt') {

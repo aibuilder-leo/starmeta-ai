@@ -1,5 +1,12 @@
 packages:
   - packages/*
   - apps/*
+
 onlyBuiltDependencies:
   - esbuild
+
+overrides:
+  '@opentelemetry/api': 1.9.1
+
+patchedDependencies:
+  '@deepseek-ai/dsh-app-boot@0.2.2-rc.5': patches/@deepseek-ai__dsh-app-boot@0.2.2-rc.5.patch

@@ -1,0 +1,65 @@
+.v3-handoff-workspace {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+}
+
+.v3-handoff-toolbar {
+  flex: none;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.v3-handoff-toolbar-main,
+.v3-handoff-actions,
+.v3-handoff-recipient,
+.v3-handoff-details dd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.v3-handoff-toolbar-main { justify-content: space-between; flex-wrap: wrap; }
+.v3-handoff-actions { flex-wrap: wrap; }
+.v3-handoff-toolbar .v3-error { margin-top: 8px; }
+.v3-handoff-recipient { font-size: var(--fs-sm); font-weight: 600; }
+.v3-handoff-recipient select {
+  max-width: 220px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-weight: 400;
+}
+
+.v3-handoff-intro {
+  margin: auto;
+  padding: 24px;
+  max-width: 430px;
+  text-align: center;
+}
+.v3-handoff-intro h2, .v3-handoff-review-body h2 { margin: 0 0 8px; font-size: clamp(20px, 2.4vw, 28px); }
+.v3-handoff-intro p, .v3-handoff-review-body p { margin: 0; color: var(--text-secondary); }
+.v3-handoff-review [data-composer-seat] { display: none; }
+.v3-handoff-review-body { max-width: 480px; margin: 40px auto; padding: 0 24px; width: 100%; }
+.v3-handoff-review-body h2 { margin-top: 10px; }
+.v3-handoff-details { margin: 24px 0; }
+.v3-handoff-details > div {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+}
+.v3-handoff-details dt { color: var(--text-secondary); }
+.v3-handoff-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 960px) {
+  .v3-handoff-workspace { min-height: max(480px, calc(100dvh - 138px)); }
+  .v3-handoff-review-body { margin-top: 24px; }
+}
