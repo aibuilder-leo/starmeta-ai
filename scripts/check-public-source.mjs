@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,6 +15,12 @@ const internalText = [
   /\b[a-z]:[\\/]+Users[\\/]+/i,
   /^[ \t]*kind[ \t]*:[ \t]*Secret[ \t]*(?:#[^\r\n]*)?\r?$/im,
 ];
+// A reviewed, generated image containing only its WebP image chunk.
+const loginArtwork = {
+  path: 'apps/web/src/v3/assets/login-star.webp',
+  sha256: '63318e43f08b7110b0a531a026d1f987345c6d311d15cf3dab3fd0293a2a9a30',
+};
+
 const publicFiles = new Set([
   '.dockerignore', '.env.example', '.github/workflows/ci.yml', '.gitignore', '.nvmrc',
   'LICENSE', 'README.md', 'eslint.config.js', 'package.json', 'pnpm-lock.yaml',
@@ -40,7 +47,7 @@ function git(args, input) {
 }
 
 function publicPath(file) {
-  if (publicFiles.has(file)) return true;
+  if (publicFiles.has(file) || file === loginArtwork.path) return true;
   if (/(?:^|\/)(?:\.[^/]+|docs|internal-docs|node_modules|dist|test-results|playwright-report|secrets|credentials|backups)\//i.test(file)) return false;
   const name = file.split('/').at(-1);
   if (name.startsWith('.') || /(?:^|[.-])(?:local|secrets?|credentials|staging|preprod|production)\.json$/i.test(name)) return false;
@@ -97,6 +104,10 @@ function readText(blob) {
   return null;
 }
 
+function isReviewedLoginArtwork(blob) {
+  return createHash('sha256').update(blob).digest('hex') === loginArtwork.sha256;
+}
+
 function countFindings(scanner, args, config, ignore) {
   const result = run(scanner, [
     ...args, '--config', config, '--gitleaks-ignore-path', ignore, '--ignore-gitleaks-allow',
@@ -140,6 +151,7 @@ function checkPublicSource(revision) {
     'Historical paths outside the public source allowlist': 0,
     'Links, submodules or paths that cannot be exported safely': 0,
     'Binary, LFS or non-UTF-8 files and metadata': Number(commitText === null),
+    'Unreviewed login artwork': 0,
     'Internal addresses, local paths or Kubernetes Secret manifests': Number(internalText.some((rule) => rule.test(commitText ?? ''))),
     'Internal addresses or opaque files in earlier commits': 0,
     'Potential secret findings in the snapshot': 0,
@@ -172,8 +184,9 @@ function checkPublicSource(revision) {
   ]).toString('ascii').trim().split('\n').filter((id) => id && !headBlobs.has(id));
   const blobs = readBlobs([...files, ...historicalBlobs.map((objectId) => ({ objectId }))]);
   for (const id of historicalBlobs) {
-    const content = readText(blobs.get(id));
-    if (content === null || internalText.some((rule) => rule.test(content))) {
+    const blob = blobs.get(id);
+    const content = readText(blob);
+    if (content === null ? !isReviewedLoginArtwork(blob) : internalText.some((rule) => rule.test(content))) {
       blockers['Internal addresses or opaque files in earlier commits'] += 1;
     }
   }
@@ -187,6 +200,10 @@ function checkPublicSource(revision) {
 
     for (const file of files) {
       const blob = blobs.get(file.objectId);
+      if (file.path === loginArtwork.path) {
+        if (!isReviewedLoginArtwork(blob)) blockers['Unreviewed login artwork'] += 1;
+        continue;
+      }
       const content = readText(blob);
       if (content === null) {
         blockers['Binary, LFS or non-UTF-8 files and metadata'] += 1;

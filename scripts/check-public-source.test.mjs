@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -113,6 +113,22 @@ test('blocks unscannable source and skips following Git symlinks', (t) => {
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /1\s+Binary, LFS or non-UTF-8/);
   assert.match(result.output, /1\s+Links, submodules/);
+});
+
+test('admits the reviewed login artwork only at its approved path', (t) => {
+  const repo = fixture(t);
+  const path = 'apps/web/src/v3/assets/login-star.webp';
+  const artwork = readFileSync(new URL('../' + path, import.meta.url));
+  repo.write(path, artwork);
+  const allowed = repo.scan(repo.commit('Add reviewed artwork'));
+  assert.equal(allowed.status, 0, allowed.output);
+
+  repo.write('apps/web/src/unreviewed.ts', artwork);
+  repo.write(path, Buffer.concat([artwork, Buffer.from([0])]));
+  const blocked = repo.scan(repo.commit('Change the artifact and add another copy'));
+  assert.equal(blocked.status, 1, blocked.output);
+  assert.match(blocked.output, /1\s+Unreviewed login artwork/);
+  assert.match(blocked.output, /1\s+Binary, LFS or non-UTF-8/);
 });
 
 test('fails closed when the scanner is unavailable', (t) => {
