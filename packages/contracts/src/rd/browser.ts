@@ -25,3 +25,4 @@ export * from './audit';
 export * from './release';
 export * from './sandbox';
 export * from './team';
+export * from './chat';

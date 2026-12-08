@@ -1,4 +1,5 @@
 import react from '@vitejs/plugin-react';
+import { dshClientBundle } from './dsh-client-bundle.ts';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv } from 'vite';
 
@@ -9,7 +10,8 @@ export default defineConfig(({ mode }) => {
   const target = process.env.STARMATE_URL ?? env.STARMATE_URL ?? 'http://127.0.0.1:4010';
   const proxy = { '/rd-api': { target, changeOrigin: true, rewrite: (path: string) => path.replace(/^\/rd-api/, '') } };
   return {
-    plugins: [react()],
+    plugins: [dshClientBundle(), react()],
+    resolve: { dedupe: ['react', 'react-dom', '@deepseek-ai/cordis'] },
     // Only Vite's default VITE_ prefix reaches the browser. Server credentials stay private.
     envDir: projectRoot,
     server: {

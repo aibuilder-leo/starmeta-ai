@@ -1,8 +1,5 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { chmodSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { sandboxPlatform } from './runtime-sandbox';
+import { randomBytes } from 'node:crypto';
+import { authorized, body, json, openRuntimeListener } from './runtime-http';
 import { z } from 'zod';
 import { ReviewReport, ProjectCommand, GateRuleId, ChildSessionRequest, AnalysisReport, ReleaseRecord, DeliveryKind, RuntimeEditFileInput,
   RuntimeSearchTextInput, classifyCommand, intersectCapabilities, type WorkKind } from '@starmeta-ai/contracts/rd';
@@ -135,22 +132,6 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
     );
   }
   return tools.filter((tool) => configuration.template.toolCeiling.includes(tool.name));
-}
-
-async function body(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const bytes = Buffer.from(chunk as Uint8Array); size += bytes.length;
-    if (size > 8 * 1024 * 1024) throw new Error('request too large');
-    chunks.push(bytes);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-}
-function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
-function authorized(header: string | undefined, token: string): boolean {
-  const provided = Buffer.from(header ?? ''); const expected = Buffer.from(`Bearer ${token}`);
-  return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
 interface ModelUsage { prompt: number; completion: number }
@@ -397,7 +378,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
       default: throw new Error('unknown tool');
     }
   }
-  const server = createServer((req, res) => { void (async () => {
+  const listener = await openRuntimeListener(ctx.home ?? undefined, (req, res) => { void (async () => {
     try {
       if (!authorized(req.headers.authorization, token)) { json(res, 401, { error: 'unauthorized' }); return; }
       guard();
@@ -464,27 +445,11 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
       if (finish?.type === 'gate_pending') setImmediate(resolveGate);
     } catch { if (res.headersSent) res.destroy(); else json(res, 409, { error: 'runtime_request_rejected' }); }
   })(); });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('runtime.proxy_bind_failed');
-  let socketPath: string | undefined;
-  let unixServer: ReturnType<typeof createServer> | undefined;
-  if ((sandboxPlatform() === 'linux-bwrap' || process.env.STARMATE_FORCE_UNIX_PROXY === '1') && ctx.home) {
-    socketPath = join(ctx.home, `proxy-${randomBytes(6).toString('hex')}.sock`);
-    unixServer = createServer((req, res) => { server.emit('request', req, res); });
-    await new Promise<void>((resolve, reject) => { unixServer!.once('error', reject); unixServer!.listen(socketPath, resolve); });
-    try { chmodSync(socketPath, 0o600); } catch { /* best-effort permissions */ }
-  }
-  return { port: address.port, ...(socketPath ? { socketPath } : {}), token, tools: tools.map((tool) => `mcp__starmate__${tool.name}`), result: () => finish, failure: () => modelFailure, gatePending,
+  return { port: listener.port, socketPath: listener.socketPath, token, tools: tools.map((tool) => `mcp__starmate__${tool.name}`), result: () => finish, failure: () => modelFailure, gatePending,
     close: async () => {
-      live = false; abort.abort(new Error('runtime.identity_revoked'));
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      if (unixServer) {
-        unixServer.closeAllConnections();
-        await new Promise<void>((resolve) => unixServer!.close(() => resolve()));
-      }
-      if (socketPath) { try { rmSync(socketPath, { force: true }); } catch { /* cleaned */ } }
+      live = false;
+      abort.abort(new Error('runtime.identity_revoked'));
+      await listener.close();
     },
   };
 }

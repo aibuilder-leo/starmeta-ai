@@ -1,0 +1,16 @@
+diff --git a/lib/index.js b/lib/index.js
+index 0fda9d375e8eae69aa819f80ed2b7153a5a59887..15560fa4dd2760b6ee85f81585b40e6f6bfb97ca 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1764 +1764,10 @@ function packageDirFromAnchor(anchor, packageName) {
+-		if (existsSync(join(candidate, "package.json"))) return candidate;
++		if (!existsSync(join(candidate, "package.json"))) continue;
++		try {
++			// A sandbox can report existence while denying access to an ambient package.
++			realModuleDirectory(candidate);
++			readFileSync(join(candidate, "package.json"));
++		} catch (error) {
++			if (error.code === "EACCES" || error.code === "EPERM" || error.code === "ENOENT") continue;
++			throw error;
++		}
++		return candidate;

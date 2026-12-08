@@ -1,3 +1,4 @@
+import { chatReadRoutes, chatWriteRoutes } from '../chat/http';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -67,6 +68,7 @@ const taskReadRoutes = new Set([
 ]);
 
 const protectedReadRoutes = new Set([
+  ...chatReadRoutes,
   '/api/auth/me',
   '/api/users',
   '/api/audit',
@@ -96,6 +98,7 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
+  ...chatWriteRoutes,
   'POST /api/projects',
   'POST /api/auth/logout',
   ...p1GrowthWriteRoutes,
@@ -320,6 +323,11 @@ export class P1Http {
   userKey(req: FastifyRequest): string {
     const { caller } = this.identity(req);
     return `${caller.issuer}\u0000${caller.subjectId}`;
+  }
+
+  chatIdentity(req: FastifyRequest) {
+    const { session } = this.identity(req);
+    return { owner: this.userKey(req), active: () => this.options.auth.sessionActive(session) };
   }
 
   projectScope(req: FastifyRequest): readonly string[] {

@@ -10,6 +10,8 @@ import { Avatar, Button, Chip, Dot, InlineError, ListShell, Status, Time, useAct
 import { PublishedDeliveryStatus } from '../work/DeliveryReview';
 
 interface DeskProps {
+  initialGoal?: string;
+  onDispatched?: () => void;
   refreshKey: number;
   overview: Overview | null;
   state: 'loading' | 'failed' | 'ready';
@@ -21,7 +23,7 @@ interface DeskProps {
 }
 
 /** 工作台：概况一行、派活输入框、等你处理、员工现在在做什么、最近成果。 */
-export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, onNewProject, onNewEmployee }: DeskProps) {
+export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, onNewProject, onNewEmployee, initialGoal, onDispatched }: DeskProps) {
   const inbox = overview?.inbox ?? [];
   const active = overview?.active ?? [];
   const recent = overview?.recent ?? [];
@@ -54,8 +56,9 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
       </header>
       {showChecklist && <ReadinessChecklist project={checklistProject} employees={employees} onNewProject={onNewProject} onNewEmployee={onNewEmployee} />}
       {showReadinessHint && checklistProject && <p className="v3-ask-hint" data-testid="readiness-hint">开发任务还需要配置必需的验证命令；现在可以先派评审或分析。 <a href={v3Link(`/p/${encodeURIComponent(checklistProject.id)}/run`)}>去配置</a></p>}
-      {!preview && !showChecklist && <AskBox projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={onChanged} notify={notify}
-        disabledReason={dispatchHint ?? (requireProject && !dispatchProjects.length ? '当前没有可派活的项目。' : undefined)} />}
+      {!preview && (!showChecklist || initialGoal !== undefined) && <AskBox initialGoal={initialGoal} projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={() => { onDispatched?.(); onChanged(); }} notify={notify}
+        disabledReason={dispatchHint ?? (requireProject && !dispatchProjects.length ? '当前没有可派活的项目。' : undefined)}
+        preparationNeeded={showChecklist} />}
       {preview && <section className="v3-block" aria-label="指标">
         <div className="v3-block-head"><h3>指标</h3></div>
         <MetricsPanel refreshKey={refreshKey} preview />
@@ -223,15 +226,17 @@ function reviewReferences(goal: string): { targets: ReviewReference[]; instructi
 }
 
 /** 派活输入框：自动指派 / 选人 / 项目 / ⌘+Enter 发送。 */
-function AskBox({ projects, requireProject, employees, onChanged, notify, disabledReason }: {
+function AskBox({ initialGoal, projects, requireProject, employees, onChanged, notify, disabledReason, preparationNeeded }: {
+  initialGoal?: string;
   projects: Project[];
   requireProject: boolean;
   employees: V3Employee[];
   onChanged: () => void;
   notify: (message: string) => void;
   disabledReason?: string;
+  preparationNeeded: boolean;
 }) {
-  const [goal, setGoal] = useState('');
+  const [goal, setGoal] = useState(initialGoal ?? '');
   const [selectedIds, setSelected] = useState<string[]>([]);
   const [chosenProject, setProject] = useState('');
   const { run, busy, error: actionError, clear } = useAction('派活失败');
@@ -260,7 +265,7 @@ function AskBox({ projects, requireProject, employees, onChanged, notify, disabl
   const disabled = Boolean(disabledReason);
   const needsCheckoutConfirmation = project?.cloudAllowed === false && (requireProject || workKind === 'code' || workKind === 'review');
   const reviewReady = workKind !== 'review' || !reviewProblem;
-  const canSend = goal.trim().length > 0 && !busy && !disabled && !needsCheckoutConfirmation && reviewReady && (!requireProject || Boolean(projectId));
+  const canSend = goal.trim().length > 0 && !busy && !disabled && !preparationNeeded && !needsCheckoutConfirmation && reviewReady && (!requireProject || Boolean(projectId));
 
   const send = async () => {
     if (!canSend) return;

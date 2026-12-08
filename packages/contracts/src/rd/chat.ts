@@ -1,0 +1,27 @@
+import { z } from 'zod';
+
+export const ChatId = z.uuid();
+export const ChatPrompt = z.string().trim().min(1).max(8000);
+export const ChatSend = z.object({ requestId: z.uuid(), text: ChatPrompt }).strict();
+export type ChatSend = z.infer<typeof ChatSend>;
+export const ChatCancel = z.object({ turnId: z.uuid() }).strict();
+
+export const ChatSummary = z.object({
+  id: ChatId,
+  title: z.string().min(1).max(120),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+}).strict();
+export type ChatSummary = z.infer<typeof ChatSummary>;
+
+export const ChatTurn = z.object({
+  id: z.uuid(),
+  text: ChatPrompt,
+  reply: z.string(),
+  state: z.enum(['running', 'completed', 'cancelled', 'failed']),
+  createdAt: z.iso.datetime(),
+}).strict();
+export type ChatTurn = z.infer<typeof ChatTurn>;
+
+export const ChatView = z.object({ chat: ChatSummary, turns: z.array(ChatTurn) }).strict();
+export type ChatView = z.infer<typeof ChatView>;
