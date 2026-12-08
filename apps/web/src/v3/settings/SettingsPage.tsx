@@ -15,6 +15,11 @@ const tabs: Array<{ id: SettingsTab; label: string }> = [
   { id: 'stop', label: '紧急停用' }, { id: 'audit', label: '审计' },
 ];
 
+const isolationLabels: Record<string, string> = {
+  'container-shared-kernel': '共享内核容器', 'micro-vm': '微虚拟机', 'simulated-git-worktree': '模拟工作区',
+};
+const networkLabels: Record<string, string> = { allowlist: '白名单', none: '关闭' };
+
 export function SettingsPage({ overview, onChanged, notify }: {
   overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
 }) {
@@ -60,15 +65,20 @@ export function SettingsPage({ overview, onChanged, notify }: {
         {tab === 'runtime' && <>
           <Section title="模型连接">
             <DefinitionList items={[
-              { label: '模型', value: model?.name ?? '—' },
-              { label: '路由', value: overview?.runtime?.simulated ? '模拟运行' : typeof model?.baseConfigured === 'boolean' ? (model.baseConfigured ? '已配置' : '未配置') : '待确认' },
-              { label: '凭证', value: '只由服务端环境变量提供，界面不显示' },
+              { label: '当前模型', value: overview?.runtime?.simulated ? '模拟运行' : model?.name ?? '待确认' },
+              { label: '路由配置', value: overview?.runtime?.simulated ? '本地模拟' : typeof model?.baseConfigured === 'boolean' ? (model.baseConfigured ? '已配置' : '未配置') : '待确认' },
+              { label: '思考等级', value: overview?.runtime?.id === 'dsh' ? '模型默认' : '—' },
+              { label: '凭证配置', value: '部署管理员在服务端管理' },
             ]} />
           </Section>
           <Section title="运行">
             <DefinitionList items={[
               { label: '运行时', value: runtimeText(overview?.runtime?.id) },
-              { label: '沙箱', value: sandbox ? `${sandbox.id} · ${sandbox.isolation} · ${sandbox.network}` : sandbox === null ? '未配置' : '待确认' },
+              { label: '工作项沙箱', value: sandbox ? (sandbox.version === 'pod-v1' ? 'Kubernetes Pod' : sandbox.id) : sandbox === null ? '未配置' : '待确认' },
+              ...(sandbox ? [
+                { label: '隔离方式', value: isolationLabels[sandbox.isolation] ?? sandbox.isolation },
+                { label: '出网策略', value: networkLabels[sandbox.network] ?? sandbox.network },
+              ] : []),
               { label: '发布器', value: publisher && Object.hasOwn(publisherLabel, publisher) ? publisherLabel[publisher as keyof typeof publisherLabel] : '待确认' },
             ]} />
           </Section>

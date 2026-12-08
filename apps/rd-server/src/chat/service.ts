@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS chats (
   owner TEXT NOT NULL,
   title TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  deleting INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chats_owner_updated ON chats(owner, updated_at);
 
@@ -36,6 +37,9 @@ export function openChatDatabase(path: string): Db {
     if (path !== ':memory:') chmodSync(path, 0o600);
     db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
     db.exec(chatSchema);
+    if (!db.all<{ name: string }>('PRAGMA table_info(chats)').some(column => column.name === 'deleting')) {
+      db.exec('ALTER TABLE chats ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0');
+    }
     return db;
   } catch (error) {
     db.raw.close();
@@ -53,6 +57,7 @@ export interface ChatRun {
 
 export interface ChatRuntime {
   run(input: ChatRun): Promise<void>;
+  removeHistory?(chatId: string): Promise<void>;
 }
 
 export class FakeChatRuntime implements ChatRuntime {
@@ -69,12 +74,13 @@ export class FakeChatRuntime implements ChatRuntime {
 }
 
 type ActiveTurn = { turn: ChatTurn; controller: AbortController; done: Promise<void> };
-type ChatEvent = { type: 'snapshot'; data: ChatView } | { type: 'turn'; data: ChatTurn };
+type ChatEvent = { type: 'snapshot'; data: ChatView } | { type: 'turn'; data: ChatTurn } | { type: 'deleted' };
 
 const maximumReplyLength = 64_000;
 
 export class ChatService {
   private readonly active = new Map<string, ActiveTurn>();
+  private readonly deleting = new Map<string, Promise<void>>();
   private readonly listeners = new Map<string, Set<(event: ChatEvent) => void>>();
   private closing = false;
 
@@ -107,8 +113,29 @@ export class ChatService {
     return { chat, turns };
   }
 
+  async remove(owner: string, id: string): Promise<void> {
+    this.requireChat(owner, id);
+    if (this.active.has(id)) throw new RdError(ErrorCodes.conflict, '请先停止回复，再删除对话');
+    const pending = this.deleting.get(id);
+    if (pending) return pending;
+
+    // Keep retries possible after a restart without letting a partially removed history resume.
+    this.db.run('UPDATE chats SET deleting = 1 WHERE id = ?', id);
+    const removal = Promise.resolve().then(async () => {
+      await this.runtime.removeHistory?.(id);
+      this.db.run('DELETE FROM chats WHERE id = ?', id);
+      this.publish(id, { type: 'deleted' });
+    });
+    this.deleting.set(id, removal);
+    try { await removal; }
+    finally { this.deleting.delete(id); }
+  }
+
   send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext): ChatTurn {
     this.requireChat(owner, id);
+    if (this.db.get<{ deleting: number }>('SELECT deleting FROM chats WHERE id = ?', id)?.deleting === 1) {
+      throw new RdError(ErrorCodes.conflict, '此对话正在删除，请重试删除操作');
+    }
     const existing = this.db.get<ChatTurn>(
       'SELECT id, text, reply, state, created_at AS createdAt FROM chat_turns WHERE chat_id = ? AND request_id = ?', id, request.requestId);
     if (existing) {
@@ -159,7 +186,7 @@ export class ChatService {
     this.closing = true;
     const running = [...this.active.values()];
     for (const { controller } of running) controller.abort();
-    await Promise.allSettled(running.map(({ done }) => done));
+    await Promise.allSettled([...running.map(({ done }) => done), ...this.deleting.values()]);
   }
 
   requireChat(owner: string, id: string): ChatSummary {

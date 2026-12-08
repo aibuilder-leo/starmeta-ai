@@ -169,13 +169,17 @@ test.describe('P0-B v3 界面修复', () => {
     await installRoutes(page);
     let publisher = 'gitlab';
     await page.route('**/rd-api/api/overview', (route) => route.fulfill({ json: {
-      runtime: { id: 'dsh', simulated: false }, sandbox: { id: 'pod', isolation: 'container-shared-kernel', network: 'allowlist' },
+      runtime: { id: 'dsh', simulated: false }, sandbox: { id: 'agentkit-e2b', version: 'pod-v1', isolation: 'container-shared-kernel', network: 'allowlist' },
+      model: { name: '已配置的模型', baseConfigured: true },
       publisher, projects: [], employees: [],
     } }));
     await page.goto('/#/v3/settings');
     await page.getByRole('tab', { name: '运行', exact: true }).click();
     await expect(page.locator('.v3-dl-row').filter({ has: page.getByText('运行时', { exact: true }) })).toContainText('DSH 运行时');
-    await expect(page.getByText('pod · container-shared-kernel · allowlist')).toBeVisible();
+    await expect(page.getByText('已配置的模型', { exact: true })).toBeVisible();
+    for (const value of ['Kubernetes Pod', '共享内核容器', '白名单']) {
+      await expect(page.getByText(value, { exact: true })).toBeVisible();
+    }
     await expect(page.getByText('GitLab（真实）')).toBeVisible();
     await page.getByRole('tab', { name: '预算' }).click();
     await expect(page.getByText('2 小时', { exact: true })).toBeVisible();
@@ -550,7 +554,7 @@ test.describe('v3 常驻研发员工界面', () => {
     await page.goto('/#/v3/settings');
     await page.getByRole('tab', { name: '运行', exact: true }).click();
     await expect(page.getByText('项目模型', { exact: true })).toBeVisible();
-    for (const label of ['路由', '运行时', '沙箱']) {
+    for (const label of ['路由配置', '运行时', '工作项沙箱']) {
       const row = page.locator('.v3-dl-row').filter({ has: page.getByText(label, { exact: true }) });
       await expect(row.locator('dd')).toHaveText('待确认');
     }
@@ -574,7 +578,7 @@ test.describe('v3 常驻研发员工界面', () => {
     await page.getByRole('tab', { name: '紧急停用' }).click();
     await expect(page.getByRole('switch', { name: '紧急停用' })).toHaveAttribute('aria-checked', 'true');
     await page.getByRole('tab', { name: '运行', exact: true }).click();
-    for (const label of ['路由', '沙箱']) {
+    for (const label of ['路由配置', '工作项沙箱']) {
       const row = page.locator('.v3-dl-row').filter({ has: page.getByText(label, { exact: true }) });
       await expect(row.locator('dd')).toHaveText('未配置');
     }

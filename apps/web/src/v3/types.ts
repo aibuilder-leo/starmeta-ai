@@ -194,7 +194,7 @@ export interface Overview {
   triggers: TriggerView[] | null; errors: string[];
   sessions?: { inbox: V3SessionCard[]; active: V3SessionCard[]; recent: V3SessionCard[] };
   runtime?: { id: 'fake' | 'dsh'; simulated: boolean } | null;
-  sandbox?: { id: string; isolation: string; network: string } | null;
+  sandbox?: { id: string; version?: string; isolation: string; network: string } | null;
   model?: { name?: string | null; baseConfigured?: boolean };
   publisher?: PublisherMode;
   killSwitch?: boolean;
