@@ -83,6 +83,32 @@ try {
   await page.goto(`${frontend}/#/v3/settings`);
   await page.getByRole('tab', { name: '审计' }).click();
   await expect(page.getByRole('list', { name: '审计记录' })).toContainText('派活');
+  await page.goto(`${frontend}/#/v3/chat`);
+  const prompt = page.getByRole('textbox', { name: '输入研发问题…' });
+  await prompt.fill('验证个人对话删除');
+  await prompt.press('Enter');
+  await expect(page).toHaveURL(/#\/v3\/chat\/[0-9a-f-]+$/);
+  await expect(page.getByRole('button', { name: '转为工作项' })).toBeVisible();
+  const conversationUrl = page.url();
+  const conversation = page.getByRole('link', { name: '验证个人对话删除' });
+  const remove = page.getByRole('button', { name: '删除对话 验证个人对话删除' });
+  await expect(conversation).toBeVisible();
+  await remove.click();
+  await page.getByRole('dialog', { name: '删除对话' }).getByRole('button', { name: '取消', exact: true }).click();
+  await expect(conversation).toBeVisible();
+  await remove.click();
+  await page.getByRole('dialog', { name: '删除对话' }).getByRole('button', { name: '永久删除' }).click();
+  await expect(page).toHaveURL(/#\/v3\/chat$/);
+  const [reloadedChats] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/rd-api/api/chats'),
+    page.reload(),
+  ]);
+  expect(reloadedChats.ok()).toBe(true);
+  expect(await reloadedChats.json()).toMatchObject({ chats: [] });
+  await expect(page.getByRole('navigation', { name: '对话历史' }).getByText('暂无历史对话')).toBeVisible();
+  await page.goto(conversationUrl);
+  await expect(page.getByRole('alert')).toContainText('无法读取对话');
   expect(scriptErrors).toEqual([]);
   expect(responses.filter((item) => item.status >= 500)).toEqual([]);
   writeFileSync(join(artifacts, 'result.json'), `${JSON.stringify({ passed: true, runtime: 'FakeRuntime', realHttp: true, routeMocks: false, publicNumber, responses: responses.length }, null, 2)}\n`);

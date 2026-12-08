@@ -1,5 +1,6 @@
 import { browserRequestId } from '../browser-request-id';
-import { DirectoryAccounts, type FirstProjectOwner } from '@starmeta-ai/contracts/rd/browser';
+import { DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
+  type RepositoryConnectionView, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../rd-transport';
 import { rd, post } from './http';
 import { openOverviewStream, openSessionStream } from './stream';
@@ -16,6 +17,15 @@ export { rd, post, openOverviewStream, openSessionStream };
 export type { Connections };
 
 export const api = {
+  repositoryOptions: (signal: AbortSignal) => rd<RepositoryConnectionOptions>('/api/repository-connections/options', { signal }),
+  connectRepository: (body: RepositoryTokenConnection, idempotencyKey: string) => rd<{ project: { id: string; name: string } }>(
+    '/api/repository-connections', { method: 'POST', body, idempotencyKey }),
+  startGithubAuthorization: (body: GithubAppConnection, idempotencyKey: string) => rd<{ url: string }>(
+    '/api/repository-connections/github/start', { method: 'POST', body, idempotencyKey }),
+  repositoryConnection: (projectId: string, signal?: AbortSignal) => rd<{ connection: RepositoryConnectionView | null }>(
+    '/api/projects/' + encodeURIComponent(projectId) + '/repository-connection', { signal }),
+  setGithubSource: (projectId: string, enabled: boolean) => rd<unknown>(
+    '/api/projects/' + encodeURIComponent(projectId) + '/repository-connection/github-source', { method: 'PUT', body: { enabled } }),
   sessions: (view: 'inbox' | 'active' | 'recent') => rd<{ view: string; tasks: SessionCard[] }>(`/api/sessions?view=${view}`),
   employeeHistory: (employeeId: string, before?: string) => {
     const query = new URLSearchParams({ view: 'all', employeeId });

@@ -6,6 +6,7 @@ import { ReadinessChecklist } from '../desk/ReadinessChecklist';
 import { api } from '../api';
 import type { ProjectTab } from '../router';
 import { ProjectIntegrationsPanel } from '../settings/ProjectIntegrationsPanel';
+import { RepositorySource } from './RepositorySource';
 import { ProjectMembersPanel } from '../settings/ProjectMembersPanel';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import { changeRequestTerm, copy, systemKindLabel, v3Link, withTerm } from '../copy';
@@ -77,8 +78,9 @@ function VerificationSettings({ project, onClose, onSaved }: {
   );
 }
 
-export function ProjectPage({ id, tab, overview, onChanged, notify }: {
+export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
   id: string; tab: ProjectTab; overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
+  onDraft: (text: string) => void;
 }) {
   const project = overview?.projects?.find((item) => item.id === id) ?? null;
   const readOnly = Boolean(overview?.preview);
@@ -192,6 +194,8 @@ export function ProjectPage({ id, tab, overview, onChanged, notify }: {
             {canManage && <Button onClick={() => setVerificationOpen(true)}>编辑验证配置</Button>}
             {verificationOpen && <VerificationSettings key={project.id + ':' + project.version} project={project} onClose={() => setVerificationOpen(false)} onSaved={refresh} />}
           </Section>
+          <RepositorySource projectId={id} canManage={canManage}
+            {...(!oidcMode || overview?.dispatchableProjectIds?.includes(id) ? { onDraft } : {})} />
           <Section title="监控、日志、流水线地址登记" actions={!oidcMode ? <Button onClick={() => setEditingSystem('new')}>登记地址</Button> : undefined}>
             <ListShell state={systems === null ? (error ? 'failed' : 'loading') : systems.length ? 'ready' : 'empty'} error={error ?? undefined} onRetry={refresh} empty={copy.empty.systems} testId="project-systems">
               <div className="v3-card-grid">

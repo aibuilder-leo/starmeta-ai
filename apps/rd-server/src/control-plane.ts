@@ -20,6 +20,8 @@ import {
 import type { Publisher, PublishResult } from './publisher';
 import type { AgentRuntime } from './runtime';
 import type { CodeHost } from './codehost';
+import type { CreateProjectBody } from '@starmeta-ai/contracts/rd';
+import type { RepositoryConnections } from './repositories/connections';
 import type { EvidenceRow, PlanRow, RunRow, Store, TaskRow } from './store';
 import type { TriggerRow } from './automation-store';
 import type { InboundOptions, InboundResult } from './inbound';
@@ -117,6 +119,7 @@ export class ControlPlane {
     workstationProvider?: WorkstationProvider,
     browserProvider?: BrowserProvider,
     private readonly memorySync: RemoteMemorySyncClient = memorySyncClientFromEnv(),
+    repositoryConnections?: RepositoryConnections,
   ) {
     this.skillCatalog = new SkillCatalog(workspace.dataDir);
     if (workstationProvider) this.workstationProvider = workstationProvider;
@@ -125,7 +128,7 @@ export class ControlPlane {
     this.observations = new ObservationService({ store, dataDir: workspace.dataDir });
     this.releases = new ReleaseService({ store, pipeline: pipelineProvider, ...(codeHost ? { codeHost } : {}) });
     this.deps = {
-      store, view, runtime, publisher, localRunner, remoteRunner,
+      store, view, runtime, publisher, localRunner, remoteRunner, repositoryConnections,
       configurations: this.configurations, sandboxProvider, workspace,
       controllers: this.controllers, memorySync, skillCatalog: this.skillCatalog, knowledge,
       state: this.state, sandboxReleases: this.sandboxReleases,
@@ -241,6 +244,15 @@ export class ControlPlane {
 
   async createProject(body: Parameters<ControlPlane['registerProject']>[1], key?: string) {
     return projects.createProject(this.deps, body, key);
+  }
+
+  registerLocalRepository(id: string, body: CreateProjectBody, save: (projectId: string) => void) {
+    return this.store.database.tx(() => {
+      const { project } = this.registerProject(id, body);
+      save(id);
+      projects.recordLocalProject(this.deps, id, body.name);
+      return project;
+    });
   }
 
   async updateProjectKnowledge(id: string, body: UpdateProjectKnowledgeBody, key?: string) {

@@ -1,6 +1,5 @@
 import { lazy, Suspense } from 'react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FirstProjectOwner } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode } from '../rd-transport';
 import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
@@ -10,14 +9,14 @@ import { loadNotificationPrefs, newNotifications, notificationSupported, readNot
 import { parseV3Route } from './router';
 import type { Overview } from './types';
 import { employeeTone, userStateOf } from './status';
-import { Avatar, Button, Dialog, Dot, InlineError, Toast, useAction, useToast } from './ui';
+import { Avatar, Button, Dot, Toast, useToast } from './ui';
 import { Desk } from './desk/Desk';
 import { NewEmployeeDialog } from './employee/EmployeePage';
 import { WorkList } from './work/WorkList';
 import { WorkPage } from './work/WorkPage';
 import { EmployeePage } from './employee/EmployeePage';
 import { ProjectPage } from './project/ProjectPage';
-import { FirstOwnerPicker } from './project/FirstOwnerPicker';
+import { NewProjectDialog } from './project/NewProjectDialog';
 import { ReleasePage } from './release/ReleasePage';
 import { DutiesPage } from './duty/DutiesPage';
 import { TeamBoard } from './work/TeamBoard';
@@ -50,7 +49,7 @@ function applyTheme(theme: Theme): void {
 
 export function V3App() {
   const [route, setRoute] = useState(readRoute);
-  const [chatDraft, setChatDraft] = useState<{ text: string; revision: number }>();
+  const [draft, setDraft] = useState<{ text: string; revision: number; projectId?: string }>();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [overviewError, setOverviewError] = useState<'loading' | 'failed' | 'ready'>('loading');
   const [revision, setRevision] = useState(0);
@@ -58,6 +57,7 @@ export function V3App() {
   const [toast, notify] = useToast();
   const [newEmployee, setNewEmployee] = useState(false);
   const [newProject, setNewProject] = useState(false);
+  const [authorizationError, setAuthorizationError] = useState<string>();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const menuClose = useRef<HTMLButtonElement>(null);
@@ -71,6 +71,21 @@ export function V3App() {
   useEffect(() => {
     if (route.name === 'proposals') location.replace(v3Link('/w?kind=proposal'));
   }, [route.name]);
+
+  useEffect(() => {
+    const url = new URL(location.href);
+    const outcome = url.searchParams.get('repository-connection');
+    if (outcome !== 'denied' && outcome !== 'failed') return;
+    url.searchParams.delete('repository-connection');
+    history.replaceState(history.state, '', url);
+    setAuthorizationError(outcome === 'denied' ? 'GitHub 授权未完成，请确认当前账号和选中的仓库。' : '接入未完成，请重试或检查仓库权限。');
+    setNewProject(true);
+  }, []);
+
+  const prepareWork = (text: string, projectId?: string) => {
+    setDraft(current => ({ text, revision: (current?.revision ?? 0) + 1, ...(projectId ? { projectId } : {}) }));
+    location.hash = v3Link('/desk');
+  };
 
   useEffect(() => {
     applyTheme(theme);
@@ -152,22 +167,20 @@ export function V3App() {
     switch (route.name) {
       case 'chat': return readOnly ? <div className="v3-page"><p>只读预览暂不提供对话。</p></div>
         : overviewError === 'ready' ? <Suspense fallback={<p className="v3-page" role="status">正在打开对话…</p>}>
-          <ChatPage id={route.id} onDraft={(text) => {
-            setChatDraft(current => ({ text, revision: (current?.revision ?? 0) + 1 }));
-            location.hash = v3Link('/desk');
-          }} />
+          <ChatPage id={route.id} onDraft={prepareWork} />
         </Suspense> : null;
       case 'work': return <WorkList kind={route.kind} overview={overview} onChanged={refresh} />;
       case 'work-item': return <WorkPage key={route.requestedDeliveryVersion === undefined ? route.id : JSON.stringify([route.id, route.requestedDeliveryVersion])}
         id={route.id} projects={overview?.projects} requestedDeliveryVersion={route.requestedDeliveryVersion} handoff={route.handoff} onChanged={refresh} notify={notify} />;
       case 'employee': return <EmployeePage key={route.id} id={route.id} overview={overview} onChanged={refresh} notify={notify} />;
-      case 'project': return <ProjectPage key={route.id} id={route.id} tab={route.tab ?? 'overview'} overview={overview} onChanged={refresh} notify={notify} />;
+      case 'project': return <ProjectPage key={route.id} id={route.id} tab={route.tab ?? 'overview'} overview={overview} onChanged={refresh} notify={notify}
+        onDraft={text => prepareWork(text, route.id)} />;
       case 'release': return <ReleasePage key={route.id} id={route.id} notify={notify} />;
       case 'team': return <TeamBoard key={route.id} id={route.id} notify={notify} />;
       case 'duties': return <DutiesPage overview={overview} notify={notify} />;
       case 'proposals': return null;
       case 'settings': return <SettingsPage overview={overview} onChanged={refresh} notify={notify} />;
-      default: return <Desk key={chatDraft?.revision ?? 0} initialGoal={chatDraft?.text} onDispatched={() => setChatDraft(undefined)} overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify}
+      default: return <Desk key={draft?.revision ?? 0} initialGoal={draft?.text} initialProjectId={draft?.projectId} onDispatched={() => setDraft(undefined)} overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify}
         onNewProject={canCreateProject ? () => setNewProject(true) : undefined} onNewEmployee={canCreateEmployee ? () => setNewEmployee(true) : undefined} />;
     }
   })();
@@ -244,8 +257,9 @@ export function V3App() {
         {page}
       </main>
       {canCreateEmployee && <NewEmployeeDialog open={newEmployee} allowedProjectIds={manageableProjectIds} onClose={() => setNewEmployee(false)} onCreated={refresh} notify={notify} />}
-      {canCreateProject && newProject && <NewProjectDialog defaultPublisher={defaultPublisher} ownerIssuer={registration?.issuer} onClose={() => setNewProject(false)} onCreated={(projectId) => {
-        setNewProject(false); refresh();
+      {canCreateProject && newProject && <NewProjectDialog defaultPublisher={defaultPublisher} ownerIssuer={registration?.issuer} authorizationError={authorizationError}
+        onClose={() => { setNewProject(false); setAuthorizationError(undefined); }} onCreated={(projectId) => {
+        setNewProject(false); setAuthorizationError(undefined); refresh();
         location.hash = v3Link(`/p/${encodeURIComponent(projectId)}/run`);
       }} notify={notify} />}
       <Toast message={toast} />
@@ -256,61 +270,6 @@ export function V3App() {
 function NavLink({ path, active, testId, children }: { path: string; active: boolean; testId?: string; children: ReactNode }) {
   return <a className={active ? 'v3-nav-item v3-nav-active' : 'v3-nav-item'} href={v3Link(path)}
     aria-current={active ? 'page' : undefined} data-testid={testId}>{children}</a>;
-}
-
-function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, notify }: {
-  ownerIssuer: string | undefined;
-  defaultPublisher: Overview['publisher'];
-  onClose: () => void; onCreated: (projectId: string) => void; notify: (message: string) => void;
-}) {
-  const [name, setName] = useState('');
-  const [repoPath, setRepoPath] = useState('');
-  const [firstOwner, setFirstOwner] = useState<FirstProjectOwner | null>(null);
-  const [baseBranch, setBaseBranch] = useState('main');
-  const [selectedCodeHost, setSelectedCodeHost] = useState<Overview['publisher']>();
-  const codeHostKind = selectedCodeHost ?? defaultPublisher;
-  const [remoteProjectRef, setRemoteProjectRef] = useState('');
-  const [conventionsText, setConventionsText] = useState('');
-  const { run, busy, error: actionError, clear } = useAction('接入项目失败');
-  const canSubmit = Boolean(name.trim() && repoPath.trim() && (!ownerIssuer || firstOwner));
-  const submit = async () => {
-    if (busy || !canSubmit) return;
-    await run(async () => {
-      const res = await api.createProject({
-        ...(ownerIssuer && firstOwner ? { firstOwner } : {}),
-        name: name.trim(),
-        repoPath: repoPath.trim(),
-        baseBranch: baseBranch.trim() || 'main',
-        ...(codeHostKind ? { codeHostKind } : {}),
-        ...(remoteProjectRef.trim() ? { remoteProjectRef: remoteProjectRef.trim() } : {}),
-        ...(conventionsText.trim() ? { conventionsText: conventionsText.trim() } : {}),
-      });
-      notify(`已接入项目 ${res.project.name}`);
-      setName(''); setRepoPath(''); setRemoteProjectRef(''); setConventionsText('');
-      onCreated(res.project.id);
-    });
-  };
-  return (
-    <Dialog open title="接入项目仓库" onClose={onClose} testId="new-project-dialog">
-      <div className="v3-form">
-        <label>项目名称<input value={name} maxLength={80} placeholder="例如 demo-project" onChange={(e) => setName(e.target.value)} /></label>
-        {ownerIssuer && <FirstOwnerPicker key={ownerIssuer} issuer={ownerIssuer} onChange={setFirstOwner} />}
-        <label>本地 Git 仓库路径<input value={repoPath} placeholder="/path/to/repo" onChange={(e) => setRepoPath(e.target.value)} /></label>
-        <label>基线分支<input value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} /></label>
-        <label>代码托管平台<select value={codeHostKind ?? ''} onChange={(e) => setSelectedCodeHost(e.target.value as typeof codeHostKind)}>
-          {!defaultPublisher && <option value="">未指定</option>}
-          <option value="github">GitHub</option><option value="gitlab">GitLab</option><option value="fake">本地模拟</option>
-        </select></label>
-        <label>远端仓库标识（可选）<input value={remoteProjectRef} placeholder="owner/repo 或 GitLab 项目 ID" onChange={(e) => setRemoteProjectRef(e.target.value)} /></label>
-        <label>项目约定（可选）<textarea rows={2} value={conventionsText} placeholder="团队代码规范、禁止事项或测试要求" onChange={(e) => setConventionsText(e.target.value)} /></label>
-        <div className="v3-dialog-actions">
-          <Button onClick={onClose}>取消</Button>
-          <Button kind="primary" disabled={busy || !canSubmit} onClick={() => void submit()} testId="new-project-submit">接入</Button>
-          <InlineError message={actionError} onRetry={!busy && canSubmit ? submit : undefined} onDismiss={clear} />
-        </div>
-      </div>
-    </Dialog>
-  );
 }
 
 function ChipCount({ value }: { value: number }) {

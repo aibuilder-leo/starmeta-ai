@@ -65,14 +65,16 @@ export async function createProject(deps: ControlPlaneDeps, body: Parameters<typ
   return shared.idempotent(deps, key ?? body.requestId, { op: 'project.create', ...body }, async () => {
     const id = `prj_${contentHash(`${body.requestId}:${resolve(body.repoPath.trim())}`).slice(-10)}`;
     const { project, inserted } = registerProject(deps, id, body, true);
-    if (inserted) {
-      for (const emp of deps.store.listEmployees()) {
-        if (emp.request_id === shared.PRESET_EMPLOYEE_REQUEST_ID) deps.store.bindEmployeeProject(emp.id, id);
-      }
-      deps.store.audit('project.created', `接入项目 ${body.name.trim()}`, {});
-    }
+    if (inserted) recordLocalProject(deps, id, body.name);
     return { status: 201, body: { project, projects: overview.listProjects(deps).projects } };
   });
+}
+
+export function recordLocalProject(deps: ControlPlaneDeps, id: string, name: string): void {
+  for (const emp of deps.store.listEmployees()) {
+    if (emp.request_id === shared.PRESET_EMPLOYEE_REQUEST_ID) deps.store.bindEmployeeProject(emp.id, id);
+  }
+  deps.store.audit('project.created', `接入项目 ${name.trim()}`, {});
 }
 
 export async function updateProjectKnowledge(deps: ControlPlaneDeps, id: string, body: UpdateProjectKnowledgeBody, key?: string) {

@@ -12,7 +12,10 @@ function endpoints(collection: string) {
 
 export function chatRoutes(collection = defaultCollection) {
   const { chat, stream, messages, cancel } = endpoints(collection);
-  return { read: [collection, chat, stream], write: [collection, messages, cancel].map(route => 'POST ' + route) };
+  return {
+    read: [collection, chat, stream],
+    write: [...[collection, messages, cancel].map(route => 'POST ' + route), ...(collection === defaultCollection ? ['DELETE ' + chat] : [])],
+  };
 }
 
 type ChatIdentity = (request: FastifyRequest) => { owner: string; active: () => boolean; handoff?: () => HandoffDraftContext };
@@ -26,6 +29,10 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
   app.get(collection, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send({ chats: service.list(identity(request).owner) }));
   app.post(collection, async (request, reply) => reply.code(201).send(service.create(identity(request).owner)));
   app.get(chat, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send(service.get(identity(request).owner, id(request))));
+  if (collection === defaultCollection) app.delete(chat, async (request, reply) => {
+    await service.remove(identity(request).owner, id(request));
+    return reply.code(204).send();
+  });
   app.post(messages, async (request, reply) => {
     const { owner, active, handoff } = identity(request);
     return reply.code(202).send(service.send(owner, id(request), ChatSend.parse(request.body), active, handoff?.()));
@@ -46,7 +53,7 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
       'X-Accel-Buffering': 'no',
     });
     const stop = service.watch(owner, chatId, (event) => {
-      if (!active() || reply.raw.writableLength > 1_048_576) {
+      if (event.type === 'deleted' || !active() || reply.raw.writableLength > 1_048_576) {
         reply.raw.end();
         return;
       }

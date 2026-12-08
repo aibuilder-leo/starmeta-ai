@@ -548,14 +548,15 @@ export function buildPublishRequest(deps: ControlPlaneDeps, task: TaskRow, plan:
   };
 }
 
-function publishRequest(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow, authorize?: () => void): { request: PublishRequest; guard: () => void } {
+function publishRequest(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow, authorize?: () => void) {
+  const publisher = authority.publisherForProject(deps, task.project_id);
   const guard = () => {
     authorize?.();
     authority.assertEpoch(deps, task.id, task.lease_epoch);
     authority.assertDelivery(deps, task, plan.delivery as DeliveryKind);
     const current = deps.store.mustTask(task.id);
     if (deps.state.p1Active) authority.assertP1PublishActor(deps, current);
-    if (deps.state.p1Active && deps.publisher.mode !== 'fake') {
+    if (deps.state.p1Active && publisher.mode !== 'fake') {
       if (sandboxes.sandboxBackendOf(current) !== 'sandbox') throw new RdError(ErrorCodes.unauthorized_action, '此交付未绑定独立工作沙箱');
       authority.assertP1Repository(deps, shared.projectSnapshot(deps, current));
       authority.assertP1Repository(deps, deps.store.mustProject(current.project_id));
@@ -565,7 +566,7 @@ function publishRequest(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, ev
     authority.assertPlanAuthorization(deps, task, plan, evidence);
   };
   guard();
-  return { request: buildPublishRequest(deps, task, plan, evidence, guard), guard };
+  return { request: buildPublishRequest(deps, task, plan, evidence, guard), guard, publisher };
 }
 
 export async function reconcilePublish(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow, authorize?: () => void): Promise<PublishResult> {
@@ -583,7 +584,7 @@ export async function reconcilePublish(deps: ControlPlaneDeps, task: TaskRow, pl
     throw new RdError(ErrorCodes.unauthorized_action, '存在未执行或失败的检查，不能推送');
   }
   const fresh = deps.store.mustTask(task.id);
-  const { request, guard } = publishRequest(deps, task, plan, evidence, authorize);
+  const { request, guard, publisher } = publishRequest(deps, task, plan, evidence, authorize);
   const pushKey = `push:${fresh.branch}:${evidence.commit_sha}`;
   const pushHash = requestHash({ key: pushKey, sha: evidence.commit_sha });
   const seenPush = deps.store.getOp(pushKey);
@@ -592,7 +593,7 @@ export async function reconcilePublish(deps: ControlPlaneDeps, task: TaskRow, pl
   }
   const publish = async () => {
     try {
-      const result = await deps.publisher.publish(request);
+      const result = await publisher.publish(request);
       try { guard(); } catch (error) {
         if (deps.state.p1Active) throw new RdError(ErrorCodes.conflict, '发布回执需要核对', { outcome: 'unknown', operation: 'verify_push' });
         throw error;
@@ -808,7 +809,7 @@ async function runPublishReconcile(deps: ControlPlaneDeps, task: TaskRow, reason
   const request = buildPublishRequest(deps, fresh, plan, evidence);
   const checkedAt = now;
   let observed: PublishObservation;
-  try { observed = await deps.publisher.inspect(request); }
+  try { observed = await authority.publisherForProject(deps, fresh.project_id).inspect(request); }
   catch { check(); return recordPublishReconcileAttempt(deps, fresh, pushKey, op.state, record, checkedAt, reason); }
   check();
   if (request.previousReview && (observed.mr?.iid !== request.previousReview.iid || observed.mr.url !== request.previousReview.url ||
@@ -849,7 +850,7 @@ function confirmPublishInTransaction(deps: ControlPlaneDeps, fresh: TaskRow, pla
   }
   const iid = plan.delivery === 'merge_request' ? observed.mr?.iid ?? null : null;
   const url = observed.mr?.url ?? (priorMr && priorMr.iid === iid && typeof priorMr.url === 'string' ? priorMr.url : null);
-  const mr: PublishResult = { simulated: deps.publisher.mode === 'fake', pushed: true, iid, url: iid ? url : null, sha: evidence.commit_sha };
+  const mr: PublishResult = { simulated: authority.publisherForProject(deps, fresh.project_id).mode === 'fake', pushed: true, iid, url: iid ? url : null, sha: evidence.commit_sha };
   deps.store.updateOp(pushKey, 'done', plan.delivery === 'push' ? mr : { pushed: true, sha: evidence.commit_sha });
   if (plan.delivery === 'merge_request') {
     // 结果写入观察到的 MR 信息；观察不到的 URL 保留原值（可能为 null），不猜测。

@@ -27,3 +27,4 @@ export * from './sandbox';
 export * from './team';
 export * from './chat';
 export * from './handoff';
+export * from './repository-connection';

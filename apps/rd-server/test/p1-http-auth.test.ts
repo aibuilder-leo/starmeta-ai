@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AuditPage } from '@starmeta-ai/contracts/rd';
 import { ChatService, FakeChatRuntime, openChatDatabase } from '../src/chat/service';
+import { DshCodingRuntime } from '../src/dsh-coding';
 import { buildHttp } from '../src/http';
 import { createAuthService, migrateAuth, SqliteAuthRepository, AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE } from '../src/auth';
 import { P1DeliveryDecisions, migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
@@ -22,8 +23,8 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function fixture(platformAdmins: PlatformAdmin[] = []) {
-  const opened = tempServer();
+async function fixture(platformAdmins: PlatformAdmin[] = [], options?: Parameters<typeof tempServer>[0]) {
+  const opened = tempServer(options);
   cleanup.push(async () => { await opened.release(); removeTestDir(opened.dir); });
   const db = opened.cp.store.database;
   db.tx(() => { migrateAuth(db); migrateProjectAccess(db); migrateP1DeliveryDecisions(db); });
@@ -73,7 +74,7 @@ const cookiePair = (headers: string[] | string | undefined, name: string) => [he
   .find((value) => value?.startsWith(name + '='))?.split(';')[0];
 
 describe('HTTP P1 company login and project access', () => {
-  it('keeps chat history, sending and cancellation private to the signed-in account', async () => {
+  it('keeps chat history, sending, cancellation and deletion private to the signed-in account', async () => {
     const { app, db } = await fixture();
     const other = Buffer.alloc(32, 12).toString('base64url');
     new SqliteAuthRepository(db).issueSession({ issuer, sub: 'member-sub', displayName: '同事' }, 'member-id', {
@@ -93,17 +94,37 @@ describe('HTTP P1 company login and project access', () => {
     const payload = { text: '这是一段独立对话', requestId: randomUUID() };
     const first = await app.inject({ method: 'POST', url: path + '/messages', headers: owner, payload });
     expect(first.statusCode).toBe(202);
+    expect((await app.inject({ method: 'DELETE', url: path, headers: owner })).statusCode).toBe(409);
     const turnId = first.json().id;
     const duplicate = await app.inject({ method: 'POST', url: path + '/messages', headers: owner, payload });
     expect(duplicate.json().id).toBe(turnId);
     expect((await app.inject({ url: path + '/stream', headers: stranger })).statusCode).toBe(404);
     expect((await app.inject({ url: path, headers: stranger })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'DELETE', url: path, headers: stranger })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'DELETE', url: path, headers: { cookie } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'POST', url: path + '/cancel', headers: stranger, payload: { turnId } })).statusCode).toBe(404);
     expect((await app.inject({ url: '/api/chats', headers: stranger })).json().chats).toEqual([]);
     const stopped = await app.inject({ method: 'POST', url: path + '/cancel', headers: owner, payload: { turnId } });
     expect(stopped.statusCode).toBe(204);
     await expect.poll(async () => (await app.inject({ url: path, headers: owner })).json().turns)
       .toMatchObject([{ id: turnId, state: 'cancelled' }]);
+    expect((await app.inject({ method: 'DELETE', url: path, headers: owner })).statusCode).toBe(204);
+    expect((await app.inject({ url: path, headers: owner })).statusCode).toBe(404);
+    expect((await app.inject({ url: '/api/chats', headers: owner })).json().chats).toEqual([]);
+  });
+
+  it('reports deployed model metadata to signed-in workbench users', async () => {
+    const config = { baseUrl: 'https://route.example.test/v1', model: 'web-fixture', apiKey: 'fixture-key-not-for-web' };
+    const { app } = await fixture([], {
+      runtime: new DshCodingRuntime(config),
+      view: { model: { name: config.model, baseConfigured: true, apiKeyPresent: true } },
+    });
+    const response = await app.inject({ url: '/api/overview', headers: { cookie } });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().model).toEqual({ name: config.model, baseConfigured: true });
+    expect(response.body).not.toContain(config.baseUrl);
+    expect(response.body).not.toContain(config.apiKey);
+    expect((await app.inject({ url: '/api/overview' })).statusCode).toBe(401);
   });
 
   it('matches only explicitly registered issuer/sub pairs for platform registration', async () => {

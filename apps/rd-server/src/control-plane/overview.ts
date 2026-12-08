@@ -312,9 +312,11 @@ export async function overview(deps: ControlPlaneDeps, projectIds?: readonly str
 
 export function runtimeStatus(deps: ControlPlaneDeps) {
   const sandbox = deps.sandboxProvider?.describe();
+  const model = deps.runtime.id === 'dsh' ? deps.view.model : undefined;
   return {
     runtime: { id: deps.runtime.id, simulated: deps.runtime.id === 'fake' },
-    sandbox: sandbox ? { id: sandbox.id, isolation: sandbox.isolation, network: sandbox.network } : null,
+    sandbox: sandbox ? { id: sandbox.id, version: sandbox.version, isolation: sandbox.isolation, network: sandbox.network } : null,
+    ...(model ? { model: { name: model.name, baseConfigured: model.baseConfigured } } : {}),
     publisher: deps.view.publisher,
   };
 }

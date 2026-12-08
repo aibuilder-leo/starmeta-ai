@@ -358,7 +358,7 @@ async function pushWithAskpass(req: PublishRequest, options: { token: string; ht
 export interface GithubPublisherOptions {
   /** 默认 `https://api.github.com`；支持 GitHub Enterprise 地址。 */
   baseUrl?: string;
-  token: string;
+  token: string | (() => Promise<string>);
   /** 形如 `owner/repo`。 */
   repo: string;
   httpRemote: string;
@@ -424,17 +424,26 @@ export class GithubPublisher implements Publisher {
     const base = (options.baseUrl ?? 'https://api.github.com').replace(/\/$/, '');
     this.repoUrl = `${base}/repos/${encodeURIComponent(parts[0]!)}/${encodeURIComponent(parts[1]!)}`;
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.pushImpl = options.pushImpl ?? ((req) => pushWithAskpass(req, options, 'x-access-token'));
+    this.pushImpl = options.pushImpl ?? (async (req) => {
+      const token = await this.accessToken();
+      await pushWithAskpass(req, { ...options, token }, 'x-access-token');
+    });
+  }
+
+  private accessToken(): string | Promise<string> {
+    return typeof this.options.token === 'string' ? this.options.token : this.options.token();
   }
 
   private async api(path: string, req: PublishRequest, method = 'GET', body?: unknown): Promise<Response> {
     const write = method !== 'GET';
+    const token = await this.accessToken();
+    if (write) checkFence(req);
     const timeout = AbortSignal.timeout(this.options.requestTimeoutMs ?? 30_000);
     const signal = write && req.signal ? AbortSignal.any([timeout, req.signal]) : timeout;
     return this.fetchImpl(`${this.repoUrl}${path}`, {
       method,
       headers: {
-        authorization: `Bearer ${this.options.token}`,
+        authorization: `Bearer ${token}`,
         accept: 'application/vnd.github+json',
         'x-github-api-version': '2022-11-28',
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),

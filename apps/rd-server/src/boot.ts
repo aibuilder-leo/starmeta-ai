@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { FakePublisher, GithubPublisher, GitlabPublisher, type Publisher } from './publisher';
+import { githubAppFromEnv } from './github-app';
+import { RepositoryConnections, type RepositoryOptions } from './repositories/connections';
 import { ControlPlane, type ServerConfigView } from './control-plane';
 import { openDatabase } from './db';
 import { buildHttp, type Readiness } from './http';
@@ -41,6 +43,7 @@ export interface OpenOptions {
   authToken?: string;
   runtime?: AgentRuntime;
   chatRuntime?: ChatRuntime;
+  repositories?: RepositoryOptions;
   publisher?: Publisher;
   projectRepo?: string | null;
   testCommands?: string[];
@@ -109,6 +112,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   try { db = openDatabase(join(dataDir, 'starmate.sqlite'), opts.p1 ? { p1: opts.p1.migrationPlan } : {}); }
   catch (error) { unlock(); throw error; }
   const store = new Store(db);
+  const repositories = opts.repositories ? new RepositoryConnections(db, dataDir, opts.repositories) : undefined;
   const seed = opts.projectRepo ? null : ensureSeedRepo(join(dataDir, 'seed-repo'));
   const repoPath = opts.projectRepo ? resolve(opts.projectRepo) : seed!.path;
   store.insertProject({
@@ -133,6 +137,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       projectId: opts.view?.gitlab?.projectId ?? '',
       httpRemoteConfigured: opts.view?.gitlab?.httpRemoteConfigured ?? false,
     },
+    github: opts.view?.github,
     runtime: opts.view?.runtime ?? runtime.id,
     publisher: opts.view?.publisher ?? publisher.mode,
     model: opts.view?.model,
@@ -162,7 +167,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     new LocalRunner(runtime, opts.localCapacity, store.executions), new RemoteRunner(cloud, store.executions, dataDir),
     knowledgeClient, opts.integrationHook, sandboxProvider, codeHost, pipelineProvider,
     opts.workstationProvider ?? agentkitProviders?.workstationProvider,
-    opts.browserProvider ?? agentkitProviders?.browserProvider);
+    opts.browserProvider ?? agentkitProviders?.browserProvider, undefined, repositories);
   cp.background = opts.backgroundTasks ?? false;
   try {
     p1 = opts.p1?.http(db, cp);
@@ -198,11 +203,22 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
     ...(chat ? { chat } : {}),
+    ...(repositories ? { repositories } : {}),
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
     ...(opts.trustProxyUser !== undefined ? { trustProxyUser: opts.trustProxyUser } : {}),
     ...(opts.allowedOrigins ? { allowedOrigins: opts.allowedOrigins } : {}),
     ...(p1 ? { p1 } : {}),
   });
+  const repositoryPolling = new AbortController();
+  let pendingRepositoryPoll: Promise<void> | undefined;
+  const repositoryPollTimer = repositories && cp.background ? setInterval(() => {
+    if (!pendingRepositoryPoll) {
+      pendingRepositoryPoll = repositories.pollGithubSources(repositoryPolling.signal)
+        .catch(() => { log.warn('github_source_poll_failed', {}); })
+        .finally(() => { pendingRepositoryPoll = undefined; });
+    }
+  }, 60_000) : undefined;
+  repositoryPollTimer?.unref();
   let operationRecovery: Promise<void> | undefined;
   const recoverP1Operations = () => {
     if (!p1 || operationRecovery) return;
@@ -251,6 +267,9 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     release: async () => {
       if (operationTimer) clearInterval(operationTimer);
       if (growthTimer) clearInterval(growthTimer);
+      if (repositoryPollTimer) clearInterval(repositoryPollTimer);
+      repositoryPolling.abort();
+      await pendingRepositoryPoll;
       await scheduler.stop();
       await operationRecovery;
       await chat?.close();
@@ -274,19 +293,20 @@ export function publisherFromEnv(env: NodeJS.ProcessEnv): { publisher: Publisher
   const baseUrl = stripUserinfo(env.GITLAB_BASE_URL ?? '');
   const projectId = env.GITLAB_PROJECT_ID ?? '';
   const httpRemote = env.GITLAB_HTTP_REMOTE ?? '';
-  const ghToken = env.GITHUB_TOKEN ?? '';
-  const ghBaseUrl = stripUserinfo(env.GITHUB_BASE_URL || 'https://api.github.com');
-  const ghRepo = env.GITHUB_REPO ?? '';
-  const ghHttpRemote = env.GITHUB_HTTP_REMOTE ?? '';
+  const ghToken = env.GITHUB_TOKEN?.trim() ?? '';
+  const ghBaseUrl = stripUserinfo(env.GITHUB_BASE_URL?.trim() || 'https://api.github.com');
+  const ghRepo = env.GITHUB_REPO?.trim() ?? '';
+  const ghHttpRemote = env.GITHUB_HTTP_REMOTE?.trim() ?? '';
   if (env.STARMATE_PUBLISHER && !['fake', 'gitlab', 'github'].includes(env.STARMATE_PUBLISHER)) throw new Error('Unsupported STARMATE_PUBLISHER');
   if (env.STARMATE_PUBLISHER === 'gitlab' && !(token && baseUrl && projectId && httpRemote)) throw new Error('GitLab publisher configuration is incomplete');
-  if (env.STARMATE_PUBLISHER === 'github' && !(ghToken && ghRepo && ghHttpRemote)) throw new Error('GitHub publisher configuration is incomplete');
   const mode = env.STARMATE_PUBLISHER === 'gitlab' ? 'gitlab' as const
     : env.STARMATE_PUBLISHER === 'github' ? 'github' as const : 'fake' as const;
+  const githubApp = mode === 'github' ? githubAppFromEnv(env) : undefined;
+  if (mode === 'github' && !((ghToken || githubApp) && ghRepo && ghHttpRemote)) throw new Error('GitHub publisher configuration is incomplete');
   const runtime = env.STARMATE_RUNTIME === 'dsh' ? 'dsh' as const : 'fake' as const;
   const view: ServerConfigView = {
     gitlab: { baseUrl, tokenPresent: Boolean(token), projectId, httpRemoteConfigured: Boolean(httpRemote) },
-    github: { baseUrl: ghBaseUrl, tokenPresent: Boolean(ghToken), repo: ghRepo, httpRemoteConfigured: Boolean(ghHttpRemote) },
+    github: { baseUrl: ghBaseUrl, tokenPresent: Boolean(ghToken || githubApp), repo: ghRepo, httpRemoteConfigured: Boolean(ghHttpRemote) },
     runtime,
     publisher: mode,
     model: {
@@ -296,7 +316,11 @@ export function publisherFromEnv(env: NodeJS.ProcessEnv): { publisher: Publisher
     },
   };
   if (mode === 'gitlab') return { publisher: new GitlabPublisher({ baseUrl, token, projectId, httpRemote }), view };
-  if (mode === 'github') return { publisher: new GithubPublisher({ baseUrl: ghBaseUrl, token: ghToken, repo: ghRepo, httpRemote: ghHttpRemote }), view };
+  if (mode === 'github') {
+    const publisher = new GithubPublisher({ baseUrl: ghBaseUrl, token: githubApp?.token ?? ghToken, repo: ghRepo, httpRemote: ghHttpRemote });
+    if (githubApp && !publisher.matchesRepository(ghRepo, ghHttpRemote)) throw new Error('GitHub App 发布地址与授权仓库不一致');
+    return { publisher, view };
+  }
   return { publisher: new FakePublisher(), view };
 }
 

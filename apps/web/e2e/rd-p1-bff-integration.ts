@@ -74,7 +74,10 @@ try {
       },
     }),
   });
-  opened = openServer(dir, { staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true });
+  opened = openServer(dir, {
+    staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true,
+    repositories: { origin, local: false },
+  });
   await opened.ready;
   await opened.cp.createTrigger(CreateTriggerBody.parse({ requestId: 'project-duty', name: dutyName,
     spec: { kind: 'schedule', cron: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' },

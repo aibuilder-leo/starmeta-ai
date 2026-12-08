@@ -59,7 +59,8 @@ export function projectOwnerDirectory(db: Db, caller: CallerContext, admins: rea
   return DirectoryAccounts.parse({ users });
 }
 
-export function registerOwnedProject(cp: ControlPlane, caller: CallerContext, admins: readonly PlatformAdmin[], rawBody: unknown, key: string) {
+export function registerOwnedProject(cp: ControlPlane, caller: CallerContext, admins: readonly PlatformAdmin[], rawBody: unknown, key: string,
+  saveConnection?: (projectId: string) => void) {
   const db = cp.store.database;
   return db.tx(() => {
     if (!canRegisterProject(db, caller, admins)) throw new ProjectAccessError('forbidden');
@@ -79,6 +80,7 @@ export function registerOwnedProject(cp: ControlPlane, caller: CallerContext, ad
 
     const id = 'prj_' + randomUUID();
     const { project: created } = cp.registerProject(id, project);
+    saveConnection?.(id);
     db.run('INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?) ON CONFLICT(issuer,sub) DO NOTHING',
       randomUUID(), firstOwner.issuer, firstOwner.sub, '待登录的项目负责人');
     const owner = db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', firstOwner.issuer, firstOwner.sub)!;

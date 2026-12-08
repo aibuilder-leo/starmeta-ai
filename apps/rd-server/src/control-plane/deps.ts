@@ -3,6 +3,7 @@ import type { SkillCatalog } from '../skill-catalog';
 import type { AnswersBody } from '@starmeta-ai/contracts/rd';
 import type { CreateSessionBody, GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import type { Publisher } from '../publisher';
+import type { RepositoryConnections } from '../repositories/connections';
 import type { AgentRuntime } from '../runtime';
 import type { CodeHost } from '../codehost';
 import type { Store, TaskRow } from '../store';
@@ -61,6 +62,7 @@ interface LifecycleActions {
 }
 
 export interface ControlPlaneDeps {
+  readonly repositoryConnections: RepositoryConnections | undefined;
   readonly store: Store;
   readonly view: ServerConfigView;
   readonly runtime: AgentRuntime;

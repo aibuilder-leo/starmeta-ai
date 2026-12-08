@@ -1,0 +1,408 @@
+import { execFile } from 'node:child_process';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import { CreateProjectBody, ErrorCodes, RdError, requestHash, type FirstProjectOwner, type GithubAppConnection,
+  type RepositoryConnectionOptions, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd';
+import type { Db } from '../db';
+import { git, gitEnv } from '../git';
+import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
+import { GithubPublisher } from '../publisher';
+import { GithubCodeHost } from '../codehost';
+
+const githubApi = 'https://api.github.com';
+const githubWeb = 'https://github.com';
+const exec = promisify(execFile);
+
+type ConnectionInput = GithubAppConnection | RepositoryTokenConnection;
+type Source = ConnectionInput['source'];
+export type RegisterRepository = (body: CreateProjectBody & { firstOwner?: FirstProjectOwner },
+  save: (projectId: string) => void) => { id: string; name: string };
+
+interface GithubAuthorization {
+  app: GithubAppInstallation;
+  slug: string;
+  clientId: string;
+  clientSecret: string;
+}
+
+export interface RepositoryOptions {
+  origin: string;
+  local: boolean;
+  key?: Buffer;
+  ezoneOrigin?: string;
+  authorization?: GithubAuthorization;
+  fetchImpl?: typeof fetch;
+  checkout?: typeof checkoutRepository;
+}
+
+interface ConnectionRow {
+  project_id: string;
+  request_digest: string;
+  source: Source;
+  repository: string;
+  remote: string;
+  provider_repo_id: string | null;
+  installation_id: number | null;
+  sealed_token: string | null;
+}
+
+type Subscription = ConnectionRow & { enabled_since: string; cursor_at: string };
+const githubItems = z.array(z.object({
+  number: z.number().int().positive(), title: z.string().min(1), created_at: z.iso.datetime(), updated_at: z.iso.datetime(),
+  user: z.object({ type: z.string(), login: z.string().max(100) }).nullable(),
+  pull_request: z.object({}).nullish(),
+}));
+
+function checkedOrigin(raw: string): string {
+  const url = URL.parse(raw);
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('STARMATE_EZONE_ORIGIN must be an HTTPS origin');
+  }
+  return url.origin;
+}
+
+export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string, origin: string, local: boolean): RepositoryOptions {
+  const keyText = env.STARMATE_REPOSITORY_CREDENTIAL_KEY?.trim();
+  let key = keyText ? Buffer.from(keyText, 'base64url') : undefined;
+  if (keyText && (key?.length !== 32 || key.toString('base64url') !== keyText)) {
+    throw new Error('STARMATE_REPOSITORY_CREDENTIAL_KEY must be 32 bytes in base64url');
+  }
+  if (!key && local) {
+    const keyPath = join(dataDir, 'repository-credential.key');
+    try { writeFileSync(keyPath, randomBytes(32), { flag: 'wx', mode: 0o600 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    key = readFileSync(keyPath);
+    if (key.length !== 32) throw new Error('Local repository credential key is invalid');
+  }
+  const ezoneOrigin = env.STARMATE_EZONE_ORIGIN?.trim();
+  const slug = env.GITHUB_APP_SLUG?.trim();
+  const clientId = env.GITHUB_APP_CLIENT_ID?.trim();
+  const clientSecret = env.GITHUB_APP_CLIENT_SECRET?.trim();
+  let authorization: GithubAuthorization | undefined;
+  if (slug || clientId || clientSecret) {
+    const app = githubAppFromEnv({ ...env, GITHUB_TOKEN: undefined });
+    if (!app || !slug || !/^[a-z0-9-]+$/.test(slug) || !clientId || !clientSecret ||
+      (env.GITHUB_BASE_URL && env.GITHUB_BASE_URL.replace(/\/$/, '') !== githubApi)) {
+      throw new Error('GitHub App web authorization configuration is incomplete');
+    }
+    authorization = { app, slug, clientId, clientSecret };
+  }
+  return { origin, local, ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin: checkedOrigin(ezoneOrigin) } : {}),
+    ...(authorization ? { authorization } : {}) };
+}
+
+export function repositoryName(input: string, origin: string, minimumParts: number, maximumParts = 16): string {
+  const url = input.includes('://') ? URL.parse(input) : undefined;
+  if (input.includes('://') && (!url || url.origin !== origin || url.username || url.password || url.search || url.hash)) {
+    throw new RdError(ErrorCodes.validation, '请选择所配置平台上的 HTTPS 仓库');
+  }
+  const parts = (url ? url.pathname.slice(1) : input).replace(/\/$/, '').replace(/\.git$/, '').split('/');
+  if (parts.length < minimumParts || parts.length > maximumParts ||
+    parts.some(part => !/^[a-zA-Z0-9_.-]+$/.test(part) || part === '.' || part === '..')) {
+    throw new RdError(ErrorCodes.validation, '仓库地址或标识不正确');
+  }
+  return parts.join('/');
+}
+
+function routeRepo(repo: string): string {
+  return repo.split('/').map(encodeURIComponent).join('/');
+}
+
+async function checkoutRepository(input: { home: string; destination: string; remote: string; branch?: string; username: string; token: string }) {
+  const authorization = 'Authorization: Basic ' + Buffer.from(input.username + ':' + input.token).toString('base64');
+  const env = { ...gitEnv(input.home), GIT_CONFIG_COUNT: '5',
+    GIT_CONFIG_KEY_3: 'http.extraHeader', GIT_CONFIG_VALUE_3: authorization,
+    GIT_CONFIG_KEY_4: 'http.followRedirects', GIT_CONFIG_VALUE_4: 'false',
+  };
+  try {
+    await exec('git', ['clone', '--quiet', '--bare', '--single-branch', ...(input.branch ? ['--branch=' + input.branch] : []),
+      '--', input.remote, input.destination], { env, timeout: 60_000, maxBuffer: 128_000 });
+  } catch {
+    throw new RdError(ErrorCodes.not_ready, '仓库检出失败，请核对 Token 权限和基线分支');
+  }
+}
+
+interface OAuthState {
+  actor: string;
+  key: string;
+  input: GithubAppConnection;
+  origin: string;
+  expiresAt: number;
+  verifier?: string;
+}
+
+export class RepositoryConnections {
+  private readonly fetchImpl: typeof fetch;
+  private readonly pending = new Map<string, OAuthState>();
+  private readonly connecting = new Set<string>();
+
+  constructor(private readonly db: Db, private readonly documents: string, private readonly options: RepositoryOptions) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  get origin() { return this.options.origin; }
+  get local() { return this.options.local; }
+
+  capabilities(origin = this.origin): RepositoryConnectionOptions {
+    const secureOrigin = this.local
+      ? /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(origin)
+      : origin === this.origin && origin.startsWith('https://');
+    return {
+      secureOrigin,
+      githubToken: secureOrigin && Boolean(this.options.key),
+      githubApp: secureOrigin && this.options.authorization ? { repository: this.options.authorization.app.repo } : null,
+      ezoneOrigin: secureOrigin ? this.options.ezoneOrigin ?? null : null,
+    };
+  }
+
+  connection(id: string): ConnectionRow | undefined {
+    return this.db.get<ConnectionRow>('SELECT * FROM repository_connections WHERE project_id=?', id);
+  }
+
+  githubPublisher(id: string): GithubPublisher | undefined {
+    const row = this.connection(id);
+    if (!row) return;
+    if (row.source === 'ezone-token') throw new RdError(ErrorCodes.not_ready, 'Ezone 仓库已检出，尚未接通评审发布');
+    return new GithubPublisher({ repo: row.repository, httpRemote: row.remote, token: () => this.githubToken(row), fetchImpl: this.fetchImpl });
+  }
+
+  githubCodeHost(id: string): GithubCodeHost | undefined {
+    const row = this.connection(id);
+    if (!row || row.source === 'ezone-token') return;
+    return new GithubCodeHost({ installation: { repo: row.repository, token: () => this.githubToken(row) }, fetchImpl: this.fetchImpl });
+  }
+
+  private async githubToken(row: ConnectionRow, intake = false): Promise<string> {
+    if (row.source === 'github-token') return this.unseal(row);
+    const app = this.options.authorization?.app;
+    if (!app || app.repo.toLowerCase() !== row.repository.toLowerCase() || await app.installationId() !== row.installation_id) {
+      throw new RdError(ErrorCodes.unauthorized_action, '仓库的 GitHub App 授权已变化');
+    }
+    return intake ? app.intakeToken() : app.token();
+  }
+
+  async pollGithubSources(signal: AbortSignal) {
+    const subscriptions = this.db.all<Subscription>('SELECT c.*,s.enabled_since,s.cursor_at FROM repository_connections c ' +
+      'JOIN github_source_subscriptions s ON s.project_id=c.project_id AND s.enabled=1 ' +
+      "WHERE c.source<>'ezone-token' ORDER BY s.checked_at, c.project_id LIMIT 10");
+    for (const source of subscriptions) {
+      if (signal.aborted) return;
+      const started = new Date().toISOString();
+      try { await this.pollGithub(source, started, signal); }
+      catch {
+        if (!signal.aborted) this.db.run('UPDATE github_source_subscriptions SET checked_at=?,last_check_failed=1 ' +
+          'WHERE project_id=? AND enabled=1 AND enabled_since=?', started, source.project_id, source.enabled_since);
+      }
+    }
+  }
+
+  private async pollGithub(source: Subscription, started: string, signal: AbortSignal) {
+    const headers = { authorization: 'Bearer ' + await this.githubToken(source, true), accept: 'application/vnd.github+json' };
+    const api = githubApi + '/repos/' + routeRepo(source.repository);
+    const repo = await this.request<{ id?: number }>(api, { headers, signal });
+    if (String(repo?.id) !== source.provider_repo_id) throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 仓库标识已变化');
+    const since = new Date(Date.parse(source.cursor_at) - 5000).toISOString();
+    let cursorAt = started;
+    for (let page = 1; page <= 5; page += 1) {
+      const query = new URLSearchParams({ state: 'all', sort: 'updated', direction: 'asc', per_page: '100', since, page: String(page) });
+      const items = githubItems.parse(await this.request(api + '/issues?' + query, { headers, signal }));
+      signal.throwIfAborted();
+      this.db.tx(() => {
+        for (const item of items) {
+          if (Date.parse(item.created_at) < Date.parse(source.enabled_since) || item.user?.type !== 'User') continue;
+          this.db.run('INSERT INTO github_source_events(project_id,kind,number,title,actor,received_at) ' +
+            'SELECT project_id,?,?,?,?,? FROM github_source_subscriptions WHERE project_id=? AND enabled=1 AND enabled_since=? ' +
+            'ON CONFLICT(project_id,kind,number) DO NOTHING', item.pull_request ? 'pull_request' : 'issue',
+          item.number, item.title.slice(0, 240), item.user.login, started, source.project_id, source.enabled_since);
+        }
+      });
+      if (items.length < 100) break;
+      if (page === 5) {
+        const newest = items.at(-1)!.updated_at;
+        cursorAt = Date.parse(newest) < Date.parse(started) ? newest : started;
+        if (Date.parse(cursorAt) <= Date.parse(source.cursor_at)) throw new RdError(ErrorCodes.not_ready, 'GitHub 事件暂未同步完毕');
+      }
+    }
+    this.db.run('UPDATE github_source_subscriptions SET cursor_at=?,checked_at=?,last_check_failed=0 ' +
+      'WHERE project_id=? AND enabled=1 AND enabled_since=?', cursorAt, started, source.project_id, source.enabled_since);
+  }
+
+  async startGithub(actor: string, key: string, input: GithubAppConnection, origin: string): Promise<{ url: string }> {
+    const app = this.requireApp(input, origin);
+    const now = Date.now();
+    for (const [state, pending] of this.pending) {
+      if (pending.expiresAt <= now || pending.actor === actor) this.pending.delete(state);
+    }
+    if (this.pending.size >= 500) throw new RdError(ErrorCodes.not_ready, '授权请求较多，请稍后再试');
+    const state = randomBytes(32).toString('base64url');
+    const pending: OAuthState = { actor, key, input, origin, expiresAt: now + 10 * 60_000 };
+    this.pending.set(state, pending);
+    let url: URL;
+    try {
+      await app.app.installationId();
+      url = new URL('/login/oauth/authorize', githubWeb);
+      url.searchParams.set('client_id', app.clientId);
+      url.searchParams.set('redirect_uri', this.callback(origin));
+      pending.verifier = randomBytes(32).toString('base64url');
+      url.searchParams.set('code_challenge', createHash('sha256').update(pending.verifier).digest('base64url'));
+      url.searchParams.set('code_challenge_method', 'S256');
+    } catch (error) {
+      if (!(error instanceof RdError && error.code === ErrorCodes.unauthorized_action)) {
+        this.pending.delete(state);
+        throw error;
+      }
+      url = new URL('/apps/' + app.slug + '/installations/new', githubWeb);
+    }
+    url.searchParams.set('state', state);
+    return { url: url.href };
+  }
+
+  async finishGithub(actor: string, state: string, code: string, register: RegisterRepository, guard: () => void) {
+    const pending = this.pending.get(state);
+    if (!pending || pending.expiresAt <= Date.now() || pending.actor !== actor) {
+      throw new RdError(ErrorCodes.unauthorized_action, '授权请求已失效，请重新发起');
+    }
+    this.pending.delete(state);
+    if (!code) throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 未返回授权码');
+    const app = this.requireApp(pending.input, pending.origin);
+    const installation = await app.app.installationId();
+    const user = await this.request<{ access_token?: string }>(githubWeb + '/login/oauth/access_token', {
+      method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: app.clientId, client_secret: app.clientSecret, code, redirect_uri: this.callback(pending.origin),
+        ...(pending.verifier ? { code_verifier: pending.verifier } : {}) }),
+    });
+    if (typeof user?.access_token !== 'string' || !user.access_token) {
+      throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 用户授权失败');
+    }
+    for (let page = 1; ; page += 1) {
+      const grant = await this.request<{ repositories?: Array<{ full_name?: string; permissions?: { admin?: boolean; push?: boolean } }> }>(
+        githubApi + '/user/installations/' + installation + '/repositories?per_page=100&page=' + page, {
+          headers: { authorization: 'Bearer ' + user.access_token, accept: 'application/vnd.github+json' },
+        });
+      if (grant.repositories?.some(repo => repo.full_name?.toLowerCase() === app.app.repo.toLowerCase() &&
+        (repo.permissions?.admin === true || repo.permissions?.push === true))) {
+        return this.connect(actor, pending.key, pending.input, pending.origin, register, guard, installation);
+      }
+      if (grant.repositories?.length !== 100) break;
+    }
+    throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 当前账号没有该安装下的仓库写权限');
+  }
+
+  async connect(actor: string, key: string, input: ConnectionInput, origin: string, register: RegisterRepository,
+    guard: () => void, installation?: number) {
+    const capabilities = this.capabilities(origin);
+    if (!capabilities.secureOrigin || (input.source === 'github-token' && !capabilities.githubToken) ||
+      (input.source === 'ezone-token' && !capabilities.ezoneOrigin) || (input.source === 'github-app' && installation === undefined)) {
+      throw new RdError(ErrorCodes.not_ready, '此访问地址或部署暂未启用所选授权方式');
+    }
+    const ezone = input.source === 'ezone-token';
+    const remoteOrigin = ezone ? capabilities.ezoneOrigin! : githubWeb;
+    let repository = repositoryName(input.repository, remoteOrigin, ezone ? 3 : 2, ezone ? 16 : 2);
+    const digest = requestHash({ source: input.source, repository, name: input.name, branch: input.baseBranch, firstOwner: input.firstOwner });
+    const previous = this.db.get<{ id: string; name: string; request_digest: string }>(`SELECT p.id,p.name,c.request_digest
+      FROM repository_connections c JOIN projects p ON p.id=c.project_id WHERE c.actor=? AND c.operation_key=?`, actor, key);
+    if (previous) {
+      if (previous.request_digest !== digest) throw new RdError(ErrorCodes.idempotency_conflict, '接入请求已用于其他仓库');
+      return { id: previous.id, name: previous.name };
+    }
+    const operation = JSON.stringify([actor, key]);
+    if (this.connecting.has(operation)) throw new RdError(ErrorCodes.conflict, '仓库正在接入');
+    this.connecting.add(operation);
+    let directory: string | undefined;
+    let saved = false;
+    try {
+      guard();
+      const token = input.source === 'github-app' ? await this.requireApp(input, origin).app.token() : input.token;
+      let providerRepoId: string | null = null;
+      let defaultBranch: string | undefined;
+      if (!ezone) {
+        const headers = { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json' };
+        if (input.source === 'github-token') {
+          const user = await this.request<{ login?: string }>(githubApi + '/user', { headers });
+          if (!user?.login) throw new RdError(ErrorCodes.unauthorized_action, 'GitHub Token 无法验证账号');
+        }
+        const repo = await this.request<{ id?: number; full_name?: string; default_branch?: string }>(
+          githubApi + '/repos/' + routeRepo(repository), { headers });
+        if (!repo?.full_name || !Number.isSafeInteger(repo.id) || repo.full_name.toLowerCase() !== repository.toLowerCase()) {
+          throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 返回的仓库与申请不符');
+        }
+        repository = repo.full_name;
+        providerRepoId = String(repo.id);
+        defaultBranch = repo.default_branch;
+      }
+      const remote = remoteOrigin + '/' + routeRepo(repository) + '.git';
+      const parent = join(this.documents, 'repositories');
+      mkdirSync(parent, { recursive: true, mode: 0o700 });
+      directory = mkdtempSync(join(parent, 'repo-'));
+      const destination = join(directory, 'checkout.git');
+      const branch = input.baseBranch ?? defaultBranch;
+      await (this.options.checkout ?? checkoutRepository)({ home: directory, destination, remote,
+        ...(branch ? { branch } : {}), username: input.source === 'ezone-token' ? input.username : 'x-access-token', token });
+      const actual = branch ?? git(destination, ['symbolic-ref', '--short', 'HEAD'], directory).stdout.trim();
+      if (!actual || git(destination, ['show-ref', '--verify', 'refs/heads/' + actual], directory).status !== 0) {
+        throw new RdError(ErrorCodes.not_ready, '仓库检出没有可用的基线分支');
+      }
+      const project = CreateProjectBody.parse({ requestId: key, name: input.name ?? repository.split('/').at(-1)!.slice(0, 80),
+        repoPath: destination, displayHttpUrl: remote.slice(0, -4), baseBranch: actual, remoteProjectRef: repository,
+        ...(ezone ? {} : { codeHostKind: 'github' }) });
+      guard();
+      const result = register({ ...project, ...(input.firstOwner ? { firstOwner: input.firstOwner } : {}) }, projectId => {
+        this.db.run(`INSERT INTO repository_connections
+          (project_id,actor,operation_key,request_digest,source,repository,remote,provider_repo_id,installation_id,sealed_token)
+          VALUES (?,?,?,?,?,?,?,?,?,?)`, projectId, actor, key, digest, input.source, repository, remote, providerRepoId,
+          installation ?? null, input.source === 'github-token' ? this.seal(projectId, repository, token) : null);
+      });
+      saved = true;
+      return { id: result.id, name: result.name };
+    } finally {
+      this.connecting.delete(operation);
+      if (directory && !saved) rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  private callback(origin: string) { return origin + '/rd-api/api/repository-connections/github/callback'; }
+
+  private requireApp(input: GithubAppConnection, origin: string): GithubAuthorization {
+    const configuration = this.options.authorization;
+    if (!configuration || !this.capabilities(origin).githubApp) throw new RdError(ErrorCodes.not_ready, 'GitHub App 尚未配置');
+    if (configuration.app.repo.toLowerCase() !== repositoryName(input.repository, githubWeb, 2, 2).toLowerCase()) {
+      throw new RdError(ErrorCodes.unauthorized_action, '仓库与星伴 App 配置的仓库不一致');
+    }
+    return configuration;
+  }
+
+  private async request<T>(url: string, init: RequestInit): Promise<T> {
+    let response: Response;
+    const timeout = AbortSignal.timeout(12_000);
+    try { response = await this.fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout, redirect: 'error' }); }
+    catch { throw new RdError(ErrorCodes.not_ready, '代码托管平台暂不可达'); }
+    if ([401, 403, 404].includes(response.status)) throw new RdError(ErrorCodes.unauthorized_action, '账号或 Token 无权访问该仓库');
+    if (!response.ok) throw new RdError(ErrorCodes.not_ready, '仓库授权暂不可验证');
+    try { return await response.json() as T; }
+    catch { throw new RdError(ErrorCodes.not_ready, '代码托管响应无法验证'); }
+  }
+
+  private seal(id: string, repository: string, token: string): string {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.options.key!, nonce);
+    cipher.setAAD(Buffer.from(JSON.stringify([id, repository])));
+    const encrypted = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
+    return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
+  }
+
+  private unseal(row: ConnectionRow): string {
+    try {
+      if (!this.options.key || !row.sealed_token) throw new Error();
+      const sealed = Buffer.from(row.sealed_token, 'base64url');
+      const cipher = createDecipheriv('aes-256-gcm', this.options.key, sealed.subarray(0, 12));
+      cipher.setAAD(Buffer.from(JSON.stringify([row.project_id, row.repository])));
+      cipher.setAuthTag(sealed.subarray(12, 28));
+      return Buffer.concat([cipher.update(sealed.subarray(28)), cipher.final()]).toString('utf8');
+    } catch {
+      throw new RdError(ErrorCodes.not_ready, '仓库凭证无法读取，请核对服务端凭证密钥');
+    }
+  }
+}

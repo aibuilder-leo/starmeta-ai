@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { ChatId } from '@starmeta-ai/contracts/rd';
 import type { DshModelConfig } from '../dsh-coding';
 import { disabledSdkPlugins, dshSourceRoot, launchDsh } from '../dsh-process';
 import { authorized, body, json, openRuntimeListener } from '../runtime-http';
@@ -12,6 +13,10 @@ const profile = 'starmate-chat-v1';
 
 export class DshChatRuntime implements ChatRuntime {
   constructor(private readonly dataDir: string, private readonly config: DshModelConfig, private readonly fetchImpl: typeof fetch = fetch) {}
+
+  async removeHistory(chatId: string): Promise<void> {
+    await rm(join(this.dataDir, 'chat-runtime', ChatId.parse(chatId)), { recursive: true, force: true });
+  }
 
   async run(input: ChatRun): Promise<void> {
     const { config } = this;

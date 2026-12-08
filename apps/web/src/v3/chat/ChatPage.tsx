@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { v3Link } from '../copy';
-import { NavIcon, PlusIcon } from '../icons';
-import { Button, InlineError } from '../ui';
+import { NavIcon, PlusIcon, TrashIcon } from '../icons';
+import { Button, Dialog, IconButton, InlineError, useAction } from '../ui';
+import { RdApiError } from '../http';
 import { chatApi, openChatStream } from './transport';
 import { DshConversation } from './DshConversation';
 import './chat.css';
@@ -16,6 +17,8 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
   const [problem, setProblem] = useState<string>();
   const [connection, setConnection] = useState<'connecting' | 'ready' | 'retrying'>('connecting');
   const [draftRevision, setDraftRevision] = useState(0);
+  const [toRemove, setToRemove] = useState<ChatSummary>();
+  const removal = useAction('无法删除对话，请重试');
   const draftChat = useRef<{ id?: string }>({});
   const listRequest = useRef<AbortController | undefined>(undefined);
 
@@ -48,7 +51,11 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
         });
         if (turn.state !== 'running') refresh();
       },
-      disconnected: (message) => { setProblem(message); setConnection('retrying'); },
+      disconnected: (message) => {
+        setProblem(message);
+        setConnection('retrying');
+        if (message) refresh();
+      },
     });
     return () => controller.abort();
   }, [id]);
@@ -89,6 +96,25 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
   const stop = async () => {
     if (active && id) await chatApi.stop(id, active.id);
   };
+  const removeChat = () => {
+    if (!toRemove) return;
+    const target = toRemove.id;
+    void removal.run(async () => {
+      try { await chatApi.remove(target); }
+      catch (error) {
+        if (!(error instanceof RdApiError && error.status === 404)) throw error;
+      }
+      setChats(previous => previous.filter(chat => chat.id !== target));
+      setToRemove(undefined);
+      if (location.hash === chatLink(target)) newChat();
+      refresh();
+    });
+  };
+  const closeRemoval = () => {
+    if (removal.busy) return;
+    removal.clear();
+    setToRemove(undefined);
+  };
   const panel = problem ? <InlineError message={problem} onDismiss={newChat} />
     : id && !current ? <p role="status" className="v3-chat-loading">正在读取对话…</p>
       : turns.length ? undefined : <div className="v3-chat-welcome">
@@ -105,9 +131,12 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
           <Button onClick={newChat}><PlusIcon size={14} />新对话</Button>
         </header>
         <nav className="v3-chat-history" aria-label="对话历史">
-          {chats.map(chat => <a key={chat.id} href={chatLink(chat.id)} title={chat.title} aria-current={id === chat.id ? 'page' : undefined}>
-            <NavIcon name="chat" /><span className="v3-ellipsis">{chat.title}</span>
-          </a>)}
+          {chats.map(chat => <div className="v3-chat-history-row" key={chat.id}>
+            <a href={chatLink(chat.id)} title={chat.title} aria-current={id === chat.id ? 'page' : undefined}>
+              <NavIcon name="chat" /><span className="v3-ellipsis">{chat.title}</span>
+            </a>
+            <IconButton label={`删除对话 ${chat.title}`} onClick={() => setToRemove(chat)}><TrashIcon size={14} /></IconButton>
+          </div>)}
           {!chats.length && <p>暂无历史对话</p>}
         </nav>
       </aside>
@@ -127,5 +156,13 @@ export function ChatPage({ id, onDraft }: { id?: string; onDraft: (text: string)
         {last?.state === 'cancelled' && <p className="v3-muted v3-chat-state" role="status">已停止回复</p>}
       </section>
     </div>
+    <Dialog open={Boolean(toRemove)} title="删除对话" onClose={closeRemoval}>
+      <p>将永久删除「{toRemove?.title}」及其消息。</p>
+      <InlineError message={removal.error} onDismiss={removal.clear} />
+      <div className="v3-dialog-actions">
+        <Button onClick={closeRemoval} disabled={removal.busy}>取消</Button>
+        <Button danger kind="primary" onClick={removeChat} disabled={removal.busy}>{removal.busy ? '正在删除…' : '永久删除'}</Button>
+      </div>
+    </Dialog>
   </div>;
 }

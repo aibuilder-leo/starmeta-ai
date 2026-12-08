@@ -13,7 +13,10 @@ export function createChatApi(collection = defaultCollection) {
     stop: (id: string, turnId: string) => post<void>(chatPath(collection, id) + '/cancel', { turnId }),
   };
 }
-export const chatApi = createChatApi();
+export const chatApi = {
+  ...createChatApi(),
+  remove: (id: string) => rd<void>(chatPath(defaultCollection, id), { method: 'DELETE' }),
+};
 
 export function openChatStream(id: string, signal: AbortSignal, handlers: {
   snapshot: (view: ChatView) => void;

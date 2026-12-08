@@ -18,9 +18,23 @@ export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: Projec
   assertP1Repository(deps, project);
 }
 
+export function publisherForProject(deps: ControlPlaneDeps, projectId: string) {
+  const bound = deps.repositoryConnections?.githubPublisher(projectId);
+  if (!bound) return deps.publisher;
+  if (!deps.state.p1Active || deps.runtime.id !== 'dsh' || !deps.sandboxProvider || deps.sandboxProvider.id === 'fake') {
+    throw new RdError(ErrorCodes.not_ready, '真实 GitHub 交付需要企业工作台和已准入的真实沙箱');
+  }
+  return bound;
+}
+
+export function codeHostForProject(deps: ControlPlaneDeps, projectId: string) {
+  return deps.repositoryConnections?.githubCodeHost(projectId) ?? deps.codeHost;
+}
+
 export function assertP1Repository(deps: ControlPlaneDeps, project: ProjectRow): void {
   const settings = JSON.parse(project.settings_json) as { codeHostKind?: string; remoteProjectRef?: string };
-  if (deps.publisher.mode === 'fake') {
+  const publisher = publisherForProject(deps, project.id);
+  if (publisher.mode === 'fake') {
     if (settings.codeHostKind === 'github' || settings.codeHostKind === 'gitlab' || settings.remoteProjectRef) {
       throw new RdError(ErrorCodes.not_ready, '项目已登记远端仓库，请配置对应的代码发布连接');
     }
@@ -28,8 +42,8 @@ export function assertP1Repository(deps: ControlPlaneDeps, project: ProjectRow):
   }
   const origin = git(project.repo_path, ['remote', 'get-url', 'origin'], deps.workspace.dataDir);
   if (deps.runtime.id !== 'dsh' || !deps.sandboxProvider || deps.sandboxProvider.id === 'fake' ||
-    settings.codeHostKind !== deps.publisher.mode || !project.gitlab_id || project.gitlab_id !== settings.remoteProjectRef ||
-    origin.status !== 0 || !deps.publisher.matchesRepository?.(project.gitlab_id, origin.stdout.trim())) {
+    settings.codeHostKind !== publisher.mode || !project.gitlab_id || project.gitlab_id !== settings.remoteProjectRef ||
+    origin.status !== 0 || !publisher.matchesRepository?.(project.gitlab_id, origin.stdout.trim())) {
     throw new RdError(ErrorCodes.unauthorized_action, '项目仓库、真实运行环境与发布连接尚未匹配');
   }
 }

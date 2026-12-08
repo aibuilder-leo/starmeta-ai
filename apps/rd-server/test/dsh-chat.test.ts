@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -23,6 +23,10 @@ it('keeps DSH chat history across isolated worker restarts and sends no tools to
     expect(requests.every(request => request.tools === undefined)).toBe(true);
     expect(requests[1]?.messages.filter(message => message.role === 'user' || message.role === 'assistant')
       .map(message => message.content)).toEqual(['第一轮', '合成回复', '第二轮']);
+    const history = join(data, 'chat-runtime', chatId);
+    expect(existsSync(history)).toBe(true);
+    await runtime.removeHistory(chatId);
+    expect(existsSync(history)).toBe(false);
   } finally {
     await model.close();
     rmSync(data, { recursive: true, force: true });
