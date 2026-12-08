@@ -1,6 +1,7 @@
 import { StrictMode, Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { needsRdLogin, onRdLoginRequired, rdLoginHref } from './rd-transport';
+import { needsRdLogin, onRdLoginRequired } from './rd-transport';
+import { LoginPage } from './v3/LoginPage';
 import './reset.css';
 
 const V3App = lazy(() => import('./v3/App').then((module) => ({ default: module.V3App })));
@@ -28,11 +29,7 @@ function Root() {
     window.addEventListener('hashchange', normalizeEntry);
     return () => window.removeEventListener('hashchange', normalizeEntry);
   }, []);
-  if (login) return <main style={{ maxWidth: 420, margin: '12vh auto', padding: 24 }}>
-    <h1>登录星伴</h1>
-    <p>登录后回到当前工作台页面。</p>
-    <a href={rdLoginHref()}>使用公司账号登录</a>
-  </main>;
+  if (login) return <LoginPage />;
   return <Suspense fallback={<Loading />}><V3App /></Suspense>;
 }
 
