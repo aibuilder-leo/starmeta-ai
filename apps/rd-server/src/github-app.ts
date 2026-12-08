@@ -5,9 +5,12 @@ import { ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
 export interface GithubAppInstallation {
   repo: string;
   token(): Promise<string>;
+  installationId(): Promise<number>;
+  intakeToken(): Promise<string>;
 }
 
 const permissions = { contents: 'write', pull_requests: 'write' };
+const intakePermissions = { issues: 'read', pull_requests: 'read' };
 
 function appJwt(appId: string, key: KeyObject): string {
   const now = Math.floor(Date.now() / 1000);
@@ -63,15 +66,20 @@ export function githubAppFromEnv(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch
     catch { throw new RdError(ErrorCodes.not_ready, 'GitHub App 授权响应无效'); }
   };
 
-  const mint = async () => {
-    const jwt = appJwt(appId, key);
+  const installationId = async (jwt = appJwt(appId, key)): Promise<number> => {
     const installation = await request<{ id?: unknown; suspended_at?: unknown }>(
       `/repos/${encodeURIComponent(owner!)}/${encodeURIComponent(name!)}/installation`, jwt);
     if (typeof installation?.id !== 'number' || !Number.isSafeInteger(installation.id) || installation.id <= 0 || installation.suspended_at) {
       throw new RdError(ErrorCodes.unauthorized_action, 'GitHub App 安装不可用');
     }
+    return installation.id;
+  };
+
+  const mint = async (scope: Record<string, string> = permissions) => {
+    const jwt = appJwt(appId, key);
+    const id = await installationId(jwt);
     const issued = await request<{ token?: unknown; expires_at?: unknown; repositories?: Array<{ full_name?: unknown }> }>(
-      `/app/installations/${installation.id}/access_tokens`, jwt, { repositories: [name], permissions });
+      `/app/installations/${id}/access_tokens`, jwt, { repositories: [name], permissions: scope });
     const expiresAt = typeof issued?.expires_at === 'string' ? Date.parse(issued.expires_at) : NaN;
     const repositories = issued?.repositories;
     const fullName = Array.isArray(repositories) && repositories.length === 1 ? repositories[0]?.full_name : undefined;
@@ -86,6 +94,8 @@ export function githubAppFromEnv(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch
   let pending: ReturnType<typeof mint> | undefined;
   return {
     repo,
+    installationId,
+    async intakeToken() { return (await mint(intakePermissions)).value; },
     async token() {
       if (cached && cached.refreshAt > Date.now()) return cached.value;
       pending ??= mint().finally(() => { pending = undefined; });

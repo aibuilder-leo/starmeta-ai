@@ -8,7 +8,8 @@ import { knowledgeClientFromEnv, type KnowledgeSearchClient } from './knowledge/
 import { createWritableP1 } from './p1/writable';
 import { p1AuthConfigFromEnv } from './p1/preview-auth-config';
 import { existingProjectOwnersFromEnv, projectAdminsFromEnv } from './p1/project-admin';
-import { allowedOriginsFromEnv, serviceTokenFromEnv } from './startup-guard';
+import { allowedOriginsFromEnv, isLoopbackHost, serviceTokenFromEnv } from './startup-guard';
+import { repositoryOptionsFromEnv } from './repositories/connections';
 import { officialWpsClientFromEnv } from './wps-official';
 
 const env = process.env;
@@ -50,8 +51,9 @@ try {
 }
 const wired = publisherFromEnv(env);
 if (env.STARMATE_P1_MODE && env.STARMATE_P1_MODE !== 'writable') throw new Error('Invalid STARMATE_P1_MODE');
+const p1Auth = env.STARMATE_P1_MODE === 'writable' ? p1AuthConfigFromEnv(env, 'writable') : undefined;
 const p1 = env.STARMATE_P1_MODE === 'writable'
-  ? createWritableP1(dataDir, { ...p1AuthConfigFromEnv(env, 'writable'), platformAdmins: projectAdminsFromEnv(env),
+  ? createWritableP1(dataDir, { ...p1Auth!, platformAdmins: projectAdminsFromEnv(env),
     existingProjectOwners: existingProjectOwnersFromEnv(env), growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1', ...(wpsClient ? { wps: wpsClient } : {}) })
   : undefined;
 const opened = openServer(dataDir, {
@@ -64,6 +66,7 @@ const opened = openServer(dataDir, {
   projectName: env.STARMATE_PROJECT_NAME,
   runtime: modelConfig ? new DshCodingRuntime(modelConfig) : runtimeFromEnv(env),
   ...(modelConfig ? { chatRuntime: new DshChatRuntime(dataDir, modelConfig) } : {}),
+  repositories: repositoryOptionsFromEnv(env, dataDir, p1Auth?.redirectUri.origin ?? `http://127.0.0.1:${port}`, !p1 && isLoopbackHost(host)),
   publisher: wired.publisher,
   knowledgeClient,
   projectRepo: env.STARMATE_PROJECT_REPO || null,

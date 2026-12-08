@@ -62,6 +62,9 @@ import {
 import { statusOf, type ControlPlane } from './control-plane';
 import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
+import { registerRepositoryRoutes, repositoryCallback } from './repositories/http';
+import { receiveGithubSource } from './repositories/github-source';
+import type { RepositoryConnections } from './repositories/connections';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
 import { corsOriginAllowed } from './startup-guard';
 import { NotificationPrefs, readNotificationPrefs, writeNotificationPrefs } from './notification-prefs';
@@ -121,6 +124,7 @@ export interface HttpOptions {
   readiness?: () => Readiness;
   p1?: P1HttpOptions;
   chat?: ChatService;
+  repositories?: RepositoryConnections;
 }
 
 export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOptions = {}): FastifyInstance {
@@ -152,8 +156,13 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (!process.env.STARMATE_WPS_SIGNING_SECRET || !cp.wpsSettings().enabled) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
       return;
     }
-    if (req.method === 'POST' && (req.routeOptions.url === '/api/v1/inbound/:triggerId' || req.routeOptions.url === '/hooks/gitlab' ||
-      req.routeOptions.url === '/api/inbound/gitlab' || req.routeOptions.url === '/hooks/github' || req.routeOptions.url === '/api/inbound/github')) {
+    const route = req.routeOptions.url;
+    if (req.method === 'GET' && route === repositoryCallback && !p1 && options.repositories?.local) return;
+    if (req.method === 'POST' && (route === '/hooks/github' || route === '/api/inbound/github')) {
+      if (p1 && !options.repositories) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+      return;
+    }
+    if (req.method === 'POST' && (route === '/api/v1/inbound/:triggerId' || route === '/hooks/gitlab' || route === '/api/inbound/gitlab')) {
       if (p1) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
       return;
     }
@@ -195,6 +204,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   const idem = (header: string | string[] | undefined) => (Array.isArray(header) ? header[0] : header);
 
   p1?.register(app);
+  if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true });
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
   app.get('/readyz', async (_req, reply) => {
@@ -357,19 +367,30 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   };
   app.post('/hooks/gitlab', gitlabInbound);
   app.post('/api/inbound/gitlab', gitlabInbound);
-  const githubInbound = async (req: FastifyRequest, reply: FastifyReply) => {
-    const secret = process.env.STARMATE_GITHUB_WEBHOOK_SECRET ?? '';
-    if (!secret || cp.store.getSetting('inbound.github.enabled') !== true) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
-    const signature = typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : '';
-    const rawBody = JSON.stringify(req.body ?? {});
-    if (!signature || !verifyGithubSignature(rawBody, signature, secret)) return reply.code(401).send({ error: { code: 'unauthorized_action', message: '回调认证失败' } });
-    const deliveryId = req.headers['x-github-delivery'];
-    if (typeof deliveryId !== 'string' || !deliveryId.trim() || deliveryId.length > 200) return reply.code(400).send({ error: { code: 'validation', message: '缺少有效事件 ID' } });
-    const event = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : '';
-    return cp.ingestGithubInbound(req.body, event, deliveryId);
-  };
-  app.post('/hooks/github', githubInbound);
-  app.post('/api/inbound/github', githubInbound);
+  app.register(async (hooks) => {
+    hooks.removeContentTypeParser('application/json');
+    hooks.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    const githubInbound = async (req: FastifyRequest, reply: FastifyReply) => {
+      const secret = process.env.STARMATE_GITHUB_WEBHOOK_SECRET ?? '';
+      const legacy = !p1 && cp.store.getSetting('inbound.github.enabled') === true;
+      if (!secret || (!options.repositories && !legacy)) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
+      const signature = typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : '';
+      if (!Buffer.isBuffer(req.body) || !verifyGithubSignature(req.body, signature, secret)) {
+        return reply.code(401).send({ error: { code: 'unauthorized_action', message: '回调认证失败' } });
+      }
+      const deliveryId = req.headers['x-github-delivery'];
+      if (typeof deliveryId !== 'string' || !deliveryId.trim() || deliveryId.length > 200) return reply.code(400).send({ error: { code: 'validation', message: '缺少有效事件 ID' } });
+      const event = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : '';
+      let payload: unknown;
+      try { payload = JSON.parse(req.body.toString('utf8')) as unknown; }
+      catch { throw new RdError(ErrorCodes.validation, '请求字段不正确'); }
+      const received = options.repositories ? receiveGithubSource(cp.store.database, event, payload) : 0;
+      if (legacy) return cp.ingestGithubInbound(payload, event, deliveryId);
+      return { received };
+    };
+    hooks.post('/hooks/github', githubInbound);
+    hooks.post('/api/inbound/github', githubInbound);
+  });
   // 值守职责与提议（S2–S3）：职责总表、待处理提案与提案决定。
   app.get('/api/duties', async (req) => cp.listDuties(p1?.projectScope(req)));
   app.get('/api/proposals', async () => cp.listProposals());

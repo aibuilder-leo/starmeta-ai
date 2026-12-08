@@ -5,6 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { FakePublisher, GithubPublisher, GitlabPublisher, type Publisher } from './publisher';
 import { githubAppFromEnv } from './github-app';
+import { RepositoryConnections, type RepositoryOptions } from './repositories/connections';
 import { ControlPlane, type ServerConfigView } from './control-plane';
 import { openDatabase } from './db';
 import { buildHttp, type Readiness } from './http';
@@ -42,6 +43,7 @@ export interface OpenOptions {
   authToken?: string;
   runtime?: AgentRuntime;
   chatRuntime?: ChatRuntime;
+  repositories?: RepositoryOptions;
   publisher?: Publisher;
   projectRepo?: string | null;
   testCommands?: string[];
@@ -110,6 +112,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   try { db = openDatabase(join(dataDir, 'starmate.sqlite'), opts.p1 ? { p1: opts.p1.migrationPlan } : {}); }
   catch (error) { unlock(); throw error; }
   const store = new Store(db);
+  const repositories = opts.repositories ? new RepositoryConnections(db, dataDir, opts.repositories) : undefined;
   const seed = opts.projectRepo ? null : ensureSeedRepo(join(dataDir, 'seed-repo'));
   const repoPath = opts.projectRepo ? resolve(opts.projectRepo) : seed!.path;
   store.insertProject({
@@ -164,7 +167,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     new LocalRunner(runtime, opts.localCapacity, store.executions), new RemoteRunner(cloud, store.executions, dataDir),
     knowledgeClient, opts.integrationHook, sandboxProvider, codeHost, pipelineProvider,
     opts.workstationProvider ?? agentkitProviders?.workstationProvider,
-    opts.browserProvider ?? agentkitProviders?.browserProvider);
+    opts.browserProvider ?? agentkitProviders?.browserProvider, undefined, repositories);
   cp.background = opts.backgroundTasks ?? false;
   try {
     p1 = opts.p1?.http(db, cp);
@@ -200,11 +203,22 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
     ...(chat ? { chat } : {}),
+    ...(repositories ? { repositories } : {}),
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
     ...(opts.trustProxyUser !== undefined ? { trustProxyUser: opts.trustProxyUser } : {}),
     ...(opts.allowedOrigins ? { allowedOrigins: opts.allowedOrigins } : {}),
     ...(p1 ? { p1 } : {}),
   });
+  const repositoryPolling = new AbortController();
+  let pendingRepositoryPoll: Promise<void> | undefined;
+  const repositoryPollTimer = repositories && cp.background ? setInterval(() => {
+    if (!pendingRepositoryPoll) {
+      pendingRepositoryPoll = repositories.pollGithubSources(repositoryPolling.signal)
+        .catch(() => { log.warn('github_source_poll_failed', {}); })
+        .finally(() => { pendingRepositoryPoll = undefined; });
+    }
+  }, 60_000) : undefined;
+  repositoryPollTimer?.unref();
   let operationRecovery: Promise<void> | undefined;
   const recoverP1Operations = () => {
     if (!p1 || operationRecovery) return;
@@ -253,6 +267,9 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     release: async () => {
       if (operationTimer) clearInterval(operationTimer);
       if (growthTimer) clearInterval(growthTimer);
+      if (repositoryPollTimer) clearInterval(repositoryPollTimer);
+      repositoryPolling.abort();
+      await pendingRepositoryPoll;
       await scheduler.stop();
       await operationRecovery;
       await chat?.close();

@@ -586,7 +586,7 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     if (employee.state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工尚未就绪，不能派代码任务', { state: employee.state });
     const registeredProject = deps.store.mustProject(body.projectId);
     if (!deps.store.employeeProjects(employee.id).includes(registeredProject.id)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
-    const project = bindReviewRepository(registeredProject, body.reviewTarget, deps.codeHost?.mode);
+    const project = bindReviewRepository(registeredProject, body.reviewTarget, authority.codeHostForProject(deps, registeredProject.id)?.mode);
     const environment = shared.environment(deps);
     // v3 分析类工作项需要观察系统的能力；评审只读，编码需要写入与测试能力；发布需要触发流水线。
     const workKind = body.workKind ?? (body.taskKind === 'review' ? 'review' : 'code');
@@ -627,7 +627,7 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
  * 且头提交与调用方给出的一致；头提交已变化即失败，避免评审错提交。
  */
 async function freezeReviewHead(deps: ControlPlaneDeps, project: ReviewProjectSnapshot, target: { iid: number; headSha?: string }): Promise<string> {
-  const codeHost = deps.codeHost;
+  const codeHost = authority.codeHostForProject(deps, project.id);
   if (!codeHost) throw new RdError(ErrorCodes.not_ready, '代码托管提供方不可用，未创建工作项', { reason: 'code_host_not_configured' });
   let mergeRequest: { state: string; headSha: string };
   try {
@@ -649,7 +649,7 @@ async function freezeReviewHead(deps: ControlPlaneDeps, project: ReviewProjectSn
  */
 async function reviewRuntime(deps: ControlPlaneDeps, task: TaskRow): Promise<ReviewRuntime | undefined> {
   if (task.work_kind !== 'review' || sandboxes.sandboxBackendOf(task) !== 'sandbox') return undefined;
-  const codeHost = deps.codeHost;
+  const codeHost = authority.codeHostForProject(deps, task.project_id);
   if (!codeHost) throw new RdError(ErrorCodes.not_ready, '代码托管提供方不可用，不能读取评审 MR', { reason: 'code_host_not_configured' });
   const target = shared.parseReviewTarget(task.target_json ? JSON.parse(task.target_json) : null);
   const project = shared.projectSnapshot(deps, task);

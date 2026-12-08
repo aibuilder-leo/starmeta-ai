@@ -11,6 +11,7 @@ import { PublishedDeliveryStatus } from '../work/DeliveryReview';
 
 interface DeskProps {
   initialGoal?: string;
+  initialProjectId?: string;
   onDispatched?: () => void;
   refreshKey: number;
   overview: Overview | null;
@@ -23,7 +24,7 @@ interface DeskProps {
 }
 
 /** 工作台：概况一行、派活输入框、等你处理、员工现在在做什么、最近成果。 */
-export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, onNewProject, onNewEmployee, initialGoal, onDispatched }: DeskProps) {
+export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, onNewProject, onNewEmployee, initialGoal, initialProjectId, onDispatched }: DeskProps) {
   const inbox = overview?.inbox ?? [];
   const handoffs = overview?.handoffInbox ?? [];
   const active = overview?.active ?? [];
@@ -57,7 +58,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
       </header>
       {showChecklist && <ReadinessChecklist project={checklistProject} employees={employees} onNewProject={onNewProject} onNewEmployee={onNewEmployee} />}
       {showReadinessHint && checklistProject && <p className="v3-ask-hint" data-testid="readiness-hint">开发任务还需要配置必需的验证命令；现在可以先派评审或分析。 <a href={v3Link(`/p/${encodeURIComponent(checklistProject.id)}/run`)}>去配置</a></p>}
-      {!preview && (!showChecklist || initialGoal !== undefined) && <AskBox initialGoal={initialGoal} projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={() => { onDispatched?.(); onChanged(); }} notify={notify}
+      {!preview && (!showChecklist || initialGoal !== undefined) && <AskBox initialGoal={initialGoal} initialProjectId={initialProjectId} projects={dispatchProjects} requireProject={requireProject} employees={employees} onChanged={() => { onDispatched?.(); onChanged(); }} notify={notify}
         disabledReason={dispatchHint ?? (requireProject && !dispatchProjects.length ? '当前没有可派活的项目。' : undefined)}
         preparationNeeded={showChecklist} />}
       {preview && <section className="v3-block" aria-label="指标">
@@ -242,8 +243,9 @@ function reviewReferences(goal: string): { targets: ReviewReference[]; instructi
 }
 
 /** 派活输入框：自动指派 / 选人 / 项目 / ⌘+Enter 发送。 */
-function AskBox({ initialGoal, projects, requireProject, employees, onChanged, notify, disabledReason, preparationNeeded }: {
+function AskBox({ initialGoal, initialProjectId, projects, requireProject, employees, onChanged, notify, disabledReason, preparationNeeded }: {
   initialGoal?: string;
+  initialProjectId?: string;
   projects: Project[];
   requireProject: boolean;
   employees: V3Employee[];
@@ -254,7 +256,7 @@ function AskBox({ initialGoal, projects, requireProject, employees, onChanged, n
 }) {
   const [goal, setGoal] = useState(initialGoal ?? '');
   const [selectedIds, setSelected] = useState<string[]>([]);
-  const [chosenProject, setProject] = useState('');
+  const [chosenProject, setProject] = useState(initialProjectId ?? '');
   const { run, busy, error: actionError, clear } = useAction('派活失败');
   const textarea = useRef<HTMLTextAreaElement | null>(null);
 

@@ -1,6 +1,7 @@
 import { errorSummary, log } from '../log';
 import type { ControlPlaneDeps } from './deps';
 import { buildPublishRequest } from './deliveries';
+import { publisherForProject } from './authority';
 
 import { ensureChangeRequestTable, type ChangeRequestState } from '../change-request-store';
 
@@ -31,7 +32,7 @@ export async function syncChangeRequests(deps: ControlPlaneDeps, now: Date, limi
     let iid: number | null = null;
     if (plan && evidence) {
       try {
-        const observed = await deps.publisher.inspect(buildPublishRequest(deps, task, plan, evidence, undefined, true));
+        const observed = await publisherForProject(deps, task.project_id).inspect(buildPublishRequest(deps, task, plan, evidence, undefined, true));
         iid = observed.mr?.iid ?? null;
         state = !observed.mr ? 'unknown' : observed.mr.state === 'merged' ? 'merged' : observed.mr.state === 'closed' ? 'closed' : 'open';
       } catch (error) {

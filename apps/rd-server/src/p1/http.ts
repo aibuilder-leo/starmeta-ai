@@ -22,6 +22,8 @@ import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type P
 import type { P1Operations, P1OperationsPort } from './operations';
 import { MAX_ATTENTION_ITEMS, type P1Attention } from './attention';
 import { P1AttentionRemind } from './attention-remind';
+import { repositoryReadRoutes, repositoryWriteRoutes } from '../repositories/http';
+import type { RegisterRepository } from '../repositories/connections';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -75,6 +77,7 @@ const handoffDecision = handoffCollection + '/:handoffId/decision';
 const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 
 const protectedReadRoutes = new Set([
+  ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
   '/api/auth/me',
   '/api/users',
@@ -105,6 +108,7 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
+  ...repositoryWriteRoutes,
   ...chatRoutes().write, ...chatRoutes(handoffChatCollection).write,
   'POST ' + handoffCollection, 'POST ' + handoffDecision,
   'POST /api/projects',
@@ -398,6 +402,21 @@ export class P1Http {
     const { caller, session } = this.identity(req);
     if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
     return registerOwnedProject(cp, caller, this.options.platformAdmins ?? [], req.body, requestKey(req));
+  }
+
+  repositoryActor(req: FastifyRequest, cp: ControlPlane) {
+    const { caller, session } = this.identity(req);
+    const admins = this.options.platformAdmins ?? [];
+    const guard = () => {
+      if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+      if (!canRegisterProject(cp.store.database, caller, admins)) throw new ProjectAccessError('forbidden');
+    };
+    const register: RegisterRepository = (body, save) => {
+      const result = registerOwnedProject(cp, caller, admins, body, body.requestId, save);
+      return (result.body as { project: { id: string; name: string } }).project;
+    };
+    guard();
+    return { actor: this.userKey(req), guard, register };
   }
 
   projectOwner(req: FastifyRequest, projectId: string): CallerContext {

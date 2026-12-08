@@ -57,6 +57,39 @@ CREATE TABLE IF NOT EXISTS projects (
   write_lock_attempt_id TEXT
 );
 
+CREATE TABLE IF NOT EXISTS repository_connections (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  actor TEXT NOT NULL,
+  operation_key TEXT NOT NULL,
+  request_digest TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('github-token','github-app','ezone-token')),
+  repository TEXT NOT NULL,
+  remote TEXT NOT NULL,
+  provider_repo_id TEXT,
+  installation_id INTEGER,
+  sealed_token TEXT,
+  UNIQUE(actor, operation_key)
+);
+
+CREATE TABLE IF NOT EXISTS github_source_events (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('issue','pull_request')),
+  number INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY(project_id, kind, number)
+);
+
+CREATE TABLE IF NOT EXISTS github_source_subscriptions (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+  enabled_since TEXT NOT NULL,
+  cursor_at TEXT NOT NULL,
+  checked_at TEXT,
+  last_check_failed INTEGER NOT NULL DEFAULT 0 CHECK (last_check_failed IN (0,1))
+);
+
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   public_number TEXT NOT NULL UNIQUE,

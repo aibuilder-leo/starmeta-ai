@@ -1,6 +1,43 @@
 import { expect, test } from '@playwright/test';
 import { dutyView, installRoutes, proposalView, releaseView, sessionView, teamView } from './fixtures/v3';
 
+test('opens managed repository authorization and drafts work from GitHub intake', async ({ page }) => {
+  await installRoutes(page);
+  await page.route('**/rd-api/api/repository-connections/options', route => route.fulfill({ json: {
+    secureOrigin: true, githubToken: true, githubApp: { repository: 'acme/widget' }, ezoneOrigin: 'https://ezone.example.test',
+  } }));
+  await page.route('**/rd-api/api/repository-connections', async route => {
+    expect(route.request().postDataJSON()).toEqual({ source: 'github-token', repository: 'acme/widget', token: 'fixture-token' });
+    await route.fulfill({ status: 201, json: { project: { id: 'prj_demo', name: 'widget' } } });
+  });
+  await page.route('**/rd-api/api/projects/prj_demo/repository-connection', route => route.fulfill({ json: { connection: {
+    source: 'github-token', repository: 'acme/widget', url: 'https://github.com/acme/widget',
+    github: { enabled: true, webhookConfigured: false, checkedAt: '2026-12-08T08:00:00Z', pollFailed: false,
+      events: [
+        { kind: 'issue', number: 7, title: '新问题', actor: 'fixture', receivedAt: '2026-12-08T08:00:00Z', url: 'https://github.com/acme/widget/issues/7' },
+        { kind: 'pull_request', number: 8, title: '新评审', actor: 'fixture', receivedAt: '2026-12-08T08:00:00Z', url: 'https://github.com/acme/widget/pull/8' },
+      ] },
+  } } }));
+  await page.goto('/#/v3/desk');
+  await page.getByTestId('nav-new-project').click();
+  const dialog = page.getByRole('dialog', { name: '接入项目仓库' });
+  await expect(dialog.getByRole('button', { name: '前往 GitHub 授权' })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Ezone', exact: true }).click();
+  await expect(dialog.getByLabel('Ezone 用户名')).toBeVisible();
+  await expect(dialog.getByLabel('Ezone Token')).toHaveAttribute('type', 'password');
+  await dialog.getByRole('button', { name: 'GitHub', exact: true }).click();
+  await dialog.getByLabel('授权方式', { exact: true }).selectOption('token');
+  await dialog.getByLabel('仓库地址').fill('acme/widget');
+  await dialog.getByLabel('GitHub Token', { exact: true }).fill('fixture-token');
+  await dialog.getByRole('button', { name: '验证并接入' }).click();
+  await expect(page).toHaveURL(/\/p\/prj_demo\/run$/);
+  const events = page.getByRole('list', { name: 'GitHub 事件' });
+  await expect(events.getByRole('link', { name: /Issue #7/ })).toBeVisible();
+  await expect(events.getByRole('link', { name: /PR #8/ })).toBeVisible();
+  await events.getByRole('listitem').filter({ hasText: '新问题' }).getByRole('button', { name: '起草工作项' }).click();
+  await expect(page.getByTestId('ask-box').getByRole('textbox')).toHaveValue('处理 GitHub Issue https://github.com/acme/widget/issues/7');
+});
+
 test.describe('P0-B v3 界面修复', () => {
   test('2.1 闸门写明命中的规则、不重复说明；审计显示中文动作与状态；值守空态写明用途', async ({ page }) => {
     await installRoutes(page);

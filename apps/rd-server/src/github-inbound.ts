@@ -7,9 +7,9 @@ const object = (value: unknown): ObjectValue => value && typeof value === 'objec
 const string = (value: unknown) => typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
 const bounded = (value: string, max = 500) => value.slice(0, max);
 
-export function verifyGithubSignature(rawBody: string, signatureHeader: string, secret: string): boolean {
+export function verifyGithubSignature(rawBody: string | Buffer, signatureHeader: string, secret: string): boolean {
   if (!secret || !signatureHeader.startsWith('sha256=')) return false;
-  const expected = `sha256=${createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex')}`;
+  const expected = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
   const left = Buffer.from(signatureHeader, 'utf8');
   const right = Buffer.from(expected, 'utf8');
   return left.length === right.length && timingSafeEqual(left, right);

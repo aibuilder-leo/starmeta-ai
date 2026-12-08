@@ -497,7 +497,7 @@ export interface GithubCodeHostOptions {
   serviceAccount?: string;
   tokens?: Record<string, string>;
   defaultToken?: string;
-  installation?: GithubAppInstallation;
+  installation?: Pick<GithubAppInstallation, 'repo' | 'token'>;
   fetchImpl?: typeof fetch;
   requestTimeoutMs?: number;
 }
