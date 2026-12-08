@@ -52,10 +52,17 @@ try {
 const wired = publisherFromEnv(env);
 if (env.STARMATE_P1_MODE && env.STARMATE_P1_MODE !== 'writable') throw new Error('Invalid STARMATE_P1_MODE');
 const p1Auth = env.STARMATE_P1_MODE === 'writable' ? p1AuthConfigFromEnv(env, 'writable') : undefined;
+const existingProjectOwners = p1Auth ? existingProjectOwnersFromEnv(env) : [];
 const p1 = env.STARMATE_P1_MODE === 'writable'
   ? createWritableP1(dataDir, { ...p1Auth!, platformAdmins: projectAdminsFromEnv(env),
-    existingProjectOwners: existingProjectOwnersFromEnv(env), growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1', ...(wpsClient ? { wps: wpsClient } : {}) })
+    existingProjectOwners, growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1', ...(wpsClient ? { wps: wpsClient } : {}) })
   : undefined;
+const repositories = repositoryOptionsFromEnv(env, dataDir, p1Auth?.redirectUri.origin ?? `http://127.0.0.1:${port}`, !p1 && isLoopbackHost(host));
+const ownerProject = env.STARMATE_GITHUB_CONNECTOR_OWNER_PROJECT?.trim();
+const githubConnectorOwner = existingProjectOwners.find(claim => claim.projectId === ownerProject);
+if ((repositories.connector || ownerProject) && (!repositories.connector || !githubConnectorOwner)) {
+  throw new Error('GitHub 连接器需要配置预先登记的 OIDC 项目负责人');
+}
 const opened = openServer(dataDir, {
   ...(p1 ? { p1 } : {}),
   authToken,
@@ -66,7 +73,8 @@ const opened = openServer(dataDir, {
   projectName: env.STARMATE_PROJECT_NAME,
   runtime: modelConfig ? new DshCodingRuntime(modelConfig) : runtimeFromEnv(env),
   ...(modelConfig ? { chatRuntime: new DshChatRuntime(dataDir, modelConfig) } : {}),
-  repositories: repositoryOptionsFromEnv(env, dataDir, p1Auth?.redirectUri.origin ?? `http://127.0.0.1:${port}`, !p1 && isLoopbackHost(host)),
+  repositories,
+  ...(githubConnectorOwner ? { githubConnectorOwner } : {}),
   publisher: wired.publisher,
   knowledgeClient,
   projectRepo: env.STARMATE_PROJECT_REPO || null,

@@ -34,3 +34,15 @@ writable:
       memory: 1Gi
     limits:
       memory: 4Gi
+
+# Single-repository GitHub intake on a separate node pool. Requires writable mode.
+githubConnector:
+  enabled: false
+  repository: ""
+  ownerProject: ""
+  appSecret: ""
+  tokenSecret: ""
+  nodeSelector: {}
+  tolerations: []
+  # Override for an existing workbench managed outside this Helm release.
+  workbenchPodLabels: {}

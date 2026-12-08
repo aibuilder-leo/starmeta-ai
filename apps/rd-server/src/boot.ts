@@ -35,6 +35,8 @@ import { codeHostFromEnv, FakeCodeHost, type CodeHost } from './codehost';
 import { FakePipeline, pipelineProviderFromEnv, type PipelineProvider } from './pipeline';
 import type { P1HttpOptions } from './p1/http';
 import type { P1MigrationPlan } from './p1/migration-plan';
+import { registerProvisionedGithubProject } from './p1/project-admin';
+import type { ProjectOwnerClaim } from './p1/project-access';
 
 export interface OpenOptions {
   /** P1 is installed only by an integrated bootstrap that supplies both migration lines. */
@@ -44,6 +46,7 @@ export interface OpenOptions {
   runtime?: AgentRuntime;
   chatRuntime?: ChatRuntime;
   repositories?: RepositoryOptions;
+  githubConnectorOwner?: ProjectOwnerClaim;
   publisher?: Publisher;
   projectRepo?: string | null;
   testCommands?: string[];
@@ -104,6 +107,9 @@ export interface OpenedServer {
 }
 
 export function openServer(dataDirInput: string, opts: OpenOptions = {}): OpenedServer {
+  if (Boolean(opts.repositories?.connector) !== Boolean(opts.githubConnectorOwner) || (opts.githubConnectorOwner && !opts.p1)) {
+    throw new Error('A managed GitHub repository requires a writable P1 owner');
+  }
   const dataDir = resolve(dataDirInput);
   mkdirSync(dataDir, { recursive: true });
   const unlock = acquireDataDirLock(dataDir);
@@ -247,9 +253,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     // 启动时对账一次沙箱（技术方案 9.2）；后台模式下调度器首轮也会执行。
     void cp.reconcileSandboxes(new Date()).catch(() => undefined);
   }
-  // Preset employee creation is asynchronous (cp.boot() is sync); main/tests await `ready`.
-  const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(() => { started = true; },
-    (error: unknown) => { log.error('startup_failed', { error: errorSummary(error) }); throw error; });
+  const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(async () => {
+    if (opts.githubConnectorOwner) await repositories!.provisionGithubConnector(registerProvisionedGithubProject(cp, opts.githubConnectorOwner));
+    started = true;
+  }).catch((error: unknown) => { log.error('startup_failed', { error: errorSummary(error) }); throw error; });
   return {
     cp,
     app,

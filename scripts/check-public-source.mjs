@@ -27,7 +27,7 @@ const publicFiles = new Set([
   'pnpm-workspace.yaml', 'tsconfig.base.json', 'vitest.config.ts', 'vitest.redlines.config.ts',
   'deploy/Dockerfile', 'deploy/README.md', 'deploy/entrypoint.sh', 'deploy/env.example',
   'deploy/helm/starmeta/Chart.yaml', 'deploy/helm/starmeta/values.yaml',
-  'deploy/helm/starmeta/templates/workbench.yaml',
+  'deploy/helm/starmeta/templates/workbench.yaml', 'deploy/helm/starmeta/templates/github-connector.yaml',
   'deploy/sandbox/Dockerfile', 'deploy/sandbox/workspace-tool.mjs',
   'scripts/dev.mjs', 'scripts/check-public-source.mjs', 'scripts/check-public-source.test.mjs',
   'patches/@deepseek-ai__dsh-app-boot@0.2.2-rc.5.patch',

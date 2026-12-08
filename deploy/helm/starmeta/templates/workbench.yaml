@@ -99,6 +99,19 @@ spec:
             - name: STARMATE_P1_STAGING_ALLOW_HTTP
               value: "1"
             {{- end }}
+            {{- if .Values.githubConnector.enabled }}
+            - name: STARMATE_GITHUB_CONNECTOR_ORIGIN
+              value: {{ printf "http://%s-github-connector.%s.svc.cluster.local:4011" .Release.Name .Release.Namespace | quote }}
+            - name: STARMATE_GITHUB_CONNECTOR_REPO
+              value: {{ required "githubConnector.repository is required" .Values.githubConnector.repository | quote }}
+            - name: STARMATE_GITHUB_CONNECTOR_OWNER_PROJECT
+              value: {{ required "githubConnector.ownerProject is required" .Values.githubConnector.ownerProject | quote }}
+            - name: STARMATE_GITHUB_CONNECTOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "githubConnector.tokenSecret is required" .Values.githubConnector.tokenSecret | quote }}
+                  key: token
+            {{- end }}
             {{- else }}
             - name: STARMATE_P1_PREVIEW_DIR
               value: "/data"
