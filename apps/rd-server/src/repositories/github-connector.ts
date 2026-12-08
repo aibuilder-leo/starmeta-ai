@@ -20,6 +20,7 @@ export const connectorIssueQuery = z.object({
   page: z.coerce.number().int().min(1).max(5),
 }).strict();
 export const githubConnectorActor = 'github-connector';
+export const githubCheckoutTimeoutMs = 4 * 60_000;
 
 export class GithubConnector {
   constructor(readonly repository: string, private readonly origin: string, private readonly token: string) {}

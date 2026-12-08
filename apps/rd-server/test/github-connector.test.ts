@@ -1,5 +1,13 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { createAuthService } from '../src/auth';
+import { openServer } from '../src/boot';
+import { createWritableP1 } from '../src/p1/writable';
+import { GithubConnector } from '../src/repositories/github-connector';
 import { buildGithubConnectorWorker } from '../src/repositories/github-connector-worker';
+import { removeTestDir } from './helpers';
 
 it('authenticates callers and forwards only read requests for the configured repository', async () => {
   const repository = 'acme/project';
@@ -46,4 +54,40 @@ it('authenticates callers and forwards only read requests for the configured rep
   } finally {
     await app.close();
   }
+});
+
+it('serves a ready workbench during connector enrollment and cancels enrollment on shutdown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'starmate-github-connector-'));
+  const owner = { issuer: 'https://identity.example.test', sub: 'connector-owner', projectId: 'prj_demo' };
+  const origin = 'https://workbench.example.test';
+  const connector = new GithubConnector('acme/project', 'http://127.0.0.1:4011', 'a'.repeat(64));
+  let paused: AbortSignal | undefined;
+  const metadata = vi.spyOn(connector, 'repositoryInfo').mockImplementation(signal => new Promise((_resolve, reject) => {
+    paused = signal;
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  const opened = openServer(dir, {
+    p1: createWritableP1(dir, {
+      existingProjectOwners: [owner], redirectUri: new URL('/rd-api/api/auth/callback', origin),
+      auth: repository => createAuthService({
+        repository, publicOrigin: origin,
+        challengeKeys: { activeId: 'ch', keys: { ch: Buffer.alloc(32, 4) } },
+        csrfKeys: { activeId: 'csrf', keys: { csrf: Buffer.alloc(32, 7) } },
+        oidc: { async authorize() { throw new Error('unexpected login'); }, async exchange() { throw new Error('unexpected callback'); } },
+      }),
+    }),
+    repositories: { connector, origin, local: false },
+    githubConnectorOwner: owner,
+  });
+  try {
+    await opened.ready;
+    const health = await opened.app.inject('/readyz');
+    expect(health.statusCode).toBe(200);
+    expect(metadata).toHaveBeenCalledOnce();
+    expect(paused?.aborted).toBe(false);
+  } finally {
+    await opened.release();
+    removeTestDir(dir);
+  }
+  expect(paused?.aborted).toBe(true);
 });

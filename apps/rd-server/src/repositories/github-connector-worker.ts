@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { secretMatches } from '../gitlab-inbound';
-import { connectorIssueQuery, githubItems, githubRepository } from './github-connector';
+import { connectorIssueQuery, githubCheckoutTimeoutMs, githubItems, githubRepository } from './github-connector';
 
 interface GithubConnectorAccess {
   repo: string;
@@ -69,7 +69,7 @@ export function buildGithubConnectorWorker(access: GithubConnectorAccess, secret
       method: advertise ? 'GET' : 'POST', headers,
       ...(advertise ? {} : { body: new Uint8Array(req.body as Buffer) }),
       redirect: 'error',
-      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]),
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(githubCheckoutTimeoutMs)]),
     });
     const contentType = advertise ? uploadPackAdvertisement : uploadPackResult;
     if (!response.ok || !response.body || response.headers.get('content-type')?.split(';')[0] !== contentType) {

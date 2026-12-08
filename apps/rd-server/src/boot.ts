@@ -216,8 +216,20 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(p1 ? { p1 } : {}),
   });
   const repositoryPolling = new AbortController();
+  let registerGithub = opts.githubConnectorOwner && registerProvisionedGithubProject(cp, opts.githubConnectorOwner);
+  let pendingGithubEnrollment: Promise<void> | undefined;
   let pendingRepositoryPoll: Promise<void> | undefined;
+  const enrollGithub = () => {
+    if (!registerGithub || pendingGithubEnrollment || repositoryPolling.signal.aborted) return;
+    pendingGithubEnrollment = repositories!.provisionGithubConnector(registerGithub, repositoryPolling.signal)
+      .then(() => { registerGithub = undefined; })
+      .catch((error: unknown) => {
+        if (!repositoryPolling.signal.aborted) log.warn('github_connector_enrollment_failed', { error: errorSummary(error) });
+      })
+      .finally(() => { pendingGithubEnrollment = undefined; });
+  };
   const repositoryPollTimer = repositories && cp.background ? setInterval(() => {
+    if (started) enrollGithub();
     if (!pendingRepositoryPoll) {
       pendingRepositoryPoll = repositories.pollGithubSources(repositoryPolling.signal)
         .catch(() => { log.warn('github_source_poll_failed', {}); })
@@ -253,9 +265,9 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     // 启动时对账一次沙箱（技术方案 9.2）；后台模式下调度器首轮也会执行。
     void cp.reconcileSandboxes(new Date()).catch(() => undefined);
   }
-  const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(async () => {
-    if (opts.githubConnectorOwner) await repositories!.provisionGithubConnector(registerProvisionedGithubProject(cp, opts.githubConnectorOwner));
+  const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(() => {
     started = true;
+    enrollGithub();
   }).catch((error: unknown) => { log.error('startup_failed', { error: errorSummary(error) }); throw error; });
   return {
     cp,
@@ -276,7 +288,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (growthTimer) clearInterval(growthTimer);
       if (repositoryPollTimer) clearInterval(repositoryPollTimer);
       repositoryPolling.abort();
-      await pendingRepositoryPoll;
+      await Promise.all([pendingRepositoryPoll, pendingGithubEnrollment]);
       await scheduler.stop();
       await operationRecovery;
       await chat?.close();

@@ -21,7 +21,7 @@
 
 - `githubConnector.repository` 配置已授权的 `owner/repo`。GitHub App 安装仅选该仓库，并具备 Contents、Issues 和 Pull requests 读取权限。
 - `githubConnector.appSecret` 引用含 `app-id`、`app.pem` 的 Secret。私钥只挂载给连接器。`githubConnector.tokenSecret` 引用独立的 Secret，其中 `token` 为 32 个随机字节的十六进制表示，用于工作台访问连接器。
-- `githubConnector.ownerProject` 指定 `STARMATE_P1_PROJECT_OWNERS` 已登记的项目 ID。首次启动会为 GitHub 仓库创建项目、登记该 OIDC 项目负责人并开启收件。之后工作台每分钟检查一次新 Issue 和 PR，项目负责人可以关闭收件。
+- `githubConnector.ownerProject` 指定 `STARMATE_P1_PROJECT_OWNERS` 已登记的项目 ID。工作台启动后在后台检出 GitHub 仓库，检出成功后创建项目、登记该 OIDC 项目负责人并开启收件。检出失败会自动重试，日志事件为 `github_connector_enrollment_failed`。之后工作台每分钟检查一次新 Issue 和 PR，项目负责人可以关闭收件。
 - 连接器使用单仓只读安装令牌检出基线和接收事件。该连接支持查看来源与人工确认派活。推送分支和创建 PR 需要独立的 GitHub 发布接线。
 
 ## 准备只读工作台
