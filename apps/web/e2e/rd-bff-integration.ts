@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, expect, type Browser, type Page } from '@playwright/test';
 import react from '@vitejs/plugin-react';
 import { createServer, type ViteDevServer } from 'vite';
+import { dshClientBundle } from '../dsh-client-bundle';
 import { openServer } from '../../rd-server/src/boot';
 import { FakePublisher } from '../../rd-server/src/publisher';
 import { FakeRuntime } from '../../rd-server/src/runtime';
@@ -30,7 +31,8 @@ try {
   await opened.ready;
   const backend = await opened.app.listen({ host: '127.0.0.1', port: 0 });
   web = await createServer({
-    configFile: false, root: webRoot, envDir: dir, plugins: [react()], logLevel: 'error',
+    configFile: false, root: webRoot, envDir: dir, plugins: [dshClientBundle(), react()], logLevel: 'error',
+    resolve: { dedupe: ['react', 'react-dom', '@deepseek-ai/cordis'] },
     define: { 'import.meta.env.VITE_RD_API': JSON.stringify('/rd-api'), 'import.meta.env.VITE_STARMATE_DEV_SESSION': JSON.stringify('dev-session') },
     server: { host: '127.0.0.1', port: 0, strictPort: false, proxy: { '/rd-api': { target: backend, rewrite: (path) => path.replace(/^\/rd-api/, '') } } },
   });

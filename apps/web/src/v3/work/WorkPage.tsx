@@ -47,7 +47,7 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, handoff, onCh
       setError(readError instanceof Error ? readError.message : '请求失败');
     });
     return () => { cancelled = true; };
-  }, [id, revision]);
+  }, [id, handoff, revision]);
 
   const readOnly = session?.p1Features?.readOnlyPreview === true;
   const hasSession = session !== null;

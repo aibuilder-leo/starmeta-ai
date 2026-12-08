@@ -7,6 +7,7 @@ import { chromium, expect, type Browser, type Page } from '@playwright/test';
 import { CreateTriggerBody } from '@starmeta-ai/contracts/rd';
 import react from '@vitejs/plugin-react';
 import { build } from 'vite';
+import { dshClientBundle } from '../dsh-client-bundle';
 import { createAuthService } from '../../rd-server/src/auth';
 import { openServer, type OpenedServer } from '../../rd-server/src/boot';
 import { createWritableP1 } from '../../rd-server/src/p1/writable';
@@ -43,7 +44,8 @@ async function login(page: Page) {
 
 try {
   await build({
-    root: webRoot, configFile: false, envDir: false, plugins: [react()], logLevel: 'error',
+    root: webRoot, configFile: false, envDir: false, plugins: [dshClientBundle(), react()], logLevel: 'error',
+    resolve: { dedupe: ['react', 'react-dom', '@deepseek-ai/cordis'] },
     define: { 'import.meta.env.VITE_RD_AUTH_MODE': JSON.stringify('oidc') },
     build: { outDir: staticDir },
   });
@@ -153,6 +155,54 @@ try {
   expect(failedRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
 
+  nextSubject = 'colleague';
+  const colleague = await browser.newPage();
+  colleague.on('pageerror', error => pageErrors.push(error.message));
+  await login(colleague);
+  const colleagueId = await colleague.evaluate(async () => {
+    const me = await fetch('/rd-api/api/auth/me');
+    return (await me.json() as { userId: string }).userId;
+  });
+  const memberStatus = await owner.evaluate(async ({ project, colleagueId }) => {
+    const members = '/rd-api/api/projects/' + encodeURIComponent(project) + '/members';
+    const [me, roster] = await Promise.all([fetch('/rd-api/api/auth/me'), fetch(members)]);
+    if (!me.ok || !roster.ok) throw new Error('Fixture request failed');
+    const { csrfToken } = await me.json() as { csrfToken: string };
+    const { version } = await roster.json() as { version: number };
+    return (await fetch(members + '/' + encodeURIComponent(colleagueId), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken, 'idempotency-key': 'handoff-fixture-member' },
+      body: JSON.stringify({ role: 'member', expectedVersion: version }),
+    })).status;
+  }, { project, colleagueId });
+  expect(memberStatus).toBe(200);
+
+  const workHash = new URL(owner.url()).hash;
+  await owner.getByRole('link', { name: '交接给同事', exact: true }).click();
+  const handoff = owner.getByRole('textbox', { name: '告诉星伴要交接的内容…' });
+  await expect(owner.getByLabel('接手人').getByRole('option', { name: 'colleague', exact: true })).toBeAttached();
+  await handoff.fill('把这个任务交给 colleague');
+  await handoff.press('Enter');
+  const senderPreview = owner.locator('[data-sidebar-right-panel][data-sidebar-right-open]');
+  await expect(senderPreview.getByRole('tab', { name: /交接草稿\.md/ })).toBeVisible({ timeout: 15_000 });
+  await expect(senderPreview.getByText('把这个任务交给 colleague', { exact: true })).toBeVisible();
+  await expect(owner.getByLabel('接手人')).toHaveValue(colleagueId);
+  await owner.getByRole('button', { name: '确认发起交接', exact: true }).click();
+  await expect(owner.getByText('待接手', { exact: true })).toBeVisible();
+  await expect(owner.locator('.v3-handoff-owner')).toHaveText('负责人 owner');
+
+  await colleague.reload();
+  await colleague.getByTestId('desk-inbox-mine').getByRole('link', { name: /待接手/ }).click();
+  expect(new URL(colleague.url()).hash.split('?')[0]).toBe(workHash);
+  const recipientPreview = colleague.locator('[data-sidebar-right-panel][data-sidebar-right-open]');
+  await expect(recipientPreview.getByRole('tab', { name: /交接说明\.md/ })).toBeVisible();
+  await expect(recipientPreview.getByText('把这个任务交给 colleague', { exact: true })).toBeVisible();
+  await colleague.getByRole('button', { name: '确认接手', exact: true }).click();
+  await expect(colleague.locator('.v3-handoff-owner')).toHaveText('负责人 colleague');
+  await expect(owner.locator('.v3-handoff-owner')).toHaveText('负责人 colleague');
+  expect(failedRequests).toEqual([]);
+  expect(pageErrors).toEqual([]);
+
   nextSubject = 'unassigned';
   const visitor = await browser.newPage();
   await login(visitor);
@@ -166,7 +216,7 @@ try {
   await visitor.getByTestId('nav-duties').click();
   await expect(visitor.getByTestId('duties-empty')).toBeVisible();
   await expect(visitor.getByText(dutyName, { exact: true })).toHaveCount(0);
-  process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch and foreign project access passed.\n');
+  process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff and foreign project access passed.\n');
 } finally {
   await browser?.close();
   await opened?.release();
