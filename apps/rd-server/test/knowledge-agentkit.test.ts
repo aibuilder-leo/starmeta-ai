@@ -118,7 +118,8 @@ describe('AgentKit knowledge adapter transport', () => {
         ['/invalid', 'invalid_response'], ['/timeout', 'timeout'],
       ] as const;
       for (const [path, reason] of cases) {
-        const result = await client(server.url, path, 100).search({ knowledgeBaseId: 'kb', query: 'q', topK: 6 });
+        const timeoutMs = path === '/timeout' ? 100 : undefined;
+        const result = await client(server.url, path, timeoutMs).search({ knowledgeBaseId: 'kb', query: 'q', topK: 6 });
         expect(result).toEqual({ ok: false, reason });
         expect(JSON.stringify(result)).not.toContain('providerMessage');
       }

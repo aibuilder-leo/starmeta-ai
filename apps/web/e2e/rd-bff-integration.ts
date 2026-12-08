@@ -99,8 +99,14 @@ try {
   await remove.click();
   await page.getByRole('dialog', { name: '删除对话' }).getByRole('button', { name: '永久删除' }).click();
   await expect(page).toHaveURL(/#\/v3\/chat$/);
-  await page.reload();
-  await expect(page.getByText('暂无历史对话')).toBeVisible();
+  const [reloadedChats] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/rd-api/api/chats'),
+    page.reload(),
+  ]);
+  expect(reloadedChats.ok()).toBe(true);
+  expect(await reloadedChats.json()).toMatchObject({ chats: [] });
+  await expect(page.getByRole('navigation', { name: '对话历史' }).getByText('暂无历史对话')).toBeVisible();
   await page.goto(conversationUrl);
   await expect(page.getByRole('alert')).toContainText('无法读取对话');
   expect(scriptErrors).toEqual([]);
