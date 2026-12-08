@@ -45,9 +45,9 @@ function VerificationSettings({ project, onClose, onSaved }: {
   return (
     <Dialog open title="编辑验证配置" onClose={onClose} testId="verification-settings">
       <form className="v3-form" onSubmit={(event) => void save(event)}>
-        <fieldset disabled={busy}>
+        <fieldset disabled={busy} className="v3-form">
           {commands.map((command, index) => (
-            <fieldset key={command.id} className="v3-form">
+            <fieldset key={command.id} className="v3-form v3-fieldset">
               <legend>命令 {index + 1}</legend>
               <label>类型<select value={command.kind} onChange={(e) => change(command.id, { kind: e.target.value as ProjectCommand['kind'] })}>
                 <option value="prepare">准备</option><option value="test">测试</option>
@@ -60,19 +60,24 @@ function VerificationSettings({ project, onClose, onSaved }: {
                 <option value="exit_code">退出码</option><option value="starmate">StarMate 结果行</option>
                 <option value="junit" disabled>JUnit</option><option value="vitest_json" disabled>Vitest JSON</option>
               </select></label>
-              <label><input type="checkbox" checked={command.required} onChange={(e) => change(command.id, { required: e.target.checked })} />必须通过</label>
-              <button type="button" onClick={() => setCommands((current) => current.filter((item) => item.id !== command.id))}>移除命令</button>
+              <div className="v3-hstack">
+                <label className="v3-check v3-grow"><input type="checkbox" checked={command.required} onChange={(e) => change(command.id, { required: e.target.checked })} />必须通过</label>
+                <button type="button" className="v3-btn v3-btn-ghost v3-btn-danger" onClick={() => setCommands((current) => current.filter((item) => item.id !== command.id))}>移除命令</button>
+              </div>
             </fieldset>
           ))}
-          <button type="button" disabled={commands.length >= 20} onClick={() => setCommands((current) => [...current, {
+          <div><button type="button" className="v3-btn v3-btn-default" disabled={commands.length >= 20} onClick={() => setCommands((current) => [...current, {
             id: 'verify-' + browserRequestId(), command: '', kind: 'test', cwd: '.', required: true,
             timeoutMs: DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, resultFormat: 'exit_code',
-          }])}>添加验证命令</button>
+          }])}>添加验证命令</button></div>
           <label>沙箱出网白名单<textarea rows={4} value={egress} onChange={(e) => setEgress(e.target.value)}
             placeholder="每行一个 IPv4 地址或网段，可以指定端口" /></label>
         </fieldset>
-        {error && <p role="alert">{error}</p>}
-        <button type="submit" disabled={busy}>{busy ? '保存中…' : '保存验证配置'}</button>
+        {error && <p className="v3-error" role="alert">{error}</p>}
+        <div className="v3-dialog-actions">
+          <Button disabled={busy} onClick={onClose}>取消</Button>
+          <button type="submit" className="v3-btn v3-btn-primary" disabled={busy}>{busy ? '保存中…' : '保存验证配置'}</button>
+        </div>
       </form>
     </Dialog>
   );
@@ -201,10 +206,10 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
               <div className="v3-card-grid">
                 {(systems ?? []).map((system) => (
                   <div key={system.id} className="v3-card" data-testid={`system-card-${system.id}`}>
-                    <div className="v3-row"><Chip tone="muted">{systemKindLabel[system.kind]}</Chip><span className="v3-grow v3-ellipsis">{system.name}</span><Chip tone="muted">{system.environment}</Chip></div>
+                    <div className="v3-hstack"><Chip tone="muted">{systemKindLabel[system.kind]}</Chip><span className="v3-grow v3-ellipsis">{system.name}</span><Chip tone="muted">{system.environment}</Chip></div>
                     <div className="v3-mono v3-ellipsis v3-tiny">{system.url}</div>
-                    <div className="v3-row"><span className="v3-tiny">账号：{system.accountLabel || '—'}</span><span className="v3-grow" /><span className="v3-tiny">{system.readOnlyConfirmed ? '只读账号已确认' : '未确认只读'}</span></div>
-                    <div className="v3-row v3-gap">
+                    <div className="v3-hstack"><span className="v3-tiny">账号：{system.accountLabel || '—'}</span><span className="v3-grow" /><span className="v3-tiny">{system.readOnlyConfirmed ? '只读账号已确认' : '未确认只读'}</span></div>
+                    <div className="v3-hstack">
                       <span className="v3-tiny v3-grow v3-ellipsis">怎么看：{system.howTo || '—'}</span>
                       {!oidcMode && <>
                         <Button kind="ghost" disabled={systemsRefreshing} onClick={() => setEditingSystem(system)}>编辑</Button>
@@ -338,13 +343,13 @@ function DeployTargetsDialog({ open, projectId, projectVersion, initial, systems
         <p className="v3-tiny">仅允许登记非生产环境（如 dev / test / staging）；生产环境由契约层硬性禁止发布。</p>
         {items.map((item, idx) => (
           <div key={idx} className="v3-card v3-stack">
-            <div className="v3-row v3-gap">
-              <input value={item.id} placeholder="标识（如 staging）" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, id: e.target.value } : x))} />
-              <input value={item.name} placeholder="显示名称" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, name: e.target.value } : x))} />
+            <div className="v3-hstack">
+              <input className="v3-grow" value={item.id} placeholder="标识（如 staging）" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, id: e.target.value } : x))} />
+              <input className="v3-grow" value={item.name} placeholder="显示名称" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, name: e.target.value } : x))} />
               <Button kind="ghost" onClick={() => setItems(items.filter((_, i) => i !== idx))}>移除</Button>
             </div>
-            <div className="v3-row v3-gap">
-              <input value={item.ref} placeholder="分支（如 main）" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, ref: e.target.value } : x))} />
+            <div className="v3-hstack">
+              <input className="v3-grow" value={item.ref} placeholder="分支（如 main）" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, ref: e.target.value } : x))} />
               <input type="number" min={1} max={120} value={item.watchMinutes} onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, watchMinutes: Number(e.target.value) } : x))} />
               <label className="v3-check"><input type="checkbox" checked={item.autoApprove} onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, autoApprove: e.target.checked } : x))} />免确认</label>
             </div>

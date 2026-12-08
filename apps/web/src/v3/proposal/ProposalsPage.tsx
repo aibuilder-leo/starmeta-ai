@@ -46,7 +46,7 @@ export function ProposalDock({ taskId, version, refresh, notify }: {
     <div className="v3-dock" role="region" aria-label="提议待处理" data-testid="dock">
       <Section title={proposal.report?.title ?? proposal.title}>
         <div className="v3-stack" data-testid={`proposal-${proposal.id}`}>
-          <div className="v3-row v3-gap">
+          <div className="v3-hstack">
             <Chip tone="muted">{proposal.publicNumber}</Chip>
             <Chip tone="warn">提案</Chip>
             {proposal.source.targetRef && <span className="v3-tiny v3-mono">来源：{proposal.source.targetRef}</span>}
@@ -60,7 +60,7 @@ export function ProposalDock({ taskId, version, refresh, notify }: {
             { label: '风险', value: proposal.report?.risk || '—' },
             { label: '已做的事', value: proposal.report?.done ?? '没有改代码，也没有发布。' },
           ]} />
-          <div className="v3-row v3-gap">
+          <div className="v3-hstack">
             <ActionButton kind="primary" disabled={busy} action={() => decide('accept')}
               testId={`proposal-accept-${proposal.id}`}>同意，开工</ActionButton>
             <ActionButton disabled={busy} action={() => decide('reject')}

@@ -62,18 +62,18 @@ export function DutyTable({ employeeId, revision = 0, onEdit, onToggle }: {
             {visible.map((duty) => (
               <li key={duty.id} className="v3-row" data-testid={`duty-${duty.id}`}>
                 <div className="v3-stack v3-grow">
-                  <div className="v3-row v3-gap">
+                  <div className="v3-hstack">
                     <strong className="v3-ellipsis">{duty.name}</strong>
                     <Chip tone={stateTone(duty.state)}>{stateLabel[duty.state]}</Chip>
                     <Chip tone="muted">{kindLabel[duty.kind]}</Chip>
                     {duty.mode === 'propose' ? <Chip tone="muted">只提议</Chip> : <Chip tone="muted">直接做</Chip>}
                   </div>
-                  <div className="v3-row v3-gap v3-tiny">
+                  <div className="v3-hstack v3-tiny">
                     <span>员工：{duty.employeeName ?? duty.employeeId}</span>
                     <span>范围：{duty.projectName ?? duty.projectId}</span>
                     <span>触发：{triggerText(duty)}</span>
                   </div>
-                  <div className="v3-row v3-gap v3-tiny">
+                  <div className="v3-hstack v3-tiny">
                     <span>今日 {duty.todayCount}/{duty.dailyLimit}</span>
                     <span>同时进行上限 {duty.maxConcurrency}</span>
                     <span>连续失败 {duty.consecutiveFailures}/{duty.consecutiveFailureLimit}</span>
@@ -81,7 +81,7 @@ export function DutyTable({ employeeId, revision = 0, onEdit, onToggle }: {
                   </div>
                   {duty.stateReason === 'consecutive_failures' && <p className="v3-tiny">连续失败已自动暂停，恢复前不会触发。</p>}
                 </div>
-                <div className="v3-row v3-gap">
+                <div className="v3-hstack">
                   {duty.lastRun?.public_number && duty.lastRun.session_id && (
                     <a className="v3-btn v3-btn-ghost" href={v3Link(`/w/${encodeURIComponent(duty.lastRun.session_id)}`)}>最近工作项</a>
                   )}

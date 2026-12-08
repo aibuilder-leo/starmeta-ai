@@ -172,7 +172,7 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
         { label: '交付方式', value: deliveryLabel[plan.delivery ?? ''] ?? plan.delivery ?? '—' },
         ...(plan.forbidden.length ? [{ label: '禁止', value: plan.forbidden.join('、') }] : []),
       ]} /></div>
-      <div className="v3-row v3-gap">
+      <div className="v3-hstack">
         <ActionButton kind="primary" fallback="确认失败" testId="confirm-plan" action={async () => {
           await api.start(task.id, { expectedVersion: task.version, planVersionId: plan.id });
           notify('已确认计划，开始执行');
@@ -235,7 +235,7 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
         <DockTitle handling={session.handling}>成果 v{reviewDelivery.version} 待审</DockTitle>
         {reviewReport ? <ReviewSummary report={reviewReport} /> : <DeliverySummary session={session} delivery={reviewDelivery} onViewChanges={onViewChanges} />}
         {proposed.map((mem) => (
-          <div key={mem.id} className="v3-row v3-gap" data-testid={`proposed-convention-${mem.id}`}>
+          <div key={mem.id} className="v3-hstack" data-testid={`proposed-convention-${mem.id}`}>
             <span className="v3-tiny v3-grow">记为项目约定？「{mem.text}」</span>
             <ActionButton kind="ghost" fallback="保存失败" action={async () => {
               await api.confirmMemory(mem.id, mem.version);

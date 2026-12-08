@@ -118,7 +118,16 @@ export const api = {
   setTeam: (id: string, body: { expectedVersion: number; members: Array<{ employeeId: string; duty: string }> }) =>
     post<TeamView>(`/api/sessions/${encodeURIComponent(id)}/team`, body),
   /** 团队任务板的领取/完成：带 revision 的乐观并发。 */
-  teamTaskUpdate: (id: string, taskId: string, body: { expectedRevision: number; action: 'claim' | 'complete' }) =>
+  teamTaskUpdate: (id: string, taskId: string, body: {
+    expectedRevision: number;
+    state?: 'todo' | 'doing' | 'done';
+    ownerEmployeeId?: string | null;
+    subject?: string;
+    description?: string;
+    kind?: 'build' | 'review' | 'test' | 'other';
+    writeScopes?: string[];
+    blockedBy?: string[];
+  }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/team/tasks/${encodeURIComponent(taskId)}/update`, body),
   /** 值守职责总表（S2）：职责、员工、触发、范围、最近一次、累计与失败次数。 */
   duties: () => rd<{ duties: DutyView[] }>('/api/duties'),
