@@ -5,7 +5,8 @@ import type { FastifyInstance } from 'fastify';
 import type { ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { FakePublisher, GithubPublisher, GitlabPublisher, type Publisher } from './publisher';
 import { githubAppFromEnv } from './github-app';
-import { RepositoryConnections, type RepositoryOptions } from './repositories/connections';
+import { ezoneEnrollmentActor, RepositoryConnections, type RepositoryOptions } from './repositories/connections';
+import { githubConnectorActor } from './repositories/github-connector';
 import { ControlPlane, type ServerConfigView } from './control-plane';
 import { openDatabase } from './db';
 import { buildHttp, type Readiness } from './http';
@@ -35,7 +36,7 @@ import { codeHostFromEnv, FakeCodeHost, type CodeHost } from './codehost';
 import { FakePipeline, pipelineProviderFromEnv, type PipelineProvider } from './pipeline';
 import type { P1HttpOptions } from './p1/http';
 import type { P1MigrationPlan } from './p1/migration-plan';
-import { registerProvisionedGithubProject } from './p1/project-admin';
+import { registerProvisionedRepository } from './p1/project-admin';
 import type { ProjectOwnerClaim } from './p1/project-access';
 
 export interface OpenOptions {
@@ -47,6 +48,7 @@ export interface OpenOptions {
   chatRuntime?: ChatRuntime;
   repositories?: RepositoryOptions;
   githubConnectorOwner?: ProjectOwnerClaim;
+  ezoneEnrollmentOwner?: ProjectOwnerClaim;
   publisher?: Publisher;
   projectRepo?: string | null;
   testCommands?: string[];
@@ -109,6 +111,9 @@ export interface OpenedServer {
 export function openServer(dataDirInput: string, opts: OpenOptions = {}): OpenedServer {
   if (Boolean(opts.repositories?.connector) !== Boolean(opts.githubConnectorOwner) || (opts.githubConnectorOwner && !opts.p1)) {
     throw new Error('A managed GitHub repository requires a writable P1 owner');
+  }
+  if (Boolean(opts.repositories?.ezoneEnrollment) !== Boolean(opts.ezoneEnrollmentOwner) || (opts.ezoneEnrollmentOwner && !opts.p1)) {
+    throw new Error('A managed Ezone repository requires a writable P1 owner');
   }
   const dataDir = resolve(dataDirInput);
   mkdirSync(dataDir, { recursive: true });
@@ -216,20 +221,36 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(p1 ? { p1 } : {}),
   });
   const repositoryPolling = new AbortController();
-  let registerGithub = opts.githubConnectorOwner && registerProvisionedGithubProject(cp, opts.githubConnectorOwner);
-  let pendingGithubEnrollment: Promise<void> | undefined;
+  const repositoryEnrollments: { enroll: () => Promise<void>; failure: string; pending?: Promise<void>; done?: boolean }[] = [];
+  if (repositories && opts.githubConnectorOwner) {
+    const register = registerProvisionedRepository(cp, opts.githubConnectorOwner, githubConnectorActor);
+    repositoryEnrollments.push({
+      enroll: () => repositories.provisionGithubConnector(register, repositoryPolling.signal),
+      failure: 'github_connector_enrollment_failed',
+    });
+  }
+  if (repositories && opts.ezoneEnrollmentOwner) {
+    const register = registerProvisionedRepository(cp, opts.ezoneEnrollmentOwner, ezoneEnrollmentActor);
+    repositoryEnrollments.push({
+      enroll: () => repositories.provisionEzone(register, repositoryPolling.signal),
+      failure: 'ezone_enrollment_failed',
+    });
+  }
   let pendingRepositoryPoll: Promise<void> | undefined;
-  const enrollGithub = () => {
-    if (!registerGithub || pendingGithubEnrollment || repositoryPolling.signal.aborted) return;
-    pendingGithubEnrollment = repositories!.provisionGithubConnector(registerGithub, repositoryPolling.signal)
-      .then(() => { registerGithub = undefined; })
-      .catch((error: unknown) => {
-        if (!repositoryPolling.signal.aborted) log.warn('github_connector_enrollment_failed', { error: errorSummary(error) });
-      })
-      .finally(() => { pendingGithubEnrollment = undefined; });
+  const enrollRepositories = () => {
+    if (repositoryPolling.signal.aborted) return;
+    for (const entry of repositoryEnrollments) {
+      if (entry.done || entry.pending) continue;
+      entry.pending = entry.enroll()
+        .then(() => { entry.done = true; })
+        .catch((error: unknown) => {
+          if (!repositoryPolling.signal.aborted) log.warn(entry.failure, { error: errorSummary(error) });
+        })
+        .finally(() => { entry.pending = undefined; });
+    }
   };
   const repositoryPollTimer = repositories && cp.background ? setInterval(() => {
-    if (started) enrollGithub();
+    if (started) enrollRepositories();
     if (!pendingRepositoryPoll) {
       pendingRepositoryPoll = repositories.pollGithubSources(repositoryPolling.signal)
         .catch(() => { log.warn('github_source_poll_failed', {}); })
@@ -267,7 +288,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   }
   const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(() => {
     started = true;
-    enrollGithub();
+    enrollRepositories();
   }).catch((error: unknown) => { log.error('startup_failed', { error: errorSummary(error) }); throw error; });
   return {
     cp,
@@ -288,7 +309,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (growthTimer) clearInterval(growthTimer);
       if (repositoryPollTimer) clearInterval(repositoryPollTimer);
       repositoryPolling.abort();
-      await Promise.all([pendingRepositoryPoll, pendingGithubEnrollment]);
+      await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       await scheduler.stop();
       await operationRecovery;
       await chat?.close();

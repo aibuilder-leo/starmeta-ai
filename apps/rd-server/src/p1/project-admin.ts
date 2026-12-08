@@ -4,7 +4,6 @@ import { CreateProjectBody, DirectoryAccounts, DirectoryQuery, FirstProjectOwner
 import type { ControlPlane } from '../control-plane';
 import type { Db } from '../db';
 import type { RegisterRepository } from '../repositories/connections';
-import { githubConnectorActor } from '../repositories/github-connector';
 import { ProjectAccessError, recordP1Audit, type ProjectOwnerClaim } from './project-access';
 
 export type PlatformAdmin = z.infer<typeof OidcPrincipal>;
@@ -78,13 +77,13 @@ function createOwnedProject(cp: ControlPlane, caller: CallerContext, project: Cr
   return { project: { id, name: created.name }, ownerUserId: owner.id, membershipVersion: 1 };
 }
 
-export function registerProvisionedGithubProject(cp: ControlPlane, firstOwner: ProjectOwnerClaim): RegisterRepository {
+export function registerProvisionedRepository(cp: ControlPlane, firstOwner: ProjectOwnerClaim, actor: string): RegisterRepository {
   const db = cp.store.database;
   return (body, save) => db.tx(() => {
     const owner = db.get(`SELECT 1 FROM p1_project_members m JOIN auth_users u ON u.id=m.user_id
       WHERE m.project_id=? AND m.role='owner' AND u.issuer=? AND u.sub=?`, firstOwner.projectId, firstOwner.issuer, firstOwner.sub);
-    if (!owner) throw new Error('github_connector_owner_claim_inactive');
-    const caller: CallerContext = { kind: 'service', issuer: 'starmate', subjectId: githubConnectorActor, traceId: randomUUID() };
+    if (!owner) throw new Error('repository_enrollment_owner_claim_inactive');
+    const caller: CallerContext = { kind: 'service', issuer: 'starmate', subjectId: actor, traceId: randomUUID() };
     return createOwnedProject(cp, caller, body, firstOwner, save).project;
   });
 }

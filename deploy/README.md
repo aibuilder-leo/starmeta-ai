@@ -24,6 +24,20 @@
 - `githubConnector.ownerProject` 指定 `STARMATE_P1_PROJECT_OWNERS` 已登记的项目 ID。工作台启动后在后台检出 GitHub 仓库，检出成功后创建项目、登记该 OIDC 项目负责人并开启收件。检出失败会自动重试，日志事件为 `github_connector_enrollment_failed`。之后工作台每分钟检查一次新 Issue 和 PR，项目负责人可以关闭收件。
 - 连接器使用单仓只读安装令牌检出基线和接收事件。该连接支持查看来源与人工确认派活。推送分支和创建 PR 需要独立的 GitHub 发布接线。
 
+## 由服务端接入 Ezone
+
+可写工作台可以从受控的部署配置接入一个 Ezone 仓库。控制面通过 HTTPS 读取仓库，工作台可使用已登记的内网 HTTP 入口。
+
+| 环境变量 | 配置 |
+| --- | --- |
+| `STARMATE_EZONE_ORIGIN` | Ezone 实例的 HTTPS origin |
+| `STARMATE_EZONE_ENROLLMENT_REPOSITORY` | 获准接入的 HTTPS Git 仓库地址 |
+| `STARMATE_EZONE_ENROLLMENT_USERNAME` | Git 认证用户名 |
+| `STARMATE_EZONE_ENROLLMENT_TOKEN_FILE` | 控制面只读挂载的 Git 读取凭证文件的绝对路径 |
+| `STARMATE_EZONE_ENROLLMENT_OWNER_PROJECT` | 已在 `STARMATE_P1_PROJECT_OWNERS` 登记的项目 ID |
+
+工作台在后台检出仓库，成功后登记目标项目和指定的 OIDC 负责人。失败时后台重试，可查看 `ezone_enrollment_failed` 日志。相同仓库重复启动时复用已登记的项目。凭证仅用于初次检出，项目数据库和 Git 配置不保存凭证。
+
 ## 准备只读工作台
 
 1. 使用 `--build-arg STARMATE_P1_PREVIEW_BUILD=1` 构建镜像，将其发布到集群能拉取的镜像仓库。部署时使用 `registry.example.invalid/starmeta@sha256:<digest>` 形式的镜像引用。

@@ -63,6 +63,11 @@ const githubConnectorOwner = existingProjectOwners.find(claim => claim.projectId
 if ((repositories.connector || ownerProject) && (!repositories.connector || !githubConnectorOwner)) {
   throw new Error('GitHub 连接器需要配置预先登记的 OIDC 项目负责人');
 }
+const ezoneOwnerProject = env.STARMATE_EZONE_ENROLLMENT_OWNER_PROJECT?.trim();
+const ezoneEnrollmentOwner = existingProjectOwners.find(claim => claim.projectId === ezoneOwnerProject);
+if ((repositories.ezoneEnrollment || ezoneOwnerProject) && (!repositories.ezoneEnrollment || !ezoneEnrollmentOwner)) {
+  throw new Error('Ezone 后台接入需要配置预先登记的 OIDC 项目负责人');
+}
 const opened = openServer(dataDir, {
   ...(p1 ? { p1 } : {}),
   authToken,
@@ -75,6 +80,7 @@ const opened = openServer(dataDir, {
   ...(modelConfig ? { chatRuntime: new DshChatRuntime(dataDir, modelConfig) } : {}),
   repositories,
   ...(githubConnectorOwner ? { githubConnectorOwner } : {}),
+  ...(ezoneEnrollmentOwner ? { ezoneEnrollmentOwner } : {}),
   publisher: wired.publisher,
   knowledgeClient,
   projectRepo: env.STARMATE_PROJECT_REPO || null,

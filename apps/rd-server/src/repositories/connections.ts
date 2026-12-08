@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import { CreateProjectBody, ErrorCodes, RdError, requestHash, type FirstProjectOwner, type GithubAppConnection,
-  type RepositoryConnectionOptions, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd';
+import { CreateProjectBody, ErrorCodes, RdError, RepositoryTokenConnection, requestHash, type FirstProjectOwner, type GithubAppConnection,
+  type RepositoryConnectionOptions } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { git, gitEnv } from '../git';
 import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
@@ -16,6 +16,7 @@ import { setGithubSource } from './github-source';
 const githubApi = 'https://api.github.com';
 const githubWeb = 'https://github.com';
 const exec = promisify(execFile);
+export const ezoneEnrollmentActor = 'ezone-enrollment';
 
 type ConnectionInput = GithubAppConnection | RepositoryTokenConnection;
 type Source = ConnectionInput['source'];
@@ -29,11 +30,29 @@ interface GithubAuthorization {
   clientSecret: string;
 }
 
+interface EzoneEnrollment {
+  repository: string;
+  username: string;
+  tokenFile: string;
+}
+
+interface ConnectionContext {
+  actor: string;
+  key: string;
+  remoteOrigin: string;
+  register: RegisterRepository;
+  guard?: () => void;
+  origin?: string;
+  installation?: number;
+  signal?: AbortSignal;
+}
+
 export interface RepositoryOptions {
   origin: string;
   local: boolean;
   key?: Buffer;
   ezoneOrigin?: string;
+  ezoneEnrollment?: EzoneEnrollment;
   authorization?: GithubAuthorization;
   connector?: GithubConnector;
   fetchImpl?: typeof fetch;
@@ -74,7 +93,9 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
     key = readFileSync(keyPath);
     if (key.length !== 32) throw new Error('Local repository credential key is invalid');
   }
-  const ezoneOrigin = env.STARMATE_EZONE_ORIGIN?.trim();
+  const configuredEzoneOrigin = env.STARMATE_EZONE_ORIGIN?.trim();
+  const ezoneOrigin = configuredEzoneOrigin ? checkedOrigin(configuredEzoneOrigin) : undefined;
+  const ezoneEnrollment = ezoneEnrollmentFromEnv(env, ezoneOrigin);
   const slug = env.GITHUB_APP_SLUG?.trim();
   const clientId = env.GITHUB_APP_CLIENT_ID?.trim();
   const clientSecret = env.GITHUB_APP_CLIENT_SECRET?.trim();
@@ -88,8 +109,19 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
     authorization = { app, slug, clientId, clientSecret };
   }
   const connector = githubConnectorFromEnv(env);
-  return { origin, local, ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin: checkedOrigin(ezoneOrigin) } : {}),
+  return { origin, local, ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin } : {}), ...(ezoneEnrollment ? { ezoneEnrollment } : {}),
     ...(authorization ? { authorization } : {}), ...(connector ? { connector } : {}) };
+}
+
+function ezoneEnrollmentFromEnv(env: NodeJS.ProcessEnv, origin: string | undefined): EzoneEnrollment | undefined {
+  const repository = env.STARMATE_EZONE_ENROLLMENT_REPOSITORY?.trim();
+  const username = env.STARMATE_EZONE_ENROLLMENT_USERNAME?.trim();
+  const tokenFile = env.STARMATE_EZONE_ENROLLMENT_TOKEN_FILE?.trim();
+  if (!repository && !username && !tokenFile) return;
+  if (!origin || !repository || !username || !tokenFile || !isAbsolute(tokenFile)) {
+    throw new Error('Ezone 后台接入需要配置托管平台、仓库、用户名和凭证文件绝对路径');
+  }
+  return { repository: repositoryName(repository, origin, 3), username, tokenFile };
 }
 
 export function repositoryName(input: string, origin: string, minimumParts: number, maximumParts = 16): string {
@@ -117,9 +149,9 @@ export function repositoryWebUrl(source: Source, remote: string): string {
   return origin + '/code/' + codePath + '/-/tree';
 }
 
-async function checkoutRepository(input: { home: string; destination: string; remote: string; branch?: string; username: string; token: string }) {
+async function checkoutRepository(input: { home: string; destination: string; remote: string; branch?: string; username: string; token: string; signal?: AbortSignal }) {
   const authorization = 'Authorization: Basic ' + Buffer.from(input.username + ':' + input.token).toString('base64');
-  await cloneRepository(input, authorization);
+  await cloneRepository(input, authorization, { signal: input.signal });
 }
 
 async function cloneRepository(input: { home: string; destination: string; remote: string; branch?: string }, authorization: string,
@@ -194,6 +226,23 @@ export class RepositoryConnections {
     if (!row || row.source === 'ezone-token') return;
     if (row.actor === githubConnectorActor) throw new RdError(ErrorCodes.not_ready, '该 GitHub 连接器只接收事件');
     return new GithubCodeHost({ installation: { repo: row.repository, token: () => this.githubToken(row) }, fetchImpl: this.fetchImpl });
+  }
+
+  async provisionEzone(register: RegisterRepository, signal: AbortSignal) {
+    const { ezoneOrigin, ezoneEnrollment } = this.options;
+    if (!ezoneOrigin || !ezoneEnrollment) throw new Error('Ezone 后台接入尚未配置');
+    const { repository, username, tokenFile } = ezoneEnrollment;
+    const key = requestHash({ origin: ezoneOrigin, repository });
+    if (this.db.get('SELECT 1 FROM repository_connections WHERE actor=? AND operation_key=?', ezoneEnrollmentActor, key)) return;
+    signal.throwIfAborted();
+    let token: string;
+    try { token = readFileSync(tokenFile, 'utf8').trim(); }
+    catch { throw new RdError(ErrorCodes.not_ready, 'Ezone 接入凭证文件不可读'); }
+    const parsed = RepositoryTokenConnection.safeParse({
+      source: 'ezone-token', repository, username, token, name: repository.split('/').at(-1)!.slice(0, 72) + ' · Ezone',
+    });
+    if (!parsed.success) throw new RdError(ErrorCodes.validation, 'Ezone 接入凭证或仓库格式无效');
+    await this.connectRepository(parsed.data, { actor: ezoneEnrollmentActor, key, remoteOrigin: ezoneOrigin, register, signal });
   }
 
   async provisionGithubConnector(register: RegisterRepository, signal: AbortSignal) {
@@ -376,8 +425,13 @@ export class RepositoryConnections {
       (input.source === 'ezone-token' && !capabilities.ezoneOrigin) || (input.source === 'github-app' && installation === undefined)) {
       throw new RdError(ErrorCodes.not_ready, '此访问地址或部署暂未启用所选授权方式');
     }
+    const remoteOrigin = input.source === 'ezone-token' ? capabilities.ezoneOrigin! : githubWeb;
+    return this.connectRepository(input, { actor, key, origin, remoteOrigin, register, guard, installation });
+  }
+
+  private async connectRepository(input: ConnectionInput, context: ConnectionContext) {
+    const { actor, key, origin = this.origin, remoteOrigin, register, guard, installation, signal } = context;
     const ezone = input.source === 'ezone-token';
-    const remoteOrigin = ezone ? capabilities.ezoneOrigin! : githubWeb;
     let repository = repositoryName(input.repository, remoteOrigin, ezone ? 3 : 2, ezone ? 16 : 2);
     const digest = requestHash({ source: input.source, repository, name: input.name, branch: input.baseBranch, firstOwner: input.firstOwner });
     const previous = this.db.get<{ id: string; name: string; request_digest: string }>(`SELECT p.id,p.name,c.request_digest
@@ -392,7 +446,7 @@ export class RepositoryConnections {
     let directory: string | undefined;
     let saved = false;
     try {
-      guard();
+      guard?.();
       const token = input.source === 'github-app' ? await this.requireApp(input, origin).app.token() : input.token;
       let providerRepoId: string | null = null;
       let defaultBranch: string | undefined;
@@ -418,7 +472,9 @@ export class RepositoryConnections {
       const destination = join(directory, 'checkout.git');
       const branch = input.baseBranch ?? defaultBranch;
       await (this.options.checkout ?? checkoutRepository)({ home: directory, destination, remote,
-        ...(branch ? { branch } : {}), username: input.source === 'ezone-token' ? input.username : 'x-access-token', token });
+        ...(branch ? { branch } : {}), username: input.source === 'ezone-token' ? input.username : 'x-access-token', token,
+        ...(signal ? { signal } : {}) });
+      signal?.throwIfAborted();
       const actual = branch ?? git(destination, ['symbolic-ref', '--short', 'HEAD'], directory).stdout.trim();
       if (!actual || git(destination, ['show-ref', '--verify', 'refs/heads/' + actual], directory).status !== 0) {
         throw new RdError(ErrorCodes.not_ready, '仓库检出没有可用的基线分支');
@@ -426,7 +482,7 @@ export class RepositoryConnections {
       const project = CreateProjectBody.parse({ requestId: key, name: input.name ?? repository.split('/').at(-1)!.slice(0, 80),
         repoPath: destination, displayHttpUrl: repositoryWebUrl(input.source, remote), baseBranch: actual, remoteProjectRef: repository,
         ...(ezone ? {} : { codeHostKind: 'github' }) });
-      guard();
+      guard?.();
       const result = register({ ...project, ...(input.firstOwner ? { firstOwner: input.firstOwner } : {}) }, projectId => {
         this.db.run(`INSERT INTO repository_connections
           (project_id,actor,operation_key,request_digest,source,repository,remote,provider_repo_id,installation_id,sealed_token)

@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAuthService } from '../src/auth';
 import { openServer } from '../src/boot';
-import { RepositoryConnections, type RepositoryOptions } from '../src/repositories/connections';
+import { createWritableP1 } from '../src/p1/writable';
+import { ezoneEnrollmentActor, RepositoryConnections, repositoryOptionsFromEnv, type RepositoryOptions } from '../src/repositories/connections';
 import { setGithubSource } from '../src/repositories/github-source';
 import { ensureSeedRepo } from '../src/workspace';
 import { removeTestDir } from './helpers';
@@ -20,6 +22,63 @@ const repoPath = '/repos/acme/widget';
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const close of release.splice(0).reverse()) await close();
+});
+
+it('enrolls a configured Ezone checkout for an existing OIDC owner while keeping browser authorization closed over HTTP', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-ezone-enrollment-'));
+  const dataDir = join(dir, 'data');
+  const seed = ensureSeedRepo(join(dir, 'fixture'));
+  const tokenFile = join(dir, 'credential');
+  writeFileSync(tokenFile, token, { mode: 0o600 });
+  const repository = 'https://ezone.example.test/team/platform/widget.git';
+  const owner = { projectId: 'prj_demo', issuer: 'https://identity.example.test', sub: 'owner' };
+  const workbenchOrigin = 'http://workbench.example.test';
+  const config = repositoryOptionsFromEnv({
+    STARMATE_EZONE_ORIGIN: 'https://ezone.example.test',
+    STARMATE_EZONE_ENROLLMENT_REPOSITORY: repository,
+    STARMATE_EZONE_ENROLLMENT_USERNAME: 'fixture',
+    STARMATE_EZONE_ENROLLMENT_TOKEN_FILE: tokenFile,
+  }, dataDir, workbenchOrigin, false);
+  const checkout = vi.fn<NonNullable<RepositoryOptions['checkout']>>(async input => {
+    expect(input).toMatchObject({ remote: repository, username: 'fixture', token });
+    execFileSync('git', ['clone', '--quiet', '--bare', seed.path, input.destination]);
+    execFileSync('git', ['remote', 'set-url', 'origin', input.remote], { cwd: input.destination });
+  });
+  const preferences = { ...config, checkout };
+  const opened = openServer(dataDir, {
+    repositories: preferences,
+    ezoneEnrollmentOwner: owner,
+    p1: createWritableP1(dataDir, {
+      existingProjectOwners: [owner], redirectUri: new URL('/rd-api/api/auth/callback', workbenchOrigin),
+      auth: repository => createAuthService({
+        repository, publicOrigin: workbenchOrigin, allowHttpStaging: true,
+        challengeKeys: { activeId: 'ch', keys: { ch: Buffer.alloc(32, 4) } },
+        csrfKeys: { activeId: 'csrf', keys: { csrf: Buffer.alloc(32, 7) } },
+        oidc: { async authorize() { throw new Error('unexpected login'); }, async exchange() { throw new Error('unexpected callback'); } },
+      }),
+    }),
+  });
+  release.push(async () => { await opened.release(); removeTestDir(dir); });
+  await opened.ready;
+  const db = opened.cp.store.database;
+  const connections = new RepositoryConnections(db, dataDir, preferences);
+  expect(connections.capabilities()).toMatchObject({ secureOrigin: false, ezoneOrigin: null });
+  const register = vi.fn<Parameters<RepositoryConnections['provisionEzone']>[0]>();
+  await expect(connections.connect('browser', randomUUID(), { source: 'ezone-token', repository, username: 'fixture', token },
+    workbenchOrigin, register, () => {})).rejects.toThrow('暂未启用所选授权方式');
+  const registered = () => db.get<{ project_id: string; source: string; sealed_token: string | null }>(
+    'SELECT project_id,source,sealed_token FROM repository_connections WHERE actor=?', ezoneEnrollmentActor);
+  await vi.waitFor(() => expect(registered()).toMatchObject({ source: 'ezone-token', sealed_token: null }));
+  const { project_id: projectId } = registered()!;
+  expect(opened.cp.store.mustProject(projectId)).toMatchObject({
+    name: 'widget · Ezone', base_branch: 'main', display_http_url: 'https://ezone.example.test/code/platform/widget/-/tree',
+  });
+  expect(db.get(`SELECT m.role,u.sub FROM p1_project_members m JOIN auth_users u ON u.id=m.user_id WHERE m.project_id=?`, projectId))
+    .toEqual({ role: 'owner', sub: owner.sub });
+  unlinkSync(tokenFile);
+  await connections.provisionEzone(register, new AbortController().signal);
+  expect(register).not.toHaveBeenCalled();
+  expect(checkout).toHaveBeenCalledTimes(1);
 });
 
 function fixture(fetchImpl: typeof fetch, options?: Partial<RepositoryOptions>) {
