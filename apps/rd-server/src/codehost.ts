@@ -1,5 +1,6 @@
 import { ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
 import { extractReviewMarker } from './publish-description';
+import { githubAppFromEnv, type GithubAppInstallation } from './github-app';
 
 /**
  * 受控代码托管出口（技术方案 5.4）。评审工作项只通过它读 MR / Issue / 近期变更，
@@ -496,6 +497,7 @@ export interface GithubCodeHostOptions {
   serviceAccount?: string;
   tokens?: Record<string, string>;
   defaultToken?: string;
+  installation?: GithubAppInstallation;
   fetchImpl?: typeof fetch;
   requestTimeoutMs?: number;
 }
@@ -520,7 +522,7 @@ export class GithubCodeHost implements CodeHost {
   private token(account: string | undefined): string {
     const identifier = account ?? this.options.serviceAccount;
     const byAccount = identifier ? (this.options.tokens?.[identifier] ?? process.env[`STARMATE_CODEHOST_TOKEN__${identifier}`] ?? process.env[`STARMATE_CODEHOST_TOKEN__${identifier.toUpperCase()}`]) : undefined;
-    const token = byAccount ?? this.options.defaultToken ?? process.env.GITHUB_TOKEN?.trim();
+    const token = byAccount ?? (this.options.installation ? undefined : this.options.defaultToken ?? process.env.GITHUB_TOKEN?.trim());
     if (!token) {
       throw new RdError(ErrorCodes.not_ready, '代码托管账号未绑定', { account: identifier ? identifier.slice(0, 100) : null, reason: 'code_host_account_unbound' });
     }
@@ -530,11 +532,15 @@ export class GithubCodeHost implements CodeHost {
   private repoPath(projectRef: string): string {
     const parts = projectRef.trim().split('/').filter(Boolean);
     if (parts.length !== 2) throw new RdError(ErrorCodes.validation, 'GitHub 项目引用必须为 owner/repo');
+    if (this.options.installation && parts.join('/').toLowerCase() !== this.options.installation.repo.toLowerCase()) {
+      throw new RdError(ErrorCodes.unauthorized_action, 'GitHub App 授权仓库不匹配');
+    }
     return `/repos/${encodeURIComponent(parts[0]!)}/${encodeURIComponent(parts[1]!)}`;
   }
 
   private async request<T>(path: string, account: string | undefined, init: { method?: 'GET' | 'POST'; body?: unknown } = {}): Promise<T> {
-    const token = this.token(account);
+    const token = this.options.installation && account === undefined && init.method !== 'POST'
+      ? await this.options.installation.token() : this.token(account);
     const method = init.method ?? 'GET';
     const url = `${this.baseUrl}${path}`;
     this.callLog.push(`${method} ${url}`);
@@ -690,8 +696,9 @@ export function codeHostFromEnv(env: NodeJS.ProcessEnv = process.env, fetchImpl?
   if (mode === 'github') {
     const defaultToken = env.GITHUB_TOKEN?.trim();
     const baseUrl = env.GITHUB_BASE_URL?.trim() || 'https://api.github.com';
-    if (!defaultToken && !Object.keys(env).some((k) => k.startsWith('STARMATE_CODEHOST_TOKEN__') && env[k]?.trim())) return undefined;
-    return new GithubCodeHost({ baseUrl, ...(defaultToken ? { defaultToken } : {}), ...(fetchImpl ? { fetchImpl } : {}) });
+    const installation = githubAppFromEnv(env, fetchImpl);
+    if (!installation && !defaultToken && !Object.keys(env).some((k) => k.startsWith('STARMATE_CODEHOST_TOKEN__') && env[k]?.trim())) return undefined;
+    return new GithubCodeHost({ baseUrl, ...(installation ? { installation } : {}), ...(defaultToken ? { defaultToken } : {}), ...(fetchImpl ? { fetchImpl } : {}) });
   }
   if (mode === 'gitlab') {
     const baseUrl = env.GITLAB_BASE_URL?.trim();

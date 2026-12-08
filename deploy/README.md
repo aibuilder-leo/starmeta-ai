@@ -2,6 +2,12 @@
 
 使用 [Dockerfile](Dockerfile) 构建 RD 控制面镜像。[容器环境模板](env.example) 列出了常规控制面所用的配置项。OIDC 只读工作台可以通过 [Helm Chart](helm/starmeta/Chart.yaml) 部署。
 
+## GitHub App 单仓授权
+
+1. 在组织下注册或选用供星伴使用的 GitHub App。仓库权限只授予 `Contents: Read and write` 和 `Pull requests: Read and write`，并保留 GitHub 自动授予的元数据读取权限。安装时选择 **Only select repositories** 和获准的交付仓库。[GitHub App 安装说明](https://docs.github.com/en/apps/using-github-apps/installing-a-github-app)
+2. 在控制面设置 `STARMATE_PUBLISHER=github`、`GITHUB_REPO` 和 `GITHUB_HTTP_REMOTE`。填入 App ID（`GITHUB_APP_ID`），将私钥通过部署 Secret 只读挂载到控制面，并通过 `GITHUB_APP_PRIVATE_KEY_FILE` 指定路径。使用 App 时将 `GITHUB_TOKEN` 留空。
+3. 平台管理员在星伴登记同一个仓库的受管检出和 GitHub 仓库标识。项目负责人确认云端检出、指定实际测试命令并绑定员工。发布时，控制面按仓库查找 App 安装，并申请仅限该仓库的短期令牌。工作项仍须通过原有闸门和候选验证，发布器将已验提交推到任务分支并创建 PR。[GitHub App 安装令牌说明](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
+
 ## 准备只读工作台
 
 1. 使用 `--build-arg STARMATE_P1_PREVIEW_BUILD=1` 构建镜像，将其发布到集群能拉取的镜像仓库。部署时使用 `registry.example.invalid/starmeta@sha256:<digest>` 形式的镜像引用。
