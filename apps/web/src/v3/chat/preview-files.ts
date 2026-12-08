@@ -12,6 +12,12 @@ const codeExtensions = new Map([
   ['sh', 'sh'], ['bash', 'sh'], ['sql', 'sql'], ['yaml', 'yaml'], ['yml', 'yaml'], ['xml', 'xml'],
 ]);
 
+export interface DshPreviewDocument {
+  path: string;
+  version: string;
+  text: string;
+}
+
 interface PreviewFile {
   readonly address: string;
   readonly text: string;
@@ -45,6 +51,16 @@ export function createPreviewFiles(sessionId: SessionId) {
   const indexed = new Map<string, readonly PreviewFile[]>();
   let latest: readonly PreviewFile[] = [];
 
+  function register({ path, version, text }: DshPreviewDocument): PreviewFile {
+    const file = {
+      address: fileAddressFor(sessionId, undefined, path), text,
+      stat: { absolutePath: '/' + path, version, bytes: new TextEncoder().encode(text).length },
+    };
+    filesByPath.set(path, file);
+    filesByAddress.set(file.address, file);
+    return file;
+  }
+
   function find(id: SessionId, path: string) {
     return id === sessionId ? filesByPath.get(path) : undefined;
   }
@@ -61,21 +77,18 @@ export function createPreviewFiles(sessionId: SessionId) {
 
   return {
     provider,
+    selectDocument(document: DshPreviewDocument) {
+      const file = register(document);
+      latest = [file];
+      return file.address;
+    },
     update(turns: readonly ChatTurn[]) {
       const fileGroups = turns.flatMap((turn, index) => {
         if (turn.state === 'running' || !turn.reply.trim()) return [];
         const existing = indexed.get(turn.id);
         if (existing) return [existing];
-        const files = documents(turn.reply, index + 1).map(({ name, text }): PreviewFile => ({
-          address: fileAddressFor(sessionId, undefined, name),
-          text,
-          stat: { absolutePath: `/${name}`, version: turn.id, bytes: new TextEncoder().encode(text).length },
-        }));
-        for (const file of files) {
-          const name = file.stat.absolutePath.slice(1);
-          filesByPath.set(name, file);
-          filesByAddress.set(file.address, file);
-        }
+        const files = documents(turn.reply, index + 1).map(({ name, text }) =>
+          register({ path: name, version: turn.id, text }));
         indexed.set(turn.id, files);
         return [files];
       });
@@ -93,11 +106,11 @@ export function createPreviewFiles(sessionId: SessionId) {
         await ready;
         const file = find(id, path);
         if (!file || signal?.aborted) return notFound(path);
-        const text = file.text.split('\\n');
+        const text = file.text.split('\n');
         if (text.at(-1) === '') text.pop();
         const offset = range.offset ?? 1;
         const page = text.slice(offset - 1, offset - 1 + (range.limit ?? 500));
-        return { ok: true, value: { ...file.stat, offset, lines: page.length, eof: offset - 1 + page.length >= text.length, text: page.join('\\n') } } as const;
+        return { ok: true, value: { ...file.stat, offset, lines: page.length, eof: offset - 1 + page.length >= text.length, text: page.join('\n') } } as const;
       },
       async readBytes(id: SessionId, path: string, options: WorkspaceByteReadOptions = {}, signal?: AbortSignal) {
         await ready;

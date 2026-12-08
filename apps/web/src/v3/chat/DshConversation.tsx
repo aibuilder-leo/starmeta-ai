@@ -20,7 +20,7 @@ import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, 
 import { ChatPrompt, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
 import { browserRequestId } from '../../browser-request-id';
 import { nativeEvents } from './native-events';
-import { createPreviewFiles } from './preview-files';
+import { createPreviewFiles, type DshPreviewDocument } from './preview-files';
 
 interface PreviewControl {
   readonly expanded: boolean;
@@ -48,7 +48,12 @@ function observable<T>(initial: T) {
 type NativeView = ReturnType<typeof createNativeView>;
 const idle = () => undefined;
 const accepted = { ok: true, value: { accepted: true } } as const;
-const chatFrame = createContext<{ panel?: ReactNode; header?: ChatHeader; hasPreview: boolean }>({ hasPreview: false });
+const chatFrame = createContext<{
+  panel?: ReactNode;
+  header?: ChatHeader;
+  hasPreview: boolean;
+  document?: DshPreviewDocument;
+}>({ hasPreview: false });
 
 function ChatBody({ renderSlot }: ConversationViewsProps) {
   return useContext(chatFrame).panel ?? renderSlot('conversation.session', {});
@@ -65,7 +70,7 @@ interface ChatActions {
   stop(): Promise<void>;
 }
 
-function createNativeView(chatId: string, actions: ChatActions) {
+function createNativeView(chatId: string, actions: ChatActions, placeholder = '输入研发问题…') {
   const ctx = new Context();
   const sessionId = chatId as SessionId;
   const files = createPreviewFiles(sessionId);
@@ -177,7 +182,7 @@ function createNativeView(chatId: string, actions: ChatActions) {
   ctx.effect(() => ctx.resources.register(files.provider));
   const locale = new LocaleRuntime(ctx, undefined, { languages: ['zh-CN'], preference: 'zh-CN' });
   ctx.effect(() => locale.addLanguage({ id: 'zh-CN', label: '简体中文', fallback: 'zh' }));
-  ctx.effect(() => locale.register('conversation', 'zh-CN', { 'placeholder.default': '输入研发问题…' }));
+  ctx.effect(() => locale.register('conversation', 'zh-CN', { 'placeholder.default': placeholder }));
   provide('locale', locale);
   ctx.slots.installLocale(locale);
   ctx.slots.provideRoot({
@@ -200,10 +205,11 @@ function createNativeView(chatId: string, actions: ChatActions) {
   }, KeyboardHints));
 
   function Root({ renderFactorySlot, renderSlot }: PropsRenderFactories & PropsRenderSlots<'main' | 'rightbar' | 'shell.overlay'>) {
-    const { header, hasPreview } = useContext(chatFrame);
+    const { header, hasPreview, document } = useContext(chatFrame);
     const presentation = useSyncExternalStore(rightbar.subscribe, rightbar.getSnapshot);
     const frame = useRef<HTMLDivElement>(null);
     const [frameWidth, setFrameWidth] = useState(0);
+    const openedDocument = useRef<string | undefined>(undefined);
     useLayoutEffect(() => {
       const element = frame.current;
       if (!element) return;
@@ -213,6 +219,12 @@ function createNativeView(chatId: string, actions: ChatActions) {
       measure();
       return () => observer.disconnect();
     }, []);
+    useEffect(() => {
+      if (!document || !frameWidth || openedDocument.current === document.version) return;
+      const address = files.selectDocument(document);
+      openedDocument.current = document.version;
+      if (frameWidth >= 768) ctx.sidebarRight.openResource(address);
+    }, [document, frameWidth]);
     const width = Math.min(560, Math.max(300, Math.round(frameWidth * .44)));
     const preview: PreviewControl = {
       expanded: presentation.shown,
@@ -252,9 +264,9 @@ function createNativeView(chatId: string, actions: ChatActions) {
         if (!disposed) callback();
       });
     },
-    update(turns: readonly ChatTurn[]) {
+    update(turns: readonly ChatTurn[], useReplyPreview: boolean) {
       if (disposed) return;
-      files.update(turns);
+      if (useReplyPreview) files.update(turns);
       events.replace(nativeEvents(turns), false);
       status.set({ ...status.getSnapshot(), running: turns.at(-1)?.state === 'running' });
     },
@@ -274,11 +286,13 @@ function createNativeView(chatId: string, actions: ChatActions) {
   };
 }
 
-export function DshConversation({ chatId, turns, panel, header, disabled, send, stop }: {
+export function DshConversation({ chatId, turns, panel, header, disabled, send, stop, documentPreview, placeholder }: {
   chatId?: string;
   turns: readonly ChatTurn[];
   panel?: ReactNode;
   header: ChatHeader;
+  documentPreview?: { document?: DshPreviewDocument };
+  placeholder?: string;
   disabled: boolean;
   send: ChatActions['send'];
   stop: ChatActions['stop'];
@@ -293,18 +307,20 @@ export function DshConversation({ chatId, turns, panel, header, disabled, send, 
       view = createNativeView(chatId ?? browserRequestId(), {
         send: (text, signal) => actions.current.send(text, signal),
         stop: () => actions.current.stop(),
-      });
+      }, placeholder);
       const next = view;
       next.onReady(() => setNative(next));
     } catch {
       setProblem(true);
     }
     return () => view?.dispose();
-  }, [chatId]);
-  useEffect(() => { native?.update(turns); }, [native, turns]);
+  }, [chatId, placeholder]);
+  const useReplyPreview = documentPreview === undefined;
+  useEffect(() => { native?.update(turns, useReplyPreview); }, [native, turns, useReplyPreview]);
   useEffect(() => { native?.setDisabled(disabled); }, [native, disabled]);
-  const hasPreview = turns.some(turn => turn.state !== 'running' && turn.reply.trim());
-  return <chatFrame.Provider value={{ panel, header, hasPreview }}>
+  const document = documentPreview?.document;
+  const hasPreview = useReplyPreview ? turns.some(turn => turn.state !== 'running' && turn.reply.trim()) : Boolean(document);
+  return <chatFrame.Provider value={{ panel, header, hasPreview, document }}>
     {native?.render() ?? <>{header()}
       {problem && <p className="v3-error" role="alert">无法加载 DSH 对话界面，请刷新后重试。</p>}
     </>}

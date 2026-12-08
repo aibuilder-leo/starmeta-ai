@@ -4,6 +4,7 @@ import { ErrorCodes, RdError, type ChatSend, type ChatSummary, type ChatTurn, ty
 import { Db } from '../db';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync } from 'node:fs';
+import { syntheticHandoff, type HandoffDraftContext } from './handoff-prompt';
 
 const chatSchema = `
 CREATE TABLE IF NOT EXISTS chats (
@@ -46,6 +47,7 @@ export interface ChatRun {
   chatId: string;
   text: string;
   signal: AbortSignal;
+  handoff?: HandoffDraftContext;
   emit: (delta: string) => void;
 }
 
@@ -54,7 +56,12 @@ export interface ChatRuntime {
 }
 
 export class FakeChatRuntime implements ChatRuntime {
-  async run({ text, emit, signal }: ChatRun): Promise<void> {
+  async run({ text, emit, signal, handoff }: ChatRun): Promise<void> {
+    if (handoff) {
+      await delay(200, undefined, { signal });
+      emit(syntheticHandoff(handoff, text));
+      return;
+    }
     emit('本地模拟回复：已收到你的消息。\n\n');
     await delay(200, undefined, { signal });
     emit(text);
@@ -100,7 +107,7 @@ export class ChatService {
     return { chat, turns };
   }
 
-  send(owner: string, id: string, request: ChatSend, authorized: () => boolean): ChatTurn {
+  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext): ChatTurn {
     this.requireChat(owner, id);
     const existing = this.db.get<ChatTurn>(
       'SELECT id, text, reply, state, created_at AS createdAt FROM chat_turns WHERE chat_id = ? AND request_id = ?', id, request.requestId);
@@ -124,7 +131,7 @@ export class ChatService {
 
     const controller = new AbortController();
     // Start after installing the active record, including for synchronous test runtimes.
-    const done = Promise.resolve().then(() => this.run(id, turn, controller, authorized));
+    const done = Promise.resolve().then(() => this.run(id, turn, controller, authorized, handoff));
     this.active.set(id, { turn, controller, done });
     this.publish(id, { type: 'turn', data: turn });
     return { ...turn };
@@ -166,7 +173,7 @@ export class ChatService {
     for (const listener of this.listeners.get(id) ?? []) listener(event);
   }
 
-  private async run(id: string, turn: ChatTurn, controller: AbortController, authorized: () => boolean): Promise<void> {
+  private async run(id: string, turn: ChatTurn, controller: AbortController, authorized: () => boolean, handoff?: HandoffDraftContext): Promise<void> {
     const signal = controller.signal;
     const allowed = () => !this.stopped() && authorized();
     let update: ReturnType<typeof setTimeout> | undefined;
@@ -178,6 +185,7 @@ export class ChatService {
         chatId: id,
         text: turn.text,
         signal,
+        ...(handoff ? { handoff } : {}),
         emit: (delta) => {
           if (signal.aborted || !allowed()) {
             controller.abort();

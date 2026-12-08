@@ -37,8 +37,11 @@ function WorkKindSelect({ task, refresh, notify }: { task: V3Session['task'] } &
   </>;
 }
 
-export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify }: WorkHeaderProps) {
+export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify, handoff }: WorkHeaderProps & { handoff?: boolean }) {
   const task = session.task;
+  const workHandoffs = session.workHandoffs;
+  const pendingHandoff = workHandoffs?.handoffs.some(item => item.state === 'pending');
+  const workLink = v3Link('/w/' + encodeURIComponent(task.publicNumber));
   const parent = session.session.parent;
   const canUseLegacyWrites = !readOnly && !oidcMode;
   // 评审绑定 MR 头提交，不能与其他类型互相改正（服务端同样拒绝）；只在开发与分析之间改正。
@@ -66,10 +69,16 @@ export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify }: W
           <span>{task.projectName ?? '—'}</span>
           <span className="v3-muted">·</span>
           <span className="v3-mono v3-tiny">{task.branch}</span>
+          {workHandoffs && <span className="v3-handoff-owner">负责人 {workHandoffs.responsible?.displayName ?? '未指定'}</span>}
         </div>
       </div>
       <div className="v3-work-actions">
-        {canUseLegacyWrites && canCorrectKind && <WorkKindSelect key={task.workKind ?? 'code'} task={task} refresh={refresh} notify={notify} />}
+        {handoff ? <a className="v3-btn v3-btn-default" href={workLink}>返回工作详情</a> :
+          (workHandoffs?.canDraft || Boolean(workHandoffs?.handoffs.length)) &&
+          <a className="v3-btn v3-btn-default" href={workLink + '?handoff=1'}>
+            {pendingHandoff ? '查看交接 · 待接手' : workHandoffs?.handoffs.length ? '查看交接' : '交接给同事'}
+          </a>}
+        {!handoff && canUseLegacyWrites && canCorrectKind && <WorkKindSelect key={task.workKind ?? 'code'} task={task} refresh={refresh} notify={notify} />}
         {/* 入口即能力：组过队的工作项显示团队任务板，进行中开发工作项可拉人协作/调整成员。 */}
         {Boolean((session.session as unknown as { team?: { members?: unknown[] } } | null)?.team?.members?.length) && (
           <a className="v3-btn v3-btn-ghost" href={v3Link(`/team/${encodeURIComponent(task.id)}`)} data-testid="open-team-board">团队</a>

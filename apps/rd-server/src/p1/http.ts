@@ -1,8 +1,10 @@
-import { chatReadRoutes, chatWriteRoutes } from '../chat/http';
+import { chatRoutes, registerChat } from '../chat/http';
+import type { ChatService } from '../chat/service';
+import type { P1Handoffs } from './handoffs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
+import { DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
 import type { P1DeliveryComments } from './delivery-comments';
@@ -48,6 +50,7 @@ export interface P1HttpOptions {
   operations?: P1Operations;
   /** 每次请求新建一个，用于计算待处理事项的可处理人（T13）。 */
   attention?: () => P1Attention;
+  handoffs?: P1Handoffs;
   preview?: { preparedAt: string; sourceModifiedAt: string; workbench: P1PreviewWorkbench };
 }
 
@@ -67,8 +70,12 @@ const taskReadRoutes = new Set([
   '/api/sessions/:id/sandboxes/:sid/stream',
 ]);
 
+const handoffCollection = '/api/sessions/:id/handoffs';
+const handoffDecision = handoffCollection + '/:handoffId/decision';
+const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
+
 const protectedReadRoutes = new Set([
-  ...chatReadRoutes,
+  ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
   '/api/auth/me',
   '/api/users',
   '/api/audit',
@@ -98,7 +105,8 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
-  ...chatWriteRoutes,
+  ...chatRoutes().write, ...chatRoutes(handoffChatCollection).write,
+  'POST ' + handoffCollection, 'POST ' + handoffDecision,
   'POST /api/projects',
   'POST /api/auth/logout',
   ...p1GrowthWriteRoutes,
@@ -157,7 +165,8 @@ export function sendP1Error(error: unknown, reply: FastifyReply, auth?: AuthServ
     return true;
   }
   if (error instanceof ProjectAccessError) {
-    const statuses = { not_found: 404, forbidden: 403, version_conflict: 409, idempotency_conflict: 409, validation: 422 };
+    const statuses = { not_found: 404, forbidden: 403, version_conflict: 409, idempotency_conflict: 409, validation: 422,
+      handoff_pending: 409, handoff_resolved: 409, handoff_changed: 409, handoff_draft_required: 422 };
     reply.code(statuses[error.code]).send({ error: {
       code: error.code, message: error.message,
       ...(error.currentVersion === undefined ? {} : { details: { currentVersion: error.currentVersion } }),
@@ -171,7 +180,7 @@ export class P1Http {
   private readonly identities = new WeakMap<FastifyRequest, Identity>();
   private readonly reminders: P1AttentionRemind | undefined;
 
-  constructor(private readonly options: P1HttpOptions) {
+  constructor(private readonly options: P1HttpOptions, private readonly chat?: ChatService) {
     const integrations = options.integrations;
     this.reminders = integrations && options.attention && !options.preview
       ? new P1AttentionRemind(integrations.db, options.access, integrations.port, options.attention) : undefined;
@@ -308,7 +317,8 @@ export class P1Http {
     }) : value.deliveries;
     const handling = this.options.preview ? undefined : this.options.attention?.().forTask(caller, taskId);
     const canRemind = Boolean(handling && !handling.actionableByMe && handling.handlers.length && this.reminders?.available(task.project_id));
-    return { ...value, deliveries, ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    const handoffs = this.options.handoffs?.view(caller, task, Boolean(this.chat));
+    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
@@ -330,6 +340,16 @@ export class P1Http {
     return { owner: this.userKey(req), active: () => this.options.auth.sessionActive(session) };
   }
 
+  private handoffChat(req: FastifyRequest, handoffs: P1Handoffs, taskRef: string) {
+    const { caller, session } = this.identity(req);
+    const task = handoffs.requireDraftAuthority(caller, taskRef);
+    return {
+      owner: JSON.stringify(['handoff', this.userKey(req), task.id]),
+      active: () => this.options.auth.sessionActive(session) && handoffs.canDraft(caller, task),
+      handoff: () => handoffs.draftContext(task.id),
+    };
+  }
+
   projectScope(req: FastifyRequest): readonly string[] {
     return this.options.access.visibleProjectIds(this.identity(req).caller);
   }
@@ -347,7 +367,8 @@ export class P1Http {
       preparedAt: preview.preparedAt,
       sourceModifiedAt: preview.sourceModifiedAt,
       recentResults: preview.workbench.recentResults(after),
-    } } : { ...value, ...this.withHandling(caller, value), ...cp.runtimeStatus(), dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
+    } } : { ...value, ...this.withHandling(caller, value), ...cp.runtimeStatus(), ...(this.options.handoffs ? { handoffInbox: this.options.handoffs.inbox(caller) } : {}),
+      dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
       this.options.access.allows(caller, 'dispatch', { projectId, kind: 'project' })) : [],
     manageableProjectIds: after.filter((projectId) => this.options.access.allows(caller, 'manage_project', { projectId, kind: 'project' })),
     projectRegistration: {
@@ -493,6 +514,29 @@ export class P1Http {
     app.put('/api/sessions/:id/responsible-user', async (req) => {
       return this.options.memberships.assign(this.identity(req).caller, (req.params as { id: string }).id, assignment.parse(req.body), requestKey(req));
     });
+    const handoffs = this.options.handoffs;
+    if (handoffs) {
+      app.post(handoffDecision, async (req, reply) => {
+        const { id, handoffId } = req.params as { id: string; handoffId: string };
+        handoffs.decide(this.identity(req).caller, id, z.uuid().parse(handoffId), DecideHandoff.parse(req.body).decision);
+        return reply.code(204).send();
+      });
+      const chat = this.chat;
+      if (chat) {
+        registerChat(app, chat, (req) => this.handoffChat(req, handoffs, (req.params as { taskId: string }).taskId), handoffChatCollection);
+        app.post(handoffCollection, async (req, reply) => {
+          const { id } = req.params as { id: string };
+          const body = SendHandoff.parse(req.body);
+          const scope = this.handoffChat(req, handoffs, id);
+          const turn = chat.get(scope.owner, body.chatId).turns.find(turn => turn.id === body.turnId);
+          if (turn?.state !== 'completed') throw new ProjectAccessError('handoff_draft_required');
+          const draft = HandoffMarkdown.safeParse(turn.reply);
+          if (!draft.success) throw new ProjectAccessError('handoff_draft_required');
+          handoffs.send(this.identity(req).caller, id, body, draft.data);
+          return reply.code(204).send();
+        });
+      }
+    }
     const comments = this.options.comments;
     if (comments) {
       app.get('/api/sessions/:id/deliveries/compare', async (req) => {

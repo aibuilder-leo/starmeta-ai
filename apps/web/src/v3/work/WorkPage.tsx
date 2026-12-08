@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { oidcMode } from '../../rd-transport';
 import { api, openSessionStream } from '../api';
 import type { Overview, V3Session } from '../types';
@@ -13,11 +13,12 @@ import { TeamMembersDialog } from './TeamMembersDialog';
 import { PhaseProgress, Timeline } from './Timeline';
 import { WorkHeader } from './WorkHeader';
 
-interface WorkPageProps { id: string; projects: Overview['projects'] | undefined; requestedDeliveryVersion?: number; onChanged: () => void; notify: (message: string) => void }
+const HandoffWorkspace = lazy(() => import('./HandoffWorkspace').then(module => ({ default: module.HandoffWorkspace })));
+
+interface WorkPageProps { id: string; projects: Overview['projects'] | undefined; requestedDeliveryVersion?: number; handoff?: boolean; onChanged: () => void; notify: (message: string) => void }
 
 /** 工作项详情：过程记录 + 停靠区 + 输入框 + 沙箱实况 / 计划 / 成果。 */
-export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, notify }: WorkPageProps) {
-  void onChanged;
+export function WorkPage({ id, projects, requestedDeliveryVersion, handoff, onChanged, notify }: WorkPageProps) {
   const [session, setSession] = useState<V3Session | null>(null);
   const [state, setState] = useState<'loading' | 'failed' | 'empty' | 'ready'>('loading');
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +81,12 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, onChanged, no
   if (state === 'loading' && !session) return <div className="v3-page"><div className="v3-skeleton" aria-busy="true"><span /><span /><span /></div></div>;
   if (state === 'failed') return <div className="v3-page"><div className="v3-error" role="alert">读取失败：{error} <Button kind="ghost" onClick={refresh}>重试</Button></div></div>;
   if (!session || !task) return <div className="v3-page"><div className="v3-empty">工作项不存在。</div></div>;
+  if (handoff && session.workHandoffs && !readOnly) return <div className="v3-page v3-work">
+    <WorkHeader session={session} readOnly={readOnly} handoff onOpenTeam={() => undefined} refresh={refresh} notify={notify} />
+    <Suspense fallback={<p className="v3-muted" role="status">正在打开交接…</p>}>
+      <HandoffWorkspace key={task.id} taskId={task.id} work={session.workHandoffs} notify={notify} refresh={() => { refresh(); onChanged(); }} />
+    </Suspense>
+  </div>;
   const codeHostKind = projects?.find((project) => project.id === task.projectId)?.codeHostKind;
   const visibleTab = readOnly && tab === 'sandbox' ? 'result' : tab;
 

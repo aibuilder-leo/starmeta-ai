@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, type ReviewTarget } from '@starmeta-ai/contracts/rd/browser';
+import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, type HandoffInboxItem, type ReviewTarget } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
 import { MetricsLine, MetricsPanel } from '../MetricsPanel';
 import { projectReady, ReadinessChecklist } from './ReadinessChecklist';
@@ -25,6 +25,7 @@ interface DeskProps {
 /** 工作台：概况一行、派活输入框、等你处理、员工现在在做什么、最近成果。 */
 export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, onNewProject, onNewEmployee, initialGoal, onDispatched }: DeskProps) {
   const inbox = overview?.inbox ?? [];
+  const handoffs = overview?.handoffInbox ?? [];
   const active = overview?.active ?? [];
   const recent = overview?.recent ?? [];
   const preview = overview?.preview;
@@ -51,7 +52,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
       <header className="v3-page-head">
         <h1>工作台</h1>
         {state === 'ready' && <span className="v3-muted" data-testid="desk-summary">
-          {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {inbox.length} 件等你
+          {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {inbox.length + handoffs.length} 件等你
         </span>}
       </header>
       {showChecklist && <ReadinessChecklist project={checklistProject} employees={employees} onNewProject={onNewProject} onNewEmployee={onNewEmployee} />}
@@ -64,7 +65,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
         <MetricsPanel refreshKey={refreshKey} preview />
       </section>}
 
-      <InboxSections inbox={inbox} state={state} onRetry={onRetry} />
+      <InboxSections inbox={inbox} handoffs={handoffs} state={state} onRetry={onRetry} />
 
       <section className="v3-block">
         <div className="v3-block-head"><h3>员工现在在做什么</h3>{state === 'ready' && !overview?.employeesFailed && <span className="v3-muted">{employees.length} 名员工</span>}</div>
@@ -122,7 +123,9 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
 const waitingSince = (item: V3SessionCard) => item.handling?.since ?? item.updatedAt;
 
 /** 等我 / 等别人（T12）：按等待时长降序；超过阈值加琥珀标记。非企业模式没有处理人信息，全部算“等我”。 */
-function InboxSections({ inbox, state, onRetry }: { inbox: V3SessionCard[]; state: DeskProps['state']; onRetry: () => void }) {
+function InboxSections({ inbox, handoffs, state, onRetry }: {
+  inbox: V3SessionCard[]; handoffs: HandoffInboxItem[]; state: DeskProps['state']; onRetry: () => void;
+}) {
   const [othersOpen, setOthersOpen] = useState(false);
   const now = useNow();
   const sorted = [...inbox].sort((a, b) => Date.parse(waitingSince(a) ?? '') - Date.parse(waitingSince(b) ?? ''));
@@ -144,12 +147,25 @@ function InboxSections({ inbox, state, onRetry }: { inbox: V3SessionCard[]; stat
       </a>
     </li>;
   };
+  const waitingForMe = mine.length + handoffs.length;
   return <>
     <section className="v3-block">
-      <div className="v3-block-head"><h3>{others.length ? '等我' : '等你处理'}</h3>{state === 'ready' && <span className="v3-muted">{mine.length} 项</span>}</div>
-      <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : mine.length ? 'ready' : 'empty'}
+      <div className="v3-block-head"><h3>{others.length ? '等我' : '等你处理'}</h3>{state === 'ready' && <span className="v3-muted">{waitingForMe} 项</span>}</div>
+      <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : waitingForMe ? 'ready' : 'empty'}
         error={undefined} onRetry={onRetry} empty={copy.empty.inbox} testId="desk-inbox">
-        <ul className="v3-rows" data-testid="desk-inbox-mine">{mine.map(row)}</ul>
+        <ul className="v3-rows" data-testid="desk-inbox-mine">
+          {handoffs.map(item => <li key={'handoff-' + item.taskId}>
+            <a className="v3-row" href={v3Link('/w/' + encodeURIComponent(item.publicNumber) + '?handoff=1')}>
+              <Dot tone="warn" />
+              <span className="v3-grow v3-ellipsis">
+                <span className="v3-row-title">{item.title}</span>
+                <span className="v3-subline">{item.publicNumber} · 待接手 · {item.sender.displayName}</span>
+              </span>
+              <Time value={item.createdAt} />
+            </a>
+          </li>)}
+          {mine.map(row)}
+        </ul>
       </ListShell>
     </section>
     {state === 'ready' && others.length > 0 && <section className="v3-block" data-testid="desk-inbox-others">

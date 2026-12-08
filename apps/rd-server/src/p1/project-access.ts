@@ -38,6 +38,10 @@ const messages = {
   version_conflict: '资源版本已更新，请刷新后重试',
   idempotency_conflict: '相同请求键的内容不一致',
   validation: '指定成员无法承担这项工作',
+  handoff_pending: '这项工作已有待接手的交接',
+  handoff_resolved: '这份交接已经处理，请刷新工作项',
+  handoff_changed: '负责人或项目权限已变化，请重新发起交接',
+  handoff_draft_required: '请先生成一份可用的交接草稿',
 } as const;
 
 export class ProjectAccessError extends Error {
@@ -73,6 +77,17 @@ export function recordP1Audit(db: Db, caller: CallerContext, entry: {
     at, entry.action, entry.taskId ?? null, entry.employeeId ?? null, entry.summary, entry.projectId,
     caller.kind, caller.subjectId, caller.traceId, entry.targetType, entry.targetId, entry.version ?? null,
   );
+}
+
+/** The caller validates project authority and recipient eligibility inside the write transaction. */
+export function updateResponsibleUser(db: Db, caller: CallerContext, task: TaskIdentity,
+  input: { userId: string; expectedVersion: number }, at: string) {
+  const version = input.expectedVersion + 1;
+  if (db.run('UPDATE tasks SET responsible_user_id=?, version=version+1, updated_at=? WHERE id=? AND version=?',
+    input.userId, at, task.id, input.expectedVersion).changes !== 1) throw new ProjectAccessError('version_conflict', task.version);
+  recordP1Audit(db, caller, { projectId: task.project_id, taskId: task.id, targetType: 'task', targetId: task.id,
+    action: 'task.assign', version, summary: '已更新工作项负责人' }, at);
+  return { taskId: task.id, responsibleUserId: input.userId, version };
 }
 
 export class SqliteProjectAccess implements ProjectAccess {
@@ -335,13 +350,7 @@ export class ProjectMemberships {
 
   private assignTask(caller: CallerContext, task: TaskIdentity, input: { userId: string; expectedVersion: number }) {
     if (!canOperate(this.memberRole(task.project_id, input.userId))) throw new ProjectAccessError('validation');
-    const version = input.expectedVersion + 1;
-    const at = this.now();
-    if (this.db.run('UPDATE tasks SET responsible_user_id=?, version=version+1, updated_at=? WHERE id=? AND version=?',
-      input.userId, at, task.id, input.expectedVersion).changes !== 1) throw new ProjectAccessError('version_conflict', task.version);
-    recordP1Audit(this.db, caller, { projectId: task.project_id, taskId: task.id, targetType: 'task', targetId: task.id,
-      action: 'task.assign', version, summary: '已更新工作项负责人' }, at);
-    return { taskId: task.id, responsibleUserId: input.userId, version };
+    return updateResponsibleUser(this.db, caller, task, input, this.now());
   }
 
   private once<T>(caller: CallerContext, projectId: string, operation: string, targetId: string, key: string | undefined, input: unknown, write: () => T): T {

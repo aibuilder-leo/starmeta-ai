@@ -6,6 +6,7 @@ import type { DshModelConfig } from '../dsh-coding';
 import { disabledSdkPlugins, dshSourceRoot, launchDsh } from '../dsh-process';
 import { authorized, body, json, openRuntimeListener } from '../runtime-http';
 import type { ChatRun, ChatRuntime } from './service';
+import { handoffPrompt } from './handoff-prompt';
 
 const profile = 'starmate-chat-v1';
 
@@ -73,7 +74,7 @@ export class DshChatRuntime implements ChatRuntime {
         }
       });
       await worker.request('initialize');
-      await worker.request('session/prompt', { text });
+      await worker.request('session/prompt', { text: input.handoff ? handoffPrompt(input.handoff, text) : text });
       await worker.request('session/wait', {}, timeout);
       signal.throwIfAborted();
       if (!completed) throw new Error('chat.turn_incomplete');

@@ -124,7 +124,7 @@ export interface HttpOptions {
 }
 
 export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOptions = {}): FastifyInstance {
-  const p1 = options.p1 ? new P1Http(options.p1) : undefined;
+  const p1 = options.p1 ? new P1Http(options.p1, options.chat) : undefined;
   const staticRoot = options.staticDir && existsSync(options.staticDir) ? resolve(options.staticDir) : null;
   const app = Fastify({
     logger: false,

@@ -1,29 +1,34 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ChatCancel, ChatId, ChatSend } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from './service';
+import type { HandoffDraftContext } from './handoff-prompt';
 
-const collection = '/api/chats';
-const chat = `${collection}/:id`;
-const stream = `${chat}/stream`;
-const messages = `${chat}/messages`;
-const cancel = `${chat}/cancel`;
+const defaultCollection = '/api/chats';
 
-export const chatReadRoutes = [collection, chat, stream];
-export const chatWriteRoutes = [collection, messages, cancel].map(route => 'POST ' + route);
+function endpoints(collection: string) {
+  const chat = collection + '/:id';
+  return { chat, stream: chat + '/stream', messages: chat + '/messages', cancel: chat + '/cancel' };
+}
 
-type ChatIdentity = (request: FastifyRequest) => { owner: string; active: () => boolean };
+export function chatRoutes(collection = defaultCollection) {
+  const { chat, stream, messages, cancel } = endpoints(collection);
+  return { read: [collection, chat, stream], write: [collection, messages, cancel].map(route => 'POST ' + route) };
+}
+
+type ChatIdentity = (request: FastifyRequest) => { owner: string; active: () => boolean; handoff?: () => HandoffDraftContext };
 
 const id = (request: FastifyRequest) => ChatId.parse((request.params as { id: string }).id);
 
-export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity): void {
+export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection): void {
+  const { chat, stream, messages, cancel } = endpoints(collection);
   const streams = new Set<() => void>();
   app.addHook('preClose', async () => { for (const end of streams) end(); });
   app.get(collection, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send({ chats: service.list(identity(request).owner) }));
   app.post(collection, async (request, reply) => reply.code(201).send(service.create(identity(request).owner)));
   app.get(chat, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send(service.get(identity(request).owner, id(request))));
   app.post(messages, async (request, reply) => {
-    const { owner, active } = identity(request);
-    return reply.code(202).send(service.send(owner, id(request), ChatSend.parse(request.body), active));
+    const { owner, active, handoff } = identity(request);
+    return reply.code(202).send(service.send(owner, id(request), ChatSend.parse(request.body), active, handoff?.()));
   });
   app.post(cancel, async (request, reply) => {
     service.cancel(identity(request).owner, id(request), ChatCancel.parse(request.body).turnId);
