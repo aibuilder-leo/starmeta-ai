@@ -10,7 +10,7 @@ import { git, gitEnv } from '../git';
 import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
 import { GithubPublisher } from '../publisher';
 import { GithubCodeHost } from '../codehost';
-import { githubConnectorActor, githubConnectorFromEnv, githubItems, type GithubConnector } from './github-connector';
+import { githubCheckoutTimeoutMs, githubConnectorActor, githubConnectorFromEnv, githubItems, type GithubConnector } from './github-connector';
 import { setGithubSource } from './github-source';
 
 const githubApi = 'https://api.github.com';
@@ -122,14 +122,15 @@ async function checkoutRepository(input: { home: string; destination: string; re
   await cloneRepository(input, authorization);
 }
 
-async function cloneRepository(input: { home: string; destination: string; remote: string; branch?: string }, authorization: string) {
+async function cloneRepository(input: { home: string; destination: string; remote: string; branch?: string }, authorization: string,
+  options: { timeout?: number; signal?: AbortSignal } = {}) {
   const env = { ...gitEnv(input.home), GIT_CONFIG_COUNT: '5',
     GIT_CONFIG_KEY_3: 'http.extraHeader', GIT_CONFIG_VALUE_3: authorization,
     GIT_CONFIG_KEY_4: 'http.followRedirects', GIT_CONFIG_VALUE_4: 'false',
   };
   try {
     await exec('git', ['clone', '--quiet', '--bare', '--single-branch', ...(input.branch ? ['--branch=' + input.branch] : []),
-      '--', input.remote, input.destination], { env, timeout: 60_000, maxBuffer: 128_000 });
+      '--', input.remote, input.destination], { env, timeout: options.timeout ?? 60_000, signal: options.signal, maxBuffer: 128_000 });
   } catch {
     throw new RdError(ErrorCodes.not_ready, '仓库检出失败，请核对连接权限和基线分支');
   }
@@ -195,7 +196,7 @@ export class RepositoryConnections {
     return new GithubCodeHost({ installation: { repo: row.repository, token: () => this.githubToken(row) }, fetchImpl: this.fetchImpl });
   }
 
-  async provisionGithubConnector(register: RegisterRepository) {
+  async provisionGithubConnector(register: RegisterRepository, signal: AbortSignal) {
     const connector = this.options.connector;
     if (!connector) throw new Error('GitHub 连接器尚未配置');
     const key = connector.repository.toLowerCase();
@@ -203,7 +204,8 @@ export class RepositoryConnections {
       'SELECT project_id FROM repository_connections WHERE actor=? AND operation_key=?', githubConnectorActor, key);
     if (existing) return;
 
-    const repo = await connector.repositoryInfo();
+    const repo = await connector.repositoryInfo(signal);
+    signal.throwIfAborted();
     const remote = githubWeb + '/' + routeRepo(repo.full_name) + '.git';
     const parent = join(this.documents, 'repositories');
     mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -211,7 +213,8 @@ export class RepositoryConnections {
     const destination = join(directory, 'checkout.git');
     try {
       await cloneRepository({ home: directory, destination, remote: connector.gitRemote, branch: repo.default_branch },
-        'Authorization: ' + connector.authorization);
+        'Authorization: ' + connector.authorization, { timeout: githubCheckoutTimeoutMs, signal });
+      signal.throwIfAborted();
       if (git(destination, ['remote', 'set-url', 'origin', remote], directory).status !== 0 ||
           git(destination, ['show-ref', '--verify', 'refs/heads/' + repo.default_branch], directory).status !== 0) {
         throw new RdError(ErrorCodes.not_ready, 'GitHub 连接器未检出有效的基线分支');
