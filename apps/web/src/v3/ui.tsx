@@ -1,4 +1,4 @@
-import { type ComponentProps, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Component, type ComponentProps, type CSSProperties, type ErrorInfo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { Tone } from './status';
 
@@ -127,7 +127,7 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} className={`v3-switch${checked ? ' v3-switch-on' : ''}`} onClick={() => onChange(!checked)}><span /></button>;
 }
 
-export function Dialog({ open, title, children, onClose, testId }: { open: boolean; title: string; children: ReactNode; onClose: () => void; testId?: string }) {
+export function Dialog({ open, title, children, onClose, testId, size = 'sm' }: { open: boolean; title: string; children: ReactNode; onClose: () => void; testId?: string; size?: 'sm' | 'md' | 'lg' }) {
   const ref = useRef<HTMLDialogElement | null>(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -142,7 +142,7 @@ export function Dialog({ open, title, children, onClose, testId }: { open: boole
   }, [open]);
   if (!open) return null;
   return (
-    <dialog ref={ref} className="v3-dialog" aria-label={title} data-testid={testId}
+    <dialog ref={ref} className={`v3-dialog v3-dialog-${size}`} aria-label={title} data-testid={testId}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -153,6 +153,40 @@ export function Dialog({ open, title, children, onClose, testId }: { open: boole
         {children}
     </dialog>
   );
+}
+
+export class ErrorBoundary extends Component<{ resetKey: string; onReset?: () => void; children: ReactNode }, { error: Error | null }> {
+  override state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  override componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Error details stay visible in the fallback boundary without crashing the shell.
+  }
+
+  override componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  override render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="v3-page">
+        <div className="v3-card v3-error-boundary" role="alert" data-testid="error-boundary">
+          <h2>页面渲染出现异常</h2>
+          <p className="v3-muted">当前视图遇到未预期错误，侧栏导航和其余页面仍可正常使用。</p>
+          <div className="v3-hstack">
+            <Button kind="primary" onClick={() => { this.setState({ error: null }); this.props.onReset?.(); }}>重试当前页</Button>
+            <Button onClick={() => { this.setState({ error: null }); location.hash = '#/v3/desk'; }}>回到工作台</Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 }
 
 export function Toast({ message }: { message: string | null }) {

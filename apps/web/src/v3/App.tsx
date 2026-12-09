@@ -3,13 +3,14 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { oidcMode } from '../rd-transport';
 import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
-import { CloseIcon, MenuIcon, NavIcon, PlusIcon, SettingsIcon, ThemeIcon } from './icons';
+import { CloseIcon, MenuIcon, NavIcon, PlusIcon, SearchIcon, SettingsIcon, ThemeIcon } from './icons';
 import { AccountCard } from './AccountCard';
+import { CommandPalette } from './CommandPalette';
 import { loadNotificationPrefs, newNotifications, notificationSupported, readNotificationPrefs } from './notifications';
-import { parseV3Route } from './router';
+import { parseV3Route, type V3Route } from './router';
 import type { Overview } from './types';
 import { employeeTone, userStateOf } from './status';
-import { Avatar, Button, Dot, Toast, useToast } from './ui';
+import { Avatar, Button, Dot, ErrorBoundary, Toast, useToast } from './ui';
 import { Desk } from './desk/Desk';
 import { NewEmployeeDialog } from './employee/EmployeePage';
 import { WorkList } from './work/WorkList';
@@ -47,6 +48,21 @@ function applyTheme(theme: Theme): void {
     : theme;
 }
 
+function routeTitle(route: V3Route, overview: Overview | null): string {
+  switch (route.name) {
+    case 'chat': return '对话';
+    case 'work': return '工作项';
+    case 'work-item': return `工作项 ${route.id}`;
+    case 'employee': return overview?.employees?.find((item) => item.id === route.id)?.name ?? '员工详情';
+    case 'project': return overview?.projects?.find((item) => item.id === route.id)?.name ?? '项目详情';
+    case 'release': return '发布记录';
+    case 'team': return '团队任务板';
+    case 'duties': return '值守';
+    case 'settings': return '设置';
+    default: return '工作台';
+  }
+}
+
 export function V3App() {
   const [route, setRoute] = useState(readRoute);
   const [draft, setDraft] = useState<{ text: string; revision: number; projectId?: string }>();
@@ -59,6 +75,7 @@ export function V3App() {
   const [newProject, setNewProject] = useState(false);
   const [authorizationError, setAuthorizationError] = useState<string>();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const menuClose = useRef<HTMLButtonElement>(null);
 
@@ -109,6 +126,23 @@ export function V3App() {
     media.addEventListener('change', onChange);
     return () => media.removeEventListener('change', onChange);
   }, [theme]);
+
+  const currentTitle = routeTitle(route, overview);
+  useEffect(() => {
+    document.title = `${currentTitle} - 星伴`;
+  }, [currentTitle]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        if (document.querySelector('dialog:modal:not(.v3-cmd-dialog)')) return;
+        event.preventDefault();
+        setPaletteOpen((value) => !value);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   // 登录后从账号读一次通知偏好，写入本浏览器副本供通知判断使用（T20）。
@@ -215,6 +249,9 @@ export function V3App() {
           {menuOpen && <button ref={menuClose} type="button" className="v3-icon-btn v3-drawer-close" aria-label="关闭导航" onClick={() => setMenuOpen(false)}><CloseIcon size={16} /></button>}
         </div>
         <div className="v3-sim" data-testid="simulated-badge">{runtimeBadge}</div>
+        <button type="button" className="v3-cmd-trigger" data-testid="open-command-palette" onClick={() => { setMenuOpen(false); setPaletteOpen(true); }}>
+          <SearchIcon size={14} /><span className="v3-grow">快速跳转…</span><kbd className="v3-kbd">⌘K</kbd>
+        </button>
         <nav className="v3-nav" aria-label="研发工作台">
           <NavLink path="/desk" active={route.name === 'desk'} testId="nav-desk">
             <NavIcon name="desk" />工作台 {currency ? <ChipCount value={currency} /> : null}
@@ -249,13 +286,20 @@ export function V3App() {
       </aside>
       {menuOpen && <div className="v3-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
       <main className={route.name === 'work-item' ? 'v3-main v3-main-work' : route.name === 'chat' ? 'v3-main v3-main-chat' : 'v3-main'} inert={menuOpen}>
-        <button ref={menuTrigger} type="button" className="v3-menu-btn" aria-label="打开导航" aria-controls="v3-sidebar" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><MenuIcon /></button>
+        <div className="v3-mobile-bar">
+          <button ref={menuTrigger} type="button" className="v3-menu-btn" aria-label="打开导航" aria-controls="v3-sidebar" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><MenuIcon /></button>
+          <span className="v3-mobile-title v3-ellipsis">{currentTitle}</span>
+          <button type="button" className="v3-icon-btn v3-mobile-search" aria-label="快速跳转" onClick={() => setPaletteOpen(true)}><SearchIcon size={16} /></button>
+        </div>
         {preview && <div className="v3-alert" role="status">预发只读数据。源快照文件时间 <time dateTime={preview.sourceModifiedAt}>
           {new Date(preview.sourceModifiedAt).toLocaleString()}</time>。</div>}
         {killSwitch && !readOnly && <div className="v3-alert" role="alert" data-testid="kill-switch-banner">紧急停用中：新建工作被拒绝，进行中的工作项已停止。到设置页核对回收状态。</div>}
         {overviewError === 'failed' && <div className="v3-error" role="alert">读取失败：无法读取工作台数据。<Button kind="ghost" onClick={refresh}>重试</Button></div>}
-        {page}
+        <ErrorBoundary resetKey={`${route.name}:${'id' in route ? route.id : ''}`} onReset={refresh}>
+          {page}
+        </ErrorBoundary>
       </main>
+      <CommandPalette open={paletteOpen} overview={overview} readOnly={readOnly} onClose={() => setPaletteOpen(false)} />
       {canCreateEmployee && <NewEmployeeDialog open={newEmployee} allowedProjectIds={manageableProjectIds} onClose={() => setNewEmployee(false)} onCreated={refresh} notify={notify} />}
       {canCreateProject && newProject && <NewProjectDialog defaultPublisher={defaultPublisher} ownerIssuer={registration?.issuer} authorizationError={authorizationError}
         onClose={() => { setNewProject(false); setAuthorizationError(undefined); }} onCreated={(projectId) => {

@@ -21,6 +21,7 @@ export function SandboxPanel({ session, focus }: { session: V3Session; focus?: S
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [stick, setStick] = useState(true);
   const [unseen, setUnseen] = useState(false);
+  const [diffOpenOverride, setDiffOpenOverride] = useState<{ open: boolean; nonce: number }>();
   const sandbox = sandboxes.find((item) => item.id === sandboxId) ?? sandboxes[0];
   const analysis = session.task.workKind === 'analysis';
 
@@ -119,9 +120,17 @@ export function SandboxPanel({ session, focus }: { session: V3Session; focus?: S
       {view === 'files' && (
         <div className="v3-diff" data-testid="diff">
           {(diff?.files ?? []).length === 0 && <div className="v3-empty">相对基线还没有文件改动。</div>}
+          {(diff?.files ?? []).length > 1 && (
+            <div className="v3-hstack v3-diff-toolbar">
+              <span className="v3-tiny v3-grow">{diff!.files.length} 个改动文件</span>
+              <Button kind="ghost" onClick={() => setDiffOpenOverride({ open: true, nonce: Date.now() })}>全部展开</Button>
+              <Button kind="ghost" onClick={() => setDiffOpenOverride({ open: false, nonce: Date.now() })}>全部折叠</Button>
+            </div>
+          )}
           {(() => {
             const parsed = new Map(parsePatch(diff?.patch ?? '').map((file) => [file.path, file]));
             return (diff?.files ?? []).map((file) => <DiffView key={file.path} id={diffAnchor(file.path)} active={focus?.path === file.path}
+              openOverride={diffOpenOverride}
               file={parsed.get(file.path) ?? { path: file.path, rows: [], additions: file.additions, deletions: file.deletions }}
               binary={file.binary} stats={file} />);
           })()}

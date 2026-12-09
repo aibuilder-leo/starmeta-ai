@@ -91,7 +91,7 @@ export function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCre
     });
   };
 
-  return <Dialog open title="接入项目仓库" onClose={busy ? () => undefined : onClose} testId="new-project-dialog">
+  return <Dialog open title="接入项目仓库" size="md" onClose={busy ? () => undefined : onClose} testId="new-project-dialog">
     <div className="v3-form">
       {options && <Segmented options={[...sources]} value={provider} onChange={(next) => { setSource(next); setRepository(''); resetToken(); }} />}
       <label>{existing ? '项目名称' : '项目名称（可选）'}<input value={name} maxLength={80} placeholder={existing ? '例如 demo-project' : '默认使用仓库名'} onChange={e => setName(e.target.value)} /></label>

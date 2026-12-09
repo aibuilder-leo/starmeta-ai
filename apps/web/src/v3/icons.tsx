@@ -52,3 +52,15 @@ export function CloseIcon(props: IconProps) {
 export function TrashIcon(props: IconProps) {
   return <Svg {...props}><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" /></Svg>;
 }
+
+export function SearchIcon(props: IconProps) {
+  return <Svg {...props}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></Svg>;
+}
+
+export function CopyIcon(props: IconProps) {
+  return <Svg {...props}><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></Svg>;
+}
+
+export function CheckIcon(props: IconProps) {
+  return <Svg {...props}><path d="M20 6 9 17l-5-5" /></Svg>;
+}

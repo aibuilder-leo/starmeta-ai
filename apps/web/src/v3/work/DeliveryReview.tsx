@@ -134,6 +134,7 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
   const [error, setError] = useState<string>();
   const [reviewed, setReviewed] = useState<string[]>(() => readReviewed(reviewedKey(taskId, version)));
   const [activeFile, setActiveFile] = useState(0);
+  const [openOverride, setOpenOverride] = useState<{ open: boolean; nonce: number }>();
   const root = useRef<HTMLDivElement>(null);
   const path = deliveryPath(taskId, version) + '/comments';
   useEffect(() => {
@@ -237,11 +238,15 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
 
   return <Section title="审阅改动">
     {evidence?.status !== 'available' ? <p className="v3-tiny">该版本没有可核验的冻结差异，可以提交整版意见。</p> : <>
-      <p className="v3-review-bar" data-testid="review-summary">
+      <div className="v3-review-bar" data-testid="review-summary">
         <span>{files.length} 个文件</span><span>已看 {files.filter((file) => reviewed.includes(file.path)).length}</span>
         <span><span className="v3-review-add">+{additions}</span> <span className="v3-review-del">−{deletions}</span></span>
-        <span className="v3-tiny">{commentsEnabled ? 'j/k 切换文件 · n/p 上下处改动 · c 批注当前行' : 'j/k 切换文件 · n/p 上下处改动'}</span>
-      </p>
+        <span className="v3-tiny v3-grow">{commentsEnabled ? 'j/k 切换文件 · n/p 上下处改动 · c 批注当前行' : 'j/k 切换文件 · n/p 上下处改动'}</span>
+        {files.length > 1 && <span className="v3-hstack">
+          <Button kind="ghost" onClick={() => setOpenOverride({ open: true, nonce: Date.now() })}>全部展开</Button>
+          <Button kind="ghost" onClick={() => setOpenOverride({ open: false, nonce: Date.now() })}>全部折叠</Button>
+        </span>}
+      </div>
       {(patch?.truncated || evidence.filesTruncated) && <p className="v3-tiny">差异已截断，只显示已记录的部分。</p>}
       {patch?.redacted && <p className="v3-tiny">文本差异已脱敏，不能逐行批注。</p>}
       <div className="v3-review-workbench" ref={root} onKeyDown={onKeyDown} data-testid="review-workbench">
@@ -256,6 +261,7 @@ export function FrozenDeliveryReview({ taskId, version, evidence, refreshKey, se
         </nav>
         <div className="v3-review-diffs" aria-label="版本差异">
           {files.map((file, index) => <DiffView key={file.path} active={index === activeFile} binary={file.binary}
+            openOverride={openOverride}
             stats={file.binary ? undefined : { additions: file.additions ?? 0, deletions: file.deletions ?? 0 }}
             file={byPath.get(file.path) ?? { path: file.path, rows: [], additions: 0, deletions: 0 }}
             reviewed={reviewed.includes(file.path)} onReviewed={(value) => markReviewed(file.path, value)}

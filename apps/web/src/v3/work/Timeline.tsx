@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { eventText, gateRuleLabel, type CodeHostKind } from '../copy';
+import { Markdown } from '../Markdown';
 import type { TimelineEvent, V3Session } from '../types';
 import { Avatar, Time } from '../ui';
 
@@ -192,7 +193,7 @@ function TimelineEntry({ type, text, at, employee }: { type: string; text: strin
     return <div className="v3-tl-human"><div className="v3-bubble">{text}</div><div className="v3-tiny"><Time value={at} /></div></div>;
   }
   if (agentMessageTypes.test(type)) {
-    return <div className="v3-tl-agent"><Avatar name={employee} /><div className="v3-grow"><div className="v3-tiny">{employee} · <Time value={at} /></div><div className="v3-tl-text">{text}</div></div></div>;
+    return <div className="v3-tl-agent"><Avatar name={employee} /><div className="v3-grow"><div className="v3-tiny">{employee} · <Time value={at} /></div><Markdown text={text} className="v3-tl-text" /></div></div>;
   }
   if (actionTypes.test(type)) {
     return <div className="v3-tl-action"><Avatar name={employee} muted /><span className="v3-tl-text v3-muted">{text}</span><Time value={at} /></div>;
