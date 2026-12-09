@@ -123,7 +123,7 @@ function DutyDialog({ open, initial, overview, onClose, onSaved, notify }: {
   };
 
   return (
-    <Dialog open={open} title={initial ? '编辑值守职责' : '新建值守职责'} onClose={onClose} testId="duty-dialog">
+    <Dialog open={open} title={initial ? '编辑值守职责' : '新建值守职责'} size="md" onClose={onClose} testId="duty-dialog">
       <div className="v3-form">
         <label>职责名称<input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
         {!initial && (

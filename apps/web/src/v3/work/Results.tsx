@@ -1,5 +1,6 @@
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { changeRequestTerm, copy, v3Link, withTerm, type CodeHostKind } from '../copy';
+import { Markdown } from '../Markdown';
 import type { DeliveryView, V3Session } from '../types';
 import { Chip, DefinitionList, Section, Time } from '../ui';
 import { CompareFrozenDeliveries, FrozenDeliveryEvidence, FrozenDeliveryReview, PublishedDeliveryStatus } from './DeliveryReview';
@@ -159,7 +160,7 @@ function ReviewResult({ report, preview = false, codeHostKind }: { report: Revie
       {report.findings.map((finding) => (
         <div key={finding.id} className={`v3-finding v3-finding-${finding.level === 'blocking' ? 'blocking' : 'suggestion'}`}>
           <div className="v3-finding-title"><strong>{finding.level === 'blocking' ? '阻塞' : '建议'} · {finding.evidenceIds[0] ?? ''}</strong></div>
-          <p>{finding.description}</p>
+          <Markdown text={finding.description} />
         </div>
       ))}
       {!preview && <p className="v3-tiny">{copy.reviewNoAction}</p>}
@@ -179,7 +180,7 @@ function AnalysisResult({ report }: { report: AnalysisReport }) {
         ))}</ul>
       </Section>
       {report.notRuledOut.length > 0 && <Section title="没有排除的可能"><ul className="v3-rows">{report.notRuledOut.map((item) => <li key={item} className="v3-row">{item}</li>)}</ul></Section>}
-      {report.recommendation && <Section title="建议"><p>{report.recommendation}</p></Section>}
+      {report.recommendation && <Section title="建议"><Markdown text={report.recommendation} /></Section>}
     </div>
   );
 }

@@ -1160,3 +1160,53 @@ test('就绪清单不挡只读评审：缺验证命令时保留派活框并提�
   await expect(page.getByTestId('readiness-hint')).toContainText('去配置');
 });
 
+test.describe('UI 体验升级：快捷跳转、动态标题与安全 Markdown', () => {
+  test('快捷跳转面板支持 ⌘/Ctrl+K 搜索跳转，页面标题随路由同步', async ({ page }) => {
+    await installRoutes(page);
+    await page.goto('/#/v3/desk');
+    await expect(page).toHaveTitle('工作台 - 星伴');
+    await page.getByTestId('open-command-palette').click();
+    const palette = page.getByTestId('command-palette');
+    await expect(palette).toBeVisible();
+    const input = palette.getByRole('searchbox', { name: '搜索跳转目标' });
+    await input.fill('W-214');
+    await expect(palette.getByRole('option').first()).toContainText('实现健康检查接口');
+    await input.press('Enter');
+    await expect(palette).toBeHidden();
+    await expect(page).toHaveURL(/#\/v3\/w\/W-214$/);
+    await expect(page).toHaveTitle('工作项 W-214 - 星伴');
+    await page.keyboard.press('Control+k');
+    await expect(palette).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+  });
+
+  test('过程记录支持安全 Markdown 排版，且不执行不安全链接协议', async ({ page }) => {
+    await installRoutes(page);
+    await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(sessionView({
+        timeline: [
+          {
+            eventId: 1,
+            type: 'agent.message',
+            summary: '### 检查结论\n\n- 已修复 **健康检查** 路由 `GET /healthz`\n- 文档：[查看说明](https://example.com/docs) 与 [拦截](javascript:alert(1))\n\n```ts\nexport const ok = true;\n```',
+            at: new Date().toISOString(),
+          },
+        ],
+      })),
+    }));
+    await page.goto('/#/v3/w/tsk_1');
+    const timeline = page.getByTestId('timeline');
+    await expect(timeline.locator('h5.v3-md-heading')).toHaveText('检查结论');
+    await expect(timeline.locator('strong', { hasText: '健康检查' })).toBeVisible();
+    await expect(timeline.locator('code.v3-md-code', { hasText: 'GET /healthz' })).toBeVisible();
+    await expect(timeline.locator('pre.v3-md-pre')).toContainText('export const ok = true;');
+    const safeLink = timeline.getByRole('link', { name: '查看说明' });
+    await expect(safeLink).toHaveAttribute('href', 'https://example.com/docs');
+    await expect(timeline.getByRole('link', { name: '拦截' })).toHaveCount(0);
+  });
+});
+
+

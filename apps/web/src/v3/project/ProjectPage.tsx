@@ -43,7 +43,7 @@ function VerificationSettings({ project, onClose, onSaved }: {
     finally { setBusy(false); }
   };
   return (
-    <Dialog open title="编辑验证配置" onClose={onClose} testId="verification-settings">
+    <Dialog open title="编辑验证配置" size="lg" onClose={onClose} testId="verification-settings">
       <form className="v3-form" onSubmit={(event) => void save(event)}>
         <fieldset disabled={busy} className="v3-form">
           {commands.map((command, index) => (
@@ -338,21 +338,22 @@ function DeployTargetsDialog({ open, projectId, projectVersion, initial, systems
     onSaved();
   };
   return (
-    <Dialog open={open} title="编辑非生产发布环境清单" onClose={onClose} testId="deploy-targets-dialog">
+    <Dialog open={open} title="编辑非生产发布环境清单" size="lg" onClose={onClose} testId="deploy-targets-dialog">
       <div className="v3-form">
         <p className="v3-tiny">仅允许登记非生产环境（如 dev / test / staging）；生产环境由契约层硬性禁止发布。</p>
         {items.map((item, idx) => (
           <div key={idx} className="v3-card v3-stack">
             <div className="v3-hstack">
-              <input className="v3-grow" value={item.id} placeholder="标识（如 staging）" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, id: e.target.value } : x))} />
-              <input className="v3-grow" value={item.name} placeholder="显示名称" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, name: e.target.value } : x))} />
-              <Button kind="ghost" onClick={() => setItems(items.filter((_, i) => i !== idx))}>移除</Button>
+              <strong className="v3-grow">环境 {idx + 1}</strong>
+              <Button kind="ghost" danger onClick={() => setItems(items.filter((_, i) => i !== idx))}>移除</Button>
             </div>
-            <div className="v3-hstack">
-              <input className="v3-grow" value={item.ref} placeholder="分支（如 main）" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, ref: e.target.value } : x))} />
-              <input type="number" min={1} max={120} value={item.watchMinutes} onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, watchMinutes: Number(e.target.value) } : x))} />
-              <label className="v3-check"><input type="checkbox" checked={item.autoApprove} onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, autoApprove: e.target.checked } : x))} />免确认</label>
+            <div className="v3-form-grid">
+              <label>环境标识<input value={item.id} placeholder="例如 staging" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, id: e.target.value } : x))} /></label>
+              <label>显示名称<input value={item.name} placeholder="例如 预发环境" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, name: e.target.value } : x))} /></label>
+              <label>触发分支<input value={item.ref} placeholder="例如 main" onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, ref: e.target.value } : x))} /></label>
+              <label>回看时长（分钟）<input type="number" min={1} max={120} value={item.watchMinutes} onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, watchMinutes: Number(e.target.value) } : x))} /></label>
             </div>
+            <label className="v3-check"><input type="checkbox" checked={item.autoApprove} onChange={(e) => setItems(items.map((x, i) => i === idx ? { ...x, autoApprove: e.target.checked } : x))} />免确认自动触发</label>
           </div>
         ))}
         <div><Button onClick={addRow}>+ 添加非生产环境</Button></div>
