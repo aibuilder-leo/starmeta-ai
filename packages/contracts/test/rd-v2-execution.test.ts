@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AnswersBody, canStartReplacementExecution, executionAnswers, ExecutionEvent, ExecutionInput, ExecutionResult, ExecutionSpec, WpsAction,
-  ExecutionHandleStates, ExecutionTransition, planHash, PublishedPlanInput, transitionExecution } from '../src/rd';
+  ExecutionHandleStates, ExecutionTransition, planHash, PublishedPlanInput, transitionExecution, UpdateProjectRetrospectiveBody } from '../src/rd';
 
 const hash = `sha256:${'a'.repeat(64)}`;
 const baseSha = '1'.repeat(40);
@@ -78,5 +78,11 @@ describe('execution contracts', () => {
     for (const state of ['submitting', 'accepted', 'running', 'cancel_requested', 'reconciling', 'stop_unconfirmed'] as const) expect(canStartReplacementExecution(state)).toBe(false);
     expect(transitionExecution(transitionExecution('running', 'lost'), 'stop_timeout')).toBe('stop_unconfirmed');
     expect(transitionExecution(transitionExecution('stop_unconfirmed', 'lost'), 'reconciled_stopped')).toBe('stopped_confirmed');
+  });
+
+  it('parses only the retrospective switch fields', () => {
+    expect(UpdateProjectRetrospectiveBody.parse({ expectedVersion: 1, enabled: true })).toEqual({ expectedVersion: 1, enabled: true });
+    expect(UpdateProjectRetrospectiveBody.safeParse({ expectedVersion: 1, enabled: true, extra: 1 }).success).toBe(false);
+    expect(UpdateProjectRetrospectiveBody.safeParse({ expectedVersion: 1, enabled: 'yes' }).success).toBe(false);
   });
 });

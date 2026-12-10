@@ -42,6 +42,7 @@ import {
   CreateProjectBody,
   UpdateProjectBody,
   UpdateProjectCloudBody,
+  UpdateProjectRetrospectiveBody,
   UpdateProjectKnowledgeBody,
   SetSessionRunnerBody,
   SetTeamBody,
@@ -238,6 +239,12 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/projects/:id/cloud', async (req, reply) => {
     const { id } = req.params as { id: string };
     return send(reply, cp.updateProjectCloud(id, parse(UpdateProjectCloudBody, req.body),
+      idem(req.headers['idempotency-key']), p1?.projectOwner(req, id)));
+  });
+  // F4：交付后复盘开关。企业模式下只允许项目负责人（manage_project）。
+  app.post('/api/projects/:id/retrospective', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return send(reply, cp.updateProjectRetrospective(id, parse(UpdateProjectRetrospectiveBody, req.body),
       idem(req.headers['idempotency-key']), p1?.projectOwner(req, id)));
   });
   // v3 系统登记（技术方案第 8 章）：监控 / 日志必须只读确认，URL 必须 https，同项目名称唯一。

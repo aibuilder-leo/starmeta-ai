@@ -119,6 +119,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/sessions',
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',
+  'POST /api/projects/:id/retrospective',
   'POST /api/projects/:id/config',
   'POST /api/settings/kill-switch',
   'POST /api/employees/:id/state',
