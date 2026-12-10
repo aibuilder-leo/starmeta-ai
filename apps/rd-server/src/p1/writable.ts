@@ -25,9 +25,14 @@ import { P1Attention } from './attention';
 import { P1Handoffs } from './handoffs';
 import { WpsIntegrationPort } from './wps-integration-port';
 import type { OfficialWpsClient } from '../wps-official';
+import type { DshModelConfig } from '../dsh-coding';
+import { DshChatRuntime } from '../chat/runtime';
+import { ChatRetrospectiveRuntime, P1Retrospectives, type RetrospectiveRuntime } from './retrospective';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
-  Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean; wps?: OfficialWpsClient }): NonNullable<OpenOptions['p1']> {
+  Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean; wps?: OfficialWpsClient;
+    /** F4：配置了模型时用于复盘回合；测试可注入 FakeRetrospectiveRuntime。 */
+    modelConfig?: DshModelConfig; retrospectiveRuntime?: RetrospectiveRuntime }): NonNullable<OpenOptions['p1']> {
   const backup = (db: Db, label: string) => {
     const backups = join(dataDir, 'backups');
     mkdirSync(backups, { recursive: true, mode: 0o700 });
@@ -56,10 +61,14 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       if (options.existingProjectOwners?.length) memberships.claimExistingProjects(options.existingProjectOwners);
       const port = createReworkExecution(db, cp);
       const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access);
+      const retrospectiveRuntime = options.retrospectiveRuntime
+        ?? (options.modelConfig ? new ChatRetrospectiveRuntime(new DshChatRuntime(dataDir, options.modelConfig)) : undefined);
+      const retrospectives = new P1Retrospectives(db, retrospectiveRuntime, { emitEvent: (event) => cp.store.event(event) });
       return {
         auth: options.auth(new SqliteAuthRepository(db, { indexVerifiedEmail: true })), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
         ...(growth ? { growth: { growth } } : {}),
+        retrospectives,
         falsePass: new P1FalsePass(db, access),
         observations: new P1WorkbenchObservations(db, access, { dataDir }),
         start: createWritableStartRequests(db, access, cp, growth),

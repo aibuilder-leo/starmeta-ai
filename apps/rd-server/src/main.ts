@@ -55,7 +55,8 @@ const p1Auth = env.STARMATE_P1_MODE === 'writable' ? p1AuthConfigFromEnv(env, 'w
 const existingProjectOwners = p1Auth ? existingProjectOwnersFromEnv(env) : [];
 const p1 = env.STARMATE_P1_MODE === 'writable'
   ? createWritableP1(dataDir, { ...p1Auth!, platformAdmins: projectAdminsFromEnv(env),
-    existingProjectOwners, growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1', ...(wpsClient ? { wps: wpsClient } : {}) })
+    existingProjectOwners, growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1', ...(wpsClient ? { wps: wpsClient } : {}),
+    ...(modelConfig ? { modelConfig } : {}) })
   : undefined;
 const repositories = repositoryOptionsFromEnv(env, dataDir, p1Auth?.redirectUri.origin ?? `http://127.0.0.1:${port}`, !p1 && isLoopbackHost(host));
 const ownerProject = env.STARMATE_GITHUB_CONNECTOR_OWNER_PROJECT?.trim();

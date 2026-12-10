@@ -8,14 +8,14 @@ import { OpenAiCompletionsAdapter } from '../dsh-model-adapter';
 export const name = 'starmate-chat-bridge';
 export const inject = ['llm', 'agents', 'tools', 'systemPrompt', 'sessionPersistence'];
 
-export function apply(ctx: Context, config: { port: number; token: string; home: string; chatId: string }): void {
+export function apply(ctx: Context, config: { port: number; token: string; home: string; chatId: string; system?: string }): void {
   const transport = new JsonRpcLineTransport(process.stdin, process.stdout);
   const sdk = new HarnessSdkJsonRpcServer(ctx, transport);
   const sessionId = SessionId(config.chatId);
   const provider = 'starmate';
   const model = 'proxy-bound';
 
-  ctx.systemPrompt.section({ name: 'starmate-conversation', order: -1000, text: '你是星伴的研发对话助手。你可以解释技术问题、分析用户提供的内容和拟定方案。当前会话只有文字对话能力。需要修改代码或执行命令时，请用户将明确的目标转为工作项。', interpolate: false });
+  ctx.systemPrompt.section({ name: 'starmate-conversation', order: -1000, text: config.system ?? '你是星伴的研发对话助手。你可以解释技术问题、分析用户提供的内容和拟定方案。当前会话只有文字对话能力。需要修改代码或执行命令时，请用户将明确的目标转为工作项。', interpolate: false });
   class ChatAdapter extends OpenAiCompletionsAdapter {
     override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
       if (options.tools?.length) throw new Error('chat.tools_unavailable');

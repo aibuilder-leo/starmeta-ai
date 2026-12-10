@@ -30,7 +30,7 @@ export type MemoryChange = { projectId: string; memoryId: string; expectedVersio
   ({ action: 'confirm' | 'forget' } | { action: 'correct'; text: string });
 
 type MemoryChangeReceipt = { id: string; version: number; revision: number; state: MemoryRecord['state'] };
-interface ReviewRow {
+export interface ReviewRow {
   id: string;
   task_id: string;
   project_id: string;
@@ -42,6 +42,33 @@ interface ReviewRow {
   comment: string;
   decided_at: string;
   decided_by: string;
+}
+
+/** 只读校验领域事件与审阅记录一致；确定性成长消费者与复盘消费者共用，不写 consumed。 */
+export function verifyDecisionEvent(db: Db, eventId: string): { event: DeliveryEventV1; review: ReviewRow | null } {
+  const record = db.get<{ envelope_json: string; project_id: string; task_id: string; kind: string }>(
+    'SELECT envelope_json,project_id,task_id,kind FROM p1_domain_events WHERE event_id=?', eventId);
+  if (!record) throw new RdError(ErrorCodes.not_found, '领域事件不存在');
+  const event = DeliveryEventV1.parse(JSON.parse(record.envelope_json));
+  if (event.eventId !== eventId || event.projectId !== record.project_id || event.taskId !== record.task_id || event.kind !== record.kind) {
+    throw new RdError(ErrorCodes.validation, '领域事件与记录归属不一致');
+  }
+  if (event.kind !== 'delivery.accepted' && event.kind !== 'delivery.rejected') return { event, review: null };
+  const review = db.get<ReviewRow>(`
+    SELECT r.*, t.project_id,t.employee_id,COALESCE(t.root_task_id,t.id) AS root_task_id
+    FROM reviews r JOIN tasks t ON t.id=r.task_id
+    JOIN tasks root ON root.id=COALESCE(t.root_task_id,t.id) AND root.project_id=t.project_id WHERE r.id=?`, event.payload.decisionId);
+  if (!review) throw new RdError(ErrorCodes.not_found, '审阅记录不存在或不可见');
+  const accepted = event.kind === 'delivery.accepted';
+  if (review.task_id !== event.taskId || review.project_id !== event.projectId || review.delivery_version !== event.deliveryVersion ||
+      event.actor.kind !== 'user' || review.decided_by !== event.actor.subjectId || review.decided_at !== event.occurredAt ||
+      review.decision !== (accepted ? 'accept' : 'reject') || !db.get(`
+        SELECT decision_id FROM p1_delivery_decision_requests WHERE decision_id=? AND task_id=? AND project_id=?
+          AND delivery_version=? AND actor_kind='user' AND actor_subject=?`,
+      review.id, review.task_id, review.project_id, review.delivery_version, event.actor.subjectId)) {
+    throw new RdError(ErrorCodes.validation, '领域事件与审阅记录不一致');
+  }
+  return { event, review };
 }
 
 export class P1Growth {
@@ -97,25 +124,10 @@ export class P1Growth {
       if (previous?.outcome === 'processed') return { status: 'processed', memoryId: previous.memory_id };
       if (previous && (previous.outcome === 'invalid' || !input.legacyMemoryId)) return { status: previous.outcome };
 
-      const record = this.db.get<{ envelope_json: string; project_id: string; task_id: string; kind: string }>(
-        'SELECT envelope_json,project_id,task_id,kind FROM p1_domain_events WHERE event_id=?', eventId);
-      if (!record) throw new RdError(ErrorCodes.not_found, '领域事件不存在');
-      const event = DeliveryEventV1.parse(JSON.parse(record.envelope_json));
-      if (event.eventId !== eventId || event.projectId !== record.project_id || event.taskId !== record.task_id || event.kind !== record.kind) {
-        throw new RdError(ErrorCodes.validation, '领域事件与记录归属不一致');
-      }
-      if (event.kind !== 'delivery.accepted' && event.kind !== 'delivery.rejected') return this.consume(eventId, null);
-
-      const review = this.review(event.payload.decisionId);
+      const verified = verifyDecisionEvent(this.db, eventId);
+      if (!verified.review) return this.consume(eventId, null);
+      const { event, review } = verified;
       const accepted = event.kind === 'delivery.accepted';
-      if (review.task_id !== event.taskId || review.project_id !== event.projectId || review.delivery_version !== event.deliveryVersion ||
-          event.actor.kind !== 'user' || review.decided_by !== event.actor.subjectId || review.decided_at !== event.occurredAt ||
-          review.decision !== (accepted ? 'accept' : 'reject') || !this.db.get(`
-            SELECT decision_id FROM p1_delivery_decision_requests WHERE decision_id=? AND task_id=? AND project_id=?
-              AND delivery_version=? AND actor_kind='user' AND actor_subject=?`,
-          review.id, review.task_id, review.project_id, review.delivery_version, event.actor.subjectId)) {
-        throw new RdError(ErrorCodes.validation, '领域事件与审阅记录不一致');
-      }
       const existing = this.db.get<{ memory_id: string }>(`
         SELECT memory_id FROM memory_sources WHERE source_task_id=? AND delivery_version=? AND review_id=? AND source_kind=?`,
       review.task_id, review.delivery_version, review.id, event.kind);
