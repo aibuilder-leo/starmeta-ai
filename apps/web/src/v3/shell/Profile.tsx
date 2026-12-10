@@ -28,7 +28,10 @@ function stageOf(stats: EmployeeStats | undefined, metrics: MetricsView | undefi
 const pct = (value: number | null | undefined) => value == null ? '—' : Math.round(value * 100) + '%';
 const hours = (ms: number | null | undefined) => ms == null ? '—' : ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))} 分钟` : `${(ms / 3_600_000).toFixed(1)} 小时`;
 
-export function Profile({ employee, drill }: { employee: V3Employee; drill?: boolean }) {
+export function Profile({ employee: initial, drill, canManage = false }: { employee: V3Employee; drill?: boolean; canManage?: boolean }) {
+  const [employee, setEmployee] = useState(initial);
+  const [skillError, setSkillError] = useState<string>();
+  useEffect(() => setEmployee(initial), [initial]);
   const [tab, setTab] = useState<'overview' | 'work' | 'growth' | 'memory' | 'settings'>('overview');
   const [stats, setStats] = useState<EmployeeStats>();
   const [metrics, setMetrics] = useState<MetricsView>();
@@ -90,7 +93,19 @@ export function Profile({ employee, drill }: { employee: V3Employee; drill?: boo
       <div className="tip">记忆只属于{employee.name}；和已有记忆矛盾时一律先问你，不会自动覆盖。</div>
     </>}
     {tab === 'settings' && <>
-      {skillLabel.map(([id, label]) => <div key={id} className="set-r"><span className="grow">{label}</span><button type="button" className={'switch2' + ((employee.skills ?? []).includes(id as never) ? ' on' : '')} disabled /></div>)}
+      {skillLabel.map(([id, label]) => {
+        const on = (employee.skills ?? []).includes(id as never);
+        const toggle = async () => {
+          const next = on ? (employee.skills ?? []).filter((skill) => skill !== id) : [...(employee.skills ?? []), id];
+          if (!next.length) { setSkillError('至少保留一项能力'); return; }
+          setSkillError(undefined);
+          try { setEmployee((await api.updateEmployeeSkills(employee.id, { expectedVersion: employee.version, skills: next })).employee); }
+          catch (problem) { setSkillError(problem instanceof Error ? problem.message : '保存失败'); }
+        };
+        return <div key={id} className="set-r"><span className="grow">{label}</span><button type="button" aria-label={label} aria-pressed={on} className={'switch2' + (on ? ' on' : '')} disabled={!canManage} onClick={() => void toggle()} /></div>;
+      })}
+      {skillError && <div className="tiny" role="alert" style={{ color: 'var(--err)' }}>{skillError}</div>}
+      {!canManage && <div className="tiny">只有项目负责人可以修改能力范围。</div>}
       <div className="tip">能力开关决定它能做什么，实际权限还受项目权限和平台规则约束；改动只对新任务生效。</div>
     </>}
   </>;

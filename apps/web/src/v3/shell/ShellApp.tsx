@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import type { ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
-import { rdIdentity, type RdIdentity } from '../../rd-transport';
+import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
 import { chatApi, openChatStream } from '../chat/transport';
 import type { Overview, V3Employee, V3SessionCard } from '../types';
@@ -98,7 +98,10 @@ export function ShellApp() {
                 onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
                 onChatsChanged={refreshChats} />}
             <RightPane collapsed={collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
-              profile={route.name === 'dm' ? employees.find((item) => item.id === route.id) : undefined} />
+              profile={route.name === 'dm' ? employees.find((item) => item.id === route.id) : undefined}
+              canManage={(() => { const target = route.name === 'dm' ? employees.find((item) => item.id === route.id) : undefined;
+                if (!target) return false; if (!oidcMode) return true;
+                return (target.projectIds ?? []).some((id) => (overview?.manageableProjectIds ?? []).includes(id)); })()} />
           </>}
       </div>
     </div>
@@ -267,12 +270,12 @@ function DmMain({ employee }: { employee: V3Employee | undefined }) {
   );
 }
 
-function RightPane({ collapsed, onToggle, employees, profile }: { collapsed: boolean; onToggle: () => void; employees: V3Employee[]; profile?: V3Employee | undefined }) {
+function RightPane({ collapsed, onToggle, employees, profile, canManage = false }: { collapsed: boolean; onToggle: () => void; employees: V3Employee[]; profile?: V3Employee | undefined; canManage?: boolean }) {
   if (profile) return (
     <section className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button><div className="rail-stack"><span><EmpAv employee={profile} /></span></div></div>
       <div className="ph"><h3>员工档案</h3><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
-      <div className="pb fade-in"><Profile key={profile.id} employee={profile} /></div>
+      <div className="pb fade-in"><Profile key={profile.id} employee={profile} canManage={canManage} /></div>
     </section>
   );
   return (
