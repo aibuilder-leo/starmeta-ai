@@ -207,7 +207,13 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   p1?.register(app);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true }, undefined,
-    (req, projectId) => p1 ? p1.projectScope(req).includes(projectId) : Boolean(cp.store.getProject(projectId)));
+    (req, projectId) => p1 ? p1.projectScope(req).includes(projectId) : Boolean(cp.store.getProject(projectId)),
+    (req, employeeId) => {
+      if (!cp.store.getEmployee(employeeId)) return false;
+      if (!p1) return true;
+      const scope = p1.projectScope(req);
+      return cp.store.employeeProjects(employeeId).some((id) => scope.includes(id));
+    });
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
   app.get('/readyz', async (_req, reply) => {
     const value = options.readiness?.() ?? { ok: true, checks: {} };

@@ -86,22 +86,26 @@ export class ChatService {
   private readonly listeners = new Map<string, Set<(event: ChatEvent) => void>>();
   private closing = false;
 
-  constructor(private readonly db: Db, private readonly runtime: ChatRuntime, private readonly stopped: () => boolean) {
+  /** persona：私聊时按员工生成只读人设（人设、职责与员工记忆），没有时按普通对话处理。 */
+  constructor(private readonly db: Db, private readonly runtime: ChatRuntime, private readonly stopped: () => boolean,
+    private readonly persona?: (employeeId: string) => string | undefined) {
     db.run("UPDATE chat_turns SET state = 'failed' WHERE state = 'running'");
-    if (!db.all<{ name: string }>('PRAGMA table_info(chats)').some((column) => column.name === 'project_id')) db.run('ALTER TABLE chats ADD COLUMN project_id TEXT');
+    const columns = db.all<{ name: string }>('PRAGMA table_info(chats)').map((column) => column.name);
+    if (!columns.includes('project_id')) db.run('ALTER TABLE chats ADD COLUMN project_id TEXT');
+    if (!columns.includes('employee_id')) db.run('ALTER TABLE chats ADD COLUMN employee_id TEXT');
   }
 
-  create(owner: string, projectId: string | null = null): ChatSummary {
+  create(owner: string, projectId: string | null = null, employeeId: string | null = null): ChatSummary {
     const now = new Date().toISOString();
-    const chat = { id: randomUUID(), title: '新对话', createdAt: now, updatedAt: now, projectId };
-    this.db.run('INSERT INTO chats (id, owner, title, created_at, updated_at, project_id) VALUES (?, ?, ?, ?, ?, ?)',
-      chat.id, owner, chat.title, now, now, projectId);
+    const chat = { id: randomUUID(), title: '新对话', createdAt: now, updatedAt: now, projectId, employeeId };
+    this.db.run('INSERT INTO chats (id, owner, title, created_at, updated_at, project_id, employee_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      chat.id, owner, chat.title, now, now, projectId, employeeId);
     return chat;
   }
 
   list(owner: string): ChatSummary[] {
     return this.db.all<ChatSummary>(
-      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt, project_id AS projectId FROM chats WHERE owner = ? ORDER BY updated_at DESC, id', owner);
+      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt, project_id AS projectId, employee_id AS employeeId FROM chats WHERE owner = ? ORDER BY updated_at DESC, id', owner);
   }
 
   get(owner: string, id: string): ChatView {
@@ -194,7 +198,7 @@ export class ChatService {
 
   requireChat(owner: string, id: string): ChatSummary {
     const chat = this.db.get<ChatSummary>(
-      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt, project_id AS projectId FROM chats WHERE id = ? AND owner = ?', id, owner);
+      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt, project_id AS projectId, employee_id AS employeeId FROM chats WHERE id = ? AND owner = ?', id, owner);
     if (!chat) throw new RdError(ErrorCodes.not_found, '对话不存在');
     return chat;
   }
@@ -211,10 +215,13 @@ export class ChatService {
     check.unref();
     try {
       signal.throwIfAborted();
+      const employeeId = this.db.get<{ employee_id: string | null }>('SELECT employee_id FROM chats WHERE id = ?', id)?.employee_id;
+      const system = employeeId ? this.persona?.(employeeId) : undefined;
       await this.runtime.run({
         chatId: id,
         text: turn.text,
         signal,
+        ...(system ? { system } : {}),
         ...(handoff ? { handoff } : {}),
         emit: (delta) => {
           if (signal.aborted || !allowed()) {

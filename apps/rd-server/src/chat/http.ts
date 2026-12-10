@@ -24,17 +24,20 @@ const id = (request: FastifyRequest) => ChatId.parse((request.params as { id: st
 
 /** 对话绑定项目时校验调用者能访问该项目；没有提供时不允许绑定。 */
 type ProjectAllowed = (request: FastifyRequest, projectId: string) => boolean;
+/** 员工私聊时校验调用者能看到该员工。 */
+type EmployeeAllowed = (request: FastifyRequest, employeeId: string) => boolean;
 
-export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection, projectAllowed?: ProjectAllowed): void {
+export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection, projectAllowed?: ProjectAllowed, employeeAllowed?: EmployeeAllowed): void {
   const { chat, stream, messages, cancel } = endpoints(collection);
   const streams = new Set<() => void>();
   app.addHook('preClose', async () => { for (const end of streams) end(); });
   app.get(collection, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send({ chats: service.list(identity(request).owner) }));
   app.post(collection, async (request, reply) => {
     const owner = identity(request).owner;
-    const { projectId } = ChatCreate.parse(request.body ?? {});
+    const { projectId, employeeId } = ChatCreate.parse(request.body ?? {});
     if (projectId && !projectAllowed?.(request, projectId)) throw new RdError(ErrorCodes.not_found, '项目不存在');
-    return reply.code(201).send(service.create(owner, projectId ?? null));
+    if (employeeId && !employeeAllowed?.(request, employeeId)) throw new RdError(ErrorCodes.not_found, '员工不存在');
+    return reply.code(201).send(service.create(owner, projectId ?? null, employeeId ?? null));
   });
   app.get(chat, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send(service.get(identity(request).owner, id(request))));
   if (collection === defaultCollection) app.delete(chat, async (request, reply) => {

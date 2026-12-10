@@ -210,7 +210,19 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   const chatRuntime = opts.chatRuntime ?? (runtime.id === 'fake' ? new FakeChatRuntime() : undefined);
   const chatDb = chatRuntime ? openChatDatabase(join(dataDir, 'starmate-chats.sqlite')) : undefined;
   // Conversations are private account data and live outside the project preview snapshot.
-  const chat = chatDb && chatRuntime ? new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true) : undefined;
+  // 员工私聊（T4）：只读人设 = 员工名字、职责与员工范围记忆（上限 4 KB）；私聊回合不挂写工具。
+  const persona = (employeeId: string): string | undefined => {
+    const employee = store.getEmployee(employeeId);
+    if (!employee) return undefined;
+    const memories = store.database.all<{ text: string }>(
+      "SELECT text FROM memories WHERE scope = 'employee' AND scope_ref = ? AND state = 'active' ORDER BY updated_at DESC", employeeId).map((row) => '- ' + row.text);
+    let memoryText = '';
+    for (const line of memories) { if ((memoryText + line).length > 4000) break; memoryText += line + '\n'; }
+    return [`你是研发数字员工「${employee.name}」，正在和同事单独沟通。只回答和讨论，不修改代码、不执行命令、不发布。`,
+      employee.responsibility ? `你的职责：${employee.responsibility}` : '',
+      memoryText ? `你自己的记忆（只属于你）：\n${memoryText}` : '', '回答使用中文，简洁直接。'].filter(Boolean).join('\n\n');
+  };
+  const chat = chatDb && chatRuntime ? new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona) : undefined;
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
     ...(chat ? { chat } : {}),
