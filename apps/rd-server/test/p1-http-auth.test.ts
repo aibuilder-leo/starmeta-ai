@@ -299,6 +299,36 @@ describe('HTTP P1 company login and project access', () => {
     expect((await app.inject({ url: '/rd-api/api/overview' })).statusCode).toBe(401);
   });
 
+  it('lets only the project owner flip the retrospective switch and keeps the version guard', async () => {
+    const { app, db } = await fixture();
+    const me = await app.inject({ url: '/api/auth/me', headers: { cookie } });
+    const owner = { cookie, origin, 'x-csrf-token': me.json().csrfToken as string };
+    const project = (await app.inject({ url: '/api/projects', headers: { cookie } }).then((response) => response.json()))
+      .projects.find((item: { id: string }) => item.id === 'prj_demo');
+    expect(project.retrospective).toEqual({ enabled: false });
+    const on = await app.inject({ method: 'POST', url: '/api/projects/prj_demo/retrospective',
+      headers: { ...owner, 'idempotency-key': 'retro-on' }, payload: { expectedVersion: project.version, enabled: true } });
+    expect(on.statusCode).toBe(200);
+    expect(on.json().project.retrospective).toEqual({ enabled: true });
+    const stale = await app.inject({ method: 'POST', url: '/api/projects/prj_demo/retrospective',
+      headers: { ...owner, 'idempotency-key': 'retro-stale' }, payload: { expectedVersion: project.version, enabled: false } });
+    expect(stale.statusCode).toBe(409);
+    expect(db.get<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id=?', 'prj_demo')?.settings_json)
+      .toContain('"retrospective"');
+    expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action='project.retrospective' AND actor_subject_id='owner-id'")?.n).toBe(1);
+    const other = Buffer.alloc(32, 13).toString('base64url');
+    new SqliteAuthRepository(db).issueSession({ issuer, sub: 'member-sub', displayName: '同事' }, 'member-id', {
+      tokenHash: createHash('sha256').update(other).digest('hex'), csrfKeyId: 'csrf', expiresAt,
+    }, undefined, now.toISOString());
+    const otherCookie = AUTH_SESSION_COOKIE + '=' + other;
+    const otherMe = await app.inject({ url: '/api/auth/me', headers: { cookie: otherCookie } });
+    const denied = await app.inject({ method: 'POST', url: '/api/projects/prj_demo/retrospective',
+      headers: { cookie: otherCookie, origin, 'x-csrf-token': otherMe.json().csrfToken as string, 'idempotency-key': 'retro-member' },
+      payload: { expectedVersion: on.json().project.version, enabled: false } });
+    // 非项目成员看不到这条企业写路由（返回 404），与其它 P1 写路由的隐藏策略一致。
+    expect(denied.statusCode).toBe(404);
+  });
+
   it('rechecks project membership on every filtered audit page', async () => {
     const { app, db } = await fixture();
     const at = '2026-12-01T11:00:00.000Z';

@@ -22,6 +22,8 @@ export interface V3FixtureOptions {
   dutiesFailed?: boolean;
   /** 增加第二名在线员工用于多选组队派活回归。 */
   secondEmployee?: boolean;
+  /** 指定当前账号可管理的项目（OIDC 模式的项目页写操作需显式给出）。 */
+  manageableProjectIds?: string[];
 }
 
 /** 团队任务板（S5）：平台担任团队权威；成员的沙箱互不可见。 */
@@ -158,6 +160,7 @@ export async function installRoutes(page: Page, options: V3FixtureOptions = {}):
     sessions: { inbox: [sessions[0]], active: [sessions[0]], recent: [sessions[1]] },
     employees: options.employeesFailed ? [] : employees, employeesFailed: Boolean(options.employeesFailed),
     projects: visibleProjects,
+    ...(options.manageableProjectIds ? { manageableProjectIds: options.manageableProjectIds } : {}),
     triggers: [], pending: { count: 1, items: [{ id: 'hr_1', taskId: 'tsk_1', publicNumber: 'W-214', type: 'review', title: '实现健康检查接口', waitMinutes: 3 }] },
     terminals: { emp_1: { sessionId: 'tsk_1', publicNumber: 'W-214', tail: ['$ npm test', 'STARMATE_RESULT passed=1 failed=0'] } },
   }) }));

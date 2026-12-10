@@ -107,6 +107,10 @@ export const UpdateProjectCloudBody = z.object({
   expectedVersion: z.number().int().positive(), allowed: z.boolean(), acknowledgeUpload: z.literal(true).optional(),
 }).strict();
 export type UpdateProjectCloudBody = z.infer<typeof UpdateProjectCloudBody>;
+export const UpdateProjectRetrospectiveBody = z.object({
+  expectedVersion: z.number().int().positive(), enabled: z.boolean(),
+}).strict();
+export type UpdateProjectRetrospectiveBody = z.infer<typeof UpdateProjectRetrospectiveBody>;
 export const SetSessionRunnerBody = z.object({ expectedVersion: z.number().int().positive(), runner: RunnerKind }).strict();
 export type SetSessionRunnerBody = z.infer<typeof SetSessionRunnerBody>;
 export const RecoverSessionBody = z.object({ expectedVersion: z.number().int().positive() }).strict();

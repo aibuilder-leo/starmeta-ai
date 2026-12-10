@@ -3,7 +3,9 @@ import type { Connections, Employee, Plan, Project as StudioProject, TaskCard, T
 import type { KnowledgeBinding } from '@starmeta-ai/contracts/rd';
 
 export type { Connections, TemplateView };
-export type Project = StudioProject & { cloudAllowed?: boolean; cloudFirstApproved?: boolean; knowledge?: KnowledgeBinding | null };
+export type Project = StudioProject & { cloudAllowed?: boolean; cloudFirstApproved?: boolean; knowledge?: KnowledgeBinding | null;
+  /** F4：交付后复盘开关；只下发 enabled，展示由 identity.features.growth 决定。 */
+  retrospective?: { enabled: boolean }; };
 export interface KnowledgeHitView {
   knowledgeBaseId: string; documentId: string; chunkId: string; title: string;
   sourceUri?: string; locator?: string; text: string; contentHash: string; score?: number;

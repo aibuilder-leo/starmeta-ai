@@ -474,7 +474,9 @@ test('recent preview results open the exact published version and never inherit 
     preview: { preparedAt, sourceModifiedAt: preparedAt, recentResults: [
       { ...published, version: 2, status: 'submitted' }, { ...published, version: 1, status: 'rejected' },
     ] },
-    sessions: { inbox: [], active: [], recent: [{ ...base.task, title: '无交付的失败工作项' }] },
+    sessions: { inbox: [], active: [], recent: [
+      sessionCard('tsk_failed', 'W-215', '无交付的失败工作项', 'failed', null, { projectId: 'prj_preview' }),
+    ] },
     pending: { count: 0, items: [] }, projects: [{ id: 'prj_preview', name: '预发项目快照' }], employees: [],
   } }));
   await page.route('**/rd-api/api/metrics*', (route) => route.fulfill({ json: {

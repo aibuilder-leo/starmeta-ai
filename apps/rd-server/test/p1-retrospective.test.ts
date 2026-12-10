@@ -1,0 +1,223 @@
+import { describe, expect, it } from 'vitest';
+import { DeliveryEventV1, sha256 } from '@starmeta-ai/contracts/rd';
+import { migrateAuth } from '../src/auth/repository';
+import { openDatabase, type Db } from '../src/db';
+import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
+import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
+import { migrateP1Growth } from '../src/p1/growth';
+import { migrateProjectAccess } from '../src/p1/project-access';
+import { migrateP1Retrospective } from '../src/p1/retrospective-schema';
+import { FakeRetrospectiveRuntime, P1Retrospectives } from '../src/p1/retrospective';
+
+const at = '2026-12-10T01:00:00.000Z';
+const enabledAt = '2026-12-10T00:00:00.000Z';
+const baseSha = '1'.repeat(40);
+const commitSha = '2'.repeat(40);
+const reviewer = 'reviewer-id';
+
+interface SeedOptions { enabled?: boolean; decision?: 'accept' | 'reject' }
+
+function seed(options: SeedOptions = {}) {
+  const db = openDatabase(':memory:');
+  db.tx(() => {
+    migrateAuth(db);
+    migrateProjectAccess(db);
+    migrateP1DeliveryDecisions(db);
+    migrateP1DeliveryComments(db);
+    migrateP1Growth(db);
+    migrateP1Retrospective(db);
+  });
+  db.run("INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)", reviewer, 'https://id.example.test', reviewer, 'Reviewer');
+  db.run("INSERT INTO auth_users(id,issuer,sub,display_name) VALUES ('owner-id','https://id.example.test','owner-sub','Owner')");
+  db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json,settings_json)
+    VALUES ('prj_1','Demo','https://repo.example.invalid','main','fixture','[]','[]',?)`,
+  JSON.stringify({ retrospective: { enabled: options.enabled !== false, enabledAt: options.enabled === false ? null : enabledAt } }));
+  db.run(`INSERT INTO employees(id,name,template_id,state,caps_json,created_at,updated_at)
+    VALUES ('emp_1','员工','fullstack-engineer','ready','{}',?,?)`, at, at);
+  db.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,created_at,updated_at,responsible_user_id,root_task_id)
+    VALUES ('task_1','T-1','复盘夹具','修复健康检查的超时重试【依赖】','emp_1','prj_1','review','branch-1','trace-1','{}',?,?,'owner-id',NULL)`, at, at);
+  db.run(`INSERT INTO plan_versions(id,task_id,version,goal,context_json,stages_json,acceptance_json,allowed_paths_json,
+      forbidden_json,delivery,plan_hash,status,acceptance_checks_json)
+    VALUES ('plan_1','task_1',1,'修复健康检查','{}',?,'[]','["src/**"]','[]','diff',?, 'published','[]')`,
+  JSON.stringify([{ name: '实现重试', detail: '补齐超时分支' }]), sha256('plan'));
+  db.run(`INSERT INTO evidence(id,task_id,delivery_version,plan_version_id,commit_sha,base_sha,tests_json,range_check,checks_json,replay_cmd,passed,created_at)
+    VALUES ('ev_1','task_1',1,'plan_1',?,?,'[]','pass','[]','fixture',1,?)`, commitSha, baseSha, at);
+  const decision = options.decision ?? 'reject';
+  db.run(`INSERT INTO reviews(id,task_id,delivery_version,evidence_id,decision,comment,scope_change,decided_by,decided_at)
+    VALUES ('rev_1','task_1',1,'ev_1',?,?,'none',?,?)`,
+  decision, decision === 'reject' ? '请在边界测试覆盖超时重试。' : '通过。', reviewer, at);
+  db.run(`INSERT INTO p1_delivery_decision_requests(actor_kind,actor_issuer,actor_subject,project_id,task_id,delivery_version,
+      idempotency_key,request_hash,decision_id,response_json)
+    VALUES ('user','https://id.example.test',?,'prj_1','task_1',1,'key-1','hash','rev_1','{}')`, reviewer);
+  db.run(`INSERT INTO p1_delivery_comments(id,project_id,task_id,delivery_version,base_sha,commit_sha,path,side,line,text,
+      author_user_id,created_at,review_id,idempotency_key,request_hash)
+    VALUES ('c_1','prj_1','task_1',1,?,?, 'src/a.ts','new',12,'超时分支没有测试','${reviewer}',?, 'rev_1','c-key','c-hash')`,
+  baseSha, commitSha, at);
+  db.run(`INSERT INTO artifacts(id,task_id,evidence_id,delivery_version,kind,path,sha256,base_sha,data_json)
+    VALUES ('delivery_1','task_1','ev_1',1,'coding_delivery','',?,?,?)`,
+  commitSha, baseSha, JSON.stringify({ codingArtifacts: { status: 'available', files: [
+    { path: 'src/a.ts', additions: 12, deletions: 3, binary: false }, { path: 'assets/logo.png', additions: null, deletions: null, binary: true },
+  ] } }));
+  const event = DeliveryEventV1.parse({
+    schemaVersion: 1, eventId: 'evt_1', kind: decision === 'accept' ? 'delivery.accepted' : 'delivery.rejected',
+    projectId: 'prj_1', taskId: 'task_1', deliveryVersion: 1, responsibleUserId: 'owner-id',
+    actor: { kind: 'user', subjectId: reviewer }, traceId: 'trace-1', occurredAt: at, payload: { decisionId: 'rev_1' },
+  });
+  db.run('INSERT INTO p1_domain_events(event_id,project_id,task_id,kind,envelope_json) VALUES (?,?,?,?,?)',
+    event.eventId, event.projectId, event.taskId, event.kind, JSON.stringify(event));
+  return db;
+}
+
+function harness(responses: Array<string | Error> = [], options: SeedOptions = {}) {
+  const db = seed(options);
+  const runtime = new FakeRetrospectiveRuntime(responses);
+  const events: Array<{ taskId: string; type: string; payload: unknown }> = [];
+  const clock = { at: '2026-12-10T02:00:00.000Z' };
+  const retrospectives = new P1Retrospectives(db, runtime, { now: () => clock.at, emitEvent: (event) => events.push(event) });
+  return { db, runtime, events, retrospectives, clock };
+}
+
+const rows = (db: Db, table: string) => db.all<{ state: string; reason_code: string | null; attempts: number }>(
+  `SELECT state,reason_code,attempts FROM ${table}`);
+
+describe('P1 retrospective (F4)', () => {
+  it('queues an accepted or rejected decision and writes proposed lessons plus lineage', async () => {
+    const { db, runtime, events, retrospectives } = harness([
+      '{"lessons":[{"text":"超时分支必须补边界测试","scope":"project"},{"text":"先写失败用例再修","scope":"employee"}]}',
+    ]);
+    try {
+      expect(retrospectives.enqueue()).toEqual({ queued: 1, skipped: 0 });
+      expect(await retrospectives.drain()).toEqual({ processed: 1 });
+      const memories = db.all<{ text: string; state: string; scope: string; origin_project_id: string }>(
+        'SELECT text,state,scope,origin_project_id FROM memories ORDER BY id');
+      expect(memories).toHaveLength(2);
+      expect(memories.every((row) => row.state === 'proposed' && row.origin_project_id === 'prj_1')).toBe(true);
+      expect(memories.map((row) => row.scope).sort()).toEqual(['employee', 'project']);
+      expect(db.all('SELECT * FROM p1_retrospective_sources')).toHaveLength(2);
+      expect(rows(db, 'p1_retrospectives')).toMatchObject([{ state: 'succeeded' }]);
+      expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM p1_growth_activity WHERE kind='lesson.retrospective'")?.n).toBe(2);
+      expect(events.map((event) => event.type)).toEqual(['retrospective.proposed']);
+      expect(events[0]?.payload).toMatchObject({ count: 2, promptVersion: '1' });
+      // 员工范围的经验不进工作项“待确认经验”，但时间线能看到。
+      expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM p1_retrospective_sources rs JOIN memories m ON m.id=rs.memory_id WHERE m.scope='employee'`)?.n).toBe(1);
+      expect(runtime.inputs[0]).toContain('修复健康检查');
+      expect(runtime.inputs[0]).toContain('超时分支没有测试');
+      expect(runtime.inputs[0]).toContain('实现重试');
+    } finally { db.raw.close(); }
+  });
+
+  it('is idempotent, skips when disabled or without a runtime, and never starts a model call', async () => {
+    const { db, retrospectives } = harness([], { enabled: false });
+    try {
+      expect(retrospectives.enqueue()).toEqual({ queued: 0, skipped: 1 });
+      expect(await retrospectives.drain()).toEqual({ processed: 0 });
+      expect(retrospectives.enqueue().queued).toBe(0);
+    } finally { db.raw.close(); }
+    const withoutRuntime = seed();
+    try {
+      const noRuntime = new P1Retrospectives(withoutRuntime, undefined);
+      expect(noRuntime.enqueue()).toEqual({ queued: 0, skipped: 1 });
+      expect(rows(withoutRuntime, 'p1_retrospectives')).toMatchObject([{ state: 'skipped', reason_code: 'runtime_unavailable' }]);
+    } finally { withoutRuntime.raw.close(); }
+  });
+
+  it('keeps proposals pending even when the project does not require confirmation', async () => {
+    const { db, retrospectives } = harness(['{"lessons":[{"text":"复盘也要等确认","scope":"project"}]}']);
+    try {
+      db.run('UPDATE projects SET settings_json=? WHERE id=?', JSON.stringify({ memory: { requireConfirm: false },
+        retrospective: { enabled: true, enabledAt } }), 'prj_1');
+      retrospectives.enqueue();
+      await retrospectives.drain();
+      expect(db.get("SELECT state FROM memories WHERE text='复盘也要等确认'")).toEqual({ state: 'proposed' });
+    } finally { db.raw.close(); }
+  });
+
+  it('retries once and then fails closed without touching the task, delivery or review', async () => {
+    const { db, retrospectives, clock } = harness([new Error('boom'), new Error('boom again')]);
+    try {
+      retrospectives.enqueue();
+      await retrospectives.drain();
+      expect(rows(db, 'p1_retrospectives')).toMatchObject([{ state: 'queued', attempts: 1 }]);
+      clock.at = '2026-12-10T02:02:00.000Z';
+      await retrospectives.drain();
+      expect(rows(db, 'p1_retrospectives')).toMatchObject([{ state: 'failed', reason_code: 'runtime_failed', attempts: 2 }]);
+      expect(db.get("SELECT state FROM tasks WHERE id='task_1'")).toEqual({ state: 'review' });
+      expect(db.get("SELECT decision FROM reviews WHERE id='rev_1'")).toEqual({ decision: 'reject' });
+    } finally { db.raw.close(); }
+  });
+
+  it('treats invalid or oversized output as invalid_output and only succeeds with zero lessons', async () => {
+    const invalid = harness(['not json at all', 'still not json']);
+    try {
+      invalid.retrospectives.enqueue();
+      await invalid.retrospectives.drain();
+      expect(rows(invalid.db, 'p1_retrospectives')).toMatchObject([{ state: 'queued', reason_code: 'invalid_output' }]);
+      invalid.clock.at = '2026-12-10T02:02:00.000Z';
+      await invalid.retrospectives.drain();
+      expect(rows(invalid.db, 'p1_retrospectives')).toMatchObject([{ state: 'failed', reason_code: 'invalid_output' }]);
+      expect(invalid.db.get('SELECT COUNT(*) AS n FROM memories')).toEqual({ n: 0 });
+    } finally { invalid.db.raw.close(); }
+    const empty = harness(['{"lessons":[]}']);
+    try {
+      empty.retrospectives.enqueue();
+      await empty.retrospectives.drain();
+      expect(rows(empty.db, 'p1_retrospectives')).toMatchObject([{ state: 'succeeded' }]);
+      expect(empty.events[0]?.payload).toMatchObject({ count: 0, summary: '员工复盘未提出新经验' });
+    } finally { empty.db.raw.close(); }
+    const tooMany = harness(['{"lessons":[{"text":"1","scope":"project"},{"text":"2","scope":"project"},{"text":"3","scope":"project"},{"text":"4","scope":"project"}]}']);
+    try {
+      tooMany.retrospectives.enqueue();
+      await tooMany.retrospectives.drain();
+      expect(rows(tooMany.db, 'p1_retrospectives')).toMatchObject([{ state: 'queued', reason_code: 'invalid_output' }]);
+    } finally { tooMany.db.raw.close(); }
+  });
+
+  it('drops duplicate lessons and skips the write when the switch closes mid-run', async () => {
+    const { db, retrospectives, events } = harness([
+      '{"lessons":[{"text":"超时分支必须补边界测试","scope":"project"},{"text":"  超时分支必须补边界测试  ","scope":"project"}]}',
+    ]);
+    try {
+      db.run("INSERT INTO memories(id,scope,scope_ref,text,state,revision,version,source_kind,created_at,updated_at,origin_project_id) VALUES ('mem_old','project','prj_1','超时分支必须补边界测试','proposed',1,1,'manual',?,?,'prj_1')", at, at);
+      retrospectives.enqueue();
+      await retrospectives.drain();
+      // 两条候选都与已有经验重复，全部丢弃：只留下原有那一条。
+      expect(db.get('SELECT COUNT(*) AS n FROM memories')).toEqual({ n: 1 });
+      expect(events[0]?.payload).toMatchObject({ count: 0 });
+    } finally { db.raw.close(); }
+    const closed = harness(['{"lessons":[{"text":"同时关闭也要丢弃","scope":"project"}]}']);
+    try {
+      closed.retrospectives.enqueue();
+      closed.db.run('UPDATE projects SET settings_json=? WHERE id=?', JSON.stringify({ retrospective: { enabled: false, enabledAt } }), 'prj_1');
+      await closed.retrospectives.drain();
+      expect(rows(closed.db, 'p1_retrospectives')).toMatchObject([{ state: 'skipped', reason_code: 'disabled' }]);
+      expect(closed.db.get('SELECT COUNT(*) AS n FROM memories')).toEqual({ n: 0 });
+    } finally { closed.db.raw.close(); }
+  });
+
+  it('refuses to reclaim a lost lease after the attempt cap', async () => {
+    const { db, retrospectives } = harness(['{"lessons":[]}']);
+    try {
+      retrospectives.enqueue();
+      db.run(`UPDATE p1_retrospectives SET state='running', attempts=2, lease_until='2026-12-10T00:30:00.000Z'`);
+      expect(await retrospectives.drain()).toEqual({ processed: 0 });
+      expect(rows(db, 'p1_retrospectives')).toMatchObject([{ state: 'failed', reason_code: 'interrupted', attempts: 2 }]);
+    } finally { db.raw.close(); }
+  });
+
+  it('keeps the assembled prompt within 16 KB and reports changed files without code content', async () => {
+    const { db, runtime, retrospectives } = harness(['{"lessons":[]}']);
+    try {
+      const huge = '长'.repeat(4000);
+      db.run('UPDATE tasks SET goal=? WHERE id=?', huge, 'task_1');
+      db.run('UPDATE reviews SET comment=? WHERE id=?', huge, 'rev_1');
+      retrospectives.enqueue();
+      await retrospectives.drain();
+      const prompt = runtime.inputs[0] ?? '';
+      expect(Buffer.byteLength(prompt, 'utf8')).toBeLessThanOrEqual(16 * 1024);
+      expect(prompt).toContain('src/a.ts');
+      expect(prompt).toContain('binary');
+      expect(prompt).not.toContain('const secret');
+    } finally { db.raw.close(); }
+  });
+
+});

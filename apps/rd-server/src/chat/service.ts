@@ -51,6 +51,8 @@ export interface ChatRun {
   chatId: string;
   text: string;
   signal: AbortSignal;
+  /** 覆盖默认对话人设；复盘回合用它要求“只输出一个 JSON 对象”。 */
+  system?: string;
   handoff?: HandoffDraftContext;
   emit: (delta: string) => void;
 }

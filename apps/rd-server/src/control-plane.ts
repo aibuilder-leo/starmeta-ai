@@ -14,6 +14,7 @@ import {
   type TaskListView, type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
   type UpdateEmployeeSkillsBody, type GateDecisionBody, type CreateTriggerBody,
   type FireTriggerBody, type TriggerStateBody, type UpdateTriggerBody, type UpdateProjectCloudBody,
+  type UpdateProjectRetrospectiveBody,
   type UpdateProjectKnowledgeBody, type SetSessionRunnerBody, type ReconcilePublishBody,
   type SystemKind, type SetTeamBody, type TeamTask, type DeployTarget, type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
@@ -265,6 +266,10 @@ export class ControlPlane {
 
   async updateProjectCloud(id: string, body: UpdateProjectCloudBody, key?: string, caller?: CallerContext) {
     return projects.updateProjectCloud(this.deps, id, body, key, caller);
+  }
+
+  async updateProjectRetrospective(id: string, body: UpdateProjectRetrospectiveBody, key?: string, caller?: CallerContext) {
+    return projects.updateProjectRetrospective(this.deps, id, body, key, caller);
   }
 
   async listTemplates() {

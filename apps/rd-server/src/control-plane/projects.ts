@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   ErrorCodes, EnvironmentDefinition, KnowledgeBinding, RdError, requestHash, type ProjectCommand,
-  type UpdateProjectCloudBody, type UpdateProjectKnowledgeBody,
+  type UpdateProjectCloudBody, type UpdateProjectKnowledgeBody, type UpdateProjectRetrospectiveBody,
 } from '@starmeta-ai/contracts/rd';
 import { contentHash } from '../runtime-files';
 import * as sandboxes from './sandboxes';
@@ -131,6 +131,34 @@ export async function updateProjectCloud(deps: ControlPlaneDeps, id: string, bod
       }
     }
     deps.store.audit('project.cloud', body.allowed ? '允许云端运行' : '项目改为仅本地', {});
+    return { status: 200, body: { project: overview.listProjects(deps).projects.find((item) => item.id === updated.id) } };
+  });
+}
+
+/**
+ * 交付后复盘开关（F4）。企业模式下由项目负责人开启；关闭时保留 enabledAt，
+ * 再从关到开时刷新为当下，因此关闭期间的决定不会被补做。
+ */
+export async function updateProjectRetrospective(deps: ControlPlaneDeps, id: string, body: UpdateProjectRetrospectiveBody, key?: string, caller?: CallerContext) {
+  const operationKey = caller && key ? 'p1.retrospective.' + requestHash([caller.issuer, caller.subjectId, id, key]) : key;
+  return shared.idempotent(deps, operationKey, { op: 'project.retrospective', id, ...body }, async () => {
+    const current = deps.store.mustProject(id);
+    if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '项目配置已变化');
+    const settings = JSON.parse(current.settings_json) as Record<string, unknown>;
+    const previous = settings.retrospective as { enabled?: boolean; enabledAt?: string | null } | undefined;
+    const at = new Date().toISOString();
+    const retrospective = {
+      enabled: body.enabled,
+      // 从关到开刷新 enabledAt；关闭时保留原值，避免重开后补做旧决定。
+      enabledAt: body.enabled && previous?.enabled !== true ? at : (previous?.enabledAt ?? null),
+    };
+    const updated = deps.store.atomic(() => {
+      const project = deps.store.updateProject(id, body.expectedVersion, { settings: { ...settings, retrospective } });
+      if (caller) recordP1Audit(deps.store.database, caller, { projectId: id, action: 'project.retrospective', targetType: 'project',
+        targetId: id, version: project.version, summary: body.enabled ? '开启交付后复盘' : '关闭交付后复盘' }, at);
+      return project;
+    });
+    deps.store.audit('project.retrospective', body.enabled ? '开启交付后复盘' : '关闭交付后复盘', {});
     return { status: 200, body: { project: overview.listProjects(deps).projects.find((item) => item.id === updated.id) } };
   });
 }

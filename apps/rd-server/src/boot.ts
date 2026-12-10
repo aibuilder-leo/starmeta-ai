@@ -268,7 +268,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       await actions.drain();
     };
     operationRecovery = Promise.allSettled([p1.decisions.drain(), p1.start?.drain(), p1.gates?.drain(), p1.growth?.writeback?.drain(),
-      resumeActions(), actions && cp.reconcileP1Children()]).then(results => {
+      p1.retrospectives?.drain(), resumeActions(), actions && cp.reconcileP1Children()]).then(results => {
         const failed = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
         if (failed.length) log.error('p1_operation_recovery_failed', { failures: failed.map((result) => errorSummary(result.reason)) });
       }).finally(() => { operationRecovery = undefined; });
@@ -281,6 +281,13 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   };
   const growthTimer = p1?.growth && cp.background ? setInterval(recoverP1Growth, 3000) : undefined;
   if (growthTimer) { growthTimer.unref(); recoverP1Growth(); }
+  // F4：复盘与成长开关相互独立，单独驱动；enqueue 同步，drain 走上面的操作恢复通道。
+  const recoverP1Retrospective = () => {
+    try { p1?.retrospectives?.enqueue(); }
+    catch (error) { log.error('p1_retrospective_enqueue_failed', { error: errorSummary(error) }); }
+  };
+  const retrospectiveTimer = p1?.retrospectives && cp.background ? setInterval(recoverP1Retrospective, 3000) : undefined;
+  if (retrospectiveTimer) { retrospectiveTimer.unref(); recoverP1Retrospective(); }
   if (!p1) {
     void cp.reconcileExecutions(new Date()).catch(() => undefined);
     // 启动时对账一次沙箱（技术方案 9.2）；后台模式下调度器首轮也会执行。

@@ -35,11 +35,13 @@ describe('P1 combined SQLite migrations', () => {
       for (let launch = 0; launch < 2; launch++) {
         const upgraded = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(upgraded)).toBe(14);
+          expect(version(upgraded)).toBe(15);
           expect(tableExists(upgraded, 'p1_work_handoffs')).toBe(true);
           expect(tableExists(upgraded, 'p1_child_executions')).toBe(true);
           expect(tableExists(upgraded, 'p1_task_actions')).toBe(true);
           expect(tableExists(upgraded, 'p1_growth_activity')).toBe(true);
+          expect(tableExists(upgraded, 'p1_retrospectives')).toBe(true);
+          expect(tableExists(upgraded, 'p1_retrospective_sources')).toBe(true);
           expect(upgraded.get("SELECT id FROM auth_users WHERE id='existing'")).toEqual({ id: 'existing' });
         } finally { upgraded.raw.close(); }
       }
@@ -53,6 +55,41 @@ describe('P1 combined SQLite migrations', () => {
       } finally { snapshot.raw.close(); }
     } finally { removeTestDir(dir); }
   });
+  it('upgrades v14 to v15 with retrospective tables and rebuilt triggers, and keeps legacy search rows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rd-p1-v15-upgrade-'));
+    const path = join(dir, 'workbench.sqlite');
+    const { migrationPlan } = createWritableP1(dir, {
+      auth: () => { throw new Error('migration does not use OIDC'); },
+      redirectUri: new URL('https://fixture.invalid/callback'),
+    });
+    try {
+      const v14 = openDatabase(path, { p1: { ...migrationPlan, batches: migrationPlan.batches.slice(0, 4) } });
+      try {
+        expect(version(v14)).toBe(14);
+        v14.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json)
+          VALUES('prj_demo','Demo','https://fixture.invalid/demo','main','/tmp/demo','[]','[]')`);
+        v14.run(`INSERT INTO memories(id,scope,scope_ref,text,state,revision,version,source_kind,created_at,updated_at,origin_project_id)
+          VALUES('mem-legacy','project','prj_demo','保留既有约定','active',1,1,'manual',
+            '2026-12-01T00:00:00.000Z','2026-12-01T00:00:00.000Z','prj_demo')`);
+        expect(v14.get('SELECT COUNT(*) AS n FROM p1_memory_search')).toEqual({ n: 1 });
+      } finally { v14.raw.close(); }
+      const upgraded = openDatabase(path, { p1: migrationPlan });
+      try {
+        expect(version(upgraded)).toBe(15);
+        expect(tableExists(upgraded, 'p1_retrospectives')).toBe(true);
+        expect(tableExists(upgraded, 'p1_retrospective_sources')).toBe(true);
+        expect(upgraded.get('SELECT COUNT(*) AS n FROM p1_memory_search')).toEqual({ n: 1 });
+        const trigger = upgraded.get<{ sql: string | null }>(
+          "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='p1_growth_index_insert'");
+        expect(trigger?.sql).toContain('p1_retrospective_sources');
+        expect(upgraded.get("SELECT name FROM sqlite_master WHERE type='trigger' AND name='p1_growth_index_retrospective_source'"))
+          .toEqual({ name: 'p1_growth_index_retrospective_source' });
+      } finally { upgraded.raw.close(); }
+      const backups = readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v15-'));
+      expect(backups).toHaveLength(1);
+    } finally { removeTestDir(dir); }
+  });
+
   it.each(['a', 'b'] as const)('rolls back the entire batch when the %s fragment fails', (failed) => {
     const db = openDatabase(':memory:');
     const order: string[] = [];

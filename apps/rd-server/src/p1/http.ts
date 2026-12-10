@@ -49,6 +49,8 @@ export interface P1HttpOptions {
   taskActions?: P1TaskActions;
   gates?: P1GateDecisions;
   employeeRoles?: P1EmployeeRoleDirectory;
+  /** F4 交付后复盘：enqueue 同步、drain 异步；由 boot 的独立定时器驱动。 */
+  retrospectives?: { enqueue(limit?: number): { queued: number; skipped: number }; drain(): Promise<{ processed: number }> };
   operations?: P1Operations;
   /** 每次请求新建一个，用于计算待处理事项的可处理人（T13）。 */
   attention?: () => P1Attention;
@@ -119,6 +121,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/sessions',
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',
+  'POST /api/projects/:id/retrospective',
   'POST /api/projects/:id/config',
   'POST /api/settings/kill-switch',
   'POST /api/employees/:id/state',

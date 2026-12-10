@@ -2,6 +2,7 @@ import { ErrorCodes, RdError, canonicalJson, sha256, skillSetHash, type MemoryRe
 import { z } from 'zod';
 import type { Db } from '../db';
 import type { FrozenMemory, FrozenSkill, KnowledgeStore } from '../knowledge-store';
+import { TRUSTED_MEMORY_SOURCE } from './growth-support';
 
 const memoryList = z.array(z.strictObject({
   id: z.string().min(1), revision: z.number().int().positive(), scope: z.enum(['project', 'employee']), text: z.string().max(500),
@@ -108,7 +109,7 @@ function scopedEntries(db: Db, row: TaskSnapshotRow, source: TaskSnapshotRow, en
     JOIN memory_uses u ON u.memory_id=r.memory_id AND u.revision=r.revision AND u.session_id=?
     WHERE m.id=? AND m.origin_project_id=? AND m.state='active' AND m.purge_pending=0 AND m.scope=?
       AND ((m.scope='project' AND m.scope_ref=?) OR (m.scope='employee' AND m.scope_ref=? AND ?=?))
-      AND (m.source_kind='manual' OR EXISTS(SELECT 1 FROM memory_sources s WHERE s.memory_id=m.id AND s.project_id=m.origin_project_id))`,
+      AND ${TRUSTED_MEMORY_SOURCE}`,
   entry.revision, entry.text, source.id, entry.id, row.project_id, entry.scope, row.project_id, row.employee_id, row.employee_id, source.employee_id)));
 }
 

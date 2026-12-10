@@ -40,6 +40,10 @@ export const v3Link = (path: string): string => `#/v3${path}`;
 /** 平台固定文案（设计规范 §8）。不显示内部状态名与错误码原文。 */
 export const copy = {
   simulated: '模拟运行',
+  project_retrospective: '交付后复盘',
+  project_retrospective_label: '交付后让员工复盘并提出经验（需确认后生效）',
+  project_retrospective_hint: '开启后，工作项通过或退回时会安排一次只读复盘，提出最多 3 条待确认经验；确认后才在后续工作项生效。',
+  project_retrospective_readonly: '只有项目负责人可以修改。',
   loading: '正在读取…',
   retry: '重试',
   empty: {

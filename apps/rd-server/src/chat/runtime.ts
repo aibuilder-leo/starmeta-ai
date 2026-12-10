@@ -20,7 +20,7 @@ export class DshChatRuntime implements ChatRuntime {
 
   async run(input: ChatRun): Promise<void> {
     const { config } = this;
-    const { chatId, text, signal: userSignal } = input;
+    const { chatId, text, signal: userSignal, system } = input;
     const directory = join(this.dataDir, 'chat-runtime', chatId);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const home = await realpath(directory);
@@ -64,7 +64,7 @@ export class DshChatRuntime implements ChatRuntime {
         ...disabled.map((id) => ({ id, disabled: true })),
         { id: 'system-prompt', config: { includeHarnessIdentity: false, includeRuntimeContext: false } },
         { id: 'sessions', config: { root: join(home, 'sessions'), compression: 'none' } },
-        { insert: [{ id: 'starmate-chat', name: join(dshSourceRoot, 'chat/worker.ts'), config: { port: proxy.port, token, home, chatId } }] },
+        { insert: [{ id: 'starmate-chat', name: join(dshSourceRoot, 'chat/worker.ts'), config: { port: proxy.port, token, home, chatId, ...(system ? { system } : {}) } }] },
       ]), { mode: 0o600 });
       worker = await launchDsh({ home, profile, proxy, signal });
       let completed = false;

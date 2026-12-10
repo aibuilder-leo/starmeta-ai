@@ -85,6 +85,9 @@ export const api = {
   /** 项目级“代码会检出到云端沙箱”确认（PRD FR-4.2）；首次确认必须带 acknowledgeUpload。 */
   updateProjectCloud: (id: string, body: { expectedVersion: number; allowed: boolean; acknowledgeUpload?: true }) =>
     post<unknown>(`/api/projects/${encodeURIComponent(id)}/cloud`, body),
+  /** F4：交付后复盘开关；企业模式下只有项目负责人能改。 */
+  saveProjectRetrospective: (id: string, body: { expectedVersion: number; enabled: boolean }) =>
+    post<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}/retrospective`, body),
   updateProject: (id: string, body: { expectedVersion: number; name?: string; baseBranch?: string; commands?: unknown[]; protectedPaths?: string[]; egress?: string[]; conventionsText?: string }) =>
     post<{ projects: Project[] }>(`/api/projects/${encodeURIComponent(id)}/config`, body),
   systems: (projectId: string) => rd<{ systems: ProjectSystemView[] }>(`/api/projects/${encodeURIComponent(projectId)}/systems`),

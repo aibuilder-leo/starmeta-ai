@@ -7,6 +7,14 @@ import type { ProjectAccess } from './ports';
 
 export type GrowthMemoryRow = MemoryRow & { origin_project_id: string | null };
 
+/**
+ * 来源可信：手写，或有审阅来源，或有复盘来源。`m` 为 memories 别名；v15 起使用，
+ * 三处查询与 v15 的 FTS 触发器共用同一段条件。
+ */
+export const TRUSTED_MEMORY_SOURCE = `(m.source_kind='manual'
+  OR EXISTS(SELECT 1 FROM memory_sources s WHERE s.memory_id=m.id AND s.project_id=m.origin_project_id)
+  OR EXISTS(SELECT 1 FROM p1_retrospective_sources rs WHERE rs.memory_id=m.id AND rs.project_id=m.origin_project_id))`;
+
 export function growthText(raw: string): string {
   return sanitizeEvidenceText(raw, { maxBytes: 2000 }).text.trim().slice(0, 500);
 }

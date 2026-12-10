@@ -20,7 +20,7 @@ interface Proposal {
 }
 
 const activityLabels: Record<string, string> = {
-  'lesson.proposed': '从审阅提取经验', 'memory.confirm': '学到了经验', 'memory.used': '工作项引用经验',
+  'lesson.proposed': '从审阅提取经验', 'lesson.retrospective': '员工复盘提出经验', 'memory.confirm': '学到了经验', 'memory.used': '工作项引用经验',
   'memory.correct': '经验已纠正', 'memory.forget': '经验已遗忘', 'lesson.recurred': '登记同类返工',
   'proposal.requested': '发起仓库写回', 'proposal.awaiting_review': '写回待审阅',
   'proposal.rejected': '写回已退回', 'proposal.publishing': '写回发布中', 'proposal.published': '写回已发布',

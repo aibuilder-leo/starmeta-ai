@@ -5,6 +5,7 @@ import { migrateP1DeliveryComments } from './delivery-comments';
 import { migrateP1FalsePass } from './false-pass';
 import { migrateP1Growth } from './growth';
 import { migrateP1Handoffs } from './handoffs';
+import { migrateP1Retrospective } from './retrospective-schema';
 import { migrateP1IntegrationRequests } from './integrations-http';
 import type { P1BatchVersion, P1MigrationBatch, P1MigrationFragment } from './migrations';
 import { migrateProjectAccess } from './project-access';
@@ -26,6 +27,7 @@ const aFragments: Record<P1BatchVersion, P1MigrationFragment> = {
   },
   13: migrateP1Growth,
   14: migrateP1Handoffs,
+  15: migrateP1Retrospective,
 };
 
 export interface P1MigrationPlan {
@@ -47,7 +49,7 @@ export function migrateP1PreviewA(db: Db): void {
 /** The integrated bootstrap supplies B's actual registered fragments and backup function. */
 export function p1MigrationPlan(through: P1BatchVersion, bFragments: Readonly<Partial<Record<P1BatchVersion, P1MigrationFragment>>>,
   beforeBatch: P1MigrationPlan['beforeBatch']): P1MigrationPlan {
-  const versions = ([11, 12, 13, 14] as const).filter((version) => version <= through);
+  const versions = ([11, 12, 13, 14, 15] as const).filter((version) => version <= through);
   if (versions.at(-1) !== through || typeof beforeBatch !== 'function') throw new Error('p1_migration_plan_invalid');
   const batches = versions.map((version) => {
     const b = bFragments[version];

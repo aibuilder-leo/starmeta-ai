@@ -11,7 +11,7 @@ import { ProjectMembersPanel } from '../settings/ProjectMembersPanel';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import { changeRequestTerm, copy, systemKindLabel, v3Link, withTerm } from '../copy';
 import type { DeployTargetView, Overview, ProjectSystemView } from '../types';
-import { ActionButton, Button, Chip, Dialog, ListShell, Section, Tabs } from '../ui';
+import { ActionButton, Button, Chip, Dialog, ListShell, Section, Switch, Tabs } from '../ui';
 
 
 function VerificationSettings({ project, onClose, onSaved }: {
@@ -138,6 +138,13 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
     refresh();
   };
 
+  const setRetrospective = async (enabled: boolean) => {
+    if (!project) return;
+    await api.saveProjectRetrospective(project.id, { expectedVersion: project.version, enabled });
+    notify(enabled ? '已开启交付后复盘' : '已关闭交付后复盘');
+    refresh();
+  };
+
   const saveConventions = async () => {
     if (!project) return;
     await api.updateProject(project.id, { expectedVersion: project.version, conventionsText: conventions });
@@ -243,13 +250,25 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
           )}
         </>}
         {visibleTab === 'conventions' && (
-          <Section title="项目约定" actions={canManage && conventionsDirty ? <ActionButton kind="primary" action={saveConventions} fallback="保存项目约定失败" testId="save-conventions">保存约定</ActionButton> : undefined}>
-            <div className="v3-form">
-              <p className="v3-tiny">仓库约定文件：<span className="v3-mono">{project.conventionsRef ?? 'README.md'}</span>；下方手写约定会在工作项启动时作为项目数据注入。</p>
-              <textarea rows={3} maxLength={8000} readOnly={!canManage} value={conventions} placeholder="填写项目编码规范、目录边界、验证要求等"
-                onChange={(e) => { setConventions(e.target.value); setConventionsDirty(true); }} />
-            </div>
-          </Section>
+          <>
+            <Section title="项目约定" actions={canManage && conventionsDirty ? <ActionButton kind="primary" action={saveConventions} fallback="保存项目约定失败" testId="save-conventions">保存约定</ActionButton> : undefined}>
+              <div className="v3-form">
+                <p className="v3-tiny">仓库约定文件：<span className="v3-mono">{project.conventionsRef ?? 'README.md'}</span>；下方手写约定会在工作项启动时作为项目数据注入。</p>
+                <textarea rows={3} maxLength={8000} readOnly={!canManage} value={conventions} placeholder="填写项目编码规范、目录边界、验证要求等"
+                  onChange={(e) => { setConventions(e.target.value); setConventionsDirty(true); }} />
+              </div>
+            </Section>
+            {identity?.features?.growth && (
+              <Section title={copy.project_retrospective}>
+                <div className="v3-form">
+                  {canManage
+                    ? <Switch checked={Boolean(project.retrospective?.enabled)} onChange={(checked) => { void setRetrospective(checked); }} label={copy.project_retrospective_label} />
+                    : <p className="v3-tiny">{copy.project_retrospective_readonly}</p>}
+                  <p className="v3-tiny">{copy.project_retrospective_hint}</p>
+                </div>
+              </Section>
+            )}
+          </>
         )}
       </div>
       <Dialog open={cloudDialog} title="确认代码检出到云端沙箱" onClose={() => setCloudDialog(false)} testId="cloud-confirm">

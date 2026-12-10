@@ -129,6 +129,7 @@ export function projectViewOf(project: ProjectRow, displayHttpUrl = project.disp
     conventionsText?: string;
     codeHostKind?: 'fake' | 'gitlab' | 'github';
     remoteProjectRef?: string | null;
+    retrospective?: { enabled?: boolean; enabledAt?: string | null };
   };
   return {
     id: project.id,
@@ -146,6 +147,8 @@ export function projectViewOf(project: ProjectRow, displayHttpUrl = project.disp
     cloudAllowed: settings.cloudAllowed === true,
     cloudFirstApproved: settings.cloudFirstApproved === true,
     knowledge: shared.projectKnowledge(project.settings_json),
+    // F4：开关默认关闭；enabledAt 不下发，界面按 identity.features.growth 决定是否显示。
+    retrospective: { enabled: settings.retrospective?.enabled === true },
   };
 }
 

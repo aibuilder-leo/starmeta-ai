@@ -103,6 +103,11 @@ export function CommandPalette({ open, overview, readOnly, onClose }: {
   return (
     <dialog ref={ref} className="v3-dialog v3-dialog-md v3-cmd-dialog" aria-label="快速跳转" data-testid="command-palette"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        onClose();
+      }}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return;
         const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
