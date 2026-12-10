@@ -10,6 +10,11 @@ export interface EmployeeStats {
   total: number; completed: number; completionRate: number | null; leadTimeMedianMs: number | null;
   recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: 'accepted' | 'reworked' | 'failed' | 'cancelled' | 'running'; at: string }>;
   failureReasons: Array<{ code: string; count: number }>;
+  /** 近 7 天每天交付通过（完成）的工作项数，最后一项是今天。 */
+  daily: number[];
+  queue: Array<{ taskId: string; publicNumber: string; title: string }>;
+  /** 自进化动态：员工范围新增的记忆（学到）与被退回的交付（被纠正）。 */
+  evolution: Array<{ type: 'learn' | 'fix'; text: string; source: string; at: string }>;
 }
 
 export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: number, projectIds?: readonly string[], now = new Date()): EmployeeStats {
@@ -48,7 +53,23 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
   }
   const outcome = (row: typeof rows[number]): EmployeeStats['recent'][number]['outcome'] => row.state === 'done' ? (row.rejects ? 'reworked' : 'accepted')
     : row.state === 'failed' ? 'failed' : row.state === 'cancelled' ? 'cancelled' : 'running';
+  const today = new Date(now.toISOString().slice(0, 10) + 'T00:00:00.000Z').getTime();
+  const daily = Array.from({ length: 7 }, (_, i) => {
+    const start = today - (6 - i) * 86_400_000, end = start + 86_400_000;
+    return completed.filter((row) => { const at = Date.parse(row.updated_at); return at >= start && at < end; }).length;
+  });
+  const queue = db.all<{ id: string; public_number: string; title: string }>(
+    `SELECT t.id, t.public_number, t.title FROM tasks t WHERE t.employee_id = ? AND t.state = 'queued' ${scope} ORDER BY t.created_at`, employeeId, ...(projectIds ?? []))
+    .map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title }));
+  const learned = db.all<{ text: string; created_at: string }>(
+    "SELECT text, created_at FROM memories WHERE scope = 'employee' AND scope_ref = ? AND state = 'active' AND created_at >= ? ORDER BY created_at DESC LIMIT 20", employeeId, since)
+    .map((row) => ({ type: 'learn' as const, text: row.text, source: '员工记忆', at: row.created_at }));
+  const corrected = ids.length ? db.all<{ comment: string | null; decided_at: string; public_number: string }>(
+    `SELECT r.comment, r.decided_at, t.public_number FROM reviews r JOIN tasks t ON t.id = r.task_id WHERE r.decision = 'reject' AND r.task_id IN (${ids.map(() => '?').join(',')}) ORDER BY r.decided_at DESC LIMIT 20`, ...ids)
+    .map((row) => ({ type: 'fix' as const, text: row.comment?.trim() || '交付被退回返工', source: row.public_number, at: row.decided_at })) : [];
+  const evolution = [...learned, ...corrected].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
   return {
+    daily, queue, evolution,
     windowDays, total: terminal.length, completed: completed.length,
     completionRate: terminal.length ? completed.length / terminal.length : null, leadTimeMedianMs: median,
     recent: rows.slice(0, 10).map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title, outcome: outcome(row), at: row.updated_at })),

@@ -60,8 +60,10 @@ export function Profile({ employee, drill }: { employee: V3Employee; drill?: boo
         <div className="kpi"><b>{metrics?.modelCostMilli == null ? '—' : `¥${Math.round(metrics.modelCostMilli / 1000)}`}</b><span>近 7 天费用</span></div>
       </div>
       {weekly && <><div className="grp-t">本周用量</div><div className="meter"><i style={{ width: `${Math.min(100, Math.round(weekly[0]! / weekly[1]! * 100))}%` }} /></div><div className="tiny">{Math.round(weekly[0]!)} / {Math.round(weekly[1]!)} 小时</div></>}
+      {stats?.daily && <><div className="grp-t">近 7 天完成</div><div className="spark big">{stats.daily.map((count, i) => <i key={i} style={{ height: `${Math.round(count / Math.max(1, ...stats.daily!) * 100)}%` }} />)}</div></>}
       <div className="grp-t">现在</div>
       <div className="now-box">{working ? <span>在做：{stats?.recent.find((item) => item.outcome === 'running')?.title}</span> : <span className="muted">空闲，可以接活</span>}</div>
+      {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">· {item.publicNumber} {item.title}</div>)}</> : null}
     </>}
     {tab === 'work' && <>
       <div className="grp-t">最近任务</div>
@@ -77,6 +79,11 @@ export function Profile({ employee, drill }: { employee: V3Employee; drill?: boo
       <div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
       <div className="tiny" style={{ margin: '6px 0 2px' }}>距离「{STAGES[Math.min(stage + 1, 3)]}」：完成更多任务并保持一次通过率 · 阶段只做展示，不改变权限</div>
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
+      <div className="grp-t">自进化动态</div>
+      <div className="feed2">{stats?.evolution?.length ? stats.evolution.map((item, i) => (
+        <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + (item.type === 'learn' ? 'ok' : 'warn')}>{item.type === 'learn' ? '学到' : '被纠正'}</span><span className="grow" /><span className="t">{item.at.slice(5, 10)}</span></div>
+          <div className="fi-b">{item.text}</div><div className="fi-s">来源：{item.source}</div></div>))
+        : <div className="empty">完成任务后这里会记录它学到了什么。</div>}</div>
     </>}
     {tab === 'memory' && <>
       <div className="mem-list">{memories.length ? memories.map((memory) => <div key={memory.id} className="mi">{memory.text}</div>) : <div className="empty">还没有记忆。</div>}</div>

@@ -51,6 +51,10 @@ it('merges the request, plan, gate and delivery into one team timeline and count
     expect(stats).toMatchObject({ windowDays: 30, total: 1, completed: 1, completionRate: 1 });
     expect(stats.leadTimeMedianMs).toBeGreaterThanOrEqual(0);
     expect(stats.recent[0]).toMatchObject({ taskId: id, outcome: 'accepted' });
+    expect(stats.daily).toHaveLength(7);
+    expect(stats.daily[6]).toBe(1);
+    expect(stats.queue).toEqual([]);
+    expect(Array.isArray(stats.evolution)).toBe(true);
     expect((await server.app.inject({ url: '/api/employees/emp_missing/stats', headers: { authorization: 'Bearer token' } })).statusCode).toBe(404);
   } finally {
     await server.release();

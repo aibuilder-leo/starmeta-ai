@@ -11,6 +11,9 @@ export interface EmployeeStats {
   windowDays: number; total: number; completed: number; completionRate: number | null; leadTimeMedianMs: number | null;
   recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: 'accepted' | 'reworked' | 'failed' | 'cancelled' | 'running'; at: string }>;
   failureReasons: Array<{ code: string; count: number }>;
+  daily?: number[];
+  queue?: Array<{ taskId: string; publicNumber: string; title: string }>;
+  evolution?: Array<{ type: 'learn' | 'fix'; text: string; source: string; at: string }>;
 }
 
 export const shellApi = {
