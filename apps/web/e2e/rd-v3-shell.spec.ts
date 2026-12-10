@@ -46,3 +46,39 @@ test('三栏外壳默认关闭，shell=3 打开后可折叠两侧并在主对话
   await expect(page.locator('.sm-shell')).toHaveCount(0);
   await expect(page.locator('.v3-app')).toBeVisible();
 });
+
+test('任务群在主区展示群时间线并能批准闸门，员工档案展示统计', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const decisions: unknown[] = [];
+  const session = { task: { id: 'tsk_1', publicNumber: 'T-1', title: '修复导出乱码', employeeId: 'e1', projectName: 'pay-service', state: 'waiting', waitReason: 'gate', version: 3, deliveryVersion: 0, branch: 'b' },
+    plan: { id: 'pl', version: 1, status: 'published', stages: [{ name: '改编码' }], acceptance: ['中文正常'], allowedPaths: [], forbidden: [] }, timeline: [], deliveries: [], questions: [], report: null, mr: null, evidence: null,
+    session: { gates: [{ id: 'g1', state: 'pending', summary: { ruleIds: [], what: '变更依赖', why: '会改依赖清单', scope: ['package.json'], consequence: '' } }], sandboxes: [] } };
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }], employees: [{ id: 'e1', name: '阿程', color: '#0071E3', state: 'ready', projectIds: ['p1'], skills: ['code'], skillLabel: '开发' }], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [{ id: 'tsk_1', title: '修复导出乱码' }], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/sessions/tsk_1') return route.fulfill({ json: session });
+    if (path === '/api/sessions/tsk_1/team-timeline') return route.fulfill({ json: { rootTaskId: 'tsk_1', items: [
+      { id: 'r', at: '2026-12-10T08:00:00.000Z', actor: { kind: 'user' }, kind: 'request', text: '修复导出乱码', taskId: 'tsk_1', publicNumber: 'T-1' },
+      { id: 'p', at: '2026-12-10T08:01:00.000Z', actor: { kind: 'employee', id: 'e1', name: '阿程' }, kind: 'plan', text: '计划已公示', taskId: 'tsk_1', publicNumber: 'T-1' }] } });
+    if (path === '/api/sessions/tsk_1/gates/g1/decision') { decisions.push(request.postDataJSON()); return route.fulfill({ json: {} }); }
+    if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 4, completed: 3, completionRate: .75, leadTimeMedianMs: 5_400_000, recent: [{ taskId: 'tsk_0', publicNumber: 'T-0', title: '对账超时', outcome: 'reworked', at: '2026-12-09T08:00:00.000Z' }], failureReasons: [{ code: 'rework', count: 1 }] } });
+    if (path === '/api/metrics') return route.fulfill({ json: { windowDays: 7, generatedAt: '2026-12-10T08:00:00.000Z', sampleSize: { reviewed: 4, accepted: 3 }, acceptedCount: 3, firstPassRate: .5, averageReworkRounds: .3, noInterventionRate: .6, weeklyWallMs: 3_600_000, weeklyWallLimitMs: 36_000_000, modelCostMilli: 12_000 } });
+    if (path === '/api/memories') return route.fulfill({ json: { memories: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/g/tsk_1');
+  await expect(page.locator('.thread .m.me .bubble')).toHaveText('修复导出乱码');
+  await expect(page.locator('.thread .card.attn')).toContainText('会改依赖清单');
+  await expect(page.locator('.need')).toContainText('变更依赖');
+  await page.locator('.thread .card.attn .btn.ink').click();
+  await expect.poll(() => decisions).toEqual([{ expectedVersion: 3, decision: 'approve' }]);
+
+  await page.goto('/#/v3/dm/e1');
+  await expect(page.locator('.kpi').first()).toContainText('75%');
+  await expect(page.locator('.kpi').nth(3)).toContainText('1.5 小时');
+  await page.locator('.seg2 button', { hasText: '工作' }).click();
+  await expect(page.locator('.task-i')).toContainText('返工后通过');
+  await expect(page.locator('.fail-r')).toContainText('退回返工');
+});

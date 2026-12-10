@@ -1,0 +1,90 @@
+import { useEffect, useState } from 'react';
+import type { MemoryRecord, MetricsView } from '@starmeta-ai/contracts/rd';
+import { api } from '../api';
+import type { V3Employee } from '../types';
+import { shellApi, type EmployeeStats } from './api';
+import { EmpAv } from './parts';
+
+/**
+ * 员工档案（概览 / 工作 / 成长 / 记忆 / 设置）。数据来自员工统计、员工指标与员工范围记忆；
+ * 成长阶段按指标在前端计算，只做展示，不改变权限（决定 D6）。
+ */
+const STAGES = ['试用', '上手', '熟练', '资深'];
+const reasonLabel: Record<string, string> = {
+  rework: '退回返工', verification_failed: '验证未通过', out_of_scope: '超出计划范围', execution_failed: '执行失败',
+  execution_timeout: '执行超时', budget_exhausted: '预算用尽', integration_conflict: '合并冲突', publish_conflict: '发布冲突',
+};
+const outcomeLabel = { accepted: ['已合并', 'ok'], reworked: ['返工后通过', 'warn'], failed: ['未完成', 'err'], cancelled: ['已取消', ''], running: ['进行中', 'run'] } as const;
+const skillLabel: Array<[string, string]> = [['code', '写代码并提 PR'], ['review', '评审'], ['observe', '问题分析'], ['release', '非生产发布']];
+
+function stageOf(stats: EmployeeStats | undefined, metrics: MetricsView | undefined): { stage: number; xp: number } {
+  const done = stats?.completed ?? 0;
+  const pass = metrics?.firstPassRate ?? 0;
+  const stage = done >= 30 && pass >= .85 ? 3 : done >= 10 && pass >= .7 ? 2 : done >= 3 ? 1 : 0;
+  const target = [3, 10, 30, 30][stage]!;
+  return { stage, xp: Math.min(1, done / target) };
+}
+
+const pct = (value: number | null | undefined) => value == null ? '—' : Math.round(value * 100) + '%';
+const hours = (ms: number | null | undefined) => ms == null ? '—' : ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))} 分钟` : `${(ms / 3_600_000).toFixed(1)} 小时`;
+
+export function Profile({ employee, drill }: { employee: V3Employee; drill?: boolean }) {
+  const [tab, setTab] = useState<'overview' | 'work' | 'growth' | 'memory' | 'settings'>('overview');
+  const [stats, setStats] = useState<EmployeeStats>();
+  const [metrics, setMetrics] = useState<MetricsView>();
+  const [memories, setMemories] = useState<MemoryRecord[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void shellApi.employeeStats(employee.id).then((value) => { if (!cancelled) setStats(value); }).catch(() => undefined);
+    void api.metrics(employee.id).then((value) => { if (!cancelled) setMetrics(value); }).catch(() => undefined);
+    void api.employeeMemories(employee.id).then((value) => { if (!cancelled) setMemories(value.memories.filter((item) => item.state !== 'purged')); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [employee.id]);
+  const { stage, xp } = stageOf(stats, metrics);
+  const working = employee.state === 'ready' && (stats?.recent.some((item) => item.outcome === 'running') ?? false);
+  const weekly = metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs ? [metrics.weeklyWallMs / 3_600_000, metrics.weeklyWallLimitMs / 3_600_000] : null;
+  const tabs = { overview: '概览', work: '工作', growth: '成长', memory: '记忆', settings: '设置' } as const;
+  const reasonsTotal = (stats?.failureReasons ?? []).reduce((n, item) => n + item.count, 0);
+  return <>
+    <div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · {STAGES[stage]}</div></div>
+      <span className={'chip' + (working ? ' run' : '')}>{employee.state === 'paused' ? '已暂停' : working ? '工作中' : '空闲'}</span></div>
+    {drill && <div className="acts" style={{ margin: '0 0 4px' }}><a className="btn sm" href={`#/v3/dm/${encodeURIComponent(employee.id)}`}>单独聊</a></div>}
+    <div className="seg2 five">{(Object.keys(tabs) as Array<keyof typeof tabs>).map((id) => <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{tabs[id]}</button>)}</div>
+    {tab === 'overview' && <>
+      <div className="kpis">
+        <div className="kpi"><b>{pct(stats?.completionRate)}</b><span>任务完成率</span><small>{stats ? `${stats.completed}/${stats.total} 件` : ''}</small></div>
+        <div className="kpi"><b>{pct(metrics?.firstPassRate)}</b><span>一次通过率</span><small>无需返工</small></div>
+        <div className="kpi"><b>{metrics?.averageReworkRounds == null ? '—' : metrics.averageReworkRounds.toFixed(1)}</b><span>平均返工轮次</span></div>
+        <div className="kpi"><b>{hours(stats?.leadTimeMedianMs)}</b><span>派活到 PR</span><small>中位数</small></div>
+        <div className="kpi"><b>{pct(metrics?.noInterventionRate)}</b><span>无人工干预</span><small>没被问、没触发确认</small></div>
+        <div className="kpi"><b>{metrics?.modelCostMilli == null ? '—' : `¥${Math.round(metrics.modelCostMilli / 1000)}`}</b><span>近 7 天费用</span></div>
+      </div>
+      {weekly && <><div className="grp-t">本周用量</div><div className="meter"><i style={{ width: `${Math.min(100, Math.round(weekly[0]! / weekly[1]! * 100))}%` }} /></div><div className="tiny">{Math.round(weekly[0]!)} / {Math.round(weekly[1]!)} 小时</div></>}
+      <div className="grp-t">现在</div>
+      <div className="now-box">{working ? <span>在做：{stats?.recent.find((item) => item.outcome === 'running')?.title}</span> : <span className="muted">空闲，可以接活</span>}</div>
+    </>}
+    {tab === 'work' && <>
+      <div className="grp-t">最近任务</div>
+      {stats?.recent.length ? stats.recent.map((item) => <div key={item.taskId} className="task-i"><span className="mono muted">{item.publicNumber}</span><span className="grow">{item.title}</span>
+        <span className={'chip ' + outcomeLabel[item.outcome][1]}>{outcomeLabel[item.outcome][0]}</span></div>) : <div className="empty">还没有任务。</div>}
+      <div className="grp-t">没完成或返工的原因</div>
+      {reasonsTotal ? stats!.failureReasons.map((item) => <div key={item.code} className="fail-r"><span>{reasonLabel[item.code] ?? item.code}</span>
+        <div className="meter sm"><i style={{ width: `${Math.round(item.count / reasonsTotal * 100)}%`, background: 'var(--warn)' }} /></div><span className="tiny">{item.count}</span></div>)
+        : <div className="tiny">近 {stats?.windowDays ?? 30} 天没有失败或返工。</div>}
+      <div className="tip">原因来自平台记录（验证失败、超出计划范围、退回意见），不是员工自述。</div>
+    </>}
+    {tab === 'growth' && <>
+      <div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
+      <div className="tiny" style={{ margin: '6px 0 2px' }}>距离「{STAGES[Math.min(stage + 1, 3)]}」：完成更多任务并保持一次通过率 · 阶段只做展示，不改变权限</div>
+      <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
+    </>}
+    {tab === 'memory' && <>
+      <div className="mem-list">{memories.length ? memories.map((memory) => <div key={memory.id} className="mi">{memory.text}</div>) : <div className="empty">还没有记忆。</div>}</div>
+      <div className="tip">记忆只属于{employee.name}；和已有记忆矛盾时一律先问你，不会自动覆盖。</div>
+    </>}
+    {tab === 'settings' && <>
+      {skillLabel.map(([id, label]) => <div key={id} className="set-r"><span className="grow">{label}</span><button type="button" className={'switch2' + ((employee.skills ?? []).includes(id as never) ? ' on' : '')} disabled /></div>)}
+      <div className="tip">能力开关决定它能做什么，实际权限还受项目权限和平台规则约束；改动只对新任务生效。</div>
+    </>}
+  </>;
+}

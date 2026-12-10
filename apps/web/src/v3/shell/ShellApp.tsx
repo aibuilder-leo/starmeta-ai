@@ -5,27 +5,15 @@ import { api } from '../api';
 import { chatApi, openChatStream } from '../chat/transport';
 import type { Overview, V3Employee, V3SessionCard } from '../types';
 import { parseShellRoute, shellLink, type ShellRoute } from './route';
+import { Av, colorOf, EmpAv, meColor, starColor } from './parts';
+import { GroupMain, TaskRight, useGroup } from './Group';
+import { Profile } from './Profile';
 import './shell.css';
 
 /**
  * 三栏外壳（交互依据 .local/design/ux-demo/index.html）。DOM 结构与类名和演示稿一致，样式来自 shell.css。
  * 第一个 PR：外壳、导航、主对话（接现有对话接口）、右侧占位与折叠。
  */
-
-const palette = ['#AF52DE', '#0071E3', '#FF9500', '#34C759', '#FF2D55', '#5856D6', '#00C7BE'];
-const starColor = '#5856D6';
-const meColor = '#8E8E93';
-
-function colorOf(employee: Pick<V3Employee, 'id' | 'color'>): string {
-  if (employee.color) return employee.color;
-  let hash = 0;
-  for (const char of employee.id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return palette[hash % palette.length]!;
-}
-
-function Av({ name, color, lg }: { name: string; color: string; lg?: boolean }) {
-  return <span className={lg ? 'av lg' : 'av'} style={{ background: color }}>{name.slice(0, 1)}</span>;
-}
 
 type Collapsed = { c1: boolean; c3: boolean };
 
@@ -99,10 +87,15 @@ export function ShellApp() {
       <div className="shell" style={style}>
         <NavPane collapsed={collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projectName={project?.name} meName={meName} />
-        <MainPane route={route} chats={chats} projectName={project?.name} projectId={project?.id}
-          onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
-          onChatsChanged={refreshChats} />
-        <RightPane collapsed={collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)} />
+        {route.name === 'group' ? <GroupPanes key={route.id} id={route.id} employees={employees} collapsed={collapsed.c3} onToggle={() => toggle('c3')} />
+          : <>
+            {route.name === 'dm' ? <DmMain employee={employees.find((item) => item.id === route.id)} />
+              : <MainPane route={route} chats={chats} projectName={project?.name} projectId={project?.id}
+                onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
+                onChatsChanged={refreshChats} />}
+            <RightPane collapsed={collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
+              profile={route.name === 'dm' ? employees.find((item) => item.id === route.id) : undefined} />
+          </>}
       </div>
     </div>
   );
@@ -253,7 +246,30 @@ function Turn({ turn }: { turn: ChatTurn }) {
   </>;
 }
 
-function RightPane({ collapsed, onToggle, employees }: { collapsed: boolean; onToggle: () => void; employees: V3Employee[] }) {
+function GroupPanes({ id, employees, collapsed, onToggle }: { id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
+  const group = useGroup(id);
+  return <><GroupMain group={group} employees={employees} /><TaskRight group={group} employees={employees} collapsed={collapsed} onToggle={onToggle} /></>;
+}
+
+function DmMain({ employee }: { employee: V3Employee | undefined }) {
+  if (!employee) return <section className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">员工不存在或你没有权限查看。</div></div></div></section>;
+  return (
+    <section className="pane mainpane">
+      <div className="main-head"><EmpAv employee={employee} lg /><div className="title"><b>{employee.name}</b>
+        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 单独沟通，内容只进入它自己的记忆</div></div></div>
+      <div className="thread"><div className="thread-inner"><div className="sys">和{employee.name}的单独对话在第二期接入；右侧可以先查看它的档案。</div></div></div>
+    </section>
+  );
+}
+
+function RightPane({ collapsed, onToggle, employees, profile }: { collapsed: boolean; onToggle: () => void; employees: V3Employee[]; profile?: V3Employee | undefined }) {
+  if (profile) return (
+    <section className={collapsed ? 'pane collapsed' : 'pane'}>
+      <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button><div className="rail-stack"><span><EmpAv employee={profile} /></span></div></div>
+      <div className="ph"><h3>员工档案</h3><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
+      <div className="pb fade-in"><Profile key={profile.id} employee={profile} /></div>
+    </section>
+  );
   return (
     <section className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button>
