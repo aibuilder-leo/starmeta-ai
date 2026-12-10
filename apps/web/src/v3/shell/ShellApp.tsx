@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import type { ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
@@ -92,7 +92,7 @@ export function ShellApp() {
           employees={employees} projectName={project?.name} projectId={project?.id} meName={meName} />
         {route.name === 'group' ? <GroupPanes key={route.id} id={route.id} employees={employees} collapsed={collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
-            {route.name === 'dm' ? <DmMain employee={employees.find((item) => item.id === route.id)} />
+            {route.name === 'dm' ? <DmMain employee={employees.find((item) => item.id === route.id)} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
@@ -121,7 +121,7 @@ function NavPane({ collapsed, onToggle, route, chats, groups, employees, project
       <div className="pb" style={{ padding: '0 0 12px' }}>
         <div className="sect"><span>对话</span></div>
         {route.name === 'home' && <div className="li on"><span className="t">新对话</span></div>}
-        {chats.map((chat) => (
+        {chats.filter((chat) => !chat.employeeId).map((chat) => (
           <div key={chat.id} className={route.name === 'chat' && route.id === chat.id ? 'li on' : 'li'} onClick={() => go('/chat/' + encodeURIComponent(chat.id))}>
             <span className="t">{chat.title}</span>
           </div>
@@ -259,13 +259,52 @@ function GroupPanes({ id, employees, collapsed, onToggle }: { id: string; employ
   return <><GroupMain group={group} employees={employees} /><TaskRight group={group} employees={employees} collapsed={collapsed} onToggle={onToggle} /></>;
 }
 
-function DmMain({ employee }: { employee: V3Employee | undefined }) {
+function DmMain({ employee, chats, onChatsChanged }: { employee: V3Employee | undefined; chats: ChatSummary[]; onChatsChanged: () => void }) {
+  const existing = employee ? chats.find((chat) => chat.employeeId === employee.id) : undefined;
+  const [view, setView] = useState<ChatView>();
+  const [sending, setSending] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const thread = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setView(undefined);
+    if (!existing) return;
+    const controller = new AbortController();
+    openChatStream(existing.id, controller.signal, {
+      snapshot: setView,
+      turn: (turn: ChatTurn) => setView((current) => current && { ...current, turns: current.turns.some((item) => item.id === turn.id) ? current.turns.map((item) => item.id === turn.id ? turn : item) : [...current.turns, turn] }),
+      disconnected: () => undefined,
+    });
+    return () => controller.abort();
+  }, [existing?.id]);
+  useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [view?.turns.length, view?.turns.at(-1)?.reply]);
   if (!employee) return <section className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">员工不存在或你没有权限查看。</div></div></div></section>;
+  const send = async () => {
+    const text = input.current?.value.trim();
+    if (!text || sending) return;
+    setSending(true);
+    try {
+      const id = existing?.id ?? (await chatApi.create(undefined, employee.id)).id;
+      await chatApi.send(id, text);
+      if (input.current) input.current.value = '';
+      onChatsChanged();
+    } finally { setSending(false); }
+  };
   return (
     <section className="pane mainpane">
       <div className="main-head"><EmpAv employee={employee} lg /><div className="title"><b>{employee.name}</b>
         <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 单独沟通，内容只进入它自己的记忆</div></div></div>
-      <div className="thread"><div className="thread-inner"><div className="sys">和{employee.name}的单独对话在第二期接入；右侧可以先查看它的档案。</div></div></div>
+      <div className="thread" ref={thread}><div className="thread-inner">
+        {!view?.turns.length && <div className="sys">和{employee.name}的单独对话 · 私聊只读，不会修改代码或执行命令</div>}
+        {(view?.turns ?? []).map((turn) => <Fragment key={turn.id}>
+          <div className="m me"><div className="bubble">{turn.text}</div></div>
+          <div className="m"><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{employee.skillLabel ?? ''}</small></div>
+            <div style={{ whiteSpace: 'pre-wrap' }}>{turn.reply || (turn.state === 'running' ? '…' : turn.state === 'failed' ? '这次没有回复成功，请重试。' : '')}</div></div></div>
+        </Fragment>)}
+      </div></div>
+      <div className="composer-wrap"><div className="composer"><textarea ref={input} rows={1} placeholder={`和${employee.name}单独聊…`} aria-label="私聊输入"
+        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
+        <div className="cbar"><span className="grow" /><button type="button" className="icon mic" title="二期：语音对话与会议记录">🎙</button>
+          <button type="button" className="send" title="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button></div></div></div>
     </section>
   );
 }
