@@ -1,11 +1,26 @@
 import type { Db } from '../db';
 
-const eligible = `m.state='active' AND m.purge_pending=0 AND m.origin_project_id IS NOT NULL
-  AND (m.scope='employee' OR (m.scope='project' AND m.scope_ref=m.origin_project_id))
-  AND (m.source_kind='manual' OR EXISTS(SELECT 1 FROM memory_sources s WHERE s.memory_id=m.id AND s.project_id=m.origin_project_id))`;
+/** v13 检索前置条件（不含来源可信部分）。v15 在此基础上追加复盘来源。 */
+export const ELIGIBLE_BASE = `m.state='active' AND m.purge_pending=0 AND m.origin_project_id IS NOT NULL
+  AND (m.scope='employee' OR (m.scope='project' AND m.scope_ref=m.origin_project_id))`;
+
+/** v13 的来源可信条件：手写，或存在审阅来源。 */
+export const TRUSTED_SOURCE_V13 = `(m.source_kind='manual' OR EXISTS(SELECT 1 FROM memory_sources s WHERE s.memory_id=m.id AND s.project_id=m.origin_project_id))`;
+
+const ELIGIBLE_V13 = `${ELIGIBLE_BASE}
+  AND ${TRUSTED_SOURCE_V13}`;
 
 // FTS5 unicode61 indexes paths and terms. The separate Han column gives CJK phrases two-character search terms.
+/** FTS 索引行的 SQL。v13 与 v15 复用同一段，只是 `eligible` 的来源条件不同。 */
+export function indexRowsSql(eligible: string, predicate: string): string {
+  return indexRowsBody(eligible, predicate);
+}
+
 function indexRows(predicate: string): string {
+  return indexRowsBody(ELIGIBLE_V13, predicate);
+}
+
+function indexRowsBody(eligible: string, predicate: string): string {
   const han = (index: string) => `unicode(substr(m.text,${index},1)) BETWEEN 13312 AND 19903
     OR unicode(substr(m.text,${index},1)) BETWEEN 19968 AND 40959
     OR unicode(substr(m.text,${index},1)) BETWEEN 63744 AND 64255

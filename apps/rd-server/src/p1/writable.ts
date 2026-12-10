@@ -34,7 +34,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
     db.run('VACUUM INTO ?', join(backups, `pre-p1-${label}-${randomUUID()}.sqlite`));
   };
   return {
-    migrationPlan: p1MigrationPlan(14, {
+    migrationPlan: p1MigrationPlan(15, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
       },
@@ -47,6 +47,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
           WHERE kind IN ('delivery.accepted','delivery.rejected')`);
       },
       14() { /* The A fragment owns the handoff tables. */ },
+      15() { /* The A fragment owns the retrospective tables and trigger rebuild. */ },
     }, (db, version) => backup(db, 'v' + version)),
     http(db, cp) {
       upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));
