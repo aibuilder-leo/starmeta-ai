@@ -28,7 +28,26 @@ const eventKinds: Record<string, { kind: TeamTimelineItem['kind']; by: 'employee
 
 const MAX_ITEMS = 500;
 
-export function teamTimeline(deps: ControlPlaneDeps, ref: string): { rootTaskId: string; items: TeamTimelineItem[] } {
+/**
+ * 合并相邻的平台消息：同一工作项 10 秒内连续的平台状态只保留最后一条；
+ * 紧跟在闸门、失败等平台消息后面的状态消息不再重复显示。
+ */
+function collapsePlatform(items: TeamTimelineItem[]): TeamTimelineItem[] {
+  const out: TeamTimelineItem[] = [];
+  for (const item of items) {
+    const previous = out.at(-1);
+    const near = previous && previous.actor.kind === 'platform' && item.actor.kind === 'platform' && previous.taskId === item.taskId
+      && Date.parse(item.at) - Date.parse(previous.at) <= 10_000;
+    if (near && item.kind === 'status') {
+      if (previous.kind === 'status') out[out.length - 1] = item;
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string): { rootTaskId: string; items: TeamTimelineItem[] } {
   const root = teamRootOf(deps, deps.store.mustTaskByRef(ref));
   const tasks: TaskRow[] = [root, ...deps.store.children(root.id)];
   const employee = (task: TaskRow): TeamTimelineActor => ({ kind: 'employee', id: task.employee_id, name: deps.store.mustEmployee(task.employee_id).name });
@@ -52,5 +71,8 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string): { rootTaskId:
       kind: 'handoff', text: handoff.text, ...base(root) });
   }
   items.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  return { rootTaskId: root.id, items: items.slice(-MAX_ITEMS) };
+  const merged = collapsePlatform(items).slice(-MAX_ITEMS);
+  // 增量读取：只返回指定条目之后的内容；条目已不在窗口内时返回全部，由前端整体替换。
+  const index = after ? merged.findIndex((item) => item.id === after) : -1;
+  return { rootTaskId: root.id, items: index >= 0 ? merged.slice(index + 1) : merged };
 }

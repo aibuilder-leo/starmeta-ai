@@ -574,7 +574,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/sessions/:id/source', async (req) => cp.getWpsSource((req.params as { id: string }).id));
   // v3 组队（S5）：团队成员、共享任务板与成员消息；平台担任团队权威（假设 A7）。
   app.get('/api/sessions/:id/team', async (req) => cp.teamView((req.params as { id: string }).id));
-  app.get('/api/sessions/:id/team-timeline', async (req) => cp.teamTimeline((req.params as { id: string }).id));
+  app.get('/api/sessions/:id/team-timeline', async (req) => {
+    const after = (req.query as { after?: unknown }).after;
+    return cp.teamTimeline((req.params as { id: string }).id, typeof after === 'string' && after.length <= 200 ? after : undefined);
+  });
   app.post('/api/sessions/:id/team', async (req, reply) => send(reply,
     cp.setTeam((req.params as { id: string }).id, parse(SetTeamBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/team/tasks', async (req, reply) => send(reply,
