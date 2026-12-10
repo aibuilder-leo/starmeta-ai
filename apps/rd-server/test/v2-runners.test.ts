@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson, CreateTriggerBody, ExecutionSpec, FireTriggerBody, knowledgeHitHash, makeKnowledgeHit, sha256 } from '@starmeta-ai/contracts/rd';
 import { Db } from '../src/db';
 import { migrateRdConfiguration, migrateV2Sessions, migrateV3Triggers, migrateV4Runners } from '../src/migrations';
@@ -371,6 +371,7 @@ describe('v2 runner placement and lifecycle', () => {
   });
 
   it('fences and cancels a timed-out remote execution instead of renewing its lease', async () => {
+    const wallBudgetMs = 15_000;
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const opened = tempServer({ fakeCloud: true, backgroundTasks: true });
@@ -380,17 +381,22 @@ describe('v2 runner placement and lifecycle', () => {
       const employee = await prepare(opened); await enableCloud(opened);
       const rule = await opened.cp.createTrigger(CreateTriggerBody.parse({ requestId: 'budget-rule', name: 'budget-rule',
         spec: { kind: 'api' }, taskKind: 'coding', employeeId: employee.id, projectId: 'prj_demo',
-        goalTemplate: '短预算 {{text}}', runnerPref: 'cloud', budget: { maxWallMs: 3000, maxModelCostMilli: 0, maxRetries: 3 } }), 'budget-rule');
+        goalTemplate: '短预算 {{text}}', runnerPref: 'cloud', budget: { maxWallMs: wallBudgetMs, maxModelCostMilli: 0, maxRetries: 3 } }), 'budget-rule');
       await opened.cp.setTriggerState(rule.body.trigger.id, { expectedVersion: rule.body.trigger.version, event: 'enable',
         acknowledgeCodingAutonomy: true }, 'budget-enable');
       client.stallCancel();
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
       const fired = await opened.cp.fireTrigger(rule.body.trigger.id, FireTriggerBody.parse({ externalId: 'budget-event', text: '合成输入' }));
       const id = fired.sessionId!;
-      await until(() => opened.cp.store.mustTask(id).state === 'running' &&
-        opened.cp.store.executions.last(id)?.state === 'running', 'budgeted remote running');
+      // Let the real workspace setup finish before advancing past the virtual deadline.
+      await vi.waitFor(() => {
+        expect(opened.cp.store.mustTask(id).state).toBe('running');
+        expect(opened.cp.store.executions.last(id)?.state).toBe('running');
+      }, { timeout: 10_000 });
       const epoch = opened.cp.store.mustTask(id).lease_epoch;
-      await until(() => opened.cp.store.mustTask(id).state === 'failed', 'budget timeout');
-      expect(opened.cp.store.mustTask(id)).toMatchObject({ stopping: 1 });
+      await vi.advanceTimersByTimeAsync(wallBudgetMs);
+      await vi.waitFor(() => expect(opened.cp.store.mustTask(id)).toMatchObject({ state: 'failed', stopping: 1 }));
+      expect(opened.cp.getSession(id).failure?.code).toBe('execution_timeout');
       expect(opened.cp.store.mustTask(id).lease_epoch).toBeGreaterThan(epoch);
       expect(opened.cp.store.executions.last(id)?.state).toBe('stop_unconfirmed');
       expect(opened.cp.store.mustProject('prj_demo').write_lock_holder_task_id).toBe(id);
@@ -399,7 +405,12 @@ describe('v2 runner placement and lifecycle', () => {
       client.releaseCancel(); release(); await opened.scheduler.tick(new Date());
       expect(opened.cp.store.executions.last(id)?.state).toBe('stopped_confirmed');
       expect(opened.cp.store.mustProject('prj_demo').write_lock_holder_task_id).toBeNull();
-    } finally { release(); await opened.release(); removeTestDir(opened.dir); }
+    } finally {
+      vi.useRealTimers();
+      release();
+      await opened.release();
+      removeTestDir(opened.dir);
+    }
   });
 
   it('moves a local failure to fake cloud from a checkpoint', async () => {
