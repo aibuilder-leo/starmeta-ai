@@ -8,7 +8,7 @@ const baseURL = `http://127.0.0.1:${port}`;
 /** v3 UI regression with synthetic RD API responses. */
 export default defineConfig({
   testDir: './e2e',
-  testMatch: ['**/rd-v3.spec.ts', '**/rd-v3-work.spec.ts', '**/rd-v3-admin.spec.ts', '**/rd-v3-project-verify.spec.ts', '**/p1-workbench.spec.ts'],
+  testMatch: ['**/rd-v3-shell.spec.ts', '**/rd-v3.spec.ts', '**/rd-v3-work.spec.ts', '**/rd-v3-admin.spec.ts', '**/rd-v3-project-verify.spec.ts', '**/p1-workbench.spec.ts'],
   timeout: 60_000,
   workers: 1,
   use: { baseURL, viewport: { width: 1440, height: 900 } },
