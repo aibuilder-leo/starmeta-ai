@@ -25,7 +25,7 @@ export function openPair(integrations?: ProjectIntegrationPort) {
         async authorize({ state }) { return issuer + '/authorize?' + new URLSearchParams({ state }); },
         async exchange({ url }) {
           const sub = url.searchParams.get('code');
-          if (sub !== 'alice' && sub !== 'bob') throw new Error('unknown test account');
+          if (sub !== 'alice' && sub !== 'bob' && sub !== 'mallory') throw new Error('unknown test account');
           return { issuer, sub, displayName: sub, expiresAt: Date.now() + 3600_000 };
         },
       },

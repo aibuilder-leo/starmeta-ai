@@ -303,6 +303,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/employees/:id/config', async (req, reply) => send(reply, cp.updateEmployee((req.params as { id: string }).id, parse(UpdateEmployeeConfigurationBody, req.body), idem(req.headers['idempotency-key']))));
   app.get('/api/employees', async (req) => cp.listEmployees(p1?.projectScope(req)));
   app.get('/api/employees/:id', async (req) => cp.getEmployee((req.params as { id: string }).id, p1?.projectScope(req)));
+  app.get('/api/employees/:id/stats', async (req) => cp.employeeStats((req.params as { id: string }).id,
+    Number((req.query as { days?: string }).days ?? 30), p1?.projectScope(req)));
   // 连接与权限：只读展示账号标识与状态，不接收凭证（PRD FR-3.11～3.13）。
   app.get('/api/employees/:id/connections', async (req) => cp.employeeConnections((req.params as { id: string }).id, p1?.projectScope(req)));
   app.post('/api/employees', async (req, reply) => {
@@ -571,6 +573,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/sessions/:id/source', async (req) => cp.getWpsSource((req.params as { id: string }).id));
   // v3 组队（S5）：团队成员、共享任务板与成员消息；平台担任团队权威（假设 A7）。
   app.get('/api/sessions/:id/team', async (req) => cp.teamView((req.params as { id: string }).id));
+  app.get('/api/sessions/:id/team-timeline', async (req) => cp.teamTimeline((req.params as { id: string }).id));
   app.post('/api/sessions/:id/team', async (req, reply) => send(reply,
     cp.setTeam((req.params as { id: string }).id, parse(SetTeamBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/team/tasks', async (req, reply) => send(reply,

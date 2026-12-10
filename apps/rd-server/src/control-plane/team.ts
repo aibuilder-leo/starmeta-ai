@@ -53,7 +53,7 @@ export function p1TeamContinuation(deps: ControlPlaneDeps, task: TaskRow): boole
 }
 
 /** 团队成员、任务板与交接记录都挂在根工作项上；成员子会话通过 root_task_id 汇总。 */
-function teamRootOf(deps: ControlPlaneDeps, task: TaskRow): TaskRow {
+export function teamRootOf(deps: ControlPlaneDeps, task: TaskRow): TaskRow {
   return task.root_task_id && task.root_task_id !== task.id ? deps.store.mustTask(task.root_task_id) : task;
 }
 
