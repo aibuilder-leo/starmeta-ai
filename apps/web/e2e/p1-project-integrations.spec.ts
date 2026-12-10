@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { P1IntegrationBindingView } from '@starmeta-ai/contracts/rd';
-import { installRoutes } from './fixtures/v3';
+import { installRoutes, sessionCard } from './fixtures/v3';
 
 const connectionsTab = '/#/v3/p/prj_demo/integrations';
 const integrations = '/rd-api/api/projects/prj_demo/integrations';
@@ -253,8 +253,8 @@ test('项目负责人在成员页签管理成员，切换项目后按新项目�
   await page.route('**/rd-api/api/overview', route => route.fulfill({ json: {
     projects: [{ id: 'one', name: '项目甲' }, { id: 'two', name: '项目乙' }], employees: [],
     sessions: { inbox: [], recent: [], active: [
-      { id: 't1', publicNumber: 'W-101', title: '本项目的工作', projectId: 'one' },
-      { id: 't2', publicNumber: 'W-201', title: '另一项目的工作', projectId: 'two' },
+      sessionCard('t1', 'W-101', '本项目的工作', 'running', null, { projectId: 'one' }),
+      sessionCard('t2', 'W-201', '另一项目的工作', 'running', null, { projectId: 'two' }),
     ] },
   } }));
   const members = [{ userId: 'owner', displayName: '负责人', role: 'owner', version: 1 }];
