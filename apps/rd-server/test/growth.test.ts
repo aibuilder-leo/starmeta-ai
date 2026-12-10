@@ -11,6 +11,7 @@ import { KnowledgeStore } from '../src/knowledge-store';
 import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
 import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
 import { migrateP1Growth, P1Growth } from '../src/p1/growth';
+import { migrateP1Retrospective } from '../src/p1/retrospective-schema';
 import { registerP1GrowthRoutes } from '../src/p1/growth-http';
 import { P1GrowthWriteback, type GrowthTargetBinding } from '../src/p1/growth-writeback';
 import type { ExecutionPort } from '../src/p1/ports';
@@ -120,7 +121,7 @@ function addEvent(db: Db, eventId: string, id: string, kind: 'delivery.accepted'
 
 function harness(path?: string) {
   const seeded = seed(path);
-  seeded.db.tx(() => migrateP1Growth(seeded.db));
+  seeded.db.tx(() => { migrateP1Growth(seeded.db); migrateP1Retrospective(seeded.db); });
   return { ...seeded, growth: new P1Growth(seeded.db, seeded.access, () => at) };
 }
 
@@ -157,7 +158,7 @@ describe('P1 A6 memory growth v13', () => {
       const known = knowledge.createMemory({ scope: 'employee', scopeRef: employeeId, text: '鉴权缓存已知来源', state: 'active', sourceKind: 'manual', sessionId: task });
       expect(() => db.tx(() => { migrateP1Growth(db); throw new Error('peer_fragment_failure'); })).toThrow('peer_fragment_failure');
       expect(db.get("SELECT name FROM sqlite_master WHERE name='p1_memory_search'")).toBeUndefined();
-      db.tx(() => migrateP1Growth(db));
+      db.tx(() => { migrateP1Growth(db); migrateP1Retrospective(db); });
       const result = new P1Growth(db, access).recall(member, { projectId: alpha, employeeId, goal: '鉴权缓存' });
       expect(result.items.map(({ id }) => id)).toEqual(expect.arrayContaining([project.id, known.id]));
       expect(result.items.map(({ id }) => id)).not.toContain(global.id);

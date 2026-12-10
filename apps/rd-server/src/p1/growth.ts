@@ -10,7 +10,8 @@ import { freezeGrowthTask, visibleGrowthMemories } from './growth-freeze';
 import { recordP1Audit } from './project-access';
 import type { ProjectAccess } from './ports';
 import {
-  growthMemory, growthTerms, growthText, memoryEmployee, projectRole, recordGrowthActivity, type GrowthMemoryRow,
+  growthMemory, growthTerms, growthText, memoryEmployee, projectRole, recordGrowthActivity, TRUSTED_MEMORY_SOURCE,
+  type GrowthMemoryRow,
 } from './growth-support';
 
 export { migrateP1Growth } from './growth-schema';
@@ -226,7 +227,9 @@ export class P1Growth {
     available ? 1 : 0, row.id, revision, input.projectId, input.employeeId ?? memoryEmployee(this.db, row));
     if (!selectedRevision) throw new RdError(ErrorCodes.not_found, '经验修订不存在');
     const source = this.db.get<{ task_id: string; delivery_version: number }>(
-      'SELECT source_task_id AS task_id, delivery_version FROM memory_sources WHERE memory_id=? AND project_id=?', row.id, input.projectId);
+      'SELECT source_task_id AS task_id, delivery_version FROM memory_sources WHERE memory_id=? AND project_id=?', row.id, input.projectId)
+      ?? this.db.get<{ task_id: string; delivery_version: number }>(
+        'SELECT source_task_id AS task_id, delivery_version FROM p1_retrospective_sources WHERE memory_id=? AND project_id=?', row.id, input.projectId);
     const sourceTaskId = source?.task_id ?? (row.source_session_id && this.db.get(
       'SELECT id FROM tasks WHERE id=? AND project_id=?', row.source_session_id, input.projectId) ? row.source_session_id : null);
     const manager = role === 'owner' || role === 'approver';
@@ -283,9 +286,17 @@ export class P1Growth {
   /** The caller has already authorized the task. Only review-derived P1 candidates carry exact lineage. */
   visibleTaskProposals(taskId: string): Array<{ id: string; text: string; version: number; scope: string }> {
     return this.db.all(`
-      SELECT m.id,m.text,m.version,m.scope FROM tasks t JOIN memory_sources s ON s.source_task_id=t.id AND s.project_id=t.project_id
-      JOIN memories m ON m.id=s.memory_id AND m.origin_project_id=t.project_id AND m.scope='project' AND m.scope_ref=t.project_id
-      WHERE t.id=? AND m.state='proposed' AND m.purge_pending=0 ORDER BY m.created_at,m.id`, taskId);
+      SELECT u.id,u.text,u.version,u.scope FROM (
+        SELECT m.id,m.text,m.version,m.scope,m.created_at FROM tasks t
+          JOIN memory_sources s ON s.source_task_id=t.id AND s.project_id=t.project_id
+          JOIN memories m ON m.id=s.memory_id AND m.origin_project_id=t.project_id AND m.scope='project' AND m.scope_ref=t.project_id
+          WHERE t.id=? AND m.state='proposed' AND m.purge_pending=0
+        UNION ALL
+        SELECT m.id,m.text,m.version,m.scope,m.created_at FROM tasks t
+          JOIN p1_retrospective_sources rs ON rs.source_task_id=t.id AND rs.project_id=t.project_id
+          JOIN memories m ON m.id=rs.memory_id AND m.origin_project_id=t.project_id AND m.scope='project' AND m.scope_ref=t.project_id
+          WHERE t.id=? AND m.state='proposed' AND m.purge_pending=0
+      ) u ORDER BY u.created_at,u.id`, taskId, taskId);
   }
 
   private selectRelevant(input: { projectId: string; employeeId: string; goal: string; paths?: readonly string[]; publishedPlan?: string }): MemoryRecord[] {
@@ -295,7 +306,7 @@ export class P1Growth {
       SELECT m.*,f.paths AS indexed_paths FROM p1_memory_search f JOIN memories m ON m.id=f.memory_id
       WHERE p1_memory_search MATCH ? AND m.origin_project_id=? AND m.state='active' AND m.purge_pending=0
         AND ((m.scope='project' AND m.scope_ref=?) OR (m.scope='employee' AND m.scope_ref=?))
-        AND (m.source_kind='manual' OR EXISTS(SELECT 1 FROM memory_sources s WHERE s.memory_id=m.id AND s.project_id=m.origin_project_id))`,
+        AND ${TRUSTED_MEMORY_SOURCE}`,
     terms.map((term) => '"' + term + '"').join(' OR '), input.projectId, input.projectId, input.employeeId);
     const matches = rows.map((row) => {
       const matches = new Set(growthTerms(row.text + ' ' + row.indexed_paths));
@@ -393,7 +404,8 @@ export class P1Growth {
         LEFT JOIN memory_revisions r ON r.memory_id=m.id AND r.revision=a.revision
           AND ((r.scope='project' AND r.scope_ref=a.projectId) OR (r.scope='employee' AND r.scope_ref=a.employeeId))
         LEFT JOIN memory_sources s ON s.memory_id=m.id AND s.project_id=m.origin_project_id
-        LEFT JOIN tasks source ON source.id=COALESCE(s.source_task_id,m.source_session_id) AND source.project_id=m.origin_project_id
+        LEFT JOIN p1_retrospective_sources rs ON rs.memory_id=m.id AND rs.project_id=m.origin_project_id
+        LEFT JOIN tasks source ON source.id=COALESCE(s.source_task_id,rs.source_task_id,m.source_session_id) AND source.project_id=m.origin_project_id
         LEFT JOIN tasks related ON related.id=a.taskId AND related.project_id=m.origin_project_id
         WHERE (? IS NULL OR (a.at,a.id)<(?,?)) ORDER BY a.at DESC,a.id DESC LIMIT ?
       ), uses AS (

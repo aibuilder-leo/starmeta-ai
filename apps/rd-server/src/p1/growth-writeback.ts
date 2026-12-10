@@ -105,9 +105,10 @@ export class P1GrowthWriteback {
         throw new RdError(ErrorCodes.not_ready, '项目没有已核验的写回目标基线');
       }
       const source = this.db.get<{ source_task_id: string; delivery_version: number | null }>(`
-        SELECT t.id AS source_task_id,s.delivery_version FROM tasks t
+        SELECT t.id AS source_task_id,COALESCE(s.delivery_version,rs.delivery_version) AS delivery_version FROM tasks t
         LEFT JOIN memory_sources s ON s.memory_id=? AND s.source_task_id=t.id AND s.project_id=t.project_id
-        WHERE t.id=? AND t.project_id=?`, memoryId, memory.source_session_id, projectId);
+        LEFT JOIN p1_retrospective_sources rs ON rs.memory_id=? AND rs.source_task_id=t.id AND rs.project_id=t.project_id
+        WHERE t.id=? AND t.project_id=?`, memoryId, memoryId, memory.source_session_id, projectId);
       if (!source) throw new RdError(ErrorCodes.not_ready, '写回提案需要可追溯的项目工作项');
       const active = this.db.get('SELECT id FROM memory_proposals WHERE project_id=? AND memory_id=? AND memory_revision=? AND base_sha=? ' +
         "AND state IN ('generating','awaiting_review','publishing','reconciliation_needed')", projectId, memoryId, memoryRevision, target.baseSha);
