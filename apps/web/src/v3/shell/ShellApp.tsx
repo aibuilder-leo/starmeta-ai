@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import type { ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
@@ -9,6 +9,8 @@ import { Av, colorOf, EmpAv, meColor, starColor } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { Profile } from './Profile';
 import './shell.css';
+
+const LegacyApp = lazy(() => import('../App').then((module) => ({ default: module.V3App })));
 
 /**
  * 三栏外壳（交互依据 .local/design/ux-demo/index.html）。DOM 结构与类名和演示稿一致，样式来自 shell.css。
@@ -82,15 +84,17 @@ export function ShellApp() {
   const meName = identity?.displayName ?? '本机开发会话';
 
   const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
+  if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
     <div className="sm-shell">
       <div className="shell" style={style}>
         <NavPane collapsed={collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
-          employees={employees} projectName={project?.name} meName={meName} />
+          employees={employees} projectName={project?.name} projectId={project?.id} meName={meName} />
         {route.name === 'group' ? <GroupPanes key={route.id} id={route.id} employees={employees} collapsed={collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
             {route.name === 'dm' ? <DmMain employee={employees.find((item) => item.id === route.id)} />
               : <MainPane route={route} chats={chats} projectName={project?.name} projectId={project?.id}
+                projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
                 onChatsChanged={refreshChats} />}
             <RightPane collapsed={collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
@@ -101,9 +105,9 @@ export function ShellApp() {
   );
 }
 
-function NavPane({ collapsed, onToggle, route, chats, groups, employees, projectName, meName }: {
+function NavPane({ collapsed, onToggle, route, chats, groups, employees, projectName, projectId, meName }: {
   collapsed: boolean; onToggle: () => void; route: ShellRoute; chats: ChatSummary[]; groups: V3SessionCard[];
-  employees: V3Employee[]; projectName?: string | undefined; meName: string;
+  employees: V3Employee[]; projectName?: string | undefined; projectId?: string | undefined; meName: string;
 }) {
   const go = (path: string) => { location.hash = shellLink(path); };
   return (
@@ -135,11 +139,11 @@ function NavPane({ collapsed, onToggle, route, chats, groups, employees, project
           <div key={name} className="li dim" title="二期"><span className="av" style={{ background: meColor }}>{initial}</span><span className="t">{name}</span><span className="pill">二期</span></div>
         ))}
         <div className="sect"><span>项目</span></div>
-        {projectName && <div className="li"><span className="grp">⌂</span><span className="t">{projectName}</span></div>}
+        {projectName && <div className="li" onClick={() => { if (projectId) location.hash = '#/v3/p/' + encodeURIComponent(projectId); }}><span className="grp">⌂</span><span className="t">{projectName}</span></div>}
         <div className="li dim" title="二期"><span className="grp">◉</span><span className="t">会议纪要</span><span className="pill">二期</span></div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderTop: '1px solid var(--line)' }}>
-        <Av name={meName} color={meColor} /><span style={{ flex: 1, fontSize: 13 }}>{meName}</span>
+        <Av name={meName} color={meColor} /><span style={{ flex: 1, fontSize: 13, cursor: 'pointer' }} title="设置与管理" onClick={() => { location.hash = '#/v3/settings'; }}>{meName}</span>
         <button type="button" className="icon" onClick={toggleTheme} title="深色">◐</button>
       </div>
     </aside>
@@ -147,8 +151,8 @@ function NavPane({ collapsed, onToggle, route, chats, groups, employees, project
 }
 const phase2People: Array<[string, string]> = [['首席科学家', '首'], ['顾问', '顾']];
 
-function MainPane({ route, chats, projectName, projectId, onCycleProject, onChatsChanged }: {
-  route: ShellRoute; chats: ChatSummary[]; projectName?: string | undefined; projectId?: string | undefined;
+function MainPane({ route, chats, projectName, projectId, projectNames, onCycleProject, onChatsChanged }: {
+  route: ShellRoute; chats: ChatSummary[]; projectName?: string | undefined; projectId?: string | undefined; projectNames: Record<string, string>;
   onCycleProject: () => void; onChatsChanged: () => void;
 }) {
   const chatId = route.name === 'chat' ? route.id : undefined;
@@ -179,7 +183,7 @@ function MainPane({ route, chats, projectName, projectId, onCycleProject, onChat
     if (!text || sending) return;
     setSending(true);
     try {
-      const id = chatId ?? (await chatApi.create()).id;
+      const id = chatId ?? (await chatApi.create(projectId)).id;
       await chatApi.send(id, text);
       if (input.current) input.current.value = '';
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
@@ -221,9 +225,10 @@ function MainPane({ route, chats, projectName, projectId, onCycleProject, onChat
   }
   if (route.name === 'chat') {
     const title = view?.chat.title ?? chats.find((chat) => chat.id === route.id)?.title ?? '对话';
+    const boundName = view?.chat.projectId ? projectNames[view.chat.projectId] ?? projectName : projectName;
     return (
       <section className="pane mainpane">
-        <div className="main-head"><div className="title"><b>{title}</b></div><span className="bind">⌂ {projectName ?? '未绑定项目'}</span></div>
+        <div className="main-head"><div className="title"><b>{title}</b></div><span className="bind">⌂ {boundName ?? '未绑定项目'}</span></div>
         <div className="thread" ref={thread}><div className="thread-inner">
           {(view?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} />)}
         </div></div>

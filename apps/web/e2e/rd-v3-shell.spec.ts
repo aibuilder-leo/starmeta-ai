@@ -82,3 +82,33 @@ test('任务群在主区展示群时间线并能批准闸门，员工档案展�
   await expect(page.locator('.task-i')).toContainText('返工后通过');
   await expect(page.locator('.fail-r')).toContainText('退回返工');
 });
+
+test('旧地址转发到新视图，管理页沿用现有页面，新对话带上绑定的项目', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const created: unknown[] = [];
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }, { id: 'p2', name: 'order-web' }], employees: [{ id: 'e1', name: '阿程', color: '#0071E3', state: 'ready', projectIds: ['p1'] }], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats' && request.method() === 'GET') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/chats' && request.method() === 'POST') { created.push(request.postDataJSON()); return route.fulfill({ json: { id: '11111111-1111-4111-8111-111111111111', title: '新对话', createdAt: '2026-12-10T08:00:00.000Z', updatedAt: '2026-12-10T08:00:00.000Z', projectId: 'p2' } }); }
+    if (path.endsWith('/messages')) return route.fulfill({ json: { id: '00000000-0000-4000-8000-000000000001', text: 'x', reply: '', state: 'running', createdAt: '2026-12-10T08:00:00.000Z' } });
+    if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 0, completed: 0, completionRate: null, leadTimeMedianMs: null, recent: [], failureReasons: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/e/e1');
+  await expect(page.locator('.main-head b')).toHaveText('阿程');
+  await expect(page.locator('.ph h3')).toHaveText('员工档案');
+
+  await page.goto('/#/v3/settings');
+  await expect(page.locator('.sm-shell')).toHaveCount(0);
+  await expect(page.locator('.v3-app')).toBeVisible();
+
+  await page.goto('/#/v3');
+  await expect(page.locator('.sm-shell')).toHaveCount(1);
+  await page.locator('.composer .bind').click();
+  await expect(page.locator('.composer .bind')).toHaveText('⌂ order-web ▾');
+  await page.getByLabel('输入消息').fill('看下订单页');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => created).toEqual([{ projectId: 'p2' }]);
+});

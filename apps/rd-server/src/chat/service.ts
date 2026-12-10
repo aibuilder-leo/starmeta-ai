@@ -88,19 +88,20 @@ export class ChatService {
 
   constructor(private readonly db: Db, private readonly runtime: ChatRuntime, private readonly stopped: () => boolean) {
     db.run("UPDATE chat_turns SET state = 'failed' WHERE state = 'running'");
+    if (!db.all<{ name: string }>('PRAGMA table_info(chats)').some((column) => column.name === 'project_id')) db.run('ALTER TABLE chats ADD COLUMN project_id TEXT');
   }
 
-  create(owner: string): ChatSummary {
+  create(owner: string, projectId: string | null = null): ChatSummary {
     const now = new Date().toISOString();
-    const chat = { id: randomUUID(), title: '新对话', createdAt: now, updatedAt: now };
-    this.db.run('INSERT INTO chats (id, owner, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
-      chat.id, owner, chat.title, now, now);
+    const chat = { id: randomUUID(), title: '新对话', createdAt: now, updatedAt: now, projectId };
+    this.db.run('INSERT INTO chats (id, owner, title, created_at, updated_at, project_id) VALUES (?, ?, ?, ?, ?, ?)',
+      chat.id, owner, chat.title, now, now, projectId);
     return chat;
   }
 
   list(owner: string): ChatSummary[] {
     return this.db.all<ChatSummary>(
-      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM chats WHERE owner = ? ORDER BY updated_at DESC, id', owner);
+      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt, project_id AS projectId FROM chats WHERE owner = ? ORDER BY updated_at DESC, id', owner);
   }
 
   get(owner: string, id: string): ChatView {
@@ -193,7 +194,7 @@ export class ChatService {
 
   requireChat(owner: string, id: string): ChatSummary {
     const chat = this.db.get<ChatSummary>(
-      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM chats WHERE id = ? AND owner = ?', id, owner);
+      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt, project_id AS projectId FROM chats WHERE id = ? AND owner = ?', id, owner);
     if (!chat) throw new RdError(ErrorCodes.not_found, '对话不存在');
     return chat;
   }

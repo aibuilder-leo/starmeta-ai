@@ -11,7 +11,10 @@ export const ChatSummary = z.object({
   title: z.string().min(1).max(120),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
+  /** 对话绑定的项目（三栏外壳）；旧对话没有绑定时为 null。 */
+  projectId: z.string().min(1).max(200).nullable().optional(),
 }).strict();
+export const ChatCreate = z.object({ projectId: z.string().min(1).max(200).optional() }).strict();
 export type ChatSummary = z.infer<typeof ChatSummary>;
 
 export const ChatTurn = z.object({

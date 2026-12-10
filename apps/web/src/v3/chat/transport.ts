@@ -8,7 +8,7 @@ const chatPath = (collection: string, id: string) => collection + '/' + encodeUR
 export function createChatApi(collection = defaultCollection) {
   return {
     list: (signal: AbortSignal) => rd<{ chats: ChatSummary[] }>(collection, { signal }),
-    create: () => post<ChatSummary>(collection),
+    create: (projectId?: string) => post<ChatSummary>(collection, projectId ? { projectId } : undefined),
     send: (id: string, text: string) => post<ChatTurn>(chatPath(collection, id) + '/messages', { text }, true),
     stop: (id: string, turnId: string) => post<void>(chatPath(collection, id) + '/cancel', { turnId }),
   };
