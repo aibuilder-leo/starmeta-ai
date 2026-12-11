@@ -20,6 +20,7 @@ const eventKinds: Record<string, { kind: TeamTimelineItem['kind']; by: 'employee
   'design.paused': { kind: 'handoff', by: 'platform' },
   'parallel.started': { kind: 'handoff', by: 'platform' },
   'parallel.declined': { kind: 'handoff', by: 'platform' },
+  'parallel.paused': { kind: 'handoff', by: 'platform' },
   'parallel.blocked': { kind: 'handoff', by: 'platform' },
   'parallel.conflict': { kind: 'handoff', by: 'platform' },
   'plan.published': { kind: 'plan', by: 'employee' },
@@ -67,6 +68,8 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
   for (const item of roots) items.push({ id: `request:${item.id}`, at: item.created_at, actor: { kind: 'user' }, kind: 'request', text: item.goal, ...base(item) });
   for (const task of tasks) {
     for (const input of deps.store.inputs(task.id)) {
+      // The handoff event already describes these employee inputs in the group.
+      if (input.kind === 'parallel_conflict' || (input.kind === 'source_report' && task.source_kind === 'task_card')) continue;
       items.push({ id: `input:${input.id}`, at: input.at, actor: { kind: 'user' }, kind: 'message', text: input.text, ...base(task) });
     }
     for (const event of deps.store.eventsAfter(task.id, 0)) {

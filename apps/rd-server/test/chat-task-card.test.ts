@@ -39,6 +39,31 @@ describe('project chat task cards', () => {
     expect((await post(path + '/' + card.id + '/dismiss', { expectedVersion: 1 })).json().state).toBe('dismissed');
   });
 
+  it('starts a direct build with its reviewer exactly once and requires a valid assignment', async () => {
+    const { cp, path, post } = await fixture();
+    for (const [name, templateId, skill] of [['开发','fullstack-engineer','code'], ['评审','review-engineer','review']] as const) {
+      await cp.createEmployee({ requestId: name, name, templateId, responsibility: name, skills: [skill], projectIds: ['prj_demo'] }, name);
+    }
+    const card = TaskCard.parse((await post(path, { requestId: 'direct', text: '修正文案' })).json());
+    const buildId = card.assignments.find(a => a.stage === 'build')!.employeeId!;
+    const reviewId = card.assignments.find(a => a.stage === 'review')!.employeeId!;
+    expect(card.needsDesign).toBe(false);
+    expect(reviewId).toBeTruthy();
+    const url = path + '/' + card.id + '/start';
+    const body = { expectedVersion: card.version, requestId: 'direct-start' };
+    cp.store.patchEmployee(reviewId, cp.store.mustEmployee(reviewId).version, { state: 'paused' });
+    expect((await post(url, body)).statusCode).toBe(409);
+    expect(cp.store.database.get('SELECT 1 FROM card_stage_tasks WHERE card_id=?', card.id)).toBeUndefined();
+    cp.store.patchEmployee(reviewId, cp.store.mustEmployee(reviewId).version, { state: 'ready' });
+    const [first, repeated] = await Promise.all([post(url, body), post(url, body)]);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(repeated.json().taskId).toBe(first.json().taskId);
+    const task = cp.store.mustTask(first.json().taskId);
+    expect(task).toMatchObject({ work_kind: 'code', derived_from: null, employee_id: buildId });
+    expect(cp.store.v3.teamMembers(task.id).map(member => member.employee_id).sort()).toEqual([buildId, reviewId].sort());
+    expect(cp.store.database.all('SELECT stage FROM card_stage_tasks WHERE card_id=?', card.id)).toEqual([{stage:'build'}]);
+  }, 120_000);
+
   it('requires an accepted design, creates one build and returns it after recovery', async () => {
     const { cp, runtime, app, headers, post, path } = await fixture();
     for (const [name, skill, templateId] of [['架构','observe','architect'], ['开发','code','fullstack-engineer'], ['评审','review','review-engineer']] as const) {
@@ -51,7 +76,12 @@ describe('project chat task cards', () => {
     const body = { expectedVersion: 1, requestId: 'start' };
     const response = await post(endpoint, body);
     expect(response.statusCode, response.body).toBe(200);
-    const design = cp.store.mustTask(response.json().taskId as string);
+    const firstVersion = cp.store.mustTask(response.json().taskId as string);
+    expect(firstVersion.state).toBe('review');
+    await cp.decide(firstVersion.id, firstVersion.delivery_version, { expectedVersion: firstVersion.version, decision: 'reject', comment: '补充回滚步骤' }, 'revise');
+    expect(cp.store.database.get('SELECT 1 FROM tasks WHERE derived_from=?', firstVersion.id)).toBeUndefined();
+    const design = cp.store.mustTask(firstVersion.id);
+    expect(design.delivery_version).toBeGreaterThan(firstVersion.delivery_version);
     expect(design).toMatchObject({ work_kind: 'analysis', analysis_mode: 'code_only', state: 'review', employee_id: assignment('design') });
     expect(cp.store.database.get('SELECT 1 FROM tasks WHERE derived_from=?', design.id)).toBeUndefined();
     expect((await post(endpoint, body)).json().taskId).toBe(design.id);
@@ -74,6 +104,10 @@ describe('project chat task cards', () => {
     expect(build).toMatchObject({ employee_id: coder.id, derived_from: design.id, source_kind: 'task_card', work_kind: 'code' });
     const note = cp.store.inputs(build.id).find(x => x.kind === 'source_report')!;
     expect(planningNotes).toContainEqual(note);
+    expect(cp.getSession(design.id).session.taskCard?.continuedIn).toEqual({ taskId: build.id, publicNumber: build.public_number });
+    const timeline = cp.teamTimeline(build.id).items;
+    expect(timeline).toContainEqual(expect.objectContaining({ taskId: design.id, kind: 'handoff', text: '方案已确认，已转交 ' + coder.name }));
+    expect(timeline.some(item => item.text === note.text)).toBe(false);
     const approved = cp.store.artifacts(design.id).find(a => a.kind === 'report' && a.delivery_version === design.delivery_version)!;
     const report = JSON.parse(approved.data_json);
     const material = JSON.parse(note.text);

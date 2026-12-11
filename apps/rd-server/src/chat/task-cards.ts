@@ -83,7 +83,8 @@ export class TaskCards {
       if (caps.includes('read_code') && caps.includes('submit_report') && (e.template_id === 'architect' || skills.includes('observe')) &&
           (!systems || caps.includes('observe_systems'))) stages.push('design');
       if (skills.includes('code') && caps.includes('edit_code') && caps.includes('run_tests')) stages.push('build');
-      if (skills.includes('review') && caps.includes('comment_mr') && caps.includes('submit_report')) stages.push('review');
+      // Cross-checking uses a read-only report, including for employees on the legacy review revision.
+      if (skills.includes('review') && caps.includes('read_code') && caps.includes('submit_report')) stages.push('review');
       return { id: e.id, name: e.name, templateId: e.template_id, skills, stages };
     }));
     const recent = this.db.all<{ text: string; reply: string }>("SELECT text,reply FROM chat_turns WHERE chat_id=? AND state='completed' ORDER BY seq DESC LIMIT 20", ctx.chatId).reverse();

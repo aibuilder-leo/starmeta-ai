@@ -1372,7 +1372,7 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     if (error instanceof shared.IntegrationConflict && deps.store.database.get('SELECT 1 FROM parallel_plans WHERE root_id=?', taskId)) {
       const summary = '合并冲突：' + error.paths.length + ' 个文件，已退回牵头员工处理';
       deps.store.atomic(() => {
-        deps.store.addInput(taskId, 'note', JSON.stringify({ type: 'parallel_conflict', paths: error.paths, summary }));
+        deps.store.addInput(taskId, 'parallel_conflict', JSON.stringify({ type: 'parallel_conflict', paths: error.paths, summary }));
         deps.store.event({ taskId, runId: null, type: 'parallel.conflict', payload: { paths: error.paths, summary } });
       });
     }
@@ -1434,7 +1434,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       forbidden: JSON.parse(plan.forbidden_json) as string[], delivery: plan.delivery as DeliveryKind,
       acceptanceChecks: JSON.parse(plan.acceptance_checks_json) as PlanDraft['acceptanceChecks'],
       children: (JSON.parse(plan.extras_json) as { children?: ChildSessionRequest[] }).children ?? [] } : undefined,
-    notes: deps.store.inputs(task.id).filter((item) => ['note', 'approved_scope', 'source_report', 'gate_rejected'].includes(item.kind)), rework: deps.store.inputs(task.id).filter((item) => item.kind === 'review'),
+    notes: deps.store.inputs(task.id).filter((item) => ['note', 'approved_scope', 'source_report', 'gate_rejected', 'parallel_conflict'].includes(item.kind)), rework: deps.store.inputs(task.id).filter((item) => item.kind === 'review'),
     previousReport: previousReport ? { source: 'untrusted_previous_report', deliveryVersion: previousReport.delivery_version, reportHash: previousReport.sha256, report: JSON.parse(previousReport.data_json) as ReviewReport } : undefined,
     failureEvidence: { evidence: deps.store.latestEvidence(task.id) ?? null, failure: task.failure_json ? JSON.parse(task.failure_json) as unknown : null },
     memories: (JSON.parse(task.memory_set_json) as FrozenMemory[]).map(({ id, revision, text }) => ({ id, revision, text })),

@@ -93,6 +93,7 @@ it('recovers a paused lead and keeps the work with it after three invalid propos
     const store = opened.cp.store;
     const paused = opened.cp.getSession(body.task.id);
     expect(paused.session.parallel).toMatchObject({state:'paused',pausedReason:'model_unavailable',lanes:[]});
+    expect(opened.cp.teamTimeline(body.task.id).items).toContainEqual(expect.objectContaining({kind:'handoff',text:'牵头模型暂不可用，新的分路已暂停'}));
     expect(store.children(body.task.id)).toHaveLength(0);
     available = true;
     await opened.cp.retry(body.task.id, {expectedVersion:store.mustTask(body.task.id).version}, 'resume-proposal');
@@ -162,6 +163,8 @@ it.each(['clean', 'conflict'] as const)('starts dependencies in order and handle
       expect(opened.cp.getSession(root.id).session.parallel?.state).toBe('conflict');
       const conflict = opened.cp.store.eventsAfter(root.id,0).find(e => e.type === 'parallel.conflict');
       expect(JSON.parse(conflict!.payload_json)).toEqual({paths:['test/api.spec.ts'],summary:'合并冲突：1 个文件，已退回牵头员工处理'});
+      expect(opened.cp.store.inputs(root.id).find(x => x.kind === 'parallel_conflict')?.text).toContain('test/api.spec.ts');
+      expect(opened.cp.teamTimeline(root.id).items.filter(x => x.text.includes('合并冲突：1 个文件'))).toHaveLength(1);
       expect(opened.cp.store.latestEvidence(root.id)).toBeUndefined();
       return;
     }
