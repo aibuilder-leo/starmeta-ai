@@ -403,6 +403,8 @@ export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allo
   const readReady = ready && environment.capabilities.includes('read_code');
   const testsReady = ready && environment.capabilities.includes('run_tests') && environment.dependencyPolicy === 'approved_commands' && commands.some((command) => command.kind === 'test' && command.required);
   const publisherReady = ready && environment.capabilities.includes('create_mr') && deps.view.publisher === 'gitlab';
+  const ceiling = configuration?.template.capabilityCeiling;
+  const allows = (capability: string) => !ceiling || (ceiling as readonly string[]).includes(capability);
   const readiness: ReadinessCheck[] = [
     { code: 'configuration', status: configuration ? 'ready' : 'blocked', message: configuration ? '岗位与技能版本已校验' : '配置包尚不可用', retryable: true },
     { code: 'repository', status: project ? 'ready' : 'blocked', message: project ? '已绑定本地仓库' : '未绑定仓库', retryable: true },
@@ -428,7 +430,8 @@ export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allo
     skills,
     skillLabel: skillLabel(skills),
     version: employee.version,
-    caps: { readCode: readReady ? 'ready' : 'missing', editCode: readReady && environment.capabilities.includes('edit_code') ? 'ready' : 'missing', runTests: testsReady ? 'ready' : 'missing', submitReport: readReady && environment.capabilities.includes('submit_report') ? 'ready' : 'missing', deliverMr: publisherReady ? 'ready' : 'missing' },
+    // 环境支持且员工冻结岗位的权限上限也包含时才算就绪（只读岗位不会显示可写代码）。
+    caps: { readCode: readReady ? 'ready' : 'missing', editCode: readReady && environment.capabilities.includes('edit_code') && allows('edit_code') ? 'ready' : 'missing', runTests: testsReady && allows('run_tests') ? 'ready' : 'missing', submitReport: readReady && environment.capabilities.includes('submit_report') ? 'ready' : 'missing', deliverMr: publisherReady && allows('create_mr') ? 'ready' : 'missing' },
     readiness,
     setup: employee.setup_json ? JSON.parse(employee.setup_json) as unknown : null,
     configuration: allowedProjects === undefined && configuration ? { manifest: configuration.manifest, roleDocs: configuration.prompts, skills: configuration.skills.map((item) => ({ ...item.manifest, content: item.content, loaded: false, used: false })) } : null,

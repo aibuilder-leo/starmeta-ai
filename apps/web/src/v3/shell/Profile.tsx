@@ -84,7 +84,7 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
       {weekly && <><div className="grp-t">本周用量</div><div className="meter"><i style={{ width: `${Math.min(100, Math.round(weekly[0]! / weekly[1]! * 100))}%` }} /></div><div className="tiny">{Math.round(weekly[0]!)} / {Math.round(weekly[1]!)} 小时</div></>}
       {stats?.daily && <><div className="grp-t">近 7 天完成</div><div className="spark big">{stats.daily.map((count, i) => <i key={i} style={{ height: `${Math.round(count / Math.max(1, ...stats.daily!) * 100)}%` }} />)}</div></>}
       <div className="grp-t">现在</div>
-      <div className="now-box">{working ? <span>在做：{stats?.recent.find((item) => item.outcome === 'running')?.title}</span> : <span className="muted">空闲，可以接活</span>}</div>
+      <div className="now-box">{working ? <span>{`在做：${stats?.recent.find((item) => item.outcome === 'running')?.title ?? ''}`}</span> : <span className="muted">空闲，可以接活</span>}</div>
       {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">{`· ${item.publicNumber} ${item.title}`}</div>)}</> : null}
     </>}
     {tab === 'work' && <>
@@ -94,32 +94,32 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
       <div className="grp-t">没完成或返工的原因</div>
       {reasonsTotal ? stats!.failureReasons.map((item) => <div key={item.code} className="fail-r"><span>{reasonLabel[item.code] ?? item.code}</span>
         <div className="meter sm"><i style={{ width: `${Math.round(item.count / reasonsTotal * 100)}%`, background: 'var(--warn)' }} /></div><span className="tiny">{item.count}</span></div>)
-        : <div className="tiny">近 {stats?.windowDays ?? 30} 天没有失败或返工。</div>}
+        : <div className="tiny">{`近 ${stats?.windowDays ?? 30} 天没有失败或返工。`}</div>}
       <div className="tip">原因来自平台记录（验证失败、超出计划范围、退回意见），不是员工自述。</div>
     </>}
     {tab === 'growth' && <>
       <div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
-      <div className="tiny" style={{ margin: '6px 0 2px' }}>距离「{STAGES[Math.min(stage + 1, 3)]}」：完成更多任务并保持一次通过率 · 阶段只做展示，不改变权限</div>
+      <div className="tiny" style={{ margin: '6px 0 2px' }}>{`距离「${STAGES[Math.min(stage + 1, 3)]}」：完成更多任务并保持一次通过率 · 阶段只做展示，不改变权限`}</div>
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
       <div className="grp-t">自进化动态</div>
       <div className="feed2">{stats?.evolution?.length ? stats.evolution.map((item, i) => (
         <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + evolutionLabel[item.type][1]}>{evolutionLabel[item.type][0]}</span>
           {item.category && <span className="chip">{categoryLabel[item.category]}</span>}<span className="grow" /><span className="t">{item.at.slice(5, 10)}</span></div>
           <div className="fi-b">{item.text}</div>
-          {item.futureWhy && <div className="fi-s">对未来的帮助：{item.futureWhy}{item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}</div>}
-          <div className="fi-s">来源：{item.source}{item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}</div></div>))
+          {item.futureWhy && <div className="fi-s">{`对未来的帮助：${item.futureWhy}${item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}`}</div>}
+          <div className="fi-s">{`来源：${item.source}${item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}`}</div></div>))
         : <div className="empty">完成任务后这里会记录它学到了什么。</div>}</div>
     </>}
     {tab === 'memory' && <>
       {(stats?.evolution ?? []).filter((item) => item.type === 'conflict' && item.memory && item.conflict && item.projectId).map((item, i) => (
         <div key={i} className="need" style={{ marginBottom: 10 }}><div className="need-h"><b>记忆冲突，需要你确认</b></div>
-          <div className="need-d">新：{item.text}<br />原来：{item.conflict!.text}</div>
+          <div className="need-d">{`新：${item.text}`}<br />{`原来：${item.conflict!.text}`}</div>
           <div className="acts" style={{ marginTop: 8 }}>
             <button type="button" className="btn ink sm" onClick={() => void resolve(item, 'new')}>用新的</button>
             <button type="button" className="btn sm" onClick={() => void resolve(item, 'old')}>保留原来的</button></div></div>))}
       {conflictError && <div className="tiny" role="alert" style={{ color: 'var(--err)' }}>{conflictError}</div>}
       <div className="mem-list">{memories.length ? memories.map((memory) => <div key={memory.id} className="mi">{memory.text}</div>) : <div className="empty">还没有记忆。</div>}</div>
-      <div className="tip">记忆只属于{employee.name}；和已有记忆矛盾时一律先问你，不会自动覆盖。</div>
+      <div className="tip">{`记忆只属于${employee.name}；和已有记忆矛盾时一律先问你，不会自动覆盖。`}</div>
     </>}
     {tab === 'settings' && <>
       {skillLabel.map(([id, label]) => {

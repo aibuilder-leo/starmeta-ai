@@ -194,7 +194,7 @@ describe('HTTP API', () => {
       });
       expect(templates.statusCode).toBe(200);
       const list = templates.json().templates as Array<{ id: string; name: string; version: string }>;
-      expect(list.map((item) => item.id).sort()).toEqual(['backend-engineer', 'fullstack-engineer']);
+      expect(list.map((item) => item.id).sort()).toEqual(['architect', 'backend-engineer', 'fullstack-engineer', 'review-engineer']);
       expect(list.find((item) => item.id === 'fullstack-engineer')).toMatchObject({ name: '全栈研发', version: '2.1.0' });
 
       const created = await opened.app.inject({

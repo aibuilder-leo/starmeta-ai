@@ -169,3 +169,33 @@ test('任务级学习：成长页显示类别与对未来的帮助，记忆冲�
     { id: 'mem_old', body: { projectId: 'p1', expectedVersion: 3, action: 'forget' } }]);
   await expect(page.locator('.need')).toHaveCount(0);
 });
+
+test('新建员工向导：选岗位、改信息、开启试用后创建员工并在真实项目上派只读体检任务', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const created: unknown[] = []; const sessions: unknown[] = [];
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }, { id: 'p2', name: 'order-web' }], employees: [], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/templates') return route.fulfill({ json: { templates: ['architect', 'fullstack-engineer', 'backend-engineer', 'review-engineer'].map((id) => ({ id, name: id, version: '1', selectable: true })) } });
+    if (path === '/api/employees' && request.method() === 'POST') { created.push(request.postDataJSON()); return route.fulfill({ status: 201, json: { employee: { id: 'e9', name: '小审', state: 'ready', projectIds: ['p1'] } } }); }
+    if (path === '/api/sessions' && request.method() === 'POST') { sessions.push(request.postDataJSON()); return route.fulfill({ status: 201, json: { task: { id: 't9' } } }); }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3');
+  await page.getByTitle('新建员工').click();
+  await expect(page.locator('.tpl', { hasText: '测试工程师' })).toBeDisabled();
+  await expect(page.locator('.tpl', { hasText: '测试工程师' })).toContainText('即将上线');
+  await page.locator('.tpl', { hasText: '评审员' }).click();
+  await page.locator('.modal .btn.ink').click();
+  await expect(page.locator('.fl input').first()).toHaveValue('小审');
+  await page.locator('.modal .btn.ink').click();
+  await page.locator('.modal .btn.ink').click();
+  await expect.poll(() => created).toHaveLength(1);
+  expect(created[0]).toMatchObject({ name: '小审', templateId: 'review-engineer', skills: ['review'], projectIds: ['p1'] });
+  await expect.poll(() => sessions).toHaveLength(1);
+  expect(sessions[0]).toMatchObject({ projectId: 'p1', employeeId: 'e9', workKind: 'analysis' });
+  expect((sessions[0] as { goal: string }).goal).toContain('不修改任何文件');
+  await expect(page).toHaveURL(/#\/v3\/dm\/e9/);
+});

@@ -57,17 +57,17 @@ export function GroupMain({ group, employees }: { group: Group; employees: V3Emp
   return (
     <section className="pane mainpane">
       <div className="main-head"><span className="grp">⚡</span><div className="title"><b>{session.task.title}</b>
-        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>任务启动时自动建群 · 成员共享任务上下文 · {members.length + 1} 位成员</div></div>
+        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{`任务启动时自动建群 · 成员共享任务上下文 · ${members.length + 1} 位成员`}</div></div>
         <div className="members"><Av name="我" color={meColor} />{members.map((id) => { const e = employeeOf(employees, id); return e ? <EmpAv key={id} employee={e} /> : null; })}</div></div>
       <div className="thread" ref={thread}><div className="thread-inner">
         {items.map((item) => <Item key={item.id} item={item} employees={employees} />)}
         {gate && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
-          <div>{gate.summary.what}，需要你确认：</div>
+          <div>{`${gate.summary.what}，需要你确认：`}</div>
           <div className="card attn"><h4>需要你确认</h4><div style={{ fontSize: 13 }}>{gate.summary.why}{gate.summary.scope.length ? ` · 范围：${gate.summary.scope.join('、')}` : ''}</div>
             <div className="acts"><button type="button" className="btn ink" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'approve' }))}>批准</button>
               <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'reject' }))}>先别执行</button></div></div></div></div>}
         {review && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
-          <div>成果 v{review.version} 已提交，等你审阅：</div>
+          <div>{`成果 v${review.version} 已提交，等你审阅：`}</div>
           <div className="card blue"><h4>{session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`} · {session.task.title}</h4>
             <div style={{ fontSize: 12.5, color: 'var(--fg-3)' }}>{changeSummary(session, review.version)}</div>
             <div className="acts"><button type="button" className="btn ink" onClick={() => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }))}>看改动</button>
@@ -75,7 +75,7 @@ export function GroupMain({ group, employees }: { group: Group; employees: V3Emp
               <button type="button" className="btn" onClick={() => { if (input.current) { input.current.value = owner ? `@${owner.name} ` : ''; input.current.focus(); } }}>要改…</button></div></div></div></div>}
       </div></div>
       <div className="composer-wrap"><div className="composer"><textarea ref={input} placeholder="在群里说话，@成员 可以点名…" rows={1} onKeyDown={onKeyDown} aria-label="在群里说话" />
-        <div className="cbar"><span className="bind">⌂ {session.task.projectName ?? ''} ▾</span><span className="grow" />
+        <div className="cbar"><span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
           <button type="button" className="icon mic" title="二期：语音对话与会议记录">🎙</button>
           <button type="button" className="send" title="发送（Enter）" disabled={busy} onClick={send}>↑</button></div></div></div>
     </section>
@@ -167,7 +167,7 @@ export function TaskRight({ group, employees, collapsed, onToggle }: { group: Gr
   const latest = [...session.timeline].reverse().find((event) => event.type === 'agent.action' || event.type === 'timeline.step')?.summary ?? '';
   const live = lanes.filter((lane) => ['understanding', 'running', 'verifying', 'waiting', 'queued'].includes(lane.state));
   const done = lanes.filter((lane) => lane.state === 'done');
-  const title = focus.kind === 'overview' ? <h3>任务</h3> : <><button type="button" className="back" onClick={() => { setFocus(hist.at(-1) ?? { kind: 'overview' }); setHist((h) => h.slice(0, -1)); }}>‹ {hist.length && hist.at(-1)!.kind !== 'overview' ? '返回' : '任务'}</button><h3 style={{ textAlign: 'right' }}>{focusLabel(focus, employees, lanes)}</h3></>;
+  const title = focus.kind === 'overview' ? <h3>任务</h3> : <><button type="button" className="back" onClick={() => { setFocus(hist.at(-1) ?? { kind: 'overview' }); setHist((h) => h.slice(0, -1)); }}>{`‹ ${hist.length && hist.at(-1)!.kind !== 'overview' ? '返回' : '任务'}`}</button><h3 style={{ textAlign: 'right' }}>{focusLabel(focus, employees, lanes)}</h3></>;
   return (
     <section className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button>
@@ -193,14 +193,14 @@ export function TaskRight({ group, employees, collapsed, onToggle }: { group: Gr
             <span className={working && employee.id === owner?.id ? 'pulse' : ''}><EmpAv employee={employee} lg /></span><span className="mem-n">{employee.name}</span>
             <span className={'mem-s' + (working && employee.id === owner?.id ? ' on' : '')}>{working && employee.id === owner?.id ? '工作中' : '待命'}</span></button>)}</div>
           <div className="grp-t" style={{ marginTop: 16 }}>共享上下文 <span>{session.plan ? 2 : 1}</span></div>
-          <div className="ctx-chips"><button type="button" className="cchip" onClick={() => go({ kind: 'ctx', id: 'request' })}>需求<small>{items.filter((item) => item.actor.kind === 'user').length} 条</small></button>
+          <div className="ctx-chips"><button type="button" className="cchip" onClick={() => go({ kind: 'ctx', id: 'request' })}>需求<small>{`${items.filter((item) => item.actor.kind === 'user').length} 条`}</small></button>
             {session.plan && <button type="button" className="cchip" onClick={() => go({ kind: 'ctx', id: 'plan' })}>计划<small>v{session.plan.version}</small></button>}</div>
           <div className="tip">群里的成员都能读到这些；每个人的记忆和知识是独立的，点头像查看。</div>
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}
         {focus.kind === 'diff' && <DiffDetail session={session} onAccept={review ? () => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' })) : undefined} />}
         {focus.kind === 'person' && employeeOf(employees, focus.id) && <Profile employee={employeeOf(employees, focus.id)!} drill />}
-        {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>计划 v{session.plan.version}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
+        {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
           {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}>{item}</li>)}</ul></>}</>
           : <><b>需求</b><ul>{items.filter((item) => item.actor.kind === 'user').map((item) => <li key={item.id}>{item.text}</li>)}</ul></>}</div>}
       </div>
@@ -240,11 +240,11 @@ function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: (() 
   const add = artifacts.files.reduce((n, file) => n + (file.additions ?? 0), 0), del = artifacts.files.reduce((n, file) => n + (file.deletions ?? 0), 0);
   return <>
     <div className="pr-sum">{tests.length > 0 && <span className={'chip ' + (tests.every((test) => test.exitCode === 0) ? 'ok' : 'warn')}>{tests.filter((test) => test.exitCode === 0).length}/{tests.length} 测试通过</span>}
-      <span className="muted">{artifacts.files.length} 个文件 +{add} −{del}</span><span className="grow" /><span className="tiny">已看 {Object.values(seen).filter(Boolean).length}/{patch.length}</span></div>
-    <div className="files">{patch.map((file) => <span key={file.path} className={'fchip' + (seen[file.path] ? ' seen' : '')}>{seen[file.path] ? '✓ ' : ''}{file.path.split('/').pop()} <small>+{file.additions}{file.deletions ? ` −${file.deletions}` : ''}</small></span>)}</div>
+      <span className="muted">{`${artifacts.files.length} 个文件 +${add} −${del}`}</span><span className="grow" /><span className="tiny">{`已看 ${Object.values(seen).filter(Boolean).length}/${patch.length}`}</span></div>
+    <div className="files">{patch.map((file) => <span key={file.path} className={'fchip' + (seen[file.path] ? ' seen' : '')}>{seen[file.path] ? '✓ ' : ''}{file.path.split('/').pop()} <small>{`+${file.additions}${file.deletions ? ` −${file.deletions}` : ''}`}</small></span>)}</div>
     {patch.map((file) => (
       <details key={file.path} className="dfile" open={!seen[file.path]}>
-        <summary className="fh"><span className="grow">{file.path}</span><small>+{file.additions}{file.deletions ? ` −${file.deletions}` : ''}</small>
+        <summary className="fh"><span className="grow">{file.path}</span><small>{`+${file.additions}${file.deletions ? ` −${file.deletions}` : ''}`}</small>
           <label className="seen-t" onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={!!seen[file.path]} onChange={(event) => setSeen((s) => ({ ...s, [file.path]: event.target.checked }))} /> 已看</label></summary>
         {file.rows.filter((row) => row.kind !== 'hunk').map((row, i) => (
           <div key={i} className={'dl' + (row.kind === 'add' ? ' add' : row.kind === 'del' ? ' del' : '')}>

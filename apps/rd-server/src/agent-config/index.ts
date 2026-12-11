@@ -12,10 +12,15 @@ import {
 export const CONFIGURATION_COMPILER_VERSION = '1.0.0';
 const BACKEND_TEMPLATE_ROOT = fileURLToPath(new URL('../../../../templates/rd/backend-engineer/', import.meta.url));
 const FULLSTACK_TEMPLATE_ROOT = fileURLToPath(new URL('../../../../templates/rd/fullstack-engineer/', import.meta.url));
+const ARCHITECT_TEMPLATE_ROOT = fileURLToPath(new URL('../../../../templates/rd/architect/', import.meta.url));
+const REVIEW_TEMPLATE_ROOT = fileURLToPath(new URL('../../../../templates/rd/review-engineer/', import.meta.url));
 /** Code-owned template roots: IDs never build filesystem paths from user input. */
 export const TEMPLATE_ROOTS: Readonly<Record<string, string>> = {
   'backend-engineer': BACKEND_TEMPLATE_ROOT,
   'fullstack-engineer': FULLSTACK_TEMPLATE_ROOT,
+  // 只读岗位（T6）：能力上限只有读代码与提交报告，没有写文件和执行命令的工具。
+  architect: ARCHITECT_TEMPLATE_ROOT,
+  'review-engineer': REVIEW_TEMPLATE_ROOT,
 };
 export const DEFAULT_TEMPLATE_ID = 'fullstack-engineer';
 /** Kept pointing at the backend template so existing tests and evaluation defaults do not change. */

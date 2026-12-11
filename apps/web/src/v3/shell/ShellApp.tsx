@@ -8,6 +8,7 @@ import { parseShellRoute, shellLink, type ShellRoute } from './route';
 import { Av, colorOf, EmpAv, meColor, starColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { Profile } from './Profile';
+import { Wizard } from './Wizard';
 import './shell.css';
 
 const LegacyApp = lazy(() => import('../App').then((module) => ({ default: module.V3App })));
@@ -55,6 +56,8 @@ export function ShellApp() {
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
+  const [wizard, setWizard] = useState(false);
+  const refreshOverview = useCallback(() => { void api.overview().then(setOverview).catch(() => undefined); }, []);
   useEffect(() => {
     let cancelled = false;
     void api.overview().then((value) => { if (!cancelled) setOverview(value); }).catch(() => undefined);
@@ -89,7 +92,8 @@ export function ShellApp() {
     <div className="sm-shell">
       <div className="shell" style={style}>
         <NavPane collapsed={collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
-          employees={employees} projectName={project?.name} projectId={project?.id} meName={meName} />
+          employees={employees} projectName={project?.name} projectId={project?.id} meName={meName}
+          onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => setWizard(true) : undefined} />
         {route.name === 'group' ? <GroupPanes key={route.id} id={route.id} employees={employees} collapsed={collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
             {route.name === 'dm' ? <DmMain employee={employees.find((item) => item.id === route.id)} chats={chats} onChatsChanged={refreshChats} />
@@ -104,13 +108,15 @@ export function ShellApp() {
                 return (target.projectIds ?? []).some((id) => (overview?.manageableProjectIds ?? []).includes(id)); })()} />
           </>}
       </div>
+      {wizard && <Wizard projects={(oidcMode ? projects.filter((item) => (overview?.manageableProjectIds ?? []).includes(item.id)) : projects)} onClose={() => setWizard(false)}
+        onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>
   );
 }
 
-function NavPane({ collapsed, onToggle, route, chats, groups, employees, projectName, projectId, meName }: {
+function NavPane({ collapsed, onToggle, route, chats, groups, employees, projectName, projectId, meName, onNewEmployee }: {
   collapsed: boolean; onToggle: () => void; route: ShellRoute; chats: ChatSummary[]; groups: V3SessionCard[];
-  employees: V3Employee[]; projectName?: string | undefined; projectId?: string | undefined; meName: string;
+  employees: V3Employee[]; projectName?: string | undefined; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
 }) {
   const go = (path: string) => { location.hash = shellLink(path); };
   return (
@@ -132,7 +138,7 @@ function NavPane({ collapsed, onToggle, route, chats, groups, employees, project
             <span className="grp">⚡</span><span className="t">{card.title}</span>
           </div>
         ))}
-        <div className="sect"><span>员工</span><button type="button" className="icon" title="新建员工" style={{ width: 20, height: 20, fontSize: 13 }}>＋</button></div>
+        <div className="sect"><span>员工</span>{onNewEmployee && <button type="button" className="icon" title="新建员工" style={{ width: 20, height: 20, fontSize: 13 }} onClick={onNewEmployee}>＋</button>}</div>
         {employees.map((employee) => (
           <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
             <Av name={employee.name} color={colorOf(employee)} /><span className="t">{employee.name}</span>
@@ -206,7 +212,7 @@ function MainPane({ route, chats, projectName, projectId, projectNames, onCycleP
     <div className={big ? 'composer big' : 'composer'}>
       <textarea ref={input} placeholder={placeholder} rows={1} onKeyDown={onKeyDown} onInput={onInput} aria-label="输入消息" />
       <div className="cbar">
-        <span className="bind" onClick={onCycleProject}>⌂ {projectName ?? '未绑定项目'} ▾</span><span className="grow" />
+        <span className="bind" onClick={onCycleProject}>{`⌂ ${projectName ?? '未绑定项目'} ▾`}</span><span className="grow" />
         <button type="button" className="icon mic" title="二期：语音对话与会议记录">🎙</button>
         <button type="button" className="send" title="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button>
       </div>
@@ -231,7 +237,7 @@ function MainPane({ route, chats, projectName, projectId, projectNames, onCycleP
     const boundName = view?.chat.projectId ? projectNames[view.chat.projectId] ?? projectName : projectName;
     return (
       <section className="pane mainpane">
-        <div className="main-head"><div className="title"><b>{title}</b></div><span className="bind">⌂ {boundName ?? '未绑定项目'}</span></div>
+        <div className="main-head"><div className="title"><b>{title}</b></div><span className="bind">{`⌂ ${boundName ?? '未绑定项目'}`}</span></div>
         <div className="thread" ref={thread}><div className="thread-inner">
           {(view?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} />)}
         </div></div>
@@ -299,7 +305,7 @@ function DmMain({ employee, chats, onChatsChanged }: { employee: V3Employee | un
       <div className="main-head"><EmpAv employee={employee} lg /><div className="title"><b>{employee.name}</b>
         <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 单独沟通，内容只进入它自己的记忆</div></div></div>
       <div className="thread" ref={thread}><div className="thread-inner">
-        {!view?.turns.length && <div className="sys">和{employee.name}的单独对话 · 私聊只读，不会修改代码或执行命令</div>}
+        {!view?.turns.length && <div className="sys">{`和${employee.name}的单独对话 · 私聊只读，不会修改代码或执行命令`}</div>}
         {(view?.turns ?? []).map((turn) => <Fragment key={turn.id}>
           <div className="m me"><div className="bubble">{turn.text}</div></div>
           <div className="m"><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{employee.skillLabel ?? ''}</small></div>

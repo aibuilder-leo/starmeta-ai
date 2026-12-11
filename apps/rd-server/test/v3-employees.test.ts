@@ -258,4 +258,24 @@ describe('V3 员工接口（HTTP）', () => {
       removeTestDir(opened.dir);
     }
   });
+
+  it('T6：架构师与评审员模板只读，雇佣后权限上限没有写代码与执行命令', async () => {
+    const opened = tempServer();
+    acknowledgeCloud(opened);
+    try {
+      const { templates } = await opened.cp.listTemplates();
+      expect(templates.map((item) => item.id)).toEqual(expect.arrayContaining(['architect', 'review-engineer']));
+      for (const templateId of ['architect', 'review-engineer']) {
+        const employee = await createV3(opened, { templateId, skills: ['review'], name: templateId === 'architect' ? '小构' : '小审', requestId: 'hire-' + templateId });
+        const ceiling = await capabilityCeiling(opened, employee);
+        expect(ceiling).toEqual(['read_code', 'submit_report']);
+        expect(employee.caps).toMatchObject({ readCode: 'ready', submitReport: 'ready' });
+        expect(employee.caps.editCode).not.toBe('ready');
+        expect(employee.caps.runTests).not.toBe('ready');
+      }
+    } finally {
+      await opened.release();
+      removeTestDir(opened.dir);
+    }
+  });
 });

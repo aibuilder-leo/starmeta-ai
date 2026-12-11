@@ -1,0 +1,50 @@
+[
+  {
+    "skillId": "requirements-review",
+    "version": "1.0.0",
+    "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/architect",
+    "sourceRevision": "builtin-1.0.0",
+    "license": "platform-owned-internal-use",
+    "attribution": "StarMate project maintainers",
+    "reviewStatus": "approved",
+    "files": [
+      "SKILL.md"
+    ],
+    "requiredCapabilities": [
+      "read_code"
+    ],
+    "requestedTools": [
+      "starmate_read_file",
+      "starmate_list_dir",
+      "starmate_search_text"
+    ],
+    "environmentRequirements": [
+      "fixed-repository-baseline"
+    ]
+  },
+  {
+    "skillId": "evidence-report",
+    "version": "1.0.0",
+    "entrypoint": "SKILL.md",
+    "source": "platform-owned:templates/rd/architect",
+    "sourceRevision": "builtin-1.0.0",
+    "license": "platform-owned-internal-use",
+    "attribution": "StarMate project maintainers",
+    "reviewStatus": "approved",
+    "files": [
+      "SKILL.md"
+    ],
+    "requiredCapabilities": [
+      "read_code",
+      "submit_report"
+    ],
+    "requestedTools": [
+      "starmate_read_file",
+      "starmate_finish"
+    ],
+    "environmentRequirements": [
+      "platform-artifact-verifier"
+    ]
+  }
+]
