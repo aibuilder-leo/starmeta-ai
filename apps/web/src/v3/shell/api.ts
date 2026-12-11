@@ -8,6 +8,7 @@ export interface TeamTimelineItem {
   text: string; taskId: string; publicNumber: string;
 }
 export interface EmployeeStats {
+  parallelShare?: number | null;
   windowDays: number; total: number; completed: number; completionRate: number | null; leadTimeMedianMs: number | null;
   recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: 'accepted' | 'reworked' | 'failed' | 'cancelled' | 'running'; at: string }>;
   failureReasons: Array<{ code: string; count: number }>;

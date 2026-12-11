@@ -350,6 +350,32 @@ CREATE TABLE IF NOT EXISTS employee_evaluations (
 );
 CREATE INDEX IF NOT EXISTS employee_evaluations_by_employee ON employee_evaluations(employee_id, created_at);
 
+CREATE TABLE IF NOT EXISTS task_positions (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id), revision_id TEXT NOT NULL, bundle_hash TEXT NOT NULL, policy_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_team_selection (
+  root_id TEXT NOT NULL REFERENCES tasks(id), employee_id TEXT NOT NULL REFERENCES employees(id), PRIMARY KEY(root_id,employee_id)
+);
+CREATE TABLE IF NOT EXISTS parallel_plans (
+  root_id TEXT PRIMARY KEY REFERENCES tasks(id), plan_hash TEXT NOT NULL, proposal_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS parallel_lanes (
+  root_id TEXT NOT NULL REFERENCES parallel_plans(root_id), lane_key TEXT NOT NULL,
+  team_task_id TEXT NOT NULL UNIQUE, child_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+  owner_id TEXT NOT NULL REFERENCES employees(id), revision_id TEXT NOT NULL,
+  PRIMARY KEY(root_id,lane_key), UNIQUE(root_id,owner_id)
+);
+CREATE TABLE IF NOT EXISTS card_stage_tasks (
+  card_id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('design','build')),
+  project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+  PRIMARY KEY(card_id,stage)
+);
+CREATE TABLE IF NOT EXISTS design_handoffs (
+  design_task_id TEXT PRIMARY KEY REFERENCES tasks(id), delivery_version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','done','paused')), build_task_id TEXT REFERENCES tasks(id),
+  paused_reason TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL

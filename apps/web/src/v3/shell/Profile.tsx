@@ -75,7 +75,7 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
   const tabs = { overview: '概览', work: '工作', growth: '成长', memory: '记忆', settings: '设置' } as const;
   const reasonsTotal = (stats?.failureReasons ?? []).reduce((n, item) => n + item.count, 0);
   return <>
-    <div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · {STAGES[stage]}</div></div>
+    <div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.positionName ? employee.positionName + ' · ' : ''}{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · {STAGES[stage]}</div></div>
       <span className={'chip' + (working ? ' run' : '')}>{employee.state === 'paused' ? '已暂停' : working ? '工作中' : '空闲'}</span></div>
     {drill && <div className="acts" style={{ margin: '0 0 4px' }}><a className="btn sm" href={`#/v3/dm/${encodeURIComponent(employee.id)}`}>单独聊</a></div>}
     <div className="seg2 five">{(Object.keys(tabs) as Array<keyof typeof tabs>).map((id) => <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{tabs[id]}{id === 'memory' && stats?.evolution?.some((item) => item.type === 'conflict') ? <i className="dotb" /> : null}</button>)}</div>
@@ -130,7 +130,8 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
       <div className="tip">{`记忆只属于${employee.name}；和已有记忆矛盾时一律先问你，不会自动覆盖。`}</div>
     </>}
     {tab === 'settings' && <>
-      {skillLabel.map(([id, label]) => {
+      {skillLabel.map(([id, baseLabel]) => {
+        const label = employee.position === 'test' && id === 'code' ? '编写测试 · 交付 diff' : baseLabel;
         const on = (employee.skills ?? []).includes(id as never);
         const toggle = async () => {
           const next = on ? (employee.skills ?? []).filter((skill) => skill !== id) : [...(employee.skills ?? []), id];

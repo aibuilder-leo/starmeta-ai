@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ChatCancel, ChatCreate, ChatId, ChatSend, ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from './service';
+import { cardPaths } from './task-card-http';
 import type { HandoffDraftContext } from './handoff-prompt';
 
 const defaultCollection = '/api/chats';
@@ -13,8 +14,8 @@ function endpoints(collection: string) {
 export function chatRoutes(collection = defaultCollection) {
   const { chat, stream, messages, cancel } = endpoints(collection);
   return {
-    read: [collection, chat, stream],
-    write: [...[collection, messages, cancel].map(route => 'POST ' + route), ...(collection === defaultCollection ? ['DELETE ' + chat] : [])],
+    read: [collection, chat, stream, ...(collection === defaultCollection ? [cardPaths.collection] : [])],
+    write: [...[collection, messages, cancel].map(route => 'POST ' + route), ...(collection === defaultCollection ? ['DELETE ' + chat, ...Object.values(cardPaths).map(path => 'POST ' + path)] : [])],
   };
 }
 

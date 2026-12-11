@@ -50,7 +50,7 @@ describe('v3 sessions', () => {
   });
 
   it('adds derived and proposal sources', () => {
-    expect(SourceKind.options).toEqual(['web', 'im_wps', 'schedule', 'gitlab_event', 'api', 'parent', 'derived', 'proposal']);
+    expect(SourceKind.options).toEqual(['web', 'im_wps', 'schedule', 'gitlab_event', 'api', 'parent', 'derived', 'proposal', 'task_card']);
     expect(SourceKind.safeParse('derived').success).toBe(true);
     expect(SourceKind.safeParse('proposal').success).toBe(true);
     expect(SourceKind.safeParse('unknown').success).toBe(false);

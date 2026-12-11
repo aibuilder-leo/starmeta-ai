@@ -1,10 +1,11 @@
+import type { CardSource } from '../chat/task-start';
 import { randomUUID } from 'node:crypto';
 import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from '../agent-config';
 import type { InboundEnvelope } from '@starmeta-ai/contracts/rd';
 import {
   ErrorCodes, EmployeeSkill, EnvironmentDefinition, AgentCapability, KnowledgeBinding, RdError,
   requestHash, type KnowledgeSnapshot, type Budget, type TaskKind, type WorkKind, WorkTarget,
-  type ReviewTarget, type SessionBudget, type SourceKind,
+  type AnalysisMode, type ReviewTarget, type SessionBudget, type SourceKind,
 } from '@starmeta-ai/contracts/rd';
 import type { ReviewProjectSnapshot } from '../review-target';
 import type { EmployeeRow, PlanRow, ProjectRow, RunRow, TaskRow } from '../store';
@@ -69,12 +70,15 @@ export interface InsertSessionBody {
 export interface SessionInsertOptions {
   assignment: { employeeId: string; via: string; reassignedFrom?: string; reassignReason?: string };
   runnerPref: string;
+  cardSource?: CardSource;
   sourceKind?: SourceKind;
   sourceRef?: InboundEnvelope['refs'];
   inboundEventId?: string;
   triggerId?: string;
   trial?: boolean;
   budget?: SessionBudget;
+  sandboxRequired?: boolean;
+  teamMemberIds?: string[];
   parentTaskId?: string;
   rootTaskId?: string;
   childKey?: string;
@@ -93,6 +97,7 @@ export interface AcquiredSandbox {
 export interface PreparedSession {
   employee: EmployeeRow; project: ReviewProjectSnapshot; environment: EnvironmentDefinition;
   configuration: CompiledEmployeeConfiguration; baseSha: string; knowledge: KnowledgeSnapshot;
+  analysisMode?: AnalysisMode;
 }
 
 export class IntegrationConflict extends Error {

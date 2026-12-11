@@ -1,3 +1,4 @@
+import type { UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
 import { DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
   type RepositoryConnectionView, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd/browser';
@@ -60,7 +61,7 @@ export const api = {
     rd<SandboxDiffView>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/diff`),
   employees: () => rd<{ employees: V3Employee[] }>('/api/employees'),
   employee: (id: string) => rd<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}`),
-  employeeTemplates: () => rd<{ templates: Array<{ id: string; name: string; revision: string; skills: string[] }> }>('/api/employee-templates'),
+  employeeTemplates: () => rd<{ templates: Array<{ id: string; name: string; revision: string; position?: 'engineer' | 'test' | 'review'; skills: string[] }> }>('/api/employee-templates'),
   createEmployee: (body: Record<string, unknown>) => post<{ employee: V3Employee }>('/api/employees', body, true),
   updateEmployeeSkills: (id: string, body: { expectedVersion: number; skills: string[] }) =>
     post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/skills`, body),
@@ -88,6 +89,8 @@ export const api = {
   /** F4：交付后复盘开关；企业模式下只有项目负责人能改。 */
   saveProjectRetrospective: (id: string, body: { expectedVersion: number; enabled: boolean }) =>
     post<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}/retrospective`, body),
+  updateProjectKnowledge: (id: string, body: UpdateProjectKnowledgeBody) =>
+    post<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}/knowledge`, body),
   updateProject: (id: string, body: { expectedVersion: number; name?: string; baseBranch?: string; commands?: unknown[]; protectedPaths?: string[]; egress?: string[]; conventionsText?: string }) =>
     post<{ projects: Project[] }>(`/api/projects/${encodeURIComponent(id)}/config`, body),
   systems: (projectId: string) => rd<{ systems: ProjectSystemView[] }>(`/api/projects/${encodeURIComponent(projectId)}/systems`),

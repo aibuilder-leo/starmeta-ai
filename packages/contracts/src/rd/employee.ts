@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import type { EmployeeTemplate } from './configuration';
+import { hasTestIntent } from './workitem';
 import { AgentCapability } from './configuration';
 import { requiredSkillOf } from './workitem';
 import type { WorkKind } from './workitem';
@@ -23,12 +25,17 @@ export const SKILL_CAPABILITIES: Record<EmployeeSkill, AgentCapability[]> = {
  * 自动指派时用来判断“能否接这类工作项”的代表能力。评审用 `comment_mr` 与只读分析区分开；
  * v2 的 `taskKind` 入参仍按原来的 `submit_report` / `edit_code` 判断。
  */
-const CAPABILITY_FOR_SKILL: Record<EmployeeSkill, AgentCapability> = {
+export const CAPABILITY_FOR_SKILL: Record<EmployeeSkill, AgentCapability> = {
   code: 'edit_code',
   review: 'comment_mr',
   observe: 'observe_systems',
   release: 'trigger_pipeline',
 };
+
+export function templateSkills(template: Pick<EmployeeTemplate, 'capabilityCeiling'>): EmployeeSkill[] {
+  return EmployeeSkill.options.filter(skill => template.capabilityCeiling.includes(CAPABILITY_FOR_SKILL[skill]));
+}
+export function templatePosition(template: Pick<EmployeeTemplate,'position'>) { return template.position ?? 'engineer'; }
 
 export function capabilitiesOf(skills: readonly EmployeeSkill[]): AgentCapability[] {
   const granted = new Set<AgentCapability>(['read_code']);
@@ -61,6 +68,7 @@ export type CreateEmployeeV2Body = z.infer<typeof CreateEmployeeV2Body>;
 export const CreateEmployeeV3Body = z.object({
   requestId: z.string().min(1),
   templateId: z.string().min(1).max(120).optional(),
+  templateVersion: z.string().min(1).max(120).optional(),
   name: z.string().trim().min(1).max(40).refine((name) => !name.includes('@')),
   responsibility: z.string().trim().max(200).default(''),
   skills: z.array(EmployeeSkill).min(1).refine(uniqueSkills, { path: ['skills'], message: 'Skills must be unique' }),
@@ -90,19 +98,22 @@ export function parseMention(goal: string, names: string[]): { name: string; goa
   const match = matches[0];
   return match ? { name: match.name, goalWithoutMention: (goal.slice(0, match.index) + goal.slice(match.index + match.name.length + 1)).trim() } : null;
 }
-type Assignee = { id: string; name: string; state: EmployeeState; projectIds: string[]; capabilityCeiling: AgentCapability[] };
+type Assignee = { id: string; name: string; state: EmployeeState; projectIds: string[]; capabilityCeiling: AgentCapability[]; position?: 'engineer' | 'test' | 'review' };
 /**
  * v3 按 `workKind` 判断能力（未给时保持 v2 的 `taskKind` 行为）；并列时取进行中
  * 工作项最少的，再按名字和 id 稳定排序。
  */
 export function resolveAssignee(input: {
   goal: string; explicitEmployeeId?: string; projectId: string; taskKind: TaskKind;
-  workKind?: WorkKind; activeCount?: (employeeId: string) => number; employees: Assignee[];
+  codeOnlyAnalysis?: boolean; workKind?: WorkKind; activeCount?: (employeeId: string) => number; employees: Assignee[];
 }): { ok: true; employeeId: string; via: 'explicit' | 'mention' | 'auto'; reassignedFrom?: string; reassignReason?: 'not_bound' | 'kind_mismatch' | 'not_ready' } |
   { ok: false; reason: 'no_eligible_employee' | 'unknown_employee' } {
   const reason = (employee: Assignee): 'not_ready' | 'not_bound' | 'kind_mismatch' | null => {
     if (employee.state !== 'ready') return 'not_ready';
     if (!employee.projectIds.includes(input.projectId)) return 'not_bound';
+    if (input.workKind === 'analysis' && input.codeOnlyAnalysis) {
+      return employee.capabilityCeiling.includes('read_code') && employee.capabilityCeiling.includes('submit_report') ? null : 'kind_mismatch';
+    }
     const requiredCapability = input.workKind === undefined
       ? input.taskKind === 'review' ? 'submit_report' : 'edit_code'
       : CAPABILITY_FOR_SKILL[requiredSkillOf(input.workKind)];
@@ -115,8 +126,11 @@ export function resolveAssignee(input: {
     : mention ? input.employees.find((employee) => employee.name === mention.name) : undefined;
   if (input.explicitEmployeeId && !requested) return { ok: false, reason: 'unknown_employee' };
   if (requested && !reason(requested)) return { ok: true, employeeId: requested.id, via: input.explicitEmployeeId ? 'explicit' : 'mention' };
-  const eligible = input.employees.filter((employee) => !reason(employee))
-    .sort((a, b) => activeCount(a) - activeCount(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))[0];
+  const coding = input.workKind === 'code' || (!input.workKind && input.taskKind === 'coding');
+  const testing = coding && hasTestIntent(input.goal);
+  const preferred = (e: Assignee) => Number((testing && e.position === 'test') || (input.workKind === 'review' && e.position === 'review'));
+  const eligible = input.employees.filter(employee => !reason(employee) && (!coding || testing || employee.position !== 'test'))
+    .sort((a, b) => preferred(b) - preferred(a) || activeCount(a) - activeCount(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))[0];
   if (!eligible) return { ok: false, reason: 'no_eligible_employee' };
   const reassignReason = requested ? reason(requested) : null;
   return requested && reassignReason

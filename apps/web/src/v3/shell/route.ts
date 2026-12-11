@@ -4,6 +4,7 @@ export type ShellRoute =
   | { name: 'chat'; id: string }
   | { name: 'group'; id: string }
   | { name: 'dm'; id: string }
+  | { name: 'admin'; section: 'project' | 'settings'; id?: string; tab: string }
   /** 管理类页面（项目、设置、值守、工作项列表、团队、发布）沿用现有页面。 */
   | { name: 'legacy' };
 
@@ -14,6 +15,11 @@ export function parseShellRoute(rawHash: string): ShellRoute {
   if (parts[0] === 'v3') parts.shift();
   try {
     const id = parts[1] ? decodeURIComponent(parts[1]) : undefined;
+    if (parts[0] === 'admin' && id === 'project' && parts[2]) return { name: 'admin', section: 'project', id: decodeURIComponent(parts[2]), tab: projectTab(parts[3]) };
+    if (parts[0] === 'admin' && id === 'settings') return { name: 'admin', section: 'settings', tab: settingsTab(parts[2]) };
+    if (parts[0] === 'p' && id) return { name: 'admin', section: 'project', id, tab: projectTab(parts[2]) };
+    if (parts[0] === 'settings') return { name: 'admin', section: 'settings', tab: settingsTab(id) };
+    if (parts[0] === 'duties') return { name: 'admin', section: 'project', tab: 'duties' };
     if (parts[0] === 'chat' && id) return { name: 'chat', id };
     if (parts[0] === 'g' && id) return { name: 'group', id };
     if (parts[0] === 'dm' && id) return { name: 'dm', id };
@@ -23,6 +29,18 @@ export function parseShellRoute(rawHash: string): ShellRoute {
     if (['p', 'settings', 'duties', 'w', 'team', 'releases', 'proposals'].includes(parts[0] ?? '')) return { name: 'legacy' };
   } catch { return { name: 'home' }; }
   return { name: 'home' };
+}
+
+export const projectTabs = { overview: '概览', members: '成员', links: '连接', run: '运行', knowledge: '约定与知识', duties: '值守' };
+export const settingsTabs = { account: '账号', notify: '通知', runtime: '运行', budget: '预算', stop: '紧急停用', audit: '审计' };
+function projectTab(tab?: string) {
+  if (tab === 'integrations') return 'links';
+  if (tab === 'conventions') return 'knowledge';
+  return tab && Object.hasOwn(projectTabs, tab) ? tab : 'overview';
+}
+function settingsTab(tab?: string) { return tab && Object.hasOwn(settingsTabs, tab) ? tab : 'account'; }
+export function adminLink(section: 'project' | 'settings', tab: string, id?: string) {
+  return shellLink(section === 'settings' ? '/admin/settings/' + tab : '/admin/project/' + encodeURIComponent(id ?? '') + '/' + tab);
 }
 
 export function shellLink(path: string): string {

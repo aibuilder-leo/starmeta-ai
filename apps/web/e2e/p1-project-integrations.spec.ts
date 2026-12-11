@@ -245,6 +245,25 @@ test('A5 denied catalog access does not request or display binding data', async 
   expect(new Set(requests)).toEqual(new Set([integrations + '/catalog']));
 });
 
+test('三栏管理页按项目和平台权限呈现只读状态', async ({ page }) => {
+  await installRoutes(page, { manageableProjectIds: [] });
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({json: {
+    userId:'viewer', displayName:'只读成员', csrfToken, platformAdmin:false,
+    features:{projectMembers:true,projectIntegrations:true,killSwitch:true},
+  }}));
+  const writes: string[] = [];
+  page.on('request', request => { if (request.url().includes('/rd-api/api/') && ['PUT','PATCH','POST','DELETE'].includes(request.method())) writes.push(request.method()); });
+  await page.goto('/#/v3/admin/project/prj_demo/overview?shell=3');
+  await expect(page.getByRole('switch',{name:'允许检出到云端沙箱'})).toBeDisabled();
+  await page.getByRole('tab',{name:'成员'}).click();
+  await expect(page.getByText('只有项目负责人可以管理成员。')).toBeVisible();
+  await expect(page.getByRole('button',{name:'邀请成员'})).toHaveCount(0);
+  await page.goto('/#/v3/admin/settings/stop?shell=3');
+  await expect(page.getByText('正常运行',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'紧急停用', exact:true})).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
 test('项目负责人在成员页签管理成员，切换项目后按新项目重新授权', async ({ page }) => {
   await installRoutes(page);
   await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: {

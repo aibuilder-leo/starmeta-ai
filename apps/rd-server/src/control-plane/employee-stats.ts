@@ -7,6 +7,7 @@ import type { ControlPlaneDeps } from './deps';
  */
 export interface EmployeeStats {
   windowDays: number;
+  parallelShare: number | null;
   total: number; completed: number; completionRate: number | null; leadTimeMedianMs: number | null;
   recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: 'accepted' | 'reworked' | 'failed' | 'cancelled' | 'running'; at: string }>;
   failureReasons: Array<{ code: string; count: number }>;
@@ -36,12 +37,14 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
   const since = new Date(now.getTime() - windowDays * 86_400_000).toISOString();
   const db = deps.store.database;
   const scope = projectIds === undefined ? '' : `AND t.project_id IN (${projectIds.map(() => '?').join(',') || "''"})`;
-  const rows = db.all<{ id: string; public_number: string; title: string; state: string; failure_json: string | null; created_at: string; updated_at: string; rejects: number; first_pass: string | null }>(`
-    SELECT t.id, t.public_number, t.title, t.state, t.failure_json, t.created_at, t.updated_at,
+  const rows = db.all<{ id: string; public_number: string; title: string; state: string; failure_json: string | null; created_at: string; updated_at: string; rejects: number; first_pass: string | null; parallel: number; parent_task_id: string | null }>(`
+    SELECT t.id, t.public_number, t.title, t.state, t.failure_json, t.created_at, t.updated_at, t.parent_task_id,
+      EXISTS(SELECT 1 FROM parallel_plans p WHERE p.root_id=t.id) AS parallel,
       (SELECT COUNT(*) FROM reviews r WHERE r.task_id = t.id AND r.decision = 'reject') AS rejects,
       (SELECT MIN(e.created_at) FROM evidence e WHERE e.task_id = t.id AND e.passed = 1) AS first_pass
     FROM tasks t WHERE t.employee_id = ? AND t.created_at >= ? AND COALESCE(t.trial, 0) = 0 ${scope}
     ORDER BY t.created_at DESC`, employeeId, since, ...(projectIds ?? []));
+  const rootTasks = rows.filter(row => !row.parent_task_id);
   const terminal = rows.filter((row) => ['done', 'failed', 'cancelled'].includes(row.state));
   const completed = rows.filter((row) => row.state === 'done');
   const leads = completed.filter((row) => row.first_pass).map((row) => Date.parse(row.first_pass!) - Date.parse(row.created_at)).filter((ms) => ms >= 0).sort((a, b) => a - b);
@@ -123,6 +126,7 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
   } : null;
   return {
     daily, queue, evolution, trial, evaluations, onboarding,
+    parallelShare: rootTasks.length ? rootTasks.filter(row => row.parallel).length / rootTasks.length : null,
     windowDays, total: terminal.length, completed: completed.length,
     completionRate: terminal.length ? completed.length / terminal.length : null, leadTimeMedianMs: median,
     recent: rows.slice(0, 10).map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title, outcome: outcome(row), at: row.updated_at })),

@@ -13,6 +13,7 @@ import { currentGatePolicy, gateForAttempt } from '../gates';
 import * as sessionView from './session-view';
 import * as shared from './shared';
 import * as authority from './authority';
+import { taskPosition, assertPositionPaths } from './positions';
 import type { ControlPlaneDeps } from './deps';
 
 export function getGatePolicy(deps: ControlPlaneDeps) { return currentGatePolicy(deps.store); }
@@ -135,6 +136,7 @@ function applyWorkflowGate(deps: ControlPlaneDeps, ref: string, gateId: string, 
   if (approved && ruleIds.includes('out_of_scope')) {
     if (action.kind !== 'write_paths' && action.kind !== 'delete_paths') throw new RdError(ErrorCodes.validation, '闸门不含路径');
     const allowedPaths = [...new Set([...(JSON.parse(plan.allowed_paths_json) as string[]), ...action.paths])];
+    assertPositionPaths(taskPosition(deps.store, task), allowedPaths);
     if (task.parent_task_id) {
       const scope = JSON.parse(task.child_scope_json ?? '[]') as string[];
       if (allowedPaths.some((path) => !pathWithin(path.endsWith('/**') ? path.slice(0, -3) : path, scope))) {

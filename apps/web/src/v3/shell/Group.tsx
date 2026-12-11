@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { post } from '../http';
+import { shellLink } from './route';
 import { api, openSessionStream } from '../api';
 import type { V3Employee, V3Session } from '../types';
 import { parsePatch } from '../work/diff';
@@ -34,21 +36,31 @@ function employeeOf(employees: V3Employee[], id: string | undefined): V3Employee
   return employees.find((employee) => employee.id === id);
 }
 
-export function GroupMain({ group, employees }: { group: Group; employees: V3Employee[] }) {
+export function GroupMain({ group, employees, meName }: { group: Group; employees: V3Employee[]; meName: string }) {
   const { session, items, refresh } = group;
   const input = useRef<HTMLTextAreaElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [feedback, setFeedback] = useState(false);
   useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items.length, session?.task.state]);
   if (!session) return <section className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">{group.error ?? '正在读取任务群…'}</div></div></div></section>;
   const owner = employeeOf(employees, session.task.employeeId);
   const members = memberIds(session, employees);
   const gate = session.session.gates.find((item) => item.state === 'pending');
   const review = session.task.state === 'review' ? session.deliveries.find((item) => item.version === session.task.deliveryVersion) : undefined;
-  const act = async (fn: () => Promise<unknown>) => { setBusy(true); try { await fn(); refresh(); } finally { setBusy(false); } };
+  const design = session.session.taskCard?.stage === 'design' ? session.session.taskCard : null;
+  const canDecide = session.p1Features?.canDecideDelivery !== false;
+  const canApprove = gate && (session.p1Features?.approvableGateIds?.includes(gate.id) ?? true);
+  const report = session.deliveries.find(item => item.version === session.task.deliveryVersion)?.report;
+  const act = async (fn: () => Promise<unknown>) => { setBusy(true); setActionError(''); try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); } };
   const send = () => {
     const text = input.current?.value.trim();
     if (!text) return;
+    if (feedback && review) {
+      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment: text }); setFeedback(false); if (input.current) input.current.value = ''; });
+      return;
+    }
     void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); if (input.current) input.current.value = ''; });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -58,21 +70,34 @@ export function GroupMain({ group, employees }: { group: Group; employees: V3Emp
     <section className="pane mainpane">
       <div className="main-head"><span className="grp">⚡</span><div className="title"><b>{session.task.title}</b>
         <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{`任务启动时自动建群 · 成员共享任务上下文 · ${members.length + 1} 位成员`}</div></div>
-        <div className="members"><Av name="我" color={meColor} />{members.map((id) => { const e = employeeOf(employees, id); return e ? <EmpAv key={id} employee={e} /> : null; })}</div></div>
+        <div className="members"><Av name={meName} color={meColor} />{members.map((id) => { const e = employeeOf(employees, id); return e ? <EmpAv key={id} employee={e} /> : null; })}</div></div>
       <div className="thread" ref={thread}><div className="thread-inner">
+        {session.task.analysisMode === 'code_only' && <div className="sys">未登记监控或日志系统 · 本次只基于代码分析</div>}
         {items.map((item) => <Item key={item.id} item={item} employees={employees} />)}
         {gate && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>{`${gate.summary.what}，需要你确认：`}</div>
           <div className="card attn"><h4>需要你确认</h4><div style={{ fontSize: 13 }}>{gate.summary.why}{gate.summary.scope.length ? ` · 范围：${gate.summary.scope.join('、')}` : ''}</div>
-            <div className="acts"><button type="button" className="btn ink" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'approve' }))}>批准</button>
-              <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'reject' }))}>先别执行</button></div></div></div></div>}
-        {review && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
+            {canApprove && <div className="acts"><button type="button" className="btn ink" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'approve' }))}>批准</button>
+              <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'reject' }))}>先别执行</button></div>}</div></div></div>}
+        {design && report && 'notRuledOut' in report && <div className="m">{owner && <EmpAv employee={owner} lg />}<div className="body">
+          <div className="who">{owner?.name}<small>{owner?.skillLabel || '方案设计'}</small></div><div className={'card' + (review ? ' attn' : '')}><h4>{'设计方案 v' + session.task.deliveryVersion} {session.task.state === 'done' && <span className="chip ok">已确认</span>}</h4>
+            <dl><dt>结论</dt><dd>{report.conclusion}</dd><dt>建议</dt><dd>{report.recommendation}</dd><dt>风险</dt><dd>{report.notRuledOut.join('、')}</dd></dl>
+            {report.unreadSystems.length > 0 && <div className="fi-s">{'未读取：' + report.unreadSystems.map(s => s === 'monitor' ? '监控' : s === 'log' ? '日志' : s).join('、')}</div>}
+            {review && canDecide && <div className="acts"><button className="btn ink" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>确认方案</button>
+              <button className="btn" onClick={() => { setFeedback(true); if (input.current) { input.current.value = '@' + (owner?.name ?? '') + ' '; input.current.focus(); } }}>提意见</button></div>}</div></div></div>}
+        {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
+          {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
+        {design?.buildTaskId && <div className="sys"><a className="btn" href={shellLink('/g/' + design.buildTaskId)}>{design.continuedIn ? '已转交开发，进入 ' + design.continuedIn.publicNumber : '查看开发工作项'}</a></div>}
+        {actionError && <div role="alert" className="tiny">{actionError}</div>}
+        {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>{`成果 v${review.version} 已提交，等你审阅：`}</div>
           <div className="card blue"><h4>{session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`} · {session.task.title}</h4>
             <div style={{ fontSize: 12.5, color: 'var(--fg-3)' }}>{changeSummary(session, review.version)}</div>
+            {review.report && 'unreadSystems' in review.report && review.report.unreadSystems.length > 0 &&
+              <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
             <div className="acts"><button type="button" className="btn ink" onClick={() => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }))}>看改动</button>
-              <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>通过</button>
-              <button type="button" className="btn" onClick={() => { if (input.current) { input.current.value = owner ? `@${owner.name} ` : ''; input.current.focus(); } }}>要改…</button></div></div></div></div>}
+              {canDecide && <><button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>通过</button>
+              <button type="button" className="btn" onClick={() => { setFeedback(true); if (input.current) { input.current.value = owner ? `@${owner.name} ` : ''; input.current.focus(); } }}>要改…</button></>}</div></div></div></div>}
       </div></div>
       <div className="composer-wrap"><div className="composer"><textarea ref={input} placeholder="在群里说话，@成员 可以点名…" rows={1} onKeyDown={onKeyDown} aria-label="在群里说话" />
         <div className="cbar"><span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
@@ -103,6 +128,8 @@ function changeSummary(session: V3Session, version: number): string {
 function memberIds(session: V3Session, employees: V3Employee[]): string[] {
   const ids = new Set<string>();
   if (session.task.employeeId) ids.add(session.task.employeeId);
+  const card = session.session.taskCard;
+  if (card) for (const id of [card.designEmployeeId, card.buildEmployeeId, card.reviewEmployeeId]) if (id) ids.add(id);
   const team = (session.session as unknown as { team?: { members?: Array<{ employeeId: string }> } }).team;
   for (const member of team?.members ?? []) ids.add(member.employeeId);
   return [...ids].filter((id) => employees.some((employee) => employee.id === id));
@@ -117,6 +144,8 @@ const stageLabel: Record<StageKey, string> = { design: '方案', plan: '计划',
 /** 把现有工作项状态映射到五段：理解中=方案，计划公示=计划，执行=开发，验证=检查，待审/完成=PR。 */
 function stagesOf(session: V3Session): Record<StageKey, StageState> {
   const { state, waitReason } = session.task;
+  if (session.session.taskCard?.stage === 'design') return { design: state === 'done' ? 'done' : state === 'review' ? 'wait' : 'run',
+    plan: 'pending', dev: 'pending', check: 'pending', pr: 'pending' };
   const order: StageKey[] = ['design', 'plan', 'dev', 'check', 'pr'];
   const at: StageKey = state === 'understanding' || state === 'queued' ? 'design' : !session.plan ? 'design'
     : state === 'running' ? 'dev' : state === 'verifying' ? 'check' : state === 'review' || state === 'done' ? 'pr'
@@ -137,6 +166,7 @@ export function TaskRight({ group, employees, collapsed, onToggle }: { group: Gr
   const { session, items, refresh } = group;
   const [focus, setFocus] = useState<Focus>({ kind: 'overview' });
   const [hist, setHist] = useState<Focus[]>([]);
+  const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
   const go = (next: Focus) => { setHist((h) => [...h, focus].slice(-10)); setFocus(next); if (collapsed) onToggle(); };
   useEffect(() => {
@@ -147,58 +177,81 @@ export function TaskRight({ group, employees, collapsed, onToggle }: { group: Gr
   if (!session) return <section className={collapsed ? 'pane collapsed' : 'pane'}><div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button></div><div className="ph"><h3>任务</h3></div></section>;
   const stages = stagesOf(session);
   const order: StageKey[] = ['design', 'plan', 'dev', 'check', 'pr'];
-  const pct = session.task.state === 'done' ? 1 : order.filter((key) => stages[key] === 'done').length / order.length + (order.some((key) => stages[key] === 'run') ? .1 : 0);
+  const pct = order.filter(key => stages[key] === 'done').length / order.length;
   const owner = employeeOf(employees, session.task.employeeId);
   const members = memberIds(session, employees).map((id) => employeeOf(employees, id)!).filter(Boolean);
   const gate = session.session.gates.find((item) => item.state === 'pending');
   const review = session.task.state === 'review' ? session.deliveries.find((item) => item.version === session.task.deliveryVersion) : undefined;
-  const act = async (fn: () => Promise<unknown>) => { setBusy(true); try { await fn(); refresh(); } finally { setBusy(false); } };
+  const canDecide = session.p1Features?.canDecideDelivery !== false;
+  const canApprove = gate && (session.p1Features?.approvableGateIds?.includes(gate.id) ?? true);
+  const designStage = session.session.taskCard?.stage === 'design';
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true); setActionError('');
+    try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); }
+  };
   const working = ['understanding', 'running', 'verifying'].includes(session.task.state);
-  const need = gate ? { title: gate.summary.what, desc: `${gate.summary.why}${gate.summary.scope.length ? ' · ' + gate.summary.scope.join('、') : ''}`,
-    acts: <><button type="button" className="btn ink sm" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'approve' }))}>批准</button>
+  const need = gate ? { title: gate.summary.what, desc: [gate.summary.why, ...gate.summary.scope].join(' · '),
+    acts: <>{canApprove && <button type="button" className="btn ink sm" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'approve' }))}>批准</button>}
       <button type="button" className="btn sm" onClick={() => go({ kind: 'lane', id: session.task.id })}>看上下文</button></> }
-    : review ? { title: `${session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`} 等你审阅`, desc: changeSummary(session, review.version),
-      acts: <><button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>看改动</button>
-        <button type="button" className="btn sm" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>通过</button></> }
+    : review ? { title: designStage ? '设计方案 v' + review.version + ' 等你审阅' : (session.mr ? 'PR #' + session.mr.iid : '成果 v' + review.version) + ' 等你审阅',
+      desc: designStage && review.report && 'conclusion' in review.report ? review.report.conclusion : changeSummary(session, review.version),
+      acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>看改动</button>}
+        {canDecide && <button type="button" className={designStage ? 'btn ink sm' : 'btn sm'} disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>{designStage ? '确认方案' : '通过'}</button>}</> }
     : session.task.waitReason === 'question' ? { title: '有问题等你回答', desc: session.questions[0]?.prompt ?? '', acts: null } : null;
   const children = session.session.children ?? [];
-  const lanes = children.length ? children.map((child) => ({ id: child.id, label: child.childKey, title: child.goal, state: child.state, waitReason: child.waitReason }))
-    : [{ id: session.task.id, label: owner?.name ?? '执行', title: session.task.title, state: session.task.state, waitReason: session.task.waitReason }];
+  const split = session.session.parallel;
+  const legacyLanes = children.length ? children.map((child) => ({ id: child.id, label: child.childKey, title: child.goal, state: child.state, waitReason: child.waitReason }))
+    : [{ id: session.task.id, label: owner?.name ?? '执行', title: designStage ? '方案设计' : session.task.title, state: session.task.state, waitReason: session.task.waitReason }];
+  const lanes = split?.lanes.length ? split.lanes.map(lane => ({ id: lane.childTaskId!, label: '@' + lane.key, title: lane.subject,
+    state: lane.state, waitReason: children.find(child => child.id === lane.childTaskId)?.waitReason ?? null, employee: employeeOf(employees, lane.ownerEmployeeId),
+    progress: lane.progress, step: lane.currentStep })) : legacyLanes.map(lane => ({ ...lane, employee: owner, progress: null, step: null }));
   const latest = [...session.timeline].reverse().find((event) => event.type === 'agent.action' || event.type === 'timeline.step')?.summary ?? '';
   const live = lanes.filter((lane) => ['understanding', 'running', 'verifying', 'waiting', 'queued'].includes(lane.state));
   const done = lanes.filter((lane) => lane.state === 'done');
+  const activeOwners = new Set(live.filter(lane => ['understanding','running','verifying'].includes(lane.state)).map(lane => lane.employee?.id));
+  const status = split?.state === 'conflict' ? '合并冲突，等待处理' : split?.state === 'paused' ? '并行开发已暂停'
+    : designStage && session.task.state === 'done' ? (session.session.taskCard?.handoff?.state === 'paused' ? '转交开发已暂停' : '方案已确认')
+    : session.task.state === 'done' ? '全部完成' : need ? '等待审阅或确认' : working ? '进行中' : session.task.state === 'failed' ? '执行失败' : '等待中';
   const title = focus.kind === 'overview' ? <h3>任务</h3> : <><button type="button" className="back" onClick={() => { setFocus(hist.at(-1) ?? { kind: 'overview' }); setHist((h) => h.slice(0, -1)); }}>{`‹ ${hist.length && hist.at(-1)!.kind !== 'overview' ? '返回' : '任务'}`}</button><h3 style={{ textAlign: 'right' }}>{focusLabel(focus, employees, lanes)}</h3></>;
   return (
     <section className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button>
         <div className="rail-ring"><Ring pct={pct} size={30} /></div>{need && <span className="rail-badge" title="有事等你">1</span>}
-        <div className="rail-stack">{members.map((employee) => <span key={employee.id} className={working && employee.id === owner?.id ? 'pulse' : ''}><EmpAv employee={employee} /></span>)}</div></div>
+        <div className="rail-stack">{members.map((employee) => <span key={employee.id} className={activeOwners.has(employee.id) ? 'pulse' : ''}><EmpAv employee={employee} /></span>)}</div></div>
       <div className="ph">{title}<button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
       <div className="pb">
+        {actionError && <div role="alert" className="tiny">{actionError}</div>}
         {focus.kind === 'overview' && <>
           <div className="sum"><Ring pct={Math.min(1, pct)} /><div className="grow"><div className="sum-t">{session.task.title}</div>
-            <div className="sum-s">{session.task.state === 'done' ? '全部完成' : need ? '等你拍板后继续' : working ? '进行中' : '等待中'}</div></div>
-            <div className="stack">{working && owner && <span className="pulse"><EmpAv employee={owner} /></span>}</div></div>
+            <div className="sum-s">{status}</div></div>
+            <div className="stack">{members.filter(e => activeOwners.has(e.id)).map(e => <span key={e.id} className="pulse"><EmpAv employee={e} /></span>)}</div></div>
           <div className="stepper">{order.map((key, i) => <span key={key} style={{ display: 'contents' }}>{i > 0 && <i className="sep" />}
             <button type="button" className={'step ' + stages[key]} title={stageLabel[key]} onClick={() => key === 'pr' ? go({ kind: 'diff' }) : key === 'plan' ? go({ kind: 'ctx', id: 'plan' }) : go({ kind: 'lane', id: lanes[0]!.id })}>{stages[key] === 'done' ? '✓' : ''}{stageLabel[key]}</button></span>)}</div>
           {need && <><div className="grp-t">需要你</div><div className="need"><div className="need-h">{owner && <EmpAv employee={owner} />}<b>{need.title}</b></div><div className="need-d">{need.desc}</div>{need.acts && <div className="acts" style={{ marginTop: 8 }}>{need.acts}</div>}</div></>}
+          {split && <div className="tip">{split.state === 'conflict' ? '合并冲突，已退回牵头员工处理' : split.state === 'paused' ? '并行开发已暂停' : `预计占用 ${split.lanes.length + 1} 个沙箱`}</div>}
           {live.length > 0 && <><div className="grp-t">正在进行 <span>{live.length}</span></div>{live.map((lane) => (
             <div key={lane.id} className={'live' + (lane.waitReason === 'gate' ? ' blocked' : '')} onClick={() => go({ kind: 'lane', id: lane.id })}>
-              <div className="live-h">{owner && <EmpAv employee={owner} />}<b className="mono">{lane.label}</b><span className="grow muted">{lane.title}</span>{lane.waitReason === 'gate' ? <span className="chip warn">等你</span> : <Typing />}</div>
-              <div className="live-now">{latest}</div></div>))}</>}
+              <div className="live-h">{lane.employee && <EmpAv employee={lane.employee} />}<b className="mono">{lane.label}</b><span className="grow muted">{lane.title}</span>{lane.waitReason === 'gate' ? <span className="chip warn">等你</span> : lane.state === 'queued' ? <span className="chip">排队中</span> : lane.state === 'waiting' ? <span className="chip">等待中</span> : <Typing />}</div>
+              <div className="live-now">{lane.step ?? (split ? lane.state === 'queued' ? '排队中' : '' : latest)}</div>
+              {lane.progress && <><div className="bar" role="progressbar" aria-label="分路进度" aria-valuenow={lane.progress.done} aria-valuemax={lane.progress.total}><i style={{ width: (lane.progress.done / lane.progress.total * 100) + '%' }} /></div><div className="live-f"><span>{lane.progress.done + '/' + lane.progress.total + ' 个计划阶段（员工报告）'}</span><a onClick={e => { e.stopPropagation(); go({kind:'lane',id:lane.id}); }}>查看实况</a></div></>}</div>))}</>}
           {done.length > 0 && <details className="done-g" open={!live.length}><summary className="grp-t">已完成 <span>{done.length}</span></summary>{done.map((lane) => (
-            <div key={lane.id} className="done-i" onClick={() => go({ kind: 'lane', id: lane.id })}>{owner ? <EmpAv employee={owner} /> : null}<span className="grow">{lane.title}</span><span className="go">›</span></div>))}</details>}
+            <div key={lane.id} className="done-i" onClick={() => go({ kind: 'lane', id: lane.id })}>{lane.employee && <EmpAv employee={lane.employee} />}<span className="grow">{lane.title}</span><span className="go">›</span></div>))}</details>}
+          {session.session.taskCard?.stage === 'design' && <><div className="grp-t">接下来</div>
+            {[[session.session.taskCard.buildEmployeeId, '开发'], [session.session.taskCard.reviewEmployeeId, '交叉检查']].map(([id, label]) => {
+              const employee = id ? employeeOf(employees, id) : undefined;
+              return employee && <div className="next-i" key={label}><EmpAv employee={employee} /><span>{employee.name + ' ' + label}</span></div>;
+            })}</>}
           <div className="grp-t" style={{ marginTop: 22 }}>团队</div>
           <div className="team">{members.map((employee) => <button key={employee.id} type="button" className="mem" onClick={() => go({ kind: 'person', id: employee.id })}>
-            <span className={working && employee.id === owner?.id ? 'pulse' : ''}><EmpAv employee={employee} lg /></span><span className="mem-n">{employee.name}</span>
-            <span className={'mem-s' + (working && employee.id === owner?.id ? ' on' : '')}>{working && employee.id === owner?.id ? '工作中' : '待命'}</span></button>)}</div>
+            <span className={activeOwners.has(employee.id) ? 'pulse' : ''}><EmpAv employee={employee} lg /></span><span className="mem-n">{employee.name}</span>
+            <span className={'mem-s' + (activeOwners.has(employee.id) ? ' on' : '')}>{activeOwners.has(employee.id) ? '工作中' : '待命'}</span></button>)}</div>
           <div className="grp-t" style={{ marginTop: 16 }}>共享上下文 <span>{session.plan ? 2 : 1}</span></div>
           <div className="ctx-chips"><button type="button" className="cchip" onClick={() => go({ kind: 'ctx', id: 'request' })}>需求<small>{`${items.filter((item) => item.actor.kind === 'user').length} 条`}</small></button>
             {session.plan && <button type="button" className="cchip" onClick={() => go({ kind: 'ctx', id: 'plan' })}>计划<small>v{session.plan.version}</small></button>}</div>
           <div className="tip">群里的成员都能读到这些；每个人的记忆和知识是独立的，点头像查看。</div>
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}
-        {focus.kind === 'diff' && <DiffDetail session={session} onAccept={review ? () => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' })) : undefined} />}
+        {focus.kind === 'diff' && <DiffDetail session={session} onAccept={review && canDecide && !busy && !designStage ? () => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' })) : undefined} />}
         {focus.kind === 'person' && employeeOf(employees, focus.id) && <Profile employee={employeeOf(employees, focus.id)!} drill />}
         {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
           {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}>{item}</li>)}</ul></>}</>
@@ -218,15 +271,30 @@ function focusLabel(focus: Focus, employees: V3Employee[], lanes: Array<{ id: st
 
 function LaneDetail({ session, laneId }: { session: V3Session; laneId: string }) {
   const [lines, setLines] = useState<string[]>([]);
-  const sandbox = session.session.sandboxes.find((item) => item.purpose === 'work') ?? session.session.sandboxes[0];
+  const [child, setChild] = useState<V3Session>();
   useEffect(() => {
-    if (!sandbox || laneId !== session.task.id) return;
-    void api.sandboxOutput(session.task.id, sandbox.id, 0).then((value) => setLines((value as { chunks: Array<{ text: string }> }).chunks.flatMap((chunk) => chunk.text.split('\n')).filter(Boolean).slice(-200))).catch(() => undefined);
-  }, [laneId, sandbox?.id, session.task.version]);
-  const steps = session.timeline.filter((event) => event.type === 'agent.action' || event.type === 'timeline.step').slice(-12);
+    setChild(undefined);
+    if (laneId === session.task.id) return;
+    const controller = new AbortController();
+    const refresh = () => { void api.session(laneId).then(value => { if (!controller.signal.aborted) setChild(value); }).catch(() => undefined); };
+    refresh();
+    openSessionStream(laneId, refresh, () => undefined, controller.signal);
+    return () => controller.abort();
+  }, [laneId, session.task.id]);
+  const current = laneId === session.task.id ? session : child?.task.id === laneId ? child : undefined;
+  const sandbox = current?.session.sandboxes.find(item => item.purpose === 'work');
+  useEffect(() => {
+    let active = true;
+    setLines([]);
+    if (sandbox) void api.sandboxOutput(laneId, sandbox.id, 0).then(value => {
+      if (active) setLines((value as { chunks: Array<{ text: string }> }).chunks.flatMap(chunk => chunk.text.split('\n')).filter(Boolean).slice(-200));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [laneId, sandbox?.id, current?.task.version]);
+  const steps = (current?.timeline ?? []).filter((event) => event.type === 'agent.action' || event.type === 'timeline.step').slice(-12);
   return <>
     <div className="term">{(lines.length ? lines : steps.map((event) => event.summary)).map((line, i, all) => <div key={i} className="tl"><span className="tm">{i < all.length - 1 ? '✓' : '›'}</span>{line}</div>)}
-      {['running', 'understanding', 'verifying'].includes(session.task.state) && <span className="caret" />}</div>
+      {current && ['running', 'understanding', 'verifying'].includes(current.task.state) && <span className="caret" />}</div>
   </>;
 }
 

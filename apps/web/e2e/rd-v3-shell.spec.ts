@@ -83,7 +83,7 @@ test('任务群在主区展示群时间线并能批准闸门，员工档案展�
   await expect(page.locator('.fail-r')).toContainText('退回返工');
 });
 
-test('旧地址转发到新视图，管理页沿用现有页面，新对话带上绑定的项目', async ({ page }) => {
+test('旧地址转发到三栏管理页，新对话带上绑定的项目', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
   const created: unknown[] = [];
   await page.route('**/rd-api/api/**', (route) => {
@@ -101,8 +101,8 @@ test('旧地址转发到新视图，管理页沿用现有页面，新对话带�
   await expect(page.locator('.ph h3')).toHaveText('员工档案');
 
   await page.goto('/#/v3/settings');
-  await expect(page.locator('.sm-shell')).toHaveCount(0);
-  await expect(page.locator('.v3-app')).toBeVisible();
+  await expect(page).toHaveURL(/#\/v3\/admin\/settings\/account/);
+  await expect(page.getByRole('tab', {name:'账号'})).toHaveAttribute('aria-selected','true');
 
   await page.goto('/#/v3');
   await expect(page.locator('.sm-shell')).toHaveCount(1);
@@ -201,4 +201,108 @@ test('新建员工向导：选岗位、改信息、开启试用后创建员工�
   expect(sessions[0]).toMatchObject({ projectId: 'p1', employeeId: 'e9', workKind: 'analysis' });
   expect((sessions[0] as { goal: string }).goal).toContain('不修改任何文件');
   await expect(page).toHaveURL(/#\/v3\/dm\/e9/);
+});
+
+test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修订与能力', async ({ page }) => {
+  await mock(page);
+  await page.route('**/rd-api/api/employee-templates', route => route.fulfill({json: {templates: [
+    {id:'test-engineer', name:'测试工程师', position:'test', revision:'1.0.0', skills:['code']},
+  ]}}));
+  let payload: unknown;
+  await page.route('**/rd-api/api/employees', route => {
+    payload = route.request().postDataJSON();
+    return route.fulfill({status:201,json:{employee:{id:'tester',name:'测试员工',projectIds:['p1'],state:'ready'}}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByTitle('新建员工').click();
+  await page.getByRole('button',{name:/测试工程师/}).click();
+  await page.getByRole('button',{name:'下一步'}).click();
+  await expect(page.getByRole('button',{name:'写测试',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('button',{name:'写代码并提 PR',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.getByRole('button',{name:'上岗前先试用'}).click();
+  await page.getByRole('button',{name:'创建并上岗'}).click();
+  await expect.poll(() => payload).toMatchObject({templateId:'test-engineer',templateVersion:'1.0.0',skills:['code'],projectIds:['p1']});
+});
+
+test('任务卡从快捷指令生成，允许调整分工，启动后连接任务群', async ({ page }) => {
+  const employees = [
+    {id:'a',name:'小林',templateId:'architect',skills:['observe']}, {id:'b',name:'阿程',templateId:'fullstack-engineer',skills:['code']},
+    {id:'r',name:'小睿',templateId:'review-engineer',skills:['review']},
+  ].map(e => ({...e, state:'ready',projectIds:['p1']}));
+  let card = { id:'card-1', chatId, projectId:'p1', title:'订单渠道筛选', acceptance:['支持分页'], signals:['数据库结构'], workType:'feature', needsDesign:true,
+    state:'proposed',version:1,requestText:'订单渠道筛选',assignments:[{stage:'design',employeeId:'a'},{stage:'build',employeeId:'b'},{stage:'review',employeeId:'r'}] };
+  let generated = false;
+  let started = false;
+  const normal = {id:chatId, title:'订单渠道筛选',projectId:'p1',createdAt:now,updatedAt:now};
+  await page.route('**/rd-api/api/**', (route) => {
+    const req = route.request(); const path = new URL(req.url()).pathname.slice('/rd-api'.length);
+    if (path === '/api/overview') return route.fulfill({json:{projects:[{id:'p1',name:'pay-service'}],employees, sessions:{inbox:[],active:[],recent:[]}}});
+    if (path === '/api/chats') return route.fulfill({json:req.method()==='POST' ? normal : {chats:generated ? [normal] : []}});
+    if (path.endsWith('/stream')) return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat:normal,turns:[]})+'\n\n'});
+    if (path.endsWith('/task-card') && req.method()==='POST') { expect(req.postDataJSON().text).toBe(card.requestText);generated=true;return route.fulfill({json:card}); }
+    if (path.endsWith('/task-card') && generated) return route.fulfill({json:card});
+    if (path.endsWith('/adjust')) {
+      const body = req.postDataJSON(); expect(body.expectedVersion).toBe(1);
+      expect(body.assignments.map((a: {stage:string})=>a.stage)).toEqual(['build','review']);
+      card={...card,assignments:body.assignments,needsDesign:body.needsDesign,version:2};return route.fulfill({json:card});
+    }
+    if (path.endsWith('/start')) {expect(req.postDataJSON().expectedVersion).toBe(2);started=true;return route.fulfill({json:{card:{...card,state:'started',startedTaskId:'t1'},taskId:'t1'}});}
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByLabel('输入消息').fill('/do 订单渠道筛选');
+  await expect(page.locator('.hint', {hasText:'直接整理成任务'})).toBeVisible();
+  await page.getByLabel('输入消息').press('Enter');
+  const panel=page.locator('.thread .card.blue');
+  await expect(panel).toContainText('支持分页');
+  await panel.getByRole('button',{name:'调整分工'}).click();
+  await panel.getByRole('switch').click();
+  await panel.getByRole('button',{name:'确认分工'}).click();
+  await expect(panel).toContainText('直接开发');
+  await panel.getByRole('button',{name:'开始任务'}).click();
+  await expect(page).toHaveURL(/#\/v3\/g\/t1/);
+  expect(started).toBe(true);
+});
+
+test('项目与设置保留页签，检出授权与紧急停用只在二次确认后提交', async ({page}) => {
+  const project = {id:'p1',name:'pay-service',version:3,baseBranch:'main',displayHttpUrl:'example.invalid/pay',codeHostKind:'github',commands:[],cloudAllowed:false};
+  let stopped=false;
+  const writes: unknown[]=[];
+  await page.route('**/rd-api/api/**',route=>{
+    const req=route.request(), path=new URL(req.url()).pathname.slice('/rd-api'.length);
+    if (path==='/api/overview') return route.fulfill({json:{projects:[project],employees:[],killSwitch:stopped,sessions:{inbox:[],active:[],recent:[]}}});
+    if (path==='/api/chats') return route.fulfill({json:{chats:[]}});
+    if (path.endsWith('/systems')) return route.fulfill({json:{systems:[]}});
+    if (path.endsWith('/knowledge')) { writes.push(req.postDataJSON()); return route.fulfill({json:{project}}); }
+    if (path.endsWith('/cloud')) { writes.push(req.postDataJSON());project.cloudAllowed=true;project.version++;return route.fulfill({json:{project}}); }
+    if (path==='/api/settings/kill-switch') {writes.push(req.postDataJSON());stopped=true;return route.fulfill({json:{enabled:true}});}
+    if (path==='/api/duties') return route.fulfill({json:{duties:[]}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/p/p1/integrations?shell=3');
+  await expect(page).toHaveURL(/admin\/project\/p1\/links/);
+  await page.getByRole('tab',{name:'概览'}).click();
+  await page.getByRole('switch',{name:'允许检出到云端沙箱'}).click();
+  expect(writes).toHaveLength(0);
+  await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();
+  await expect.poll(()=>writes).toEqual([{expectedVersion:3,allowed:true,acknowledgeUpload:true}]);
+  await page.goto('/#/v3/duties');
+  await expect(page.getByRole('tab',{name:'值守'})).toHaveAttribute('aria-selected','true');
+  await page.reload();
+  await expect(page.getByText('还没有值守')).toBeVisible();
+  await page.goto('/#/v3/settings/stop');
+  await page.getByRole('button',{name:'紧急停用',exact:true}).click();
+  expect(writes).toHaveLength(1);
+  await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();
+  await expect(page.getByText('已停用',{exact:true})).toBeVisible();
+  expect(writes[1]).toMatchObject({enabled:true});
+  await page.goto('/#/v3/admin/project/p1/knowledge');
+  await page.getByRole('button',{name:'＋ 接入'}).click();
+  const knowledge = page.getByRole('dialog',{name:'项目知识库'});
+  await knowledge.getByLabel('知识库 ID').fill('kb-fixture');
+  await expect(knowledge.getByRole('button',{name:'启用接入'})).toBeDisabled();
+  await knowledge.getByRole('checkbox').check();
+  await knowledge.getByRole('button',{name:'启用接入'}).click();
+  await expect.poll(() => writes[2]).toEqual({expectedVersion:4,knowledgeBaseId:'kb-fixture',enabled:true,acknowledgeExternalContent:true});
 });

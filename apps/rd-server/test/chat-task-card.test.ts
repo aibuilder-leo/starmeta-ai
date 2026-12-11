@@ -1,0 +1,152 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { TaskCard, type TaskCard as Card } from '@starmeta-ai/contracts/rd';
+import { ChatService, openChatDatabase, type ChatRuntime } from '../src/chat/service';
+import { TaskCards } from '../src/chat/task-cards';
+import { recentCardTurns } from '../src/chat/task-card-prompt';
+import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
+import { issuer, openPair } from './p1-pair';
+
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
+
+async function fixture() {
+  const server = tempServer({ authToken: 'test-only' });
+  cleanup.push(async () => { await server.release(); removeTestDir(server.dir); });
+  await server.ready;
+  acknowledgeCloud(server);
+  const headers = { authorization: 'Bearer test-only' };
+  const post = (url: string, payload: Record<string, unknown>) => server.app.inject({ method: 'POST', url, headers, payload });
+  const chat = (await post('/api/chats', { projectId: 'prj_demo' })).json() as { id: string };
+  const path = '/api/chats/' + chat.id + '/task-card';
+  return { ...server, path, post, headers };
+}
+
+describe('project chat task cards', () => {
+  it('binds generation to project and input, coalesces requests and rejects stale changes', async () => {
+    const { post, path } = await fixture();
+    const unbound = (await post('/api/chats', {})).json() as { id: string };
+    expect((await post('/api/chats/' + unbound.id + '/task-card', { requestId: 'u', text: '修复文案' })).statusCode).toBe(422);
+    expect((await post(path, { requestId: 'e' })).statusCode).toBe(422);
+    const [a,b] = await Promise.all(['a','b'].map(requestId => post(path, { requestId, text: '修复文案' })));
+    expect(a!.statusCode, a!.body).toBe(202);
+    const card = TaskCard.parse(a!.json());
+    expect(card).toMatchObject({ state: 'proposed', simulated: true, needsDesign: false, requestText: '修复文案' });
+    expect(b!.json().id).toBe(card.id);
+    expect((await post(path, { requestId: 'a', text: '另一需求' })).statusCode).toBe(409);
+    expect((await post(path + '/' + card.id + '/adjust', { expectedVersion: 12, needsDesign: true })).statusCode).toBe(409);
+    expect((await post(path + '/' + card.id + '/dismiss', { expectedVersion: 1 })).json().state).toBe('dismissed');
+  });
+
+  it('requires an accepted design, creates one build and returns it after recovery', async () => {
+    const { cp, app, headers, post, path } = await fixture();
+    for (const [name, skill, templateId] of [['架构','observe','architect'], ['开发','code','fullstack-engineer'], ['评审','review','review-engineer']] as const) {
+      await cp.createEmployee({ requestId: 'hire-' + skill, name, templateId, responsibility: name, skills: [skill], projectIds: ['prj_demo'] }, 'hire-' + skill);
+    }
+    const card: Card = TaskCard.parse((await post(path, { requestId: 'card', text: '数据库迁移和接口变更' })).json());
+    const assignment = (stage: string) => card.assignments.find(a => a.stage === stage)?.employeeId;
+    expect(assignment('design')).toBeTruthy(); expect(assignment('build')).toBeTruthy();
+    const endpoint = path + '/' + card.id + '/start';
+    const body = { expectedVersion: 1, requestId: 'start' };
+    const response = await post(endpoint, body);
+    expect(response.statusCode, response.body).toBe(200);
+    const design = cp.store.mustTask(response.json().taskId as string);
+    expect(design).toMatchObject({ work_kind: 'analysis', analysis_mode: 'code_only', state: 'review', employee_id: assignment('design') });
+    expect(cp.store.database.get('SELECT 1 FROM tasks WHERE derived_from=?', design.id)).toBeUndefined();
+    expect((await post(endpoint, body)).json().taskId).toBe(design.id);
+    const coder = cp.store.mustEmployee(assignment('build')!);
+    cp.store.patchEmployee(coder.id, coder.version, { state: 'paused' });
+    await cp.decide(design.id, design.delivery_version, { expectedVersion: design.version, decision: 'accept' }, 'accept');
+    const read = async () => TaskCard.parse((await app.inject({ url: path, headers })).json());
+    expect((await read()).designHandoff).toMatchObject({ state: 'paused', pausedReason: 'employee_not_ready' });
+    cp.store.patchEmployee(coder.id, cp.store.mustEmployee(coder.id).version, { state: 'ready' });
+    await cp.designHandoffs.retry(cp.store.mustTask(design.id), { kind: 'local' });
+    const current = await read();
+    expect(current.designHandoff?.state).toBe('done');
+    const build = cp.store.mustTask(current.startedPlan!.buildTaskId!);
+    expect(build).toMatchObject({ employee_id: coder.id, derived_from: design.id, source_kind: 'task_card', work_kind: 'code' });
+    expect(cp.store.inputs(build.id).some(x => x.kind === 'source_report')).toBe(true);
+    cp.store.database.run("UPDATE design_handoffs SET state='pending',build_task_id=NULL WHERE design_task_id=?", design.id);
+    await cp.designHandoffs.recover();
+    expect((await read()).startedPlan?.buildTaskId).toBe(build.id);
+    expect(cp.store.database.all('SELECT id FROM tasks WHERE derived_from=?', design.id)).toHaveLength(1);
+    await cp.createProjectSystem('prj_demo', { kind: 'monitor', name: '合成监控', url: 'https://monitor.example.test/overview',
+      environment: 'staging', accountLabel: 'fixture', howTo: '只读观察', readOnlyConfirmed: true }, 'register-observer');
+    const monitored = TaskCard.parse((await post(path, { requestId: 'monitored', text: '数据库迁移的接口设计' })).json());
+    expect(monitored.eligibleEmployeeIds?.design).not.toContain(assignment('design'));
+    expect(monitored.assignments.find(a => a.stage === 'design')?.employeeId).toBeNull();
+  }, 120_000);
+
+  it('honors dispatch revocation at design acceptance and binds an explicit retry to the new dispatcher', async () => {
+    const { server, dir, signIn } = openPair();
+    cleanup.push(async () => { await server.release(); removeTestDir(dir); });
+    await server.ready;
+    const owner = await signIn('alice'), member = await signIn('bob');
+    const registered = await owner.write('POST', '/projects', {requestId:'handoff',name:'方案交接测试',codeHostKind:'fake',
+      repoPath:server.cp.store.mustProject('prj_demo').repo_path,firstOwner:{issuer,sub:'alice'}}, 'handoff');
+    expect(registered.statusCode, registered.body).toBe(201);
+    const projectId = registered.json().project.id;
+    const projectPath = '/projects/' + projectId;
+    const projectVersion = async () => (await owner.read('/projects')).json().projects.find((p: {id:string}) => p.id === projectId).version;
+    const setRole = async (role: 'member' | 'viewer') => {
+      const roster = (await owner.read(projectPath + '/members')).json();
+      const changed = await owner.write('PUT', projectPath + '/members/' + member.userId, {role,expectedVersion:roster.version},role);
+      expect(changed.statusCode, changed.body).toBe(200);
+    };
+    await setRole('member');
+    for (const skill of ['observe','code']) {
+      const hired = await owner.write('POST','/employees',{requestId:skill,name:skill,responsibility:'研发',skills:[skill],
+        projectIds:[projectId],templateId:'fullstack-engineer'},skill);
+      expect(hired.statusCode,hired.body).toBe(201);
+    }
+    expect((await owner.write('POST', projectPath + '/config', {expectedVersion:await projectVersion(),
+      commands:[{id:'tests',kind:'test',command:'node test/check.mjs',cwd:'.',required:true,resultFormat:'starmate'}]}, 'config')).statusCode).toBe(200);
+    expect((await owner.write('POST', projectPath + '/cloud', {expectedVersion:await projectVersion(),allowed:true,acknowledgeUpload:true},'cloud')).statusCode).toBe(200);
+    const chat = await member.write('POST','/chats',{projectId},'chat');
+    const cardPath = '/chats/' + chat.json().id + '/task-card';
+    const card = TaskCard.parse((await member.write('POST',cardPath,{requestId:'plan',text:'数据库迁移与接口变更'},'plan')).json());
+    const launch = await member.write('POST',cardPath + '/' + card.id + '/start',{expectedVersion:1,requestId:'design'},'design');
+    expect(launch.statusCode,launch.body).toBe(200);
+    const designId = launch.json().taskId;
+    const state = () => server.cp.store.mustTask(designId);
+    await expect.poll(() => state().state, {timeout:70_000}).toBe('review');
+    const url = '/sessions/' + designId + '/deliveries/' + state().delivery_version + '/decision';
+    const assigned = await owner.write('PUT','/sessions/' + designId + '/responsible-user',{expectedVersion:state().version,userId:owner.userId},'assign');
+    expect(assigned.statusCode,assigned.body).toBe(200);
+    await setRole('viewer');
+    const accept = {expectedVersion:state().version,decision:'accept'};
+    expect((await member.write('POST',url,accept,'revoked-review')).statusCode).toBe(403);
+    const accepted = await owner.write('POST',url,accept,'accept');
+    expect(accepted.statusCode,accepted.body).toBe(200);
+    expect(server.cp.getSession(designId).session.taskCard?.handoff).toMatchObject({state:'paused',pausedReason:'dispatch_denied'});
+    expect(server.cp.store.database.all('SELECT id FROM tasks WHERE derived_from=?',designId)).toHaveLength(0);
+    const retry = '/sessions/' + designId + '/design-handoff/retry';
+    expect((await member.write('POST',retry,{},'denied')).statusCode).toBe(403);
+    const continued = await owner.write('POST',retry,{},'authorized');
+    expect(continued.statusCode,continued.body).toBe(200);
+    expect(continued.json().handoff.state).toBe('done');
+    expect(server.cp.store.mustTask(continued.json().buildTaskId)).toMatchObject({created_by_user_id:owner.userId,project_id:projectId,derived_from:designId});
+  }, 180_000);
+
+  it('persists invalid output and runtime failure without substituting simulated assignments', async () => {
+    const { cp } = await fixture();
+    const db = openChatDatabase(':memory:');
+    let fail = false;
+    const runtime: ChatRuntime = { async run({ emit }) { if (fail) throw Error('offline'); emit('{"title":"incomplete"}'); } };
+    const chat = new ChatService(db, runtime, () => false);
+    const cards = new TaskCards(db, chat, runtime, cp.store, false);
+    cleanup.push(async () => { await cards.close(); await chat.close(); db.raw.close(); });
+    const ctx = { owner: 'alice', chatId: chat.create('alice','prj_demo').id, authorize: () => {} };
+    const first = await cards.generate(ctx, { requestId: 'a', text: '修复' });
+    expect(first).toMatchObject({ state: 'paused', simulated: false, paused: { reason: 'invalid_output' }, assignments: [] });
+    fail = true;
+    expect((await cards.generate(ctx, { requestId: 'b', text: '修复' })).paused?.reason).toBe('runtime_failed');
+    expect(() => cards.latest({ ...ctx, owner: 'bob' })).toThrow();
+    expect(() => cards.latest({ ...ctx, authorize: () => { throw Error('revoked'); } })).toThrow('revoked');
+  });
+
+  it('bounds multi-byte history without dropping the latest turn', () => {
+    const input = recentCardTurns([{ text: '旧', reply: '' }, { text: '需'.repeat(6000), reply: '回'.repeat(6000) }]);
+    expect(input).toHaveLength(1);
+    expect(Buffer.byteLength(input[0]!.text + input[0]!.reply)).toBeLessThanOrEqual(12 * 1024);
+  });
+});

@@ -1,4 +1,29 @@
 import { z } from 'zod';
+import { RepositoryPath } from './evidence';
+
+const laneKey = z.string().regex(/^[a-z][a-z0-9-]{1,19}$/);
+export const ParallelPlan = z.strictObject({
+  reason: z.string().trim().min(1).max(200),
+  lanes: z.array(z.strictObject({
+    key: laneKey, subject: z.string().trim().min(1).max(80),
+    writeScopes: z.array(RepositoryPath).min(1).max(10), ownerEmployeeId: z.string().min(1),
+    dependsOn: z.array(laneKey).max(3).default([]),
+  })).min(2).max(3),
+});
+export type ParallelPlan = z.infer<typeof ParallelPlan>;
+
+export const ParallelLaneView = z.strictObject({
+  key: laneKey, subject: z.string(), teamTaskId: z.string(), childTaskId: z.string().nullable(), ownerEmployeeId: z.string(),
+  state: z.enum(['queued','running','waiting','done','failed','cancelled']),
+  progress: z.strictObject({ done: z.number().int().nonnegative(), total: z.number().int().positive() }).nullable(),
+  currentStep: z.string().nullable(),
+});
+export const ParallelView = z.strictObject({
+  reason: z.string(), lanes: z.array(ParallelLaneView), state: z.enum(['running','integrating','conflict','done','paused']),
+  pausedReason: z.string().nullable(),
+});
+export type ParallelView = z.infer<typeof ParallelView>;
+
 
 export const TeamRole = z.enum(['lead', 'member']);
 export type TeamRole = z.infer<typeof TeamRole>;

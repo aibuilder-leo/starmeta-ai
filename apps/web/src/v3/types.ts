@@ -1,5 +1,5 @@
 import type {
-  AnalysisReport, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
+  AnalysisMode, AnalysisReport, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
 
@@ -67,11 +67,11 @@ export interface AttentionHandling {
 export interface V3Session {
   workHandoffs?: WorkHandoffs;
   p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean; canDecideDelivery?: boolean;
-    canAnswer?: boolean; canRetry?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[]; canRemind?: boolean };
+    canAnswer?: boolean; canRetry?: boolean; canRetryDesignHandoff?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[]; canRemind?: boolean };
   handling?: AttentionHandling;
   deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null; needsReconciliation?: number }>;
   task: {
-    id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; target?: WorkTarget | null;
+    id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; analysisMode?: AnalysisMode; target?: WorkTarget | null;
     employeeId?: string; employeeName?: string; projectId?: string; projectName?: string; branch: string; createdAt?: string;
     state: TaskState; waitReason: WaitReason | null; version: number; deliveryVersion: number;
     failure?: { code: string; message: string; retryable: boolean; recoveryAction: string } | null;
@@ -89,6 +89,9 @@ export interface V3Session {
   session: {
     /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
     autonomyPolicy?: 'v1_confirm' | 'v2_publish';
+    parallel?: ParallelView | null;
+    taskCard?: { continuedIn?: { taskId: string; publicNumber: string } | null; stage: 'design' | 'build'; designTaskId: string | null; buildTaskId: string | null; buildEmployeeId: string;
+      reviewEmployeeId: string | null; designEmployeeId: string | null; handoff: { state: 'pending' | 'done' | 'paused'; pausedReason: string | null } | null } | null;
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];
     gates: GateView[];
@@ -98,7 +101,7 @@ export interface V3Session {
   };
 }
 
-export type V3Employee = EmployeeView & { responsibility?: string; skills?: EmployeeSkill[]; skillLabel?: string };
+export type V3Employee = EmployeeView & { position?: 'engineer' | 'test' | 'review'; positionName?: string; templateName?: string; responsibility?: string; skills?: EmployeeSkill[]; skillLabel?: string };
 
 export interface ProjectSystemView {
   id: string; projectId: string; kind: 'monitor' | 'log' | 'pipeline'; name: string; url: string;

@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { matchGlob } from '@starmeta-ai/contracts/rd';
 import type { AcceptanceCheck, CodingArtifacts, ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { executeProjectCommand, type TestRecord } from './commands';
-import { git, gitOk } from './git';
+import { changedRepositoryPaths, git, gitOk } from './git';
 import { restoreDependencyCache, saveDependencyCache, type DependencyCacheResult } from './dependency-cache';
 import { captureCodingArtifacts } from './coding-artifacts';
 import { sanitizeEvidenceText, unavailableEvidenceText } from './evidence-text';
@@ -17,23 +18,21 @@ export interface VerifyResult {
   codingArtifacts: CodingArtifacts;
   dependencyCache?: { restore: DependencyCacheResult; save?: DependencyCacheResult };
 }
-export function matchGlob(path: string, pattern: string): boolean {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '::DS::').replace(/\*/g, '[^/]*').replace(/::DS::/g, '.*');
-  return new RegExp(`^${escaped}$`).test(path);
-}
+export { matchGlob } from '@starmeta-ai/contracts/rd';
 
 /** Independent clean checkout of the exact submitted SHA; one preparation for all checks. */
 export async function verifyCandidate(input: {
   repoPath: string; worktree: string; home: string; baseSha: string;
-  claimedSha?: string; allowedPaths: string[]; protectedPaths?: string[]; acceptance: string[];
+  claimedSha?: string; allowedPaths: string[]; positionWritablePaths?: string[]; protectedPaths?: string[]; acceptance: string[];
   acceptanceChecks?: AcceptanceCheck[]; testCommands: string[]; commands?: ProjectCommand[]; signal?: AbortSignal;
   cacheRoot?: string; environmentVersion?: string;
 }): Promise<VerifyResult> {
   const commitSha = input.claimedSha ?? gitOk(input.worktree, ['rev-parse', 'HEAD'], input.home);
   const canonical = gitOk(input.worktree, ['rev-parse', '--verify', '--end-of-options', `${commitSha}^{commit}`], input.home);
   if (canonical !== commitSha) throw new Error('verify.invalid_candidate');
-  const changedPaths = gitOk(input.worktree, ['diff', '--no-renames', '--name-only', '-z', `${input.baseSha}..${commitSha}`], input.home).split('\0').filter(Boolean);
+  const changedPaths = changedRepositoryPaths(input.worktree, input.home, input.baseSha, commitSha);
   const rangeCheck = changedPaths.length > 0 && changedPaths.every((path) =>
+    (!input.positionWritablePaths || input.positionWritablePaths.some(pattern => matchGlob(path, pattern))) &&
     input.allowedPaths.some((pattern) => matchGlob(path, pattern)) &&
     !(input.protectedPaths ?? []).some((pattern) => matchGlob(path, pattern))) ? 'pass' : 'fail';
   const commands = input.commands ?? input.testCommands.map((command, i) => ({ id: `test-${i + 1}`, kind: 'test' as const, command, required: true, cwd: '.', timeoutMs: 30000, resultFormat: 'starmate' as const }));

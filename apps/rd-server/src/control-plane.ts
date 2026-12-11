@@ -1,3 +1,4 @@
+import type { CardSource } from './chat/task-start';
 import type { DeliveryDecisionBody, P1DecisionContext } from './p1/delivery-decisions';
 import type {
   CallerContext, AnswersBody, AgentCapability, InboundEnvelope, WpsSettings,
@@ -44,6 +45,7 @@ import * as authority from './control-plane/authority';
 import * as team from './control-plane/team';
 import * as maintenance from './control-plane/maintenance';
 import * as changeRequests from './control-plane/change-requests';
+import { DesignHandoffs } from './control-plane/design-stage';
 import * as teamTimelineModule from './control-plane/team-timeline';
 import * as employeeStatsModule from './control-plane/employee-stats';
 import * as evaluations from './control-plane/employee-evaluations';
@@ -66,6 +68,7 @@ export { failureAttentionText, FAILURE_ATTENTION_TEXT, GENERIC_FAILURE_ATTENTION
 
 export class ControlPlane {
   private readonly deps: ControlPlaneDeps;
+  readonly designHandoffs = new DesignHandoffs(this);
   private readonly state: ControlPlaneDeps['state'] = { p1Active: false, shuttingDown: false, reconciling: undefined };
   private readonly configurations = new Map<string, CompiledEmployeeConfiguration>();
   private readonly controllers = new Map<string, AbortController>();
@@ -372,8 +375,8 @@ export class ControlPlane {
     return sessions.createTask(this.deps, body, key);
   }
 
-  async createSession(body: CreateSessionBody, key: string | undefined) {
-    return sessions.createSession(this.deps, body, key);
+  async createSession(body: CreateSessionBody, key: string | undefined, cardSource?: CardSource) {
+    return sessions.createSession(this.deps, body, key, cardSource);
   }
 
   async prepareP1Start(body: WorkRequest, caller: CallerContext, deferContextFreeze = false) {
@@ -791,7 +794,9 @@ export class ControlPlane {
   }
 
   async decide(ref: string, deliveryVersion: number, body: DeliveryDecisionBody, key: string | undefined, context?: P1DecisionContext) {
-    return deliveries.decide(this.deps, ref, deliveryVersion, body, key, context);
+    const result = await deliveries.decide(this.deps, ref, deliveryVersion, body, key, context);
+    if (body.decision === 'accept') await this.designHandoffs.accepted(this.store.mustTaskByRef(ref), deliveryVersion);
+    return result;
   }
 
   /** Upgrade queued intents from the previous P1 format before their first dispatch. Historical uncertain writes stay in reconciliation. */

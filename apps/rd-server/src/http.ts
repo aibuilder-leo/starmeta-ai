@@ -1,3 +1,4 @@
+import { employeeRoleCatalog } from './agent-config';
 import { registerChat } from './chat/http';
 import { EvaluationBody } from './control-plane/employee-evaluations';
 import type { ChatService } from './chat/service';
@@ -67,6 +68,8 @@ import { verifyGithubSignature } from './github-inbound';
 import { registerRepositoryRoutes, repositoryCallback } from './repositories/http';
 import { receiveGithubSource } from './repositories/github-source';
 import type { RepositoryConnections } from './repositories/connections';
+import type { TaskCards } from './chat/task-cards';
+import { registerTaskCards } from './chat/task-card-http';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
 import { corsOriginAllowed } from './startup-guard';
 import { NotificationPrefs, readNotificationPrefs, writeNotificationPrefs } from './notification-prefs';
@@ -126,6 +129,7 @@ export interface HttpOptions {
   readiness?: () => Readiness;
   p1?: P1HttpOptions;
   chat?: ChatService;
+  cards?: TaskCards;
   repositories?: RepositoryConnections;
 }
 
@@ -215,11 +219,18 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       const scope = p1.projectScope(req);
       return cp.store.employeeProjects(employeeId).some((id) => scope.includes(id));
     });
+  if (options.cards && !options.p1?.preview) registerTaskCards(app, options.cards, cp, p1);
+  if (!options.p1?.preview) app.post('/api/sessions/:id/design-handoff/retry', async req => {
+    const task = cp.store.mustTaskByRef((req.params as { id: string }).id);
+    const actor = p1?.cardDispatcher(req, task.project_id) ?? { kind: 'local' as const };
+    return cp.designHandoffs.retry(task, actor);
+  });
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
   app.get('/readyz', async (_req, reply) => {
     const value = options.readiness?.() ?? { ok: true, checks: {} };
     return reply.code(value.ok ? 200 : 503).header('Cache-Control', 'no-store').send({ service: 'starmate-server', ...value });
   });
+  if (!p1) app.get('/api/employee-templates', async () => ({ templates: await employeeRoleCatalog() }));
   app.get('/api/templates', async () => cp.listTemplates());
   const prefsKey = (req: FastifyRequest) => p1 ? p1.userKey(req) : 'local';
   app.get('/api/me/notification-prefs', async (req) => ({ prefs: readNotificationPrefs(cp.store.database, prefsKey(req)) }));

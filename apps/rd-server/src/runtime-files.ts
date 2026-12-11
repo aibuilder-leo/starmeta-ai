@@ -49,6 +49,7 @@ export function assertProtectedRepositoryPath(rel: string, protectedPaths: strin
 
 /** 写入时授权：阶段、只读、autonomy 授权快照与已确认允许路径。 */
 export function assertRepositoryWriteScope(ctx: PathGuardContext, rel: string): void {
+  if (ctx.snapshot.positionWritablePaths && !ctx.snapshot.positionWritablePaths.some(pattern => matchGlob(rel, pattern))) throw new Error('岗位不允许写入该路径');
   if (ctx.snapshot.taskKind === 'review' || ctx.nodeType !== 'execute' || !ctx.snapshot.planConfirmed) throw new Error('当前阶段没有写权限');
   if (ctx.snapshot.autonomyPolicy === 'v2_publish' &&
     (!ctx.gate || !ctx.snapshot.authorization || ctx.snapshot.authorization.epoch !== ctx.epoch || !ctx.snapshot.authorization.capabilities.includes('edit_code'))) throw new Error('授权快照不允许写入');

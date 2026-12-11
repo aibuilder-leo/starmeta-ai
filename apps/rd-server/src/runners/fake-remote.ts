@@ -193,7 +193,7 @@ export class FakeRemoteClient implements RemoteExecutionClient {
         allowedPaths: input.allowedPaths, answers: input.answers, delivery: input.delivery, publicNumber: input.publicNumber,
         taskKind: input.taskKind, baseSha: input.baseSha, plan: input.plan ?? undefined, notes: input.notes, rework: input.rework,
         previousReport: input.previousReport ?? undefined, failureEvidence: input.failureEvidence ?? undefined,
-        protectedPaths: input.protectedPaths, commands: input.commands.map(({ argv, ...command }) => ({ ...command, command: argv.join(' ') })),
+        protectedPaths: input.protectedPaths, positionWritablePaths: input.positionWritablePaths, commands: input.commands.map(({ argv, ...command }) => ({ ...command, command: argv.join(' ') })),
         environmentCapabilities: input.environmentCapabilities, publisherCapabilities: input.publisherCapabilities,
         autonomyPolicy: input.autonomyPolicy, authorization: spec.authorization ?? undefined, gateDecisions: input.gateDecisions, migrationDirs: input.migrationDirs,
         memories: input.memories ?? [], skills: input.skills ?? [],

@@ -95,6 +95,32 @@ it('starts through company HTTP and recovers the committed command as one verifi
     expect(publisher.size).toBe(1);
     expect(next.cp.store.listRuns(id)).toHaveLength(1);
     expect(next.cp.store.database.get("SELECT COUNT(*) AS count FROM audit_log WHERE action='task.create' AND task_id=?", id)).toEqual({ count: 1 });
+
+    const hire = await next.cp.createEmployee(CreateEmployeeV3Body.parse({ requestId: 'company-architect', name: '架构师',
+      templateId: 'architect', responsibility: '设计', skills: ['observe'], projectIds: ['prj_demo'] }), 'company-architect');
+    expect(hire.body.employee.state).toBe('ready');
+    const post = (url: string, payload: Record<string, unknown>, key: string) => next.app.inject({
+      method: 'POST', url: '/rd-api/api/' + url, payload, headers: { cookie, origin, 'x-csrf-token': csrfToken, 'idempotency-key': key },
+    });
+    const conversation = await post('chats', { projectId: 'prj_demo' }, 'company-chat');
+    expect(conversation.statusCode, conversation.body).toBe(201);
+    const path = 'chats/' + conversation.json().id + '/task-card';
+    const created = await post(path, { requestId: 'company-card', text: '数据库迁移和接口变更' }, 'company-card');
+    expect(created.statusCode, created.body).toBe(202);
+    const card = created.json();
+    const started = await post(path + '/' + card.id + '/start', { requestId: 'company-design', expectedVersion: card.version }, 'company-design');
+    expect(started.statusCode, started.body).toBe(200);
+    const designId = started.json().taskId;
+    await starts.drain();
+    const design = next.cp.store.mustTask(designId);
+    expect(design).toMatchObject({ state: 'review', work_kind: 'analysis', analysis_mode: 'code_only', created_by_user_id: userId });
+    const op = next.cp.store.database.get<{ state: string; receipt_json: string }>('SELECT state,receipt_json FROM p1_start_operations WHERE task_id=?', designId)!;
+    expect(op.state, op.receipt_json).toBe('succeeded');
+    expect(JSON.parse(op.receipt_json).result.report).toMatchObject({
+      deliveryVersion: 1, verificationReceiptRef: next.cp.store.latestEvidence(designId)!.id,
+      reportDigest: next.cp.store.artifacts(designId).find(a => a.kind === 'report')!.sha256,
+    });
+    expect(next.cp.store.database.all('SELECT id FROM tasks WHERE derived_from=?', designId)).toHaveLength(0);
   } finally {
     await active?.release();
     removeTestDir(dir);

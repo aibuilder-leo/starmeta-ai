@@ -4,33 +4,40 @@ import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
 import { Button, InlineError, Section, Switch, useAction } from '../ui';
 
-export function RepositorySource({ projectId, canManage, onDraft }: {
-  projectId: string; canManage: boolean; onDraft?: (text: string) => void;
-}) {
-  const [connection, setConnection] = useState<RepositoryConnectionView>();
+export function useRepositorySource(projectId: string, active = true) {
+  const [loaded, setLoaded] = useState<{ projectId: string; value: RepositoryConnectionView | null }>();
+  const connection = loaded?.projectId === projectId ? loaded.value : undefined;
   const action = useAction('更新 GitHub 接收设置失败');
   const enabled = connection?.github?.enabled === true;
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     const refresh = async () => {
       const { connection } = await api.repositoryConnection(projectId, controller.signal);
-      if (!controller.signal.aborted) setConnection(connection ?? undefined);
+      if (!controller.signal.aborted) setLoaded({ projectId, value: connection });
     };
     void refresh().catch(() => undefined);
     const interval = enabled ? window.setInterval(() => { void refresh().catch(() => undefined); }, 20_000) : undefined;
     return () => { controller.abort(); if (interval !== undefined) window.clearInterval(interval); };
-  }, [enabled, projectId]);
+  }, [active, enabled, projectId]);
+  const toggle = () => {
+    if (action.busy || !connection?.github) return;
+    void action.run(async () => {
+      await api.setGithubSource(projectId, !enabled);
+      setLoaded({ projectId, value: (await api.repositoryConnection(projectId)).connection });
+    });
+  };
+  return { connection, action, toggle };
+}
 
+export function RepositorySource({ projectId, canManage, onDraft }: {
+  projectId: string; canManage: boolean; onDraft?: (text: string) => void;
+}) {
+  const { connection, action, toggle } = useRepositorySource(projectId);
   if (!connection) return null;
   const source = connection.github;
   return <Section title={source ? 'GitHub 来源' : 'Ezone 仓库'} actions={
-    source && canManage ? <Switch label="自动接收 GitHub Issue 和 PR" checked={source.enabled} onChange={() => {
-      if (action.busy) return;
-      void action.run(async () => {
-        await api.setGithubSource(projectId, !source.enabled);
-        setConnection((await api.repositoryConnection(projectId)).connection ?? undefined);
-      });
-    }} /> : undefined}>
+    source && canManage ? <Switch label="自动接收 GitHub Issue 和 PR" checked={source.enabled} onChange={toggle} /> : undefined}>
     <a href={connection.url} target="_blank" rel="noreferrer">{connection.repository}</a>
     {!source && <p className="v3-muted">已通过 Git HTTPS 检出仓库。Ezone 评审发布待接入。</p>}
     {source && <>

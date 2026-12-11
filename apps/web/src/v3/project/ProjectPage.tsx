@@ -14,7 +14,7 @@ import type { DeployTargetView, Overview, ProjectSystemView } from '../types';
 import { ActionButton, Button, Chip, Dialog, ListShell, Section, Switch, Tabs } from '../ui';
 
 
-function VerificationSettings({ project, onClose, onSaved }: {
+export function VerificationSettings({ project, onClose, onSaved }: {
   project: { id: string; version: number; commands?: ProjectCommand[]; egress?: string[] };
   onClose: () => void;
   onSaved: () => void;
@@ -83,6 +83,10 @@ function VerificationSettings({ project, onClose, onSaved }: {
   );
 }
 
+export function changeCloudAccess(project: { id: string; version: number }, allowed: boolean) {
+  return api.updateProjectCloud(project.id, { expectedVersion: project.version, allowed, ...(allowed ? { acknowledgeUpload: true as const } : {}) });
+}
+
 export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
   id: string; tab: ProjectTab; overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
   onDraft: (text: string) => void;
@@ -132,7 +136,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
 
   const setCloud = async (allowed: boolean) => {
     if (!project) return;
-    await api.updateProjectCloud(project.id, { expectedVersion: project.version, allowed, ...(allowed ? { acknowledgeUpload: true as const } : {}) });
+    await changeCloudAccess(project, allowed);
     notify(allowed ? '已确认：代码会检出到云端沙箱' : '已撤销确认：不能再创建会检出代码的工作项');
     setCloudDialog(false);
     refresh();
@@ -282,7 +286,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
   );
 }
 
-function SystemDialog({ open, initial, projectId, onClose, onSaved, notify }: {
+export function SystemDialog({ open, initial, projectId, onClose, onSaved, notify }: {
   open: boolean; initial: ProjectSystemView | null; projectId: string; onClose: () => void; onSaved: () => void; notify: (message: string) => void;
 }) {
   const [kind, setKind] = useState<'monitor' | 'log' | 'pipeline'>('monitor');
