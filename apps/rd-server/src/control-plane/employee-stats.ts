@@ -14,7 +14,10 @@ export interface EmployeeStats {
   daily: number[];
   queue: Array<{ taskId: string; publicNumber: string; title: string }>;
   /** 自进化动态：员工范围新增的记忆（学到）与被退回的交付（被纠正）。 */
-  evolution: Array<{ type: 'learn' | 'fix'; text: string; source: string; at: string }>;
+  evolution: Array<{ type: 'learn' | 'fix' | 'noted' | 'conflict'; text: string; source: string; at: string;
+    /** T5 任务级学习：类别、对未来的帮助与证据；冲突时附带新旧两条记忆，供人选择。 */
+    category?: 'rule' | 'coding' | 'description'; futureScore?: number; futureWhy?: string; evidence?: string[];
+    projectId?: string; memory?: { id: string; version: number; state: string }; conflict?: { id: string; version: number; text: string; state: string } }>;
 }
 
 export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: number, projectIds?: readonly string[], now = new Date()): EmployeeStats {
@@ -67,7 +70,28 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
   const corrected = ids.length ? db.all<{ comment: string | null; decided_at: string; public_number: string }>(
     `SELECT r.comment, r.decided_at, t.public_number FROM reviews r JOIN tasks t ON t.id = r.task_id WHERE r.decision = 'reject' AND r.task_id IN (${ids.map(() => '?').join(',')}) ORDER BY r.decided_at DESC LIMIT 20`, ...ids)
     .map((row) => ({ type: 'fix' as const, text: row.comment?.trim() || '交付被退回返工', source: row.public_number, at: row.decided_at })) : [];
-  const evolution = [...learned, ...corrected].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
+  const hasLearnings = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='p1_task_learnings'"));
+  const learningScope = projectIds === undefined ? '' : `AND l.project_id IN (${projectIds.map(() => '?').join(',') || "''"})`;
+  const learnings: EmployeeStats['evolution'] = hasLearnings ? db.all<{ category: 'rule' | 'coding' | 'description'; text: string; state: string; future_score: number; future_why: string;
+    evidence_json: string; project_id: string; created_at: string; public_number: string; memory_id: string | null; memory_version: number | null; memory_state: string | null;
+    conflict_id: string | null; conflict_version: number | null; conflict_text: string | null; conflict_state: string | null }>(`
+    SELECT l.category, l.text, l.state, l.future_score, l.future_why, l.evidence_json, l.project_id, l.created_at, t.public_number,
+      m.id AS memory_id, m.version AS memory_version, m.state AS memory_state, c.id AS conflict_id, c.version AS conflict_version, c.text AS conflict_text, c.state AS conflict_state
+    FROM p1_task_learnings l JOIN tasks t ON t.id = l.task_id LEFT JOIN memories m ON m.id = l.memory_id LEFT JOIN memories c ON c.id = l.conflict_memory_id
+    WHERE l.employee_id = ? AND l.created_at >= ? ${learningScope} ORDER BY l.created_at DESC LIMIT 30`, employeeId, since, ...(projectIds ?? []))
+    .map((row) => {
+      const unresolved = row.state === 'pending_conflict' && row.memory_state === 'proposed' && row.conflict_state === 'active';
+      return {
+        type: unresolved ? 'conflict' as const : row.state === 'noted' ? 'noted' as const : 'learn' as const,
+        text: row.text, source: row.public_number, at: row.created_at, category: row.category, futureScore: row.future_score, futureWhy: row.future_why,
+        evidence: JSON.parse(row.evidence_json) as string[], projectId: row.project_id,
+        ...(row.memory_id && row.memory_version ? { memory: { id: row.memory_id, version: row.memory_version, state: row.memory_state ?? '' } } : {}),
+        ...(row.conflict_id && row.conflict_version ? { conflict: { id: row.conflict_id, version: row.conflict_version, text: row.conflict_text ?? '', state: row.conflict_state ?? '' } } : {}),
+      };
+    }) : [];
+  // 已由任务级学习展示的记忆不再重复出现在“员工记忆”来源里。
+  const learnedTexts = new Set(learnings.map((item) => item.text));
+  const evolution = [...learnings, ...learned.filter((item) => !learnedTexts.has(item.text)), ...corrected].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 30);
   return {
     daily, queue, evolution,
     windowDays, total: terminal.length, completed: completed.length,

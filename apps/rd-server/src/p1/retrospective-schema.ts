@@ -67,3 +67,31 @@ export function migrateP1Retrospective(db: Db): void {
     END;
   `);
 }
+
+/**
+ * 任务级学习（T5）：每条复盘经验的类别、证据、对未来的帮助与冲突。
+ * 帮助评分低于阈值的只记录（noted），不生成记忆；达到阈值的生成待确认记忆（remembered），
+ * 与已有记忆矛盾的标为 pending_conflict，由人决定用新的还是保留原来的。
+ */
+export function migrateP1TaskLearnings(db: Db): void {
+  if (!db.raw.isTransaction) throw new Error('Task learning migration requires the v16 batch transaction');
+  db.exec(`
+    CREATE TABLE p1_task_learnings (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL REFERENCES p1_retrospectives(event_id),
+      project_id TEXT NOT NULL REFERENCES projects(id),
+      task_id TEXT NOT NULL REFERENCES tasks(id),
+      employee_id TEXT NOT NULL,
+      category TEXT NOT NULL CHECK (category IN ('rule','coding','description')),
+      text TEXT NOT NULL,
+      evidence_json TEXT NOT NULL,
+      future_score REAL NOT NULL CHECK (future_score >= 0 AND future_score <= 1),
+      future_why TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('noted','remembered','pending_conflict')),
+      memory_id TEXT REFERENCES memories(id),
+      conflict_memory_id TEXT REFERENCES memories(id),
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX p1_task_learnings_employee ON p1_task_learnings(employee_id, created_at);
+  `);
+}

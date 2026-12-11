@@ -35,7 +35,7 @@ describe('P1 combined SQLite migrations', () => {
       for (let launch = 0; launch < 2; launch++) {
         const upgraded = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(upgraded)).toBe(15);
+          expect(version(upgraded)).toBe(16);
           expect(tableExists(upgraded, 'p1_work_handoffs')).toBe(true);
           expect(tableExists(upgraded, 'p1_child_executions')).toBe(true);
           expect(tableExists(upgraded, 'p1_task_actions')).toBe(true);
@@ -75,7 +75,7 @@ describe('P1 combined SQLite migrations', () => {
       } finally { v14.raw.close(); }
       const upgraded = openDatabase(path, { p1: migrationPlan });
       try {
-        expect(version(upgraded)).toBe(15);
+        expect(version(upgraded)).toBe(16);
         expect(tableExists(upgraded, 'p1_retrospectives')).toBe(true);
         expect(tableExists(upgraded, 'p1_retrospective_sources')).toBe(true);
         expect(upgraded.get('SELECT COUNT(*) AS n FROM p1_memory_search')).toEqual({ n: 1 });

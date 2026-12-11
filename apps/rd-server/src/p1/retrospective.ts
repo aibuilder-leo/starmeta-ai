@@ -57,10 +57,28 @@ const RetrospectiveOutput = z.strictObject({
   lessons: z.array(z.strictObject({
     text: z.string().min(1).max(500),
     scope: z.enum(['project', 'employee']),
+    // T5 任务级学习字段；旧格式输出（只有 text/scope）按 F4 原行为处理。
+    category: z.enum(['rule', 'coding', 'description']).optional(),
+    evidence: z.array(z.string().min(1).max(40)).max(10).optional(),
+    futureValue: z.strictObject({ score: z.number().min(0).max(1), why: z.string().min(1).max(200) }).optional(),
+    conflictsWith: z.number().int().positive().nullable().optional(),
   })).max(3),
 });
 
-export type RetrospectiveLesson = { text: string; scope: 'project' | 'employee' };
+export type RetrospectiveLesson = z.infer<typeof RetrospectiveOutput>['lessons'][number];
+
+/** 帮助评分达到这个值才生成记忆（决定：0.6）；低于它的经验只记录在成长动态里。 */
+export const LEARNING_REMEMBER_THRESHOLD = 0.6;
+
+/** 证据只能引用本轮提示里真实存在的部分。 */
+function evidenceExists(ref: string, input: RetrospectiveInput | undefined): boolean {
+  if (!input) return false;
+  if (ref === 'decision') return true;
+  if (ref === 'plan') return input.plan !== null;
+  if (ref === 'files') return input.changedFiles !== null && input.changedFiles.length > 0;
+  const comment = /^comment:(\d+)$/.exec(ref);
+  return comment ? Number(comment[1]) >= 1 && Number(comment[1]) <= input.comments.length : false;
+}
 
 /** 解析模型输出：取第一个 { 到最后一个 } 之间的内容再严格校验。 */
 export function parseRetrospectiveOutput(raw: string): RetrospectiveLesson[] {
@@ -192,6 +210,7 @@ export class P1Retrospectives {
     const claimed = this.claim();
     if (!claimed) return { processed: 0 };
     const input = this.collect(claimed.row);
+    this.inputs.set(claimed.row.event_id, input);
     const prompt = buildRetrospectivePrompt(input);
     const inputHash = 'sha256:' + createHash('sha256').update(prompt).digest('hex');
     this.db.run('UPDATE p1_retrospectives SET input_hash=?, updated_at=? WHERE event_id=? AND state=?',
@@ -226,6 +245,10 @@ export class P1Retrospectives {
     });
   }
 
+  /** 本轮提示里“已有经验”的序号 → 记忆编号，用来解析 conflictsWith。 */
+  private readonly existingIds = new Map<string, string[]>();
+  private readonly inputs = new Map<string, RetrospectiveInput>();
+
   private collect(row: RetrospectiveRow): RetrospectiveInput {
     const task = this.db.get<TaskRow>('SELECT goal,employee_id,task_kind,work_kind FROM tasks WHERE id=?', row.task_id);
     const review = this.db.get<ReviewRow>('SELECT * FROM reviews WHERE id=?', row.review_id);
@@ -245,9 +268,11 @@ export class P1Retrospectives {
       SELECT data_json FROM artifacts WHERE task_id=? AND kind='coding_delivery' AND delivery_version=?
       ORDER BY rowid DESC LIMIT 1`, row.task_id, row.delivery_version);
     const changedFiles = this.changedFiles(artifact?.data_json);
-    const existingLessons = this.db.all<{ text: string }>(`
-      SELECT text FROM memories WHERE origin_project_id=? AND state IN ('active','proposed') AND purge_pending=0
-      ORDER BY updated_at DESC, id DESC LIMIT 20`, row.project_id).map(({ text }) => text);
+    const existing = this.db.all<{ id: string; text: string }>(`
+      SELECT id,text FROM memories WHERE origin_project_id=? AND state IN ('active','proposed') AND purge_pending=0
+      ORDER BY updated_at DESC, id DESC LIMIT 20`, row.project_id);
+    const existingLessons = existing.map(({ text }) => text);
+    this.existingIds.set(row.event_id, existing.map(({ id }) => id));
     return {
       goal: task.goal,
       plan: plan ? {
@@ -297,12 +322,27 @@ export class P1Retrospectives {
       const duplicate = this.knownLessonTexts(row);
       const accepted: Array<{ id: string; revision: number; text: string; scope: 'project' | 'employee' }> = [];
       const seen = new Set(duplicate);
+      const input = this.inputs.get(row.event_id);
+      const existingIds = this.existingIds.get(row.event_id) ?? [];
+      this.inputs.delete(row.event_id);
+      this.existingIds.delete(row.event_id);
       for (const lesson of lessons) {
         const text = growthText(lesson.text);
         if (!text) continue;
         const key = text.replace(/\s+/g, '').toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
+        const learning = lesson.category && lesson.futureValue ? {
+          category: lesson.category, future: lesson.futureValue,
+          evidence: (lesson.evidence ?? []).filter((ref) => evidenceExists(ref, input)),
+          conflict: lesson.conflictsWith ? existingIds[lesson.conflictsWith - 1] ?? null : null,
+        } : null;
+        // 新格式：没有可查证据的经验直接丢弃；帮助评分低于阈值的只记录、不生成记忆。
+        if (learning && !learning.evidence.length) continue;
+        if (learning && learning.future.score < LEARNING_REMEMBER_THRESHOLD) {
+          this.recordLearning(row, task.employee_id, text, learning, 'noted', null, at);
+          continue;
+        }
         const scope = lesson.scope === 'employee' && task.employee_id ? 'employee' : 'project';
         const scopeRef = scope === 'employee' ? task.employee_id : row.project_id;
         const memory = this.knowledge.createMemory({ scope, scopeRef, text, state: 'proposed', sourceKind: 'session_summary', sessionId: row.task_id });
@@ -312,6 +352,7 @@ export class P1Retrospectives {
         recordGrowthActivity(this.db, { projectId: row.project_id, employeeId: task.employee_id, memoryId: memory.id,
           revision: memory.revision, taskId: row.task_id, kind: 'lesson.retrospective', at });
         accepted.push({ id: memory.id, revision: memory.revision, text: memory.text, scope: memory.scope as 'project' | 'employee' });
+        if (learning) this.recordLearning(row, task.employee_id, text, learning, learning.conflict ? 'pending_conflict' : 'remembered', memory.id, at);
       }
       const ids = accepted.map(({ id }) => id);
       this.db.run(`UPDATE p1_retrospectives SET state='succeeded', memory_ids_json=?, lease_until=NULL, updated_at=? WHERE event_id=?`,
@@ -322,6 +363,14 @@ export class P1Retrospectives {
       } });
       return { processed: 1 };
     });
+  }
+
+  private recordLearning(row: RetrospectiveRow, employeeId: string, text: string,
+    learning: { category: string; future: { score: number; why: string }; evidence: string[]; conflict: string | null },
+    state: 'noted' | 'remembered' | 'pending_conflict', memoryId: string | null, at: string): void {
+    this.db.run(`INSERT INTO p1_task_learnings(id,event_id,project_id,task_id,employee_id,category,text,evidence_json,future_score,future_why,state,memory_id,conflict_memory_id,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'lrn_' + randomUUID(), row.event_id, row.project_id, row.task_id, employeeId, learning.category, text,
+      JSON.stringify(learning.evidence), learning.future.score, learning.future.why, state, memoryId, learning.conflict, at);
   }
 
   private knownLessonTexts(row: RetrospectiveRow): Set<string> {
@@ -342,6 +391,8 @@ export class P1Retrospectives {
         const next = new Date(Date.parse(at) + RETRY_DELAY_MS).toISOString();
         this.db.run(`UPDATE p1_retrospectives SET state='queued', reason_code=?, next_attempt_at=?, lease_until=NULL, updated_at=?
           WHERE event_id=? AND state='running' AND attempts=?`, reasonCode, next, at, claimed.row.event_id, claimed.attempts);
+        // 模型不可用（决定 E4）：暂停这次学习并记录原因，到时间后重试；同一决定只总结一次。
+        if (reasonCode.startsWith('runtime_')) this.options.emitEvent?.({ taskId: claimed.row.task_id, runId: null, type: 'retrospective.paused', payload: { reasonCode, nextAttemptAt: next } });
         return { processed: 1 };
       }
       this.db.run(`UPDATE p1_retrospectives SET state='failed', reason_code=?, lease_until=NULL, updated_at=?

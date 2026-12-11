@@ -6,8 +6,9 @@ import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
 import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
 import { migrateP1Growth } from '../src/p1/growth';
 import { migrateProjectAccess } from '../src/p1/project-access';
-import { migrateP1Retrospective } from '../src/p1/retrospective-schema';
+import { migrateP1Retrospective, migrateP1TaskLearnings } from '../src/p1/retrospective-schema';
 import { FakeRetrospectiveRuntime, P1Retrospectives } from '../src/p1/retrospective';
+import { KnowledgeStore } from '../src/knowledge-store';
 
 const at = '2026-12-10T01:00:00.000Z';
 const enabledAt = '2026-12-10T00:00:00.000Z';
@@ -26,6 +27,7 @@ function seed(options: SeedOptions = {}) {
     migrateP1DeliveryComments(db);
     migrateP1Growth(db);
     migrateP1Retrospective(db);
+    migrateP1TaskLearnings(db);
   });
   db.run("INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)", reviewer, 'https://id.example.test', reviewer, 'Reviewer');
   db.run("INSERT INTO auth_users(id,issuer,sub,display_name) VALUES ('owner-id','https://id.example.test','owner-sub','Owner')");
@@ -97,7 +99,7 @@ describe('P1 retrospective (F4)', () => {
       expect(rows(db, 'p1_retrospectives')).toMatchObject([{ state: 'succeeded' }]);
       expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM p1_growth_activity WHERE kind='lesson.retrospective'")?.n).toBe(2);
       expect(events.map((event) => event.type)).toEqual(['retrospective.proposed']);
-      expect(events[0]?.payload).toMatchObject({ count: 2, promptVersion: '1' });
+      expect(events[0]?.payload).toMatchObject({ count: 2, promptVersion: '2' });
       // 员工范围的经验不进工作项“待确认经验”，但时间线能看到。
       expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM p1_retrospective_sources rs JOIN memories m ON m.id=rs.memory_id WHERE m.scope='employee'`)?.n).toBe(1);
       expect(runtime.inputs[0]).toContain('修复健康检查');
@@ -220,4 +222,48 @@ describe('P1 retrospective (F4)', () => {
     } finally { db.raw.close(); }
   });
 
+
+  it('T5: routes lessons by evidence, future value and conflict, and pauses when the model is unavailable', async () => {
+    const lessons = JSON.stringify({ lessons: [
+      { text: '超时分支必须补边界测试', scope: 'project', category: 'coding', evidence: ['comment:1', 'decision'], futureValue: { score: 0.9, why: '本项目所有超时逻辑都适用' }, conflictsWith: null },
+      { text: '这次的变量名可以更短', scope: 'employee', category: 'coding', evidence: ['decision'], futureValue: { score: 0.3, why: '只和这次改动有关' }, conflictsWith: null },
+      { text: '计划里写清不会动的范围', scope: 'employee', category: 'description', evidence: ['comment:99'], futureValue: { score: 0.8, why: '所有计划都适用' }, conflictsWith: null },
+    ] });
+    const { db, retrospectives, events, clock } = harness([new Error('model down'), lessons]);
+    try {
+      const existing = new KnowledgeStore(db, () => '2026-12-10T01:00:00.000Z').createMemory({ scope: 'project', scopeRef: 'prj_1', text: '超时分支不用单独测试', state: 'active', sourceKind: 'session_summary', sessionId: 'task_1' });
+      db.run('UPDATE memories SET origin_project_id=? WHERE id=?', 'prj_1', existing.id);
+      retrospectives.enqueue();
+      await retrospectives.drain();
+      expect(events.map((event) => event.type)).toEqual(['retrospective.paused']);
+      expect(events[0]?.payload).toMatchObject({ reasonCode: 'runtime_failed' });
+      expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM p1_task_learnings')?.n).toBe(0);
+      clock.at = '2026-12-10T02:02:00.000Z';
+      await retrospectives.drain();
+      const learnings = db.all<{ category: string; text: string; state: string; future_score: number; memory_id: string | null; conflict_memory_id: string | null; evidence_json: string }>(
+        'SELECT category,text,state,future_score,memory_id,conflict_memory_id,evidence_json FROM p1_task_learnings ORDER BY future_score DESC');
+      expect(learnings.map((row) => [row.text, row.state])).toEqual([['超时分支必须补边界测试', 'remembered'], ['这次的变量名可以更短', 'noted']]);
+      expect(JSON.parse(learnings[0]!.evidence_json)).toEqual(['comment:1', 'decision']);
+      expect(learnings[0]!.memory_id).not.toBeNull();
+      expect(learnings[1]!.memory_id).toBeNull();
+      // 低于阈值与没有证据的经验都不生成记忆。
+      expect(db.all<{ text: string }>("SELECT text FROM memories WHERE state='proposed'").map((row) => row.text)).toEqual(['超时分支必须补边界测试']);
+    } finally { db.raw.close(); }
+  });
+
+  it('T5: marks a lesson that contradicts an existing memory as pending conflict without changing the old memory', async () => {
+    const { db, retrospectives } = harness([JSON.stringify({ lessons: [
+      { text: '提交信息用英文', scope: 'project', category: 'description', evidence: ['decision'], futureValue: { score: 0.7, why: '团队约定' }, conflictsWith: 1 },
+    ] })]);
+    try {
+      const existing = new KnowledgeStore(db, () => '2026-12-10T01:00:00.000Z').createMemory({ scope: 'project', scopeRef: 'prj_1', text: '提交信息写中文并说明原因', state: 'active', sourceKind: 'session_summary', sessionId: 'task_1' });
+      db.run('UPDATE memories SET origin_project_id=? WHERE id=?', 'prj_1', existing.id);
+      retrospectives.enqueue();
+      await retrospectives.drain();
+      const row = db.get<{ state: string; conflict_memory_id: string; memory_id: string }>('SELECT state,conflict_memory_id,memory_id FROM p1_task_learnings');
+      expect(row).toMatchObject({ state: 'pending_conflict', conflict_memory_id: existing.id });
+      expect(db.get('SELECT state FROM memories WHERE id=?', existing.id)).toEqual({ state: 'active' });
+      expect(db.get('SELECT state FROM memories WHERE id=?', row!.memory_id)).toEqual({ state: 'proposed' });
+    } finally { db.raw.close(); }
+  });
 });

@@ -1,4 +1,4 @@
-import { rd } from '../http';
+import { post, rd } from '../http';
 
 /** 三栏外壳用到的两个只读接口。 */
 export type TeamTimelineActor = { kind: 'user' } | { kind: 'employee'; id: string; name: string } | { kind: 'platform' };
@@ -13,10 +13,15 @@ export interface EmployeeStats {
   failureReasons: Array<{ code: string; count: number }>;
   daily?: number[];
   queue?: Array<{ taskId: string; publicNumber: string; title: string }>;
-  evolution?: Array<{ type: 'learn' | 'fix'; text: string; source: string; at: string }>;
+  evolution?: Array<{ type: 'learn' | 'fix' | 'noted' | 'conflict'; text: string; source: string; at: string;
+    category?: 'rule' | 'coding' | 'description'; futureScore?: number; futureWhy?: string; evidence?: string[];
+    projectId?: string; memory?: { id: string; version: number; state: string }; conflict?: { id: string; version: number; text: string; state: string } }>;
 }
 
 export const shellApi = {
   teamTimeline: (id: string) => rd<{ rootTaskId: string; items: TeamTimelineItem[] }>(`/api/sessions/${encodeURIComponent(id)}/team-timeline`),
+  /** 复用现有成长接口处理记忆：确认（写入）或忘掉。 */
+  memoryDecision: (memoryId: string, body: { projectId: string; expectedVersion: number; action: 'confirm' | 'forget' }) =>
+    post<unknown>(`/api/memories/${encodeURIComponent(memoryId)}/growth/decision`, body),
   employeeStats: (id: string, days = 30) => rd<EmployeeStats>(`/api/employees/${encodeURIComponent(id)}/stats?days=${days}`),
 };

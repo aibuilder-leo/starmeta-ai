@@ -14,6 +14,9 @@ const reasonLabel: Record<string, string> = {
   rework: '退回返工', verification_failed: '验证未通过', out_of_scope: '超出计划范围', execution_failed: '执行失败',
   execution_timeout: '执行超时', budget_exhausted: '预算用尽', integration_conflict: '合并冲突', publish_conflict: '发布冲突',
 };
+const categoryLabel = { rule: '规则', coding: '编码方式', description: '描述方式' } as const;
+const evolutionLabel = { learn: ['学到', 'ok'], fix: ['被纠正', 'warn'], noted: ['仅记录', ''], conflict: ['记忆冲突', 'warn'] } as const;
+const evidenceLabel = (ref: string) => ref === 'decision' ? '审阅决定' : ref === 'plan' ? '计划' : ref === 'files' ? '改动' : ref.replace(/^comment:/, '行评 #');
 const outcomeLabel = { accepted: ['已合并', 'ok'], reworked: ['返工后通过', 'warn'], failed: ['未完成', 'err'], cancelled: ['已取消', ''], running: ['进行中', 'run'] } as const;
 const skillLabel: Array<[string, string]> = [['code', '写代码并提 PR'], ['review', '评审'], ['observe', '问题分析'], ['release', '非生产发布']];
 
@@ -44,6 +47,21 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
     return () => { cancelled = true; };
   }, [employee.id]);
   const { stage, xp } = stageOf(stats, metrics);
+  const [conflictError, setConflictError] = useState<string>();
+  type Evolution = NonNullable<EmployeeStats['evolution']>[number];
+  // 冲突一律由人决定（D8）：用新的 = 确认新记忆并忘掉原来的；保留原来的 = 忘掉新记忆。
+  const resolve = async (item: Evolution, choice: 'new' | 'old') => {
+    setConflictError(undefined);
+    try {
+      if (choice === 'new') {
+        await shellApi.memoryDecision(item.memory!.id, { projectId: item.projectId!, expectedVersion: item.memory!.version, action: 'confirm' });
+        await shellApi.memoryDecision(item.conflict!.id, { projectId: item.projectId!, expectedVersion: item.conflict!.version, action: 'forget' });
+      } else {
+        await shellApi.memoryDecision(item.memory!.id, { projectId: item.projectId!, expectedVersion: item.memory!.version, action: 'forget' });
+      }
+      setStats(await shellApi.employeeStats(employee.id));
+    } catch (problem) { setConflictError(problem instanceof Error ? problem.message : '处理失败'); }
+  };
   const working = employee.state === 'ready' && (stats?.recent.some((item) => item.outcome === 'running') ?? false);
   const weekly = metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs ? [metrics.weeklyWallMs / 3_600_000, metrics.weeklyWallLimitMs / 3_600_000] : null;
   const tabs = { overview: '概览', work: '工作', growth: '成长', memory: '记忆', settings: '设置' } as const;
@@ -84,11 +102,21 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
       <div className="grp-t">自进化动态</div>
       <div className="feed2">{stats?.evolution?.length ? stats.evolution.map((item, i) => (
-        <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + (item.type === 'learn' ? 'ok' : 'warn')}>{item.type === 'learn' ? '学到' : '被纠正'}</span><span className="grow" /><span className="t">{item.at.slice(5, 10)}</span></div>
-          <div className="fi-b">{item.text}</div><div className="fi-s">来源：{item.source}</div></div>))
+        <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + evolutionLabel[item.type][1]}>{evolutionLabel[item.type][0]}</span>
+          {item.category && <span className="chip">{categoryLabel[item.category]}</span>}<span className="grow" /><span className="t">{item.at.slice(5, 10)}</span></div>
+          <div className="fi-b">{item.text}</div>
+          {item.futureWhy && <div className="fi-s">对未来的帮助：{item.futureWhy}{item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}</div>}
+          <div className="fi-s">来源：{item.source}{item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}</div></div>))
         : <div className="empty">完成任务后这里会记录它学到了什么。</div>}</div>
     </>}
     {tab === 'memory' && <>
+      {(stats?.evolution ?? []).filter((item) => item.type === 'conflict' && item.memory && item.conflict && item.projectId).map((item, i) => (
+        <div key={i} className="need" style={{ marginBottom: 10 }}><div className="need-h"><b>记忆冲突，需要你确认</b></div>
+          <div className="need-d">新：{item.text}<br />原来：{item.conflict!.text}</div>
+          <div className="acts" style={{ marginTop: 8 }}>
+            <button type="button" className="btn ink sm" onClick={() => void resolve(item, 'new')}>用新的</button>
+            <button type="button" className="btn sm" onClick={() => void resolve(item, 'old')}>保留原来的</button></div></div>))}
+      {conflictError && <div className="tiny" role="alert" style={{ color: 'var(--err)' }}>{conflictError}</div>}
       <div className="mem-list">{memories.length ? memories.map((memory) => <div key={memory.id} className="mi">{memory.text}</div>) : <div className="empty">还没有记忆。</div>}</div>
       <div className="tip">记忆只属于{employee.name}；和已有记忆矛盾时一律先问你，不会自动覆盖。</div>
     </>}
