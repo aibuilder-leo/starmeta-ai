@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { V3Employee } from '../types';
 
 /** 与演示稿一致的小部件：头像与进度环。 */
@@ -32,4 +33,11 @@ export function Ring({ pct, size = 44 }: { pct: number; size?: number }) {
 
 export function Typing() {
   return <span className="typing"><i /><i /><i /></span>;
+}
+
+/** 与演示稿一致：进入时播放一次 fade-in，结束后去掉这个类（演示稿切换页签时重建内容、不带 fade-in）。 */
+export function useFadeIn(key: string): { className: string; onAnimationEnd: () => void } {
+  const [on, setOn] = useState(true);
+  useEffect(() => setOn(true), [key]);
+  return { className: on ? 'fade-in' : '', onAnimationEnd: () => setOn(false) };
 }

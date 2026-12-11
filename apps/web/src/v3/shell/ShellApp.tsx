@@ -5,7 +5,7 @@ import { api } from '../api';
 import { chatApi, openChatStream } from '../chat/transport';
 import type { Overview, V3Employee, V3SessionCard } from '../types';
 import { parseShellRoute, shellLink, type ShellRoute } from './route';
-import { Av, colorOf, EmpAv, meColor, starColor } from './parts';
+import { Av, colorOf, EmpAv, meColor, starColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { Profile } from './Profile';
 import './shell.css';
@@ -254,6 +254,11 @@ function Turn({ turn }: { turn: ChatTurn }) {
   </>;
 }
 
+function FadePb({ fadeKey, children }: { fadeKey: string; children: ReactNode }) {
+  const fade = useFadeIn(fadeKey);
+  return <div className={fade.className ? 'pb ' + fade.className : 'pb'} onAnimationEnd={(event) => { if (event.target === event.currentTarget) fade.onAnimationEnd(); }}>{children}</div>;
+}
+
 function GroupPanes({ id, employees, collapsed, onToggle }: { id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
   const group = useGroup(id);
   return <><GroupMain group={group} employees={employees} /><TaskRight group={group} employees={employees} collapsed={collapsed} onToggle={onToggle} /></>;
@@ -314,7 +319,7 @@ function RightPane({ collapsed, onToggle, employees, profile, canManage = false 
     <section className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button><div className="rail-stack"><span><EmpAv employee={profile} /></span></div></div>
       <div className="ph"><h3>员工档案</h3><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
-      <div className="pb fade-in"><Profile key={profile.id} employee={profile} canManage={canManage} /></div>
+      <FadePb fadeKey={'profile:' + profile.id}><Profile key={profile.id} employee={profile} canManage={canManage} /></FadePb>
     </section>
   );
   return (
@@ -322,10 +327,10 @@ function RightPane({ collapsed, onToggle, employees, profile, canManage = false 
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button>
         <div className="rail-stack">{employees.map((employee) => <span key={employee.id}><Av name={employee.name} color={colorOf(employee)} /></span>)}</div></div>
       <div className="ph"><h3>计划与执行</h3><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
-      <div className="pb fade-in">
+      <FadePb fadeKey="empty">
         <div className="ghost-plan"><div className="gl w60" /><div className="gl w90" /><div className="gl w75" /><div className="gl w40" /></div>
         <div className="empty" style={{ paddingTop: 14 }}>聊清楚需求后，这里会实时展开：<br />谁在做、做到哪、哪里要你拍板。</div>
-      </div>
+      </FadePb>
     </section>
   );
 }

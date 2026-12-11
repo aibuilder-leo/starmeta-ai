@@ -11,7 +11,8 @@ import { EmpAv } from './parts';
  */
 const STAGES = ['试用', '上手', '熟练', '资深'];
 const reasonLabel: Record<string, string> = {
-  rework: '退回返工', verification_failed: '验证未通过', out_of_scope: '超出计划范围', execution_failed: '执行失败',
+  rework: '退回返工', verification_failed: '测试失败', out_of_scope: '超出计划范围', execution_failed: '执行失败',
+  environment_failed: '环境问题', sandbox_unavailable: '环境问题', runner_lost: '环境问题', setup_failed: '环境问题',
   execution_timeout: '执行超时', budget_exhausted: '预算用尽', integration_conflict: '合并冲突', publish_conflict: '发布冲突',
 };
 const categoryLabel = { rule: '规则', coding: '编码方式', description: '描述方式' } as const;
@@ -70,7 +71,7 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
     <div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · {STAGES[stage]}</div></div>
       <span className={'chip' + (working ? ' run' : '')}>{employee.state === 'paused' ? '已暂停' : working ? '工作中' : '空闲'}</span></div>
     {drill && <div className="acts" style={{ margin: '0 0 4px' }}><a className="btn sm" href={`#/v3/dm/${encodeURIComponent(employee.id)}`}>单独聊</a></div>}
-    <div className="seg2 five">{(Object.keys(tabs) as Array<keyof typeof tabs>).map((id) => <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{tabs[id]}</button>)}</div>
+    <div className="seg2 five">{(Object.keys(tabs) as Array<keyof typeof tabs>).map((id) => <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{tabs[id]}{id === 'memory' && stats?.evolution?.some((item) => item.type === 'conflict') ? <i className="dotb" /> : null}</button>)}</div>
     {tab === 'overview' && <>
       <div className="kpis">
         <div className="kpi"><b>{pct(stats?.completionRate)}</b><span>任务完成率</span><small>{stats ? `${stats.completed}/${stats.total} 件` : ''}</small></div>
@@ -84,7 +85,7 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
       {stats?.daily && <><div className="grp-t">近 7 天完成</div><div className="spark big">{stats.daily.map((count, i) => <i key={i} style={{ height: `${Math.round(count / Math.max(1, ...stats.daily!) * 100)}%` }} />)}</div></>}
       <div className="grp-t">现在</div>
       <div className="now-box">{working ? <span>在做：{stats?.recent.find((item) => item.outcome === 'running')?.title}</span> : <span className="muted">空闲，可以接活</span>}</div>
-      {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">· {item.publicNumber} {item.title}</div>)}</> : null}
+      {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">{`· ${item.publicNumber} ${item.title}`}</div>)}</> : null}
     </>}
     {tab === 'work' && <>
       <div className="grp-t">最近任务</div>
