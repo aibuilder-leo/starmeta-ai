@@ -334,6 +334,22 @@ CREATE TABLE IF NOT EXISTS audit_log (
   summary TEXT NOT NULL
 );
 
+-- 员工外部评测结果（T6）：由项目负责人写入，只做存储与展示，不影响权限。
+CREATE TABLE IF NOT EXISTS employee_evaluations (
+  id TEXT PRIMARY KEY,
+  employee_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  task_id TEXT,
+  score REAL NOT NULL CHECK (score >= 0 AND score <= 1),
+  dimensions_json TEXT NOT NULL,
+  note TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  request_id TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS employee_evaluations_by_employee ON employee_evaluations(employee_id, created_at);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL

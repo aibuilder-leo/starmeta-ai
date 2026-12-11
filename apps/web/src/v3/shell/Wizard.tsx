@@ -38,6 +38,7 @@ export function Wizard({ projects, onClose, onCreated }: {
   const [available, setAvailable] = useState<Set<string>>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<{ employee: V3Employee; problem: string }>();
   useEffect(() => {
     // 本地模式读 /api/templates；企业模式读 /api/employee-templates（两者都返回可选模板编号）。
     void Promise.any([api.templates(), api.employeeTemplates()])
@@ -56,7 +57,11 @@ export function Wizard({ projects, onClose, onCreated }: {
       const { employee } = await api.createEmployee({ name: name.trim(), responsibility: duty.trim(), skills, projectIds, templateId: card.templateId });
       if (trial) {
         try { await api.createSession({ goal: ONBOARDING_GOAL, projectId: projectIds[0]!, employeeId: employee.id, workKind: 'analysis' }); }
-        catch { /* 体检派发失败不影响员工创建；员工档案里可以重新安排。 */ }
+        catch (problem) {
+          // 体检派发失败不回滚员工创建，但要让人知道原因（例如项目还没有登记监控或日志系统）。
+          setDone({ employee, problem: problem instanceof Error ? problem.message : '原因未知' });
+          return;
+        }
       }
       onCreated(employee);
     } catch (problem) { setError(problem instanceof Error ? problem.message : '创建失败'); }
@@ -97,10 +102,12 @@ export function Wizard({ projects, onClose, onCreated }: {
             <div className="tip">试用：先在负责的真实项目上跑一个只读小任务做“上岗体检”（能否读懂项目、跑通测试、遵守范围），通过后再接正式任务。</div>
           </>}
           {error && <div className="tiny" role="alert" style={{ color: 'var(--err)', marginTop: 8 }}>{error}</div>}
+          {done && <div className="tiny" role="alert" style={{ color: 'var(--warn)', marginTop: 8 }}>{`员工已创建；上岗体检未能开始：${done.problem}`}</div>}
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
-          <button type="button" className="btn" onClick={() => step ? setStep(step - 1) : onClose()}>{step ? '上一步' : '取消'}</button>
-          <button type="button" className="btn ink" disabled={busy || (step === 1 && (!name.trim() || !projectIds.length))} onClick={() => step < 2 ? setStep(step + 1) : void submit()}>{step < 2 ? '下一步' : '创建并上岗'}</button>
+          {done ? <button type="button" className="btn ink" onClick={() => onCreated(done.employee)}>知道了</button> : <>
+            <button type="button" className="btn" onClick={() => step ? setStep(step - 1) : onClose()}>{step ? '上一步' : '取消'}</button>
+            <button type="button" className="btn ink" disabled={busy || (step === 1 && (!name.trim() || !projectIds.length))} onClick={() => step < 2 ? setStep(step + 1) : void submit()}>{step < 2 ? '下一步' : '创建并上岗'}</button></>}
         </div>
       </div>
     </div>

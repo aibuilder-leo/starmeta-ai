@@ -46,6 +46,7 @@ import * as maintenance from './control-plane/maintenance';
 import * as changeRequests from './control-plane/change-requests';
 import * as teamTimelineModule from './control-plane/team-timeline';
 import * as employeeStatsModule from './control-plane/employee-stats';
+import * as evaluations from './control-plane/employee-evaluations';
 import * as sandboxes from './control-plane/sandboxes';
 import * as employees from './control-plane/employees';
 import * as overview from './control-plane/overview';
@@ -556,6 +557,10 @@ export class ControlPlane {
   // ---------------------------------------------------------------- 团队（S5，平台权威 A7）
 
   /** 团队视图：成员（含各自沙箱）、共享任务板、交接记录与成员会话上待处理的闸门。 */
+  recordEvaluation(id: string, body: evaluations.EvaluationBody, createdBy: string) {
+    return evaluations.recordEvaluation(this.deps, id, body, createdBy);
+  }
+
   employeeStats(id: string, days: number, projectIds?: readonly string[]) {
     return employeeStatsModule.employeeStats(this.deps, id, days, projectIds);
   }

@@ -12,6 +12,13 @@ export interface EmployeeStats {
   failureReasons: Array<{ code: string; count: number }>;
   /** 近 7 天每天交付通过（完成）的工作项数，最后一项是今天。 */
   daily: number[];
+  /** 试用评估：新员工前 N 个已结束的任务（不含上岗体检）的质量汇总；不足 N 个时为收集中。 */
+  trial: { required: number; finished: number; state: 'collecting' | 'ready'; firstPassRate: number | null; averageReworkRounds: number | null;
+    verificationPassRate: number | null; outOfScopeCount: number; rejectReasons: string[] };
+  /** 外部评测（只展示）：最近 10 条与平均分。 */
+  evaluations: { average: number | null; items: Array<{ id: string; source: string; score: number; dimensions: Record<string, number>; note: string; taskId: string | null; at: string }> };
+  /** 上岗体检：最近一次体检任务的状态与报告结论。 */
+  onboarding: { taskId: string; publicNumber: string; state: string; conclusion: string | null; confidence: string | null; gaps: string[] } | null;
   queue: Array<{ taskId: string; publicNumber: string; title: string }>;
   /** 自进化动态：员工范围新增的记忆（学到）与被退回的交付（被纠正）。 */
   evolution: Array<{ type: 'learn' | 'fix' | 'noted' | 'conflict'; text: string; source: string; at: string;
@@ -92,11 +99,62 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
   // 已由任务级学习展示的记忆不再重复出现在“员工记忆”来源里。
   const learnedTexts = new Set(learnings.map((item) => item.text));
   const evolution = [...learnings, ...learned.filter((item) => !learnedTexts.has(item.text)), ...corrected].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 30);
+  const trial = trialOf(db, employeeId, scope, projectIds);
+  const hasEvaluations = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='employee_evaluations'"));
+  const evaluationScope = projectIds === undefined ? '' : `AND project_id IN (${projectIds.map(() => '?').join(',') || "''"})`;
+  const evaluationRows = hasEvaluations ? db.all<{ id: string; source: string; score: number; dimensions_json: string; note: string; task_id: string | null; created_at: string }>(
+    `SELECT id, source, score, dimensions_json, note, task_id, created_at FROM employee_evaluations WHERE employee_id = ? ${evaluationScope} ORDER BY created_at DESC LIMIT 10`,
+    employeeId, ...(projectIds ?? [])) : [];
+  const evaluations = {
+    average: evaluationRows.length ? evaluationRows.reduce((n, row) => n + row.score, 0) / evaluationRows.length : null,
+    items: evaluationRows.map((row) => ({ id: row.id, source: row.source, score: row.score, dimensions: JSON.parse(row.dimensions_json) as Record<string, number>, note: row.note, taskId: row.task_id, at: row.created_at })),
+  };
+  const onboardingRow = db.get<{ id: string; public_number: string; state: string }>(
+    `SELECT t.id, t.public_number, t.state FROM tasks t WHERE t.employee_id = ? AND t.goal LIKE ? ${scope} ORDER BY t.created_at DESC LIMIT 1`,
+    employeeId, ONBOARDING_PREFIX + '%', ...(projectIds ?? []));
+  const report = onboardingRow ? db.get<{ data_json: string | null }>(
+    "SELECT data_json FROM artifacts WHERE task_id = ? AND kind = 'report' ORDER BY rowid DESC LIMIT 1", onboardingRow.id) : undefined;
+  const parsed = report?.data_json ? JSON.parse(report.data_json) as { conclusion?: unknown; confidence?: unknown; notRuledOut?: unknown } : undefined;
+  const onboarding = onboardingRow ? {
+    taskId: onboardingRow.id, publicNumber: onboardingRow.public_number, state: onboardingRow.state,
+    conclusion: typeof parsed?.conclusion === 'string' ? parsed.conclusion : null,
+    confidence: typeof parsed?.confidence === 'string' ? parsed.confidence : null,
+    gaps: Array.isArray(parsed?.notRuledOut) ? (parsed.notRuledOut as unknown[]).filter((item): item is string => typeof item === 'string').slice(0, 8) : [],
+  } : null;
   return {
-    daily, queue, evolution,
+    daily, queue, evolution, trial, evaluations, onboarding,
     windowDays, total: terminal.length, completed: completed.length,
     completionRate: terminal.length ? completed.length / terminal.length : null, leadTimeMedianMs: median,
     recent: rows.slice(0, 10).map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title, outcome: outcome(row), at: row.updated_at })),
     failureReasons: [...reasons].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count),
+  };
+}
+
+/** 上岗体检任务的目标前缀（与新建员工向导一致）。 */
+export const ONBOARDING_PREFIX = '上岗体检：';
+/** 试用评估看前几个任务（决定：5）。 */
+export const TRIAL_TASKS = 5;
+
+function trialOf(db: ControlPlaneDeps['store']['database'], employeeId: string, scope: string, projectIds?: readonly string[]): EmployeeStats['trial'] {
+  const rows = db.all<{ id: string; state: string; rejects: number }>(`
+    SELECT t.id, t.state, (SELECT COUNT(*) FROM reviews r WHERE r.task_id = t.id AND r.decision = 'reject') AS rejects
+    FROM tasks t WHERE t.employee_id = ? AND t.state IN ('done','failed','cancelled') AND t.goal NOT LIKE ? AND COALESCE(t.trial, 0) = 0 ${scope}
+    ORDER BY t.created_at LIMIT ?`, employeeId, ONBOARDING_PREFIX + '%', ...(projectIds ?? []), TRIAL_TASKS);
+  const finished = rows.length;
+  const empty = { required: TRIAL_TASKS, finished, state: 'collecting' as const, firstPassRate: null, averageReworkRounds: null, verificationPassRate: null, outOfScopeCount: 0, rejectReasons: [] };
+  if (finished < TRIAL_TASKS) return empty;
+  const ids = rows.map((row) => row.id);
+  const marks = ids.map(() => '?').join(',');
+  const done = rows.filter((row) => row.state === 'done');
+  const evidence = db.get<{ total: number; passed: number; outside: number }>(
+    `SELECT COUNT(*) AS total, COALESCE(SUM(passed), 0) AS passed, COALESCE(SUM(CASE WHEN range_check <> 'pass' THEN 1 ELSE 0 END), 0) AS outside FROM evidence WHERE task_id IN (${marks})`, ...ids)!;
+  const reasons = db.all<{ comment: string | null }>(
+    `SELECT comment FROM reviews WHERE decision = 'reject' AND task_id IN (${marks}) ORDER BY decided_at`, ...ids).map((row) => row.comment?.trim()).filter((text): text is string => Boolean(text)).slice(0, 5);
+  return {
+    required: TRIAL_TASKS, finished, state: 'ready',
+    firstPassRate: done.length ? done.filter((row) => !row.rejects).length / done.length : null,
+    averageReworkRounds: done.length ? done.reduce((n, row) => n + row.rejects, 0) / done.length : null,
+    verificationPassRate: evidence.total ? evidence.passed / evidence.total : null,
+    outOfScopeCount: evidence.outside, rejectReasons: reasons,
   };
 }

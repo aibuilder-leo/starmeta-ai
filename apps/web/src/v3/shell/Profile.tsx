@@ -21,12 +21,19 @@ const evidenceLabel = (ref: string) => ref === 'decision' ? '审阅决定' : ref
 const outcomeLabel = { accepted: ['已合并', 'ok'], reworked: ['返工后通过', 'warn'], failed: ['未完成', 'err'], cancelled: ['已取消', ''], running: ['进行中', 'run'] } as const;
 const skillLabel: Array<[string, string]> = [['code', '写代码并提 PR'], ['review', '评审'], ['observe', '问题分析'], ['release', '非生产发布']];
 
+/** 升级规则（只做展示）：上手 = 完成 3 个；熟练 = 完成 10 个且一次通过率 ≥ 70%；资深 = 完成 30 个且一次通过率 ≥ 85%。 */
+const NEXT_RULE = ['完成 3 个任务', '完成 10 个任务且一次通过率 ≥ 70%', '完成 30 个任务且一次通过率 ≥ 85%', '已是最高阶段'];
 function stageOf(stats: EmployeeStats | undefined, metrics: MetricsView | undefined): { stage: number; xp: number } {
   const done = stats?.completed ?? 0;
   const pass = metrics?.firstPassRate ?? 0;
   const stage = done >= 30 && pass >= .85 ? 3 : done >= 10 && pass >= .7 ? 2 : done >= 3 ? 1 : 0;
-  const target = [3, 10, 30, 30][stage]!;
-  return { stage, xp: Math.min(1, done / target) };
+  const next = [[3, 0], [10, .7], [30, .85], [30, .85]][stage]!;
+  return { stage, xp: Math.min(1, done / next[0]!, next[1] ? pass / next[1] : 1) };
+}
+
+function ago(at: string): string {
+  const days = Math.floor((Date.now() - Date.parse(at)) / 86_400_000);
+  return days <= 0 ? '刚刚' : `${days} 天前`;
 }
 
 const pct = (value: number | null | undefined) => value == null ? '—' : Math.round(value * 100) + '%';
@@ -99,12 +106,13 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
     </>}
     {tab === 'growth' && <>
       <div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
-      <div className="tiny" style={{ margin: '6px 0 2px' }}>{`距离「${STAGES[Math.min(stage + 1, 3)]}」：完成更多任务并保持一次通过率 · 阶段只做展示，不改变权限`}</div>
+      <div className="tiny" style={{ margin: '6px 0 2px' }}>{`距离「${STAGES[Math.min(stage + 1, 3)]}」还差：${NEXT_RULE[stage]} · 阶段只做展示，不改变权限`}</div>
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
+      <TrialBlock stats={stats} />
       <div className="grp-t">自进化动态</div>
-      <div className="feed2">{stats?.evolution?.length ? stats.evolution.map((item, i) => (
+      <div className="feed2">{stats?.evolution?.some((item) => item.type !== 'conflict') ? stats.evolution.filter((item) => item.type !== 'conflict').map((item, i) => (
         <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + evolutionLabel[item.type][1]}>{evolutionLabel[item.type][0]}</span>
-          {item.category && <span className="chip">{categoryLabel[item.category]}</span>}<span className="grow" /><span className="t">{item.at.slice(5, 10)}</span></div>
+          {item.category && <span className="chip">{categoryLabel[item.category]}</span>}<span className="grow" /><span className="t">{ago(item.at)}</span></div>
           <div className="fi-b">{item.text}</div>
           {item.futureWhy && <div className="fi-s">{`对未来的帮助：${item.futureWhy}${item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}`}</div>}
           <div className="fi-s">{`来源：${item.source}${item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}`}</div></div>))
@@ -137,5 +145,27 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
       {!canManage && <div className="tiny">只有项目负责人可以修改能力范围。</div>}
       <div className="tip">能力开关决定它能做什么，实际权限还受项目权限和平台规则约束；改动只对新任务生效。</div>
     </>}
+  </>;
+}
+
+const onboardingState: Record<string, [string, string]> = { done: ['已通过', 'ok'], failed: ['未通过', 'err'], cancelled: ['已取消', ''] };
+
+/** 成长页：上岗体检、试用评估（前 5 个任务）、外部评测（只展示），结构与演示稿一致。 */
+function TrialBlock({ stats }: { stats: EmployeeStats | undefined }) {
+  if (!stats?.trial) return null;
+  const { trial, evaluations, onboarding } = stats;
+  const [label, tone] = onboarding ? onboardingState[onboarding.state] ?? ['进行中', 'run'] : ['', ''];
+  return <>
+    {onboarding && <><div className="grp-t">上岗体检</div><div className="fi"><div className="fi-h"><span className={'chip ' + tone}>{label}</span><span className="grow" /></div>
+      <div className="fi-b">{onboarding.conclusion ?? `体检任务 ${onboarding.publicNumber} 还没有结论`}</div>{onboarding.gaps.map((gap, i) => <div key={i} className="fi-s">{`缺口：${gap}`}</div>)}</div></>}
+    {trial.state === 'collecting'
+      ? <><div className="grp-t">试用评估</div><div className="tiny">{`已完成 ${trial.finished} / ${trial.required} 个任务，满 ${trial.required} 个后生成评估`}</div></>
+      : <><div className="grp-t">试用评估 <span>{`前 ${trial.finished} 个任务`}</span></div>
+        <div className="kpis"><div className="kpi"><b>{pct(trial.firstPassRate)}</b><span>一次通过率</span></div><div className="kpi"><b>{trial.averageReworkRounds == null ? '—' : trial.averageReworkRounds.toFixed(1)}</b><span>平均返工轮次</span></div>
+          <div className="kpi"><b>{pct(trial.verificationPassRate)}</b><span>验证通过率</span></div><div className="kpi"><b>{`${trial.outOfScopeCount} 次`}</b><span>超出计划范围</span></div></div>
+        {trial.rejectReasons.map((reason, i) => <div key={i} className="fi-s">{`被退回：${reason}`}</div>)}</>}
+    {evaluations && evaluations.items.length > 0 && <><div className="grp-t">外部评测 <span>{`平均 ${pct(evaluations.average)}`}</span></div>
+      {evaluations.items.map((item) => <div key={item.id} className="fi"><div className="fi-h"><span className="chip">{item.source}</span><span className="grow" /><span className="t">{pct(item.score)}</span></div>
+        <div className="fi-b">{item.note}</div><div className="ctx-chips" style={{ marginTop: 6 }}>{Object.entries(item.dimensions).map(([name, score]) => <span key={name} className="cchip">{`${name} ${pct(score)}`}</span>)}</div></div>)}</>}
   </>;
 }

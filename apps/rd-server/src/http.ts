@@ -1,4 +1,5 @@
 import { registerChat } from './chat/http';
+import { EvaluationBody } from './control-plane/employee-evaluations';
 import type { ChatService } from './chat/service';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -310,6 +311,12 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/employees/:id/config', async (req, reply) => send(reply, cp.updateEmployee((req.params as { id: string }).id, parse(UpdateEmployeeConfigurationBody, req.body), idem(req.headers['idempotency-key']))));
   app.get('/api/employees', async (req) => cp.listEmployees(p1?.projectScope(req)));
   app.get('/api/employees/:id', async (req) => cp.getEmployee((req.params as { id: string }).id, p1?.projectScope(req)));
+  app.post('/api/employees/:id/evaluations', async (req, reply) => {
+    const body = parse(EvaluationBody, req.body);
+    // 企业模式只允许该项目负责人写入；本地模式由持有会话令牌的使用者写入。
+    const caller = p1?.projectOwner(req, body.projectId);
+    return send(reply, Promise.resolve(cp.recordEvaluation((req.params as { id: string }).id, body, caller ? `${caller.issuer}#${caller.subjectId}` : 'local')));
+  });
   app.get('/api/employees/:id/stats', async (req) => cp.employeeStats((req.params as { id: string }).id,
     Number((req.query as { days?: string }).days ?? 30), p1?.projectScope(req)));
   // 连接与权限：只读展示账号标识与状态，不接收凭证（PRD FR-3.11～3.13）。

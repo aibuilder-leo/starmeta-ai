@@ -12,6 +12,10 @@ export interface EmployeeStats {
   recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: 'accepted' | 'reworked' | 'failed' | 'cancelled' | 'running'; at: string }>;
   failureReasons: Array<{ code: string; count: number }>;
   daily?: number[];
+  trial?: { required: number; finished: number; state: 'collecting' | 'ready'; firstPassRate: number | null; averageReworkRounds: number | null;
+    verificationPassRate: number | null; outOfScopeCount: number; rejectReasons: string[] };
+  evaluations?: { average: number | null; items: Array<{ id: string; source: string; score: number; dimensions: Record<string, number>; note: string; taskId: string | null; at: string }> };
+  onboarding?: { taskId: string; publicNumber: string; state: string; conclusion: string | null; confidence: string | null; gaps: string[] } | null;
   queue?: Array<{ taskId: string; publicNumber: string; title: string }>;
   evolution?: Array<{ type: 'learn' | 'fix' | 'noted' | 'conflict'; text: string; source: string; at: string;
     category?: 'rule' | 'coding' | 'description'; futureScore?: number; futureWhy?: string; evidence?: string[];

@@ -157,10 +157,13 @@ test('任务级学习：成长页显示类别与对未来的帮助，记忆冲�
   });
   await page.goto('/#/v3/dm/e1');
   await page.locator('.seg2 button', { hasText: '成长' }).click();
-  await expect(page.locator('.fi').nth(1)).toContainText('编码方式');
-  await expect(page.locator('.fi').nth(1)).toContainText('对未来的帮助：本项目所有超时逻辑都适用（90%）');
-  await expect(page.locator('.fi').nth(1)).toContainText('证据：行评 #1、审阅决定');
-  await expect(page.locator('.fi').nth(2)).toContainText('仅记录');
+  const learned = page.locator('.fi', { hasText: '超时分支必须补边界测试' });
+  await expect(learned).toContainText('编码方式');
+  await expect(learned).toContainText('对未来的帮助：本项目所有超时逻辑都适用（90%）');
+  await expect(learned).toContainText('证据：行评 #1、审阅决定');
+  await expect(page.locator('.fi', { hasText: '这次的变量名可以更短' })).toContainText('仅记录');
+  // 冲突只在“记忆”页处理，不出现在成长动态里。
+  await expect(page.locator('.fi', { hasText: '提交信息用英文' })).toHaveCount(0);
   await page.locator('.seg2 button', { hasText: '记忆' }).click();
   await expect(page.locator('.need')).toContainText('原来：提交信息写中文并说明原因');
   await page.getByRole('button', { name: '用新的' }).click();

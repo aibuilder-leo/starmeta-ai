@@ -56,6 +56,27 @@ it('merges the request, plan, gate and delivery into one team timeline and count
     expect(stats.queue).toEqual([]);
     expect(Array.isArray(stats.evolution)).toBe(true);
     expect((await server.app.inject({ url: '/api/employees/emp_missing/stats', headers: { authorization: 'Bearer token' } })).statusCode).toBe(404);
+    // 试用评估：只完成 1 个任务时为收集中；还没有上岗体检与外部评测。
+    expect(stats.trial).toMatchObject({ required: 5, finished: 1, state: 'collecting' });
+    expect(stats.onboarding).toBeNull();
+    expect(stats.evaluations).toEqual({ average: null, items: [] });
+    // 外部评测：写入、幂等、项目不符被拒绝，统计里显示平均分。
+    const evaluation = { requestId: 'eval-1', projectId: 'prj_demo', source: '人工评测', taskId: id, score: 0.8, dimensions: { 正确性: 0.9, 可读性: 0.7 }, note: '边界处理到位' };
+    const post = (payload: unknown) => server.app.inject({ method: 'POST', url: `/api/employees/${employeeId}/evaluations`, payload: payload as Record<string, unknown>, headers: { authorization: 'Bearer token', 'idempotency-key': 'eval-' + (++n) } });
+    expect((await post(evaluation)).statusCode).toBe(201);
+    expect((await post(evaluation)).statusCode).toBe(200);
+    expect((await post({ ...evaluation, requestId: 'eval-2', projectId: 'prj_other' })).statusCode).toBe(404);
+    expect((await post({ ...evaluation, requestId: 'eval-3', score: 1.5 })).statusCode).toBe(400);
+    const after = await call('GET', `/employees/${employeeId}/stats`);
+    expect(after.evaluations.average).toBeCloseTo(0.8);
+    expect(after.evaluations.items[0]).toMatchObject({ source: '人工评测', dimensions: { 正确性: 0.9, 可读性: 0.7 }, taskId: id });
+
+    // 上岗体检：目标以“上岗体检：”开头的只读分析任务，统计里显示状态。
+    const check = await call('POST', '/sessions', { requestId: 'onboard-1', goal: '上岗体检：阅读项目结构与约定，不修改任何文件。', projectId: 'prj_demo', workKind: 'code', employeeId });
+    expect(check.task?.id, JSON.stringify(check)).toBeTruthy();
+    const withCheck = await call('GET', `/employees/${employeeId}/stats`);
+    expect(withCheck.onboarding).toMatchObject({ taskId: check.task.id });
+    expect(withCheck.trial.finished).toBe(1);
   } finally {
     await server.release();
     removeTestDir(server.dir);
@@ -75,6 +96,11 @@ it('scopes the team timeline and employee stats to project members in enterprise
     expect(stats.statusCode, stats.body).toBe(200);
     expect(stats.json()).toMatchObject({ total: 0 });
     expect((await outsider.read(`/employees/${employeeId}/stats`)).statusCode).toBe(404);
+    // 外部评测只允许项目负责人写入：审批人 bob 被拒绝，负责人 alice 成功。
+    const { bob, projectId } = await (async () => ({ bob: await signIn('bob'), projectId: (await alice.read('/projects')).json().projects[0].id as string }))();
+    const evaluation = { requestId: 'eval-scope', projectId, source: '人工评测', score: 0.6, dimensions: {}, note: '' };
+    expect([403, 404]).toContain((await bob.write('POST', `/employees/${employeeId}/evaluations`, evaluation, 'eval-bob')).statusCode);
+    expect((await alice.write('POST', `/employees/${employeeId}/evaluations`, evaluation, 'eval-alice')).statusCode).toBe(201);
   } finally {
     await server.release();
     removeTestDir(dir);

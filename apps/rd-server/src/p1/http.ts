@@ -120,6 +120,7 @@ const protectedWriteRoutes = new Set([
   ...p1GrowthWriteRoutes,
   ...p1IntegrationWriteRoutes,
   'POST /api/employees',
+  'POST /api/employees/:id/evaluations',
   'POST /api/sessions',
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',
