@@ -58,10 +58,10 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
     {tab === 'account' && <><div className="pro"><Av lg name={name} color={meColor} /><div className="grow"><b>{name}</b><div className="tiny">{oidcMode ? '企业登录' : '本地开发'}</div></div>
       {identity?.platformAdmin && <span className="chip">平台管理员</span>}</div><Row label="负责的项目">{overview?.projects?.filter(p => !oidcMode || overview.manageableProjectIds?.includes(p.id))
         .map(p => <span key={p.id} className="chip">{p.name}</span>)}</Row>{oidcMode && identity && <div className="acts"><button className="btn" disabled={action.busy} onClick={() => void action.run(logoutAccount)}>退出登录</button></div>}</>}
-    {tab === 'notify' && <Row label="有事等我时浏览器通知"><Toggle label="浏览器通知" checked={prefs.enabled} onClick={changeNotify} disabled={!loaded || readOnly || action.busy || !notificationSupported()} /></Row>}
+    {tab === 'notify' && <Row label="有事等我时浏览器通知"><Toggle label="浏览器通知" description="当前浏览器需要允许本站发送通知。" checked={prefs.enabled} onClick={changeNotify} disabled={!loaded || readOnly || action.busy || !notificationSupported()} /></Row>}
     {['runtime','budget'].includes(tab) && values.map(([label,value]) => <Row key={label} label={label!}><span className={'chip' + (label === '模型连接' && value === '已配置' ? ' ok' : '')}>{value}</span></Row>)}
     {tab === 'budget' && <><div className="grp-t">本周用量</div>{metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs != null && metrics.weeklyWallLimitMs > 0 ?
-      <><div className="meter"><i style={{ width: Math.min(100, 100 * metrics.weeklyWallMs / metrics.weeklyWallLimitMs) + '%' }} /></div>
+      <><div className="meter"><i style={{ width: Math.min(100, Math.round(100 * metrics.weeklyWallMs / metrics.weeklyWallLimitMs)) + '%' }} /></div>
         <div className="tiny">{formatHours(metrics.weeklyWallMs).replace(/ 小时$/, '') + ' / ' + formatHours(metrics.weeklyWallLimitMs) + (overview?.employees && !overview.employeesFailed ? '（' + overview.employees.length + ' 名员工）' : '')}</div></> : <div className="tiny">数据未提供</div>}</>}
     {tab === 'stop' && <><div className="need"><div className="need-h"><b>紧急停用</b></div><div className="need-d">停止在途执行和新任务，等待审批的记录会保留。</div>
       {canStop && typeof killed === 'boolean' && <div className="acts" style={{ marginTop: 8 }}><button className="btn ink sm" disabled={action.busy} onClick={() => setConfirm(true)}>{killed ? '解除紧急停用' : '紧急停用'}</button></div>}</div>
