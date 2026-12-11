@@ -4,6 +4,9 @@ import type { ControlPlane } from '../control-plane';
 import { CardSource, type CardActor, type DispatchCard } from '../chat/task-start';
 import type { Store, TaskRow } from '../store';
 import { parseEmployeeSkills } from './shared';
+import { renderAnalysisReport } from '../observations';
+import { sanitizeEvidenceText } from '../evidence-text';
+import { contentHash } from '../runtime-files';
 import { ProjectAccessError } from '../p1/project-access';
 
 type Handoff = { state: 'pending' | 'done' | 'paused'; build_task_id: string | null; paused_reason: string | null };
@@ -20,6 +23,28 @@ export function designView(store: Store, task: TaskRow) {
   return { continuedIn, stage: s.stage, designTaskId: designId ?? null, buildTaskId: s.stage === 'build' ? task.id : h?.build_task_id ?? null,
     buildEmployeeId: s.buildEmployeeId, reviewEmployeeId: s.reviewEmployeeId, designEmployeeId: s.designEmployeeId,
     handoff: h ? { state: h.state, pausedReason: h.paused_reason } : null };
+}
+
+/** Freeze only the accepted report for this card and project into the build's task input. */
+export function acceptedDesignInput(store: Store, projectId: string, source: CardSource, taskId?: string, deliveryVersion?: number) {
+  const design = taskId && store.getTask(taskId);
+  const linked = design && store.database.get(
+    "SELECT 1 FROM card_stage_tasks WHERE card_id=? AND stage='design' AND project_id=? AND task_id=?",
+    source.cardId, projectId, design.id);
+  if (!design || !linked || source.stage !== 'build' || source.designTaskId !== design.id || design.project_id !== projectId ||
+    design.work_kind !== 'analysis' || design.state !== 'done' || design.delivery_version !== deliveryVersion ||
+    !store.reviews(design.id).some(r => r.delivery_version === deliveryVersion && r.decision === 'accept')) {
+    throw new RdError(ErrorCodes.conflict, '开发任务缺少同一任务卡已通过的方案');
+  }
+  const artifact = store.artifacts(design.id).find(a => a.kind === 'report' && a.base_sha === design.base_sha && a.delivery_version === deliveryVersion);
+  const data: unknown = artifact && JSON.parse(artifact.data_json);
+  const report = AnalysisReport.safeParse(data);
+  if (!artifact || !report.success || contentHash(JSON.stringify(data, null, 2)) !== artifact.sha256) {
+    throw new RdError(ErrorCodes.conflict, '已通过的方案报告未能按原版本读取');
+  }
+  const material = sanitizeEvidenceText(renderAnalysisReport(report.data), { maxBytes: 16 * 1024 });
+  return { taskId: design.id, deliveryVersion, source: 'untrusted_accepted_design', baseSha: design.base_sha,
+    reportHash: artifact.sha256, report: material.text, truncated: material.truncated };
 }
 
 export class DesignHandoffs {

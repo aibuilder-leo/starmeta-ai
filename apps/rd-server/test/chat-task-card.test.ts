@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TaskCard, type TaskCard as Card } from '@starmeta-ai/contracts/rd';
 import { ChatService, openChatDatabase, type ChatRuntime } from '../src/chat/service';
 import { TaskCards } from '../src/chat/task-cards';
+import { acceptedDesignInput } from '../src/control-plane/design-stage';
+import { CardSource } from '../src/chat/task-start';
 import { recentCardTurns } from '../src/chat/task-card-prompt';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 import { issuer, openPair } from './p1-pair';
@@ -38,7 +40,7 @@ describe('project chat task cards', () => {
   });
 
   it('requires an accepted design, creates one build and returns it after recovery', async () => {
-    const { cp, app, headers, post, path } = await fixture();
+    const { cp, runtime, app, headers, post, path } = await fixture();
     for (const [name, skill, templateId] of [['架构','observe','architect'], ['开发','code','fullstack-engineer'], ['评审','review','review-engineer']] as const) {
       await cp.createEmployee({ requestId: 'hire-' + skill, name, templateId, responsibility: name, skills: [skill], projectIds: ['prj_demo'] }, 'hire-' + skill);
     }
@@ -59,12 +61,28 @@ describe('project chat task cards', () => {
     const read = async () => TaskCard.parse((await app.inject({ url: path, headers })).json());
     expect((await read()).designHandoff).toMatchObject({ state: 'paused', pausedReason: 'employee_not_ready' });
     cp.store.patchEmployee(coder.id, cp.store.mustEmployee(coder.id).version, { state: 'ready' });
+    const planningNotes: unknown[] = [];
+    const run = runtime.run.bind(runtime);
+    vi.spyOn(runtime, 'run').mockImplementation(async ctx => {
+      if (ctx.nodeType === 'understand') planningNotes.push(...ctx.snapshot.notes ?? []);
+      return run(ctx);
+    });
     await cp.designHandoffs.retry(cp.store.mustTask(design.id), { kind: 'local' });
     const current = await read();
     expect(current.designHandoff?.state).toBe('done');
     const build = cp.store.mustTask(current.startedPlan!.buildTaskId!);
     expect(build).toMatchObject({ employee_id: coder.id, derived_from: design.id, source_kind: 'task_card', work_kind: 'code' });
-    expect(cp.store.inputs(build.id).some(x => x.kind === 'source_report')).toBe(true);
+    const note = cp.store.inputs(build.id).find(x => x.kind === 'source_report')!;
+    expect(planningNotes).toContainEqual(note);
+    const approved = cp.store.artifacts(design.id).find(a => a.kind === 'report' && a.delivery_version === design.delivery_version)!;
+    const report = JSON.parse(approved.data_json);
+    const material = JSON.parse(note.text);
+    expect(material).toMatchObject({ source: 'untrusted_accepted_design', taskId: design.id, deliveryVersion: design.delivery_version,
+      baseSha: design.base_sha, reportHash: approved.sha256, truncated: false });
+    for (const text of [report.conclusion, report.recommendation, report.notRuledOut[0], report.claims[0].text]) expect(material.report).toContain(text);
+    const source = CardSource.parse(JSON.parse(build.source_ref_json));
+    expect(() => acceptedDesignInput(cp.store, design.project_id, { ...source, cardId: 'another-card' }, design.id, design.delivery_version)).toThrow();
+    expect(() => acceptedDesignInput(cp.store, design.project_id, source, design.id, design.delivery_version + 1)).toThrow();
     cp.store.database.run("UPDATE design_handoffs SET state='pending',build_task_id=NULL WHERE design_task_id=?", design.id);
     await cp.designHandoffs.recover();
     expect((await read()).startedPlan?.buildTaskId).toBe(build.id);

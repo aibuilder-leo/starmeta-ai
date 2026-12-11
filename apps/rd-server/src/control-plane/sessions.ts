@@ -42,6 +42,7 @@ import { RemoteOutcomeUnknown } from '../runners/remote';
 import { FakeRemoteClient } from '../runners/fake-remote';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
 import { bindCardTeam, type CardSource } from '../chat/task-start';
+import { acceptedDesignInput } from './design-stage';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
 import { contentHash, localWorkspaceBackend } from '../runtime-files';
 import { buildRepoMap } from '../repo-map';
@@ -754,7 +755,12 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     const knowledgeSnapshot = deps.store.knowledgeSnapshots.insert(task.id, project.id, prepared.knowledge);
     deps.store.audit('knowledge.retrieved', `冻结本次会话知识快照（${knowledgeStatusText[knowledgeSnapshot.snapshot.status] ?? '状态未知'}，${knowledgeSnapshot.snapshot.hits.length} 段）`,
       { taskId: task.id });
-    if (body.sourceTaskId) deps.store.addInput(task.id, 'source_report', JSON.stringify({ taskId: body.sourceTaskId, deliveryVersion: body.sourceDeliveryVersion }));
+    if (body.sourceTaskId || session?.cardSource?.designTaskId) {
+      const input = session?.cardSource?.designTaskId
+        ? acceptedDesignInput(deps.store, project.id, session.cardSource, body.sourceTaskId, body.sourceDeliveryVersion)
+        : { taskId: body.sourceTaskId, deliveryVersion: body.sourceDeliveryVersion };
+      deps.store.addInput(task.id, 'source_report', JSON.stringify(input));
+    }
     freezePosition(deps.store, task.id, configuration);
     if (session?.teamMemberIds?.length) {
       const memberIds = [...new Set(session.teamMemberIds)].filter(id => id !== employee.id);
