@@ -69,7 +69,17 @@ test('多渠道表格、嵌套列表、引用和围栏可读，用户输入与�
   await expect(body.getByRole('button',{name:'复制代码'})).toBeVisible();
   await expect(page.getByRole('button',{name:'复制回复'})).toBeVisible();
   await page.setViewportSize({width:360,height:780});
-  await expect(page.getByRole('region',{name:'表格，可横向滚动'})).toBeVisible();
+  const viewport = page.getByRole('group',{name:'表格，可横向滚动'});
+  await expect(viewport).toBeVisible();
+  await expect(viewport).toHaveAttribute('tabindex','0');
+  const left = page.getByRole('button',{name:'向左滚动表格'});
+  const right = page.getByRole('button',{name:'向右滚动表格'});
+  await expect(left).toBeDisabled();
+  await right.click();
+  await expect(left).toBeEnabled();
+  await expect.poll(()=>viewport.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
+  await left.click();
+  await expect(left).toBeDisabled();
   const gap = await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
   expect(gap).toBeLessThanOrEqual(1);
   const axe = await new AxeBuilder({page}).include('.shell-answer').analyze();
@@ -189,5 +199,22 @@ test('引用后立即选择文本，下一帧仍保留用户选择', async ({pag
   expect(selected.to).toBe(selected.length);
   await page.keyboard.insertText('const amount = 1199;');
   await expect(input).toHaveValue('const amount = 1199;');
+  expect(writes).toEqual([]);
+});
+
+test('同一页面的答复和预览都能用键盘阅读表格，不会重复声明地标',async({page})=>{
+  const writes=await conversation(page);
+  await page.setViewportSize({width:390,height:844});
+  await page.getByLabel('输入消息').fill(answer);
+  await page.getByRole('button',{name:'预览 Markdown'}).click();
+  const preview=page.getByRole('region',{name:'发送前预览'});
+  await expect(preview.getByRole('table')).toHaveCount(1);
+  await expect(page.getByRole('table')).toHaveCount(2);
+  const table=preview.getByRole('group',{name:'表格，可横向滚动'});
+  await table.focus();
+  await table.press('ArrowRight');
+  await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
+  const axe=await new AxeBuilder({page}).analyze();
+  expect(axe.violations.map(v=>v.id)).toEqual([]);
   expect(writes).toEqual([]);
 });

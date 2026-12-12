@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
@@ -54,6 +54,33 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 
 function DataTable({ node, render }: { node: Table; render: (values: Node[]) => ReactNode }) {
   const [header, ...rows] = node.children;
+  const area = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ left: false, right: false, pinned: false });
+  useEffect(() => {
+    const box = area.current;
+    const table = box?.querySelector('table');
+    if (!box || !table) return;
+    const update = () => {
+      const left = box.scrollLeft > 1;
+      const right = box.scrollWidth - box.scrollLeft - box.clientWidth > 1;
+      const first = table.rows[0]?.cells[0]?.offsetWidth ?? 0;
+      const pinned = (left || right) && first > 0 && first < box.clientWidth * .4;
+      setView(prev => prev.left === left && prev.right === right && prev.pinned === pinned ? prev : { left, right, pinned });
+    };
+    const resize = new ResizeObserver(update);
+    resize.observe(box);
+    resize.observe(table);
+    box.addEventListener('scroll', update);
+    update();
+    return () => { resize.disconnect(); box.removeEventListener('scroll', update); };
+  }, []);
+  const move = (direction: number) => {
+    const box = area.current;
+    if (!box) return;
+    const fixed = view.pinned ? box.querySelector('th')?.offsetWidth ?? 0 : 0;
+    box.scrollBy({ left: direction * Math.max(1, box.clientWidth - fixed - 20) });
+  };
+  const wide = view.left || view.right;
   if (!header) return null;
   const cells = (row: Table['children'][number], heading: boolean) => header.children.map((_, index) => {
     const value = row.children[index];
@@ -61,11 +88,23 @@ function DataTable({ node, render }: { node: Table; render: (values: Node[]) => 
     const style = { textAlign: node.align?.[index] ?? undefined };
     return heading ? <th key={index} scope="col" style={style}>{content}</th> : <td key={index} style={style} data-align={style.textAlign}>{content}</td>;
   });
-  return <div className="v3-md-table" tabIndex={0} role="region" aria-label="表格，可横向滚动">
-    <table>
-      <thead><tr>{cells(header, true)}</tr></thead>
-      <tbody>{rows.map((row, index) => <tr key={index}>{cells(row, false)}</tr>)}</tbody>
-    </table>
+  return <div className="v3-md-grid">
+    <div className="v3-md-table" ref={area} data-pinned={view.pinned || undefined}
+      tabIndex={wide ? 0 : undefined} role="group" aria-label={wide ? '表格，可横向滚动' : '表格'}>
+      <table>
+        <thead><tr>{cells(header, true)}</tr></thead>
+        <tbody>{rows.map((row, index) => <tr key={index}>{cells(row, false)}</tr>)}</tbody>
+      </table>
+    </div>
+    {wide && <div className="v3-md-nav">
+      <span>共 {header.children.length} 列，可左右滚动</span>
+      <button type="button" aria-label="向左滚动表格" disabled={!view.left} onClick={() => move(-1)}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>
+      </button>
+      <button type="button" aria-label="向右滚动表格" disabled={!view.right} onClick={() => move(1)}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+      </button>
+    </div>}
   </div>;
 }
 
