@@ -1,3 +1,4 @@
+import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { TaskCards } from './chat/task-cards';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
 import { mkdirSync } from 'node:fs';
@@ -116,6 +117,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   if (Boolean(opts.repositories?.ezoneEnrollment) !== Boolean(opts.ezoneEnrollmentOwner) || (opts.ezoneEnrollmentOwner && !opts.p1)) {
     throw new Error('A managed Ezone repository requires a writable P1 owner');
   }
+  projectSandboxLimit();
   const dataDir = resolve(dataDirInput);
   mkdirSync(dataDir, { recursive: true });
   const unlock = acquireDataDirLock(dataDir);
@@ -196,13 +198,19 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   if (!p1) store.automation.recoverOutbox();
   const wpsClient = opts.wpsClient ?? new FakeWpsClient();
   const scheduler = new Scheduler(cp, opts.questionTimeoutMs, [new WpsOutboxChannel(wpsClient), ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
-  if (cp.background) scheduler.start();
+
   let started = false;
   const bootedAt = Date.now();
   const readiness = (): Readiness => {
     const checks: Readiness['checks'] = {};
     try { store.database.get('SELECT 1 AS ok'); checks.database = { ok: true }; }
     catch (error) { checks.database = { ok: false, detail: errorSummary(error).name }; }
+    if (chatRuntime) {
+      try {
+        chatDb!.get('SELECT 1 FROM chats LIMIT 1');
+        checks.chat = { ok: chatRuntime.available?.() ?? true };
+      } catch { checks.chat = { ok: false, detail: 'chat_unavailable' }; }
+    }
     checks.startup = { ok: started, ...(started ? {} : { detail: 'starting' }) };
     if (cp.background) {
       // 首轮给 2 分钟启动宽限；之后要求最近一次成功不超过 5 分钟，且连续失败少于 4 次。
@@ -210,13 +218,16 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       const now = Date.now();
       const last = health.lastSuccessAt ? Date.parse(health.lastSuccessAt) : null;
       const fresh = last === null ? now - bootedAt < 2 * 60_000 : now - last < 5 * 60_000;
+      Object.assign(checks, scheduler.heartbeats(bootedAt, now));
       checks.scheduler = { ok: health.running && fresh && health.consecutiveFailures < 4,
         detail: `failures=${health.consecutiveFailures}${last === null ? ' first_tick_pending' : ''}` };
     }
     return { ok: Object.values(checks).every((check) => check.ok), checks };
   };
-  const chatRuntime = opts.chatRuntime ?? (runtime.id === 'fake' ? new FakeChatRuntime() : undefined);
-  const chatDb = chatRuntime ? openChatDatabase(join(dataDir, 'starmate-chats.sqlite')) : undefined;
+  const chatRuntime: ChatRuntime | undefined = opts.chatRuntime ?? (runtime.id === 'fake' ? new FakeChatRuntime() : undefined);
+  let chatDb: ReturnType<typeof openChatDatabase> | undefined;
+  let chat: ChatService | undefined;
+  let cards: TaskCards | undefined;
   // Conversations are private account data and live outside the project preview snapshot.
   // 员工私聊（T4）：只读人设 = 员工名字、职责与员工范围记忆（上限 4 KB）；私聊回合不挂写工具。
   const persona = (employeeId: string): string | undefined => {
@@ -230,8 +241,19 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       employee.responsibility ? `你的职责：${employee.responsibility}` : '',
       memoryText ? `你自己的记忆（只属于你）：\n${memoryText}` : '', '回答使用中文，简洁直接。'].filter(Boolean).join('\n\n');
   };
-  const chat = chatDb && chatRuntime ? new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona) : undefined;
-  const cards = chat && chatDb && chatRuntime ? new TaskCards(chatDb, chat, chatRuntime, store, runtime.id === 'fake') : undefined;
+  try {
+    if (chatRuntime) {
+      chatDb = openChatDatabase(join(dataDir, 'starmate-chats.sqlite'));
+      chat = new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona);
+      cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
+    }
+    scheduler.registerRecovery('designHandoffs', () => cp.designHandoffs.recover());
+  } catch (error) {
+    chatDb?.raw.close();
+    store.close();
+    unlock();
+    throw new Error('对话库迁移或任务卡恢复失败，请检查数据库版本和配对备份', { cause: error });
+  }
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
     ...(chat ? { chat } : {}),
@@ -316,6 +338,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     void cp.reconcileSandboxes(new Date()).catch(() => undefined);
   }
   const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(() => cp.designHandoffs.recover()).then(() => {
+    if (cp.background) scheduler.start();
     started = true;
     enrollRepositories();
   }).catch((error: unknown) => { log.error('startup_failed', { error: errorSummary(error) }); throw error; });
@@ -334,6 +357,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     knowledgeClient,
     ready,
     release: async () => {
+      if (retrospectiveTimer) clearInterval(retrospectiveTimer);
       if (operationTimer) clearInterval(operationTimer);
       if (growthTimer) clearInterval(growthTimer);
       if (repositoryPollTimer) clearInterval(repositoryPollTimer);

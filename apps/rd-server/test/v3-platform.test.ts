@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { openChatDatabase } from '../src/chat/service';
 import { openDatabase } from '../src/db';
-import { dailyBackupName, latestBackup, runDailyBackup, verifyBackup, verifyBackupIn, restoreBackupTo, DAILY_BACKUP_RETENTION } from '../src/backup';
+import { dailyBackupName, latestBackup, runDailyBackup, snapshotDatabases, verifyBackup, verifyBackupIn, restoreBackupTo, DAILY_BACKUP_RETENTION } from '../src/backup';
 import { bwrapLaunchArgs, minimalChildEnvironment, sandboxPlatform } from '../src/runtime-sandbox';
 import { removeTestDir } from './helpers';
 
@@ -133,6 +134,49 @@ describe('V14 部署产物（deploy/）', () => {
 });
 
 describe('V14 每日备份与恢复', () => {
+  it('backs up paired WAL stores, drills a mirrored restore and rejects a damaged chat snapshot', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-backup-pair-'));
+    const db = openDatabase(join(dir, 'starmate.sqlite'));
+    const chats = openChatDatabase(join(dir, 'starmate-chats.sqlite'));
+    try {
+      chats.run("INSERT INTO chats VALUES('x','owner','hello','0','0',0)");
+      const mirrorDir = join(dir, 'mirror');
+      const { manifest } = runDailyBackup(db, { dataDir: dir, mirrorDir, retention: 1, now: () => new Date('2026-12-01') });
+      expect(manifest.format).toBe('pair-v2');
+      const drill = spawnSync(process.execPath, ['--import', 'tsx', join(repoRoot, 'apps/rd-server/scripts/backup-drill.ts'), '--dir', mirrorDir], { encoding: 'utf8' });
+      expect(JSON.parse(drill.stdout)).toMatchObject({ ok: true, chatIntegrity: 'ok', counts: { chats: 1, chat_turns: 0 } });
+      mkdirSync(join(dir, 'cold'));
+      const dest = join(dir, 'cold', 'starmate.sqlite');
+      restoreBackupTo(dir, manifest.file, dest);
+      const recovered = openChatDatabase(join(dir, 'cold', 'starmate-chats.sqlite'));
+      try { expect(recovered.get('SELECT title FROM chats')).toEqual({ title: 'hello' }); } finally { recovered.raw.close(); }
+      expect(() => restoreBackupTo(dir, manifest.file, dest)).toThrow('backup.destination_exists');
+      writeFileSync(join(mirrorDir, manifest.chat!.file), 'broken');
+      expect(() => verifyBackupIn(mirrorDir, manifest.file)).toThrow('backup.size_mismatch');
+      runDailyBackup(db, { dataDir: dir, mirrorDir, retention: 1, now: () => new Date('2026-12-02') });
+      for (const folder of [mirrorDir, join(dir, 'backups')]) expect(existsSync(join(folder, manifest.chat!.file))).toBe(false);
+    } finally { chats.raw.close(); db.raw.close(); removeTestDir(dir); }
+  });
+
+  it('allows explicit paired migration recovery without promoting it to the daily backup', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-backup-migration-'));
+    const db = openDatabase(join(dir, 'starmate.sqlite'));
+    const chats = openChatDatabase(join(dir, 'starmate-chats.sqlite'));
+    try {
+      const folder = join(dir, 'backups');
+      mkdirSync(folder);
+      for (const label of ['v16', 'owner-directory']) {
+        const file = 'pre-p1-' + label + '-5dc92671-6346-43fd-a5f1-3ed9382c0c9f.sqlite';
+        const manifest = snapshotDatabases(db, dir, folder, file);
+        expect(verifyBackupIn(folder, file)).toEqual(manifest);
+        expect(verifyBackup(dir, file).chat?.integrity).toBe('ok');
+        expect(() => verifyBackup(dir, '../' + file)).toThrow('backup.invalid_name');
+        expect(() => verifyBackup(dir, manifest.chat!.file)).toThrow('backup.invalid_name');
+      }
+      expect(latestBackup(folder)).toBeUndefined();
+    } finally { chats.raw.close(); db.raw.close(); removeTestDir(dir); }
+  });
+
   it('生成一致快照与清单，做完整性校验，并按保留份数清理', () => {
     const dir = mkdtempSync(join(tmpdir(), 'starmate-backup-'));
     try {

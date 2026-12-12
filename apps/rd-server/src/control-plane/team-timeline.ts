@@ -14,6 +14,7 @@ export interface TeamTimelineItem {
 }
 
 const eventKinds: Record<string, { kind: TeamTimelineItem['kind']; by: 'employee' | 'platform' }> = {
+  'session.queued': { kind: 'status', by: 'platform' },
   'team.auto_created': { kind: 'handoff', by: 'platform' },
   'team.reviewer_unavailable': { kind: 'handoff', by: 'platform' },
   'design.accepted': { kind: 'handoff', by: 'platform' },

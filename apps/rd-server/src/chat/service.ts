@@ -58,6 +58,7 @@ export interface ChatRun {
 }
 
 export interface ChatRuntime {
+  available?(): boolean;
   run(input: ChatRun): Promise<void>;
   removeHistory?(chatId: string): Promise<void>;
 }

@@ -34,7 +34,7 @@ import {
 import type { PlanRow, ProjectRow, RunRow, TaskRow } from '../store';
 import { verifyCandidate, type VerifyResult } from '../verify';
 import {
-  describeSandboxVerifyRunner, describeSelectedRunner, runSandboxVerification,
+  describeSandboxVerifyRunner, describeSelectedRunner,
 } from '../command-runners';
 import { currentGatePolicy, openCandidateGates, openPlatformGate } from '../gates';
 import { deletionEntriesFromCommit } from '../deletion';
@@ -63,6 +63,7 @@ import * as release from './release';
 import * as deliveries from './deliveries';
 import * as shared from './shared';
 import * as authority from './authority';
+import { capacityReason, hasRoom, verifyInProject } from './sandbox-budget';
 import type { ControlPlaneDeps } from './deps';
 import { errorSummary, log } from '../log';
 
@@ -129,6 +130,7 @@ export async function dispatch(deps: ControlPlaneDeps, taskId: string, epoch: nu
     if (choice.kind === 'queue') reason = choice.reason === 'no_capacity' ? '运行器容量已满' : '运行器不可用';
     if (choice.kind === 'gate') reason = '等待首次上传确认';
     if (choice.kind === 'reject') reason = '该项目不允许云端运行';
+    if (sandboxes.sandboxBackendOf(task) === 'sandbox' && !hasRoom(deps, task.project_id, task.id)) reason = capacityReason;
     if (!reason && task.task_kind !== 'review') {
       const holder = project.write_lock_holder_task_id;
       if (holder && holder !== (task.root_task_id ?? task.id)) reason = '项目写锁被占用';
@@ -698,7 +700,10 @@ async function insertSession(deps: ControlPlaneDeps, body: shared.InsertSessionB
     const sandbox = await sandboxes.acquireSessionSandbox(deps, body, prepared);
     let task: TaskRow;
     try {
-      task = deps.store.atomic(() => insertPreparedSession(deps, body, request, prepared, session, sandbox));
+      const needsSandbox = !sandbox && sandboxes.requestedSandbox(body) && body.workKind !== 'proposal';
+      if (needsSandbox && !session) throw new RdError(ErrorCodes.not_ready, capacityReason);
+      task = deps.store.atomic(() => insertPreparedSession(deps, body, request, prepared,
+        needsSandbox && session ? { ...session, sandboxRequired: true } : session, sandbox));
     } catch (error) {
       if (sandbox) await sandboxes.releaseSandboxWithProvider(deps, sandbox.provider, deps.store.v3.mustSandbox(sandbox.sandboxId)).catch(() => undefined);
       throw error;
@@ -1925,7 +1930,7 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
     if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，不能验证', { reason: 'sandbox_provider_not_configured' });
     const bundle = exportBundle(fresh.workspace_path, fresh.home_path, deps.workspace.dataDir, claimedSha);
     let verifySandboxId: string | undefined;
-    const sandboxResult = await runSandboxVerification({
+    const sandboxResult = await verifyInProject(deps, fresh.project_id, {
       provider, taskId: fresh.id, employeeId: fresh.employee_id, epoch: fresh.lease_epoch,
       egress: shared.sandboxEgress(project), limits: SANDBOX_LIMITS,
       baseSha: fresh.base_sha, candidateSha: claimedSha, bundle,

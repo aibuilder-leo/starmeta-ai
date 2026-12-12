@@ -8,6 +8,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { z } from 'zod';
+import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { computeMetrics } from './metrics';
 import { readAuditPage } from './audit-page';
 import {
@@ -474,7 +475,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/metrics', async (req) => {
     const query = parse(MetricsQuery, req.query);
     const input = { ...query, now: new Date() };
-    return computeMetrics(cp.store, p1 ? { ...input, ...p1.metricsScope(req, query.projectId) } : input);
+    return { ...computeMetrics(cp.store, p1 ? { ...input, ...p1.metricsScope(req, query.projectId) } : input), maxProjectSandboxes: projectSandboxLimit() };
   });
   app.post('/api/sessions', async (req, reply) => {
     const body = parse(CreateSessionBody, req.body);
@@ -537,6 +538,18 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     const body = parse(z.object({ taskId: z.string().min(1) }).strict(), req.body);
     return send(reply, cp.replayPublish(body.taskId, idem(req.headers['idempotency-key'])));
   });
+  // Hijacked SSE responses must end before Fastify can drain sockets and
+  // release the single-writer database lock. Leave ordinary requests alone.
+  const streams = new Set<() => void>();
+  const trackStream = (reply: FastifyReply, timer: ReturnType<typeof setInterval>) => {
+    const end = () => {
+      clearInterval(timer);
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end();
+    };
+    streams.add(end);
+    reply.raw.once('close', () => { clearInterval(timer); streams.delete(end); });
+  };
+  app.addHook('preClose', async () => { for (const end of streams) end(); });
   app.get('/api/sessions/stream', async (req, reply) => {
     let projects = p1?.projectScope(req);
     let cursor = cp.store.latestEventId(projects);
@@ -559,7 +572,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       cursor = latest;
       reply.raw.write(notification());
     }, 400);
-    reply.raw.on('close', () => clearInterval(timer));
+    trackStream(reply, timer);
   });
   const stream = async (req: FastifyRequest, reply: FastifyReply) => {
     const id = (req.params as { id: string }).id;
@@ -594,7 +607,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (safe.length) reply.raw.write(formatSse(safe));
       cursor = more.at(-1)?.id ?? cursor;
     }, 400);
-    reply.raw.on('close', () => clearInterval(timer));
+    trackStream(reply, timer);
   };
   app.get('/api/tasks/:id/stream', stream);
   app.get('/api/sessions/:id/stream', stream);
@@ -716,7 +729,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
         reply.raw.end();
       }
     }, 400);
-    reply.raw.on('close', () => clearInterval(timer));
+    trackStream(reply, timer);
   });
   app.put('/api/settings/gate-policy', async (req, reply) => send(reply, cp.updateGatePolicy(parse(GatePolicy, req.body), idem(req.headers['idempotency-key']))));
   app.get('/api/settings/connections', async () => cp.connections());

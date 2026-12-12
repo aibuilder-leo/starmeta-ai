@@ -17,7 +17,8 @@ import {
 import type { PublishRequest, PublishResult } from '../publisher';
 import { codeHostProjectRef } from '../review-target';
 import type { EvidenceRow, NodeRow, PlanRow, RunRow, TaskRow } from '../store';
-import { describeSandboxVerifyRunner, runSandboxVerification } from '../command-runners';
+import { verifyInProject } from './sandbox-budget';
+import { describeSandboxVerifyRunner } from '../command-runners';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
 import {
   AnalysisReportFailure, OBSERVE_UNAVAILABLE_MESSAGE, renderAnalysisReport,
@@ -380,7 +381,7 @@ async function verifyReviewPlatform(deps: ControlPlaneDeps, task: TaskRow): Prom
   if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，评审不能验证', { reason: 'sandbox_provider_not_configured' });
   if (!task.base_sha || !task.workspace_path || !task.home_path) throw new RdError(ErrorCodes.conflict, '工作区缺失，不能验证');
   const bundle = exportBundle(task.workspace_path, task.home_path, deps.workspace.dataDir, task.base_sha);
-  const result = await runSandboxVerification({
+  const result = await verifyInProject(deps, task.project_id, {
     provider, taskId: task.id, employeeId: task.employee_id, epoch: task.lease_epoch,
     egress: shared.sandboxEgress(project), limits: SANDBOX_LIMITS,
     baseSha: task.base_sha, candidateSha: task.base_sha, bundle, commands,
