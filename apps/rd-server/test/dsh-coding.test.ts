@@ -8,7 +8,7 @@ import { GatePendingError, type AttemptContext } from '../src/runtime';
 import { ensureSeedRepo, Workspace } from '../src/workspace';
 import { hire, tempServer, toPlan } from './helpers';
 import { startMockModel, sseText, sseToolCall, promptText, toolNamesSincePrompt, type MockModelHandle, type ModelBody, type MockModelRequest } from './helpers/mock-model';
-import { compileEmployeeConfiguration, loadEmployeeConfiguration } from '../src/agent-config';
+import { compileEmployeeConfiguration, loadEmployeeConfiguration, REVIEW_POSITION_REVISION, templateRoot } from '../src/agent-config';
 import { runtimeTools } from '../src/runtime-proxy';
 import { contentHash, localWorkspaceBackend } from '../src/runtime-files';
 import { PodSandboxProvider } from '../src/providers/pod-sandbox';
@@ -226,6 +226,38 @@ describe('DSH 编码运行时', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('合并请求评审逐处关联同一问题的证据，只在右侧行内评审限定首条证据的行号', async () => {
+    const configuration = await compileEmployeeConfiguration({
+      employeeId: 'employee_reviewer', revisionId: 'revision_reviewer', name: '评审员', outputRoot: configurationDir,
+      templateRoot: templateRoot('review-engineer', REVIEW_POSITION_REVISION),
+    });
+    const ctx = attempt({ taskId: 'tsk_evidence', runId: 'run_evidence', nodeType: 'execute', goal: '只读评审', planConfirmed: true });
+    ctx.snapshot.taskKind = 'review';
+    ctx.snapshot.workKind = 'review';
+    const tools = () => runtimeTools(ctx, configuration);
+    const mrRead = () => tools().find(t => t.name === 'starmate_mr_read')!;
+    expect(buildDshTaskPrompt(ctx)).not.toContain('finding.evidenceIds');
+    ctx.review = {
+      mergeRequest: { iid: 3, title: '合并请求', description: null, sourceBranch: 'fix', targetBranch: 'main',
+        headSha: 'a'.repeat(40), state: 'open', author: 'dev' },
+      diff: { files: [] }, verification: { status: 'not_run', tests: [], evidenceId: null },
+    };
+    for (const input of [mrRead().description, buildDshTaskPrompt(ctx)]) {
+      expect(input).toContain('finding.evidenceIds');
+      expect(input).toContain('each verified occurrence');
+      expect(input).not.toContain('visible new-side line');
+    }
+    ctx.review.inlineSide = 'RIGHT';
+    for (const input of [mrRead().description, buildDshTaskPrompt(ctx)]) {
+      expect(input).toContain('finding.evidenceIds');
+      expect(input).toContain('visible new-side line');
+    }
+    expect(tools().some(t => /write|edit|command|exec/.test(t.name))).toBe(false);
+    ctx.snapshot.taskKind = 'coding';
+    ctx.snapshot.workKind = 'code';
+    expect(buildDshTaskPrompt(ctx)).not.toContain('finding.evidenceIds');
   });
 
   it('编码回合只展示当前阶段的结束动作，不把历史计划当成交付', async () => {

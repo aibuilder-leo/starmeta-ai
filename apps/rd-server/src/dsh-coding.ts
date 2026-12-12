@@ -8,7 +8,7 @@ import { ErrorCodes, executionAnswers, RdError, RuntimeLoadReceipt, WPS_CONTEXT_
 import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from './agent-config';
 import { git } from './git';
 import { checkedRepositoryPath, checkedSandboxPath, contentHash } from './runtime-files';
-import { codingFinishFor, openRuntimeProxy } from './runtime-proxy';
+import { codingFinishFor, openRuntimeProxy, reviewEvidenceRule } from './runtime-proxy';
 import { GatePendingError, RuntimeFailure, type RuntimeFailureCode, type AgentRuntime, type AttemptContext, type RuntimeResult } from './runtime';
 
 import { DSH_ENGINE_VERSION, launchDsh, dshSourceRoot, disabledSdkPlugins } from './dsh-process';
@@ -254,7 +254,7 @@ export class DshCodingRuntime implements AgentRuntime {
 
 export function buildDshTaskPrompt(ctx: AttemptContext): string {
   const { configBinding: _binding, answers, knowledge = [], memories = [], skills = [], conventionsText, repoMap, ...snapshot } = ctx.snapshot;
-  const finishRule = codingFinishFor(ctx)?.description ?? 'Finish with the correct structured starmate_finish action.';
+  const finishRule = codingFinishFor(ctx)?.description ?? `${reviewEvidenceRule(ctx)} Finish with the correct structured starmate_finish action.`.trim();
   const inspectionRule = ctx.snapshot.taskKind === 'coding' && ctx.nodeType === 'understand'
     ? '\nFor coding tasks, load the applicable employee skill with the skill tool. Before proposing a plan, use starmate_read_file to inspect the repository guide (README if present), the implementation you will change and the relevant existing test cases, even if tests must stay unchanged. Search hits and the repository map only locate files. Read the actual lines and keep the inspection scoped to the request.'
     : '';
