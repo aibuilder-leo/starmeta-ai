@@ -90,7 +90,7 @@ export interface V3Session {
     /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
     autonomyPolicy?: 'v1_confirm' | 'v2_publish';
     parallel?: ParallelView | null;
-    taskCard?: { continuedIn?: { taskId: string; publicNumber: string } | null; stage: 'design' | 'build'; designTaskId: string | null; buildTaskId: string | null; buildEmployeeId: string;
+    taskCard?: { continuedIn?: { taskId: string; publicNumber: string } | null; stage: 'design' | 'build' | 'analysis'; designTaskId: string | null; buildTaskId: string | null; buildEmployeeId: string | null;
       reviewEmployeeId: string | null; designEmployeeId: string | null; handoff: { state: 'pending' | 'done' | 'paused'; pausedReason: string | null } | null } | null;
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];

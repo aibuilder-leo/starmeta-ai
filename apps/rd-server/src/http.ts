@@ -622,8 +622,9 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   // v3 组队（S5）：团队成员、共享任务板与成员消息；平台担任团队权威（假设 A7）。
   app.get('/api/sessions/:id/team', async (req) => cp.teamView((req.params as { id: string }).id));
   app.get('/api/sessions/:id/team-timeline', async (req) => {
-    const after = (req.query as { after?: unknown }).after;
-    return cp.teamTimeline((req.params as { id: string }).id, typeof after === 'string' && after.length <= 200 ? after : undefined);
+    const { after, before } = parse(z.object({ after: z.string().max(200).optional(), before: z.string().max(200).optional() })
+      .refine(q => !(q.before && q.after)), req.query);
+    return cp.teamTimeline((req.params as { id: string }).id, after, before);
   });
   app.post('/api/sessions/:id/team', async (req, reply) => send(reply,
     cp.setTeam((req.params as { id: string }).id, parse(SetTeamBody, req.body), idem(req.headers['idempotency-key']))));

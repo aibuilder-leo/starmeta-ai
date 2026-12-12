@@ -509,7 +509,7 @@ export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, 
     (body.target && body.target.type !== 'none') || body.mergeRequestIid || body.reviewTarget || body.runnerPref === 'cloud') {
     throw new RdError(ErrorCodes.validation, '此工作台支持向单名员工派发开发任务');
   }
-  const workKind = body.cardSource?.stage === 'design' ? 'analysis' : 'code';
+  const workKind = body.cardSource && body.cardSource.stage !== 'build' ? 'analysis' : 'code';
   const { assignedBody, assignment } = await assignSession(deps, { ...body, workKind, taskKind: taskKindOf(workKind) }, body.projectId, true);
   if (body.cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
   const session = { assignment, runnerPref: 'local', ...(body.cardSource ? { cardSource: body.cardSource } : { teamMemberIds: body.memberEmployeeIds }), p1Start: { traceId: caller.traceId, deferContextFreeze } };
@@ -779,7 +779,7 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
         if (!lead) deps.store.database.run('INSERT INTO session_team_selection VALUES(?,?)', task.id, id);
       }
     }
-    if (session?.cardSource) bindCardTeam(deps.store, task, session.cardSource);
+    if (session?.cardSource) bindCardTeam(deps.store, deps.store.mustTask(task.id), session.cardSource);
     deps.store.createWorkflow(task.id, SINGLE_NODE_TYPES);
     const run = deps.store.insertRun({ taskId: task.id, parentRunId: null, trigger: runOpenFor('create').trigger ?? 'start' });
     if (session) deps.store.event({ taskId: task.id, runId: run.id, type: 'session.assigned', payload: session.assignment });

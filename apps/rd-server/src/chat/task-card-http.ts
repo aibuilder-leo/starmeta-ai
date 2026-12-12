@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ChatId, ErrorCodes, RdError, TaskCardAdjust, TaskCardDismiss, TaskCardGenerate, TaskCardStart } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { P1Http } from '../p1/http';
+import { MinuteLimit } from '../limits';
 import type { TaskCards } from './task-cards';
 import { startFromCard, type CardActor } from './task-start';
 
@@ -10,9 +11,10 @@ const item = collection + '/:cardId';
 export const cardPaths = { collection, adjust: item + '/adjust', start: item + '/start', dismiss: item + '/dismiss' };
 
 export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: ControlPlane, p1?: P1Http) {
+  const limit = new MinuteLimit(6);
   const context = (req: FastifyRequest) => {
     const { owner, active } = p1?.chatIdentity(req) ?? { owner: 'local', active: () => true };
-    return { owner, chatId: ChatId.parse((req.params as { id: string }).id), authorize(project: string) {
+    return { owner, admit: () => limit.take(owner), chatId: ChatId.parse((req.params as { id: string }).id), authorize(project: string) {
       if (!active()) throw new RdError(ErrorCodes.auth_required, '请重新登录');
       p1?.requireProjectRead(req, project);
       cp.store.mustProject(project);

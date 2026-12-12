@@ -1,3 +1,4 @@
+import { CardSource } from '../chat/task-start';
 import type { TaskRow } from '../store';
 import type { ControlPlaneDeps } from './deps';
 import { teamRootOf } from './team';
@@ -57,7 +58,7 @@ function collapsePlatform(items: TeamTimelineItem[]): TeamTimelineItem[] {
   return out;
 }
 
-export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string): { rootTaskId: string; items: TeamTimelineItem[] } {
+export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string, before?: string): { rootTaskId: string; items: TeamTimelineItem[]; hasEarlier?: boolean; reset?: boolean } {
   const root = teamRootOf(deps, deps.store.mustTaskByRef(ref));
   const related = root.source_kind === 'task_card' ? deps.store.database.all<TaskRow>(`SELECT * FROM tasks
     WHERE source_kind='task_card' AND project_id=? AND (id=? OR derived_from=?)`, root.project_id, root.derived_from, root.id) : [];
@@ -66,7 +67,15 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
   const employee = (task: TaskRow): TeamTimelineActor => ({ kind: 'employee', id: task.employee_id, name: deps.store.mustEmployee(task.employee_id).name });
   const items: TeamTimelineItem[] = [];
   const base = (task: TaskRow) => ({ taskId: task.id, publicNumber: task.public_number });
-  for (const item of roots) items.push({ id: `request:${item.id}`, at: item.created_at, actor: { kind: 'user' }, kind: 'request', text: item.goal, ...base(item) });
+  for (const item of roots) {
+    // Keep the original goal for the runtime. Only the confirmed request belongs in the conversation.
+    const source = item.source_kind === 'task_card' ? CardSource.safeParse(JSON.parse(item.source_ref_json)) : null;
+    const card = source?.success ? source.data : undefined;
+    const derived = card?.stage === 'build' && card.designTaskId && item.derived_from === card.designTaskId;
+    const text = card ? (derived ? '按已确认方案开发：' : '') + card.title +
+      (card.acceptance.length ? '\n验收：' + card.acceptance.join('、') : '') : item.goal;
+    items.push({ id: 'request:' + item.id, at: item.created_at, actor: { kind: derived ? 'platform' : 'user' }, kind: 'request', text, ...base(item) });
+  }
   for (const task of tasks) {
     for (const input of deps.store.inputs(task.id)) {
       // The handoff event already describes these employee inputs in the group.
@@ -86,8 +95,12 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
       kind: 'handoff', text: handoff.text, ...base(root) });
   }
   items.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  const merged = collapsePlatform(items).slice(-MAX_ITEMS);
-  // 增量读取：只返回指定条目之后的内容；条目已不在窗口内时返回全部，由前端整体替换。
-  const index = after ? merged.findIndex((item) => item.id === after) : -1;
-  return { rootTaskId: root.id, items: index >= 0 ? merged.slice(index + 1) : merged };
+  const merged = collapsePlatform(items);
+  const cursor = before ?? after;
+  const index = cursor ? merged.findIndex(item => item.id === cursor) : -1;
+  const end = before && index >= 0 ? index : merged.length;
+  const incremental = after && index >= 0 && index >= end - MAX_ITEMS - 1;
+  const start = incremental ? index + 1 : Math.max(0, end - MAX_ITEMS);
+  return { rootTaskId: root.id, items: merged.slice(start, end), ...(start && !incremental ? { hasEarlier: true } : {}),
+    ...(after && !incremental ? { reset: true } : {}) };
 }

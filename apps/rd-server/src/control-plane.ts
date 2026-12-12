@@ -571,8 +571,8 @@ export class ControlPlane {
     return employeeStatsModule.employeeStats(this.deps, id, days, projectIds);
   }
 
-  teamTimeline(ref: string, after?: string) {
-    return teamTimelineModule.teamTimeline(this.deps, ref, after);
+  teamTimeline(ref: string, after?: string, before?: string) {
+    return teamTimelineModule.teamTimeline(this.deps, ref, after, before);
   }
 
   teamView(ref: string) {

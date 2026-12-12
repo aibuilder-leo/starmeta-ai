@@ -370,6 +370,10 @@ CREATE TABLE IF NOT EXISTS card_stage_tasks (
   project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
   PRIMARY KEY(card_id,stage)
 );
+CREATE TABLE IF NOT EXISTS card_analysis_tasks (
+  card_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+  task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id)
+);
 CREATE TABLE IF NOT EXISTS design_handoffs (
   design_task_id TEXT PRIMARY KEY REFERENCES tasks(id), delivery_version INTEGER NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('pending','done','paused')), build_task_id TEXT REFERENCES tasks(id),

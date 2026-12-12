@@ -3,9 +3,10 @@ import { projectRules, ErrorCodes, RdError, TaskCard, requestHash, type TaskCard
   type TaskCardModelOutput, type TaskCardStage, type TaskCardStart } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime, ChatService } from './service';
 import type { Db } from '../db';
-import { log } from '../log';
-import { measureCall } from '../operations-metrics';
 import type { Store } from '../store';
+import { measureCall } from '../operations-metrics';
+import { log } from '../log';
+import { CardSource } from './task-start';
 import { currentCard } from '../control-plane/design-stage';
 import { eligibleForStage, modelTaskCard, recentCardTurns, syntheticTaskCard, taskCardPrompt, TASK_CARD_PROMPT_VERSION, type CardInput } from './task-card-prompt';
 import { loadEmployeeConfiguration } from '../agent-config';
@@ -28,14 +29,15 @@ CREATE TABLE IF NOT EXISTS chat_card_requests (
 
 type Stored = { card_json: string; turn_seq: number; start_request_id: string | null };
 type Launch = (card: TaskCard) => Promise<Pick<TaskCard, 'startedTaskId' | 'startedPlan'>>;
-type CardContext = { owner: string; chatId: string; authorize: (project: string) => void };
+type CardContext = { admit?: () => void; owner: string; chatId: string; authorize: (project: string) => void };
 const stages: TaskCardStage[] = ['design', 'build', 'review'];
 
-function assignments(input: CardInput, needsDesign: boolean, choices: TaskCardModelOutput['assignments']): TaskCard['assignments'] {
-  return stages.filter(stage => stage !== 'design' || needsDesign).map(stage => {
+function assignments(input: CardInput, needsDesign: boolean, choices: TaskCardModelOutput['assignments'], workType: TaskCard['workType']): TaskCard['assignments'] {
+  return stages.filter(stage => workType === 'analysis' ? stage === 'design' : stage !== 'design' || needsDesign).map(stage => {
     const id = choices.find(row => row.stage === stage)?.employeeId;
     const employee = input.employees.find(row => row.id === id);
-    const problem = !employee ? '未找到合适的在线员工' : !eligibleForStage(employee, stage) ? '员工不具备该阶段能力'
+    const problem = !employee ? '未找到合适的在线员工' : !eligibleForStage(employee, stage) ||
+      (stage === 'build' && employee.templateId === 'test-engineer' && workType !== 'test') ? '员工不具备该阶段能力'
       : stage === 'review' && choices.some(row => row.stage === 'build' && row.employeeId === id) ? '开发与评审须由不同员工负责' : null;
     return { stage, employeeId: !problem && employee ? employee.id : null, problem };
   });
@@ -52,6 +54,38 @@ export class TaskCards {
 
   constructor(private readonly db: Db, private readonly chat: ChatService, private readonly runtime: ChatRuntime,
     private readonly store: Store, private readonly simulated: boolean) { db.exec(cardSchema); }
+
+  /** Reconcile the crash gap between committing a work item and saving its chat card. Never dispatch here. */
+  recover() {
+    const pending = this.db.all<{ id: string; chat_id: string; project_id: string; card_json: string }>(
+      "SELECT * FROM chat_task_cards WHERE state='proposed' AND start_request_id IS NOT NULL");
+    for (const row of pending) {
+      if (this.queues.has(row.chat_id)) continue;
+      const card = TaskCard.parse(JSON.parse(row.card_json));
+      const stage = card.workType === 'analysis' ? 'analysis' : card.needsDesign ? 'design' : 'build';
+      const link = stage === 'analysis'
+        ? this.store.database.get<{ task_id: string }>('SELECT task_id FROM card_analysis_tasks WHERE card_id=? AND project_id=?', row.id, row.project_id)
+        : this.store.database.get<{ task_id: string }>('SELECT task_id FROM card_stage_tasks WHERE card_id=? AND project_id=? AND stage=?', row.id, row.project_id, stage);
+      if (!link) {
+        this.db.run('UPDATE chat_task_cards SET start_request_id=NULL WHERE id=?', row.id);
+        continue;
+      }
+      const task = this.store.mustTask(link.task_id);
+      const source = CardSource.parse(JSON.parse(task.source_ref_json));
+      const actor = source.startedBy;
+      const owner = actor.kind === 'local' ? 'local' : actor.issuer + '\u0000' + actor.subjectId;
+      if (task.project_id !== card.projectId || task.source_kind !== 'task_card' || card.id !== row.id ||
+          source.cardId !== row.id || source.stage !== stage || source.designTaskId ||
+          !this.db.get('SELECT 1 FROM chat_task_cards WHERE id=? AND owner=? AND project_id=? AND chat_id=?', row.id, owner, card.projectId, card.chatId))
+        throw new Error('card.recovery_binding_invalid');
+      this.save(card, { state: 'started', startedTaskId: task.id, startedPlan: {
+        mode: stage === 'design' ? 'design_first' : stage, designTaskId: stage === 'design' ? task.id : null,
+        buildTaskId: stage === 'build' ? task.id : null,
+        pending: stage === 'design' ? { buildEmployeeId: source.buildEmployeeId!, reviewEmployeeId: source.reviewEmployeeId } : null,
+      } });
+      this.store.audit('task_card.recovered', card.id, { taskId: task.id });
+    }
+  }
 
   async close() { this.closeSignal.abort(); await Promise.allSettled(this.queues.values()); }
 
@@ -108,7 +142,7 @@ export class TaskCards {
     return this.serial(ctx.chatId, async () => {
       const projectId = this.project(ctx);
       const requestText = body.text ?? null;
-      const digest = requestHash({ requestText });
+      const digest = requestHash({ requestText, ...(body.designFirst ? { designFirst: true } : {}) });
       const known = this.db.get<{ card_id: string; request_hash: string }>('SELECT card_id,request_hash FROM chat_card_requests WHERE chat_id=? AND request_id=?', ctx.chatId, body.requestId);
       if (known) {
         if (known.request_hash !== digest) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已用于另一需求');
@@ -120,13 +154,14 @@ export class TaskCards {
       if (!input.turns.length && !requestText) throw new RdError(ErrorCodes.text_required, '先说说要做什么，或者写成 /do <需求描述>');
       const seq = this.db.get<{ seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND state='completed'", ctx.chatId)!.seq;
       const prompt = taskCardPrompt(input);
-      const hash = requestHash(prompt);
+      const hash = requestHash(body.designFirst ? [prompt, 'design_first'] : prompt);
       const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, new Date(Date.now() - 60_000).toISOString());
       if (cached) {
         const card = TaskCard.parse(JSON.parse(cached.card_json));
         this.db.run('INSERT INTO chat_card_requests VALUES(?,?,?,?)', ctx.chatId, body.requestId, card.id, digest);
         return card;
       }
+      ctx.admit?.();
       const startedAt = Date.now();
       const timeout = AbortSignal.timeout(60_000);
       const signal = AbortSignal.any([timeout, this.closeSignal.signal]);
@@ -136,14 +171,22 @@ export class TaskCards {
         output = this.simulated ? syntheticTaskCard(input) : await measureCall(this.store.database, 'task_card', () => modelTaskCard(this.runtime, prompt, signal));
         signal.throwIfAborted();
       } catch { output = null; reason = timeout.aborted ? 'runtime_timeout' : 'runtime_failed'; }
+      if (output?.workType === 'analysis') output.needsDesign = false;
       const current = output ? await this.input(projectId, ctx, requestText) : input;
+      if (output && output.workType !== 'analysis' && body.designFirst) {
+        output.needsDesign = true;
+        const architect = current.employees.find(e => e.templateId === 'architect' && e.stages.includes('design'));
+        output.assignments = output.assignments.filter(a => a.stage !== 'design');
+        if (architect) output.assignments.unshift({ stage: 'design', employeeId: architect.id });
+        output.reasons = ['已选择先生成技术方案草稿，方案通过后才会转开发'];
+      }
       this.project(ctx);
       if (this.closeSignal.signal.aborted || this.store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.forbidden, '任务整理已停止');
       const at = new Date().toISOString();
       const card = TaskCard.parse({ title: '', acceptance: [], workType: 'feature', signals: [], needsDesign: false, reasons: [], ...output,
-        assignments: output ? assignments(current, output.needsDesign, output.assignments) : [], eligibleEmployeeIds: eligibleIds(current),
+        assignments: output ? assignments(current, output.needsDesign, output.assignments, output.workType) : [], eligibleEmployeeIds: eligibleIds(current),
         id: 'tcard_' + randomUUID(), chatId: ctx.chatId, projectId, state: output ? 'proposed' : 'paused', version: 1,
-        paused: output ? null : { reason, at }, startedTaskId: null, startedPlan: null, designHandoff: null,
+        paused: output ? null : { reason, at, ...(body.designFirst ? { designFirst: true } : {}) }, startedTaskId: null, startedPlan: null, designHandoff: null,
         requestText, simulated: this.simulated, createdAt: at, updatedAt: at });
       this.db.tx(() => {
         this.db.run('INSERT INTO chat_task_cards(id,chat_id,owner,project_id,request_id,turn_seq,request_text,version,state,card_json,input_hash,prompt_version,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -173,11 +216,15 @@ export class TaskCards {
       const { card, row } = this.read(ctx, id);
       this.assertProposed(card, body.expectedVersion);
       if (row.start_request_id) throw new RdError(ErrorCodes.conflict, '任务正在启动');
+      if (card.workType === 'analysis' && (body.needsDesign || body.assignments?.some(a => a.stage !== 'design')))
+        throw new RdError(ErrorCodes.validation, '只读分析不能变更为开发任务');
       const needsDesign = body.needsDesign ?? card.needsDesign;
       const choices = body.assignments ?? card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);
       const input = await this.input(card.projectId, ctx, card.requestText);
       this.project(ctx);
-      return this.save(card, { needsDesign, assignments: assignments(input, needsDesign, choices), eligibleEmployeeIds: eligibleIds(input) });
+      const next = this.save(card, { needsDesign, assignments: assignments(input, needsDesign, choices, card.workType), eligibleEmployeeIds: eligibleIds(input) });
+      this.store.audit('task_card.adjusted', card.id, {});
+      return next;
     });
   }
 
@@ -185,7 +232,9 @@ export class TaskCards {
     return this.serial(ctx.chatId, async () => {
       const { card, row } = this.read(ctx, id);
       if (row.start_request_id || card.state === 'started' || card.version !== expectedVersion) throw new RdError(ErrorCodes.version_conflict, '任务卡已更新');
-      return this.save(card, { state: 'dismissed' });
+      const next = this.save(card, { state: 'dismissed' });
+      this.store.audit('task_card.dismissed', card.id, {});
+      return next;
     });
   }
 
@@ -200,7 +249,7 @@ export class TaskCards {
       this.project(ctx);
       authorizeDispatch(card);
       const choices = card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);
-      const checked = assignments(input, card.needsDesign, choices);
+      const checked = assignments(input, card.needsDesign, choices, card.workType);
       if (checked.some(a => !a.employeeId && (a.stage !== 'review' || choices.some(choice => choice.stage === 'review'))))
         throw new RdError(ErrorCodes.assignment_invalid, '分工已失效，请调整分工', { assignments: checked });
       this.db.run('UPDATE chat_task_cards SET start_request_id=? WHERE id=?', body.requestId, id);

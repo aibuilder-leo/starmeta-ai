@@ -54,11 +54,14 @@ export function createWritableStartRequests(db: Db, access: SqliteProjectAccess,
       JOIN run_events v ON v.task_id=t.id AND v.run_id=r.id AND v.type='request.opened' AND json_extract(v.payload_json,'$.type')='review'
       JOIN evidence e ON e.id=json_extract(v.payload_json,'$.evidenceId') AND e.task_id=t.id AND e.passed=1
         AND e.delivery_version=1 AND e.base_sha=t.base_sha AND e.commit_sha=e.base_sha
-      JOIN plan_versions p ON p.id=e.plan_version_id AND p.task_id=t.id AND p.delivery='analysis_report'
+      JOIN plan_versions p ON p.id=e.plan_version_id AND p.task_id=t.id AND p.delivery=CASE WHEN t.work_kind='review' THEN 'report' ELSE 'analysis_report' END
       JOIN artifacts a ON a.task_id=t.id AND a.kind='report' AND a.evidence_id=e.id AND a.base_sha=e.base_sha AND a.delivery_version=e.delivery_version
       JOIN sandboxes w ON w.task_id=t.id AND w.purpose='work' AND w.base_sha=e.base_sha AND w.employee_id=t.employee_id
-      JOIN card_stage_tasks c ON c.task_id=t.id AND c.stage='design' AND c.project_id=t.project_id
-      WHERE t.id=? AND t.project_id=? AND t.task_kind='review' AND t.work_kind='analysis' AND t.source_kind='task_card'
+      WHERE ((t.work_kind='review' AND json_extract(t.target_json,'$.type')='merge_request'
+        AND json_extract(t.target_json,'$.headSha')=t.base_sha)
+      OR (t.work_kind='analysis' AND t.source_kind='task_card' AND (EXISTS (SELECT 1 FROM card_stage_tasks c WHERE c.task_id=t.id AND c.stage='design' AND c.project_id=t.project_id)
+        OR EXISTS (SELECT 1 FROM card_analysis_tasks c WHERE c.task_id=t.id AND c.project_id=t.project_id))))
+      AND t.id=? AND t.project_id=? AND t.task_kind='review'
       ORDER BY v.id DESC,w.created_at DESC LIMIT 1`, executionId, command.taskId, command.projectId);
     if (found) {
       const { workSandboxRef, ...report } = found;
