@@ -17,7 +17,12 @@ export const ReviewCommand = z.strictObject({
 const groupFields = { name: z.string().trim().min(1).max(60), employeeIds: z.array(id).max(20), userIds: z.array(id).max(50) };
 export const GroupCreate = z.strictObject({ ...groupFields, userIds: groupFields.userIds.default([]), projectId: id, requestId: id });
 export const GroupPatch = z.strictObject(groupFields).partial().extend({ expectedVersion: z.number().int().positive(), archived: z.literal(true).optional() });
-export const GroupPost = z.strictObject({ requestId: id, text: z.string().trim().min(1).max(4000) });
+export const GROUP_MENTION_LIMIT = 3;
+export const GroupPost = z.strictObject({
+  requestId: id, text: z.string().trim().min(1).max(4000),
+  expectedVersion: z.number().int().positive().optional(),
+  mentionIds: z.array(id).max(GROUP_MENTION_LIMIT).optional(),
+});
 export const GroupSummary = z.strictObject({ ...groupFields, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string() });
 export const GroupMessage = z.strictObject({
   id, seq: z.number().int().positive(), authorKind: z.enum(['employee', 'user']), authorId: id, text: z.string(),
@@ -32,3 +37,25 @@ export type GroupSummary = z.infer<typeof GroupSummary>;
 export type GroupMessage = z.infer<typeof GroupMessage>;
 export type MeetingNote = z.infer<typeof MeetingNote>;
 export type MeetingSummary = z.infer<typeof MeetingSummary>;
+
+type GroupParticipant = { name: string; id: string };
+export function isMentionStart(text: string, at: number) {
+  return /[@＠]/u.test(text[at] ?? '') && (!at || !/[\w@＠]/u.test(text[at - 1]!));
+}
+
+/** Only group members, in order of first mention. Identical names cannot identify a speaker. */
+export function resolveGroupMentions(text: string, members: readonly GroupParticipant[]): string[] {
+  const sorted = members.filter(row => row.name).sort((a, b) => b.name.length - a.name.length);
+  const selected = new Set<string>();
+  let end = 0;
+  for (const hit of text.matchAll(/[@＠]/gu)) {
+    if (hit.index < end || !isMentionStart(text, hit.index)) continue;
+    const from = hit.index + 1;
+    const member = sorted.find(row => text.startsWith(row.name, from) && !/\w/u.test(text[from + row.name.length] ?? ''));
+    if (!member) continue;
+    end = from + member.name.length;
+    if (sorted.filter(item => item.name === member.name).length === 1) selected.add(member.id);
+    if (selected.size === GROUP_MENTION_LIMIT) break;
+  }
+  return [...selected];
+}

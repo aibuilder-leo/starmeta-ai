@@ -5,18 +5,7 @@ import { measureCall } from '../operations-metrics';
 import type { Store } from '../store';
 import type { ChatRuntime } from './service';
 
-export function mentions(text: string, members: { name: string; id: string }[]): string[] {
-  const sorted = [...members].sort((a,b) => b.name.length - a.name.length);
-  const selected = new Set<string>();
-  for (const hit of text.matchAll(/@/gu)) {
-    const from = hit.index + 1;
-    if (hit.index && /[\w@]/u.test(text[hit.index - 1]!)) continue;
-    const member = sorted.find(row => text.startsWith(row.name, from) && !/[A-Za-z0-9_]/u.test(text[from + row.name.length] ?? ''));
-    if (member && sorted.filter(item => item.name === member.name).length === 1) selected.add(member.id);
-    if (selected.size === 3) break;
-  }
-  return [...selected];
-}
+export { resolveGroupMentions as mentions } from '@starmeta-ai/contracts/rd';
 
 export function recentMessages(messages: Pick<GroupMessage, 'text' | 'authorId'>[]) {
   const kept: { authorId: string; text: string }[] = [];
