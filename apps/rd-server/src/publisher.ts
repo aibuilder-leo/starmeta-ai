@@ -434,6 +434,20 @@ export class GithubPublisher implements Publisher {
     return typeof this.options.token === 'string' ? this.options.token : this.options.token();
   }
 
+  async acknowledgeMention(iid: number, repository: string, taskId: string, guard: () => void) {
+    if (process.env.STARMATE_GITHUB_MENTION_REPLY !== '1' || !Number.isSafeInteger(iid) || iid <= 0 ||
+        repository.toLowerCase() !== this.options.repo.toLowerCase()) throw new Error('reply_disabled');
+    const origin = new URL(process.env.STARMATE_P1_PUBLIC_ORIGIN ?? '');
+    if (origin.protocol !== 'https:' || origin.username || origin.password) throw new Error('reply_origin_invalid');
+    const token = await this.accessToken();
+    guard();
+    const response = await this.fetchImpl(this.repoUrl + '/issues/' + iid + '/comments', { method: 'POST', redirect: 'error',
+      headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json', 'content-type': 'application/json' },
+      body: JSON.stringify({ body: '已受理 · [查看任务](' + origin.origin + '/#/v3/g/' + encodeURIComponent(taskId) + ')' }),
+      signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error('reply_unconfirmed');
+  }
+
   private async api(path: string, req: PublishRequest, method = 'GET', body?: unknown): Promise<Response> {
     const write = method !== 'GET';
     const token = await this.accessToken();

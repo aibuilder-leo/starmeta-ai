@@ -13,7 +13,7 @@ import type { SandboxView } from './sandbox';
 import type { TeamMember } from './team';
 export { RunnerKind, RunnerPreference } from './runner';
 
-export const SourceKind = z.enum(['web', 'im_wps', 'schedule', 'gitlab_event', 'api', 'parent', 'derived', 'proposal', 'task_card']);
+export const SourceKind = z.enum(['web', 'im_wps', 'schedule', 'gitlab_event', 'api', 'parent', 'derived', 'proposal', 'task_card', 'inbound']);
 export type SourceKind = z.infer<typeof SourceKind>;
 export const AutonomyPolicy = z.enum(AutonomyPolicies);
 export type AutonomyPolicy = z.infer<typeof AutonomyPolicy>;

@@ -6,6 +6,18 @@
  * 团队与评论）和 `tasks`/`employees`/`triggers` 的增列都在 `migrateV7Resident` 中创建，不加入本基线。
  */
 export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS github_mentions (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id), enabled INTEGER NOT NULL, bot TEXT NOT NULL, version INTEGER NOT NULL,
+  repo_id TEXT NOT NULL, since TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS github_members (
+  project_id TEXT NOT NULL REFERENCES projects(id), user_id TEXT NOT NULL, login TEXT COLLATE NOCASE NOT NULL, account_id TEXT NOT NULL, email_hash TEXT NOT NULL,
+  PRIMARY KEY(project_id,user_id), UNIQUE(project_id,login), UNIQUE(project_id,account_id)
+);
+CREATE TABLE IF NOT EXISTS github_comments (
+  project_id TEXT NOT NULL, event_key TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), reply TEXT NOT NULL,
+  PRIMARY KEY(project_id,event_key)
+);
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY
 );

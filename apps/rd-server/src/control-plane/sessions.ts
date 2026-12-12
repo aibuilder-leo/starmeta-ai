@@ -514,7 +514,7 @@ export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, 
   const workKind = linkedReview ? 'review' : body.cardSource && body.cardSource.stage !== 'build' ? 'analysis' : 'code';
   const { assignedBody, assignment } = await assignSession(deps, { ...body, workKind, taskKind: taskKindOf(workKind) }, body.projectId, true);
   if (body.cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
-  const session = { assignment, runnerPref: 'local', ...(body.cardSource ? { cardSource: body.cardSource } : { teamMemberIds: body.memberEmployeeIds }), p1Start: { traceId: caller.traceId, deferContextFreeze } };
+  const session = { assignment, runnerPref: 'local', ...(body.githubComment ? { sourceKind: 'inbound' as const, sourceRef: body.githubComment } : {}), ...(body.cardSource ? { cardSource: body.cardSource } : { teamMemberIds: body.memberEmployeeIds }), p1Start: { traceId: caller.traceId, deferContextFreeze } };
   const prepared = await prepareSession(deps, assignedBody, session);
   const internalRequestId = 'p1:' + requestHash([body.projectId, caller.issuer, caller.subjectId, body.requestId]);
   return () => {

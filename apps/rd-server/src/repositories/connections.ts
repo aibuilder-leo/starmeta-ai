@@ -213,6 +213,20 @@ export class RepositoryConnections {
     return new Map(rows.map(row => [row.project_id, repositoryWebUrl('ezone-token', row.remote)]));
   }
 
+  async githubDirectoryUser(projectId: string, login: string) {
+    const connection = this.connection(projectId);
+    if (!connection || connection.actor === githubConnectorActor || connection.source === 'ezone-token' || !/^[a-z0-9-]{1,39}$/i.test(login))
+      throw new RdError(ErrorCodes.not_found, 'GitHub 连接不可用');
+    const response = await this.fetchImpl('https://api.github.com/users/' + encodeURIComponent(login), {
+      redirect: 'error', headers: { authorization: 'Bearer ' + await this.githubToken(connection), accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new RdError(ErrorCodes.validation, 'GitHub 身份未核验');
+    const user = await response.json() as { email?: string; login?: string; id?: number; type?: string };
+    if (user.type !== 'User' || user.login?.toLowerCase() !== login.toLowerCase() || !Number.isSafeInteger(user.id) || !user.email)
+      throw new RdError(ErrorCodes.validation, '需要 GitHub 公开邮箱与登录邮箱一致');
+    return { account: String(user.id), email: user.email.toLowerCase() };
+  }
+
   githubPublisher(id: string): GithubPublisher | undefined {
     const row = this.connection(id);
     if (!row) return;
