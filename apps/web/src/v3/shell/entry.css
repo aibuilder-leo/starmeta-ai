@@ -48,3 +48,21 @@
 .sm-shell .minutes-body textarea{font-size:14px;line-height:1.7;max-height:40vh}
 .sm-shell .minutes-body .cbar{flex-wrap:wrap;gap:6px}
 .sm-shell .conversation-title{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+
+/* A three-pane desktop also has to fit between the 900px sheet breakpoint and the full 1056px grid. */
+@media (min-width: 901px) and (max-width: 1055px) {
+  .sm-shell .shell { grid-template-columns: min(var(--c1), calc(36vw - 144px)) minmax(0, 1fr) min(var(--c3), calc(46vw - 126px)); }
+}
+
+.sm-shell .shell-answer { display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow-wrap: anywhere; line-height: 1.72; }
+.sm-shell .shell-answer .v3-md-p { margin: 0; }
+.sm-shell .shell-answer .v3-md-heading { margin: 5px 0 0; color: var(--fg); font-size: 1.04em; font-weight: 650; }
+.sm-shell .shell-answer .v3-md-list { margin: 0; padding-inline-start: 1.5em; display: grid; gap: 4px; }
+.sm-shell .shell-answer li::marker { color: var(--pine); font-weight: 600; }
+.sm-shell .shell-answer .v3-md-quote { margin: 0; padding: 3px 12px; border-inline-start: 3px solid var(--line-2); color: var(--fg-2); }
+.sm-shell .shell-answer .v3-md-code { border-radius: 4px; padding: 1px 4px; background: var(--panel-2); color: var(--fg); font-size: .94em; }
+.sm-shell .shell-answer .v3-md-link { color: var(--pine); text-decoration: underline; text-underline-offset: 3px; }
+.sm-shell .shell-answer .v3-md-pre-wrap { min-width: 0; border: 1px solid var(--line); background: var(--panel-2); border-radius: 9px; overflow: hidden; }
+.sm-shell .shell-answer .v3-md-pre-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; border-bottom: 1px solid var(--line); color: var(--fg-2); font-size: 12px; }
+.sm-shell .shell-answer .v3-md-copy { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; border: 0; background: none; color: var(--pine); font-size: 12px; padding: 5px; }
+.sm-shell .shell-answer .v3-md-pre { margin: 0; padding: 10px; overflow-x: auto; font-size: 12px; line-height: 1.55; }

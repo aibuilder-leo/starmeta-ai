@@ -129,6 +129,60 @@ test('任务群在主区展示群时间线并能批准闸门，员工档案展�
   await expect(page.locator('.fail-r')).toContainText('退回返工');
 });
 
+test('员工记录复用档案数据，区分工作完成和实际合并，切换员工清除旧资料', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell','3'));
+  const ids: string[] = [];
+  const posts: string[] = [];
+  await page.route('**/rd-api/api/**', route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace('/rd-api','');
+    if (req.method() === 'POST') posts.push(path);
+    if (path === '/api/overview') return route.fulfill({json:{projects:[{id:'p1',name:'订单服务'}],employees:['e1','e2'].map((id,i)=>({
+      id,name:i?'小睿':'阿程',state:'ready',skills:['code'],projectIds:['p1'],skillLabel:'开发',color:'#0071E3',
+    })),inbox:[],active:[],recent:[],sessions:{inbox:[],active:[],recent:[]},errors:[]}});
+    if (path === '/api/chats') return route.fulfill({json:{chats:[]}});
+    if (path === '/api/metrics') return route.fulfill({json:{windowDays:7,sampleSize:{reviewed:3,accepted:3},firstPassRate:null,averageReworkRounds:0,noInterventionRate:null,weeklyWallMs:840_000,weeklyWallLimitMs:216_000_000,modelCostMilli:null}});
+    if (path.endsWith('/stats')) {
+      ids.push(path);
+      if(path.includes('e2')) return route.fulfill({status:403,json:{}});
+      return route.fulfill({json:{windowDays:30,total:3,completed:3,completionRate:1,leadTimeMedianMs:120_000,failureReasons:[],
+        recent:[{taskId:'tsk_ok',publicNumber:'T-102',title:'兼容历史订单',outcome:'accepted',at:'2026-12-09T08:00:00.000Z'}],
+        evaluations:{average:.75,items:[{id:'e',source:'订单复测',taskId:'tsk_ok',score:.75,note:'退款未覆盖',dimensions:{testing:.75},at:'2026-12-09T08:00:00.000Z'}]}}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/dm/e1');
+  const record = page.getByRole('region',{name:'员工工作记录'});
+  await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
+  await expect(record.getByRole('link',{name:/兼容历史订单/})).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await expect(record).toContainText('已完成');
+  await expect(record).toContainText('75%');
+  await record.getByText('订单复测').click();
+  await expect(record.getByText('退款未覆盖')).toBeVisible();
+  await expect(page.locator('.kpi').nth(3)).toContainText('首次验证通过');
+  await expect(page.locator('.kpi').nth(1)).toContainText('3/5');
+  await expect(page.getByText(/14 分钟.*60 小时/)).toBeVisible();
+  await page.locator('.seg2 button', {hasText:'工作'}).click();
+  await expect(page.locator('.task-i')).toContainText('已完成');
+  await expect(page.locator('.task-i')).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await expect(page.locator('.sm-shell')).not.toContainText('已合并');
+  await page.setViewportSize({width:1024,height:768});
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+  const report = await new AxeBuilder({page}).analyze();
+  expect(report.violations.filter(v => v.impact === 'serious' || v.impact === 'critical').map(v => [v.id,v.nodes.map(n=>n.target)])).toEqual([]);
+  await page.locator('.seg2 button', {hasText:'成长'}).click();
+  await expect(page.locator('.fi', {hasText:'退款未覆盖'}).getByRole('link')).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await page.getByLabel('私聊输入').fill('仅给阿程的草稿');
+  expect(ids).toEqual(['/api/employees/e1/stats']);
+  await page.goto('/#/v3/dm/e2');
+  await expect(page.getByText('工作记录暂时无法读取。')).toBeVisible();
+  await expect(page.locator('.sm-shell')).not.toContainText('兼容历史订单');
+  await expect(page.locator('.sm-shell')).not.toContainText('退款未覆盖');
+  await expect(page.getByLabel('私聊输入')).toHaveValue('');
+  expect(posts).toEqual([]);
+});
+
 test('旧地址转发到三栏管理页，新对话带上绑定的项目', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
   const created: unknown[] = [];
@@ -144,7 +198,7 @@ test('旧地址转发到三栏管理页，新对话带上绑定的项目', async
   });
   await page.goto('/#/v3/e/e1');
   await expect(page.locator('.main-head b')).toHaveText('阿程');
-  await expect(page.locator('.ph h3')).toHaveText('员工档案');
+  await expect(page.getByRole('heading',{name:'员工档案',level:2})).toBeVisible();
 
   await page.goto('/#/v3/settings');
   await expect(page).toHaveURL(/#\/v3\/admin\/settings\/account/);
@@ -751,4 +805,31 @@ test('项目连接只为确有单仓令牌约束的 GitHub App 显示单仓范�
   source='github-app';
   await page.reload();
   await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveAttribute('title', /单仓令牌/);
+});
+
+test('员工私聊展示排版，用户文本、非标准围栏与 HTML 保持原文', async ({page}) => {
+  const chat = {id:chatId,title:'核对订单',employeeId:'e1',createdAt:now,updatedAt:now};
+  const reply = ['## 核对订单','1. **金额**用 `cents`','2. 检查退款','[说明](https://example.org/)','<b>原样显示</b>',
+    '```ts 含说明','# ','```js','const x = 1;','```','[禁止](javascript:void(0))'].join('\n');
+  const turns = [{id:'00000000-0000-4000-8000-000000000001',text:'**我的提问**',reply,state:'completed',createdAt:now}];
+  await mock(page);
+  await page.route('**/rd-api/api/chats', route => route.fulfill({json:{chats:[chat]}}));
+  await page.route('**/rd-api/api/chats/*/stream', route => route.fulfill({
+    contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat,turns})+'\n\n',
+  }));
+  await page.goto('/#/v3/dm/e1?shell=3');
+  const answer = page.locator('.shell-answer');
+  await expect(page.locator('.m.me .bubble')).toHaveText('**我的提问**');
+  await expect(answer.getByRole('heading',{name:'核对订单',level:2})).toBeVisible();
+  await expect(answer.getByRole('listitem')).toHaveCount(2);
+  await expect(answer.locator('strong')).toHaveText('金额');
+  await expect(answer.locator('li code')).toHaveText('cents');
+  await expect(answer.locator('pre')).toHaveText('const x = 1;');
+  await expect(answer).toContainText('```ts 含说明');
+  await expect(answer).toContainText('<b>原样显示</b>');
+  await expect(answer.getByRole('link')).toHaveCount(1);
+  await expect(answer.getByRole('link')).toHaveAttribute('href','https://example.org/');
+  await expect(answer.getByRole('link')).toHaveAttribute('rel','noopener noreferrer');
+  const headings = await new AxeBuilder({page}).withRules(['heading-order']).analyze();
+  expect(headings.violations).toEqual([]);
 });
