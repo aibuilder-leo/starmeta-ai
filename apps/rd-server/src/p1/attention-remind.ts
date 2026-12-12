@@ -1,3 +1,4 @@
+import { issueApprovalCard } from './wps-cards';
 import { randomUUID } from 'node:crypto';
 import type { CallerContext } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
@@ -48,11 +49,12 @@ export class P1AttentionRemind {
       try { member = this.port.readBinding(this.db, { kind: 'wps_member', projectId: task.project_id, userId: handler.userId }); } catch { continue; }
       if (member?.view.state !== 'verified' || !('wpsUserId' in member.view) || member.view.tenantId !== tenantId
         || member.wpsBindingVersion !== wps?.version) continue;
+      const approval = issueApprovalCard(this.db, task.id, handling.kind, handler.userId, wps!.version, now.getTime());
       // 卡片只含平台生成的一句话与链接，不带用户输入原文。
       this.db.run(`INSERT OR IGNORE INTO outbox(id,channel,session_id,kind,target_json,payload_json,dedupe_key,state,attempts,next_attempt_at,created_at,updated_at)
         VALUES(?,'im_wps',?,'attention.remind',?,?,?,'pending',0,?,?,?)`, 'out_' + randomUUID(), task.id,
       JSON.stringify({ tenantId, wpsUserId: member.view.wpsUserId }),
-      JSON.stringify({ kind: 'attention.remind', summary: `${number} ${kindText[handling.kind]}，请到星伴处理`, path: `/#/v3/w/${encodeURIComponent(number)}` }),
+      JSON.stringify({ ...(approval ? { approval } : {}), kind: 'attention.remind', summary: `${number} ${kindText[handling.kind]}，请到星伴处理`, path: `/#/v3/w/${encodeURIComponent(number)}` }),
       `remind:${task.id}:${handling.since}:${handler.userId}:${at}`, at, at, at);
       recipients += 1;
     }
