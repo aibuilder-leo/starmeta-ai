@@ -77,7 +77,7 @@ export function GroupDialog({ projects, employees, projectId, group, close, save
             {[e.templateName ?? e.positionName, e.responsibility].filter(Boolean).join(' · ')}</span></span>
             <input type="checkbox" aria-label={e.name} checked={members.includes(e.id)} onChange={() => setMembers(flip(members, e.id))} /></label>)}
         {!research && ([['首席科学家','实时信息收集'],['顾问','行业与产品顾问']] as const).map(([role, purpose]) =>
-          <label key={role} className="pick" aria-disabled="true"><Av name={role} color={meColor} /><span className="grow">{role + ' '}<span style={{color:'var(--fg-3)',fontSize:12}}>{purpose}</span></span><span className="pill">二期</span></label>)}
+          <label key={role} className="pick" aria-disabled="true"><Av name={role} color={meColor} /><span className="grow">{role + ' '}<span style={{color:'var(--fg-3)',fontSize:12}}>{purpose}</span></span><span className="pill">未启用检索</span></label>)}
       </div>
       {roster.length > 0 && <><div className="grp-t">项目成员</div>{roster.map(u =>
         <label className="pick" key={u.userId}><span className="grow">{u.displayName}</span><input type="checkbox" checked={users.includes(u.userId)}
