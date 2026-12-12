@@ -1,0 +1,220 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+const createdAt = '2026-12-12T07:00:00.000Z';
+const chat = { id:'22345678-1234-4234-9234-123456789abc', title:'渠道对账', projectId:'p1', createdAt, updatedAt:createdAt };
+const turnId = '32345678-1234-4234-9234-123456789abc';
+const answer = [
+  '## 结算明细', '',
+  '| 渠道 | 收款 | 退款 | 净额 |', '|---|---:|---:|---:|',
+  '| 直营 | 4,780 | 610 | **4,170** |',
+  '| 未归属（渠道为空） | 350 | 0 | **350** |',
+  '| **合计** | **5,130** | **610** | **4,520** |', '',
+  '> 先查 **空渠道**，再查 *退款*。', '',
+  '- [x] 只读复核', '  - ~~废弃~~ `旧口径`', '- [ ] 人工确认', '',
+  '[说明][ref]', '', '[ref]: https://example.org/guide', '',
+  '![远端图像](https://example.org/track.png)', '',
+  '[禁用](javascript:alert(1)) [内部](file:///etc) [凭证](https://user@example.org/)', '',
+  '<b>原文保留</b>', '',
+  '~~~ts', 'const value = 123;', '~~~',
+].join('\n');
+
+async function conversation(page: Page, initial: 'completed' | 'running' = 'completed') {
+  const writes: {path:string; body:unknown}[] = [];
+  let state: string = initial;
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.slice('/rd-api/api/'.length);
+    const json = (value: unknown) => route.fulfill({json:value});
+    if(request.method() !== 'GET') writes.push({ path, body:request.postDataJSON() });
+    if(path === 'overview') return json({projects:[{id:'p1', name:'订单服务'}],employees:[],employeesFailed:false,inbox:[],active:[],recent:[]});
+    if(path === 'chats') return json({ chats: [chat] });
+    if(path === 'collaboration') return json({});
+    if(path === 'chats/' + chat.id + '/cancel') {
+      state = 'cancelled';
+      return route.fulfill({status:204});
+    }
+    if(path === 'chats/' + chat.id + '/stream') {
+      const turn = {id:turnId, text:'**核对**\n金额', reply:initial === 'running' ? '已检查第一笔' : answer, state, createdAt};
+      return route.fulfill({contentType:'text/event-stream', body:'event: snapshot\ndata: '+JSON.stringify({chat, turns:[turn]})+'\n\n'});
+    }
+    return route.fulfill({status:404, json:{error:{code:'not_found',message:'任务卡不存在'}}});
+  });
+  await page.goto('/#/v3/chat/'+chat.id+'?shell=3');
+  await expect(page.locator('.shell-answer').first()).toBeVisible();
+  return writes;
+}
+
+test('多渠道表格、嵌套列表、引用和围栏可读，用户输入与外部 HTML 保持原文', async ({page}) => {
+  const external:string[] = [];
+  await page.route('https://example.org/**', route => { external.push(route.request().url());return route.abort(); });
+  const writes = await conversation(page);
+  const body = page.locator('.thread .shell-answer');
+  await expect(page.locator('.bubble')).toHaveText('**核对**\n金额');
+  await expect(body.getByRole('row')).toHaveCount(4);
+  await expect(body.getByRole('columnheader')).toHaveCount(4);
+  await expect(body.getByRole('cell', {name:'4,520'})).toHaveCSS('text-align','right');
+  await expect(body.locator('tbody tr').last().locator('strong')).toHaveCount(4);
+  await expect(body.locator('blockquote em')).toHaveText('退款');
+  await expect(body.locator('li li del')).toHaveText('废弃');
+  await expect(body.getByRole('checkbox',{name:'已完成'})).toBeChecked();
+  await expect(body.getByRole('checkbox',{name:'未完成'})).toBeDisabled();
+  await expect(body.getByRole('link')).toHaveCount(1);
+  await expect(body.getByRole('link')).toHaveAttribute('href','https://example.org/guide');
+  await expect(body.locator('img,script,iframe,b')).toHaveCount(0);
+  await expect(body).toContainText('<b>原文保留</b>');
+  await expect(body.locator('pre')).toHaveText('const value = 123;');
+  await expect(body.locator('pre .v3-code-token').first()).toBeVisible({timeout:10000});
+  await expect(body.locator('pre')).toHaveText('const value = 123;');
+  await expect(body.getByRole('button',{name:'复制代码'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'复制回复'})).toBeVisible();
+  await page.setViewportSize({width:360,height:780});
+  const viewport = page.getByRole('group',{name:'表格，可横向滚动'});
+  await expect(viewport).toBeVisible();
+  await expect(viewport).toHaveAttribute('tabindex','0');
+  const left = page.getByRole('button',{name:'向左滚动表格'});
+  const right = page.getByRole('button',{name:'向右滚动表格'});
+  await expect(left).toBeDisabled();
+  await right.click();
+  await expect(left).toBeEnabled();
+  await expect.poll(()=>viewport.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
+  await left.click();
+  await expect(left).toBeDisabled();
+  const gap = await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
+  expect(gap).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({page}).include('.shell-answer').analyze();
+  expect(axe.violations.map(i=>i.id)).toEqual([]);
+  expect(external).toEqual([]);
+  expect(writes).toEqual([]);
+});
+
+test('引用、代码块、Markdown 预览、展开和指令选择均保留为草稿', async ({page}) => {
+  const writes=await conversation(page);
+  const input = page.getByLabel('输入消息');
+  const button = (name:string) => page.getByRole('button',{name,exact:true});
+  await button('编辑原问题').click();
+  await expect(input).toHaveValue('**核对**\n金额');
+  await button('引用').click();
+  await expect(input).toHaveValue(/^\*\*核对\*\*\n金额\n\n> ## 结算明细/);
+  await input.fill('const amount = 1199;');
+  await input.selectText();
+  await button('插入代码块').click();
+  await expect(input).toHaveValue('```\nconst amount = 1199;\n```\n');
+  await button('预览 Markdown').click();
+  await expect(page.getByRole('region',{name:'发送前预览'}).locator('pre')).toHaveText('const amount = 1199;');
+  await button('返回编辑').click();
+  await expect(input).toHaveValue(/const amount/);
+  await button('展开输入框').click();
+  await expect(button('收起输入框')).toHaveAttribute('aria-expanded','true');
+  await button('收起输入框').click();
+  await input.fill('/');
+  await input.press('ArrowDown');
+  await input.press('Enter');
+  await expect(input).toHaveValue('/review ');
+  await input.fill('检查退款');
+  await input.press('Shift+Enter');
+  await expect(input).toHaveValue('检查退款\n');
+  await input.dispatchEvent('keydown',{key:'Enter', isComposing:true});
+  await input.fill('分'.repeat(8001));
+  await expect(button('发送（Enter）')).toBeDisabled();
+  await expect(page.getByRole('alert')).toContainText('超出 1 字');
+  await input.fill('/do ' + '分'.repeat(4001));
+  await expect(button('发送（Enter）')).toBeDisabled();
+  await input.fill('本会话未发送');
+  await page.getByRole('button',{name:'＋ 新对话'}).click();
+  await expect(input).toHaveValue('');
+  await page.getByRole('button',{name:/渠道对账/}).click();
+  await expect(input).toHaveValue('本会话未发送');
+  expect(writes).toEqual([]);
+});
+
+test('停止生成只取消当前回合，流更新后保留现有回答和下一条草稿', async ({page}) => {
+  const writes=await conversation(page,'running');
+  const input=page.getByLabel('输入消息');
+  await input.fill('补充说明');
+  await input.press('Enter');
+  await page.getByRole('button',{name:'停止生成'}).click();
+  await expect(page.getByText('已停止生成')).toBeVisible();
+  await expect(page.locator('.shell-answer')).toHaveText('已检查第一笔');
+  await expect(input).toHaveValue('补充说明');
+  await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
+  expect(writes).toEqual([{path:'chats/'+chat.id+'/cancel',body:{turnId}}]);
+});
+
+test('项目加载完成再开放输入，同一权限刷新保留草稿，撤权后清空', async ({page}) => {
+  await page.clock.install();
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  let name = '订单服务';
+  let allowed = true;
+  const writes:string[] = [];
+  await page.route('**/rd-api/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.slice('/rd-api/api/'.length);
+    if (request.method() !== 'GET') writes.push(path);
+    if (path === 'overview') {
+      await ready;
+      return route.fulfill({json:{projects:allowed?[{id:'p1',name}]:[], employees:[], inbox:[], active:[], recent:[]}});
+    }
+    return route.fulfill({json:path==='chats'?{chats:[]}:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await expect(page.getByRole('button',{name:'＋ 新对话'})).toBeVisible();
+  const input = page.getByLabel('输入消息');
+  await expect(page.getByText('正在读取工作台…')).toBeVisible();
+  await expect(input).toHaveCount(0);
+  release();
+  const binding = page.locator('.composer .bind');
+  await expect(binding).toContainText('订单服务');
+  await input.fill('/do 增加筛选');
+  await expect(input).toHaveValue('/do 增加筛选');
+  await expect(page.getByText(/直接整理成任务/)).toBeVisible();
+  name = '订单服务二期';
+  await page.clock.fastForward(12_100);
+  await expect(binding).toContainText(name);
+  await expect(input).toHaveValue('/do 增加筛选');
+  allowed = false;
+  await page.clock.fastForward(12_100);
+  await expect(binding).toContainText('未绑定项目');
+  await expect(input).toHaveValue('');
+  expect(writes).toEqual([]);
+});
+
+test('引用后立即选择文本，下一帧仍保留用户选择', async ({page}) => {
+  const writes=await conversation(page);
+  const input = page.getByLabel('输入消息');
+  // Select as soon as the quote appears, before the first frame after the click.
+  const selected = await page.getByRole('button',{name:'引用',exact:true}).evaluate(async button => {
+    const field = document.querySelector<HTMLTextAreaElement>('.chat-composer textarea')!;
+    if (!(button instanceof HTMLButtonElement)) throw Error('未找到引用按钮');
+    button.click();
+    await Promise.resolve();
+    field.focus();
+    field.select();
+    await new Promise(requestAnimationFrame);
+    return { from:field.selectionStart, to:field.selectionEnd, length:field.value.length };
+  });
+  expect(selected.length).toBeGreaterThan(10);
+  expect(selected.from).toBe(0);
+  expect(selected.to).toBe(selected.length);
+  await page.keyboard.insertText('const amount = 1199;');
+  await expect(input).toHaveValue('const amount = 1199;');
+  expect(writes).toEqual([]);
+});
+
+test('同一页面的答复和预览都能用键盘阅读表格，不会重复声明地标',async({page})=>{
+  const writes=await conversation(page);
+  await page.setViewportSize({width:390,height:844});
+  await page.getByLabel('输入消息').fill(answer);
+  await page.getByRole('button',{name:'预览 Markdown'}).click();
+  const preview=page.getByRole('region',{name:'发送前预览'});
+  await expect(preview.getByRole('table')).toHaveCount(1);
+  await expect(page.getByRole('table')).toHaveCount(2);
+  const table=preview.getByRole('group',{name:'表格，可横向滚动'});
+  await table.focus();
+  await table.press('ArrowRight');
+  await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
+  const axe=await new AxeBuilder({page}).analyze();
+  expect(axe.violations.map(v=>v.id)).toEqual([]);
+  expect(writes).toEqual([]);
+});

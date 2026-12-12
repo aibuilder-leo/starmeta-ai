@@ -256,6 +256,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       // Opt in explicitly before the real runtime is allowed to process a shared conversation.
       if (runtime.id === 'fake' || process.env.STARMATE_COLLABORATION === '1')
         discussion = new ReadOnlyRounds(store, chatRuntime, chatRuntime instanceof FakeChatRuntime, persona);
+      if (runtime.id === 'dsh' && discussion) cp.enableTeamReview(discussion);
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
       cards.recover();
       scheduler.registerRecovery('taskCards', () => cards!.recover());

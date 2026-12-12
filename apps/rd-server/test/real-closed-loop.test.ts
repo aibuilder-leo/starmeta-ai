@@ -28,7 +28,7 @@ it('passes only when every check passes with read-only requests', async () => {
     return json([]);
   }) as never;
   const env = { STARMATE_DATA_DIR: mkdtempSync(join(tmpdir(), 'rd-loop-empty-')), STARMATE_REAL_LOOP_AUTHORIZED: '1', STARMATE_RUNTIME: 'dsh', STARMATE_MODEL_BASE_URL: 'https://model.example.test/v1', STARMATE_MODEL_NAME: 'm',
-    STARMATE_PUBLISHER: 'github', GITHUB_REPO: 'acme/svc', GITHUB_TOKEN: 't'.repeat(20), GITHUB_HTTP_REMOTE: 'https://github.com/acme/svc.git',
+    STARMATE_PUBLISHER: 'github', STARMATE_COLLABORATION: '1', GITHUB_REPO: 'acme/svc', GITHUB_TOKEN: 't'.repeat(20), GITHUB_HTTP_REMOTE: 'https://github.com/acme/svc.git',
     STARMATE_K8S_API_URL: 'https://k8s.example.test', STARMATE_K8S_SANDBOX_NAMESPACE: 'ns', STARMATE_K8S_SANDBOX_IMAGE: 'img@sha256:' + 'b'.repeat(64),
     STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT: 'sa', STARMATE_K8S_TOKEN: 'k', STARMATE_K8S_SANDBOX_REQUIRED: '1', STARMATE_K8S_SANDBOX_NODE_SELECTOR: 'pool=sandbox',
     STARMATE_PROJECT_BASE_BRANCH: 'release', GITHUB_BASE_URL: 'https://ghe.example.test/api/v3',
@@ -39,9 +39,9 @@ it('passes only when every check passes with read-only requests', async () => {
   expect(result.code).toBe(0);
   expect(requests.every((request) => request.startsWith('GET '))).toBe(true);
   expect(requests.some((request) => request.includes('ghe.example.test/api/v3/repos/acme/svc/branches/release'))).toBe(true);
-  const invalid = await realLoopPreflight({ ...env, STARMATE_P1_CSRF_KEY: 'short', STARMATE_K8S_SANDBOX_NODE_SELECTOR: '' }, fetchImpl);
+  const invalid = await realLoopPreflight({ ...env, STARMATE_COLLABORATION: '0', STARMATE_P1_CSRF_KEY: 'short', STARMATE_K8S_SANDBOX_NODE_SELECTOR: '' }, fetchImpl);
   expect(invalid.code).toBe(2);
-  expect(invalid.checks.filter((check) => !check.passed).map((check) => check.id).sort()).toEqual(['enterprise_login_valid', 'pod_sandbox_node_selector']);
+  expect(invalid.checks.filter((check) => !check.passed).map((check) => check.id).sort()).toEqual(['enterprise_login_valid', 'pod_sandbox_node_selector', 'read_only_team_review']);
 });
 
 it('summarizes a run and counts token leaks without printing them', () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CreateEmployeeV2Body, CreateEmployeeV3Body, type AgentCapability } from '@starmeta-ai/contracts/rd';
+import { GithubPublisher } from '../src/publisher';
 import { loadEmployeeConfiguration } from '../src/agent-config';
 import type { FakeWorkstationProvider } from '../src/providers/workstation';
 import type { FakeRuntime } from '../src/runtime';
@@ -278,4 +279,20 @@ describe('V3 员工接口（HTTP）', () => {
       removeTestDir(opened.dir);
     }
   });
+});
+
+it('reports GitHub project readiness without claiming a GitLab connection or granting publish rights to a reviewer', async () => {
+  const opened=tempServer({view:{github:{baseUrl:'https://api.github.com',repo:'acme/fixture',tokenPresent:true,httpRemoteConfigured:true}},
+    publisher:new GithubPublisher({repo:'acme/fixture',httpRemote:'https://github.com/acme/fixture.git',token:'local-only'})});
+  try {
+    const employee=await createV3(opened);
+    expect(employee.caps.deliverMr).toBe('missing');
+    const project=opened.cp.store.mustProject('prj_demo');
+    await opened.cp.updateProject(project.id,{expectedVersion:project.version,codeHostKind:'github',remoteProjectRef:'acme/fixture'},'register-fixture');
+    const current=await opened.cp.getEmployee(employee.id);
+    expect(current.employee.caps.deliverMr).toBe('ready');
+    expect(current.employee.readiness.find(r=>r.code==='publisher')?.message).toContain('GitHub');
+    const reviewer=await createV3(opened,{name:'评审员',requestId:'reviewer-only',skills:['review']});
+    expect(reviewer.caps.deliverMr).toBe('missing');
+  } finally { await opened.release(); removeTestDir(opened.dir); }
 });

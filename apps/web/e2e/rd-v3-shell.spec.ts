@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
-import { testSummary, proofOf } from '../src/v3/shell/evidence';
+import { testSummary, proofOf, reviewOf, replayTitle, currentRequest } from '../src/v3/shell/evidence';
 
 test('工作回放仅使用当前交付版本的验证，未知结果不算通过', () => {
   const prior = { passed: true, deliveryVersion: 2, checks: [] };
@@ -13,6 +13,31 @@ test('工作回放仅使用当前交付版本的验证，未知结果不算通�
   expect(testSummary([{...command,unknown:1}]).ok).toBe(false);
   expect(testSummary([{...command,status:'unknown'}]).ok).toBe(false);
   expect(testSummary([command]).text).toBe('3 项测试通过');
+});
+
+test('回放恢复真实需求首句，旧 PR 不能作为本次验证的结果', () => {
+  const task = { title: '【按方案开发】订单…', goal: '【按方案开发】订单汇总与对账\n验收要求' };
+  expect(replayTitle(task, 'build')).toBe('订单汇总与对账');
+  expect(replayTitle(task)).toBe('【按方案开发】订单汇总与对账');
+  expect(replayTitle({ title:'长需求…', goal:'按渠道筛选订单。'+'细节'.repeat(50) })).toBe('按渠道筛选订单');
+  const mr = { iid:1, simulated:false, url:null, sha:'0'.repeat(40) };
+  const proof = { commitSha:mr.sha, passed:true, checks:[] };
+  expect(currentRequest(mr, proof)).toEqual(mr);
+  expect(currentRequest(mr, { ...proof, passed:false })).toBeNull();
+  expect(currentRequest(mr, { ...proof, commitSha:'1'.repeat(40) })).toBeNull();
+  expect(currentRequest(mr, undefined)).toBeNull();
+});
+
+test('交叉检查仅随同一版通过验证的原始证据展示', () => {
+  const proof = { id:'proof', passed:true, checks:[], deliveryVersion:2, commitSha:'a'.repeat(40) };
+  const check = { reviewerId:'reviewer', reviewerName:'评审员', revisionId:'r1', teamTaskId:'tt1', deliveryVersion:2,
+    commitSha:proof.commitSha, evidenceId:proof.id, needsAttention:true, summary:'请核对', observations:[{path:'a.js',line:1,note:'核对空数组'}] };
+  const delivery = { version:2, evidence:proof, candidateReview:check };
+  expect(reviewOf(delivery)).toEqual(check);
+  expect(reviewOf({...delivery,version:1})).toBeUndefined();
+  for (const changed of [{id:'old'}, {passed:false}, {commitSha:'b'.repeat(40)}, {deliveryVersion:1}]) {
+    expect(reviewOf({...delivery,evidence:{...proof,...changed}})).toBeUndefined();
+  }
 });
 
 const now = '2026-12-10T08:00:00.000Z';
@@ -104,6 +129,61 @@ test('任务群在主区展示群时间线并能批准闸门，员工档案展�
   await expect(page.locator('.fail-r')).toContainText('退回返工');
 });
 
+test('员工记录复用档案数据，区分工作完成和实际合并，切换员工清除旧资料', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell','3'));
+  const ids: string[] = [];
+  const posts: string[] = [];
+  await page.route('**/rd-api/api/**', route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace('/rd-api','');
+    if (req.method() === 'POST') posts.push(path);
+    if (path === '/api/overview') return route.fulfill({json:{projects:[{id:'p1',name:'订单服务'}],employees:['e1','e2'].map((id,i)=>({
+      id,name:i?'小睿':'阿程',state:'ready',skills:['code'],projectIds:['p1'],skillLabel:'开发',color:'#0071E3',
+    })),inbox:[],active:[],recent:[],sessions:{inbox:[],active:[],recent:[]},errors:[]}});
+    if (path === '/api/chats') return route.fulfill({json:{chats:[]}});
+    if (path === '/api/metrics') return route.fulfill({json:{windowDays:7,sampleSize:{reviewed:3,accepted:3},firstPassRate:null,averageReworkRounds:0,noInterventionRate:null,weeklyWallMs:840_000,weeklyWallLimitMs:216_000_000,modelCostMilli:null}});
+    if (path.endsWith('/stats')) {
+      ids.push(path);
+      if(path.includes('e2')) return route.fulfill({status:403,json:{}});
+      return route.fulfill({json:{windowDays:30,total:3,completed:3,completionRate:1,leadTimeMedianMs:120_000,failureReasons:[],
+        recent:[{taskId:'tsk_ok',publicNumber:'T-102',title:'兼容历史订单',outcome:'accepted',at:'2026-12-09T08:00:00.000Z'}],
+        evaluations:{average:.75,items:[{id:'e',source:'订单复测',taskId:'tsk_ok',score:.75,note:'退款未覆盖',dimensions:{testing:.75},at:'2026-12-09T08:00:00.000Z'}]}}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/dm/e1');
+  await expect(page.getByRole('region',{name:'私聊记录'})).toHaveAttribute('tabindex','0');
+  const record = page.getByRole('region',{name:'员工工作记录'});
+  await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
+  await expect(record.getByRole('link',{name:/兼容历史订单/})).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await expect(record).toContainText('已完成');
+  await expect(record).toContainText('75%');
+  await record.getByText('订单复测').click();
+  await expect(record.getByText('退款未覆盖')).toBeVisible();
+  await expect(page.locator('.kpi').nth(3)).toContainText('首次验证通过');
+  await expect(page.locator('.kpi').nth(1)).toContainText('3/5');
+  await expect(page.getByText(/14 分钟.*60 小时/)).toBeVisible();
+  await page.locator('.seg2 button', {hasText:'工作'}).click();
+  await expect(page.locator('.task-i')).toContainText('已完成');
+  await expect(page.locator('.task-i')).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await expect(page.locator('.sm-shell')).not.toContainText('已合并');
+  await page.setViewportSize({width:1024,height:768});
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+  const report = await new AxeBuilder({page}).analyze();
+  expect(report.violations.filter(v => v.impact === 'serious' || v.impact === 'critical').map(v => [v.id,v.nodes.map(n=>n.target)])).toEqual([]);
+  await page.locator('.seg2 button', {hasText:'成长'}).click();
+  await expect(page.locator('.fi', {hasText:'退款未覆盖'}).getByRole('link')).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await page.getByLabel('私聊输入').fill('仅给阿程的草稿');
+  expect(ids).toEqual(['/api/employees/e1/stats']);
+  await page.goto('/#/v3/dm/e2');
+  await expect(page.getByText('工作记录暂时无法读取。')).toBeVisible();
+  await expect(page.locator('.sm-shell')).not.toContainText('兼容历史订单');
+  await expect(page.locator('.sm-shell')).not.toContainText('退款未覆盖');
+  await expect(page.getByLabel('私聊输入')).toHaveValue('');
+  expect(posts).toEqual([]);
+});
+
 test('旧地址转发到三栏管理页，新对话带上绑定的项目', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
   const created: unknown[] = [];
@@ -119,7 +199,7 @@ test('旧地址转发到三栏管理页，新对话带上绑定的项目', async
   });
   await page.goto('/#/v3/e/e1');
   await expect(page.locator('.main-head b')).toHaveText('阿程');
-  await expect(page.locator('.ph h3')).toHaveText('员工档案');
+  await expect(page.getByRole('heading',{name:'员工档案',level:2})).toBeVisible();
 
   await page.goto('/#/v3/settings');
   await expect(page).toHaveURL(/#\/v3\/admin\/settings\/account/);
@@ -204,25 +284,29 @@ test('新建员工向导：选岗位、改信息、开启试用后创建员工�
     const path = new URL(request.url()).pathname.replace('/rd-api', '');
     if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }, { id: 'p2', name: 'order-web' }], employees: [], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
     if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/employee-templates') return route.fulfill({ json: { templates: [
+      {id:'fullstack-engineer',name:'全栈研发',revision:'2.1.0',skills:['code','observe']},
+      {id:'review-engineer',name:'评审员',revision:'1.1.0',skills:['review']},
+    ] } });
     if (path === '/api/templates') return route.fulfill({ json: { templates: ['architect', 'fullstack-engineer', 'backend-engineer', 'review-engineer'].map((id) => ({ id, name: id, version: '1', selectable: true })) } });
     if (path === '/api/employees' && request.method() === 'POST') { created.push(request.postDataJSON()); return route.fulfill({ status: 201, json: { employee: { id: 'e9', name: '小审', state: 'ready', projectIds: ['p1'] } } }); }
-    if (path === '/api/sessions' && request.method() === 'POST') { sessions.push(request.postDataJSON()); return route.fulfill({ status: 201, json: { task: { id: 't9' } } }); }
+    if (path === '/api/employees/e9/onboarding' && request.method() === 'POST') { sessions.push(request.postDataJSON()); return route.fulfill({ status: 201, json: { task: { id: 't9' } } }); }
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto('/#/v3');
   await page.getByTitle('新建员工').click();
+  await expect(page.locator('.tpl', { hasText: '后端研发' })).toBeDisabled();
   await expect(page.locator('.tpl', { hasText: '测试工程师' })).toBeDisabled();
-  await expect(page.locator('.tpl', { hasText: '测试工程师' })).toContainText('即将上线');
+  await expect(page.locator('.tpl', { hasText: '测试工程师' })).toContainText('当前不可用');
   await page.locator('.tpl', { hasText: '评审员' }).click();
   await page.locator('.modal .btn.ink').click();
   await expect(page.locator('.fl input').first()).toHaveValue('小审');
   await page.locator('.modal .btn.ink').click();
   await page.locator('.modal .btn.ink').click();
   await expect.poll(() => created).toHaveLength(1);
-  expect(created[0]).toMatchObject({ name: '小审', templateId: 'review-engineer', skills: ['review'], projectIds: ['p1'] });
+  expect(created[0]).toMatchObject({ name: '小审', templateId: 'review-engineer', templateVersion:'1.1.0', skills: ['review'], projectIds: ['p1'] });
   await expect.poll(() => sessions).toHaveLength(1);
-  expect(sessions[0]).toMatchObject({ projectId: 'p1', employeeId: 'e9', workKind: 'analysis' });
-  expect((sessions[0] as { goal: string }).goal).toContain('不修改任何文件');
+  expect(sessions[0]).toEqual({projectId:'p1',requestId:expect.any(String)});
   await expect(page).toHaveURL(/#\/v3\/dm\/e9/);
 });
 
@@ -242,8 +326,13 @@ test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修�
   await page.getByRole('button',{name:'下一步'}).click();
   await expect(page.getByRole('button',{name:'写测试',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(page.getByRole('button',{name:'写代码并提 PR',exact:true})).toBeDisabled();
+  await checkWorkspaceAccess(page, '填写员工职责');
   await page.getByRole('button',{name:'下一步'}).click();
-  await page.getByRole('button',{name:'上岗前先试用'}).click();
+  await expect(page.getByRole('button',{name:'上岗前先试用'})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'只读',exact:true})).toBeDisabled();
+  await expect(page.getByRole('dialog')).toContainText('60 小时');
+  await expect(page.getByRole('dialog')).not.toContainText('跑通测试');
+  await checkWorkspaceAccess(page, '核对岗位能力和预算');
   await page.getByRole('button',{name:'创建并上岗'}).click();
   await expect.poll(() => payload).toMatchObject({templateId:'test-engineer',templateVersion:'1.0.0',skills:['code'],projectIds:['p1']});
 });
@@ -342,7 +431,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 
     await expect(menu).toBeFocused();
     await expect(page.locator('aside .brand')).toBeHidden();
     await page.getByRole('button', { name: '打开详情' }).click();
-    await expect(page.locator('.ph h3').last()).toBeVisible();
+    await expect(page.getByRole('heading', { name: '工作动态', level: 2 })).toBeVisible();
     await page.locator('.mobile-overlay').click({ position: { x: 10, y: 10 } });
     await expect(page.locator('.mobile-overlay')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -393,29 +482,62 @@ test('旧版发布链接显示项目记录、流水线下钻和任务链接', as
   await expect(page.getByText('ci-22')).toHaveCount(0);
 });
 
+async function checkWorkspaceAccess(page: Page, scope: string) {
+  await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
+    .map(animation => animation.finished.catch(() => undefined))));
+  const result = await new AxeBuilder({page}).analyze();
+  const issues = result.violations.map(({id,nodes}) => ({
+    id, violations: nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)]),
+  }));
+  expect.soft(issues,scope).toEqual([]);
+}
+
+test('项目概览能在较窄的三栏工作台阅读完整仓库地址和就绪状态', async ({page}) => {
+  await mock(page);
+  const displayHttpUrl = 'https://example.org/team/' + 'x'.repeat(90);
+  const project = {id:'p1',name:'订单服务',baseBranch:'main',displayHttpUrl};
+  const projects = [project, {id:'p2',name:'财务对账'}, {id:'p3',name:'long-project-'+'a'.repeat(60)}];
+  const employees = Array.from({length:12},(_,i) => ({
+    id:'e'+i,name:'开发'+i,projectIds:['p1'],state:'ready',color:'#0071e3',
+  }));
+  await page.route('**/rd-api/api/overview', route => route.fulfill({json:{projects,employees}}));
+  await page.setViewportSize({width:1024,height:768});
+  await page.goto('/#/v3/admin/project/p1/overview?shell=3');
+  await expect(page.getByRole('main').getByRole('heading',{name:'订单服务',level:1})).toBeVisible();
+  await expect(page.getByText('已登记',{exact:true})).toBeVisible();
+  const address = page.getByText(displayHttpUrl,{exact:true});
+  await expect(address).toBeVisible();
+  await expect.poll(() => address.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0);
+  await checkWorkspaceAccess(page,'项目概览');
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.reload();
+  await expect(address).toBeVisible();
+  await checkWorkspaceAccess(page,'深色项目概览');
+  await page.setViewportSize({width:320,height:650});
+  await expect(page.getByRole('main').getByRole('img',{name:'开发11'})).toBeVisible();
+  const overflow = () => page.locator('.mainpane .thread').evaluate(node => node.scrollWidth - node.clientWidth);
+  await expect.poll(overflow).toBe(0);
+  await page.goto('/#/v3/admin/settings/account?shell=3');
+  await expect(page.getByText(projects[2]!.name, {exact:true})).toBeVisible();
+  await expect.poll(overflow).toBe(0);
+  await checkWorkspaceAccess(page,'窄屏多项目账号');
+});
+
 test('独立键盘访问与 axe 检查覆盖首页、员工向导和移动导航', async ({page}) => {
   await mock(page);
   await page.goto('/#/v3?shell=3');
-  const scan = async (scope: string) => {
-    await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
-      .map(animation => animation.finished.catch(() => undefined))));
-    const result = await new AxeBuilder({page}).analyze();
-    const serious = result.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')
-      .map(({id,nodes}) => ({id,violations:nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)])}));
-    expect.soft(serious,scope).toEqual([]);
-  };
   await expect(page.getByText('今天要做什么？')).toBeVisible();
-  await scan('首页');
+  await checkWorkspaceAccess(page,'首页');
   const hire = page.getByTitle('新建员工');
   await hire.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toBeVisible();
-  await scan('员工向导');
+  await checkWorkspaceAccess(page,'员工向导');
   await page.keyboard.press('Escape');
   await expect(hire).toBeFocused();
   await page.setViewportSize({width:390,height:844});
   await page.locator('.mobile-head button').first().click();
-  await scan('移动导航');
+  await checkWorkspaceAccess(page,'移动导航');
 });
 
 const groupData = {
@@ -439,7 +561,7 @@ for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
       if(path.endsWith(chatId+'/stream'))return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat:normal,turns:[]})+'\n\n'});
       if(path.endsWith('/task-card')){
         if(req.method()==='POST'){expect(req.postDataJSON().text).toBe('增加筛选');attempts++;}
-        return json({...card,state:attempts===1?'paused':'proposed'});
+        return json({...card,state:attempts===1?'paused':'proposed',paused:attempts===1?{reason:viewport.width===390?'invalid_output':'runtime_timeout'}:null});
       }
       if(path.endsWith('/start'))return json({taskId:'job',card:{...card,state:'started',startedTaskId:'job'}});
       if(path.endsWith('/job'))return json(decisions.length?groupData:{...groupData,task:{...groupData.task,state:'waiting',version:7,deliveryVersion:0,waitReason:'gate'},session:{...groupData.session,gates:[gate]},deliveries:[]});
@@ -450,7 +572,11 @@ for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
     await page.goto('/#/v3?shell=3');
     await page.getByLabel('输入消息').fill('/do 增加筛选');
     await page.getByLabel('输入消息').press('Enter');
+    await expect(page.locator('.thread')).toContainText(viewport.width===390?'任务卡格式有误':'整理任务超时');
+    await expect(page.locator('.thread').getByRole('button',{name:'开始任务'})).toHaveCount(0);
     await page.locator('.thread').getByRole('button',{name:'重新整理',exact:true}).click();
+    await expect(page.locator('.thread')).toContainText('未安排，可选');
+    await expect(page.locator('.thread')).not.toContainText('未找到合适的员工');
     await page.locator('.thread').getByText('开始任务').click();
     await page.locator('.thread').getByRole('button',{name:'批准'}).click();
     await page.locator('.thread').getByRole('button',{name:'通过',exact:true}).click();
@@ -530,6 +656,12 @@ test('两千条群时间线首屏限时 1.5 秒，分页读取没有重复',asyn
   expect(cursors).toEqual(['1500','1000','500']);
   await page.locator('.thread .bubble').last().scrollIntoViewIfNeeded();
   await expect(page.locator('.thread .bubble').last()).toBeInViewport();
+  const timeline = page.getByRole('region', { name:'任务时间线' });
+  await timeline.focus();
+  await expect(timeline).toBeFocused();
+  const end = await timeline.evaluate(node => node.scrollTop);
+  await page.keyboard.press('PageUp');
+  await expect.poll(() => timeline.evaluate(node => node.scrollTop)).toBeLessThan(end);
 });
 
 test('录音先进入草稿，取消授权或转写失败时保留已有内容', async ({page})=>{
@@ -626,8 +758,56 @@ test('手动群聊只显示成员，重试失败回复并保留服务端检索�
   await page.locator('.thread').getByRole('button',{name:'重试'}).click();
   await expect(page.locator('.thread')).toContainText('保留分页测试');
   await expect(page.locator('.thread .fi-s a')).toHaveAttribute('href','https://example.org/guide');
+  await expect(page.getByRole('region',{name:'群聊记录'})).toHaveAttribute('tabindex','0');
+  await checkWorkspaceAccess(page, '带来源的群聊回复');
   await expect(page.getByRole('button',{name:'整理成任务'})).toBeVisible();
   expect(retried).toBe(true);
+});
+
+test('群聊转项目纪要先核对可见范围，提交只发送确认过的内容并复查群权限', async({page})=>{
+  await mock(page);
+  const group={id:'g1',name:'支付小组',projectId:'p1',employeeIds:['e1'],userIds:['local'],canManage:true,version:1};
+  let manager=true;
+  const published:unknown[]=[];
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{groups:true,meetings:true}}));
+  await page.route('**/api/groups**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/groups'))return route.fulfill({json:{groups:[group]}});
+    if(path.endsWith('/g1'))return route.fulfill({json:{...group,canManage:manager}});
+    if(path.endsWith('/messages'))return route.fulfill({json:{messages:[
+      {id:'1',seq:1,authorKind:'user',authorId:'local',state:'posted',text:'核对渠道订单退款'},
+      {id:'2',seq:2,authorKind:'employee',authorId:'e1',state:'posted',text:'需要覆盖负数金额'},
+      {id:'3',seq:3,authorKind:'employee',authorId:'e1',state:'failed',text:'失败消息'},
+    ]}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.route('**/api/meetings**',route=>{
+    if(route.request().method()==='GET')return route.fulfill({json:{notes:[]}});
+    const data=route.request().postDataJSON();
+    published.push(data);
+    return route.fulfill({status:201,json:{...data,id:'note1',createdAt:now,summary:{discussion:[],decisions:[],todos:[],candidates:['增加退款测试']}}});
+  });
+  await page.goto('/#/v3/groups/g1?shell=3');
+  const prepare=page.getByRole('button',{name:'整理为纪要'});
+  await prepare.click();
+  const body=page.getByRole('textbox',{name:'会议原文'});
+  await expect(body).toHaveValue(/核对渠道订单退款[\s\S]*阿程[\s\S]*需要覆盖负数金额/);
+  await expect(body).not.toHaveValue(/失败消息/);
+  await expect(page.getByText(/项目的所有成员/)).toBeVisible();
+  expect(published).toEqual([]);
+  await page.getByRole('button',{name:'返回群聊'}).click();
+  await prepare.click();
+  manager=false;
+  const share=page.getByRole('button',{name:'确认并整理为项目纪要'});
+  await share.click();
+  await expect(page.getByRole('alert')).toContainText('群组权限已变更');
+  expect(published).toEqual([]);
+  manager=true;
+  await body.fill('仅共享订单退款讨论');
+  await share.click();
+  await expect(page.getByRole('button',{name:'生成技术方案草稿'})).toBeVisible();
+  expect(published).toHaveLength(1);
+  expect(published[0]).toMatchObject({title:group.name,projectId:'p1',text:'仅共享订单退款讨论'});
 });
 
 test('会议候选转方案先生成可重试草稿，不直接启动工作项', async({page})=>{
@@ -669,4 +849,66 @@ test('项目连接只为确有单仓令牌约束的 GitHub App 显示单仓范�
   source='github-app';
   await page.reload();
   await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveAttribute('title', /单仓令牌/);
+});
+
+test('员工私聊展示排版，用户文本、非标准围栏与 HTML 保持原文', async ({page}) => {
+  const chat = {id:chatId,title:'核对订单',employeeId:'e1',createdAt:now,updatedAt:now};
+  const reply = ['## 核对订单','1. **金额**用 `cents`','2. 检查退款','[说明](https://example.org/)','<b>原样显示</b>',
+    '```ts 含说明','# ','```js','const x = 1;','```','[禁止](javascript:void(0))'].join('\n');
+  const turns = [{id:'00000000-0000-4000-8000-000000000001',text:'**我的提问**',reply,state:'completed',createdAt:now}];
+  await mock(page);
+  await page.route('**/rd-api/api/chats', route => route.fulfill({json:{chats:[chat]}}));
+  await page.route('**/rd-api/api/chats/*/stream', route => route.fulfill({
+    contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat,turns})+'\n\n',
+  }));
+  await page.goto('/#/v3/dm/e1?shell=3');
+  const answer = page.locator('.shell-answer');
+  await expect(page.locator('.m.me .bubble')).toHaveText('**我的提问**');
+  await expect(answer.getByRole('heading',{name:'核对订单',level:2})).toBeVisible();
+  await expect(answer.getByRole('listitem')).toHaveCount(2);
+  await expect(answer.locator('strong')).toHaveText('金额');
+  await expect(answer.locator('li code')).toHaveText('cents');
+  await expect(answer.locator('pre')).toHaveText('const x = 1;');
+  await expect(answer).toContainText('```ts 含说明');
+  await expect(answer).toContainText('<b>原样显示</b>');
+  await expect(answer.getByRole('link')).toHaveCount(1);
+  await expect(answer.getByRole('link')).toHaveAttribute('href','https://example.org/');
+  await expect(answer.getByRole('link')).toHaveAttribute('rel','noopener noreferrer');
+  const headings = await new AxeBuilder({page}).withRules(['heading-order']).analyze();
+  expect(headings.violations).toEqual([]);
+});
+
+test('窄屏回放保留单一页头，键盘可独立滚动长日志和代码', async ({page}) => {
+  await mock(page);
+  const lines = Array.from({length:45},(_,i)=>'case '+i);
+  const patch = ['diff --git a/test.mjs b/test.mjs','--- a/test.mjs','+++ b/test.mjs',
+    '@@ -1 +1,46 @@',' keep',...lines.map(s=>'+'+s)].join('\n');
+  const evidence = {id:'ev-1',passed:true,deliveryVersion:1,checks:[],tests:[{commandId:'check',cmd:'node test.mjs',
+    status:'pass',exitCode:0,passed:45,failed:0,log:{status:'available',text:lines.join('\n')}}]};
+  const task = {id:'tsk_read',publicNumber:'T-1',projectId:'p1',title:'核对结算',employeeId:'e1',
+    workKind:'code',state:'done',deliveryVersion:1,createdAt:now};
+  await page.route('**/rd-api/api/sessions/tsk_read',route=>route.fulfill({json:{
+    task,evidence,timeline:[],session:{gates:[],sandboxes:[]},deliveries:[{version:1,status:'accepted',submittedAt:now,evidence,
+      codingArtifacts:{status:'available',files:[{path:'test.mjs'}],patch:{status:'available',text:patch}}}],
+  }}));
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/#/v3/brief/tsk_read?shell=3');
+  const nav = page.getByRole('navigation',{name:'工作阶段'});
+  await nav.getByRole('button',{name:'独立验证'}).click();
+  await expect(page.getByRole('banner')).toHaveCount(1);
+  for (const selector of ['.brief-log','.brief-diff']) {
+    if (selector==='.brief-diff') await nav.getByRole('button',{name:'交付成果'}).click();
+    const section = page.locator(selector);
+    await section.locator('summary').focus();
+    await page.keyboard.press('Tab');
+    const panel = section.getByRole('region');
+    await expect(panel).toBeFocused();
+    await page.keyboard.press('PageDown');
+    await expect.poll(()=>panel.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press('ArrowRight');
+    await expect(panel).toBeFocused();
+    const report = await new AxeBuilder({page}).withRules(['scrollable-region-focusable','landmark-unique','landmark-no-duplicate-banner','region']).analyze();
+    expect(report.violations).toEqual([]);
+  }
+  await expect(page.locator('.brief-diff code[data-line="1"]')).toHaveCSS('border-top-style','none');
 });

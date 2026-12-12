@@ -1,4 +1,4 @@
-import { projectRules } from '@starmeta-ai/contracts/rd';
+import { CandidateReview, projectRules } from '@starmeta-ai/contracts/rd';
 import { changeRequestStateOf } from '../change-request-store';
 import { readFileSync } from 'node:fs';
 import { readEmployeeTemplate, templateRoot, LEGACY_TEMPLATE_IDS } from '../agent-config';
@@ -20,6 +20,7 @@ import { persistedCodingArtifacts } from '../coding-artifacts';
 import { persistedTestEvidence } from '../evidence-text';
 import { gateRuleLabels } from '../gates';
 import * as shared from './shared';
+import { publisherForProject } from './authority';
 import type { ControlPlaneDeps } from './deps';
 
 export const shortShaOf = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : null);
@@ -393,6 +394,25 @@ export function publishReconcileView(deps: ControlPlaneDeps, task: TaskRow): { o
   return { operation: record.operation, ...record.reconcile };
 }
 
+// Report the selected project's configuration only. Dispatch and publishing still validate the remote and current grants.
+function projectPublisherStatus(deps:ControlPlaneDeps, project?:ProjectRow) {
+  const blocked = { configured:false, simulated:false, label:'当前项目尚无可用的交付连接' };
+  if (!project) return blocked;
+  try {
+    const publisher=publisherForProject(deps,project.id);
+    const settings=JSON.parse(project.settings_json) as {codeHostKind?:string;remoteProjectRef?:string};
+    if (publisher.mode==='fake') return settings.remoteProjectRef ? blocked : {configured:false,simulated:true,label:'当前使用模拟交付'};
+    const label=publisher.mode==='github'?'GitHub':'GitLab';
+    const connection = publisher===deps.publisher
+      ? publisher.mode==='github' ? deps.view.github?.repo : deps.view.gitlab.projectId
+      : project.gitlab_id;
+    if (settings.codeHostKind!==publisher.mode || !settings.remoteProjectRef || settings.remoteProjectRef!==connection ||
+      (deps.state.p1Active && project.gitlab_id!==connection))
+      return {...blocked,label:label+' 连接与当前项目尚未匹配'};
+    return {configured:true,simulated:false,label};
+  } catch { return blocked; }
+}
+
 export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allowedProjects?: readonly string[]) {
   const configuration = deps.configurations.get(employee.id);
   const projectIds = deps.store.employeeProjects(employee.id).filter((id) => allowedProjects === undefined || allowedProjects.includes(id));
@@ -404,16 +424,19 @@ export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allo
   const ready = employee.state === 'ready';
   const readReady = ready && environment.capabilities.includes('read_code');
   const testsReady = ready && environment.capabilities.includes('run_tests') && environment.dependencyPolicy === 'approved_commands' && commands.some((command) => command.kind === 'test' && command.required);
-  const publisherReady = ready && environment.capabilities.includes('create_mr') && deps.view.publisher === 'gitlab';
   const ceiling = configuration?.template.capabilityCeiling;
   const allows = (capability: string) => !ceiling || (ceiling as readonly string[]).includes(capability);
+  const publisher = projectPublisherStatus(deps,project);
+  const publisherReady = ready && skills.includes('code') && allows('create_mr') &&
+    environment.capabilities.includes('create_mr') && publisher.configured;
   const readiness: ReadinessCheck[] = [
     { code: 'configuration', status: configuration ? 'ready' : 'blocked', message: configuration ? '岗位与技能版本已校验' : '配置包尚不可用', retryable: true },
-    { code: 'repository', status: project ? 'ready' : 'blocked', message: project ? '已绑定本地仓库' : '未绑定仓库', retryable: true },
+    { code: 'repository', status: project ? 'ready' : 'blocked', message: project ? '已绑定项目仓库' : '未绑定仓库', retryable: true },
     { code: 'sandbox', status: deps.runtime.id === 'fake' ? 'unchecked' : sandboxAvailable() ? 'ready' : 'unsupported', message: deps.runtime.id === 'fake' ? '模拟执行环境' : sandboxPlatform() === 'linux-bwrap' ? 'Linux bubblewrap' : 'macOS Seatbelt', retryable: false },
     { code: 'model', status: shared.modelRouteConfigured(deps) ? 'ready' : 'unchecked', message: shared.modelRouteConfigured(deps) ? '模型路由已配置，实际调用以任务回执为准' : '模型路由未配置', retryable: true },
     { code: 'tests', status: testsReady ? 'ready' : 'blocked', message: testsReady ? '已配置必需测试命令，结果以平台复跑为准' : '缺少必需命令或环境执行授权', retryable: true },
-    { code: 'publisher', status: publisherReady ? 'ready' : deps.publisher.mode === 'fake' ? 'unchecked' : 'blocked', message: publisherReady ? 'GitLab凭证已配置，真实结果以发布对账为准' : '未配置真实GitLab发布，当前仅模拟', retryable: true },
+    { code: 'publisher', status: publisherReady ? 'ready' : publisher.simulated ? 'unchecked' : 'blocked',
+      message: publisher.configured && !publisherReady ? publisher.label + ' 已配置，当前岗位或环境不具备提交权限' : publisherReady ? publisher.label + ' 已配置，交付结果以平台回读为准' : publisher.label, retryable: true },
   ];
   return {
     id: employee.id,
@@ -454,12 +477,16 @@ export function evidenceJson(deps: ControlPlaneDeps, evidence: EvidenceRow) {
     ...(codingArtifacts ? { codingArtifacts } : {}) };
 }
 
-function frozenCodingDelivery(dataJson: string, baseSha: string, commitSha: string) {
+function frozenCodingDelivery(dataJson: string, baseSha: string, commitSha: string, version: number, evidenceId: string | null) {
   const data = JSON.parse(dataJson) as Record<string, unknown>;
   const evidence = data.evidence as (Record<string, unknown> & { baseSha: string; commitSha: string; tests: unknown }) | undefined;
   const codingArtifacts = persistedCodingArtifacts(data.codingArtifacts ?? evidence?.codingArtifacts, baseSha, commitSha);
   const bound = evidence?.baseSha === baseSha && evidence?.commitSha === commitSha;
   const verifiedArtifacts = bound ? codingArtifacts : persistedCodingArtifacts({}, baseSha, commitSha);
+  const review = CandidateReview.safeParse(data.candidateReview);
+  if (!(bound && evidence?.passed === true && evidence.deliveryVersion === version && evidence.id === evidenceId &&
+    review.success && review.data.commitSha === commitSha && review.data.evidenceId === evidenceId && review.data.deliveryVersion === version))
+    delete data.candidateReview;
   return { ...data, codingArtifacts: verifiedArtifacts,
     ...(evidence ? { evidence: { ...evidence, tests: persistedTestEvidence(evidence.tests), codingArtifacts: verifiedArtifacts } } : {}) };
 }
@@ -640,7 +667,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
         submittedAt,
         reworkComment: rework?.comment?.trim() ? rework.comment : null,
         report: item.kind === 'report' ? JSON.parse(item.data_json) as ReviewReport : null,
-        ...(item.kind === 'report' ? {} : frozenCodingDelivery(item.data_json, item.base_sha, item.sha256)),
+        ...(item.kind === 'report' ? {} : frozenCodingDelivery(item.data_json, item.base_sha, item.sha256, item.delivery_version, item.evidence_id)),
       };
     }),
     questions,

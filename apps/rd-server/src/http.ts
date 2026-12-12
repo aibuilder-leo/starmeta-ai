@@ -3,6 +3,7 @@ import { employeeRoleCatalog } from './agent-config';
 import { registerGroups } from './chat/groups';
 import { registerMeetings } from './chat/meetings';
 import type { ReadOnlyRounds } from './chat/discussion';
+import { onboardingSession } from './chat/task-start';
 import { registerChat } from './chat/http';
 import { MinuteLimit, RateLimited } from './limits';
 import { EvaluationBody } from './control-plane/employee-evaluations';
@@ -23,6 +24,7 @@ import {
   CreateEmployeeBody,
   CreateEmployeeV2Body,
   CreateEmployeeV3Body,
+  OnboardingRequest,
   UpdateEmployeeSkillsBody,
   CreateSessionBody,
   CreateTriggerBody,
@@ -238,7 +240,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (!p1) return true;
       const scope = p1.projectScope(req);
       return cp.store.employeeProjects(employeeId).some((id) => scope.includes(id));
-    }, (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }));
+    }, (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }), options.p1?.preview ? undefined : options.cards);
   const mentions = p1 && !options.p1?.preview && options.repositories && process.env.STARMATE_GITHUB_MENTIONS === '1';
   if (mentions) registerGithubMentions(app, cp, p1!, options.repositories!);
   if (options.cards && !options.p1?.preview) registerTaskCards(app, options.cards, cp, p1);
@@ -366,11 +368,20 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     const body = req.body && typeof req.body === 'object' && 'skills' in req.body ? parse(CreateEmployeeV3Body, req.body)
       : req.body && typeof req.body === 'object' && 'projectIds' in req.body ? parse(CreateEmployeeV2Body, req.body)
         : parse(CreateEmployeeBody, req.body);
-    if ('skills' in body && 'templateId' in body && body.templateId !== undefined && body.templateId !== 'fullstack-engineer') {
-      throw new RdError(ErrorCodes.validation, '当前运行环境未登记该岗位');
+    if ('skills' in body && body.templateId && body.templateId !== 'fullstack-engineer') {
+      const role = (await employeeRoleCatalog()).find(item => item.id === body.templateId);
+      if (!role || body.templateVersion !== role.revision || body.skills.some(skill => !role.skills.includes(skill))) {
+        throw new RdError(ErrorCodes.validation, '请按当前岗位目录选择已登记的岗位、修订和能力');
+      }
     }
     const result = await cp.createEmployee(body, idem(req.headers['idempotency-key']));
     return reply.code(result.status).send(result.body);
+  });
+  if (!p1) app.post('/api/employees/:id/onboarding', async (req,reply) => {
+    const { projectId,requestId } = parse(OnboardingRequest,req.body);
+    const employeeId = (req.params as { id:string }).id;
+    const { body,source } = onboardingSession(projectId,employeeId,requestId,{kind:'local'});
+    return send(reply,cp.createSession(body,idem(req.headers['idempotency-key']),source));
   });
   // 修改能力范围：生成新配置版本；收紧立即生效，放宽只影响新工作项（PRD FR-3.8）。
   if (!options.p1?.preview) {

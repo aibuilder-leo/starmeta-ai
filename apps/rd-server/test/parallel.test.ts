@@ -180,6 +180,12 @@ it.each(['clean', 'conflict', 'independent-failure', 'paused-lead'] as const)('v
       ['api','done',null,null],['web','done',null,null],
     ]));
     expect(observedDependency).toBe(true);
+    const dependent = children.find(c => c.child_key === 'web')!;
+    const first = children.find(c => c.child_key === 'api')!;
+    expect(dependent.base_sha).toBe(opened.cp.store.latestEvidence(first.id)?.commit_sha);
+    expect(opened.cp.store.latestEvidence(dependent.id)?.base_sha).toBe(dependent.base_sha);
+    expect(opened.cp.store.inputs(dependent.id).some(item=>item.kind==='parallel_context' &&
+      JSON.parse(item.text).goal==='合并独立改动')).toBe(true);
     expect(reportedStages).toBeGreaterThan(0);
     expect(opened.cp.getSession(root.id).session.parallel?.lanes.find(l => l.key === 'api')?.progress).toEqual({ done: reportedStages, total: reportedStages });
     if (outcome === 'conflict') {
@@ -197,3 +203,70 @@ it.each(['clean', 'conflict', 'independent-failure', 'paused-lead'] as const)('v
     expect(opened.cp.store.eventsAfter(root.id,0).some(e=>e.type==='children.integrated')).toBe(true);
   } finally { await opened.release();removeTestDir(opened.dir); }
 }, 180_000);
+
+it.each(['waiting','integrated'] as const)('limits a three-lane test owner to frozen paths and verified inputs (%s)', async stage => {
+  const runtime = new FakeRuntime();
+  const opened = tempServer({ runtime });
+  try {
+    await opened.ready;
+    acknowledgeCloud(opened);
+    const ids: string[] = [];
+    for (const name of ['主程','接口','前端','测试']) {
+      const created = await opened.cp.createEmployee({ requestId: name, name, skills: ['code'], responsibility: name, projectIds: ['prj_demo'],
+        ...(name === '测试' ? { templateId: 'test-engineer' } : {}) }, name);
+      ids.push(created.body.employee.id);
+    }
+    const plan = (testScope: string) => ({ reason:'分开开发，复跑全部回归', lanes:[
+      { key:'api', subject:'渠道筛选', writeScopes:['src/filter.ts'], ownerEmployeeId:ids[1] },
+      { key:'web', subject:'选择渠道', writeScopes:['web/channel.ts'], ownerEmployeeId:ids[2] },
+      { key:'tests', subject:'补空订单回归', writeScopes:[testScope], ownerEmployeeId:ids[3], dependsOn:['api','web'] },
+    ] });
+    const attempts: unknown[] = [];
+    const run = runtime.run.bind(runtime);
+    runtime.run = async ctx => {
+      if (ctx.nodeType !== 'understand') return run(ctx);
+      if (ctx.snapshot.goal !== '渠道改造' && stage==='integrated') return run(ctx);
+      if (ctx.snapshot.goal !== '渠道改造') return { type:'ask', questions:[{id:'q',prompt:'请确认',options:[{id:'ok',label:'继续'}]}] };
+      const propose = (ctx as AttemptContext & {team?: TeamToolkit}).team!.proposeParallel!;
+      attempts.push(await propose(plan('src/change-product.ts')));
+      attempts.push(await propose(plan('test/filter.spec.ts')));
+      return {type:'plan',plan:{goal:ctx.snapshot.goal,context:{},acceptance:['筛选与回归'],stages:[{name:'渠道',detail:'实现并验证'}],
+        allowedPaths:['src/**','web/**','test/**'],forbidden:[],delivery:'diff'}};
+    };
+    const {body} = await opened.cp.createSession({ requestId:'three-lanes', goal:'渠道改造', projectId:'prj_demo', employeeId:ids[0],
+      memberEmployeeIds:ids.slice(1), workKind:'code', runnerPref:'local' }, 'three-lanes');
+    expect(attempts).toMatchObject([{accepted:false, reason:'岗位只允许写入测试路径'}, {accepted:true, estimatedSandboxes:4}]);
+    const store = opened.cp.store;
+    await opened.cp.dispatchQueued();
+    const children = store.children(body.task.id);
+    expect(children).toHaveLength(3);
+    const board = store.v3.teamTasks(body.task.id);
+    expect(board).toHaveLength(3);
+    expect(board.find(t => t.owner_employee_id === ids[3])).toMatchObject({kind:'test',state:stage==='waiting'?'todo':'done'});
+    const tester = children.find(t => t.employee_id === ids[3])!;
+    expect(tester.revision_id).toBe(store.mustEmployee(ids[3]!).active_revision_id);
+    expect(JSON.parse(tester.child_scope_json!)).toEqual(['test/filter.spec.ts']);
+    expect(JSON.parse(tester.runtime_binding_json!).workspaceBackend).toBe('sandbox');
+    expect(store.database.get('SELECT task_id FROM task_positions WHERE task_id=?', tester.id)).toBeTruthy();
+    if (stage==='waiting') {
+      expect(store.v3.sandboxesForTask(tester.id)).toHaveLength(0);
+      return;
+    }
+    expect(store.mustTask(body.task.id).state).toBe('review');
+    expect(store.latestEvidence(tester.id)).toMatchObject({passed:1,base_sha:tester.base_sha});
+    const receipts = store.artifacts(tester.id).filter(item=>item.kind==='parallel_inputs');
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.sha256).toBe(tester.base_sha);
+    const sources = children.filter(c=>c.id!==tester.id);
+    for (const child of sources) {
+      const evidence = store.latestEvidence(child.id)!;
+      expect(JSON.parse(receipts[0]!.data_json)).toContainEqual({id:child.id,evidenceId:evidence.id,sha:evidence.commit_sha});
+      expect(gitOk(tester.workspace_path!,['merge-base',evidence.commit_sha,tester.base_sha!],tester.home_path!)).toBe(evidence.commit_sha);
+    }
+    const paths = gitOk(tester.workspace_path!,['diff','--name-only',tester.base_sha!,store.latestEvidence(tester.id)!.commit_sha],tester.home_path!);
+    expect(paths).toBe('test/filter.spec.ts');
+    const work = children.map(c=>store.v3.sandboxesForTask(c.id).find(box=>box.purpose==='work')?.id);
+    expect(work.every(Boolean)).toBe(true);
+    expect(new Set(work).size).toBe(3);
+  } finally { await opened.release(); removeTestDir(opened.dir); }
+}, 120_000);

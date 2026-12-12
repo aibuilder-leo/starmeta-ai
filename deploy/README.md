@@ -124,7 +124,7 @@ helm upgrade --install starmeta deploy/helm/starmeta \
 | `STARMATE_SHELL_DEFAULT` | 未设置时保留原入口，`#/v3?shell=3` 可试用。设为 `on` 后新浏览器进入三栏，`shell=0` 可记住个人退出选择。设为 `off` 强制旧界面，优先于已存选择和地址参数。Helm 的 `writable.shellDefault` 初始为 `off`。切换界面不降级数据库。 |
 | `STARMATE_V3_DESIGN_ROLE` | 设为 1 后开放方案岗位。只读方案需人工确认，转交前再校验派活权限和负责员工可用性。 |
 | `STARMATE_MAX_PROJECT_SANDBOXES` | 正整数，默认 6。计入工作、验证、创建中与清理未确认的实例，给独立验证预留容量。上限 1 无法同时运行工作与验证实例。 |
-| `STARMATE_COLLABORATION` | 模拟控制面可以本地试用。真实控制面须显式设为 1 并启用对话运行时，才处理群聊和会议材料。关闭后已有记录仍保留。 |
+| `STARMATE_COLLABORATION` | 模拟控制面可以本地试用。真实控制面须显式设为 1 并启用对话运行时，才处理群聊和会议材料。启用后，任务卡指定的评审员会在平台验证通过后，只读检查本版差异和测试摘要。交叉检查不向仓库发评论，不代替验收。无法定位证据时任务群会提示人工核对。关闭后已有记录仍保留。 |
 | `STARMATE_RESEARCH_ENDPOINTS` | 只填组织核准的 HTTPS 检索代理，多个地址用逗号分隔，使用首个代理。留空禁用。先确认问题文本可发往该代理，由网络策略限制出站目的地。 |
 | `STARMATE_ASR_URL`、`STARMATE_ASR_MODEL`、`STARMATE_ASR_API_KEY` | 留空时录音不可用。仅配置批准的 HTTPS 语音服务，密钥由服务端注入。转写前须取得录音与传输音频的许可。音频上限 12 MiB，转写后仍需手动发送。 |
 | `STARMATE_GITHUB_MENTIONS`、`STARMATE_GITHUB_MENTION_REPLY` | 默认关闭。前者为 1 时仍需项目单独启用、校验签名并核对账号和派活权限。后者为独立外发开关，启用前必须取得评论写入授权。 |

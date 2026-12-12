@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { projectRules, ErrorCodes, RdError, TaskCard, requestHash, type TaskCardAdjust, type TaskCardGenerate,
-  type TaskCardModelOutput, type TaskCardStage, type TaskCardStart } from '@starmeta-ai/contracts/rd';
+  type ChatSummary, type TaskCardModelOutput, type TaskCardStage, type TaskCardStart } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime, ChatService } from './service';
 import type { Db } from '../db';
 import type { Store } from '../store';
@@ -35,6 +35,7 @@ const stages: TaskCardStage[] = ['design', 'build', 'review'];
 function assignments(input: CardInput, needsDesign: boolean, choices: TaskCardModelOutput['assignments'], workType: TaskCard['workType']): TaskCard['assignments'] {
   return stages.filter(stage => workType === 'analysis' ? stage === 'design' : stage !== 'design' || needsDesign).map(stage => {
     const id = choices.find(row => row.stage === stage)?.employeeId;
+    if (!id && stage === 'review') return { stage, employeeId: null, problem: null };
     const employee = input.employees.find(row => row.id === id);
     const problem = !employee ? '未找到合适的在线员工' : !eligibleForStage(employee, stage) ||
       (stage === 'build' && employee.templateId === 'test-engineer' && workType !== 'test') ? '员工不具备该阶段能力'
@@ -153,6 +154,26 @@ export class TaskCards {
 
   latest(ctx: CardContext) { return currentCard(this.store, this.read(ctx).card); }
 
+  /** Card-only conversations have no first turn. Never persist project data in the unscoped chat title. */
+  history(owner: string, chats: ChatSummary[], allowed: (project: string) => boolean): ChatSummary[] {
+    const rows = this.db.all<{ id: string; project: string; title: unknown }>(`
+      SELECT c.id,c.project_id AS project,
+             CASE WHEN json_valid(k.card_json) THEN json_extract(k.card_json,'$.title') END AS title
+      FROM chats c JOIN chat_task_cards k ON k.rowid=(
+        SELECT rowid FROM chat_task_cards WHERE chat_id=c.id AND owner=c.owner AND project_id=c.project_id
+          AND state!='dismissed' ORDER BY rowid DESC LIMIT 1)
+      WHERE c.owner=? AND c.title='新对话' AND c.employee_id IS NULL AND c.deleting=0
+        AND k.state IN ('proposed','started') AND NOT EXISTS(SELECT 1 FROM chat_turns WHERE chat_id=c.id)`, owner);
+    const byChat = new Map(rows.map(row=>[row.id,row]));
+    const readable = new Map<string,boolean>();
+    return chats.map(chat => {
+      const item = byChat.get(chat.id);
+      if (!item || item.project!==chat.projectId || typeof item.title!=='string' || !item.title.trim() || item.title.length>80) return chat;
+      if (!readable.has(item.project)) readable.set(item.project,allowed(item.project));
+      return readable.get(item.project) ? { ...chat, title:item.title } : chat;
+    });
+  }
+
   generate(ctx: CardContext, body: TaskCardGenerate) {
     return this.serial(ctx.chatId, async () => {
       const projectId = this.project(ctx);
@@ -170,7 +191,7 @@ export class TaskCards {
       const seq = this.db.get<{ seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND state='completed'", ctx.chatId)!.seq;
       const prompt = taskCardPrompt(input);
       const hash = requestHash(body.designFirst ? [prompt, 'design_first'] : prompt);
-      const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, new Date(Date.now() - 60_000).toISOString());
+      const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND prompt_version=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, TASK_CARD_PROMPT_VERSION, new Date(Date.now() - 60_000).toISOString());
       if (cached) {
         const card = TaskCard.parse(JSON.parse(cached.card_json));
         this.db.run('INSERT INTO chat_card_requests VALUES(?,?,?,?)', ctx.chatId, body.requestId, card.id, digest);

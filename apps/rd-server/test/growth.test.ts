@@ -301,6 +301,35 @@ describe('P1 A6 memory growth v13', () => {
     } finally { db.raw.close(); }
   });
 
+  it('restricts project lesson links to trusted, accessible source and intact same-revision root snapshots', () => {
+    const { db, growth } = harness();
+    try {
+      const memory = learned(growth, db);
+      const freeze = (id: string, root?: string) => {
+        addTask(db, id, alpha, root);
+        db.run("UPDATE tasks SET state='queued',goal='超时重试' WHERE id=?", id);
+        growth.freezeTaskContext(id);
+      };
+      freeze('linked');
+      freeze('sub', 'linked');
+      addTask(db, 'unrelated');
+      addTask(db, 'other', beta);
+      for (const id of ['unrelated', 'other']) {
+        db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,1,?,?)', memory.id, id, at);
+      }
+      const trails = growth.visibleMemoryTrails(member, task);
+      expect(trails).toMatchObject([{ memoryId: memory.id, revision: 1, source: { taskId: task }, recent: [{ taskId: 'linked' }] }]);
+      expect(growth.visibleMemoryTrails(member, 'linked')).toEqual(trails);
+      expect(growth.visibleMemoryTrails(member, 'unrelated')).toEqual([]);
+      expect(growth.visibleMemoryTrails(outsider, task)).toEqual([]);
+      db.run("UPDATE tasks SET memory_set_hash='untrusted' WHERE id='linked'");
+      expect(growth.visibleMemoryTrails(member, 'linked')).toEqual([]);
+      expect(growth.visibleMemoryTrails(member, task)[0]?.recent).toEqual([]);
+      db.run('DELETE FROM memory_sources WHERE memory_id=?', memory.id);
+      expect(growth.visibleMemoryTrails(member, task)).toEqual([]);
+    } finally { db.raw.close(); }
+  });
+
   it('requires actual prior use and counts distinct reviewed roots with the sample threshold', () => {
     const { db, growth } = harness();
     try {

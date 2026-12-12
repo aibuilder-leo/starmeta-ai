@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
+import { CandidateReview, ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
 import { extractReviewMarker, reviewCommentMarker } from '../src/publish-description';
 import { Db } from '../src/db';
 import { Store } from '../src/store';
@@ -79,7 +79,7 @@ export async function createField(env:NodeJS.ProcessEnv) {
   const github=(env.GITHUB_BASE_URL ?? 'https://api.github.com').replace(/\/$/,'');
   const base=deliveryBranch(env).branch;
   requireProof(base && env.STARMATE_REAL_LOOP_AUTHORIZED==='1' && env.STARMATE_P1_MODE==='writable' &&
-    env.STARMATE_K8S_SANDBOX_REQUIRED==='1' && env.STARMATE_RUNTIME==='dsh' && env.STARMATE_PUBLISHER==='github' &&
+    env.STARMATE_K8S_SANDBOX_REQUIRED==='1' && env.STARMATE_RUNTIME==='dsh' && env.STARMATE_PUBLISHER==='github' && env.STARMATE_COLLABORATION==='1' &&
     /^[\w.-]+\/[\w.-]+$/.test(repo) && [kube,github,origin].every(raw=>{
       const url = new URL(raw); return url.protocol==='https:' && !url.username && !url.password && !url.search && !url.hash;
     }),'unsafe_configuration');
@@ -214,8 +214,16 @@ export async function createField(env:NodeJS.ProcessEnv) {
         } finally { db.close(); }
       },
       async reviewCompleted(id:string) {
-        const team=await api<{tasks:{kind:string;state:string;ownerEmployeeId:string}[]}>('B','/sessions/'+id+'/team');
-        return team.tasks.some(t=>t.kind==='review' && t.state==='done' && employees.some(e=>e.id===t.ownerEmployeeId && e.skills.includes('review')));
+        const team=await api<{tasks:{id:string;kind:string;state:string;ownerEmployeeId:string}[]}>('B','/sessions/'+id+'/team');
+        const view=await api<{task:{employeeId:string;deliveryVersion:number};evidence?:{id:string;commitSha:string;passed:boolean};
+          deliveries:{version:number;candidateReview?:unknown}[]}>('B','/sessions/'+id);
+        const check=CandidateReview.safeParse(view.deliveries.find(row=>row.version===view.task.deliveryVersion)?.candidateReview);
+        if (!check.success || !view.evidence?.passed) return false;
+        const proof=check.data;
+        return proof.commitSha===view.evidence.commitSha && proof.evidenceId===view.evidence.id &&
+          proof.deliveryVersion===view.task.deliveryVersion && proof.reviewerId!==view.task.employeeId &&
+          team.tasks.some(t=>t.id===proof.teamTaskId && t.ownerEmployeeId===proof.reviewerId && t.kind==='review' && t.state==='done'
+            && employees.some(e=>e.id===t.ownerEmployeeId && e.skills.includes('review')));
       },
       async candidate(taskId:string,branch:string,iid:number,sha:string,test:boolean) {
         const pull=(await pulls()).filter(p=>p.head.ref===branch);

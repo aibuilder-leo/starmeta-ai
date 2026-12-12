@@ -1,4 +1,4 @@
-import type { V3Session } from '../types';
+import type { V3Session, DeliveryView } from '../types';
 
 type Check = NonNullable<NonNullable<V3Session['evidence']>['tests']>[number];
 
@@ -33,6 +33,28 @@ export function proofOf(v: {
   if (proof.deliveryVersion == null) return v.task.deliveryVersion > 1 ? null : proof;
   return proof.deliveryVersion === v.task.deliveryVersion ? proof : null;
 }
+export function reviewOf(delivery?: Pick<DeliveryView,'version'|'evidence'|'candidateReview'>) {
+  const review = delivery?.candidateReview;
+  const proof = delivery?.evidence;
+  return review && proof?.passed && proof.id && proof.id === review.evidenceId && proof.commitSha === review.commitSha
+    && proof.deliveryVersion === delivery?.version && review.deliveryVersion === delivery?.version ? review : undefined;
+}
 export function currentReport(v:V3Session) {
   return versionOf(v)?.report ?? (v.task.deliveryVersion===1 || proofOf(v) ? v.report : null);
+}
+
+/** Preserve the original request below the summary, including the context added by task cards. */
+export function replayTitle(task: Pick<V3Session['task'], 'title' | 'goal'>, stage?: string) {
+  const first = task.goal?.trim().split(/\r?\n/u, 1)[0]?.trim() || task.title;
+  const line = stage === 'build' ? first.replace(/^【按方案开发】\s*/u, '')
+    : stage === 'design' ? first.replace(/^方案设计[：:]\s*/u, '') : first;
+  if (line.length <= 68) return line || task.title;
+  const sentence = line.split(/[。！？]/u, 1)[0]?.trim();
+  return sentence && sentence.length <= 68 ? sentence : task.title;
+}
+
+/** A prior PR can stay on the work item while a new version is still being verified. */
+export function currentRequest(mr: V3Session['mr'], proof: V3Session['evidence'] | undefined) {
+  if (!mr || !proof?.passed || !proof.commitSha || mr.sha !== proof.commitSha) return null;
+  return mr;
 }

@@ -73,6 +73,7 @@ export interface SandboxAttemptHandle {
  * 对头提交跑出的验证结果（没有则为 `not_run`）。只读，不含凭证。
  */
 export interface ReviewRuntime {
+  inlineSide?: 'RIGHT';
   mergeRequest: {
     iid: number;
     title: string;

@@ -1,12 +1,12 @@
 import { githubMentionRead, githubMentionWrites } from './github-mentions';
-import type { CardSource } from '../chat/task-start';
+import { onboardingSession, type CardSource } from '../chat/task-start';
 import { chatRoutes, registerChat } from '../chat/http';
 import type { ChatService } from '../chat/service';
 import type { P1Handoffs } from './handoffs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { ONBOARDING_GOAL, OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
+import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
 import type { P1DeliveryComments } from './delivery-comments';
@@ -349,7 +349,8 @@ export class P1Http {
     const canRemind = Boolean(handling && !handling.actionableByMe && handling.handlers.length && this.reminders?.available(task.project_id));
     const handoffs = this.options.handoffs?.view(caller, task, Boolean(this.chat));
     return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, canRetryDesignHandoff, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
-      ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
+      ...value.session, memoryTrails: this.options.preview ? [] : growth?.visibleMemoryTrails(caller, taskId) ?? [],
+      memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
 
@@ -510,10 +511,8 @@ export class P1Http {
       const { projectId, requestId } = OnboardingRequest.parse(req.body);
       const employeeId = (req.params as {id:string}).id;
       const startedBy = this.cardDispatcher(req,projectId);
-      const cardId = 'trial-' + requestHash([projectId,employeeId,startedBy,requestId]);
-      const result = await this.start(req,{ requestId:cardId,workKind:'analysis',goal:ONBOARDING_GOAL,projectId,employeeId,
-        memberEmployeeIds:[],runnerPref:'auto' },{ cardId,startedBy,stage:'analysis',designEmployeeId:employeeId,
-        buildEmployeeId:null,reviewEmployeeId:null,title:ONBOARDING_GOAL,acceptance:['报告只读检查结果与缺口'] });
+      const { body,source } = onboardingSession(projectId,employeeId,requestId,startedBy);
+      const result = await this.start(req,body,source);
       return reply.code(202).send(result);
     });
     if (roles) app.get('/api/employee-templates', async (req) => {

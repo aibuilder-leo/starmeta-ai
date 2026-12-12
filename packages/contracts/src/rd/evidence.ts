@@ -227,3 +227,23 @@ export const ReviewReport = z.object({
   }
 });
 export type ReviewReport = z.infer<typeof ReviewReport>;
+
+/** A second employee's read-only notes on a specific, independently verified patch.
+ * The task owner still has to review the delivery. No approval or publishing control. */
+export const CandidateReview = z.strictObject({
+  reviewerId: z.string().min(1).max(128),
+  reviewerName: z.string().min(1).max(100),
+  revisionId: z.string().min(1).max(128),
+  evidenceId: z.string().min(1).max(128),
+  deliveryVersion: z.number().int().positive(),
+  commitSha: GitCommitSha,
+  teamTaskId: z.string().min(1).max(128),
+  summary: z.string().trim().min(1).max(300),
+  needsAttention: z.boolean(),
+  observations: z.array(z.strictObject({
+    path: RepositoryPath,
+    line: z.number().int().positive(),
+    note: z.string().trim().min(1).max(240),
+  })).min(1).max(3),
+});
+export type CandidateReview = z.infer<typeof CandidateReview>;

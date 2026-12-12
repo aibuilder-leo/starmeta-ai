@@ -1,3 +1,4 @@
+import { reviewLineIndex } from './review-lines';
 import { ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
 import { extractReviewMarker } from './publish-description';
 import { githubAppFromEnv, type GithubAppInstallation } from './github-app';
@@ -661,6 +662,19 @@ export class GithubCodeHost implements CodeHost {
     const pr = await this.mergeRequest(projectRef, iid);
     if (pr.headSha !== headSha) throw new RdError(ErrorCodes.conflict, 'PR 头提交已变化，评审评论位置已失效', { iid });
     const existingMarkers = new Map((await this.listOwnNotes(projectRef, iid, account)).map((note) => [note.marker, note.noteId]));
+    // Check the entire batch before the first irreversible comment. Already posted markers remain idempotent.
+    const pending=notes.filter(note=>{
+      const marker=extractReviewMarker(note.body);
+      if (!marker) throw new RdError(ErrorCodes.validation, '评审评论缺少去重标记', { key: note.key });
+      return !existingMarkers.has(marker);
+    });
+    if (pending.length) {
+      const visible=reviewLineIndex((await this.mergeRequestDiff(projectRef,iid)).files);
+      if (pending.some(note=>!visible(note.path,note.line))) {
+        throw new RdError(ErrorCodes.validation,'评审位置不在当前 PR 差异中，请重新核对意见', {reason:'review_line_outside_diff'});
+      }
+      if ((await this.mergeRequest(projectRef,iid)).headSha!==headSha) throw new RdError(ErrorCodes.conflict,'PR 头提交已变化，评审评论位置已失效', { iid });
+    }
     const posted: CodeHostPostedNote[] = [];
     for (const note of notes) {
       const marker = extractReviewMarker(note.body) ?? '';

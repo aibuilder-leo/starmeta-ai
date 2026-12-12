@@ -4,7 +4,8 @@ import { projectRules, ParallelPlan, ErrorCodes, RdError, pathWithin, teamTaskIs
 import type { TaskRow, Store } from '../store';
 import type { ControlPlaneDeps } from './deps';
 import { assertPositionPaths } from './positions';
-import { configuration } from './shared';
+import { sanitizeEvidenceText } from '../evidence-text';
+import { configuration, parseEmployeeSkills, type PreparedSession } from './shared';
 
 const invalid = (message: string): never => { throw new RdError(ErrorCodes.validation, message); };
 type Lane = ParallelPlan['lanes'][number];
@@ -20,7 +21,17 @@ function member(store: Store, root: TaskRow, id: string) {
   const roster = store.v3.teamMembers(root.id).find(m => m.employee_id === id && m.role === 'member');
   if (root.employee_id === id || !roster || roster.state === 'left' || roster.member_task_id ||
     employee.state !== 'ready' || !store.employeeProjects(id).includes(root.project_id)) invalid('分路负责人不在可用项目成员名单内');
+  if (!parseEmployeeSkills(employee.skills_json).includes('code')) invalid('分路负责人缺少编码技能');
   return employee;
+}
+
+function laneKind(config: PreparedSession['configuration'] | undefined | null, lane: Lane) {
+  const template = config?.template;
+  if (!template || template.position === 'review' || !template.capabilityCeiling.includes('edit_code') ||
+    !template.capabilityCeiling.includes('run_tests')) return invalid('分路负责人缺少开发或测试能力');
+  if (template.position === 'test' && !template.writablePaths?.length) return invalid('测试岗位未配置写入范围');
+  assertPositionPaths({ writablePaths: template.writablePaths ?? null }, lane.writeScopes);
+  return template.position === 'test' ? 'test' : 'build';
 }
 
 /** Semantic checks run for the entire proposal before any board rows or child tasks are created. */
@@ -67,11 +78,7 @@ export function parallelProposal(deps: ControlPlaneDeps, root: TaskRow) {
       checkLanes(parsed.data, undefined, boardFor(deps.store, root));
       for (const lane of parsed.data.lanes) {
         const employee = member(deps.store, root, lane.ownerEmployeeId);
-        const config = await configuration(deps, employee);
-        assertPositionPaths({ writablePaths: config?.template.writablePaths ?? null }, lane.writeScopes);
-        if (config?.template.position === 'test' || config?.template.position === 'review') invalid('开发分路需要开发岗位负责人');
-        if (!config?.template.capabilityCeiling.includes('edit_code') || !config.template.capabilityCeiling.includes('run_tests'))
-          invalid('分路负责人缺少开发或测试能力');
+        laneKind(await configuration(deps, employee), lane);
       }
     } catch (error) { return reject(error instanceof RdError ? error.message : '分路负责人不可用'); }
     failures = 0;
@@ -88,16 +95,20 @@ export function parallelProposal(deps: ControlPlaneDeps, root: TaskRow) {
   } };
 }
 
-export function recordPlan(store: Store, root: TaskRow, plan: ParallelPlan, hash: string) {
+export function recordPlan(store: Store, root: TaskRow, plan: ParallelPlan, hash: string, owners: ReadonlyMap<string, PreparedSession>) {
   checkLanes(plan, undefined, boardFor(store, root));
   const ids = new Map(plan.lanes.map(lane => [lane.key, 'tt_' + randomUUID()]));
   const count = store.v3.teamTasks(root.id).length;
   store.database.run('INSERT INTO parallel_plans VALUES(?,?,?)', root.id, hash, JSON.stringify(plan));
   for (const [i, lane] of plan.lanes.entries()) {
-    member(store, root, lane.ownerEmployeeId);
+    const employee = member(store, root, lane.ownerEmployeeId);
+    const owner = owners.get(lane.key);
+    if (!owner || owner.employee.id !== employee.id || owner.configuration.manifest.revisionId !== employee.active_revision_id)
+      throw new RdError(ErrorCodes.assignment_invalid, '分路员工配置已变化');
+    const kind = laneKind(owner.configuration, lane);
     store.v3.insertTeamTask({ id: ids.get(lane.key)!, rootTaskId: root.id, key: 'T' + (count + i + 1), subject: lane.subject,
       description: plan.reason, ownerEmployeeId: lane.ownerEmployeeId, state: 'todo', blockedBy: lane.dependsOn.map(k => ids.get(k)!),
-      writeScopes: lane.writeScopes, kind: 'build' });
+      writeScopes: lane.writeScopes, kind });
   }
   const n = plan.lanes.length;
   log.info('parallel.started', { rootTaskId: root.id, lanes: n });
@@ -110,6 +121,11 @@ export function linkLane(store: Store, root: TaskRow, lane: Lane, child: TaskRow
   const emp = member(store, root, lane.ownerEmployeeId);
   if (child.employee_id !== emp.id || child.revision_id !== emp.active_revision_id) invalid('分路员工配置已变化');
   store.database.run('INSERT INTO parallel_lanes VALUES(?,?,?,?,?,?)', root.id, lane.key, teamTaskId, child.id, emp.id, child.revision_id);
+  // The short lane title alone cannot carry a cross-file interface contract.
+  // Freeze the shared objective as data, never as a permission or a replacement for the lane scope.
+  const goal = sanitizeEvidenceText(root.goal, {maxBytes: 8192});
+  store.addInput(child.id, 'parallel_context', JSON.stringify({ source: 'untrusted_parent_goal',
+    goal: goal.text, truncated: goal.truncated, key: lane.key, scope: lane.writeScopes, dependsOn: lane.dependsOn }));
   store.v3.updateTeamMember(root.id, emp.id, { memberTaskId: child.id, state: 'working' });
 }
 

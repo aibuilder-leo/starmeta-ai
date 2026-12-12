@@ -170,6 +170,8 @@ export function readWorkspaceText(full: string, maxBytes = RUNTIME_FILE_READ_MAX
 
 function presentWorkspaceText(ctx: AttemptContext, path: string, text: string, startLine: number, endLine?: number): WorkspaceReadResult {
   const lines = text.split('\n');
+  // Git counts newline-terminated records. A final separator has no line of its own.
+  if (lines.at(-1) === '') lines.pop();
   const start = Math.max(1, Math.trunc(startLine));
   const end = Math.min(lines.length, endLine === undefined ? start + 199 : Math.max(start, Math.trunc(endLine)), start + 499);
   ctx.fence(ctx.epoch);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
+import { ProjectMemoryTrail, ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
 import type { MemoryRecord } from '../src/rd';
 
 const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | null, text: string, useCount = 0): MemoryRecord => ({
@@ -59,4 +59,13 @@ describe('memories', () => {
     // 只有显式 false 才直接生效
     expect(initialMemoryState({ memory: { requireConfirm: false } })).toBe('active');
   });
+});
+
+it('keeps project memory receipts small, distinct, and free from raw task or project contents', () => {
+  const source = { taskId:'s', publicNumber:'T-10', employeeId:'e1', title:'订单金额' };
+  const used = { ...source, taskId:'t', employeeId:'e2', publicNumber:'T-12' };
+  const row = { memoryId:'m', revision:1, source, recent:[used] };
+  expect(ProjectMemoryTrail.parse(row)).toEqual(row);
+  for (const recent of [[source],[used,used],[{...used,goal:'不得泄露原文'}],Array.from({length:6},(_,i)=>({...used,taskId:String(i)}))])
+    expect(ProjectMemoryTrail.safeParse({...row,recent}).success).toBe(false);
 });

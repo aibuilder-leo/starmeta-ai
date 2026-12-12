@@ -4,7 +4,7 @@ import { ChatService, openChatDatabase, type ChatRuntime } from '../src/chat/ser
 import { TaskCards } from '../src/chat/task-cards';
 import { acceptedDesignInput } from '../src/control-plane/design-stage';
 import { CardSource } from '../src/chat/task-start';
-import { recentCardTurns } from '../src/chat/task-card-prompt';
+import { modelTaskCard, recentCardTurns, TASK_CARD_PROMPT_VERSION } from '../src/chat/task-card-prompt';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 import { issuer, openPair } from './p1-pair';
 
@@ -25,7 +25,7 @@ async function fixture() {
 
 describe('project chat task cards', () => {
   it('binds generation to project and input, coalesces requests and rejects stale changes', async () => {
-    const { post, path } = await fixture();
+    const { post, path, app, headers } = await fixture();
     const unbound = (await post('/api/chats', {})).json() as { id: string };
     expect((await post('/api/chats/' + unbound.id + '/task-card', { requestId: 'u', text: '修复文案' })).statusCode).toBe(422);
     expect((await post(path, { requestId: 'e' })).statusCode).toBe(422);
@@ -33,10 +33,14 @@ describe('project chat task cards', () => {
     expect(a!.statusCode, a!.body).toBe(202);
     const card = TaskCard.parse(a!.json());
     expect(card).toMatchObject({ state: 'proposed', simulated: true, needsDesign: false, requestText: '修复文案' });
+    const listTitle = async () => (await app.inject({ method:'GET', url:'/api/chats', headers })).json().chats
+      .find((entry:{id:string}) => entry.id === card.chatId).title;
+    expect(await listTitle()).toBe(card.title);
     expect(b!.json().id).toBe(card.id);
     expect((await post(path, { requestId: 'a', text: '另一需求' })).statusCode).toBe(409);
     expect((await post(path + '/' + card.id + '/adjust', { expectedVersion: 12, needsDesign: true })).statusCode).toBe(409);
     expect((await post(path + '/' + card.id + '/dismiss', { expectedVersion: 1 })).json().state).toBe('dismissed');
+    expect(await listTitle()).toBe('新对话');
   });
 
   it('charges only new card generations and emits a bounded retry hint', async () => {
@@ -260,6 +264,40 @@ describe('project chat task cards', () => {
     expect(continued.json().handoff.state).toBe('done');
     expect(server.cp.store.mustTask(continued.json().buildTaskId)).toMatchObject({created_by_user_id:owner.userId,project_id:projectId,derived_from:designId});
   }, 180_000);
+
+  it('requires one owner per stage and rejects a second build assignment without silently choosing', async () => {
+    const draft = { title:'订单增加渠道', acceptance:['兼容旧订单'], signals:['迁移'], needsDesign:true, workType:'feature', reasons:['需迁移'],
+      assignments:[{stage:'design',employeeId:'a'}, {stage:'build',employeeId:'b'}, {stage:'build',employeeId:'t'}, {stage:'review',employeeId:'r'}] };
+    let rules = '';
+    const runtime: ChatRuntime = { async run({ system, emit }) { rules = system ?? ''; emit(JSON.stringify(draft)); } };
+    const generate = () => modelTaskCard(runtime, '接口变更，补单测并交叉检查', new AbortController().signal);
+    expect(await generate()).toBeNull();
+    draft.assignments.pop();
+    expect(await generate()).toBeNull();
+    draft.assignments[2] = { stage: 'review', employeeId:'r' };
+    expect(await generate()).toEqual(draft);
+    expect(rules).toMatch(/每个 stage 最多出现一次/);
+    expect(rules).toContain('test-engineer');
+  });
+
+  it('regenerates after a prompt change but keeps the original receipt for idempotent retries', async () => {
+    const { cp } = await fixture();
+    const db = openChatDatabase(':memory:');
+    const runtime: ChatRuntime = { async run() { throw Error('unexpected runtime'); } };
+    const chat = new ChatService(db, runtime, () => false);
+    const cards = new TaskCards(db, chat, runtime, cp.store, true);
+    cleanup.push(async () => { await cards.close(); await chat.close(); db.raw.close(); });
+    const ctx = { owner:'alice', chatId:chat.create('alice','prj_demo').id, authorize: () => {} };
+    const make = (requestId: string) => cards.generate(ctx, {requestId,text:'迁移订单，更新接口和测试'});
+    const first = await make('old');
+    expect(first.assignments.find(a => a.stage === 'review')).toMatchObject({ employeeId: null, problem: null });
+    db.run("UPDATE chat_task_cards SET prompt_version='previous' WHERE id=?", first.id);
+    expect((await make('old')).id).toBe(first.id);
+    const next = await make('new');
+    expect(next.id).not.toBe(first.id);
+    expect(db.get('SELECT prompt_version FROM chat_task_cards WHERE id=?',next.id)).toMatchObject({prompt_version:TASK_CARD_PROMPT_VERSION});
+    expect((await make('again')).id).toBe(next.id);
+  });
 
   it('persists invalid output and runtime failure without substituting simulated assignments', async () => {
     const { cp } = await fixture();

@@ -1,5 +1,5 @@
 import type {
-  AnalysisMode, AnalysisReport, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
+  AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
 
@@ -34,6 +34,7 @@ export interface DeliveryView {
   reworkComment: string | null;
   report?: ReviewReport | AnalysisReport | null;
   codingArtifacts?: CodingArtifacts;
+  candidateReview?: CandidateReview;
   evidence?: V3Session['evidence'];
   previewVerification?: PreviewDeliveryVerification;
 }
@@ -85,7 +86,7 @@ export interface V3Session {
   questions: QuestionView[];
   report: (ReviewReport | AnalysisReport) | null;
   mr: { iid: number; url: string | null; simulated: boolean; sha: string; changeRequest?: { state: 'open' | 'merged' | 'closed' | 'unknown'; checkedAt: string } } | null;
-  evidence: { passed: boolean; commitSha?: string; baseSha?: string; deliveryVersion?: number; checks: Array<{ text: string; result: string; basis?: string }>; rangeCheck?: string;
+  evidence: { id?: string; passed: boolean; commitSha?: string; baseSha?: string; deliveryVersion?: number; checks: Array<{ text: string; result: string; basis?: string }>; rangeCheck?: string;
     tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number; unknown?: number; notRun?: number; log?: {status:string; text?:string; truncated?:boolean} }> } | null;
   session: {
     /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
@@ -96,6 +97,7 @@ export interface V3Session {
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];
     gates: GateView[];
+    memoryTrails?: ProjectMemoryTrail[];
     memories?: Array<{ id: string; revision: number; scope: string; text: string }>;
     proposedMemories?: Array<{ id: string; text: string; version: number; scope: string }>;
     sandboxes: SandboxView[];

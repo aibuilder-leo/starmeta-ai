@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorCodes, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, ONBOARDING_GOAL, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { parseEmployeeSkills } from '../control-plane/shared';
 
@@ -13,6 +13,16 @@ export const CardSource = z.strictObject({
 export type CardSource = z.infer<typeof CardSource>;
 export type CardActor = CardSource['startedBy'];
 export type DispatchCard = (body: CreateSessionBody & { projectId: string }, source: CardSource) => Promise<{ task: { id: string } }>;
+
+// Both entry points must check the named employee. An onboarding report from a substitute is not evidence.
+export function onboardingSession(projectId: string, employeeId: string, requestId: string, startedBy: CardActor) {
+  const cardId = 'trial-' + requestHash([projectId,employeeId,startedBy,requestId]);
+  const body = { requestId:cardId,workKind:'analysis',goal:ONBOARDING_GOAL,projectId,employeeId,
+    memberEmployeeIds:[],runnerPref:'auto' } satisfies CreateSessionBody;
+  const source: CardSource = { cardId,startedBy,stage:'analysis',designEmployeeId:employeeId,
+    buildEmployeeId:null,reviewEmployeeId:null,title:ONBOARDING_GOAL,acceptance:['报告只读检查结果与缺口'] };
+  return { body,source };
+}
 
 export async function startFromCard(card: TaskCard, startedBy: CardActor, dispatch: DispatchCard) {
   const selected = (stage: string) => card.assignments.find(a => a.stage === stage)?.employeeId ?? null;
@@ -63,7 +73,9 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
     const lead = id === task.employee_id;
     store.database.run('INSERT INTO team_members(root_task_id,employee_id,role,state,joined_at) VALUES(?,?,?,?,?)', task.id, id, lead ? 'lead' : 'member', lead ? 'working' : 'invited', new Date().toISOString());
   }
+  const reviewer = members[0] && store.mustEmployee(members[0]);
   store.event({ taskId: task.id, runId: null, type: 'team.auto_created', payload: {
+    ...(reviewer && reviewer.active_revision_id ? { reviewRevisionId: reviewer.active_revision_id } : {}),
     summary: '⚡ 任务启动，已自动建群 · 共享上下文：需求对话、项目约定、' + store.mustProject(task.project_id).name + ' 代码库',
   } });
 }

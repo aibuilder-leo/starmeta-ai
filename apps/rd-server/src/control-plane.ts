@@ -1,3 +1,4 @@
+import type { ReadOnlyRounds } from './chat/discussion';
 import { skillReview, decideSkill } from './control-plane/private-skills';
 import type { SkillDecision, TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
 import type { CardSource } from './chat/task-start';
@@ -163,6 +164,10 @@ export class ControlPlane {
         beginScopeUpgrade: (task, comment) => sessions.beginScopeUpgrade(this.deps, task, comment),
       },
     };
+  }
+
+  enableTeamReview(rounds: ReadOnlyRounds) {
+    if (!rounds.simulated) this.deps.reviewRounds = rounds;
   }
 
   boot(skipLegacyWork = false): void {

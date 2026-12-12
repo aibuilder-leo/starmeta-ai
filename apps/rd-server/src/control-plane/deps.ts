@@ -1,3 +1,4 @@
+import type { ReadOnlyRounds } from '../chat/discussion';
 import type { CompiledEmployeeConfiguration } from '../agent-config';
 import type { SkillCatalog } from '../skill-catalog';
 import type { AnswersBody } from '@starmeta-ai/contracts/rd';
@@ -62,6 +63,7 @@ interface LifecycleActions {
 }
 
 export interface ControlPlaneDeps {
+  reviewRounds?: ReadOnlyRounds;
   readonly repositoryConnections: RepositoryConnections | undefined;
   readonly store: Store;
   readonly view: ServerConfigView;
