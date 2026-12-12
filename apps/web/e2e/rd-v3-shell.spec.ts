@@ -152,6 +152,7 @@ test('员工记录复用档案数据，区分工作完成和实际合并，切�
     return route.fulfill({status:404,json:{}});
   });
   await page.goto('/#/v3/dm/e1');
+  await expect(page.getByRole('region',{name:'私聊记录'})).toHaveAttribute('tabindex','0');
   const record = page.getByRole('region',{name:'员工工作记录'});
   await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
   await expect(record.getByRole('link',{name:/兼容历史订单/})).toHaveAttribute('href','#/v3/brief/tsk_ok');
@@ -325,11 +326,13 @@ test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修�
   await page.getByRole('button',{name:'下一步'}).click();
   await expect(page.getByRole('button',{name:'写测试',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(page.getByRole('button',{name:'写代码并提 PR',exact:true})).toBeDisabled();
+  await checkWorkspaceAccess(page, '填写员工职责');
   await page.getByRole('button',{name:'下一步'}).click();
   await expect(page.getByRole('button',{name:'上岗前先试用'})).toBeDisabled();
   await expect(page.getByRole('button',{name:'只读',exact:true})).toBeDisabled();
   await expect(page.getByRole('dialog')).toContainText('60 小时');
   await expect(page.getByRole('dialog')).not.toContainText('跑通测试');
+  await checkWorkspaceAccess(page, '核对岗位能力和预算');
   await page.getByRole('button',{name:'创建并上岗'}).click();
   await expect.poll(() => payload).toMatchObject({templateId:'test-engineer',templateVersion:'1.0.0',skills:['code'],projectIds:['p1']});
 });
@@ -428,7 +431,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 
     await expect(menu).toBeFocused();
     await expect(page.locator('aside .brand')).toBeHidden();
     await page.getByRole('button', { name: '打开详情' }).click();
-    await expect(page.locator('.ph h3').last()).toBeVisible();
+    await expect(page.getByRole('heading', { name: '工作动态', level: 2 })).toBeVisible();
     await page.locator('.mobile-overlay').click({ position: { x: 10, y: 10 } });
     await expect(page.locator('.mobile-overlay')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -479,29 +482,62 @@ test('旧版发布链接显示项目记录、流水线下钻和任务链接', as
   await expect(page.getByText('ci-22')).toHaveCount(0);
 });
 
+async function checkWorkspaceAccess(page: Page, scope: string) {
+  await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
+    .map(animation => animation.finished.catch(() => undefined))));
+  const result = await new AxeBuilder({page}).analyze();
+  const issues = result.violations.map(({id,nodes}) => ({
+    id, violations: nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)]),
+  }));
+  expect.soft(issues,scope).toEqual([]);
+}
+
+test('项目概览能在较窄的三栏工作台阅读完整仓库地址和就绪状态', async ({page}) => {
+  await mock(page);
+  const displayHttpUrl = 'https://example.org/team/' + 'x'.repeat(90);
+  const project = {id:'p1',name:'订单服务',baseBranch:'main',displayHttpUrl};
+  const projects = [project, {id:'p2',name:'财务对账'}, {id:'p3',name:'long-project-'+'a'.repeat(60)}];
+  const employees = Array.from({length:12},(_,i) => ({
+    id:'e'+i,name:'开发'+i,projectIds:['p1'],state:'ready',color:'#0071e3',
+  }));
+  await page.route('**/rd-api/api/overview', route => route.fulfill({json:{projects,employees}}));
+  await page.setViewportSize({width:1024,height:768});
+  await page.goto('/#/v3/admin/project/p1/overview?shell=3');
+  await expect(page.getByRole('main').getByRole('heading',{name:'订单服务',level:1})).toBeVisible();
+  await expect(page.getByText('已登记',{exact:true})).toBeVisible();
+  const address = page.getByText(displayHttpUrl,{exact:true});
+  await expect(address).toBeVisible();
+  await expect.poll(() => address.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0);
+  await checkWorkspaceAccess(page,'项目概览');
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.reload();
+  await expect(address).toBeVisible();
+  await checkWorkspaceAccess(page,'深色项目概览');
+  await page.setViewportSize({width:320,height:650});
+  await expect(page.getByRole('main').getByRole('img',{name:'开发11'})).toBeVisible();
+  const overflow = () => page.locator('.mainpane .thread').evaluate(node => node.scrollWidth - node.clientWidth);
+  await expect.poll(overflow).toBe(0);
+  await page.goto('/#/v3/admin/settings/account?shell=3');
+  await expect(page.getByText(projects[2]!.name, {exact:true})).toBeVisible();
+  await expect.poll(overflow).toBe(0);
+  await checkWorkspaceAccess(page,'窄屏多项目账号');
+});
+
 test('独立键盘访问与 axe 检查覆盖首页、员工向导和移动导航', async ({page}) => {
   await mock(page);
   await page.goto('/#/v3?shell=3');
-  const scan = async (scope: string) => {
-    await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
-      .map(animation => animation.finished.catch(() => undefined))));
-    const result = await new AxeBuilder({page}).analyze();
-    const serious = result.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')
-      .map(({id,nodes}) => ({id,violations:nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)])}));
-    expect.soft(serious,scope).toEqual([]);
-  };
   await expect(page.getByText('今天要做什么？')).toBeVisible();
-  await scan('首页');
+  await checkWorkspaceAccess(page,'首页');
   const hire = page.getByTitle('新建员工');
   await hire.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toBeVisible();
-  await scan('员工向导');
+  await checkWorkspaceAccess(page,'员工向导');
   await page.keyboard.press('Escape');
   await expect(hire).toBeFocused();
   await page.setViewportSize({width:390,height:844});
   await page.locator('.mobile-head button').first().click();
-  await scan('移动导航');
+  await checkWorkspaceAccess(page,'移动导航');
 });
 
 const groupData = {
@@ -620,6 +656,12 @@ test('两千条群时间线首屏限时 1.5 秒，分页读取没有重复',asyn
   expect(cursors).toEqual(['1500','1000','500']);
   await page.locator('.thread .bubble').last().scrollIntoViewIfNeeded();
   await expect(page.locator('.thread .bubble').last()).toBeInViewport();
+  const timeline = page.getByRole('region', { name:'任务时间线' });
+  await timeline.focus();
+  await expect(timeline).toBeFocused();
+  const end = await timeline.evaluate(node => node.scrollTop);
+  await page.keyboard.press('PageUp');
+  await expect.poll(() => timeline.evaluate(node => node.scrollTop)).toBeLessThan(end);
 });
 
 test('录音先进入草稿，取消授权或转写失败时保留已有内容', async ({page})=>{
@@ -716,6 +758,8 @@ test('手动群聊只显示成员，重试失败回复并保留服务端检索�
   await page.locator('.thread').getByRole('button',{name:'重试'}).click();
   await expect(page.locator('.thread')).toContainText('保留分页测试');
   await expect(page.locator('.thread .fi-s a')).toHaveAttribute('href','https://example.org/guide');
+  await expect(page.getByRole('region',{name:'群聊记录'})).toHaveAttribute('tabindex','0');
+  await checkWorkspaceAccess(page, '带来源的群聊回复');
   await expect(page.getByRole('button',{name:'整理成任务'})).toBeVisible();
   expect(retried).toBe(true);
 });

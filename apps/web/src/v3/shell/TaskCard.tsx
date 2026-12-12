@@ -48,7 +48,7 @@ export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: 
   return <>{card.requestText && <div className="m me"><div className="bubble">{'/do ' + card.requestText}</div></div>}
     <div className="m"><Av lg name="星伴" color={starColor} /><div className="body"><div className="who">星伴<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
-        <><div>需求清楚了，我整理成一个任务：</div><div className="card blue"><h4>{card.title}</h4>
+        <><div>需求清楚了，我整理成一个任务：</div><div className="card blue"><h2>{card.title}</h2>
           <dl><dt>判断</dt><dd>{card.signals.length ? <>{workLabels[card.workType] + ' · 涉及'}<b>{card.signals[0]}</b>{card.signals.slice(1).map(s => '和' + s).join('') + ' → '}</> : workLabels[card.workType] + ' → '}<b>{analysis ? '只读分析，不修改代码' : card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>{card.needsDesign ? '，再制定开发计划' : ''}</dd>
             <dt>验收</dt><dd>{card.acceptance.join('、')}</dd></dl>
           <div className="assign">{stages.map(stage => {

@@ -193,7 +193,7 @@ export function ShellApp() {
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees}
           meetingProjects={features?.meetings && !overview?.preview ? projects.filter(p=>!oidcMode || overview?.dispatchableProjectIds?.includes(p.id)) : []} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
-          route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <section className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></section>) :
+          route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
           collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
@@ -223,7 +223,7 @@ function NavPane({ manual, createGroup, meetings, collapsed, onToggle, route, ch
 }) {
   const go = (path: string) => { location.hash = shellLink(path); };
   return (
-    <aside className={collapsed ? 'pane collapsed' : 'pane'}>
+    <aside aria-label="工作台导航" className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开导航" onClick={onToggle}>☰</button></div>
       <div className="brand"><b><Spark/>星伴</b><button type="button" className="icon" title="收起" onClick={onToggle}>⟨</button></div>
       <button type="button" className="newchat" onClick={() => go('/')}>＋ 新对话</button>
@@ -360,7 +360,7 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
 
   if (route.name === 'home' || (route.name === 'chat' && view && view.turns.length === 0 && !visibleCard)) {
     return (
-      <section className="pane mainpane" data-project={projectId}>
+      <main className="pane mainpane" data-project={projectId}>
         <div style={{ flex: 1, overflow: 'auto' }}>
           <div className="hero work-welcome"><Spark/><h1>今天要做什么？</h1><p>说说业务需求，和研发团队一起把它交付。</p></div>
           <div className="composer-wrap">
@@ -377,7 +377,7 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
             <Team employees={employees} projectId={boundProject??undefined}/>
           </div>
         </div>
-      </section>
+      </main>
     );
   }
   if (route.name === 'chat') {
@@ -385,9 +385,9 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
       : view?.chat.title ?? chats.find((chat) => chat.id === route.id)?.title ?? '对话';
     const boundName = view?.chat.projectId ? projectNames[view.chat.projectId] ?? projectName : projectName;
     return (
-      <section className="pane mainpane">
-        <div className="main-head"><div className="title"><b className="conversation-title" title={title}>{title}</b></div><span className="bind">{`⌂ ${boundName ?? '未绑定项目'}`}</span></div>
-        <div className="thread" ref={thread}><div className="thread-inner">
+      <main className="pane mainpane">
+        <div className="main-head"><div className="title"><h1><b className="conversation-title" title={title}>{title}</b></h1></div><span className="bind">{`⌂ ${boundName ?? '未绑定项目'}`}</span></div>
+        <div className="thread" ref={thread} role="region" aria-label="对话记录" tabIndex={0}><div className="thread-inner">
           {(view?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} />)}
           {visibleCard && <TaskCardMessage key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
             onRetry={() => void generate(visibleCard.requestText ?? undefined, visibleCard.paused?.designFirst)} />}
@@ -396,13 +396,13 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
           {sending && <div className="sys" role="status">…</div>}
         </div></div>
         <div className="composer-wrap">{composer('继续聊，或者让我整理成任务…', false)}</div>
-      </section>
+      </main>
     );
   }
   return (
-    <section className="pane mainpane">
+    <main className="pane mainpane">
       <div className="thread"><div className="thread-inner"><div className="sys">暂时无法打开此工作项，请返回工作台。</div></div></div>
-    </section>
+    </main>
   );
 }
 
@@ -486,7 +486,7 @@ function DmMain({ speech, employee, chats, onChatsChanged, record }: { record: E
         <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 私聊 · 只读讨论</div></div>
         {hasTurns && record.stats && (record.stats.recent.length > 0 || !!record.stats.evaluations?.items.length) &&
           <button type="button" className="btn sm" aria-pressed={showRecord} onClick={() => setShowRecord(value => !value)}>{showRecord ? '回到对话' : '工作记录'}</button>}</div>
-      <div className="thread" ref={thread}><div className="thread-inner">
+      <div className="thread" ref={thread} role="region" aria-label="私聊记录" tabIndex={0}><div className="thread-inner">
         {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
         {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
         {!showMessages && (!existing || view) && <>
@@ -517,10 +517,10 @@ function RightPane({ items, projectName, collapsed, onToggle, employees, profile
     </section>
   );
   return (
-    <section className={collapsed ? 'pane collapsed' : 'pane'}>
+    <section aria-label="工作动态" className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button>
         <div className="rail-stack">{employees.map((employee) => <span key={employee.id}><Av name={employee.name} color={colorOf(employee)} /></span>)}</div></div>
-      <div className="ph"><h3>工作动态</h3><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
+      <div className="ph"><h2>工作动态</h2><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
       <FadePb fadeKey={projectName??'empty'}>
         <Activity items={items} project={projectName} />
       </FadePb>

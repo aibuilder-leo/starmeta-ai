@@ -56,8 +56,12 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
     ['同时进行的工作项', DEFAULT_EMPLOYEE_BUDGET.maxConcurrentWorkItems + ' 个']];
   return <>
     {tab === 'account' && <><div className="pro"><Av lg name={name} color={meColor} /><div className="grow"><b>{name}</b><div className="tiny">{oidcMode ? '企业登录' : '本地开发'}</div></div>
-      {identity?.platformAdmin && <span className="chip">平台管理员</span>}</div><Row label="负责的项目">{overview?.projects?.filter(p => !oidcMode || overview.manageableProjectIds?.includes(p.id))
-        .map(p => <span key={p.id} className="chip">{p.name}</span>)}</Row>{oidcMode && identity && <div className="acts"><button className="btn" disabled={action.busy} onClick={() => void action.run(logoutAccount)}>退出登录</button></div>}</>}
+      {identity?.platformAdmin && <span className="chip">平台管理员</span>}</div>
+      <Row label="负责的项目"><div className="assigned-list">
+        {overview?.projects?.filter(p => !oidcMode || overview.manageableProjectIds?.includes(p.id))
+          .map(p => <span key={p.id} className="chip">{p.name}</span>)}
+      </div></Row>
+      {oidcMode && identity && <div className="acts"><button className="btn" disabled={action.busy} onClick={() => void action.run(logoutAccount)}>退出登录</button></div>}</>}
     {tab === 'notify' && <Row label="有事等我时浏览器通知"><Toggle label="浏览器通知" description="当前浏览器需要允许本站发送通知。" checked={prefs.enabled} onClick={changeNotify} disabled={!loaded || readOnly || action.busy || !notificationSupported()} /></Row>}
     {['runtime','budget'].includes(tab) && values.map(([label,value]) => <Row key={label} label={label!}><span className={'chip' + (label === '模型连接' && value === '已配置' ? ' ok' : '')}>{value}</span></Row>)}
     {tab === 'budget' && <>{metrics?.maxProjectSandboxes && <Row label="单项目沙箱上限"><span className="chip">{metrics.maxProjectSandboxes} 个</span></Row>}<div className="grp-t">本周用量</div>{metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs != null && metrics.weeklyWallLimitMs > 0 ?
