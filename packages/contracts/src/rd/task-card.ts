@@ -4,12 +4,16 @@ import { ChatId } from './chat';
 export const TaskCardStage = z.enum(['design', 'build', 'review']);
 export const TaskCardWorkType = z.enum(['feature', 'bugfix', 'refactor', 'test', 'analysis']);
 
+export const TASK_CARD_MAX_CRITERIA = 6;
+export const TASK_CARD_CRITERION_LENGTH = 200;
+export const TaskCardAcceptance = z.array(z.string().trim().min(1).max(TASK_CARD_CRITERION_LENGTH)).min(1).max(TASK_CARD_MAX_CRITERIA);
+
 /** 模型输出（服务端严格校验后才使用）。 */
 const choices = z.array(z.strictObject({ stage: TaskCardStage, employeeId: z.string().min(1).max(200) })).max(3)
   .refine(rows => new Set(rows.map(row => row.stage)).size === rows.length, '阶段重复');
 export const TaskCardModelOutput = z.strictObject({
   title: z.string().trim().min(1).max(80),
-  acceptance: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
+  acceptance: TaskCardAcceptance,
   workType: TaskCardWorkType,
   signals: z.array(z.string().trim().min(1).max(20)).max(4),      // 例：["数据库结构", "前后端"]
   needsDesign: z.boolean(),
@@ -25,6 +29,8 @@ export const TaskCard = z.strictObject({
   state: z.enum(['proposed', 'paused', 'started', 'dismissed']),
   version: z.number().int().positive(),         // 乐观锁
   title: z.string(), acceptance: z.array(z.string()),
+  /** 用户在启动前手动收紧的交付范围。历史卡片沿用原有项目权限。 */
+  diffOnly: z.boolean().optional(),
   workType: TaskCardWorkType, signals: z.array(z.string()),
   needsDesign: z.boolean(), reasons: z.array(z.string()),
   eligibleEmployeeIds: z.record(TaskCardStage, z.array(z.string()).max(20)).optional(),
@@ -50,6 +56,8 @@ export const TaskCardAdjust = z.strictObject({
   expectedVersion: z.number().int().positive(),
   needsDesign: z.boolean().optional(),
   assignments: choices.optional(),
+  acceptance: TaskCardAcceptance.optional(),
+  diffOnly: z.boolean().optional(),
 });
 /** 生成任务卡的请求体：text 来自 `/do <需求描述>`，可省略（从多轮对话整理）。 */
 export const TaskCardGenerate = z.strictObject({ designFirst: z.literal(true).optional(), requestId: z.string().min(1).max(120), text: z.string().trim().min(1).max(4000).optional() });

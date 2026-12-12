@@ -77,6 +77,7 @@ export class TaskCards {
       const owner = actor.kind === 'local' ? 'local' : actor.issuer + '\u0000' + actor.subjectId;
       if (task.project_id !== card.projectId || task.source_kind !== 'task_card' || card.id !== row.id ||
           source.cardId !== row.id || source.stage !== stage || source.designTaskId ||
+          Boolean(source.diffOnly) !== Boolean(card.diffOnly) || JSON.stringify(source.acceptance) !== JSON.stringify(card.acceptance) ||
           !this.db.get('SELECT 1 FROM chat_task_cards WHERE id=? AND owner=? AND project_id=? AND chat_id=?', row.id, owner, card.projectId, card.chatId))
         throw new Error('card.recovery_binding_invalid');
       this.save(card, { state: 'started', startedTaskId: task.id, startedPlan: {
@@ -252,13 +253,20 @@ export class TaskCards {
       const { card, row } = this.read(ctx, id);
       this.assertProposed(card, body.expectedVersion);
       if (row.start_request_id) throw new RdError(ErrorCodes.conflict, '任务正在启动');
-      if (card.workType === 'analysis' && (body.needsDesign || body.assignments?.some(a => a.stage !== 'design')))
+      if (card.workType === 'analysis' && (body.diffOnly || body.needsDesign || body.assignments?.some(a => a.stage !== 'design')))
         throw new RdError(ErrorCodes.validation, '只读分析不能变更为开发任务');
       const needsDesign = body.needsDesign ?? card.needsDesign;
       const choices = body.assignments ?? card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);
       const input = await this.input(card.projectId, ctx, card.requestText);
       this.project(ctx);
-      const next = this.save(card, { needsDesign, assignments: assignments(input, needsDesign, choices, card.workType), eligibleEmployeeIds: eligibleIds(input) });
+      // Editing criteria must not silently drop an offline reviewer. Start revalidates the entire team.
+      const reassign = body.assignments !== undefined || needsDesign !== card.needsDesign;
+      const next = this.save(card, {
+        needsDesign, eligibleEmployeeIds: eligibleIds(input),
+        ...(reassign ? { assignments: assignments(input, needsDesign, choices, card.workType) } : {}),
+        ...(body.acceptance !== undefined ? { acceptance: body.acceptance } : {}),
+        ...(body.diffOnly !== undefined ? { diffOnly: body.diffOnly } : {}),
+      });
       this.store.audit('task_card.adjusted', card.id, {});
       return next;
     });

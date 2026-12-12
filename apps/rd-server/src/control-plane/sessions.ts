@@ -42,7 +42,7 @@ import { deletionEntriesFromCommit } from '../deletion';
 import { RemoteOutcomeUnknown } from '../runners/remote';
 import { FakeRemoteClient } from '../runners/fake-remote';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
-import { bindCardTeam, type CardSource } from '../chat/task-start';
+import { bindCardTeam, isDiffOnlyCard, type CardSource } from '../chat/task-start';
 import { acceptedDesignInput } from './design-stage';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
 import { contentHash, localWorkspaceBackend } from '../runtime-files';
@@ -1434,6 +1434,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
   const project = shared.projectSnapshot(deps, task);
   const environment = (project as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
   const currentEnvironment = shared.environment(deps);
+  const diffOnly = isDiffOnlyCard(task);
   const authorization = task.autonomy_policy === 'v2_publish' && plan?.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json)) : undefined;
   const position = taskPosition(deps.store, task);
   const previousReport = task.task_kind === 'review' ? deps.store.artifacts(task.id).find((item) => item.kind === 'report' && item.base_sha === task.base_sha && item.delivery_version < task.delivery_version) : undefined;
@@ -1475,9 +1476,10 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       return typeof ct === 'string' && ct.trim() ? { conventionsText: ct.trim() } : {};
     })()),
     environmentCapabilities: environment.capabilities.filter((capability) => currentEnvironment.capabilities.includes(capability) && (!authorization || authorization.capabilities.includes(capability)) &&
+      (!diffOnly || !['publish_branch', 'create_mr'].includes(capability)) &&
       (!task.read_only_reason || !['edit_code', 'run_tests', 'publish_branch', 'create_mr'].includes(capability))),
     ...(position?.writablePaths ? { positionWritablePaths: position.writablePaths } : {}),
-    ...(task.autonomy_policy === 'v2_publish' ? { publisherCapabilities: task.trial || task.read_only_reason || task.parent_task_id ? [] :
+    ...(task.autonomy_policy === 'v2_publish' ? { publisherCapabilities: diffOnly || task.trial || task.read_only_reason || task.parent_task_id ? [] :
       environment.capabilities.filter(capability => currentEnvironment.capabilities.includes(capability) && (!position || position.ceiling.includes(capability))) } : {}),
     protectedPaths: [...new Set([...JSON.parse(project.protected_paths_json) as string[], ...environment.protectedPaths, ...currentEnvironment.protectedPaths, ...(authorization?.protectedPaths ?? [])])],
     commands: environment.dependencyPolicy === 'approved_commands' && currentEnvironment.dependencyPolicy === 'approved_commands' ? (JSON.parse(project.commands_json) as ProjectCommand[]).filter((command) => !authorization || authorization.commands.includes(command.id)) : [],
@@ -1603,6 +1605,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
   if (result.type !== 'plan') throw new RdError(ErrorCodes.unauthorized_action, '理解阶段不能改代码或提交交付');
   deps.store.finishAttempt(attempt.id, 'exited', 'plan');
   let draft = { ...result.plan };
+  if (isDiffOnlyCard(task) && (draft.delivery === 'push' || draft.delivery === 'merge_request')) draft.delivery = 'diff';
   delete draft.parallel;
   if (proposal) delete draft.children;
   const acceptedParallel = proposal?.finish(draft.allowedPaths);

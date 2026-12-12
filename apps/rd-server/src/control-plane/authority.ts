@@ -1,4 +1,5 @@
 import { isModelPause } from './parallel';
+import { isDiffOnlyCard } from '../chat/task-start';
 import { git } from '../git';
 import type { EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
 import {
@@ -91,6 +92,9 @@ export function fenceTreeRoot(deps: ControlPlaneDeps, rootId: string): void {
 }
 
 export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: DeliveryKind): void {
+  if (delivery !== 'diff' && task.task_kind === 'coding' &&
+    (isDiffOnlyCard(task) || (task.parent_task_id && isDiffOnlyCard(deps.store.mustTask(task.parent_task_id)))))
+    throw new RdError(ErrorCodes.unauthorized_action, '任务卡限定仅交付代码差异');
   const role = taskPosition(deps.store, task);
   if ((role?.position === 'test' && delivery !== 'diff') || (role?.position === 'review' && !['analysis_report','report'].includes(delivery)))
     throw new RdError(ErrorCodes.unauthorized_action, '岗位不允许此交付方式');

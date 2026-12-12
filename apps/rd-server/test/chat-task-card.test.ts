@@ -3,7 +3,7 @@ import { TaskCard, type TaskCard as Card } from '@starmeta-ai/contracts/rd';
 import { ChatService, openChatDatabase, type ChatRuntime } from '../src/chat/service';
 import { TaskCards } from '../src/chat/task-cards';
 import { acceptedDesignInput } from '../src/control-plane/design-stage';
-import { CardSource } from '../src/chat/task-start';
+import { CardSource, isDiffOnlyCard } from '../src/chat/task-start';
 import { modelTaskCard, recentCardTurns, TASK_CARD_PROMPT_VERSION } from '../src/chat/task-card-prompt';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 import { issuer, openPair } from './p1-pair';
@@ -61,6 +61,7 @@ describe('project chat task cards', () => {
     expect(card).toMatchObject({ workType: 'analysis', needsDesign: false, assignments: [{ stage: 'design' }] });
     const endpoint = path + '/' + card.id;
     expect((await post(endpoint + '/adjust', { expectedVersion: 1, needsDesign: true })).statusCode).toBe(400);
+    expect((await post(endpoint + '/adjust', { expectedVersion: 1, diffOnly: true })).statusCode).toBe(400);
     const first = await post(endpoint + '/start', { expectedVersion: 1, requestId: 'inspect-start' });
     expect(first.statusCode, first.body).toBe(200);
     expect(first.json().card.startedPlan.mode).toBe('analysis');
@@ -80,6 +81,55 @@ describe('project chat task cards', () => {
       expect(cp.store.database.all('SELECT id FROM tasks')).toHaveLength(1);
     } finally { chats.raw.close(); }
   });
+
+  it('freezes edited checks and a non-publishing ceiling before planning, even if the model asks for a PR', async () => {
+    const { cp, path, post, app, headers, runtime } = await fixture();
+    for (const [name, templateId, skill] of [['开发','fullstack-engineer','code'], ['评审','review-engineer','review']] as const) {
+      await cp.createEmployee({ requestId: name, name, templateId, responsibility: name, skills: [skill], projectIds: ['prj_demo'] }, name);
+    }
+    const card = TaskCard.parse((await post(path, { requestId: 'propose', text: '修正退款汇总' })).json());
+    const url = path + '/' + card.id;
+    const reviewId = card.assignments.find(a => a.stage === 'review')!.employeeId!;
+    cp.store.patchEmployee(reviewId, cp.store.mustEmployee(reviewId).version, { state: 'paused' });
+    const acceptance = ['同号只计一次，合计 500 分', '执行 node test/check.mjs'];
+    const edit = { expectedVersion: card.version, acceptance, diffOnly: true };
+    const saved = TaskCard.parse((await post(url + '/adjust', edit)).json());
+    expect(saved).toMatchObject({ state: 'proposed', acceptance, version: 2, diffOnly: true,
+      title: card.title, requestText: card.requestText, assignments: card.assignments });
+    expect((await app.inject({ url: path, headers })).json()).toEqual(saved);
+    expect((await post(url + '/adjust', { ...edit, diffOnly: false })).statusCode).toBe(409);
+    expect((await post(url + '/start', { expectedVersion: 1, requestId: 'stale' })).statusCode).toBe(409);
+    expect((await post(url + '/start', { expectedVersion: 2, requestId: 'offline' })).statusCode).toBe(409);
+    expect(cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
+    cp.store.patchEmployee(reviewId, cp.store.mustEmployee(reviewId).version, { state: 'ready' });
+    const assigned = TaskCard.parse((await post(url + '/adjust', { expectedVersion: 2, needsDesign: false,
+      assignments: card.assignments.map(({ stage, employeeId }) => ({ stage, employeeId })) })).json());
+    expect(assigned).toMatchObject({ acceptance, version: 3, diffOnly: true });
+    const run = runtime.run.bind(runtime);
+    const capabilities: unknown[] = [];
+    vi.spyOn(runtime, 'run').mockImplementation(async ctx => {
+      const result = await run(ctx);
+      if (result.type === 'plan') {
+        capabilities.push(ctx.snapshot.publisherCapabilities);
+        return { ...result, plan: { ...result.plan, delivery: 'merge_request' as const } };
+      }
+      return result;
+    });
+    const start = await post(url + '/start', { expectedVersion: 3, requestId: 'approved' });
+    expect(start.statusCode, start.body).toBe(200);
+    const task = cp.store.mustTask(start.json().taskId);
+    expect(task.state).toBe('review');
+    expect(isDiffOnlyCard(task)).toBe(true);
+    expect(() => isDiffOnlyCard({ ...task, source_ref_json: '{}' })).toThrow();
+    expect(capabilities).toEqual([[]]);
+    expect(task.goal).toContain(acceptance.join('\n- '));
+    expect(CardSource.parse(JSON.parse(task.source_ref_json))).toMatchObject({ acceptance, diffOnly: true });
+    expect(cp.store.getPlan(task.plan_version_id!)?.delivery).toBe('diff');
+    expect(cp.store.latestEvidence(task.id)?.passed).toBe(1);
+    expect(cp.store.database.all('SELECT * FROM external_ops WHERE task_id=?', task.id)).toEqual([]);
+    expect(cp.teamTimeline(task.id).items.find(i => i.kind === 'request')?.text).toContain('仅交付代码差异');
+    expect((await post(url + '/adjust', { expectedVersion: start.json().card.version, diffOnly: false })).statusCode).toBe(409);
+  }, 120_000);
 
   it('starts a direct build with its reviewer exactly once and requires a valid assignment', async () => {
     const { cp, path, post } = await fixture();
@@ -102,6 +152,7 @@ describe('project chat task cards', () => {
     expect(repeated.json().taskId).toBe(first.json().taskId);
     const task = cp.store.mustTask(first.json().taskId);
     expect(task).toMatchObject({ work_kind: 'code', derived_from: null, employee_id: buildId });
+    expect(isDiffOnlyCard(task)).toBe(false);
     expect(cp.store.v3.teamMembers(task.id).map(member => member.employee_id).sort()).toEqual([buildId, reviewId].sort());
     expect(cp.store.database.all('SELECT stage FROM card_stage_tasks WHERE card_id=?', card.id)).toEqual([{stage:'build'}]);
   }, 120_000);
@@ -111,11 +162,13 @@ describe('project chat task cards', () => {
     for (const [name, skill, templateId] of [['架构','observe','architect'], ['开发','code','fullstack-engineer'], ['评审','review','review-engineer']] as const) {
       await cp.createEmployee({ requestId: 'hire-' + skill, name, templateId, responsibility: name, skills: [skill], projectIds: ['prj_demo'] }, 'hire-' + skill);
     }
-    const card: Card = TaskCard.parse((await post(path, { requestId: 'card', text: '数据库迁移和接口变更' })).json());
+    const proposed = TaskCard.parse((await post(path, { requestId: 'card', text: '数据库迁移和接口变更' })).json());
+    const card: Card = TaskCard.parse((await post(path + '/' + proposed.id + '/adjust',
+      { expectedVersion: proposed.version, acceptance: ['兼容已有数据', '验证回滚方案'], diffOnly: true })).json());
     const assignment = (stage: string) => card.assignments.find(a => a.stage === stage)?.employeeId;
     expect(assignment('design')).toBeTruthy(); expect(assignment('build')).toBeTruthy();
     const endpoint = path + '/' + card.id + '/start';
-    const body = { expectedVersion: 1, requestId: 'start' };
+    const body = { expectedVersion: card.version, requestId: 'start' };
     const response = await post(endpoint, body);
     expect(response.statusCode, response.body).toBe(200);
     const firstVersion = cp.store.mustTask(response.json().taskId as string);
@@ -153,7 +206,7 @@ describe('project chat task cards', () => {
     expect(design.goal).toContain('请只读阅读代码');
     const requests = timeline.filter(item => item.kind === 'request');
     expect(requests.find(item => item.taskId === design.id)).toMatchObject({
-      actor: { kind: 'user' }, text: card.title + '\n验收：' + card.acceptance.join('、'),
+      actor: { kind: 'user' }, text: card.title + '\n验收：' + card.acceptance.join('、') + '\n仅交付代码差异，不推送分支或创建合并请求。',
     });
     expect(requests.find(item => item.taskId === build.id)).toMatchObject({
       actor: { kind: 'platform' }, text: expect.stringContaining('按已确认方案开发：' + card.title),
@@ -168,6 +221,11 @@ describe('project chat task cards', () => {
       baseSha: design.base_sha, reportHash: approved.sha256, truncated: false });
     for (const text of [report.conclusion, report.recommendation, report.notRuledOut[0], report.claims[0].text]) expect(material.report).toContain(text);
     const source = CardSource.parse(JSON.parse(build.source_ref_json));
+    expect(source).toMatchObject({ acceptance: card.acceptance, diffOnly: true });
+    expect(isDiffOnlyCard(build)).toBe(true);
+    expect(isDiffOnlyCard(design)).toBe(false);
+    expect(() => acceptedDesignInput(cp.store, design.project_id, { ...source, diffOnly: undefined }, design.id, design.delivery_version)).toThrow();
+    expect(() => acceptedDesignInput(cp.store, design.project_id, { ...source, acceptance: ['更换验收'] }, design.id, design.delivery_version)).toThrow();
     expect(() => acceptedDesignInput(cp.store, design.project_id, { ...source, cardId: 'another-card' }, design.id, design.delivery_version)).toThrow();
     expect(() => acceptedDesignInput(cp.store, design.project_id, source, design.id, design.delivery_version + 1)).toThrow();
     cp.store.database.run("UPDATE design_handoffs SET state='pending',build_task_id=NULL WHERE design_task_id=?", design.id);

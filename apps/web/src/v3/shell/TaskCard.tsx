@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { CardAcceptance } from './CardAcceptance';
 import type { TaskCard, TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 import { shellLink } from './route';
@@ -13,6 +14,8 @@ export const cardApi = {
   generate: (id: string, text?: string, design = false) => post<TaskCard>(path(id), { ...(text ? { text } : {}), ...(design ? { designFirst: true } : {}) }, true),
   adjust: (card: TaskCard, needsDesign: boolean, assignments: Array<{ stage: TaskCardStage; employeeId: string }>) =>
     post<TaskCard>(action(card, 'adjust'), { expectedVersion: card.version, needsDesign, assignments }),
+  updateAcceptance: (card: TaskCard, acceptance: string[], diffOnly?: boolean) =>
+    post<TaskCard>(action(card, 'adjust'), { expectedVersion: card.version, acceptance, diffOnly }),
   start: (card: TaskCard) => post<{ card: TaskCard; taskId: string }>(action(card, 'start'), { expectedVersion: card.version }, true),
 };
 const workLabels = { feature: '新功能', bugfix: '缺陷修复', test: '测试补全', analysis: '分析', refactor: '重构' };
@@ -25,9 +28,19 @@ const labels = { design: '方案设计', build: '开发', review: '交叉检查'
 
 export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: TaskCard; employees: V3Employee[]; onUpdate: (value: TaskCard) => void; onRetry: () => void }) {
   const [editing, edit] = useState(false);
+  const [editingCriteria, setCriteria] = useState<TaskCard | null>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const [busy, setBusy] = useState(false);
+  const returning = useRef(false);
+  const closeCriteria = () => { returning.current = true; setCriteria(null); setError(''); };
+  useLayoutEffect(() => {
+    if (returning.current && !editingCriteria && !busy) {
+      returning.current = false;
+      editButton.current?.focus();
+    }
+  }, [editingCriteria, busy]);
   const [needsDesign, setDesign] = useState(card.needsDesign);
   const [selected, select] = useState<Partial<Record<TaskCardStage,string>>>({});
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const analysis = card.workType === 'analysis';
   const count = new Set(card.assignments.flatMap(a => a.employeeId ? [a.employeeId] : [])).size;
@@ -47,9 +60,16 @@ export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: 
   return <>{card.requestText && <div className="m me"><div className="bubble">{'/do ' + card.requestText}</div></div>}
     <div className="m"><Av lg name="星伴" color={starColor} /><div className="body"><div className="who">星伴<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
-        <><div>需求清楚了，我整理成一个任务：</div><div className="card blue"><h2>{card.title}</h2>
+        <><div>{card.state === 'started' ? '已按任务卡启动。' : '任务卡已整理好，请核对验收条件和分工。'}</div><div className="card blue task-proposal"><h2>{card.title}</h2>
           <dl><dt>判断</dt><dd>{card.signals.length ? <>{workLabels[card.workType] + ' · 涉及'}<b>{card.signals[0]}</b>{card.signals.slice(1).map(s => '和' + s).join('') + ' → '}</> : workLabels[card.workType] + ' → '}<b>{analysis ? '只读分析，不修改代码' : card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>{card.needsDesign ? '，再制定开发计划' : ''}</dd>
-            <dt>验收</dt><dd>{card.acceptance.join('、')}</dd></dl>
+            {!editingCriteria && <><dt>验收</dt><dd><ol className="criteria-list">{card.acceptance.map((t, i) => <li key={i}>{t}</li>)}</ol></dd>
+              {!analysis && <><dt>交付</dt><dd>{card.diffOnly ? <span className="scope-note">仅交付代码差异</span> :
+                '按项目权限和执行计划，可能推送分支或创建合并请求。'}</dd></>}</>}</dl>
+          {editingCriteria ? <CardAcceptance initial={editingCriteria} busy={busy} onCancel={closeCriteria}
+            stale={editingCriteria.version !== card.version || card.state !== 'proposed'}
+            onSave={(criteria, diffOnly) => void update(async () => {
+              onUpdate(await cardApi.updateAcceptance(editingCriteria, criteria, diffOnly)); closeCriteria();
+            })} /> : <>
           <div className="assign">{stages.map(stage => {
             const e = employees.find(e => e.id === assigned(stage));
             const problem = card.assignments.find(a => a.stage === stage)?.problem;
@@ -61,10 +81,11 @@ export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: 
               {!editing && !optional && (!e ? <span className="chip warn">{problem ?? '请重新选择员工'}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
           })}</div>
           {editing && !analysis && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
-          <div style={{ fontSize: 12, color: 'var(--fg-3)', marginTop: 8 }}>{'开始后会自动建一个任务群，' + team + '都在群里，共享这段对话和项目上下文。'}</div>
+          {card.state === 'proposed' && <div className="task-disclosure">{'开始后会自动建一个任务群，' + team + '都在群里。群内可见任务和项目上下文，私聊仍仅本人可见。'}</div>}
           <div className="acts">{card.state === 'started' && card.startedTaskId ? <a className="btn" href={shellLink('/g/' + card.startedTaskId)}>进入任务群</a>
             : editing ? <><button className="btn ink" disabled={busy} onClick={() => void update(async () => { onUpdate(await cardApi.adjust(card, needsDesign, stages.flatMap(stage => selected[stage] ? [{ stage, employeeId: selected[stage]! }] : []))); edit(false); })}>确认分工</button>
-              <button className="btn" onClick={() => edit(false)}>取消</button></> : <><button className="btn ink" disabled={busy || (!analysis && !assigned('build')) || ((analysis || card.needsDesign) && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>开始任务</button>
-              <button className="btn" disabled={busy} onClick={begin}>调整分工</button></>}</div></div></>}
+              <button className="btn" disabled={busy} onClick={() => edit(false)}>取消</button></> : <><button className="btn ink" disabled={busy || (!analysis && !assigned('build')) || ((analysis || card.needsDesign) && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>开始任务</button>
+              <button ref={editButton} className="btn" disabled={busy} onClick={() => { setError(''); setCriteria(card); }}>{analysis ? '修改验收' : '修改验收与交付'}</button>
+              <button className="btn" disabled={busy} onClick={begin}>调整分工</button></>}</div></>}</div></>}
       {error && <div role="alert" className="tiny">{error}</div>}</div></div></>;
 }
