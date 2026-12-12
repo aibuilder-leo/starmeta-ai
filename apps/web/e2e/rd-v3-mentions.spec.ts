@@ -132,3 +132,96 @@ test('侧栏点名同样会插入分隔符，选择后可以继续输入', async
   await expect(input).toHaveValue('review @阿程 @小禾 ');
   expect(posted).toHaveLength(0);
 });
+
+type QuestionAccess = { denied?:boolean; hidden?:boolean; changed?:boolean; stale?:boolean };
+async function pendingQuestions(page:Page, access:QuestionAccess={}) {
+  const writes:{path:string; body:unknown}[]=[];
+  let answered=false;
+  await page.route('**/rd-api/api/**', async route=>{
+    const req=route.request(), path=new URL(req.url()).pathname.replace('/rd-api/api/','');
+    if(req.method()==='POST'){
+      writes.push({path,body:req.postDataJSON()});
+      if(path!=='sessions/t1/answers') return route.fulfill({status:400,json:{}});
+      if(access.stale){
+        access.changed=true;
+        return route.fulfill({status:409,json:{error:{message:'问题已变更'}}});
+      }
+      answered=true;
+      return route.fulfill({status:202,json:{ok:true}});
+    }
+    if(path==='overview') return route.fulfill({json:{projects:[{id:'p1',name:'支付'}],employees,
+      inbox:[],active:[],recent:[],triggers:[]}});
+    if(path==='chats')return route.fulfill({json:{chats:[]}});
+    if(path==='sessions/t1/team-timeline')return route.fulfill({json:{items:[]}});
+    if(path!=='sessions/t1')return route.fulfill({status:404,json:{}});
+    if(access.hidden)return route.fulfill({status:404,json:{error:{message:'工作项不可见'}}});
+    const prompts=['汇总单位',access.changed?'重新确认排序':'退款归属'];
+    return route.fulfill({json:{
+      task:{id:'t1',publicNumber:'T-1',title:'门店结账',employeeId:'e0',projectName:'支付',projectId:'p1',state:answered?'running':'waiting',
+        waitReason:answered?null:'question',version:access.changed?9:8,deliveryVersion:1},
+      plan:null,timeline:[],deliveries:[],report:null,mr:null,evidence:null,session:{gates:[],sandboxes:[]},
+      questions:answered?[]:prompts.map((prompt,i)=>({id:'q'+i,prompt,options:[{id:'a',label:i?'按退款日':'按分',recommended:true}]})),
+      p1Features:{canAnswer:!answered&&!access.denied},
+      ...access.denied&&{handling:{kind:'question',actionableByMe:false,reason:'responsible_only',since:new Date().toISOString(),
+        handlers:[{userId:'handler',displayName:'小明',role:'owner'}]}},
+    }});
+  });
+  await page.goto('/#/v3/g/t1?shell=3');
+  const box=page.getByRole('form',{name:'阻塞问题'});
+  await expect(box).toBeVisible({timeout:4500});
+  return {box,writes};
+}
+
+test('任务群逐题回答，选项与自由输入一次提交到当前任务，普通消息保持独立', async ({page})=>{
+  const {box,writes}=await pendingQuestions(page);
+  await expect(box).toContainText('提交后员工会接着处理');
+  const submit=box.getByRole('button',{name:'提交回答'});
+  await expect(submit).toBeDisabled();
+  const original=page.getByLabel('在群里说话');
+  await original.fill('留作补充的事情');
+  await box.getByRole('button',{name:/按分/}).click();
+  await expect(submit).toBeDisabled();
+  await box.getByRole('group',{name:'退款归属'}).getByRole('button',{name:'自己写'}).click();
+  await box.getByLabel('你的回答').fill('   ');
+  await expect(submit).toBeDisabled();
+  await box.getByLabel('你的回答').fill(' 按原始交易日归属 ');
+  await expect(submit).toBeEnabled();
+  await page.setViewportSize({width:360,height:750});
+  expect(await box.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  expect((await new AxeBuilder({page}).include('.task-questions').analyze()).violations).toEqual([]);
+  await submit.click();
+  await expect(box).toHaveCount(0);
+  await expect(original).toHaveValue('留作补充的事情');
+  expect(writes).toEqual([{path:'sessions/t1/answers',body:{expectedVersion:8,answers:[
+    {questionId:'q0',optionId:'a'},{questionId:'q1',text:'按原始交易日归属'},
+  ]}}]);
+});
+
+test('任务群只读成员看到处理人，失去任务访问后隐藏旧问题及时间线',async({page})=>{
+  await page.clock.install();
+  const access:QuestionAccess={denied:true};
+  const {box,writes}=await pendingQuestions(page,access);
+  await expect(box).toContainText('小明');
+  await expect(box).not.toContainText('提交后员工会接着处理');
+  await expect(box.getByRole('button',{name:'提交回答'})).toHaveCount(0);
+  await expect(box.getByRole('button',{name:/按分/})).toBeDisabled();
+  await expect(page.getByText('有问题等你回答')).toHaveCount(0);
+  access.hidden=true;
+  await page.clock.fastForward(11000);
+  await expect(box).toHaveCount(0);
+  await expect(page.getByText('门店结账')).toHaveCount(0);
+  await expect(page.getByText('退款归属')).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('同一个问题编号刷新内容后，任务群不会把原选项提交给新问题',async({page})=>{
+  const {box,writes}=await pendingQuestions(page,{stale:true});
+  await box.getByRole('button',{name:/按分/}).click();
+  await box.getByRole('button',{name:/按退款日/}).click();
+  const submit=box.getByRole('button',{name:'提交回答'});
+  await submit.click();
+  await expect(box).toContainText('重新确认排序');
+  await expect(submit).toBeDisabled();
+  await expect(box.getByRole('button',{name:/按分/})).toHaveAttribute('aria-pressed','false');
+  expect(writes).toHaveLength(1);
+});
