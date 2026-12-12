@@ -791,6 +791,12 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
         ? candidate : join(staticRoot, 'index.html');
       if (!existsSync(target)) return reply.code(404).send({ error: { code: 'not_found', message: '前端构建产物不存在' } });
       const mime = STATIC_MIME[extname(target).toLowerCase()] ?? 'application/octet-stream';
+      if (target === join(staticRoot, 'index.html')) {
+        const choice = process.env.STARMATE_SHELL_DEFAULT;
+        const mode = choice === 'on' || choice === 'off' ? choice : 'opt-in';
+        return reply.header('Cache-Control', 'no-store').type(mime).send(readFileSync(target, 'utf8')
+          .replace('<head>', '<head><meta name="starmate-shell" content="' + mode + '">'));
+      }
       return reply.type(mime).send(readFileSync(target));
     });
   }

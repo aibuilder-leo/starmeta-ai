@@ -49,13 +49,15 @@ export function shellLink(path: string): string {
 
 const storageKey = 'starmate-shell';
 
-/** 开关：地址带 shell=3 打开、shell=0 关闭，并记住选择；默认关闭。 */
+/** 开关：地址带 shell=3 打开、shell=0 关闭，并记住选择。运维回退优先于本地选择。 */
 export function shellEnabled(): boolean {
+  const mode = document.querySelector<HTMLMetaElement>('meta[name="starmate-shell"]')?.content;
+  if (mode === 'off') return false;
   const query = new URLSearchParams(location.hash.split('?')[1] ?? location.search);
   const value = query.get('shell');
   try {
-    if (value === '3') localStorage.setItem(storageKey, '3');
-    if (value === '0') localStorage.removeItem(storageKey);
-    return localStorage.getItem(storageKey) === '3';
-  } catch { return value === '3'; }
+    if (value === '3' || value === '0') localStorage.setItem(storageKey, value);
+    const saved = localStorage.getItem(storageKey);
+    return saved === '3' || (saved !== '0' && mode === 'on');
+  } catch { return value === '3' || (value !== '0' && mode === 'on'); }
 }

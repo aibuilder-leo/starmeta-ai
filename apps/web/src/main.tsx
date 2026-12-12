@@ -39,7 +39,8 @@ function Root() {
     return () => window.removeEventListener('hashchange', normalizeEntry);
   }, []);
   if (login) return <LoginPage />;
-  return <Suspense fallback={<Loading />}>{shellOn ? <ShellApp /> : <V3App />}</Suspense>;
+  return <Suspense fallback={<Loading />}>{shellOn ? <ShellApp /> : <>{document.querySelector('meta[name="starmate-shell"]')?.getAttribute('content') === 'on' &&
+    <div role="status">新版界面已上线，旧版将在下个版本移除。<a href="#/v3?shell=3">进入新版</a></div>}<V3App /></>}</Suspense>;
 }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>);
