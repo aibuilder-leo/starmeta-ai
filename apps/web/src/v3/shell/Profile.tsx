@@ -1,6 +1,7 @@
-import { evaluationLabel } from '@starmeta-ai/contracts/rd/browser';
 import { useEffect, useState } from 'react';
-import type { MemoryRecord, MetricsView } from '@starmeta-ai/contracts/rd';
+import { evaluationLabel } from '@starmeta-ai/contracts/rd/browser';
+import { rd, post } from '../http';
+import type { SkillReview, MemoryRecord, MetricsView } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
 import type { V3Employee } from '../types';
 import { shellApi, type EmployeeStats } from './api';
@@ -106,6 +107,7 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
       <div className="tip">原因来自平台记录（验证失败、超出计划范围、退回意见），不是员工自述。</div>
     </>}
     {tab === 'growth' && <>
+      <PrivateSkills id={employee.id} settings={false} onVersion={version => setEmployee({ ...employee, version })} />
       <div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
       <div className="tiny" style={{ margin: '6px 0 2px' }}>{`距离「${STAGES[Math.min(stage + 1, 3)]}」还差：${NEXT_RULE[stage]} · 阶段只做展示，不改变权限`}</div>
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
@@ -131,6 +133,7 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
       <div className="tip">{`记忆只属于${employee.name}；和已有记忆矛盾时一律先问你，不会自动覆盖。`}</div>
     </>}
     {tab === 'settings' && <>
+      <PrivateSkills id={employee.id} settings onVersion={version => setEmployee({ ...employee, version })} />
       {skillLabel.map(([id, baseLabel]) => {
         const label = employee.position === 'test' && id === 'code' ? '编写测试 · 交付 diff' : baseLabel;
         const on = (employee.skills ?? []).includes(id as never);
@@ -169,5 +172,39 @@ function TrialBlock({ stats }: { stats: EmployeeStats | undefined }) {
     {evaluations && evaluations.items.length > 0 && <><div className="grp-t">外部评测 <span>{`平均 ${pct(evaluations.average)}`}</span></div>
       {evaluations.items.map((item) => <div key={item.id} className="fi"><div className="fi-h"><span className="chip">{item.source}</span><span className="grow" /><span className="t">{pct(item.score)}</span></div>
         <div className="fi-b">{item.note}</div><div className="ctx-chips" style={{ marginTop: 6 }}>{Object.entries(item.dimensions).map(([name, score]) => <span key={name} className="cchip">{`${evaluationLabel(name)} ${pct(score)}`}</span>)}</div></div>)}</>}
+  </>;
+}
+
+function PrivateSkills({ id, settings, onVersion }: { id: string; settings: boolean; onVersion?: (version: number) => void }) {
+  const path = '/api/employees/' + encodeURIComponent(id) + '/skill-proposals';
+  const [data, set] = useState<SkillReview>();
+  const [error, fail] = useState('');
+  const [busy, saving] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    set(undefined);
+    void rd<SkillReview>(path, { signal: controller.signal }).then(view => {
+      if (!controller.signal.aborted && Array.isArray(view?.proposals)) set(view);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [path]);
+  if (!data) return null;
+  const decide = async (action: string, proposalId?: string) => {
+    saving(true); fail('');
+    try {
+      const next = await post<SkillReview>(path, { expectedVersion: data.version, action, proposalId });
+      set(next); onVersion?.(next.version);
+    } catch (e) { fail(e instanceof Error ? e.message : '保存失败'); } finally { saving(false); }
+  };
+  return <>
+    {settings && <div className="set-r"><span className="grow">员工配置 · 第 {data.revision} 版</span>
+      {data.canRollback && <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('rollback')}>回退上次采纳</button>}</div>}
+    {!settings && data.proposals.map(item => <div className="mi" key={item.id}>
+      <b>技能提议 · {item.title}</b><p>{item.skillDraft.entrypoint}</p><div className="tiny">{item.rationale}</div>
+      <div className="acts"><a className="btn sm" href={'#/v3/g/' + encodeURIComponent(item.evidence)}>查看来源</a>
+        <button type="button" className="btn sm ink" disabled={busy} onClick={() => void decide('adopt',item.id)}>采纳</button>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('ignore',item.id)}>忽略</button></div>
+    </div>)}
+    {error && <div role="alert" className="tiny">{error}</div>}
   </>;
 }

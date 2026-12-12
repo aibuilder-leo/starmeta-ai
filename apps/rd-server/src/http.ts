@@ -1,4 +1,4 @@
-import type { MetricsView } from '@starmeta-ai/contracts/rd';
+import { SkillDecision, type MetricsView } from '@starmeta-ai/contracts/rd';
 import { employeeRoleCatalog } from './agent-config';
 import { MinuteLimit, RateLimited } from './limits';
 import { registerChat } from './chat/http';
@@ -365,6 +365,16 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     return reply.code(result.status).send(result.body);
   });
   // 修改能力范围：生成新配置版本；收紧立即生效，放宽只影响新工作项（PRD FR-3.8）。
+  if (!options.p1?.preview) {
+    const owner = (req: FastifyRequest) => (project: string) => {
+      if (!p1) return 'local';
+      const caller = p1.projectOwner(req, project);
+      if (caller.kind !== 'user' || !p1.collaborationIdentity(req).active()) throw new RdError(ErrorCodes.forbidden, '需要项目负责人');
+      return caller.subjectId;
+    };
+    app.get('/api/employees/:id/skill-proposals', async req => cp.privateSkills((req.params as { id: string }).id, owner(req)));
+    app.post('/api/employees/:id/skill-proposals', async req => cp.privateSkills((req.params as { id: string }).id, owner(req), SkillDecision.parse(req.body)));
+  }
   app.post('/api/employees/:id/skills', async (req, reply) => send(reply,
     cp.updateEmployeeSkills((req.params as { id: string }).id, parse(UpdateEmployeeSkillsBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/employees/:id/setup/retry', async (req, reply) => {
