@@ -51,7 +51,7 @@ async function setup(deps: ControlPlaneDeps, employee: EmployeeRow, templateVers
     failedStep = 'workstation';
     await ensureWorkstation(deps, employee);
     failedStep = 'configuration';
-    const probe = project && envOk ? readOnlyProbe(project.repo_path) : { ok: false, message };
+    const probe = project && envOk ? readOnlyProbe(project.repo_path, project.base_branch) : { ok: false, message };
     ready = Boolean(project && envOk && probe.ok);
     message = probe.message;
     if (ready && deps.runtime.id === 'dsh') {

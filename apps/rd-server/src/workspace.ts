@@ -125,14 +125,28 @@ export function ensureSeedRepo(dir: string): { path: string; sha: string } {
   return { path: dir, sha: gitOk(dir, ['rev-parse', 'HEAD'], home) };
 }
 
-export function readOnlyProbe(repoPath: string): { ok: boolean; message: string } {
+export function readOnlyProbe(repoPath: string, baseBranch = 'HEAD'): { ok: boolean; message: string } {
   const home = join(dirname(repoPath), `${basename(repoPath)}-probe-home`);
   mkdirSync(home, { recursive: true });
+  // Connections use bare repositories. Probe the registered commit, without a checkout or a change to HEAD.
+  const bare = git(repoPath, ['rev-parse', '--is-bare-repository'], home);
+  if (bare.status === 0 && bare.stdout.trim() === 'true') {
+    const resolveBase = () => git(repoPath, ['rev-parse', '--verify', '--end-of-options', baseBranch + '^{commit}'], home);
+    const before = resolveBase();
+    if (before.status !== 0) return { ok: false, message: '无法读取登记的基线分支' };
+    const entry = git(repoPath, ['ls-tree', before.stdout.trim(), '--', 'README.md'], home);
+    if (entry.status !== 0 || !/^100(?:644|755) blob [a-f0-9]+\tREADME\.md$/u.test(entry.stdout.trimEnd())) {
+      return { ok: false, message: '未能在基线根目录读到 README' };
+    }
+    const after = resolveBase();
+    if (after.status !== 0 || before.stdout !== after.stdout) return { ok: false, message: '检查过程中基线发生变化' };
+    return { ok: true, message: '已核对裸仓库基线和 README，基线无改动' };
+  }
   const before = git(repoPath, ['status', '--porcelain'], home);
   if (before.status !== 0) return { ok: false, message: '无法读取仓库状态' };
   const readme = existsSync(join(repoPath, 'README.md'));
   const after = git(repoPath, ['status', '--porcelain'], home);
   if (!readme) return { ok: false, message: '未能在仓库根目录读到 README 或测试约定' };
-  if (before.stdout !== after.stdout) return { ok: false, message: '只读试跑改动了工作区' };
+  if (after.status !== 0 || before.stdout !== after.stdout) return { ok: false, message: '只读试跑改动了工作区' };
   return { ok: true, message: '已读到 README，工作区无改动' };
 }
