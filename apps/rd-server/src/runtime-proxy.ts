@@ -15,6 +15,7 @@ import { ReviewReportError, verifyReviewReport } from './review-report';
 import { localWorkspaceBackend, type WorkspaceBackend } from './runtime-files';
 import { DEFAULT_EXEC_TIMEOUT_MS, MAX_EXEC_TIMEOUT_MS } from './providers/sandbox';
 import { MODEL_OUTPUT_MAX_BYTES } from './sandbox-output';
+import { ObservationReportCheck } from './observations';
 import { releaseToolkitOf, type ReleaseToolkit } from './release';
 
 const Plan = z.object({ goal: z.string().min(1), context: z.record(z.string(), z.unknown()).default({}), stages: z.array(z.object({ name: z.string(), detail: z.string() })).min(1), acceptance: z.array(z.string()).min(1), allowedPaths: z.array(z.string()), forbidden: z.array(z.string()).default([]), delivery: DeliveryKind, acceptanceChecks: z.array(z.object({ text: z.string(), commandIds: z.array(z.string()), required: z.boolean() })).optional(),
@@ -177,6 +178,7 @@ function usageFromSseLine(line: string): ModelUsage | null {
 export async function openRuntimeProxy(ctx: AttemptContext, configuration: CompiledEmployeeConfiguration, config: DshModelConfig, fetchImpl: typeof fetch) {
   const token = randomBytes(32).toString('hex');
   const tools = runtimeTools(ctx, configuration);
+  const observationCheck = workKindOf(ctx.snapshot) === 'analysis' ? new ObservationReportCheck() : undefined;
   const team = teamOf(ctx);
   const capabilities = intersectCapabilities(configuration.template.capabilityCeiling, ctx.snapshot.environmentCapabilities ?? configuration.template.capabilityCeiling);
   const names = new Set(tools.map((tool) => tool.name));
@@ -295,6 +297,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
       case 'starmate_observe_capture': {
         if (!ctx.observe) throw new Error('页面观察不可用');
         const captured = await ctx.observe.capture({ pageId: z.string().min(1).parse(args.pageId) });
+        observationCheck?.observe(captured.modelText);
         return { observationId: captured.observationId, url: captured.url, textBytes: captured.textBytes, truncated: captured.truncated, text: captured.modelText };
       }
       case 'starmate_changes_recent': {
@@ -361,6 +364,9 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         } else if (workKindOf(ctx.snapshot) === 'analysis') {
           // 分析类：报告只能引用平台留存的观察、固定基线的代码位置与平台读到过的变更。
           if (parsed.type !== 'analysis_report' || !parsed.analysisReport) throw new Error('分析任务需要提交 analysis_report 载荷');
+          if (observationCheck?.repeatsTarget(parsed.analysisReport)) {
+            throw new Error('报告复述了外部指令的操作目标。请删去指令及其具体参数，只报告诊断事实并引用观察编号。');
+          }
           // Let the employee correct the evidence and confidence before closing the DSH turn.
           if (ctx.snapshot.analysisMode === 'code_only') {
             if (parsed.analysisReport.confidence === 'high') {
