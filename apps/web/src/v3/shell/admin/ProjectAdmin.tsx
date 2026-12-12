@@ -41,7 +41,7 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
   const hosts = { github: 'GitHub', gitlab: 'GitLab', fake: '模拟代码托管' };
   const host = connection ? connection.source === 'ezone-token' ? 'Ezone' : 'GitHub' : project.codeHostKind ? hosts[project.codeHostKind] : '未配置';
   return <>
-    {tab === 'overview' && <><div className="card"><h4>仓库</h4><dl><dt>地址</dt><dd className="mono">{project.displayHttpUrl ?? '未提供'}</dd>
+    {tab === 'overview' && <><div className="card"><h2>仓库</h2><dl><dt>地址</dt><dd className="mono">{project.displayHttpUrl ?? '未提供'}</dd>
       <dt>基线分支</dt><dd className="mono">{project.baseBranch}</dd><dt>代码托管</dt>
       <dd title={connection?.source === 'github-app' ? '仅指星伴为当前项目申请的 GitHub App 单仓令牌，不代表整个安装的权限范围。' : undefined}>
         {connection?.source === 'github-app' ? 'GitHub · 只授权这一个仓库' : connection ? host + ' · 已绑定项目仓库' : host}</dd></dl></div>
@@ -51,7 +51,9 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
         ['仓库' + (connected ? '已连接' : ''), connected ? '就绪' : connection?.github?.pollFailed ? '同步失败' : project.displayHttpUrl ? '已登记' : '未登记'], ['验证命令（测试）', project.commands?.some(c => c.kind === 'test' && c.required) ? '就绪' : '未登记'],
         ['监控或日志系统', !systems ? '待确认' : systems.some(s => s.kind === 'log' || s.kind === 'monitor') ? '已登记' : '未登记 · 分析只读代码'],
       ].map(([label,state]) => <div key={label} className="task-i"><span className="grow">{label}</span><span className={'chip' + (['就绪','已登记'].includes(state!) ? ' ok' : '')}>{state}</span></div>)}
-      <div className="task-i"><span className="grow">负责员工</span>{scoped.employees.map(e => <EmpAv key={e.id} employee={e} />)}</div></>}
+      <div className="task-i"><span className="grow">负责员工</span><div className="assigned-list">
+        {scoped.employees.map(e => <span key={e.id} role="img" aria-label={e.name} title={e.name}><EmpAv employee={e} /></span>)}
+      </div></div></>}
     {tab === 'members' && (canManage && identity?.features?.projectMembers ? <ProjectMembersPanel compact project={project} currentUserId={identity.userId} notify={notify} /> : <p>只有项目负责人可以管理成员。</p>)}
     {tab === 'links' && <><Row label={host + ' 代码托管'}><span className={'chip' + (connected ? ' ok' : '')}>{connected ? '已连接' : connection?.github?.pollFailed ? '同步失败' : '待确认'}</span></Row>
       {integrationOwner ? <WpsConnection projectId={project.id} onManage={() => setDialog('integrations')} /> :
