@@ -58,3 +58,30 @@ export function currentRequest(mr: V3Session['mr'], proof: V3Session['evidence']
   if (!mr || !proof?.passed || !proof.commitSha || mr.sha !== proof.commitSha) return null;
   return mr;
 }
+
+/** A comparison belongs to two delivered revisions, never a work item in flight. */
+export function deliveredVersions(deliveries: DeliveryView[]) {
+  return deliveries.filter(d => d.kind === 'coding').sort((a,b) => a.version - b.version);
+}
+
+export function deliveryStatus(status: DeliveryView['status']) {
+  return { submitted:'已提交', rejected:'已退回', accepted:'已通过', partial:'部分交付' }[status];
+}
+
+/** An older delivery must stand on its own. Do not borrow the current session's proof. */
+export function versionFacts(d: DeliveryView) {
+  const proof = d.evidence;
+  const files = d.codingArtifacts;
+  const commits = [d.commitSha, proof?.commitSha, files?.commitSha].filter(Boolean);
+  const bases = [d.baseSha, proof?.baseSha, files?.baseSha].filter(Boolean);
+  if ((proof && proof.deliveryVersion !== d.version) || new Set(commits).size > 1 || new Set(bases).size > 1)
+    return { mismatch:true } as const;
+
+  const verified = proof?.checks?.filter(row => row.result === 'pass').length ?? 0;
+  const manual = proof?.checks?.filter(row => row.result === 'unverified').length ?? 0;
+  return {
+    mismatch:false, commit:commits[0], tests:testSummary(proof?.tests),
+    checks:proof?.checks?.length ?? 0, verified, manual,
+    review:reviewOf(d), changes:files?.status === 'available' ? files : undefined,
+  } as const;
+}

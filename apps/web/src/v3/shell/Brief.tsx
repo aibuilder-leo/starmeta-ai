@@ -7,7 +7,8 @@ import { shellLink } from './route';
 import { EmpAv } from './parts';
 import { parsePatch, LARGE_FILE_ROWS } from '../work/diff';
 import type { Overview, V3Session, V3SessionCard } from '../types';
-import { testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
+import { VersionComparison } from './VersionComparison';
+import { deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
@@ -311,6 +312,17 @@ function sandboxState(state:string){
 
 function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
   const [selected,choose]=useState<number>();
+  const [compare, setCompare] = useState(false);
+  const history = deliveredVersions(v.deliveries);
+  const versions = useRef<HTMLDivElement>(null);
+  const restore = useRef<'toggle' | 'version' | null>(null);
+  useEffect(() => {
+    if (!compare && restore.current) {
+      const selector = restore.current === 'toggle' ? '.compare-open' : '[aria-pressed="true"]';
+      versions.current?.querySelector<HTMLButtonElement>(selector)?.focus();
+      restore.current = null;
+    }
+  }, [compare]);
   const [busy,setBusy]=useState(false);
   const [problem,fail]=useState('');
   const delivery=v.deliveries.find(d=>d.version===selected)??versionOf(v);
@@ -345,10 +357,21 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
     target.focus({preventScroll:true});
     target.scrollIntoView({block:'center',inline:'nearest'});
   };
+  if (compare && history.length > 1) return <VersionComparison versions={history} selected={selected} close={version => {
+    if (version !== undefined) { choose(version); setPin(undefined); }
+    restore.current = version === undefined ? 'toggle' : 'version';
+    setCompare(false);
+  }}/>;
   return <div className={'brief-delivery'+(crossCheck?' has-review':'')}>
     <Panel title={report?'交付报告':'版本与改动'} aside={pr && <a className="brief-text" href={pr.url!} rel="noreferrer" target="_blank">查看 PR #{pr.iid} <Icon name="link" size={15}/></a>}>
-      {!!v.deliveries.length && <div className="brief-versions">{v.deliveries.map(d=><button type="button" key={d.version}
-        aria-pressed={delivery?.version===d.version} onClick={()=>{choose(d.version);setPin(undefined);}}>v{d.version} · {d.status==='rejected'?'已退回':d.status==='accepted'?'已通过':'已提交'}</button>)}</div>}
+      {!!v.deliveries.length && <div className="brief-versions" ref={versions}>{v.deliveries.map(d=><button type="button" key={d.version}
+        aria-pressed={delivery?.version===d.version} onClick={()=>{choose(d.version);setPin(undefined);}}>v{d.version} · {deliveryStatus(d.status)}</button>)}
+        {history.length > 1 && <button type="button" className="compare-open" onClick={() => setCompare(true)}>
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" fill="none" strokeWidth="1.4">
+            <rect x="1.5" y="2.5" width="5" height="11" rx="1.5"/><rect x="9.5" y="2.5" width="5" height="11" rx="1.5"/>
+          </svg>版本对照
+        </button>}
+      </div>}
       {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
       {delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}
