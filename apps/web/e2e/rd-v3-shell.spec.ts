@@ -592,3 +592,42 @@ test('手动群聊只显示成员，重试失败回复并保留服务端检索�
   await expect(page.getByRole('button',{name:'整理成任务'})).toBeVisible();
   expect(retried).toBe(true);
 });
+
+test('录音先进入草稿，取消授权或转写失败时保留已有内容', async ({page})=>{
+  const sent=await mock(page);
+  await page.addInitScript(()=>{
+    let allowed=true;
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{
+      if(!allowed)throw new DOMException('denied','NotAllowedError');
+      allowed=false;
+      return {getTracks:()=>[{stop(){ /* fake device */ }}]};
+    }});
+    Object.defineProperty(window,'MediaRecorder',{value:class {
+      state='inactive';mimeType='audio/webm';
+      constructor(public stream:MediaStream){}
+      start(){this.state='recording';}
+      ondataavailable?: (e:{data:Blob})=>void;
+      onstop?:()=>void;
+      stop(){this.state='inactive';this.ondataavailable?.({data:new Blob(['fixture'])});this.onstop?.();}
+    }});
+  });
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{speech:true}}));
+  await page.route('**/api/speech/transcribe',route=>{
+    expect(route.request().headers()['content-type']).toBe('audio/webm');
+    expect(route.request().postData()).toBe('fixture');
+    return route.fulfill({json:{text:'渠道筛选'}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const input=page.getByLabel('输入消息');
+  await input.fill('需要');
+  await page.getByRole('button',{name:'语音输入'}).click();
+  await expect(page.locator('.chip.run')).toHaveText('录音中');
+  await page.getByRole('button',{name:'结束录音'}).click();
+  await expect(input).toHaveValue('需要渠道筛选');
+  expect(sent).toHaveLength(0);
+  await page.getByRole('button',{name:'语音输入'}).click();
+  await expect(page.getByRole('alert')).toContainText('浏览器权限');
+  await expect(input).toHaveValue('需要渠道筛选');
+  await input.press('Enter');
+  await expect.poll(()=>sent).toHaveLength(1);
+});

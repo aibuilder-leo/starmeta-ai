@@ -12,6 +12,7 @@ import { Profile } from './Profile';
 
 import { TaskCardMessage, cardApi } from './TaskCard';
 import type { TaskCard } from '@starmeta-ai/contracts/rd/browser';
+import { Voice } from './Voice';
 import type { Features } from './Collaboration';
 import { rd, RdApiError } from '../http';
 import './shell.css';
@@ -168,10 +169,10 @@ export function ShellApp() {
         {route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
-          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
+          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
             {route.name === 'dm' ? <DmMain employee={employees.find((item) => item.id === route.id)} chats={chats} onChatsChanged={refreshChats} />
-              : <MainPane employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
+              : <MainPane speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
                 onChatsChanged={refreshChats} />}
@@ -239,7 +240,8 @@ function NavPane({ research, manual, createGroup, collapsed, onToggle, route, ch
 }
 const phase2People: Array<[string, string]> = [['首席科学家', '首'], ['顾问', '顾']];
 
-function MainPane({ employees, route, chats, projectName, projectId, projectNames, onCycleProject, onChatsChanged }: {
+function MainPane({ speech, employees, route, chats, projectName, projectId, projectNames, onCycleProject, onChatsChanged }: {
+  speech: boolean;
   employees: V3Employee[]; route: ShellRoute; chats: ChatSummary[]; projectName?: string | undefined; projectId?: string | undefined; projectNames: Record<string, string>;
   onCycleProject: () => void; onChatsChanged: () => void;
 }) {
@@ -326,6 +328,7 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
       <textarea ref={input} placeholder={placeholder} rows={1} onKeyDown={onKeyDown} onInput={onInput} aria-label="输入消息" />
       <div className="cbar">
         <span className="bind" role="button" tabIndex={0} onClick={onCycleProject}>{`⌂ ${projectName ?? '未绑定项目'} ▾`}</span><span className="grow" />
+        <Voice key={chatId ?? 'home'} enabled={speech} onText={value => { if (input.current) { input.current.value += value; onInput(); input.current.focus(); } }} />
         <button type="button" className="send" title="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button>
       </div>
     </div>
@@ -385,12 +388,12 @@ function FadePb({ fadeKey, children }: { fadeKey: string; children: ReactNode })
   return <div className={fade.className ? 'pb ' + fade.className : 'pb'} onAnimationEnd={(event) => { if (event.target === event.currentTarget) fade.onAnimationEnd(); }}>{children}</div>;
 }
 
-function GroupPanes({ id, employees, collapsed, onToggle, meName }: { id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; meName: string }) {
+function GroupPanes({ id, employees, collapsed, onToggle, meName, speech }: { speech: boolean; id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; meName: string }) {
   const group = useGroup(id);
   const card = group.session?.session.taskCard;
   const buildId = card?.stage === 'design' ? card.buildTaskId : null;
   const pane = { employees, collapsed, onToggle, conversation: group };
-  return <><GroupMain group={group} employees={employees} meName={meName} />{buildId
+  return <><GroupMain speech={speech} group={group} employees={employees} meName={meName} />{buildId
     ? <ContinuedTaskRight key={buildId} id={buildId} {...pane} /> : <TaskRight group={group} {...pane} />}</>;
 }
 

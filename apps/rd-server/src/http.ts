@@ -1,7 +1,7 @@
-import { researchEndpoints } from './chat/research';
 import { SkillDecision, type MetricsView } from '@starmeta-ai/contracts/rd';
 import { employeeRoleCatalog } from './agent-config';
 import { registerGroups } from './chat/groups';
+import { registerMeetings } from './chat/meetings';
 import type { ReadOnlyRounds } from './chat/discussion';
 import { registerChat } from './chat/http';
 import { MinuteLimit, RateLimited } from './limits';
@@ -229,7 +229,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.discussion && !options.p1?.preview) {
     registerGroups(app, cp.store, options.discussion, p1);
-    app.get('/api/collaboration', async () => ({ meetings:false, groups:true, research:researchEndpoints().length > 0, speech:false, simulated: options.discussion!.simulated }));
+    registerMeetings(app, cp.store, options.discussion, p1);
   }
   if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true }, undefined,
     (req, projectId) => p1 ? p1.projectScope(req).includes(projectId) : Boolean(cp.store.getProject(projectId)),
