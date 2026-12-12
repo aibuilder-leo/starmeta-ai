@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { post } from '../http';
+import { Markdown } from '../Markdown';
 import { shellLink } from './route';
 import { api, openSessionStream } from '../api';
 import type { TeamTaskView, V3Employee, V3Session } from '../types';
@@ -201,7 +202,7 @@ function Item({ item, employees }: { item: TeamTimelineItem; employees: V3Employ
   if (item.actor.kind === 'platform') return <div className="sys" {...anchor}>{item.text}</div>;
   const actor = item.actor;
   const employee = employeeOf(employees, actor.id) ?? { id: actor.id, name: actor.name, color: null };
-  return <div className="m" {...anchor}><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{'skillLabel' in employee ? employee.skillLabel ?? '' : ''}</small></div><div>{item.text}</div></div></div>;
+  return <div className="m" {...anchor}><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{'skillLabel' in employee ? employee.skillLabel ?? '' : ''}</small></div><Markdown text={item.text} className="shell-answer" headingTag="h2" /></div></div>;
 }
 
 function changeSummary(session: V3Session, version: number): string {

@@ -1,10 +1,11 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GroupSummary, ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
-import { Markdown } from '../Markdown';
+import { ChatComposer, ChatReply, Question, useChatDraft } from './ChatComposer';
 import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
 import { chatApi, openChatStream } from '../chat/transport';
 import type { Overview, V3Employee, V3SessionCard } from '../types';
+import { useChatScroll } from './useChatScroll';
 import { useShellLayout } from './useShellLayout';
 import { adminLink, parseShellRoute, shellLink, type ShellRoute } from './route';
 import { Av, colorOf, EmpAv, meColor, starColor, useFadeIn } from './parts';
@@ -15,11 +16,11 @@ import { EmployeeRecord, useEmployeeStats, type EmployeeRecordData } from './Emp
 
 import { TaskCardMessage, cardApi } from './TaskCard';
 import type { TaskCard } from '@starmeta-ai/contracts/rd/browser';
-import { Voice } from './Voice';
 import type { Features } from './Collaboration';
 import { rd, RdApiError } from '../http';
 import './shell.css';
 import './entry.css';
+import './conversation.css';
 
 const Brief = lazy(() => import('./Brief'));
 const GroupDialog = lazy(() => import('./Collaboration').then(m => ({ default: m.GroupDialog })));
@@ -64,6 +65,7 @@ export function ShellApp() {
   const [collapsed, setCollapsed] = useState<Collapsed>(readCollapsed);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [scopeError, setScopeError] = useState(false);
   const [identity, setIdentity] = useState<RdIdentity | undefined>();
   const [projectId, setProjectId] = useState<string>();
 
@@ -105,7 +107,9 @@ export function ShellApp() {
     void api.overview(request.signal).then(value => {
       if (!request.signal.aborted) setOverview(value);
     }).catch(() => {
-      if (!request.signal.aborted && oidcMode) setOverview(null);
+      if (request.signal.aborted) return;
+      setScopeError(true);
+      if (oidcMode) setOverview(null);
     }).finally(() => {
       if (overviewRequest.current === request) overviewRequest.current = undefined;
     });
@@ -115,7 +119,8 @@ export function ShellApp() {
     if (legacy) return;
     let cancelled = false;
     refreshOverview();
-    void rdIdentity().then((value) => { if (!cancelled) setIdentity(value); }).catch(() => undefined);
+    void rdIdentity().then(value => { if (!cancelled) setIdentity(value); })
+      .catch(() => { if (!cancelled) setScopeError(true); });
     const timer = setInterval(() => {
       if (!overviewRequest.current) refreshOverview();
     }, oidcMode ? 5000 : 12000);
@@ -170,7 +175,9 @@ export function ShellApp() {
     .filter(c=>project && c.projectId===project.id);
   const meetingProject = route.name === 'meetings' ? projects.find(p => p.id === route.id) : undefined;
   const side = { collapsed: !narrow && collapsed.c3, onToggle: () => toggle('c3'), refreshChats, speech: Boolean(features?.speech) };
-  const meName = identity?.displayName ?? '本机开发会话';
+  const meName = identity?.displayName ?? (oidcMode ? '我的账号' : '本机开发会话');
+  // Mount the draft only once its owner and project scope are known. A later revocation still unmounts it.
+  const scopeReady = overview !== null && (!oidcMode || Boolean(identity));
 
   const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
@@ -198,8 +205,10 @@ export function ShellApp() {
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
           collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
-            {route.name === 'dm' ? <DmMain key={profileScope} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
-              : <MainPane speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
+            {!scopeReady ? <main className="pane mainpane"><div className="empty" role="status">
+              {scopeError ? <>暂时无法读取账号或项目。<button type="button" className="btn" onClick={() => location.reload()}>重新加载</button></> : '正在读取工作台…'}
+            </div></main> : route.name === 'dm' ? <DmMain key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
+              : <MainPane key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
                 onChatsChanged={refreshChats} />}
@@ -270,11 +279,12 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
   const chatId = route.name === 'chat' ? route.id : undefined;
   const [card, setCard] = useState<TaskCard>();
   const [cardError, setCardError] = useState('');
-  const [slash, setSlash] = useState(false);
+  const draft = useChatDraft(chatId ? 'chat:' + chatId : 'new');
+  const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
   const currentChat = useRef(chatId);
   currentChat.current = chatId;
   useEffect(() => {
-    setCardError(''); setSlash(false);
+    setCardError('');
     if (!chatId) { setCard(undefined); return; }
     const controller = new AbortController();
     void cardApi.latest(chatId, controller.signal).then(value => { if (!controller.signal.aborted) setCard(value); })
@@ -284,29 +294,34 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
   const visibleCard = card && card.chatId === chatId && (!oidcMode || Object.hasOwn(projectNames,card.projectId)) ? card : undefined;
   const [view, setView] = useState<ChatView>();
   const [sending, setSending] = useState(false);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const thread = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setView(undefined);
+    setView(undefined); setConnection('ready');
     if (!chatId) return;
     const controller = new AbortController();
     openChatStream(chatId, controller.signal, {
-      snapshot: setView,
+      snapshot: next => { if (!controller.signal.aborted) { setConnection('ready'); setView(next); } },
       turn: (turn: ChatTurn) => setView((current) => {
         if (!current || current.chat.id !== chatId) return current;
         const turns = current.turns.some((item) => item.id === turn.id) ? current.turns.map((item) => item.id === turn.id ? turn : item) : [...current.turns, turn];
         return { ...current, turns };
       }),
-      disconnected: () => undefined,
+      disconnected: error => {
+        if (controller.signal.aborted) return;
+        if (error !== undefined) { setView(undefined); setCard(undefined); }
+        setConnection(error === undefined ? 'retrying' : 'unavailable');
+      },
     });
     return () => controller.abort();
   }, [chatId]);
-  useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [view?.turns.length, view?.turns.at(-1)?.reply]);
 
   const boundProject = chatId ? (view?.chat.id === chatId ? view.chat.projectId : chats.find(c => c.id === chatId)?.projectId) : projectId;
-  const generate = async (text?: string, designFirst = false) => {
-    if (sending) return;
+  const activeView = view?.chat.id === chatId ? view : undefined;
+  const running = activeView?.turns.find(t => t.state === 'running');
+  const showIntro = route.name === 'home' || (route.name === 'chat' && activeView?.turns.length === 0 && !visibleCard);
+  const scroll = useChatScroll(chatId, route.name === 'chat' && !showIntro);
+  const generate = async (text?: string, designFirst = false, fromComposer?: string) => {
+    if (sending || running || connection === 'unavailable') return;
     if (!boundProject) { setCardError('先选择项目'); return; }
     if (!text && !view?.turns.some(turn => turn.state === 'completed')) { setCardError('先说说要做什么，或者写成 /do <需求描述>'); return; }
     setSending(true); setCardError('');
@@ -314,51 +329,39 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
       const id = chatId ?? (await chatApi.create(boundProject)).id;
       const next = await cardApi.generate(id, text, designFirst);
       if (currentChat.current !== chatId) return;
-      setCard(next); setSlash(false);
-      if (input.current) input.current.value = '';
+      setCard(next);
+      if (fromComposer) draft.clearSent(fromComposer);
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
       onChatsChanged();
-    } catch (error) { setCardError(error instanceof Error ? error.message : '整理失败'); } finally { setSending(false); }
+    } catch (error) { if (currentChat.current === chatId) setCardError(error instanceof Error ? error.message : '整理失败'); } finally { setSending(false); }
   };
   const send = async () => {
-    const text = input.current?.value.trim();
-    if (!text || sending) return;
-    if (/^\/do(?:\s|$)/iu.test(text)) { await generate(text.slice(3).trim() || undefined); return; }
+    const text = draft.value.trim();
+    if (!text || sending || running || connection === 'unavailable') return;
+    if (/^\/do(?:\s|$)/iu.test(text)) { await generate(text.slice(3).trim() || undefined, false, text); return; }
     setSending(true);
     try {
       const id = chatId ?? (await chatApi.create(projectId)).id;
       if (/^\/review(?:\s|$)/iu.test(text)) await cardApi.review(id, text);
       else await chatApi.send(id, text);
-      setSlash(false); setCardError('');
-      if (input.current) input.current.value = '';
+      draft.clearSent(text);
+      scroll.latest();
+      if (currentChat.current !== chatId) { onChatsChanged(); return; }
+      setCardError('');
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
       onChatsChanged();
-    } catch (problem) { setCardError(problem instanceof Error ? problem.message : '发送失败，请重试'); } finally { setSending(false); }
+    } catch (problem) { if (currentChat.current === chatId) setCardError(problem instanceof Error ? problem.message : '发送失败，请重试'); } finally { setSending(false); }
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
-  };
-  const onInput = () => {
-    const el = input.current;
-    if (!el) return;
-    setSlash(el.value.trimStart().startsWith('/'));
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 200) + 'px';
-  };
-  const composer = (placeholder: string, big: boolean) => (
-    <><div className={big ? 'composer big' : 'composer'}>
-      <textarea ref={input} placeholder={placeholder} rows={1} onKeyDown={onKeyDown} onInput={onInput} aria-label="输入消息" />
-      <div className="cbar">
-        <span className="bind" role="button" tabIndex={0} onClick={onCycleProject}>{`⌂ ${projectName ?? '未绑定项目'} ▾`}</span><span className="grow" />
-        <Voice key={chatId ?? 'home'} enabled={speech} onText={value => { if (input.current) { input.current.value += value; onInput(); input.current.focus(); } }} />
-        <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button>
-      </div>
-    </div>
-    {slash && <div className="hint">/do &lt;需求描述&gt; · 直接整理成任务，不用先聊<br />/review &lt;GitHub PR 链接&gt; · 派给评审员</div>}
-    {cardError && <div className="hint" role="alert">{cardError}</div>}</>
-  );
+  const boundName = boundProject ? projectNames[boundProject] ?? (!chatId ? projectName : undefined) : undefined;
+  const composer = (placeholder: string, big: boolean) => <>
+    <ChatComposer key={chatId ?? 'new'} draft={draft} placeholder={placeholder} speech={speech} big={big}
+      busy={sending} send={() => void send()} chatId={chatId} running={running} unavailable={connection === 'unavailable'}>
+      {!chatId && <button type="button" className="bind" title={projectName ?? '未绑定项目'} onClick={onCycleProject}>{'⌂ ' + (projectName ?? '未绑定项目') + ' ▾'}</button>}
+    </ChatComposer>
+    {cardError && <div className="hint" role="alert">{cardError}</div>}
+  </>;
 
-  if (route.name === 'home' || (route.name === 'chat' && view && view.turns.length === 0 && !visibleCard)) {
+  if (showIntro) {
     return (
       <main className="pane mainpane" data-project={projectId}>
         <div style={{ flex: 1, overflow: 'auto' }}>
@@ -367,12 +370,7 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
             {composer('描述需求、贴一段报错，或者聊聊想法…', true)}
             <div className="work-actions">
               {([['/do ','整理成任务'],['/review ','评审 PR']] as const).map(([command,label])=>
-                <button type="button" key={command} disabled={!boundProject || sending} onClick={()=>{
-                  const el=input.current;
-                  if (!el) return;
-                  el.value=command+el.value.replace(/^\/(?:do|review)(?:\s+|$)/iu,'');
-                  onInput(); el.focus();
-                }}><code>{command.trim()}</code>{label}</button>)}
+                <button type="button" key={command} disabled={!boundProject || sending} onClick={() => draft.command(command)}><code>{command.trim()}</code>{label}</button>)}
             </div>
             <Team employees={employees} projectId={boundProject??undefined}/>
           </div>
@@ -381,21 +379,25 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
     );
   }
   if (route.name === 'chat') {
-    const title = !view?.turns.length && visibleCard?.title ? visibleCard.title
-      : view?.chat.title ?? chats.find((chat) => chat.id === route.id)?.title ?? '对话';
-    const boundName = view?.chat.projectId ? projectNames[view.chat.projectId] ?? projectName : projectName;
+    const title = !activeView?.turns.length && visibleCard?.title ? visibleCard.title
+      : activeView?.chat.title ?? chats.find((chat) => chat.id === route.id)?.title ?? '对话';
     return (
       <main className="pane mainpane">
-        <div className="main-head"><div className="title"><h1><b className="conversation-title" title={title}>{title}</b></h1></div><span className="bind">{`⌂ ${boundName ?? '未绑定项目'}`}</span></div>
-        <div className="thread" ref={thread} role="region" aria-label="对话记录" tabIndex={0}><div className="thread-inner">
-          {(view?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} />)}
-          {visibleCard && <TaskCardMessage key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
+        <div className="main-head chat-heading"><div className="title"><h1><b className="conversation-title" title={title}>{title}</b></h1></div><span className="bind">{`⌂ ${boundName ?? '未绑定项目'}`}</span></div>
+        <div className="thread" ref={scroll.ref} role="region" aria-label="对话记录" tabIndex={0}><div className="thread-inner">
+          {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
+          {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
+          {(activeView?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} draft={draft} />)}
+          {connection !== 'unavailable' && visibleCard && <TaskCardMessage key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
             onRetry={() => void generate(visibleCard.requestText ?? undefined, visibleCard.paused?.designFirst)} />}
-          {!visibleCard && boundProject && (view?.turns.filter(t => t.state === 'completed').length ?? 0) >= 2 && view?.turns.at(-1)?.state === 'completed' &&
+          {connection !== 'unavailable' && !visibleCard && boundProject && (view?.turns.filter(t => t.state === 'completed').length ?? 0) >= 2 && view?.turns.at(-1)?.state === 'completed' &&
             <div className="quick"><button type="button" disabled={sending} onClick={() => void generate()}>整理成任务</button></div>}
           {sending && <div className="sys" role="status">…</div>}
         </div></div>
-        <div className="composer-wrap">{composer('继续聊，或者让我整理成任务…', false)}</div>
+        <div className="composer-wrap chat-footer">
+          {scroll.away && <button className="to-latest" type="button" onClick={scroll.latest}>↓ 回到最新</button>}
+          {composer('继续聊，或者让我整理成任务…', false)}
+        </div>
       </main>
     );
   }
@@ -406,16 +408,10 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
   );
 }
 
-function ChatReply({ turn }: { turn: ChatTurn }) {
-  if (turn.reply) return <Markdown text={turn.reply} className="shell-answer" headingTag="h2" />;
-  if (turn.state === 'running') return '…';
-  return turn.state === 'failed' ? '这次没有回复成功，请重试。' : null;
-}
-
-function Turn({ turn }: { turn: ChatTurn }) {
+function Turn({ turn, draft }: { turn: ChatTurn; draft: ReturnType<typeof useChatDraft> }) {
   return <>
-    <div className="m me"><div className="bubble">{turn.text}</div></div>
-    <div className="m"><Av name="星伴" color={starColor} lg /><div className="body"><div className="who">星伴<small>助手</small></div><ChatReply turn={turn} />
+    <div className="m me"><Question text={turn.text} /></div>
+    <div className="m"><Av name="星伴" color={starColor} lg /><div className="body"><div className="who">星伴<small>助手</small></div><ChatReply turn={turn} draft={draft} />
       {turn.reviewTaskId && <div className="card blue"><a className="btn ink" href={shellLink('/g/' + encodeURIComponent(turn.reviewTaskId))}>进入任务群</a></div>}</div></div>
   </>;
 }
@@ -440,13 +436,12 @@ function ContinuedTaskRight({ id, ...pane }: { id: string; conversation: ReturnT
 
 function DmMain({ speech, employee, chats, onChatsChanged, record }: { record: EmployeeRecordData; speech:boolean; employee: V3Employee | undefined; chats: ChatSummary[]; onChatsChanged: () => void }) {
   const existing = employee ? chats.find((chat) => chat.employeeId === employee.id) : undefined;
+  const draft = useChatDraft('dm:' + employee?.id);
   const [showRecord, setShowRecord] = useState(false);
   const [sendError, setSendError] = useState(false);
   const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
   const [view, setView] = useState<ChatView>();
   const [sending, setSending] = useState(false);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const thread = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setView(undefined); setConnection('ready');
     if (!existing) return;
@@ -463,19 +458,19 @@ function DmMain({ speech, employee, chats, onChatsChanged, record }: { record: E
     return () => controller.abort();
   }, [existing?.id]);
   const hasTurns = Boolean(view?.turns.length);
+  const running = view?.turns.find(t => t.state === 'running');
   const showMessages = hasTurns && !showRecord;
-  useEffect(() => {
-    if (thread.current) thread.current.scrollTop = showMessages ? thread.current.scrollHeight : 0;
-  }, [showMessages, view?.turns.length, view?.turns.at(-1)?.reply]);
+  const scroll = useChatScroll(existing?.id, showMessages);
   if (!employee) return <main className="pane mainpane employee-conversation"><div className="thread"><div className="thread-inner"><div className="sys">员工不存在或你没有权限查看。</div></div></div></main>;
   const send = async () => {
-    const text = input.current?.value.trim();
-    if (!text || sending || connection === 'unavailable') return;
+    const text = draft.value.trim();
+    if (!text || sending || running || connection === 'unavailable') return;
     setSending(true); setSendError(false);
     try {
       const id = existing?.id ?? (await chatApi.create(undefined, employee.id)).id;
       await chatApi.send(id, text);
-      if (input.current && input.current.value.trim() === text) input.current.value = '';
+      draft.clearSent(text);
+      scroll.latest();
       setShowRecord(false);
       onChatsChanged();
     } catch { setSendError(true); } finally { setSending(false); }
@@ -486,7 +481,7 @@ function DmMain({ speech, employee, chats, onChatsChanged, record }: { record: E
         <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 私聊 · 只读讨论</div></div>
         {hasTurns && record.stats && (record.stats.recent.length > 0 || !!record.stats.evaluations?.items.length) &&
           <button type="button" className="btn sm" aria-pressed={showRecord} onClick={() => setShowRecord(value => !value)}>{showRecord ? '回到对话' : '工作记录'}</button>}</div>
-      <div className="thread" ref={thread} role="region" aria-label="私聊记录" tabIndex={0}><div className="thread-inner">
+      <div className="thread" ref={scroll.ref} role="region" aria-label="私聊记录" tabIndex={0}><div className="thread-inner">
         {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
         {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
         {!showMessages && (!existing || view) && <>
@@ -494,16 +489,17 @@ function DmMain({ speech, employee, chats, onChatsChanged, record }: { record: E
           {record.stats && <EmployeeRecord stats={record.stats} />}
         </>}
         {showMessages && (view?.turns ?? []).map((turn) => <Fragment key={turn.id}>
-          <div className="m me"><div className="bubble">{turn.text}</div></div>
+          <div className="m me"><Question text={turn.text} /></div>
           <div className="m"><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{employee.skillLabel ?? ''}</small></div>
-            <ChatReply turn={turn} /></div></div>
+            <ChatReply turn={turn} draft={draft} /></div></div>
         </Fragment>)}
       </div></div>
       {sendError && <div role="alert" className="sys">未确认发送成功，请先核对对话。输入内容已保留。</div>}
-      <div className="composer-wrap"><div className="composer"><textarea ref={input} rows={1} placeholder={`和${employee.name}单独聊…`} aria-label="私聊输入"
-        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
-        <div className="cbar"><span className="grow" /><Voice key={employee.id} enabled={speech} onText={value=>{if(input.current){input.current.value += value;input.current.focus();}}} />
-          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={sending || connection === 'unavailable'} onClick={() => void send()}>↑</button></div></div></div>
+      <div className="composer-wrap chat-footer">
+        {scroll.away && <button className="to-latest" type="button" onClick={scroll.latest}>↓ 回到最新</button>}
+        <ChatComposer draft={draft} placeholder={`和${employee.name}单独聊…`} privateChat speech={speech}
+          busy={sending} send={() => void send()} chatId={existing?.id} running={running} unavailable={connection === 'unavailable'} />
+      </div>
     </main>
   );
 }
