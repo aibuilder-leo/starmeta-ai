@@ -1,3 +1,4 @@
+import { operationsMetrics } from './operations-metrics';
 import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { TaskCards } from './chat/task-cards';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
@@ -256,6 +257,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   }
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
+    operationsMetrics: days => operationsMetrics(db, chatDb, days),
     ...(chat ? { chat } : {}),
     ...(cards ? { cards } : {}),
     ...(repositories ? { repositories } : {}),

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { log } from '../log';
 import { ParallelPlan, ErrorCodes, RdError, pathWithin, teamTaskIssues, type ParallelView, type TeamTask } from '@starmeta-ai/contracts/rd';
 import type { TaskRow, Store } from '../store';
 import type { ControlPlaneDeps } from './deps';
@@ -96,6 +97,7 @@ export function recordPlan(store: Store, root: TaskRow, plan: ParallelPlan, hash
       writeScopes: lane.writeScopes, kind: 'build' });
   }
   const n = plan.lanes.length;
+  log.info('parallel.started', { rootTaskId: root.id, lanes: n });
   store.event({ taskId: root.id, runId: store.openRun(root.id).id, type: 'parallel.started', payload: {
     summary: '拆成 ' + n + ' 路并行：' + plan.lanes.map(l => '@' + l.key).join('、') + ' · 预计占用 ' + (n + 1) + ' 个沙箱' } });
   return ids;

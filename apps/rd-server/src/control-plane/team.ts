@@ -1,3 +1,4 @@
+import { log } from '../log';
 import { laneStageReporter } from './parallel';
 import { adoptP1ChildTrees, p1IntegrationProof, registeredChildTasks } from '../p1/child-execution';
 import { randomUUID } from 'node:crypto';
@@ -439,6 +440,9 @@ export function integrateChildren(deps: ControlPlaneDeps, task: TaskRow, nodeId:
     deps.store.putArtifact({ taskId: task.id, deliveryVersion: task.delivery_version || 1, kind: 'candidate', path: '',
       sha256: '', baseSha, data: { claimedSha: sha } });
     const abandoned = children.filter((child) => child.state === 'cancelled').map((child) => child.child_key);
+    if (deps.store.database.get('SELECT 1 FROM parallel_plans WHERE root_id=?', task.id)) {
+      log.info(abandoned.length ? 'parallel.paused' : 'parallel.done', { rootTaskId: task.id, lanes: ordered.length, reason: abandoned.length ? 'partial' : undefined });
+    }
     deps.store.event({ taskId: task.id, runId: deps.store.openRun(task.id).id, type: 'children.integrated',
       payload: { sha, abandoned, summary: abandoned.length ? '已集成完成的子会话，部分子任务已放弃' : '已集成子会话候选' } });
     deps.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });

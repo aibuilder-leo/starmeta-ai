@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { hasRoom, projectSandboxLimit, withWorkSlot } from '../src/control-plane/sandbox-budget';
 import type { ControlPlaneDeps } from '../src/control-plane/deps';
+import { measureCall, operationsMetrics } from '../src/operations-metrics';
 import { MinuteLimit } from '../src/limits';
+import { removeTestDir, tempServer } from './helpers';
 
 afterEach(()=> {vi.unstubAllEnvs();vi.restoreAllMocks();});
 
@@ -38,4 +40,21 @@ it('charges exactly one minute per principal with bounded Retry-After',()=>{
     expect(()=>limiter.take('a',64001)).toThrow(expect.objectContaining({retryAfter:1}));
     limiter.take('a',65000);
   }
+});
+
+it('keeps missing operational samples distinct from success and expires the 5 minute window',async()=>{
+  const opened=tempServer();
+  try {
+    await opened.ready;
+    const db=opened.cp.store.database;
+    expect(operationsMetrics(db,undefined,1)).toMatchObject({modelFailureRate:null,modelP95Ms:null,parallelConflictRate:null});
+    let now=Date.now();
+    const start=now;
+    vi.spyOn(Date,'now').mockImplementation(()=>now);
+    await measureCall(db,'meeting',async()=>{now+=50;return 'ok';});
+    await expect(measureCall(db,'group',async()=>{now+=350;throw Error('unavailable');})).rejects.toThrow();
+    expect(operationsMetrics(db,undefined,1)).toMatchObject({modelSamples:2,modelFailureRate:0.5,modelP95Ms:350});
+    now=start+300401;
+    expect(operationsMetrics(db,undefined,1)).toMatchObject({modelSamples:0,modelFailureRate:null,modelP95Ms:null});
+  } finally {vi.restoreAllMocks();await opened.release();removeTestDir(opened.dir);}
 });

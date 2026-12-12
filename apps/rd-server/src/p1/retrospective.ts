@@ -1,3 +1,5 @@
+import { log } from '../log';
+import { measureCall } from '../operations-metrics';
 import { createHash, randomUUID } from 'node:crypto';
 import { DeliveryEventV1, ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
@@ -217,7 +219,7 @@ export class P1Retrospectives {
       inputHash, this.now(), claimed.row.event_id, 'running');
     let output: string;
     try {
-      output = await this.runtime.run({ prompt, signal: AbortSignal.timeout(RUN_TIMEOUT_MS) });
+      output = await measureCall(this.db, 'retrospective', () => this.runtime!.run({ prompt, signal: AbortSignal.timeout(RUN_TIMEOUT_MS) }));
     } catch (error) {
       const timeout = (error as { name?: string })?.name === 'TimeoutError' || (error as { name?: string })?.name === 'AbortError';
       return this.fail(claimed, timeout ? 'runtime_timeout' : 'runtime_failed');
@@ -354,6 +356,9 @@ export class P1Retrospectives {
         accepted.push({ id: memory.id, revision: memory.revision, text: memory.text, scope: memory.scope as 'project' | 'employee' });
         if (learning) this.recordLearning(row, task.employee_id, text, learning, learning.conflict ? 'pending_conflict' : 'remembered', memory.id, at);
       }
+      const distribution = this.db.all<{ state: string; n: number }>('SELECT state, COUNT(*) n FROM p1_task_learnings WHERE event_id=? GROUP BY state', row.event_id);
+      log.info('learning.recorded', { taskId: row.task_id, distribution, categories: this.db.get<{ n: number }>(
+        'SELECT COUNT(DISTINCT category) n FROM p1_task_learnings WHERE event_id=?', row.event_id)?.n });
       const ids = accepted.map(({ id }) => id);
       this.db.run(`UPDATE p1_retrospectives SET state='succeeded', memory_ids_json=?, lease_until=NULL, updated_at=? WHERE event_id=?`,
         JSON.stringify(ids), at, row.event_id);
@@ -392,6 +397,7 @@ export class P1Retrospectives {
         this.db.run(`UPDATE p1_retrospectives SET state='queued', reason_code=?, next_attempt_at=?, lease_until=NULL, updated_at=?
           WHERE event_id=? AND state='running' AND attempts=?`, reasonCode, next, at, claimed.row.event_id, claimed.attempts);
         // 模型不可用（决定 E4）：暂停这次学习并记录原因，到时间后重试；同一决定只总结一次。
+        log.warn('learning.paused', { taskId: claimed.row.task_id, reason: reasonCode, attempt: claimed.attempts });
         if (reasonCode.startsWith('runtime_')) this.options.emitEvent?.({ taskId: claimed.row.task_id, runId: null, type: 'retrospective.paused', payload: { reasonCode, nextAttemptAt: next } });
         return { processed: 1 };
       }

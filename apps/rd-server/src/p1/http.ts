@@ -469,6 +469,10 @@ export class P1Http {
     return roles.hire(caller, { ...body, templateId: template.id }, template, requestKey(req));
   }
 
+  platformMetrics(req: FastifyRequest): boolean {
+    return !this.options.preview && Boolean(this.options.operations?.isPlatformAdmin(this.identity(req).caller));
+  }
+
   metricsScope(req: FastifyRequest, projectId?: string): { authorizedProjectIds: readonly string[]; includeFalsePass: boolean } {
     const { caller } = this.identity(req);
     if (projectId !== undefined) this.options.access.require(caller, 'read', { projectId, kind: 'project' });
