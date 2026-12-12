@@ -1,3 +1,4 @@
+import { evaluationLabel } from '@starmeta-ai/contracts/rd/browser';
 import { useEffect, useState } from 'react';
 import type { MemoryRecord, MetricsView } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
@@ -153,20 +154,20 @@ const onboardingState: Record<string, [string, string]> = { done: ['已通过', 
 
 /** 成长页：上岗体检、试用评估（前 5 个任务）、外部评测（只展示），结构与演示稿一致。 */
 function TrialBlock({ stats }: { stats: EmployeeStats | undefined }) {
-  if (!stats?.trial) return null;
+  if (!stats) return null;
   const { trial, evaluations, onboarding } = stats;
   const [label, tone] = onboarding ? onboardingState[onboarding.state] ?? ['进行中', 'run'] : ['', ''];
   return <>
     {onboarding && <><div className="grp-t">上岗体检</div><div className="fi"><div className="fi-h"><span className={'chip ' + tone}>{label}</span><span className="grow" /></div>
       <div className="fi-b">{onboarding.conclusion ?? `体检任务 ${onboarding.publicNumber} 还没有结论`}</div>{onboarding.gaps.map((gap, i) => <div key={i} className="fi-s">{`缺口：${gap}`}</div>)}</div></>}
-    {trial.state === 'collecting'
+    {trial && (trial.state === 'collecting'
       ? <><div className="grp-t">试用评估</div><div className="tiny">{`已完成 ${trial.finished} / ${trial.required} 个任务，满 ${trial.required} 个后生成评估`}</div></>
       : <><div className="grp-t">试用评估 <span>{`前 ${trial.finished} 个任务`}</span></div>
         <div className="kpis"><div className="kpi"><b>{pct(trial.firstPassRate)}</b><span>一次通过率</span></div><div className="kpi"><b>{trial.averageReworkRounds == null ? '—' : trial.averageReworkRounds.toFixed(1)}</b><span>平均返工轮次</span></div>
           <div className="kpi"><b>{pct(trial.verificationPassRate)}</b><span>验证通过率</span></div><div className="kpi"><b>{`${trial.outOfScopeCount} 次`}</b><span>超出计划范围</span></div></div>
-        {trial.rejectReasons.map((reason, i) => <div key={i} className="fi-s">{`被退回：${reason}`}</div>)}</>}
+        {trial.rejectReasons.map((reason, i) => <div key={i} className="fi-s">{`被退回：${reason}`}</div>)}</>)}
     {evaluations && evaluations.items.length > 0 && <><div className="grp-t">外部评测 <span>{`平均 ${pct(evaluations.average)}`}</span></div>
       {evaluations.items.map((item) => <div key={item.id} className="fi"><div className="fi-h"><span className="chip">{item.source}</span><span className="grow" /><span className="t">{pct(item.score)}</span></div>
-        <div className="fi-b">{item.note}</div><div className="ctx-chips" style={{ marginTop: 6 }}>{Object.entries(item.dimensions).map(([name, score]) => <span key={name} className="cchip">{`${name} ${pct(score)}`}</span>)}</div></div>)}</>}
+        <div className="fi-b">{item.note}</div><div className="ctx-chips" style={{ marginTop: 6 }}>{Object.entries(item.dimensions).map(([name, score]) => <span key={name} className="cchip">{`${evaluationLabel(name)} ${pct(score)}`}</span>)}</div></div>)}</>}
   </>;
 }

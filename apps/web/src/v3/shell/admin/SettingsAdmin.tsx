@@ -63,7 +63,7 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
     {tab === 'budget' && <><div className="grp-t">本周用量</div>{metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs != null && metrics.weeklyWallLimitMs > 0 ?
       <><div className="meter"><i style={{ width: Math.min(100, Math.round(100 * metrics.weeklyWallMs / metrics.weeklyWallLimitMs)) + '%' }} /></div>
         <div className="tiny">{formatHours(metrics.weeklyWallMs).replace(/ 小时$/, '') + ' / ' + formatHours(metrics.weeklyWallLimitMs) + (overview?.employees && !overview.employeesFailed ? '（' + overview.employees.length + ' 名员工）' : '')}</div></> : <div className="tiny">数据未提供</div>}</>}
-    {tab === 'stop' && <><div className="need"><div className="need-h"><b>紧急停用</b></div><div className="need-d">停止在途执行和新任务，等待审批的记录会保留。</div>
+    {tab === 'stop' && <><div className="need"><div className="need-h"><b>紧急停用</b></div><div className="need-d">立即停止所有员工的执行和新任务；正在等待审批的任务保留，解除后照常处理。</div>
       {canStop && typeof killed === 'boolean' && <div className="acts" style={{ marginTop: 8 }}><button className="btn ink sm" disabled={action.busy} onClick={() => setConfirm(true)}>{killed ? '解除紧急停用' : '紧急停用'}</button></div>}</div>
       <Row label="当前状态"><span className={'chip' + (killed === false ? ' ok' : '')}>{typeof killed !== 'boolean' ? '待确认' : killed ? '已停用' : '正常运行'}</span></Row>
       {confirm && canStop && <Confirm title={killed ? '解除紧急停用' : '确认紧急停用'} busy={action.busy} onClose={() => setConfirm(false)} onConfirm={toggleStop}>
