@@ -1,4 +1,5 @@
 import { CandidateReview, projectRules } from '@starmeta-ai/contracts/rd';
+import { planReplySummary } from './review-clarifications';
 import { changeRequestStateOf } from '../change-request-store';
 import { readFileSync } from 'node:fs';
 import { readEmployeeTemplate, templateRoot, LEGACY_TEMPLATE_IDS } from '../agent-config';
@@ -598,6 +599,9 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
   // X2 F4 read-only view addition: bind timeline events and deliveries to their own evidence/version.
   const evidenceById = new Map(deps.store.listEvidence(task.id).map((row) => [row.id, row]));
   const reportArtifact = artifacts.find((item) => item.kind === 'report');
+  const history = deps.store.eventsAfter(task.id, 0);
+  const replySummary = plan && plan.task_id === task.id && plan.id === task.plan_version_id
+    && history.some(event => event.type === 'question.asked') ? planReplySummary(deps.store, plan) : undefined;
   const employee = deps.store.mustEmployee(task.employee_id);
   const project = deps.store.mustProject(task.project_id);
   return {
@@ -640,6 +644,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
       version: plan.version,
       status: plan.status,
       progress: planProgress(task, current),
+      ...(replySummary ? { replySummary } : {}),
       planHash: plan.plan_hash,
       goal: plan.goal,
       context: JSON.parse(plan.context_json) as Record<string, unknown>,
@@ -672,7 +677,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
     }),
     questions,
     answers: deps.store.answers(task.id),
-    timeline: deps.store.eventsAfter(task.id, 0).map((event) => {
+    timeline: history.map((event) => {
       const payload = JSON.parse(event.payload_json) as { summary?: string; evidenceId?: string; tool?: unknown; path?: unknown; exitCode?: unknown; failed?: unknown; ruleIds?: unknown };
       const deliveryVersion = event.type === 'verify.finished' && typeof payload.evidenceId === 'string'
         ? evidenceById.get(payload.evidenceId)?.delivery_version : undefined;

@@ -23,7 +23,7 @@ function candidate(version: number, passed: number, accepted = false) {
 }
 
 type Version = ReturnType<typeof candidate>;
-type PlaybackOptions = { reports?:boolean; show?:boolean; learning?:boolean; reworking?:boolean; unavailable?:boolean };
+type PlaybackOptions = { replies?:unknown; reports?:boolean; show?:boolean; learning?:boolean; reworking?:boolean; unavailable?:boolean };
 async function playback(page:Page, deliveries:Version[], options:PlaybackOptions = {}) {
   const writes: string[] = [];
   await page.route('**/rd-api/api/**', route => {
@@ -46,7 +46,7 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
     if (path === 'tsk_story') return route.fulfill({json:{
       task:{id:'tsk_story',publicNumber:'T-10',projectId:'p1',projectName:'清分服务',title:'核准部分退款的归属',employeeId:'e1',
         workKind:'code',state:options.reworking?'running':'done',deliveryVersion:3,createdAt:'2026-01-01T00:00:00Z'},
-      plan:{ stages:[{name:'核对订单来源'},{name:'验证退款归属'}], acceptance:['保留原有行为','金额无误'], allowedPaths:[], forbidden:[] },
+      plan:{ id:'plan-3',replySummary:options.replies, stages:[{name:'核对订单来源'},{name:'验证退款归属'}], acceptance:['保留原有行为','金额无误'], allowedPaths:[], forbidden:[] },
       mr:{iid:99, sha:'1'.repeat(40), simulated:false, url:'https://example.invalid/pull/99'},
       session:{sandboxes:[],gates:[], ...options.learning && {
         memories:[{id:'known',scope:'project',revision:1,text:'请勿投屏项目记忆正文'}],
@@ -261,4 +261,62 @@ test('同一版再次交回报告，保留各次正文，只为最新一份提�
   await expect(screen).toContainText('结算方案修订稿');
   await expect(screen).not.toContainText('结算方案初稿');
   expect(writes).toEqual([]);
+});
+
+const replies = {planId:'plan-3',choices:1,written:1,askedAt:'2026-01-01T00:00:01.000Z',
+  answeredAt:'2026-01-01T00:02:19.000Z',publishedAt:'2026-01-01T00:03:28.000Z'};
+
+test('回放从提问、正式答复追到计划公示，手机投屏只展示数量', async ({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const writes=await playback(page,[candidate(3,4,true)],{replies});
+  const phases=page.getByRole('navigation',{name:'工作阶段'});
+  await phases.getByRole('button',{name:'任务简报'}).click();
+  await expect(page.locator('.brief-events')).toHaveText(/接收任务.*澄清需求.*收到 2 项答复.*制定计划/);
+  await phases.getByRole('button',{name:'自主执行'}).click();
+  const trail=page.getByRole('list',{name:'计划公示前的澄清'});
+  await expect(trail).toHaveText(/提出问题.*选项答复 1 项.*书面答复 1 项.*公示计划/);
+  await expect(trail.locator('time')).toHaveCount(3);
+  expect(await trail.locator('time').evaluateAll(els=>els.map(e=>e.getAttribute('datetime'))))
+    .toEqual([replies.askedAt,replies.answeredAt,replies.publishedAt]);
+  await checkWorkspaceAccess(page,'.brief-activity[aria-label]');
+  await page.getByRole('button',{name:'投屏讲解'}).click();
+  const screen=page.getByRole('dialog',{name:'工作讲解'});
+  await page.keyboard.press('ArrowRight');
+  await expect(screen).toContainText('计划公示前，收到 2 项答复');
+  await expect(screen).toContainText('选项答复 1 项 · 书面答复 1 项');
+  await expect(screen).toContainText('核对订单来源');
+  await expect(screen).not.toContainText('plan-3');
+  await checkWorkspaceAccess(page,'.replay-show');
+  expect(writes).toEqual([]);
+});
+
+for (const [why,override] of [['计划不符',{planId:'plan-1'}],['答复晚于计划',{answeredAt:'2026-01-02T01:00:00.000Z'}]] as const) {
+  test('不把无效澄清证据带入回放或投屏 · '+why, async({page})=>{
+    const writes=await playback(page,[candidate(3,4,true)],{replies:{...replies,...override}});
+    await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'自主执行'}).click();
+    await expect(page.getByRole('list',{name:'计划公示前的澄清'})).toHaveCount(0);
+    await page.getByRole('button',{name:'投屏讲解'}).click();
+    await page.keyboard.press('ArrowRight');
+    const screen=page.getByRole('dialog',{name:'工作讲解'});
+    await expect(screen).toContainText('计划分成 2 步');
+    await expect(screen).not.toContainText('答复');
+    expect(writes).toEqual([]);
+  });
+}
+
+test.describe('交接跨过午夜', () => {
+  test.use({ timezoneId: 'Asia/Shanghai' });
+  test('在窄屏明确区分提问和次日公示的时间', async ({page})=>{
+    await page.setViewportSize({width:320,height:720});
+    const afterMidnight = { ...replies, askedAt:'2026-01-01T15:58:01.000Z',
+      answeredAt:'2026-01-01T16:02:19.000Z',publishedAt:'2026-01-01T16:03:28.000Z' };
+    const delivery={...candidate(3,4,true),submittedAt:'2026-01-01T17:00:00Z'};
+    const writes=await playback(page,[delivery],{replies:afterMidnight});
+    await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'自主执行'}).click();
+    const trail=page.getByRole('list',{name:'计划公示前的澄清'});
+    await expect(trail.locator('time')).toHaveText(['2026/1/1 23:58:01','2026/1/2 00:02:19','2026/1/2 00:03:28']);
+    expect(await trail.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
+    await checkWorkspaceAccess(page,'.brief-activity[aria-label]');
+    expect(writes).toEqual([]);
+  });
 });

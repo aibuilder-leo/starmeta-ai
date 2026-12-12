@@ -7,6 +7,7 @@ import { shellLink } from './route';
 import { EmpAv } from './parts';
 import { parsePatch, LARGE_FILE_ROWS } from '../work/diff';
 import type { Overview, V3Session, V3SessionCard } from '../types';
+import { planReplies } from './plan-replies';
 import { Presentation } from './Presentation';
 import { VersionComparison } from './VersionComparison';
 import { deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
@@ -231,9 +232,11 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   const ready=lanes?.filter(l=>l.state==='done').length;
   const checker=reviewOf(delivery);
   const posted=delivery && v.timeline.filter(t=>t.type===(request?'mr.updated':'request.opened') && (!checked || t.eventId>=checked.eventId)).at(-1);
+  const replies=planReplies(v.plan);
   const steps = [
     [first?.at ?? v.task.createdAt, '接收任务', v.task.employeeName ? v.task.employeeName+' 接手' : v.task.publicNumber],
-    [v.timeline.find(t=>t.type==='plan.published')?.at, '制定计划', v.plan ? v.plan.stages.length+' 个步骤' : '尚未公示'],
+    ...(replies ? [[replies.answeredAt, '澄清需求', '收到 '+replies.count+' 项答复']] : []),
+    [replies?.publishedAt ?? v.timeline.find(t=>t.type==='plan.published')?.at, '制定计划', v.plan ? v.plan.stages.length+' 个步骤' : '尚未公示'],
     [lanes?v.timeline.filter(t=>t.type==='children.integrated').at(-1)?.at:actions.at(-1)?.at,
       lanes?'并行执行':v.task.workKind==='analysis'?'只读分析':v.task.workKind==='review'?'只读评审':'执行任务',
       lanes?ready+' / '+lanes.length+' 项已交回':actions.length ? actions.length + ' 条操作记录':'暂无操作'],
@@ -272,6 +275,9 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   </div>;
 }
 function Execution({v,overview}:Details & Roster){
+  const replies = planReplies(v.plan);
+  const replyTime = replies && new Date(replies.askedAt).toDateString()!==new Date(replies.publishedAt).toDateString()
+    ? (at:string)=>new Date(at).toLocaleDateString('zh-CN')+' '+stamp(at) : stamp;
   const events=v.timeline.filter(e=>e.activity||e.type==='timeline.step'||/^(gate|memory|parallel|children|team|verify|mr|request)\./.test(e.type));
   return <div className="brief-columns">
     <Panel title="操作记录" aside={<code>{events.length} 条</code>}>
@@ -280,6 +286,13 @@ function Execution({v,overview}:Details & Roster){
     </Panel>
     <div className="brief-stack">
       {v.session.parallel && <Panel title="团队分工"><p>{v.session.parallel.reason}</p><Lanes v={v} overview={overview}/></Panel>}
+      {replies && <Panel title="计划前的澄清" aside={<code>{replies.count} 项答复</code>}>
+        <ol className="brief-activity" aria-label="计划公示前的澄清">
+          <li><time dateTime={replies.askedAt}>{replyTime(replies.askedAt)}</time><i/><span>提出问题</span></li>
+          <li><time dateTime={replies.answeredAt}>{replyTime(replies.answeredAt)}</time><i/><span>{replies.label}</span></li>
+          <li><time dateTime={replies.publishedAt}>{replyTime(replies.publishedAt)}</time><i/><span>公示计划</span></li>
+        </ol>
+      </Panel>}
       <Panel title="工作计划" aside={v.plan && <code>v{v.plan.version}</code>}>
         {v.plan?.stages.map((s,i)=><div className="brief-item" key={i}><b>{i+1}. {s.name}</b><p>{s.detail}</p></div>) ?? <Empty>计划尚未公示</Empty>}
       </Panel>
