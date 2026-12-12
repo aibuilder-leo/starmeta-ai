@@ -245,7 +245,7 @@ export function ShellApp() {
           </>}
       </div>
       {entryOpen && <Suspense fallback={<span role="status">正在打开项目接入…</span>}>
-        <ProjectEntry registration={registration} onClose={closeEntry} notify={notify}
+        <ProjectEntry key={identity?.userId} registration={registration} onClose={closeEntry} notify={notify}
           onCreated={id => { closeEntry(); refreshOverview(id); }} />
       </Suspense>}
       {notice && <div className="entry-notice" role="status">{notice}</div>}

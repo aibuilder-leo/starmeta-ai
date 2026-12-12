@@ -48,3 +48,4 @@ export * from './collaboration';
 export * from './project-policy';
 export * from './handoff';
 export * from './repository-connection';
+export * from './personal-repository';

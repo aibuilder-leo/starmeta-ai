@@ -1,20 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FirstProjectOwner, RepositoryConnectionOptions } from '@starmeta-ai/contracts/rd/browser';
+import type { FirstProjectOwner, PersonalRepositoryPolicy, RepositoryConnectionOptions } from '@starmeta-ai/contracts/rd/browser';
 import { browserRequestId } from '../../browser-request-id';
 import { api } from '../api';
 import type { Overview } from '../types';
 import { Button, Dialog, InlineError, Segmented, useAction } from '../ui';
+import { PersonalRepositoryDialog } from './PersonalRepositoryDialog';
 import { FirstOwnerPicker } from './FirstOwnerPicker';
 
 const sources = [{ id: 'github', label: 'GitHub' }, { id: 'ezone', label: 'Ezone' }, { id: 'existing', label: '已有检出' }] as const;
 type Source = typeof sources[number]['id'];
 
-export function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, notify, authorizationError }: {
+interface ProjectDialogProps {
+  personal?: PersonalRepositoryPolicy | undefined;
+  administrative?: boolean;
   ownerIssuer: string | undefined;
   defaultPublisher: Overview['publisher'];
   onClose: () => void; onCreated: (projectId: string) => void; notify: (message: string) => void;
   authorizationError?: string | undefined;
-}) {
+}
+
+export function NewProjectDialog(props: ProjectDialogProps) {
+  const [advanced, setAdvanced] = useState(false);
+  if (props.personal && !(props.administrative && advanced)) {
+    return <PersonalRepositoryDialog policy={props.personal} onClose={props.onClose} authorizationError={props.authorizationError}
+      advanced={props.administrative ? () => setAdvanced(true) : undefined} />;
+  }
+  return <AdminProjectDialog {...props} />;
+}
+
+function AdminProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated, notify, authorizationError }: ProjectDialogProps) {
   const [options, setOptions] = useState<RepositoryConnectionOptions>();
   const [source, setSource] = useState<Source | undefined>(authorizationError ? 'github' : undefined);
   const provider = source ?? (options?.githubToken || options?.githubApp ? 'github' : 'existing');

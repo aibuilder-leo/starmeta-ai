@@ -6,9 +6,11 @@ import type { Overview } from '../types';
 export function useProjectRegistration(overview: Overview | null) {
   const registration = overview?.projectRegistration;
   const available = overview !== null && !overview.preview;
-  const allowed = available && (oidcMode
+  const administrative = available && (oidcMode
     ? registration?.allowed === true && Boolean(registration.issuer?.trim())
     : registration?.allowed ?? true);
+  const personal = available && oidcMode && registration?.issuer?.trim() ? registration.selfService : undefined;
+  const allowed = administrative || Boolean(personal);
   const publisher = overview?.publisher ?? overview?.connections?.publisher;
   const defaultPublisher: Overview['publisher'] = publisher === 'fake' || publisher === 'gitlab' || publisher === 'github' ? publisher : undefined;
   const [requested, setRequested] = useState(false);
@@ -30,6 +32,6 @@ export function useProjectRegistration(overview: Overview | null) {
 
   return {
     allowed, available, open: requested && allowed, show: () => setRequested(true), close,
-    props: { defaultPublisher, ownerIssuer: registration?.issuer, authorizationError },
+    props: { personal, administrative, defaultPublisher, ownerIssuer: registration?.issuer, authorizationError },
   };
 }

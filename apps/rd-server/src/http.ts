@@ -736,7 +736,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     cp.watchRelease((req.params as { id: string }).id, parse(z.object({
       observationIds: z.array(z.string().min(1)).min(0).max(50), note: z.string().max(1000).optional(),
     }).strict(), req.body), idem(req.headers['idempotency-key']))));
-  app.get('/api/overview', async (req) => p1 ? p1.overview(req, cp) : cp.overview());
+  app.get('/api/overview', async (req) => p1 ? p1.overview(req, cp, options.repositories?.personalPolicy) : cp.overview());
   app.get('/api/sessions/:id/observations', async (req) => {
     const { id } = req.params as { id: string };
     return p1 ? p1.observations(req, id) : cp.listObservations(id);

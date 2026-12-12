@@ -1,0 +1,46 @@
+.v3-dialog .personal-repo {
+  --personal-tint: var(--pine, var(--accent)); --personal-bg: var(--pine-bg, var(--accent-bg));
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; font-size: 14px; color: var(--fg);
+}
+.personal-repo p, .personal-repo h3 { margin: 0; }
+.personal-repo .personal-privacy {
+  display: flex; align-items: flex-start; gap: 10px; background: var(--personal-bg); border-radius: 12px; padding: 13px 15px;
+}
+.personal-privacy svg { flex: none; color: var(--personal-tint); width: 20px; height: 20px; }
+.personal-repo .personal-privacy strong { font-size: 14px; font-weight: 600; line-height: 20px; }
+.personal-repo p, .personal-repo .personal-help, .personal-repo .personal-save > span, .personal-repo .personal-warning {
+  font-size: 13px; line-height: 1.65; color: var(--fg-2); overflow-wrap: anywhere;
+}
+.personal-repo .personal-privacy p { margin-top: 3px; }
+.personal-repo .v3-form { min-width: 0; gap: 8px; }
+.personal-repo .v3-form label { display: grid; font-weight: 550; font-size: 14px; gap: 6px; min-width: 0; }
+.personal-repo .v3-form input[type='url'] { width: 100%; min-width: 0; padding: 10px 12px; font: inherit; font-weight: 400; box-sizing: border-box; }
+.personal-repo .v3-form input[type='url']::placeholder { color: var(--fg-2); opacity: .88; }
+.personal-repo .personal-warning { color: color-mix(in srgb, var(--err) 70%, var(--fg)); }
+.personal-repo .personal-save, .personal-repo .personal-foot, .personal-repo .personal-draft {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between;
+}
+.personal-repo .personal-save { margin-top: 5px; }
+.personal-repo .personal-save > span { flex: 1 1 190px; }
+.personal-repo .personal-save button, .personal-repo .personal-foot > :last-child { margin-left: auto; }
+.personal-repo .personal-feedback { color: color-mix(in srgb, var(--personal-tint) 68%, var(--fg)); font-size: 13px; line-height: 1.6; }
+.personal-repo .personal-feedback:empty { display: none; }
+.personal-repo .personal-pending, .personal-repo .personal-foot { padding-top: 14px; border-top: 1px solid var(--line); }
+.personal-repo h3 { font-size: 14px; font-weight: 600; }
+.personal-repo h3 span { margin-left: 4px; font-weight: 450; color: var(--fg-2); }
+.personal-repo .personal-pending ul { margin: 0; list-style: none; padding: 0; }
+.personal-repo .personal-pending li { padding-top: 10px; }
+.personal-repo .personal-pending li + li { border-top: 1px solid var(--line); margin-top: 10px; }
+.personal-repo .personal-pending p + button { margin-top: 6px; }
+.personal-repo .personal-draft b { flex: 1 1 180px; font-size: 13px; font-weight: 550; line-height: 1.6; overflow-wrap: anywhere; }
+.personal-repo .personal-link {
+  border: 0; margin: 0; color: var(--fg-2); background: transparent; padding: 5px 1px; font: inherit; font-size: 13px;
+  cursor: pointer; text-underline-offset: 3px;
+}
+.personal-repo .personal-link:hover { color: var(--fg); text-decoration: underline; }
+.personal-repo .personal-confirm { display: flex; gap: 5px; flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .personal-repo .personal-save > button { flex: 1 1 100%; }
+  .personal-repo .v3-form input[type='url'] { font-size: 16px; }
+  .personal-repo .personal-privacy { padding: 11px 12px; }
+}

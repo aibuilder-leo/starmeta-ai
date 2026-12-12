@@ -27,6 +27,7 @@ export interface RepositoryConnectionOptions {
 }
 
 export interface RepositoryConnectionView {
+  checkoutOnly?: boolean;
   source: 'github-token' | 'github-app' | 'ezone-token';
   repository: string;
   url: string;

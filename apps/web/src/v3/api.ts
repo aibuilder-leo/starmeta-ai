@@ -1,6 +1,6 @@
 import type { UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
-import { DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
+import { PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
   type RepositoryConnectionView, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../rd-transport';
 import { rd, post } from './http';
@@ -18,6 +18,14 @@ export { rd, post, openOverviewStream, openSessionStream };
 export type { Connections };
 
 export const api = {
+  personalRepositories: async (signal: AbortSignal) => PersonalRepositoryList.parse(await rd('/api/me/repositories', { signal })),
+  savePersonalRepository: async (url: string, idempotencyKey: string) => {
+    const saved = await rd<{ draft: unknown }>('/api/me/repositories', { method: 'POST', body: { url }, idempotencyKey });
+    return PendingRepository.parse(saved.draft);
+  },
+  removePersonalRepository: (id: string) => rd('/api/me/repositories/' + encodeURIComponent(id), { method: 'DELETE', idempotencyKey: browserRequestId() }),
+  authorizePersonalRepository: (id: string) => rd<{ url: string }>('/api/me/repositories/' + encodeURIComponent(id) + '/github/start',
+    { method: 'POST', body: {}, idempotencyKey: browserRequestId() }),
   repositoryOptions: (signal: AbortSignal) => rd<RepositoryConnectionOptions>('/api/repository-connections/options', { signal }),
   connectRepository: (body: RepositoryTokenConnection, idempotencyKey: string) => rd<{ project: { id: string; name: string } }>(
     '/api/repository-connections', { method: 'POST', body, idempotencyKey }),

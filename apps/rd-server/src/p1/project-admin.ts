@@ -77,6 +77,20 @@ function createOwnedProject(cp: ControlPlane, caller: CallerContext, project: Cr
   return { project: { id, name: created.name }, ownerUserId: owner.id, membershipVersion: 1 };
 }
 
+/** Only callable with a verified server checkout. The owner is always the active OIDC principal. */
+export function registerPersonalCheckout(cp: ControlPlane, caller: CallerContext, guard: () => void, complete: () => void): RegisterRepository {
+  const db = cp.store.database;
+  return (body, save) => db.tx(() => {
+    guard();
+    const owner = db.get<PlatformAdmin>('SELECT issuer,sub FROM auth_users WHERE id=? AND issuer=?', caller.subjectId, caller.issuer);
+    if (caller.kind !== 'user' || !owner || body.firstOwner) throw new ProjectAccessError('forbidden');
+    const result = createOwnedProject(cp, caller, CreateProjectBody.parse(body), owner, save);
+    if (result.ownerUserId !== caller.subjectId) throw new ProjectAccessError('forbidden');
+    complete();
+    return result.project;
+  });
+}
+
 export function registerProvisionedRepository(cp: ControlPlane, firstOwner: ProjectOwnerClaim, actor: string): RegisterRepository {
   const db = cp.store.database;
   return (body, save) => db.tx(() => {
