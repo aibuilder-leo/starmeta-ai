@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
-import { testSummary, proofOf, reviewOf } from '../src/v3/shell/evidence';
+import { testSummary, proofOf, reviewOf, replayTitle, currentRequest } from '../src/v3/shell/evidence';
 
 test('工作回放仅使用当前交付版本的验证，未知结果不算通过', () => {
   const prior = { passed: true, deliveryVersion: 2, checks: [] };
@@ -13,6 +13,19 @@ test('工作回放仅使用当前交付版本的验证，未知结果不算通�
   expect(testSummary([{...command,unknown:1}]).ok).toBe(false);
   expect(testSummary([{...command,status:'unknown'}]).ok).toBe(false);
   expect(testSummary([command]).text).toBe('3 项测试通过');
+});
+
+test('回放恢复真实需求首句，旧 PR 不能作为本次验证的结果', () => {
+  const task = { title: '【按方案开发】订单…', goal: '【按方案开发】订单汇总与对账\n验收要求' };
+  expect(replayTitle(task, 'build')).toBe('订单汇总与对账');
+  expect(replayTitle(task)).toBe('【按方案开发】订单汇总与对账');
+  expect(replayTitle({ title:'长需求…', goal:'按渠道筛选订单。'+'细节'.repeat(50) })).toBe('按渠道筛选订单');
+  const mr = { iid:1, simulated:false, url:null, sha:'0'.repeat(40) };
+  const proof = { commitSha:mr.sha, passed:true, checks:[] };
+  expect(currentRequest(mr, proof)).toEqual(mr);
+  expect(currentRequest(mr, { ...proof, passed:false })).toBeNull();
+  expect(currentRequest(mr, { ...proof, commitSha:'1'.repeat(40) })).toBeNull();
+  expect(currentRequest(mr, undefined)).toBeNull();
 });
 
 test('交叉检查仅随同一版通过验证的原始证据展示', () => {

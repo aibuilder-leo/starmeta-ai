@@ -42,3 +42,19 @@ export function reviewOf(delivery?: Pick<DeliveryView,'version'|'evidence'|'cand
 export function currentReport(v:V3Session) {
   return versionOf(v)?.report ?? (v.task.deliveryVersion===1 || proofOf(v) ? v.report : null);
 }
+
+/** Preserve the original request below the summary, including the context added by task cards. */
+export function replayTitle(task: Pick<V3Session['task'], 'title' | 'goal'>, stage?: string) {
+  const first = task.goal?.trim().split(/\r?\n/u, 1)[0]?.trim() || task.title;
+  const line = stage === 'build' ? first.replace(/^【按方案开发】\s*/u, '')
+    : stage === 'design' ? first.replace(/^方案设计[：:]\s*/u, '') : first;
+  if (line.length <= 68) return line || task.title;
+  const sentence = line.split(/[。！？]/u, 1)[0]?.trim();
+  return sentence && sentence.length <= 68 ? sentence : task.title;
+}
+
+/** A prior PR can stay on the work item while a new version is still being verified. */
+export function currentRequest(mr: V3Session['mr'], proof: V3Session['evidence'] | undefined) {
+  if (!mr || !proof?.passed || !proof.commitSha || mr.sha !== proof.commitSha) return null;
+  return mr;
+}

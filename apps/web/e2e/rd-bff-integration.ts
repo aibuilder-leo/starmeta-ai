@@ -120,6 +120,26 @@ try {
   await expect(page.getByText('模拟运行', { exact:false }).first()).toBeVisible();
   const phases = page.getByRole('navigation', { name:'工作阶段' });
   await expect(phases.getByRole('button')).toHaveCount(5);
+  await expect(page.getByRole('button',{name:'工作回放'})).toHaveAttribute('aria-current','page');
+  await expect(page.getByRole('heading',{name:'工作过程'})).toBeVisible();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const playbackPage = page;
+  const inspectPlayback = async (label: string) => {
+    const scan = await new AxeBuilder({ page: playbackPage }).analyze();
+    expect(scan.violations.filter(v=>v.impact==='critical'||v.impact==='serious')
+      .map(v=>[v.id,v.nodes.map(n=>[n.target,n.failureSummary])]),label).toEqual([]);
+    expect(await playbackPage.locator('main').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+  };
+  await inspectPlayback('desktop');
+  const theme = page.getByTitle('深色',{exact:true});
+  await theme.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+  await inspectPlayback('dark');
+  await theme.click();
+  await page.keyboard.press('ArrowRight');
+  const summary = phases.getByRole('button',{name:'任务简报'});
+  await expect(summary).toHaveAttribute('aria-current','step');
+  await summary.focus();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('heading',{name:'工作计划'})).toBeVisible();
   await page.keyboard.press('ArrowRight');
@@ -135,10 +155,12 @@ try {
   await page.getByRole('button',{name:'回到简报'}).click();
   await expect(page.getByRole('heading',{name:'成果一览'})).toBeVisible();
   expect(await page.locator('main').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
-  await page.emulateMedia({reducedMotion:'reduce'});
-  const scan = await new AxeBuilder({ page }).analyze();
-  expect(scan.violations.filter(v=>v.impact==='critical'||v.impact==='serious')
-    .map(v=>[v.id,v.nodes.map(n=>[n.target,n.failureSummary])])).toEqual([]);
+  await inspectPlayback('mobile');
+  await page.getByRole('button',{name:'打开导航'}).click();
+  await expect(page.getByRole('button',{name:'工作回放'})).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Escape');
+  await expect(phases.getByRole('button',{name:'任务简报'})).toHaveAttribute('aria-current','step');
   expect(scriptErrors).toEqual([]);
   expect(responses.filter((item) => item.status >= 500)).toEqual([]);
   writeFileSync(join(artifacts, 'result.json'), `${JSON.stringify({ passed: true, runtime: 'FakeRuntime', realHttp: true, routeMocks: false, publicNumber, responses: responses.length }, null, 2)}\n`);
