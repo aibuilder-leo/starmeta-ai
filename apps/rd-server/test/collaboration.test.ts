@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type GroupMessage } from '@starmeta-ai/contracts/rd';
 import { mentions, recentMessages } from '../src/chat/discussion';
 import { searchSources } from '../src/chat/research';
+import { speechEndpoint } from '../src/chat/meetings';
 import { removeTestDir, tempServer } from './helpers';
 import { type ChatRun } from '../src/chat/service';
 
@@ -76,6 +77,23 @@ describe('project collaboration', () => {
       expect(fetch).toHaveBeenCalledWith('https://search.example.org/v1',expect.objectContaining({ redirect:'error', body: JSON.stringify({ query:'@小顾 选项比较' }) }));
       await expect(cp.createSession({ projectId:'prj_demo', requestId:'code', goal:'修复', workKind:'code', employeeId:id, runnerPref:'auto' },'code')).rejects.toThrow();
       await expect(cp.updateEmployeeSkills(id,{ expectedVersion: hired.body.employee.version, skills:['code'] },'elevate')).rejects.toThrow();
+    } finally { await server.release(); removeTestDir(server.dir); }
+  });
+  it('does not accept arbitrary speech endpoints and never stores audio or sends the transcript as a message', async () => {
+    expect(speechEndpoint({ STARMATE_ASR_MODEL: 'a', STARMATE_ASR_URL: 'http://invalid.test' })).toBeNull();
+    vi.stubEnv('STARMATE_ASR_URL', 'https://asr.example.test/transcribe');
+    vi.stubEnv('STARMATE_ASR_MODEL', 'mock');
+    const server = tempServer();
+    try {
+      await server.ready;
+      const send = vi.fn(async () => Response.json({ text: '转写内容' }));
+      vi.stubGlobal('fetch', send);
+      const response = await server.app.inject({ method: 'POST', url: '/api/speech/transcribe',
+        headers: { ...headers, 'content-type': 'audio/webm' }, payload: Buffer.from('mock-audio') });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toEqual({ text: '转写内容' });
+      expect(send).toHaveBeenCalledOnce();
+      expect(server.cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
     } finally { await server.release(); removeTestDir(server.dir); }
   });
 });

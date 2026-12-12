@@ -9,6 +9,7 @@ import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { shellLink } from './route';
 import { Av, EmpAv, meColor } from './parts';
+import { Voice } from './Voice';
 
 const message = (e: unknown) => e instanceof Error ? e.message : '请求失败，请稍后重试';
 const groupPath = (id: string) => '/api/groups/' + encodeURIComponent(id);
@@ -175,7 +176,7 @@ export function ManualGroup({ id, employees, edit, userId, ...side }: Side & { i
       <div className="composer">
       <textarea aria-label="群消息" ref={input} rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="讨论需求，@员工名 请他回复"
         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
-      <div className="cbar"><span className="grow" />
+      <div className="cbar"><span className="grow" /><Voice enabled={side.speech} onText={value => setText(t => t + value)} />
         <button className="send" disabled={busy || !group || !text.trim()} aria-label="发送群消息" onClick={() => void send()}>↑</button></div>
     </div></div></section>
     <SidePanel {...side} title="群组成员"><div className="grp-t">点名讨论 <span>{members.length}</span></div>

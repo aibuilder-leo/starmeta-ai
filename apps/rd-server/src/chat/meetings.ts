@@ -1,0 +1,52 @@
+import { researchEndpoints } from './research';
+import type { FastifyInstance } from 'fastify';
+import { ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
+import { z } from 'zod';
+import type { Store } from '../store';
+import type { P1Http } from '../p1/http';
+import { log } from '../log';
+import { MinuteLimit } from '../limits';
+import { memberContext } from './groups';
+import type { ReadOnlyRounds } from './discussion';
+export function speechEndpoint(env: NodeJS.ProcessEnv) {
+  if (!env.STARMATE_ASR_URL || !env.STARMATE_ASR_MODEL) return null;
+  try {
+    const url = new URL(env.STARMATE_ASR_URL);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash ? url : null;
+  } catch { return null; }
+}
+
+const formats = ['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg', 'audio/wav'];
+const maxBytes = 12 * 1024 * 1024;
+export function registerMeetings(app: FastifyInstance, store: Store, rounds: ReadOnlyRounds, p1?: P1Http) {
+  const voiceLimit = new MinuteLimit(20);
+  const endpoint = speechEndpoint(process.env);
+  const model = process.env.STARMATE_ASR_MODEL;
+  const key = process.env.STARMATE_ASR_API_KEY;
+  app.get('/api/collaboration', async () => ({ meetings: false, groups: true, research: researchEndpoints().length > 0, speech: Boolean(endpoint), simulated: rounds.simulated }));
+  app.addContentTypeParser(formats, { parseAs: 'buffer', bodyLimit: maxBytes }, (_req, body, done) => done(null, body));
+  app.post('/api/speech/transcribe', { bodyLimit: maxBytes }, async (req, reply) => {
+    const who = memberContext(req, store, p1);
+    if (!endpoint || !model) return reply.code(503).send({ error: { code: 'speech_unavailable', message: '尚未配置语音识别' } });
+    const format = req.headers['content-type']?.split(';')[0]?.trim();
+    if (!format || !formats.includes(format) || !Buffer.isBuffer(req.body) || !req.body.length || req.body.length > maxBytes)
+      throw new RdError(ErrorCodes.validation, '音频格式或大小无效');
+    if (!who.active() || store.getSetting('kill_switch')) throw new RdError(ErrorCodes.forbidden, '语音识别当前不可用');
+    voiceLimit.take(who.userId);
+    const start = Date.now();
+    let ok = false;
+    try {
+      const form = new FormData();
+      form.set('model', model);
+      form.set('file', new Blob([new Uint8Array(req.body)], { type: format }), 'recording.' + format.slice(6));
+      const response = await fetch(endpoint, { method: 'POST', redirect: 'error', body: form,
+        headers: key ? { authorization: 'Bearer ' + key } : {}, signal: AbortSignal.timeout(90000) });
+      if (!response.ok || !who.active() || store.getSetting('kill_switch')) throw Error('not_available');
+      const result = z.object({ text: z.string().trim().min(1).max(32000) }).parse(await response.json());
+      ok = true;
+      return reply.header('Cache-Control', 'no-store').send(result);
+    } catch {
+      return reply.code(502).send({ error: { code: 'speech_failed', message: '识别失败，请重试或改用文字输入' } });
+    } finally { log.info('speech.transcribe', { ms: Date.now() - start, ok }); }
+  });
+}

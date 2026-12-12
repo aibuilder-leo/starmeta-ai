@@ -7,6 +7,7 @@ import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
 import { Av, EmpAv, meColor, Ring, Typing } from './parts';
 import { Profile } from './Profile';
+import { Voice } from './Voice';
 
 /**
  * 任务群：主区是群时间线（需求、补充、计划、闸门、交付、评审、交接），右侧是任务进度与下钻。
@@ -103,7 +104,7 @@ function DesignSummary({ report }: { report: { conclusion: string; recommendatio
     <dd>{text.split(/(`[^`\n]+`)/u).map((part,n)=>n%2 ? <code key={n}>{part.slice(1,-1)}</code> : part)}</dd></Fragment>)}</dl>;
 }
 
-export function GroupMain({ group, employees, meName }: { group: Group; employees: V3Employee[]; meName: string }) {
+export function GroupMain({ group, employees, meName, speech }: { speech: boolean; group: Group; employees: V3Employee[]; meName: string }) {
   const { session, items, refresh } = group;
   const input = useRef<HTMLTextAreaElement>(null);
   const { thread } = group;
@@ -186,7 +187,7 @@ export function GroupMain({ group, employees, meName }: { group: Group; employee
         <button type="button" className="btn sm" onClick={() => { setFeedback(undefined); if (input.current) input.current.value = ''; }}>取消</button></div>}
         <div className="composer"><textarea ref={input} placeholder="在群里说话，@成员 可以点名…" rows={1} onKeyDown={onKeyDown} aria-label="在群里说话" />
         <div className="cbar"><span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
-          <button type="button" className="icon mic" title="二期：语音对话与会议记录">🎙</button>
+          <Voice enabled={speech} onText={value => { if (input.current) { input.current.value += value; input.current.focus(); } }} />
           <button type="button" className="send" title="发送（Enter）" disabled={busy} onClick={send}>↑</button></div></div></div>
     </section>
   );
