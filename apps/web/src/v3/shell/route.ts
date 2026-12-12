@@ -20,18 +20,23 @@ export function parseShellRoute(rawHash: string): ShellRoute {
     if (parts[0] === 'p' && id) return { name: 'admin', section: 'project', id, tab: projectTab(parts[2]) };
     if (parts[0] === 'settings') return { name: 'admin', section: 'settings', tab: settingsTab(id) };
     if (parts[0] === 'duties') return { name: 'admin', section: 'project', tab: 'duties' };
+    if (parts[0] === 'team') {
+      const root = new URLSearchParams(hash.split('?')[1]).get('root') || id;
+      if (root) return { name: 'group', id: root };
+    }
+    if (parts[0] === 'releases') return { name: 'admin', section: 'project', tab: 'releases' };
     if (parts[0] === 'chat' && id) return { name: 'chat', id };
     if (parts[0] === 'g' && id) return { name: 'group', id };
     if (parts[0] === 'dm' && id) return { name: 'dm', id };
     // 旧地址转发：工作项 → 任务群，员工 → 员工档案；管理类页面交给现有页面。
     if (parts[0] === 'w' && id) return { name: 'group', id };
     if (parts[0] === 'e' && id) return { name: 'dm', id };
-    if (['p', 'settings', 'duties', 'w', 'team', 'releases', 'proposals'].includes(parts[0] ?? '')) return { name: 'legacy' };
+    if (['p', 'settings', 'duties', 'w', 'team', 'proposals'].includes(parts[0] ?? '')) return { name: 'legacy' };
   } catch { return { name: 'home' }; }
   return { name: 'home' };
 }
 
-export const projectTabs = { overview: '概览', members: '成员', links: '连接', run: '运行', knowledge: '约定与知识', duties: '值守' };
+export const projectTabs = { overview: '概览', members: '成员', links: '连接', run: '运行', knowledge: '约定与知识', duties: '值守', releases: '发布' };
 export const settingsTabs = { account: '账号', notify: '通知', runtime: '运行', budget: '预算', stop: '紧急停用', audit: '审计' };
 function projectTab(tab?: string) {
   if (tab === 'integrations') return 'links';

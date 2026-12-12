@@ -93,6 +93,7 @@ const protectedReadRoutes = new Set([
   '/api/projects',
   '/api/projects/:id/systems',
   '/api/projects/:id/deploy-targets',
+  '/api/projects/:id/releases', '/api/releases/:id',
   '/api/employees',
   '/api/employees/:id',
   '/api/employees/:id/stats',

@@ -60,6 +60,9 @@ export function ShellApp() {
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
+  useEffect(() => {
+    if (route.name === 'group' && location.hash.startsWith('#/v3/team')) history.replaceState(history.state, '', shellLink('/g/' + encodeURIComponent(route.id)));
+  }, [route]);
   const [wizard, setWizard] = useState(false);
   const refreshOverview = useCallback(() => { void api.overview().then(setOverview).catch(() => undefined); }, []);
   useEffect(() => {
@@ -323,12 +326,12 @@ function GroupPanes({ id, employees, collapsed, onToggle, meName }: { id: string
   const group = useGroup(id);
   const card = group.session?.session.taskCard;
   const buildId = card?.stage === 'design' ? card.buildTaskId : null;
-  const pane = { employees, collapsed, onToggle };
+  const pane = { employees, collapsed, onToggle, conversation: group };
   return <><GroupMain group={group} employees={employees} meName={meName} />{buildId
     ? <ContinuedTaskRight key={buildId} id={buildId} {...pane} /> : <TaskRight group={group} {...pane} />}</>;
 }
 
-function ContinuedTaskRight({ id, ...pane }: { id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
+function ContinuedTaskRight({ id, ...pane }: { id: string; conversation: ReturnType<typeof useGroup>; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
   return <TaskRight group={useGroup(id)} {...pane} />;
 }
 

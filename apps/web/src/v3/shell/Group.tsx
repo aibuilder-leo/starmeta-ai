@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { post } from '../http';
 import { shellLink } from './route';
 import { api, openSessionStream } from '../api';
-import type { V3Employee, V3Session } from '../types';
+import type { TeamTaskView, V3Employee, V3Session } from '../types';
 import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
 import { Av, EmpAv, meColor, Ring, Typing } from './parts';
@@ -17,17 +17,72 @@ export function useGroup(id: string) {
   const [session, setSession] = useState<V3Session>();
   const [items, setItems] = useState<TeamTimelineItem[]>([]);
   const [error, setError] = useState<string>();
+  const [tasks, setTasks] = useState<TeamTaskView[]>([]);
+  const [earlier, setEarlier] = useState(false);
+  const [timelineError, setTimelineError] = useState(false);
+  const last = useRef<string | undefined>(undefined);
+  const thread = useRef<HTMLDivElement>(null);
+  const jumpToLane = (taskId: string) => {
+    // Use the bound task id. A message mentioning @web may be from a completely different lane.
+    const rows = Array.from(thread.current?.querySelectorAll<HTMLElement>('[data-task-id]') ?? []);
+    const target = rows.reverse().find(row => row.dataset.taskId === taskId);
+    if (!target) return false;
+    requestAnimationFrame(() => {
+      if (!target.isConnected) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+      target.classList.add('flash');
+      setTimeout(() => target.classList.remove('flash'), 1600);
+    });
+    return true;
+  };
+  const active = useRef(false), dirty = useRef(false);
   const refresh = useCallback(() => {
-    void api.session(id).then(setSession).catch((problem: unknown) => setError(problem instanceof Error ? problem.message : '读取失败'));
-    void shellApi.teamTimeline(id).then((value) => setItems(value.items)).catch(() => undefined);
+    if (active.current) { dirty.current = true; return; }
+    active.current = true;
+    const cursor = last.current;
+    void Promise.all([
+      api.session(id).then(value => { setSession(value); setError(undefined); }).catch((problem: unknown) => setError(problem instanceof Error ? problem.message : '读取失败')),
+      api.team(id).then(value => setTasks(value.tasks ?? [])).catch(() => setTasks([])),
+      shellApi.teamTimeline(id, cursor ? { after: cursor } : undefined).then(value => {
+        setTimelineError(false);
+        if (!cursor || value.reset) {
+          setItems(value.items); setEarlier(Boolean(value.hasEarlier)); last.current = value.items.at(-1)?.id;
+        } else if (value.items.length) {
+          last.current = value.items.at(-1)?.id;
+          setItems(prev => {
+            const ids = new Set(prev.map(item => item.id));
+            const combined = [...prev, ...value.items.filter(item => !ids.has(item.id))];
+            return combined.slice(-Math.max(500, prev.length));
+          });
+          if (itemsLength.current + value.items.length > 500) setEarlier(true);
+        }
+      }).catch(() => setTimelineError(true)),
+    ]).finally(() => {
+      active.current = false;
+      if (dirty.current) { dirty.current = false; refresh(); }
+    });
   }, [id]);
+  const itemsLength = useRef(0);
+  useEffect(() => { itemsLength.current = items.length; }, [items.length]);
+  const loadEarlier = async () => {
+    if (!items[0] || active.current) return;
+    try {
+      const value = await shellApi.teamTimeline(id, { before: items[0].id });
+      setItems(prev => {
+        const ids = new Set(prev.map(item => item.id));
+        return [...value.items.filter(item => !ids.has(item.id)), ...prev];
+      });
+      setEarlier(Boolean(value.hasEarlier)); setTimelineError(false);
+    } catch { setTimelineError(true); }
+  };
   useEffect(() => {
     refresh();
     const controller = new AbortController();
     openSessionStream(id, refresh, () => undefined, controller.signal);
     return () => controller.abort();
   }, [id, refresh]);
-  return { session, items, error, refresh };
+  return { session, items, tasks, error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
 }
 
 type Group = ReturnType<typeof useGroup>;
@@ -36,14 +91,27 @@ function employeeOf(employees: V3Employee[], id: string | undefined): V3Employee
   return employees.find((employee) => employee.id === id);
 }
 
+// Only interpret known labels and paired code delimiters. All report text remains escaped by React.
+function DesignSummary({ report }: { report: { conclusion: string; recommendation: string; notRuledOut: string[] } }) {
+  const rows = (value: string, fallback: string) => {
+    const lines = value.split('\n').map(line => /^(数据|接口|前端|影响范围|迁移|回滚|验收|建议)[：:](.+)$/u.exec(line));
+    return lines.length && lines.every(Boolean)
+      ? lines.map(match => [match![1]!,match![2]!.trim()] as const) : [[fallback,value] as const];
+  };
+  const fields = [...rows(report.conclusion,'结论'), ...rows(report.recommendation,'建议'), ['风险',report.notRuledOut.join('、')] as const];
+  return <dl>{fields.map(([label,text],i) => <Fragment key={i}><dt>{label}</dt>
+    <dd>{text.split(/(`[^`\n]+`)/u).map((part,n)=>n%2 ? <code key={n}>{part.slice(1,-1)}</code> : part)}</dd></Fragment>)}</dl>;
+}
+
 export function GroupMain({ group, employees, meName }: { group: Group; employees: V3Employee[]; meName: string }) {
   const { session, items, refresh } = group;
   const input = useRef<HTMLTextAreaElement>(null);
-  const thread = useRef<HTMLDivElement>(null);
+  const { thread } = group;
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
-  const [feedback, setFeedback] = useState(false);
-  useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items.length, session?.task.state]);
+  const [feedback, setFeedback] = useState<number>();
+  const [rejection, setRejection] = useState<{ gateId: string; note: string }>();
+  useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items.at(-1)?.id, session?.task.state]);
   if (!session) return <section className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">{group.error ?? '正在读取任务群…'}</div></div></div></section>;
   const owner = employeeOf(employees, session.task.employeeId);
   const members = memberIds(session, employees);
@@ -57,8 +125,11 @@ export function GroupMain({ group, employees, meName }: { group: Group; employee
   const send = () => {
     const text = input.current?.value.trim();
     if (!text) return;
-    if (feedback && review) {
-      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment: text }); setFeedback(false); if (input.current) input.current.value = ''; });
+    if (feedback !== undefined) {
+      if (!review || feedback !== review.version || !canDecide) {
+        setActionError('交付版本或审阅权限已变更，请重新选择操作'); setFeedback(undefined); return;
+      }
+      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment: text }); setFeedback(undefined); if (input.current) input.current.value = ''; });
       return;
     }
     void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); if (input.current) input.current.value = ''; });
@@ -73,18 +144,30 @@ export function GroupMain({ group, employees, meName }: { group: Group; employee
         <div className="members"><Av name={meName} color={meColor} />{members.map((id) => { const e = employeeOf(employees, id); return e ? <EmpAv key={id} employee={e} /> : null; })}</div></div>
       <div className="thread" ref={thread}><div className="thread-inner">
         {session.task.analysisMode === 'code_only' && <div className="sys">未登记监控或日志系统 · 本次只基于代码分析</div>}
+        {group.earlier && <button className="btn sm" onClick={() => void group.loadEarlier()}>加载更早</button>}
+        {group.timelineError && <div role="alert" className="tiny">消息读取失败 <button className="btn sm" onClick={refresh}>重试</button></div>}
         {items.map((item) => <Item key={item.id} item={item} employees={employees} />)}
         {gate && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>{`${gate.summary.what}，需要你确认：`}</div>
           <div className="card attn"><h4>需要你确认</h4><div style={{ fontSize: 13 }}>{gate.summary.why}{gate.summary.scope.length ? ` · 范围：${gate.summary.scope.join('、')}` : ''}</div>
             {canApprove && <div className="acts"><button type="button" className="btn ink" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'approve' }))}>批准</button>
-              <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'reject' }))}>先别执行</button></div>}</div></div></div>}
+              <button type="button" className="btn" disabled={busy} onClick={() => setRejection({ gateId: gate.id, note: '' })}>先别执行</button></div>}
+            {canApprove && rejection?.gateId === gate.id && <div className="composer">
+              <textarea autoFocus aria-label="拒绝理由" placeholder="说明需要调整的内容" maxLength={2000} value={rejection.note}
+                onChange={event => setRejection({ gateId: gate.id, note: event.currentTarget.value })} />
+              <div className="acts"><button type="button" className="btn ink" disabled={busy || !rejection.note.trim()}
+                onClick={() => void act(async () => {
+                  await api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'reject', note: rejection.note.trim() });
+                  setRejection(undefined);
+                })}>确认拒绝</button><button className="btn" disabled={busy} onClick={() => setRejection(undefined)}>取消</button></div></div>}</div></div></div>}
         {design && report && 'notRuledOut' in report && <div className="m">{owner && <EmpAv employee={owner} lg />}<div className="body">
-          <div className="who">{owner?.name}<small>{owner?.skillLabel || '方案设计'}</small></div><div className={'card' + (review ? ' attn' : '')}><h4>{'设计方案 v' + session.task.deliveryVersion} {session.task.state === 'done' && <span className="chip ok">已确认</span>}</h4>
-            <dl><dt>结论</dt><dd>{report.conclusion}</dd><dt>建议</dt><dd>{report.recommendation}</dd><dt>风险</dt><dd>{report.notRuledOut.join('、')}</dd></dl>
+          <div className="who">{owner?.name}<small>{owner?.skillLabel || '方案设计'}</small></div>
+          {review && canDecide && <div>{'方案 v' + review.version + ' 写好了，' + (meName === '我' ? '请你' : '@' + meName) + ' 看一下：'}</div>}
+          <div className={'card' + (review ? ' attn' : '')}><h4>{'设计方案 v' + session.task.deliveryVersion} {session.task.state === 'done' && <span className="chip ok">已确认</span>}</h4>
+            <DesignSummary report={report} />
             {report.unreadSystems.length > 0 && <div className="fi-s">{'未读取：' + report.unreadSystems.map(s => s === 'monitor' ? '监控' : s === 'log' ? '日志' : s).join('、')}</div>}
             {review && canDecide && <div className="acts"><button className="btn ink" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>确认方案</button>
-              <button className="btn" onClick={() => { setFeedback(true); if (input.current) { input.current.value = '@' + (owner?.name ?? '') + ' '; input.current.focus(); } }}>提意见</button></div>}</div></div></div>}
+              <button className="btn" onClick={() => { setFeedback(review.version); if (input.current) { input.current.value = '@' + (owner?.name ?? '') + ' '; input.current.focus(); } }}>提意见</button></div>}</div></div></div>}
         {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
           {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
         {design?.buildTaskId && <div className="sys"><a className="btn" href={shellLink('/g/' + design.buildTaskId)}>{design.continuedIn ? '已转交开发，进入 ' + design.continuedIn.publicNumber : '查看开发工作项'}</a></div>}
@@ -97,9 +180,11 @@ export function GroupMain({ group, employees, meName }: { group: Group; employee
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
             <div className="acts"><button type="button" className="btn ink" onClick={() => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }))}>看改动</button>
               {canDecide && <><button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>通过</button>
-              <button type="button" className="btn" onClick={() => { setFeedback(true); if (input.current) { input.current.value = owner ? `@${owner.name} ` : ''; input.current.focus(); } }}>要改…</button></>}</div></div></div></div>}
+              <button type="button" className="btn" onClick={() => { setFeedback(review.version); if (input.current) { input.current.value = owner ? `@${owner.name} ` : ''; input.current.focus(); } }}>要改…</button></>}</div></div></div></div>}
       </div></div>
-      <div className="composer-wrap"><div className="composer"><textarea ref={input} placeholder="在群里说话，@成员 可以点名…" rows={1} onKeyDown={onKeyDown} aria-label="在群里说话" />
+      <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback} 提意见
+        <button type="button" className="btn sm" onClick={() => { setFeedback(undefined); if (input.current) input.current.value = ''; }}>取消</button></div>}
+        <div className="composer"><textarea ref={input} placeholder="在群里说话，@成员 可以点名…" rows={1} onKeyDown={onKeyDown} aria-label="在群里说话" />
         <div className="cbar"><span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
           <button type="button" className="icon mic" title="二期：语音对话与会议记录">🎙</button>
           <button type="button" className="send" title="发送（Enter）" disabled={busy} onClick={send}>↑</button></div></div></div>
@@ -108,11 +193,12 @@ export function GroupMain({ group, employees, meName }: { group: Group; employee
 }
 
 function Item({ item, employees }: { item: TeamTimelineItem; employees: V3Employee[] }) {
-  if (item.actor.kind === 'user') return <div className="m me"><div className="bubble">{item.text}</div></div>;
-  if (item.actor.kind === 'platform') return <div className="sys">{item.text}</div>;
+  const anchor = { 'data-task-id': item.taskId, tabIndex: -1 };
+  if (item.actor.kind === 'user') return <div className="m me" {...anchor}><div className="bubble">{item.text}</div></div>;
+  if (item.actor.kind === 'platform') return <div className="sys" {...anchor}>{item.text}</div>;
   const actor = item.actor;
   const employee = employeeOf(employees, actor.id) ?? { id: actor.id, name: actor.name, color: null };
-  return <div className="m"><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{'skillLabel' in employee ? employee.skillLabel ?? '' : ''}</small></div><div>{item.text}</div></div></div>;
+  return <div className="m" {...anchor}><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{'skillLabel' in employee ? employee.skillLabel ?? '' : ''}</small></div><div>{item.text}</div></div></div>;
 }
 
 function changeSummary(session: V3Session, version: number): string {
@@ -162,9 +248,9 @@ function stagesOf(session: V3Session): Record<StageKey, StageState> {
 
 type Focus = { kind: 'overview' } | { kind: 'lane'; id: string } | { kind: 'diff' } | { kind: 'person'; id: string } | { kind: 'ctx'; id: 'plan' | 'request' };
 
-export function TaskRight({ group, employees, collapsed, onToggle }: { group: Group; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
+export function TaskRight({ group, employees, collapsed, onToggle, conversation = group }: { group: Group; conversation?: Group; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
   const { session, items, refresh } = group;
-  const [focus, setFocus] = useState<Focus>({ kind: 'overview' });
+  const [focus, setFocus] = useState<Focus>(() => new URLSearchParams(location.hash.split('?')[1]).get('focus') === 'diff' ? { kind: 'diff' } : { kind: 'overview' });
   const [hist, setHist] = useState<Focus[]>([]);
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -206,6 +292,14 @@ export function TaskRight({ group, employees, collapsed, onToggle }: { group: Gr
     state: lane.state, waitReason: children.find(child => child.id === lane.childTaskId)?.waitReason ?? null, employee: employeeOf(employees, lane.ownerEmployeeId),
     progress: lane.progress, step: lane.currentStep })) : legacyLanes.map(lane => ({ ...lane, employee: owner, progress: null, step: null }));
   const latest = [...session.timeline].reverse().find((event) => event.type === 'agent.action' || event.type === 'timeline.step')?.summary ?? '';
+  const showMessage = (taskId: string) => {
+    if (!conversation.jumpToLane(taskId)) {
+      setActionError(conversation.earlier ? '当前页没有这一路的消息。请在群里加载更早的记录。' : '这一路还没有群消息，稍后再看。');
+      return;
+    }
+    setActionError('');
+    if (matchMedia('(max-width: 900px)').matches) onToggle();
+  };
   const live = lanes.filter((lane) => ['understanding', 'running', 'verifying', 'waiting', 'queued'].includes(lane.state));
   const done = lanes.filter((lane) => lane.state === 'done');
   const activeOwners = new Set(live.filter(lane => ['understanding','running','verifying'].includes(lane.state)).map(lane => lane.employee?.id));
@@ -231,11 +325,23 @@ export function TaskRight({ group, employees, collapsed, onToggle }: { group: Gr
           {split && <div className="tip">{split.state === 'conflict' ? '合并冲突，已退回牵头员工处理' : split.state === 'paused' ? '并行开发已暂停' : `预计占用 ${split.lanes.length + 1} 个沙箱`}</div>}
           {live.length > 0 && <><div className="grp-t">正在进行 <span>{live.length}</span></div>{live.map((lane) => (
             <div key={lane.id} className={'live' + (lane.waitReason === 'gate' ? ' blocked' : '')} onClick={() => go({ kind: 'lane', id: lane.id })}>
-              <div className="live-h">{lane.employee && <EmpAv employee={lane.employee} />}<b className="mono">{lane.label}</b><span className="grow muted">{lane.title}</span>{lane.waitReason === 'gate' ? <span className="chip warn">等你</span> : lane.state === 'queued' ? <span className="chip">排队中</span> : lane.state === 'waiting' ? <span className="chip">等待中</span> : <Typing />}</div>
+              <div className="live-h" role="button" tabIndex={0} aria-label={lane.label + ' ' + lane.title + '，查看实况'}>{lane.employee && <EmpAv employee={lane.employee} />}<b className="mono">{lane.label}</b><span className="grow muted">{lane.title}</span>{lane.waitReason === 'gate' ? <span className="chip warn">等你</span> : lane.state === 'queued' ? <span className="chip">排队中</span> : lane.state === 'waiting' ? <span className="chip">等待中</span> : <Typing />}</div>
               <div className="live-now">{lane.step ?? (split ? lane.state === 'queued' ? '排队中' : '' : latest)}</div>
-              {lane.progress && <><div className="bar" role="progressbar" aria-label="分路进度" aria-valuenow={lane.progress.done} aria-valuemax={lane.progress.total}><i style={{ width: (lane.progress.done / lane.progress.total * 100) + '%' }} /></div><div className="live-f"><span>{lane.progress.done + '/' + lane.progress.total + ' 个计划阶段（员工报告）'}</span><a onClick={e => { e.stopPropagation(); go({kind:'lane',id:lane.id}); }}>查看实况</a></div></>}</div>))}</>}
+              {lane.progress && lane.progress.total > 0 && <>
+                <div className="bar" role="progressbar" aria-label="分路进度" aria-valuenow={lane.progress.done} aria-valuemax={lane.progress.total}
+                  aria-valuetext={lane.progress.done + '/' + lane.progress.total + ' 个计划阶段（员工报告）'}>
+                  <i style={{ width: Math.round(lane.progress.done / lane.progress.total * 100) + '%' }} /></div>
+                <div className="live-f"><span title="计划阶段进度来自员工报告，验证结果以平台复跑为准。">{lane.progress.done + '/' + lane.progress.total + ' 步'}</span>
+                  <a role="button" tabIndex={0} aria-label={lane.label + ' 在群里看'} onClick={e => { e.stopPropagation(); showMessage(lane.id); }}>在群里看</a></div>
+              </>}</div>))}</>}
+          {group.tasks.length > 0 && <details className="done-g"><summary className="grp-t">团队任务 <span>{group.tasks.length}</span></summary>
+            {group.tasks.map(task => {
+              const employee = employees.find(row => row.id === task.ownerEmployeeId);
+              return <div className="done-i" key={task.id}><b className="mono">{task.key}</b>{employee && <EmpAv employee={employee} />}
+                <span className="grow">{task.subject}</span><span className="chip">{({ todo: '待开始', doing: '进行中', done: '已完成' })[task.state]}</span></div>;
+            })}</details>}
           {done.length > 0 && <details className="done-g" open={!live.length}><summary className="grp-t">已完成 <span>{done.length}</span></summary>{done.map((lane) => (
-            <div key={lane.id} className="done-i" onClick={() => go({ kind: 'lane', id: lane.id })}>{lane.employee && <EmpAv employee={lane.employee} />}<span className="grow">{lane.title}</span><span className="go">›</span></div>))}</details>}
+            <div key={lane.id} className="done-i" role="button" tabIndex={0} onClick={() => go({ kind: 'lane', id: lane.id })}>{lane.employee && <EmpAv employee={lane.employee} />}<span className="grow">{lane.title}</span><span className="go">›</span></div>))}</details>}
           {session.session.taskCard?.stage === 'design' && <><div className="grp-t">接下来</div>
             {[[session.session.taskCard.buildEmployeeId, '开发'], [session.session.taskCard.reviewEmployeeId, '交叉检查']].map(([id, label]) => {
               const employee = id ? employeeOf(employees, id) : undefined;
