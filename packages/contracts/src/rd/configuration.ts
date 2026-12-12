@@ -8,6 +8,24 @@ export const AgentCapability = z.enum([
 ]);
 export type AgentCapability = z.infer<typeof AgentCapability>;
 
+export const PrivateSkillDraft = z.strictObject({
+  skillId: z.string().regex(/^learned-[a-z0-9-]{1,48}$/),
+  entrypoint: z.string().trim().min(1).refine(value => new TextEncoder().encode(value).byteLength <= 4096),
+  requiredCapabilities: z.array(AgentCapability).max(10),
+});
+export type PrivateSkillDraft = z.infer<typeof PrivateSkillDraft>;
+export const EmployeeSkillProposal = z.strictObject({
+  title: z.string().min(1).max(100), rationale: z.string().min(1).max(500), evidence: z.string().min(1),
+  id: z.string().min(1), skillDraft: PrivateSkillDraft,
+});
+export type EmployeeSkillProposal = z.infer<typeof EmployeeSkillProposal>;
+export const SkillDecision = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.enum(['adopt','ignore']), proposalId: z.string().min(1).max(160), expectedVersion: z.number().int().positive() }),
+  z.strictObject({ action: z.literal('rollback'), expectedVersion: z.number().int().positive() }),
+]);
+export type SkillDecision = z.infer<typeof SkillDecision>;
+export type SkillReview = { version: number; revision: number; canRollback: boolean; proposals: EmployeeSkillProposal[] };
+
 const Version = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
 const Identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 

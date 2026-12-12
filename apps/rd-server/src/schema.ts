@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS wps_approval_cards (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), version INTEGER NOT NULL, gate_id TEXT, delivery INTEGER,
   recipient TEXT NOT NULL, binding_version INTEGER NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending'
 );
+CREATE TABLE IF NOT EXISTS employee_skill_decisions (
+  employee_id TEXT NOT NULL REFERENCES employees(id), proposal_id TEXT NOT NULL,
+  previous_id TEXT NOT NULL REFERENCES employee_revisions(id), adopted_id TEXT UNIQUE REFERENCES employee_revisions(id),
+  action TEXT NOT NULL CHECK(action IN ('adopt','ignore','rollback')), actor TEXT NOT NULL, at TEXT NOT NULL,
+  PRIMARY KEY(employee_id,proposal_id)
+);
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY
 );

@@ -1,3 +1,5 @@
+import { skillReview, decideSkill } from './control-plane/private-skills';
+import type { SkillDecision, TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
 import type { CardSource } from './chat/task-start';
 import type { DeliveryDecisionBody, P1DecisionContext } from './p1/delivery-decisions';
 import type {
@@ -66,7 +68,6 @@ import type { ServerConfigView, ControlPlaneDeps } from './control-plane/deps';
 export type { ServerConfigView } from './control-plane/deps';
 export { failureAttentionText, FAILURE_ATTENTION_TEXT, GENERIC_FAILURE_ATTENTION_TEXT } from './control-plane/overview';
 
-import type { TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
 export class ControlPlane {
   private readonly deps: ControlPlaneDeps;
   readonly designHandoffs = new DesignHandoffs(this);
@@ -370,6 +371,10 @@ export class ControlPlane {
    * 收紧立即生效——失去所需能力的在途工作项在下一个检查点被围栏停止（复用撤权/停用路径）；
    * 放宽不改变在途工作项，只对新工作项生效。
    */
+  privateSkills(id: string, owner: (project: string) => string, decision?: SkillDecision) {
+    return decision ? decideSkill(this.deps, id, decision, owner) : skillReview(this.deps, id, owner);
+  }
+
   async updateEmployeeSkills(id: string, body: UpdateEmployeeSkillsBody, key?: string) {
     return employees.updateEmployeeSkills(this.deps, id, body, key);
   }
