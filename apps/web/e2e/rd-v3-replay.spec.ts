@@ -320,3 +320,50 @@ test.describe('交接跨过午夜', () => {
     expect(writes).toEqual([]);
   });
 });
+
+const reviewDelivery = () => {
+  const delivery=candidate(3,4,true);
+  const candidateReview={
+    reviewerName:'小审', reviewerId:'e2', revisionId:'r1', teamTaskId:'team-review',
+    deliveryVersion:3, evidenceId:delivery.evidence.id, commitSha:delivery.evidence.commitSha,
+    summary:'核对测试覆盖的边界',needsAttention:true,
+    observations:[{path:'test.mjs',line:2,note:'请核实调用前的导入。',basis:'needs_context'}],
+  };
+  return {...delivery,candidateReview};
+};
+
+test('交叉检查区分差异和待核实意见，投屏隐藏具体问题', async ({page})=>{
+  await page.setViewportSize({width:360,height:780});
+  const delivery=reviewDelivery();
+  const writes=await playback(page,[delivery]);
+  const pane=page.locator('.brief-panel').filter({has:page.getByRole('heading',{name:'小审 · 交叉检查'})});
+  await expect(pane.getByText('待核实',{exact:true})).toBeVisible();
+  await expect(pane).toContainText('请核实调用前的导入');
+  await pane.getByRole('button',{name:/test.mjs · 第 2 行/}).click();
+  await expect(page.getByText('check3',{exact:false}).first()).toBeVisible();
+  await checkWorkspaceAccess(page,'.brief-delivery');
+  await page.getByRole('button',{name:'投屏讲解'}).click();
+  const show=page.getByRole('dialog',{name:'工作讲解'});
+  await show.getByRole('button',{name:'验证'}).click();
+  await expect(show).toContainText('小审 · 有待核实项');
+  await expect(show).not.toContainText(/test.mjs|请核实调用前的导入/);
+  expect(writes).toEqual([]);
+});
+
+test('旧评审保留原话，同版可见依据单独标注', async ({page})=>{
+  const delivery=reviewDelivery();
+  const old=candidate(1,1);
+  const legacy={...delivery.candidateReview,deliveryVersion:1,commitSha:old.evidence.commitSha,evidenceId:old.evidence.id,
+    observations:[{path:'test.mjs',line:2,note:'早先意见未分类'}]};
+  delivery.candidateReview.observations=[{path:'test.mjs',line:2,note:'增加一次调用',basis:'visible'}];
+  delivery.candidateReview.needsAttention=false;
+  const archived={...old,candidateReview:legacy};
+  const writes=await playback(page,[archived,delivery]);
+  const panel=page.locator('.brief-panel').filter({has:page.getByRole('heading',{name:'小审 · 交叉检查'})});
+  await expect(panel.getByText('依据当前材料',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:/^v1\b/}).first().click();
+  await expect(panel).toContainText('早先意见未分类');
+  await expect(panel.getByText(/^(待核实|依据当前材料)$/)).toHaveCount(0);
+  await expect(panel).not.toContainText('增加一次调用');
+  expect(writes).toEqual([]);
+});

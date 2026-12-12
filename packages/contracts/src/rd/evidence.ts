@@ -228,6 +228,10 @@ export const ReviewReport = z.object({
 });
 export type ReviewReport = z.infer<typeof ReviewReport>;
 
+/** The reviewer distinguishes supplied evidence from facts it still needs.
+ * Historical notes have neither label. This conveys no approval. */
+export const ReviewObservationBasis = z.enum(['visible', 'needs_context']);
+
 /** A second employee's read-only notes on a specific, independently verified patch.
  * The task owner still has to review the delivery. No approval or publishing control. */
 export const CandidateReview = z.strictObject({
@@ -244,6 +248,7 @@ export const CandidateReview = z.strictObject({
     path: RepositoryPath,
     line: z.number().int().positive(),
     note: z.string().trim().min(1).max(240),
+    basis: ReviewObservationBasis.optional(),
   })).min(1).max(3),
-});
+}).refine(review => review.needsAttention || review.observations.every(item => item.basis !== 'needs_context'));
 export type CandidateReview = z.infer<typeof CandidateReview>;

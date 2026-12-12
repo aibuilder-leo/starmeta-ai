@@ -417,15 +417,21 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
       {!patch.length && !report && delivery && <Empty>当前版本没有可展示的代码补丁。</Empty>}
     </Panel>
     {crossCheck && <Panel title={crossCheck.reviewerName+' · 交叉检查'} aside={<code>v{crossCheck.deliveryVersion}</code>}>
+      <p className="brief-muted">评审只看本版差异和随附材料，未读完整仓库。</p>
       <p>{crossCheck.summary}</p>
       {crossCheck.needsAttention && <p className="brief-danger">有需要人工核对的细节</p>}
       {crossCheck.observations.map((item,i)=>{
         const canJump=exact && patch.some(f=>f.path===item.path && f.rows.some(r=>r.newLine===item.line));
         const label=item.path+' · 第 '+item.line+' 行';
         return <div className="brief-item" key={i}>
-          {canJump?<button type="button" className="brief-text" onClick={()=>locate(item.path,item.line)}>
-            <code>{label}</code><Icon name="link" size={14}/>
-          </button>:<code>{label}</code>}<p>{item.note}</p>
+          <div className="brief-review-line">
+            {item.basis==='needs_context' && <span className="brief-basis pending">待核实</span>}
+            {item.basis==='visible' && <span className="brief-basis">依据当前材料</span>}
+            {canJump?<button type="button" className="brief-text" onClick={()=>locate(item.path,item.line)}>
+              <code>{label}</code><Icon name="link" size={14}/>
+            </button>:<code>{label}</code>}
+          </div>
+          <p>{item.note}</p>
         </div>;
       })}
     </Panel>}

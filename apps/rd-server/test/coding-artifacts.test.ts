@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { reviewAdditions, reviewContext } from '../src/control-plane/candidate-review';
+import { reviewBuiltinImports } from '../src/control-plane/review-imports';
 import { captureCodingArtifacts, persistedCodingArtifacts } from '../src/coding-artifacts';
 import { executeProjectCommand } from '../src/commands';
 import { sanitizeEvidenceText } from '../src/evidence-text';
@@ -20,6 +22,72 @@ function fixture() {
 }
 
 describe('bounded immutable coding artifacts', () => {
+  it('pins omitted built-in imports to the candidate without reading the live file into a review', () => {
+    const f=fixture();
+    try {
+      const path=join(f.repo.path,'src/check.mjs');
+      const source=[
+        "import verify from 'node:assert/strict';",
+        "import * as fs from 'node:fs';",
+        "import unused from 'node:path';",
+        "import extra from './local.mjs';",
+        "// private note from an unchanged line",
+        'const v = 0;', '', '', '', 'export { v };',
+      ].join('\n')+'\n';
+      writeFileSync(path,source);
+      const baseSha=f.commit();
+      writeFileSync(path,source+"verify.equal(v, 0); fs.stat('file'); extra.one();\n");
+      const sha=f.commit();
+      const material = captureCodingArtifacts({cwd:f.repo.path,home:f.home,baseSha,commitSha:sha});
+      const additions=reviewAdditions(material);
+      expect(material.patch.text).not.toContain('node:assert');
+      writeFileSync(path,"import verify from 'node:assert';\n");
+      const sourceRef={workspace_path:f.repo.path,home_path:f.home};
+      const hints=reviewBuiltinImports(sourceRef,sha,additions);
+      expect(hints).toEqual([
+        {change:1,line:1,name:'verify',module:'node:assert/strict'},
+        {change:1,line:2,name:'fs',module:'node:fs'},
+      ]);
+      expect(reviewBuiltinImports(sourceRef,baseSha,additions)).toEqual([]);
+      expect(reviewBuiltinImports(sourceRef,'HEAD',additions)).toEqual([]);
+      expect(reviewBuiltinImports({...sourceRef,workspace_path:null},sha,additions)).toEqual([]);
+      const context=reviewContext({reviewer:'评审',role:'检查',duty:'静态检查',title:'核对边界',acceptance:[],checks:[]},
+        material.patch.text,additions,hints)!;
+      expect(JSON.parse(context.text).builtinImports).toEqual(hints);
+      expect(context.text).not.toMatch(/private note|local\.mjs|node:path|import verify/);
+    } finally { f.cleanup(); }
+  });
+
+  it('does not infer imports from comments, non-builtins or different source lines', () => {
+    const f=fixture();
+    try {
+      const path=join(f.repo.path,'src/lines.js');
+      const source=[
+        '/*', "import fake from 'node:fs';", '*/',
+        "import other from 'node:private';", '', '', '', '', 'fake.stat(); other.fn();',
+      ];
+      writeFileSync(path,source.join('\n'));
+      const sha=f.commit();
+      const ref={workspace_path:f.repo.path,home_path:f.home};
+      const line={path:'src/lines.js',line:9,text:source[8]!,change:1,omittedPrefix:5,patchIndex:9};
+      expect(reviewBuiltinImports(ref,sha,[line])).toEqual([]);
+      expect(reviewBuiltinImports(ref,sha,[{...line,path:'../lines.js'}])).toEqual([]);
+      source.splice(0,4,"import other from 'node:private';",'','','');
+      writeFileSync(path,source.join('\n'));
+      expect(reviewBuiltinImports(ref,f.commit(),[line])).toEqual([]);
+      source[0]="import other from 'node:fs';";
+      writeFileSync(path,source.join('\n'));
+      const valid=f.commit();
+      expect(reviewBuiltinImports(ref,valid,[line])).toEqual([{change:1,line:1,name:'other',module:'node:fs'}]);
+      expect(reviewBuiltinImports(ref,valid,[{...line,text:'other.absent()'}])).toEqual([]);
+      const blob=gitOk(f.repo.path,['rev-parse',valid+':'+line.path],f.home);
+      gitOk(f.repo.path,['update-index','--cacheinfo','120000,'+blob+','+line.path],f.home);
+      gitOk(f.repo.path,['commit','-m','mode only'],f.home);
+      const link=gitOk(f.repo.path,['rev-parse','HEAD'],f.home);
+      expect(reviewBuiltinImports(ref,link,[line])).toEqual([]);
+    } finally { f.cleanup(); }
+  });
+
   it('keeps an ordinary unredacted patch applicable to its frozen baseline', () => {
     const f = fixture();
     try {
