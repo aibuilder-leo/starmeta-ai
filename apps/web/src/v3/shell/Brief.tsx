@@ -89,7 +89,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
   },[task,scope,revision]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (suspended || !task || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || (e.target instanceof Element && e.target.closest('aside,select,input,textarea,[contenteditable],.brief-diff,[role=dialog]'))) return;
+      if (suspended || !task || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || (e.target instanceof Element && e.target.closest('aside,select,input,textarea,[contenteditable],.brief-diff,.brief-log pre,[role=dialog]'))) return;
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault(); setStep(s => Math.max(0, Math.min(phases.length - 1, s + (e.key === 'ArrowRight' ? 1 : -1))));
       }
@@ -105,7 +105,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
   const project = overview?.projects?.find(p=>p.id===view?.task.projectId);
   const canDispatch = Boolean(project && !overview?.preview && (!oidcMode || overview?.dispatchableProjectIds?.includes(project.id)));
   return <div ref={root} className="pane mainpane sm-brief">
-    <header className="brief-top">
+    <div className="brief-top" role="region" aria-label="回放操作">
       <div className="brief-path"><span className="brief-play"><Icon name="play" size={17}/></span>工作回放</div>
       <div className="brief-gap" />
       {(tasks.length > 0 || view) && <label className="brief-picker">
@@ -116,7 +116,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
         </select></label>}
       {document.fullscreenEnabled && <button type="button" className="icon brief-square" aria-label={full?'退出全屏':'全屏演示'} title={full?'退出全屏':'全屏演示'} onClick={()=>void (full ? document.exitFullscreen() : root.current?.requestFullscreen())?.catch(()=>undefined)}><Icon name={full?'close':'expand'} size={16}/></button>}
       <a className="brief-back" href={task ? group(task) : shellLink('/')}>{task ? '回到任务' : '回工作台'} <Icon name="link" size={14}/></a>
-    </header>
+    </div>
     {view ? <main ref={region} className="brief-main">
       <div className="brief-body">
         <Hero v={view} overview={overview} jump={setStep} />
@@ -289,7 +289,7 @@ function Verification({v}:Details){
     <Panel title="验证结果" aside={proof && <span className={'brief-badge '+(proof.passed?'':'warn')}>{proof.passed?'平台验证通过':'平台验证未通过'}</span>}>
       {tests.map(t=><div className="brief-item" key={t.commandId}>
         <code>{t.cmd??t.commandId}</code><p>{testSummary([t]).text} · 退出码 {t.exitCode??'未知'} {t.durationMs!=null?' · '+t.durationMs+' ms':''}</p>
-        {t.log?.status==='available' && t.log.text && <details className="brief-log" open={t.log.text.length<1200}><summary>测试输出{t.log.truncated?'（已截断）':''}</summary><pre>{t.log.text}</pre></details>}
+        {t.log?.status==='available' && t.log.text && <details className="brief-log" open={t.log.text.length<1200}><summary>测试输出{t.log.truncated?'（已截断）':''}</summary><pre role="region" tabIndex={0} aria-label={`${t.cmd??t.commandId} 测试输出`}>{t.log.text}</pre></details>}
       </div>)}
       {!tests.length&&<Empty>此版本暂无测试命令记录。</Empty>}
       {proof?.checks?.map((c,i)=><div key={i} className="brief-item"><b>{c.text}</b><p className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':'需人工核对'}{c.basis?' · '+c.basis:''}</p></div>)}
@@ -362,9 +362,9 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
       <div ref={changes} key={delivery?.version}>
         {patch.map((file,index)=><details key={file.path} data-file={index} className="brief-diff" open={file.rows.length<=LARGE_FILE_ROWS}>
           <summary>{file.path} <span>+{file.additions} −{file.deletions}</span></summary>
-          <div>{file.rows.map((row,i)=>{
+          <div role="region" tabIndex={0} aria-label={`${file.path} 代码改动`}>{file.rows.map((row,i)=>{
             const marked=pin && pin.version===delivery?.version && pin.path===file.path && pin.line===row.newLine;
-            return <code key={i} className={row.kind+(marked?' marked':'')} data-line={row.newLine} tabIndex={-1}>
+            return <code key={i} className={(row.kind==='ctx'?'context-line':row.kind)+(marked?' marked':'')} data-line={row.newLine} tabIndex={-1}>
               <span aria-hidden="true">{row.newLine??row.oldLine}</span><span>{row.kind==='add'?'+ ':row.kind==='del'?'− ':'  '}{row.text}</span>
             </code>;
           })}</div>

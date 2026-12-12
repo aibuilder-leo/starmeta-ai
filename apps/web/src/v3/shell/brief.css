@@ -127,6 +127,7 @@
 .sm-shell .brief-diff summary { font: 12px/1.5 var(--mono); }
 .sm-shell .brief-diff summary span { float: right; color: var(--caption); }
 .sm-shell .brief-diff>div { overflow: auto; max-height: min(52vh,530px); }
+.sm-shell .brief-diff>div:focus-visible, .sm-shell .brief-log pre:focus-visible { outline-offset: -3px; }
 .sm-shell .brief-diff code { display: grid; grid-template-columns: 2.4em minmax(0,1fr); gap: 9px; font: 12px/1.7 var(--mono); text-align: left; padding: 1px 6px; white-space: pre-wrap; color: var(--fg-2); }
 .sm-shell .brief-diff code>span:first-child { user-select: none; text-align: right; }
 .sm-shell .brief-diff code.add { background: var(--add); }
