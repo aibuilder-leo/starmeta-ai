@@ -138,7 +138,7 @@ describe('independent review of a task-card candidate', () => {
     expect(reviewAdditions({...example,files:example.files.slice(0,1)})).toEqual([]);
   });
 
-  it.each(['ok','revoked','fabricated','written','choice'] as const)('persists only a current, grounded review (%s), keeps the human decision open',async scenario=>{
+  it.each(['ok','revoked','fabricated','written','choice','written-rework','choice-rework'] as const)('persists only a current, grounded review (%s), keeps the human decision open',async scenario=>{
     const s=tempServer({authToken:'local-test'});
     const {app,cp}=s;
     try {
@@ -153,14 +153,16 @@ describe('independent review of a task-card candidate', () => {
         await cp.createEmployee({requestId:name,name,templateId,responsibility:name,skills:[skill],projectIds:['prj_demo']},name);
       }
       const path='/api/chats/'+(await send('/api/chats',{projectId:'prj_demo'})).id+'/task-card';
-      const asks = scenario === 'written' || scenario === 'choice';
+      const choice = scenario.startsWith('choice');
+      const asks = scenario.startsWith('written') || choice;
+      const rework = scenario.endsWith('-rework');
       const card=TaskCard.parse(await send(path,{requestId:'card',text:(asks?'【需要澄清】':'')+'修复说明文案'}));
       const reviewer=cp.store.mustEmployee(card.assignments.find(a=>a.stage==='review')!.employeeId!);
       const inputs:string[]=[];
       const rounds=new ReadOnlyRounds(cp.store,{async run({text,emit}){
         inputs.push(text);
         if (scenario==='revoked') cp.store.patchEmployee(reviewer.id,reviewer.version,{state:'paused'});
-        emit(scenario==='choice'
+        emit(choice
           ? JSON.stringify({summary:'确认依赖',needsAttention:false,
               observations:[{change:1,basis:'needs_context',note:'请查看导入以确认调用语义'}]})
           : reply(scenario==='fabricated'?999:1));
@@ -176,10 +178,10 @@ describe('independent review of a task-card candidate', () => {
       if (asks) {
         const waiting=cp.store.mustTask(taskId);
         expect(waiting.wait_reason).toBe('question');
-        const response=scenario==='choice'?{optionId:'current'}:{text:written};
+        const response=choice?{optionId:'current'}:{text:written};
         await cp.answer(taskId,{expectedVersion:waiting.version,answers:[{questionId:'q_scope',...response}]},'answer');
       }
-      await rounds.close();
+      if (!rework) await rounds.close();
       const task=cp.store.mustTask(taskId);
       expect(task.state).toBe('review');
       expect(cp.store.reviews(taskId)).toHaveLength(0);
@@ -191,13 +193,13 @@ describe('independent review of a task-card candidate', () => {
         const times=cp.store.database.get<{created_at:string;resolved_at:string}>(
           "SELECT created_at,resolved_at FROM human_requests WHERE type='question' AND task_id=?",taskId)!;
         const publication=cp.store.eventsAfter(taskId,0).find(e=>e.type==='plan.published')!;
-        expect(trace()).toEqual({planId:evidence.plan_version_id, choices:Number(scenario==='choice'),
-          written:Number(scenario==='written'), askedAt:times.created_at, answeredAt:times.resolved_at, publishedAt:publication.at});
+        expect(trace()).toEqual({planId:evidence.plan_version_id, choices:Number(choice),
+          written:Number(!choice), askedAt:times.created_at, answeredAt:times.resolved_at, publishedAt:publication.at});
         expect(prompt).not.toHaveProperty('replySummary');
       } else expect(trace()).toBeUndefined();
       expect(prompt.reviewer).toBe(reviewer.name);
       if (asks) {
-        const decision=scenario==='choice'?{method:'choice',selected:'按现有范围处理'}:{method:'written'};
+        const decision=choice?{method:'choice',selected:'按现有范围处理'}:{method:'written'};
         expect(prompt.clarifications).toEqual([{question:'应按什么范围处理？',...decision}]);
         expect(prompt.planCriteria).toEqual(JSON.parse(cp.store.mustPlan(evidence.plan_version_id).acceptance_json));
         expect(inputs[0]).not.toContain(written);
@@ -216,10 +218,63 @@ describe('independent review of a task-card candidate', () => {
         expect(records).toHaveLength(1);
         expect(CandidateReview.parse(proof)).toMatchObject({reviewerId:reviewer.id,revisionId:reviewer.active_revision_id,teamTaskId:records[0]!.id,
           evidenceId:evidence.id,commitSha:evidence.commit_sha,deliveryVersion:1,needsAttention:true});
-        if (scenario==='choice') expect(proof?.observations[0]?.basis).toBe('needs_context');
+        if (choice) expect(proof?.observations[0]?.basis).toBe('needs_context');
         const stored=cp.store.artifacts(task.id).find(a=>a.kind==='coding_delivery');
         expect(JSON.parse(stored!.data_json).candidateReview).toEqual(proof);
         expect(cp.store.v3.teamHandoffs(taskId).some(h=>h.from_employee_id===reviewer.id&&h.to_employee_id===task.employee_id)).toBe(true);
+        if (rework) {
+          const {store} = cp;
+          const original = trace()!;
+          const first = reviewClarifications(store,evidence)!;
+          const sql = store.database;
+          // A new answer after the real publication but before the rework
+          // must not be mistaken for the decision behind the renewed plan.
+          sql.run(`INSERT INTO task_answers(id,task_id,question_id,option_id,assumed,created_at)
+            SELECT 'after-publication',task_id,question_id,'adjust',0,? FROM task_answers WHERE task_id=?`,
+            evidence.created_at,taskId);
+          for (const delivery of [1,2]) {
+            await cp.decide(taskId,delivery,{expectedVersion:store.mustTask(taskId).version,
+              decision:'reject',scopeChange:'none',comment:'检查空数组用例'},'return-'+delivery);
+            const next = store.latestEvidence(taskId)!;
+            expect(store.mustTask(taskId).delivery_version).toBe(delivery+1);
+            expect(next.plan_version_id).not.toBe(original.planId);
+            expect(trace()).toEqual({...original,planId:next.plan_version_id});
+            expect(reviewClarifications(store,next)).toEqual(first);
+            expect(JSON.parse(inputs[delivery]!)).toMatchObject(first);
+            expect(inputs[delivery]).not.toContain(written);
+          }
+          await rounds.close();
+          const last = store.latestEvidence(taskId)!;
+          expect(reviewClarifications(store,{...last,created_at:evidence.created_at})).toBeUndefined();
+          const revisions = store.eventsAfter(taskId,0).filter(e=>e.type==='plan.revised');
+          expect(revisions).toHaveLength(2);
+          const link = revisions[0]!;
+          const payload = JSON.parse(link.payload_json);
+          const parent = store.mustPlan(payload.toPlanId);
+          const hidden = () => {
+            expect(trace()).toBeUndefined();
+            expect(reviewClarifications(store,last)).toBeUndefined();
+            expect(reviewClarifications(store,evidence)).toEqual(first);
+          };
+          for (const edit of [{reason:'gate_approved'},{planHash:'other'},{fromPlanId:last.plan_version_id},
+            {fromPlanId:'unknown'},{fromPlanId:parent.id}]) {
+            sql.run('UPDATE run_events SET payload_json=? WHERE id=?',JSON.stringify({...payload,...edit}),link.id);
+            hidden();
+          }
+          sql.run('UPDATE run_events SET payload_json=?,at=? WHERE id=?',link.payload_json,'2099-01-01T00:00:00.000Z',link.id);
+          hidden();
+          sql.run('UPDATE run_events SET at=? WHERE id=?',link.at,link.id);
+          sql.run("UPDATE plan_versions SET acceptance_json='[]' WHERE id=?",parent.id);
+          hidden();
+          sql.run('UPDATE plan_versions SET acceptance_json=?,authorization_json=? WHERE id=?',
+            parent.acceptance_json,store.mustPlan(original.planId).authorization_json,parent.id);
+          hidden();
+          sql.run('UPDATE plan_versions SET authorization_json=? WHERE id=?',parent.authorization_json,parent.id);
+          expect(trace()).toEqual({...original,planId:last.plan_version_id});
+          sql.run(`INSERT INTO run_events(task_id,run_id,type,payload_json,at)
+            SELECT task_id,run_id,type,payload_json,at FROM run_events WHERE id=?`,link.id);
+          hidden();
+        }
         if (scenario === 'choice') {
           const {store} = cp;
           // Same ids on a different task, another version of the plan, an
