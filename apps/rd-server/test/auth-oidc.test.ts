@@ -269,11 +269,15 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
 
   it('binds CSRF to its session and origin, retains old keys through rotation, and revokes or expires sessions', async () => {
     const db = database();
-    let clock = Date.now();
+    // Exercise the last milliseconds of a second without racing the loopback token exchange.
+    const issuedAt = Math.floor(Date.now() / 1000) - 1;
+    let clock = issuedAt * 1000 + 997;
     try {
       const auth = setup(db, { now: () => clock });
       const first = await auth.login({});
-      const issued = await auth.callback({ url: issuer.callback(first.location), transactionToken: cookieName(first, AUTH_LOGIN_COOKIE) });
+      const expires = issuedAt + 3600;
+      const issued = await auth.callback({ url: issuer.callback(first.location, { iat: issuedAt, exp: expires }),
+        transactionToken: cookieName(first, AUTH_LOGIN_COOKIE) });
       const token = cookieName(issued, AUTH_SESSION_COOKIE);
       const old = auth.authenticate(token)!;
       const rotated = setup(db, { now: () => clock, csrfKeys: { activeId: 'csrf2',
@@ -283,8 +287,8 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
       expect(() => rotated.requireCsrf(old, old.csrfToken, 'https://different.example.test')).toThrow();
 
       const second = await rotated.login({});
-      const tomorrow = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
-      const result = await rotated.callback({ url: issuer.callback(second.location, { exp: tomorrow }),
+      const tomorrow = issuedAt + 24 * 60 * 60;
+      const result = await rotated.callback({ url: issuer.callback(second.location, { iat: issuedAt, exp: tomorrow }),
         transactionToken: cookieName(second, AUTH_LOGIN_COOKIE) });
       const secondToken = cookieName(result, AUTH_SESSION_COOKIE);
       const current = rotated.authenticate(secondToken)!;
@@ -298,7 +302,10 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
       expect(rotated.authenticate(secondToken)).toBeUndefined();
       expect(rotated.sessionActive(old)).toBe(true);
       expect(Date.parse(old.expiresAt) - clock).toBeLessThanOrEqual(3_600_000);
-      clock = Date.parse(old.expiresAt);
+      expect(Date.parse(old.expiresAt)).toBe(expires * 1000);
+      clock = expires * 1000 - 1;
+      expect(rotated.sessionActive(old)).toBe(true);
+      clock += 1;
       expect(rotated.authenticate(token)).toBeUndefined();
       expect(rotated.sessionActive(old)).toBe(false);
     } finally { db.raw.close(); }
