@@ -2,13 +2,13 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DshCodingRuntime, modelConfigFromEnv, turnFailureCode, PLATFORM_PROMPT } from '../src/dsh-coding';
+import { buildDshTaskPrompt, DshCodingRuntime, modelConfigFromEnv, turnFailureCode, PLATFORM_PROMPT } from '../src/dsh-coding';
 import { git, gitOk } from '../src/git';
 import { GatePendingError, type AttemptContext } from '../src/runtime';
 import { ensureSeedRepo, Workspace } from '../src/workspace';
 import { hire, tempServer, toPlan } from './helpers';
 import { startMockModel, sseText, sseToolCall, promptText, toolNamesSincePrompt, type MockModelHandle, type ModelBody, type MockModelRequest } from './helpers/mock-model';
-import { compileEmployeeConfiguration, loadEmployeeConfiguration } from '../src/agent-config';
+import { compileEmployeeConfiguration, loadEmployeeConfiguration, REVIEW_POSITION_REVISION, templateRoot } from '../src/agent-config';
 import { runtimeTools } from '../src/runtime-proxy';
 import { contentHash, localWorkspaceBackend } from '../src/runtime-files';
 import { PodSandboxProvider } from '../src/providers/pod-sandbox';
@@ -226,6 +226,101 @@ describe('DSH 编码运行时', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('合并请求评审逐处关联同一问题的证据，只在右侧行内评审限定首条证据的行号', async () => {
+    const configuration = await compileEmployeeConfiguration({
+      employeeId: 'employee_reviewer', revisionId: 'revision_reviewer', name: '评审员', outputRoot: configurationDir,
+      templateRoot: templateRoot('review-engineer', REVIEW_POSITION_REVISION),
+    });
+    const ctx = attempt({ taskId: 'tsk_evidence', runId: 'run_evidence', nodeType: 'execute', goal: '只读评审', planConfirmed: true });
+    ctx.snapshot.taskKind = 'review';
+    ctx.snapshot.workKind = 'review';
+    const tools = () => runtimeTools(ctx, configuration);
+    const mrRead = () => tools().find(t => t.name === 'starmate_mr_read')!;
+    expect(buildDshTaskPrompt(ctx)).not.toContain('finding.evidenceIds');
+    ctx.review = {
+      mergeRequest: { iid: 3, title: '合并请求', description: null, sourceBranch: 'fix', targetBranch: 'main',
+        headSha: 'a'.repeat(40), state: 'open', author: 'dev' },
+      diff: { files: [] }, verification: { status: 'not_run', tests: [], evidenceId: null },
+    };
+    for (const input of [mrRead().description, buildDshTaskPrompt(ctx)]) {
+      expect(input).toContain('finding.evidenceIds');
+      expect(input).toContain('each verified occurrence');
+      expect(input).not.toContain('visible new-side line');
+    }
+    ctx.review.inlineSide = 'RIGHT';
+    for (const input of [mrRead().description, buildDshTaskPrompt(ctx)]) {
+      expect(input).toContain('finding.evidenceIds');
+      expect(input).toContain('visible new-side line');
+    }
+    expect(tools().some(t => /write|edit|command|exec/.test(t.name))).toBe(false);
+    ctx.snapshot.taskKind = 'coding';
+    ctx.snapshot.workKind = 'code';
+    expect(buildDshTaskPrompt(ctx)).not.toContain('finding.evidenceIds');
+  });
+
+  it('编码回合只展示当前阶段的结束动作，不把历史计划当成交付', async () => {
+    const configuration = await loadEmployeeConfiguration(binding.bundlePath);
+    const ctx = attempt({ taskId: 'tsk_phases', runId: 'run_phases', nodeType: 'understand', goal: '更新说明', planConfirmed: false });
+    ctx.snapshot.taskKind = 'coding';
+    ctx.snapshot.autonomyPolicy = 'v2_publish';
+    const finish = () => runtimeTools(ctx, configuration).find(tool => tool.name === 'starmate_finish')!;
+    const plan = finish();
+    expect(plan.inputSchema).toMatchObject({ properties: { type: { enum: ['ask', 'plan'] }, questions: {}, plan: {} } });
+    expect(JSON.stringify(plan.inputSchema)).not.toContain('submit_delivery');
+    expect(buildDshTaskPrompt(ctx)).toContain(plan.description);
+    ctx.nodeType = 'execute';
+    ctx.snapshot.planConfirmed = true;
+    const execute = finish();
+    expect(execute.inputSchema).toMatchObject({ required: ['type'], additionalProperties: false });
+    expect(Object.keys(execute.inputSchema.properties as object)).toEqual(['type']);
+    expect(JSON.stringify(execute.inputSchema)).toContain('submit_delivery');
+    expect(buildDshTaskPrompt(ctx)).toContain(execute.description);
+    for (const workKind of ['review', 'analysis', 'release'] as const) {
+      ctx.snapshot.workKind = workKind;
+      expect(finish().description).not.toBe(execute.description);
+      expect(buildDshTaskPrompt(ctx)).not.toContain(execute.description);
+    }
+  });
+
+  it('恢复已提交计划的会话后，执行只回复文字时不产生交付提交', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-dsh-turn-'));
+    try {
+      const repo = ensureSeedRepo(join(dir, 'repo'));
+      const place = new Workspace(dir).prepare({ repoPath: repo.path, publicNumber: 'T-91', branch: 'starmate/T-91' });
+      const base = gitOk(place.cwd, ['rev-parse', 'HEAD'], place.home);
+      const ctx = attempt({ taskId: 'tsk_turn', runId: 'run_turn', nodeType: 'understand', cwd: place.cwd, home: place.home,
+        goal: '【分阶段结束】写说明文件', planConfirmed: false });
+      ctx.snapshot.taskKind = 'coding';
+      ctx.snapshot.autonomyPolicy = 'v2_publish';
+      const planned = await runtime.run(ctx);
+      expect(planned.type).toBe('plan');
+      if (planned.type !== 'plan') return;
+      expect(gitOk(place.cwd, ['status', '--porcelain'], place.home)).toBe('');
+      const before = seen.length;
+      const planHash = `sha256:${'a'.repeat(64)}`;
+      const allowedPaths = planned.plan.allowedPaths;
+      const checkedPaths: string[] = [];
+      await expect(runtime.run({ ...ctx, attemptId: 'att_turn_execute', nodeType: 'execute',
+        gate: ({ action, ruleIds }) => {
+          if (ruleIds.length) throw new GatePendingError('gate_turn');
+          if (action.kind === 'write_paths') checkedPaths.push(...action.paths);
+          return 'allow';
+        },
+        snapshot: { ...ctx.snapshot, plan: planned.plan, planConfirmed: true, planHash, allowedPaths,
+          authorization: { schemaVersion: 1, taskKind: 'coding', planHash, epoch: ctx.epoch,
+            capabilities: ['read_code', 'edit_code'], allowedPaths, protectedPaths: ['.git/**'], commands: [], networkAllow: [],
+            budget: { maxWallMs: 30000, maxModelCostMilli: 0, maxRetries: 3 }, gatePolicyVersion: 'v2-default-1', approvedGateIds: [] } },
+      })).rejects.toMatchObject({ code: 'runtime_missing_finish' });
+      expect(checkedPaths).toEqual(['src/starmate-note.txt']);
+      const step = seen.slice(before).find(item => promptText(item.body).includes('节点: execute'));
+      const finish = step?.body.tools?.find(tool => tool.function?.name === 'mcp__starmate__starmate_finish');
+      expect(JSON.stringify(finish)).toContain('submit_delivery');
+      expect(JSON.stringify(finish)).not.toContain('submit_report');
+      expect(readFileSync(join(place.cwd, 'src', 'starmate-note.txt'), 'utf8')).toBe('change\n');
+      expect(gitOk(place.cwd, ['rev-parse', 'HEAD'], place.home)).toBe(base);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('获批后由模型工具改工作区，平台提交，密钥不进提交说明', async () => {
@@ -482,6 +577,11 @@ function script(body: ModelBody): unknown[] {
   if (body.model === 'no-finish-model') return sseText();
   const text = promptText(body);
   const names = toolNamesSincePrompt(body);
+  if (text.includes('【分阶段结束】')) {
+    if (text.includes('节点: understand')) return names.includes('starmate_finish') ? sseText() : sseToolCall('starmate_finish', planBody(), 'plan');
+    if (!names.includes('starmate_write_file')) return sseToolCall('starmate_write_file', { path: 'src/starmate-note.txt', content: 'change\n' }, 'write');
+    return sseText();
+  }
   if (text.includes('【只读评审】')) {
     if (!names.includes('skill')) return sseToolCall('skill', { name: 'requirements-review' }, 'skill');
     if (!names.includes('starmate_read_file')) return sseToolCall('starmate_read_file', { path: 'README.md', startLine: 1, endLine: 3 }, 'read');
