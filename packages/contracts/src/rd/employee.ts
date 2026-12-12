@@ -10,7 +10,7 @@ import type { EmployeeState } from './states';
 
 export const EmployeeColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 
-export const EmployeeSkill = z.enum(['code', 'review', 'observe', 'release']);
+export const EmployeeSkill = z.enum(['code', 'review', 'observe', 'release', 'research']);
 export type EmployeeSkill = z.infer<typeof EmployeeSkill>;
 
 /** 能力范围 → 权限上限。read_code 始终包含。 */
@@ -19,6 +19,7 @@ export const SKILL_CAPABILITIES: Record<EmployeeSkill, AgentCapability[]> = {
   review: ['submit_report', 'comment_mr'],
   observe: ['submit_report', 'observe_systems'],
   release: ['trigger_pipeline'],
+  research: ['web_research'],
 };
 
 /**
@@ -30,6 +31,7 @@ export const CAPABILITY_FOR_SKILL: Record<EmployeeSkill, AgentCapability> = {
   review: 'comment_mr',
   observe: 'observe_systems',
   release: 'trigger_pipeline',
+  research: 'web_research',
 };
 
 export function templateSkills(template: Pick<EmployeeTemplate, 'capabilityCeiling'>): EmployeeSkill[] {
@@ -43,7 +45,7 @@ export function capabilitiesOf(skills: readonly EmployeeSkill[]): AgentCapabilit
   return AgentCapability.options.filter((capability) => granted.has(capability));
 }
 
-const SKILL_LABELS: Record<EmployeeSkill, string> = { code: '开发', review: '评审', observe: '运行分析', release: '发布' };
+const SKILL_LABELS: Record<EmployeeSkill, string> = { code: '开发', review: '评审', observe: '运行分析', release: '发布', research: '受控调研' };
 
 /** 侧栏分工标签（PRD FR-3.9）：一项显示简称，两项用“·”连接，三项及以上显示“综合”。 */
 export function skillLabel(skills: readonly EmployeeSkill[]): string {
@@ -75,6 +77,9 @@ export const CreateEmployeeV3Body = z.object({
   projectIds: z.array(z.string().min(1)).min(1).max(10).refine(uniqueProjectIds, { path: ['projectIds'], message: 'Project IDs must be unique' }),
 }).strict();
 export type CreateEmployeeV3Body = z.infer<typeof CreateEmployeeV3Body>;
+
+export const OnboardingRequest = z.strictObject({ projectId: z.string().min(1).max(160), requestId: z.uuid() });
+export const ONBOARDING_GOAL = '上岗体检：只读检查项目结构和约定，列出可核对的测试证据及缺口。不运行命令、不改文件。';
 
 export const UpdateEmployeeSkillsBody = z.object({
   expectedVersion: z.number().int().positive(),

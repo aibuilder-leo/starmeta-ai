@@ -1,3 +1,4 @@
+import { researchEndpoints, researchRoles } from '../chat/research';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -21,6 +22,8 @@ export const TEMPLATE_ROOTS: Readonly<Record<string, string>> = {
   // 只读岗位（T6）：能力上限只有读代码与提交报告，没有写文件和执行命令的工具。
   architect: ARCHITECT_TEMPLATE_ROOT,
   'review-engineer': REVIEW_TEMPLATE_ROOT,
+  'chief-scientist': fileURLToPath(new URL('../../../../templates/rd/chief-scientist/', import.meta.url)),
+  advisor: fileURLToPath(new URL('../../../../templates/rd/advisor/', import.meta.url)),
   'test-engineer': fileURLToPath(new URL('../../../../templates/rd/test-engineer/', import.meta.url)),
 };
 export const DEFAULT_TEMPLATE_ID = 'fullstack-engineer';
@@ -84,9 +87,9 @@ export const REVIEW_POSITION_REVISION = '1.1.0';
 export const LEGACY_TEMPLATE_IDS = ['backend-engineer','fullstack-engineer','architect','review-engineer'] as const;
 
 export async function employeeRoleCatalog() {
-  return Promise.all(['fullstack-engineer','test-engineer','review-engineer'].map(async id => {
+  return Promise.all(['fullstack-engineer','test-engineer','review-engineer', ...(process.env.STARMATE_V3_DESIGN_ROLE === '1' ? ['architect'] : []), ...(researchEndpoints().length ? researchRoles : [])].map(async id => {
     const { template } = await readEmployeeTemplate(templateRoot(id, id === 'review-engineer' ? REVIEW_POSITION_REVISION : undefined));
-    return { id, name: template.displayName, revision: template.templateVersion, position: templatePosition(template), skills: templateSkills(template) };
+    return { id, name: template.displayName, revision: template.templateVersion, position: templatePosition(template), skills: id === 'architect' ? ['observe' as const] : templateSkills(template) };
   }));
 }
 

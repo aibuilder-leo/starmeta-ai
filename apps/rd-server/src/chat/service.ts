@@ -93,7 +93,8 @@ export class ChatService {
 
   /** persona：私聊时按员工生成只读人设（人设、职责与员工记忆），没有时按普通对话处理。 */
   constructor(private readonly db: Db, private readonly runtime: ChatRuntime, private readonly stopped: () => boolean,
-    private readonly persona?: (employeeId: string) => string | undefined) {
+    private readonly persona?: (employeeId: string) => string | undefined,
+    private readonly search?: (id: string, query: string, signal: AbortSignal) => Promise<{ context: string; sources: string } | undefined>) {
     db.run("UPDATE chat_turns SET state = 'failed' WHERE state = 'running'");
     const columns = db.all<{ name: string }>('PRAGMA table_info(chats)').map((column) => column.name);
     if (!columns.includes('project_id')) db.run('ALTER TABLE chats ADD COLUMN project_id TEXT');
@@ -237,7 +238,10 @@ export class ChatService {
     try {
       signal.throwIfAborted();
       const employeeId = this.db.get<{ employee_id: string | null }>('SELECT employee_id FROM chats WHERE id = ?', id)?.employee_id;
-      const system = employeeId ? this.persona?.(employeeId) : undefined;
+      if (!allowed()) throw new Error('chat.revoked');
+      const references = employeeId ? await this.search?.(employeeId, turn.text, signal) : undefined;
+      const system = employeeId ? (this.persona?.(employeeId) ?? '') + (references?.context ?? '') : undefined;
+      if (!allowed()) throw new Error('chat.revoked');
       await measureCall(this.db, employeeId ? 'private_chat' : 'chat', () => this.runtime.run({
         chatId: id,
         text: turn.text,
@@ -257,6 +261,7 @@ export class ChatService {
           }, 40);
         },
       }));
+      if (references && !signal.aborted && allowed()) turn.reply = turn.reply.slice(0,maximumReplyLength - references.sources.length) + references.sources;
       turn.state = signal.aborted ? 'cancelled' : 'completed';
     } catch {
       turn.state = signal.aborted ? 'cancelled' : 'failed';
