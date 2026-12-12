@@ -1,10 +1,13 @@
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { sandboxPlatform } from '../runtime-sandbox';
 import { randomBytes } from 'node:crypto';
 import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { ChatId } from '@starmeta-ai/contracts/rd';
 import type { DshModelConfig } from '../dsh-coding';
-import { disabledSdkPlugins, dshSourceRoot, launchDsh } from '../dsh-process';
+import { DSH_ENGINE_VERSION, disabledSdkPlugins, dshSourceRoot, launchDsh } from '../dsh-process';
 import { authorized, body, json, openRuntimeListener } from '../runtime-http';
 import type { ChatRun, ChatRuntime } from './service';
 import { handoffPrompt } from './handoff-prompt';
@@ -13,6 +16,18 @@ const profile = 'starmate-chat-v1';
 
 export class DshChatRuntime implements ChatRuntime {
   constructor(private readonly dataDir: string, private readonly config: DshModelConfig, private readonly fetchImpl: typeof fetch = fetch) {}
+
+  /** Local runtime readiness only. A health probe never spends model credits. */
+  available() {
+    try {
+      const resolver = createRequire(import.meta.url);
+      const endpoint = new URL(this.config.baseUrl);
+      return ['http:', 'https:'].includes(endpoint.protocol) && Boolean(this.config.model)
+        && resolver('@deepseek-ai/dsh/package.json').version === DSH_ENGINE_VERSION
+        && sandboxPlatform() !== null
+        && existsSync(join(dshSourceRoot, 'chat/worker.ts'));
+    } catch { return false; }
+  }
 
   async removeHistory(chatId: string): Promise<void> {
     await rm(join(this.dataDir, 'chat-runtime', ChatId.parse(chatId)), { recursive: true, force: true });

@@ -5,6 +5,7 @@ import { requestHash } from '@starmeta-ai/contracts/rd';
 import { employeeRoleCatalog } from '../agent-config';
 import { SqliteAuthRepository, upgradeAuthDirectory } from '../auth';
 import type { OpenOptions } from '../boot';
+import { snapshotDatabases } from '../backup';
 import type { Db } from '../db';
 import { P1DeliveryDecisions } from './delivery-decisions';
 import { p1MigrationPlan } from './migration-plan';
@@ -36,7 +37,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
   const backup = (db: Db, label: string) => {
     const backups = join(dataDir, 'backups');
     mkdirSync(backups, { recursive: true, mode: 0o700 });
-    db.run('VACUUM INTO ?', join(backups, `pre-p1-${label}-${randomUUID()}.sqlite`));
+    snapshotDatabases(db, dataDir, backups, `pre-p1-${label}-${randomUUID()}.sqlite`);
   };
   return {
     migrationPlan: p1MigrationPlan(16, {

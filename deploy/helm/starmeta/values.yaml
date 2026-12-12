@@ -23,6 +23,10 @@ writable:
   runtimeSecret: ""
   # PVC for the SQLite database, WAL and local backups. Writable by UID/GID 10000.
   dataClaim: ""
+  # One writer, one PVC and one backup boundary for both SQLite files.
+  chatDatabasePath: /data/starmate-chats.sqlite
+  shellDefault: "off"
+  maxProjectSandboxes: 6
   # Optional second PVC that receives a verified copy of every daily backup.
   backupMirrorClaim: ""
   # Service account used to create sandbox pods. Leave empty to disable token mounting.

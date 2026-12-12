@@ -45,8 +45,10 @@ describe('P1 combined SQLite migrations', () => {
           expect(upgraded.get("SELECT id FROM auth_users WHERE id='existing'")).toEqual({ id: 'existing' });
         } finally { upgraded.raw.close(); }
       }
-      const backups = readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v13-'));
+      const backups = readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v13-') && name.endsWith('.sqlite') && !name.endsWith('.chats.sqlite'));
       expect(backups).toHaveLength(1);
+      expect(readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v13-'))).toEqual(expect.arrayContaining([backups[0], backups[0] + '.json']));
+      expect(readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v13-'))).toHaveLength(2);
       const snapshot = new Db(new DatabaseSync(join(dir, 'backups', backups[0]!), { readOnly: true }));
       try {
         expect(version(snapshot)).toBe(12);
@@ -85,8 +87,10 @@ describe('P1 combined SQLite migrations', () => {
         expect(upgraded.get("SELECT name FROM sqlite_master WHERE type='trigger' AND name='p1_growth_index_retrospective_source'"))
           .toEqual({ name: 'p1_growth_index_retrospective_source' });
       } finally { upgraded.raw.close(); }
-      const backups = readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v15-'));
+      const backups = readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v15-') && name.endsWith('.sqlite') && !name.endsWith('.chats.sqlite'));
       expect(backups).toHaveLength(1);
+      expect(readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v15-'))).toEqual(expect.arrayContaining([backups[0], backups[0] + '.json']));
+      expect(readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v15-'))).toHaveLength(2);
     } finally { removeTestDir(dir); }
   });
 

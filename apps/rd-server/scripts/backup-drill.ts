@@ -43,8 +43,20 @@ try {
       counts[table] = exists ? Number((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n) : -1;
     }
   } finally { db.close(); }
-  const ok = integrity === 'ok' && counts.schema_migrations !== -1 && counts.projects !== -1;
-  process.stdout.write(JSON.stringify({ ok, file, createdAt: manifest.createdAt, bytes: manifest.bytes, integrity, counts,
+  let chatIntegrity: string | undefined;
+  if (manifest.chat) {
+    const second = join(work, 'starmate-chats.sqlite');
+    copyFileSync(join(directory, manifest.chat.file), second);
+    chatIntegrity = snapshotIntegrity(second);
+    const chat = new DatabaseSync(second, { readOnly: true });
+    try {
+      for (const table of ['chats', 'chat_turns']) {
+        counts[table] = Number((chat.prepare('SELECT COUNT(*) AS n FROM ' + table).get() as { n: number }).n);
+      }
+    } finally { chat.close(); }
+  }
+  const ok = (!manifest.chat || chatIntegrity === 'ok') && integrity === 'ok' && counts.schema_migrations !== -1 && counts.projects !== -1;
+  process.stdout.write(JSON.stringify({ ok, file, createdAt: manifest.createdAt, bytes: manifest.bytes, chatIntegrity, chatBytes: manifest.chat?.bytes, integrity, counts,
     ageHours: Math.round((Date.now() - Date.parse(manifest.createdAt)) / 36e5), elapsedMs: Date.now() - started }) + '\n');
   exitCode = ok ? 0 : 3;
 } catch (error) {

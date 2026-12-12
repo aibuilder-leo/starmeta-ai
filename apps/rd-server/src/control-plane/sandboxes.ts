@@ -1,3 +1,4 @@
+import { hasRoom, withWorkSlot } from './sandbox-budget';
 import { p1ChildBinding, p1ChildSource } from '../p1/child-execution';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -79,6 +80,7 @@ export async function acquireSessionSandbox(deps: ControlPlaneDeps, body: shared
   if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: 'sandbox_provider_not_configured' });
   const health = provider.health();
   if (!health.available) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: health.reason ?? 'sandbox_provider_unavailable' });
+  if (!hasRoom(deps, prepared.project.id)) return undefined;
   const taskId = shared.storeId();
   const sandboxId = await provisionSandbox(deps, { taskId, employeeId: prepared.employee.id, project: prepared.project,
     baseSha: prepared.baseSha, epoch: 1 });
@@ -91,6 +93,7 @@ export async function provisionSandbox(deps: ControlPlaneDeps, input: { taskId: 
   if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: 'sandbox_provider_not_configured' });
   const health = provider.health();
   if (!health.available) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: health.reason ?? 'sandbox_provider_unavailable' });
+  return withWorkSlot(deps, input.project.id, input.taskId, async () => {
   let handle: { sandboxId: string; remoteRef: string };
   try {
     handle = await provider.acquire({ taskId: input.taskId, employeeId: input.employeeId, purpose: 'work', epoch: input.epoch,
@@ -110,6 +113,7 @@ export async function provisionSandbox(deps: ControlPlaneDeps, input: { taskId: 
     throw new RdError(ErrorCodes.not_ready, '沙箱基线导入失败，未创建工作项', { reason: 'sandbox_import_failed' });
   }
   return handle.sandboxId;
+  });
 }
 
 /** 基线 bundle 由控制面导出并绑定摘要；沙箱只按摘要检出固定基线。 */

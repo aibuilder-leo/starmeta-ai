@@ -13,6 +13,9 @@
 {{- $w := .Values.writable | default dict -}}
 {{- if $writable }}
 {{- $_ := required "writable.authSecret must reference an existing Secret" $w.authSecret -}}
+{{- if ne $w.chatDatabasePath "/data/starmate-chats.sqlite" }}{{ fail "writable.chatDatabasePath must be /data/starmate-chats.sqlite on the data PVC" }}{{ end }}
+{{- if not (has $w.shellDefault (list "on" "off" "opt-in")) }}{{ fail "writable.shellDefault must be on, off or opt-in" }}{{ end }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $w.maxProjectSandboxes)) }}{{ fail "writable.maxProjectSandboxes must be a positive integer" }}{{ end }}
 {{- $_ := required "writable.dataClaim must reference an existing PVC" $w.dataClaim -}}
 {{- else }}
 {{- $_ := required "oidcSecret must reference an existing Secret" .Values.oidcSecret -}}
@@ -89,6 +92,10 @@ spec:
             {{- if $writable }}
             - name: STARMATE_DATA_DIR
               value: "/data"
+            - name: STARMATE_SHELL_DEFAULT
+              value: {{ $w.shellDefault | quote }}
+            - name: STARMATE_MAX_PROJECT_SANDBOXES
+              value: {{ $w.maxProjectSandboxes | quote }}
             - name: STARMATE_LOG_LEVEL
               value: {{ $w.logLevel | default "info" | quote }}
             {{- if $w.backupMirrorClaim }}
