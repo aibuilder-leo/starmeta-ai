@@ -51,6 +51,7 @@ function openAiMessage(message: RequestMessage): Record<string, unknown> {
 async function* parseCompletions(body: ReadableStream<Uint8Array>): AsyncIterable<StreamChunk> {
   const blocks = new Map<number, { kind: 'text'; text: string } | { kind: 'tool'; id: string; name: string; args: string }>();
   const toolIndexes = new Map<number, number>();
+  const toolIds = new Set<string>();
   let nextIndex = 0;
   let textIndex: number | undefined;
   let buffer = '';
@@ -59,7 +60,8 @@ async function* parseCompletions(body: ReadableStream<Uint8Array>): AsyncIterabl
   let receivedFinish = false;
   const decoder = new TextDecoder();
   for await (const bytes of body) {
-    buffer += decoder.decode(bytes, { stream: true }).replaceAll('\r\n', '\n');
+    // A CRLF separator can span two upstream chunks.
+    buffer = (buffer + decoder.decode(bytes, { stream: true })).replaceAll('\r\n', '\n');
     let boundary = buffer.indexOf('\n\n');
     while (boundary >= 0) {
       const frame = buffer.slice(0, boundary);
@@ -67,8 +69,12 @@ async function* parseCompletions(body: ReadableStream<Uint8Array>): AsyncIterabl
       const data = frame.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
       if (data === '[DONE]') receivedDone = true;
       else if (data) {
-        const parsed = JSON.parse(data) as { choices?: Array<{ delta?: { content?: string; tool_calls?: Array<{ index: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string | null }> };
+        const parsed = JSON.parse(data) as { choices?: Array<{ index?: number; delta?: { content?: string; tool_calls?: Array<{ index: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string | null }> };
         const choice = parsed.choices?.[0];
+        // The adapter requests one choice. Never join calls across alternatives.
+        if ((parsed.choices?.length ?? 0) > 1 || (choice?.index !== undefined && choice.index !== 0)) {
+          throw new LlmError('工具流包含意外的候选分支', 'INVALID_RESPONSE');
+        }
         if (choice?.delta?.content) {
           if (textIndex === undefined) {
             textIndex = nextIndex++;
@@ -80,16 +86,25 @@ async function* parseCompletions(body: ReadableStream<Uint8Array>): AsyncIterabl
           yield { type: 'text-delta', index: textIndex, text: choice.delta.content };
         }
         for (const tool of choice?.delta?.tool_calls ?? []) {
+          if (!Number.isSafeInteger(tool.index) || tool.index < 0) throw new LlmError('工具调用序号无效', 'INVALID_RESPONSE');
           let index = toolIndexes.get(tool.index);
           if (index === undefined) {
+            if (typeof tool.id !== 'string' || !tool.id.trim() || toolIds.has(tool.id)) {
+              throw new LlmError('工具调用编号缺失或重复', 'INVALID_RESPONSE');
+            }
+            toolIds.add(tool.id);
             index = nextIndex++;
             toolIndexes.set(tool.index, index);
-            blocks.set(index, { kind: 'tool', id: tool.id ?? `call_${index}`, name: '', args: '' });
+            blocks.set(index, { kind: 'tool', id: tool.id, name: '', args: '' });
             yield { type: 'block-start', index, blockType: 'tool-call' };
           }
           const block = blocks.get(index);
           if (!block || block.kind !== 'tool') throw new LlmError('工具流块不正确', 'INVALID_RESPONSE');
-          block.id = tool.id ?? block.id;
+          // Some providers send id: "" on every argument fragment. DSH requires
+          // every delta and its final result to share the original tool source.
+          if (tool.id != null && tool.id !== '' && tool.id !== block.id) {
+            throw new LlmError('工具调用编号前后不一致', 'INVALID_RESPONSE');
+          }
           block.name += tool.function?.name ?? '';
           block.args += tool.function?.arguments ?? '';
           yield { type: 'tool-call-delta', index, id: ToolCallId(block.id), argumentsDelta: tool.function?.arguments ?? '' };
