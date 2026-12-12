@@ -1,4 +1,5 @@
 import { employeeRoleCatalog } from './agent-config';
+import { MinuteLimit, RateLimited } from './limits';
 import { registerChat } from './chat/http';
 import { EvaluationBody } from './control-plane/employee-evaluations';
 import type { ChatService } from './chat/service';
@@ -196,6 +197,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     else log.debug('http_request', fields);
   });
   app.setErrorHandler((error, req, reply) => {
+    if (error instanceof RateLimited) return reply.header('Retry-After', String(error.retryAfter)).code(429)
+      .send({ error: { code: 'rate_limited', message: error.message } });
     if (options.p1 && sendP1Error(error, reply, options.p1.auth)) return;
     if (p1 && error instanceof z.ZodError) return reply.code(400).send({ error: { code: 'validation', message: '请求格式无效' } });
     if (p1 && error instanceof RdError && (error.code === ErrorCodes.forbidden || error.code === ErrorCodes.auth_required)) {
@@ -322,10 +325,13 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/employees/:id/config', async (req, reply) => send(reply, cp.updateEmployee((req.params as { id: string }).id, parse(UpdateEmployeeConfigurationBody, req.body), idem(req.headers['idempotency-key']))));
   app.get('/api/employees', async (req) => cp.listEmployees(p1?.projectScope(req)));
   app.get('/api/employees/:id', async (req) => cp.getEmployee((req.params as { id: string }).id, p1?.projectScope(req)));
+  const evaluationLimit = new MinuteLimit(60);
   app.post('/api/employees/:id/evaluations', async (req, reply) => {
     const body = parse(EvaluationBody, req.body);
     // 企业模式只允许该项目负责人写入；本地模式由持有会话令牌的使用者写入。
     const caller = p1?.projectOwner(req, body.projectId);
+    cp.store.mustProject(body.projectId);
+    evaluationLimit.take(body.projectId);
     return send(reply, Promise.resolve(cp.recordEvaluation((req.params as { id: string }).id, body, caller ? `${caller.issuer}#${caller.subjectId}` : 'local')));
   });
   app.get('/api/employees/:id/stats', async (req) => cp.employeeStats((req.params as { id: string }).id,
