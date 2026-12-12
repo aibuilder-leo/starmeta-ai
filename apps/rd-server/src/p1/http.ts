@@ -82,7 +82,7 @@ const handoffDecision = handoffCollection + '/:handoffId/decision';
 const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 
 const protectedReadRoutes = new Set([
-  githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/groups', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
+  githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/groups', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
   ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
   '/api/auth/me',
@@ -116,7 +116,7 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
-  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
+  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
   'POST /api/groups/:id/messages/:messageId/retry',
   ...repositoryWriteRoutes,
   ...chatRoutes().write, ...chatRoutes(handoffChatCollection).write,

@@ -4,6 +4,7 @@ import { mentions, recentMessages } from '../src/chat/discussion';
 import { searchSources } from '../src/chat/research';
 import { speechEndpoint } from '../src/chat/meetings';
 import { removeTestDir, tempServer } from './helpers';
+import { issuer, openPair } from './p1-pair';
 import { type ChatRun } from '../src/chat/service';
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
@@ -79,6 +80,33 @@ describe('project collaboration', () => {
       await expect(cp.updateEmployeeSkills(id,{ expectedVersion: hired.body.employee.version, skills:['code'] },'elevate')).rejects.toThrow();
     } finally { await server.release(); removeTestDir(server.dir); }
   });
+  it('checks current project and group membership separately, including notes and release history', async () => {
+    const { server, dir, signIn } = openPair();
+    try {
+      await server.ready;
+      const alice = await signIn('alice'), bob = await signIn('bob'), mallory = await signIn('mallory');
+      const projectId = (await alice.write('POST', '/projects', { requestId: 'project', name: '讨论', codeHostKind: 'fake',
+        repoPath: server.cp.store.mustProject('prj_demo').repo_path, firstOwner: { issuer, sub: 'alice' } }, 'project')).json().project.id;
+      const members = '/projects/' + projectId + '/members';
+      await alice.write('PUT', members + '/' + bob.userId, { expectedVersion: (await alice.read(members)).json().version, role: 'member' }, 'add');
+      const body = { name: '讨论组', requestId: 'create', employeeIds: [], projectId };
+      expect((await alice.write('POST', '/groups', { ...body, userIds: [mallory.userId] }, 'invalid')).statusCode).toBe(404);
+      const created = await alice.write('POST', '/groups', body, 'create');
+      expect(created.statusCode, created.body).toBe(201);
+      const path = '/groups/' + created.json().id;
+      expect((await bob.read(path)).statusCode).toBe(404);
+      expect((await mallory.read(path + '/messages')).statusCode).toBe(404);
+      const note = await alice.write('POST', '/meetings', { title: '迭代会', text: '决定周三上线。需要修复缺陷。', requestId: 'm1', projectId }, 'm1');
+      expect(note.statusCode, note.body).toBe(201);
+      expect(note.json()).toMatchObject({ simulated: true, summary: { decisions: ['决定周三上线'], candidates: ['需要修复缺陷'] } });
+      expect((await bob.read('/meetings?projectId=' + projectId)).json().notes).toHaveLength(1);
+      expect((await mallory.read('/meetings?projectId=' + projectId)).statusCode).toBe(404);
+      expect((await mallory.read('/projects/' + projectId + '/releases')).statusCode).toBe(404);
+      expect((await bob.read('/metrics')).json()).not.toHaveProperty('operations');
+      expect((await alice.read('/metrics')).json().operations).toMatchObject({ modelSamples: 1, modelFailureRate: 0 });
+    } finally { await server.release(); removeTestDir(dir); }
+  });
+
   it('does not accept arbitrary speech endpoints and never stores audio or sends the transcript as a message', async () => {
     expect(speechEndpoint({ STARMATE_ASR_MODEL: 'a', STARMATE_ASR_URL: 'http://invalid.test' })).toBeNull();
     vi.stubEnv('STARMATE_ASR_URL', 'https://asr.example.test/transcribe');
@@ -93,6 +121,7 @@ describe('project collaboration', () => {
       expect(response.statusCode, response.body).toBe(200);
       expect(response.json()).toEqual({ text: '转写内容' });
       expect(send).toHaveBeenCalledOnce();
+      expect(server.cp.store.database.all('SELECT id FROM meeting_notes')).toHaveLength(0);
       expect(server.cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
     } finally { await server.release(); removeTestDir(server.dir); }
   });

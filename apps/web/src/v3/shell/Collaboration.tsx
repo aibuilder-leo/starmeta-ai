@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { GroupSummary, GroupMessage } from '@starmeta-ai/contracts/rd/browser';
+import type { GroupSummary, GroupMessage, MeetingNote } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode, rdFetch } from '../../rd-transport';
 import { browserRequestId } from '../../browser-request-id';
 import type { Project, V3Employee } from '../types';
@@ -9,7 +9,7 @@ import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { shellLink } from './route';
 import { Av, EmpAv, meColor } from './parts';
-import { Voice } from './Voice';
+import { transcribe, Voice } from './Voice';
 
 const message = (e: unknown) => e instanceof Error ? e.message : '请求失败，请稍后重试';
 const groupPath = (id: string) => '/api/groups/' + encodeURIComponent(id);
@@ -184,4 +184,50 @@ export function ManualGroup({ id, employees, edit, userId, ...side }: Side & { i
         <button className="btn sm" onClick={() => { setText(t => t + '@' + e.name + ' '); input.current?.focus(); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>@ 提问</button></div>)}
       <div className="grp-t">最近讨论</div>{context.map(row => <div key={row.id} className="fi"><div className="fi-b">{row.text.slice(0, 180)}</div></div>)}
     </SidePanel></>;
+}
+
+const labels = { discussion: '讨论要点', decisions: '决定', todos: '待办', candidates: '需求候选' };
+export function Meetings({ project, ...side }: Side & { project: Project }) {
+  const [notes, setNotes] = useState<MeetingNote[]>([]);
+  const [title, setTitle] = useState(''), [text, setText] = useState('');
+  const [selected, setSelected] = useState<MeetingNote>();
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const draft = useDraft(side.refreshChats);
+  const controller = useRef<AbortController | undefined>(undefined);
+  const load = useCallback(() => {
+    const signal = controller.current?.signal;
+    void rd<{ notes: MeetingNote[] }>('/api/meetings?projectId=' + encodeURIComponent(project.id), { signal })
+      .then(v => { setNotes(v.notes); setError(''); }).catch(e => { if (!signal?.aborted) setError(message(e)); });
+  }, [project.id]);
+  useEffect(() => { controller.current = new AbortController(); load(); return () => controller.current?.abort(); }, [load]);
+  const organize = async () => {
+    setBusy(true);
+    try {
+      const note = await post<MeetingNote>('/api/meetings', { title, text, projectId: project.id }, true);
+      setSelected(note); setTitle(''); setText(''); load();
+    } catch (e) { setError(message(e)); } finally { setBusy(false); }
+  };
+  return <><section className="pane mainpane"><div className="main-head"><div className="title"><b>会议纪要</b></div><span className="bind">⌂ {project.name}</span></div>
+    <div className="thread"><div className="thread-inner">
+    {!selected ? <div className="card"><h4>整理这次讨论</h4><label className="fl">会议主题<input maxLength={100} value={title} onChange={e => setTitle(e.target.value)} placeholder="例如，订单筛选方案讨论" /></label>
+      <div className="composer"><textarea rows={9} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />
+        <div className="cbar">{side.speech && <label className="btn sm">上传录音<input type="file" accept="audio/webm,audio/wav,audio/mp4,audio/ogg,audio/mpeg" disabled={busy} hidden onChange={e => {
+          const file = e.target.files?.[0]; if (!file) return;
+          setBusy(true); void transcribe(file, controller.current!.signal).then(t => setText(current => current + t)).catch(e => setError(message(e))).finally(() => setBusy(false));
+        }} /></label>}<span className="grow" /><Voice enabled={side.speech} onText={value => setText(t => t + value)} />
+        <button className="btn ink" disabled={busy || !title.trim() || !text.trim()} onClick={() => void organize()}>{busy ? '整理中…' : '整理纪要'}</button></div></div>
+      <div className="tip">正文和整理结果对本项目成员可见。录音只用于转写，请确认文字后再提交。</div></div> :
+      <><button className="back" onClick={() => setSelected(undefined)}>‹ 新纪要</button>
+      <h2>{selected.title}</h2>{selected.simulated && <div className="tiny">本地模拟整理</div>}
+      {(Object.keys(labels) as (keyof typeof labels)[]).map(key => <div key={key} className="card"><h4>{labels[key]}</h4>
+        {!selected.summary[key].length && <div className="empty">未提及</div>}
+        {selected.summary[key].map((row, i) => <div className="fi" key={i}><div className="fi-b">{row}</div>
+          {key === 'candidates' && <div className="acts"><button className="btn sm" disabled={draft.busy} onClick={() => void draft.create(project.id, row)}>整理成任务</button>
+            <button className="btn sm" disabled={draft.busy} onClick={() => void draft.create(project.id, row, true)}>生成技术方案草稿</button></div>}</div>)}</div>)}
+      <details className="done-g"><summary>会议原文</summary><p style={{ whiteSpace: 'pre-wrap' }}>{selected.text}</p></details></>}
+      {(error || draft.error) && <p role="alert">{error || draft.error} <button className="btn sm" onClick={load}>重试</button></p>}
+    </div></div></section>
+    <SidePanel {...side} title="项目纪要"><button className="btn sm" onClick={() => setSelected(undefined)}>＋ 新纪要</button>
+      {!notes.length && <div className="empty">暂无纪要</div>}{notes.map(n => <button className="task-i" key={n.id} onClick={() => { setSelected(n); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>
+        <span className="grow">{n.title}</span><time className="tiny">{new Date(n.createdAt).toLocaleDateString('zh-CN')}</time></button>)}</SidePanel></>;
 }
