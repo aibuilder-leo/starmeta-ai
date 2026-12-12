@@ -91,7 +91,7 @@ export const api = {
     post<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}/retrospective`, body),
   updateProjectKnowledge: (id: string, body: UpdateProjectKnowledgeBody) =>
     post<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}/knowledge`, body),
-  updateProject: (id: string, body: { expectedVersion: number; name?: string; baseBranch?: string; commands?: unknown[]; protectedPaths?: string[]; egress?: string[]; conventionsText?: string }) =>
+  updateProject: (id: string, body: { expectedVersion: number; taskCard?: Project['taskCard']; parallel?: Project['parallel']; name?: string; baseBranch?: string; commands?: unknown[]; protectedPaths?: string[]; egress?: string[]; conventionsText?: string }) =>
     post<{ projects: Project[] }>(`/api/projects/${encodeURIComponent(id)}/config`, body),
   systems: (projectId: string) => rd<{ systems: ProjectSystemView[] }>(`/api/projects/${encodeURIComponent(projectId)}/systems`),
   createSystem: (projectId: string, body: Record<string, unknown>) =>

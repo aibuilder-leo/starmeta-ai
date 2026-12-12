@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { log } from '../log';
-import { ParallelPlan, ErrorCodes, RdError, pathWithin, teamTaskIssues, type ParallelView, type TeamTask } from '@starmeta-ai/contracts/rd';
+import { projectRules, ParallelPlan, ErrorCodes, RdError, pathWithin, teamTaskIssues, type ParallelView, type TeamTask } from '@starmeta-ai/contracts/rd';
 import type { TaskRow, Store } from '../store';
 import type { ControlPlaneDeps } from './deps';
 import { assertPositionPaths } from './positions';
@@ -48,6 +48,7 @@ function boardFor(store: Store, root: TaskRow): TeamTask[] {
 }
 
 export function parallelProposal(deps: ControlPlaneDeps, root: TaskRow) {
+  const { parallel: rules } = projectRules((JSON.parse(root.project_snapshot_json ?? '{}') as { settings_json?: string }).settings_json ?? deps.store.mustProject(root.project_id).settings_json);
   let plan: ParallelPlan | undefined;
   let failures = 0;
   function reject(reason: string) {
@@ -57,9 +58,11 @@ export function parallelProposal(deps: ControlPlaneDeps, root: TaskRow) {
     return { accepted: false, reason, attemptsRemaining: Math.max(0, 3 - failures) };
   }
   async function propose(raw: unknown) {
+    if (!rules.enabled) return reject('该项目已关闭并行开发');
     if (failures >= 3) return { accepted: false, reason: '本轮已停止拆分', attemptsRemaining: 0 };
     const parsed = ParallelPlan.safeParse(raw);
     if (!parsed.success) return reject('需要两到三路，每路须填写负责人、目标与写入范围');
+    if (parsed.data.lanes.length < rules.minLanes || parsed.data.lanes.length > rules.maxLanes) return reject('分路数量超出项目约定');
     try {
       checkLanes(parsed.data, undefined, boardFor(deps.store, root));
       for (const lane of parsed.data.lanes) {

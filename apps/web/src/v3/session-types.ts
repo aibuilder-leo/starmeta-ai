@@ -1,9 +1,12 @@
+import type { TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
 import type { AuthorizationSnapshot, Checkpoint, ExecutionHandleState, GateAction, GateRuleId, GateState, PlanProgress, RunnerKind, RunnerPreference, RuntimeLoadReceipt, SessionAttention, SessionBudget, SourceKind, TaskKind, TaskState, TriggerSpec, TriggerState, WaitReason } from '@starmeta-ai/contracts/rd';
 import type { Connections, Employee, Plan, Project as StudioProject, TaskCard, TaskView, TemplateView } from './base-types';
 import type { KnowledgeBinding } from '@starmeta-ai/contracts/rd';
 
 export type { Connections, TemplateView };
-export type Project = StudioProject & { cloudAllowed?: boolean; cloudFirstApproved?: boolean; knowledge?: KnowledgeBinding | null;
+export type Project = StudioProject & {
+  taskCard?: TaskCardRules;
+  parallel?: ParallelRules; cloudAllowed?: boolean; cloudFirstApproved?: boolean; knowledge?: KnowledgeBinding | null;
   /** F4：交付后复盘开关；只下发 enabled，展示由 identity.features.growth 决定。 */
   retrospective?: { enabled: boolean }; };
 export interface KnowledgeHitView {

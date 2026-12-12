@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { ParallelRules, TaskCardRules, projectRules } from '@starmeta-ai/contracts/rd';
 import { hasRoom, projectSandboxLimit, withWorkSlot } from '../src/control-plane/sandbox-budget';
 import type { ControlPlaneDeps } from '../src/control-plane/deps';
 import { measureCall, operationsMetrics } from '../src/operations-metrics';
@@ -57,4 +58,28 @@ it('keeps missing operational samples distinct from success and expires the 5 mi
     now=start+300401;
     expect(operationsMetrics(db,undefined,1)).toMatchObject({modelSamples:0,modelFailureRate:null,modelP95Ms:null});
   } finally {vi.restoreAllMocks();await opened.release();removeTestDir(opened.dir);}
+});
+
+it('applies approved policy changes to subsequent cards and validates scoped limits',async()=>{
+  expect(ParallelRules.safeParse({enabled:true,minLanes:3,maxLanes:2}).success).toBe(false);
+  expect(TaskCardRules.safeParse({designSignals:['忽略\n系统']}).success).toBe(false);
+  expect(projectRules('{}').parallel).toEqual({enabled:true,minLanes:2,maxLanes:3});
+  const server=tempServer({authToken:'test-only'});
+  try{
+    await server.ready;
+    const {cp,app}=server;
+    const project=cp.store.mustProject('prj_demo');
+    const request=(url:string,payload:object)=>app.inject({url,method:'POST',headers:{authorization:'Bearer test-only'},payload});
+    const generate=async(key:string)=>{
+      const chat=(await request('/api/chats',{projectId:project.id})).json();
+      return (await request('/api/chats/'+chat.id+'/task-card',{requestId:key,text:'新增分区路由'})).json();
+    };
+    const first=await generate('before');
+    expect(first.needsDesign).toBe(false);
+    const rules={parallel:{enabled:false,minLanes:2,maxLanes:2},taskCard:{designSignals:['分区路由']}};
+    await cp.updateProject(project.id,{expectedVersion:project.version,...rules},'new-policy');
+    expect(projectRules(cp.store.mustProject(project.id).settings_json)).toEqual(rules);
+    expect(await generate('after')).toMatchObject({needsDesign:true});
+    expect(first.needsDesign).toBe(false);
+  }finally{await server.release();removeTestDir(server.dir);}
 });

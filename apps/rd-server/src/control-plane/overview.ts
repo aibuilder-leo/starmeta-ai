@@ -1,3 +1,4 @@
+import { projectRules } from '@starmeta-ai/contracts/rd';
 import { changeRequestStateOf } from '../change-request-store';
 import { readFileSync } from 'node:fs';
 import { readEmployeeTemplate, templateRoot, LEGACY_TEMPLATE_IDS } from '../agent-config';
@@ -135,6 +136,7 @@ export function projectViewOf(project: ProjectRow, displayHttpUrl = project.disp
     id: project.id,
     name: project.name,
     displayHttpUrl,
+    ...projectRules(project.settings_json),
     baseBranch: project.base_branch,
     version: project.version,
     commands: JSON.parse(project.commands_json) as ProjectCommand[],

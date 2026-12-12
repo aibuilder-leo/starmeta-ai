@@ -87,7 +87,10 @@ export const SandboxEgressEntry = z.string().trim().refine((value) => {
     (port === undefined || (Number(port) > 0 && Number(port) <= 65535));
 }, 'Expected an explicit IPv4 address or CIDR with an optional TCP port');
 
+import { TaskCardRules, ParallelRules } from './project-policy';
 export const UpdateProjectBody = z.object({
+  taskCard: TaskCardRules.optional(),
+  parallel: ParallelRules.optional(),
   expectedVersion: z.number().int().positive(),
   name: z.string().min(1).max(80).optional(),
   baseBranch: z.string().min(1).optional(),
