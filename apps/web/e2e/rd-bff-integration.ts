@@ -49,8 +49,14 @@ try {
   const dock = page.getByTestId('dock');
   const waitDock = (text: RegExp) => expect(dock.filter({ hasText: text })).toBeVisible({ timeout: 90_000 });
 
-  // 旧入口一律转到 v3。
-  await page.goto(`${frontend}/#/v2-lite`);
+  // 路由跳转早于工作台按需加载。先核对首次概览响应，再检查页面显示的运行模式。
+  const [overview] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'GET'
+      && response.url() === `${frontend}/rd-api/api/overview`),
+    page.goto(`${frontend}/#/v2-lite`),
+  ]);
+  expect(overview.status()).toBe(200);
+  expect(await overview.json()).toMatchObject({ runtime: { id: 'fake', simulated: true } });
   await expect(page).toHaveURL(/#\/v3$/);
   await expect(page.getByTestId('simulated-badge')).toHaveText('模拟运行');
 
