@@ -553,3 +553,42 @@ test('独立键盘访问与 axe 检查覆盖首页、员工向导和移动导航
   await page.locator('.mobile-head button').first().click();
   await scan('移动导航');
 });
+
+test('手动群聊只显示成员，重试失败回复并保留服务端检索来源',async({page})=>{
+  await mock(page);
+  const group={id:'g1',name:'支付小组',projectId:'p1',employeeIds:['e1'],userIds:['local'],canManage:true,version:1};
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{groups:true}}));
+  let created=false,retried=false;
+  await page.route('**/api/groups**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/groups')){
+      if(route.request().method()==='POST'){
+        expect(route.request().postDataJSON()).toMatchObject({projectId:'p1',employeeIds:['e1'],name:'支付小组'});
+        created=true;return route.fulfill({json:group});
+      }
+      return route.fulfill({json:{groups:created?[group]:[]}});
+    }
+    if(path.endsWith('/retry')){retried=true;return route.fulfill({json:{}});}
+    if(path.endsWith('/messages'))return route.fulfill({json:{messages:[
+      {id:'1',seq:1,authorKind:'user',authorId:'local',state:'posted',text:'@阿程 如何回归？'},
+      {id:'2',seq:2,authorKind:'employee',authorId:'e1',state:retried?'posted':'failed',text:retried?'保留分页测试':'',sources:retried?['https://example.org/guide']:[]},
+    ]}});
+    if(path.endsWith('/g1'))return route.fulfill({json:group});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByTitle('新建群组').click();
+  const modal=page.getByRole('dialog');
+  await modal.locator('input').first().fill('支付小组');
+  const member = modal.getByRole('checkbox',{name:'阿程'});
+  await expect(member).not.toBeChecked();
+  await member.check();
+  await expect(member).toBeChecked();
+  await modal.getByRole('button',{name:'创建群组'}).click();
+  await expect(page).toHaveURL(/groups\/g1/);
+  await page.locator('.thread').getByRole('button',{name:'重试'}).click();
+  await expect(page.locator('.thread')).toContainText('保留分页测试');
+  await expect(page.locator('.thread .fi-s a')).toHaveAttribute('href','https://example.org/guide');
+  await expect(page.getByRole('button',{name:'整理成任务'})).toBeVisible();
+  expect(retried).toBe(true);
+});

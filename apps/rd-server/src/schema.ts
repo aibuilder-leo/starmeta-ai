@@ -28,6 +28,27 @@ CREATE TABLE IF NOT EXISTS employee_skill_decisions (
   action TEXT NOT NULL CHECK(action IN ('adopt','ignore','rollback')), actor TEXT NOT NULL, at TEXT NOT NULL,
   PRIMARY KEY(employee_id,proposal_id)
 );
+CREATE TABLE IF NOT EXISTS chat_groups (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, created_by TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  request_id TEXT NOT NULL, input_hash TEXT NOT NULL, UNIQUE(created_by,request_id)
+);
+CREATE TABLE IF NOT EXISTS chat_group_members (
+  group_id TEXT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE, member_kind TEXT NOT NULL CHECK(member_kind IN ('employee','user')),
+  member_id TEXT NOT NULL, PRIMARY KEY(group_id,member_kind,member_id)
+);
+CREATE INDEX IF NOT EXISTS group_member_lookup ON chat_group_members(member_kind,member_id);
+CREATE TABLE IF NOT EXISTS chat_group_messages (
+  seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, group_id TEXT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  author_kind TEXT NOT NULL CHECK(author_kind IN ('user','employee')), author_id TEXT NOT NULL, text TEXT NOT NULL,
+  reply_to TEXT, state TEXT NOT NULL CHECK(state IN ('posted','running','failed')), request_id TEXT NOT NULL, created_at TEXT NOT NULL,
+  UNIQUE(group_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS chat_group_sources (
+  message_id TEXT PRIMARY KEY REFERENCES chat_group_messages(id) ON DELETE CASCADE,
+  urls_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS group_messages_page ON chat_group_messages(group_id,seq);
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY
 );

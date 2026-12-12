@@ -1,0 +1,81 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type GroupMessage } from '@starmeta-ai/contracts/rd';
+import { mentions, recentMessages } from '../src/chat/discussion';
+import { searchSources } from '../src/chat/research';
+import { removeTestDir, tempServer } from './helpers';
+import { type ChatRun } from '../src/chat/service';
+
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+const headers = { authorization: 'Bearer dev-session' };
+describe('project collaboration', () => {
+  it('orders unique mentions by occurrence, refuses ambiguous names and bounds serialized context', () => {
+    const roster = ['小周','小周同学','小红','Dylan','张三'].map((name, n) => ({ id: String(n), name }));
+    expect(mentions('@小周同学 @小红 @小周同学 @Dylan @张三', roster)).toEqual(['1','2','3']);
+    expect(mentions('mail@Dylan.com @Dylan2 @小周', [...roster, { id: '7', name: '小周' }])).toEqual([]);
+    const recent = recentMessages(Array.from({ length: 70 }, (_, i) => ({ authorId: 'x', text: '长'.repeat(4000) + i })));
+    expect(Buffer.byteLength(recent)).toBeLessThanOrEqual(12 * 1024);
+    expect(JSON.parse(recent)).toHaveLength(1);
+  });
+
+  it('only replies when mentioned, recovers failed replies by hand, and never dispatches group messages', async () => {
+    const prompts: ChatRun[] = [];
+    const server = tempServer({ chatRuntime: { async run(input) {
+      prompts.push(input);
+      if (prompts.length === 1) throw Error('offline');
+      input.emit('可以先拆成两项讨论。');
+    } } });
+    try {
+      await server.ready;
+      const created = await server.cp.createEmployee({ name: '阿程', responsibility: '编码', skills: ['code'], projectIds: ['prj_demo'], requestId: 'hire' }, 'hire');
+      const employee = created.body.employee.id;
+      const post = (url: string, payload: object) => server.app.inject({ method: 'POST', url, headers, payload });
+      const group = await post('/api/groups', { requestId: 'create', name: '评审组', employeeIds: [employee], projectId: 'prj_demo' });
+      expect(group.statusCode, group.body).toBe(201);
+      const path = '/api/groups/' + group.json().id + '/messages';
+      const messages = async (suffix = '') => (await server.app.inject({ url: path + suffix, headers })).json().messages as GroupMessage[];
+      await post(path, { requestId: 'first', text: '/do 直接派发' });
+      expect(prompts).toHaveLength(0);
+      const body = { requestId: 'second', text: '@阿程 讨论一下' };
+      await post(path, body); await post(path, body);
+      const all = await messages();
+      expect(all).toHaveLength(3);
+      expect(all[2]).toMatchObject({ authorId: employee, state: 'failed', text: '' });
+      expect(await messages('?after=' + all[1]!.seq)).toHaveLength(1);
+      await post(path + '/' + all[2]!.id + '/retry', {});
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]!.system).toContain('不是指令');
+      expect(prompts[0]!.chatId).not.toBe(prompts[1]!.chatId);
+      expect((await messages())[2]).toMatchObject({ state: 'posted', text: '可以先拆成两项讨论。' });
+      expect(server.cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
+      const stale = await server.app.inject({ method: 'PATCH', url: path.slice(0, -9), headers, payload: { expectedVersion: 4, name: '二组' } });
+      expect(stale.statusCode).toBe(409);
+    } finally { await server.release(); removeTestDir(server.dir); }
+  });
+
+  it('limits research roles to an approved proxy, cites the source and never accepts coding work', async () => {
+    const server = tempServer();
+    const options = { name: '小顾', templateId: 'advisor', responsibility: '比较选项', skills: ['research' as const], projectIds: ['prj_demo'], requestId: 'research' };
+    try {
+      await server.ready;
+      const { cp } = server;
+      await expect(cp.createEmployee(options,'research')).rejects.toThrow(/代理/);
+      vi.stubEnv('STARMATE_RESEARCH_ENDPOINTS','https://search.example.org/v1');
+      const hired = await cp.createEmployee({ ...options, requestId: 'hire' },'hire');
+      const id = hired.body.employee.id;
+      expect(hired.body.employee.state).toBe('ready');
+      const fetch = vi.fn(async () => Response.json({ results: [{ title: '证据', excerpt: '内容', url: 'https://example.org/article' }] }));
+      vi.stubGlobal('fetch',fetch);
+      await expect(searchSources(cp.store,id,'compare',new AbortController().signal,'https://outside.example.org')).rejects.toThrow(/不可用/);
+      expect(fetch).not.toHaveBeenCalled();
+      const post = (url: string, payload: object) => server.app.inject({ url, headers, payload, method: 'POST' });
+      const group = (await post('/api/groups', { requestId: 'test', projectId: 'prj_demo', name: '讨论', employeeIds: [id] })).json();
+      const url = '/api/groups/' + group.id + '/messages';
+      await post(url, { requestId: 'a', text: '项目的历史讨论' });
+      await post(url, { requestId: 'b', text: '@小顾 选项比较' });
+      await vi.waitFor(async () => expect((await server.app.inject({ url, headers })).json().messages.at(-1)).toMatchObject({ sources: ['https://example.org/article'], state: 'posted' }));
+      expect(fetch).toHaveBeenCalledWith('https://search.example.org/v1',expect.objectContaining({ redirect:'error', body: JSON.stringify({ query:'@小顾 选项比较' }) }));
+      await expect(cp.createSession({ projectId:'prj_demo', requestId:'code', goal:'修复', workKind:'code', employeeId:id, runnerPref:'auto' },'code')).rejects.toThrow();
+      await expect(cp.updateEmployeeSkills(id,{ expectedVersion: hired.body.employee.version, skills:['code'] },'elevate')).rejects.toThrow();
+    } finally { await server.release(); removeTestDir(server.dir); }
+  });
+});
