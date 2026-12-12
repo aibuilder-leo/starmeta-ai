@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { capabilitiesOf, requestHash } from '@starmeta-ai/contracts/rd';
-import { readEmployeeTemplate, templateRoot } from '../agent-config';
+import { requestHash } from '@starmeta-ai/contracts/rd';
+import { employeeRoleCatalog } from '../agent-config';
 import { SqliteAuthRepository, upgradeAuthDirectory } from '../auth';
 import type { OpenOptions } from '../boot';
+import { snapshotDatabases } from '../backup';
 import type { Db } from '../db';
 import { P1DeliveryDecisions } from './delivery-decisions';
 import { p1MigrationPlan } from './migration-plan';
@@ -36,10 +37,10 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
   const backup = (db: Db, label: string) => {
     const backups = join(dataDir, 'backups');
     mkdirSync(backups, { recursive: true, mode: 0o700 });
-    db.run('VACUUM INTO ?', join(backups, `pre-p1-${label}-${randomUUID()}.sqlite`));
+    snapshotDatabases(db, dataDir, backups, `pre-p1-${label}-${randomUUID()}.sqlite`);
   };
   return {
-    migrationPlan: p1MigrationPlan(15, {
+    migrationPlan: p1MigrationPlan(16, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
       },
@@ -53,6 +54,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       },
       14() { /* The A fragment owns the handoff tables. */ },
       15() { /* The A fragment owns the retrospective tables and trigger rebuild. */ },
+      16() { /* The A fragment owns the task learning table. */ },
     }, (db, version) => backup(db, 'v' + version)),
     http(db, cp) {
       upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));
@@ -79,14 +81,10 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         ...(options.wps ? { integrations: { db, access, port: new WpsIntegrationPort(db, options.wps) } } : {}),
         gates: createWritableGateDecisions(db, access, cp),
         employeeRoles: {
-          async list() {
-            const { template } = await readEmployeeTemplate(templateRoot('fullstack-engineer'));
-            if (!capabilitiesOf(['code']).every(capability => template.capabilityCeiling.includes(capability))) return [];
-            return [{ id: template.templateId, name: template.displayName, revision: template.templateVersion, skills: ['code'] }];
-          },
+          list: employeeRoleCatalog,
           async hire(caller, body, _template, key) {
             const scope = [caller.issuer, caller.subjectId, body.projectIds];
-            return cp.createEmployee({ ...body, requestId: 'p1:' + requestHash([...scope, body.requestId]) },
+            return cp.createEmployee({ ...body, templateVersion: _template.revision, requestId: 'p1:' + requestHash([...scope, body.requestId]) },
               'p1.hire.' + requestHash([...scope, key]));
           },
         },

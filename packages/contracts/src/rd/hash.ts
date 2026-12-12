@@ -34,6 +34,7 @@ export interface PlanHashInput {
   forbidden: unknown;
   delivery: string;
   children?: unknown[];
+  parallel?: unknown;
 }
 
 /** 计划哈希忽略无关空白，只覆盖会改变授权的字段。 */
@@ -47,6 +48,7 @@ export function planHash(input: PlanHashInput): string {
     allowedPaths: input.allowedPaths,
     forbidden: input.forbidden,
     delivery: input.delivery,
+    ...(input.parallel ? { parallel: input.parallel } : {}),
     ...(input.children?.length ? { children: input.children } : {}),
   }));
 }

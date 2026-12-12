@@ -33,7 +33,7 @@ export function makeExecutionInput(ctx: AttemptContext, dataDir: string): Input 
     previousReport: snapshot.previousReport ?? null,
     memories: snapshot.memories ?? [], skills: snapshot.skills ?? [], knowledge: snapshot.knowledge ?? [], rememberAllowed: Boolean(ctx.remember),
     failureEvidence: failure?.failure ? { code: failure.failure.code ?? null, message: failure.failure.message ?? null } : null,
-    delivery: snapshot.delivery, allowedPaths: snapshot.allowedPaths, protectedPaths: snapshot.protectedPaths ?? [],
+    delivery: snapshot.delivery, allowedPaths: snapshot.allowedPaths, protectedPaths: snapshot.protectedPaths ?? [], ...(snapshot.positionWritablePaths ? { positionWritablePaths: snapshot.positionWritablePaths } : {}),
     commands: (snapshot.commands ?? []).map((command) => ({
       id: command.id, kind: command.kind, argv: command.command.trim().split(/\s+/), cwd: command.cwd,
       required: command.required, timeoutMs: command.timeoutMs, resultFormat: command.resultFormat,

@@ -136,6 +136,11 @@ describe('GitHub Publisher, GithubCodeHost, Webhook & Multi-Project Management',
 
     const key64 = 'a'.repeat(64);
     const reviewNotes = [{ key: key64, path: 'src/a.ts', line: 2, body: `Blocking SSRF issue\n<!-- starmate:W-1:v1:${key64} -->` }];
+    const invalid = { key:'b'.repeat(64), path:'README.md', line:7, body:'Outside the diff\n<!-- starmate:W-1:v1:' + 'b'.repeat(64) + ' -->' };
+    await expect(host.postReview('acme/demo', 9, SHA_A, [...reviewNotes, invalid], 'bot')).rejects.toMatchObject({
+      code:'validation', details:{ reason:'review_line_outside_diff' },
+    });
+    expect(notes).toHaveLength(0);
     const first = await host.postReview('acme/demo', 9, SHA_A, reviewNotes, 'bot');
     const second = await host.postReview('acme/demo', 9, SHA_A, reviewNotes, 'bot');
     expect(first).toEqual([{ key: key64, noteId: '101' }]);

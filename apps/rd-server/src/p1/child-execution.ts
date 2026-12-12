@@ -1,6 +1,6 @@
 import { ChildSessionRequest, ErrorCodes, RdError, requestHash, validateChildSessions } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
-import { git, gitOk } from '../git';
+import { materializeVerifiedInputs } from '../verified-inputs';
 import type { Store, TaskRow } from '../store';
 import type { Workspace } from '../workspace';
 
@@ -57,7 +57,20 @@ export function p1ChildBinding(db: Db, taskId: string, runId: string) {
       AND c.base_sha=COALESCE(b.seed_sha,b.root_base) AND c.work_kind='code'
       AND json_extract(c.runtime_binding_json,'$.workspaceBackend')='sandbox'
     JOIN tasks p ON p.id=b.root_task_id AND p.parent_task_id IS NULL AND p.project_id=b.project_id
-      AND p.employee_id=b.employee_id AND p.revision_id=b.revision_id AND p.base_sha=b.root_base
+      AND p.base_sha=b.root_base AND ((p.employee_id=b.employee_id AND p.revision_id=b.revision_id)
+        OR EXISTS (SELECT 1 FROM parallel_lanes l JOIN parallel_plans pp ON pp.root_id=l.root_id
+          JOIN session_team_selection selected ON selected.root_id=l.root_id AND selected.employee_id=l.owner_id
+          JOIN team_members m ON m.root_task_id=l.root_id AND m.employee_id=l.owner_id AND m.member_task_id=l.child_id AND m.state!='left'
+          JOIN employee_projects ep ON ep.employee_id=l.owner_id AND ep.project_id=p.project_id
+          JOIN plan_versions v ON v.task_id=p.id AND v.plan_hash=pp.plan_hash
+          JOIN run_events e ON e.task_id=p.id AND e.run_id=b.original_root_run_id AND e.type='plan.published'
+            AND json_extract(e.payload_json,'$.planId')=v.id
+          JOIN json_each(v.extras_json,'$.parallel.lanes') lane ON json_extract(lane.value,'$.key')=l.lane_key
+          WHERE l.root_id=p.id AND l.child_id=c.id AND l.owner_id=c.employee_id AND l.revision_id=c.revision_id
+            AND l.lane_key=c.child_key AND json_extract(lane.value,'$.ownerEmployeeId')=c.employee_id
+            AND json_extract(lane.value,'$.writeScopes')=b.scope_json
+            AND EXISTS (SELECT 1 FROM run_events init WHERE init.task_id=p.id AND init.type='p1.start.spec'
+              AND json_extract(init.payload_json,'$.employeeId')=p.employee_id AND json_extract(init.payload_json,'$.revisionId')=p.revision_id)))
       AND p.initiator_user_id IS NOT NULL AND c.initiator_user_id=p.initiator_user_id
     JOIN runs cr ON cr.id=b.child_run_id AND cr.task_id=c.id
     JOIN runs pr ON pr.id=b.root_run_id AND pr.task_id=p.id
@@ -81,7 +94,7 @@ export function bindP1Child(db: Db, parent: TaskRow, runId: string, child: TaskR
     (child_run_id,child_task_id,root_task_id,original_root_run_id,root_run_id,root_epoch,child_epoch,
      project_id,employee_id,revision_id,root_base,child_key,scope_json,dependencies_json)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, childRunId, child.id, parent.id, runId, runId, parent.lease_epoch, child.lease_epoch,
-    parent.project_id, parent.employee_id, parent.revision_id, parent.base_sha, spec.childKey, JSON.stringify(spec.allowedPaths), JSON.stringify(spec.dependsOn));
+    parent.project_id, child.employee_id, child.revision_id, parent.base_sha, spec.childKey, JSON.stringify(spec.allowedPaths), JSON.stringify(spec.dependsOn));
   if (!p1ChildBinding(db, child.id, childRunId)) throw new RdError(ErrorCodes.fenced, '子会话与派活规格不一致');
 }
 
@@ -232,25 +245,9 @@ export function childReady(db: Db, task: TaskRow, runId: string, workspace: Work
     if (binding.seed_inputs !== frozenInputs) throw new RdError(ErrorCodes.conflict, '前置子任务的候选已变化');
     return;
   }
-  let sha = binding.root_base;
-  if (inputs.length === 1) {
-    sha = inputs[0]!.sha;
-    repo = inputs[0]!.repo;
-  }
-  if (inputs.length > 1) {
-    // A private platform clone contains only the fixed base and verified prerequisites.
-    const place = workspace.prepare({ repoPath: repo, publicNumber: task.public_number + '-inputs', branch: 'inputs', baseSha: sha });
-    for (const input of inputs) {
-      gitOk(place.cwd, ['fetch', '--no-tags', '--', input.repo, input.sha], place.home);
-      if (gitOk(place.cwd, ['rev-parse', 'FETCH_HEAD^{commit}'], place.home) !== input.sha) throw new Error('child_input_changed');
-      if (git(place.cwd, ['merge', '--no-edit', '--ff', input.sha], place.home).status !== 0) {
-        git(place.cwd, ['merge', '--abort'], place.home);
-        throw new RdError(ErrorCodes.conflict, '前置子任务的候选无法合并');
-      }
-    }
-    sha = gitOk(place.cwd, ['rev-parse', 'HEAD'], place.home);
-    repo = place.cwd;
-  }
+  const seedInput = materializeVerifiedInputs(workspace, task.public_number, binding.root_base, repo, inputs);
+  const sha = seedInput.sha;
+  repo = seedInput.repo;
   db.tx(() => {
     const seed = db.run('UPDATE p1_child_executions SET seed_sha=?,seed_repo=?,seed_inputs=? WHERE child_run_id=? AND seed_sha IS NULL',
       sha, repo, frozenInputs, runId);

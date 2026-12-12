@@ -1,0 +1,92 @@
+.sm-shell .m.me .bubble { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.sm-shell .shell-answer { gap: 10px; font-size: 14.5px; line-height: 1.76; }
+.sm-shell .shell-answer .v3-md-heading { font-size: 1.12em; line-height: 1.5; }
+.sm-shell .shell-answer .v3-md-heading[data-depth="1"] { font-size: 1.23em; }
+.sm-shell .shell-answer .v3-md-quote { background: var(--panel-2); border-color: var(--pine); border-radius: 0 8px 8px 0; padding: 8px 13px; }
+.sm-shell .shell-answer .v3-md-pre { padding: 13px 15px; font: 13px/1.62 var(--mono, ui-monospace, monospace); }
+.sm-shell .shell-answer .v3-md-pre-head { font: 12px/1.6 var(--mono, ui-monospace, monospace); gap: 12px; color: var(--fg-2); }
+.sm-shell .shell-answer .v3-md-copy { min-height: 26px; }
+.sm-shell .shell-answer .v3-md-list > li { min-width: 0; }
+.sm-shell .answer-status { display: block; font-size: 13px; color: var(--fg-2); padding-top: 4px; }
+.sm-shell .answer-tools { margin: 6px -5px 0; display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }
+.sm-shell .answer-tools button, .sm-shell .chat-composer .compose-tool {
+  display: inline-flex; justify-content: center; align-items: center; gap: 4px; border: 0; border-radius: 7px;
+  color: var(--fg-2); background: transparent; font: 12px/1.4 var(--font); min-height: 28px; padding: 3px 6px;
+}
+.sm-shell .answer-tools button:hover, .sm-shell .chat-composer .compose-tool:is(:hover, [aria-pressed=true], [aria-expanded=true]):enabled {
+  background: var(--panel-2); color: var(--pine);
+}
+.sm-shell .answer-tools svg { width: 14px; height: 14px; }
+.sm-shell .chat-composer { min-width: 0; position: relative; }
+.sm-shell .chat-composer:focus-within { border-color: var(--pine); box-shadow: var(--shadow), 0 0 0 2px color-mix(in srgb,var(--pine) 10%,transparent); }
+.sm-shell .chat-composer textarea { box-sizing: border-box; max-height: min(200px, 32dvh); padding: 2px 0; }
+.sm-shell .chat-composer textarea[hidden] { display: none; }
+.sm-shell .chat-composer .cbar { gap: 4px; flex-wrap: wrap; }
+.sm-shell .chat-composer .bind { max-width: min(34%, 200px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; margin-right: 4px; }
+.sm-shell .chat-composer span.bind { cursor: default; }
+.sm-shell .chat-composer .compose-tool { width: 30px; height: 30px; padding: 0; }
+.sm-shell .chat-composer .compose-tool:disabled { cursor: default; opacity: .42; }
+.sm-shell .edit-hint { font-size: 11.5px; color: var(--fg-2); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.sm-shell .chat-composer .send { width: 34px; height: 34px; flex: none; }
+.sm-shell .chat-composer .send:hover:enabled { background: var(--pine); color: var(--on-ink); }
+.sm-shell .chat-composer .send svg { width: 19px; height: 19px; }
+.sm-shell .chat-composer .stop-answer { background: var(--ink); }
+.sm-shell .chat-composer .draft-preview { min-height: 56px; max-height: 32dvh; overflow: auto; padding: 5px 4px 9px 0; }
+.sm-shell .chat-composer.taller :is(textarea, .draft-preview) { min-height: min(40dvh, 360px); max-height: 48dvh; }
+.sm-shell .chat-composer .command-list {
+  padding: 5px; border: 1px solid var(--line); box-shadow: var(--pop); background: var(--panel);
+  border-radius: 14px; margin: 0 0 10px; display: grid; gap: 1px; min-width: 0;
+}
+.sm-shell .chat-composer .command-list button {
+  background: none; color: var(--fg); border: 0; border-radius: 10px; display: flex; align-items: center;
+  text-align: left; font: 13px/1.6 var(--font); padding: 7px; gap: 10px;
+}
+.sm-shell .chat-composer .command-list .chosen { background: var(--panel-2); }
+.sm-shell .chat-composer .command-list code { font-size: 12px; font-weight: 600; min-width: 60px; color: var(--pine); }
+.sm-shell .chat-composer .command-list small { color: var(--fg-2); font-size: 12px; margin-left: auto; }
+.sm-shell .chat-composer { container-type: inline-size; }
+@container (max-width: 490px) {
+  .sm-shell .chat-composer .edit-hint:not(.over-limit), .sm-shell .chat-composer .command-list small { display: none; }
+  .sm-shell .chat-composer .cbar { gap: 2px; }
+  .sm-shell .chat-composer .bind { max-width: min(30%, 110px); margin-right: 1px; }
+}
+@container (max-width: 292px) {
+  .sm-shell .chat-composer .bind { max-width: 24%; }
+  .sm-shell .chat-composer .compose-tool { width: 27px; }
+  .sm-shell .chat-composer .compose-tool.slash { display: none; }
+}
+@media (max-width: 650px) {
+  .sm-shell .shell-answer { font-size: 14px; }
+  .sm-shell .answer-tools button { min-height: 32px; }
+  .sm-shell .chat-composer .cbar { row-gap: 6px; }
+}
+.sm-shell .chat-heading .conversation-title { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.sm-shell .chat-heading .bind { max-width: 37%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; display: block; cursor: default; }
+.sm-shell .main-head.chat-heading { padding-block: 14px; border-bottom: 1px solid var(--line); }
+@media (max-width: 650px) {
+  .sm-shell .shell .main-head.chat-heading { display: block; padding-block: 10px 8px; }
+  .sm-shell .chat-heading .bind { color: var(--fg-2); font-size: 12px; padding: 0; background: transparent; border: 0; max-width: 100%; margin-top: 1px; }
+}
+/* Keep text readable throughout the entrance motion, including the work log. */
+@media (prefers-reduced-motion: no-preference) {
+  .sm-shell .pb.fade-in { animation-name: sm-pane-in; }
+  @keyframes sm-pane-in { from { transform: translateY(5px); } }
+}
+
+.sm-shell .m.me .bubble:has(.shell-answer) { width: fit-content; max-width: min(100%, 620px); white-space: normal; }
+.sm-shell .bubble .shell-answer { text-align: left; font-size: inherit; }
+.sm-shell .bubble .original-message { display: block; padding: 3px 0; border: 0; color: var(--fg-2); font: 12px/1.5 var(--font); background: none; margin: 4px 0 0 auto; }
+.sm-shell .bubble .original-message:hover { text-decoration: underline; }
+.sm-shell .chat-composer .compose-tool span { display: none; }
+@container (min-width: 570px) {
+  .sm-shell .chat-composer .compose-tool:not(.expand) { width: auto; padding: 0 7px; }
+  .sm-shell .chat-composer .compose-tool span { display: inline; }
+}
+
+.sm-shell .chat-footer { position: relative; }
+.sm-shell .chat-footer .to-latest {
+  position: absolute; z-index: 2; inset: -29px auto auto 50%; transform: translateX(-50%);
+  color: var(--fg); background: var(--panel); box-shadow: var(--shadow); padding: 6px 14px;
+  font: 12px/1.35 var(--font); border: 1px solid var(--line-2); border-radius: 999px;
+}
+.sm-shell .chat-footer .to-latest:hover { border-color: var(--pine); color: var(--pine); }

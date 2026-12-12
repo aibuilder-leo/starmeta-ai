@@ -1,0 +1,914 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+import { testSummary, proofOf, reviewOf, replayTitle, currentRequest } from '../src/v3/shell/evidence';
+
+test('工作回放仅使用当前交付版本的验证，未知结果不算通过', () => {
+  const prior = { passed: true, deliveryVersion: 2, checks: [] };
+  const retry = { task: { deliveryVersion: 3 }, deliveries: [{ version: 2, evidence: prior }], evidence: prior };
+  expect(proofOf(retry)).toBeNull();
+  expect(proofOf({ ...retry, evidence: { passed: true, checks: [] } })).toBeNull();
+  expect(proofOf({ ...retry, evidence: { ...prior, deliveryVersion: 3 } })?.passed).toBe(true);
+  const command = {commandId:'check',exitCode:0,passed:3,status:'pass'};
+  expect(testSummary([{...command,unknown:1}]).ok).toBe(false);
+  expect(testSummary([{...command,status:'unknown'}]).ok).toBe(false);
+  expect(testSummary([command]).text).toBe('3 项测试通过');
+});
+
+test('回放恢复真实需求首句，旧 PR 不能作为本次验证的结果', () => {
+  const task = { title: '【按方案开发】订单…', goal: '【按方案开发】订单汇总与对账\n验收要求' };
+  expect(replayTitle(task, 'build')).toBe('订单汇总与对账');
+  expect(replayTitle(task)).toBe('【按方案开发】订单汇总与对账');
+  expect(replayTitle({ title:'长需求…', goal:'按渠道筛选订单。'+'细节'.repeat(50) })).toBe('按渠道筛选订单');
+  const mr = { iid:1, simulated:false, url:null, sha:'0'.repeat(40) };
+  const proof = { commitSha:mr.sha, passed:true, checks:[] };
+  expect(currentRequest(mr, proof)).toEqual(mr);
+  expect(currentRequest(mr, { ...proof, passed:false })).toBeNull();
+  expect(currentRequest(mr, { ...proof, commitSha:'1'.repeat(40) })).toBeNull();
+  expect(currentRequest(mr, undefined)).toBeNull();
+});
+
+test('交叉检查仅随同一版通过验证的原始证据展示', () => {
+  const proof = { id:'proof', passed:true, checks:[], deliveryVersion:2, commitSha:'a'.repeat(40) };
+  const check = { reviewerId:'reviewer', reviewerName:'评审员', revisionId:'r1', teamTaskId:'tt1', deliveryVersion:2,
+    commitSha:proof.commitSha, evidenceId:proof.id, needsAttention:true, summary:'请核对', observations:[{path:'a.js',line:1,note:'核对空数组'}] };
+  const delivery = { version:2, evidence:proof, candidateReview:check };
+  expect(reviewOf(delivery)).toEqual(check);
+  expect(reviewOf({...delivery,version:1})).toBeUndefined();
+  for (const changed of [{id:'old'}, {passed:false}, {commitSha:'b'.repeat(40)}, {deliveryVersion:1}]) {
+    expect(reviewOf({...delivery,evidence:{...proof,...changed}})).toBeUndefined();
+  }
+});
+
+const now = '2026-12-10T08:00:00.000Z';
+const chatId = '11111111-1111-4111-8111-111111111111';
+
+async function mock(page: Page) {
+  const sent: unknown[] = [];
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }], employees: [{ id: 'e1', name: '阿程', color: '#0071E3', state: 'ready', projectIds: ['p1'] }], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats' && request.method() === 'GET') return route.fulfill({ json: { chats: sent.length ? [{ id: chatId, title: '你好', createdAt: now, updatedAt: now }] : [] } });
+    if (path === '/api/chats' && request.method() === 'POST') return route.fulfill({ json: { id: chatId, title: '新对话', createdAt: now, updatedAt: now } });
+    if (path === `/api/chats/${chatId}/messages`) { sent.push(request.postDataJSON()); return route.fulfill({ json: { id: '00000000-0000-4000-8000-000000000001', text: '你好', reply: '', state: 'running', createdAt: now } }); }
+    if (path === `/api/chats/${chatId}/stream`) return route.fulfill({ contentType: 'text/event-stream', body: 'event: snapshot\ndata: ' + JSON.stringify({ chat: { id: chatId, title: '你好', createdAt: now, updatedAt: now }, turns: [{ id: '00000000-0000-4000-8000-000000000001', text: '你好', reply: '你好，有什么可以帮你？', state: 'completed', createdAt: now }] }) + '\n\n' });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  return sent;
+}
+
+test('三栏外壳默认关闭，shell=3 打开后可折叠两侧并在主对话发消息', async ({ page }) => {
+  const sent = await mock(page);
+  await page.goto('/#/v3');
+  await expect(page.locator('.sm-shell')).toHaveCount(0);
+
+  await page.goto('/#/v3?shell=3');
+  await expect(page.locator('.sm-shell .shell > .pane')).toHaveCount(3);
+  await expect(page.getByRole('heading', { name: '今天要做什么？' })).toBeVisible();
+  await expect(page.locator('.sm-shell .bind').first()).toHaveText('⌂ pay-service ▾');
+
+  await page.locator('.brand .icon').click();
+  await expect(page.locator('.sm-shell .shell > .pane').first()).toHaveClass(/collapsed/);
+  await page.locator('.rail .icon').first().click();
+  await expect(page.locator('.sm-shell .shell > .pane').first()).not.toHaveClass(/collapsed/);
+
+  await page.getByLabel('输入消息').fill('你好');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`#/v3/chat/${chatId}`));
+  await expect(page.locator('.thread .m.me .bubble')).toHaveText('你好');
+  await expect(page.locator('.thread .m .body').last()).toContainText('你好，有什么可以帮你？');
+  expect(sent).toHaveLength(1);
+
+  await page.reload();
+  await expect(page.locator('.sm-shell')).toHaveCount(1);
+  await page.goto('/#/v3?shell=0');
+  await expect(page.locator('.sm-shell')).toHaveCount(0);
+  await expect(page.locator('.v3-app')).toBeVisible();
+});
+
+test('任务群在主区展示群时间线并能批准闸门，员工档案展示统计', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const decisions: unknown[] = [];
+  const session = { task: { id: 'tsk_1', publicNumber: 'T-1', title: '修复导出乱码', employeeId: 'e1', projectName: 'pay-service', state: 'waiting', waitReason: 'gate', version: 3, deliveryVersion: 0, branch: 'b' },
+    plan: { id: 'pl', version: 1, status: 'published', stages: [{ name: '改编码' }], acceptance: ['中文正常'], allowedPaths: [], forbidden: [] }, timeline: [], deliveries: [], questions: [], report: null, mr: null, evidence: null,
+    session: { gates: [{ id: 'g1', state: 'pending', summary: { ruleIds: [], what: '变更依赖', why: '会改依赖清单', scope: ['package.json'], consequence: '' } }], sandboxes: [] } };
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }], employees: [{ id: 'e1', name: '阿程', color: '#0071E3', state: 'ready', projectIds: ['p1'], skills: ['code'], skillLabel: '开发' }], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [{ id: 'tsk_1', title: '修复导出乱码' }], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/sessions/tsk_1') return route.fulfill({ json: session });
+    if (path === '/api/sessions/tsk_1/team-timeline') return route.fulfill({ json: { rootTaskId: 'tsk_1', items: [
+      { id: 'r', at: '2026-12-10T08:00:00.000Z', actor: { kind: 'user' }, kind: 'request', text: '修复导出乱码', taskId: 'tsk_1', publicNumber: 'T-1' },
+      { id: 'p', at: '2026-12-10T08:01:00.000Z', actor: { kind: 'employee', id: 'e1', name: '阿程' }, kind: 'plan', text: '计划已公示', taskId: 'tsk_1', publicNumber: 'T-1' }] } });
+    if (path === '/api/sessions/tsk_1/gates/g1/decision') { decisions.push(request.postDataJSON()); return route.fulfill({ json: {} }); }
+    if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 4, completed: 3, completionRate: .75, leadTimeMedianMs: 5_400_000, recent: [{ taskId: 'tsk_0', publicNumber: 'T-0', title: '对账超时', outcome: 'reworked', at: '2026-12-09T08:00:00.000Z' }], failureReasons: [{ code: 'rework', count: 1 }] } });
+    if (path === '/api/metrics') return route.fulfill({ json: { windowDays: 7, generatedAt: '2026-12-10T08:00:00.000Z', sampleSize: { reviewed: 4, accepted: 3 }, acceptedCount: 3, firstPassRate: .5, averageReworkRounds: .3, noInterventionRate: .6, weeklyWallMs: 3_600_000, weeklyWallLimitMs: 36_000_000, modelCostMilli: 12_000 } });
+    if (path === '/api/memories') return route.fulfill({ json: { memories: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/g/tsk_1');
+  await expect(page.locator('.thread .m.me .bubble')).toHaveText('修复导出乱码');
+  await expect(page.locator('.thread .card.attn')).toContainText('会改依赖清单');
+  await expect(page.locator('.need')).toContainText('变更依赖');
+  await page.getByRole('button',{name:'先别执行'}).click();
+  await expect(page.getByRole('button',{name:'确认拒绝'})).toBeDisabled();
+  await page.getByLabel('拒绝理由').fill('  请保留当前依赖  ');
+  await page.getByRole('button',{name:'确认拒绝'}).click();
+  await expect.poll(() => decisions).toEqual([{expectedVersion:3,decision:'reject',note:'请保留当前依赖'}]);
+  await page.locator('.thread .card.attn').getByRole('button',{name:'批准',exact:true}).click();
+  await expect.poll(() => decisions).toHaveLength(2);
+  expect(decisions[1]).toEqual({ expectedVersion: 3, decision: 'approve' });
+
+  await page.goto('/#/v3/dm/e1');
+  await expect(page.locator('.kpi').first()).toContainText('75%');
+  await expect(page.locator('.kpi').nth(3)).toContainText('1.5 小时');
+  await page.locator('.seg2 button', { hasText: '工作' }).click();
+  await expect(page.locator('.task-i')).toContainText('返工后通过');
+  await expect(page.locator('.fail-r')).toContainText('退回返工');
+});
+
+test('员工记录复用档案数据，区分工作完成和实际合并，切换员工清除旧资料', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell','3'));
+  const ids: string[] = [];
+  const posts: string[] = [];
+  await page.route('**/rd-api/api/**', route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace('/rd-api','');
+    if (req.method() === 'POST') posts.push(path);
+    if (path === '/api/overview') return route.fulfill({json:{projects:[{id:'p1',name:'订单服务'}],employees:['e1','e2'].map((id,i)=>({
+      id,name:i?'小睿':'阿程',state:'ready',skills:['code'],projectIds:['p1'],skillLabel:'开发',color:'#0071E3',
+    })),inbox:[],active:[],recent:[],sessions:{inbox:[],active:[],recent:[]},errors:[]}});
+    if (path === '/api/chats') return route.fulfill({json:{chats:[]}});
+    if (path === '/api/metrics') return route.fulfill({json:{windowDays:7,sampleSize:{reviewed:3,accepted:3},firstPassRate:null,averageReworkRounds:0,noInterventionRate:null,weeklyWallMs:840_000,weeklyWallLimitMs:216_000_000,modelCostMilli:null}});
+    if (path.endsWith('/stats')) {
+      ids.push(path);
+      if(path.includes('e2')) return route.fulfill({status:403,json:{}});
+      return route.fulfill({json:{windowDays:30,total:3,completed:3,completionRate:1,leadTimeMedianMs:120_000,failureReasons:[],
+        recent:[{taskId:'tsk_ok',publicNumber:'T-102',title:'兼容历史订单',outcome:'accepted',at:'2026-12-09T08:00:00.000Z'}],
+        evaluations:{average:.75,items:[{id:'e',source:'订单复测',taskId:'tsk_ok',score:.75,note:'退款未覆盖',dimensions:{testing:.75},at:'2026-12-09T08:00:00.000Z'}]}}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/dm/e1');
+  await expect(page.getByRole('region',{name:'私聊记录'})).toHaveAttribute('tabindex','0');
+  const record = page.getByRole('region',{name:'员工工作记录'});
+  await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
+  await expect(record.getByRole('link',{name:/兼容历史订单/})).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await expect(record).toContainText('已完成');
+  await expect(record).toContainText('75%');
+  await record.getByText('订单复测').click();
+  await expect(record.getByText('退款未覆盖')).toBeVisible();
+  await expect(page.locator('.kpi').nth(3)).toContainText('首次验证通过');
+  await expect(page.locator('.kpi').nth(1)).toContainText('3/5');
+  await expect(page.getByText(/14 分钟.*60 小时/)).toBeVisible();
+  await page.locator('.seg2 button', {hasText:'工作'}).click();
+  await expect(page.locator('.task-i')).toContainText('已完成');
+  await expect(page.locator('.task-i')).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await expect(page.locator('.sm-shell')).not.toContainText('已合并');
+  await page.setViewportSize({width:1024,height:768});
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+  const report = await new AxeBuilder({page}).analyze();
+  expect(report.violations.filter(v => v.impact === 'serious' || v.impact === 'critical').map(v => [v.id,v.nodes.map(n=>n.target)])).toEqual([]);
+  await page.locator('.seg2 button', {hasText:'成长'}).click();
+  await expect(page.locator('.fi', {hasText:'退款未覆盖'}).getByRole('link')).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await page.getByLabel('私聊输入').fill('仅给阿程的草稿');
+  expect(ids).toEqual(['/api/employees/e1/stats']);
+  await page.goto('/#/v3/dm/e2');
+  await expect(page.getByText('工作记录暂时无法读取。')).toBeVisible();
+  await expect(page.locator('.sm-shell')).not.toContainText('兼容历史订单');
+  await expect(page.locator('.sm-shell')).not.toContainText('退款未覆盖');
+  await expect(page.getByLabel('私聊输入')).toHaveValue('');
+  expect(posts).toEqual([]);
+});
+
+test('旧地址转发到三栏管理页，新对话带上绑定的项目', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const created: unknown[] = [];
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }, { id: 'p2', name: 'order-web' }], employees: [{ id: 'e1', name: '阿程', color: '#0071E3', state: 'ready', projectIds: ['p1'] }], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats' && request.method() === 'GET') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/chats' && request.method() === 'POST') { created.push(request.postDataJSON()); return route.fulfill({ json: { id: '11111111-1111-4111-8111-111111111111', title: '新对话', createdAt: '2026-12-10T08:00:00.000Z', updatedAt: '2026-12-10T08:00:00.000Z', projectId: 'p2' } }); }
+    if (path.endsWith('/messages')) return route.fulfill({ json: { id: '00000000-0000-4000-8000-000000000001', text: 'x', reply: '', state: 'running', createdAt: '2026-12-10T08:00:00.000Z' } });
+    if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 0, completed: 0, completionRate: null, leadTimeMedianMs: null, recent: [], failureReasons: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/e/e1');
+  await expect(page.locator('.main-head b')).toHaveText('阿程');
+  await expect(page.getByRole('heading',{name:'员工档案',level:2})).toBeVisible();
+
+  await page.goto('/#/v3/settings');
+  await expect(page).toHaveURL(/#\/v3\/admin\/settings\/account/);
+  await expect(page.getByRole('tab', {name:'账号'})).toHaveAttribute('aria-selected','true');
+
+  await page.goto('/#/v3');
+  await expect(page.locator('.sm-shell')).toHaveCount(1);
+  await page.locator('.composer .bind').click();
+  await expect(page.locator('.composer .bind')).toHaveText('⌂ order-web ▾');
+  await page.getByLabel('输入消息').fill('看下订单页');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => created).toEqual([{ projectId: 'p2' }]);
+});
+
+test('员工档案的能力开关可以修改，至少保留一项', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const updates: unknown[] = [];
+  const employee = { id: 'e1', name: '阿程', color: '#0071E3', state: 'ready', projectIds: ['p1'], skills: ['code'], version: 4 };
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }], employees: [employee], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/employees/e1/skills') { const body = request.postDataJSON(); updates.push(body); return route.fulfill({ json: { employee: { ...employee, skills: body.skills, version: 5 } } }); }
+    if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 0, completed: 0, completionRate: null, leadTimeMedianMs: null, recent: [], failureReasons: [], daily: [0, 0, 0, 0, 0, 0, 0], queue: [], evolution: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/dm/e1');
+  await page.locator('.seg2 button', { hasText: '设置' }).click();
+  await page.getByRole('button', { name: '评审', exact: true }).click();
+  await expect.poll(() => updates).toEqual([{ expectedVersion: 4, skills: ['code', 'review'] }]);
+  await expect(page.getByRole('button', { name: '评审', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '写代码并提 PR', exact: true }).click();
+  await page.getByRole('button', { name: '评审', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('至少保留一项能力');
+});
+
+test('任务级学习：成长页显示类别与对未来的帮助，记忆冲突由人选择', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const decisions: Array<{ id: string; body: unknown }> = [];
+  let resolved = false;
+  const evolution = () => resolved ? [] : [
+    { type: 'conflict', text: '提交信息用英文', source: 'T-7', at: '2026-12-10T08:00:00.000Z', category: 'description', futureScore: .7, futureWhy: '团队约定', evidence: ['decision'], projectId: 'p1',
+      memory: { id: 'mem_new', version: 1, state: 'proposed' }, conflict: { id: 'mem_old', version: 3, text: '提交信息写中文并说明原因', state: 'active' } },
+    { type: 'learn', text: '超时分支必须补边界测试', source: 'T-6', at: '2026-12-09T08:00:00.000Z', category: 'coding', futureScore: .9, futureWhy: '本项目所有超时逻辑都适用', evidence: ['comment:1', 'decision'], projectId: 'p1' },
+    { type: 'noted', text: '这次的变量名可以更短', source: 'T-6', at: '2026-12-09T07:00:00.000Z', category: 'coding', futureScore: .3, futureWhy: '只和这次改动有关', evidence: ['decision'], projectId: 'p1' }];
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }], employees: [{ id: 'e1', name: '阿程', color: '#0071E3', state: 'ready', projectIds: ['p1'], skills: ['code'], version: 1 }], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 2, completed: 2, completionRate: 1, leadTimeMedianMs: 60_000, recent: [], failureReasons: [], daily: [0, 0, 0, 0, 0, 1, 1], queue: [], evolution: evolution(), evaluations: {average:.85,items:[{id:'ev1',score:.85,source:'演练',note:'测试覆盖良好',dimensions:{testing:.95,custom:.75}}]} } });
+    const decision = /^\/api\/memories\/([^/]+)\/growth\/decision$/.exec(path);
+    if (decision) { decisions.push({ id: decision[1]!, body: request.postDataJSON() }); if (decisions.length === 2) resolved = true; return route.fulfill({ json: {} }); }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/dm/e1');
+  await page.locator('.seg2 button', { hasText: '成长' }).click();
+  await expect(page.locator('.cchip',{hasText:'测试充分性'})).toHaveText('测试充分性 95%');
+  await expect(page.locator('.cchip',{hasText:'custom'})).toHaveText('custom 75%');
+  const learned = page.locator('.fi', { hasText: '超时分支必须补边界测试' });
+  await expect(learned).toContainText('编码方式');
+  await expect(learned).toContainText('对未来的帮助：本项目所有超时逻辑都适用（90%）');
+  await expect(learned).toContainText('证据：行评 #1、审阅决定');
+  await expect(page.locator('.fi', { hasText: '这次的变量名可以更短' })).toContainText('仅记录');
+  // 冲突只在“记忆”页处理，不出现在成长动态里。
+  await expect(page.locator('.fi', { hasText: '提交信息用英文' })).toHaveCount(0);
+  await page.locator('.seg2 button', { hasText: '记忆' }).click();
+  await expect(page.locator('.need')).toContainText('原来：提交信息写中文并说明原因');
+  await page.getByRole('button', { name: '用新的' }).click();
+  await expect.poll(() => decisions).toEqual([
+    { id: 'mem_new', body: { projectId: 'p1', expectedVersion: 1, action: 'confirm' } },
+    { id: 'mem_old', body: { projectId: 'p1', expectedVersion: 3, action: 'forget' } }]);
+  await expect(page.locator('.need')).toHaveCount(0);
+});
+
+test('新建员工向导：选岗位、改信息、开启试用后创建员工并在真实项目上派只读体检任务', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const created: unknown[] = []; const sessions: unknown[] = [];
+  await page.route('**/rd-api/api/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }, { id: 'p2', name: 'order-web' }], employees: [], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/employee-templates') return route.fulfill({ json: { templates: [
+      {id:'fullstack-engineer',name:'全栈研发',revision:'2.1.0',skills:['code','observe']},
+      {id:'review-engineer',name:'评审员',revision:'1.1.0',skills:['review']},
+    ] } });
+    if (path === '/api/templates') return route.fulfill({ json: { templates: ['architect', 'fullstack-engineer', 'backend-engineer', 'review-engineer'].map((id) => ({ id, name: id, version: '1', selectable: true })) } });
+    if (path === '/api/employees' && request.method() === 'POST') { created.push(request.postDataJSON()); return route.fulfill({ status: 201, json: { employee: { id: 'e9', name: '小审', state: 'ready', projectIds: ['p1'] } } }); }
+    if (path === '/api/employees/e9/onboarding' && request.method() === 'POST') { sessions.push(request.postDataJSON()); return route.fulfill({ status: 201, json: { task: { id: 't9' } } }); }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3');
+  await page.getByTitle('新建员工').click();
+  await expect(page.locator('.tpl', { hasText: '后端研发' })).toBeDisabled();
+  await expect(page.locator('.tpl', { hasText: '测试工程师' })).toBeDisabled();
+  await expect(page.locator('.tpl', { hasText: '测试工程师' })).toContainText('当前不可用');
+  await page.locator('.tpl', { hasText: '评审员' }).click();
+  await page.locator('.modal .btn.ink').click();
+  await expect(page.locator('.fl input').first()).toHaveValue('小审');
+  await page.locator('.modal .btn.ink').click();
+  await page.locator('.modal .btn.ink').click();
+  await expect.poll(() => created).toHaveLength(1);
+  expect(created[0]).toMatchObject({ name: '小审', templateId: 'review-engineer', templateVersion:'1.1.0', skills: ['review'], projectIds: ['p1'] });
+  await expect.poll(() => sessions).toHaveLength(1);
+  expect(sessions[0]).toEqual({projectId:'p1',requestId:expect.any(String)});
+  await expect(page).toHaveURL(/#\/v3\/dm\/e9/);
+});
+
+test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修订与能力', async ({ page }) => {
+  await mock(page);
+  await page.route('**/rd-api/api/employee-templates', route => route.fulfill({json: {templates: [
+    {id:'test-engineer', name:'测试工程师', position:'test', revision:'1.0.0', skills:['code']},
+  ]}}));
+  let payload: unknown;
+  await page.route('**/rd-api/api/employees', route => {
+    payload = route.request().postDataJSON();
+    return route.fulfill({status:201,json:{employee:{id:'tester',name:'测试员工',projectIds:['p1'],state:'ready'}}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByTitle('新建员工').click();
+  await page.getByRole('button',{name:/测试工程师/}).click();
+  await page.getByRole('button',{name:'下一步'}).click();
+  await expect(page.getByRole('button',{name:'写测试',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('button',{name:'写代码并提 PR',exact:true})).toBeDisabled();
+  await checkWorkspaceAccess(page, '填写员工职责');
+  await page.getByRole('button',{name:'下一步'}).click();
+  await expect(page.getByRole('button',{name:'上岗前先试用'})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'只读',exact:true})).toBeDisabled();
+  await expect(page.getByRole('dialog')).toContainText('60 小时');
+  await expect(page.getByRole('dialog')).not.toContainText('跑通测试');
+  await checkWorkspaceAccess(page, '核对岗位能力和预算');
+  await page.getByRole('button',{name:'创建并上岗'}).click();
+  await expect.poll(() => payload).toMatchObject({templateId:'test-engineer',templateVersion:'1.0.0',skills:['code'],projectIds:['p1']});
+});
+
+test('任务卡从快捷指令生成，允许调整分工，启动后连接任务群', async ({ page }) => {
+  const employees = [
+    {id:'a',name:'小林',templateId:'architect',skills:['observe']}, {id:'b',name:'阿程',templateId:'fullstack-engineer',skills:['code']},
+    {id:'r',name:'小睿',templateId:'review-engineer',skills:['review']},
+  ].map(e => ({...e, state:'ready',projectIds:['p1']}));
+  let card = { id:'card-1', chatId, projectId:'p1', title:'订单渠道筛选', acceptance:['支持分页'], signals:['数据库结构'], workType:'feature', needsDesign:true,
+    state:'proposed',version:1,requestText:'订单渠道筛选',assignments:[{stage:'design',employeeId:'a'},{stage:'build',employeeId:'b'},{stage:'review',employeeId:'r'}] };
+  let generated = false;
+  let started = false;
+  const normal = {id:chatId, title:'订单渠道筛选',projectId:'p1',createdAt:now,updatedAt:now};
+  await page.route('**/rd-api/api/**', (route) => {
+    const req = route.request(); const path = new URL(req.url()).pathname.slice('/rd-api'.length);
+    if (path === '/api/overview') return route.fulfill({json:{projects:[{id:'p1',name:'pay-service'}],employees, sessions:{inbox:[],active:[],recent:[]}}});
+    if (path === '/api/chats') return route.fulfill({json:req.method()==='POST' ? normal : {chats:generated ? [normal] : []}});
+    if (path.endsWith('/stream')) return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat:normal,turns:[]})+'\n\n'});
+    if (path.endsWith('/task-card') && req.method()==='POST') { expect(req.postDataJSON().text).toBe(card.requestText);generated=true;return route.fulfill({json:card}); }
+    if (path.endsWith('/task-card') && generated) return route.fulfill({json:card});
+    if (path.endsWith('/adjust')) {
+      const body = req.postDataJSON(); expect(body.expectedVersion).toBe(1);
+      expect(body.assignments.map((a: {stage:string})=>a.stage)).toEqual(['build','review']);
+      card={...card,assignments:body.assignments,needsDesign:body.needsDesign,version:2};return route.fulfill({json:card});
+    }
+    if (path.endsWith('/start')) {expect(req.postDataJSON().expectedVersion).toBe(2);started=true;return route.fulfill({json:{card:{...card,state:'started',startedTaskId:'t1'},taskId:'t1'}});}
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByLabel('输入消息').fill('/do 订单渠道筛选');
+  await expect(page.locator('.hint', {hasText:'直接整理成任务'})).toBeVisible();
+  await page.getByLabel('输入消息').press('Enter');
+  const panel=page.locator('.thread .card.blue');
+  await expect(panel).toContainText('支持分页');
+  await panel.getByRole('button',{name:'调整分工'}).click();
+  await panel.getByRole('switch').click();
+  await panel.getByRole('button',{name:'确认分工'}).click();
+  await expect(panel).toContainText('直接开发');
+  await panel.getByRole('button',{name:'开始任务'}).click();
+  await expect(page).toHaveURL(/#\/v3\/g\/t1/);
+  expect(started).toBe(true);
+});
+
+test('项目与设置保留页签，检出授权与紧急停用只在二次确认后提交', async ({page}) => {
+  const project = {id:'p1',name:'pay-service',version:3,baseBranch:'main',displayHttpUrl:'example.invalid/pay',codeHostKind:'github',commands:[],cloudAllowed:false};
+  let stopped=false;
+  const writes: unknown[]=[];
+  await page.route('**/rd-api/api/**',route=>{
+    const req=route.request(), path=new URL(req.url()).pathname.slice('/rd-api'.length);
+    if (path==='/api/overview') return route.fulfill({json:{projects:[project],employees:[],killSwitch:stopped,sessions:{inbox:[],active:[],recent:[]}}});
+    if (path==='/api/chats') return route.fulfill({json:{chats:[]}});
+    if (path.endsWith('/systems')) return route.fulfill({json:{systems:[]}});
+    if (path.endsWith('/knowledge')) { writes.push(req.postDataJSON()); return route.fulfill({json:{project}}); }
+    if (path.endsWith('/cloud')) { writes.push(req.postDataJSON());project.cloudAllowed=true;project.version++;return route.fulfill({json:{project}}); }
+    if (path==='/api/settings/kill-switch') {writes.push(req.postDataJSON());stopped=true;return route.fulfill({json:{enabled:true}});}
+    if (path==='/api/duties') return route.fulfill({json:{duties:[]}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/p/p1/integrations?shell=3');
+  await expect(page).toHaveURL(/admin\/project\/p1\/links/);
+  await page.getByRole('tab',{name:'概览'}).click();
+  await page.getByRole('switch',{name:'允许检出到云端沙箱'}).click();
+  expect(writes).toHaveLength(0);
+  await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();
+  await expect.poll(()=>writes).toEqual([{expectedVersion:3,allowed:true,acknowledgeUpload:true}]);
+  await page.goto('/#/v3/duties');
+  await expect(page.getByRole('tab',{name:'值守'})).toHaveAttribute('aria-selected','true');
+  await page.reload();
+  await expect(page.getByText('还没有值守')).toBeVisible();
+  await page.goto('/#/v3/settings/stop');
+  await page.getByRole('button',{name:'紧急停用',exact:true}).click();
+  expect(writes).toHaveLength(1);
+  await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();
+  await expect(page.getByText('已停用',{exact:true})).toBeVisible();
+  expect(writes[1]).toMatchObject({enabled:true});
+  await page.goto('/#/v3/admin/project/p1/knowledge');
+  await page.getByRole('button',{name:'＋ 接入'}).click();
+  const knowledge = page.getByRole('dialog',{name:'项目知识库'});
+  await knowledge.getByLabel('知识库 ID').fill('kb-fixture');
+  await expect(knowledge.getByRole('button',{name:'启用接入'})).toBeDisabled();
+  await knowledge.getByRole('checkbox').check();
+  await knowledge.getByRole('button',{name:'启用接入'}).click();
+  await expect.poll(() => writes[2]).toEqual({expectedVersion:4,knowledgeBaseId:'kb-fixture',enabled:true,acknowledgeExternalContent:true});
+});
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
+  test('窄屏导航和详情可由键盘关闭，支持空指令与普通消息 ' + viewport.width, async ({ page }) => {
+    const sent = await mock(page);
+    await page.setViewportSize(viewport);
+    await page.goto('/#/v3?shell=3');
+    const menu = page.getByRole('button', { name: '打开导航' });
+    await menu.click();
+    await expect(page.locator('aside .brand')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeFocused();
+    await expect(page.locator('aside .brand')).toBeHidden();
+    await page.getByRole('button', { name: '打开详情' }).click();
+    await expect(page.getByRole('heading', { name: '工作动态', level: 2 })).toBeVisible();
+    await page.locator('.mobile-overlay').click({ position: { x: 10, y: 10 } });
+    await expect(page.locator('.mobile-overlay')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    const input = page.getByRole('textbox', { name: '输入消息' });
+    await input.fill('/do'); await input.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('先说说要做什么');
+    expect(sent).toHaveLength(0);
+    await input.fill('/doc 说明'); await input.press('Enter');
+    await expect.poll(() => sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ text: '/doc 说明' });
+  });
+}
+
+test('部署开关尊重个人关闭和强制回退', async ({ page }) => {
+  await mock(page);
+  await page.route('**/', async route => {
+    const response = await route.fetch();
+    const html = (await response.text()).replace('<head>', '<head><meta name="starmate-shell" content="on">');
+    await route.fulfill({ response, body: html });
+  });
+  await page.goto('/#/v3');
+  await expect(page.locator('.sm-shell')).toBeVisible();
+  await page.goto('/#/v3?shell=0');
+  await expect(page.getByText('进入新版')).toBeVisible();
+  await page.goto('/#/v3'); await page.reload();
+  await expect(page.getByText('进入新版')).toBeVisible();
+  await page.route('**/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('<head>', '<head><meta name="starmate-shell" content="off">') });
+  });
+  await page.goto('about:blank'); await page.goto('/#/v3?shell=3');
+  await expect(page.locator('meta[name="starmate-shell"]')).toHaveAttribute('content', 'off');
+  await expect(page.locator('.sm-shell')).toHaveCount(0);
+});
+
+test('旧版发布链接显示项目记录、流水线下钻和任务链接', async ({ page }) => {
+  await mock(page);
+  await page.route('**/projects/p1/releases', route => route.fulfill({ json: { releases: [
+    { id: 'r1', taskId: 't1', sha: 'd'.repeat(40), state: 'succeeded', targetName: '预发', ref: 'main', pipelineId: 'ci-22', createdAt: now },
+  ] } }));
+  await page.goto('/#/v3/releases?shell=3');
+  await expect(page).toHaveURL(/admin\/project\/p1\/releases/);
+  await expect(page.getByRole('tab', { name: '成员' })).toHaveCount(0);
+  await page.getByRole('button', { name: /预发/ }).click();
+  await expect(page.getByText('ci-22')).toBeVisible();
+  await expect(page.getByText('查看工作项与关联变更')).toHaveAttribute('href', '#/v3/g/t1');
+  await page.getByRole('button', { name: '‹ 发布记录' }).click();
+  await expect(page.getByText('ci-22')).toHaveCount(0);
+});
+
+async function checkWorkspaceAccess(page: Page, scope: string) {
+  await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
+    .map(animation => animation.finished.catch(() => undefined))));
+  const result = await new AxeBuilder({page}).analyze();
+  const issues = result.violations.map(({id,nodes}) => ({
+    id, violations: nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)]),
+  }));
+  expect.soft(issues,scope).toEqual([]);
+}
+
+test('项目概览能在较窄的三栏工作台阅读完整仓库地址和就绪状态', async ({page}) => {
+  await mock(page);
+  const displayHttpUrl = 'https://example.org/team/' + 'x'.repeat(90);
+  const project = {id:'p1',name:'订单服务',baseBranch:'main',displayHttpUrl};
+  const projects = [project, {id:'p2',name:'财务对账'}, {id:'p3',name:'long-project-'+'a'.repeat(60)}];
+  const employees = Array.from({length:12},(_,i) => ({
+    id:'e'+i,name:'开发'+i,projectIds:['p1'],state:'ready',color:'#0071e3',
+  }));
+  await page.route('**/rd-api/api/overview', route => route.fulfill({json:{projects,employees}}));
+  await page.setViewportSize({width:1024,height:768});
+  await page.goto('/#/v3/admin/project/p1/overview?shell=3');
+  await expect(page.getByRole('main').getByRole('heading',{name:'订单服务',level:1})).toBeVisible();
+  await expect(page.getByText('已登记',{exact:true})).toBeVisible();
+  const address = page.getByText(displayHttpUrl,{exact:true});
+  await expect(address).toBeVisible();
+  await expect.poll(() => address.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0);
+  await checkWorkspaceAccess(page,'项目概览');
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.reload();
+  await expect(address).toBeVisible();
+  await checkWorkspaceAccess(page,'深色项目概览');
+  await page.setViewportSize({width:320,height:650});
+  await expect(page.getByRole('main').getByRole('img',{name:'开发11'})).toBeVisible();
+  const overflow = () => page.locator('.mainpane .thread').evaluate(node => node.scrollWidth - node.clientWidth);
+  await expect.poll(overflow).toBe(0);
+  await page.goto('/#/v3/admin/settings/account?shell=3');
+  await expect(page.getByText(projects[2]!.name, {exact:true})).toBeVisible();
+  await expect.poll(overflow).toBe(0);
+  await checkWorkspaceAccess(page,'窄屏多项目账号');
+});
+
+test('独立键盘访问与 axe 检查覆盖首页、员工向导和移动导航', async ({page}) => {
+  await mock(page);
+  await page.goto('/#/v3?shell=3');
+  await expect(page.getByText('今天要做什么？')).toBeVisible();
+  await checkWorkspaceAccess(page,'首页');
+  const hire = page.getByTitle('新建员工');
+  await hire.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await checkWorkspaceAccess(page,'员工向导');
+  await page.keyboard.press('Escape');
+  await expect(hire).toBeFocused();
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('.mobile-head button').first().click();
+  await checkWorkspaceAccess(page,'移动导航');
+});
+
+const groupData = {
+  task:{id:'job',publicNumber:'T-7',title:'增加筛选',employeeId:'e1',projectName:'pay-service',state:'review',version:8,deliveryVersion:1},
+  session:{gates:[],sandboxes:[]}, timeline:[],questions:[],deliveries:[{version:1}],plan:null,report:null,mr:null,evidence:null,
+};
+for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
+  test('移动端任务卡暂停重试、派活、批准和审阅通过 '+viewport.width, async({page})=>{
+    await page.setViewportSize(viewport);
+    const normal={id:chatId,title:'增加筛选',projectId:'p1',createdAt:now,updatedAt:now};
+    const card={id:'card1',chatId,projectId:'p1',title:'增加筛选',requestText:'增加筛选',acceptance:['通过测试'],signals:[],workType:'feature',needsDesign:false,
+      version:1,assignments:[{stage:'build',employeeId:'e1'}]};
+    const gate={id:'g',state:'pending',summary:{ruleIds:[],what:'变更依赖',why:'需要授权',scope:['package.json'],consequence:''}};
+    const decisions:unknown[]=[];
+    let attempts=0;
+    await page.route('**/rd-api/api/**',route=>{
+      const req=route.request(), path=new URL(req.url()).pathname.slice(7);
+      const json=(value:unknown)=>route.fulfill({json:value});
+      if(path==='/api/overview')return json({projects:[{id:'p1',name:'pay-service'}],employees:[{id:'e1',name:'阿程',skills:['code'],projectIds:['p1'],state:'ready'}],sessions:{inbox:[],active:[],recent:[]}});
+      if(path==='/api/chats')return json(req.method()==='GET'?{chats:attempts?[normal]:[]}:normal);
+      if(path.endsWith(chatId+'/stream'))return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat:normal,turns:[]})+'\n\n'});
+      if(path.endsWith('/task-card')){
+        if(req.method()==='POST'){expect(req.postDataJSON().text).toBe('增加筛选');attempts++;}
+        return json({...card,state:attempts===1?'paused':'proposed',paused:attempts===1?{reason:viewport.width===390?'invalid_output':'runtime_timeout'}:null});
+      }
+      if(path.endsWith('/start'))return json({taskId:'job',card:{...card,state:'started',startedTaskId:'job'}});
+      if(path.endsWith('/job'))return json(decisions.length?groupData:{...groupData,task:{...groupData.task,state:'waiting',version:7,deliveryVersion:0,waitReason:'gate'},session:{...groupData.session,gates:[gate]},deliveries:[]});
+      if(path.endsWith('/decision')){decisions.push(req.postDataJSON());return json({});}
+      if(path.endsWith('team-timeline'))return json({items:[]});
+      return route.fulfill({status:404,json:{}});
+    });
+    await page.goto('/#/v3?shell=3');
+    await page.getByLabel('输入消息').fill('/do 增加筛选');
+    await page.getByLabel('输入消息').press('Enter');
+    await expect(page.locator('.thread')).toContainText(viewport.width===390?'任务卡格式有误':'整理任务超时');
+    await expect(page.locator('.thread').getByRole('button',{name:'开始任务'})).toHaveCount(0);
+    await page.locator('.thread').getByRole('button',{name:'重新整理',exact:true}).click();
+    await expect(page.locator('.thread')).toContainText('未安排，可选');
+    await expect(page.locator('.thread')).not.toContainText('未找到合适的员工');
+    await page.locator('.thread').getByText('开始任务').click();
+    await page.locator('.thread').getByRole('button',{name:'批准'}).click();
+    await page.locator('.thread').getByRole('button',{name:'通过',exact:true}).click();
+    expect(attempts).toBe(2);
+    await expect.poll(()=>decisions).toEqual([{expectedVersion:7,decision:'approve'},{expectedVersion:8,decision:'accept'}]);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+  });
+}
+
+test('确认方案后可重新转交，三路交付各自显示进度',async({page})=>{
+  await mock(page);
+  let accepted=false, retried=false;
+  const lanes=['服务端','前端','测试'].map((subject,index)=>({childTaskId:'l'+index,subject,key:'L'+index,ownerEmployeeId:'e1',state:'running',progress:{done:index,total:4}}));
+  await page.route('**/api/sessions/job**',route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    if(path.endsWith('/decision')){expect(req.postDataJSON()).toEqual({expectedVersion:8,decision:'accept'});accepted=true;return route.fulfill({json:{}});}
+    if(path.endsWith('/design-handoff/retry')){retried=true;return route.fulfill({json:{}});}
+    if(path.endsWith('/team-timeline'))return route.fulfill({json:{items:retried ? [
+      {id:'ev1',taskId:'l1',actor:{kind:'employee',id:'e1',name:'阿程'},kind:'message',text:'启动前端任务'},
+      {id:'ev2',taskId:'l1',actor:{kind:'employee',id:'e1',name:'阿程'},kind:'message',text:'正在接入筛选项'},
+      {id:'ev3',taskId:'l0',actor:{kind:'employee',id:'e1',name:'阿程'},kind:'message',text:'@L1 这里是后端'},
+    ]:[]}});
+    if(path.endsWith('/job'))return route.fulfill({json:retried?
+      {...groupData,task:{...groupData.task,state:'running'},session:{...groupData.session,parallel:{state:'running',lanes}}}:
+      {...groupData,task:{...groupData.task,state:accepted?'done':'review'},deliveries:[{version:1,report:{conclusion:'可以开发',recommendation:'分批',notRuledOut:['回滚'],unreadSystems:[]}}],
+        session:{...groupData.session,taskCard:{stage:'design',assignments:[],handoff:accepted?{state:'paused',pausedReason:'employee_not_ready'}:null}}}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/g/job?shell=3');
+  await page.locator('.thread').getByText('确认方案').click();
+  await expect(page.locator('.sys')).toContainText('员工不可用');
+  await page.getByRole('button',{name:'重新转交'}).click();
+  await expect(page.locator('.live')).toHaveCount(3);
+  await expect(page.getByRole('progressbar',{name:'分路进度'}).last()).toHaveAttribute('aria-valuenow','2');
+  await expect(page.locator('.tip',{hasText:'4 个沙箱'})).toBeVisible();
+  await expect(page.getByRole('progressbar',{name:'分路进度'}).last()).toHaveAttribute('aria-valuetext','2/4 个计划阶段（员工报告）');
+  await page.getByRole('button',{name:'@L1 在群里看'}).press('Enter');
+  await expect(page.locator('.thread .m').filter({hasText:'正在接入筛选项'})).toBeFocused();
+  await page.getByRole('button',{name:'@L2 在群里看'}).click();
+  await expect(page.getByRole('alert')).toContainText('这一路还没有群消息');
+  await expect(page.locator('.live')).toHaveCount(3);
+});
+
+test('两千条群时间线首屏限时 1.5 秒，分页读取没有重复',async({page})=>{
+  await mock(page);
+  const all=Array.from({length:2000},(_,i)=>({id:String(i),at:now,actor:{kind:'user'},kind:'message',text:'讨论 '+i,taskId:'job',publicNumber:'T-7'}));
+  const cursors:string[]=[];
+  await page.route('**/api/sessions/job**',route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname.endsWith('/job'))return route.fulfill({json:groupData});
+    if(url.pathname.endsWith('team-timeline')){
+      const before=url.searchParams.get('before'), after=url.searchParams.get('after');
+      if(after)return route.fulfill({json:{items:[]}});
+      if(before)cursors.push(before);
+      const end=Number(before??all.length);
+      return route.fulfill({json:{items:all.slice(end-500,end),hasEarlier:end>500}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await expect(page.locator('.hero')).toBeVisible();
+  const ms=await page.evaluate(async()=>{
+    const start=performance.now();
+    location.hash='#/v3/g/job?shell=3';
+    while(!document.querySelector('.thread .bubble')&&performance.now()-start<2000)await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    return performance.now()-start;
+  });
+  await test.info().attach('timeline-first-paint.json',{body:JSON.stringify({total:2000,ms}),contentType:'application/json'});
+  expect(ms).toBeLessThan(1500);
+  await expect(page.locator('.thread .bubble')).toHaveCount(500);
+  for(const count of [1000,1500,2000]){
+    await page.getByText('加载更早').click();
+    await expect(page.locator('.thread .bubble')).toHaveCount(count);
+  }
+  await expect(page.getByText('加载更早')).toHaveCount(0);
+  expect(cursors).toEqual(['1500','1000','500']);
+  await page.locator('.thread .bubble').last().scrollIntoViewIfNeeded();
+  await expect(page.locator('.thread .bubble').last()).toBeInViewport();
+  const timeline = page.getByRole('region', { name:'任务时间线' });
+  await timeline.focus();
+  await expect(timeline).toBeFocused();
+  const end = await timeline.evaluate(node => node.scrollTop);
+  await page.keyboard.press('PageUp');
+  await expect.poll(() => timeline.evaluate(node => node.scrollTop)).toBeLessThan(end);
+});
+
+test('录音先进入草稿，取消授权或转写失败时保留已有内容', async ({page})=>{
+  const sent=await mock(page);
+  await page.addInitScript(()=>{
+    let allowed=true;
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{
+      if(!allowed)throw new DOMException('denied','NotAllowedError');
+      allowed=false;
+      return {getTracks:()=>[{stop(){ /* fake device */ }}]};
+    }});
+    Object.defineProperty(window,'MediaRecorder',{value:class {
+      state='inactive';mimeType='audio/webm';
+      constructor(public stream:MediaStream){}
+      start(){this.state='recording';}
+      ondataavailable?: (e:{data:Blob})=>void;
+      onstop?:()=>void;
+      stop(){this.state='inactive';this.ondataavailable?.({data:new Blob(['fixture'])});this.onstop?.();}
+    }});
+  });
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{speech:true}}));
+  await page.route('**/api/speech/transcribe',route=>{
+    expect(route.request().headers()['content-type']).toBe('audio/webm');
+    expect(route.request().postData()).toBe('fixture');
+    return route.fulfill({json:{text:'渠道筛选'}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const input=page.getByLabel('输入消息');
+  await input.fill('需要');
+  await page.getByRole('button',{name:'语音输入'}).click();
+  await expect(page.locator('.chip.run')).toHaveText('录音中');
+  await page.getByRole('button',{name:'结束录音'}).click();
+  await expect(input).toHaveValue('需要渠道筛选');
+  expect(sent).toHaveLength(0);
+  await page.getByRole('button',{name:'语音输入'}).click();
+  await expect(page.getByRole('alert')).toContainText('浏览器权限');
+  await expect(input).toHaveValue('需要渠道筛选');
+  await input.press('Enter');
+  await expect.poll(()=>sent).toHaveLength(1);
+});
+
+test('评审命令只派一次，刷新后仍可通过消息进入任务群',async({page})=>{
+  const sent=await mock(page);
+  const text='/review https://github.com/org/repo/pull/42';
+  const calls:unknown[]=[];
+  await page.route('**/chats/*/review',route=>{calls.push(route.request().postDataJSON());return route.fulfill({json:{taskId:'review-42'}});});
+  await page.route('**/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({
+    chat:{id:chatId,title:'只读评审',projectId:'p1',createdAt:now,updatedAt:now},
+    turns:[{id:'00000000-0000-4000-8000-000000000001',text,reply:'已派给评审员',state:'completed',reviewTaskId:'review-42',createdAt:now}],
+  })+'\n\n'}));
+  await page.goto('/#/v3?shell=3');
+  const input=page.getByLabel('输入消息');
+  await input.fill(text);await input.press('Enter');
+  await expect(page.getByRole('link',{name:'进入任务群'})).toHaveAttribute('href','#/v3/g/review-42');
+  await page.reload();
+  await expect(page.getByRole('link',{name:'进入任务群'})).toHaveAttribute('href','#/v3/g/review-42');
+  expect(sent).toEqual([]);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({text,requestId:expect.any(String)});
+});
+
+test('手动群聊只显示成员，重试失败回复并保留服务端检索来源',async({page})=>{
+  await mock(page);
+  const group={id:'g1',name:'支付小组',projectId:'p1',employeeIds:['e1'],userIds:['local'],canManage:true,version:1};
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{groups:true}}));
+  let created=false,retried=false;
+  await page.route('**/api/groups**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/groups')){
+      if(route.request().method()==='POST'){
+        expect(route.request().postDataJSON()).toMatchObject({projectId:'p1',employeeIds:['e1'],name:'支付小组'});
+        created=true;return route.fulfill({json:group});
+      }
+      return route.fulfill({json:{groups:created?[group]:[]}});
+    }
+    if(path.endsWith('/retry')){retried=true;return route.fulfill({json:{}});}
+    if(path.endsWith('/messages'))return route.fulfill({json:{messages:[
+      {id:'1',seq:1,authorKind:'user',authorId:'local',state:'posted',text:'@阿程 如何回归？'},
+      {id:'2',seq:2,authorKind:'employee',authorId:'e1',state:retried?'posted':'failed',text:retried?'保留分页测试':'',sources:retried?['https://example.org/guide']:[]},
+    ]}});
+    if(path.endsWith('/g1'))return route.fulfill({json:group});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByTitle('新建群组').click();
+  const modal=page.getByRole('dialog');
+  await modal.locator('input').first().fill('支付小组');
+  const member = modal.getByRole('checkbox',{name:'阿程'});
+  await expect(member).not.toBeChecked();
+  await member.check();
+  await expect(member).toBeChecked();
+  await modal.getByRole('button',{name:'创建群组'}).click();
+  await expect(page).toHaveURL(/groups\/g1/);
+  await page.locator('.thread').getByRole('button',{name:'重试'}).click();
+  await expect(page.locator('.thread')).toContainText('保留分页测试');
+  await expect(page.locator('.thread .fi-s a')).toHaveAttribute('href','https://example.org/guide');
+  await expect(page.getByRole('region',{name:'群聊记录'})).toHaveAttribute('tabindex','0');
+  await checkWorkspaceAccess(page, '带来源的群聊回复');
+  await expect(page.getByRole('button',{name:'整理成任务'})).toBeVisible();
+  expect(retried).toBe(true);
+});
+
+test('群聊转项目纪要先核对可见范围，提交只发送确认过的内容并复查群权限', async({page})=>{
+  await mock(page);
+  const group={id:'g1',name:'支付小组',projectId:'p1',employeeIds:['e1'],userIds:['local'],canManage:true,version:1};
+  let manager=true;
+  const published:unknown[]=[];
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{groups:true,meetings:true}}));
+  await page.route('**/api/groups**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/groups'))return route.fulfill({json:{groups:[group]}});
+    if(path.endsWith('/g1'))return route.fulfill({json:{...group,canManage:manager}});
+    if(path.endsWith('/messages'))return route.fulfill({json:{messages:[
+      {id:'1',seq:1,authorKind:'user',authorId:'local',state:'posted',text:'核对渠道订单退款'},
+      {id:'2',seq:2,authorKind:'employee',authorId:'e1',state:'posted',text:'需要覆盖负数金额'},
+      {id:'3',seq:3,authorKind:'employee',authorId:'e1',state:'failed',text:'失败消息'},
+    ]}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.route('**/api/meetings**',route=>{
+    if(route.request().method()==='GET')return route.fulfill({json:{notes:[]}});
+    const data=route.request().postDataJSON();
+    published.push(data);
+    return route.fulfill({status:201,json:{...data,id:'note1',createdAt:now,summary:{discussion:[],decisions:[],todos:[],candidates:['增加退款测试']}}});
+  });
+  await page.goto('/#/v3/groups/g1?shell=3');
+  const prepare=page.getByRole('button',{name:'整理为纪要'});
+  await prepare.click();
+  const body=page.getByRole('textbox',{name:'会议原文'});
+  await expect(body).toHaveValue(/核对渠道订单退款[\s\S]*阿程[\s\S]*需要覆盖负数金额/);
+  await expect(body).not.toHaveValue(/失败消息/);
+  await expect(page.getByText(/项目的所有成员/)).toBeVisible();
+  expect(published).toEqual([]);
+  await page.getByRole('button',{name:'返回群聊'}).click();
+  await prepare.click();
+  manager=false;
+  const share=page.getByRole('button',{name:'确认并整理为项目纪要'});
+  await share.click();
+  await expect(page.getByRole('alert')).toContainText('群组权限已变更');
+  expect(published).toEqual([]);
+  manager=true;
+  await body.fill('仅共享订单退款讨论');
+  await share.click();
+  await expect(page.getByRole('button',{name:'生成技术方案草稿'})).toBeVisible();
+  expect(published).toHaveLength(1);
+  expect(published[0]).toMatchObject({title:group.name,projectId:'p1',text:'仅共享订单退款讨论'});
+});
+
+test('会议候选转方案先生成可重试草稿，不直接启动工作项', async({page})=>{
+  await mock(page);
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{meetings:true}}));
+  const note={id:'n',createdAt:now,title:'订单评审会',projectId:'p1',summary:{discussion:['订单列表'],decisions:[],todos:[],candidates:['新增渠道筛选']}};
+  await page.route('**/api/meetings**',route=>route.fulfill({json:{notes:[note]}}));
+  await page.route('**/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({
+    chat:{id:chatId,title:'订单评审会',projectId:'p1',createdAt:now,updatedAt:now},turns:[],
+  })+'\n\n'}));
+  const drafts:unknown[]=[],starts:unknown[]=[];
+  await page.route('**/api/chats/*/task-card**',route=>{
+    if(route.request().method()==='POST')drafts.push(route.request().postDataJSON());
+    if(route.request().url().endsWith('/start'))starts.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:'card',chatId,projectId:'p1',state:'paused',paused:{reason:'runtime_failed',designFirst:true},requestText:'新增渠道筛选',version:1,assignments:[],needsDesign:true}});
+  });
+  await page.goto('/#/v3/meetings/p1?shell=3');
+  await page.getByRole('button',{name:/订单评审会/}).click();
+  await page.getByRole('button',{name:'生成技术方案草稿'}).click();
+  await expect(page.locator('.thread').getByRole('button',{name:'重新整理'})).toBeVisible();
+  expect(drafts).toHaveLength(1);
+  expect(drafts[0]).toMatchObject({text:'新增渠道筛选',designFirst:true});
+  await page.locator('.thread').getByRole('button',{name:'重新整理'}).click();
+  await expect.poll(()=>drafts).toHaveLength(2);
+  expect(drafts[1]).toMatchObject({text:'新增渠道筛选',designFirst:true});
+  expect(starts).toHaveLength(0);
+});
+
+test('项目连接只为确有单仓令牌约束的 GitHub App 显示单仓范围', async ({page})=>{
+  await mock(page);
+  let source='github-token';
+  await page.route('**/api/projects/p1/repository-connection', route=>route.fulfill({json:{connection:{
+    source,repository:'acme/pay-service',url:'https://github.com/acme/pay-service',
+    github:{enabled:false,webhookConfigured:false,checkedAt:null,pollFailed:false,events:[]},
+  }}}));
+  await page.goto('/#/v3/admin/project/p1/overview?shell=3');
+  await expect(page.getByText('GitHub · 已绑定项目仓库')).toBeVisible();
+  await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveCount(0);
+  source='github-app';
+  await page.reload();
+  await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveAttribute('title', /单仓令牌/);
+});
+
+test('员工私聊展示排版，用户文本、非标准围栏与 HTML 保持原文', async ({page}) => {
+  const chat = {id:chatId,title:'核对订单',employeeId:'e1',createdAt:now,updatedAt:now};
+  const reply = ['## 核对订单','1. **金额**用 `cents`','2. 检查退款','[说明](https://example.org/)','<b>原样显示</b>',
+    '```ts 含说明','# ','```js','const x = 1;','```','[禁止](javascript:void(0))'].join('\n');
+  const turns = [{id:'00000000-0000-4000-8000-000000000001',text:'**我的提问**',reply,state:'completed',createdAt:now}];
+  await mock(page);
+  await page.route('**/rd-api/api/chats', route => route.fulfill({json:{chats:[chat]}}));
+  await page.route('**/rd-api/api/chats/*/stream', route => route.fulfill({
+    contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat,turns})+'\n\n',
+  }));
+  await page.goto('/#/v3/dm/e1?shell=3');
+  const answer = page.locator('.shell-answer');
+  await expect(page.locator('.m.me .bubble')).toHaveText('**我的提问**');
+  await expect(answer.getByRole('heading',{name:'核对订单',level:2})).toBeVisible();
+  await expect(answer.getByRole('listitem')).toHaveCount(2);
+  await expect(answer.locator('strong')).toHaveText('金额');
+  await expect(answer.locator('li code')).toHaveText('cents');
+  await expect(answer.locator('pre')).toHaveText('const x = 1;');
+  await expect(answer).toContainText('```ts 含说明');
+  await expect(answer).toContainText('<b>原样显示</b>');
+  await expect(answer.getByRole('link')).toHaveCount(1);
+  await expect(answer.getByRole('link')).toHaveAttribute('href','https://example.org/');
+  await expect(answer.getByRole('link')).toHaveAttribute('rel','noopener noreferrer');
+  const headings = await new AxeBuilder({page}).withRules(['heading-order']).analyze();
+  expect(headings.violations).toEqual([]);
+});
+
+test('窄屏回放保留单一页头，键盘可独立滚动长日志和代码', async ({page}) => {
+  await mock(page);
+  const lines = Array.from({length:45},(_,i)=>'case '+i);
+  const patch = ['diff --git a/test.mjs b/test.mjs','--- a/test.mjs','+++ b/test.mjs',
+    '@@ -1 +1,46 @@',' keep',...lines.map(s=>'+'+s)].join('\n');
+  const evidence = {id:'ev-1',passed:true,deliveryVersion:1,checks:[],tests:[{commandId:'check',cmd:'node test.mjs',
+    status:'pass',exitCode:0,passed:45,failed:0,log:{status:'available',text:lines.join('\n')}}]};
+  const task = {id:'tsk_read',publicNumber:'T-1',projectId:'p1',title:'核对结算',employeeId:'e1',
+    workKind:'code',state:'done',deliveryVersion:1,createdAt:now};
+  await page.route('**/rd-api/api/sessions/tsk_read',route=>route.fulfill({json:{
+    task,evidence,timeline:[],session:{gates:[],sandboxes:[]},deliveries:[{version:1,status:'accepted',submittedAt:now,evidence,
+      codingArtifacts:{status:'available',files:[{path:'test.mjs'}],patch:{status:'available',text:patch}}}],
+  }}));
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/#/v3/brief/tsk_read?shell=3');
+  const nav = page.getByRole('navigation',{name:'工作阶段'});
+  await nav.getByRole('button',{name:'独立验证'}).click();
+  await expect(page.getByRole('banner')).toHaveCount(1);
+  for (const selector of ['.brief-log','.brief-diff']) {
+    if (selector==='.brief-diff') await nav.getByRole('button',{name:'交付成果'}).click();
+    const section = page.locator(selector);
+    await section.locator('summary').focus();
+    await page.keyboard.press('Tab');
+    const panel = section.getByRole('region');
+    await expect(panel).toBeFocused();
+    await page.keyboard.press('PageDown');
+    await expect.poll(()=>panel.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press('ArrowRight');
+    await expect(panel).toBeFocused();
+    const report = await new AxeBuilder({page}).withRules(['scrollable-region-focusable','landmark-unique','landmark-no-duplicate-banner','region']).analyze();
+    expect(report.violations).toEqual([]);
+  }
+  await expect(page.locator('.brief-diff code[data-line="1"]')).toHaveCSS('border-top-style','none');
+});

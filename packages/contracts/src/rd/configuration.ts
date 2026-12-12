@@ -4,9 +4,27 @@ import { ContentHash, RepositoryPath } from './evidence';
 export const AgentCapability = z.enum([
   'read_code', 'edit_code', 'run_tests', 'submit_report', 'publish_branch', 'create_mr',
   // v3：评审评论、只读查看已登记系统、触发非生产流水线。
-  'comment_mr', 'observe_systems', 'trigger_pipeline',
+  'comment_mr', 'observe_systems', 'trigger_pipeline', 'web_research',
 ]);
 export type AgentCapability = z.infer<typeof AgentCapability>;
+
+export const PrivateSkillDraft = z.strictObject({
+  skillId: z.string().regex(/^learned-[a-z0-9-]{1,48}$/),
+  entrypoint: z.string().trim().min(1).refine(value => new TextEncoder().encode(value).byteLength <= 4096),
+  requiredCapabilities: z.array(AgentCapability).max(10),
+});
+export type PrivateSkillDraft = z.infer<typeof PrivateSkillDraft>;
+export const EmployeeSkillProposal = z.strictObject({
+  title: z.string().min(1).max(100), rationale: z.string().min(1).max(500), evidence: z.string().min(1),
+  id: z.string().min(1), skillDraft: PrivateSkillDraft,
+});
+export type EmployeeSkillProposal = z.infer<typeof EmployeeSkillProposal>;
+export const SkillDecision = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.enum(['adopt','ignore']), proposalId: z.string().min(1).max(160), expectedVersion: z.number().int().positive() }),
+  z.strictObject({ action: z.literal('rollback'), expectedVersion: z.number().int().positive() }),
+]);
+export type SkillDecision = z.infer<typeof SkillDecision>;
+export type SkillReview = { version: number; revision: number; canRollback: boolean; proposals: EmployeeSkillProposal[] };
 
 const Version = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
 const Identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
@@ -44,7 +62,20 @@ export const EmployeeTemplate = z.object({
   toolCeiling: z.array(z.string().min(1)),
   environmentRequirements: z.array(z.string().min(1)),
   deliveryStandardVersion: Version,
-}).strict();
+  position: z.enum(['engineer','test','review']).optional(),
+  writablePaths: z.array(RepositoryPath.max(200)).min(1).max(40).optional(),
+}).strict().superRefine((template, ctx) => {
+  const research = ['chief-scientist', 'advisor'].includes(template.templateId);
+  if (research ? (template.capabilityCeiling.join() !== 'web_research' || template.toolCeiling.length > 0) : template.capabilityCeiling.includes('web_research'))
+    ctx.addIssue({ code: 'custom', path: ['capabilityCeiling'], message: 'Research is a chat-only role' });
+  const pos = template.position ?? 'engineer';
+  if (Boolean(template.writablePaths) !== (pos === 'test'))
+    ctx.addIssue({ code: 'custom', path: ['writablePaths'], message: 'Only test positions require writable paths' });
+  const denied = pos === 'test' ? ['publish_branch','create_mr','trigger_pipeline','observe_systems'] :
+    pos === 'review' ? ['edit_code','run_tests','publish_branch','create_mr','trigger_pipeline'] : [];
+  if (template.capabilityCeiling.some(cap => denied.includes(cap)))
+    ctx.addIssue({ code: 'custom', path: ['capabilityCeiling'], message: 'Capability exceeds position' });
+});
 export type EmployeeTemplate = z.infer<typeof EmployeeTemplate>;
 
 export const ConfigurationFile = z.object({

@@ -1,4 +1,8 @@
 import { z } from 'zod';
+
+export function hasTestIntent(goal: string): boolean {
+  return /补测试|单测|单元测试|测试用例|覆盖率|集成测试|端到端|\b(?:e2e|tests?|spec)\b/iu.test(goal);
+}
 import { GitCommitSha } from './evidence';
 import type { EmployeeSkill } from './employee';
 import type { TaskKind } from './schemas';

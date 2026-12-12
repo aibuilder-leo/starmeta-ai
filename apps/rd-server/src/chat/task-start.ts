@@ -1,0 +1,81 @@
+import { z } from 'zod';
+import { ErrorCodes, ONBOARDING_GOAL, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
+import type { Store, TaskRow } from '../store';
+import { parseEmployeeSkills } from '../control-plane/shared';
+
+const actor = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('local') }),
+  z.strictObject({ kind: z.literal('user'), issuer: z.string().min(1), subjectId: z.string().min(1) })]);
+export const CardSource = z.strictObject({
+  cardId: z.string().min(1), stage: z.enum(['design','build','analysis']), buildEmployeeId: z.string().nullable(), designEmployeeId: z.string().nullable(),
+  reviewEmployeeId: z.string().nullable(), startedBy: actor, title: z.string().max(80), acceptance: z.array(z.string().max(200)).max(6),
+  designTaskId: z.string().optional(),
+});
+export type CardSource = z.infer<typeof CardSource>;
+export type CardActor = CardSource['startedBy'];
+export type DispatchCard = (body: CreateSessionBody & { projectId: string }, source: CardSource) => Promise<{ task: { id: string } }>;
+
+// Both entry points must check the named employee. An onboarding report from a substitute is not evidence.
+export function onboardingSession(projectId: string, employeeId: string, requestId: string, startedBy: CardActor) {
+  const cardId = 'trial-' + requestHash([projectId,employeeId,startedBy,requestId]);
+  const body = { requestId:cardId,workKind:'analysis',goal:ONBOARDING_GOAL,projectId,employeeId,
+    memberEmployeeIds:[],runnerPref:'auto' } satisfies CreateSessionBody;
+  const source: CardSource = { cardId,startedBy,stage:'analysis',designEmployeeId:employeeId,
+    buildEmployeeId:null,reviewEmployeeId:null,title:ONBOARDING_GOAL,acceptance:['报告只读检查结果与缺口'] };
+  return { body,source };
+}
+
+export async function startFromCard(card: TaskCard, startedBy: CardActor, dispatch: DispatchCard) {
+  const selected = (stage: string) => card.assignments.find(a => a.stage === stage)?.employeeId ?? null;
+  const build = selected('build'), design = selected('design'), review = selected('review');
+  if (card.workType === 'analysis') {
+    if (!design || card.needsDesign || build || review) throw new RdError(ErrorCodes.assignment_invalid, '请重新选择只读分析员工');
+    const source: CardSource = { cardId: card.id, stage: 'analysis', buildEmployeeId: null, designEmployeeId: design,
+      reviewEmployeeId: null, startedBy, title: card.title, acceptance: card.acceptance };
+    const result = await dispatch({ requestId: 'card:' + card.id + ':analysis', goal: card.title + '\n\n验收：\n' + card.acceptance.join('\n'),
+      projectId: card.projectId, workKind: 'analysis', employeeId: design, memberEmployeeIds: [], runnerPref: 'auto' }, source);
+    return { startedTaskId: result.task.id, startedPlan: { mode: 'analysis' as const, designTaskId: null, buildTaskId: null, pending: null } };
+  }
+  if (!build || (card.needsDesign && !design) || build === review) throw new RdError(ErrorCodes.assignment_invalid, '开发、方案或评审分工无效');
+  const stage = card.needsDesign ? 'design' : 'build';
+  const source: CardSource = { cardId: card.id, stage, buildEmployeeId: build, designEmployeeId: design, reviewEmployeeId: review, startedBy, title: card.title, acceptance: card.acceptance };
+  const goal = (card.needsDesign ? '方案设计：' + card.title + '\n请只读阅读代码与项目约定，给出数据与接口变更、影响范围、迁移与回滚、风险及验收建议。在报告结论与建议中按实际涉及的内容分行标注数据、接口、前端、迁移、回滚、验收，标注后用中文冒号，代码用反引号。方案通过后交由开发员工实施。' : card.title) +
+    '\n\n验收：\n' + card.acceptance.map(text => '- ' + text).join('\n');
+  const members = [...new Set([...(card.needsDesign ? [build] : []), ...(review ? [review] : [])])];
+  const result = await dispatch({ requestId: 'card:' + card.id + ':' + stage, goal, projectId: card.projectId,
+    workKind: card.needsDesign ? 'analysis' : 'code', employeeId: card.needsDesign ? design! : build, memberEmployeeIds: members, runnerPref: 'auto' }, source);
+  const id = result.task.id;
+  return { startedTaskId: id, startedPlan: { mode: card.needsDesign ? 'design_first' as const : 'build' as const,
+    designTaskId: card.needsDesign ? id : null, buildTaskId: card.needsDesign ? null : id, pending: card.needsDesign ? { buildEmployeeId: build, reviewEmployeeId: review } : null } };
+}
+
+/** Called inside the same transaction that freezes the work item, before a run is dispatched. */
+export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
+  for (const [id, skill] of [[source.buildEmployeeId,'code'],[source.reviewEmployeeId,'review'],[source.stage !== 'build' ? source.designEmployeeId : null,'observe']] as const) {
+    if (!id) continue;
+    const employee = store.mustEmployee(id);
+    if (employee.state !== 'ready' || !store.employeeProjects(id).includes(task.project_id) ||
+      !(parseEmployeeSkills(employee.skills_json).includes(skill) || (skill === 'observe' && employee.template_id === 'architect')))
+      throw new RdError(ErrorCodes.assignment_invalid, '员工状态、能力或负责项目已变化');
+  }
+  if (source.stage === 'analysis') {
+    if (task.work_kind !== 'analysis' || task.employee_id !== source.designEmployeeId || source.buildEmployeeId ||
+      source.reviewEmployeeId || source.designTaskId) throw new RdError(ErrorCodes.assignment_invalid, '只读分析分工无效');
+    store.database.run('INSERT INTO card_analysis_tasks(card_id,project_id,task_id) VALUES(?,?,?)', source.cardId, task.project_id, task.id);
+  } else {
+    if (!source.buildEmployeeId || source.buildEmployeeId === source.reviewEmployeeId) throw new RdError(ErrorCodes.assignment_invalid, '开发与交叉检查须由不同员工负责');
+    if (store.database.get('SELECT 1 FROM card_stage_tasks WHERE card_id=? AND stage=?', source.cardId, source.stage))
+      throw new RdError(ErrorCodes.conflict, '此阶段的工作项已经创建');
+    store.database.run('INSERT INTO card_stage_tasks(card_id,stage,project_id,task_id) VALUES(?,?,?,?)', source.cardId, source.stage, task.project_id, task.id);
+  }
+  store.systemPatch(task.id, { source_kind: 'task_card', source_ref_json: JSON.stringify(source), ...(source.designTaskId ? { derived_from: source.designTaskId } : {}) });
+  const members = source.stage === 'build' && source.reviewEmployeeId ? [source.reviewEmployeeId] : [];
+  for (const id of [task.employee_id, ...members]) {
+    const lead = id === task.employee_id;
+    store.database.run('INSERT INTO team_members(root_task_id,employee_id,role,state,joined_at) VALUES(?,?,?,?,?)', task.id, id, lead ? 'lead' : 'member', lead ? 'working' : 'invited', new Date().toISOString());
+  }
+  const reviewer = members[0] && store.mustEmployee(members[0]);
+  store.event({ taskId: task.id, runId: null, type: 'team.auto_created', payload: {
+    ...(reviewer && reviewer.active_revision_id ? { reviewRevisionId: reviewer.active_revision_id } : {}),
+    summary: '⚡ 任务启动，已自动建群 · 共享上下文：需求对话、项目约定、' + store.mustProject(task.project_id).name + ' 代码库',
+  } });
+}

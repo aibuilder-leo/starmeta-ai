@@ -333,6 +333,7 @@ export class ProjectMemberships {
     const to = input.transferToUserId ?? null;
     if (to && (to === userId || !canOperate(this.memberRole(projectId, to)))) throw new ProjectAccessError('validation');
     const membershipVersion = this.changeVersion(projectId, input.expectedVersion);
+    this.db.run('DELETE FROM github_members WHERE project_id=? AND user_id=?', projectId, userId);
     this.db.run('DELETE FROM p1_project_members WHERE project_id=? AND user_id=?', projectId, userId);
     const at = this.now();
     const count = this.transfer(projectId, userId, to, at);

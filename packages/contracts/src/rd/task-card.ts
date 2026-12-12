@@ -1,0 +1,64 @@
+import { z } from 'zod';
+import { ChatId } from './chat';
+
+export const TaskCardStage = z.enum(['design', 'build', 'review']);
+export const TaskCardWorkType = z.enum(['feature', 'bugfix', 'refactor', 'test', 'analysis']);
+
+/** 模型输出（服务端严格校验后才使用）。 */
+const choices = z.array(z.strictObject({ stage: TaskCardStage, employeeId: z.string().min(1).max(200) })).max(3)
+  .refine(rows => new Set(rows.map(row => row.stage)).size === rows.length, '阶段重复');
+export const TaskCardModelOutput = z.strictObject({
+  title: z.string().trim().min(1).max(80),
+  acceptance: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
+  workType: TaskCardWorkType,
+  signals: z.array(z.string().trim().min(1).max(20)).max(4),      // 例：["数据库结构", "前后端"]
+  needsDesign: z.boolean(),
+  reasons: z.array(z.string().trim().min(1).max(120)).min(1).max(3),
+  assignments: choices,
+});
+
+/** 返回给界面的任务卡。 */
+export const TaskCard = z.strictObject({
+  id: z.string().min(1),                       // 'tcard_' + uuid
+  chatId: ChatId,
+  projectId: z.string().min(1),
+  state: z.enum(['proposed', 'paused', 'started', 'dismissed']),
+  version: z.number().int().positive(),         // 乐观锁
+  title: z.string(), acceptance: z.array(z.string()),
+  workType: TaskCardWorkType, signals: z.array(z.string()),
+  needsDesign: z.boolean(), reasons: z.array(z.string()),
+  eligibleEmployeeIds: z.record(TaskCardStage, z.array(z.string()).max(20)).optional(),
+  assignments: z.array(z.strictObject({
+    stage: TaskCardStage,
+    employeeId: z.string().nullable(),          // 校验不通过时为 null
+    problem: z.string().nullable(),             // 例：'员工不在线'、'员工没有评审能力'
+  })),
+  paused: z.strictObject({ designFirst: z.literal(true).optional(), reason: z.enum(['runtime_failed', 'runtime_timeout', 'invalid_output']), at: z.iso.datetime() }).nullable(),
+  startedTaskId: z.string().nullable(),
+  startedPlan: z.strictObject({
+    mode: z.enum(['build', 'design_first', 'analysis']), designTaskId: z.string().nullable(), buildTaskId: z.string().nullable(),
+    pending: z.strictObject({ buildEmployeeId: z.string(), reviewEmployeeId: z.string().nullable() }).nullable(),
+  }).nullable(),
+  designHandoff: z.strictObject({ state: z.enum(['pending','paused','done']), pausedReason: z.string().nullable() }).nullable(),
+  /** 用 `/do <需求描述>` 触发时的需求原文（去掉 `/do` 前缀）；从对话入口触发时为 null。界面把它显示为一条用户消息。 */
+  requestText: z.string().max(4000).nullable(),
+  simulated: z.boolean(),                       // 模拟运行时生成的卡为 true，界面不显示差异，仅用于测试与记录
+  createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
+});
+
+export const TaskCardAdjust = z.strictObject({
+  expectedVersion: z.number().int().positive(),
+  needsDesign: z.boolean().optional(),
+  assignments: choices.optional(),
+});
+/** 生成任务卡的请求体：text 来自 `/do <需求描述>`，可省略（从多轮对话整理）。 */
+export const TaskCardGenerate = z.strictObject({ designFirst: z.literal(true).optional(), requestId: z.string().min(1).max(120), text: z.string().trim().min(1).max(4000).optional() });
+export const TaskCardStart = z.strictObject({ expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(120) });
+
+export type TaskCardStage = z.infer<typeof TaskCardStage>;
+export type TaskCardModelOutput = z.infer<typeof TaskCardModelOutput>;
+export type TaskCard = z.infer<typeof TaskCard>;
+export type TaskCardGenerate = z.infer<typeof TaskCardGenerate>;
+export type TaskCardAdjust = z.infer<typeof TaskCardAdjust>;
+export type TaskCardStart = z.infer<typeof TaskCardStart>;
+export const TaskCardDismiss = z.strictObject({ expectedVersion: z.number().int().positive() });

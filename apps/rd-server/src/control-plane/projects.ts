@@ -1,3 +1,4 @@
+import type { TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
 import { recordP1Audit } from '../p1/project-access';
 import type { CallerContext, AgentCapability } from '@starmeta-ai/contracts/rd';
 import { randomUUID } from 'node:crypto';
@@ -192,6 +193,8 @@ export async function updateEnvironment(deps: ControlPlaneDeps, id: string, body
 }
 
 export async function updateProject(deps: ControlPlaneDeps, id: string, body: {
+  taskCard?: TaskCardRules;
+  parallel?: ParallelRules;
   expectedVersion: number;
   name?: string;
   baseBranch?: string;
@@ -209,6 +212,8 @@ export async function updateProject(deps: ControlPlaneDeps, id: string, body: {
     const settings = JSON.parse(current.settings_json || '{}') as Record<string, unknown>;
     const nextSettings = {
       ...settings,
+      ...(body.taskCard ? { taskCard: body.taskCard } : {}),
+      ...(body.parallel ? { parallel: body.parallel } : {}),
       ...(body.egress !== undefined ? { egress: body.egress } : {}),
       ...(body.conventionsText !== undefined ? { conventionsText: body.conventionsText } : {}),
       ...(body.codeHostKind !== undefined ? { codeHostKind: body.codeHostKind } : {}),

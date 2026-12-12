@@ -6,6 +6,56 @@
  * 团队与评论）和 `tasks`/`employees`/`triggers` 的增列都在 `migrateV7Resident` 中创建，不加入本基线。
  */
 export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS github_mentions (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id), enabled INTEGER NOT NULL, bot TEXT NOT NULL, version INTEGER NOT NULL,
+  repo_id TEXT NOT NULL, since TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS github_members (
+  project_id TEXT NOT NULL REFERENCES projects(id), user_id TEXT NOT NULL, login TEXT COLLATE NOCASE NOT NULL, account_id TEXT NOT NULL, email_hash TEXT NOT NULL,
+  PRIMARY KEY(project_id,user_id), UNIQUE(project_id,login), UNIQUE(project_id,account_id)
+);
+CREATE TABLE IF NOT EXISTS github_comments (
+  project_id TEXT NOT NULL, event_key TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), reply TEXT NOT NULL,
+  PRIMARY KEY(project_id,event_key)
+);
+CREATE TABLE IF NOT EXISTS wps_approval_cards (
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), version INTEGER NOT NULL, gate_id TEXT, delivery INTEGER,
+  recipient TEXT NOT NULL, binding_version INTEGER NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE IF NOT EXISTS employee_skill_decisions (
+  employee_id TEXT NOT NULL REFERENCES employees(id), proposal_id TEXT NOT NULL,
+  previous_id TEXT NOT NULL REFERENCES employee_revisions(id), adopted_id TEXT UNIQUE REFERENCES employee_revisions(id),
+  action TEXT NOT NULL CHECK(action IN ('adopt','ignore','rollback')), actor TEXT NOT NULL, at TEXT NOT NULL,
+  PRIMARY KEY(employee_id,proposal_id)
+);
+CREATE TABLE IF NOT EXISTS chat_groups (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, created_by TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  request_id TEXT NOT NULL, input_hash TEXT NOT NULL, UNIQUE(created_by,request_id)
+);
+CREATE TABLE IF NOT EXISTS chat_group_members (
+  group_id TEXT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE, member_kind TEXT NOT NULL CHECK(member_kind IN ('employee','user')),
+  member_id TEXT NOT NULL, PRIMARY KEY(group_id,member_kind,member_id)
+);
+CREATE INDEX IF NOT EXISTS group_member_lookup ON chat_group_members(member_kind,member_id);
+CREATE TABLE IF NOT EXISTS chat_group_messages (
+  seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, group_id TEXT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  author_kind TEXT NOT NULL CHECK(author_kind IN ('user','employee')), author_id TEXT NOT NULL, text TEXT NOT NULL,
+  reply_to TEXT, state TEXT NOT NULL CHECK(state IN ('posted','running','failed')), request_id TEXT NOT NULL, created_at TEXT NOT NULL,
+  UNIQUE(group_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS chat_group_sources (
+  message_id TEXT PRIMARY KEY REFERENCES chat_group_messages(id) ON DELETE CASCADE,
+  urls_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS group_messages_page ON chat_group_messages(group_id,seq);
+CREATE TABLE IF NOT EXISTS meeting_notes (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL, text TEXT NOT NULL,
+  summary_json TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, simulated INTEGER NOT NULL,
+  request_id TEXT NOT NULL, input_hash TEXT NOT NULL, UNIQUE(created_by,request_id)
+);
+CREATE INDEX IF NOT EXISTS meetings_by_project ON meeting_notes(project_id,created_at);
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY
 );
@@ -332,6 +382,52 @@ CREATE TABLE IF NOT EXISTS audit_log (
   task_id TEXT,
   employee_id TEXT,
   summary TEXT NOT NULL
+);
+
+-- 员工外部评测结果（T6）：由项目负责人写入，只做存储与展示，不影响权限。
+CREATE TABLE IF NOT EXISTS employee_evaluations (
+  id TEXT PRIMARY KEY,
+  employee_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  task_id TEXT,
+  score REAL NOT NULL CHECK (score >= 0 AND score <= 1),
+  dimensions_json TEXT NOT NULL,
+  note TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  request_id TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS employee_evaluations_by_employee ON employee_evaluations(employee_id, created_at);
+
+CREATE TABLE IF NOT EXISTS task_positions (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id), revision_id TEXT NOT NULL, bundle_hash TEXT NOT NULL, policy_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_team_selection (
+  root_id TEXT NOT NULL REFERENCES tasks(id), employee_id TEXT NOT NULL REFERENCES employees(id), PRIMARY KEY(root_id,employee_id)
+);
+CREATE TABLE IF NOT EXISTS parallel_plans (
+  root_id TEXT PRIMARY KEY REFERENCES tasks(id), plan_hash TEXT NOT NULL, proposal_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS parallel_lanes (
+  root_id TEXT NOT NULL REFERENCES parallel_plans(root_id), lane_key TEXT NOT NULL,
+  team_task_id TEXT NOT NULL UNIQUE, child_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+  owner_id TEXT NOT NULL REFERENCES employees(id), revision_id TEXT NOT NULL,
+  PRIMARY KEY(root_id,lane_key), UNIQUE(root_id,owner_id)
+);
+CREATE TABLE IF NOT EXISTS card_stage_tasks (
+  card_id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('design','build')),
+  project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+  PRIMARY KEY(card_id,stage)
+);
+CREATE TABLE IF NOT EXISTS card_analysis_tasks (
+  card_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+  task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id)
+);
+CREATE TABLE IF NOT EXISTS design_handoffs (
+  design_task_id TEXT PRIMARY KEY REFERENCES tasks(id), delivery_version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','done','paused')), build_task_id TEXT REFERENCES tasks(id),
+  paused_reason TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS settings (

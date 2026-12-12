@@ -1,10 +1,19 @@
+import { SkillDecision, type MetricsView } from '@starmeta-ai/contracts/rd';
+import { employeeRoleCatalog } from './agent-config';
+import { registerGroups } from './chat/groups';
+import { registerMeetings } from './chat/meetings';
+import type { ReadOnlyRounds } from './chat/discussion';
+import { onboardingSession } from './chat/task-start';
 import { registerChat } from './chat/http';
+import { MinuteLimit, RateLimited } from './limits';
+import { EvaluationBody } from './control-plane/employee-evaluations';
 import type { ChatService } from './chat/service';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { z } from 'zod';
+import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { computeMetrics } from './metrics';
 import { readAuditPage } from './audit-page';
 import {
@@ -15,6 +24,7 @@ import {
   CreateEmployeeBody,
   CreateEmployeeV2Body,
   CreateEmployeeV3Body,
+  OnboardingRequest,
   UpdateEmployeeSkillsBody,
   CreateSessionBody,
   CreateTriggerBody,
@@ -64,8 +74,12 @@ import { statusOf, type ControlPlane } from './control-plane';
 import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
 import { registerRepositoryRoutes, repositoryCallback } from './repositories/http';
+import { applyCard, cardEnabled, cardRoute, signedCard } from './p1/wps-cards';
+import { registerGithubMentions, receiveMention } from './p1/github-mentions';
 import { receiveGithubSource } from './repositories/github-source';
 import type { RepositoryConnections } from './repositories/connections';
+import type { TaskCards } from './chat/task-cards';
+import { registerTaskCards } from './chat/task-card-http';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
 import { corsOriginAllowed } from './startup-guard';
 import { NotificationPrefs, readNotificationPrefs, writeNotificationPrefs } from './notification-prefs';
@@ -123,8 +137,11 @@ export interface HttpOptions {
   allowedOrigins?: readonly string[];
   /** 就绪探针：数据库可读、启动完成、调度器在近期成功运行。缺省只检查进程存活。 */
   readiness?: () => Readiness;
+  operationsMetrics?: (days: number) => MetricsView['operations'];
   p1?: P1HttpOptions;
   chat?: ChatService;
+  discussion?: ReadOnlyRounds;
+  cards?: TaskCards;
   repositories?: RepositoryConnections;
 }
 
@@ -144,7 +161,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     if (!p1 && corsOriginAllowed(req.headers.origin, options.allowedOrigins ?? [])) {
       reply.header('Access-Control-Allow-Origin', req.headers.origin).header('Vary', 'Origin');
       reply.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Forwarded-User');
-      reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+      reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     }
     if (req.method === 'OPTIONS') return reply.code(204).send();
     const pathname = (req.url ?? '/').split('?')[0] ?? '/';
@@ -158,6 +175,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       return;
     }
     const route = req.routeOptions.url;
+    if (req.method === 'POST' && route === cardRoute) {
+      if (!options.p1?.integrations || options.p1.preview || !cardEnabled()) return reply.code(404).send({error:{ code:'not_found' }});
+      return;
+    }
     if (req.method === 'GET' && route === repositoryCallback && !p1 && options.repositories?.local) return;
     if (req.method === 'POST' && (route === '/hooks/github' || route === '/api/inbound/github')) {
       if (p1 && !options.repositories) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
@@ -191,6 +212,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     else log.debug('http_request', fields);
   });
   app.setErrorHandler((error, req, reply) => {
+    if (error instanceof RateLimited) return reply.header('Retry-After', String(error.retryAfter)).code(429)
+      .send({ error: { code: 'rate_limited', message: error.message } });
     if (options.p1 && sendP1Error(error, reply, options.p1.auth)) return;
     if (p1 && error instanceof z.ZodError) return reply.code(400).send({ error: { code: 'validation', message: '请求格式无效' } });
     if (p1 && error instanceof RdError && (error.code === ErrorCodes.forbidden || error.code === ErrorCodes.auth_required)) {
@@ -206,12 +229,32 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
 
   p1?.register(app);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
-  if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true });
+  if (options.discussion && !options.p1?.preview) {
+    registerGroups(app, cp.store, options.discussion, p1);
+    registerMeetings(app, cp.store, options.discussion, p1);
+  }
+  if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true }, undefined,
+    (req, projectId) => p1 ? p1.projectScope(req).includes(projectId) : Boolean(cp.store.getProject(projectId)),
+    (req, employeeId) => {
+      if (!cp.store.getEmployee(employeeId)) return false;
+      if (!p1) return true;
+      const scope = p1.projectScope(req);
+      return cp.store.employeeProjects(employeeId).some((id) => scope.includes(id));
+    }, (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }), options.p1?.preview ? undefined : options.cards);
+  const mentions = p1 && !options.p1?.preview && options.repositories && process.env.STARMATE_GITHUB_MENTIONS === '1';
+  if (mentions) registerGithubMentions(app, cp, p1!, options.repositories!);
+  if (options.cards && !options.p1?.preview) registerTaskCards(app, options.cards, cp, p1);
+  if (!options.p1?.preview) app.post('/api/sessions/:id/design-handoff/retry', async req => {
+    const task = cp.store.mustTaskByRef((req.params as { id: string }).id);
+    const actor = p1?.cardDispatcher(req, task.project_id) ?? { kind: 'local' as const };
+    return cp.designHandoffs.retry(task, actor);
+  });
   app.get('/healthz', async () => ({ ok: true, service: 'starmate-server' }));
   app.get('/readyz', async (_req, reply) => {
     const value = options.readiness?.() ?? { ok: true, checks: {} };
     return reply.code(value.ok ? 200 : 503).header('Cache-Control', 'no-store').send({ service: 'starmate-server', ...value });
   });
+  if (!p1) app.get('/api/employee-templates', async () => ({ templates: await employeeRoleCatalog() }));
   app.get('/api/templates', async () => cp.listTemplates());
   const prefsKey = (req: FastifyRequest) => p1 ? p1.userKey(req) : 'local';
   app.get('/api/me/notification-prefs', async (req) => ({ prefs: readNotificationPrefs(cp.store.database, prefsKey(req)) }));
@@ -303,6 +346,17 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/employees/:id/config', async (req, reply) => send(reply, cp.updateEmployee((req.params as { id: string }).id, parse(UpdateEmployeeConfigurationBody, req.body), idem(req.headers['idempotency-key']))));
   app.get('/api/employees', async (req) => cp.listEmployees(p1?.projectScope(req)));
   app.get('/api/employees/:id', async (req) => cp.getEmployee((req.params as { id: string }).id, p1?.projectScope(req)));
+  const evaluationLimit = new MinuteLimit(60);
+  app.post('/api/employees/:id/evaluations', async (req, reply) => {
+    const body = parse(EvaluationBody, req.body);
+    // 企业模式只允许该项目负责人写入；本地模式由持有会话令牌的使用者写入。
+    const caller = p1?.projectOwner(req, body.projectId);
+    cp.store.mustProject(body.projectId);
+    evaluationLimit.take(body.projectId);
+    return send(reply, Promise.resolve(cp.recordEvaluation((req.params as { id: string }).id, body, caller ? `${caller.issuer}#${caller.subjectId}` : 'local')));
+  });
+  app.get('/api/employees/:id/stats', async (req) => cp.employeeStats((req.params as { id: string }).id,
+    Number((req.query as { days?: string }).days ?? 30), p1?.projectScope(req)));
   // 连接与权限：只读展示账号标识与状态，不接收凭证（PRD FR-3.11～3.13）。
   app.get('/api/employees/:id/connections', async (req) => cp.employeeConnections((req.params as { id: string }).id, p1?.projectScope(req)));
   app.post('/api/employees', async (req, reply) => {
@@ -314,13 +368,32 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     const body = req.body && typeof req.body === 'object' && 'skills' in req.body ? parse(CreateEmployeeV3Body, req.body)
       : req.body && typeof req.body === 'object' && 'projectIds' in req.body ? parse(CreateEmployeeV2Body, req.body)
         : parse(CreateEmployeeBody, req.body);
-    if ('skills' in body && 'templateId' in body && body.templateId !== undefined && body.templateId !== 'fullstack-engineer') {
-      throw new RdError(ErrorCodes.validation, '当前运行环境未登记该岗位');
+    if ('skills' in body && body.templateId && body.templateId !== 'fullstack-engineer') {
+      const role = (await employeeRoleCatalog()).find(item => item.id === body.templateId);
+      if (!role || body.templateVersion !== role.revision || body.skills.some(skill => !role.skills.includes(skill))) {
+        throw new RdError(ErrorCodes.validation, '请按当前岗位目录选择已登记的岗位、修订和能力');
+      }
     }
     const result = await cp.createEmployee(body, idem(req.headers['idempotency-key']));
     return reply.code(result.status).send(result.body);
   });
+  if (!p1) app.post('/api/employees/:id/onboarding', async (req,reply) => {
+    const { projectId,requestId } = parse(OnboardingRequest,req.body);
+    const employeeId = (req.params as { id:string }).id;
+    const { body,source } = onboardingSession(projectId,employeeId,requestId,{kind:'local'});
+    return send(reply,cp.createSession(body,idem(req.headers['idempotency-key']),source));
+  });
   // 修改能力范围：生成新配置版本；收紧立即生效，放宽只影响新工作项（PRD FR-3.8）。
+  if (!options.p1?.preview) {
+    const owner = (req: FastifyRequest) => (project: string) => {
+      if (!p1) return 'local';
+      const caller = p1.projectOwner(req, project);
+      if (caller.kind !== 'user' || !p1.collaborationIdentity(req).active()) throw new RdError(ErrorCodes.forbidden, '需要项目负责人');
+      return caller.subjectId;
+    };
+    app.get('/api/employees/:id/skill-proposals', async req => cp.privateSkills((req.params as { id: string }).id, owner(req)));
+    app.post('/api/employees/:id/skill-proposals', async req => cp.privateSkills((req.params as { id: string }).id, owner(req), SkillDecision.parse(req.body)));
+  }
   app.post('/api/employees/:id/skills', async (req, reply) => send(reply,
     cp.updateEmployeeSkills((req.params as { id: string }).id, parse(UpdateEmployeeSkillsBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/employees/:id/setup/retry', async (req, reply) => {
@@ -391,6 +464,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       let payload: unknown;
       try { payload = JSON.parse(req.body.toString('utf8')) as unknown; }
       catch { throw new RdError(ErrorCodes.validation, '请求字段不正确'); }
+      if (mentions && (event === 'issue_comment' || event === 'pull_request_review_comment'))
+        return receiveMention(cp, options.p1!, options.repositories!, event, payload);
       const received = options.repositories ? receiveGithubSource(cp.store.database, event, payload) : 0;
       if (legacy) return cp.ingestGithubInbound(payload, event, deliveryId);
       return { received };
@@ -419,6 +494,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       try { return JSON.parse((req.body as Buffer).toString('utf8')) as unknown; }
       catch { throw new RdError(ErrorCodes.validation, '请求字段不正确'); }
     };
+    hooks.post(cardRoute, async (req,reply) => {
+      if (!options.p1 || !signedCard(req)) return reply.code(401).send({ error:{ code:'unauthorized_action',message:'回调认证失败' } });
+      return applyCard(cp,options.p1,decode(req));
+    });
     hooks.post('/hooks/wps', async (req, reply) => {
       if (!process.env.STARMATE_WPS_SIGNING_SECRET || !cp.wpsSettings().enabled) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
       if (!authorized(req)) return reply.code(401).send({ error: { code: 'unauthorized_action', message: '回调认证失败' } });
@@ -441,7 +520,9 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/metrics', async (req) => {
     const query = parse(MetricsQuery, req.query);
     const input = { ...query, now: new Date() };
-    return computeMetrics(cp.store, p1 ? { ...input, ...p1.metricsScope(req, query.projectId) } : input);
+    const result = computeMetrics(cp.store, p1 ? { ...input, ...p1.metricsScope(req, query.projectId) } : input);
+    const global = !query.projectId && !query.employeeId && (!p1 || p1.platformMetrics(req));
+    return { ...result, maxProjectSandboxes: projectSandboxLimit(), ...(global && options.operationsMetrics ? { operations: options.operationsMetrics(query.days) } : {}) };
   });
   app.post('/api/sessions', async (req, reply) => {
     const body = parse(CreateSessionBody, req.body);
@@ -504,6 +585,18 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     const body = parse(z.object({ taskId: z.string().min(1) }).strict(), req.body);
     return send(reply, cp.replayPublish(body.taskId, idem(req.headers['idempotency-key'])));
   });
+  // Hijacked SSE responses must end before Fastify can drain sockets and
+  // release the single-writer database lock. Leave ordinary requests alone.
+  const streams = new Set<() => void>();
+  const trackStream = (reply: FastifyReply, timer: ReturnType<typeof setInterval>) => {
+    const end = () => {
+      clearInterval(timer);
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end();
+    };
+    streams.add(end);
+    reply.raw.once('close', () => { clearInterval(timer); streams.delete(end); });
+  };
+  app.addHook('preClose', async () => { for (const end of streams) end(); });
   app.get('/api/sessions/stream', async (req, reply) => {
     let projects = p1?.projectScope(req);
     let cursor = cp.store.latestEventId(projects);
@@ -526,7 +619,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       cursor = latest;
       reply.raw.write(notification());
     }, 400);
-    reply.raw.on('close', () => clearInterval(timer));
+    trackStream(reply, timer);
   });
   const stream = async (req: FastifyRequest, reply: FastifyReply) => {
     const id = (req.params as { id: string }).id;
@@ -561,7 +654,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (safe.length) reply.raw.write(formatSse(safe));
       cursor = more.at(-1)?.id ?? cursor;
     }, 400);
-    reply.raw.on('close', () => clearInterval(timer));
+    trackStream(reply, timer);
   };
   app.get('/api/tasks/:id/stream', stream);
   app.get('/api/sessions/:id/stream', stream);
@@ -571,6 +664,11 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/sessions/:id/source', async (req) => cp.getWpsSource((req.params as { id: string }).id));
   // v3 组队（S5）：团队成员、共享任务板与成员消息；平台担任团队权威（假设 A7）。
   app.get('/api/sessions/:id/team', async (req) => cp.teamView((req.params as { id: string }).id));
+  app.get('/api/sessions/:id/team-timeline', async (req) => {
+    const { after, before } = parse(z.object({ after: z.string().max(200).optional(), before: z.string().max(200).optional() })
+      .refine(q => !(q.before && q.after)), req.query);
+    return cp.teamTimeline((req.params as { id: string }).id, after, before);
+  });
   app.post('/api/sessions/:id/team', async (req, reply) => send(reply,
     cp.setTeam((req.params as { id: string }).id, parse(SetTeamBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/team/tasks', async (req, reply) => send(reply,
@@ -617,7 +715,20 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       ...(body.expectedVersion === undefined ? {} : { expectedVersion: body.expectedVersion }),
     }));
   });
-  app.get('/api/releases/:id', async (req) => cp.getRelease((req.params as { id: string }).id));
+  app.get('/api/projects/:id/releases', async req => {
+    const projectId = (req.params as { id: string }).id;
+    p1?.requireProjectRead(req, projectId);
+    cp.store.mustProject(projectId);
+    const rows = cp.store.database.all<{ id: string }>(
+      'SELECT r.id FROM releases r JOIN tasks t ON t.id=r.task_id WHERE t.project_id=? ORDER BY r.created_at DESC, r.rowid DESC LIMIT 100', projectId);
+    return { releases: rows.map(row => cp.getRelease(row.id).release) };
+  });
+  app.get('/api/releases/:id', async req => {
+    const id = (req.params as { id: string }).id;
+    const row = cp.store.v3.mustRelease(id);
+    p1?.requireProjectRead(req, cp.store.mustTask(row.task_id).project_id);
+    return cp.getRelease(id);
+  });
   app.post('/api/releases/:id/reconcile', async (req, reply) => send(reply,
     cp.reconcileRelease((req.params as { id: string }).id, idem(req.headers['idempotency-key']))));
   // 回看：至少一条成功的观察才算正常，否则发布记录只能是异常并转“等你处理”。
@@ -679,7 +790,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
         reply.raw.end();
       }
     }, 400);
-    reply.raw.on('close', () => clearInterval(timer));
+    trackStream(reply, timer);
   });
   app.put('/api/settings/gate-policy', async (req, reply) => send(reply, cp.updateGatePolicy(parse(GatePolicy, req.body), idem(req.headers['idempotency-key']))));
   app.get('/api/settings/connections', async () => cp.connections());
@@ -712,6 +823,12 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
         ? candidate : join(staticRoot, 'index.html');
       if (!existsSync(target)) return reply.code(404).send({ error: { code: 'not_found', message: '前端构建产物不存在' } });
       const mime = STATIC_MIME[extname(target).toLowerCase()] ?? 'application/octet-stream';
+      if (target === join(staticRoot, 'index.html')) {
+        const choice = process.env.STARMATE_SHELL_DEFAULT;
+        const mode = choice === 'on' || choice === 'off' ? choice : 'opt-in';
+        return reply.header('Cache-Control', 'no-store').type(mime).send(readFileSync(target, 'utf8')
+          .replace('<head>', '<head><meta name="starmate-shell" content="' + mode + '">'));
+      }
       return reply.type(mime).send(readFileSync(target));
     });
   }

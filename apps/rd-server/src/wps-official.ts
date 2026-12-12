@@ -117,6 +117,21 @@ export class OfficialWpsClient implements WpsClient {
 
   async sendUserCard(tenantId: string, wpsUserId: string, card: WpsCard) {
     if (tenantId !== this.opts.companyId) throw new OutboxRetryableError('wps_tenant_mismatch');
+    if (card.approval) {
+      const endpoint = new URL(process.env.STARMATE_WPS_CARD_ADAPTER ?? '');
+      const secret = process.env.STARMATE_WPS_CARD_SIGNING_SECRET;
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+        !secret || process.env.STARMATE_WPS_CARDS !== '1') throw new OutboxRetryableError('card_adapter_disabled');
+      const timestamp = String(Math.floor(Date.now()/1000));
+      const body = JSON.stringify({ tenantId,wpsUserId,card });
+      const signature = createHmac('sha256',secret).update(timestamp + '.').update(body).digest('hex');
+      const response = await fetch(endpoint,{ method:'POST',body,redirect:'error',signal:AbortSignal.timeout(this.timeoutMs),
+        headers:{'content-type':'application/json','x-wps-timestamp':timestamp,'x-wps-signature':signature} });
+      if (!response.ok) throw new OutboxUnknownError('card_adapter_unconfirmed');
+      const { messageId } = await response.json() as { messageId: string };
+      if (!boundedId(messageId)) throw new OutboxUnknownError('card_adapter_unconfirmed');
+      return { messageId };
+    }
     return this.send('user', wpsUserId, card);
   }
 

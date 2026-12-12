@@ -6,6 +6,12 @@ import { DutyTable } from './DutyTable';
 import type { DutyView, Overview } from '../types';
 import { ActionButton, Button, Dialog } from '../ui';
 
+export function changeDutyState(duty: DutyView) {
+  const event = duty.state === 'enabled' ? 'pause' : duty.state === 'paused' || duty.state === 'auto_paused' ? 'resume' : 'enable';
+  return api.setTriggerState(duty.id, { expectedVersion: duty.version, event,
+    ...(event === 'enable' && ((duty.mode === 'act' && duty.workKind === 'code') || duty.workKind === 'release') ? { acknowledgeCodingAutonomy: true as const } : {}) });
+}
+
 /** 值守页（S2，FR-7.5）：职责总表、新建/编辑与启停；连续失败自动暂停由平台写原因。 */
 export function DutiesPage({ overview, notify }: { overview?: Overview | null; notify: (message: string) => void }) {
   const [editing, setEditing] = useState<DutyView | 'new' | null>(null);
@@ -13,10 +19,8 @@ export function DutiesPage({ overview, notify }: { overview?: Overview | null; n
   const refresh = () => setRevision((value) => value + 1);
 
   const toggle = async (duty: DutyView) => {
-    const event = duty.state === 'enabled' ? 'pause' : duty.state === 'paused' || duty.state === 'auto_paused' ? 'resume' : 'enable';
-    await api.setTriggerState(duty.id, { expectedVersion: duty.version, event,
-      ...(event === 'enable' && ((duty.mode === 'act' && duty.workKind === 'code') || duty.workKind === 'release') ? { acknowledgeCodingAutonomy: true as const } : {}) });
-    notify(event === 'pause' ? '已暂停职责' : '已启用职责');
+    await changeDutyState(duty);
+    notify(duty.state === 'enabled' ? '已暂停职责' : '已启用职责');
     refresh();
   };
 
@@ -33,7 +37,7 @@ export function DutiesPage({ overview, notify }: { overview?: Overview | null; n
   );
 }
 
-function DutyDialog({ open, initial, overview, onClose, onSaved, notify }: {
+export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }: {
   open: boolean; initial: DutyView | null; overview: Overview | null; onClose: () => void; onSaved: () => void; notify: (message: string) => void;
 }) {
   const employees = overview?.employees ?? [];

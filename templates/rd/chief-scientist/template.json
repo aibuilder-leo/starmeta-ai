@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "templateId": "chief-scientist",
+  "templateVersion": "1.0.0",
+  "displayName": "首席科学家",
+  "engineCompatibility": "@deepseek-ai/dsh@0.2.2-rc.5",
+  "profileRequirement": "starmate-sdk-v1",
+  "identityRef": "prompts/identity.md",
+  "bibleRef": "prompts/bible.md",
+  "personaRef": "prompts/persona.md",
+  "skillManifestRef": "skills/manifest.json",
+  "capabilityCeiling": [
+    "web_research"
+  ],
+  "toolCeiling": [],
+  "environmentRequirements": [
+    "approved-research-proxy",
+    "approved-model-route"
+  ],
+  "deliveryStandardVersion": "1.0.0"
+}

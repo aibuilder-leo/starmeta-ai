@@ -1,3 +1,4 @@
+import { freezeLaneInputs } from './lane-inputs';
 import {
   bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, rebindP1ChildParent,
 } from '../p1/child-execution';
@@ -34,13 +35,15 @@ import {
 import type { PlanRow, ProjectRow, RunRow, TaskRow } from '../store';
 import { verifyCandidate, type VerifyResult } from '../verify';
 import {
-  describeSandboxVerifyRunner, describeSelectedRunner, runSandboxVerification,
+  describeSandboxVerifyRunner, describeSelectedRunner,
 } from '../command-runners';
 import { currentGatePolicy, openCandidateGates, openPlatformGate } from '../gates';
 import { deletionEntriesFromCommit } from '../deletion';
 import { RemoteOutcomeUnknown } from '../runners/remote';
 import { FakeRemoteClient } from '../runners/fake-remote';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
+import { bindCardTeam, type CardSource } from '../chat/task-start';
+import { acceptedDesignInput } from './design-stage';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
 import { contentHash, localWorkspaceBackend } from '../runtime-files';
 import { buildRepoMap } from '../repo-map';
@@ -49,6 +52,8 @@ import { exportBundle, importCandidate } from '../runners/bundle';
 import { p1RunAuthority } from '../p1/run-authority';
 import { p1ActionReadyToResume } from '../p1/task-action-binding';
 import * as team from './team';
+import * as parallel from './parallel';
+import { freezePosition, taskPosition, assertPositionPaths, checkPositionCandidate } from './positions';
 import * as sandboxes from './sandboxes';
 import * as overview from './overview';
 import * as systems from './systems';
@@ -57,8 +62,10 @@ import * as sessionView from './session-view';
 import * as gates from './gates';
 import * as release from './release';
 import * as deliveries from './deliveries';
+import { crossCheck } from './candidate-review';
 import * as shared from './shared';
 import * as authority from './authority';
+import { capacityReason, hasRoom, verifyInProject } from './sandbox-budget';
 import type { ControlPlaneDeps } from './deps';
 import { errorSummary, log } from '../log';
 
@@ -125,6 +132,7 @@ export async function dispatch(deps: ControlPlaneDeps, taskId: string, epoch: nu
     if (choice.kind === 'queue') reason = choice.reason === 'no_capacity' ? '运行器容量已满' : '运行器不可用';
     if (choice.kind === 'gate') reason = '等待首次上传确认';
     if (choice.kind === 'reject') reason = '该项目不允许云端运行';
+    if (sandboxes.sandboxBackendOf(task) === 'sandbox' && !hasRoom(deps, task.project_id, task.id)) reason = capacityReason;
     if (!reason && task.task_kind !== 'review') {
       const holder = project.write_lock_holder_task_id;
       if (holder && holder !== (task.root_task_id ?? task.id)) reason = '项目写锁被占用';
@@ -451,10 +459,12 @@ export async function createTask(deps: ControlPlaneDeps, body: { goal: string; e
   });
 }
 
-export async function createSession(deps: ControlPlaneDeps, body: CreateSessionBody, key: string | undefined) {
+export async function createSession(deps: ControlPlaneDeps, body: CreateSessionBody, key: string | undefined, cardSource?: CardSource) {
   return shared.idempotent(deps, key, { op: 'create_session', ...body }, async () => {
     const previous = deps.store.taskByRequest(body.requestId);
     if (previous) {
+      if (cardSource && (previous.source_kind !== 'task_card' || previous.source_ref_json !== JSON.stringify(cardSource)))
+        throw new RdError(ErrorCodes.idempotency_conflict, '请求编号对应的任务来源不同');
       if (previous.request_hash !== requestHash(body)) throw new RdError(ErrorCodes.idempotency_conflict, 'requestId 已用于不同请求');
       return { status: deps.inBackground() ? 202 : 201, body: { ...overview.project(deps, previous.id), assignment: sessionAssignment(deps, previous.id) } };
     }
@@ -464,9 +474,14 @@ export async function createSession(deps: ControlPlaneDeps, body: CreateSessionB
     if (!projectId) throw new RdError(ErrorCodes.validation, '请选择项目');
     deps.store.mustProject(projectId);
     const { assignedBody, assignment } = await assignSession(deps, reviewSessionRequest(body), projectId);
-    const result = await insertSession(deps, assignedBody, body, { assignment, runnerPref: body.runnerPref });
+    if (cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
+    const result = await insertSession(deps, assignedBody, body, { assignment, runnerPref: body.runnerPref, ...(cardSource ? { cardSource } : { teamMemberIds: body.memberEmployeeIds }) });
     return { ...result, body: { ...result.body, assignment: sessionAssignment(deps, result.body.task.id) ?? assignment } };
   });
+}
+
+function analysisModeFor(deps: ControlPlaneDeps, projectId: string) {
+  return deps.store.v3.systemsForProject(projectId).some(system => system.kind === 'monitor' || system.kind === 'log') ? 'with_systems' as const : 'code_only' as const;
 }
 
 async function assignSession(deps: ControlPlaneDeps, body: CreateSessionBody, projectId: string, projectOnly = false) {
@@ -476,10 +491,10 @@ async function assignSession(deps: ControlPlaneDeps, body: CreateSessionBody, pr
     const employees = await Promise.all(records.map(async (employee) => {
       const configuration = await shared.configuration(deps, employee).catch(() => null);
       return { id: employee.id, name: employee.name, state: configuration ? employee.state : 'needs_setup' as const,
-        projectIds: deps.store.employeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [] };
+        projectIds: deps.store.employeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [], position: configuration?.template.position };
     }));
     // 自动指派：只选在线、已绑定项目、具备对应能力的员工；并列时取进行中工作项最少的。
-    const assignment = resolveAssignee({ goal: body.goal, explicitEmployeeId: body.employeeId, projectId, taskKind,
+    const assignment = resolveAssignee({ codeOnlyAnalysis: body.workKind === 'analysis' && analysisModeFor(deps, projectId) === 'code_only', goal: body.goal, explicitEmployeeId: body.employeeId, projectId, taskKind,
       workKind: body.workKind, activeCount: (employeeId) => activeWorkCount(deps, employeeId), employees });
     if (!assignment.ok) throw new RdError(ErrorCodes.not_ready, '没有可接活的员工', { reason: assignment.reason });
     const assigned = { employeeId: assignment.employeeId, via: assignment.via,
@@ -492,12 +507,16 @@ async function assignSession(deps: ControlPlaneDeps, body: CreateSessionBody, pr
 }
 
 export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, caller: CallerContext, deferContextFreeze = false) {
-  if ((body.workKind && body.workKind !== 'code') || body.taskKind === 'review' || body.memberEmployeeIds?.length ||
-    (body.target && body.target.type !== 'none') || body.mergeRequestIid || body.reviewTarget || body.runnerPref === 'cloud') {
+  const linkedReview = body.commandReview && !body.cardSource && body.workKind === 'review' && !body.employeeId &&
+    !body.memberEmployeeIds?.length && !body.target && body.reviewTarget?.provider === 'github' && body.reviewTarget.iid === body.mergeRequestIid;
+  if (!linkedReview && ((!body.cardSource && ((body.workKind && body.workKind !== 'code') || body.taskKind === 'review' || (body.memberEmployeeIds?.length && body.workKind !== 'code'))) ||
+    (body.target && body.target.type !== 'none') || body.mergeRequestIid || body.reviewTarget || body.runnerPref === 'cloud')) {
     throw new RdError(ErrorCodes.validation, '此工作台支持向单名员工派发开发任务');
   }
-  const { assignedBody, assignment } = await assignSession(deps, { ...body, workKind: 'code', taskKind: 'coding' }, body.projectId, true);
-  const session = { assignment, runnerPref: 'local', p1Start: { traceId: caller.traceId, deferContextFreeze } };
+  const workKind = linkedReview ? 'review' : body.cardSource && body.cardSource.stage !== 'build' ? 'analysis' : 'code';
+  const { assignedBody, assignment } = await assignSession(deps, { ...body, workKind, taskKind: taskKindOf(workKind) }, body.projectId, true);
+  if (body.cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
+  const session = { assignment, runnerPref: 'local', ...(body.githubComment ? { sourceKind: 'inbound' as const, sourceRef: body.githubComment } : {}), ...(body.cardSource ? { cardSource: body.cardSource } : { teamMemberIds: body.memberEmployeeIds }), p1Start: { traceId: caller.traceId, deferContextFreeze } };
   const prepared = await prepareSession(deps, assignedBody, session);
   const internalRequestId = 'p1:' + requestHash([body.projectId, caller.issuer, caller.subjectId, body.requestId]);
   return () => {
@@ -590,7 +609,9 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     const environment = shared.environment(deps);
     // v3 分析类工作项需要观察系统的能力；评审只读，编码需要写入与测试能力；发布需要触发流水线。
     const workKind = body.workKind ?? (body.taskKind === 'review' ? 'review' : 'code');
-    const required: AgentCapability[] = workKind === 'analysis' ? ['read_code', 'submit_report', 'observe_systems']
+    const analysisMode = workKind === 'analysis' ? analysisModeFor(deps, project.id) : undefined;
+    const analysisCapabilities: AgentCapability[] = analysisMode === 'code_only' ? ['read_code', 'submit_report'] : ['read_code', 'submit_report', 'observe_systems'];
+    const required: AgentCapability[] = workKind === 'analysis' ? analysisCapabilities
       : workKind === 'release' ? ['read_code', 'submit_report', 'observe_systems', 'trigger_pipeline']
         // 提案由平台起草：只需要读代码能力（提案本身不改代码、不发布）。
         : workKind === 'proposal' ? ['read_code']
@@ -599,7 +620,7 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     if (!required.every((capability) => environment.capabilities.includes(capability))) throw new RdError(ErrorCodes.not_ready, '环境没有当前任务需要的能力');
     const configuration = await shared.configuration(deps, employee);
     if (!configuration || !employee.active_revision_id) throw new RdError(ErrorCodes.not_ready, '员工配置尚未编译');
-    const ceiling: AgentCapability[] = workKind === 'analysis' ? ['read_code', 'submit_report', 'observe_systems']
+    const ceiling: AgentCapability[] = workKind === 'analysis' ? analysisCapabilities
       : workKind === 'release' ? ['read_code', 'submit_report', 'observe_systems', 'trigger_pipeline']
         : workKind === 'proposal' ? ['read_code']
           : body.taskKind === 'review' ? ['read_code', 'submit_report'] : ['read_code', 'edit_code', 'run_tests'];
@@ -608,18 +629,13 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
       const source = deps.store.mustTaskByRef(body.sourceTaskId);
       if (body.taskKind === 'review' || source.task_kind !== 'review' || source.project_id !== project.id || !deps.store.artifacts(source.id).some((item) => item.kind === 'report' && item.delivery_version === body.sourceDeliveryVersion)) throw new RdError(ErrorCodes.validation, '关联报告不存在或项目不匹配');
     }
-    // v3 分析：没有登记任何监控 / 日志系统时不能开工（AC-V3-09 / FR-6.14），
-    // 在拉取沙箱和模型回合之前就失败关闭，避免“跑完才失败”。
-    if (workKind === 'analysis' && !deps.store.v3.systemsForProject(project.id).some((system) => system.kind === 'monitor' || system.kind === 'log')) {
-      throw new RdError(ErrorCodes.not_ready, '项目没有登记监控或日志系统，无法开始分析', { reason: 'no_registered_systems' });
-    }
     // v3 评审：创建时由 CodeHost 回读 MR 并冻结头提交，工作沙箱只读检出该提交。
     const baseSha = body.workKind === 'review'
       ? await freezeReviewHead(deps, project, shared.parseReviewTarget(body.mergeRequestIid ? { iid: body.mergeRequestIid } : body.target))
       : deps.workspace.resolveBaseline(project.repo_path, project.base_branch);
     // K1 只读知识：绑定与快照在创建时冻结，之后的绑定变化只影响新会话。
     const knowledge = await memory.knowledgeForSession(deps, project, body, session);
-    return { employee, project, environment, configuration, baseSha, knowledge };
+    return { employee, project, environment, configuration, baseSha, knowledge, analysisMode };
 }
 
 /**
@@ -658,8 +674,10 @@ async function reviewRuntime(deps: ControlPlaneDeps, task: TaskRow): Promise<Rev
     codeHost.mergeRequest(projectRef, target.iid),
     codeHost.mergeRequestDiff(projectRef, target.iid),
   ]);
+  if (target.headSha && mergeRequest.headSha !== target.headSha) throw new RdError(ErrorCodes.conflict, '评审目标提交已变化，请重新发起评审');
   const evidence = deps.store.latestEvidence(task.id);
   return {
+    ...(codeHost.mode==='github' ? {inlineSide:'RIGHT' as const} : {}),
     mergeRequest: {
       iid: mergeRequest.iid, title: mergeRequest.title, description: mergeRequest.description,
       sourceBranch: mergeRequest.sourceBranch, targetBranch: mergeRequest.targetBranch, headSha: mergeRequest.headSha,
@@ -688,7 +706,10 @@ async function insertSession(deps: ControlPlaneDeps, body: shared.InsertSessionB
     const sandbox = await sandboxes.acquireSessionSandbox(deps, body, prepared);
     let task: TaskRow;
     try {
-      task = deps.store.atomic(() => insertPreparedSession(deps, body, request, prepared, session, sandbox));
+      const needsSandbox = !sandbox && sandboxes.requestedSandbox(body) && body.workKind !== 'proposal';
+      if (needsSandbox && !session) throw new RdError(ErrorCodes.not_ready, capacityReason);
+      task = deps.store.atomic(() => insertPreparedSession(deps, body, request, prepared,
+        needsSandbox && session ? { ...session, sandboxRequired: true } : session, sandbox));
     } catch (error) {
       if (sandbox) await sandboxes.releaseSandboxWithProvider(deps, sandbox.provider, deps.store.v3.mustSandbox(sandbox.sandboxId)).catch(() => undefined);
       throw error;
@@ -727,7 +748,8 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     deps.store.systemPatch(task.id, { runtime_binding_json: JSON.stringify({ employeeId: employee.id, revisionId: employee.active_revision_id,
       bundlePath: configuration.bundlePath, bundleHash: configuration.manifest.bundleHash, environmentVersion: String(environment.version), profileVersion: environment.profileVersion,
       // v3 会话标记：只有显式沙箱后端的会话才注入 `workspaceBackend`（缺失即本机后端）。
-      workspaceBackend: sandbox || session?.p1Start ? 'sandbox' : 'local' }),
+      workspaceBackend: sandbox || session?.p1Start || session?.sandboxRequired ? 'sandbox' : 'local' }),
+      ...(prepared.analysisMode ? { analysis_mode: prepared.analysisMode } : {}),
       ...(sandboxes.requestedSandbox(body) ? { work_kind: body.workKind ?? (body.taskKind === 'review' ? 'review' : 'code'),
         // 评审只给 MR 编号时，存下创建时冻结的头提交（= baseSha），理解与执行阶段据此绑定同一个 MR。
         target_json: JSON.stringify(body.workKind === 'review' && body.mergeRequestIid
@@ -744,7 +766,26 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     const knowledgeSnapshot = deps.store.knowledgeSnapshots.insert(task.id, project.id, prepared.knowledge);
     deps.store.audit('knowledge.retrieved', `冻结本次会话知识快照（${knowledgeStatusText[knowledgeSnapshot.snapshot.status] ?? '状态未知'}，${knowledgeSnapshot.snapshot.hits.length} 段）`,
       { taskId: task.id });
-    if (body.sourceTaskId) deps.store.addInput(task.id, 'source_report', JSON.stringify({ taskId: body.sourceTaskId, deliveryVersion: body.sourceDeliveryVersion }));
+    if (body.sourceTaskId || session?.cardSource?.designTaskId) {
+      const input = session?.cardSource?.designTaskId
+        ? acceptedDesignInput(deps.store, project.id, session.cardSource, body.sourceTaskId, body.sourceDeliveryVersion)
+        : { taskId: body.sourceTaskId, deliveryVersion: body.sourceDeliveryVersion };
+      deps.store.addInput(task.id, 'source_report', JSON.stringify(input));
+    }
+    freezePosition(deps.store, task.id, configuration);
+    if (session?.teamMemberIds?.length) {
+      const memberIds = [...new Set(session.teamMemberIds)].filter(id => id !== employee.id);
+      if (memberIds.length > 3) throw new RdError(ErrorCodes.validation, '团队最多可有三名成员');
+      for (const id of [employee.id, ...memberIds]) {
+        const who = deps.store.mustEmployee(id);
+        if (who.state !== 'ready' || !deps.store.employeeProjects(id).includes(project.id)) throw new RdError(ErrorCodes.not_ready, '所选成员不可用');
+        const lead = id === employee.id;
+        deps.store.database.run('INSERT INTO team_members(root_task_id,employee_id,role,state,joined_at) VALUES(?,?,?,?,?)',
+          task.id, id, lead ? 'lead' : 'member', lead ? 'working' : 'invited', new Date().toISOString());
+        if (!lead) deps.store.database.run('INSERT INTO session_team_selection VALUES(?,?)', task.id, id);
+      }
+    }
+    if (session?.cardSource) bindCardTeam(deps.store, deps.store.mustTask(task.id), session.cardSource);
     deps.store.createWorkflow(task.id, SINGLE_NODE_TYPES);
     const run = deps.store.insertRun({ taskId: task.id, parentRunId: null, trigger: runOpenFor('create').trigger ?? 'start' });
     if (session) deps.store.event({ taskId: task.id, runId: run.id, type: 'session.assigned', payload: session.assignment });
@@ -827,6 +868,7 @@ export async function savePlan(deps: ControlPlaneDeps, ref: string, body: { expe
     const acceptanceChecks = body.acceptanceChecks ?? JSON.parse(plan.acceptance_checks_json) as AcceptanceCheck[];
     const allowedPaths = body.allowedPaths ?? JSON.parse(plan.allowed_paths_json) as string[];
     const delivery = body.delivery ?? plan.delivery as DeliveryKind;
+    assertPositionPaths(taskPosition(deps.store, task), allowedPaths);
     authority.assertDelivery(deps, task, delivery);
     if (task.task_kind === 'review' && (delivery !== (task.work_kind === 'analysis' ? 'analysis_report'
       : task.work_kind === 'release' ? 'release_record' : 'report') || allowedPaths.length > 0)) throw new RdError(ErrorCodes.unauthorized_action, '只读任务只能交付报告，编码请新建关联任务');
@@ -1132,7 +1174,9 @@ export async function recoverSession(deps: ControlPlaneDeps, ref: string, body: 
     const plan = task.plan_version_id ? deps.store.getPlan(task.plan_version_id) : undefined;
     const children = deps.store.children(task.id);
     const nodeType = !plan || task.checkpoint === 'understand' ? 'understand'
-      : latest?.kind === 'verify_done' ? 'verify' : task.workspace_path
+      // A failed replacement may still have the rejected delivery's verify_done.
+      // Only resume verification for the current task stage and the same plan.
+      : task.checkpoint === 'verify' && latest?.kind === 'verify_done' && latest.planHash === plan.plan_hash ? 'verify' : task.workspace_path
         ? (children.length ? (aggregateChildren(children.map((child) => ({ state: child.state, waitReason: child.wait_reason }))).settled ? 'integrate' : 'await_children') : 'execute')
         : 'prepare_workspace';
     const previous = deps.store.listRuns(task.id).at(-1);
@@ -1183,6 +1227,9 @@ export async function changeWorkKind(deps: ControlPlaneDeps, ref: string, body: 
   return shared.idempotent(deps, key, { op: 'session.work_kind', ref, ...body }, async () => {
     const task = deps.store.mustTaskByRef(ref);
     shared.assertVersion(task, body.expectedVersion);
+    if (task.source_kind === 'task_card' || deps.store.database.get('SELECT 1 FROM parallel_lanes WHERE child_id=? UNION ALL SELECT 1 FROM parallel_plans WHERE root_id=?', task.id, task.id)) {
+      throw new RdError(ErrorCodes.conflict, '任务卡阶段和并行分工的工作项类型已经固定');
+    }
     if (Date.now() - Date.parse(task.created_at) > 60_000) throw new RdError(ErrorCodes.conflict, '只能在创建后 1 分钟内改正工作项类型');
     if (!['understanding', 'queued', 'waiting', 'running', 'review'].includes(task.state)) throw new RdError(ErrorCodes.conflict, '工作项已结束，不能改正类型');
     // 计划已公示时改正类型会作废旧计划：清空计划并回到理解阶段重新公示，避免用旧类型继续执行。
@@ -1196,14 +1243,16 @@ export async function changeWorkKind(deps: ControlPlaneDeps, ref: string, body: 
       throw new RdError(ErrorCodes.conflict, '评审工作项绑定的是 MR 头提交，不能与其他类型互相改正；请新建一个评审工作项');
     }
     // 改正类型后仍必须落在员工能力范围内（能力交集，不能靠改类型扩权）。
+    const mode = workKind === 'analysis' ? (task.work_kind === 'analysis' ? task.analysis_mode ?? 'with_systems' : analysisModeFor(deps, task.project_id)) : null;
     const requiredSkill = workKind === 'code' ? 'code' : 'observe';
-    if (!shared.parseEmployeeSkills(deps.store.mustEmployee(task.employee_id).skills_json).includes(requiredSkill)) {
+    const employee = deps.store.mustEmployee(task.employee_id);
+    const configuration = await shared.configuration(deps, employee);
+    if (mode === 'code_only' ? !configuration?.template.capabilityCeiling.includes('submit_report') :
+      !shared.parseEmployeeSkills(employee.skills_json).includes(requiredSkill)) {
       throw new RdError(ErrorCodes.not_ready, `员工不具备${requiredSkill === 'code' ? '开发' : '观察分析'}能力，不能改正为该类型`);
     }
-    if (workKind === 'analysis' && !deps.store.v3.systemsForProject(task.project_id).some((system) => system.kind === 'monitor' || system.kind === 'log')) {
-      throw new RdError(ErrorCodes.not_ready, '项目没有登记监控或日志系统，无法开始分析', { reason: 'no_registered_systems' });
-    }
     const updated = deps.store.systemPatch(task.id, {
+      analysis_mode: mode,
       work_kind: workKind, task_kind: workKind === 'code' ? 'coding' : 'review',
       ...(discardPlan ? { plan_version_id: null, state: 'understanding', wait_reason: null, checkpoint: 'understand' } : {}),
     });
@@ -1318,7 +1367,9 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     deps.store.releaseSlot(taskId);
     // 失败关闭也要回收工作沙箱；候选检测拒绝时保留沙箱供返工（技术方案 7.1）。
     // 未确认时保持 release_unconfirmed 并保留写锁，由调度器重试。
-    const keepForRework = deps.store.artifacts(taskId).some((item) => item.kind === 'candidate_rejected');
+    const activeParallel = error instanceof RuntimeFailure && parallel.isModelPause(error.code) && deps.store.database.get(
+      'SELECT 1 FROM parallel_plans WHERE root_id=?', task.id);
+    const keepForRework = activeParallel || deps.store.artifacts(taskId).some((item) => item.kind === 'candidate_rejected');
     if (!keepForRework) void sandboxes.scheduleSandboxRelease(deps, taskId).catch(() => undefined);
     const next = transitionTask(task.state, task.wait_reason, 'runtime_fail', task.autonomy_policy);
     const code = budgetExhausted ? 'budget_exhausted' : controller.signal.aborted ? 'execution_timeout' : error instanceof shared.IntegrationConflict ? 'integration_conflict' : error instanceof RdError || error instanceof ReviewReportError || error instanceof RuntimeFailure ? error.code : 'execution_failed';
@@ -1328,6 +1379,18 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     const needsNewSession = code === 'runtime_task_configuration_changed';
     const failure = { code, message: budgetExhausted ? '预算已耗尽，需要新会话授权' : controller.signal.aborted ? '执行超过剩余预算，已停止' : error instanceof shared.IntegrationConflict ? '子会话集成存在冲突' : error instanceof ReviewReportError || error instanceof RuntimeFailure || error instanceof ObservationFailure || error instanceof AnalysisReportFailure ? error.message : '执行失败；已保留上下文，可修复配置后重试', retryable: budgetExhausted || needsNewSession ? false : !controller.signal.aborted, recoveryAction: budgetExhausted || needsNewSession ? 'new_session' : 'retry', checkpoint: task.checkpoint,
       ...(error instanceof shared.IntegrationConflict ? { paths: error.paths } : {}) };
+    if (parallel.isModelPause(code) && parallel.canSplit(deps.store, task)) {
+      log.warn('parallel.paused', { rootTaskId: taskId, reason: 'model_unavailable', lanes: deps.store.children(taskId).length });
+      deps.store.event({ taskId, runId: null, type: 'parallel.paused', payload: { reason: 'model_unavailable', summary: '牵头模型暂不可用，新的分路已暂停' } });
+    }
+    if (error instanceof shared.IntegrationConflict && deps.store.database.get('SELECT 1 FROM parallel_plans WHERE root_id=?', taskId)) {
+      const summary = '合并冲突：' + error.paths.length + ' 个文件，已退回牵头员工处理';
+      deps.store.atomic(() => {
+        log.warn('parallel.conflict', { rootTaskId: taskId, reason: 'integration_conflict', lanes: deps.store.children(taskId).length });
+        deps.store.addInput(taskId, 'parallel_conflict', JSON.stringify({ type: 'parallel_conflict', paths: error.paths, summary }));
+        deps.store.event({ taskId, runId: null, type: 'parallel.conflict', payload: { paths: error.paths, summary } });
+      });
+    }
     shared.endRun(deps, taskId, 'failed', code);
     const failed = deps.store.systemPatch(taskId, { state: next.state, wait_reason: next.waitReason, failure_json: JSON.stringify(failure),
       stopping: sandboxes.replacementBlocked(deps, task) ? 1 : 0 });
@@ -1372,6 +1435,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
   const environment = (project as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
   const currentEnvironment = shared.environment(deps);
   const authorization = task.autonomy_policy === 'v2_publish' && plan?.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json)) : undefined;
+  const position = taskPosition(deps.store, task);
   const previousReport = task.task_kind === 'review' ? deps.store.artifacts(task.id).find((item) => item.kind === 'report' && item.base_sha === task.base_sha && item.delivery_version < task.delivery_version) : undefined;
   return {
     // Published v2 plans are authorized for execution, not v1 confirmations.
@@ -1385,14 +1449,15 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       forbidden: JSON.parse(plan.forbidden_json) as string[], delivery: plan.delivery as DeliveryKind,
       acceptanceChecks: JSON.parse(plan.acceptance_checks_json) as PlanDraft['acceptanceChecks'],
       children: (JSON.parse(plan.extras_json) as { children?: ChildSessionRequest[] }).children ?? [] } : undefined,
-    notes: deps.store.inputs(task.id).filter((item) => ['note', 'approved_scope', 'source_report', 'gate_rejected'].includes(item.kind)), rework: deps.store.inputs(task.id).filter((item) => item.kind === 'review'),
+    notes: deps.store.inputs(task.id).filter((item) => ['note', 'approved_scope', 'source_report', 'gate_rejected', 'parallel_conflict', 'parallel_context'].includes(item.kind)), rework: deps.store.inputs(task.id).filter((item) => item.kind === 'review'),
     previousReport: previousReport ? { source: 'untrusted_previous_report', deliveryVersion: previousReport.delivery_version, reportHash: previousReport.sha256, report: JSON.parse(previousReport.data_json) as ReviewReport } : undefined,
     failureEvidence: { evidence: deps.store.latestEvidence(task.id) ?? null, failure: task.failure_json ? JSON.parse(task.failure_json) as unknown : null },
     memories: (JSON.parse(task.memory_set_json) as FrozenMemory[]).map(({ id, revision, text }) => ({ id, revision, text })),
     skills: (JSON.parse(task.skill_set_json) as FrozenSkill[]).map((item) => deps.skillCatalog.load(item)),
     // v3 分析 / 发布：把登记系统（只含 id、类别、名称）放进任务输入，模型才能选择 systemId。
     ...(task.work_kind === 'analysis' || task.work_kind === 'release' ? {
-      systems: deps.store.v3.systemsForProject(task.project_id)
+      ...(task.work_kind === 'analysis' ? { analysisMode: task.analysis_mode ?? 'with_systems' } : {}),
+      systems: task.analysis_mode === 'code_only' ? [] : deps.store.v3.systemsForProject(task.project_id)
         .filter((system) => system.kind === 'monitor' || system.kind === 'log')
         .map((system) => ({ id: system.id, kind: system.kind, name: system.name })),
     } : {}),
@@ -1411,7 +1476,9 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
     })()),
     environmentCapabilities: environment.capabilities.filter((capability) => currentEnvironment.capabilities.includes(capability) && (!authorization || authorization.capabilities.includes(capability)) &&
       (!task.read_only_reason || !['edit_code', 'run_tests', 'publish_branch', 'create_mr'].includes(capability))),
-    ...(task.autonomy_policy === 'v2_publish' ? { publisherCapabilities: task.trial || task.read_only_reason || task.parent_task_id ? [] : environment.capabilities.filter((capability) => currentEnvironment.capabilities.includes(capability)) } : {}),
+    ...(position?.writablePaths ? { positionWritablePaths: position.writablePaths } : {}),
+    ...(task.autonomy_policy === 'v2_publish' ? { publisherCapabilities: task.trial || task.read_only_reason || task.parent_task_id ? [] :
+      environment.capabilities.filter(capability => currentEnvironment.capabilities.includes(capability) && (!position || position.ceiling.includes(capability))) } : {}),
     protectedPaths: [...new Set([...JSON.parse(project.protected_paths_json) as string[], ...environment.protectedPaths, ...currentEnvironment.protectedPaths, ...(authorization?.protectedPaths ?? [])])],
     commands: environment.dependencyPolicy === 'approved_commands' && currentEnvironment.dependencyPolicy === 'approved_commands' ? (JSON.parse(project.commands_json) as ProjectCommand[]).filter((command) => !authorization || authorization.commands.includes(command.id)) : [],
     ...(task.autonomy_policy === 'v2_publish' ? {
@@ -1433,7 +1500,7 @@ async function driveSteps(deps: ControlPlaneDeps, taskId: string, epoch: number)
     const task = deps.store.mustTask(taskId);
     if (task.lease_epoch !== epoch) return;
     if (task.state === 'understanding') {
-      await runUnderstand(deps, task);
+      await runUnderstand(deps, freezeLaneInputs(deps, task));
       continue;
     }
     if (task.state === 'running') {
@@ -1504,7 +1571,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     ...(rememberEnabled ? { remember: (text: string, scope: 'project' | 'employee', callId: string) => memory.remember(deps, task, run.id, text, scope, callId) } : {}),
     snapshot: runtimeSnapshot(deps, deps.store.mustTask(task.id)),
     fence: (epoch) => authority.assertEpoch(deps, task.id, epoch),
-    ...(task.work_kind === 'analysis' || task.work_kind === 'release' ? { observe: systems.observeRuntime(deps, task) } : {}),
+    ...((task.work_kind === 'analysis' && task.analysis_mode !== 'code_only') || task.work_kind === 'release' ? { observe: systems.observeRuntime(deps, task) } : {}),
     ...(review ? { review } : {}),
   };
   if (sandbox) sandboxes.attachSandboxContext(deps, context, sandbox);
@@ -1513,7 +1580,10 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     context.fence(context.epoch);
     context.signal?.throwIfAborted();
   }
-  team.attachTeamToolkit(deps, context, task);
+  const proposal = !task.parent_task_id && task.work_kind === 'code' && !task.read_only_reason && task.autonomy_policy === 'v2_publish'
+    && runner.kind === 'local' && deps.store.v3.teamMembers(task.id).filter(m => m.role === 'member' && !m.member_task_id).length >= 2
+    ? parallel.parallelProposal(deps, task) : undefined;
+  team.attachTeamToolkit(deps, context, task, proposal?.propose);
   release.attachReleaseToolkit(deps, context, task);
   const result = resumable ? await deps.remoteRunner.resume(context, resumable.id)
     : await (task.autonomy_policy === 'v2_publish' ? runner : deps.runtime).run(context);
@@ -1532,7 +1602,13 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
   }
   if (result.type !== 'plan') throw new RdError(ErrorCodes.unauthorized_action, '理解阶段不能改代码或提交交付');
   deps.store.finishAttempt(attempt.id, 'exited', 'plan');
-  let draft = result.plan;
+  let draft = { ...result.plan };
+  delete draft.parallel;
+  if (proposal) delete draft.children;
+  const acceptedParallel = proposal?.finish(draft.allowedPaths);
+  if (acceptedParallel) draft = { ...draft, parallel: acceptedParallel, children: acceptedParallel.lanes.map(lane => ({
+    childKey: lane.key, goal: lane.subject, allowedPaths: lane.writeScopes, dependsOn: lane.dependsOn, runnerPref: 'local',
+  })) };
   if (task.parent_task_id) {
     if (draft.children?.length) throw new RdError(ErrorCodes.unauthorized_action, '子会话不能继续拆分');
     const scope = JSON.parse(task.child_scope_json ?? '[]') as string[];
@@ -1549,7 +1625,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
       if (task.read_only_reason) throw new Error('assumptions_not_confirmed');
     } catch {
       deps.store.event({ taskId: task.id, runId: run.id, type: 'plan.children_rejected', payload: { summary: '子会话范围或运行器不符合约束，继续单线程执行' } });
-      draft = { ...draft, children: [] };
+      draft = { ...draft, children: [], parallel: undefined };
     }
   }
   // X4 fix: unmatchable acceptance mappings are rejected here for non-DSH/API paths as well;
@@ -1582,7 +1658,16 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
       gatePolicyVersion: currentGatePolicy(deps.store).version, approvedGateIds: [],
     });
     const authorization = task.read_only_reason === 'question_timeout' ? degradeSnapshotReadOnly(proposed, 'question_timeout') : proposed;
-    const extras = { riskyActions: draft.riskyActions ?? [], assumptions: draft.assumptions ?? [], apiChanges: draft.apiChanges ?? [], children: draft.children ?? [] };
+    const split = draft.parallel;
+    const extras = { riskyActions: draft.riskyActions ?? [], assumptions: draft.assumptions ?? [], apiChanges: draft.apiChanges ?? [], children: draft.children ?? [],
+      ...(split ? { parallel: split } : {}) };
+    const laneOwners = new Map<string, shared.PreparedSession>();
+    for (const lane of split?.lanes ?? []) {
+      const prepared = await prepareSession(deps, { goal: lane.subject, taskKind: 'coding', workKind: 'code', requestId: 'child:' + task.id + ':' + lane.key,
+        employeeId: lane.ownerEmployeeId, projectId: task.project_id }, { assignment: { via: 'explicit', employeeId: lane.ownerEmployeeId }, runnerPref: 'local', rootTaskId: task.id });
+      laneOwners.set(lane.key, prepared);
+    }
+    authority.assertEpoch(deps, task.id, task.lease_epoch);
     const childIds: string[] = [];
     deps.store.atomic(() => {
       deps.store.publishPlan(plan.id, authorization, extras);
@@ -1603,14 +1688,19 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
         if (!rootKnowledge) throw new RdError(ErrorCodes.conflict, '根会话知识快照缺失');
         const prepared: shared.PreparedSession = { employee, project: projectSnapshot, environment: frozenEnvironment, configuration,
           baseSha: task.base_sha!, knowledge: rootKnowledge.snapshot };
+        const taskIds = split ? parallel.recordPlan(deps.store, task, split, plan.plan_hash, laneOwners) : null;
         for (const child of extras.children) {
-          const body: shared.InsertSessionBody = { goal: child.goal, employeeId: task.employee_id, projectId: task.project_id,
-            taskKind: task.task_kind, ...(deps.state.p1Active ? { workKind: 'code' as const } : {}), requestId: `child:${task.id}:${child.childKey}` };
-          const inserted = insertPreparedSession(deps, body, body, prepared, { assignment: { employeeId: task.employee_id, via: 'explicit' },
+          const lane = split?.lanes.find(l => l.key === child.childKey);
+          const owner = laneOwners.get(child.childKey);
+          const frozen = owner ? { ...prepared, employee: owner.employee, configuration: owner.configuration } : prepared;
+          const body: shared.InsertSessionBody = { goal: child.goal, employeeId: frozen.employee.id, projectId: task.project_id,
+            taskKind: task.task_kind, ...(deps.state.p1Active || lane ? { workKind: 'code' as const } : {}), requestId: `child:${task.id}:${child.childKey}` };
+          const inserted = insertPreparedSession(deps, body, body, frozen, { assignment: { employeeId: frozen.employee.id, via: 'explicit' }, sandboxRequired: Boolean(lane),
             runnerPref: deps.state.p1Active ? 'local' : child.runnerPref, sourceKind: 'parent', sourceRef: { dependsOn: JSON.stringify(child.dependsOn) },
             ...(deps.state.p1Active ? { p1Start: { traceId: task.trace_id } } : {}),
             parentTaskId: task.id, rootTaskId: task.root_task_id ?? task.id, childKey: child.childKey, childScope: child.allowedPaths,
             trial: Boolean(task.trial), budget: { maxWallMs: share, maxModelCostMilli: cost, maxRetries: budget.maxVerifyFails } });
+          if (lane && taskIds) parallel.linkLane(deps.store, task, lane, inserted, taskIds.get(lane.key)!);
           if (deps.state.p1Active) {
             p1RunAuthority(deps.store.database, task.id, run.id);
             bindP1Child(deps.store.database, task, run.id, inserted, deps.store.openRun(inserted.id).id, child);
@@ -1712,7 +1802,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
     snapshot: runtimeSnapshot(deps, fresh, plan),
     fence: (epoch) => authority.assertEpoch(deps, fresh.id, epoch),
     ...(fresh.autonomy_policy === 'v2_publish' ? { gate: gates.gate(deps, fresh, run.id) } : {}),
-    ...(fresh.work_kind === 'analysis' || fresh.work_kind === 'release' ? { observe: systems.observeRuntime(deps, fresh) } : {}),
+    ...((fresh.work_kind === 'analysis' && fresh.analysis_mode !== 'code_only') || fresh.work_kind === 'release' ? { observe: systems.observeRuntime(deps, fresh) } : {}),
     ...(review ? { review } : {}),
   };
   if (sandbox) sandboxes.attachSandboxContext(deps, context, sandbox);
@@ -1772,6 +1862,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
     actualSha = gitOk(fresh.workspace_path!, ['rev-parse', 'HEAD'], fresh.home_path!);
   }
   if (actualSha !== result.claimedSha) throw new RdError(ErrorCodes.validation, '提交与实际工作区不匹配');
+  checkPositionCandidate(context.snapshot.positionWritablePaths, fresh.workspace_path!, fresh.home_path!, fresh.base_sha!, actualSha);
   deps.store.putArtifact({ taskId: fresh.id, deliveryVersion: fresh.delivery_version || 1, kind: 'candidate', path: '', sha256: '', baseSha: fresh.base_sha!, data: { claimedSha: result.claimedSha } });
   deps.store.finishAttempt(attempt.id, 'exited', 'submit_delivery');
   gates.checkpoint(deps, fresh, run.id, 'stage_done', 2);
@@ -1816,6 +1907,7 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
   const claimedSha = candidate ? (JSON.parse(candidate.data_json) as { claimedSha: string }).claimedSha : undefined;
   const attemptSnapshot = runtimeSnapshot(deps, fresh, plan);
   let result: VerifyResult;
+  checkPositionCandidate(attemptSnapshot.positionWritablePaths, fresh.workspace_path, fresh.home_path, fresh.base_sha, claimedSha);
   if (sandboxes.sandboxBackendOf(fresh) === 'sandbox') {
     // v3：检测点二（候选导入时，权威检测点）→ 独立验证沙箱执行项目命令；控制面本机不运行候选代码。
     if (!claimedSha) throw new RdError(ErrorCodes.conflict, '候选缺失，不能验证');
@@ -1848,13 +1940,14 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
     if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，不能验证', { reason: 'sandbox_provider_not_configured' });
     const bundle = exportBundle(fresh.workspace_path, fresh.home_path, deps.workspace.dataDir, claimedSha);
     let verifySandboxId: string | undefined;
-    const sandboxResult = await runSandboxVerification({
+    const sandboxResult = await verifyInProject(deps, fresh.project_id, {
       provider, taskId: fresh.id, employeeId: fresh.employee_id, epoch: fresh.lease_epoch,
       egress: shared.sandboxEgress(project), limits: SANDBOX_LIMITS,
       baseSha: fresh.base_sha, candidateSha: claimedSha, bundle,
       commands: attemptSnapshot.commands ?? [], acceptance: JSON.parse(plan.acceptance_json) as string[],
       acceptanceChecks: JSON.parse(plan.acceptance_checks_json) as PlanDraft['acceptanceChecks'],
       allowedPaths: JSON.parse(plan.allowed_paths_json) as string[], protectedPaths: attemptSnapshot.protectedPaths,
+      positionWritablePaths: attemptSnapshot.positionWritablePaths,
       controlPlane: { cwd: fresh.workspace_path, home: fresh.home_path },
       signal: deps.controllers.get(fresh.id)?.signal,
       hooks: {
@@ -1901,7 +1994,7 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
     }
     result = await verifyCandidate({ repoPath: project.repo_path, worktree: fresh.workspace_path, home: fresh.home_path,
       baseSha: fresh.base_sha, claimedSha, allowedPaths: JSON.parse(plan.allowed_paths_json) as string[],
-      protectedPaths: attemptSnapshot.protectedPaths, acceptance: JSON.parse(plan.acceptance_json) as string[],
+      positionWritablePaths: attemptSnapshot.positionWritablePaths, protectedPaths: attemptSnapshot.protectedPaths, acceptance: JSON.parse(plan.acceptance_json) as string[],
       acceptanceChecks: JSON.parse(plan.acceptance_checks_json) as PlanDraft['acceptanceChecks'],
       commands: attemptSnapshot.commands, cacheRoot: join(deps.workspace.dataDir, 'dependency-cache', project.id), environmentVersion: attemptSnapshot.configBinding?.environmentVersion, testCommands: JSON.parse(project.test_commands_json) as string[],
       signal: deps.controllers.get(fresh.id)?.signal });
@@ -1969,6 +2062,11 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
     onSessionSettled(deps, fresh.id);
     deps.store.audit('task.verify_failed', '验证失败，已交给人', { taskId: fresh.id });
     return;
+  }
+  if (fresh.source_kind === 'task_card') {
+    await crossCheck(deps, fresh, evidence);
+    authority.assertEpoch(deps, fresh.id, fresh.lease_epoch);
+    if (deps.state.p1Active) authority.assertP1PublishActor(deps, fresh);
   }
   let mr: PublishResult | null = null;
   if (plan.delivery === 'push' || plan.delivery === 'merge_request') {
@@ -2047,6 +2145,7 @@ export async function beginScopeUpgrade(deps: ControlPlaneDeps, task: TaskRow, c
 }
 
 function insertDraft(deps: ControlPlaneDeps, task: TaskRow, draft: PlanDraft): PlanRow {
+  assertPositionPaths(taskPosition(deps.store, task), draft.allowedPaths);
   authority.assertDelivery(deps, task, draft.delivery);
   // v3 只读类型：分析交付分析报告，发布交付发布记录，评审交付评审报告。三者都不得申请
   // 写入权限；只有评审报告用 `requiredSectionIds` 声明必需覆盖章节。
@@ -2088,6 +2187,7 @@ export function onSessionSettled(deps: ControlPlaneDeps, taskId: string): void {
   // 终态（完成 / 部分完成 / 取消）回收沙箱；失败与停止保留沙箱供返工。
   if (['done', 'partial', 'cancelled'].includes(task.state)) void sandboxes.scheduleSandboxRelease(deps, taskId);
   if (task.parent_task_id) {
+    parallel.laneSettled(deps.store, task);
     const parent = deps.store.mustTask(task.parent_task_id);
     const children = deps.store.children(parent.id);
     const aggregate = aggregateChildren(children.map((child) => ({ state: child.state, waitReason: child.wait_reason })));

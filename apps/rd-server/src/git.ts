@@ -45,3 +45,10 @@ export function gitOk(cwd: string, args: string[], home: string): string {
   }
   return result.stdout.trim();
 }
+
+/** Keep paths byte-for-byte up to Git's NUL delimiter, including initial and trailing spaces. */
+export function changedRepositoryPaths(repo: string, home: string, base: string, candidate: string): string[] {
+  const result = git(repo, ['diff', '--no-renames', '--name-only', '-z', base + '..' + candidate], home);
+  if (result.status) throw Error('无法读取固定候选的变更路径');
+  return result.stdout.split('\0').filter(Boolean);
+}

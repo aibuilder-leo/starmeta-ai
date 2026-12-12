@@ -67,6 +67,7 @@ export async function realLoopPreflight(env: NodeJS.ProcessEnv, fetchImpl: typeo
   }
 
   const github = missing('github_configuration', ['GITHUB_REPO', 'GITHUB_TOKEN', 'GITHUB_HTTP_REMOTE']);
+  checks.push({ id: 'read_only_team_review', passed: env.STARMATE_COLLABORATION === '1' });
   checks.push({ id: 'github_publisher_selected', passed: env.STARMATE_PUBLISHER === 'github', ...(env.STARMATE_PUBLISHER === 'github' ? {} : { detail: 'STARMATE_PUBLISHER 应为 github' }) });
   if (github && authorized) {
     // 检查服务实际使用的交付目标：已有数据目录时读取已登记项目的基线（只读）；只有新数据目录才用启动默认值。

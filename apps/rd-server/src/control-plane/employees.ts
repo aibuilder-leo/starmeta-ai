@@ -1,13 +1,14 @@
+import { researchEndpoints, researchRoles } from '../chat/research';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
-  compileEmployeeConfiguration, loadEmployeeConfiguration, templateRoot, TEMPLATE_ROOTS,
+  readEmployeeTemplate, compileEmployeeConfiguration, loadEmployeeConfiguration, templateRoot, TEMPLATE_ROOTS,
   DEFAULT_TEMPLATE_ID, type CompiledEmployeeConfiguration,
 } from '../agent-config';
 import { sandboxAvailable } from '../runtime-sandbox';
 import type { AgentCapability } from '@starmeta-ai/contracts/rd';
 import {
-  ErrorCodes, skillLabel, canStartReplacementExecution, RdError, requestHash, transitionEmployee,
+  ErrorCodes, templateSkills, skillLabel, canStartReplacementExecution, RdError, requestHash, transitionEmployee,
   type CreateEmployeeV2Body, type CreateEmployeeV3Body, type UpdateEmployeeSkillsBody,
 } from '@starmeta-ai/contracts/rd';
 import type { EmployeeRow, TaskRow } from '../store';
@@ -41,7 +42,7 @@ async function setup(deps: ControlPlaneDeps, employee: EmployeeRow, templateVers
       revisionId = deps.store.reserveRevision(employee.id);
       configuration = await compileEmployeeConfiguration({ employeeId: employee.id, revisionId, name: employee.name,
         scopeText: employee.scope_text, responsibility: employee.responsibility, skills: shared.parseEmployeeSkills(employee.skills_json),
-        templateVersion, templateRoot: templateRoot(employee.template_id),
+        templateVersion, templateRoot: templateRoot(employee.template_id, templateVersion),
         outputRoot: join(deps.workspace.dataDir, 'employee-configs') });
       deps.store.completeRevision(revisionId, { templateVersion: configuration.manifest.templateVersion, bundlePath: configuration.bundlePath, hash: configuration.manifest.bundleHash, manifest: configuration.manifest });
     }
@@ -50,7 +51,7 @@ async function setup(deps: ControlPlaneDeps, employee: EmployeeRow, templateVers
     failedStep = 'workstation';
     await ensureWorkstation(deps, employee);
     failedStep = 'configuration';
-    const probe = project && envOk ? readOnlyProbe(project.repo_path) : { ok: false, message };
+    const probe = project && envOk ? readOnlyProbe(project.repo_path, project.base_branch) : { ok: false, message };
     ready = Boolean(project && envOk && probe.ok);
     message = probe.message;
     if (ready && deps.runtime.id === 'dsh') {
@@ -167,6 +168,8 @@ export async function createEmployee(deps: ControlPlaneDeps, body: {
     const templateVersion = 'templateVersion' in body ? body.templateVersion : undefined;
     if (v2) for (const id of v2.projectIds) deps.store.mustProject(id);
     if (v3) for (const id of v3.projectIds) deps.store.mustProject(id);
+    if (researchRoles.includes(templateId) ? (!v3 || v3.skills.join() !== 'research' || !researchEndpoints().length) : v3?.skills.includes('research'))
+      throw new RdError(ErrorCodes.validation, '调研岗位仅支持已配置代理的只读检索');
     if (!Object.hasOwn(TEMPLATE_ROOTS, templateId)) {
       throw new RdError(ErrorCodes.validation, '岗位模板不存在');
     }
@@ -176,6 +179,11 @@ export async function createEmployee(deps: ControlPlaneDeps, body: {
       if (previous.request_hash !== requestHash(body)) throw new RdError(ErrorCodes.idempotency_conflict, 'requestId 已用于不同请求');
       await shared.configuration(deps, previous);
       return { status: 201, body: { employee: overview.employeeJson(deps, previous) } };
+    }
+    if (v3 && (templateId === 'test-engineer' || (templateId === 'review-engineer' && templateVersion))) {
+      const { template } = await readEmployeeTemplate(templateRoot(templateId, templateVersion));
+      if ((templateVersion && templateVersion !== template.templateVersion) || v3.skills.some(skill => !templateSkills(template).includes(skill)))
+        throw new RdError(ErrorCodes.validation, '所选技能或修订超出岗位范围');
     }
     const created = deps.store.atomic(() => {
       const employee = deps.store.insertEmployee({ name: body.name, templateId, scopeText: 'scopeText' in body ? body.scopeText ?? '' : '',
@@ -261,6 +269,8 @@ export async function updateEmployee(deps: ControlPlaneDeps, id: string, body: {
  * 放宽不改变在途工作项，只对新工作项生效。
  */
 export async function updateEmployeeSkills(deps: ControlPlaneDeps, id: string, body: UpdateEmployeeSkillsBody, key?: string) {
+  if (researchRoles.includes(deps.store.mustEmployee(id).template_id) || body.skills.includes('research'))
+    throw new RdError(ErrorCodes.validation, '调研能力不能与其他岗位混用');
   return shared.idempotent(deps, key, { op: 'employee_skills', id, ...body }, async () => {
     const current = deps.store.mustEmployee(id);
     if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '员工配置已更新，请刷新');

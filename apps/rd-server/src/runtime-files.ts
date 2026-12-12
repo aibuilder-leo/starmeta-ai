@@ -49,6 +49,7 @@ export function assertProtectedRepositoryPath(rel: string, protectedPaths: strin
 
 /** 写入时授权：阶段、只读、autonomy 授权快照与已确认允许路径。 */
 export function assertRepositoryWriteScope(ctx: PathGuardContext, rel: string): void {
+  if (ctx.snapshot.positionWritablePaths && !ctx.snapshot.positionWritablePaths.some(pattern => matchGlob(rel, pattern))) throw new Error('岗位不允许写入该路径');
   if (ctx.snapshot.taskKind === 'review' || ctx.nodeType !== 'execute' || !ctx.snapshot.planConfirmed) throw new Error('当前阶段没有写权限');
   if (ctx.snapshot.autonomyPolicy === 'v2_publish' &&
     (!ctx.gate || !ctx.snapshot.authorization || ctx.snapshot.authorization.epoch !== ctx.epoch || !ctx.snapshot.authorization.capabilities.includes('edit_code'))) throw new Error('授权快照不允许写入');
@@ -169,6 +170,8 @@ export function readWorkspaceText(full: string, maxBytes = RUNTIME_FILE_READ_MAX
 
 function presentWorkspaceText(ctx: AttemptContext, path: string, text: string, startLine: number, endLine?: number): WorkspaceReadResult {
   const lines = text.split('\n');
+  // Git counts newline-terminated records. A final separator has no line of its own.
+  if (lines.at(-1) === '') lines.pop();
   const start = Math.max(1, Math.trunc(startLine));
   const end = Math.min(lines.length, endLine === undefined ? start + 199 : Math.max(start, Math.trunc(endLine)), start + 499);
   ctx.fence(ctx.epoch);

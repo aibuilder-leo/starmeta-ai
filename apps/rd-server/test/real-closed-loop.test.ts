@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, writeSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -28,7 +28,7 @@ it('passes only when every check passes with read-only requests', async () => {
     return json([]);
   }) as never;
   const env = { STARMATE_DATA_DIR: mkdtempSync(join(tmpdir(), 'rd-loop-empty-')), STARMATE_REAL_LOOP_AUTHORIZED: '1', STARMATE_RUNTIME: 'dsh', STARMATE_MODEL_BASE_URL: 'https://model.example.test/v1', STARMATE_MODEL_NAME: 'm',
-    STARMATE_PUBLISHER: 'github', GITHUB_REPO: 'acme/svc', GITHUB_TOKEN: 't'.repeat(20), GITHUB_HTTP_REMOTE: 'https://github.com/acme/svc.git',
+    STARMATE_PUBLISHER: 'github', STARMATE_COLLABORATION: '1', GITHUB_REPO: 'acme/svc', GITHUB_TOKEN: 't'.repeat(20), GITHUB_HTTP_REMOTE: 'https://github.com/acme/svc.git',
     STARMATE_K8S_API_URL: 'https://k8s.example.test', STARMATE_K8S_SANDBOX_NAMESPACE: 'ns', STARMATE_K8S_SANDBOX_IMAGE: 'img@sha256:' + 'b'.repeat(64),
     STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT: 'sa', STARMATE_K8S_TOKEN: 'k', STARMATE_K8S_SANDBOX_REQUIRED: '1', STARMATE_K8S_SANDBOX_NODE_SELECTOR: 'pool=sandbox',
     STARMATE_PROJECT_BASE_BRANCH: 'release', GITHUB_BASE_URL: 'https://ghe.example.test/api/v3',
@@ -39,9 +39,9 @@ it('passes only when every check passes with read-only requests', async () => {
   expect(result.code).toBe(0);
   expect(requests.every((request) => request.startsWith('GET '))).toBe(true);
   expect(requests.some((request) => request.includes('ghe.example.test/api/v3/repos/acme/svc/branches/release'))).toBe(true);
-  const invalid = await realLoopPreflight({ ...env, STARMATE_P1_CSRF_KEY: 'short', STARMATE_K8S_SANDBOX_NODE_SELECTOR: '' }, fetchImpl);
+  const invalid = await realLoopPreflight({ ...env, STARMATE_COLLABORATION: '0', STARMATE_P1_CSRF_KEY: 'short', STARMATE_K8S_SANDBOX_NODE_SELECTOR: '' }, fetchImpl);
   expect(invalid.code).toBe(2);
-  expect(invalid.checks.filter((check) => !check.passed).map((check) => check.id).sort()).toEqual(['enterprise_login_valid', 'pod_sandbox_node_selector']);
+  expect(invalid.checks.filter((check) => !check.passed).map((check) => check.id).sort()).toEqual(['enterprise_login_valid', 'pod_sandbox_node_selector', 'read_only_team_review']);
 });
 
 it('summarizes a run and counts token leaks without printing them', () => {
@@ -100,5 +100,19 @@ it('checks the base branch the service will use for an existing data directory',
     db.run("DELETE FROM projects WHERE id='formal'");
     expect(deliveryBranch({ ...env, GITHUB_HTTP_REMOTE: 'https://github.com/acme/service', STARMATE_P1_MODE: 'writable' })).toEqual({ branch: 'main' });
     db.raw.close();
+  } finally { removeTestDir(dir); }
+});
+
+it('scans large logs and detects a credential split across adjacent chunks', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-loop-large-'));
+  try {
+    openDatabase(join(dir, 'starmate.sqlite')).raw.close();
+    const marker = 'fixture-only-token-跨块';
+    const fd = openSync(join(dir, 'output.log'), 'w');
+    try { writeSync(fd, marker, 51 * 1024 * 1024 - 5, 'utf8'); } finally { closeSync(fd); }
+    const report = buildLoopReport(dir, { STARMATE_MODEL_API_KEY: marker });
+    expect(report.tokenScan).toMatchObject({ hits: 1, complete: true });
+    expect(JSON.stringify(report)).not.toContain(marker);
+    expect(buildLoopReport(dir, {}).tokenScan.complete).toBe(false);
   } finally { removeTestDir(dir); }
 });

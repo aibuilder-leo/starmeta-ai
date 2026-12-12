@@ -91,9 +91,9 @@ export async function ingestWps(deps: ControlPlaneDeps, message: WpsMessage): Pr
       const candidates = await Promise.all(deps.store.listEmployees().map(async (employee) => {
         const configuration = await shared.configuration(deps, employee).catch(() => null);
         return { id: employee.id, name: employee.name, state: configuration ? employee.state : 'needs_setup' as const,
-          projectIds: deps.store.employeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [] };
+          projectIds: deps.store.employeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [], position: configuration?.template.position };
       }));
-      const assignment = resolveAssignee({ goal: '', explicitEmployeeId: explicit?.id, projectId: projectId!, taskKind, employees: candidates });
+      const assignment = resolveAssignee({ goal: '', intentText: original, explicitEmployeeId: explicit?.id, projectId: projectId!, taskKind, employees: candidates });
       if (!assignment.ok) throw new RdError(ErrorCodes.not_ready, '没有可接活的员工');
       const body: shared.InsertSessionBody = { goal, employeeId: assignment.employeeId, projectId: projectId!, taskKind, requestId: `inbound:${envelope.dedupeKey}` };
       const assigned = { employeeId: assignment.employeeId, via: assignment.via,

@@ -1,3 +1,4 @@
+import { isModelPause } from './parallel';
 import { git } from '../git';
 import type { EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
 import {
@@ -7,6 +8,7 @@ import type { EvidenceRow, PlanRow, ProjectRow, TaskRow } from '../store';
 import { currentGatePolicy } from '../gates';
 import { p1RunAuthority } from '../p1/run-authority';
 import * as shared from './shared';
+import { taskPosition } from './positions';
 import type { ControlPlaneDeps } from './deps';
 
 export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: ProjectRow): void {
@@ -89,6 +91,9 @@ export function fenceTreeRoot(deps: ControlPlaneDeps, rootId: string): void {
 }
 
 export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: DeliveryKind): void {
+  const role = taskPosition(deps.store, task);
+  if ((role?.position === 'test' && delivery !== 'diff') || (role?.position === 'review' && !['analysis_report','report'].includes(delivery)))
+    throw new RdError(ErrorCodes.unauthorized_action, '岗位不允许此交付方式');
   if ((task.trial || task.read_only_reason) && (delivery === 'push' || delivery === 'merge_request')) throw new RdError(ErrorCodes.unauthorized_action, '试运行或只读假设会话不能发布');
   // v3：分析类交付分析报告，发布类交付发布记录，评审类交付评审报告；都必须是只读类型。
   if (task.task_kind === 'review' && (task.work_kind === 'analysis' ? delivery !== 'analysis_report'
@@ -100,12 +105,17 @@ export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: 
 }
 
 export function assertCurrentTaskAuthorization(deps: ControlPlaneDeps, task: TaskRow): void {
+  if (task.parent_task_id && deps.store.database.get('SELECT 1 FROM parallel_lanes WHERE child_id=?', task.id)) {
+    const member = deps.store.v3.teamMembers(task.parent_task_id).find(m => m.employee_id === task.employee_id && m.member_task_id === task.id);
+    if (!member || member.state === 'left' || !deps.store.employeeProjects(task.employee_id).includes(task.project_id))
+      throw new RdError(ErrorCodes.forbidden, '分路的项目或团队授权已撤回');
+  }
   if (task.trigger_id && deps.store.automation.getTrigger(task.trigger_id)?.state === 'disabled') {
     throw new RdError(ErrorCodes.not_ready, '来源规则已停用，自动授权已撤回');
   }
   const current = shared.environment(deps);
   const required: AgentCapability[] = task.task_kind === 'review'
-    ? (task.work_kind === 'analysis' ? ['read_code', 'submit_report', 'observe_systems'] : ['read_code', 'submit_report'])
+    ? (task.work_kind === 'analysis' && task.analysis_mode !== 'code_only' ? ['read_code', 'submit_report', 'observe_systems'] : ['read_code', 'submit_report'])
     : ['read_code', 'edit_code', 'run_tests'];
   if (!required.every((capability) => current.capabilities.includes(capability)) || (task.task_kind === 'coding' && current.dependencyPolicy !== 'approved_commands')) throw new RdError(ErrorCodes.not_ready, '当前环境授权已收紧，任务不能继续');
 }
@@ -114,7 +124,10 @@ export function assertEpoch(deps: ControlPlaneDeps, taskId: string, epoch: numbe
   const task = deps.store.mustTask(taskId);
   if (deps.state.p1Active && task.parent_task_id) {
     const parent = deps.store.mustTask(task.parent_task_id);
-    if (parent.stopping || !['understanding', 'running', 'verifying'].includes(parent.state)) {
+    const activeLane = parent.state === 'failed' && parent.failure_json && isModelPause(JSON.parse(parent.failure_json).code)
+      && ['understanding','running','verifying'].includes(task.state) && deps.store.database.get(
+        'SELECT 1 FROM parallel_lanes WHERE root_id=? AND child_id=?', parent.id, task.id);
+    if (parent.stopping || (!activeLane && !['understanding', 'running', 'verifying'].includes(parent.state))) {
       throw new RdError(ErrorCodes.fenced, '父任务已暂停或结束');
     }
     p1RunAuthority(deps.store.database, task.id, deps.store.openRun(task.id).id);

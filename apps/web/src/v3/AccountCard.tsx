@@ -3,6 +3,12 @@ import { oidcMode, rdFetch, rdIdentity, type RdIdentity } from '../rd-transport'
 import { useAction, Avatar, InlineError } from './ui';
 import { LogoutIcon } from './icons';
 
+export async function logoutAccount() {
+  const response = await rdFetch('/api/auth/logout', { method: 'POST' });
+  if (!response.ok && response.status !== 401) throw new Error('退出登录失败，请稍后重试');
+  location.reload();
+}
+
 /** 侧栏底部的当前身份：账号、身份范围与退出登录（企业模式）。 */
 export function AccountCard({ manageableCount }: { manageableCount: number }) {
   const [identity, setIdentity] = useState<RdIdentity | undefined | 'failed'>();
@@ -16,11 +22,7 @@ export function AccountCard({ manageableCount }: { manageableCount: number }) {
   const name = known?.displayName ?? (oidcMode ? (identity === 'failed' ? '账号信息暂不可用' : '正在读取…') : '本机开发会话');
   const role = !oidcMode ? '本地开发 · 不区分账号' : known?.platformAdmin ? '平台管理员'
     : manageableCount > 0 ? `负责 ${manageableCount} 个项目` : known ? '公司账号' : '';
-  const logout = () => run(async () => {
-    const response = await rdFetch('/api/auth/logout', { method: 'POST' });
-    if (!response.ok && response.status !== 401) throw new Error('退出登录失败，请稍后重试');
-    location.reload();
-  });
+  const logout = () => run(logoutAccount);
   return <div className="v3-account" data-testid="account-card">
     <Avatar name={name} id={known?.userId ?? name} />
     <div className="v3-account-text">

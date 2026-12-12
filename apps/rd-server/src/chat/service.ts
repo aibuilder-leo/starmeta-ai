@@ -1,3 +1,4 @@
+import { measureCall } from '../operations-metrics';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ErrorCodes, RdError, type ChatSend, type ChatSummary, type ChatTurn, type ChatView } from '@starmeta-ai/contracts/rd';
@@ -27,6 +28,9 @@ CREATE TABLE IF NOT EXISTS chat_turns (
   state TEXT NOT NULL CHECK (state IN ('running', 'completed', 'cancelled', 'failed')),
   created_at TEXT NOT NULL,
   UNIQUE (chat_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS chat_review_links (
+  turn_id TEXT PRIMARY KEY REFERENCES chat_turns(id) ON DELETE CASCADE, task_id TEXT NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS chat_turns_order ON chat_turns(chat_id, seq);
 `;
@@ -58,6 +62,7 @@ export interface ChatRun {
 }
 
 export interface ChatRuntime {
+  available?(): boolean;
   run(input: ChatRun): Promise<void>;
   removeHistory?(chatId: string): Promise<void>;
 }
@@ -86,27 +91,34 @@ export class ChatService {
   private readonly listeners = new Map<string, Set<(event: ChatEvent) => void>>();
   private closing = false;
 
-  constructor(private readonly db: Db, private readonly runtime: ChatRuntime, private readonly stopped: () => boolean) {
+  /** persona：私聊时按员工生成只读人设（人设、职责与员工记忆），没有时按普通对话处理。 */
+  constructor(private readonly db: Db, private readonly runtime: ChatRuntime, private readonly stopped: () => boolean,
+    private readonly persona?: (employeeId: string) => string | undefined,
+    private readonly search?: (id: string, query: string, signal: AbortSignal) => Promise<{ context: string; sources: string } | undefined>) {
     db.run("UPDATE chat_turns SET state = 'failed' WHERE state = 'running'");
+    const columns = db.all<{ name: string }>('PRAGMA table_info(chats)').map((column) => column.name);
+    if (!columns.includes('project_id')) db.run('ALTER TABLE chats ADD COLUMN project_id TEXT');
+    if (!columns.includes('employee_id')) db.run('ALTER TABLE chats ADD COLUMN employee_id TEXT');
   }
 
-  create(owner: string): ChatSummary {
+  create(owner: string, projectId: string | null = null, employeeId: string | null = null): ChatSummary {
     const now = new Date().toISOString();
-    const chat = { id: randomUUID(), title: '新对话', createdAt: now, updatedAt: now };
-    this.db.run('INSERT INTO chats (id, owner, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
-      chat.id, owner, chat.title, now, now);
+    const chat = { id: randomUUID(), title: '新对话', createdAt: now, updatedAt: now, projectId, employeeId };
+    this.db.run('INSERT INTO chats (id, owner, title, created_at, updated_at, project_id, employee_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      chat.id, owner, chat.title, now, now, projectId, employeeId);
     return chat;
   }
 
   list(owner: string): ChatSummary[] {
     return this.db.all<ChatSummary>(
-      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM chats WHERE owner = ? ORDER BY updated_at DESC, id', owner);
+      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt, project_id AS projectId, employee_id AS employeeId FROM chats WHERE owner = ? ORDER BY updated_at DESC, id', owner);
   }
 
   get(owner: string, id: string): ChatView {
     const chat = this.requireChat(owner, id);
     const turns = this.db.all<ChatTurn>(
-      'SELECT id, text, reply, state, created_at AS createdAt FROM chat_turns WHERE chat_id = ? ORDER BY seq', id);
+      'SELECT id, text, reply, state, created_at AS createdAt, task_id AS reviewTaskId FROM chat_turns LEFT JOIN chat_review_links ON turn_id=id WHERE chat_id = ? ORDER BY seq', id);
+    for (const turn of turns) if (!turn.reviewTaskId) delete turn.reviewTaskId;
     const active = this.active.get(id);
     if (active) {
       const last = turns.at(-1);
@@ -133,7 +145,21 @@ export class ChatService {
     finally { this.deleting.delete(id); }
   }
 
-  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext): ChatTurn {
+  recordReview(owner: string, id: string, request: ChatSend, reviewTaskId: string, name: string) {
+    this.requireChat(owner, id);
+    if (this.db.get('SELECT 1 FROM chat_review_links WHERE task_id=?', reviewTaskId)) return;
+    const turn: ChatTurn = { id: randomUUID(), text: request.text, reply: '已派给 ' + name, state: 'completed', createdAt: new Date().toISOString(), reviewTaskId };
+    this.db.tx(() => {
+      this.db.run('UPDATE chats SET title=CASE WHEN EXISTS (SELECT 1 FROM chat_turns WHERE chat_id=?) THEN title ELSE ? END,updated_at=? WHERE id=?',
+        id, turn.text.slice(0, 60), turn.createdAt, id);
+      this.db.run('INSERT INTO chat_turns (id, chat_id, request_id, text, reply, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        turn.id, id, 'review:' + request.requestId, turn.text, turn.reply, turn.state, turn.createdAt);
+      this.db.run('INSERT INTO chat_review_links VALUES (?,?)', turn.id, reviewTaskId);
+    });
+    this.publish(id, { type: 'turn', data: turn });
+  }
+
+  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void): ChatTurn {
     this.requireChat(owner, id);
     if (this.db.get<{ deleting: number }>('SELECT deleting FROM chats WHERE id = ?', id)?.deleting === 1) {
       throw new RdError(ErrorCodes.conflict, '此对话正在删除，请重试删除操作');
@@ -149,6 +175,7 @@ export class ChatService {
     if (this.closing || this.stopped() || !authorized()) throw new RdError(ErrorCodes.forbidden, '当前无法开始对话');
     if (this.active.has(id)) throw new RdError(ErrorCodes.conflict, '请等待当前回复完成');
 
+    admit?.();
     const turn: ChatTurn = { id: randomUUID(), text: request.text, reply: '', state: 'running', createdAt: new Date().toISOString() };
     this.db.tx(() => {
       this.db.run(`UPDATE chats SET
@@ -193,7 +220,7 @@ export class ChatService {
 
   requireChat(owner: string, id: string): ChatSummary {
     const chat = this.db.get<ChatSummary>(
-      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM chats WHERE id = ? AND owner = ?', id, owner);
+      'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt, project_id AS projectId, employee_id AS employeeId FROM chats WHERE id = ? AND owner = ?', id, owner);
     if (!chat) throw new RdError(ErrorCodes.not_found, '对话不存在');
     return chat;
   }
@@ -210,10 +237,16 @@ export class ChatService {
     check.unref();
     try {
       signal.throwIfAborted();
-      await this.runtime.run({
+      const employeeId = this.db.get<{ employee_id: string | null }>('SELECT employee_id FROM chats WHERE id = ?', id)?.employee_id;
+      if (!allowed()) throw new Error('chat.revoked');
+      const references = employeeId ? await this.search?.(employeeId, turn.text, signal) : undefined;
+      const system = employeeId ? (this.persona?.(employeeId) ?? '') + (references?.context ?? '') : undefined;
+      if (!allowed()) throw new Error('chat.revoked');
+      await measureCall(this.db, employeeId ? 'private_chat' : 'chat', () => this.runtime.run({
         chatId: id,
         text: turn.text,
         signal,
+        ...(system ? { system } : {}),
         ...(handoff ? { handoff } : {}),
         emit: (delta) => {
           if (signal.aborted || !allowed()) {
@@ -227,7 +260,8 @@ export class ChatService {
             this.publish(id, { type: 'turn', data: turn });
           }, 40);
         },
-      });
+      }));
+      if (references && !signal.aborted && allowed()) turn.reply = turn.reply.slice(0,maximumReplyLength - references.sources.length) + references.sources;
       turn.state = signal.aborted ? 'cancelled' : 'completed';
     } catch {
       turn.state = signal.aborted ? 'cancelled' : 'failed';

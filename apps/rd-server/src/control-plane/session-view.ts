@@ -1,6 +1,9 @@
+import { memoryTrails } from '../memory-trail';
 import type { FrozenMemory, FrozenSkill } from '../knowledge-store';
 import { AuthorizationSnapshot, GateAction } from '@starmeta-ai/contracts/rd';
 import * as team from './team';
+import { parallelView } from './parallel';
+import { designView } from './design-stage';
 import * as sandboxes from './sandboxes';
 import * as overview from './overview';
 import * as memory from './memory';
@@ -14,6 +17,7 @@ export function getSession(deps: ControlPlaneDeps, ref: string) {
     triggerId: task.trigger_id, triggerName: task.trigger_id ? deps.store.automation.getTrigger(task.trigger_id)?.name ?? null : null, trial: Boolean(task.trial),
     runnerPref: task.runner_pref, parentId: task.parent_task_id, rootId: task.root_task_id ?? task.id,
     runner: task.selected_runner, queueReason: task.queue_reason,
+    memoryTrails: deps.state.p1Active ? [] : memoryTrails(deps.store.database, task.project_id, task.id),
     memories: JSON.parse(task.memory_set_json) as FrozenMemory[],
     proposedMemories: deps.store.knowledge.memories()
       .filter((row) => row.source_session_id === task.id && row.state === 'proposed' && !row.purge_pending)
@@ -32,6 +36,8 @@ export function getSession(deps: ControlPlaneDeps, ref: string) {
     })),
     sandboxes: deps.store.v3.sandboxesForTask(task.id).map((sandbox) => sandboxes.sandboxView(sandbox)),
     team: team.teamView(deps, task.id),
+    parallel: parallelView(deps.store, task),
+    taskCard: designView(deps.store, task),
     plan: plan ? { status: plan.status, extras: JSON.parse(plan.extras_json) as unknown,
       authorization: plan.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json)) : null } : null,
     gates: deps.store.gates(task.id).map((gate) => ({

@@ -1,10 +1,12 @@
+import { githubMentionRead, githubMentionWrites } from './github-mentions';
+import { onboardingSession, type CardSource } from '../chat/task-start';
 import { chatRoutes, registerChat } from '../chat/http';
 import type { ChatService } from '../chat/service';
 import type { P1Handoffs } from './handoffs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
+import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
 import type { P1DeliveryComments } from './delivery-comments';
@@ -26,7 +28,7 @@ import { repositoryReadRoutes, repositoryWriteRoutes } from '../repositories/htt
 import type { RegisterRepository } from '../repositories/connections';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
-  skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
+  position: z.enum(['engineer','test','review']).optional(), skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
 
 export interface P1EmployeeRoleDirectory {
   list(caller: CallerContext, projectIds: readonly string[]): Promise<unknown>;
@@ -69,6 +71,7 @@ const taskReadRoutes = new Set([
   '/api/sessions/:id/stream',
   '/api/tasks/:id/stream',
   '/api/sessions/:id/team',
+  '/api/sessions/:id/team-timeline',
   '/api/sessions/:id/sandboxes/:sid/output',
   '/api/sessions/:id/sandboxes/:sid/diff',
   '/api/sessions/:id/sandboxes/:sid/stream',
@@ -79,6 +82,7 @@ const handoffDecision = handoffCollection + '/:handoffId/decision';
 const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 
 const protectedReadRoutes = new Set([
+  githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/groups', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
   ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
   '/api/auth/me',
@@ -88,8 +92,10 @@ const protectedReadRoutes = new Set([
   '/api/projects',
   '/api/projects/:id/systems',
   '/api/projects/:id/deploy-targets',
+  '/api/projects/:id/releases', '/api/releases/:id',
   '/api/employees',
   '/api/employees/:id',
+  '/api/employees/:id/stats',
   '/api/employees/:id/connections',
   '/api/employee-templates',
   '/api/duties',
@@ -110,6 +116,8 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
+  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
+  'POST /api/groups/:id/messages/:messageId/retry',
   ...repositoryWriteRoutes,
   ...chatRoutes().write, ...chatRoutes(handoffChatCollection).write,
   'POST ' + handoffCollection, 'POST ' + handoffDecision,
@@ -118,6 +126,7 @@ const protectedWriteRoutes = new Set([
   ...p1GrowthWriteRoutes,
   ...p1IntegrationWriteRoutes,
   'POST /api/employees',
+  'POST /api/employees/:id/evaluations',
   'POST /api/sessions',
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',
@@ -129,6 +138,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/sessions/:id/answers',
   'POST /api/tasks/:id/answers',
   'POST /api/sessions/:id/retry',
+  'POST /api/sessions/:id/design-handoff/retry',
   'POST /api/tasks/:id/retry',
   'POST /api/sessions/:id/publish/reconcile',
   'POST /api/sessions/:id/attention/remind',
@@ -144,6 +154,10 @@ const protectedWriteRoutes = new Set([
 ]);
 
 const loginQuery = z.object({ returnTo: z.string().max(2048).optional() }).strict();
+export function allowedEnterpriseWrite(method: string, url: string | undefined): boolean {
+  return Boolean(url && protectedWriteRoutes.has(method + ' ' + url));
+}
+
 const expectedVersion = z.number().int().nonnegative();
 const userId = z.string().min(1).max(160);
 const memberPut = z.object({ role: ProjectRole, expectedVersion }).strict();
@@ -221,7 +235,7 @@ export class P1Http {
     } else {
       this.options.auth.requireCsrf(session, req.headers['x-csrf-token'] as string | undefined, req.headers.origin);
       if (this.options.preview && !(req.method === 'POST' && route === '/api/auth/logout')) throw new ProjectAccessError('forbidden');
-      if (!protectedWriteRoutes.has(req.method + ' ' + route)) throw new ProjectAccessError('not_found');
+      if (!allowedEnterpriseWrite(req.method, route)) throw new ProjectAccessError('not_found');
     }
   }
 
@@ -250,11 +264,18 @@ export class P1Http {
       ...(this.options.growth ? { growth: this.options.growth.growth } : {}) };
   }
 
-  start(req: FastifyRequest, body: CreateSessionBody) {
+  cardDispatcher(req: FastifyRequest, projectId: string) {
+    const { caller, session } = this.identity(req);
+    if (!this.options.start || this.options.preview || caller.kind !== 'user' || !this.options.auth.sessionActive(session)) throw new ProjectAccessError('forbidden');
+    this.options.access.require(caller, 'dispatch', { projectId, kind: 'project' });
+    return { kind: 'user' as const, issuer: caller.issuer, subjectId: caller.subjectId };
+  }
+
+  start(req: FastifyRequest, body: CreateSessionBody, cardSource?: CardSource, commandReview = false) {
     if (!this.options.start) throw new ProjectAccessError('not_found');
     if (!body.projectId || body.requestId.length > 180) throw new ProjectAccessError('validation');
     const { caller, session } = this.identity(req);
-    return this.options.start.start(caller, { ...body, projectId: body.projectId }, requestKey(req), () => {
+    return this.options.start.start(caller, { ...body, projectId: body.projectId, ...(cardSource ? { cardSource } : {}), ...(commandReview ? { commandReview: true as const } : {}) }, cardSource || commandReview ? body.requestId : requestKey(req), () => {
       if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
     });
   }
@@ -312,6 +333,8 @@ export class P1Http {
     const canDecideDelivery = !this.options.preview && this.options.access.allows(caller, 'decide_delivery', {
       projectId: task.project_id, kind: 'task', taskId,
     });
+    const canRetryDesignHandoff = Boolean(this.options.start && !this.options.preview && caller.kind === 'user' &&
+      this.options.access.allows(caller, 'dispatch', { projectId: task.project_id, kind: 'project' }));
     const approvableGateIds = this.options.gates ? value.session.gates.filter(g => g.state === 'pending' &&
       this.options.access.allows(caller, 'approve_gate', { projectId: task.project_id, kind: 'gate', taskId, resourceId: g.id }))
       .map(g => g.id) : [];
@@ -325,8 +348,9 @@ export class P1Http {
     const handling = this.options.preview ? undefined : this.options.attention?.().forTask(caller, taskId);
     const canRemind = Boolean(handling && !handling.actionableByMe && handling.handlers.length && this.reminders?.available(task.project_id));
     const handoffs = this.options.handoffs?.view(caller, task, Boolean(this.chat));
-    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
-      ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
+    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, canRetryDesignHandoff, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+      ...value.session, memoryTrails: this.options.preview ? [] : growth?.visibleMemoryTrails(caller, taskId) ?? [],
+      memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
 
@@ -340,6 +364,11 @@ export class P1Http {
   userKey(req: FastifyRequest): string {
     const { caller } = this.identity(req);
     return `${caller.issuer}\u0000${caller.subjectId}`;
+  }
+
+  collaborationIdentity(req: FastifyRequest) {
+    const { session } = this.identity(req);
+    return { userId: session.userId, active: () => this.options.auth.sessionActive(session) };
   }
 
   chatIdentity(req: FastifyRequest) {
@@ -451,8 +480,12 @@ export class P1Http {
     if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
     verifyProjects();
     const template = templates.find((item) => item.id === (body.templateId ?? 'fullstack-engineer'));
-    if (!template || !body.skills.every((skill) => template.skills.includes(skill))) throw new ProjectAccessError('forbidden');
+    if (!template || (body.templateVersion && body.templateVersion !== template.revision) || !body.skills.every((skill) => template.skills.includes(skill))) throw new ProjectAccessError('forbidden');
     return roles.hire(caller, { ...body, templateId: template.id }, template, requestKey(req));
+  }
+
+  platformMetrics(req: FastifyRequest): boolean {
+    return !this.options.preview && Boolean(this.options.operations?.isPlatformAdmin(this.identity(req).caller));
   }
 
   metricsScope(req: FastifyRequest, projectId?: string): { authorizedProjectIds: readonly string[]; includeFalsePass: boolean } {
@@ -474,6 +507,14 @@ export class P1Http {
 
   register(app: FastifyInstance): void {
     const roles = this.options.employeeRoles;
+    if (roles && this.options.start && !this.options.preview) app.post('/api/employees/:id/onboarding', async (req, reply) => {
+      const { projectId, requestId } = OnboardingRequest.parse(req.body);
+      const employeeId = (req.params as {id:string}).id;
+      const startedBy = this.cardDispatcher(req,projectId);
+      const { body,source } = onboardingSession(projectId,employeeId,requestId,startedBy);
+      const result = await this.start(req,body,source);
+      return reply.code(202).send(result);
+    });
     if (roles) app.get('/api/employee-templates', async (req) => {
       const { caller, session } = this.identity(req);
       const projects = this.projectScope(req);

@@ -102,7 +102,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
           <Avatar name={employee.name} color={employee.color} id={employee.id} size="lg" />
           <div className="v3-grow">
             <h1>{employee.name}</h1>
-            <div className="v3-subline">全栈研发 · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span>{responsibility && ' · ' + responsibility}</div>
+            <div className="v3-subline">{employee.positionName ?? employee.templateId} · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span>{responsibility && ' · ' + responsibility}</div>
           </div>
           <div className="v3-work-actions">
             {canChangeState && <ActionButton key={employee.state} action={async () => {
@@ -284,7 +284,7 @@ export function NewEmployeeDialog({ open, allowedProjectIds, onClose, onCreated,
     let cancelled = false;
     setTemplatesError(false);
     void rdIdentity().then(async (identity) => {
-      if (!identity?.features?.employeeRoles || cancelled) return;
+      if ((oidcMode && !identity?.features?.employeeRoles) || cancelled) return;
       setTemplates([]);
       const { templates: entries } = await api.employeeTemplates();
       if (cancelled) return;
@@ -306,7 +306,7 @@ export function NewEmployeeDialog({ open, allowedProjectIds, onClose, onCreated,
 
   const submit = async () => {
     if (!name.trim() || selected.length === 0 || selectedProjects.length === 0 || unavailableTemplate) return;
-    await api.createEmployee({ name: name.trim(), responsibility, skills: selected, projectIds: selectedProjects, ...(template ? { templateId: template.id } : {}) });
+    await api.createEmployee({ name: name.trim(), responsibility, skills: selected, projectIds: selectedProjects, ...(template ? { templateId: template.id, templateVersion: template.revision } : {}) });
     notify('已创建员工；正在拉起工位');
     setName(''); setResponsibility('');
     onCreated();

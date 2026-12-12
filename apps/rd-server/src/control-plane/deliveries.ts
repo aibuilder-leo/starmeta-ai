@@ -17,11 +17,14 @@ import {
 import type { PublishRequest, PublishResult } from '../publisher';
 import { codeHostProjectRef } from '../review-target';
 import type { EvidenceRow, NodeRow, PlanRow, RunRow, TaskRow } from '../store';
-import { describeSandboxVerifyRunner, runSandboxVerification } from '../command-runners';
+import { verifyInProject } from './sandbox-budget';
+import { describeSandboxVerifyRunner } from '../command-runners';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
 import {
   AnalysisReportFailure, OBSERVE_UNAVAILABLE_MESSAGE, renderAnalysisReport,
 } from '../observations';
+import { reviewEvidence } from './candidate-review';
+import { invalidAnalysisReference } from '../analysis-references';
 import { contentHash } from '../runtime-files';
 import { exportBundle } from '../runners/bundle';
 import { p1RunAuthority } from '../p1/run-authority';
@@ -261,10 +264,12 @@ export async function replayPublish(deps: ControlPlaneDeps, ref: string, key: st
 export function finishCodingDelivery(deps: ControlPlaneDeps, fresh: TaskRow, plan: PlanRow, evidence: EvidenceRow, run: RunRow, node: NodeRow,
   mr: PublishResult | null, deliveryVersion: number, publishedAlready = false): void {
   const frozenEvidence = overview.evidenceJson(deps, evidence);
+  const candidateReview = fresh.source_kind === 'task_card'
+    ? reviewEvidence(deps.store, fresh.id, evidence.id, deliveryVersion, evidence.commit_sha) : undefined;
   const abandonedChildren = deps.store.children(fresh.id).filter((child) => child.state === 'cancelled')
     .map((child) => ({ childKey: child.child_key, goal: child.goal }));
   deps.store.putArtifact({ taskId: fresh.id, evidenceId: evidence.id, deliveryVersion, kind: 'coding_delivery', path: '', sha256: evidence.commit_sha, baseSha: fresh.base_sha!,
-    data: { mr, evidence: frozenEvidence, codingArtifacts: frozenEvidence.codingArtifacts, ...(abandonedChildren.length ? { abandonedChildren } : {}) } });
+    data: { mr, evidence: frozenEvidence, ...(candidateReview ? {candidateReview} : {}), codingArtifacts: frozenEvidence.codingArtifacts, ...(abandonedChildren.length ? { abandonedChildren } : {}) } });
   deps.store.patchNode(node.id, { status: 'succeeded', ended_at: new Date().toISOString() });
   const publish = deps.store.nodeByType(fresh.id, 'publish');
   deps.store.patchNode(publish.id, { status: plan.delivery === 'diff' ? 'skipped' : 'succeeded', ended_at: new Date().toISOString() });
@@ -380,7 +385,7 @@ async function verifyReviewPlatform(deps: ControlPlaneDeps, task: TaskRow): Prom
   if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，评审不能验证', { reason: 'sandbox_provider_not_configured' });
   if (!task.base_sha || !task.workspace_path || !task.home_path) throw new RdError(ErrorCodes.conflict, '工作区缺失，不能验证');
   const bundle = exportBundle(task.workspace_path, task.home_path, deps.workspace.dataDir, task.base_sha);
-  const result = await runSandboxVerification({
+  const result = await verifyInProject(deps, task.project_id, {
     provider, taskId: task.id, employeeId: task.employee_id, epoch: task.lease_epoch,
     egress: shared.sandboxEgress(project), limits: SANDBOX_LIMITS,
     baseSha: task.base_sha, candidateSha: task.base_sha, bundle, commands,
@@ -463,21 +468,32 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
   if (!parsed.success) throw new AnalysisReportFailure('validation', `分析报告字段不合法：${parsed.error.issues.map((issue) => issue.message).join('；')}`);
   const report = parsed.data;
   deps.store.systemPatch(task.id, { checkpoint: 'execute' });
-  const requiredSystems = requiredSystemIds(deps, task);
-  if (requiredSystems.length === 0) throw new AnalysisReportFailure('validation', '项目没有登记监控 / 日志系统，没有可分析的必需系统');
+  const codeOnly = task.analysis_mode === 'code_only';
+  const requiredSystems = codeOnly ? [] : requiredSystemIds(deps, task);
+  if (!codeOnly && requiredSystems.length === 0) throw new AnalysisReportFailure('validation', '项目没有登记监控 / 日志系统，没有可分析的必需系统');
   const observations = deps.observations.successfulObservationIds(task.id);
   const changes = deps.recentChangeRefs.get(task.id) ?? new Set<string>();
   const issues = analysisReportIssues(report, { observations, changes });
+  if (codeOnly) {
+    const project = shared.projectSnapshot(deps, task);
+    const protectedPaths = [...JSON.parse(project.protected_paths_json) as string[], ...shared.environment(deps).protectedPaths];
+    if (invalidAnalysisReference(report, task.workspace_path, task.home_path, task.base_sha, protectedPaths)) issues.push('code_ref_invalid');
+  }
   if (issues.length) throw new AnalysisReportFailure('validation', `分析报告引用校验未通过（${issues.join('、')}）：已确认结论只能引用平台留存的观察、固定基线的代码位置或平台读到过的变更`);
   const readSystems = deps.observations.readSystems(task.id);
-  const ceiling = confidenceCeiling({ requiredSystems, readSystems, claims: report.claims });
-  const confidenceRank = { low: 0, medium: 1, high: 2 } as const;
-  if (confidenceRank[report.confidence] > confidenceRank[ceiling]) throw new AnalysisReportFailure('validation', `分析结论可信度 ${report.confidence} 超过平台上限 ${ceiling}`);
-  // 全部必需系统都读取失败：工作项失败并写固定文案（不产出“没有依据的结论”）。
-  if (!readSystems.some((systemId) => requiredSystems.includes(systemId))) {
+  // 引用校验通过后，先确认实际读取过必需系统。全部未读时不采纳模型自评或生成报告。
+  if (!codeOnly && !readSystems.some((systemId) => requiredSystems.includes(systemId))) {
     throw new AnalysisReportFailure('observe_unavailable', OBSERVE_UNAVAILABLE_MESSAGE);
   }
-  const platformReport: AnalysisReport = { ...report, unreadSystems: requiredSystems.filter((systemId) => !readSystems.includes(systemId)) };
+  const ceiling = confidenceCeiling({ requiredSystems, readSystems, claims: report.claims });
+  const confidenceRank = { low: 0, medium: 1, high: 2 } as const;
+  if (!codeOnly && confidenceRank[report.confidence] > confidenceRank[ceiling]) throw new AnalysisReportFailure('validation', `分析结论可信度 ${report.confidence} 超过平台上限 ${ceiling}`);
+  const uncertainty = '未读取监控与日志，线上表现未验证';
+  const platformReport: AnalysisReport = codeOnly ? {
+    ...report, confidence: ceiling === 'low' || report.confidence === 'low' ? 'low' : 'medium',
+    notRuledOut: [...report.notRuledOut.filter(item => item !== uncertainty).slice(0, 7), uncertainty],
+    unreadSystems: ['monitor', 'log'],
+  } : { ...report, unreadSystems: requiredSystems.filter((systemId) => !readSystems.includes(systemId)) };
   const deliveryVersion = task.delivery_version || 1;
   const evidence = deps.store.insertEvidence({
     taskId: task.id, deliveryVersion, planVersionId: plan.id, commitSha: task.base_sha!, baseSha: task.base_sha!,

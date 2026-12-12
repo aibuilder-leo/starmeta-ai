@@ -113,4 +113,36 @@ helm upgrade --install starmeta deploy/helm/starmeta \
   pnpm exec tsx apps/rd-server/scripts/backup-drill.ts --dir /backup-mirror
   ```
 
-  正式恢复时先停止服务（单副本缩容到 0），把校验过的备份复制为数据目录中的 `starmate.sqlite`，再启动服务。
+  正式恢复时先停止服务（单副本缩容到 0），按下方双库恢复步骤还原同一份清单中的全部文件，再启动服务。
+
+## 三栏界面和受控能力
+
+前端从服务端返回的静态 HTML 读取配置。前后端分离的开发服务器使用浏览器选择。部署时通过环境配置控制，重启后重新载入页面。
+
+| 配置 | 效果和回退 |
+| --- | --- |
+| `STARMATE_SHELL_DEFAULT` | 未设置时保留原入口，`#/v3?shell=3` 可试用。设为 `on` 后新浏览器进入三栏，`shell=0` 可记住个人退出选择。设为 `off` 强制旧界面，优先于已存选择和地址参数。Helm 的 `writable.shellDefault` 初始为 `off`。切换界面不降级数据库。 |
+| `STARMATE_V3_DESIGN_ROLE` | 设为 1 后开放方案岗位。只读方案需人工确认，转交前再校验派活权限和负责员工可用性。 |
+| `STARMATE_MAX_PROJECT_SANDBOXES` | 正整数，默认 6。计入工作、验证、创建中与清理未确认的实例，给独立验证预留容量。上限 1 无法同时运行工作与验证实例。 |
+| `STARMATE_COLLABORATION` | 模拟控制面可以本地试用。真实控制面须显式设为 1 并启用对话运行时，才处理群聊和会议材料。启用后，任务卡指定的评审员会在平台验证通过后，只读检查本版差异和测试摘要。交叉检查不向仓库发评论，不代替验收。无法定位证据时任务群会提示人工核对。关闭后已有记录仍保留。 |
+| `STARMATE_RESEARCH_ENDPOINTS` | 只填组织核准的 HTTPS 检索代理，多个地址用逗号分隔，使用首个代理。留空禁用。先确认问题文本可发往该代理，由网络策略限制出站目的地。 |
+| `STARMATE_ASR_URL`、`STARMATE_ASR_MODEL`、`STARMATE_ASR_API_KEY` | 留空时录音不可用。仅配置批准的 HTTPS 语音服务，密钥由服务端注入。转写前须取得录音与传输音频的许可。音频上限 12 MiB，转写后仍需手动发送。 |
+| `STARMATE_GITHUB_MENTIONS`、`STARMATE_GITHUB_MENTION_REPLY` | 默认关闭。前者为 1 时仍需项目单独启用、校验签名并核对账号和派活权限。后者为独立外发开关，启用前必须取得评论写入授权。 |
+| `STARMATE_WPS_CARDS`、`STARMATE_WPS_CARD_ADAPTER`、`STARMATE_WPS_CARD_SIGNING_SECRET` | 默认关闭。只有获准的适配器已验上游签名、可以回写卡片、双方配置独立签名密钥并完成双人审批验证后才设为 1。普通消息回调和未验签字段不能用于批准。 |
+
+### 双库升级和恢复
+
+1. 可写服务只运行一个副本。控制库 `starmate.sqlite` 与对话库 `starmate-chats.sqlite` 共用数据卷。Helm 的 `writable.chatDatabasePath` 固定为 `/data/starmate-chats.sqlite`。切换前停止写入，保存旧镜像摘要、配置和同一时刻的两库备份。预览使用只读快照。
+2. 每次备份以主文件命名，清单包含大小和 SHA-256。存在对话库时必须同时有同名的 `.chats.sqlite` 和对应摘要。用 `pnpm exec tsx apps/rd-server/scripts/backup-drill.ts --dir <备份目录>` 在临时目录校验两库。升级失败保持停机，查看启动错误和备份清单，避免用旧版本打开新结构。
+3. 恢复时先停掉所有进程并保留故障现场，在空目录恢复同一份清单的主库与对话库，用上述运行文件名。不要混入旧的 WAL、SHM 或另一时刻的对话库。历史清单没有对话库时先确认当时是否已有对话数据。恢复与备份匹配的应用版本，核对完整性、项目和对话行数、只读访问、待交接和未确认清理任务，再恢复流量。
+
+### 观测与告警
+
+全局管理员通过未按项目或员工过滤的 `GET /api/metrics` 查看 `operations`。模型统计取本进程最近 5 分钟的调用，重启会清空。无样本时比率和 P95 为空。
+
+- 当 `modelSamples` 大于 0 且 `modelFailureRate` 超过 20% 时，核查 `modelP95Ms`、用途和错误类别，不记录提示词或回复。
+- `pausedHandoffs` 持续 30 分钟大于 0 时按暂停原因排查。恢复员工或权限后由有权限的成员重新转交。观察 `taskCardPauseRate`、`handoffPauseRate`、`parallelConflictRate` 及 `backlog`。
+- 每分钟检查 `/readyz`。首轮宽限 2 分钟，调度、任务卡或方案交接超过 5 分钟没有心跳时告警。隔离提供方不可用时保持失败状态。
+- 在获准的环境中用 `pnpm exec tsx apps/rd-server/scripts/import-evaluations.ts <CSV或JSON文件> <服务地址>` 导入外部评测。使用短期 `STARMATE_SESSION_TOKEN` 或配对的 `STARMATE_SESSION_COOKIE` 和 `STARMATE_CSRF_TOKEN`。从失败行号定位问题，不把会话或评语复制到共享日志。
+
+`pnpm eval:replay` 评估真实模型对合成用例的表现。现场闭环命令 `pnpm test:real` 会启动可写企业实例，可能创建分支和 PR，仅在获准的独立环境使用。它只读取本地忽略目录中的 `real-loop.env`，要求 `STARMATE_REAL_LOOP_AUTHORIZED=1`、两个已登录的独立账号、指定仓库和专用沙箱。任一条件缺失都应先停止，保留失败或未验证状态。

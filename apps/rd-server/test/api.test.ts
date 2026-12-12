@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { openServer } from '../src/boot';
 import { formatSse } from '../src/http';
 import { hire, removeTestDir, tempServer, toPlan } from './helpers';
 
@@ -180,6 +181,35 @@ describe('HTTP API', () => {
     }
   }, 30000);
 
+  it('ends live session streams on shutdown so a replacement can lock the same database', async () => {
+    const opened = tempServer();
+    const controller = new AbortController();
+    let shutdown: Promise<void> | undefined;
+    let fallback: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const backend = await opened.app.listen({ host: '127.0.0.1', port: 0 });
+      const response = await fetch(backend + '/api/sessions/stream', {
+        headers: { authorization: 'Bearer dev-session' }, signal: controller.signal,
+      });
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      expect((await reader.read()).done).toBe(false);
+      fallback = setTimeout(() => controller.abort(), 3000);
+      shutdown = opened.release();
+      await shutdown;
+      expect(controller.signal.aborted).toBe(false);
+      expect((await reader.read()).done).toBe(true);
+      const next = openServer(opened.dir);
+      try { await next.ready; expect(next.cp.store.mustProject('prj_demo').id).toBe('prj_demo'); }
+      finally { await next.release(); }
+    } finally {
+      clearTimeout(fallback);
+      controller.abort();
+      await (shutdown ?? opened.release());
+      removeTestDir(opened.dir);
+    }
+  });
+
   it('SSE 格式带 id，便于 Last-Event-ID', () => {
     const text = formatSse([{ id: 12, type: 'verify.finished', payload: { taskId: 'tsk_01', simulated: false } }]);
     expect(text).toContain('id: 12\n');
@@ -194,7 +224,7 @@ describe('HTTP API', () => {
       });
       expect(templates.statusCode).toBe(200);
       const list = templates.json().templates as Array<{ id: string; name: string; version: string }>;
-      expect(list.map((item) => item.id).sort()).toEqual(['backend-engineer', 'fullstack-engineer']);
+      expect(list.map((item) => item.id).sort()).toEqual(['architect', 'backend-engineer', 'fullstack-engineer', 'review-engineer']);
       expect(list.find((item) => item.id === 'fullstack-engineer')).toMatchObject({ name: '全栈研发', version: '2.1.0' });
 
       const created = await opened.app.inject({

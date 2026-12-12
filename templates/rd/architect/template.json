@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "templateId": "architect",
+  "templateVersion": "1.0.0",
+  "displayName": "架构师",
+  "engineCompatibility": "@deepseek-ai/dsh@0.2.2-rc.5",
+  "profileRequirement": "starmate-sdk-v1",
+  "identityRef": "prompts/identity.md",
+  "bibleRef": "prompts/bible.md",
+  "personaRef": "prompts/persona.md",
+  "skillManifestRef": "skills/manifest.json",
+  "capabilityCeiling": [
+    "read_code",
+    "submit_report"
+  ],
+  "toolCeiling": [
+    "starmate_read_file",
+    "starmate_list_dir",
+    "starmate_search_text",
+    "starmate_remember",
+    "starmate_finish"
+  ],
+  "environmentRequirements": [
+    "git",
+    "node-22",
+    "controlled-workspace",
+    "approved-model-route"
+  ],
+  "deliveryStandardVersion": "1.0.0"
+}

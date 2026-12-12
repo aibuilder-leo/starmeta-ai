@@ -1,4 +1,4 @@
-import { ErrorCodes, RdError, WPS_CONTEXT_HEADING, type QuestionAnswer, type AnalysisReport, type DeliveryKind, type TaskKind, type WorkKind, type ReviewReport, type ReleaseRecord, type RuntimeBinding, type RuntimeLoadReceipt, type ProjectCommand, type AcceptanceCheck, type AgentCapability, type GateAction, type GatePolicy, type GateRuleId, type AuthorizationSnapshot, type AutonomyPolicy, type ChildSessionRequest, type KnowledgeHit } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, WPS_CONTEXT_HEADING, type QuestionAnswer, type ParallelPlan, type AnalysisMode, type AnalysisReport, type DeliveryKind, type TaskKind, type WorkKind, type ReviewReport, type ReleaseRecord, type RuntimeBinding, type RuntimeLoadReceipt, type ProjectCommand, type AcceptanceCheck, type AgentCapability, type GateAction, type GatePolicy, type GateRuleId, type AuthorizationSnapshot, type AutonomyPolicy, type ChildSessionRequest, type KnowledgeHit } from '@starmeta-ai/contracts/rd';
 import { gitOk } from './git';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,6 +54,7 @@ export interface PlanDraft {
   assumptions?: string[];
   apiChanges?: string[];
   children?: ChildSessionRequest[];
+  parallel?: ParallelPlan;
 }
 
 /**
@@ -72,6 +73,7 @@ export interface SandboxAttemptHandle {
  * 对头提交跑出的验证结果（没有则为 `not_run`）。只读，不含凭证。
  */
 export interface ReviewRuntime {
+  inlineSide?: 'RIGHT';
   mergeRequest: {
     iid: number;
     title: string;
@@ -136,6 +138,7 @@ export interface AttemptContext {
     taskKind?: TaskKind;
     /** v3 工作项类型；未设置时按 v2 的 `taskKind` 推断。 */
     workKind?: WorkKind;
+    analysisMode?: AnalysisMode;
     baseSha?: string;
     configBinding?: RuntimeBinding;
     plan?: PlanDraft;
@@ -143,6 +146,7 @@ export interface AttemptContext {
     rework?: unknown[];
     previousReport?: { source: 'untrusted_previous_report'; deliveryVersion: number; reportHash: string; report: ReviewReport };
     failureEvidence?: unknown;
+    positionWritablePaths?: string[];
     protectedPaths?: string[];
     commands?: ProjectCommand[];
     conventionsText?: string;
@@ -221,8 +225,8 @@ export class FakeRuntime implements AgentRuntime {
         type: 'plan',
         plan: {
           goal: ctx.snapshot.goal,
-          context: { baseline: '仓库 HEAD', source: 'web', observationTools: ['starmate_observe_open', 'starmate_observe_act', 'starmate_observe_capture'] },
-          stages: [{ name: '观察', detail: '逐个读取必需系统页面并留存观察' }, { name: '分析', detail: '把观察与近期变更关联成结论' }],
+          context: { baseline: '仓库 HEAD', source: 'web', observationTools: ctx.snapshot.analysisMode === 'code_only' ? [] : ['starmate_observe_open', 'starmate_observe_act', 'starmate_observe_capture'] },
+          stages: ctx.snapshot.analysisMode === 'code_only' ? [{ name: '分析', detail: '只读检查固定基线的代码与提交历史' }] : [{ name: '观察', detail: '逐个读取必需系统页面并留存观察' }, { name: '分析', detail: '把观察与近期变更关联成结论' }],
           acceptance: ['结论只引用平台留存的观察或代码位置', '可信度不超过平台上限'],
           allowedPaths: [], forbidden: ['修改代码', '运行写入命令', '提交或推送'], delivery: 'analysis_report',
         },
@@ -271,7 +275,7 @@ export class FakeRuntime implements AgentRuntime {
           { name: '测试', detail: '由平台在同一提交上复跑约定命令' },
         ],
         acceptance: ['改动不超出允许路径', '约定测试命令有结构化结果且失败数为 0', '未执行的检查不算通过'],
-        allowedPaths: v2 && ctx.snapshot.allowedPaths.length ? ctx.snapshot.allowedPaths
+        allowedPaths: ctx.snapshot.positionWritablePaths?.length && !ctx.snapshot.allowedPaths.length ? ctx.snapshot.positionWritablePaths.slice(0, 1) : v2 && ctx.snapshot.allowedPaths.length ? ctx.snapshot.allowedPaths
           : ['src/**', 'test/**', ...(v2 && goal.includes('【依赖】') ? ['package.json'] : [])],
         forbidden: ['合并默认分支', '部署', '删除分支'],
         delivery,
@@ -293,6 +297,13 @@ export class FakeRuntime implements AgentRuntime {
     ctx.fence(ctx.epoch);
     if (ctx.snapshot.workKind === 'analysis') {
       // 分析类：通过页面观察工具读取系统，再提交带平台引用 id 的分析报告。
+      if (ctx.snapshot.analysisMode === 'code_only') {
+        return { type: 'submit_analysis', report: {
+          conclusion: '本次仅检查代码，线上表现未验证。', confidence: 'low',
+          claims: [{ text: '无法从代码确定线上表现。', status: 'unconfirmed', evidence: [] }],
+          notRuledOut: [], recommendation: '登记监控或日志后复核线上表现。', unreadSystems: [],
+        } };
+      }
       if (!ctx.observe) throw new Error('observe.unavailable');
       const goal = this.scenarioGoal(ctx);
       const observationIds: string[] = [];
@@ -394,7 +405,11 @@ export class FakeRuntime implements AgentRuntime {
         paths.push('docs/starmate-note.md');
       }
     }
-    const candidates = ['src/starmate-note.txt', 'test/starmate-note.txt', ...ctx.snapshot.allowedPaths.filter((path) => !path.includes('*'))];
+    const candidates = ['src/starmate-note.txt', 'test/starmate-note.txt', ...ctx.snapshot.allowedPaths.flatMap(pattern => {
+      if (!pattern.includes('*')) return [pattern];
+      if (pattern.endsWith('/**') && !pattern.slice(0,-3).includes('*')) return [pattern.slice(0,-3) + '/starmate-note.txt'];
+      return [];
+    })];
     const path = ctx.workspaceBackend
       ? candidates.find((candidate) => ctx.snapshot.allowedPaths.some((pattern) => matchGlob(candidate, pattern)))
       : candidates.find((candidate) => {

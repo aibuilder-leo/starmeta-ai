@@ -13,6 +13,11 @@ const Count = z.number().int().nonnegative();
 const Ratio = z.number().min(0).max(1).nullable();
 
 export const MetricsView = z.object({
+  maxProjectSandboxes: Count.optional(),
+  operations: z.strictObject({
+    taskCardPauseRate: Ratio, handoffPauseRate: Ratio, parallelConflictRate: Ratio,
+    pausedHandoffs: Count, modelWindowMs: Count, modelSamples: Count, modelFailureRate: Ratio, modelP95Ms: Count.nullable(), backlog: Count,
+  }).optional(),
   windowDays: z.number().int().min(1).max(90),
   generatedAt: z.iso.datetime(),
   sampleSize: z.object({ reviewed: Count, accepted: Count }).strict(),

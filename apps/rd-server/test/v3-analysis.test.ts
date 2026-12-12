@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  CreateEmployeeV3Body, type AgentCapability, type DeliveryKind, type TaskKind, type WorkKind,
+  AnalysisReport, CreateEmployeeV3Body, type AgentCapability, type DeliveryKind, type TaskKind, type WorkKind,
 } from '@starmeta-ai/contracts/rd';
 import type { CompiledEmployeeConfiguration } from '../src/agent-config';
-import type { AgentRuntime, AttemptContext } from '../src/runtime';
+import { FakeRuntime, type AgentRuntime, type AttemptContext } from '../src/runtime';
 import { openServer } from '../src/boot';
 import { FakeCodeHost } from '../src/codehost';
 import { FakeSandboxProvider } from '../src/providers/fake-sandbox';
@@ -54,10 +54,10 @@ async function analyse(opened: Opened, fixture: Fixture, key: string, goal: stri
   return created.body.task.id;
 }
 
-function reportOf(opened: Opened, taskId: string): { confidence: string; unreadSystems: string[]; recommendation: string; claims: Array<{ status: string; evidence: unknown[] }> } {
+function reportOf(opened: Opened, taskId: string): AnalysisReport {
   const artifact = opened.cp.store.artifacts(taskId).find((item) => item.kind === 'report');
   if (!artifact) throw new Error('report artifact missing');
-  return JSON.parse(artifact.data_json) as ReturnType<typeof reportOf>;
+  return AnalysisReport.parse(JSON.parse(artifact.data_json));
 }
 
 describe('V7 分析工作项', () => {
@@ -68,7 +68,7 @@ describe('V7 分析工作项', () => {
       const fixture = await setup(opened);
       const taskId = await analyse(opened, fixture, 'req-analysis-ok', '为什么 P99 延迟变高');
       const task = opened.cp.store.mustTask(taskId);
-      expect(task).toMatchObject({ work_kind: 'analysis', task_kind: 'review', state: 'review', delivery_version: 1, failure_json: null });
+      expect(task).toMatchObject({ work_kind: 'analysis', task_kind: 'review', analysis_mode: 'with_systems', state: 'review', delivery_version: 1, failure_json: null });
       expect(opened.cp.store.latestEvidence(taskId)).toMatchObject({ passed: 1, range_check: 'pass' });
       const report = reportOf(opened, taskId);
       expect(report.confidence).toBe('high');
@@ -138,6 +138,29 @@ describe('V7 分析工作项', () => {
     }
   });
 
+  it('when all required sources are unread an overconfident draft cannot obscure the unavailable status', async () => {
+    const runtime = new FakeRuntime();
+    const run = runtime.run.bind(runtime);
+    runtime.run = async ctx => {
+      const result = await run(ctx);
+      if (result.type === 'submit_analysis') result.report.confidence = 'medium';
+      return result;
+    };
+    const opened = tempServer({ runtime });
+    acknowledgeCloud(opened);
+    try {
+      const fixture = await setup(opened);
+      const taskId = await analyse(opened, fixture, 'down-medium', '【全部失败】线上订单消失了吗？');
+      const task = opened.cp.store.mustTask(taskId);
+      expect(task.state).toBe('failed');
+      expect(JSON.parse(task.failure_json!)).toMatchObject({ code: 'observe_unavailable', message: '没有结论' });
+      expect(opened.cp.store.artifacts(taskId).some(item => item.kind === 'report')).toBe(false);
+    } finally {
+      await opened.release();
+      removeTestDir(opened.dir);
+    }
+  });
+
   it('“已确认”只允许引用平台留存的观察，伪造 id 被拒', async () => {
     const opened = tempServer();
     acknowledgeCloud(opened);
@@ -156,17 +179,55 @@ describe('V7 分析工作项', () => {
 });
 
 describe('V7 复核修复（F6/F10/F15）', () => {
-  it('没有登记监控或日志系统时分析工作项在拉沙箱前失败（F6）', async () => {
+  it('freezes code-only mode, strips observation tools and limits a confirmed baseline citation to medium confidence', async () => {
+    const runtime = new FakeRuntime();
+    const opened = tempServer({runtime});
+    const run = runtime.run.bind(runtime);
+    let toolsExposed = false;
+    const modes: Array<string | undefined> = [];
+    runtime.run = async ctx => {
+      if (ctx.snapshot.workKind !== 'analysis') return run(ctx);
+      modes.push(ctx.snapshot.analysisMode);
+      toolsExposed ||= Boolean(ctx.observe || ctx.snapshot.systems?.length);
+      if (ctx.nodeType === 'understand') {
+        await opened.cp.createProjectSystem('prj_demo', system('monitor','后来登记','https://monitor.example.com/late',true), 'a1-added-after-freeze');
+        return run(ctx);
+      }
+      return {type:'submit_analysis', report:{
+        conclusion:'固定基线中有项目说明', recommendation:'登记系统后再核实线上情况', confidence:'high',
+        claims:[{text:'README 有项目说明',status:'confirmed',evidence:[{type:'code',path:'README.md',sha:ctx.snapshot.baseSha!,startLine:1,endLine:1}]}],
+        notRuledOut:Array.from({length:8},(_,i)=>'不确定项 '+i),unreadSystems:[],
+      }};
+    };
+    try {
+      await opened.ready;
+      acknowledgeCloud(opened);
+      const hire = await opened.cp.createEmployee(CreateEmployeeV3Body.parse({requestId:'a1-role',name:'小析',responsibility:'只读分析',skills:['observe'],projectIds:['prj_demo']}), 'a1-role');
+      const start = await opened.cp.createSession({requestId:'a1-freeze',goal:'核实项目说明',projectId:'prj_demo',employeeId:(hire.body.employee as {id:string}).id,workKind:'analysis',runnerPref:'local'},'a1-freeze');
+      expect(start.body.task.state, opened.cp.store.mustTask(start.body.task.id).failure_json ?? '').toBe('review');
+      expect(modes).toEqual(['code_only','code_only']);
+      expect(toolsExposed).toBe(false);
+      const report = reportOf(opened,start.body.task.id);
+      expect(report).toMatchObject({confidence:'medium',unreadSystems:['monitor','log']});
+      expect(report.notRuledOut).toHaveLength(8);
+      expect(report.notRuledOut.at(-1)).toBe('未读取监控与日志，线上表现未验证');
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  }, 120_000);
+
+  it('没有登记监控或日志时只读代码，平台补齐报告中的未读系统（A1）', async () => {
     const opened = tempServer();
     acknowledgeCloud(opened);
     try {
       await opened.cp.createEmployee(CreateEmployeeV3Body.parse({
         requestId: 'req-no-systems-employee', name: '小析', responsibility: '看监控', skills: ['observe'], projectIds: ['prj_demo'],
       }), 'no-systems-employee');
-      await expect(opened.cp.createSession({
+      const result = await opened.cp.createSession({
         requestId: 'req-no-systems', goal: '为什么 P99 变高', projectId: 'prj_demo', workKind: 'analysis', runnerPref: 'auto',
-      }, 'no-systems')).rejects.toMatchObject({ code: 'not_ready', details: { reason: 'no_registered_systems' } });
-      expect(opened.cp.store.taskByRequest('req-no-systems')).toBeUndefined();
+      }, 'no-systems');
+      expect(result.body.task).toMatchObject({ analysisMode: 'code_only', state: 'review' });
+      expect(reportOf(opened, result.body.task.id)).toMatchObject({
+        confidence: 'low', unreadSystems: ['monitor', 'log'], notRuledOut: ['未读取监控与日志，线上表现未验证'],
+      });
     } finally {
       await opened.release();
       removeTestDir(opened.dir);

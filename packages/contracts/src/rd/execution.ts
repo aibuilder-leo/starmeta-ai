@@ -48,7 +48,7 @@ export const ExecutionInput = z.object({
   knowledge: z.array(ExecutionKnowledgeHit).max(6).optional(),
   rememberAllowed: z.boolean().optional(),
   failureEvidence: z.object({ code: z.string().nullable(), message: z.string().nullable() }).strict().nullable(),
-  delivery: DeliveryKind.nullable(), allowedPaths: z.array(nonAbsolute), protectedPaths: z.array(nonAbsolute),
+  delivery: DeliveryKind.nullable(), allowedPaths: z.array(nonAbsolute), protectedPaths: z.array(nonAbsolute), positionWritablePaths: z.array(nonAbsolute).optional(),
   commands: z.array(z.object({
     id: nonAbsolute, kind: z.enum(['prepare', 'test']), argv: z.array(nonAbsolute).min(1), cwd: relativeCwd,
     required: z.boolean(), timeoutMs: z.number().int().positive(), resultFormat: z.enum(['exit_code', 'starmate', 'junit', 'vitest_json']),

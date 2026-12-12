@@ -46,7 +46,7 @@ it('bootstraps a v10 owner before their first login and preserves membership acr
     active = undefined;
     const first = active = reopen(currentClaim.sub);
     const db = first.cp.store.database;
-    expect(db.get('SELECT MAX(version) AS version FROM schema_migrations')).toEqual({ version: 15 });
+    expect(db.get('SELECT MAX(version) AS version FROM schema_migrations')).toEqual({ version: 16 });
     const owner = db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', issuer, currentClaim.sub)!;
     new SqliteAuthRepository(db).issueSession({ issuer, sub: currentClaim.sub, displayName: 'Owner' }, 'fallback-id', {
       tokenHash: createHash('sha256').update(token).digest('hex'), csrfKeyId: 'csrf', expiresAt: '2026-12-02T00:00:00.000Z',
@@ -67,8 +67,10 @@ it('bootstraps a v10 owner before their first login and preserves membership acr
     expect(nextDb.get('SELECT id FROM auth_users WHERE sub=?', 'another-sub')).toBeUndefined();
     const snapshots = join(legacy.dir, 'backups');
     const directoryBackups = readdirSync(snapshots).filter(file => file.startsWith('pre-p1-owner-directory-'));
-    expect(directoryBackups).toHaveLength(1);
-    const saved = new DatabaseSync(join(snapshots, directoryBackups[0]!), { readOnly: true });
+    const core = directoryBackups.filter(name => name.endsWith('.sqlite') && !name.endsWith('.chats.sqlite'));
+    expect(core).toHaveLength(1);
+    expect(directoryBackups.sort()).toEqual([core[0]!, core[0] + '.json', core[0]!.replace('.sqlite','.chats.sqlite')].sort());
+    const saved = new DatabaseSync(join(snapshots, core[0]!), { readOnly: true });
     try {
       expect(saved.prepare("SELECT name FROM sqlite_master WHERE name='auth_directory_emails'").get()).toBeUndefined();
       expect(saved.prepare("SELECT name FROM sqlite_master WHERE name='p1_growth_review_cursor'").get()).toEqual({ name: 'p1_growth_review_cursor' });

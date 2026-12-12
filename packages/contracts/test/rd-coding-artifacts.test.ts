@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CodingArtifacts, EvidenceText } from '../src/rd';
+import { CandidateReview, CodingArtifacts, EvidenceText } from '../src/rd';
 
 const sha = 'a'.repeat(40);
 const text = { status: 'available', text: 'diff --git a/src/x b/src/x\n', truncated: false, redacted: false };
@@ -23,5 +23,18 @@ describe('frozen coding evidence contract', () => {
     expect(CodingArtifacts.safeParse({ ...artifact, totals: { ...artifact.totals, files: 2 } }).success).toBe(false);
     expect(CodingArtifacts.safeParse({ ...artifact, filesTruncated: true, totals: { ...artifact.totals, files: 2 } }).success).toBe(true);
     expect(EvidenceText.safeParse({ ...text, text: 'x'.repeat(65537) }).success).toBe(false);
+  });
+});
+
+describe('team review evidence', () => {
+  const row = { reviewerId: 'reviewer', reviewerName: '小林', revisionId: 'r1', teamTaskId: 'team1', evidenceId: 'ev1',
+    deliveryVersion: 1, commitSha: sha, summary: '核对计数', needsAttention: true,
+    observations: [{ path: 'src/report.ts', line: 8, note: '缺少空输入测试' }] };
+  it('requires a pinned version, reviewer revision and lines without any approval field', () => {
+    expect(CandidateReview.parse(row)).toEqual(row);
+    for (const invalid of [{ observations: [] }, { revisionId: '' }, { deliveryVersion: 0 }, { commitSha: 'HEAD' },
+      { approved: true }, { observations: [{ ...row.observations[0], path: '../outside' }] }]) {
+      expect(CandidateReview.safeParse({ ...row, ...invalid }).success).toBe(false);
+    }
   });
 });

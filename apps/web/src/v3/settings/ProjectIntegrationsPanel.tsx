@@ -21,7 +21,7 @@ export interface ProjectIntegrationsPanelProps {
 const title: Record<BindingKind, string> = { 'code-host': '代码仓库', wps: 'WPS 卡片', member: '成员收件身份' };
 const idLimit = 160;
 
-function useIntegrationRead<T>(path: string) {
+export function useIntegrationRead<T>(path: string) {
   const [view, setView] = useState<Read<T>>({ status: 'loading' });
   const [revision, setRevision] = useState(0);
   function refresh() {

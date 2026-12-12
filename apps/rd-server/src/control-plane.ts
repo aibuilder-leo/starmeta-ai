@@ -1,3 +1,7 @@
+import type { ReadOnlyRounds } from './chat/discussion';
+import { skillReview, decideSkill } from './control-plane/private-skills';
+import type { SkillDecision, TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
+import type { CardSource } from './chat/task-start';
 import type { DeliveryDecisionBody, P1DecisionContext } from './p1/delivery-decisions';
 import type {
   CallerContext, AnswersBody, AgentCapability, InboundEnvelope, WpsSettings,
@@ -44,6 +48,10 @@ import * as authority from './control-plane/authority';
 import * as team from './control-plane/team';
 import * as maintenance from './control-plane/maintenance';
 import * as changeRequests from './control-plane/change-requests';
+import { DesignHandoffs } from './control-plane/design-stage';
+import * as teamTimelineModule from './control-plane/team-timeline';
+import * as employeeStatsModule from './control-plane/employee-stats';
+import * as evaluations from './control-plane/employee-evaluations';
 import * as sandboxes from './control-plane/sandboxes';
 import * as employees from './control-plane/employees';
 import * as overview from './control-plane/overview';
@@ -63,6 +71,7 @@ export { failureAttentionText, FAILURE_ATTENTION_TEXT, GENERIC_FAILURE_ATTENTION
 
 export class ControlPlane {
   private readonly deps: ControlPlaneDeps;
+  readonly designHandoffs = new DesignHandoffs(this);
   private readonly state: ControlPlaneDeps['state'] = { p1Active: false, shuttingDown: false, reconciling: undefined };
   private readonly configurations = new Map<string, CompiledEmployeeConfiguration>();
   private readonly controllers = new Map<string, AbortController>();
@@ -155,6 +164,10 @@ export class ControlPlane {
         beginScopeUpgrade: (task, comment) => sessions.beginScopeUpgrade(this.deps, task, comment),
       },
     };
+  }
+
+  enableTeamReview(rounds: ReadOnlyRounds) {
+    if (!rounds.simulated) this.deps.reviewRounds = rounds;
   }
 
   boot(skipLegacyWork = false): void {
@@ -285,6 +298,8 @@ export class ControlPlane {
   }
 
   async updateProject(id: string, body: {
+    taskCard?: TaskCardRules;
+    parallel?: ParallelRules;
     expectedVersion: number;
     name?: string;
     baseBranch?: string;
@@ -361,6 +376,10 @@ export class ControlPlane {
    * 收紧立即生效——失去所需能力的在途工作项在下一个检查点被围栏停止（复用撤权/停用路径）；
    * 放宽不改变在途工作项，只对新工作项生效。
    */
+  privateSkills(id: string, owner: (project: string) => string, decision?: SkillDecision) {
+    return decision ? decideSkill(this.deps, id, decision, owner) : skillReview(this.deps, id, owner);
+  }
+
   async updateEmployeeSkills(id: string, body: UpdateEmployeeSkillsBody, key?: string) {
     return employees.updateEmployeeSkills(this.deps, id, body, key);
   }
@@ -369,8 +388,8 @@ export class ControlPlane {
     return sessions.createTask(this.deps, body, key);
   }
 
-  async createSession(body: CreateSessionBody, key: string | undefined) {
-    return sessions.createSession(this.deps, body, key);
+  async createSession(body: CreateSessionBody, key: string | undefined, cardSource?: CardSource) {
+    return sessions.createSession(this.deps, body, key, cardSource);
   }
 
   async prepareP1Start(body: WorkRequest, caller: CallerContext, deferContextFreeze = false) {
@@ -554,6 +573,18 @@ export class ControlPlane {
   // ---------------------------------------------------------------- 团队（S5，平台权威 A7）
 
   /** 团队视图：成员（含各自沙箱）、共享任务板、交接记录与成员会话上待处理的闸门。 */
+  recordEvaluation(id: string, body: evaluations.EvaluationBody, createdBy: string) {
+    return evaluations.recordEvaluation(this.deps, id, body, createdBy);
+  }
+
+  employeeStats(id: string, days: number, projectIds?: readonly string[]) {
+    return employeeStatsModule.employeeStats(this.deps, id, days, projectIds);
+  }
+
+  teamTimeline(ref: string, after?: string, before?: string) {
+    return teamTimelineModule.teamTimeline(this.deps, ref, after, before);
+  }
+
   teamView(ref: string) {
     return team.teamView(this.deps, ref);
   }
@@ -776,7 +807,9 @@ export class ControlPlane {
   }
 
   async decide(ref: string, deliveryVersion: number, body: DeliveryDecisionBody, key: string | undefined, context?: P1DecisionContext) {
-    return deliveries.decide(this.deps, ref, deliveryVersion, body, key, context);
+    const result = await deliveries.decide(this.deps, ref, deliveryVersion, body, key, context);
+    if (body.decision === 'accept') await this.designHandoffs.accepted(this.store.mustTaskByRef(ref), deliveryVersion);
+    return result;
   }
 
   /** Upgrade queued intents from the previous P1 format before their first dispatch. Historical uncertain writes stay in reconciliation. */

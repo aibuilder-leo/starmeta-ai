@@ -74,7 +74,8 @@ export const ExecutionResults = {
     executionId: Id,
     workSandboxRef: Id,
     candidate: z.strictObject({ deliveryVersion: Version, commitSha: GitCommitSha, verificationReceiptRef: Id }).optional(),
-  }),
+    report: z.strictObject({ deliveryVersion: Version, reportDigest: ContentHash, verificationReceiptRef: Id }).optional(),
+  }).refine(value => !(value.report && value.candidate), 'Each receipt identifies one delivery'),
   rework: z.strictObject({
     runId: Id,
     decisionId: Id,

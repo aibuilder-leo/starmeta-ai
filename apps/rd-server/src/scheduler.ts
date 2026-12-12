@@ -16,6 +16,17 @@ export class Scheduler {
   private lastTickAt: Date | null = null;
   private lastSuccessAt: Date | null = null;
   private consecutiveFailures = 0;
+  private readonly recovery = new Map<string, { run: () => void | Promise<void>; last?: number }>();
+
+  registerRecovery(name: string, run: () => void | Promise<void>) {
+    this.recovery.set(name, { run });
+  }
+  heartbeats(bootedAt: number, now: number) {
+    return Object.fromEntries([...this.recovery].map(([name, job]) => [name, {
+      ok: job.last === undefined ? now - bootedAt < 120_000 : now - job.last < 300_000,
+      detail: job.last === undefined ? 'first_tick_pending' : new Date(job.last).toISOString(),
+    }]));
+  }
 
   constructor(private readonly cp: ControlPlane, private readonly questionTimeoutMs = 30 * 60_000, channels: OutboxChannel[] = [],
     outboxTimeoutMs = 15_000, private readonly maintenanceOnly = false) {
@@ -57,8 +68,11 @@ export class Scheduler {
     }
   }
   private async run(now: Date): Promise<void> {
+    const failures: unknown[] = [];
+    for (const job of this.recovery.values()) {
+      try { await job.run(); job.last = Date.now(); } catch (error) { failures.push(error); }
+    }
     if (this.maintenanceOnly) {
-      const failures: unknown[] = [];
       for (const maintain of [
         () => this.cp.reconcileSandboxes(now, true), () => this.cp.reclaimOrphanSandboxes(true),
         () => this.cp.recoverP1InterruptedWork(), () => this.cp.finalizeMemoryPurges(),
@@ -70,7 +84,6 @@ export class Scheduler {
       if (failures.length) throw new SchedulerTickError(failures);
       return;
     }
-    const failures: unknown[] = [];
     try { await this.cp.reconcileExecutions(now); } catch (error) { failures.push(error); }
     // R2：发布结果不明的会话按退避只读核对远端。
     try { await this.cp.reconcilePublishes(now); } catch (error) { failures.push(error); }
