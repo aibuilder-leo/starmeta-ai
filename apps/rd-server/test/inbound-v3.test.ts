@@ -1,12 +1,54 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { P1HttpOptions } from '../src/p1/http';
+import type { P1IntegrationBindingRecord, ProjectIntegrationPort } from '../src/p1/ports';
 import { GithubPublisher } from '../src/publisher';
 import { RepositoryConnections } from '../src/repositories/connections';
 import { issuer, openGate, openPair } from './p1-pair';
 import { removeTestDir } from './helpers';
 
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+it('signs and binds WPS approvals to one recipient, one version and a single pending gate', async () => {
+  const secret = randomUUID();
+  vi.stubEnv('STARMATE_WPS_CARD_SIGNING_SECRET',secret);
+  vi.stubEnv('STARMATE_WPS_CARDS','1');
+  vi.stubEnv('STARMATE_WPS_CARD_ADAPTER','https://cards.example.org');
+  const bindings = new Map<string,P1IntegrationBindingRecord>();
+  const port: ProjectIntegrationPort = { async catalog() { return []; }, async verify() { return null; },
+    readBinding: (_db,target) => bindings.get(target.kind === 'wps_member' ? target.userId : target.kind) ?? null, writeBinding: () => 'applied' };
+  const pair = openPair(port);
+  const { server,dir } = pair;
+  try {
+    const { alice,bob,path,projectId } = await openGate(pair,'wps-approval');
+    const checkedAt = new Date().toISOString();
+    bindings.set('wps',{ target:{kind:'wps',projectId},view:{state:'ready',version:1,tenantId:'org',connectionRef:'wps',checkedAt} });
+    bindings.set(bob.userId,{ target:{kind:'wps_member',projectId,userId:bob.userId},wpsBindingVersion:1,
+      view:{ state:'verified',version:1,tenantId:'org',wpsUserId:'bob',userId:bob.userId,checkedAt } });
+    const result = await alice.write('POST',path + '/attention/remind',{},'remind');
+    expect(result.statusCode,result.body).toBe(200);
+    const db = server.cp.store.database;
+    const row = db.get<{payload_json:string}>("SELECT payload_json FROM outbox WHERE kind='attention.remind'")!;
+    const card = JSON.parse(row.payload_json).approval;
+    expect(card.path).toContain('?focus=diff');
+    const interact = (user: string,valid = true) => {
+      const payload = JSON.stringify({ action:'approve',cardId:card.cardId,tenantId:'org',wpsUserId:user });
+      const timestamp = String(Math.floor(Date.now()/1000));
+      const mac = createHmac('sha256',valid ? secret : 'bad').update(timestamp + '.').update(payload).digest('hex');
+      return server.app.inject({ url:'/hooks/wps/card-action',method:'POST',payload,
+        headers:{ 'content-type':'application/json','x-wps-timestamp':timestamp,'x-wps-signature':mac } });
+    };
+    expect((await interact('bob',false)).statusCode).toBe(401);
+    expect((await interact('alice')).statusCode).toBe(403);
+    db.run('UPDATE wps_approval_cards SET expires_at=0');
+    expect((await interact('bob')).json().state).toBe('expired');
+    db.run('UPDATE wps_approval_cards SET expires_at=?',Date.now()+60000);
+    const approval = await interact('bob');
+    expect(approval.json(),approval.body).toMatchObject({state:'approved'});
+    expect((await interact('bob')).json().state).toBe('approved');
+    expect(db.all("SELECT id FROM audit_log WHERE action='wps.card_approved'")).toHaveLength(1);
+  } finally { await server.release(); removeTestDir(dir); }
+});
 
 it('requires an explicit GitHub opt-in, verified identity, PR, signature and current dispatch grant, deduping by comment id', async () => {
   const secret = randomUUID();

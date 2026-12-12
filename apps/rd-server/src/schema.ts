@@ -18,6 +18,10 @@ CREATE TABLE IF NOT EXISTS github_comments (
   project_id TEXT NOT NULL, event_key TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), reply TEXT NOT NULL,
   PRIMARY KEY(project_id,event_key)
 );
+CREATE TABLE IF NOT EXISTS wps_approval_cards (
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), version INTEGER NOT NULL, gate_id TEXT, delivery INTEGER,
+  recipient TEXT NOT NULL, binding_version INTEGER NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending'
+);
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY
 );

@@ -1,5 +1,4 @@
 import type { MetricsView } from '@starmeta-ai/contracts/rd';
-import { registerGithubMentions, receiveMention } from './p1/github-mentions';
 import { employeeRoleCatalog } from './agent-config';
 import { MinuteLimit, RateLimited } from './limits';
 import { registerChat } from './chat/http';
@@ -70,6 +69,8 @@ import { statusOf, type ControlPlane } from './control-plane';
 import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
 import { registerRepositoryRoutes, repositoryCallback } from './repositories/http';
+import { applyCard, cardEnabled, cardRoute, signedCard } from './p1/wps-cards';
+import { registerGithubMentions, receiveMention } from './p1/github-mentions';
 import { receiveGithubSource } from './repositories/github-source';
 import type { RepositoryConnections } from './repositories/connections';
 import type { TaskCards } from './chat/task-cards';
@@ -168,6 +169,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       return;
     }
     const route = req.routeOptions.url;
+    if (req.method === 'POST' && route === cardRoute) {
+      if (!options.p1?.integrations || options.p1.preview || !cardEnabled()) return reply.code(404).send({error:{ code:'not_found' }});
+      return;
+    }
     if (req.method === 'GET' && route === repositoryCallback && !p1 && options.repositories?.local) return;
     if (req.method === 'POST' && (route === '/hooks/github' || route === '/api/inbound/github')) {
       if (p1 && !options.repositories) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
@@ -460,6 +465,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       try { return JSON.parse((req.body as Buffer).toString('utf8')) as unknown; }
       catch { throw new RdError(ErrorCodes.validation, '请求字段不正确'); }
     };
+    hooks.post(cardRoute, async (req,reply) => {
+      if (!options.p1 || !signedCard(req)) return reply.code(401).send({ error:{ code:'unauthorized_action',message:'回调认证失败' } });
+      return applyCard(cp,options.p1,decode(req));
+    });
     hooks.post('/hooks/wps', async (req, reply) => {
       if (!process.env.STARMATE_WPS_SIGNING_SECRET || !cp.wpsSettings().enabled) return reply.code(404).send({ error: { code: 'not_found', message: '未连接' } });
       if (!authorized(req)) return reply.code(401).send({ error: { code: 'unauthorized_action', message: '回调认证失败' } });
