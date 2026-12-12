@@ -31,6 +31,9 @@ describe('岗位契约与自动指派', () => {
 
   it('prioritizes qualified positions for reviews and test work, preserving explicit picks and mentions', () => {
     const base = { projectId: 'p', employees: staff, taskKind: 'coding' as const, workKind: 'code' as const };
+    expect(resolveAssignee({ ...base, goal: '', intentText: '@阿程 补单元测试' })).toMatchObject({ employeeId: tester.templateId, via: 'auto' });
+    expect(resolveAssignee({ ...base, goal: '@阿程', intentText: '补单元测试' })).toMatchObject({ employeeId: general.templateId, via: 'mention' });
+    expect(resolveAssignee({ ...base, goal: '补单测', intentText: '' })).toMatchObject({ employeeId: general.templateId, via: 'auto' });
     expect(hasTestIntent('update latest data')).toBe(false);
     expect(resolveAssignee({...base, goal:'修复结算'})).toMatchObject({employeeId: general.templateId});
     expect(resolveAssignee({...base, goal:'补单测'})).toMatchObject({employeeId: tester.templateId});

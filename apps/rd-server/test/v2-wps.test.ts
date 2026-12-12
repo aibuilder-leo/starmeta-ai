@@ -166,6 +166,35 @@ describe('synthetic WPS channel', () => {
     }
   }, 30000);
 
+  it('routes WPS test intent without treating history or plain text as a mention', async () => {
+    const opened = tempServer();
+    const previous = process.env.STARMATE_WPS_SIGNING_SECRET;
+    try {
+      process.env.STARMATE_WPS_SIGNING_SECRET = secret;
+      const alice = await hire(opened.cp, 'Alice');
+      const zed = await hire(opened.cp, 'Zed');
+      await opened.cp.createEmployee({ requestId: 'tester', name: '测试员', templateId: 'test-engineer',
+        responsibility: '测试', skills: ['code'], projectIds: ['prj_demo'] }, 'tester');
+      const tester = opened.cp.store.listEmployees().find(e => e.template_id === 'test-engineer')!;
+      opened.cp.updateWpsSettings({ enabled: true, ownerUserIds: ['owner-1'], botName: '星伴', chatProjects: {} });
+      for (const [id, text, mentions, employeeId, via] of [
+        ['test-intent', '@星伴 帮 pay-service 补单元测试', ['星伴'], tester.id, 'auto'],
+        ['ignore-history', '@星伴 修复结算', ['星伴'], alice.id, 'auto'],
+        ['explicit-pick', '@星伴 @Zed 修一下', ['星伴', 'Zed'], zed.id, 'explicit'],
+      ] as const) {
+        const raw = JSON.stringify({ ...message(id, text), mentions: mentions.map(name => ({ name })),
+          context: [{ sender: '成员', text: '@Zed 补单元测试' }] });
+        const response = await opened.app.inject({ method: 'POST', url: '/hooks/wps', payload: raw, headers: headers(raw) });
+        expect(response.statusCode, response.body).toBe(200);
+        const event = opened.cp.store.eventsAfter(response.json().sessionId, 0).find(e => e.type === 'session.assigned')!;
+        expect(JSON.parse(event.payload_json)).toMatchObject({ employeeId, via });
+      }
+    } finally {
+      if (previous === undefined) delete process.env.STARMATE_WPS_SIGNING_SECRET; else process.env.STARMATE_WPS_SIGNING_SECRET = previous;
+      await opened.release(); removeTestDir(opened.dir);
+    }
+  }, 90_000);
+
   it('uses auto assignment for a bot mention even if the remaining text mentions another employee', async () => {
     const opened = tempServer(); const previous = process.env.STARMATE_WPS_SIGNING_SECRET;
     try {

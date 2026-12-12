@@ -104,7 +104,7 @@ type Assignee = { id: string; name: string; state: EmployeeState; projectIds: st
  * 工作项最少的，再按名字和 id 稳定排序。
  */
 export function resolveAssignee(input: {
-  goal: string; explicitEmployeeId?: string; projectId: string; taskKind: TaskKind;
+  goal: string; intentText?: string; explicitEmployeeId?: string; projectId: string; taskKind: TaskKind;
   codeOnlyAnalysis?: boolean; workKind?: WorkKind; activeCount?: (employeeId: string) => number; employees: Assignee[];
 }): { ok: true; employeeId: string; via: 'explicit' | 'mention' | 'auto'; reassignedFrom?: string; reassignReason?: 'not_bound' | 'kind_mismatch' | 'not_ready' } |
   { ok: false; reason: 'no_eligible_employee' | 'unknown_employee' } {
@@ -127,7 +127,7 @@ export function resolveAssignee(input: {
   if (input.explicitEmployeeId && !requested) return { ok: false, reason: 'unknown_employee' };
   if (requested && !reason(requested)) return { ok: true, employeeId: requested.id, via: input.explicitEmployeeId ? 'explicit' : 'mention' };
   const coding = input.workKind === 'code' || (!input.workKind && input.taskKind === 'coding');
-  const testing = coding && hasTestIntent(input.goal);
+  const testing = coding && hasTestIntent(input.intentText ?? input.goal);
   const preferred = (e: Assignee) => Number((testing && e.position === 'test') || (input.workKind === 'review' && e.position === 'review'));
   const eligible = input.employees.filter(employee => !reason(employee) && (!coding || testing || employee.position !== 'test'))
     .sort((a, b) => preferred(b) - preferred(a) || activeCount(a) - activeCount(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))[0];
