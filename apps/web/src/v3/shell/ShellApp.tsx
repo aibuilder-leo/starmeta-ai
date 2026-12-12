@@ -1,5 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import type { GroupSummary, ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
+import { Markdown } from '../Markdown';
 import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
 import { chatApi, openChatStream } from '../chat/transport';
@@ -10,6 +11,7 @@ import { Av, colorOf, EmpAv, meColor, starColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { Activity, Spark, Team } from './Workday';
 import { Profile } from './Profile';
+import { EmployeeRecord, useEmployeeStats, type EmployeeRecordData } from './EmployeeRecord';
 
 import { TaskCardMessage, cardApi } from './TaskCard';
 import type { TaskCard } from '@starmeta-ai/contracts/rd/browser';
@@ -155,6 +157,9 @@ export function ShellApp() {
   const scopeKey = JSON.stringify([Boolean(overview), Boolean(overview?.preview),
     projects.map(p => p.id).sort(), [...overview?.manageableProjectIds ?? []].sort()]);
   const employees = (overview?.employees ?? []).filter((employee) => employee.state !== 'disabled');
+  const profile = route.name === 'dm' ? employees.find(item => item.id === route.id) : undefined;
+  const profileScope = JSON.stringify([scopeKey, profile?.id, profile?.projectIds]);
+  const record = useEmployeeStats(profile?.id, profileScope);
   const groups = useMemo(() => {
     const cards = [...(overview?.sessions?.inbox ?? overview?.inbox ?? []), ...(overview?.sessions?.active ?? overview?.active ?? [])];
     const seen = new Set<string>();
@@ -193,16 +198,14 @@ export function ShellApp() {
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
           collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
-            {route.name === 'dm' ? <DmMain speech={Boolean(features?.speech)} employee={employees.find((item) => item.id === route.id)} chats={chats} onChatsChanged={refreshChats} />
+            {route.name === 'dm' ? <DmMain key={profileScope} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
                 onChatsChanged={refreshChats} />}
             <RightPane items={activity} projectName={project?.name} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
-              profile={route.name === 'dm' ? employees.find((item) => item.id === route.id) : undefined}
-              canManage={(() => { const target = route.name === 'dm' ? employees.find((item) => item.id === route.id) : undefined;
-                if (!target) return false; if (!oidcMode) return true;
-                return (target.projectIds ?? []).some((id) => (overview?.manageableProjectIds ?? []).includes(id)); })()} />
+              key={'profile:' + profileScope} profile={profile} record={record}
+              canManage={Boolean(profile && (!oidcMode || profile.projectIds?.some(id => overview?.manageableProjectIds?.includes(id))))} />
           </>}
       </div>
       {groupDialog && project && <GroupDialog research={Boolean(features?.research)} projects={projects} employees={employees} projectId={project.id} group={groupDialog === 'new' ? undefined : groupDialog}
@@ -348,7 +351,7 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
       <div className="cbar">
         <span className="bind" role="button" tabIndex={0} onClick={onCycleProject}>{`⌂ ${projectName ?? '未绑定项目'} ▾`}</span><span className="grow" />
         <Voice key={chatId ?? 'home'} enabled={speech} onText={value => { if (input.current) { input.current.value += value; onInput(); input.current.focus(); } }} />
-        <button type="button" className="send" title="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button>
+        <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button>
       </div>
     </div>
     {slash && <div className="hint">/do &lt;需求描述&gt; · 直接整理成任务，不用先聊<br />/review &lt;GitHub PR 链接&gt; · 派给评审员</div>}
@@ -403,11 +406,16 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
   );
 }
 
+function ChatReply({ turn }: { turn: ChatTurn }) {
+  if (turn.reply) return <Markdown text={turn.reply} className="shell-answer" headingTag="h2" />;
+  if (turn.state === 'running') return '…';
+  return turn.state === 'failed' ? '这次没有回复成功，请重试。' : null;
+}
+
 function Turn({ turn }: { turn: ChatTurn }) {
-  const reply: ReactNode = turn.reply || (turn.state === 'running' ? '…' : turn.state === 'failed' ? '这次没有回复成功，请重试。' : '');
   return <>
     <div className="m me"><div className="bubble">{turn.text}</div></div>
-    <div className="m"><Av name="星伴" color={starColor} lg /><div className="body"><div className="who">星伴<small>助手</small></div><div style={{ whiteSpace: 'pre-wrap' }}>{reply}</div>
+    <div className="m"><Av name="星伴" color={starColor} lg /><div className="body"><div className="who">星伴<small>助手</small></div><ChatReply turn={turn} />
       {turn.reviewTaskId && <div className="card blue"><a className="btn ink" href={shellLink('/g/' + encodeURIComponent(turn.reviewTaskId))}>进入任务群</a></div>}</div></div>
   </>;
 }
@@ -430,62 +438,82 @@ function ContinuedTaskRight({ id, ...pane }: { id: string; conversation: ReturnT
   return <TaskRight group={useGroup(id)} {...pane} />;
 }
 
-function DmMain({ speech, employee, chats, onChatsChanged }: { speech:boolean; employee: V3Employee | undefined; chats: ChatSummary[]; onChatsChanged: () => void }) {
+function DmMain({ speech, employee, chats, onChatsChanged, record }: { record: EmployeeRecordData; speech:boolean; employee: V3Employee | undefined; chats: ChatSummary[]; onChatsChanged: () => void }) {
   const existing = employee ? chats.find((chat) => chat.employeeId === employee.id) : undefined;
+  const [showRecord, setShowRecord] = useState(false);
+  const [sendError, setSendError] = useState(false);
+  const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
   const [view, setView] = useState<ChatView>();
   const [sending, setSending] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setView(undefined);
+    setView(undefined); setConnection('ready');
     if (!existing) return;
     const controller = new AbortController();
     openChatStream(existing.id, controller.signal, {
-      snapshot: setView,
+      snapshot: next => { if (!controller.signal.aborted) { setConnection('ready'); setView(next); } },
       turn: (turn: ChatTurn) => setView((current) => current && { ...current, turns: current.turns.some((item) => item.id === turn.id) ? current.turns.map((item) => item.id === turn.id ? turn : item) : [...current.turns, turn] }),
-      disconnected: () => undefined,
+      disconnected: error => {
+        if (controller.signal.aborted) return;
+        if (error !== undefined) setView(undefined);
+        setConnection(error === undefined ? 'retrying' : 'unavailable');
+      },
     });
     return () => controller.abort();
   }, [existing?.id]);
-  useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [view?.turns.length, view?.turns.at(-1)?.reply]);
-  if (!employee) return <section className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">员工不存在或你没有权限查看。</div></div></div></section>;
+  const hasTurns = Boolean(view?.turns.length);
+  const showMessages = hasTurns && !showRecord;
+  useEffect(() => {
+    if (thread.current) thread.current.scrollTop = showMessages ? thread.current.scrollHeight : 0;
+  }, [showMessages, view?.turns.length, view?.turns.at(-1)?.reply]);
+  if (!employee) return <main className="pane mainpane employee-conversation"><div className="thread"><div className="thread-inner"><div className="sys">员工不存在或你没有权限查看。</div></div></div></main>;
   const send = async () => {
     const text = input.current?.value.trim();
-    if (!text || sending) return;
-    setSending(true);
+    if (!text || sending || connection === 'unavailable') return;
+    setSending(true); setSendError(false);
     try {
       const id = existing?.id ?? (await chatApi.create(undefined, employee.id)).id;
       await chatApi.send(id, text);
-      if (input.current) input.current.value = '';
+      if (input.current && input.current.value.trim() === text) input.current.value = '';
+      setShowRecord(false);
       onChatsChanged();
-    } finally { setSending(false); }
+    } catch { setSendError(true); } finally { setSending(false); }
   };
   return (
-    <section className="pane mainpane">
-      <div className="main-head"><EmpAv employee={employee} lg /><div className="title"><b>{employee.name}</b>
-        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 私聊 · 只读讨论</div></div></div>
+    <main className="pane mainpane employee-conversation">
+      <div className="main-head"><EmpAv employee={employee} lg /><div className="title"><h1><b>{employee.name}</b></h1>
+        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 私聊 · 只读讨论</div></div>
+        {hasTurns && record.stats && (record.stats.recent.length > 0 || !!record.stats.evaluations?.items.length) &&
+          <button type="button" className="btn sm" aria-pressed={showRecord} onClick={() => setShowRecord(value => !value)}>{showRecord ? '回到对话' : '工作记录'}</button>}</div>
       <div className="thread" ref={thread}><div className="thread-inner">
-        {!view?.turns.length && <div className="sys">{`和${employee.name}的单独对话 · 私聊只读，不会修改代码或执行命令`}</div>}
-        {(view?.turns ?? []).map((turn) => <Fragment key={turn.id}>
+        {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
+        {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
+        {!showMessages && (!existing || view) && <>
+          <div className="sys">{`和${employee.name}的单独对话 · 私聊只读，不会修改代码或执行命令`}</div>
+          {record.stats && <EmployeeRecord stats={record.stats} />}
+        </>}
+        {showMessages && (view?.turns ?? []).map((turn) => <Fragment key={turn.id}>
           <div className="m me"><div className="bubble">{turn.text}</div></div>
           <div className="m"><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{employee.skillLabel ?? ''}</small></div>
-            <div style={{ whiteSpace: 'pre-wrap' }}>{turn.reply || (turn.state === 'running' ? '…' : turn.state === 'failed' ? '这次没有回复成功，请重试。' : '')}</div></div></div>
+            <ChatReply turn={turn} /></div></div>
         </Fragment>)}
       </div></div>
+      {sendError && <div role="alert" className="sys">未确认发送成功，请先核对对话。输入内容已保留。</div>}
       <div className="composer-wrap"><div className="composer"><textarea ref={input} rows={1} placeholder={`和${employee.name}单独聊…`} aria-label="私聊输入"
         onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
         <div className="cbar"><span className="grow" /><Voice key={employee.id} enabled={speech} onText={value=>{if(input.current){input.current.value += value;input.current.focus();}}} />
-          <button type="button" className="send" title="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button></div></div></div>
-    </section>
+          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={sending || connection === 'unavailable'} onClick={() => void send()}>↑</button></div></div></div>
+    </main>
   );
 }
 
-function RightPane({ items, projectName, collapsed, onToggle, employees, profile, canManage = false }: { items:V3SessionCard[]; projectName:string|undefined; collapsed: boolean; onToggle: () => void; employees: V3Employee[]; profile?: V3Employee | undefined; canManage?: boolean }) {
+function RightPane({ items, projectName, collapsed, onToggle, employees, profile, canManage = false, record }: { record: EmployeeRecordData; items:V3SessionCard[]; projectName:string|undefined; collapsed: boolean; onToggle: () => void; employees: V3Employee[]; profile?: V3Employee | undefined; canManage?: boolean }) {
   if (profile) return (
-    <section className={collapsed ? 'pane collapsed' : 'pane'}>
+    <section aria-label="员工档案" className={collapsed ? 'pane employee-profile collapsed' : 'pane employee-profile'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button><div className="rail-stack"><span><EmpAv employee={profile} /></span></div></div>
-      <div className="ph"><h3>员工档案</h3><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
-      <FadePb fadeKey={'profile:' + profile.id}><Profile key={profile.id} employee={profile} canManage={canManage} /></FadePb>
+      <div className="ph"><h2>员工档案</h2><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
+      <FadePb fadeKey={'profile:' + profile.id}><Profile key={profile.id} employee={profile} record={record} canManage={canManage} /></FadePb>
     </section>
   );
   return (
