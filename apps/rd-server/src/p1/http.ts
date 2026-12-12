@@ -26,6 +26,7 @@ import { MAX_ATTENTION_ITEMS, type P1Attention } from './attention';
 import { P1AttentionRemind } from './attention-remind';
 import { repositoryReadRoutes, repositoryWriteRoutes } from '../repositories/http';
 import type { RegisterRepository } from '../repositories/connections';
+import type { PersonalRepositoryPolicy } from '@starmeta-ai/contracts/rd';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   position: z.enum(['engineer','test','review']).optional(), skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -390,7 +391,7 @@ export class P1Http {
     return this.options.access.visibleProjectIds(this.identity(req).caller);
   }
 
-  async overview(req: FastifyRequest, cp: ControlPlane) {
+  async overview(req: FastifyRequest, cp: ControlPlane, selfService?: PersonalRepositoryPolicy) {
     const before = this.streamScope(req);
     if (!before) throw new AuthError('auth_required');
     const value = await cp.overview(before);
@@ -408,6 +409,7 @@ export class P1Http {
       this.options.access.allows(caller, 'dispatch', { projectId, kind: 'project' })) : [],
     manageableProjectIds: after.filter((projectId) => this.options.access.allows(caller, 'manage_project', { projectId, kind: 'project' })),
     projectRegistration: {
+      ...(selfService ? { selfService } : {}),
       allowed: canRegisterProject(cp.store.database, caller, this.options.platformAdmins ?? []),
       issuer: caller.issuer,
     } };
@@ -434,6 +436,15 @@ export class P1Http {
     const { caller, session } = this.identity(req);
     if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
     return registerOwnedProject(cp, caller, this.options.platformAdmins ?? [], req.body, requestKey(req));
+  }
+
+  personalRepositorySession(req: FastifyRequest) {
+    const { caller, session } = this.identity(req);
+    const guard = () => {
+      if (this.options.preview || caller.kind !== 'user' || !this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    };
+    guard();
+    return { caller, guard, sessionHash: session.tokenHash };
   }
 
   repositoryActor(req: FastifyRequest, cp: ControlPlane) {

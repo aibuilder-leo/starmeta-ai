@@ -10,7 +10,15 @@
 
 ### 从星伴接入项目
 
-三栏工作台在「工作回放」旁提供项目入口。可登记的账号会看到「接入项目」，其余成员可查看「项目接入」说明。登记权限由平台管理员配置决定，拥有已有项目不授予登记权限。企业工作台使用 HTTP 时不能在页面提供远端访问凭证。可登记服务端已有检出，或按下文配置 Ezone 后台检出。请勿通过聊天或工单传递令牌。
+三栏工作台在「工作回放」旁提供项目入口。个人接入默认关闭。可写 OIDC 环境显式设置 `STARMATE_P1_SELF_ENROLLMENT=1` 或 Helm 的 `writable.selfEnrollment=true` 后，个人和管理员默认打开同一个单地址表单。只读预览、本机开发和平台管理权限保持原状。
+
+- 仅接受 GitHub 或已配置的 `STARMATE_EZONE_ORIGIN` 上不含凭证的 HTTPS 克隆地址。按登录身份保存待授权记录，当前账号可查看和移除。它们不会出现在项目或派活列表中。关闭功能可隐藏入口和停用个人接口，已有待授权记录会保留。
+- HTTP 入口只保存地址。Ezone 尚未提供个人权限核验。个人流程不会使用后台凭证、接受服务器路径或指定他人作为负责人。
+- 个人 GitHub 检出要求部署为 HTTPS、已配置下述 GitHub App 用户授权且仓库与配置匹配。用户登录的 OIDC 邮箱和 GitHub 已验证邮箱必须匹配。服务端使用 [GitHub 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) 核对[本人已验证邮箱](https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user)、仓库读取权限和[默认分支基线](https://docs.github.com/en/rest/branches/branches#get-a-branch)。条件不足时保留待授权状态。授权绑定当前登录会话和仓库，不调用安装令牌，不保留个人令牌，不开放自动接收和发布。检出完成后仅当前用户成为首任负责人。
+
+#### 平台管理员登记
+
+管理员可选择「平台管理员登记」使用下列流程。拥有已有项目不授予平台登记权限。企业工作台使用 HTTP 时不能在页面提供远端访问凭证。请勿通过聊天或工单传递令牌。
 
 - GitHub 一键授权在以上 App 配置基础上填写 `GITHUB_APP_SLUG`、`GITHUB_APP_CLIENT_ID`、`GITHUB_APP_CLIENT_SECRET`。在 App 管理页启用 **Request user authorization (OAuth) during installation**，登记工作台的 HTTPS 地址加 `/rd-api/api/repository-connections/github/callback` 为 Callback URL。星伴校验登录者对同一个安装和仓库的权限后检出仓库。
 - 有 GitHub Token 的管理员可在「接入项目 → GitHub」选择 Token。企业部署配置独立的 `STARMATE_REPOSITORY_CREDENTIAL_KEY` 后，星伴按项目加密保存 Token，发布时使用该项目的连接。

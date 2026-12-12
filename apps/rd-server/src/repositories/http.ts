@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { ErrorCodes, GithubAppConnection, RdError, RepositoryTokenConnection } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { P1Http } from '../p1/http';
-import { repositoryWebUrl, type RegisterRepository, type RepositoryConnections } from './connections';
+import { personalPath, personalWrites, registerPersonalRepositories } from './personal';
+import { personalCheckout, repositoryWebUrl, type RegisterRepository, type RepositoryConnections } from './connections';
 import { githubSource, setGithubSource } from './github-source';
 
 const optionsPath = '/api/repository-connections/options';
@@ -13,8 +14,8 @@ const startPath = connectPath + '/github/start';
 export const repositoryCallback = connectPath + '/github/callback';
 const projectConnection = '/api/projects/:id/repository-connection';
 const projectSource = projectConnection + '/github-source';
-export const repositoryReadRoutes = [optionsPath, repositoryCallback, projectConnection];
-export const repositoryWriteRoutes = ['POST ' + connectPath, 'POST ' + startPath, 'PUT ' + projectSource];
+export const repositoryReadRoutes = [optionsPath, repositoryCallback, projectConnection, personalPath];
+export const repositoryWriteRoutes = [...personalWrites, 'POST ' + connectPath, 'POST ' + startPath, 'PUT ' + projectSource];
 
 const operationKey = (req: FastifyRequest) => z.uuid().parse(req.headers['idempotency-key']);
 const projectId = (req: FastifyRequest) => (req.params as { id: string }).id;
@@ -23,6 +24,7 @@ const sourceUpdate = z.object({ enabled: z.boolean() }).strict();
 
 export function registerRepositoryRoutes(app: FastifyInstance, cp: ControlPlane, connections: RepositoryConnections, p1?: P1Http) {
   const db = cp.store.database;
+  const finishPersonal = p1 && connections.personalPolicy ? registerPersonalRepositories(app, cp, connections, p1) : undefined;
   const origin = (req: FastifyRequest) => p1 ? connections.origin : req.headers.origin ?? connections.origin;
   const actor = (req: FastifyRequest) => {
     if (p1) return p1.repositoryActor(req, cp);
@@ -51,8 +53,13 @@ export function registerRepositoryRoutes(app: FastifyInstance, cp: ControlPlane,
   app.get(repositoryCallback, async (req, reply) => {
     reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
     try {
-      const who = actor(req);
       const { state, code } = callbackQuery.parse(req.query);
+      const pending = connections.personalCallback(state);
+      if (pending && finishPersonal) {
+        const project = await finishPersonal(req, pending, state, code ?? '');
+        return reply.redirect('/#/v3/p/' + encodeURIComponent(project.id) + '/run', 303);
+      }
+      const who = actor(req);
       const project = await connections.finishGithub(who.actor, state, code ?? '', who.register, who.guard);
       return reply.redirect('/#/v3/p/' + encodeURIComponent(project.id) + '/run', 303);
     } catch (error) {
@@ -68,7 +75,8 @@ export function registerRepositoryRoutes(app: FastifyInstance, cp: ControlPlane,
     return {
       connection: {
         source: row.source, repository: row.repository, url: repositoryWebUrl(row.source, row.remote),
-        github: row.source === 'ezone-token' ? null : {
+        ...(personalCheckout(row) ? { checkoutOnly: true } : {}),
+        github: row.source === 'ezone-token' || personalCheckout(row) ? null : {
           ...githubSource(db, id, row.remote),
           webhookConfigured: Boolean(process.env.STARMATE_GITHUB_WEBHOOK_SECRET),
         },
@@ -79,7 +87,7 @@ export function registerRepositoryRoutes(app: FastifyInstance, cp: ControlPlane,
     const id = projectId(req);
     p1?.projectOwner(req, id);
     const row = connections.connection(id);
-    if (!row || row.source === 'ezone-token') throw new RdError(ErrorCodes.not_found, '项目未连接 GitHub');
+    if (!row || personalCheckout(row) || row.source === 'ezone-token') throw new RdError(ErrorCodes.not_found, '项目未连接 GitHub');
     const { enabled } = sourceUpdate.parse(req.body);
     setGithubSource(db, id, enabled);
     return githubSource(db, id, row.remote);

@@ -9,7 +9,7 @@ export interface V3FixtureOptions {
   codeHostKind?: 'github' | 'gitlab' | 'fake';
   /** 覆盖演示项目的字段（例如本地路径展示地址与远端仓库标识）。 */
   projectOverrides?: Record<string, unknown>;
-  projectRegistration?: { allowed: boolean; issuer: string };
+  projectRegistration?: { allowed: boolean; issuer: string; selfService?: { secureOrigin: boolean; ezoneOrigin: string | null } };
   sessions?: boolean;
   employees?: boolean;
   projects?: boolean;

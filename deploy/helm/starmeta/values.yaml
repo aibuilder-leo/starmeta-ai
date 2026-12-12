@@ -26,6 +26,7 @@ writable:
   # One writer, one PVC and one backup boundary for both SQLite files.
   chatDatabasePath: /data/starmate-chats.sqlite
   shellDefault: "off"
+  selfEnrollment: false
   maxProjectSandboxes: 6
   # Optional second PVC that receives a verified copy of every daily backup.
   backupMirrorClaim: ""

@@ -35,6 +35,10 @@ export function RepositorySource({ projectId, canManage, onDraft }: {
 }) {
   const { connection, action, toggle } = useRepositorySource(projectId);
   if (!connection) return null;
+  if (connection.checkoutOnly) return <Section title="GitHub 个人检出">
+    <a href={connection.url} target="_blank" rel="noreferrer">{connection.repository}</a>
+    <p className="v3-muted">已用本人权限检出基线。未保存令牌，未开启自动接收或发布。</p>
+  </Section>;
   const source = connection.github;
   return <Section title={source ? 'GitHub 来源' : 'Ezone 仓库'} actions={
     source && canManage ? <Switch label="自动接收 GitHub Issue 和 PR" checked={source.enabled} onChange={toggle} /> : undefined}>
