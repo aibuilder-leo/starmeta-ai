@@ -34,6 +34,7 @@ export interface DeliveryView {
   reworkComment: string | null;
   report?: ReviewReport | AnalysisReport | null;
   codingArtifacts?: CodingArtifacts;
+  evidence?: V3Session['evidence'];
   previewVerification?: PreviewDeliveryVerification;
 }
 
@@ -72,7 +73,7 @@ export interface V3Session {
   deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null; needsReconciliation?: number }>;
   task: {
     id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; analysisMode?: AnalysisMode; target?: WorkTarget | null;
-    employeeId?: string; employeeName?: string; projectId?: string; projectName?: string; branch: string; createdAt?: string;
+    employeeId?: string; employeeName?: string; projectId?: string; projectName?: string; branch: string; createdAt?: string; goal?: string; baseSha?: string;
     state: TaskState; waitReason: WaitReason | null; version: number; deliveryVersion: number;
     failure?: { code: string; message: string; retryable: boolean; recoveryAction: string } | null;
   };
@@ -84,8 +85,8 @@ export interface V3Session {
   questions: QuestionView[];
   report: (ReviewReport | AnalysisReport) | null;
   mr: { iid: number; url: string | null; simulated: boolean; sha: string; changeRequest?: { state: 'open' | 'merged' | 'closed' | 'unknown'; checkedAt: string } } | null;
-  evidence: { passed: boolean; checks: Array<{ text: string; result: string }>; rangeCheck?: string;
-    tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number }> } | null;
+  evidence: { passed: boolean; commitSha?: string; baseSha?: string; deliveryVersion?: number; checks: Array<{ text: string; result: string; basis?: string }>; rangeCheck?: string;
+    tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number; unknown?: number; notRun?: number; log?: {status:string; text?:string; truncated?:boolean} }> } | null;
   session: {
     /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
     autonomyPolicy?: 'v1_confirm' | 'v2_publish';

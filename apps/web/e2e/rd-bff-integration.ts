@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import AxeBuilder from '@axe-core/playwright';
 import { chromium, expect, type Browser, type Page } from '@playwright/test';
 import react from '@vitejs/plugin-react';
 import { createServer, type ViteDevServer } from 'vite';
@@ -41,7 +42,8 @@ try {
   if (!address || typeof address === 'string') throw new Error('Vite did not open a loopback listener');
   const frontend = `http://127.0.0.1:${address.port}`;
   browser = await chromium.launch();
-  page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  page = await context.newPage();
   page.on('pageerror', (error) => scriptErrors.push(error.message));
   page.on('response', (response) => { const url = new URL(response.url()); if (url.pathname.startsWith('/rd-api/api/')) responses.push({ method: response.request().method(), path: url.pathname.replace('/rd-api', ''), status: response.status() }); });
   const dock = page.getByTestId('dock');
@@ -99,16 +101,44 @@ try {
   await remove.click();
   await page.getByRole('dialog', { name: '删除对话' }).getByRole('button', { name: '永久删除' }).click();
   await expect(page).toHaveURL(/#\/v3\/chat$/);
+  // Destroy the previous document before observing the new request. Its post-delete GET can still be in flight.
+  const listUrl = page.url();
+  await page.goto('about:blank');
   const [reloadedChats] = await Promise.all([
     page.waitForResponse(response => response.request().method() === 'GET'
       && new URL(response.url()).pathname === '/rd-api/api/chats'),
-    page.reload(),
+    page.goto(listUrl),
   ]);
   expect(reloadedChats.ok()).toBe(true);
   expect(await reloadedChats.json()).toMatchObject({ chats: [] });
   await expect(page.getByRole('navigation', { name: '对话历史' }).getByText('暂无历史对话')).toBeVisible();
   await page.goto(conversationUrl);
   await expect(page.getByRole('alert')).toContainText('无法读取对话');
+  // Exercise playback against the versioned session created above, including the earlier rejection.
+  await page.goto(frontend + '/#/v3/brief?shell=3');
+  await expect(page.getByText('已验收', { exact:true })).toBeVisible();
+  await expect(page.getByText('模拟运行', { exact:false }).first()).toBeVisible();
+  const phases = page.getByRole('navigation', { name:'工作阶段' });
+  await expect(phases.getByRole('button')).toHaveCount(5);
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('heading',{name:'工作计划'})).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('heading',{name:'验证结果'})).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  const oldVersion = page.getByRole('button',{name:/v1 · 已退回/});
+  await oldVersion.click();
+  await expect(oldVersion).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('blockquote')).toContainText('Excel');
+  await page.setViewportSize({width:390,height:820});
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('heading',{name:'启动时带入的经验'})).toBeVisible();
+  await page.getByRole('button',{name:'回到简报'}).click();
+  await expect(page.getByRole('heading',{name:'成果一览'})).toBeVisible();
+  expect(await page.locator('main').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const scan = await new AxeBuilder({ page }).analyze();
+  expect(scan.violations.filter(v=>v.impact==='critical'||v.impact==='serious')
+    .map(v=>[v.id,v.nodes.map(n=>[n.target,n.failureSummary])])).toEqual([]);
   expect(scriptErrors).toEqual([]);
   expect(responses.filter((item) => item.status >= 500)).toEqual([]);
   writeFileSync(join(artifacts, 'result.json'), `${JSON.stringify({ passed: true, runtime: 'FakeRuntime', realHttp: true, routeMocks: false, publicNumber, responses: responses.length }, null, 2)}\n`);

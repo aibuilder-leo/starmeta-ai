@@ -7,6 +7,7 @@ import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
 import { Av, EmpAv, meColor, Ring, Typing } from './parts';
 import { Profile } from './Profile';
+import { deliveryLabel, testSummary, proofOf, currentReport, versionOf } from './evidence';
 import { Voice } from './Voice';
 
 /**
@@ -142,6 +143,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
     <section className="pane mainpane">
       <div className="main-head"><span className="grp">⚡</span><div className="title"><b>{session.task.title}</b>
         <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{`任务启动时自动建群 · 成员共享任务上下文 · ${members.length + 1} 位成员`}</div></div>
+        <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><span aria-hidden="true">▷</span> 工作回放</a>
         <div className="members"><Av name={meName} color={meColor} />{members.map((id) => { const e = employeeOf(employees, id); return e ? <EmpAv key={id} employee={e} /> : null; })}</div></div>
       <div className="thread" ref={thread}><div className="thread-inner">
         {session.task.analysisMode === 'code_only' && <div className="sys">未登记监控或日志系统 · 本次只基于代码分析</div>}
@@ -206,10 +208,10 @@ function changeSummary(session: V3Session, version: number): string {
   const delivery = session.deliveries.find((item) => item.version === version);
   const files = delivery?.codingArtifacts?.status === 'available' ? delivery.codingArtifacts.files : [];
   const add = files.reduce((n, file) => n + (file.additions ?? 0), 0), del = files.reduce((n, file) => n + (file.deletions ?? 0), 0);
-  const tests = session.evidence?.tests ?? [];
-  const passedTests = tests.filter((test) => test.exitCode === 0).length;
-  return [files.length ? `${files.length} 个文件 +${add} −${del}` : null, tests.length ? `测试 ${passedTests}/${tests.length}` : null,
-    session.evidence?.rangeCheck === 'pass' ? '改动都在方案范围内' : session.evidence?.rangeCheck ? '有计划外改动' : null].filter(Boolean).join(' · ');
+  const tests = proofOf(session)?.tests ?? [];
+  const testResult = testSummary(tests);
+  return [files.length ? `${files.length} 个文件 +${add} −${del}` : null, tests.length ? `${testResult.text}` : null,
+    proofOf(session)?.rangeCheck === 'pass' ? '改动都在方案范围内' : proofOf(session)?.rangeCheck ? '有计划外改动' : null].filter(Boolean).join(' · ');
 }
 
 function memberIds(session: V3Session, employees: V3Employee[]): string[] {
@@ -226,9 +228,9 @@ function memberIds(session: V3Session, employees: V3Employee[]): string[] {
 
 type StageKey = 'design' | 'plan' | 'dev' | 'check' | 'pr';
 type StageState = 'pending' | 'run' | 'wait' | 'done';
-const stageLabel: Record<StageKey, string> = { design: '方案', plan: '计划', dev: '开发', check: '检查', pr: 'PR' };
 
-/** 把现有工作项状态映射到五段：理解中=方案，计划公示=计划，执行=开发，验证=检查，待审/完成=PR。 */
+
+/** 把现有工作项状态映射到五段：理解中=方案，计划公示=计划，执行=开发，验证=检查，待审/完成=实际交付物。 */
 function stagesOf(session: V3Session): Record<StageKey, StageState> {
   const { state, waitReason } = session.task;
   if (session.session.taskCard?.stage === 'design') return { design: state === 'done' ? 'done' : state === 'review' ? 'wait' : 'run',
@@ -263,6 +265,9 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   });
   if (!session) return <section className={collapsed ? 'pane collapsed' : 'pane'}><div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button></div><div className="ph"><h3>任务</h3></div></section>;
   const stages = stagesOf(session);
+  const readOnly = session.task.workKind === 'analysis' || session.task.workKind === 'review';
+  const stageLabel = { design: session.session.taskCard?.stage === 'design' ? '方案' : '理解',
+    plan: '计划', dev: readOnly ? '分析' : '开发', check: '检查', pr: deliveryLabel(session) };
   const order: StageKey[] = ['design', 'plan', 'dev', 'check', 'pr'];
   const pct = order.filter(key => stages[key] === 'done').length / order.length;
   const owner = employeeOf(employees, session.task.employeeId);
@@ -321,7 +326,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
             <div className="sum-s">{status}</div></div>
             <div className="stack">{members.filter(e => activeOwners.has(e.id)).map(e => <span key={e.id} className="pulse"><EmpAv employee={e} /></span>)}</div></div>
           <div className="stepper">{order.map((key, i) => <span key={key} style={{ display: 'contents' }}>{i > 0 && <i className="sep" />}
-            <button type="button" className={'step ' + stages[key]} title={stageLabel[key]} onClick={() => key === 'pr' ? go({ kind: 'diff' }) : key === 'plan' ? go({ kind: 'ctx', id: 'plan' }) : go({ kind: 'lane', id: lanes[0]!.id })}>{stages[key] === 'done' ? '✓' : ''}{stageLabel[key]}</button></span>)}</div>
+            <button type="button" className={'step ' + stages[key]} title={stageLabel[key]} onClick={() => key === 'pr' || (key === 'check' && proofOf(session)) ? go({ kind: 'diff' }) : key === 'plan' ? go({ kind: 'ctx', id: 'plan' }) : go({ kind: 'lane', id: lanes[0]!.id })}>{stages[key] === 'done' ? '✓' : ''}{stageLabel[key]}</button></span>)}</div>
           {need && <><div className="grp-t">需要你</div><div className="need"><div className="need-h">{owner && <EmpAv employee={owner} />}<b>{need.title}</b></div><div className="need-d">{need.desc}</div>{need.acts && <div className="acts" style={{ marginTop: 8 }}>{need.acts}</div>}</div></>}
           {split && <div className="tip">{split.state === 'conflict' ? '合并冲突，已退回牵头员工处理' : split.state === 'paused' ? '并行开发已暂停' : `预计占用 ${split.lanes.length + 1} 个沙箱`}</div>}
           {live.length > 0 && <><div className="grp-t">正在进行 <span>{live.length}</span></div>{live.map((lane) => (
@@ -358,7 +363,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
           <div className="tip">群里的成员都能读到这些；每个人的记忆和知识是独立的，点头像查看。</div>
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}
-        {focus.kind === 'diff' && <DiffDetail session={session} onAccept={review && canDecide && !busy && !designStage ? () => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' })) : undefined} />}
+        {focus.kind === 'diff' && <DiffDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session} onAccept={review && canDecide && !busy && !designStage ? () => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' })) : undefined} />}
         {focus.kind === 'person' && employeeOf(employees, focus.id) && <Profile employee={employeeOf(employees, focus.id)!} drill />}
         {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
           {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}>{item}</li>)}</ul></>}</>
@@ -370,7 +375,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
 
 function focusLabel(focus: Focus, employees: V3Employee[], lanes: Array<{ id: string; label: string }>): string {
   if (focus.kind === 'lane') return `${lanes.find((lane) => lane.id === focus.id)?.label ?? ''} 实况`;
-  if (focus.kind === 'diff') return '改动';
+  if (focus.kind === 'diff') return '交付详情';
   if (focus.kind === 'person') return employeeOf(employees, focus.id)?.name ?? '';
   if (focus.kind === 'ctx') return focus.id === 'plan' ? '计划' : '需求';
   return '任务';
@@ -407,14 +412,17 @@ function LaneDetail({ session, laneId }: { session: V3Session; laneId: string })
 
 function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: (() => void) | undefined }) {
   const [seen, setSeen] = useState<Record<string, boolean>>({});
-  const delivery = session.deliveries.find((item) => item.version === session.task.deliveryVersion) ?? session.deliveries.at(-1);
+  const delivery = versionOf(session);
+  const report = currentReport(session);
   const artifacts = delivery?.codingArtifacts;
+  if (report && 'conclusion' in report) return <div className="tip" style={{ whiteSpace: 'pre-wrap' }}>{report.conclusion}</div>;
+  if (report && 'summary' in report) return <div className="tip">{report.summary}</div>;
   if (!artifacts || artifacts.status !== 'available') return <div className="empty">提交成果后可以在这里逐行审阅。</div>;
   const patch = artifacts.patch.status === 'available' ? parsePatch(artifacts.patch.text) : [];
-  const tests = session.evidence?.tests ?? [];
+  const tests = proofOf(session)?.tests ?? [];
   const add = artifacts.files.reduce((n, file) => n + (file.additions ?? 0), 0), del = artifacts.files.reduce((n, file) => n + (file.deletions ?? 0), 0);
   return <>
-    <div className="pr-sum">{tests.length > 0 && <span className={'chip ' + (tests.every((test) => test.exitCode === 0) ? 'ok' : 'warn')}>{tests.filter((test) => test.exitCode === 0).length}/{tests.length} 测试通过</span>}
+    <div className="pr-sum">{tests.length > 0 && <span className={'chip ' + (testSummary(tests).ok ? 'ok' : 'warn')}>{testSummary(tests).text}</span>}
       <span className="muted">{`${artifacts.files.length} 个文件 +${add} −${del}`}</span><span className="grow" /><span className="tiny">{`已看 ${Object.values(seen).filter(Boolean).length}/${patch.length}`}</span></div>
     <div className="files">{patch.map((file) => <span key={file.path} className={'fchip' + (seen[file.path] ? ' seen' : '')}>{seen[file.path] ? '✓ ' : ''}{file.path.split('/').pop()} <small>{`+${file.additions}${file.deletions ? ` −${file.deletions}` : ''}`}</small></span>)}</div>
     {patch.map((file) => (

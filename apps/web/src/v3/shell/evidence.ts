@@ -1,0 +1,38 @@
+import type { V3Session } from '../types';
+
+type Check = NonNullable<NonNullable<V3Session['evidence']>['tests']>[number];
+
+/** The command exit code alone does not establish how many assertions passed. */
+export function testSummary(tests: Check[] = []) {
+  if (!tests.length) return { ok: false, text: '暂无测试记录' };
+  const ok = tests.every(t => t.status === 'pass' && t.exitCode === 0 && !t.failed && !t.unknown && !t.notRun);
+  const count = tests.reduce((n,t) => n + (t.passed ?? 0), 0);
+  const errors = tests.reduce((n,t) => n + (t.failed ?? 0), 0);
+  const text = ok ? count ? count + ' 项测试通过' : tests.length + ' 条命令通过'
+    : errors ? errors + ' 项测试失败' : tests.some(t => t.status === 'fail' || (t.exitCode != null && t.exitCode !== 0)) ? '验证失败' : '测试结果未确认';
+  return { ok, text };
+}
+
+export function deliveryLabel(v: Pick<V3Session,'task'|'mr'|'plan'>) {
+  if (v.mr) return v.mr.simulated ? '模拟 PR' : 'PR';
+  if (v.task.workKind === 'review' || v.task.workKind === 'analysis') return '报告';
+  return v.plan?.delivery === 'diff' ? '补丁' : '交付';
+}
+
+/** During rework the service keeps previous results visible for the version history. */
+export function versionOf(v:V3Session) {
+  return v.deliveries.find(d=>d.version===v.task.deliveryVersion);
+}
+export function proofOf(v: {
+  task: Pick<V3Session['task'],'deliveryVersion'>;
+  deliveries: Pick<V3Session['deliveries'][number],'version'|'evidence'>[];
+  evidence: V3Session['evidence'];
+}) {
+  const proof = v.deliveries.find(item=>item.version===v.task.deliveryVersion)?.evidence ?? v.evidence;
+  if (!proof) return null;
+  if (proof.deliveryVersion == null) return v.task.deliveryVersion > 1 ? null : proof;
+  return proof.deliveryVersion === v.task.deliveryVersion ? proof : null;
+}
+export function currentReport(v:V3Session) {
+  return versionOf(v)?.report ?? (v.task.deliveryVersion===1 || proofOf(v) ? v.report : null);
+}
