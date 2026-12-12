@@ -17,6 +17,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:e2e": "pnpm --filter @starmeta-ai/rd-server e2e:fake",
+    "test:real": "node --import tsx apps/rd-server/scripts/rd-v3-real-loop.ts",
     "test:ui": "pnpm --filter @starmeta-ai/web test:ui",
     "test:bff": "pnpm --filter @starmeta-ai/web exec tsx e2e/rd-bff-integration.ts",
     "check:redlines": "vitest run --config vitest.redlines.config.ts",

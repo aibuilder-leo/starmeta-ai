@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, writeSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -100,5 +100,19 @@ it('checks the base branch the service will use for an existing data directory',
     db.run("DELETE FROM projects WHERE id='formal'");
     expect(deliveryBranch({ ...env, GITHUB_HTTP_REMOTE: 'https://github.com/acme/service', STARMATE_P1_MODE: 'writable' })).toEqual({ branch: 'main' });
     db.raw.close();
+  } finally { removeTestDir(dir); }
+});
+
+it('scans large logs and detects a credential split across adjacent chunks', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-loop-large-'));
+  try {
+    openDatabase(join(dir, 'starmate.sqlite')).raw.close();
+    const marker = 'fixture-only-token-跨块';
+    const fd = openSync(join(dir, 'output.log'), 'w');
+    try { writeSync(fd, marker, 51 * 1024 * 1024 - 5, 'utf8'); } finally { closeSync(fd); }
+    const report = buildLoopReport(dir, { STARMATE_MODEL_API_KEY: marker });
+    expect(report.tokenScan).toMatchObject({ hits: 1, complete: true });
+    expect(JSON.stringify(report)).not.toContain(marker);
+    expect(buildLoopReport(dir, {}).tokenScan.complete).toBe(false);
   } finally { removeTestDir(dir); }
 });

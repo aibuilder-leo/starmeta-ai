@@ -3,12 +3,15 @@
  *   node --import tsx apps/rd-server/scripts/real-closed-loop-report.ts --data <数据目录> [--out .local/real-runs/<日期>]
  * 令牌扫描使用当前环境里的 GITHUB_TOKEN、STARMATE_MODEL_API_KEY、STARMATE_K8S_TOKEN 等的值，只报告命中数。
  */
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { constants, closeSync, fstatSync, openSync, readSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
-const SECRET_NAMES = ['GITHUB_TOKEN', 'STARMATE_MODEL_API_KEY', 'STARMATE_K8S_TOKEN', 'STARMATE_P1_OIDC_CLIENT_SECRET', 'STARMATE_WPS_APP_SECRET', 'GITLAB_TOKEN'];
+// Include all credential-bearing server settings, including optional providers enabled for a field run.
+function secretNames(env: NodeJS.ProcessEnv) {
+  return Object.keys(env).filter(name => /^(?:GITHUB_TOKEN|GITLAB_TOKEN|STARMATE_.*_(?:KEY|TOKEN|SECRET|SESSION|COOKIE))$/.test(name));
+}
 
 export interface LoopReport {
   generatedAt: string;
@@ -22,8 +25,33 @@ function* files(dir: string): Generator<string> {
     // 不跟随符号链接：只递归真实目录、只读普通文件，悬空链接不会中止报告。
     const stat = lstatSync(path);
     if (stat.isDirectory()) { if (name !== '.git' && name !== 'node_modules') yield* files(path); }
-    else if (stat.isFile() && stat.size < 50 * 1024 * 1024) yield path;
+    else if (stat.isFile()) yield path;
   }
+}
+
+// Count at most one hit per file and secret, even at a chunk boundary. Never retain file contents.
+function scanFile(path: string, needles: Buffer[]): number {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const before = fstatSync(fd);
+    if (!before.isFile()) throw new Error('unexpected_file_type');
+    const overlap = Math.max(...needles.map(needle => needle.length)) - 1;
+    const buffer = Buffer.allocUnsafe(256 * 1024 + overlap);
+    const found = new Set<number>();
+    let offset = 0, keep = 0;
+    while (offset < before.size) {
+      const n = readSync(fd, buffer, keep, Math.min(256 * 1024, before.size - offset), offset);
+      if (!n) throw new Error('short_read');
+      const bytes = buffer.subarray(0, keep + n);
+      needles.forEach((needle, i) => { if (!found.has(i) && bytes.includes(needle)) found.add(i); });
+      keep = Math.min(overlap, bytes.length);
+      bytes.copy(buffer, 0, bytes.length - keep);
+      offset += n;
+    }
+    const after = fstatSync(fd);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('file_changed');
+    return found.size;
+  } finally { closeSync(fd); }
 }
 
 export function buildLoopReport(dataDir: string, env: NodeJS.ProcessEnv, now = new Date()): LoopReport {
@@ -40,20 +68,25 @@ export function buildLoopReport(dataDir: string, env: NodeJS.ProcessEnv, now = n
         candidates: [...new Set(evidence.map((item) => item.commit_sha.slice(0, 12)))], pullRequest: typeof iid === 'number' ? iid : null,
         verificationPassed: evidence.map((item) => item.passed === 1), decisions };
     });
-    const secrets = SECRET_NAMES.map((name) => env[name]?.trim()).filter((value): value is string => Boolean(value && value.length >= 8));
+    const names = secretNames(env);
+    const secrets = names.map((name) => env[name]?.trim()).filter((value): value is string => Boolean(value && value.length >= 8));
     // 与 Pod 沙箱相同的优先级：没有直接令牌时读取投影令牌文件；读不到时标记扫描不完整。
     let complete = true;
     const tokenFile = env.STARMATE_K8S_TOKEN?.trim() ? undefined : env.STARMATE_K8S_TOKEN_FILE?.trim();
     if (tokenFile) {
-      try { const value = readFileSync(tokenFile, 'utf8').trim(); if (value.length >= 8) secrets.push(value); }
+      try { const value = readFileSync(tokenFile, 'utf8').trim(); if (value.length >= 8) secrets.push(value); else complete = false; }
       catch { complete = false; }
     }
     let hits = 0, filesScanned = 0;
-    if (secrets.length) for (const path of files(dataDir)) {
-      filesScanned += 1;
-      const content = readFileSync(path).toString('latin1');
-      for (const secret of secrets) if (content.includes(secret)) hits += 1;
-    }
+    const needles = secrets.map(secret => Buffer.from(secret));
+    if (!needles.length || names.some(name => env[name] && env[name]!.trim().length < 8)) complete = false;
+    try {
+      for (const path of files(dataDir)) {
+        if (!needles.length) break;
+        try { hits += scanFile(path, needles); filesScanned++; }
+        catch { complete = false; }
+      }
+    } catch { complete = false; }
     return { generatedAt: now.toISOString(), workItems, tokenScan: { secretsChecked: secrets.length, hits, filesScanned, complete } };
   } finally { db.close(); }
 }
