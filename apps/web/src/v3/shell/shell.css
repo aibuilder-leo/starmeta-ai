@@ -298,7 +298,28 @@
 .sm-shell .cchip.on { border-color: var(--fg-3); color: var(--fg); }
 .sm-shell .seg-mini { display: inline-flex; background: var(--panel-2); border-radius: 8px; padding: 2px; } .sm-shell .seg-mini button { border: 0; background: transparent; border-radius: 6px; padding: 2px 9px; font-size: 12px; color: var(--fg-3); } .sm-shell .seg-mini button.on { background: var(--panel); color: var(--fg); box-shadow: var(--shadow); }
 
+/* 文字使用可读的现有层级。可点击状态由边框、位置和提示区分。 */
+.sm-shell .sect, .sm-shell .pill, .sm-shell .hint, .sm-shell .empty, .sm-shell .tip, .sm-shell .wz-steps, .sm-shell .li.dim { color: var(--fg-3); }
+.sm-shell .li.dim { opacity: 1; }
+.sm-shell .mobile-head { display: none; }
+.sm-shell :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sm-shell button.task-i { width: 100%; background: transparent; text-align: left; }
 @media (max-width: 900px) {
+  .sm-shell .mobile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .sm-shell .shell { grid-template-rows: auto minmax(0,1fr); height: var(--viewport, 100dvh); }
+  .sm-shell .shell > .pane.mainpane { grid-area: 2 / 1; }
+  .sm-shell .shell[data-sheet="nav"] > aside.pane { display: flex; position: fixed; inset: 0 auto 0 0; width: min(86vw,320px); z-index: 51; box-shadow: var(--pop); }
+  .sm-shell .shell[data-sheet="detail"] > .pane:last-child { display: flex; position: fixed; inset: auto 0 0; height: 70dvh; z-index: 51; box-shadow: var(--pop); border-radius: var(--r) var(--r) 0 0; }
+  .sm-shell .shell > .mainpane .thread-inner { max-width: 100%; padding-inline: 16px; overflow-wrap: anywhere; }
+  .sm-shell .shell .main-head { flex-wrap: wrap; padding: 10px 16px; }
+  .sm-shell .shell .seg2 { flex-wrap: wrap; }
+  .sm-shell .shell .home { padding-inline: 16px; }
+  .sm-shell .shell .composer { max-width: 100%; }
+  .sm-shell .shell .composer textarea { font-size: 16px; }
+  .sm-shell .shell .bind { min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sm-shell .modal-bg .modal { width: min(94vw,560px); max-height: 90dvh; overflow-y: auto; }
+  .sm-shell .modal-bg .tpl-grid { grid-template-columns: 1fr 1fr; }
+
   .sm-shell .shell { grid-template-columns: 1fr !important; padding: 0; gap: 0; }
   .sm-shell .shell > .pane:not(.mainpane) { display: none; }
   .sm-shell .pane { border-radius: 0; }

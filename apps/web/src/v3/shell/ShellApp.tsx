@@ -4,16 +4,19 @@ import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
 import { chatApi, openChatStream } from '../chat/transport';
 import type { Overview, V3Employee, V3SessionCard } from '../types';
-import { AdminPanes } from './admin/AdminPanes';
+import { useShellLayout } from './useShellLayout';
 import { adminLink, parseShellRoute, shellLink, type ShellRoute } from './route';
 import { Av, colorOf, EmpAv, meColor, starColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { Profile } from './Profile';
-import { Wizard } from './Wizard';
+
 import { TaskCardMessage, cardApi } from './TaskCard';
 import type { TaskCard } from '@starmeta-ai/contracts/rd/browser';
 import { RdApiError } from '../http';
 import './shell.css';
+
+const Wizard = lazy(() => import('./Wizard').then(m => ({ default: m.Wizard })));
+const AdminPanes = lazy(() => import('./admin/AdminPanes').then(m => ({ default: m.AdminPanes })));
 
 const LegacyApp = lazy(() => import('../App').then((module) => ({ default: module.V3App })));
 
@@ -60,29 +63,56 @@ export function ShellApp() {
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
+  const [wizard, setWizard] = useState(false);
+  const modalTrigger = useRef<HTMLElement | null>(null);
+  const closeModal = useCallback(() => {
+    setWizard(false);
+    const trigger = modalTrigger.current;
+    modalTrigger.current = null;
+    if (trigger) requestAnimationFrame(() => trigger.focus());
+  }, []);
+  const { sheet, narrow, show } = useShellLayout(route, wizard, closeModal);
   useEffect(() => {
     if (route.name === 'group' && location.hash.startsWith('#/v3/team')) history.replaceState(history.state, '', shellLink('/g/' + encodeURIComponent(route.id)));
   }, [route]);
-  const [wizard, setWizard] = useState(false);
-  const refreshOverview = useCallback(() => { void api.overview().then(setOverview).catch(() => undefined); }, []);
-  useEffect(() => {
-    let cancelled = false;
-    void api.overview().then((value) => { if (!cancelled) setOverview(value); }).catch(() => undefined);
-    void rdIdentity().then((value) => { if (!cancelled) setIdentity(value); }).catch(() => undefined);
-    return () => { cancelled = true; };
+  const overviewRequest = useRef<AbortController | undefined>(undefined);
+  const refreshOverview = useCallback(() => {
+    overviewRequest.current?.abort();
+    const request = new AbortController();
+    overviewRequest.current = request;
+    void api.overview(request.signal).then(value => {
+      if (!request.signal.aborted) setOverview(value);
+    }).catch(() => {
+      if (!request.signal.aborted && oidcMode) setOverview(null);
+    }).finally(() => {
+      if (overviewRequest.current === request) overviewRequest.current = undefined;
+    });
   }, []);
+  const legacy = route.name === 'legacy';
+  useEffect(() => {
+    if (legacy) return;
+    let cancelled = false;
+    refreshOverview();
+    void rdIdentity().then((value) => { if (!cancelled) setIdentity(value); }).catch(() => undefined);
+    const timer = oidcMode ? setInterval(() => {
+      if (!overviewRequest.current) refreshOverview();
+    }, 5000) : undefined;
+    return () => { cancelled = true; clearInterval(timer); overviewRequest.current?.abort(); };
+  }, [legacy, refreshOverview]);
   const refreshChats = useCallback(() => {
     const controller = new AbortController();
     void chatApi.list(controller.signal).then((result) => setChats(result.chats)).catch(() => undefined);
   }, []);
   useEffect(refreshChats, [refreshChats]);
 
-  const toggle = (key: keyof Collapsed) => setCollapsed((current) => {
+  const toggle = (key: keyof Collapsed) => {
+    if (narrow) { show(undefined); return; }
+    setCollapsed((current) => {
     const next = { ...current, [key]: !current[key] };
     try { localStorage.setItem('starmate-shell-collapsed', JSON.stringify(next)); } catch { /* Layout still toggles. */ }
     return next;
-  });
-
+    });
+  };
   const projects = overview?.projects ?? [];
   const project = projects.find((item) => item.id === projectId) ?? projects[0];
   useEffect(() => {
@@ -91,6 +121,9 @@ export function ShellApp() {
     const query = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?')) : '';
     if (target !== location.hash.split('?')[0]) history.replaceState(history.state, '', target + query);
   }, [route, project?.id]);
+  // The selected project can stay unchanged when access to another one is revoked.
+  const scopeKey = JSON.stringify([Boolean(overview), Boolean(overview?.preview),
+    projects.map(p => p.id).sort(), [...overview?.manageableProjectIds ?? []].sort()]);
   const employees = (overview?.employees ?? []).filter((employee) => employee.state !== 'disabled');
   const groups = useMemo(() => {
     const cards = [...(overview?.sessions?.inbox ?? overview?.inbox ?? []), ...(overview?.sessions?.active ?? overview?.active ?? [])];
@@ -103,32 +136,35 @@ export function ShellApp() {
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
     <div className="sm-shell">
-      <div className="shell" style={style} onKeyDown={event => {
+      <div className="shell" style={style} data-sheet={sheet} onKeyDown={event => {
         const el = event.target as HTMLElement;
         if ((event.key === 'Enter' || event.key === ' ') && el.matches('[role="button"]:not(button),[role="checkbox"]:not(input)')) {
           event.preventDefault(); el.click();
         }
       }}>
-        <NavPane collapsed={collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
+        {narrow && <header className="mobile-head"><button type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M1 3h14M1 8h14M1 13h14" stroke="currentColor" strokeWidth="1.5" /></svg></button>
+          <b>星伴</b><button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}>◫</button></header>}
+        {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
+        <NavPane collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projectName={project?.name} projectId={project?.id} meName={meName}
-          onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => setWizard(true) : undefined} />
-        {route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab].join('/')} section={route.section}
+          onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setWizard(true); } : undefined} />
+        {route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
-          collapsed={collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={collapsed.c3} onToggle={() => toggle('c3')} />
+          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
             {route.name === 'dm' ? <DmMain employee={employees.find((item) => item.id === route.id)} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
                 onChatsChanged={refreshChats} />}
-            <RightPane collapsed={collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
+            <RightPane collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
               profile={route.name === 'dm' ? employees.find((item) => item.id === route.id) : undefined}
               canManage={(() => { const target = route.name === 'dm' ? employees.find((item) => item.id === route.id) : undefined;
                 if (!target) return false; if (!oidcMode) return true;
                 return (target.projectIds ?? []).some((id) => (overview?.manageableProjectIds ?? []).includes(id)); })()} />
           </>}
       </div>
-      {wizard && <Wizard projects={(oidcMode ? projects.filter((item) => (overview?.manageableProjectIds ?? []).includes(item.id)) : projects)} onClose={() => setWizard(false)}
+      {wizard && <Wizard projects={(oidcMode ? projects.filter((item) => (overview?.manageableProjectIds ?? []).includes(item.id)) : projects)} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>
   );
@@ -148,19 +184,19 @@ function NavPane({ collapsed, onToggle, route, chats, groups, employees, project
         <div className="sect"><span>对话</span></div>
         {route.name === 'home' && <div className="li on"><span className="t">新对话</span></div>}
         {chats.filter((chat) => !chat.employeeId).map((chat) => (
-          <div key={chat.id} className={route.name === 'chat' && route.id === chat.id ? 'li on' : 'li'} onClick={() => go('/chat/' + encodeURIComponent(chat.id))}>
+          <div key={chat.id} className={route.name === 'chat' && route.id === chat.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/chat/' + encodeURIComponent(chat.id))}>
             <span className="t">{chat.title}</span>
           </div>
         ))}
         <div className="sect"><span>群组</span><button type="button" className="icon" title="新建群组" style={{ width: 20, height: 20, fontSize: 13 }} disabled>＋</button></div>
         {groups.map((card) => (
-          <div key={card.id} className={route.name === 'group' && route.id === card.id ? 'li on' : 'li'} onClick={() => go('/g/' + encodeURIComponent(card.id))}>
+          <div key={card.id} className={route.name === 'group' && route.id === card.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/g/' + encodeURIComponent(card.id))}>
             <span className="grp">⚡</span><span className="t">{card.title}</span>
           </div>
         ))}
         <div className="sect"><span>员工</span>{onNewEmployee && <button type="button" className="icon" title="新建员工" style={{ width: 20, height: 20, fontSize: 13 }} onClick={onNewEmployee}>＋</button>}</div>
         {employees.map((employee) => (
-          <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
+          <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
             <Av name={employee.name} color={colorOf(employee)} /><span className="t">{employee.name}</span>
           </div>
         ))}
@@ -168,11 +204,11 @@ function NavPane({ collapsed, onToggle, route, chats, groups, employees, project
           <div key={name} className="li dim" title="二期"><span className="av" style={{ background: meColor }}>{initial}</span><span className="t">{name}</span><span className="pill">二期</span></div>
         ))}
         <div className="sect"><span>项目</span></div>
-        {projectName && <div className={'li' + (route.name === 'admin' && route.section === 'project' ? ' on' : '')} onClick={() => { if (projectId) location.hash = adminLink('project', 'overview', projectId); }}><span className="grp">⌂</span><span className="t">{projectName}</span></div>}
+        {projectName && <div className={'li' + (route.name === 'admin' && route.section === 'project' ? ' on' : '')} role="button" tabIndex={0} onClick={() => { if (projectId) location.hash = adminLink('project', 'overview', projectId); }}><span className="grp">⌂</span><span className="t">{projectName}</span></div>}
         <div className="li dim" title="二期"><span className="grp">◉</span><span className="t">会议纪要</span><span className="pill">二期</span></div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderTop: '1px solid var(--line)' }}>
-        <Av name={meName} color={meColor} /><span style={{ flex: 1, fontSize: 13, cursor: 'pointer' }} title="设置与管理" onClick={() => { location.hash = adminLink('settings', 'account'); }}>{meName}</span>
+        <Av name={meName} color={meColor} /><span style={{ flex: 1, fontSize: 13, cursor: 'pointer' }} title="设置与管理" role="button" tabIndex={0} onClick={() => { location.hash = adminLink('settings', 'account'); }}>{meName}</span>
         <button type="button" className="icon" onClick={toggleTheme} title="深色">◐</button>
       </div>
     </aside>
@@ -222,14 +258,14 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
   useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [view?.turns.length, view?.turns.at(-1)?.reply]);
 
   const boundProject = chatId ? (view?.chat.id === chatId ? view.chat.projectId : chats.find(c => c.id === chatId)?.projectId) : projectId;
-  const generate = async (text?: string) => {
+  const generate = async (text?: string, designFirst = false) => {
     if (sending) return;
     if (!boundProject) { setCardError('先选择项目'); return; }
     if (!text && !view?.turns.some(turn => turn.state === 'completed')) { setCardError('先说说要做什么，或者写成 /do <需求描述>'); return; }
     setSending(true); setCardError('');
     try {
       const id = chatId ?? (await chatApi.create(boundProject)).id;
-      const next = await cardApi.generate(id, text);
+      const next = await cardApi.generate(id, text, designFirst);
       if (currentChat.current !== chatId) return;
       setCard(next); setSlash(false);
       if (input.current) input.current.value = '';
@@ -250,7 +286,7 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
       if (input.current) input.current.value = '';
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
       onChatsChanged();
-    } finally { setSending(false); }
+    } catch (problem) { setCardError(problem instanceof Error ? problem.message : '发送失败，请重试'); } finally { setSending(false); }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
@@ -266,7 +302,7 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
     <><div className={big ? 'composer big' : 'composer'}>
       <textarea ref={input} placeholder={placeholder} rows={1} onKeyDown={onKeyDown} onInput={onInput} aria-label="输入消息" />
       <div className="cbar">
-        <span className="bind" onClick={onCycleProject}>{`⌂ ${projectName ?? '未绑定项目'} ▾`}</span><span className="grow" />
+        <span className="bind" role="button" tabIndex={0} onClick={onCycleProject}>{`⌂ ${projectName ?? '未绑定项目'} ▾`}</span><span className="grow" />
         <button type="button" className="icon mic" title="二期：语音对话与会议记录">🎙</button>
         <button type="button" className="send" title="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button>
       </div>
@@ -282,7 +318,7 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
           <div className="hero"><h1>今天要做什么？</h1><p>说说需求或问题，聊清楚了再交给员工去做。</p></div>
           <div className="composer-wrap">
             {composer('描述需求、贴一段报错，或者聊聊想法…', true)}
-            <div className="hint">绑定项目后，我会结合代码库和项目约定来回答 · <a onClick={() => { if (input.current) { input.current.value = '订单列表想加一个按渠道筛选的功能'; input.current.focus(); } }}>试试一个示例需求</a></div>
+            <div className="hint">绑定项目后，我会结合代码库和项目约定来回答 · <a role="button" tabIndex={0} onClick={() => { if (input.current) { input.current.value = '订单列表想加一个按渠道筛选的功能'; input.current.focus(); } }}>试试一个示例需求</a></div>
           </div>
         </div>
       </section>
@@ -297,7 +333,7 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
         <div className="thread" ref={thread}><div className="thread-inner">
           {(view?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} />)}
           {visibleCard && <TaskCardMessage key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
-            onRetry={() => void generate(visibleCard.requestText ?? undefined)} />}
+            onRetry={() => void generate(visibleCard.requestText ?? undefined, visibleCard.paused?.designFirst)} />}
           {!visibleCard && boundProject && (view?.turns.filter(t => t.state === 'completed').length ?? 0) >= 2 && view?.turns.at(-1)?.state === 'completed' &&
             <div className="quick"><button type="button" disabled={sending} onClick={() => void generate()}>整理成任务</button></div>}
           {sending && <div className="sys" role="status">…</div>}

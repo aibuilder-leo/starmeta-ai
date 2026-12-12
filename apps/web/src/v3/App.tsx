@@ -187,7 +187,12 @@ export function V3App() {
   useEffect(() => {
     if (readOnly) return;
     const controller = new AbortController();
-    openOverviewStream(refresh, controller.signal, (connected) => { streamLive.current = connected; });
+    openOverviewStream(refresh, controller.signal, (connected) => {
+      const disconnected = streamLive.current && !connected;
+      streamLive.current = connected;
+      // A timer set while connected can be 30s away. Recheck permissions now.
+      if (disconnected && !controller.signal.aborted) refresh();
+    });
     return () => { controller.abort(); streamLive.current = false; };
   }, [readOnly, refresh]);
 

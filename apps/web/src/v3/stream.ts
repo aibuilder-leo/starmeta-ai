@@ -10,8 +10,12 @@ function openStream(path: string, onEvent: () => void, onState: (connected: bool
           headers: { Accept: 'text/event-stream', 'Last-Event-ID': last }, signal,
         });
         if (response.status === 401) return;
-        if (!response.ok || !response.body) throw new Error('stream unavailable');
-        reader = response.body.getReader(); onState(true);
+        if (response.status !== 200 || !response.body || !/^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
+          await response.body?.cancel();
+          throw new Error('stream unavailable');
+        }
+        reader = response.body.getReader();
+        let live = false;
         const decoder = new TextDecoder(); let buffer = '';
         while (!signal.aborted) {
           const chunk = await reader.read();
@@ -24,7 +28,10 @@ function openStream(path: string, onEvent: () => void, onState: (connected: bool
             if (eventId) last = eventId.slice(3).trim();
             if (frame.split(/\r?\n/).some((line) => line.startsWith('event:'))) changed = true;
           }
-          if (changed) onEvent();
+          if (changed) {
+            if (!live) { live = true; onState(true); }
+            onEvent();
+          }
         }
       } catch { /* Reconnect and poll when the stream is unavailable. */ }
       finally { await reader?.cancel().catch(() => undefined); reader?.releaseLock(); }
