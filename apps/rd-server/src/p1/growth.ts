@@ -4,10 +4,11 @@ import {
 } from '@starmeta-ai/contracts/rd';
 import { ZodError } from 'zod';
 import type { Db } from '../db';
+import { memoryTrails } from '../memory-trail';
 import { KnowledgeStore } from '../knowledge-store';
 import { acceptedCriterion, verifiedReviewEvidence } from './growth-evidence';
 import { freezeGrowthTask, visibleGrowthMemories } from './growth-freeze';
-import { recordP1Audit } from './project-access';
+import { ProjectAccessError, recordP1Audit } from './project-access';
 import type { ProjectAccess } from './ports';
 import {
   growthMemory, growthTerms, growthText, memoryEmployee, projectRole, recordGrowthActivity, TRUSTED_MEMORY_SOURCE,
@@ -289,6 +290,23 @@ export class P1Growth {
 
   freezeTaskContext(taskId: string) {
     return freezeGrowthTask(this.db, this.knowledge, taskId, (input) => this.selectRelevant(input), this.now);
+  }
+
+  visibleMemoryTrails(caller: CallerContext, taskId: string) {
+    const projectId = this.db.get<{ project_id: string }>('SELECT project_id FROM tasks WHERE id=?', taskId)?.project_id;
+    if (!projectId) return [];
+    return memoryTrails(this.db, projectId, taskId, {
+      canRead: id => {
+        try {
+          this.access.require(caller, 'read', { projectId, kind: 'task', taskId: id });
+          return true;
+        } catch (error) {
+          if (error instanceof ProjectAccessError && (error.code === 'forbidden' || error.code === 'not_found')) return false;
+          throw error;
+        }
+      },
+      visible: id => this.visibleTaskMemories(id),
+    });
   }
 
   visibleTaskMemories(taskId: string) {

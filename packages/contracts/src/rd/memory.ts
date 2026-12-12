@@ -54,7 +54,7 @@ export function selectMemories(candidates: MemoryRecord[], ctx: { projectId: str
   }
   return selected;
 }
-export function memorySetHash(selected: MemoryRecord[]): string {
+export function memorySetHash(selected: ReadonlyArray<Pick<MemoryRecord, 'id' | 'revision'>>): string {
   return sha256(canonicalJson(selected.map(({ id, revision }) => ({ id, revision })).sort((a, b) => a.id.localeCompare(b.id))));
 }
 export const MemoryExport = z.object({
@@ -67,3 +67,16 @@ export function memoryToMarkdown(items: MemoryRecord[]): string {
     return scoped.length ? `## ${scope}\n\n${scoped.map((item) => `- ${item.text} (${item.source.kind})`).join('\n')}` : '';
   }).filter(Boolean).join('\n\n');
 }
+
+/** Project-visible links for one active revision only. A recorded use means
+ * inclusion in a task snapshot, with no assertion about causal influence. */
+const ProjectMemoryTask = z.strictObject({
+  taskId: z.string().min(1).max(128), publicNumber: z.string().min(1).max(64),
+  employeeId: z.string().min(1).max(128), title: z.string().min(1).max(200),
+});
+export const ProjectMemoryTrail = z.strictObject({
+  memoryId: z.string().min(1).max(128), revision: z.number().int().positive(),
+  source: ProjectMemoryTask, recent: z.array(ProjectMemoryTask).max(5),
+}).refine(row => !row.recent.some(t=>t.taskId===row.source.taskId)
+  && new Set(row.recent.map(t=>t.taskId)).size===row.recent.length, 'Memory trail must contain distinct tasks');
+export type ProjectMemoryTrail = z.infer<typeof ProjectMemoryTrail>;
