@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService } from '../src/auth';
+import type { RepositoryOptions } from '../src/repositories/connections';
+import type { P1HttpOptions } from '../src/p1/http';
 import { openServer } from '../src/boot';
 import type { ProjectIntegrationPort } from '../src/p1/ports';
 import { createWritableP1 } from '../src/p1/writable';
@@ -11,7 +13,7 @@ import { FakePublisher } from '../src/publisher';
 
 export const issuer = 'https://id.example.test';
 
-export function openPair(integrations?: ProjectIntegrationPort) {
+export function openPair(integrations?: ProjectIntegrationPort, extra?: { repositories: RepositoryOptions; configure: (options: P1HttpOptions) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-pair-'));
   const origin = 'https://rd.example.test';
   const publisher = new FakePublisher();
@@ -31,10 +33,11 @@ export function openPair(integrations?: ProjectIntegrationPort) {
       },
     }),
   });
-  const server = openServer(dir, { publisher, backgroundTasks: true, p1: {
+  const server = openServer(dir, { publisher, ...(extra ? { repositories:extra.repositories } : {}), backgroundTasks: true, p1: {
     ...writable,
     http(db, cp) {
       const options = writable.http(db, cp);
+      extra?.configure(options);
       return integrations ? { ...options, integrations: { db, access: options.access, port: integrations } } : options;
     },
   } });
@@ -53,7 +56,7 @@ export function openPair(integrations?: ProjectIntegrationPort) {
     expect(me.statusCode).toBe(200);
     const { userId, csrfToken } = me.json<{ userId: string; csrfToken: string }>();
     const read = (path: string) => server.app.inject({ url: prefix + path, headers: { cookie } });
-    const write = (method: 'PUT' | 'POST', path: string, payload: object, key: string) =>
+    const write = (method: 'PUT' | 'POST' | 'PATCH' | 'DELETE', path: string, payload: object, key: string) =>
       server.app.inject({ method, url: prefix + path, payload,
         headers: { cookie, origin, 'x-csrf-token': csrfToken, 'idempotency-key': key } });
     return { userId, read, write };

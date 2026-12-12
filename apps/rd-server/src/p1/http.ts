@@ -149,6 +149,10 @@ const protectedWriteRoutes = new Set([
 ]);
 
 const loginQuery = z.object({ returnTo: z.string().max(2048).optional() }).strict();
+export function allowedEnterpriseWrite(method: string, url: string | undefined): boolean {
+  return Boolean(url && protectedWriteRoutes.has(method + ' ' + url));
+}
+
 const expectedVersion = z.number().int().nonnegative();
 const userId = z.string().min(1).max(160);
 const memberPut = z.object({ role: ProjectRole, expectedVersion }).strict();
@@ -226,7 +230,7 @@ export class P1Http {
     } else {
       this.options.auth.requireCsrf(session, req.headers['x-csrf-token'] as string | undefined, req.headers.origin);
       if (this.options.preview && !(req.method === 'POST' && route === '/api/auth/logout')) throw new ProjectAccessError('forbidden');
-      if (!protectedWriteRoutes.has(req.method + ' ' + route)) throw new ProjectAccessError('not_found');
+      if (!allowedEnterpriseWrite(req.method, route)) throw new ProjectAccessError('not_found');
     }
   }
 
