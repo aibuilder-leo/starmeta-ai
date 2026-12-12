@@ -12,6 +12,7 @@ import { useShellLayout } from './useShellLayout';
 import { adminLink, parseShellRoute, shellLink, type ShellRoute } from './route';
 import { Av, colorOf, EmpAv, meColor, starColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
+import { WorkdayBriefing } from './WorkdayBriefing';
 import { Activity, Spark, Team } from './Workday';
 import { Profile } from './Profile';
 import { GrowthScope } from './EmployeeMemories';
@@ -69,16 +70,12 @@ export function ShellApp() {
   const [collapsed, setCollapsed] = useState<Collapsed>(readCollapsed);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [briefingReady, setBriefingReady] = useState(false);
   const [scopeError, setScopeError] = useState(false);
   const [identity, setIdentity] = useState<RdIdentity | undefined>();
   const [projectId, setProjectId] = useState<string>();
 
   useState(applyStoredTheme);
-  useEffect(() => {
-    const update = () => setRoute(parseShellRoute(location.hash));
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
-  }, []);
   const legacy = route.name === 'legacy';
   const registration = useProjectRegistration(legacy || (oidcMode && !identity) ? null : overview);
   const [entryHelp, setEntryHelp] = useState(false);
@@ -122,6 +119,7 @@ export function ShellApp() {
     void api.overview(request.signal).then(value => {
       if (request.signal.aborted) return;
       setOverview(value);
+      setBriefingReady(true);
       if (createdId && value.projects?.some(item => item.id === createdId)) {
         setProjectId(createdId);
         location.hash = adminLink('project', 'run', createdId);
@@ -129,11 +127,25 @@ export function ShellApp() {
     }).catch(() => {
       if (request.signal.aborted) return;
       setScopeError(true);
+      setBriefingReady(false);
       if (oidcMode) setOverview(null);
     }).finally(() => {
       if (overviewRequest.current === request) overviewRequest.current = undefined;
     });
   }, []);
+  useEffect(() => {
+    const update = () => {
+      const next = parseShellRoute(location.hash);
+      setRoute(next);
+      // A decision in a task group may have just invalidated the previous action.
+      if (next.name === 'home' && route.name !== 'home' && !legacy) {
+        setBriefingReady(false);
+        refreshOverview();
+      }
+    };
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, [legacy, route.name, refreshOverview]);
   useEffect(() => {
     if (legacy) return;
     let cancelled = false;
@@ -243,6 +255,8 @@ export function ShellApp() {
             </div></main> : route.name === 'dm' ? <DmMain key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
+                briefing={route.name==='home' && briefingReady && project && overview &&
+                  <WorkdayBriefing key={project.id} projectId={project.id} overview={overview}/>}
                 onProjectChange={setProjectId} onChatContext={setChatContext}
                 onChatsChanged={refreshChats} />}
             <RightPane items={activity} projectName={activityProject?.name} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
@@ -317,8 +331,8 @@ function NavPane({ projectEntry, manual, createGroup, meetings, collapsed, onTog
     </aside>
   );
 }
-function MainPane({ speech, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
-  speech: boolean;
+function MainPane({ speech, briefing, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
+  speech: boolean; briefing: ReactNode;
   employees: V3Employee[]; route: ShellRoute; chats: ChatSummary[]; projectName?: string | undefined; projectId?: string | undefined; projectNames: Record<string, string>;
   onProjectChange: (id: string) => void; onChatContext: (chat: Pick<ChatSummary, 'id' | 'projectId'> | undefined) => void; onChatsChanged: () => void;
 }) {
@@ -421,6 +435,7 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
               {([['/do ','整理成任务'],['/review ','评审 PR']] as const).map(([command,label])=>
                 <button type="button" key={command} disabled={!boundProject || sending} onClick={() => draft.command(command)}><code>{command.trim()}</code>{label}</button>)}
             </div>
+            {briefing}
             <Team employees={employees} projectId={boundProject??undefined}/>
           </div>
         </div>
