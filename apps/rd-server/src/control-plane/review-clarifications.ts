@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PlanReplySummary } from '@starmeta-ai/contracts/rd';
+import { AuthorizationSnapshot, PlanReplySummary } from '@starmeta-ai/contracts/rd';
 import type { EvidenceRow, PlanRow, Store } from '../store';
 
 type Decision =
@@ -18,15 +18,64 @@ const Questions = z.object({
 });
 type Answer = { question_id: string; option_id: string; written: number; assumed: number; created_at: string };
 
+const publishedFields = [
+  'task_id', 'plan_hash', 'goal', 'context_json', 'stages_json', 'acceptance_json',
+  'acceptance_checks_json', 'allowed_paths_json', 'forbidden_json', 'delivery', 'extras_json',
+] as const;
+
+function epoch(plan: PlanRow) {
+  if (!plan.authorization_json) return;
+  let raw: unknown;
+  try { raw = JSON.parse(plan.authorization_json); } catch { return; }
+  const parsed = AuthorizationSnapshot.safeParse(raw);
+  if (parsed.success && parsed.data.planHash === plan.plan_hash) return parsed.data.epoch;
+}
+
+type PublicationEvent = {
+  id: number; at: string; type: string; target: string; hash: string; reason: string | null; parent: string | null;
+};
+
+// A rework run renews its lease without publishing a new plan. Walk only
+// recorded renewals, never another publication with a coincidentally equal
+// hash. Gate approvals may change scope and are not renewals.
+function originalPublication(store: Store, current: PlanRow, before?: string) {
+  const events = store.database.all<PublicationEvent>(
+    `SELECT id,at,type,
+       CASE type WHEN 'plan.published' THEN json_extract(payload_json,'$.planId')
+         ELSE json_extract(payload_json,'$.toPlanId') END AS target,
+       json_extract(payload_json,'$.planHash') AS hash,
+       json_extract(payload_json,'$.reason') AS reason,
+       json_extract(payload_json,'$.fromPlanId') AS parent
+     FROM run_events WHERE task_id=? AND type IN ('plan.published','plan.revised') AND json_valid(payload_json)`,
+    current.task_id);
+  const byPlan = new Map<string, PublicationEvent | undefined>();
+  for (const e of events) byPlan.set(e.target, byPlan.has(e.target) ? undefined : e);
+  let plan = current;
+  let cutoff = before;
+  let nextId = Infinity;
+  while (plan.status === 'published') {
+    const e = byPlan.get(plan.id);
+    if (!e || e.hash !== plan.plan_hash || e.id >= nextId || (cutoff && e.at > cutoff)) return;
+    if (e.type === 'plan.published') return e;
+    if (e.reason !== 'epoch_renewed' || typeof e.parent !== 'string') return;
+    const previous = store.getPlan(e.parent);
+    if (!previous || previous.version + 1 !== plan.version ||
+        !publishedFields.every(key => previous[key] === plan[key])) return;
+    const from = epoch(previous);
+    const to = epoch(plan);
+    if (!from || !to || from >= to) return;
+    plan = previous;
+    nextId = e.id;
+    cutoff = e.at;
+  }
+}
+
 /** Both views use the same immutable publication boundary. The replay gets
  * counts and timestamps only. The reviewer never receives a written answer. */
 function repliesFor(store: Store, plan: PlanRow, before?: string) {
   const db = store.database;
-  const publication = db.get<{ at: string }>(
-    `SELECT at FROM run_events WHERE task_id=? AND type='plan.published'
-       AND json_extract(payload_json,'$.planId')=? AND json_extract(payload_json,'$.planHash')=?
-       ORDER BY id LIMIT 1`, plan.task_id, plan.id, plan.plan_hash);
-  if (!publication || (before && publication.at > before)) return;
+  const publication = originalPublication(store, plan, before);
+  if (!publication) return;
 
   // The execution snapshot uses the latest answer for each question. Select
   // that row before excluding timeouts so an older choice cannot reappear.
