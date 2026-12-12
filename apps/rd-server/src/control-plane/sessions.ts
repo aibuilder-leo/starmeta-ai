@@ -672,8 +672,10 @@ async function reviewRuntime(deps: ControlPlaneDeps, task: TaskRow): Promise<Rev
     codeHost.mergeRequest(projectRef, target.iid),
     codeHost.mergeRequestDiff(projectRef, target.iid),
   ]);
+  if (target.headSha && mergeRequest.headSha !== target.headSha) throw new RdError(ErrorCodes.conflict, '评审目标提交已变化，请重新发起评审');
   const evidence = deps.store.latestEvidence(task.id);
   return {
+    ...(codeHost.mode==='github' ? {inlineSide:'RIGHT' as const} : {}),
     mergeRequest: {
       iid: mergeRequest.iid, title: mergeRequest.title, description: mergeRequest.description,
       sourceBranch: mergeRequest.sourceBranch, targetBranch: mergeRequest.targetBranch, headSha: mergeRequest.headSha,
