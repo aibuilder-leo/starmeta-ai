@@ -1,11 +1,12 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import type { AnalysisReport, QuestionAnswer, ReviewReport } from '@starmeta-ai/contracts/rd';
+import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
 import { copy, gateRuleLabel, v3Link, type CodeHostKind } from '../copy';
 import { ProposalDock } from '../proposal/ProposalsPage';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import type { V3Session } from '../types';
 import { ActionButton, Button, Chip, DefinitionList, InlineError, useAction, useNow, waitText } from '../ui';
+import { BlockingQuestions } from './BlockingQuestions';
 import { HandlerNotice } from './HandlerNotice';
 
 function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: {
@@ -68,59 +69,6 @@ function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: 
         </div>
       </form>}
     </>
-  );
-}
-
-function BlockingQuestions({ session, refresh, notify }: {
-  session: V3Session; refresh: () => void; notify: (message: string) => void;
-}) {
-  const [drafts, setDrafts] = useState<Map<string, QuestionAnswer>>(() => new Map());
-  const { run, busy, error, clear } = useAction('回答失败');
-  const canAnswer = !session.p1Features || session.p1Features.canAnswer === true;
-  const select = (answer: QuestionAnswer) => setDrafts((old) => new Map(old).set(answer.questionId, answer));
-  const answers = session.questions.flatMap<QuestionAnswer>(({ id }) => {
-    const answer = drafts.get(id);
-    if (!answer) return [];
-    if ('optionId' in answer) return [answer];
-    const text = answer.text.trim();
-    return text ? [{ questionId: id, text }] : [];
-  });
-  const complete = answers.length === session.questions.length;
-  const submit = () => {
-    if (!canAnswer || busy || !complete) return;
-    void run(() => api.answer(session.task.id, { expectedVersion: session.task.version, answers }), () => {
-      setDrafts(new Map());
-      notify('已回答');
-      refresh();
-    });
-  };
-  return (
-    <form className="v3-dock v3-dock-questions" aria-label="阻塞问题" data-testid="dock" onSubmit={(event) => { event.preventDefault(); submit(); }}>
-      {session.questions.map((question) => {
-        const answer = drafts.get(question.id);
-        const writing = answer !== undefined && 'text' in answer;
-        return <fieldset key={question.id} disabled={!canAnswer || busy} className="v3-form">
-          <legend><strong>{question.prompt}</strong></legend>
-          <div className="v3-dock-actions">
-            {question.options.map((option) => {
-              const active = answer !== undefined && 'optionId' in answer && answer.optionId === option.id;
-              return <button type="button" key={option.id} aria-pressed={active} className={active ? 'v3-btn v3-btn-primary' : 'v3-btn v3-btn-default'}
-                onClick={() => select({ questionId: question.id, optionId: option.id })}>{option.label}{option.recommended ? '（推荐）' : ''}</button>;
-            })}
-            <button type="button" aria-pressed={writing} className={writing ? 'v3-btn v3-btn-primary' : 'v3-btn v3-btn-default'}
-              onClick={() => { if (!writing) select({ questionId: question.id, text: '' }); }}>自己写</button>
-          </div>
-          {writing && <label>你的回答<textarea maxLength={500} rows={2} value={answer.text}
-            onChange={(event) => select({ questionId: question.id, text: event.target.value })} /></label>}
-        </fieldset>;
-      })}
-      {canAnswer ? <>
-        <Button kind="primary" type="submit" disabled={busy || !complete}>提交回答</Button>
-        <InlineError message={error} onRetry={!busy && complete ? submit : undefined} onDismiss={clear} />
-      </> : session.handling ? <HandlerNotice taskId={session.task.id} handling={session.handling} canRemind={Boolean(session.p1Features?.canRemind)} notify={notify} />
-        : <p className="v3-tiny">等待任务负责人或项目负责人回答。</p>}
-      <p className="v3-note">只有会让结果方向完全不同的问题才会问你；超时只按只读方式推进。</p>
-    </form>
   );
 }
 

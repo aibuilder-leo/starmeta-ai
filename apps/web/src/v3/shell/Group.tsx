@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { post } from '../http';
+import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions';
+import './group-questions.css';
+import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
 import { shellLink } from './route';
 import { api, openSessionStream } from '../api';
@@ -45,8 +47,13 @@ export function useGroup(id: string) {
     if (active.current) { dirty.current = true; return; }
     active.current = true;
     const cursor = last.current;
+    let lostAccess = false;
     void Promise.all([
-      api.session(id).then(value => { setSession(value); setError(undefined); }).catch((problem: unknown) => setError(problem instanceof Error ? problem.message : '读取失败')),
+      api.session(id).then(value => { setSession(value); setError(undefined); }).catch((problem: unknown) => {
+        setSession(undefined);
+        lostAccess = true;
+        setError(problem instanceof Error ? problem.message : '读取失败');
+      }),
       api.team(id).then(value => setTasks(value.tasks ?? [])).catch(() => setTasks([])),
       shellApi.teamTimeline(id, cursor ? { after: cursor } : undefined).then(value => {
         setTimelineError(false);
@@ -61,8 +68,16 @@ export function useGroup(id: string) {
           });
           if (itemsLength.current + value.items.length > 500) setEarlier(true);
         }
-      }).catch(() => setTimelineError(true)),
+      }).catch((problem:unknown) => {
+        setTimelineError(true);
+        if (problem instanceof RdApiError && [401,403,404].includes(problem.status)) {
+          setItems([]); setEarlier(false); last.current = undefined;
+        }
+      }),
     ]).finally(() => {
+      if (lostAccess) {
+        setItems([]); setTasks([]); setEarlier(false); last.current = undefined;
+      }
       active.current = false;
       if (dirty.current) { dirty.current = false; refresh(); }
     });
@@ -84,7 +99,16 @@ export function useGroup(id: string) {
     refresh();
     const controller = new AbortController();
     openSessionStream(id, refresh, () => undefined, controller.signal);
-    return () => controller.abort();
+    // Changes to the viewer's membership do not necessarily emit a task event.
+    const whenVisible = () => { if (!document.hidden) refresh(); };
+    const timer = window.setInterval(whenVisible, 10_000);
+    document.addEventListener('visibilitychange', whenVisible);
+    window.addEventListener('focus', whenVisible);
+    return () => {
+      controller.abort(); window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', whenVisible);
+      window.removeEventListener('focus', whenVisible);
+    };
   }, [id, refresh]);
   return { session, items, tasks, error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
 }
@@ -115,8 +139,15 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   const composer = useGroupMentions(employees.filter(e => members.includes(e.id)), 'task', busy || !session);
   const [actionError, setActionError] = useState('');
   const [feedback, setFeedback] = useState<number>();
+  const [answerNote, setAnswerNote] = useState('');
   const [rejection, setRejection] = useState<{ gateId: string; note: string }>();
+  const questionKey = session?.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length
+    ? JSON.stringify([session.task.id, session.task.version, session.questions, canAnswerQuestions(session)]) : '';
+  useEffect(() => { if (!answerNote) return; const timer=setTimeout(()=>setAnswerNote(''),4000); return ()=>clearTimeout(timer); }, [answerNote]);
   useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items.at(-1)?.id, session?.task.state]);
+  useEffect(() => {
+    if (questionKey && thread.current) thread.current.querySelector('.task-questions')?.scrollIntoView({block:'start'});
+  }, [questionKey,thread]);
   if (!session) return <main className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">{group.error ?? '正在读取任务群…'}</div></div></div></main>;
   const owner = employeeOf(employees, session.task.employeeId);
   const gate = session.session.gates.find((item) => item.state === 'pending');
@@ -149,6 +180,13 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
         {group.earlier && <button className="btn sm" onClick={() => void group.loadEarlier()}>加载更早</button>}
         {group.timelineError && <div role="alert" className="tiny">消息读取失败 <button className="btn sm" onClick={refresh}>重试</button></div>}
         {items.map((item) => <Item key={item.id} item={item} employees={employees} />)}
+        {answerNote && <div className="sys" role="status">{answerNote}</div>}
+        {questionKey && <section className="task-questions" aria-label="任务澄清">
+          <div className="task-questions-head">{owner && <EmpAv employee={owner}/>}
+            <h2>{owner?.name ?? '员工'}需要确认 {session.questions.length} 个问题</h2>
+          </div>
+          <BlockingQuestions key={questionKey} session={session} refresh={refresh} notify={setAnswerNote}/>
+        </section>}
         {gate && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>{`${gate.summary.what}，需要你确认：`}</div>
           <div className="card attn"><h2>需要你确认</h2><div style={{ fontSize: 13 }}>{gate.summary.why}{gate.summary.scope.length ? ` · 范围：${gate.summary.scope.join('、')}` : ''}</div>
@@ -186,6 +224,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
       </div></div>
       <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback} 提意见
         <button type="button" className="btn sm" onClick={() => { setFeedback(undefined); composer.reset(); }}>取消</button></div>}
+        {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
         {composer.mentionIds.length > 0 && <p className="mention-audience">{feedback !== undefined ? '发送后会退回当前交付并附上修改意见' : '仅补充到当前任务，独立讨论请使用普通群聊'}</p>}
         <div className="cbar">{composer.button}<span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
@@ -289,7 +328,14 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
       desc: designStage && review.report && 'conclusion' in review.report ? review.report.conclusion : changeSummary(session, review.version),
       acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>看改动</button>}
         {canDecide && <button type="button" className={designStage ? 'btn ink sm' : 'btn sm'} disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>{designStage ? '确认方案' : '通过'}</button>}</> }
-    : session.task.waitReason === 'question' ? { title: '有问题等你回答', desc: session.questions[0]?.prompt ?? '', acts: null } : null;
+    : session.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length ? { title: canAnswerQuestions(session) ? '有问题等你回答' : '等待负责人回答', desc: session.questions[0]?.prompt ?? '',
+      acts: <button type="button" className="btn sm" onClick={()=>{
+        if (conversation !== group) { location.hash=shellLink('/g/'+encodeURIComponent(session.task.id)); return; }
+        if (matchMedia('(max-width: 900px)').matches) onToggle();
+        const panel=group.thread.current?.querySelector<HTMLElement>('.task-questions');
+        panel?.scrollIntoView({block:'start'});
+        panel?.querySelector<HTMLButtonElement>('button:enabled')?.focus({preventScroll:true});
+      }}>查看问题</button> } : null;
   const children = session.session.children ?? [];
   const split = session.session.parallel;
   const legacyLanes = children.length ? children.map((child) => ({ id: child.id, label: child.childKey, title: child.goal, state: child.state, waitReason: child.waitReason }))

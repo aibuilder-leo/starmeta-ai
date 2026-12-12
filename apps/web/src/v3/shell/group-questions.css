@@ -1,0 +1,35 @@
+.sm-shell .task-questions {
+  margin:18px 0; background:var(--panel); color:var(--fg); border:1px solid var(--line-2);
+  border-radius:18px; padding:clamp(14px,2vw,24px); overflow-wrap:anywhere; scroll-margin:16px;
+}
+.sm-shell .task-questions .task-questions-head { display:flex; align-items:center; gap:9px; margin:0 0 10px; }
+.sm-shell .task-questions h2 { margin:0; font-weight:600; font-size:16px; line-height:1.5; }
+.sm-shell .task-questions form { display:block; margin:0; padding:0; }
+.sm-shell .task-questions fieldset {
+  margin:0; border:0; padding:12px 0 16px; min-width:0; border-top:1px solid var(--line-2);
+}
+.sm-shell .task-questions legend { float:left; width:100%; font-size:14px; padding:0 0 10px; }
+.sm-shell .task-questions strong { font-weight:550; }
+.sm-shell .task-questions .v3-dock-actions { clear:both; display:flex; flex-wrap:wrap; gap:8px; }
+.sm-shell .task-questions .v3-btn {
+  display:inline-flex; max-width:100%; justify-content:center; align-items:center; min-height:36px;
+  padding:7px 12px; border-radius:10px; border:1px solid var(--line-2); background:var(--panel);
+  color:var(--fg-2); font-size:13px; line-height:1.5; white-space:normal; overflow-wrap:anywhere;
+}
+.sm-shell .task-questions .v3-btn:hover:enabled { border-color:var(--pine); }
+.sm-shell .task-questions .v3-btn[aria-pressed=true] { color:var(--pine); background:var(--pine-bg); border-color:var(--pine); font-weight:600; }
+.sm-shell .task-questions .v3-btn[type=submit] { border:0; background:var(--ink); color:var(--on-ink); min-width:104px; }
+.sm-shell .task-questions button:disabled { cursor:default; opacity:.58; }
+.sm-shell .task-questions label { display:block; color:var(--fg-2); font-size:13px; margin:12px 0 0; }
+.sm-shell .task-questions textarea {
+  display:block; margin-top:4px; background:var(--panel-2); border-radius:10px; width:100%;
+  color:var(--fg); border:1px solid var(--line-2); font:14px/1.6 var(--font); resize:vertical; padding:10px;
+  field-sizing:content; min-height:70px; max-height:180px;
+}
+.sm-shell .task-questions :is(.v3-note,.v3-tiny,.v3-handler-notice p) { margin:10px 0 0; color:var(--fg-2); font-size:13px; }
+.sm-shell .task-questions .v3-error { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; color:var(--fg-2); }
+@media(max-width:640px) {
+  .sm-shell .task-questions .v3-btn { min-height:40px; }
+  .sm-shell .task-questions .v3-btn[type=submit] { width:100%; }
+}
+.sm-shell .question-reminder { font-size:13px; line-height:1.5; margin:0 0 7px; color:var(--fg-2); }
