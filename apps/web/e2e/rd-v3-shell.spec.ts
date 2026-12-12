@@ -150,13 +150,15 @@ test('任务级学习：成长页显示类别与对未来的帮助，记忆冲�
     const path = new URL(request.url()).pathname.replace('/rd-api', '');
     if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }], employees: [{ id: 'e1', name: '阿程', color: '#0071E3', state: 'ready', projectIds: ['p1'], skills: ['code'], version: 1 }], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
     if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
-    if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 2, completed: 2, completionRate: 1, leadTimeMedianMs: 60_000, recent: [], failureReasons: [], daily: [0, 0, 0, 0, 0, 1, 1], queue: [], evolution: evolution() } });
+    if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 2, completed: 2, completionRate: 1, leadTimeMedianMs: 60_000, recent: [], failureReasons: [], daily: [0, 0, 0, 0, 0, 1, 1], queue: [], evolution: evolution(), evaluations: {average:.85,items:[{id:'ev1',score:.85,source:'演练',note:'测试覆盖良好',dimensions:{testing:.95,custom:.75}}]} } });
     const decision = /^\/api\/memories\/([^/]+)\/growth\/decision$/.exec(path);
     if (decision) { decisions.push({ id: decision[1]!, body: request.postDataJSON() }); if (decisions.length === 2) resolved = true; return route.fulfill({ json: {} }); }
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto('/#/v3/dm/e1');
   await page.locator('.seg2 button', { hasText: '成长' }).click();
+  await expect(page.locator('.cchip',{hasText:'测试充分性'})).toHaveText('测试充分性 95%');
+  await expect(page.locator('.cchip',{hasText:'custom'})).toHaveText('custom 75%');
   const learned = page.locator('.fi', { hasText: '超时分支必须补边界测试' });
   await expect(learned).toContainText('编码方式');
   await expect(learned).toContainText('对未来的帮助：本项目所有超时逻辑都适用（90%）');

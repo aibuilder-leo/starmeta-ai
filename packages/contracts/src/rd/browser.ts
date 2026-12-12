@@ -28,5 +28,6 @@ export * from './team';
 export * from './glob';
 export * from './chat';
 export * from './task-card';
+export * from './evaluation';
 export * from './handoff';
 export * from './repository-connection';
