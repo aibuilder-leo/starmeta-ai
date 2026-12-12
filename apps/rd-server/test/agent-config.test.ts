@@ -3,7 +3,7 @@ import { chmod, cp, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'n
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  DEFAULT_TEMPLATE_ID, DEFAULT_TEMPLATE_ROOT, TEMPLATE_ROOTS, ConfigurationError, compileEmployeeConfiguration,
+  DEFAULT_TEMPLATE_ID, DEFAULT_TEMPLATE_ROOT, REVIEW_POSITION_REVISION, TEMPLATE_ROOTS, ConfigurationError, compileEmployeeConfiguration,
   loadEmployeeConfiguration, readEmployeeTemplate, templateRoot,
 } from '../src/agent-config/index';
 
@@ -21,6 +21,19 @@ beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'rd-agent-config-')
 afterEach(async () => { await writable(root); await rm(root, { recursive: true, force: true }); });
 
 describe('immutable employee configuration compiler', () => {
+  it('keeps all built-in skill headers discoverable under their registered DSH names', async () => {
+    const roots = [...Object.values(TEMPLATE_ROOTS), templateRoot('review-engineer', REVIEW_POSITION_REVISION)];
+    for (const dir of roots) {
+      const { skills } = await readEmployeeTemplate(dir);
+      for (const skill of skills) {
+        const text = await readFile(join(dir, 'skills', skill.skillId, skill.entrypoint), 'utf8');
+        const header = /^---\r?\n([\s\S]+?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1] ?? '';
+        expect(header.split(/\r?\n/), dir + skill.skillId).toContain('name: ' + skill.skillId);
+        expect(header, dir + skill.skillId).toMatch(/^description:[ \t]+\S/m);
+      }
+    }
+  });
+
   it('compiles three role documents/four frozen Skills, with deterministic hashes independent of revision/time', async () => {
     const first = await compileEmployeeConfiguration(input());
     const second = await compileEmployeeConfiguration({ ...input(), revisionId: 'rev_2' });
