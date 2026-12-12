@@ -50,6 +50,22 @@ test('checks the selected commit independently of local changes', (t) => {
   assert.match(result.output, /Open-source gate PASS/);
 });
 
+test('allows the root contributor guide only and still scans it for internal addresses', (t) => {
+  const repo = fixture(t);
+  repo.write('AGENTS.md', '# How to work in this repository\n');
+  const allowed = repo.scan(repo.commit('Add public guidance'));
+  assert.equal(allowed.status, 0, allowed.output);
+
+  const hostname = ['fixture', 'example', 'internal'].join('.');
+  repo.write('AGENTS.md', 'Target https://' + hostname + '\n');
+  repo.write('apps/web/AGENTS.md', 'Private notes\n');
+  const blocked = repo.scan(repo.commit('Add private inputs'));
+  assert.equal(blocked.status, 1, blocked.output);
+  assert.match(blocked.output, /1\s+Paths outside/);
+  assert.match(blocked.output, /1\s+Internal addresses/);
+  assert.ok(!blocked.output.includes(hostname));
+});
+
 test('blocks internal files and endpoints without logging them', (t) => {
   const repo = fixture(t);
   const hostname = ['service', 'example', 'internal'].join('.');

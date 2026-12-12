@@ -23,7 +23,7 @@ const loginArtwork = {
 
 const publicFiles = new Set([
   '.dockerignore', '.env.example', '.github/workflows/ci.yml', '.gitignore', '.nvmrc',
-  'LICENSE', 'README.md', 'eslint.config.js', 'package.json', 'pnpm-lock.yaml',
+  'AGENTS.md', 'LICENSE', 'README.md', 'eslint.config.js', 'package.json', 'pnpm-lock.yaml',
   'pnpm-workspace.yaml', 'tsconfig.base.json', 'vitest.config.ts', 'vitest.redlines.config.ts',
   'deploy/Dockerfile', 'deploy/README.md', 'deploy/entrypoint.sh', 'deploy/env.example',
   'deploy/helm/starmeta/Chart.yaml', 'deploy/helm/starmeta/values.yaml',
