@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AuthorizationSnapshot, chooseRunner, CreateSessionBody, degradeSnapshotReadOnly, inferTaskKind, PlanProgress, SessionAttention, SessionPhase, snapshotAllows, snapshotCapabilities } from '../src/rd';
+import { AuthorizationSnapshot, chooseRunner, CreateSessionBody, degradeSnapshotReadOnly, inferTaskKind, PlanReplySummary, PlanProgress, SessionAttention, SessionPhase, snapshotAllows, snapshotCapabilities } from '../src/rd';
 import type { AutonomyPolicy } from '../src/rd';
 
 const policy: AutonomyPolicy = 'v2_publish';
@@ -11,6 +11,15 @@ const snapshot = AuthorizationSnapshot.parse({
 });
 const runner = { pref: 'auto' as const, projectCloudAllowed: true, cloudFirstApproved: false, local: { available: true, freeSlots: 1 }, cloud: { available: true, freeSlots: 1 } };
 describe('session contracts', () => {
+  it('bounds a plan reply trace to confirmed answers, ordered timestamps and no message content', () => {
+    const trace = {planId:'p1', choices:1, written:0, askedAt:'2026-01-01T01:00:00.000Z',
+      answeredAt:'2026-01-01T01:00:05.000Z', publishedAt:'2026-01-01T01:00:09.000Z'};
+    expect(PlanReplySummary.parse(trace)).toEqual(trace);
+    for (const extra of [{choices:0},{choices:-1,written:2},{written:1.5},{text:'private'},{planId:''},
+      {askedAt:trace.publishedAt},{publishedAt:trace.askedAt},{answeredAt:'bad'}]) {
+      expect(PlanReplySummary.safeParse({...trace,...extra}).success).toBe(false);
+    }
+  });
   it('enforces read-only snapshots and epoch fencing', () => {
     expect(policy).toBe('v2_publish');
     expect(AuthorizationSnapshot.safeParse({ ...snapshot, taskKind: 'review' }).success).toBe(false);

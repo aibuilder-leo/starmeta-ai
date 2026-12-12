@@ -1,5 +1,5 @@
 import type {
-  PersonalRepositoryPolicy, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
+  PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
 
@@ -45,6 +45,7 @@ export interface TimelineEvent { eventId: number; type: string; summary: string;
 export interface QuestionView { id: string; prompt: string; options: Array<{ id: string; label: string; recommended?: boolean }> }
 
 export interface PlanView {
+  replySummary?: PlanReplySummary;
   id: string;
   version: number;
   status: string;

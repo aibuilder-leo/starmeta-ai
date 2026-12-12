@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { DeliveryView, Overview, V3Session } from '../types';
+import { planReplies } from './plan-replies';
 import { currentRequest, deliveryStatus, latestDeliveries, proofOf, replayTitle, testSummary, versionFacts, versionOf } from './evidence';
 
 type Details = { v: V3Session; overview: Overview | null; status: string };
@@ -52,6 +53,7 @@ function Assignment({v, overview, status}: Details) {
 }
 
 function Execution({v}: Details) {
+  const replies = planReplies(v.plan);
   const steps = v.plan?.stages ?? [];
   const events = v.timeline.filter(row=>row.activity);
   const lanes = v.session.parallel?.lanes ?? [];
@@ -59,10 +61,12 @@ function Execution({v}: Details) {
   const work = boxes.filter(s=>s.purpose==='work').length;
   const verify = boxes.filter(s=>s.purpose==='verify').length;
   const title = lanes.length ? lanes.filter(l=>l.state==='done').length+' / '+lanes.length+' 项分工已交回'
+    : replies ? '计划公示前，收到 '+replies.count+' 项答复'
     : steps.length ? '计划分成 '+steps.length+' 步' : '等待执行计划';
   const source = [work && work+' 个工作沙箱',verify && verify+' 个独立验证沙箱'].filter(Boolean).join(' · ');
   const items = lanes.length ? lanes.map(l=>l.subject) : steps.map(s=>s.name);
-  return <Scene title={title} note={events.length ? '已记录 '+events.length+' 次工具操作'+(source ? '，涉及 '+source : '') : source || '还没有工具操作记录。'}
+  const operations = events.length ? '已记录 '+events.length+' 次工具操作'+(source ? '，涉及 '+source : '') : source || '还没有工具操作记录。';
+  return <Scene title={title} note={replies ? replies.label+'。'+operations : operations}
     caption={(lanes.length ? '员工分工' : '计划步骤')+(items.length>3?' · 前 3 项':'')}
     foot={boxes.length ? '本任务的沙箱已回收 '+boxes.filter(s=>s.state==='released').length+' / '+boxes.length : undefined}>
     <List items={items} empty="计划公示后可以在这里查看。"/>

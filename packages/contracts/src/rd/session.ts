@@ -167,6 +167,17 @@ export type SessionSource = z.infer<typeof SessionSource>;
  */
 export const SessionPhase = z.enum(['understanding', 'executing', 'verifying', 'publishing']);
 export type SessionPhase = z.infer<typeof SessionPhase>;
+/** Read-only trace for one published plan. Counts exclude guesses and never carry answer text. */
+export const PlanReplySummary = z.strictObject({
+  planId: z.string().min(1),
+  choices: z.number().int().nonnegative(),
+  written: z.number().int().nonnegative(),
+  askedAt: z.iso.datetime({ precision: 3 }),
+  answeredAt: z.iso.datetime({ precision: 3 }),
+  publishedAt: z.iso.datetime({ precision: 3 }),
+}).refine(v => v.choices + v.written > 0 && v.askedAt <= v.answeredAt && v.answeredAt <= v.publishedAt);
+export type PlanReplySummary = z.infer<typeof PlanReplySummary>;
+
 export const PlanProgress = z.object({ phase: SessionPhase }).strict();
 export type PlanProgress = z.infer<typeof PlanProgress>;
 
