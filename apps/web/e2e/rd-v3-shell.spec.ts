@@ -343,3 +343,25 @@ test('评审命令只派一次，刷新后仍可通过消息进入任务群',asy
   expect(calls).toHaveLength(1);
   expect(calls[0]).toMatchObject({text,requestId:expect.any(String)});
 });
+
+test('部署开关尊重个人关闭和强制回退', async ({ page }) => {
+  await mock(page);
+  await page.route('**/', async route => {
+    const response = await route.fetch();
+    const html = (await response.text()).replace('<head>', '<head><meta name="starmate-shell" content="on">');
+    await route.fulfill({ response, body: html });
+  });
+  await page.goto('/#/v3');
+  await expect(page.locator('.sm-shell')).toBeVisible();
+  await page.goto('/#/v3?shell=0');
+  await expect(page.getByText('进入新版')).toBeVisible();
+  await page.goto('/#/v3'); await page.reload();
+  await expect(page.getByText('进入新版')).toBeVisible();
+  await page.route('**/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('<head>', '<head><meta name="starmate-shell" content="off">') });
+  });
+  await page.goto('about:blank'); await page.goto('/#/v3?shell=3');
+  await expect(page.locator('meta[name="starmate-shell"]')).toHaveAttribute('content', 'off');
+  await expect(page.locator('.sm-shell')).toHaveCount(0);
+});
