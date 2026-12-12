@@ -53,6 +53,15 @@ for (const mode of ['code','analysis'] as const) {
     await expect(add).toBeDisabled();
     await button('删除验收条件 6').click();
     await expect(box(5)).toBeFocused();
+    // Changing focus immediately after adding a row must take priority over automatic focus.
+    await add.focus();
+    await add.evaluate(button => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error('缺少添加按钮');
+      button.click();
+      button.closest('form')!.querySelector('textarea')!.focus();
+    });
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(box(1)).toBeFocused();
     await button('取消').click();
     await expect(edit).toBeFocused();
     expect(edits).toEqual([]);

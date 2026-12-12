@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   TASK_CARD_CRITERION_LENGTH, TASK_CARD_MAX_CRITERIA, TaskCardAcceptance, type TaskCard,
 } from '@starmeta-ai/contracts/rd/browser';
@@ -18,7 +18,16 @@ export function CardAcceptance({ initial, stale, busy, onCancel, onSave }: EditP
   const nextId = useRef(rows.length);
   const [diffOnly, setDiffOnly] = useState(Boolean(initial.diffOnly));
   const form = useRef<HTMLFormElement>(null);
-  const focus = (index: number) => requestAnimationFrame(() => form.current?.querySelectorAll('textarea')[index]?.focus());
+  const pendingFocus = useRef<{ index: number; origin: Element | null } | null>(null);
+  const focusAfterEdit = (index: number) => { pendingFocus.current = { index, origin: document.activeElement }; };
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    pendingFocus.current = null;
+    // Never move the caret on a later frame once the user has started editing a different row.
+    if (pending && (document.activeElement === pending.origin || document.activeElement === document.body)) {
+      form.current?.querySelectorAll('textarea')[pending.index]?.focus();
+    }
+  }, [rows.length]);
   const parsed = TaskCardAcceptance.safeParse(rows.map(r => r.text));
   const valid = parsed.success && rows.every(r => r.text.length <= TASK_CARD_CRITERION_LENGTH);
   const code = initial.workType !== 'analysis';
@@ -36,18 +45,21 @@ export function CardAcceptance({ initial, stale, busy, onCancel, onSave }: EditP
         <textarea rows={2} value={text} autoFocus={i === 0} aria-label={'验收条件 ' + (i + 1)} aria-describedby={hint}
           aria-invalid={over || empty} disabled={busy} placeholder="写明验证方法和预期结果" onChange={event => {
             const value = event.target.value;
-            setRows(rows.map(r => r.id === id ? { id, text: value } : r));
+            setRows(current => current.map(r => r.id === id ? { id, text: value } : r));
           }} />
         <div className="criterion-tools">
           <span id={hint} className={over ? 'too-long' : ''}>{empty ? '请填写验收条件' : (over ? '已超出 ' : '') + text.length + ' / ' + TASK_CARD_CRITERION_LENGTH}</span>
           {rows.length > 1 && <button type="button" disabled={busy} aria-label={'删除验收条件 ' + (i + 1)} onClick={() => {
-            setRows(rows.filter(r => r.id !== id)); focus(Math.min(i, rows.length - 2));
+            focusAfterEdit(Math.min(i, rows.length - 2));
+            setRows(current => current.filter(r => r.id !== id));
           }}>删除</button>}
         </div>
       </div>;
     })}
     <button className="btn sm" type="button" disabled={busy || rows.length >= TASK_CARD_MAX_CRITERIA} onClick={() => {
-      setRows([...rows, { id: nextId.current++, text: '' }]); focus(rows.length);
+      focusAfterEdit(rows.length);
+      const id = nextId.current++;
+      setRows(current => [...current, { id, text: '' }]);
     }}>＋ 添加条件</button>
     {code && <label className="diff-only">
       <input type="checkbox" checked={diffOnly} disabled={busy} onChange={event => setDiffOnly(event.target.checked)} />

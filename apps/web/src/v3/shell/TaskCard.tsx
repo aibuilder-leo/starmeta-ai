@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { CardAcceptance } from './CardAcceptance';
 import type { TaskCard, TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
@@ -30,13 +30,17 @@ export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: 
   const [editing, edit] = useState(false);
   const [editingCriteria, setCriteria] = useState<TaskCard | null>(null);
   const editButton = useRef<HTMLButtonElement>(null);
-  const closeCriteria = () => {
-    setCriteria(null); setError('');
-    requestAnimationFrame(() => editButton.current?.focus());
-  };
+  const [busy, setBusy] = useState(false);
+  const returning = useRef(false);
+  const closeCriteria = () => { returning.current = true; setCriteria(null); setError(''); };
+  useLayoutEffect(() => {
+    if (returning.current && !editingCriteria && !busy) {
+      returning.current = false;
+      editButton.current?.focus();
+    }
+  }, [editingCriteria, busy]);
   const [needsDesign, setDesign] = useState(card.needsDesign);
   const [selected, select] = useState<Partial<Record<TaskCardStage,string>>>({});
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const analysis = card.workType === 'analysis';
   const count = new Set(card.assignments.flatMap(a => a.employeeId ? [a.employeeId] : [])).size;
