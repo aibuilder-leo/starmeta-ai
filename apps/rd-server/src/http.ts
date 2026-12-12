@@ -224,7 +224,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (!p1) return true;
       const scope = p1.projectScope(req);
       return cp.store.employeeProjects(employeeId).some((id) => scope.includes(id));
-    });
+    }, (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }));
   if (options.cards && !options.p1?.preview) registerTaskCards(app, options.cards, cp, p1);
   if (!options.p1?.preview) app.post('/api/sessions/:id/design-handoff/retry', async req => {
     const task = cp.store.mustTaskByRef((req.params as { id: string }).id);

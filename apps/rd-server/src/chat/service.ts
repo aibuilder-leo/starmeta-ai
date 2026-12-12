@@ -140,7 +140,7 @@ export class ChatService {
     finally { this.deleting.delete(id); }
   }
 
-  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext): ChatTurn {
+  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void): ChatTurn {
     this.requireChat(owner, id);
     if (this.db.get<{ deleting: number }>('SELECT deleting FROM chats WHERE id = ?', id)?.deleting === 1) {
       throw new RdError(ErrorCodes.conflict, '此对话正在删除，请重试删除操作');
@@ -156,6 +156,7 @@ export class ChatService {
     if (this.closing || this.stopped() || !authorized()) throw new RdError(ErrorCodes.forbidden, '当前无法开始对话');
     if (this.active.has(id)) throw new RdError(ErrorCodes.conflict, '请等待当前回复完成');
 
+    admit?.();
     const turn: ChatTurn = { id: randomUUID(), text: request.text, reply: '', state: 'running', createdAt: new Date().toISOString() };
     this.db.tx(() => {
       this.db.run(`UPDATE chats SET

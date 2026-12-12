@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ChatCancel, ChatCreate, ChatId, ChatSend, ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
+import { MinuteLimit } from '../limits';
 import type { ChatService } from './service';
 import { cardPaths } from './task-card-http';
 import type { HandoffDraftContext } from './handoff-prompt';
@@ -28,7 +29,9 @@ type ProjectAllowed = (request: FastifyRequest, projectId: string) => boolean;
 /** 员工私聊时校验调用者能看到该员工。 */
 type EmployeeAllowed = (request: FastifyRequest, employeeId: string) => boolean;
 
-export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection, projectAllowed?: ProjectAllowed, employeeAllowed?: EmployeeAllowed): void {
+export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection, projectAllowed?: ProjectAllowed, employeeAllowed?: EmployeeAllowed,
+  audit?: (employeeId: string, chatId: string) => void): void {
+  const privateLimit = new MinuteLimit(20);
   const { chat, stream, messages, cancel } = endpoints(collection);
   const streams = new Set<() => void>();
   app.addHook('preClose', async () => { for (const end of streams) end(); });
@@ -38,7 +41,9 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
     const { projectId, employeeId } = ChatCreate.parse(request.body ?? {});
     if (projectId && !projectAllowed?.(request, projectId)) throw new RdError(ErrorCodes.not_found, '项目不存在');
     if (employeeId && !employeeAllowed?.(request, employeeId)) throw new RdError(ErrorCodes.not_found, '员工不存在');
-    return reply.code(201).send(service.create(owner, projectId ?? null, employeeId ?? null));
+    const created = service.create(owner, projectId ?? null, employeeId ?? null);
+    if (employeeId) audit?.(employeeId, created.id);
+    return reply.code(201).send(created);
   });
   app.get(chat, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send(service.get(identity(request).owner, id(request))));
   if (collection === defaultCollection) app.delete(chat, async (request, reply) => {
@@ -47,7 +52,12 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
   });
   app.post(messages, async (request, reply) => {
     const { owner, active, handoff } = identity(request);
-    return reply.code(202).send(service.send(owner, id(request), ChatSend.parse(request.body), active, handoff?.()));
+    const chatId = id(request);
+    const { employeeId } = service.requireChat(owner, chatId);
+    const allowed = () => active() && (!employeeId || Boolean(employeeAllowed?.(request, employeeId)));
+    if (!allowed()) throw new RdError(ErrorCodes.forbidden, '当前不可继续对话');
+    return reply.code(202).send(service.send(owner, chatId, ChatSend.parse(request.body), allowed, handoff?.(),
+      employeeId ? () => privateLimit.take(owner) : undefined));
   });
   app.post(cancel, async (request, reply) => {
     service.cancel(identity(request).owner, id(request), ChatCancel.parse(request.body).turnId);
