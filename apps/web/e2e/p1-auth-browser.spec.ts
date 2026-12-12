@@ -357,6 +357,23 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
   await expect(row).toBeVisible();
 });
 
+test('the sign-in link follows hash navigation while logged out of the workspace', async ({ page }) => {
+  const loginRequests:string[] = [];
+  await page.route('**/rd-api/api/**', route => {
+    if (route.request().url().includes(loginPath)) loginRequests.push(route.request().url());
+    return route.fulfill(unauthenticated);
+  });
+  await page.goto('/#/v3/brief/tsk_1?shell=3');
+  const signIn = page.getByRole('link', { name:'使用公司账号登录' });
+  const href = (path:string) => loginPath + '?' + new URLSearchParams({returnTo:path}).toString();
+  await expect(signIn).toHaveAttribute('href',href('/#/v3/brief/tsk_1'));
+  await page.goto('/#/v3/chat/c_1');
+  await expect(signIn).toHaveAttribute('href',href('/#/v3/chat/c_1'));
+  await page.goBack();
+  await expect(signIn).toHaveAttribute('href',href('/#/v3/brief/tsk_1'));
+  expect(loginRequests).toEqual([]);
+});
+
 test('a 401 preserves the full delivery link and signing in requires an explicit click', async ({ page, baseURL }) => {
   if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
   const target = new URL(deepLink, baseURL).href;

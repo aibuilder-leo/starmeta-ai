@@ -4,9 +4,15 @@ const STATIC_ROUTES = new Set([
   'v2', 'v2/sessions', 'v2/employees', 'v2/projects', 'v2/auto', 'v2/knowledge', 'v2/knowledge/wiki', 'v2/settings',
   'v2/settings/engineers', 'v2/settings/runners', 'v2/settings/connections', 'v2/settings/gates', 'v2/settings/safety',
   'v3', 'v3/desk', 'v3/w', 'v3/duties', 'v3/proposals', 'v3/settings',
+  'v3/brief', 'v3/releases', 'v3/team', 'v3/admin/settings',
+  ...['account', 'notify', 'runtime', 'budget', 'stop', 'audit'].map(tab => 'v3/admin/settings/' + tab),
 ]);
 const RESOURCE_ROUTES = new Set([
   's', 'studio/tasks', 'studio/employees', 'v2/s', 'v2/e', 'v3/w', 'v3/e', 'v3/p', 'v3/releases', 'v3/team',
+  'v3/brief', 'v3/chat', 'v3/dm', 'v3/g', 'v3/groups', 'v3/meetings', 'v3/admin/project',
+]);
+const PROJECT_TABS = new Set([
+  'overview', 'members', 'links', 'run', 'knowledge', 'duties', 'releases', 'integrations', 'conventions',
 ]);
 
 /** The transport decodes the returnTo parameter. Preserve the registered hash route and its query verbatim. */
@@ -21,10 +27,15 @@ export function loginReturnTo(input: string | undefined): string | undefined {
     const path = input.slice(3).split('?', 1)[0] ?? '';
     const route = path.endsWith('/') ? path.slice(0, -1) : path;
     if (STATIC_ROUTES.has(route)) return input;
+    // Match the project tab separately so it can never stand in for a resource identifier.
+    const project = /^v3\/(?:admin\/project|p)\/([^/]+)\/([^/]+)$/.exec(route);
     const slash = route.lastIndexOf('/');
-    const id = decodeURIComponent(route.slice(slash + 1));
-    if (slash > 0 && RESOURCE_ROUTES.has(route.slice(0, slash)) &&
-      /^[A-Za-z0-9._~-]{1,160}$/.test(id) && id !== '.' && id !== '..') return input;
+    if (slash <= 0) return undefined;
+    if (project) {
+      if (!PROJECT_TABS.has(project[2] ?? '')) return undefined;
+    } else if (!RESOURCE_ROUTES.has(route.slice(0, slash))) return undefined;
+    const id = decodeURIComponent(project?.[1] ?? route.slice(slash + 1));
+    if (/^[A-Za-z0-9._~-]{1,160}$/.test(id) && id !== '.' && id !== '..') return input;
   } catch { /* Invalid URL encoding. */ }
   return undefined;
 }

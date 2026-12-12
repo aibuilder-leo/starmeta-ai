@@ -311,8 +311,24 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
     } finally { db.raw.close(); }
   });
 
+  it('preserves registered three-pane routes with their original query', () => {
+    for (const route of [
+      'brief', 'brief/tsk_7?shell=3', 'g/tsk_7', 'groups/group-1', 'chat/c_2', 'meetings/p-2',
+      'dm/emp_3', 'admin/project/p-1', 'admin/project/p-1/releases', 'p/p-1/links',
+      'admin/settings', 'admin/settings/notify', 'team?root=tsk_7', 'releases?project=p-1',
+    ]) {
+      const target = '/#/v3/' + route;
+      expect(loginReturnTo(target), route).toBe(target);
+    }
+    for (const route of [
+      'brief/tsk_1/extra', 'chat//c', 'groups/', 'dm/%2f', 'g/.', 'meetings/%2e%2e',
+      'admin/project//overview', 'admin/project/%2e%2e/members', 'admin/project/p1/admin',
+      'p/p1//run', 'admin/settings/run', 'admin/settings/account/edit', 'admin/unlisted',
+    ]) expect(loginReturnTo('/#/v3/' + route), route).toBeUndefined();
+  });
+
   it('rejects unregistered/external return targets and reserves insecure issuer mode for tests on loopback', () => {
-    for (const target of ['/s/T-1', '//other.example/', '/#/v3/unknown', '/#/v3/w/%2e%2e', '/#/v3/w/W%2f1', '/#/v3/w/W-1?x=%0d', '/#/v3//w/W-1']) {
+    for (const target of ['/s/T-1', '/#/sx', '//other.example/', '/#/v3/unknown', '/#/v3/w/%2e%2e', '/#/v3/w/W%2f1', '/#/v3/w/W-1?x=%0d', '/#/v3//w/W-1']) {
       expect(loginReturnTo(target)).toBeUndefined();
     }
     for (const target of ['/#/', '/#/s/T-1', '/#/v2/s/T-1?x=1', '/#/studio/tasks/tsk_1', '/#/v3/w/W-1?delivery=2&tab=diff']) {

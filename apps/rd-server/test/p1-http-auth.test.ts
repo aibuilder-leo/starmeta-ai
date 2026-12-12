@@ -255,6 +255,23 @@ describe('HTTP P1 company login and project access', () => {
     expect((await app.inject({ url: '/api/projects/prj_demo/members', headers: { cookie: session } })).statusCode).toBe(404);
   });
 
+  it('round-trips the workspace replay link through company login and still checks task access', async () => {
+    const { app } = await fixture();
+    const target = '/#/v3/brief/tsk_private?shell=3';
+    const login = await app.inject({ url: '/rd-api/api/auth/login?' + new URLSearchParams({ returnTo: target }) });
+    expect(login.statusCode).toBe(303);
+    const state = new URL(login.headers.location!).searchParams.get('state')!;
+    const transaction = cookiePair(login.headers['set-cookie'], AUTH_LOGIN_COOKIE)!;
+    const response = await app.inject({
+      url: '/rd-api/api/auth/callback?' + new URLSearchParams({ state, code: 'fixture-code' }),
+      headers: { cookie: transaction },
+    });
+    expect(response.statusCode).toBe(303);
+    expect(response.headers.location).toBe(target);
+    const session = cookiePair(response.headers['set-cookie'], AUTH_SESSION_COOKIE)!;
+    expect((await app.inject({ url: '/rd-api/api/sessions/tsk_private', headers: { cookie: session } })).statusCode).toBe(404);
+  });
+
   it('returns scoped project data and pins a registered role before the hiring port', async () => {
     const { app, chosen } = await fixture();
     const me = await app.inject({ url: '/api/auth/me', headers: { cookie } });
