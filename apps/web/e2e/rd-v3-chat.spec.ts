@@ -270,3 +270,28 @@ test('回复原文只显示文本，切换窄屏和排版均不会请求远端�
   expect(network).toEqual([]);
   expect(writes).toEqual([]);
 });
+
+test('历史对话的工作动态按实际绑定展示，未绑定时不借用其他项目', async ({page})=>{
+  const projects = [{id:'p0',name:'默认项目'}, {id:'p1',name:'历史订单'}];
+  let linked = true;
+  await page.route('**/rd-api/api/**', route => {
+    const key = new URL(route.request().url()).pathname.split('/').pop();
+    if(key==='overview') return route.fulfill({json:{projects,employees:[],inbox:[],active:[],recent:[]}});
+    if(key==='chats') return route.fulfill({json:{chats:[]}});
+    if(key==='stream') {
+      const turn = {id:turnId, text:'核对', reply:'我已收到。', state:'completed', createdAt};
+      const view = {chat:{...chat,projectId:linked?'p1':null},turns:[turn]};
+      return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify(view)+'\n\n'});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/chat/'+chat.id+'?shell=3');
+  const activity = page.getByRole('region',{name:'工作动态'});
+  await expect(activity.getByRole('region',{name:'项目进展'})).toContainText('历史订单');
+  await expect(activity).not.toContainText('默认项目');
+  linked = false;
+  await page.reload();
+  await expect(page.getByText('我已收到。')).toBeVisible();
+  await expect(activity).toContainText('选择项目后');
+  await expect(activity).not.toContainText('默认项目');
+});

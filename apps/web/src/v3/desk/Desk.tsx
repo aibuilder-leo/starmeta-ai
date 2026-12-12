@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, type HandoffInboxItem, type ReviewTarget } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
+import { shellMode } from '../shell/route';
 import { MetricsLine, MetricsPanel } from '../MetricsPanel';
 import { projectReady, ReadinessChecklist } from './ReadinessChecklist';
 import { changeRequestTerm, copy, LONG_WAIT_MS, v3Link, withTerm } from '../copy';
@@ -55,6 +56,9 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
         {state === 'ready' && <span className="v3-muted" data-testid="desk-summary">
           {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {inbox.length + handoffs.length} 件等你
         </span>}
+        {state === 'ready' && !preview && shellMode() === 'opt-in' &&
+          <a className="v3-btn v3-try-workspace" href="#/v3?shell=3" target="_blank" rel="noopener"
+            title="在新标签页打开，保留当前草稿">试用三栏工作台 <span aria-hidden="true">↗</span></a>}
       </header>
       {showChecklist && <ReadinessChecklist project={checklistProject} employees={employees} onNewProject={onNewProject} onNewEmployee={onNewEmployee} />}
       {showReadinessHint && checklistProject && <p className="v3-ask-hint" data-testid="readiness-hint">开发任务还需要配置必需的验证命令；现在可以先派评审或分析。 <a href={v3Link(`/p/${encodeURIComponent(checklistProject.id)}/run`)}>去配置</a></p>}

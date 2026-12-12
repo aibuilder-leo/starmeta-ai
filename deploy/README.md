@@ -38,6 +38,8 @@
 
 工作台在后台检出仓库，成功后登记目标项目和指定的 OIDC 负责人。失败时后台重试，可查看 `ezone_enrollment_failed` 日志。相同仓库重复启动时复用已登记的项目。凭证仅用于初次检出，项目数据库和 Git 配置不保存凭证。
 
+在三栏工作台左侧打开对应项目，概览会列出检出授权、必需的测试命令和绑定员工的在线状态。Ezone 连接当前只完成仓库检出，评审发布尚未接入。切换输入框下方的项目只影响新会话，历史对话仍按原项目展示工作动态。
+
 ## 准备只读工作台
 
 1. 使用 `--build-arg STARMATE_P1_PREVIEW_BUILD=1` 构建镜像，将其发布到集群能拉取的镜像仓库。部署时使用 `registry.example.invalid/starmeta@sha256:<digest>` 形式的镜像引用。
@@ -121,7 +123,7 @@ helm upgrade --install starmeta deploy/helm/starmeta \
 
 | 配置 | 效果和回退 |
 | --- | --- |
-| `STARMATE_SHELL_DEFAULT` | 未设置时保留原入口，`#/v3?shell=3` 可试用。设为 `on` 后新浏览器进入三栏，`shell=0` 可记住个人退出选择。设为 `off` 强制旧界面，优先于已存选择和地址参数。Helm 的 `writable.shellDefault` 初始为 `off`。切换界面不降级数据库。 |
+| `STARMATE_SHELL_DEFAULT` | 未设置时保留原入口，原工作台首页提供「试用三栏工作台」链接，`#/v3?shell=3` 可试用。设为 `on` 后新浏览器进入三栏，`shell=0` 可记住个人退出选择。设为 `off` 强制旧界面，优先于已存选择和地址参数。Helm 的 `writable.shellDefault` 初始为 `off`。切换界面不降级数据库。 |
 | `STARMATE_V3_DESIGN_ROLE` | 设为 1 后开放方案岗位。只读方案需人工确认，转交前再校验派活权限和负责员工可用性。 |
 | `STARMATE_MAX_PROJECT_SANDBOXES` | 正整数，默认 6。计入工作、验证、创建中与清理未确认的实例，给独立验证预留容量。上限 1 无法同时运行工作与验证实例。 |
 | `STARMATE_COLLABORATION` | 模拟控制面可以本地试用。真实控制面须显式设为 1 并启用对话运行时，才处理群聊和会议材料。启用后，任务卡指定的评审员会在平台验证通过后，只读检查本版差异和测试摘要。交叉检查不向仓库发评论，不代替验收。无法定位证据时任务群会提示人工核对。关闭后已有记录仍保留。 |

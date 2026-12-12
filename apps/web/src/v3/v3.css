@@ -66,6 +66,7 @@
 .v3-page { padding: 28px 40px 64px; max-width: 1200px; width: 100%; margin: 0; }
 .v3-page.v3-work { max-width: none; flex: 1; min-height: 0; padding: 20px 28px 24px; display: flex; flex-direction: column; }
 .v3-page-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 20px; }
+.v3-desk .v3-try-workspace { margin-inline-start: auto; color: var(--accent); }
 .v3-page-head h1 { font-size: var(--fs-xl); font-weight: 600; margin: 0; letter-spacing: -0.01em; }
 .v3-alert { background: var(--err-bg); color: var(--text-err); border-bottom: 1px solid var(--line); padding: 8px 32px; font-size: 12.5px; }
 .v3-error > span { flex: 1 1 12em; min-width: 0; }

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { needsRdLogin, onRdLoginRequired } from './rd-transport';
 import { LoginPage } from './v3/LoginPage';
 import './reset.css';
-import { shellEnabled } from './v3/shell/route';
+import { shellEnabled, shellMode } from './v3/shell/route';
 
 const V3App = lazy(() => import('./v3/App').then((module) => ({ default: module.V3App })));
 const ShellApp = lazy(() => import('./v3/shell/ShellApp').then((module) => ({ default: module.ShellApp })));
@@ -39,7 +39,7 @@ function Root() {
     return () => window.removeEventListener('hashchange', normalizeEntry);
   }, []);
   if (login) return <LoginPage />;
-  return <Suspense fallback={<Loading />}>{shellOn ? <ShellApp /> : <>{document.querySelector('meta[name="starmate-shell"]')?.getAttribute('content') === 'on' &&
+  return <Suspense fallback={<Loading />}>{shellOn ? <ShellApp /> : <>{shellMode() === 'on' &&
     <div role="status">新版界面已上线，旧版将在下个版本移除。<a href="#/v3?shell=3">进入新版</a></div>}<V3App /></>}</Suspense>;
 }
 

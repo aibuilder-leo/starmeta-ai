@@ -28,6 +28,10 @@
 .sm-shell .chat-composer textarea[hidden] { display: none; }
 .sm-shell .chat-composer .cbar { gap: 4px; flex-wrap: wrap; }
 .sm-shell .chat-composer .bind { max-width: min(34%, 200px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; margin-right: 4px; }
+.sm-shell .chat-composer .project-choice {
+  min-width: 0; min-height: 30px; padding-inline: 8px 4px; cursor: pointer; font-family: inherit;
+}
+.sm-shell .project-choice option { background: var(--panel); color: var(--fg); }
 .sm-shell .chat-composer span.bind { cursor: default; }
 .sm-shell .chat-composer .compose-tool { width: 30px; height: 30px; padding: 0; }
 .sm-shell .chat-composer .compose-tool:disabled { cursor: default; opacity: .42; }
