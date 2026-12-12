@@ -37,6 +37,10 @@ export function acceptedDesignInput(store: Store, projectId: string, source: Car
     !store.reviews(design.id).some(r => r.delivery_version === deliveryVersion && r.decision === 'accept')) {
     throw new RdError(ErrorCodes.conflict, '开发任务缺少同一任务卡已通过的方案');
   }
+  const agreed = CardSource.parse(JSON.parse(design.source_ref_json));
+  if (agreed.stage !== 'design' || agreed.cardId !== source.cardId || agreed.diffOnly !== source.diffOnly ||
+    JSON.stringify(agreed.acceptance) !== JSON.stringify(source.acceptance))
+    throw new RdError(ErrorCodes.conflict, '开发任务与已确认的验收或交付范围不一致');
   const artifact = store.artifacts(design.id).find(a => a.kind === 'report' && a.base_sha === design.base_sha && a.delivery_version === deliveryVersion);
   const data: unknown = artifact && JSON.parse(artifact.data_json);
   const report = AnalysisReport.safeParse(data);

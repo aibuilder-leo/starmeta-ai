@@ -1,0 +1,44 @@
+.sm-shell .card.task-proposal { overflow-wrap: anywhere; }
+.sm-shell .card.task-proposal dl { grid-template-columns: 3em minmax(0, 1fr); row-gap: 10px; }
+.sm-shell .criteria-list { margin: 0; padding-left: 1.55em; }
+.sm-shell .criteria-list li { white-space: pre-wrap; }
+.sm-shell .criteria-list li + li { margin-top: 6px; }
+.sm-shell .criteria-list li::marker { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.sm-shell .card.task-proposal .scope-note {
+  display: inline-flex; gap: 5px; align-items: center; border-radius: 6px; padding: 2px 7px;
+  color: var(--fg-2); background: var(--accent-bg); font-size: 12px; font-weight: 600;
+}
+.sm-shell .task-proposal .assign .grow { min-width: 0; }
+.sm-shell .task-proposal .assign select { max-width: 100%; }
+.sm-shell .task-proposal .task-disclosure { font-size: 12px; color: var(--fg-3); margin-top: 10px; }
+.sm-shell .card-criteria {
+  font-size: 13px; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; min-width: 0;
+}
+.sm-shell .criteria-heading { display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; margin-bottom: 10px; }
+.sm-shell .criteria-heading span, .sm-shell .criterion-tools, .sm-shell .diff-only small {
+  color: var(--fg-2); font-size: 12px; font-weight: 400;
+}
+.sm-shell .criterion { display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 6px; margin-top: 6px; }
+.sm-shell .criterion-index { font-variant-numeric: tabular-nums; color: var(--fg-2); padding-top: 8px; text-align: center; }
+.sm-shell .criterion textarea {
+  display: block; width: 100%; min-height: 56px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 9px;
+  background: var(--panel-2); color: var(--fg); font: inherit; resize: vertical; field-sizing: content; max-height: 15em;
+}
+.sm-shell .criterion textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; background: var(--panel); }
+.sm-shell .criterion textarea::placeholder { color: var(--fg-3); }
+.sm-shell .criterion-tools { grid-column: 2; display: flex; align-items: center; justify-content: space-between; min-height: 28px; gap: 6px; font-variant-numeric: tabular-nums; }
+.sm-shell .criterion-tools button { background: none; color: var(--fg-2); border: none; padding: 4px 6px; border-radius: 5px; }
+.sm-shell .criterion-tools button:hover, .sm-shell .criterion-tools .too-long { background: var(--err-bg); color: var(--fg); }
+.sm-shell .card-criteria .diff-only { display: flex; align-items: flex-start; gap: 9px; padding: 12px; margin-top: 14px; border-radius: 10px; background: var(--panel-2); cursor: pointer; }
+.sm-shell .diff-only input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+.sm-shell .diff-only small { display: block; margin-top: 2px; }
+.sm-shell .card-criteria button:disabled { opacity: .55; cursor: default; }
+.sm-shell .card-criteria [role="alert"] { margin-top: 8px; }
+@media (max-width: 520px) {
+  .sm-shell .card.task-proposal { padding: 12px; }
+  .sm-shell .task-proposal .acts { gap: 6px; }
+  .sm-shell .task-proposal .acts .btn { padding: 7px 10px; }
+  .sm-shell .criterion textarea { font-size: 16px; }
+  .sm-shell .card.task-proposal dl { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+  .sm-shell .card.task-proposal dd + dt { margin-top: 5px; }
+}

@@ -52,7 +52,9 @@ describe('independent review of a task-card candidate', () => {
         emit(reply(scenario==='fabricated'?999:1));
       }},false,()=>undefined);
       cp.enableTeamReview(rounds);
-      const body = {expectedVersion:card.version,requestId:'begin'};
+      const confirmed = scenario==='ok' ? TaskCard.parse(await send(path+'/'+card.id+'/adjust',
+        {expectedVersion:card.version,acceptance:['保留原有内容'],diffOnly:true})) : card;
+      const body = {expectedVersion:confirmed.version,requestId:'begin'};
       const {taskId}=await send(path+'/'+card.id+'/start',body);
       const repeated=await send(path+'/'+card.id+'/start',body);
       expect(repeated.taskId).toBe(taskId);
@@ -69,6 +71,8 @@ describe('independent review of a task-card candidate', () => {
       const records=cp.store.v3.teamTasks(taskId).filter(t=>t.kind==='review');
       const proof=reviewEvidence(cp.store,taskId,evidence.id,task.delivery_version,evidence.commit_sha);
       if(scenario==='ok'){
+        expect(cp.store.getPlan(task.plan_version_id!)?.delivery).toBe('diff');
+        expect(cp.store.database.all('SELECT * FROM external_ops WHERE task_id=?', task.id)).toEqual([]);
         expect(records).toHaveLength(1);
         expect(CandidateReview.parse(proof)).toMatchObject({reviewerId:reviewer.id,revisionId:reviewer.active_revision_id,teamTaskId:records[0]!.id,
           evidenceId:evidence.id,commitSha:evidence.commit_sha,deliveryVersion:1,needsAttention:true});

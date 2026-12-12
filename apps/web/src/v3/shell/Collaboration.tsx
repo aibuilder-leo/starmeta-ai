@@ -69,7 +69,7 @@ export function GroupDialog({ projects, employees, projectId, group, close, save
     <div className="modal group-dialog" role="dialog" aria-modal="true" aria-label={group ? '管理群组' : '新建群组'}>
       <div className="group-intro">
         <h2>{group ? '管理群组' : '新建群组'}</h2>
-        <p>选择同项目的同事和数字员工。入群后可以查看历史讨论，私聊仍各自可见。</p>
+        <p>入群后可查看历史讨论，私聊仅本人可见。</p>
       </div>
       <div className="group-scroll">
         <input type="text" aria-label="群名称" value={name} maxLength={60} placeholder="例如，支付改造讨论组" onChange={e => setName(e.target.value)} />
@@ -285,6 +285,7 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
       <>{!fromGroup && <button className="back" onClick={() => setSelected(undefined)}>‹ 新纪要</button>}
       <h2>{selected.title}</h2>{selected.simulated && <div className="tiny">本地模拟整理</div>}
       {(Object.keys(labels) as (keyof typeof labels)[]).map(key => <div key={key} className="card"><h3>{labels[key]}</h3>
+        {key === 'candidates' && selected.summary[key].length > 0 && <p className="tip">只整理所选条目。请在任务卡核对验收条件和交付范围，确认后再开始。</p>}
         {!selected.summary[key].length && <div className="empty">未提及</div>}
         {selected.summary[key].map((row, i) => <div className="fi" key={i}><div className="fi-b">{row}</div>
           {key === 'candidates' && <div className="acts"><button className="btn sm" disabled={draft.busy} onClick={() => void draft.create(project.id, row)}>整理成任务</button>

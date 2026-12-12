@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
+import { checkWorkspaceAccess } from './shell-accessibility';
 import { testSummary, proofOf, reviewOf, replayTitle, currentRequest } from '../src/v3/shell/evidence';
 
 test('工作回放仅使用当前交付版本的验证，未知结果不算通过', () => {
@@ -487,16 +488,6 @@ test('旧版发布链接显示项目记录、流水线下钻和任务链接', as
   await page.getByRole('button', { name: '‹ 发布记录' }).click();
   await expect(page.getByText('ci-22')).toHaveCount(0);
 });
-
-async function checkWorkspaceAccess(page: Page, scope: string) {
-  await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
-    .map(animation => animation.finished.catch(() => undefined))));
-  const result = await new AxeBuilder({page}).analyze();
-  const issues = result.violations.map(({id,nodes}) => ({
-    id, violations: nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)]),
-  }));
-  expect.soft(issues,scope).toEqual([]);
-}
 
 test('项目概览能在较窄的三栏工作台阅读完整仓库地址和就绪状态', async ({page}) => {
   await mock(page);

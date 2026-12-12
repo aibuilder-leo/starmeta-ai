@@ -8,9 +8,17 @@ const actor = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('lo
 export const CardSource = z.strictObject({
   cardId: z.string().min(1), stage: z.enum(['design','build','analysis']), buildEmployeeId: z.string().nullable(), designEmployeeId: z.string().nullable(),
   reviewEmployeeId: z.string().nullable(), startedBy: actor, title: z.string().max(80), acceptance: z.array(z.string().max(200)).max(6),
-  designTaskId: z.string().optional(),
+  designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(),
 });
 export type CardSource = z.infer<typeof CardSource>;
+/** This restriction is frozen by the card owner, never inferred from a prompt or a model plan. */
+export function isDiffOnlyCard(task: Pick<TaskRow, 'task_kind' | 'source_kind' | 'source_ref_json'>): boolean {
+  if (task.task_kind !== 'coding' || task.source_kind !== 'task_card') return false;
+  const source = CardSource.parse(JSON.parse(task.source_ref_json));
+  if (source.stage !== 'build') throw new RdError(ErrorCodes.conflict, '开发任务与任务卡阶段不一致');
+  return source.diffOnly === true;
+}
+
 export type CardActor = CardSource['startedBy'];
 export type DispatchCard = (body: CreateSessionBody & { projectId: string }, source: CardSource) => Promise<{ task: { id: string } }>;
 
@@ -37,7 +45,8 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
   }
   if (!build || (card.needsDesign && !design) || build === review) throw new RdError(ErrorCodes.assignment_invalid, '开发、方案或评审分工无效');
   const stage = card.needsDesign ? 'design' : 'build';
-  const source: CardSource = { cardId: card.id, stage, buildEmployeeId: build, designEmployeeId: design, reviewEmployeeId: review, startedBy, title: card.title, acceptance: card.acceptance };
+  const source: CardSource = { cardId: card.id, stage, buildEmployeeId: build, designEmployeeId: design, reviewEmployeeId: review,
+    startedBy, title: card.title, acceptance: card.acceptance, ...(card.diffOnly ? { diffOnly: true as const } : {}) };
   const goal = (card.needsDesign ? '方案设计：' + card.title + '\n请只读阅读代码与项目约定，给出数据与接口变更、影响范围、迁移与回滚、风险及验收建议。在报告结论与建议中按实际涉及的内容分行标注数据、接口、前端、迁移、回滚、验收，标注后用中文冒号，代码用反引号。方案通过后交由开发员工实施。' : card.title) +
     '\n\n验收：\n' + card.acceptance.map(text => '- ' + text).join('\n');
   const members = [...new Set([...(card.needsDesign ? [build] : []), ...(review ? [review] : [])])];

@@ -22,7 +22,12 @@ it('denies outsiders and prevents a viewer from dispatching a generated card or 
     expect((await viewer.read(path)).json().id).toBe(generated.json().id);
     expect((await other.read(path)).statusCode).toBe(404);
     expect((await other.write('POST', path, body, 'other')).statusCode).toBe(404);
-    expect((await viewer.write('POST', path + '/' + generated.json().id + '/start', { requestId: 'x', expectedVersion: 1 }, 'launch')).statusCode).toBe(403);
+    const edit = path + '/' + generated.json().id + '/adjust';
+    const change = { expectedVersion: 1, acceptance: ['退款 500 分'], diffOnly: true };
+    expect((await owner.write('POST', edit, change, 'edit-owner')).statusCode).toBe(404);
+    expect((await other.write('POST', edit, change, 'edit-other')).statusCode).toBe(404);
+    expect((await viewer.write('POST', edit, change, 'edit')).json()).toMatchObject({ acceptance: change.acceptance, diffOnly: true, version: 2 });
+    expect((await viewer.write('POST', path + '/' + generated.json().id + '/start', { requestId: 'x', expectedVersion: 2 }, 'launch')).statusCode).toBe(403);
     expect((await owner.write('POST', '/sessions/any/derive', {}, 'derive')).statusCode).toBe(404);
     expect(server.cp.store.database.all('SELECT id FROM tasks WHERE project_id=?', projectId)).toHaveLength(0);
     expect((await viewer.read('/chats')).json().chats).toMatchObject([{title: generated.json().title}]);
@@ -30,5 +35,6 @@ it('denies outsiders and prevents a viewer from dispatching a generated card or 
     const rev = (await owner.read(url)).json().version;
     expect((await owner.write('DELETE',url+'/'+viewer.userId,{expectedVersion:rev},'remove')).statusCode).toBe(200);
     expect((await viewer.read('/chats')).json().chats).toMatchObject([{title:'新对话'}]);
+    expect((await viewer.write('POST', edit, { ...change, expectedVersion: 2 }, 'revoked')).statusCode).toBe(404);
   } finally { await server.release(); removeTestDir(dir); }
 });
