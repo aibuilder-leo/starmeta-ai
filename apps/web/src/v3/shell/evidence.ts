@@ -59,9 +59,27 @@ export function currentRequest(mr: V3Session['mr'], proof: V3Session['evidence']
   return mr;
 }
 
+/** The server orders artifacts newest first. A retry can leave several records for one version. */
+export function deliveryRecords(deliveries: DeliveryView[]) {
+  const counts = new Map<number,number>();
+  for (const d of deliveries) counts.set(d.version,(counts.get(d.version) ?? 0)+1);
+  const remaining = new Map(counts);
+  return deliveries.map(item=>{
+    const position = remaining.get(item.version)!;
+    remaining.set(item.version,position-1);
+    const total = counts.get(item.version)!;
+    const key = [item.version, item.kind, position, item.reportHash ?? item.commitSha, item.submittedAt].join('/');
+    return {item, key, position, total, latest:position===total};
+  });
+}
+
+export function latestDeliveries(deliveries: DeliveryView[]) {
+  return deliveryRecords(deliveries).filter(row=>row.latest).map(row=>row.item);
+}
+
 /** A comparison belongs to two delivered revisions, never a work item in flight. */
 export function deliveredVersions(deliveries: DeliveryView[]) {
-  return deliveries.filter(d => d.kind === 'coding').sort((a,b) => a.version - b.version);
+  return latestDeliveries(deliveries).filter(d => d.kind === 'coding').sort((a,b) => a.version - b.version);
 }
 
 export function deliveryStatus(status: DeliveryView['status']) {

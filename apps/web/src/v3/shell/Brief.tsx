@@ -7,8 +7,9 @@ import { shellLink } from './route';
 import { EmpAv } from './parts';
 import { parsePatch, LARGE_FILE_ROWS } from '../work/diff';
 import type { Overview, V3Session, V3SessionCard } from '../types';
+import { Presentation } from './Presentation';
 import { VersionComparison } from './VersionComparison';
-import { deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
+import { deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
@@ -90,7 +91,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
   },[task,scope,revision]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (suspended || !task || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || (e.target instanceof Element && e.target.closest('aside,select,input,textarea,[contenteditable],.brief-diff,.brief-log pre,[role=dialog]'))) return;
+      if (suspended || !task || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || (e.target instanceof Element && e.target.closest('aside,select,input,textarea,[contenteditable],.brief-diff,.brief-log pre,dialog,[role=dialog]'))) return;
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault(); setStep(s => Math.max(0, Math.min(phases.length - 1, s + (e.key === 'ArrowRight' ? 1 : -1))));
       }
@@ -115,6 +116,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
           {view && !tasks.some(t=>t.id===view.task.id) && <option value={view.task.id}>{view.task.publicNumber} · {view.task.title}</option>}
           {tasks.map(t=><option key={t.id} value={t.id}>{t.publicNumber} · {t.title}</option>)}
         </select></label>}
+      {view && <Presentation key={view.task.id} v={view} overview={overview} status={statusOf(view)} suspended={suspended}/>}
       {document.fullscreenEnabled && <button type="button" className="icon brief-square" aria-label={full?'退出全屏':'全屏演示'} title={full?'退出全屏':'全屏演示'} onClick={()=>void (full ? document.exitFullscreen() : root.current?.requestFullscreen())?.catch(()=>undefined)}><Icon name={full?'close':'expand'} size={16}/></button>}
       <a className="brief-back" href={task ? group(task) : shellLink('/')}>{task ? '回到任务' : '回工作台'} <Icon name="link" size={14}/></a>
     </div>
@@ -213,6 +215,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   const actions = v.timeline.filter(t=>t.activity);
   const card = v.session.taskCard;
   const next = card?.continuedIn;
+  const versionCount = latestDeliveries(v.deliveries).length;
   const report = currentReport(v);
   const checked = proof && v.timeline.filter(t=>t.type==='verify.finished' && t.deliveryVersion===v.task.deliveryVersion).at(-1);
   const total = tests.ok && proof?.tests?.length && proof.tests.every(t=>t.passed!=null) ? proof.tests.reduce((n,t)=>n+t.passed!,0) : null;
@@ -258,7 +261,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
         </>}
       </div>
       <button className="brief-row" onClick={()=>jump(2)}><Icon name="proof" size={16}/><span>{proof?.tests?.length?tests.text:proof?.passed?'报告校验通过':'验证详情'}{manual>0?' · '+manual+' 项需人工核对':''}</span><Icon name="next" size={15}/></button>
-      <button className="brief-row" onClick={()=>jump(3)}><Icon name="branch" size={16}/><span>{linkLabel || (report?'查看报告':'版本与改动')}{v.deliveries.length>1?' · '+v.deliveries.length+' 个版本':''}</span><Icon name="next" size={15}/></button>
+      <button className="brief-row" onClick={()=>jump(3)}><Icon name="branch" size={16}/><span>{linkLabel || (report?'查看报告':'版本与改动')}{versionCount>1?' · '+versionCount+' 个版本':''}</span><Icon name="next" size={15}/></button>
       <button className="brief-row" onClick={()=>jump(4)}><Icon name="grow" size={16}/><span>{followups ? '查看 '+followups+' 个带入经验的后续任务':used ? '带入 '+used+' 条历史经验':learned.length ? '已确认 '+learned.length+' 条项目约定':'查看经验与反馈'}</span><Icon name="next" size={15}/></button>
     </Panel>
     {checker && <button className="brief-note" type="button" onClick={()=>jump(3)}>
@@ -311,7 +314,8 @@ function sandboxState(state:string){
 }
 
 function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
-  const [selected,choose]=useState<number>();
+  const [selected,choose]=useState<string>();
+  const records = deliveryRecords(v.deliveries);
   const [compare, setCompare] = useState(false);
   const history = deliveredVersions(v.deliveries);
   const versions = useRef<HTMLDivElement>(null);
@@ -325,12 +329,14 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
   }, [compare]);
   const [busy,setBusy]=useState(false);
   const [problem,fail]=useState('');
-  const delivery=v.deliveries.find(d=>d.version===selected)??versionOf(v);
+  const record = records.find(row=>row.key===selected) ?? records.find(row=>row.item.version===v.task.deliveryVersion);
+  const delivery = record?.item;
+  const current = !!record?.latest && delivery?.version===v.task.deliveryVersion;
   const artifact=delivery?.codingArtifacts;
   const patch=artifact?.status==='available' && artifact.patch.status==='available' ? parsePatch(artifact.patch.text,{dropPartialLastLine:artifact.patch.truncated}) : [];
   const report=delivery ? delivery.report : currentReport(v);
   const go=async()=>{
-    if (busy || !canDispatch || !v.task.projectId || !report || !('recommendation' in report)) return;
+    if (busy || !current || !canDispatch || !v.task.projectId || !report || !('recommendation' in report)) return;
     setBusy(true); fail('');
     try {
       const chat=await chatApi.create(v.task.projectId);
@@ -340,7 +346,7 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
     } catch {fail('无法生成任务卡，请检查项目权限和模型连接。');setBusy(false);}
   };
   const crossCheck = reviewOf(delivery);
-  const request=delivery?.version===v.task.deliveryVersion ? currentRequest(v.mr,proofOf(v)) : null;
+  const request=current ? currentRequest(v.mr,proofOf(v)) : null;
   const pr=request && !request.simulated && request.url && /^https:\/\//.test(request.url) ? request : null;
   const [pin,setPin]=useState<{path:string;line:number;version:number}>();
   const changes=useRef<HTMLDivElement>(null);
@@ -357,15 +363,17 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
     target.focus({preventScroll:true});
     target.scrollIntoView({block:'center',inline:'nearest'});
   };
-  if (compare && history.length > 1) return <VersionComparison versions={history} selected={selected} close={version => {
-    if (version !== undefined) { choose(version); setPin(undefined); }
+  if (compare && history.length > 1) return <VersionComparison versions={history} selected={delivery?.version} close={version => {
+    if (version !== undefined) { choose(records.find(row=>row.item.version===version)?.key); setPin(undefined); }
     restore.current = version === undefined ? 'toggle' : 'version';
     setCompare(false);
   }}/>;
   return <div className={'brief-delivery'+(crossCheck?' has-review':'')}>
     <Panel title={report?'交付报告':'版本与改动'} aside={pr && <a className="brief-text" href={pr.url!} rel="noreferrer" target="_blank">查看 PR #{pr.iid} <Icon name="link" size={15}/></a>}>
-      {!!v.deliveries.length && <div className="brief-versions" ref={versions}>{v.deliveries.map(d=><button type="button" key={d.version}
-        aria-pressed={delivery?.version===d.version} onClick={()=>{choose(d.version);setPin(undefined);}}>v{d.version} · {deliveryStatus(d.status)}</button>)}
+      {!!v.deliveries.length && <div className="brief-versions" ref={versions}>{records.map(row=><button type="button" key={row.key}
+        aria-pressed={record===row} onClick={()=>{choose(row.key);setPin(undefined);}}>
+        v{row.item.version}{row.total>1?' · 记录 '+row.position:''} · {row.latest ? deliveryStatus(row.item.status) : '历史'}
+      </button>)}
         {history.length > 1 && <button type="button" className="compare-open" onClick={() => setCompare(true)}>
           <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" fill="none" strokeWidth="1.4">
             <rect x="1.5" y="2.5" width="5" height="11" rx="1.5"/><rect x="9.5" y="2.5" width="5" height="11" rx="1.5"/>
@@ -374,15 +382,15 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
       </div>}
       {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
-      {delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}
+      {record?.latest && delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}
       {report && <div className="brief-pre">{'conclusion' in report?<><p>{report.conclusion}</p><h3>员工建议</h3><p>{report.recommendation}</p>
-        {canDispatch && v.task.state==='done' && delivery?.version===v.task.deliveryVersion && !!report.recommendation &&
+        {canDispatch && v.task.state==='done' && current && !!report.recommendation &&
           <button className="btn ink brief-next" disabled={busy} onClick={()=>void go()}>{busy?'正在整理…':'从建议生成任务草稿'}<Icon name="next"/></button>}
         {problem && <p role="alert">{problem}</p>}</>:<><p>{report.summary}</p>
           {report.findings.map(f=><div className="brief-item" key={f.id}><b>{f.severity} · {f.title}</b><p>{f.description}</p></div>)}
           {report.limitations.length>0 && <div className="brief-item"><b>评审范围与限制</b><p>{report.limitations.join('、')}</p></div>}
         </>}</div>}
-      <div ref={changes} key={delivery?.version}>
+      <div ref={changes} key={record?.key}>
         {patch.map((file,index)=><details key={file.path} data-file={index} className="brief-diff" open={file.rows.length<=LARGE_FILE_ROWS}>
           <summary>{file.path} <span>+{file.additions} −{file.deletions}</span></summary>
           <div role="region" tabIndex={0} aria-label={`${file.path} 代码改动`}>{file.rows.map((row,i)=>{
@@ -438,7 +446,7 @@ function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:
   const trails=v.session.memoryTrails??[];
   const created=trails.filter(m=>m.source.taskId===v.task.id);
   const followups=trails.filter(t=>t.recent.some(row=>row.taskId!==v.task.id));
-  const reviewed=v.deliveries.filter(d=>d.reworkComment);
+  const reviewed=latestDeliveries(v.deliveries).filter(d=>d.reworkComment);
   return <div className="brief-columns">
     <Panel title="启动时带入的经验" aside={<code>{prior.length} 条</code>}>
       {prior.map(m=>{
