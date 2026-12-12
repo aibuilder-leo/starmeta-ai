@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
-  compileEmployeeConfiguration, loadEmployeeConfiguration, templateRoot, TEMPLATE_ROOTS,
+  readEmployeeTemplate, compileEmployeeConfiguration, loadEmployeeConfiguration, templateRoot, TEMPLATE_ROOTS,
   DEFAULT_TEMPLATE_ID, type CompiledEmployeeConfiguration,
 } from '../agent-config';
 import { sandboxAvailable } from '../runtime-sandbox';
 import type { AgentCapability } from '@starmeta-ai/contracts/rd';
 import {
-  ErrorCodes, skillLabel, canStartReplacementExecution, RdError, requestHash, transitionEmployee,
+  ErrorCodes, templateSkills, skillLabel, canStartReplacementExecution, RdError, requestHash, transitionEmployee,
   type CreateEmployeeV2Body, type CreateEmployeeV3Body, type UpdateEmployeeSkillsBody,
 } from '@starmeta-ai/contracts/rd';
 import type { EmployeeRow, TaskRow } from '../store';
@@ -41,7 +41,7 @@ async function setup(deps: ControlPlaneDeps, employee: EmployeeRow, templateVers
       revisionId = deps.store.reserveRevision(employee.id);
       configuration = await compileEmployeeConfiguration({ employeeId: employee.id, revisionId, name: employee.name,
         scopeText: employee.scope_text, responsibility: employee.responsibility, skills: shared.parseEmployeeSkills(employee.skills_json),
-        templateVersion, templateRoot: templateRoot(employee.template_id),
+        templateVersion, templateRoot: templateRoot(employee.template_id, templateVersion),
         outputRoot: join(deps.workspace.dataDir, 'employee-configs') });
       deps.store.completeRevision(revisionId, { templateVersion: configuration.manifest.templateVersion, bundlePath: configuration.bundlePath, hash: configuration.manifest.bundleHash, manifest: configuration.manifest });
     }
@@ -176,6 +176,11 @@ export async function createEmployee(deps: ControlPlaneDeps, body: {
       if (previous.request_hash !== requestHash(body)) throw new RdError(ErrorCodes.idempotency_conflict, 'requestId 已用于不同请求');
       await shared.configuration(deps, previous);
       return { status: 201, body: { employee: overview.employeeJson(deps, previous) } };
+    }
+    if (v3 && (templateId === 'test-engineer' || (templateId === 'review-engineer' && templateVersion))) {
+      const { template } = await readEmployeeTemplate(templateRoot(templateId, templateVersion));
+      if ((templateVersion && templateVersion !== template.templateVersion) || v3.skills.some(skill => !templateSkills(template).includes(skill)))
+        throw new RdError(ErrorCodes.validation, '所选技能或修订超出岗位范围');
     }
     const created = deps.store.atomic(() => {
       const employee = deps.store.insertEmployee({ name: body.name, templateId, scopeText: 'scopeText' in body ? body.scopeText ?? '' : '',

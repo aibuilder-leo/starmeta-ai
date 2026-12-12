@@ -13,7 +13,7 @@ import type { SandboxView } from './sandbox';
 import type { TeamMember } from './team';
 export { RunnerKind, RunnerPreference } from './runner';
 
-export const SourceKind = z.enum(['web', 'im_wps', 'schedule', 'gitlab_event', 'api', 'parent', 'derived', 'proposal']);
+export const SourceKind = z.enum(['web', 'im_wps', 'schedule', 'gitlab_event', 'api', 'parent', 'derived', 'proposal', 'task_card']);
 export type SourceKind = z.infer<typeof SourceKind>;
 export const AutonomyPolicy = z.enum(AutonomyPolicies);
 export type AutonomyPolicy = z.infer<typeof AutonomyPolicy>;
@@ -187,8 +187,12 @@ export type SessionAttention = z.infer<typeof SessionAttention>;
  */
 export type SessionWorkView = {
   workKind: WorkKind;
+  analysisMode?: AnalysisMode;
   sourceCategory: SourceCategory;
   target: WorkTarget;
   team: TeamMember[] | null;
   sandboxes: SandboxView[];
 };
+
+export const AnalysisMode = z.enum(['code_only', 'with_systems']);
+export type AnalysisMode = z.infer<typeof AnalysisMode>;

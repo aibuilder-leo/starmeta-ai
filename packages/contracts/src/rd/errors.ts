@@ -11,6 +11,10 @@ export const ErrorCodes = {
   version_conflict: 'version_conflict',
   idempotency_conflict: 'idempotency_conflict',
   not_ready: 'not_ready',
+  project_required: 'project_required',
+  text_required: 'text_required',
+  assignment_invalid: 'assignment_invalid',
+  start_failed: 'start_failed',
   unauthorized_action: 'unauthorized_action',
   fenced: 'fenced',
   budget_exhausted: 'budget_exhausted',
@@ -44,6 +48,11 @@ export function httpStatusFor(code: ErrorCode): number {
     case 'fenced':
     case 'simulated_forbidden':
       return 403;
+    case 'project_required':
+    case 'text_required':
+      return 422;
+    case 'assignment_invalid':
+    case 'start_failed':
     case 'version_conflict':
     case 'idempotency_conflict':
     case 'conflict':

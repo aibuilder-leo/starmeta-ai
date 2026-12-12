@@ -25,6 +25,8 @@ export * from './audit';
 export * from './release';
 export * from './sandbox';
 export * from './team';
+export * from './glob';
 export * from './chat';
+export * from './task-card';
 export * from './handoff';
 export * from './repository-connection';

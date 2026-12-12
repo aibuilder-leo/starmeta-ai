@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
   EmployeeRevisionManifest, EmployeeTemplate, EmployeeSkill, RepositoryPath, SkillManifest,
-  capabilitiesOf, canonicalJson, intersectCapabilities, sha256,
+  capabilitiesOf, templatePosition, templateSkills, canonicalJson, intersectCapabilities, sha256,
 } from '@starmeta-ai/contracts/rd';
 
 export const CONFIGURATION_COMPILER_VERSION = '1.0.0';
@@ -21,6 +21,7 @@ export const TEMPLATE_ROOTS: Readonly<Record<string, string>> = {
   // 只读岗位（T6）：能力上限只有读代码与提交报告，没有写文件和执行命令的工具。
   architect: ARCHITECT_TEMPLATE_ROOT,
   'review-engineer': REVIEW_TEMPLATE_ROOT,
+  'test-engineer': fileURLToPath(new URL('../../../../templates/rd/test-engineer/', import.meta.url)),
 };
 export const DEFAULT_TEMPLATE_ID = 'fullstack-engineer';
 /** Kept pointing at the backend template so existing tests and evaluation defaults do not change. */
@@ -78,7 +79,19 @@ export class ConfigurationError extends Error {
 }
 
 /** Resolve a code-registered template ID to its trusted root; unknown IDs fail closed. */
-export function templateRoot(templateId: string): string {
+export const REVIEW_POSITION_REVISION = '1.1.0';
+export const LEGACY_TEMPLATE_IDS = ['backend-engineer','fullstack-engineer','architect','review-engineer'] as const;
+
+export async function employeeRoleCatalog() {
+  return Promise.all(['fullstack-engineer','test-engineer','review-engineer'].map(async id => {
+    const { template } = await readEmployeeTemplate(templateRoot(id, id === 'review-engineer' ? REVIEW_POSITION_REVISION : undefined));
+    return { id, name: template.displayName, revision: template.templateVersion, position: templatePosition(template), skills: templateSkills(template) };
+  }));
+}
+
+export function templateRoot(templateId: string, version?: string): string {
+  if (templateId === 'review-engineer' && version === REVIEW_POSITION_REVISION)
+    return fileURLToPath(new URL('../../../../templates/rd/review-engineer-v1.1/', import.meta.url));
   const root = TEMPLATE_ROOTS[templateId];
   if (!root) throw new ConfigurationError('invalid_template', `Unknown employee template: ${templateId}`);
   return root;

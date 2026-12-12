@@ -10,7 +10,7 @@ export function migrateRdConfiguration(db: Db): void {
     projects: { version: 'INTEGER NOT NULL DEFAULT 1', commands_json: "TEXT NOT NULL DEFAULT '[]'", settings_json: "TEXT NOT NULL DEFAULT '{}'" },
     tasks: {
       task_kind: "TEXT NOT NULL DEFAULT 'coding'", request_id: 'TEXT', request_hash: 'TEXT',
-      project_snapshot_json: 'TEXT', runtime_binding_json: 'TEXT', failure_json: 'TEXT',
+      project_snapshot_json: 'TEXT', runtime_binding_json: 'TEXT', failure_json: 'TEXT', analysis_mode: 'TEXT',
       checkpoint: "TEXT NOT NULL DEFAULT 'understand'",
     },
     artifacts: { delivery_version: 'INTEGER NOT NULL DEFAULT 0', base_sha: 'TEXT', data_json: 'TEXT' },

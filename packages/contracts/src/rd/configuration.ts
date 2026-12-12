@@ -44,7 +44,17 @@ export const EmployeeTemplate = z.object({
   toolCeiling: z.array(z.string().min(1)),
   environmentRequirements: z.array(z.string().min(1)),
   deliveryStandardVersion: Version,
-}).strict();
+  position: z.enum(['engineer','test','review']).optional(),
+  writablePaths: z.array(RepositoryPath.max(200)).min(1).max(40).optional(),
+}).strict().superRefine((template, ctx) => {
+  const pos = template.position ?? 'engineer';
+  if (Boolean(template.writablePaths) !== (pos === 'test'))
+    ctx.addIssue({ code: 'custom', path: ['writablePaths'], message: 'Only test positions require writable paths' });
+  const denied = pos === 'test' ? ['publish_branch','create_mr','trigger_pipeline','observe_systems'] :
+    pos === 'review' ? ['edit_code','run_tests','publish_branch','create_mr','trigger_pipeline'] : [];
+  if (template.capabilityCeiling.some(cap => denied.includes(cap)))
+    ctx.addIssue({ code: 'custom', path: ['capabilityCeiling'], message: 'Capability exceeds position' });
+});
 export type EmployeeTemplate = z.infer<typeof EmployeeTemplate>;
 
 export const ConfigurationFile = z.object({

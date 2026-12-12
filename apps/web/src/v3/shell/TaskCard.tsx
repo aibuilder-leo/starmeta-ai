@@ -1,0 +1,59 @@
+import { useState } from 'react';
+import type { TaskCard, TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
+import { post, rd } from '../http';
+import { shellLink } from './route';
+import { Av, EmpAv, starColor } from './parts';
+import type { V3Employee } from '../types';
+
+const path = (id: string) => '/api/chats/' + encodeURIComponent(id) + '/task-card';
+const action = (card: TaskCard, verb: string) => path(card.chatId) + '/' + encodeURIComponent(card.id) + '/' + verb;
+export const cardApi = {
+  latest: (id: string, signal: AbortSignal) => rd<TaskCard>(path(id), { signal }),
+  generate: (id: string, text?: string) => post<TaskCard>(path(id), text ? { text } : {}, true),
+  adjust: (card: TaskCard, needsDesign: boolean, assignments: Array<{ stage: TaskCardStage; employeeId: string }>) =>
+    post<TaskCard>(action(card, 'adjust'), { expectedVersion: card.version, needsDesign, assignments }),
+  start: (card: TaskCard) => post<{ card: TaskCard; taskId: string }>(action(card, 'start'), { expectedVersion: card.version }, true),
+};
+const workLabels = { feature: '新功能', bugfix: '缺陷修复', test: '测试补全', analysis: '分析', refactor: '重构' };
+const labels = { design: '方案设计', build: '开发', review: '交叉检查' };
+const roleNames: Record<string, string> = { architect: '架构师', 'fullstack-engineer': '全栈研发', 'backend-engineer': '后端研发', 'review-engineer': '评审员', 'test-engineer': '测试研发' };
+
+export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: TaskCard; employees: V3Employee[]; onUpdate: (value: TaskCard) => void; onRetry: () => void }) {
+  const [editing, edit] = useState(false);
+  const [needsDesign, setDesign] = useState(card.needsDesign);
+  const [selected, select] = useState<Partial<Record<TaskCardStage,string>>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const stages: TaskCardStage[] = (editing ? needsDesign : card.needsDesign) ? ['design','build','review'] : ['build','review'];
+  const update = async (fn: () => Promise<void>) => {
+    setBusy(true); setError('');
+    try { await fn(); } catch (problem) { setError(problem instanceof Error ? problem.message : '操作失败'); } finally { setBusy(false); }
+  };
+  const assigned = (stage: TaskCardStage) => card.assignments.find(a => a.stage === stage)?.employeeId ?? '';
+  const begin = () => { setDesign(card.needsDesign); select(Object.fromEntries(card.assignments.map(a => [a.stage, a.employeeId ?? '']))); edit(true); };
+  const valid = (e: V3Employee, stage: TaskCardStage) => e.state === 'ready' && e.projectIds.includes(card.projectId) &&
+    (card.eligibleEmployeeIds ? card.eligibleEmployeeIds[stage].includes(e.id) :
+      stage === 'design' ? e.templateId === 'architect' || e.skills?.includes('observe') : e.skills?.includes(stage === 'build' ? 'code' : 'review')) &&
+    (stage !== 'review' || e.id !== selected.build);
+  return <>{card.requestText && <div className="m me"><div className="bubble">{'/do ' + card.requestText}</div></div>}
+    <div className="m"><Av lg name="星伴" color={starColor} /><div className="body"><div className="who">星伴<small>助手</small></div>
+      {card.state === 'paused' ? <><div>模型暂不可用，已暂停，恢复后可重新整理。</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
+        <><div>需求清楚了，我整理成一个任务：</div><div className="card blue"><h4>{card.title}</h4>
+          <dl><dt>判断</dt><dd>{card.signals.length ? <>{workLabels[card.workType] + ' · 涉及'}<b>{card.signals[0]}</b>{card.signals.slice(1).map(s => '和' + s).join('') + ' → '}</> : workLabels[card.workType] + ' → '}<b>{card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>{card.needsDesign ? '，再制定开发计划' : ''}</dd>
+            <dt>验收</dt><dd>{card.acceptance.join('、')}</dd></dl>
+          <div className="assign">{stages.map(stage => {
+            const e = employees.find(e => e.id === assigned(stage));
+            return <div className="row" key={stage}>{e && <EmpAv employee={e} />}<span className="grow"><b>{labels[stage]}</b>
+              {editing ? <select aria-label={labels[stage]} value={selected[stage] ?? ''} onChange={event => select({ ...selected, [stage]: event.target.value })}>
+                <option value="">选择员工</option>{employees.filter(e => valid(e, stage)).map(e => <option value={e.id} key={e.id}>{e.name}</option>)}</select>
+                : e ? ' · ' + e.name + '（' + (roleNames[e.templateId] ?? e.skillLabel ?? '') + '）' : ' · 未找到合适的员工'}</span>
+              {!editing && (!e ? <span className="chip warn">{card.assignments.find(a => a.stage === stage)?.problem}</span> : stage === 'design' && <span className="chip">先做</span>)}</div>;
+          })}</div>
+          {editing && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-checked={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
+          <div style={{ fontSize: 12, color: 'var(--fg-3)', marginTop: 8 }}>{'开始后会自动建一个任务群，' + new Set(card.assignments.flatMap(a => a.employeeId ? [a.employeeId] : [])).size + ' 位员工和你都在群里，共享这段对话和项目上下文。'}</div>
+          <div className="acts">{card.state === 'started' && card.startedTaskId ? <a className="btn" href={shellLink('/g/' + card.startedTaskId)}>进入任务群</a>
+            : editing ? <><button className="btn ink" disabled={busy} onClick={() => void update(async () => { onUpdate(await cardApi.adjust(card, needsDesign, stages.flatMap(stage => selected[stage] ? [{ stage, employeeId: selected[stage]! }] : []))); edit(false); })}>确认分工</button>
+              <button className="btn" onClick={() => edit(false)}>取消</button></> : <><button className="btn ink" disabled={busy || !assigned('build') || (card.needsDesign && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>开始任务</button>
+              <button className="btn" disabled={busy} onClick={begin}>调整分工</button></>}</div></div></>}
+      {error && <div role="alert" className="tiny">{error}</div>}</div></div></>;
+}

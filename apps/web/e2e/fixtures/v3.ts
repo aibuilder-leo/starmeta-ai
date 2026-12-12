@@ -153,6 +153,11 @@ export async function installRoutes(page: Page, options: V3FixtureOptions = {}):
     acceptedCount: 3, firstPassRate: 0.6, averageReworkRounds: 0.5, noInterventionRate: null,
     weeklyWallMs: 7_200_000, weeklyWallLimitMs: 216_000_000, modelCostMilli: null,
   } }));
+  await page.route('**/rd-api/api/employee-templates', route => route.fulfill({ json: { templates: [
+    { id: 'fullstack-engineer', name: '全栈研发', revision: '1.0.0', position: 'engineer', skills: ['code','review','observe','release'] },
+    { id: 'test-engineer', name: '测试研发', revision: '1.0.0', position: 'test', skills: ['code'] },
+    { id: 'review-engineer', name: '评审研发', revision: '1.1.0', position: 'review', skills: ['review'] },
+  ] } }));
   await page.route('**/rd-api/api/overview', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
     projectRegistration: options.projectRegistration,
     runtime: { id: 'fake', simulated: true }, killSwitch: Boolean(options.killSwitch),

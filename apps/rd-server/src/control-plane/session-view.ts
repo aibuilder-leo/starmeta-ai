@@ -1,6 +1,8 @@
 import type { FrozenMemory, FrozenSkill } from '../knowledge-store';
 import { AuthorizationSnapshot, GateAction } from '@starmeta-ai/contracts/rd';
 import * as team from './team';
+import { parallelView } from './parallel';
+import { designView } from './design-stage';
 import * as sandboxes from './sandboxes';
 import * as overview from './overview';
 import * as memory from './memory';
@@ -32,6 +34,8 @@ export function getSession(deps: ControlPlaneDeps, ref: string) {
     })),
     sandboxes: deps.store.v3.sandboxesForTask(task.id).map((sandbox) => sandboxes.sandboxView(sandbox)),
     team: team.teamView(deps, task.id),
+    parallel: parallelView(deps.store, task),
+    taskCard: designView(deps.store, task),
     plan: plan ? { status: plan.status, extras: JSON.parse(plan.extras_json) as unknown,
       authorization: plan.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json)) : null } : null,
     gates: deps.store.gates(task.id).map((gate) => ({

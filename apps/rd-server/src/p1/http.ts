@@ -1,3 +1,4 @@
+import type { CardSource } from '../chat/task-start';
 import { chatRoutes, registerChat } from '../chat/http';
 import type { ChatService } from '../chat/service';
 import type { P1Handoffs } from './handoffs';
@@ -26,7 +27,7 @@ import { repositoryReadRoutes, repositoryWriteRoutes } from '../repositories/htt
 import type { RegisterRepository } from '../repositories/connections';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
-  skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
+  position: z.enum(['engineer','test','review']).optional(), skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
 
 export interface P1EmployeeRoleDirectory {
   list(caller: CallerContext, projectIds: readonly string[]): Promise<unknown>;
@@ -132,6 +133,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/sessions/:id/answers',
   'POST /api/tasks/:id/answers',
   'POST /api/sessions/:id/retry',
+  'POST /api/sessions/:id/design-handoff/retry',
   'POST /api/tasks/:id/retry',
   'POST /api/sessions/:id/publish/reconcile',
   'POST /api/sessions/:id/attention/remind',
@@ -253,11 +255,18 @@ export class P1Http {
       ...(this.options.growth ? { growth: this.options.growth.growth } : {}) };
   }
 
-  start(req: FastifyRequest, body: CreateSessionBody) {
+  cardDispatcher(req: FastifyRequest, projectId: string) {
+    const { caller, session } = this.identity(req);
+    if (!this.options.start || this.options.preview || caller.kind !== 'user' || !this.options.auth.sessionActive(session)) throw new ProjectAccessError('forbidden');
+    this.options.access.require(caller, 'dispatch', { projectId, kind: 'project' });
+    return { kind: 'user' as const, issuer: caller.issuer, subjectId: caller.subjectId };
+  }
+
+  start(req: FastifyRequest, body: CreateSessionBody, cardSource?: CardSource) {
     if (!this.options.start) throw new ProjectAccessError('not_found');
     if (!body.projectId || body.requestId.length > 180) throw new ProjectAccessError('validation');
     const { caller, session } = this.identity(req);
-    return this.options.start.start(caller, { ...body, projectId: body.projectId }, requestKey(req), () => {
+    return this.options.start.start(caller, { ...body, projectId: body.projectId, ...(cardSource ? { cardSource } : {}) }, cardSource ? body.requestId : requestKey(req), () => {
       if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
     });
   }
@@ -315,6 +324,8 @@ export class P1Http {
     const canDecideDelivery = !this.options.preview && this.options.access.allows(caller, 'decide_delivery', {
       projectId: task.project_id, kind: 'task', taskId,
     });
+    const canRetryDesignHandoff = Boolean(this.options.start && !this.options.preview && caller.kind === 'user' &&
+      this.options.access.allows(caller, 'dispatch', { projectId: task.project_id, kind: 'project' }));
     const approvableGateIds = this.options.gates ? value.session.gates.filter(g => g.state === 'pending' &&
       this.options.access.allows(caller, 'approve_gate', { projectId: task.project_id, kind: 'gate', taskId, resourceId: g.id }))
       .map(g => g.id) : [];
@@ -328,7 +339,7 @@ export class P1Http {
     const handling = this.options.preview ? undefined : this.options.attention?.().forTask(caller, taskId);
     const canRemind = Boolean(handling && !handling.actionableByMe && handling.handlers.length && this.reminders?.available(task.project_id));
     const handoffs = this.options.handoffs?.view(caller, task, Boolean(this.chat));
-    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, canRetryDesignHandoff, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
@@ -454,7 +465,7 @@ export class P1Http {
     if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
     verifyProjects();
     const template = templates.find((item) => item.id === (body.templateId ?? 'fullstack-engineer'));
-    if (!template || !body.skills.every((skill) => template.skills.includes(skill))) throw new ProjectAccessError('forbidden');
+    if (!template || (body.templateVersion && body.templateVersion !== template.revision) || !body.skills.every((skill) => template.skills.includes(skill))) throw new ProjectAccessError('forbidden');
     return roles.hire(caller, { ...body, templateId: template.id }, template, requestKey(req));
   }
 

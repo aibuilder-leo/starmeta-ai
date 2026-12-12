@@ -5,7 +5,7 @@ import { SqliteProjectAccess } from '../p1/project-access';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { verifyReviewReport, renderReviewReport, type ReviewCheck } from '../review-report';
-import { gitOk } from '../git';
+import { git, gitOk } from '../git';
 import { publishDescription, reviewNotes, extractReviewMarker } from '../publish-description';
 import type { WorkTarget } from '@starmeta-ai/contracts/rd';
 import {
@@ -22,7 +22,7 @@ import { SANDBOX_LIMITS } from '../providers/sandbox';
 import {
   AnalysisReportFailure, OBSERVE_UNAVAILABLE_MESSAGE, renderAnalysisReport,
 } from '../observations';
-import { contentHash } from '../runtime-files';
+import { assertProtectedRepositoryPath, contentHash } from '../runtime-files';
 import { exportBundle } from '../runners/bundle';
 import { p1RunAuthority } from '../p1/run-authority';
 import * as sandboxes from './sandboxes';
@@ -456,6 +456,15 @@ function requiredSystemIds(deps: ControlPlaneDeps, task: TaskRow): string[] {
  * 平台读到过的变更；可信度不高于平台上限；`unreadSystems` 由平台填写；全部必需系统
  * 都失败时工作项失败并写“没有结论”。
  */
+function codeReferenceExists(task: TaskRow, ref: { path: string; sha: string; endLine: number }, protectedPaths: string[]): boolean {
+  if (ref.sha !== task.base_sha || !task.workspace_path || !task.home_path) return false;
+  try { assertProtectedRepositoryPath(ref.path, protectedPaths); } catch { return false; }
+  const entry = git(task.workspace_path, ['--literal-pathspecs', 'ls-tree', '-z', ref.sha, '--', ref.path], task.home_path);
+  if (entry.status || !/^100(?:644|755) blob /.test(entry.stdout)) return false;
+  // Inspect a single line of the pinned blob. Git rejects line numbers beyond its end.
+  return git(task.workspace_path, ['--literal-pathspecs', 'blame', '-s', '-L', ref.endLine + ',+1', ref.sha, '--', ref.path], task.home_path).status === 0;
+}
+
 async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, nodeId: string, attemptId: string): Promise<void> {
   const draft = deps.store.artifacts(task.id).find((item) => item.kind === 'report_draft');
   if (!draft) throw new Error('report.missing');
@@ -463,21 +472,32 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
   if (!parsed.success) throw new AnalysisReportFailure('validation', `分析报告字段不合法：${parsed.error.issues.map((issue) => issue.message).join('；')}`);
   const report = parsed.data;
   deps.store.systemPatch(task.id, { checkpoint: 'execute' });
-  const requiredSystems = requiredSystemIds(deps, task);
-  if (requiredSystems.length === 0) throw new AnalysisReportFailure('validation', '项目没有登记监控 / 日志系统，没有可分析的必需系统');
+  const codeOnly = task.analysis_mode === 'code_only';
+  const requiredSystems = codeOnly ? [] : requiredSystemIds(deps, task);
+  if (!codeOnly && requiredSystems.length === 0) throw new AnalysisReportFailure('validation', '项目没有登记监控 / 日志系统，没有可分析的必需系统');
   const observations = deps.observations.successfulObservationIds(task.id);
   const changes = deps.recentChangeRefs.get(task.id) ?? new Set<string>();
   const issues = analysisReportIssues(report, { observations, changes });
+  if (codeOnly) {
+    const project = shared.projectSnapshot(deps, task);
+    const protectedPaths = [...JSON.parse(project.protected_paths_json) as string[], ...shared.environment(deps).protectedPaths];
+    if (report.claims.some(claim => claim.evidence.some(ref => ref.type !== 'code' || !codeReferenceExists(task, ref, protectedPaths)))) issues.push('code_ref_invalid');
+  }
   if (issues.length) throw new AnalysisReportFailure('validation', `分析报告引用校验未通过（${issues.join('、')}）：已确认结论只能引用平台留存的观察、固定基线的代码位置或平台读到过的变更`);
   const readSystems = deps.observations.readSystems(task.id);
   const ceiling = confidenceCeiling({ requiredSystems, readSystems, claims: report.claims });
   const confidenceRank = { low: 0, medium: 1, high: 2 } as const;
-  if (confidenceRank[report.confidence] > confidenceRank[ceiling]) throw new AnalysisReportFailure('validation', `分析结论可信度 ${report.confidence} 超过平台上限 ${ceiling}`);
+  if (!codeOnly && confidenceRank[report.confidence] > confidenceRank[ceiling]) throw new AnalysisReportFailure('validation', `分析结论可信度 ${report.confidence} 超过平台上限 ${ceiling}`);
   // 全部必需系统都读取失败：工作项失败并写固定文案（不产出“没有依据的结论”）。
-  if (!readSystems.some((systemId) => requiredSystems.includes(systemId))) {
+  if (!codeOnly && !readSystems.some((systemId) => requiredSystems.includes(systemId))) {
     throw new AnalysisReportFailure('observe_unavailable', OBSERVE_UNAVAILABLE_MESSAGE);
   }
-  const platformReport: AnalysisReport = { ...report, unreadSystems: requiredSystems.filter((systemId) => !readSystems.includes(systemId)) };
+  const uncertainty = '未读取监控与日志，线上表现未验证';
+  const platformReport: AnalysisReport = codeOnly ? {
+    ...report, confidence: ceiling === 'low' || report.confidence === 'low' ? 'low' : 'medium',
+    notRuledOut: [...report.notRuledOut.filter(item => item !== uncertainty).slice(0, 7), uncertainty],
+    unreadSystems: ['monitor', 'log'],
+  } : { ...report, unreadSystems: requiredSystems.filter((systemId) => !readSystems.includes(systemId)) };
   const deliveryVersion = task.delivery_version || 1;
   const evidence = deps.store.insertEvidence({
     taskId: task.id, deliveryVersion, planVersionId: plan.id, commitSha: task.base_sha!, baseSha: task.base_sha!,

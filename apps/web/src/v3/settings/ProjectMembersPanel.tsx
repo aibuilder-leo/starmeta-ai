@@ -26,16 +26,17 @@ const readFailure = (error: unknown): ReadState => {
   return { status: 'failed', message: '暂时无法读取项目成员。' };
 };
 
-export function ProjectMembersPanel({ project, currentUserId, notify }: {
-  project: MemberProject; currentUserId: string; notify: (message: string) => void;
+export function ProjectMembersPanel({ project, currentUserId, notify, compact = false }: {
+  project: MemberProject; currentUserId: string; notify: (message: string) => void; compact?: boolean;
 }) {
+  if (compact) return <ProjectRoster compact key={currentUserId + '/' + project.id} project={project} currentUserId={currentUserId} notify={notify} />;
   return <Section title="项目成员">
     <ProjectRoster key={currentUserId + '/' + project.id} project={project} currentUserId={currentUserId} notify={notify} />
   </Section>;
 }
 
-function ProjectRoster({ project, currentUserId, notify }: {
-  project: MemberProject; currentUserId: string; notify: (message: string) => void;
+function ProjectRoster({ project, currentUserId, notify, compact = false }: {
+  project: MemberProject; currentUserId: string; notify: (message: string) => void; compact?: boolean;
 }) {
   const [read, setRead] = useState<ReadState>({ status: 'loading' });
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -125,11 +126,16 @@ function ProjectRoster({ project, currentUserId, notify }: {
     } finally { setPending(false); }
   }
 
-  return <div className="v3-stack">
+  const content = <>
     {read.status === 'loading' && <ListShell state="loading">{null}</ListShell>}
     {read.status === 'failed' && <ListShell state="failed" error={read.message} onRetry={reread}>{null}</ListShell>}
     {(read.status === 'denied' || read.status === 'missing' || read.status === 'signed_out') && <p role="status" className="v3-muted">{read.message}</p>}
-    {roster && <>
+    {roster && compact && <>{members.map(member => <div className="task-i" key={member.userId} role="button" tabIndex={0}
+      aria-label={'管理成员 ' + member.displayName} onClick={() => open({kind:'edit',userId:member.userId,displayName:member.displayName,role:member.role})}
+      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.currentTarget.click(); } }}>
+      <span className="av" style={{background:'#8E8E93'}}>{member.displayName.slice(0,1)}</span><span className="grow">{member.displayName}</span><span className="chip">{roleLabels[member.role]}</span></div>)}
+      <div className="acts"><button className="btn" onClick={() => open({kind:'add',userId:'',role:'member'})}>邀请成员</button></div></>}
+    {roster && !compact && <>
       <div className="v3-hstack">
         <p className="v3-grow v3-wrap">我的用户 ID <span className="v3-mono">{currentUserId}</span></p>
         <Button kind="primary" onClick={() => open({ kind: 'add', userId: '', role: 'member' })}>添加成员</Button>
@@ -177,6 +183,8 @@ function ProjectRoster({ project, currentUserId, notify }: {
           {draft.kind === 'edit' && currentTarget?.role !== 'viewer' && draft.role === 'viewer' &&
             <p className="v3-tiny">设为只读后，该成员负责的在办工作会转为待分配。</p>}
         </>}
+        {compact && draft.kind === 'edit' && <button type="button" className="btn" disabled={pending}
+          onClick={() => open({kind:'remove',userId:draft.userId,displayName:draft.displayName,transferToUserId:''})}>移除成员</button>}
         {notice && <p className="v3-error" role="alert">{notice}</p>}
         {blocked && <p className="v3-muted" role="status">{blocked}</p>}
         {read.status === 'loading' && <p role="status">正在读取最新成员名单…</p>}
@@ -192,5 +200,6 @@ function ProjectRoster({ project, currentUserId, notify }: {
         </div>
       </form>}
     </Dialog>
-  </div>;
+  </>;
+  return compact ? content : <div className="v3-stack">{content}</div>;
 }

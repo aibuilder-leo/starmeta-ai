@@ -4,6 +4,7 @@ import {
   SINGLE_WORKFLOW,
   assertAcyclic,
   Checkpoint,
+  type AnalysisMode,
   type AutonomyPolicy,
   type GateAction,
   type GateRuleId,
@@ -88,6 +89,7 @@ export interface TaskRow {
   skill_set_json: string;
   task_kind: TaskKind;
   work_kind: WorkKind;
+  analysis_mode: AnalysisMode | null;
   target_json: string | null;
   derived_from: string | null;
   request_id: string | null;
@@ -240,7 +242,7 @@ const TASK_FIELDS = new Set([
   'parent_task_id', 'child_key', 'child_scope_json',
   'queue_reason', 'selected_runner', 'resume_node',
   'memory_set_json', 'memory_set_hash', 'skill_set_json', 'skill_set_hash',
-  'work_kind', 'target_json', 'derived_from',
+  'work_kind', 'analysis_mode', 'target_json', 'derived_from',
 ]);
 
 export class Store {
@@ -406,7 +408,7 @@ export class Store {
     return this.db.all<ProjectRow>('SELECT * FROM projects ORDER BY name');
   }
 
-  insertTask(input: Omit<TaskRow, 'created_at' | 'updated_at' | 'version' | 'lease_epoch' | 'stopping' | 'lease_owner' | 'lease_until' | 'task_kind' | 'work_kind' | 'target_json' | 'derived_from' | 'request_id' | 'request_hash' | 'project_snapshot_json' | 'runtime_binding_json' | 'failure_json' | 'checkpoint' | 'parent_task_id' | 'root_task_id' | 'child_key' | 'child_scope_json' | 'source_kind' | 'source_ref_json' | 'inbound_event_id' | 'trigger_id' | 'trial' | 'runner_pref' | 'autonomy_policy' | 'memory_set_hash' | 'skill_set_hash' | 'memory_set_json' | 'skill_set_json' | 'read_only_reason' | 'queue_reason' | 'selected_runner' | 'resume_node'> & {
+  insertTask(input: Omit<TaskRow, 'created_at' | 'updated_at' | 'version' | 'lease_epoch' | 'stopping' | 'lease_owner' | 'lease_until' | 'task_kind' | 'work_kind' | 'analysis_mode' | 'target_json' | 'derived_from' | 'request_id' | 'request_hash' | 'project_snapshot_json' | 'runtime_binding_json' | 'failure_json' | 'checkpoint' | 'parent_task_id' | 'root_task_id' | 'child_key' | 'child_scope_json' | 'source_kind' | 'source_ref_json' | 'inbound_event_id' | 'trigger_id' | 'trial' | 'runner_pref' | 'autonomy_policy' | 'memory_set_hash' | 'skill_set_hash' | 'memory_set_json' | 'skill_set_json' | 'read_only_reason' | 'queue_reason' | 'selected_runner' | 'resume_node'> & {
     version?: number;
     task_kind?: TaskKind;
     request_id?: string;

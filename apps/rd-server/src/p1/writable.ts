@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { capabilitiesOf, requestHash } from '@starmeta-ai/contracts/rd';
-import { readEmployeeTemplate, templateRoot } from '../agent-config';
+import { requestHash } from '@starmeta-ai/contracts/rd';
+import { employeeRoleCatalog } from '../agent-config';
 import { SqliteAuthRepository, upgradeAuthDirectory } from '../auth';
 import type { OpenOptions } from '../boot';
 import type { Db } from '../db';
@@ -80,14 +80,10 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         ...(options.wps ? { integrations: { db, access, port: new WpsIntegrationPort(db, options.wps) } } : {}),
         gates: createWritableGateDecisions(db, access, cp),
         employeeRoles: {
-          async list() {
-            const { template } = await readEmployeeTemplate(templateRoot('fullstack-engineer'));
-            if (!capabilitiesOf(['code']).every(capability => template.capabilityCeiling.includes(capability))) return [];
-            return [{ id: template.templateId, name: template.displayName, revision: template.templateVersion, skills: ['code'] }];
-          },
+          list: employeeRoleCatalog,
           async hire(caller, body, _template, key) {
             const scope = [caller.issuer, caller.subjectId, body.projectIds];
-            return cp.createEmployee({ ...body, requestId: 'p1:' + requestHash([...scope, body.requestId]) },
+            return cp.createEmployee({ ...body, templateVersion: _template.revision, requestId: 'p1:' + requestHash([...scope, body.requestId]) },
               'p1.hire.' + requestHash([...scope, key]));
           },
         },

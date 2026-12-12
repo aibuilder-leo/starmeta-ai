@@ -1,6 +1,6 @@
 import { changeRequestStateOf } from '../change-request-store';
 import { readFileSync } from 'node:fs';
-import { readEmployeeTemplate, templateRoot, TEMPLATE_ROOTS } from '../agent-config';
+import { readEmployeeTemplate, templateRoot, LEGACY_TEMPLATE_IDS } from '../agent-config';
 import { sandboxAvailable, sandboxPlatform } from '../runtime-sandbox';
 import type { WorkTarget } from '@starmeta-ai/contracts/rd';
 import {
@@ -170,7 +170,7 @@ export function listRunners(deps: ControlPlaneDeps) {
 
 export async function listTemplates() {
   const templates = [];
-  for (const id of Object.keys(TEMPLATE_ROOTS)) {
+  for (const id of LEGACY_TEMPLATE_IDS) {
     const value = await readEmployeeTemplate(templateRoot(id));
     templates.push({ id: value.template.templateId, name: value.template.displayName, selectable: true,
       version: value.template.templateVersion, roleDocs: value.prompts, skills: value.skills });
@@ -417,6 +417,9 @@ export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allo
     id: employee.id,
     name: employee.name,
     templateId: employee.template_id,
+    position: configuration?.template.position ?? 'engineer',
+    templateName: configuration?.template.displayName ?? employee.template_id,
+    positionName: configuration?.template.displayName ?? employee.template_id,
     state: employee.state,
     projectId,
     projectIds,
@@ -578,6 +581,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
       kind: task.task_kind, baseSha: task.base_sha,
       // v3 只读字段：工作项类型与目标；v2 会话的 target 为 null。
       workKind: task.work_kind,
+      ...(task.work_kind === 'analysis' ? { analysisMode: task.analysis_mode ?? 'with_systems' as const } : {}),
       target: task.target_json ? JSON.parse(task.target_json) as WorkTarget : null,
       configuration: binding ? { revisionId: binding.revisionId, bundleHash: binding.bundleHash, environmentId: employee.environment_id, environmentVersion: Number(binding.environmentVersion ?? 1), projectVersion: shared.projectSnapshot(deps, task).version, profileVersion: binding.profileVersion, engineVersion: receipt?.engineVersion, loaded: Boolean(receipt), simulated: deps.runtime.id === 'fake' } : null,
       goal: task.goal,

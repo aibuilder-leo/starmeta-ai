@@ -41,6 +41,31 @@ export function createWritableStartRequests(db: Db, access: SqliteProjectAccess,
     command.projectId, command.taskId, command.payload.executionSpecId);
   }
 
+  function confirmedResult(command: StartCommand) {
+    const executionId = command.payload.executionSpecId;
+    const coding = verifiedDelivery(command);
+    if (coding) {
+      const { workSandboxRef, ...candidate } = coding;
+      return { executionId, workSandboxRef, candidate };
+    }
+    const found = db.get<{ workSandboxRef: string; verificationReceiptRef: string; deliveryVersion: number; reportDigest: string }>(`
+      SELECT w.id AS workSandboxRef,e.id AS verificationReceiptRef,e.delivery_version AS deliveryVersion,a.sha256 AS reportDigest
+      FROM tasks t JOIN runs r ON r.task_id=t.id AND r.trigger='start' AND r.id=?
+      JOIN run_events v ON v.task_id=t.id AND v.run_id=r.id AND v.type='request.opened' AND json_extract(v.payload_json,'$.type')='review'
+      JOIN evidence e ON e.id=json_extract(v.payload_json,'$.evidenceId') AND e.task_id=t.id AND e.passed=1
+        AND e.delivery_version=1 AND e.base_sha=t.base_sha AND e.commit_sha=e.base_sha
+      JOIN plan_versions p ON p.id=e.plan_version_id AND p.task_id=t.id AND p.delivery='analysis_report'
+      JOIN artifacts a ON a.task_id=t.id AND a.kind='report' AND a.evidence_id=e.id AND a.base_sha=e.base_sha AND a.delivery_version=e.delivery_version
+      JOIN sandboxes w ON w.task_id=t.id AND w.purpose='work' AND w.base_sha=e.base_sha AND w.employee_id=t.employee_id
+      JOIN card_stage_tasks c ON c.task_id=t.id AND c.stage='design' AND c.project_id=t.project_id
+      WHERE t.id=? AND t.project_id=? AND t.task_kind='review' AND t.work_kind='analysis' AND t.source_kind='task_card'
+      ORDER BY v.id DESC,w.created_at DESC LIMIT 1`, executionId, command.taskId, command.projectId);
+    if (found) {
+      const { workSandboxRef, ...report } = found;
+      return { executionId, workSandboxRef, report };
+    }
+  }
+
   async function run(operationId: string, input?: ExecutionCommand): Promise<ExecutionReceipt> {
     const { command, issuer } = readCommand(operationId);
     if (input && requestHash(command) !== requestHash(input)) throw new Error('start_command_mismatch');
@@ -64,11 +89,8 @@ export function createWritableStartRequests(db: Db, access: SqliteProjectAccess,
         throw error;
       }
     }
-    const proof = verifiedDelivery(command);
-    if (proof) {
-      const { workSandboxRef, ...candidate } = proof;
-      return { ...header, state: 'succeeded', result: { executionId: runId, workSandboxRef, candidate } };
-    }
+    const result = confirmedResult(command);
+    if (result) return { ...header, state: 'succeeded', result };
     const current = cp.store.mustTask(task.id);
     const currentRun = cp.store.mustRun(runId);
     if (current.stopping && current.state === 'waiting' && current.wait_reason === 'resource') {
@@ -91,9 +113,8 @@ export function createWritableStartRequests(db: Db, access: SqliteProjectAccess,
     applyResult(tx, command, receipt) {
       if (receipt.state === 'succeeded') {
         const result = ExecutionResults.start.parse(receipt.result);
-        const proof = verifiedDelivery(command);
-        if (!proof || result.executionId !== command.payload.executionSpecId ||
-          requestHash(proof) !== requestHash({ workSandboxRef: result.workSandboxRef, ...result.candidate })) {
+        const proof = confirmedResult(command);
+        if (!proof || requestHash(proof) !== requestHash(result)) {
           throw new ProjectAccessError('validation');
         }
       }

@@ -1,3 +1,4 @@
+import { laneStageReporter } from './parallel';
 import { adoptP1ChildTrees, p1IntegrationProof, registeredChildTasks } from '../p1/child-execution';
 import { randomUUID } from 'node:crypto';
 import { git, gitOk } from '../git';
@@ -18,6 +19,7 @@ import * as overview from './overview';
 import * as memory from './memory';
 import * as shared from './shared';
 import * as authority from './authority';
+import { assertPositionPaths } from './positions';
 import type { ControlPlaneDeps } from './deps';
 
 export async function reconcileP1Children(deps: ControlPlaneDeps): Promise<void> {
@@ -82,6 +84,8 @@ export function teamView(deps: ControlPlaneDeps, ref: string) {
       employeeId: row.employee_id,
       name: employee.name,
       duty: employee.responsibility || '',
+      position: deps.configurations.get(employee.id)?.template.position ?? 'engineer',
+      positionName: deps.configurations.get(employee.id)?.template.displayName ?? employee.template_id,
       role: row.role,
       memberSessionId: row.member_task_id,
       state: row.state,
@@ -130,6 +134,8 @@ export async function setTeam(deps: ControlPlaneDeps, ref: string, body: SetTeam
       if (!configuration) throw new RdError(ErrorCodes.not_ready, '成员配置尚未编译', { employeeId });
       members.push({ employeeId, role: 'member', state: 'invited' });
     }
+    if (deps.store.database.get('SELECT 1 FROM parallel_plans WHERE root_id=?', root.id))
+      throw new RdError(ErrorCodes.conflict, '已发布的并行计划固定了团队成员');
     // `setTeamMembers` 自带事务（整体替换），不能再包一层事务。
     deps.store.v3.setTeamMembers(root.id, members);
     deps.store.event({ taskId: root.id, runId: null, type: 'team.updated', payload: { summary: `团队已设置：${members.length} 人`, memberEmployeeIds: memberIds } });
@@ -143,6 +149,9 @@ async function assertTeamTaskCapability(deps: ControlPlaneDeps, root: TaskRow, k
   if (!ownerEmployeeId) return;
   const employee = deps.store.mustEmployee(ownerEmployeeId);
   const configuration = await shared.configuration(deps, employee);
+  const position = configuration?.template.position ?? 'engineer';
+  if ((position === 'test' && kind !== 'test' && kind !== 'other') || (position === 'review' && kind !== 'review' && kind !== 'other'))
+    throw new RdError(ErrorCodes.unauthorized_action, '任务板分工不在员工岗位范围内');
   const required: AgentCapability = kind === 'build' ? 'edit_code' : kind === 'review' ? 'submit_report' : kind === 'test' ? 'run_tests' : 'read_code';
   const plan = root.plan_version_id ? deps.store.getPlan(root.plan_version_id) : undefined;
   const authorization = plan?.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json)) : undefined;
@@ -170,10 +179,22 @@ export async function createTeamTask(deps: ControlPlaneDeps, ref: string, body: 
     const root = teamRootOf(deps, task);
     const team = deps.store.v3.teamMembers(root.id);
     if (team.length === 0) throw new RdError(ErrorCodes.conflict, '还没有团队，不能创建共享任务');
-    const owner = body.ownerEmployeeId ?? null;
+    let recommended: string | null = null;
+    if (!body.ownerEmployeeId && (body.kind === 'test' || body.kind === 'review')) {
+      const candidates = await Promise.all(team.filter(member => member.state !== 'left').map(async member => {
+        const employee = deps.store.mustEmployee(member.employee_id);
+        if (employee.state !== 'ready' || !deps.store.employeeProjects(employee.id).includes(root.project_id)) return null;
+        const config = await shared.configuration(deps, employee);
+        return config?.template.position === body.kind ? employee.id : null;
+      }));
+      const eligible = candidates.filter((id): id is string => id !== null);
+      if (eligible.length === 1) recommended = eligible[0]!;
+    }
+    const owner = body.ownerEmployeeId ?? recommended;
     if (owner && !team.some((member) => member.employee_id === owner)) throw new RdError(ErrorCodes.validation, '负责人不是团队成员');
     await assertTeamTaskCapability(deps, root, body.kind, owner);
     const writeScopes = body.writeScopes ?? [];
+    if (owner) assertPositionPaths({ writablePaths: (await shared.configuration(deps, deps.store.mustEmployee(owner)))?.template.writablePaths ?? null }, writeScopes);
     assertTeamWriteScopes(deps, root, writeScopes);
     const existing = deps.store.v3.teamTasks(root.id).map((row) => teamTaskJson(row));
     const teamKey = body.key?.trim() || `T${existing.length + 1}`;
@@ -183,7 +204,7 @@ export async function createTeamTask(deps: ControlPlaneDeps, ref: string, body: 
     if (issues.length) throw new RdError(ErrorCodes.validation, '团队任务板校验未通过', { issues });
     const row = deps.store.v3.insertTeamTask({ rootTaskId: root.id, key: teamKey, subject: body.subject, description: body.description,
       ownerEmployeeId: owner, state: 'todo', blockedBy: body.blockedBy ?? [], writeScopes, kind: body.kind });
-    deps.store.event({ taskId: root.id, runId: null, type: 'team.task_created', payload: { taskKey: row.key, subject: row.subject, summary: `新建团队任务 ${row.key}` } });
+    deps.store.event({ taskId: root.id, runId: null, type: 'team.task_created', payload: { taskKey: row.key, subject: row.subject, summary: `新建团队任务 ${row.key}${recommended ? '，按岗位分配给 ' + deps.store.mustEmployee(recommended).name : ''}` } });
     return { status: 201, body: { task: teamTaskJson(row), team: teamView(deps, root.id) } };
   });
 }
@@ -199,8 +220,10 @@ export async function updateTeamTask(deps: ControlPlaneDeps, ref: string, teamTa
     if (body.ownerEmployeeId && !team.some((member) => member.employee_id === body.ownerEmployeeId)) {
       throw new RdError(ErrorCodes.validation, '负责人不是团队成员');
     }
-    if (body.ownerEmployeeId) await assertTeamTaskCapability(deps, root, body.kind ?? current.kind, body.ownerEmployeeId);
     const writeScopes = body.writeScopes ?? (JSON.parse(current.write_scopes_json) as string[]);
+    const nextOwner = body.ownerEmployeeId === undefined ? current.owner_employee_id : body.ownerEmployeeId;
+    if (nextOwner && (body.kind || body.ownerEmployeeId)) await assertTeamTaskCapability(deps, root, body.kind ?? current.kind, nextOwner);
+    if (nextOwner) assertPositionPaths({ writablePaths: (await shared.configuration(deps, deps.store.mustEmployee(nextOwner)))?.template.writablePaths ?? null }, writeScopes);
     if (body.writeScopes) assertTeamWriteScopes(deps, root, writeScopes);
     const merged = teamTaskJson({ ...current, ...(body.state ? { state: body.state } : {}) });
     const draft: TeamTask = { ...merged, writeScopes, blockedBy: body.blockedBy ?? merged.blockedBy,
@@ -261,6 +284,7 @@ export async function spawnTeammate(deps: ControlPlaneDeps, ref: string, body: {
     const taskScopes = teamTask ? JSON.parse(teamTask.write_scopes_json) as string[] : planPaths;
     const childScope = taskScopes.filter((scope) => planPaths.length === 0 ||
       pathWithin(scope.endsWith('/**') ? scope.slice(0, -3) : scope, planPaths));
+    assertPositionPaths({ writablePaths: configuration.template.writablePaths ?? null }, childScope);
     if (taskScopes.length > 0 && childScope.length === 0) throw new RdError(ErrorCodes.unauthorized_action, '任务写入范围超出根工作项计划范围');
     const project = shared.projectSnapshot(deps, root);
     const environment = (project as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
@@ -304,9 +328,12 @@ export async function spawnTeammate(deps: ControlPlaneDeps, ref: string, body: {
 }
 
 /** 把团队工具注入模型回合；只有团队成员存在时才有句柄（S5）。 */
-export function attachTeamToolkit(deps: ControlPlaneDeps, context: AttemptContext, task: TaskRow): void {
+export function attachTeamToolkit(deps: ControlPlaneDeps, context: AttemptContext, task: TaskRow, propose?: TeamToolkit['proposeParallel']): void {
   const toolkit = teamToolkitFor(deps, task);
-  if (toolkit) (context as AttemptContext & { team?: TeamToolkit }).team = toolkit;
+  if (!toolkit) return;
+  const reportStage = context.nodeType === 'execute' ? laneStageReporter(deps.store, task, context.runId) : undefined;
+  (context as AttemptContext & { team?: TeamToolkit }).team = { ...toolkit, ...(propose ? { proposeParallel: propose } : {}),
+    ...(reportStage ? { reportStage: (stage: number) => { context.fence(context.epoch); return reportStage(stage); } } : {}) };
 }
 
 /** 团队工具名到平台团队权威的映射；成员名必须是名单内成员。 */
@@ -340,7 +367,11 @@ export function teamToolkitFor(deps: ControlPlaneDeps, task: TaskRow): TeamToolk
     createTask: async (input) => createTeamTask(deps, ref, { subject: input.subject, description: input.description,
       kind: 'build', blockedBy: input.blockedBy, writeScopes: input.writeScopes }, `team-task-${randomUUID()}`),
     listTasks: () => teamView(deps, ref).tasks,
-    getTask: (teamTaskId) => teamTaskJson(deps.store.v3.mustTeamTask(teamTaskId)),
+    getTask: (teamTaskId) => {
+      const row = deps.store.v3.mustTeamTask(teamTaskId);
+      if (row.root_task_id !== root.id) throw new RdError(ErrorCodes.not_found, '团队任务不存在');
+      return teamTaskJson(row);
+    },
     updateTask: async (input) => {
       const current = deps.store.v3.mustTeamTask(input.taskId);
       const fields: Parameters<typeof updateTeamTask>[3] = { expectedRevision: input.expectedRevision };
@@ -363,7 +394,8 @@ export function teamToolkitFor(deps: ControlPlaneDeps, task: TaskRow): TeamToolk
 export function integrateChildren(deps: ControlPlaneDeps, task: TaskRow, nodeId: string): void {
   if (!task.workspace_path || !task.home_path || !task.base_sha) throw new RdError(ErrorCodes.conflict, '父会话工作区缺失');
   const children = deps.store.children(task.id);
-  if (deps.state.p1Active && children.some(child => child.state !== 'done')) {
+  const plannedLanes = deps.store.database.get('SELECT 1 FROM parallel_plans WHERE root_id=?', task.id);
+  if ((deps.state.p1Active || plannedLanes) && children.some(child => child.state !== 'done')) {
     throw new RdError(ErrorCodes.conflict, '子任务尚未全部交付，无法发布父任务');
   }
   if (!children.length || !aggregateChildren(children.map((child) => ({ state: child.state, waitReason: child.wait_reason }))).settled) {

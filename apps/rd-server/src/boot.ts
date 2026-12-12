@@ -1,8 +1,9 @@
+import { TaskCards } from './chat/task-cards';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import type { ProjectCommand } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, type ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { FakePublisher, GithubPublisher, GitlabPublisher, type Publisher } from './publisher';
 import { githubAppFromEnv } from './github-app';
 import { ezoneEnrollmentActor, RepositoryConnections, type RepositoryOptions } from './repositories/connections';
@@ -185,6 +186,13 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     if (p1 && !p1.decisions.integrationReady()) throw new Error('p1_execution_assembly_missing');
   } catch (error) { db.raw.close(); unlock(); throw error; }
   cp.boot(Boolean(p1));
+  if (p1) {
+    const start = p1.start;
+    cp.designHandoffs.enterprise = async (body, source, caller) => {
+      if (!start || p1?.preview) throw new RdError(ErrorCodes.forbidden, '当前不能派活');
+      return start.start(caller, { ...body, cardSource: source }, body.requestId);
+    };
+  }
   if (!p1) store.automation.recoverOutbox();
   const wpsClient = opts.wpsClient ?? new FakeWpsClient();
   const scheduler = new Scheduler(cp, opts.questionTimeoutMs, [new WpsOutboxChannel(wpsClient), ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
@@ -223,9 +231,11 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       memoryText ? `你自己的记忆（只属于你）：\n${memoryText}` : '', '回答使用中文，简洁直接。'].filter(Boolean).join('\n\n');
   };
   const chat = chatDb && chatRuntime ? new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona) : undefined;
+  const cards = chat && chatDb && chatRuntime ? new TaskCards(chatDb, chat, chatRuntime, store, runtime.id === 'fake') : undefined;
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
     ...(chat ? { chat } : {}),
+    ...(cards ? { cards } : {}),
     ...(repositories ? { repositories } : {}),
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
     ...(opts.trustProxyUser !== undefined ? { trustProxyUser: opts.trustProxyUser } : {}),
@@ -305,7 +315,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     // 启动时对账一次沙箱（技术方案 9.2）；后台模式下调度器首轮也会执行。
     void cp.reconcileSandboxes(new Date()).catch(() => undefined);
   }
-  const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(() => {
+  const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(() => cp.designHandoffs.recover()).then(() => {
     started = true;
     enrollRepositories();
   }).catch((error: unknown) => { log.error('startup_failed', { error: errorSummary(error) }); throw error; });
@@ -331,6 +341,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       await scheduler.stop();
       await operationRecovery;
+      await cards?.close();
       await chat?.close();
       await cp.shutdown(Boolean(p1));
       await app.close();

@@ -2,7 +2,7 @@ import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS } fr
 import type { AcceptanceCheck, CodingArtifacts, ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { captureCodingArtifacts } from '../coding-artifacts';
 import { sanitizeEvidenceText, unavailableEvidenceText } from '../evidence-text';
-import { git, gitOk } from '../git';
+import { changedRepositoryPaths, git } from '../git';
 import type { PodSandboxProvider } from '../providers/pod-sandbox';
 import { SANDBOX_LIMITS, type SandboxLimits, type SandboxProvider } from '../providers/sandbox';
 import { truncateTailUtf8 } from '../sandbox-output';
@@ -175,6 +175,7 @@ export interface SandboxVerificationRequest {
   acceptance: string[];
   acceptanceChecks?: AcceptanceCheck[];
   allowedPaths: string[];
+  positionWritablePaths?: string[];
   protectedPaths?: string[];
   /** 控制面工作区：仅用于证据脱敏与源码完整性复核；命令在沙箱内执行。 */
   controlPlane: { cwd: string; home: string };
@@ -219,9 +220,9 @@ export async function runSandboxVerification(request: SandboxVerificationRequest
   const commands = [...request.commands.filter((command) => command.kind === 'prepare'), ...request.commands.filter((command) => command.kind === 'test')];
   const runner = createSandboxVerifyRunner(provider);
   const controlPlane = { cwd: request.controlPlane.cwd, home: request.controlPlane.home };
-  const changedPaths = gitOk(controlPlane.cwd, ['diff', '--no-renames', '--name-only', '-z', `${request.baseSha}..${request.candidateSha}`], controlPlane.home)
-    .split('\0').filter(Boolean);
+  const changedPaths = changedRepositoryPaths(controlPlane.cwd, controlPlane.home, request.baseSha, request.candidateSha);
   const rangeCheck: VerifyResult['rangeCheck'] = changedPaths.length > 0 && changedPaths.every((path) =>
+    (!request.positionWritablePaths || request.positionWritablePaths.some(pattern => matchGlob(path, pattern))) &&
     request.allowedPaths.some((pattern) => matchGlob(path, pattern)) &&
     !(request.protectedPaths ?? []).some((pattern) => matchGlob(path, pattern))) ? 'pass' : 'fail';
   let sandboxId: string | null = null;

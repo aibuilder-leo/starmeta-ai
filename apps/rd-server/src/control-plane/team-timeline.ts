@@ -14,6 +14,15 @@ export interface TeamTimelineItem {
 }
 
 const eventKinds: Record<string, { kind: TeamTimelineItem['kind']; by: 'employee' | 'platform' }> = {
+  'team.auto_created': { kind: 'handoff', by: 'platform' },
+  'team.reviewer_unavailable': { kind: 'handoff', by: 'platform' },
+  'design.accepted': { kind: 'handoff', by: 'platform' },
+  'design.paused': { kind: 'handoff', by: 'platform' },
+  'parallel.started': { kind: 'handoff', by: 'platform' },
+  'parallel.declined': { kind: 'handoff', by: 'platform' },
+  'parallel.paused': { kind: 'handoff', by: 'platform' },
+  'parallel.blocked': { kind: 'handoff', by: 'platform' },
+  'parallel.conflict': { kind: 'handoff', by: 'platform' },
   'plan.published': { kind: 'plan', by: 'employee' },
   'plan.revised': { kind: 'plan', by: 'employee' },
   'gate.opened': { kind: 'gate', by: 'platform' },
@@ -49,13 +58,18 @@ function collapsePlatform(items: TeamTimelineItem[]): TeamTimelineItem[] {
 
 export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string): { rootTaskId: string; items: TeamTimelineItem[] } {
   const root = teamRootOf(deps, deps.store.mustTaskByRef(ref));
-  const tasks: TaskRow[] = [root, ...deps.store.children(root.id)];
+  const related = root.source_kind === 'task_card' ? deps.store.database.all<TaskRow>(`SELECT * FROM tasks
+    WHERE source_kind='task_card' AND project_id=? AND (id=? OR derived_from=?)`, root.project_id, root.derived_from, root.id) : [];
+  const roots = [root, ...related.filter(task => task.id !== root.id)];
+  const tasks = roots.flatMap(item => [item, ...deps.store.children(item.id)]);
   const employee = (task: TaskRow): TeamTimelineActor => ({ kind: 'employee', id: task.employee_id, name: deps.store.mustEmployee(task.employee_id).name });
   const items: TeamTimelineItem[] = [];
   const base = (task: TaskRow) => ({ taskId: task.id, publicNumber: task.public_number });
-  items.push({ id: `request:${root.id}`, at: root.created_at, actor: { kind: 'user' }, kind: 'request', text: root.goal, ...base(root) });
+  for (const item of roots) items.push({ id: `request:${item.id}`, at: item.created_at, actor: { kind: 'user' }, kind: 'request', text: item.goal, ...base(item) });
   for (const task of tasks) {
     for (const input of deps.store.inputs(task.id)) {
+      // The handoff event already describes these employee inputs in the group.
+      if (input.kind === 'parallel_conflict' || (input.kind === 'source_report' && task.source_kind === 'task_card')) continue;
       items.push({ id: `input:${input.id}`, at: input.at, actor: { kind: 'user' }, kind: 'message', text: input.text, ...base(task) });
     }
     for (const event of deps.store.eventsAfter(task.id, 0)) {
