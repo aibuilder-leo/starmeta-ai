@@ -1,3 +1,4 @@
+import { researchEndpoints, researchRoles } from '../chat/research';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
@@ -167,6 +168,8 @@ export async function createEmployee(deps: ControlPlaneDeps, body: {
     const templateVersion = 'templateVersion' in body ? body.templateVersion : undefined;
     if (v2) for (const id of v2.projectIds) deps.store.mustProject(id);
     if (v3) for (const id of v3.projectIds) deps.store.mustProject(id);
+    if (researchRoles.includes(templateId) ? (!v3 || v3.skills.join() !== 'research' || !researchEndpoints().length) : v3?.skills.includes('research'))
+      throw new RdError(ErrorCodes.validation, '调研岗位仅支持已配置代理的只读检索');
     if (!Object.hasOwn(TEMPLATE_ROOTS, templateId)) {
       throw new RdError(ErrorCodes.validation, '岗位模板不存在');
     }
@@ -266,6 +269,8 @@ export async function updateEmployee(deps: ControlPlaneDeps, id: string, body: {
  * 放宽不改变在途工作项，只对新工作项生效。
  */
 export async function updateEmployeeSkills(deps: ControlPlaneDeps, id: string, body: UpdateEmployeeSkillsBody, key?: string) {
+  if (researchRoles.includes(deps.store.mustEmployee(id).template_id) || body.skills.includes('research'))
+    throw new RdError(ErrorCodes.validation, '调研能力不能与其他岗位混用');
   return shared.idempotent(deps, key, { op: 'employee_skills', id, ...body }, async () => {
     const current = deps.store.mustEmployee(id);
     if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '员工配置已更新，请刷新');

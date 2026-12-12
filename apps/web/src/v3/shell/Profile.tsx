@@ -134,7 +134,7 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
     </>}
     {tab === 'settings' && <>
       <PrivateSkills id={employee.id} settings onVersion={version => setEmployee({ ...employee, version })} />
-      {skillLabel.map(([id, baseLabel]) => {
+      {employee.skills?.includes('research') ? <div className="tip">只读检索，仅在私聊与群内发言。</div> : skillLabel.map(([id, baseLabel]) => {
         const label = employee.position === 'test' && id === 'code' ? '编写测试 · 交付 diff' : baseLabel;
         const on = (employee.skills ?? []).includes(id as never);
         const toggle = async () => {

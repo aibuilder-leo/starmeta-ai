@@ -4,7 +4,7 @@ import { ContentHash, RepositoryPath } from './evidence';
 export const AgentCapability = z.enum([
   'read_code', 'edit_code', 'run_tests', 'submit_report', 'publish_branch', 'create_mr',
   // v3：评审评论、只读查看已登记系统、触发非生产流水线。
-  'comment_mr', 'observe_systems', 'trigger_pipeline',
+  'comment_mr', 'observe_systems', 'trigger_pipeline', 'web_research',
 ]);
 export type AgentCapability = z.infer<typeof AgentCapability>;
 
@@ -65,6 +65,9 @@ export const EmployeeTemplate = z.object({
   position: z.enum(['engineer','test','review']).optional(),
   writablePaths: z.array(RepositoryPath.max(200)).min(1).max(40).optional(),
 }).strict().superRefine((template, ctx) => {
+  const research = ['chief-scientist', 'advisor'].includes(template.templateId);
+  if (research ? (template.capabilityCeiling.join() !== 'web_research' || template.toolCeiling.length > 0) : template.capabilityCeiling.includes('web_research'))
+    ctx.addIssue({ code: 'custom', path: ['capabilityCeiling'], message: 'Research is a chat-only role' });
   const pos = template.position ?? 'engineer';
   if (Boolean(template.writablePaths) !== (pos === 'test'))
     ctx.addIssue({ code: 'custom', path: ['writablePaths'], message: 'Only test positions require writable paths' });

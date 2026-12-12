@@ -1,3 +1,4 @@
+import { searchSources } from './chat/research';
 import { operationsMetrics } from './operations-metrics';
 import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { TaskCards } from './chat/task-cards';
@@ -249,7 +250,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   try {
     if (chatRuntime) {
       chatDb = openChatDatabase(join(dataDir, 'starmate-chats.sqlite'));
-      chat = new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona);
+      chat = new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona, (id, query, signal) => searchSources(store, id, query, signal));
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
       cards.recover();
       scheduler.registerRecovery('taskCards', () => cards!.recover());

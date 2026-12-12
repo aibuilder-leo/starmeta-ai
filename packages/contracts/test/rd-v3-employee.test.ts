@@ -17,12 +17,13 @@ const employees = [
 
 describe('v3 employee skills', () => {
   it('derives the capability ceiling from skills and always includes read_code', () => {
-    expect(EmployeeSkill.options).toEqual(['code', 'review', 'observe', 'release']);
+    expect(EmployeeSkill.options).toEqual(['code', 'review', 'observe', 'release','research']);
     expect(SKILL_CAPABILITIES).toEqual({
       code: ['edit_code', 'run_tests', 'publish_branch', 'create_mr'],
       review: ['submit_report', 'comment_mr'],
       observe: ['submit_report', 'observe_systems'],
       release: ['trigger_pipeline'],
+      research: ['web_research'],
     });
     expect(capabilitiesOf([])).toEqual(['read_code']);
     expect(capabilitiesOf(['code'])).toEqual(['read_code', 'edit_code', 'run_tests', 'publish_branch', 'create_mr']);

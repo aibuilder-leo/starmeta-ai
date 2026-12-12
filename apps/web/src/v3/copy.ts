@@ -100,9 +100,9 @@ export function runtimeText(id: unknown): string {
 }
 export function capabilityLabel(skill: EmployeeSkill, kind: CodeHostKind): string {
   const term = changeRequestTerm(kind);
-  return withTerm({ code: `写代码并提交 ${term}`, review: `评审 ${term}`, observe: '查看监控和日志做问题分析', release: '触发非生产发布' }[skill]);
+  return withTerm({ code: `写代码并提交 ${term}`, review: `评审 ${term}`, observe: '查看监控和日志做问题分析', research: '受控调研', release: '触发非生产发布' }[skill]);
 }
-export const skillShort = { code: '开发', review: '评审', observe: '运行分析', release: '发布' } as const;
+export const skillShort = { code: '开发', review: '评审', observe: '运行分析', release: '发布', research: '调研' } as const;
 export const eventSummary: Record<string, string | ((kind: CodeHostKind) => string)> = {
   'run.opened': '开始理解', 'session.assigned': '已指派员工', 'plan.published': '计划已公示',
   'verify.started': '开始平台验证', 'verify.finished': '平台验证完成', 'sandbox.verified': '验证沙箱完成',
