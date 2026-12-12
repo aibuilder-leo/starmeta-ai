@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { GrowthTimelinePage, type GrowthRevisionContent, type GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
+import { readGrowth, type ProjectHistory } from './growth-history';
+import type { GrowthRevisionContent, GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../http';
 import { changeRequestTerm, v3Link, withTerm, type CodeHostKind } from '../copy';
 import { Button, Chip, InlineError, ListShell, Section, useAction } from '../ui';
@@ -40,24 +41,6 @@ const message = (error: unknown) => error instanceof Error ? error.message : 'æ“
 const memoryPath = (memoryId: string) => `/api/memories/${encodeURIComponent(memoryId)}`;
 const taskLink = (taskId: string, version?: number | null) =>
   v3Link(`/w/${encodeURIComponent(taskId)}${version ? `?delivery=${version}` : ''}`);
-
-type ProjectHistory = GrowthTimelinePage & { failed?: true; denied?: true; loading?: true };
-
-async function readGrowth(employeeId: string, projectId: string, signal: AbortSignal, previous?: ProjectHistory): Promise<ProjectHistory> {
-  const params = new URLSearchParams({ projectId });
-  if (previous?.nextBefore) params.set('before', previous.nextBefore);
-  try {
-    const page = GrowthTimelinePage.parse(await rd<unknown>('/api/employees/' + encodeURIComponent(employeeId) + '/growth?' + params, { signal }));
-    const items = new Map(previous?.items.map((item) => [item.id, item]));
-    for (const item of page.items) items.set(item.id, item);
-    return { items: [...items.values()], nextBefore: page.nextBefore };
-  } catch (error) {
-    if (error instanceof RdApiError && [401, 403, 404].includes(error.status)) {
-      return { items: [], nextBefore: null, denied: true };
-    }
-    return { items: previous?.items ?? [], nextBefore: previous?.nextBefore ?? null, failed: true };
-  }
-}
 
 interface GrowthProps { employeeId: string; projects: readonly GrowthProject[]; notify: (message: string) => void }
 

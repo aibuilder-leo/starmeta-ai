@@ -28,7 +28,7 @@ export interface EmployeeStats {
     projectId?: string; memory?: { id: string; version: number; state: string }; conflict?: { id: string; version: number; text: string; state: string } }>;
 }
 
-export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: number, projectIds?: readonly string[], now = new Date()): EmployeeStats {
+export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId: string, days: number, projectIds?: readonly string[], now = new Date()): EmployeeStats {
   const employee = deps.store.getEmployee(employeeId);
   if (!employee || (projectIds !== undefined && !deps.store.employeeProjects(employeeId).some((id) => projectIds.includes(id)))) {
     throw new RdError(ErrorCodes.not_found, '员工不存在');
@@ -74,8 +74,13 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
   const queue = db.all<{ id: string; public_number: string; title: string }>(
     `SELECT t.id, t.public_number, t.title FROM tasks t WHERE t.employee_id = ? AND t.state = 'queued' ${scope} ORDER BY t.created_at`, employeeId, ...(projectIds ?? []))
     .map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title }));
-  const learned = db.all<{ text: string; created_at: string }>(
-    "SELECT text, created_at FROM memories WHERE scope = 'employee' AND scope_ref = ? AND state = 'active' AND created_at >= ? ORDER BY created_at DESC LIMIT 20", employeeId, since)
+  // 员工可跨项目任职。企业访问须同时满足记忆来源项目可见，旧库没有来源列时不返回这类记录。
+  const scoped = projectIds !== undefined;
+  const withOrigin = !scoped || db.get("SELECT 1 FROM pragma_table_info('memories') WHERE name='origin_project_id'");
+  const learned = !withOrigin ? [] : db.all<{ text: string; created_at: string }>(
+    `SELECT text, created_at FROM memories WHERE scope = 'employee' AND scope_ref = ? AND state = 'active' AND purge_pending=0 AND created_at >= ?
+      ${scoped ? 'AND origin_project_id IN (SELECT value FROM json_each(?))' : ''} ORDER BY created_at DESC LIMIT 20`,
+    employeeId, since, ...(scoped ? [JSON.stringify(projectIds)] : []))
     .map((row) => ({ type: 'learn' as const, text: row.text, source: '员工记忆', at: row.created_at }));
   const corrected = ids.length ? db.all<{ comment: string | null; decided_at: string; public_number: string }>(
     `SELECT r.comment, r.decided_at, t.public_number FROM reviews r JOIN tasks t ON t.id = r.task_id WHERE r.decision = 'reject' AND r.task_id IN (${ids.map(() => '?').join(',')}) ORDER BY r.decided_at DESC LIMIT 20`, ...ids)
@@ -85,10 +90,16 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
   const learnings: EmployeeStats['evolution'] = hasLearnings ? db.all<{ category: 'rule' | 'coding' | 'description'; text: string; state: string; future_score: number; future_why: string;
     evidence_json: string; project_id: string; created_at: string; public_number: string; memory_id: string | null; memory_version: number | null; memory_state: string | null;
     conflict_id: string | null; conflict_version: number | null; conflict_text: string | null; conflict_state: string | null }>(`
-    SELECT l.category, l.text, l.state, l.future_score, l.future_why, l.evidence_json, l.project_id, l.created_at, t.public_number,
+    SELECT l.category, COALESCE(m.text,l.text) AS text, l.state, l.future_score, l.future_why, l.evidence_json, l.project_id, l.created_at, t.public_number,
       m.id AS memory_id, m.version AS memory_version, m.state AS memory_state, c.id AS conflict_id, c.version AS conflict_version, c.text AS conflict_text, c.state AS conflict_state
-    FROM p1_task_learnings l JOIN tasks t ON t.id = l.task_id LEFT JOIN memories m ON m.id = l.memory_id LEFT JOIN memories c ON c.id = l.conflict_memory_id
-    WHERE l.employee_id = ? AND l.created_at >= ? ${learningScope} ORDER BY l.created_at DESC LIMIT 30`, employeeId, since, ...(projectIds ?? []))
+    FROM p1_task_learnings l JOIN tasks t ON t.id=l.task_id AND t.project_id=l.project_id AND t.employee_id=l.employee_id
+    LEFT JOIN memories m ON m.id=l.memory_id AND m.origin_project_id=l.project_id AND m.purge_pending=0
+      AND m.state IN ('active','proposed') AND ((m.scope='employee' AND m.scope_ref=l.employee_id) OR (m.scope='project' AND m.scope_ref=l.project_id))
+    LEFT JOIN memories c ON c.id=l.conflict_memory_id AND c.origin_project_id=l.project_id AND c.purge_pending=0
+      AND c.state='active' AND ((c.scope='employee' AND c.scope_ref=l.employee_id) OR (c.scope='project' AND c.scope_ref=l.project_id))
+    WHERE l.employee_id = ? AND l.created_at >= ? ${learningScope}
+      AND ((l.state='noted' AND l.memory_id IS NULL) OR m.id IS NOT NULL)
+    ORDER BY l.created_at DESC LIMIT 30`, employeeId, since, ...(projectIds ?? []))
     .map((row) => {
       const unresolved = row.state === 'pending_conflict' && row.memory_state === 'proposed' && row.conflict_state === 'active';
       return {

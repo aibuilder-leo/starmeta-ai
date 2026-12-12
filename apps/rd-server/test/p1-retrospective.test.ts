@@ -8,6 +8,8 @@ import { migrateP1Growth } from '../src/p1/growth';
 import { migrateProjectAccess } from '../src/p1/project-access';
 import { migrateP1Retrospective, migrateP1TaskLearnings } from '../src/p1/retrospective-schema';
 import { FakeRetrospectiveRuntime, P1Retrospectives } from '../src/p1/retrospective';
+import { employeeStats } from '../src/control-plane/employee-stats';
+import { Store } from '../src/store';
 import { KnowledgeStore } from '../src/knowledge-store';
 
 const at = '2026-12-10T01:00:00.000Z';
@@ -248,6 +250,37 @@ describe('P1 retrospective (F4)', () => {
       expect(learnings[1]!.memory_id).toBeNull();
       // 低于阈值与没有证据的经验都不生成记忆。
       expect(db.all<{ text: string }>("SELECT text FROM memories WHERE state='proposed'").map((row) => row.text)).toEqual(['超时分支必须补边界测试']);
+    } finally { db.raw.close(); }
+  });
+
+  it('shows current memory states to the employee’s project and drops unrelated or withdrawn text', async () => {
+    const { db, retrospectives, clock } = harness([JSON.stringify({ lessons: [
+      { text: '超时分支要覆盖边界', scope: 'employee', category: 'coding', evidence: ['decision'], futureValue: { score: 0.9, why: '防止回归' }, conflictsWith: null },
+      { text: '只记录本次改动', scope: 'project', category: 'coding', evidence: ['decision'], futureValue: { score: 0.2, why: '仅本次' }, conflictsWith: null },
+    ] })]);
+    try {
+      const store = new Store(db, () => clock.at);
+      store.bindEmployeeProject('emp_1', 'prj_1');
+      const stats = () => employeeStats({ store }, 'emp_1', 30, ['prj_1'], new Date(clock.at)).evolution;
+      retrospectives.enqueue();
+      await retrospectives.drain();
+      const lesson = db.get<{ id: string }>("SELECT id FROM memories WHERE state='proposed'")!;
+      expect(stats()).toContainEqual(expect.objectContaining({ type: 'learn', memory: { id: lesson.id, state: 'proposed', version: 1 } }));
+      const record = store.knowledge.changeMemory(store.knowledge.mustMemory(lesson.id), 'confirm');
+      expect(stats().filter(item => item.type === 'learn')).toMatchObject([{ memory: { state: 'active' } }]);
+      db.run("UPDATE memories SET text='纠正后的超时约定', revision=2, version=version+1 WHERE id=?", lesson.id);
+      expect(stats().filter(item => item.type === 'learn')).toMatchObject([{ text: '纠正后的超时约定' }]);
+      db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json,settings_json)
+        VALUES ('other','Other','https://repo.example.invalid/other','main','other','[]','[]','{}')`);
+      const other = store.knowledge.createMemory({ scope: 'employee', scopeRef: 'emp_1', text: '其他项目的经验', state: 'active', sourceKind: 'session_summary' });
+      db.run("UPDATE memories SET origin_project_id='other' WHERE id=?", other.id);
+      expect(JSON.stringify(stats())).not.toContain(other.text);
+      store.knowledge.changeMemory(store.knowledge.mustMemory(lesson.id), 'forget');
+      expect(stats().some(item => item.type === 'noted')).toBe(true);
+      expect(JSON.stringify(stats())).not.toContain(record.text);
+      expect(JSON.stringify(stats())).not.toContain('纠正后的超时约定');
+      db.run("UPDATE memories SET state='purged',text='' WHERE id=?", lesson.id);
+      expect(JSON.stringify(stats())).not.toContain(record.text);
     } finally { db.raw.close(); }
   });
 

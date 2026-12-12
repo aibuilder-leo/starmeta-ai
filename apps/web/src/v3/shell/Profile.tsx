@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { evaluationLabel, METRICS_MIN_RATIO_SAMPLE } from '@starmeta-ai/contracts/rd/browser';
 import { rd, post } from '../http';
-import type { SkillReview, MemoryRecord, MetricsView } from '@starmeta-ai/contracts/rd';
+import type { SkillReview, MetricsView } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
 import type { V3Employee } from '../types';
 import { shellApi, type EmployeeStats } from './api';
 import { EmpAv } from './parts';
+import { EmployeeMemories } from './EmployeeMemories';
 import { useEmployeeStats, outcomeLabel, replayLink, type EmployeeRecordData } from './EmployeeRecord';
 
 /**
@@ -19,7 +20,16 @@ const reasonLabel: Record<string, string> = {
   execution_timeout: '执行超时', budget_exhausted: '预算用尽', integration_conflict: '合并冲突', publish_conflict: '发布冲突',
 };
 const categoryLabel = { rule: '规则', coding: '编码方式', description: '描述方式' } as const;
-const evolutionLabel = { learn: ['学到', 'ok'], fix: ['被纠正', 'warn'], noted: ['仅记录', ''], conflict: ['记忆冲突', 'warn'] } as const;
+type Evolution = NonNullable<EmployeeStats['evolution']>[number];
+function evolutionLabel(item: Evolution) {
+  if (item.type === 'fix') return ['被纠正', 'warn'] as const;
+  if (item.type === 'noted') return ['仅记录', ''] as const;
+  if (item.type === 'conflict') return ['记忆冲突', 'warn'] as const;
+  if (item.memory?.state === 'proposed') return ['待确认', 'warn'] as const;
+  // 旧格式的员工记忆由统计接口限定为已生效。缺少记忆状态的任务复盘不能作此推断。
+  if (item.memory?.state === 'active' || (!item.memory && !item.projectId && item.source === '员工记忆')) return ['已生效', 'ok'] as const;
+  return ['仅记录', ''] as const;
+}
 const evidenceLabel = (ref: string) => ref === 'decision' ? '审阅决定' : ref === 'plan' ? '计划' : ref === 'files' ? '改动' : ref.replace(/^comment:/, '行评 #');
 const stateLabel: Record<string, string> = { creating: '创建中', needs_setup: '待配置', paused: '已暂停', offline: '离线', disabled: '已停用', ready: '可接活' };
 const skillLabel: Array<[string, string]> = [['code', '写代码并提 PR'], ['review', '评审'], ['observe', '问题分析'], ['release', '非生产发布']];
@@ -65,17 +75,16 @@ export function Profile({ employee: initial, drill, canManage = false, record }:
   const separate = useEmployeeStats(record ? undefined : initial.id);
   const { stats, failed, setStats } = record ?? separate;
   const [metrics, setMetrics] = useState<MetricsView>();
-  const [memories, setMemories] = useState<MemoryRecord[]>([]);
   useEffect(() => {
     let cancelled = false;
-    setMetrics(undefined); setMemories([]);
+    setMetrics(undefined);
     void api.metrics(employee.id).then((value) => { if (!cancelled) setMetrics(value); }).catch(() => undefined);
-    void api.employeeMemories(employee.id).then((value) => { if (!cancelled) setMemories(value.memories.filter((item) => item.state !== 'purged')); }).catch(() => undefined);
     return () => { cancelled = true; };
   }, [employee.id]);
   const { stage, xp, target, rate } = stageOf(stats, metrics);
   const [conflictError, setConflictError] = useState<string>();
-  type Evolution = NonNullable<EmployeeStats['evolution']>[number];
+  const feed = (stats?.evolution ?? []).filter(item => item.type !== 'conflict'
+    && (!item.memory || item.memory.state === 'active' || item.memory.state === 'proposed'));
   // 冲突一律由人决定（D8）：用新的 = 确认新记忆并忘掉原来的；保留原来的 = 忘掉新记忆。
   const resolve = async (item: Evolution, choice: 'new' | 'old') => {
     setConflictError(undefined);
@@ -137,14 +146,16 @@ export function Profile({ employee: initial, drill, canManage = false, record }:
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
       <div className="tiny">阶段仅供参考，不改变权限。</div>
       <TrialBlock stats={stats} />
-      <div className="grp-t">自进化动态</div>
-      <div className="feed2">{stats?.evolution?.some((item) => item.type !== 'conflict') ? stats.evolution.filter((item) => item.type !== 'conflict').map((item, i) => (
-        <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + evolutionLabel[item.type][1]}>{evolutionLabel[item.type][0]}</span>
+      <div className="grp-t">复盘与成长</div>
+      {feed.some(item => item.memory?.state === 'proposed') && <div className="tip">建议经确认后才会生效。「仅记录」的内容保留在复盘中。</div>}
+      <div className="feed2">{feed.length ? feed.map((item, i) => {
+        const [label, tone] = evolutionLabel(item);
+        return <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + tone}>{label}</span>
           {item.category && <span className="chip">{categoryLabel[item.category]}</span>}<span className="grow" /><span className="t">{ago(item.at)}</span></div>
           <div className="fi-b">{item.text}</div>
           {item.futureWhy && <div className="fi-s">{`对未来的帮助：${item.futureWhy}${item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}`}</div>}
-          <div className="fi-s">{`来源：${item.source}${item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}`}</div></div>))
-        : <div className="empty">完成任务后这里会记录它学到了什么。</div>}</div></>}
+          <div className="fi-s">{`来源：${item.source}${item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}`}</div></div>;
+      }) : <div className="empty">完成任务后，可以在这里查看复盘建议和返工记录。</div>}</div></>}
     </>}
     {tab === 'memory' && <>
       {(stats?.evolution ?? []).filter((item) => item.type === 'conflict' && item.memory && item.conflict && item.projectId).map((item, i) => (
@@ -154,8 +165,7 @@ export function Profile({ employee: initial, drill, canManage = false, record }:
             <button type="button" className="btn ink sm" onClick={() => void resolve(item, 'new')}>用新的</button>
             <button type="button" className="btn sm" onClick={() => void resolve(item, 'old')}>保留原来的</button></div></div>))}
       {conflictError && <div className="tiny" role="alert" style={{ color: 'var(--err)' }}>{conflictError}</div>}
-      <div className="mem-list">{memories.length ? memories.map((memory) => <div key={memory.id} className="mi">{memory.text}</div>) : <div className="empty">还没有记忆。</div>}</div>
-      <div className="tip">{`记忆只属于${employee.name}；和已有记忆矛盾时一律先问你，不会自动覆盖。`}</div>
+      <EmployeeMemories employee={initial} />
     </>}
     {tab === 'settings' && <>
       <PrivateSkills id={employee.id} settings onVersion={version => setEmployee({ ...employee, version })} />

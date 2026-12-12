@@ -14,6 +14,7 @@ import { Av, colorOf, EmpAv, meColor, starColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { Activity, Spark, Team } from './Workday';
 import { Profile } from './Profile';
+import { GrowthScope } from './EmployeeMemories';
 import { EmployeeRecord, useEmployeeStats, type EmployeeRecordData } from './EmployeeRecord';
 
 import { TaskCardMessage, cardApi } from './TaskCard';
@@ -207,6 +208,8 @@ export function ShellApp() {
   const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
+    <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
+      ? { user: identity.userId, projects } : undefined}>
     <div className="sm-shell">
       <div className="shell" style={style} data-sheet={sheet} onKeyDown={event => {
         const el = event.target as HTMLElement;
@@ -257,6 +260,7 @@ export function ShellApp() {
       {wizard && <Wizard projects={(oidcMode ? projects.filter((item) => (overview?.manageableProjectIds ?? []).includes(item.id)) : projects)} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>
+    </GrowthScope.Provider>
   );
 }
 

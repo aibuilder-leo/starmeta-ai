@@ -70,3 +70,15 @@
   .sm-shell .record-heading h2 { font-size: 15px; }
 }
 .sm-shell .employee-profile .ph h2 { margin: 0; font-size: 13px; font-weight: 600; flex: 1; min-width: 0; }
+.sm-shell .profile-memory, .sm-shell .feed2, .sm-shell .mem-list { overflow-wrap: anywhere; }
+.sm-shell .profile-memory select {
+  width: 100%; min-width: 0; margin-bottom: 10px; padding: 7px 10px;
+  font: inherit; color: var(--fg); border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
+}
+.sm-shell .profile-memory .memory-used { background: color-mix(in srgb, var(--ok-bg) 42%, var(--panel)); }
+.sm-shell .profile-memory .fi-s { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.sm-shell .profile-memory .fi-s:empty { display: none; }
+.sm-shell .profile-memory .fi-s a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 3px; }
+.sm-shell .profile-memory .fi-h { justify-content: space-between; flex-wrap: wrap; }
+.sm-shell .profile-memory .btn { margin-top: 10px; }
+.sm-shell .mem-list .chip { flex: none; align-self: start; }
