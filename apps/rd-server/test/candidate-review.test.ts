@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CandidateReview, CodingArtifacts, TaskCard } from '@starmeta-ai/contracts/rd';
 import { ReadOnlyRounds } from '../src/chat/discussion';
-import { resolveReviewReply, reviewAdditions, reviewEvidence } from '../src/control-plane/candidate-review';
+import { resolveReviewReply, reviewAdditions, reviewContext, reviewEvidence } from '../src/control-plane/candidate-review';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 
 const patch = [
@@ -15,7 +15,68 @@ const example = CodingArtifacts.parse({
 });
 const reply = (change: number) => JSON.stringify({summary:'还需核对空数组',needsAttention:true,observations:[{change,note:'空列表的行为需要核对'}]});
 
+const details = {
+  reviewer: '评审', role: '工程师', duty: '评审', title: '汇总订单', acceptance: ['按编号去重'],
+  checks: [{commandId:'test',status:'pass' as const,passed:1,failed:0}],
+};
+function manyChanges(n: number, content: string) {
+  const path = 'src/totals/calculate-summary.ts';
+  const file = ['diff --git a/' + path + ' b/' + path, '--- /dev/null', '+++ b/' + path, '@@ -0,0 +1,' + n + ' @@'];
+  for (let i = 1; i <= n; i++) file.push('+' + content + i);
+  return CodingArtifacts.parse({
+    ...example, patch: {...example.patch, text: patch + file.join('\n') + '\n'},
+    files: [...example.files, {path, additions:n, deletions:0, binary:false}],
+    totals: {...example.totals, files:3, additions:n + 3},
+  });
+}
+
 describe('independent review of a task-card candidate', () => {
+  it('keeps small prompts compatible without exposing internal line offsets', () => {
+    const request = reviewContext(details, example.patch.text, reviewAdditions(example))!;
+    const input = JSON.parse(request.text);
+    expect(input).toMatchObject({...details, patch});
+    expect(input.additions[0]).toEqual({path:'a.js', line:4, change:1, text:'new'});
+    expect(request.system).toContain('additions');
+  });
+
+  it('sends every line once when repeated metadata would hide a reviewable patch', () => {
+    const diff = manyChanges(271, 'const item = "订单汇总"; // ');
+    const changes = reviewAdditions(diff);
+    const request = reviewContext(details, diff.patch.text, changes)!;
+    expect(Buffer.byteLength(request.text)).toBeLessThanOrEqual(32000);
+    const input = JSON.parse(request.text);
+    expect(input).toMatchObject(details);
+    expect(input).not.toHaveProperty('additions');
+    expect(input).not.toHaveProperty('patch');
+    expect(request.system).toContain('patchLines');
+    const lines: [number, string][] = input.patchLines;
+    expect(lines.map(([, line]) => line).join('\n')).toBe(diff.patch.text);
+    expect(lines).toContainEqual([0, '+++ b/a.js']);
+    expect(lines).toContainEqual([0, '-old']);
+    expect(lines).toContainEqual([2, '+++ b/fake.js']);
+    expect(lines.filter(([id]) => id > 0)).toEqual(changes.map(row => [row.change, '+' + row.text]));
+    expect(resolveReviewReply(reply(274), changes).observations[0]).toMatchObject({path:diff.files[2]!.path, line:271});
+    expect(() => resolveReviewReply(reply(0), changes)).toThrow();
+    expect(() => resolveReviewReply(reply(275), changes)).toThrow();
+  });
+
+  it('declines redacted material and over-budget UTF-8 input without partial review', () => {
+    const diff = manyChanges(340, '一条用例 ');
+    const additions = reviewAdditions(diff);
+    expect(reviewContext({...details,duty:'/tmp/private-example'},diff.patch.text,additions)).toBeUndefined();
+    const sensitive = manyChanges(271, 'const path = "/tmp/private-example"; // ');
+    expect(reviewContext(details, sensitive.patch.text, reviewAdditions(sensitive))).toBeUndefined();
+    expect(JSON.parse(reviewContext(details, diff.patch.text, additions)!.text)).toHaveProperty('patchLines');
+    const mismatched = additions.map(row => row.change === 3 ? {...row,patchIndex:0} : row);
+    expect(reviewContext(details, diff.patch.text, mismatched)).toBeUndefined();
+    const tooManyRows = manyChanges(2500, 'a');
+    expect(Buffer.byteLength(tooManyRows.patch.text)).toBeLessThan(32000);
+    expect(reviewContext(details, tooManyRows.patch.text, reviewAdditions(tooManyRows))).toBeUndefined();
+    const huge = manyChanges(300, '金额'.repeat(19));
+    expect(huge.patch.text.length).toBeLessThan(32000);
+    expect(reviewContext(details, huge.patch.text, reviewAdditions(huge))).toBeUndefined();
+  });
+
   it('binds only actual changed lines across files and treats patch contents as data', () => {
     const changes=reviewAdditions(example);
     expect(changes.map(c=>[c.path,c.line])).toEqual([['a.js',4],['a.js',5],['b.js',1]]);
