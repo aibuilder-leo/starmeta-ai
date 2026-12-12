@@ -1170,7 +1170,9 @@ export async function recoverSession(deps: ControlPlaneDeps, ref: string, body: 
     const plan = task.plan_version_id ? deps.store.getPlan(task.plan_version_id) : undefined;
     const children = deps.store.children(task.id);
     const nodeType = !plan || task.checkpoint === 'understand' ? 'understand'
-      : latest?.kind === 'verify_done' ? 'verify' : task.workspace_path
+      // A failed replacement may still have the rejected delivery's verify_done.
+      // Only resume verification for the current task stage and the same plan.
+      : task.checkpoint === 'verify' && latest?.kind === 'verify_done' && latest.planHash === plan.plan_hash ? 'verify' : task.workspace_path
         ? (children.length ? (aggregateChildren(children.map((child) => ({ state: child.state, waitReason: child.wait_reason }))).settled ? 'integrate' : 'await_children') : 'execute')
         : 'prepare_workspace';
     const previous = deps.store.listRuns(task.id).at(-1);
