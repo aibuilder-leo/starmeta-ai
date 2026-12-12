@@ -250,6 +250,9 @@ test('任务级学习：成长页显示类别与对未来的帮助，记忆冲�
   const evolution = () => resolved ? [] : [
     { type: 'conflict', text: '提交信息用英文', source: 'T-7', at: '2026-12-10T08:00:00.000Z', category: 'description', futureScore: .7, futureWhy: '团队约定', evidence: ['decision'], projectId: 'p1',
       memory: { id: 'mem_new', version: 1, state: 'proposed' }, conflict: { id: 'mem_old', version: 3, text: '提交信息写中文并说明原因', state: 'active' } },
+    ...['proposed', 'active', 'forgotten', 'purged'].map(state => ({
+      type: 'learn', text: '经验状态 ' + state, source: 'T-6', at: '2026-12-09T08:00:00.000Z', projectId: 'p1', memory: { id: 'mem_' + state, version: 1, state },
+    })),
     { type: 'learn', text: '超时分支必须补边界测试', source: 'T-6', at: '2026-12-09T08:00:00.000Z', category: 'coding', futureScore: .9, futureWhy: '本项目所有超时逻辑都适用', evidence: ['comment:1', 'decision'], projectId: 'p1' },
     { type: 'noted', text: '这次的变量名可以更短', source: 'T-6', at: '2026-12-09T07:00:00.000Z', category: 'coding', futureScore: .3, futureWhy: '只和这次改动有关', evidence: ['decision'], projectId: 'p1' }];
   await page.route('**/rd-api/api/**', (route) => {
@@ -267,6 +270,10 @@ test('任务级学习：成长页显示类别与对未来的帮助，记忆冲�
   await expect(page.locator('.cchip',{hasText:'测试充分性'})).toHaveText('测试充分性 95%');
   await expect(page.locator('.cchip',{hasText:'custom'})).toHaveText('custom 75%');
   const learned = page.locator('.fi', { hasText: '超时分支必须补边界测试' });
+  await expect(learned).toContainText('仅记录');
+  await expect(page.locator('.fi', { hasText: '经验状态 proposed' })).toContainText('待确认');
+  await expect(page.locator('.fi', { hasText: '经验状态 active' })).toContainText('已生效');
+  await expect(page.getByText(/经验状态 (forgotten|purged)/)).toHaveCount(0);
   await expect(learned).toContainText('编码方式');
   await expect(learned).toContainText('对未来的帮助：本项目所有超时逻辑都适用（90%）');
   await expect(learned).toContainText('证据：行评 #1、审阅决定');

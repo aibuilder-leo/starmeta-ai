@@ -171,6 +171,67 @@ test('员工成长只读取当前身份可见的项目，无项目权限时不�
   expect(reads).toHaveLength(authorizedReads);
 });
 
+test('工作台档案按项目显示记忆，分开待确认、已生效和真实使用次数', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: {
+    userId: 'employee-viewer', displayName: '成员', csrfToken: 'test', features: { growth: true },
+  } }));
+  const projects = [{ id: 'alpha', name: '甲项目' }, { id: 'beta', name: '乙项目' }, { id: 'other', name: '未任职' }];
+  const employees = [{ ...employee('emp_1', '阿程'), projectIds: ['alpha', 'beta', 'hidden'] }];
+  await page.route('**/rd-api/api/overview', route => route.fulfill({ json: {
+    projects, employees, inbox: [], active: [], recent: [], employeesFailed: false,
+  } }));
+  await page.route('**/rd-api/api/chats', route => route.fulfill({ json: { chats: [] } }));
+  const reads: string[] = [];
+  const unscoped: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/api/memories') || request.url().includes('/growth/decision')) unscoped.push(request.method());
+  });
+  const active = { id: 'used', at: '2026-12-10T03:10:00Z', kind: 'memory.used', memoryId: 'm1', revision: 2,
+    state: 'active', version: 3, useCount: 2, summary: '处理冲突时核对订单号', taskId: 'tsk_2', taskPublicNumber: 'T-2',
+    sourceTaskPublicNumber: 'T-1', lastUsedTaskPublicNumber: 'T-2', canConfirm: false, canForget: false };
+  const proposed = { ...active, id: 'pending', memoryId: 'm2', kind: 'lesson.retrospective', state: 'proposed', summary: '建议补充空值验证',
+    useCount: 0, lastUsedTaskPublicNumber: null, canConfirm: true };
+  await page.route('**/rd-api/api/employees/emp_1/growth?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    const id = query.get('projectId')!;
+    reads.push(id + '/' + (query.get('before') ?? ''));
+    if (id === 'beta') return route.fulfill({ status: 403, json: { error: { code: 'forbidden', message: '权限已变更' } } });
+    return route.fulfill({ json: query.has('before') ? { items: [
+      { ...active, id: 'old', revision: 1, summary: '不应重复显示旧版' },
+      { ...active, id: 'dropped', memoryId: 'm3', state: 'purged', summary: null },
+    ], nextBefore: null } : { items: [proposed, active], nextBefore: 'earlier' } });
+  });
+  await page.goto('/#/v3/dm/emp_1');
+  const profile = page.getByRole('region', { name: '员工档案' });
+  await profile.getByRole('button', { name: '记忆', exact: true }).click();
+  const picker = profile.getByRole('combobox', { name: '查看记忆的项目' });
+  await expect(picker.locator('option')).toHaveText(['甲项目', '乙项目']);
+  await expect(profile.getByRole('article').first()).toContainText(active.summary);
+  const used = profile.getByRole('article').filter({ hasText: active.summary });
+  await expect(used).toContainText('已生效');
+  await expect(used).toContainText('已带入 2 次');
+  await expect(used).toContainText('最近使用 T-2');
+  await expect(used.getByRole('link')).toHaveAttribute('href', /\/brief\/tsk_2/);
+  const suggestion = profile.getByRole('article').filter({ hasText: proposed.summary });
+  await expect(suggestion).toContainText('待确认');
+  await expect(suggestion).toContainText('尚未带入任务');
+  await profile.getByRole('button', { name: '查看更早的记忆' }).click();
+  await expect(profile.getByRole('button', { name: '查看更早的记忆' })).toHaveCount(0);
+  await expect(profile.getByRole('article')).toHaveCount(2);
+  await expect(profile).not.toContainText('不应重复显示旧版');
+  // StrictMode can start and abort an initial read on mount. Only pagination may send the cursor.
+  expect([...new Set(reads)]).toEqual(['alpha/', 'alpha/earlier']);
+  expect(reads.filter(read => read === 'alpha/earlier')).toHaveLength(1);
+  await picker.selectOption('beta');
+  await expect(profile).toContainText('当前无法查看这个项目的记忆');
+  await expect(profile.getByRole('article')).toHaveCount(0);
+  expect([...new Set(reads)]).toEqual(['alpha/', 'alpha/earlier', 'beta/']);
+  expect(unscoped).toEqual([]);
+});
+
 test('成长时间线合并可见项目、独立翻页，并在行内处理经验', async ({ page }) => {
   await installRoutes(page);
   await page.route('**/rd-api/api/sessions/stream', streamEnded);
