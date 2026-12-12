@@ -111,8 +111,28 @@ function watchGroup(id: string, update: () => void, signal: AbortSignal) {
   })();
 }
 
-export function ManualGroup({ id, employees, edit, userId, ...side }: Side & { id: string; employees: V3Employee[]; edit: (group: GroupSummary) => void; userId: string }) {
+interface GroupMinutes {
+  id: string; version: number; projectId: string; title: string; text: string; count: number;
+}
+
+/** Keep only complete, posted messages. The draft lives in this tab until the manager confirms sharing. */
+function minutesDraft(group: GroupSummary, messages: GroupMessage[], members: V3Employee[]): GroupMinutes {
+  const lines: string[] = [];
+  let size = 0;
+  for (const item of messages.slice().reverse()) {
+    if (item.state !== 'posted' || !item.text.trim()) continue;
+    const speaker = item.authorKind === 'employee' ? members.find(e => e.id === item.authorId)?.name || '员工' : '项目成员';
+    const line = speaker + '：' + item.text;
+    if (size + line.length > 32000 || lines.length === 30) break;
+    lines.unshift(line);
+    size += line.length + 2;
+  }
+  return { id: group.id, version: group.version, projectId: group.projectId, title: group.name, text: lines.join('\n\n'), count: lines.length };
+}
+
+export function ManualGroup({ id, employees, edit, meetingProjects, userId, ...side }: Side & { id: string; meetingProjects: Project[]; employees: V3Employee[]; edit: (group: GroupSummary) => void; userId: string }) {
   const [group, setGroup] = useState<GroupSummary>();
+  const [minutes, setMinutes] = useState<GroupMinutes>();
   const [items, setItems] = useState<GroupMessage[]>([]);
   const [error, setError] = useState(''), [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -126,6 +146,7 @@ export function ManualGroup({ id, employees, edit, userId, ...side }: Side & { i
       const [current, page] = await Promise.all([rd<GroupSummary>(path), rd<{ messages: GroupMessage[] }>(path + '/messages' + (after !== undefined ? '?after=' + after : ''))]);
       if (ticket !== version.current) return;
       setError(''); setGroup(current);
+      setMinutes(m => m && current.canManage && current.projectId===m.projectId && current.version===m.version ? m : undefined);
       const pending = page.messages.find(row => row.state === 'running');
       cursor.current = pending ? pending.seq - 1 : page.messages.at(-1)?.seq ?? after;
       setItems(previous => {
@@ -133,7 +154,7 @@ export function ManualGroup({ id, employees, edit, userId, ...side }: Side & { i
         for (const row of page.messages) byId.set(row.id, row);
         return [...byId.values()].slice(-500);
       });
-    } catch (e) { if (ticket === version.current) { setGroup(undefined); setItems([]); cursor.current = undefined; setError(message(e)); } }
+    } catch (e) { if (ticket === version.current) { setGroup(undefined); setMinutes(undefined); setItems([]); cursor.current = undefined; setError(message(e)); } }
   }, [id]);
   useEffect(() => {
     const controller = new AbortController();
@@ -154,6 +175,11 @@ export function ManualGroup({ id, employees, edit, userId, ...side }: Side & { i
     catch (e) { setError(message(e)); }
   };
   const context = items.filter(m => m.authorKind === 'user').slice(-3);
+  const project = group?.canManage ? meetingProjects.find(p=>p.id===group.projectId) : undefined;
+  if (minutes && project && project.id===minutes.projectId && group?.version===minutes.version) {
+    return <Meetings key={minutes.id} project={project} fromGroup={minutes} onBack={()=>setMinutes(undefined)} {...side} />;
+  }
+  const ready = project && group && !items.some(m=>m.state==='running') ? minutesDraft(group,items,members) : undefined;
   return <><section className="pane mainpane"><div className="main-head"><span className="grp">#</span><div className="title"><b>{group?.name ?? '群聊'}</b>
     <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>输入 @员工名 邀请讨论 · 最多三人</div></div>
     {group?.canManage && <button className="btn sm" onClick={() => edit(group)}>管理群组</button>}</div>
@@ -172,7 +198,9 @@ export function ManualGroup({ id, employees, edit, userId, ...side }: Side & { i
     </div></div>
     {(error || draft.error) && <div role="alert" className="hint">{error || draft.error} <button className="btn sm" onClick={() => void refresh()}>重试</button></div>}
     <div className="composer-wrap">
-      {context.length > 0 && group && <div className="quick"><button disabled={draft.busy} onClick={() => void draft.create(group.projectId, context.map(m => m.text).join('\n').slice(-3000))}>整理成任务</button></div>}
+      {context.length > 0 && group && <div className="quick"><button disabled={draft.busy} onClick={() => void draft.create(group.projectId, context.map(m => m.text).join('\n').slice(-3000))}>整理成任务</button>
+        {ready && ready.count>0 && <button disabled={busy || draft.busy} onClick={()=>setMinutes(ready)}>整理为纪要</button>}
+      </div>}
       <div className="composer">
       <textarea aria-label="群消息" ref={input} rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="讨论需求，@员工名 请他回复"
         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
@@ -187,9 +215,9 @@ export function ManualGroup({ id, employees, edit, userId, ...side }: Side & { i
 }
 
 const labels = { discussion: '讨论要点', decisions: '决定', todos: '待办', candidates: '需求候选' };
-export function Meetings({ project, ...side }: Side & { project: Project }) {
+export function Meetings({ project, fromGroup, onBack, ...side }: Side & { project: Project; fromGroup?: GroupMinutes; onBack?: ()=>void }) {
   const [notes, setNotes] = useState<MeetingNote[]>([]);
-  const [title, setTitle] = useState(''), [text, setText] = useState('');
+  const [title, setTitle] = useState(fromGroup?.title ?? ''), [text, setText] = useState(fromGroup?.text ?? '');
   const [selected, setSelected] = useState<MeetingNote>();
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const draft = useDraft(side.refreshChats);
@@ -201,23 +229,37 @@ export function Meetings({ project, ...side }: Side & { project: Project }) {
   }, [project.id]);
   useEffect(() => { controller.current = new AbortController(); load(); return () => controller.current?.abort(); }, [load]);
   const organize = async () => {
-    setBusy(true);
+    if (busy || !text.trim() || !title.trim() || text.length > 32000) return;
+    setBusy(true); setError('');
     try {
+      if (fromGroup) {
+        const signal=controller.current?.signal;
+        const current=await rd<GroupSummary>(groupPath(fromGroup.id),{signal});
+        if (signal?.aborted) return;
+        if (!current.canManage || current.id!==fromGroup.id || current.projectId!==project.id || current.version!==fromGroup.version) {
+          throw Error('群组权限已变更，请返回群聊重新核对。');
+        }
+      }
       const note = await post<MeetingNote>('/api/meetings', { title, text, projectId: project.id }, true);
       setSelected(note); setTitle(''); setText(''); load();
     } catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
-  return <><section className="pane mainpane"><div className="main-head"><div className="title"><b>会议纪要</b></div><span className="bind">⌂ {project.name}</span></div>
+  return <><section className="pane mainpane"><div className="main-head">
+    {onBack && <button className="btn sm" disabled={busy} onClick={onBack}>返回群聊</button>}
+    <div className="title"><b>会议纪要</b></div><span className="bind">⌂ {project.name}</span></div>
     <div className="thread"><div className="thread-inner">
-    {!selected ? <div className="card"><h4>整理这次讨论</h4><label className="fl">会议主题<input maxLength={100} value={title} onChange={e => setTitle(e.target.value)} placeholder="例如，订单筛选方案讨论" /></label>
-      <div className="composer"><textarea rows={9} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />
+    {!selected ? <div className="card"><h4>整理这次讨论</h4>
+      {fromGroup && <p className="group-minute-notice">已选取「{fromGroup.title}」最近 {fromGroup.count} 条完整消息。确认后，「{project.name}」项目的所有成员都能查看原文和纪要。请先删去无需共享的内容。</p>}
+      <label className="fl minutes-title">会议主题<input type="text" maxLength={100} value={title} onChange={e => setTitle(e.target.value)} placeholder="例如，订单筛选方案讨论" /></label>
+      <div className="composer minutes-body"><textarea rows={9} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />
         <div className="cbar">{side.speech && <label className="btn sm">上传录音<input type="file" accept="audio/webm,audio/wav,audio/mp4,audio/ogg,audio/mpeg" disabled={busy} hidden onChange={e => {
           const file = e.target.files?.[0]; if (!file) return;
           setBusy(true); void transcribe(file, controller.current!.signal).then(t => setText(current => current + t)).catch(e => setError(message(e))).finally(() => setBusy(false));
         }} /></label>}<span className="grow" /><Voice enabled={side.speech} onText={value => setText(t => t + value)} />
-        <button className="btn ink" disabled={busy || !title.trim() || !text.trim()} onClick={() => void organize()}>{busy ? '整理中…' : '整理纪要'}</button></div></div>
-      <div className="tip">正文和整理结果对本项目成员可见。录音只用于转写，请确认文字后再提交。</div></div> :
-      <><button className="back" onClick={() => setSelected(undefined)}>‹ 新纪要</button>
+        <button className="btn ink" disabled={busy || !title.trim() || !text.trim() || text.length > 32000} onClick={() => void organize()}>{busy ? '整理中…' : fromGroup ? '确认并整理为项目纪要' : '整理纪要'}</button></div></div>
+      {text.length > 32000 && <p role="alert">原文超过 32000 字，请精简后再整理。</p>}
+      {!fromGroup && <div className="tip">正文和整理结果对本项目成员可见。录音只用于转写，请确认文字后再提交。</div>}</div> :
+      <>{!fromGroup && <button className="back" onClick={() => setSelected(undefined)}>‹ 新纪要</button>}
       <h2>{selected.title}</h2>{selected.simulated && <div className="tiny">本地模拟整理</div>}
       {(Object.keys(labels) as (keyof typeof labels)[]).map(key => <div key={key} className="card"><h4>{labels[key]}</h4>
         {!selected.summary[key].length && <div className="empty">未提及</div>}
@@ -227,7 +269,8 @@ export function Meetings({ project, ...side }: Side & { project: Project }) {
       <details className="done-g"><summary>会议原文</summary><p style={{ whiteSpace: 'pre-wrap' }}>{selected.text}</p></details></>}
       {(error || draft.error) && <p role="alert">{error || draft.error} <button className="btn sm" onClick={load}>重试</button></p>}
     </div></div></section>
-    <SidePanel {...side} title="项目纪要"><button className="btn sm" onClick={() => setSelected(undefined)}>＋ 新纪要</button>
-      {!notes.length && <div className="empty">暂无纪要</div>}{notes.map(n => <button className="task-i" key={n.id} onClick={() => { setSelected(n); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>
+    <SidePanel {...side} title="项目纪要">{!fromGroup && <button className="btn sm" onClick={() => setSelected(undefined)}>＋ 新纪要</button>}
+      {fromGroup && !selected && <div className="tip">核对共享内容后再整理，也可以直接返回群聊。</div>}
+      {!notes.length && !fromGroup && <div className="empty">暂无纪要</div>}{(!fromGroup || selected) && notes.map(n => <button className="task-i" key={n.id} onClick={() => { setSelected(n); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>
         <span className="grow">{n.title}</span><time className="tiny">{new Date(n.createdAt).toLocaleDateString('zh-CN')}</time></button>)}</SidePanel></>;
 }

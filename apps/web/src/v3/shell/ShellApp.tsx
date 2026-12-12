@@ -119,11 +119,21 @@ export function ShellApp() {
     }, oidcMode ? 5000 : 12000);
     return () => { cancelled = true; clearInterval(timer); overviewRequest.current?.abort(); };
   }, [legacy, refreshOverview]);
+  const chatRequest = useRef<AbortController | undefined>(undefined);
   const refreshChats = useCallback(() => {
+    chatRequest.current?.abort();
     const controller = new AbortController();
-    void chatApi.list(controller.signal).then((result) => setChats(result.chats)).catch(() => undefined);
+    chatRequest.current = controller;
+    void chatApi.list(controller.signal).then(result => {
+      if (!controller.signal.aborted) setChats(result.chats);
+    }).catch(() => { if (oidcMode && !controller.signal.aborted) setChats([]); });
   }, []);
-  useEffect(refreshChats, [refreshChats]);
+  const visibleProjects = oidcMode ? JSON.stringify(overview?.projects?.map(p=>p.id).sort()) : undefined;
+  useEffect(() => {
+    if (oidcMode) setChats([]);
+    refreshChats();
+    return () => chatRequest.current?.abort();
+  }, [refreshChats,visibleProjects]);
 
   const toggle = (key: keyof Collapsed) => {
     if (narrow) { show(undefined); return; }
@@ -176,7 +186,8 @@ export function ShellApp() {
           onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setWizard(true); } : undefined} />
         {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog} />
-        </Suspense> : route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
+        </Suspense> : route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees}
+          meetingProjects={features?.meetings && !overview?.preview ? projects.filter(p=>!oidcMode || overview?.dispatchableProjectIds?.includes(p.id)) : []} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
           route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <section className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></section>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
@@ -219,7 +230,7 @@ function NavPane({ manual, createGroup, meetings, collapsed, onToggle, route, ch
         {route.name === 'home' && <div className="li on"><span className="t">新对话</span></div>}
         {chats.filter((chat) => !chat.employeeId).map((chat) => (
           <div key={chat.id} className={route.name === 'chat' && route.id === chat.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/chat/' + encodeURIComponent(chat.id))}>
-            <span className="t">{chat.title}</span>{chat.title==='新对话' && Number.isFinite(Date.parse(chat.createdAt)) && <small className="untitled-time">{new Date(chat.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})}</small>}
+            <span className="t" title={chat.title}>{chat.title}</span>{chat.title==='新对话' && Number.isFinite(Date.parse(chat.createdAt)) && <small className="untitled-time">{new Date(chat.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})}</small>}
           </div>
         ))}
         <div className="sect"><span>群组</span><button type="button" className="icon" title="新建群组" style={{ width: 20, height: 20, fontSize: 13 }} disabled={!createGroup} onClick={createGroup}>＋</button></div>
@@ -267,7 +278,7 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
       .catch((error: unknown) => { if (!controller.signal.aborted && !(error instanceof RdApiError && [404,422].includes(error.status))) setCardError('读取任务卡失败'); });
     return () => controller.abort();
   }, [chatId]);
-  const visibleCard = card && card.chatId === chatId ? card : undefined;
+  const visibleCard = card && card.chatId === chatId && (!oidcMode || Object.hasOwn(projectNames,card.projectId)) ? card : undefined;
   const [view, setView] = useState<ChatView>();
   const [sending, setSending] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -367,11 +378,12 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
     );
   }
   if (route.name === 'chat') {
-    const title = view?.chat.title ?? chats.find((chat) => chat.id === route.id)?.title ?? '对话';
+    const title = !view?.turns.length && visibleCard?.title ? visibleCard.title
+      : view?.chat.title ?? chats.find((chat) => chat.id === route.id)?.title ?? '对话';
     const boundName = view?.chat.projectId ? projectNames[view.chat.projectId] ?? projectName : projectName;
     return (
       <section className="pane mainpane">
-        <div className="main-head"><div className="title"><b>{title}</b></div><span className="bind">{`⌂ ${boundName ?? '未绑定项目'}`}</span></div>
+        <div className="main-head"><div className="title"><b className="conversation-title" title={title}>{title}</b></div><span className="bind">{`⌂ ${boundName ?? '未绑定项目'}`}</span></div>
         <div className="thread" ref={thread}><div className="thread-inner">
           {(view?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} />)}
           {visibleCard && <TaskCardMessage key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}

@@ -25,5 +25,10 @@ it('denies outsiders and prevents a viewer from dispatching a generated card or 
     expect((await viewer.write('POST', path + '/' + generated.json().id + '/start', { requestId: 'x', expectedVersion: 1 }, 'launch')).statusCode).toBe(403);
     expect((await owner.write('POST', '/sessions/any/derive', {}, 'derive')).statusCode).toBe(404);
     expect(server.cp.store.database.all('SELECT id FROM tasks WHERE project_id=?', projectId)).toHaveLength(0);
+    expect((await viewer.read('/chats')).json().chats).toMatchObject([{title: generated.json().title}]);
+    expect((await other.read('/chats')).json().chats).toEqual([]);
+    const rev = (await owner.read(url)).json().version;
+    expect((await owner.write('DELETE',url+'/'+viewer.userId,{expectedVersion:rev},'remove')).statusCode).toBe(200);
+    expect((await viewer.read('/chats')).json().chats).toMatchObject([{title:'新对话'}]);
   } finally { await server.release(); removeTestDir(dir); }
 });

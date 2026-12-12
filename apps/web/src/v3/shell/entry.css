@@ -42,3 +42,9 @@
 .sm-shell .work-activity a:hover{text-decoration:underline;text-underline-offset:3px}
 @media(max-width:560px){.sm-shell .work-welcome h1{font-size:25px}.sm-shell .hero.work-welcome{margin:26px auto 14px}.sm-shell .work-team{margin-top:26px}.sm-shell .work-team>div{grid-template-columns:repeat(2,minmax(0,1fr))}.sm-shell .work-actions button{padding:6px 8px}}
 .sm-shell .untitled-time{font-size:11px;color:var(--fg-3);font-variant-numeric:tabular-nums}
+.sm-shell .group-minute-notice{margin:10px 0 15px;border-radius:10px;padding:10px 12px;background:var(--panel-2);color:var(--fg-2);font-size:13px;line-height:1.7}
+.sm-shell .minutes-title input{width:100%;font:14px/1.6 var(--font);padding:9px 12px;background:var(--panel);color:var(--fg);border:1px solid var(--line-2);border-radius:10px}
+.sm-shell .minutes-body{margin-top:14px;border-radius:14px;box-shadow:none}
+.sm-shell .minutes-body textarea{font-size:14px;line-height:1.7;max-height:40vh}
+.sm-shell .minutes-body .cbar{flex-wrap:wrap;gap:6px}
+.sm-shell .conversation-title{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}

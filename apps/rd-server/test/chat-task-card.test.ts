@@ -25,7 +25,7 @@ async function fixture() {
 
 describe('project chat task cards', () => {
   it('binds generation to project and input, coalesces requests and rejects stale changes', async () => {
-    const { post, path } = await fixture();
+    const { post, path, app, headers } = await fixture();
     const unbound = (await post('/api/chats', {})).json() as { id: string };
     expect((await post('/api/chats/' + unbound.id + '/task-card', { requestId: 'u', text: '修复文案' })).statusCode).toBe(422);
     expect((await post(path, { requestId: 'e' })).statusCode).toBe(422);
@@ -33,10 +33,14 @@ describe('project chat task cards', () => {
     expect(a!.statusCode, a!.body).toBe(202);
     const card = TaskCard.parse(a!.json());
     expect(card).toMatchObject({ state: 'proposed', simulated: true, needsDesign: false, requestText: '修复文案' });
+    const listTitle = async () => (await app.inject({ method:'GET', url:'/api/chats', headers })).json().chats
+      .find((entry:{id:string}) => entry.id === card.chatId).title;
+    expect(await listTitle()).toBe(card.title);
     expect(b!.json().id).toBe(card.id);
     expect((await post(path, { requestId: 'a', text: '另一需求' })).statusCode).toBe(409);
     expect((await post(path + '/' + card.id + '/adjust', { expectedVersion: 12, needsDesign: true })).statusCode).toBe(409);
     expect((await post(path + '/' + card.id + '/dismiss', { expectedVersion: 1 })).json().state).toBe('dismissed');
+    expect(await listTitle()).toBe('新对话');
   });
 
   it('charges only new card generations and emits a bounded retry hint', async () => {
