@@ -19,7 +19,7 @@ const answer = [
   '~~~ts', 'const value = 123;', '~~~',
 ].join('\n');
 
-async function conversation(page: Page, initial: 'completed' | 'running' = 'completed') {
+async function conversation(page: Page, initial: 'completed' | 'running' = 'completed', content = answer) {
   const writes: {path:string; body:unknown}[] = [];
   let state: string = initial;
   await page.route('**/rd-api/api/**', route => {
@@ -35,7 +35,7 @@ async function conversation(page: Page, initial: 'completed' | 'running' = 'comp
       return route.fulfill({status:204});
     }
     if(path === 'chats/' + chat.id + '/stream') {
-      const turn = {id:turnId, text:'**核对**\n金额', reply:initial === 'running' ? '已检查第一笔' : answer, state, createdAt};
+      const turn = {id:turnId, text:'**核对**\n金额', reply:initial === 'running' ? '已检查第一笔' : content, state, createdAt};
       return route.fulfill({contentType:'text/event-stream', body:'event: snapshot\ndata: '+JSON.stringify({chat, turns:[turn]})+'\n\n'});
     }
     return route.fulfill({status:404, json:{error:{code:'not_found',message:'任务卡不存在'}}});
@@ -216,5 +216,57 @@ test('同一页面的答复和预览都能用键盘阅读表格，不会重复�
   await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
   const axe=await new AxeBuilder({page}).analyze();
   expect(axe.violations.map(v=>v.id)).toEqual([]);
+  expect(writes).toEqual([]);
+});
+
+test('旧回复的列表段落正常排版，原文、引用和输入框保持独立', async ({page}) => {
+  const content = [
+    '- <p>解释技术问题、概念或代码逻辑</p>',
+    '- 列出对账口径',
+    '- <p class="trace">带属性的标签</p>',
+    '- <p>保留 <b>嵌套</b> 标签</p>',
+    '- `<p>行内示例</p>`', '',
+    '<p>列表外的原文</p>', '',
+    '~~~html', '<p>代码中的示例</p>', '~~~',
+  ].join('\n');
+  const writes = await conversation(page, 'completed', content);
+  const body = page.locator('.thread .shell-answer');
+  const draft = page.getByRole('textbox', {name:'输入消息'});
+  await expect(body.getByRole('listitem').first()).toHaveText('解释技术问题、概念或代码逻辑');
+  await expect(body.locator('li p').first()).toHaveText('解释技术问题、概念或代码逻辑');
+  await expect(body).toContainText('<p class="trace">带属性的标签</p>');
+  await expect(body).toContainText('<p>保留 <b>嵌套</b> 标签</p>');
+  await expect(body.locator('li code')).toHaveText('<p>行内示例</p>');
+  await expect(body).toContainText('<p>列表外的原文</p>');
+  await expect(body.locator('pre')).toHaveText('<p>代码中的示例</p>');
+  await expect(body.locator('p.trace, b')).toHaveCount(0);
+  await draft.fill('我的核对步骤');
+  const source = page.getByRole('button', {name:'查看回复原文'});
+  await source.focus();
+  await source.press('Enter');
+  await expect(page.locator('.answer-source')).toHaveText(content, {useInnerText:false});
+  await expect(draft).toHaveValue('我的核对步骤');
+  await page.getByRole('button',{name:'返回回复排版'}).click();
+  await expect(body.getByRole('listitem').first()).toHaveText('解释技术问题、概念或代码逻辑');
+  await page.getByRole('button',{name:'引用',exact:true}).click();
+  await expect(draft).toHaveValue('我的核对步骤\n\n'+content.split('\n').map(line=>'> '+line).join('\n')+'\n\n');
+  expect(writes).toEqual([]);
+});
+
+test('回复原文只显示文本，切换窄屏和排版均不会请求远端资源', async ({page}) => {
+  const network:string[] = [];
+  await page.route('https://example.org/**',route=>{ network.push(route.request().url()); return route.abort(); });
+  const content = '- <p><img src="https://example.org/" alt="示例"></p>\n- <p>没有结束标签\n\n'+answer+'\n\n'+'长行'.repeat(512);
+  const writes = await conversation(page, 'completed', content);
+  await page.setViewportSize({width:320,height:710});
+  await expect(page.locator('.shell-answer')).toContainText('<p>没有结束标签');
+  await page.getByRole('button',{name:'查看回复原文'}).click();
+  const raw = page.locator('.answer-source');
+  expect(await raw.textContent()).toBe(content);
+  await expect(raw.locator('a, img, script, iframe, table')).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole('button',{name:'返回回复排版'}).click();
+  await expect(page.getByRole('table')).toBeVisible();
+  expect(network).toEqual([]);
   expect(writes).toEqual([]);
 });
