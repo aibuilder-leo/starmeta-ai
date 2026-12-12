@@ -138,12 +138,13 @@ function Evidence({v, status}:Details) {
     (state==='open'?' · 未合并':state==='closed'?' · 已关闭':state==='merged'?' · 已合并':' · 合并状态未知')
     : delivery && v.plan?.delivery==='diff' ? '补丁交付' : '';
   const review = facts?.review;
+  const needsContext = review?.observations.some(item=>item.basis==='needs_context');
   return <Scene title={tests.text} note={decision + (outcome ? '　'+outcome : '')} caption="验证与审阅">
     <dl className="show-details">
       <div><dt>平台验证</dt><dd>{proof.passed?'通过':'未通过'}</dd></div>
       {checks.length>0 && <div><dt>条件通过</dt><dd>{checks.filter(c=>c.result==='pass').length} / {checks.length} 项</dd></div>}
       {manual>0 && <div><dt>人工判断</dt><dd>{manual} 项需人工核对</dd></div>}
-      {review && <div><dt>交叉检查</dt><dd>{review.reviewerName}{review.needsAttention ? ' · 有提醒' : ' · 已检查'}</dd></div>}
+      {review && <div><dt>交叉检查</dt><dd>{review.reviewerName}{needsContext ? ' · 有待核实项' : review.needsAttention ? ' · 有提醒' : ' · 已检查'}</dd></div>}
     </dl>
   </Scene>;
 }

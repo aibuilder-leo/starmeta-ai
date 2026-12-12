@@ -30,6 +30,18 @@ describe('team review evidence', () => {
   const row = { reviewerId: 'reviewer', reviewerName: '小林', revisionId: 'r1', teamTaskId: 'team1', evidenceId: 'ev1',
     deliveryVersion: 1, commitSha: sha, summary: '核对计数', needsAttention: true,
     observations: [{ path: 'src/report.ts', line: 8, note: '缺少空输入测试' }] };
+  it('keeps old observations unclassified and requires attention for missing context', () => {
+    const item = row.observations[0]!;
+    const visible = { ...row, needsAttention: false, observations: [{ ...item, basis: 'visible' }] };
+    expect(CandidateReview.parse(visible)).toEqual(visible);
+    const pending = { ...row, observations: [...visible.observations, { ...item, line: 9, basis: 'needs_context' }] };
+    expect(CandidateReview.parse(pending)).toEqual(pending);
+    expect(CandidateReview.safeParse({ ...pending, needsAttention: false }).success).toBe(false);
+    for (const basis of ['approved', 'verified', '', null, {}]) {
+      expect(CandidateReview.safeParse({ ...row, observations: [{ ...item, basis }] }).success).toBe(false);
+    }
+  });
+
   it('requires a pinned version, reviewer revision and lines without any approval field', () => {
     expect(CandidateReview.parse(row)).toEqual(row);
     for (const invalid of [{ observations: [] }, { revisionId: '' }, { deliveryVersion: 0 }, { commitSha: 'HEAD' },

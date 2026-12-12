@@ -40,6 +40,51 @@ describe('independent review of a task-card candidate', () => {
     expect(request.system).toContain('additions');
   });
 
+  it('flags claims that depend on missing context and preserves line binding', () => {
+    const changes = reviewAdditions(example);
+    const unresolved = {change:1,note:'需查看导入声明才能判断比较方式',basis:'needs_context'};
+    const visible = {change:3,note:'补丁增加一次调用',basis:'visible'};
+    const answer = (observations:unknown[])=>JSON.stringify({summary:'待核对导入', needsAttention:false, observations});
+    const parsed = resolveReviewReply(answer([visible,unresolved]),changes);
+    expect(parsed.needsAttention).toBe(true);
+    expect(parsed.observations).toEqual([
+      {path:'b.js',line:1,note:visible.note,basis:'visible'},
+      {path:'a.js',line:4,note:unresolved.note,basis:'needs_context'},
+    ]);
+    expect(resolveReviewReply(answer([visible]),changes).needsAttention).toBe(false);
+    expect(resolveReviewReply(reply(1),changes).observations[0]).not.toHaveProperty('basis');
+    for (const extra of [{basis:'approved'},{change:42},{source:'outside'}])
+      expect(()=>resolveReviewReply(answer([{...unresolved,...extra}]),changes)).toThrow();
+    expect(()=>resolveReviewReply(answer([visible,{...unresolved,change:3}]),changes)).toThrow('invalid_change');
+  });
+
+  it('restricts both input formats to the evidence actually shown', () => {
+    for (const diff of [example,manyChanges(271,'const item = "订单汇总"; // ')]) {
+      const {system,text}=reviewContext(details,diff.patch.text,reviewAdditions(diff))!;
+      expect(JSON.parse(text).omittedFileStarts).toEqual([{firstChange:1,lines:2}]);
+      expect(system).toContain('needs_context');
+      expect(system).toContain('visible');
+      expect(system).toContain('未展示');
+      expect(system).toContain('导入');
+      expect(system).toContain('同一个 change 编号只能出现一次');
+    }
+  });
+
+  it('marks only the missing start of a file, even if it has multiple hunks', () => {
+    const revision = { ...example, patch:{ ...example.patch, text: patch.replace('+++ b/fake.js','@@ -16,0 +17 @@\n+++ b/fake.js') } };
+    const changes = reviewAdditions(revision);
+    expect(changes.map(row=>row.line)).toEqual([4,17,1]);
+    const make = (diff:CodingArtifacts)=>JSON.parse(reviewContext(details,diff.patch.text,reviewAdditions(diff))!.text);
+    expect(make(revision).omittedFileStarts).toEqual([{firstChange:1,lines:2}]);
+    expect(make({...revision,patch:{...revision.patch,text:revision.patch.text.replace('+3,3','+1,3')}})).not.toHaveProperty('omittedFileStarts');
+    const room = make(revision);
+    delete room.omittedFileStarts;
+    const remaining = 32000-Buffer.byteLength(JSON.stringify(room));
+    const context = reviewContext({...details,duty:details.duty+'x'.repeat(remaining)},revision.patch.text,changes)!;
+    expect(JSON.parse(context.text)).not.toHaveProperty('omittedFileStarts');
+    expect(JSON.parse(context.text).patch).toBe(revision.patch.text);
+  });
+
   it('sends every line once when repeated metadata would hide a reviewable patch', () => {
     const diff = manyChanges(271, 'const item = "订单汇总"; // ');
     const changes = reviewAdditions(diff);
@@ -115,7 +160,10 @@ describe('independent review of a task-card candidate', () => {
       const rounds=new ReadOnlyRounds(cp.store,{async run({text,emit}){
         inputs.push(text);
         if (scenario==='revoked') cp.store.patchEmployee(reviewer.id,reviewer.version,{state:'paused'});
-        emit(reply(scenario==='fabricated'?999:1));
+        emit(scenario==='choice'
+          ? JSON.stringify({summary:'确认依赖',needsAttention:false,
+              observations:[{change:1,basis:'needs_context',note:'请查看导入以确认调用语义'}]})
+          : reply(scenario==='fabricated'?999:1));
       }},false,()=>undefined);
       cp.enableTeamReview(rounds);
       const confirmed = scenario==='ok' || asks ? TaskCard.parse(await send(path+'/'+card.id+'/adjust',
@@ -168,6 +216,7 @@ describe('independent review of a task-card candidate', () => {
         expect(records).toHaveLength(1);
         expect(CandidateReview.parse(proof)).toMatchObject({reviewerId:reviewer.id,revisionId:reviewer.active_revision_id,teamTaskId:records[0]!.id,
           evidenceId:evidence.id,commitSha:evidence.commit_sha,deliveryVersion:1,needsAttention:true});
+        if (scenario==='choice') expect(proof?.observations[0]?.basis).toBe('needs_context');
         const stored=cp.store.artifacts(task.id).find(a=>a.kind==='coding_delivery');
         expect(JSON.parse(stored!.data_json).candidateReview).toEqual(proof);
         expect(cp.store.v3.teamHandoffs(taskId).some(h=>h.from_employee_id===reviewer.id&&h.to_employee_id===task.employee_id)).toBe(true);
