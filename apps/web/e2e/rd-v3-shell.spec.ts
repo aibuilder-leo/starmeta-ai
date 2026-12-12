@@ -655,6 +655,52 @@ test('手动群聊只显示成员，重试失败回复并保留服务端检索�
   expect(retried).toBe(true);
 });
 
+test('群聊转项目纪要先核对可见范围，提交只发送确认过的内容并复查群权限', async({page})=>{
+  await mock(page);
+  const group={id:'g1',name:'支付小组',projectId:'p1',employeeIds:['e1'],userIds:['local'],canManage:true,version:1};
+  let manager=true;
+  const published:unknown[]=[];
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{groups:true,meetings:true}}));
+  await page.route('**/api/groups**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/groups'))return route.fulfill({json:{groups:[group]}});
+    if(path.endsWith('/g1'))return route.fulfill({json:{...group,canManage:manager}});
+    if(path.endsWith('/messages'))return route.fulfill({json:{messages:[
+      {id:'1',seq:1,authorKind:'user',authorId:'local',state:'posted',text:'核对渠道订单退款'},
+      {id:'2',seq:2,authorKind:'employee',authorId:'e1',state:'posted',text:'需要覆盖负数金额'},
+      {id:'3',seq:3,authorKind:'employee',authorId:'e1',state:'failed',text:'失败消息'},
+    ]}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.route('**/api/meetings**',route=>{
+    if(route.request().method()==='GET')return route.fulfill({json:{notes:[]}});
+    const data=route.request().postDataJSON();
+    published.push(data);
+    return route.fulfill({status:201,json:{...data,id:'note1',createdAt:now,summary:{discussion:[],decisions:[],todos:[],candidates:['增加退款测试']}}});
+  });
+  await page.goto('/#/v3/groups/g1?shell=3');
+  const prepare=page.getByRole('button',{name:'整理为纪要'});
+  await prepare.click();
+  const body=page.getByRole('textbox',{name:'会议原文'});
+  await expect(body).toHaveValue(/核对渠道订单退款[\s\S]*阿程[\s\S]*需要覆盖负数金额/);
+  await expect(body).not.toHaveValue(/失败消息/);
+  await expect(page.getByText(/项目的所有成员/)).toBeVisible();
+  expect(published).toEqual([]);
+  await page.getByRole('button',{name:'返回群聊'}).click();
+  await prepare.click();
+  manager=false;
+  const share=page.getByRole('button',{name:'确认并整理为项目纪要'});
+  await share.click();
+  await expect(page.getByRole('alert')).toContainText('群组权限已变更');
+  expect(published).toEqual([]);
+  manager=true;
+  await body.fill('仅共享订单退款讨论');
+  await share.click();
+  await expect(page.getByRole('button',{name:'生成技术方案草稿'})).toBeVisible();
+  expect(published).toHaveLength(1);
+  expect(published[0]).toMatchObject({title:group.name,projectId:'p1',text:'仅共享订单退款讨论'});
+});
+
 test('会议候选转方案先生成可重试草稿，不直接启动工作项', async({page})=>{
   await mock(page);
   await page.route('**/api/collaboration',route=>route.fulfill({json:{meetings:true}}));

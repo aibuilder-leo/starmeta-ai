@@ -238,7 +238,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (!p1) return true;
       const scope = p1.projectScope(req);
       return cp.store.employeeProjects(employeeId).some((id) => scope.includes(id));
-    }, (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }));
+    }, (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }), options.p1?.preview ? undefined : options.cards);
   const mentions = p1 && !options.p1?.preview && options.repositories && process.env.STARMATE_GITHUB_MENTIONS === '1';
   if (mentions) registerGithubMentions(app, cp, p1!, options.repositories!);
   if (options.cards && !options.p1?.preview) registerTaskCards(app, options.cards, cp, p1);

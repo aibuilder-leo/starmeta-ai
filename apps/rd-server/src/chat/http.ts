@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ChatCancel, ChatCreate, ChatId, ChatSend, ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
 import { MinuteLimit } from '../limits';
+import type { TaskCards } from './task-cards';
 import type { ChatService } from './service';
 import { cardPaths } from './task-card-http';
 import type { HandoffDraftContext } from './handoff-prompt';
@@ -30,12 +31,18 @@ type ProjectAllowed = (request: FastifyRequest, projectId: string) => boolean;
 type EmployeeAllowed = (request: FastifyRequest, employeeId: string) => boolean;
 
 export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection, projectAllowed?: ProjectAllowed, employeeAllowed?: EmployeeAllowed,
-  audit?: (employeeId: string, chatId: string) => void): void {
+  audit?: (employeeId: string, chatId: string) => void, cards?: TaskCards): void {
   const privateLimit = new MinuteLimit(20);
   const { chat, stream, messages, cancel } = endpoints(collection);
   const streams = new Set<() => void>();
   app.addHook('preClose', async () => { for (const end of streams) end(); });
-  app.get(collection, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send({ chats: service.list(identity(request).owner) }));
+  app.get(collection, async (request, reply) => {
+    const { owner, active } = identity(request);
+    const chats = service.list(owner);
+    const visible = cards && projectAllowed && active()
+      ? cards.history(owner,chats,projectId=>projectAllowed(request,projectId)) : chats;
+    return reply.header('Cache-Control', 'private, no-store').send({ chats: visible });
+  });
   app.post(collection, async (request, reply) => {
     const owner = identity(request).owner;
     const { projectId, employeeId } = ChatCreate.parse(request.body ?? {});
