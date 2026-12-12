@@ -189,6 +189,32 @@ describe('V4 starmate_exec：授权快照与只读阶段', () => {
     } finally { await proxy.close(); }
   });
 
+  it('只读分析发现文件摘要被误用作提交号时，允许同一回合改正且不代填引用', async () => {
+    const f = await fixture();
+    const ctx = context(f, { nodeType: 'execute', taskKind: 'review', workKind: 'analysis', planConfirmed: true });
+    const baseSha = 'a'.repeat(40);
+    ctx.snapshot = { ...ctx.snapshot, analysisMode: 'code_only', baseSha, delivery: 'analysis_report' };
+    const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+    try {
+      const submit = (sha: string) => toolCall(proxy, 'starmate_finish', {
+        type: 'analysis_report', analysisReport: {
+          conclusion: '固定基线检查', confidence: 'medium', notRuledOut: [], recommendation: '补测试',
+          claims: [{ text: '存在说明', status: 'confirmed', evidence: [
+            { type: 'code', path: 'README.md', startLine: 1, endLine: 1, sha },
+          ] }],
+        },
+      });
+      for (const wrong of ['b'.repeat(40), 'c'.repeat(64)]) {
+        const rejected = await submit(wrong);
+        expect(rejected.result.isError).toBe(true);
+        expect(rejected.result.content[0]!.text).toContain('baseSha');
+        expect(proxy.result()).toBeFalsy();
+      }
+      expect((await submit(baseSha)).result.isError).toBeFalsy();
+      expect(proxy.result()).toMatchObject({ type: 'submit_analysis', report: { claims: [{ evidence: [{ sha: baseSha }] }] } });
+    } finally { await proxy.close(); }
+  });
+
   it('code 执行阶段缺授权快照或能力时拒绝写命令，授权允许后放行', async () => {
     const f = await fixture();
     const authorization = AuthorizationSnapshot.parse({
