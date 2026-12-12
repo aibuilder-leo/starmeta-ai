@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { TaskCard, TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 import { shellLink } from './route';
-import { Av, EmpAv, starColor } from './parts';
+import { Av, EmpAv, employeeRole, starColor } from './parts';
 import type { V3Employee } from '../types';
 
 const path = (id: string) => '/api/chats/' + encodeURIComponent(id) + '/task-card';
@@ -22,7 +22,6 @@ const pausedText = {
   runtime_failed: '模型暂时不可用，尚未派活。请稍后重试。',
 };
 const labels = { design: '方案设计', build: '开发', review: '交叉检查' };
-const roleNames: Record<string, string> = { architect: '架构师', 'fullstack-engineer': '全栈研发', 'backend-engineer': '后端研发', 'review-engineer': '评审员', 'test-engineer': '测试研发' };
 
 export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: TaskCard; employees: V3Employee[]; onUpdate: (value: TaskCard) => void; onRetry: () => void }) {
   const [editing, edit] = useState(false);
@@ -58,7 +57,7 @@ export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: 
             return <div className="row" key={stage}>{e && <EmpAv employee={e} />}<span className="grow"><b>{label(stage)}</b>
               {editing ? <select aria-label={label(stage)} value={selected[stage] ?? ''} onChange={event => select({ ...selected, [stage]: event.target.value })}>
                 <option value="">选择员工</option>{employees.filter(e => valid(e, stage)).map(e => <option value={e.id} key={e.id}>{e.name}</option>)}</select>
-                : e ? ' · ' + e.name + '（' + (roleNames[e.templateId] ?? e.skillLabel ?? '') + '）' : optional ? ' · 未安排，可选' : ' · 待分配'}</span>
+                : e ? ' · ' + e.name + '（' + employeeRole(e) + '）' : optional ? ' · 未安排，可选' : ' · 待分配'}</span>
               {!editing && !optional && (!e ? <span className="chip warn">{problem ?? '请重新选择员工'}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
           })}</div>
           {editing && !analysis && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}

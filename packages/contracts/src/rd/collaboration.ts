@@ -14,7 +14,17 @@ export const ReviewCommand = z.strictObject({
   const parts = text.split('/');
   return { requestId, text, repository: parts[4] + '/' + parts[5], iid: Number(parts[7]) };
 });
-const groupFields = { name: z.string().trim().min(1).max(60), employeeIds: z.array(id).max(20), userIds: z.array(id).max(50) };
+export const GROUP_USER_LIMIT = 50;
+export const GROUP_EMPLOYEE_LIMIT = 20;
+const groupFields = { name: z.string().trim().min(1).max(60), employeeIds: z.array(id).max(GROUP_EMPLOYEE_LIMIT), userIds: z.array(id).max(GROUP_USER_LIMIT) };
+// A group invitation only needs the display name and project member ID.
+export const GroupPerson = z.strictObject({ userId: id, displayName: z.string().min(1).max(320) });
+export const GroupInviteQuery = z.strictObject({ projectId: id, query: z.string().trim().max(320).default('') });
+export const GroupInviteChoices = z.strictObject({
+  projectId: id, members: z.array(GroupPerson).max(GROUP_USER_LIMIT), more: z.boolean(),
+});
+export type GroupPerson = z.infer<typeof GroupPerson>;
+export type GroupInviteChoices = z.infer<typeof GroupInviteChoices>;
 export const GroupCreate = z.strictObject({ ...groupFields, userIds: groupFields.userIds.default([]), projectId: id, requestId: id });
 export const GroupPatch = z.strictObject(groupFields).partial().extend({ expectedVersion: z.number().int().positive(), archived: z.literal(true).optional() });
 export const GROUP_MENTION_LIMIT = 3;
@@ -23,7 +33,10 @@ export const GroupPost = z.strictObject({
   expectedVersion: z.number().int().positive().optional(),
   mentionIds: z.array(id).max(GROUP_MENTION_LIMIT).optional(),
 });
-export const GroupSummary = z.strictObject({ ...groupFields, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string() });
+export const GroupSummary = z.strictObject({
+  ...groupFields, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string(),
+  people: z.array(GroupPerson).max(GROUP_USER_LIMIT).optional(),
+}).refine(g => !g.people || g.people.every(p => g.userIds.includes(p.userId)));
 export const GroupMessage = z.strictObject({
   id, seq: z.number().int().positive(), authorKind: z.enum(['employee', 'user']), authorId: id, text: z.string(),
   sources: z.array(z.string().max(400).url().startsWith('https://')).max(5).optional(),

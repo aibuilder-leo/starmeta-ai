@@ -201,6 +201,9 @@ export function ShellApp() {
   // Mount the draft only once its owner and project scope are known. A later revocation still unmounts it.
   const scopeReady = overview !== null && (!oidcMode || Boolean(identity));
 
+  const groupProjects = !scopeReady || overview?.preview ? [] : projects.filter(p => !oidcMode || overview?.dispatchableProjectIds?.includes(p.id));
+  const groupProject = groupProjects.find(p => p.id === project?.id) ?? groupProjects[0];
+
   const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
@@ -221,12 +224,12 @@ export function ShellApp() {
             onClick={() => { show(undefined); if (registration.allowed) registration.show(); else setEntryHelp(true); }}>
             <span aria-hidden="true">{registration.allowed ? '＋' : 'ⓘ'}</span>{registration.allowed ? '接入项目' : '项目接入'}
           </button>}
-          manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && project && (!oidcMode || overview?.dispatchableProjectIds?.includes(project.id)) ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
+          manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && groupProject ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setWizard(true); } : undefined} />
         {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
-        </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} manageable={overview?.manageableProjectIds ?? []} id={route.id} employees={employees}
-          meetingProjects={features?.meetings && !overview?.preview ? projects.filter(p=>!oidcMode || overview?.dispatchableProjectIds?.includes(p.id)) : []} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
+        </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}
+          groupProjects={groupProjects} meetings={Boolean(features?.meetings)} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
           route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={() => refreshOverview()}
@@ -249,7 +252,7 @@ export function ShellApp() {
           onCreated={id => { closeEntry(); refreshOverview(id); }} />
       </Suspense>}
       {notice && <div className="entry-notice" role="status">{notice}</div>}
-      {groupDialog && project && <GroupDialog userId={identity?.userId ?? 'local'} research={Boolean(features?.research)} projects={projects} employees={employees} projectId={project.id} group={groupDialog === 'new' ? undefined : groupDialog}
+      {groupDialog && groupProject && <GroupDialog key={identity?.userId} userId={identity?.userId ?? 'local'} research={Boolean(features?.research)} projects={groupProjects} employees={employees} projectId={groupProject.id} group={groupDialog === 'new' ? undefined : groupDialog}
         close={closeModal} saved={value => { closeModal(); refreshGroups(); location.hash = shellLink('/groups/' + encodeURIComponent(value.id)); }} />}
       {wizard && <Wizard projects={(oidcMode ? projects.filter((item) => (overview?.manageableProjectIds ?? []).includes(item.id)) : projects)} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}

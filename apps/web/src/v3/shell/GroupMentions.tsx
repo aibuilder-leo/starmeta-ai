@@ -1,10 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { GROUP_MENTION_LIMIT, isMentionStart, resolveGroupMentions } from '@starmeta-ai/contracts/rd/browser';
 import type { V3Employee } from '../types';
-import { EmpAv } from './parts';
+import { EmpAv, employeeRole as role } from './parts';
 import './group-mentions.css';
-
-const role = (e: V3Employee) => e.templateName || e.positionName || e.responsibility || '数字员工';
 
 function tokenAt(text: string, caret: number, members: V3Employee[]) {
   const start = Math.max(text.lastIndexOf('@', caret - 1), text.lastIndexOf('＠', caret - 1));

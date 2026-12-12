@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { ErrorCodes, GroupCreate, GroupPatch, GroupPost, GroupSummary, RdError, requestHash, type GroupMessage } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GROUP_USER_LIMIT, GroupCreate, GroupInviteChoices, GroupInviteQuery, GroupPatch, GroupPost, GroupSummary, RdError, requestHash, type GroupMessage } from '@starmeta-ai/contracts/rd';
 import type { Store } from '../store';
 import type { P1Http } from '../p1/http';
 import { MinuteLimit } from '../limits';
@@ -39,8 +39,10 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
       canManage: row.created_by === who.userId, employeeIds: ids('employee').filter(e => store.employeeProjects(e).includes(row.project_id)), userIds: ids('user') });
   }
   function membership(id: string, projectId: string, who: Person, userIds: string[], employeeIds: string[]) {
+    const users = new Set([who.userId, ...userIds]);
+    if (users.size > GROUP_USER_LIMIT) throw new RdError(ErrorCodes.validation, '群组成员人数已达上限');
     db.run('DELETE FROM chat_group_members WHERE group_id=?', id);
-    for (const user of new Set([who.userId, ...userIds])) {
+    for (const user of users) {
       if (p1 ? !db.get('SELECT 1 FROM p1_project_members WHERE project_id=? AND user_id=?', projectId, user) : user !== 'local') missing();
       db.run("INSERT INTO chat_group_members VALUES(?,'user',?)", id, user);
     }
@@ -98,7 +100,29 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
     });
     return reply.code(201).send(read(id, who));
   });
-  app.get(route, async req => read(groupId(req), person(req)));
+  // Use the same project authority as creating a group. Membership administration stays owner-only.
+  if (p1) app.get('/api/groups/invitees', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { projectId, query } = GroupInviteQuery.parse(req.query);
+    const who = person(req);
+    if (!who.active() || !who.canRead(projectId)) return missing();
+    p1.cardDispatcher(req, projectId);
+    const rows = db.all(
+      'SELECT m.user_id AS userId,u.display_name AS displayName FROM p1_project_members m JOIN auth_users u ON u.id=m.user_id ' +
+      'WHERE m.project_id=? AND m.user_id<>? AND instr(lower(u.display_name),lower(?))>0 ' +
+      'ORDER BY u.display_name COLLATE NOCASE,m.user_id LIMIT ?', projectId, who.userId, query, GROUP_USER_LIMIT + 1);
+    return GroupInviteChoices.parse({ projectId, members: rows.slice(0, GROUP_USER_LIMIT), more: rows.length > GROUP_USER_LIMIT });
+  });
+  app.get(route, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const group = read(groupId(req), person(req));
+    if (!p1) return group;
+    const people = db.all(
+      'SELECT m.user_id AS userId,u.display_name AS displayName FROM chat_group_members g ' +
+      'JOIN p1_project_members m ON m.project_id=? AND m.user_id=g.member_id JOIN auth_users u ON u.id=m.user_id ' +
+      "WHERE g.group_id=? AND g.member_kind='user' ORDER BY g.rowid", group.projectId, group.id);
+    return GroupSummary.parse({ ...group, people });
+  });
   app.patch(route, async req => {
     const who = person(req), group = read(groupId(req), who), body = GroupPatch.parse(req.body);
     if (!group.canManage) throw new RdError(ErrorCodes.forbidden, '只有创建人可修改群组');
@@ -178,9 +202,12 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
     reply.raw.writeHead(200, { 'X-Starmate-API': '1', 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no' });
     const listeners = watchers.get(group.id) ?? new Set<() => void>();
     const end = () => reply.raw.end();
+    let knownVersion = group.version;
     const emit = (data = true) => {
       try {
-        read(group.id, who);
+        const current = read(group.id, who);
+        // Project membership changes can be committed outside this router.
+        if (current.version !== knownVersion) { knownVersion = current.version; data = true; }
         if (reply.raw.writableLength > 1048576) return end();
         reply.raw.write(data ? 'event: change\ndata: {}\n\n' : ': heartbeat\n\n');
       } catch { end(); }

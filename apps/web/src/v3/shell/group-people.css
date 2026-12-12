@@ -1,0 +1,30 @@
+.sm-shell .modal.group-dialog {
+  width: min(480px, 94vw); max-height: 90dvh; display: flex; flex-direction: column;
+  padding: 0; overflow: hidden; color: var(--fg);
+}
+.sm-shell .group-dialog .group-intro { padding: 22px 24px 0; }
+.sm-shell .group-dialog .group-intro p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--fg-2); }
+.sm-shell .group-dialog .group-scroll {
+  padding: 0 24px 10px; overflow-y: auto; min-height: 0; overscroll-behavior: contain;
+}
+.sm-shell .group-dialog .fl, .sm-shell .group-dialog .grp-t { color: var(--fg-2); }
+.sm-shell .group-dialog select, .sm-shell .group-dialog input[type="search"] {
+  width: 100%; border-radius: 10px; border: 1px solid var(--line-2);
+  background: var(--panel); color: var(--fg); font: 14px/1.45 var(--font); padding: 8px 10px;
+}
+.sm-shell .group-dialog .pick { min-height: 42px; padding: 9px 6px; border-radius: 8px; border-bottom: 0; cursor: pointer; }
+.sm-shell .group-dialog .pick[aria-disabled] { cursor: default; }
+.sm-shell .group-dialog .pick:hover:not([aria-disabled]) { background: var(--accent-bg); }
+.sm-shell .group-dialog .pick .grow { overflow-wrap: anywhere; min-width: 0; }
+.sm-shell .group-dialog .pick .group-duty { display: block; margin-top: 3px; font-size: 12px; color: var(--fg-2); line-height: 1.5; }
+.sm-shell .group-dialog .pick input { width: 16px; height: 16px; flex: none; }
+.sm-shell .group-people { border-top: 1px solid var(--line); margin-top: 10px; }
+.sm-shell .group-people .grp-t { margin: 12px 0 6px; }
+.sm-shell .group-people input[type="search"] { margin: 2px 0 6px; }
+.sm-shell .group-people .group-search-note:not(:empty) { font-size: 13px; line-height: 1.5; margin: 8px 0; color: var(--fg-2); }
+.sm-shell .group-dialog .group-actions { display: flex; padding: 14px 24px; border-top: 1px solid var(--line); gap: 8px; justify-content: flex-end; }
+@media (max-width: 540px), (max-height: 550px) {
+  .sm-shell .group-dialog .group-intro { padding: 14px 16px 0; }
+  .sm-shell .group-dialog .group-scroll { padding-inline: 16px; }
+  .sm-shell .group-dialog .group-actions { padding: 12px 16px; }
+}
