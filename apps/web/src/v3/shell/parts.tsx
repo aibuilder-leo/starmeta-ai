@@ -14,7 +14,7 @@ export function colorOf(employee: Pick<V3Employee, 'id' | 'color'>): string {
 }
 
 export function Av({ name, color, lg }: { name: string; color: string; lg?: boolean }) {
-  return <span className={lg ? 'av lg' : 'av'} style={{ background: color }}>{name.slice(0, 1)}</span>;
+  return <span className={lg ? 'av lg' : 'av'} style={{ background: color }}>{Array.from(name).at(name.startsWith('小')||name.startsWith('阿') ? -1 : 0)}</span>;
 }
 
 export function EmpAv({ employee, lg }: { employee: Pick<V3Employee, 'id' | 'color' | 'name'>; lg?: boolean }) {

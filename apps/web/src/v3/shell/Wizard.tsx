@@ -94,7 +94,7 @@ export function Wizard({ projects, onClose, onCreated }: {
         <div className="wz-steps">{steps.map((label, i) => <span key={label} style={{ display: 'contents' }}>{i > 0 && <i />}<span className={i === step ? 'on' : i < step ? 'done' : ''}>{i < step ? '✓ ' : ''}{label}</span></span>)}</div>
         <div className="wz-body">
           {step === 0 && <><div className="tpl-grid">{CARDS.filter(item => item.id !== 'advisor' || available?.has('advisor')).map((item) => {
-            const pending = item.id === 'scientist' && !available?.has('chief-scientist') ? '二期' : item.pending ?? (!available ? '读取中' : item.templateId && !available.has(item.templateId) ? '即将上线' : undefined);
+            const pending = item.id === 'scientist' && !available?.has('chief-scientist') ? '未启用检索' : item.pending ?? (!available ? '读取中' : item.templateId && !available.has(item.templateId) ? '即将上线' : undefined);
             return <button key={item.id} type="button" className={['tpl', cardId === item.id ? 'on' : '', pending ? 'dim' : ''].filter(Boolean).join(' ')} disabled={Boolean(pending)} onClick={() => pick(item)}>
               <b>{item.name}</b>{pending && <span className="pill">{pending}</span>}<span>{item.desc}</span></button>;
           })}</div>

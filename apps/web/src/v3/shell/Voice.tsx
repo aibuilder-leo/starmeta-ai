@@ -64,7 +64,8 @@ export function Voice({ enabled, onText }: { enabled: boolean; onText: (text: st
       if (!controller.signal.aborted) { setState('idle'); setError(e instanceof DOMException ? '无法使用麦克风，请检查浏览器权限' : '此浏览器无法录音'); }
     }
   }
-  const title = !enabled ? '二期：语音对话与会议记录' : state === 'recording' ? '结束录音' : '语音输入';
+  if (!enabled) return null;
+  const title = state === 'recording' ? '结束录音' : '语音输入';
   return <>{error && <span className="tiny" role="alert" style={{ color: 'var(--err)' }}>{error}</span>}
     {state !== 'idle' && <span className="chip run" role="status">{state === 'recording' ? '录音中' : state === 'starting' ? '请求权限' : '识别中'}</span>}
     <button type="button" className={'icon mic' + (state === 'recording' ? ' pulse' : '')} title={title} aria-label={title}

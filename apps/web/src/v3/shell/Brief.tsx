@@ -53,7 +53,7 @@ function pickTasks(overview: Overview | null) {
   return tasks;
 }
 
-export default function Brief({id,overview,refresh}: { id: string | undefined; overview: Overview | null; refresh: () => void }) {
+export default function Brief({id,overview}: { id: string | undefined; overview: Overview | null }) {
   const tasks = pickTasks(overview);
   const task = id ?? tasks[0]?.id;
   const scope = overview?.projects?.map(p=>p.id).sort().join(',') ?? '';
@@ -85,7 +85,6 @@ export default function Brief({id,overview,refresh}: { id: string | undefined; o
     void read();
     return () => {controller.abort(); clearTimeout(timeout);};
   },[task,scope,revision]);
-  useEffect(() => { if (oidcMode) return; const timer=setInterval(refresh, 12000); return () => clearInterval(timer); },[refresh]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.altKey || e.metaKey || e.ctrlKey || (e.target instanceof Element && e.target.closest('select,input,textarea,[contenteditable]'))) return;
