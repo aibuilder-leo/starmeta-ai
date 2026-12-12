@@ -635,7 +635,10 @@ describe('R1 mass deletion and budget gates', () => {
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 
-  it('opens a budget gate on wall-clock exhaustion, extends once on approval and completes', async () => {
+  // Drive time only once execution is actually parked. Slow Git setup must not consume the budget under test.
+  async function withWallBudget(key: string, limit: number,
+    check: (opened: ReturnType<typeof tempServer>, id: string) => Promise<void> | void,
+    configure?: (opened: ReturnType<typeof tempServer>) => Promise<void>) {
     let markExecutionStarted!: () => void;
     const executionStarted = new Promise<void>((resolve) => { markExecutionStarted = resolve; });
     const runtime = new FakeRuntime();
@@ -649,10 +652,22 @@ describe('R1 mass deletion and budget gates', () => {
     } });
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
-      const session = triggerSession(opened, '【慢】墙钟预算测试', { maxWallMs: 1800, maxModelCostMilli: 0, maxRetries: 1 }, 'wall');
+      await configure?.(opened);
+      const session = triggerSession(opened, '【慢】墙钟预算测试', { maxWallMs: limit, maxModelCostMilli: 0, maxRetries: 1 }, key);
       await Promise.race([executionStarted, session.then(() => { throw new Error('session settled before execution'); })]);
-      await vi.advanceTimersByTimeAsync(1800);
+      await vi.advanceTimersByTimeAsync(limit);
       const id = await session;
+      expect(budgetOfJson(opened, id).spentMs).toBe(limit);
+      await check(opened, id);
+    } finally {
+      vi.useRealTimers();
+      await opened.release();
+      removeTestDir(opened.dir);
+    }
+  }
+
+  it('opens a budget gate on wall-clock exhaustion, extends once on approval and completes', async () => {
+    await withWallBudget('wall', 1800, async (opened, id) => {
       const waiting = opened.cp.getSession(id);
       expect(waiting.task.state).toBe('waiting');
       expect(waiting.task.waitReason).toBe('gate');
@@ -663,7 +678,6 @@ describe('R1 mass deletion and budget gates', () => {
       const before = budgetOfJson(opened, id);
       expect(before.budgetExtensions ?? 0).toBe(0);
       expect(before.costUnknown).toBe(true);
-      expect(before.spentMs).toBe(1800);
       const approved = await opened.cp.decideGate(id, gate.id, { expectedVersion: waiting.task.version, decision: 'approve' }, 'wall-approve');
       expect(approved.body.task.state).toBe('review');
       expect(approved.body.evidence?.passed).toBe(true);
@@ -671,54 +685,43 @@ describe('R1 mass deletion and budget gates', () => {
       expect(after.maxWallMs).toBe(3600);
       expect(after.budgetExtensions).toBe(1);
       expect(approved.body.timeline.some((event) => event.type === 'budget.extended')).toBe(true);
-    } finally {
-      vi.useRealTimers();
-      await opened.release();
-      removeTestDir(opened.dir);
-    }
+    });
   }, 30000);
 
   it('ends a rejected budget gate as non-retryable budget_exhausted', async () => {
-    const opened = tempServer();
-    try {
-      const id = await triggerSession(opened, '【慢】墙钟预算拒绝', { maxWallMs: 1500, maxModelCostMilli: 0, maxRetries: 1 }, 'wall-reject');
+    await withWallBudget('wall-reject', 1500, async (opened, id) => {
       const waiting = opened.cp.getSession(id);
+      expect(waiting.task).toMatchObject({ state: 'waiting', waitReason: 'gate' });
+      expect(waiting.session.gates).toHaveLength(1);
       const gate = waiting.session.gates[0]!;
+      expect(gate.ruleId).toBe('budget_exceed');
+      expect(gate.action).toMatchObject({ kind: 'budget', dimension: 'wall_ms', limit: 3000 });
       const rejected = await opened.cp.decideGate(id, gate.id, { expectedVersion: waiting.task.version, decision: 'reject', note: '预算不再追加' }, 'wall-reject-gate');
       expect(rejected.body.task.state).toBe('failed');
       expect(rejected.body.failure).toMatchObject({ code: 'budget_exhausted', retryable: false, recoveryAction: 'new_session' });
       expect(rejected.body.allowedActions).not.toContain('retry');
       expect(rejected.body.session.gates[0]?.state).toBe('rejected');
       await expect(opened.cp.retry(id, { expectedVersion: rejected.body.task.version }, 'wall-reject-retry')).rejects.toThrow('预算已耗尽');
-    } finally { await opened.release(); removeTestDir(opened.dir); }
+      expect(budgetOfJson(opened, id).maxWallMs).toBe(1500);
+    });
   }, 30000);
 
-  it('fails without a gate once the configured budget extensions are exhausted', async () => {
-    const opened = tempServer();
-    try {
-      const policy = defaultGatePolicy();
-      policy.rules.find((rule) => rule.id === 'budget_exceed')!.params = { maxExtensions: 0 };
-      await opened.cp.updateGatePolicy(policy, 'tighten-no-extensions');
-      const id = await triggerSession(opened, '【慢】墙钟预算上限', { maxWallMs: 1200, maxModelCostMilli: 0, maxRetries: 1 }, 'wall-exhausted');
+  it.each([
+    { key: 'wall-exhausted', reason: 'the configured budget extensions are exhausted' },
+    { key: 'wall-forbid', reason: 'budget_exceed is forbidden' },
+  ])('fails without a gate when $reason', async ({ key }) => {
+    await withWallBudget(key, 1200, (opened, id) => {
       const session = opened.cp.getSession(id);
       expect(session.task.state).toBe('failed');
       expect(session.failure).toMatchObject({ code: 'budget_exhausted', retryable: false });
       expect(session.session.gates).toHaveLength(0);
-    } finally { await opened.release(); removeTestDir(opened.dir); }
-  }, 30000);
-
-  it('fails like the existing policy when budget_exceed is forbidden', async () => {
-    const opened = tempServer();
-    try {
+    }, async (opened) => {
       const policy = defaultGatePolicy();
-      policy.rules.find((rule) => rule.id === 'budget_exceed')!.level = 'forbid';
-      await opened.cp.updateGatePolicy(policy, 'forbid-budget');
-      const id = await triggerSession(opened, '【慢】墙钟预算禁止', { maxWallMs: 1200, maxModelCostMilli: 0, maxRetries: 1 }, 'wall-forbid');
-      const session = opened.cp.getSession(id);
-      expect(session.task.state).toBe('failed');
-      expect(session.failure).toMatchObject({ code: 'budget_exhausted', retryable: false });
-      expect(session.session.gates).toHaveLength(0);
-    } finally { await opened.release(); removeTestDir(opened.dir); }
+      const rule = policy.rules.find((item) => item.id === 'budget_exceed')!;
+      if (key === 'wall-forbid') rule.level = 'forbid';
+      else rule.params = { maxExtensions: 0 };
+      await opened.cp.updateGatePolicy(policy, key);
+    });
   }, 30000);
 
   it('treats cumulative child budget extensions beyond the parent remaining share as a rejection', async () => {
