@@ -93,7 +93,8 @@ const opened = openServer(dataDir, {
 });
 
 await opened.ready;
-await opened.app.listen({ host, port });
+const listening = await opened.app.listen({ host, port });
+if (process.send && host === '127.0.0.1' && port === 0) process.send({ port: Number(new URL(listening).port) });
 process.stdout.write(`starmate-server http://${host}:${port} data=${dataDir} runtime=${wired.view.runtime} publisher=${wired.view.publisher}\n`);
 process.stdout.write('工作台：启动 Web 后打开 http://127.0.0.1:5173/ 进入 v3 工作台。\n');
 
