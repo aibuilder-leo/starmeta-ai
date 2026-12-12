@@ -105,6 +105,21 @@ export class TaskCards {
     return chat.projectId;
   }
 
+  async review(ctx: CardContext, command: { requestId: string; text: string; repository: string; iid: number },
+    dispatch: (projectId: string, key: string) => Promise<{ task: { id: string } }>) {
+    return this.serial(ctx.chatId, async () => {
+      const projectId = this.project(ctx);
+      const link = this.store.database.get("SELECT 1 FROM repository_connections WHERE project_id=? AND LOWER(repository)=LOWER(?) AND source IN ('github-app','github-token') AND provider_repo_id IS NOT NULL",
+        projectId, command.repository);
+      if (!link) throw new RdError(ErrorCodes.review_target_repository_mismatch, '请使用当前项目已连接的 GitHub 仓库链接');
+      const { task } = await dispatch(projectId, 'review:' + requestHash([ctx.owner, ctx.chatId, command.requestId]));
+      this.project(ctx);
+      const assigned = this.store.mustTask(task.id);
+      this.chat.recordReview(ctx.owner, ctx.chatId, command, task.id, this.store.mustEmployee(assigned.employee_id).name);
+      return { taskId: task.id };
+    });
+  }
+
   private async input(projectId: string, ctx: CardContext, requestText: string | null): Promise<CardInput> {
     const project = this.store.mustProject(projectId);
     const systems = this.store.v3.systemsForProject(projectId).some(s => s.kind === 'monitor' || s.kind === 'log');

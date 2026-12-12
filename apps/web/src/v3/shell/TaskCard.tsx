@@ -8,6 +8,7 @@ import type { V3Employee } from '../types';
 const path = (id: string) => '/api/chats/' + encodeURIComponent(id) + '/task-card';
 const action = (card: TaskCard, verb: string) => path(card.chatId) + '/' + encodeURIComponent(card.id) + '/' + verb;
 export const cardApi = {
+  review: (id: string, text: string) => post<{ taskId: string }>('/api/chats/' + encodeURIComponent(id) + '/review', { text }, true),
   latest: (id: string, signal: AbortSignal) => rd<TaskCard>(path(id), { signal }),
   generate: (id: string, text?: string, design = false) => post<TaskCard>(path(id), { ...(text ? { text } : {}), ...(design ? { designFirst: true } : {}) }, true),
   adjust: (card: TaskCard, needsDesign: boolean, assignments: Array<{ stage: TaskCardStage; employeeId: string }>) =>

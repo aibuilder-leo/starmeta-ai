@@ -23,6 +23,7 @@ export const ChatTurn = z.object({
   id: z.uuid(),
   text: ChatPrompt,
   reply: z.string(),
+  reviewTaskId: z.string().min(1).optional(),
   state: z.enum(['running', 'completed', 'cancelled', 'failed']),
   createdAt: z.iso.datetime(),
 }).strict();
