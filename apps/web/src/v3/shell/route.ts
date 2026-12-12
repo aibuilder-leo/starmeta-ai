@@ -1,6 +1,7 @@
 /** 三栏外壳的路由：沿用 #/v3 前缀，旧外壳的地址不受影响。 */
 export type ShellRoute =
   | { name: 'home' }
+  | { name: 'brief'; id?: string }
   | { name: 'chat'; id: string }
   | { name: 'group'; id: string }
   | { name: 'dm'; id: string }
@@ -27,6 +28,7 @@ export function parseShellRoute(rawHash: string): ShellRoute {
       if (root) return { name: 'group', id: root };
     }
     if (parts[0] === 'releases') return { name: 'admin', section: 'project', tab: 'releases' };
+    if (parts[0] === 'brief') return { name: 'brief', ...(id ? { id } : {}) };
     if (parts[0] === 'chat' && id) return { name: 'chat', id };
     if (parts[0] === 'g' && id) return { name: 'group', id };
     if (parts[0] === 'groups' && id) return { name: 'discussion', id };

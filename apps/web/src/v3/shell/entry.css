@@ -1,0 +1,5 @@
+.sm-shell .work-story,.sm-shell .story-link{display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;color:var(--accent);border:1px solid var(--line);font-size:13px;font-weight:550;background:var(--panel);border-radius:10px;padding:7px 11px;text-decoration:none;cursor:pointer}
+.sm-shell .work-story{margin:0 14px 8px;flex-shrink:0}
+.sm-shell .work-story:hover,.sm-shell .story-link:hover{background:var(--accent-bg);border-color:var(--accent)}
+.sm-shell .work-story span,.sm-shell .story-link span{font-size:15px;line-height:1}
+@media(max-width:650px){.sm-shell .main-head:has(.story-link) .members{display:none}.sm-shell .story-link{padding:7px 8px;font-size:12px;margin-left:auto}}

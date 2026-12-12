@@ -16,7 +16,9 @@ import { Voice } from './Voice';
 import type { Features } from './Collaboration';
 import { rd, RdApiError } from '../http';
 import './shell.css';
+import './entry.css';
 
+const Brief = lazy(() => import('./Brief'));
 const GroupDialog = lazy(() => import('./Collaboration').then(m => ({ default: m.GroupDialog })));
 const ManualGroup = lazy(() => import('./Collaboration').then(m => ({ default: m.ManualGroup })));
 const Meetings = lazy(() => import('./Collaboration').then(m => ({ default: m.Meetings })));
@@ -152,6 +154,9 @@ export function ShellApp() {
   const meName = identity?.displayName ?? '本机开发会话';
 
   const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
+  if (route.name === 'brief') return <Suspense fallback={<div role="status">正在读取工作记录…</div>}>
+    <Brief key={route.id ?? ''} id={route.id} overview={overview} refresh={refreshOverview} />
+  </Suspense>;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
     <div className="sm-shell">
@@ -205,6 +210,7 @@ function NavPane({ research, manual, createGroup, meetings, collapsed, onToggle,
       <div className="rail"><button type="button" className="icon" title="展开导航" onClick={onToggle}>☰</button></div>
       <div className="brand"><b>星伴</b><button type="button" className="icon" title="收起" onClick={onToggle}>⟨</button></div>
       <button type="button" className="newchat" onClick={() => go('/')}>＋ 新对话</button>
+      <button type="button" className="work-story" onClick={() => go('/brief')}><span aria-hidden="true">▷</span> 工作回放</button>
       <div className="pb" style={{ padding: '0 0 12px' }}>
         <div className="sect"><span>对话</span></div>
         {route.name === 'home' && <div className="li on"><span className="t">新对话</span></div>}

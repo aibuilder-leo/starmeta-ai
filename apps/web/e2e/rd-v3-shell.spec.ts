@@ -1,6 +1,20 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
+import { testSummary, proofOf } from '../src/v3/shell/evidence';
+
+test('工作回放仅使用当前交付版本的验证，未知结果不算通过', () => {
+  const prior = { passed: true, deliveryVersion: 2, checks: [] };
+  const retry = { task: { deliveryVersion: 3 }, deliveries: [{ version: 2, evidence: prior }], evidence: prior };
+  expect(proofOf(retry)).toBeNull();
+  expect(proofOf({ ...retry, evidence: { passed: true, checks: [] } })).toBeNull();
+  expect(proofOf({ ...retry, evidence: { ...prior, deliveryVersion: 3 } })?.passed).toBe(true);
+  const command = {commandId:'check',exitCode:0,passed:3,status:'pass'};
+  expect(testSummary([{...command,unknown:1}]).ok).toBe(false);
+  expect(testSummary([{...command,status:'unknown'}]).ok).toBe(false);
+  expect(testSummary([command]).text).toBe('3 项测试通过');
+});
+
 const now = '2026-12-10T08:00:00.000Z';
 const chatId = '11111111-1111-4111-8111-111111111111';
 
