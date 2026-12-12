@@ -35,6 +35,7 @@ const stages: TaskCardStage[] = ['design', 'build', 'review'];
 function assignments(input: CardInput, needsDesign: boolean, choices: TaskCardModelOutput['assignments'], workType: TaskCard['workType']): TaskCard['assignments'] {
   return stages.filter(stage => workType === 'analysis' ? stage === 'design' : stage !== 'design' || needsDesign).map(stage => {
     const id = choices.find(row => row.stage === stage)?.employeeId;
+    if (!id && stage === 'review') return { stage, employeeId: null, problem: null };
     const employee = input.employees.find(row => row.id === id);
     const problem = !employee ? '未找到合适的在线员工' : !eligibleForStage(employee, stage) ||
       (stage === 'build' && employee.templateId === 'test-engineer' && workType !== 'test') ? '员工不具备该阶段能力'
@@ -190,7 +191,7 @@ export class TaskCards {
       const seq = this.db.get<{ seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND state='completed'", ctx.chatId)!.seq;
       const prompt = taskCardPrompt(input);
       const hash = requestHash(body.designFirst ? [prompt, 'design_first'] : prompt);
-      const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, new Date(Date.now() - 60_000).toISOString());
+      const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND prompt_version=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, TASK_CARD_PROMPT_VERSION, new Date(Date.now() - 60_000).toISOString());
       if (cached) {
         const card = TaskCard.parse(JSON.parse(cached.card_json));
         this.db.run('INSERT INTO chat_card_requests VALUES(?,?,?,?)', ctx.chatId, body.requestId, card.id, digest);

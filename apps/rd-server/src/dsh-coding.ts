@@ -261,7 +261,7 @@ export function buildDshTaskPrompt(ctx: AttemptContext): string {
     ? '\nThis is a single parallel lane. Treat parallel_context as shared data to understand interfaces. Do only your assigned goal within the listed scope. Use diff delivery. Do not dispatch other work. The platform integrates the independently verified results.'
     : '';
   const systemsRule = ctx.snapshot.analysisMode === 'code_only'
-    ? '\n本项目未登记监控或日志系统，只能基于代码与提交历史分析；结论中涉及线上表现的部分必须标为未验证。代码证据的 sha 必须逐字使用当前任务的 baseSha（Git 提交号）。文件读取结果的摘要仅用于校验文件内容。请按基线原文核对路径和行号。'
+    ? '\n本项目未登记监控或日志系统，只能基于代码与提交历史分析。结论中涉及线上表现的部分必须标为未验证。将可信度只写在 confidence 字段，只允许 low 或 medium。即使代码事实已确认，正文也不要给出另一套可信度评级。代码证据的 sha 必须逐字使用当前任务的 baseSha（Git 提交号）。文件读取结果的摘要仅用于校验文件内容。请按基线原文核对路径和行号。'
     : ctx.snapshot.workKind === 'analysis' || ctx.snapshot.workKind === 'release'
     ? `\n已登记系统见 snapshot.systems（id/kind/name）；starmate_observe_open 只能使用这些 id，不要猜或访问未登记地址。` : '';
   const contextRule = ctx.snapshot.goal.includes(`\n\n${WPS_CONTEXT_HEADING}\n`)

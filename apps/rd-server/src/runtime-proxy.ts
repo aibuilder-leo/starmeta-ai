@@ -361,8 +361,11 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         } else if (workKindOf(ctx.snapshot) === 'analysis') {
           // 分析类：报告只能引用平台留存的观察、固定基线的代码位置与平台读到过的变更。
           if (parsed.type !== 'analysis_report' || !parsed.analysisReport) throw new Error('分析任务需要提交 analysis_report 载荷');
-          // Let the employee correct a bad citation before closing the DSH turn.
+          // Let the employee correct the evidence and confidence before closing the DSH turn.
           if (ctx.snapshot.analysisMode === 'code_only') {
+            if (parsed.analysisReport.confidence === 'high') {
+              throw new Error('未读监控与日志，可信度最高为 medium。请区分已核对的代码事实和未验证的线上表现，只在 confidence 字段填写 low 或 medium。');
+            }
             const issue = invalidAnalysisReference(parsed.analysisReport, ctx.cwd, ctx.home, ctx.snapshot.baseSha, ctx.snapshot.protectedPaths ?? []);
             if (issue === 'base') throw new Error('只读分析仅接受代码引用。使用任务 baseSha 作为每条证据的 sha，勿使用文件摘要。');
             if (issue) throw new Error('引用的文件或行号在固定基线中不可用。请重新读取对应文件，按实际行号修正证据后重新提交。');

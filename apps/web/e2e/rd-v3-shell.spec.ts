@@ -464,7 +464,7 @@ for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
       if(path.endsWith(chatId+'/stream'))return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat:normal,turns:[]})+'\n\n'});
       if(path.endsWith('/task-card')){
         if(req.method()==='POST'){expect(req.postDataJSON().text).toBe('增加筛选');attempts++;}
-        return json({...card,state:attempts===1?'paused':'proposed'});
+        return json({...card,state:attempts===1?'paused':'proposed',paused:attempts===1?{reason:viewport.width===390?'invalid_output':'runtime_timeout'}:null});
       }
       if(path.endsWith('/start'))return json({taskId:'job',card:{...card,state:'started',startedTaskId:'job'}});
       if(path.endsWith('/job'))return json(decisions.length?groupData:{...groupData,task:{...groupData.task,state:'waiting',version:7,deliveryVersion:0,waitReason:'gate'},session:{...groupData.session,gates:[gate]},deliveries:[]});
@@ -475,7 +475,11 @@ for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
     await page.goto('/#/v3?shell=3');
     await page.getByLabel('输入消息').fill('/do 增加筛选');
     await page.getByLabel('输入消息').press('Enter');
+    await expect(page.locator('.thread')).toContainText(viewport.width===390?'任务卡格式有误':'整理任务超时');
+    await expect(page.locator('.thread').getByRole('button',{name:'开始任务'})).toHaveCount(0);
     await page.locator('.thread').getByRole('button',{name:'重新整理',exact:true}).click();
+    await expect(page.locator('.thread')).toContainText('未安排，可选');
+    await expect(page.locator('.thread')).not.toContainText('未找到合适的员工');
     await page.locator('.thread').getByText('开始任务').click();
     await page.locator('.thread').getByRole('button',{name:'批准'}).click();
     await page.locator('.thread').getByRole('button',{name:'通过',exact:true}).click();
