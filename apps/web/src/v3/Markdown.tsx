@@ -55,7 +55,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           {copied ? <><CheckIcon size={12} />已复制</> : <><CopyIcon size={12} />复制</>}
         </button>
       </div>
-      <pre className="v3-md-pre"><code>{code}</code></pre>
+      <pre className="v3-md-pre" tabIndex={0} role="group" aria-label={lang ? lang + ' 代码' : '代码'}><code>{code}</code></pre>
     </div>
   );
 }

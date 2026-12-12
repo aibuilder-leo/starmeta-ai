@@ -833,3 +833,38 @@ test('员工私聊展示排版，用户文本、非标准围栏与 HTML 保持�
   const headings = await new AxeBuilder({page}).withRules(['heading-order']).analyze();
   expect(headings.violations).toEqual([]);
 });
+
+test('窄屏回放保留单一页头，键盘可独立滚动长日志和代码', async ({page}) => {
+  await mock(page);
+  const lines = Array.from({length:45},(_,i)=>'case '+i);
+  const patch = ['diff --git a/test.mjs b/test.mjs','--- a/test.mjs','+++ b/test.mjs',
+    '@@ -1 +1,46 @@',' keep',...lines.map(s=>'+'+s)].join('\n');
+  const evidence = {id:'ev-1',passed:true,deliveryVersion:1,checks:[],tests:[{commandId:'check',cmd:'node test.mjs',
+    status:'pass',exitCode:0,passed:45,failed:0,log:{status:'available',text:lines.join('\n')}}]};
+  const task = {id:'tsk_read',publicNumber:'T-1',projectId:'p1',title:'核对结算',employeeId:'e1',
+    workKind:'code',state:'done',deliveryVersion:1,createdAt:now};
+  await page.route('**/rd-api/api/sessions/tsk_read',route=>route.fulfill({json:{
+    task,evidence,timeline:[],session:{gates:[],sandboxes:[]},deliveries:[{version:1,status:'accepted',submittedAt:now,evidence,
+      codingArtifacts:{status:'available',files:[{path:'test.mjs'}],patch:{status:'available',text:patch}}}],
+  }}));
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/#/v3/brief/tsk_read?shell=3');
+  const nav = page.getByRole('navigation',{name:'工作阶段'});
+  await nav.getByRole('button',{name:'独立验证'}).click();
+  await expect(page.getByRole('banner')).toHaveCount(1);
+  for (const selector of ['.brief-log','.brief-diff']) {
+    if (selector==='.brief-diff') await nav.getByRole('button',{name:'交付成果'}).click();
+    const section = page.locator(selector);
+    await section.locator('summary').focus();
+    await page.keyboard.press('Tab');
+    const panel = section.getByRole('region');
+    await expect(panel).toBeFocused();
+    await page.keyboard.press('PageDown');
+    await expect.poll(()=>panel.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press('ArrowRight');
+    await expect(panel).toBeFocused();
+    const report = await new AxeBuilder({page}).withRules(['scrollable-region-focusable','landmark-unique','landmark-no-duplicate-banner','region']).analyze();
+    expect(report.violations).toEqual([]);
+  }
+  await expect(page.locator('.brief-diff code[data-line="1"]')).toHaveCSS('border-top-style','none');
+});
