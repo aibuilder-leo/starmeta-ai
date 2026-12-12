@@ -14,3 +14,21 @@ export const ReviewCommand = z.strictObject({
   const parts = text.split('/');
   return { requestId, text, repository: parts[4] + '/' + parts[5], iid: Number(parts[7]) };
 });
+const groupFields = { name: z.string().trim().min(1).max(60), employeeIds: z.array(id).max(20), userIds: z.array(id).max(50) };
+export const GroupCreate = z.strictObject({ ...groupFields, userIds: groupFields.userIds.default([]), projectId: id, requestId: id });
+export const GroupPatch = z.strictObject(groupFields).partial().extend({ expectedVersion: z.number().int().positive(), archived: z.literal(true).optional() });
+export const GroupPost = z.strictObject({ requestId: id, text: z.string().trim().min(1).max(4000) });
+export const GroupSummary = z.strictObject({ ...groupFields, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string() });
+export const GroupMessage = z.strictObject({
+  id, seq: z.number().int().positive(), authorKind: z.enum(['employee', 'user']), authorId: id, text: z.string(),
+  sources: z.array(z.string().max(400).url().startsWith('https://')).max(5).optional(),
+  replyTo: id.nullable(), state: z.enum(['posted','running','failed']), createdAt: z.string(),
+});
+export const MeetingInput = z.strictObject({ requestId: id, projectId: id, title: z.string().trim().min(1).max(100), text: z.string().trim().min(1).max(32000) });
+const bullets = z.array(z.string().trim().min(1).max(500)).max(16);
+export const MeetingSummary = z.strictObject({ discussion: bullets, decisions: bullets, todos: bullets, candidates: bullets });
+export const MeetingNote = MeetingInput.omit({ requestId: true }).extend({ id, summary: MeetingSummary, createdAt: z.string(), simulated: z.boolean() });
+export type GroupSummary = z.infer<typeof GroupSummary>;
+export type GroupMessage = z.infer<typeof GroupMessage>;
+export type MeetingNote = z.infer<typeof MeetingNote>;
+export type MeetingSummary = z.infer<typeof MeetingSummary>;

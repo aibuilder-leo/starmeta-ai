@@ -1,6 +1,7 @@
-import { searchSources } from './chat/research';
-import { operationsMetrics } from './operations-metrics';
 import { projectSandboxLimit } from './control-plane/sandbox-budget';
+import { operationsMetrics } from './operations-metrics';
+import { ReadOnlyRounds } from './chat/discussion';
+import { searchSources } from './chat/research';
 import { TaskCards } from './chat/task-cards';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
 import { mkdirSync } from 'node:fs';
@@ -230,6 +231,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let chatDb: ReturnType<typeof openChatDatabase> | undefined;
   let chat: ChatService | undefined;
   let cards: TaskCards | undefined;
+  let discussion: ReadOnlyRounds | undefined;
   // Conversations are private account data and live outside the project preview snapshot.
   // 员工私聊（T4）：只读人设 = 员工名字、职责与员工范围记忆（上限 4 KB）；私聊回合不挂写工具。
   const persona = (employeeId: string, projectId?: string): string | undefined => {
@@ -251,6 +253,9 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     if (chatRuntime) {
       chatDb = openChatDatabase(join(dataDir, 'starmate-chats.sqlite'));
       chat = new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona, (id, query, signal) => searchSources(store, id, query, signal));
+      // Opt in explicitly before the real runtime is allowed to process a shared conversation.
+      if (runtime.id === 'fake' || process.env.STARMATE_COLLABORATION === '1')
+        discussion = new ReadOnlyRounds(store, chatRuntime, chatRuntime instanceof FakeChatRuntime, persona);
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
       cards.recover();
       scheduler.registerRecovery('taskCards', () => cards!.recover());
@@ -266,6 +271,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     readiness,
     operationsMetrics: days => operationsMetrics(db, chatDb, days),
     ...(chat ? { chat } : {}),
+    ...(discussion ? { discussion } : {}),
     ...(cards ? { cards } : {}),
     ...(repositories ? { repositories } : {}),
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
@@ -374,6 +380,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       await scheduler.stop();
       await operationRecovery;
+      await discussion?.close();
       await cards?.close();
       await chat?.close();
       await cp.shutdown(Boolean(p1));

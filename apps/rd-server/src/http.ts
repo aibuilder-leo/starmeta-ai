@@ -1,7 +1,10 @@
+import { researchEndpoints } from './chat/research';
 import { SkillDecision, type MetricsView } from '@starmeta-ai/contracts/rd';
 import { employeeRoleCatalog } from './agent-config';
-import { MinuteLimit, RateLimited } from './limits';
+import { registerGroups } from './chat/groups';
+import type { ReadOnlyRounds } from './chat/discussion';
 import { registerChat } from './chat/http';
+import { MinuteLimit, RateLimited } from './limits';
 import { EvaluationBody } from './control-plane/employee-evaluations';
 import type { ChatService } from './chat/service';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
@@ -124,7 +127,6 @@ const STATIC_MIME: Record<string, string> = {
 };
 
 export interface HttpOptions {
-  operationsMetrics?: (days: number) => MetricsView['operations'];
   /** 生产单容器托管构建后的 `apps/web/dist` 静态产物；缺省不托管静态文件。 */
   staticDir?: string;
   /** 仅当显式置 true 时才读取受信任反向代理注入的 `x-forwarded-user` 操作人标识。 */
@@ -133,8 +135,10 @@ export interface HttpOptions {
   allowedOrigins?: readonly string[];
   /** 就绪探针：数据库可读、启动完成、调度器在近期成功运行。缺省只检查进程存活。 */
   readiness?: () => Readiness;
+  operationsMetrics?: (days: number) => MetricsView['operations'];
   p1?: P1HttpOptions;
   chat?: ChatService;
+  discussion?: ReadOnlyRounds;
   cards?: TaskCards;
   repositories?: RepositoryConnections;
 }
@@ -223,6 +227,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
 
   p1?.register(app);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
+  if (options.discussion && !options.p1?.preview) {
+    registerGroups(app, cp.store, options.discussion, p1);
+    app.get('/api/collaboration', async () => ({ meetings:false, groups:true, research:researchEndpoints().length > 0, speech:false, simulated: options.discussion!.simulated }));
+  }
   if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true }, undefined,
     (req, projectId) => p1 ? p1.projectScope(req).includes(projectId) : Boolean(cp.store.getProject(projectId)),
     (req, employeeId) => {

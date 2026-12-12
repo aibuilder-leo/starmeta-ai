@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
-import type { ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
+import type { GroupSummary, ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
 import { chatApi, openChatStream } from '../chat/transport';
@@ -12,9 +12,12 @@ import { Profile } from './Profile';
 
 import { TaskCardMessage, cardApi } from './TaskCard';
 import type { TaskCard } from '@starmeta-ai/contracts/rd/browser';
-import { RdApiError } from '../http';
+import type { Features } from './Collaboration';
+import { rd, RdApiError } from '../http';
 import './shell.css';
 
+const GroupDialog = lazy(() => import('./Collaboration').then(m => ({ default: m.GroupDialog })));
+const ManualGroup = lazy(() => import('./Collaboration').then(m => ({ default: m.ManualGroup })));
 const Wizard = lazy(() => import('./Wizard').then(m => ({ default: m.Wizard })));
 const AdminPanes = lazy(() => import('./admin/AdminPanes').then(m => ({ default: m.AdminPanes })));
 
@@ -64,14 +67,26 @@ export function ShellApp() {
     return () => window.removeEventListener('hashchange', update);
   }, []);
   const [wizard, setWizard] = useState(false);
+  const [features, setFeatures] = useState<Features>();
+  const [manual, setManual] = useState<GroupSummary[]>([]);
+  const [groupDialog, setGroupDialog] = useState<GroupSummary | 'new'>();
   const modalTrigger = useRef<HTMLElement | null>(null);
   const closeModal = useCallback(() => {
-    setWizard(false);
+    setWizard(false); setGroupDialog(undefined);
     const trigger = modalTrigger.current;
     modalTrigger.current = null;
     if (trigger) requestAnimationFrame(() => trigger.focus());
   }, []);
-  const { sheet, narrow, show } = useShellLayout(route, wizard, closeModal);
+  const refreshGroups = useCallback(() => {
+    void rd<{ groups: GroupSummary[] }>('/api/groups').then(v => setManual(v.groups)).catch(() => setManual([]));
+  }, []);
+  useEffect(() => {
+    let active = true;
+    void rd<Features>('/api/collaboration').then(value => { if (active) setFeatures(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+  useEffect(() => { if (features?.groups) refreshGroups(); }, [features, refreshGroups, route]);
+  const { sheet, narrow, show } = useShellLayout(route, wizard || Boolean(groupDialog), closeModal);
   useEffect(() => {
     if (route.name === 'group' && location.hash.startsWith('#/v3/team')) history.replaceState(history.state, '', shellLink('/g/' + encodeURIComponent(route.id)));
   }, [route]);
@@ -130,6 +145,7 @@ export function ShellApp() {
     const seen = new Set<string>();
     return cards.filter((card) => !seen.has(card.id) && seen.add(card.id));
   }, [overview]);
+  const side = { collapsed: !narrow && collapsed.c3, onToggle: () => toggle('c3'), refreshChats, speech: Boolean(features?.speech) };
   const meName = identity?.displayName ?? '本机开发会话';
 
   const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
@@ -147,8 +163,10 @@ export function ShellApp() {
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projectName={project?.name} projectId={project?.id} meName={meName}
+          manual={manual} research={Boolean(features?.research)} createGroup={features?.groups && project && (!oidcMode || overview?.dispatchableProjectIds?.includes(project.id)) ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setWizard(true); } : undefined} />
-        {route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
+        {route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
+          route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
           collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
@@ -164,13 +182,16 @@ export function ShellApp() {
                 return (target.projectIds ?? []).some((id) => (overview?.manageableProjectIds ?? []).includes(id)); })()} />
           </>}
       </div>
+      {groupDialog && project && <GroupDialog research={Boolean(features?.research)} projects={projects} employees={employees} projectId={project.id} group={groupDialog === 'new' ? undefined : groupDialog}
+        close={closeModal} saved={value => { closeModal(); refreshGroups(); location.hash = shellLink('/groups/' + encodeURIComponent(value.id)); }} />}
       {wizard && <Wizard projects={(oidcMode ? projects.filter((item) => (overview?.manageableProjectIds ?? []).includes(item.id)) : projects)} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>
   );
 }
 
-function NavPane({ collapsed, onToggle, route, chats, groups, employees, projectName, projectId, meName, onNewEmployee }: {
+function NavPane({ research, manual, createGroup, collapsed, onToggle, route, chats, groups, employees, projectName, projectId, meName, onNewEmployee }: {
+  research: boolean; manual: GroupSummary[]; createGroup: (() => void) | undefined;
   collapsed: boolean; onToggle: () => void; route: ShellRoute; chats: ChatSummary[]; groups: V3SessionCard[];
   employees: V3Employee[]; projectName?: string | undefined; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
 }) {
@@ -188,7 +209,9 @@ function NavPane({ collapsed, onToggle, route, chats, groups, employees, project
             <span className="t">{chat.title}</span>
           </div>
         ))}
-        <div className="sect"><span>群组</span><button type="button" className="icon" title="新建群组" style={{ width: 20, height: 20, fontSize: 13 }} disabled>＋</button></div>
+        <div className="sect"><span>群组</span><button type="button" className="icon" title="新建群组" style={{ width: 20, height: 20, fontSize: 13 }} disabled={!createGroup} onClick={createGroup}>＋</button></div>
+        {manual.map(row => <div key={row.id} className={route.name === 'discussion' && route.id === row.id ? 'li on' : 'li'} role="button" tabIndex={0}
+          onClick={() => go('/groups/' + encodeURIComponent(row.id))}><span className="grp">#</span><span className="t">{row.name}</span></div>)}
         {groups.map((card) => (
           <div key={card.id} className={route.name === 'group' && route.id === card.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/g/' + encodeURIComponent(card.id))}>
             <span className="grp">⚡</span><span className="t">{card.title}</span>
@@ -200,12 +223,12 @@ function NavPane({ collapsed, onToggle, route, chats, groups, employees, project
             <Av name={employee.name} color={colorOf(employee)} /><span className="t">{employee.name}</span>
           </div>
         ))}
-        {phase2People.map(([name, initial]) => (
+        {!research && phase2People.map(([name, initial]) => (
           <div key={name} className="li dim" title="二期"><span className="av" style={{ background: meColor }}>{initial}</span><span className="t">{name}</span><span className="pill">二期</span></div>
         ))}
         <div className="sect"><span>项目</span></div>
         {projectName && <div className={'li' + (route.name === 'admin' && route.section === 'project' ? ' on' : '')} role="button" tabIndex={0} onClick={() => { if (projectId) location.hash = adminLink('project', 'overview', projectId); }}><span className="grp">⌂</span><span className="t">{projectName}</span></div>}
-        <div className="li dim" title="二期"><span className="grp">◉</span><span className="t">会议纪要</span><span className="pill">二期</span></div>
+          <div className="li dim" title="二期"><span className="grp">◉</span><span className="t">会议纪要</span><span className="pill">二期</span></div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderTop: '1px solid var(--line)' }}>
         <Av name={meName} color={meColor} /><span style={{ flex: 1, fontSize: 13, cursor: 'pointer' }} title="设置与管理" role="button" tabIndex={0} onClick={() => { location.hash = adminLink('settings', 'account'); }}>{meName}</span>
@@ -303,7 +326,6 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
       <textarea ref={input} placeholder={placeholder} rows={1} onKeyDown={onKeyDown} onInput={onInput} aria-label="输入消息" />
       <div className="cbar">
         <span className="bind" role="button" tabIndex={0} onClick={onCycleProject}>{`⌂ ${projectName ?? '未绑定项目'} ▾`}</span><span className="grow" />
-        <button type="button" className="icon mic" title="二期：语音对话与会议记录">🎙</button>
         <button type="button" className="send" title="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button>
       </div>
     </div>
