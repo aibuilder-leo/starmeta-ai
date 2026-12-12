@@ -463,3 +463,67 @@ test('两千条群时间线首屏限时 1.5 秒，分页读取没有重复',asyn
   await page.locator('.thread .bubble').last().scrollIntoViewIfNeeded();
   await expect(page.locator('.thread .bubble').last()).toBeInViewport();
 });
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
+  test('窄屏导航和详情可由键盘关闭，支持空指令与普通消息 ' + viewport.width, async ({ page }) => {
+    const sent = await mock(page);
+    await page.setViewportSize(viewport);
+    await page.goto('/#/v3?shell=3');
+    const menu = page.getByRole('button', { name: '打开导航' });
+    await menu.click();
+    await expect(page.locator('aside .brand')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeFocused();
+    await expect(page.locator('aside .brand')).toBeHidden();
+    await page.getByRole('button', { name: '打开详情' }).click();
+    await expect(page.locator('.ph h3').last()).toBeVisible();
+    await page.locator('.mobile-overlay').click({ position: { x: 10, y: 10 } });
+    await expect(page.locator('.mobile-overlay')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    const input = page.getByRole('textbox', { name: '输入消息' });
+    await input.fill('/do'); await input.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('先说说要做什么');
+    expect(sent).toHaveLength(0);
+    await input.fill('/doc 说明'); await input.press('Enter');
+    await expect.poll(() => sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ text: '/doc 说明' });
+  });
+}
+
+for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
+  test('移动端任务卡暂停重试、派活、批准和审阅通过 '+viewport.width, async({page})=>{
+    await page.setViewportSize(viewport);
+    const normal={id:chatId,title:'增加筛选',projectId:'p1',createdAt:now,updatedAt:now};
+    const card={id:'card1',chatId,projectId:'p1',title:'增加筛选',requestText:'增加筛选',acceptance:['通过测试'],signals:[],workType:'feature',needsDesign:false,
+      version:1,assignments:[{stage:'build',employeeId:'e1'}]};
+    const gate={id:'g',state:'pending',summary:{ruleIds:[],what:'变更依赖',why:'需要授权',scope:['package.json'],consequence:''}};
+    const decisions:unknown[]=[];
+    let attempts=0;
+    await page.route('**/rd-api/api/**',route=>{
+      const req=route.request(), path=new URL(req.url()).pathname.slice(7);
+      const json=(value:unknown)=>route.fulfill({json:value});
+      if(path==='/api/overview')return json({projects:[{id:'p1',name:'pay-service'}],employees:[{id:'e1',name:'阿程',skills:['code'],projectIds:['p1'],state:'ready'}],sessions:{inbox:[],active:[],recent:[]}});
+      if(path==='/api/chats')return json(req.method()==='GET'?{chats:attempts?[normal]:[]}:normal);
+      if(path.endsWith(chatId+'/stream'))return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat:normal,turns:[]})+'\n\n'});
+      if(path.endsWith('/task-card')){
+        if(req.method()==='POST'){expect(req.postDataJSON().text).toBe('增加筛选');attempts++;}
+        return json({...card,state:attempts===1?'paused':'proposed'});
+      }
+      if(path.endsWith('/start'))return json({taskId:'job',card:{...card,state:'started',startedTaskId:'job'}});
+      if(path.endsWith('/job'))return json(decisions.length?groupData:{...groupData,task:{...groupData.task,state:'waiting',version:7,deliveryVersion:0,waitReason:'gate'},session:{...groupData.session,gates:[gate]},deliveries:[]});
+      if(path.endsWith('/decision')){decisions.push(req.postDataJSON());return json({});}
+      if(path.endsWith('team-timeline'))return json({items:[]});
+      return route.fulfill({status:404,json:{}});
+    });
+    await page.goto('/#/v3?shell=3');
+    await page.getByLabel('输入消息').fill('/do 增加筛选');
+    await page.getByLabel('输入消息').press('Enter');
+    await page.locator('.thread').getByRole('button',{name:'重新整理',exact:true}).click();
+    await page.locator('.thread').getByText('开始任务').click();
+    await page.locator('.thread').getByRole('button',{name:'批准'}).click();
+    await page.locator('.thread').getByRole('button',{name:'通过',exact:true}).click();
+    expect(attempts).toBe(2);
+    await expect.poll(()=>decisions).toEqual([{expectedVersion:7,decision:'approve'},{expectedVersion:8,decision:'accept'}]);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+  });
+}

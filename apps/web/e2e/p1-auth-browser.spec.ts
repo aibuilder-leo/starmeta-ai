@@ -616,6 +616,35 @@ test('企业审计按当前项目显示，撤权后旧记录移除，预发快�
   expect(reads).toBe(allowedReads);
 });
 
+test('三栏在第二个项目撤权后清空旧审计与翻页游标，预览不读取审计', async ({ page }) => {
+  await installRoutes(page);
+  await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: { userId:'owner', displayName:'项目主管', csrfToken:'test' } }));
+  let narrow = false, preview = false, reads = 0;
+  await page.route('**/rd-api/api/overview', route => route.fulfill({ json: {
+    projects: [{ id:'one', name:'甲项目' }, ...narrow ? [] : [{ id:'two', name:'乙项目' }]], employees:[],
+    ...(preview ? { preview:{ preparedAt:'2026-12-02T00:00:00Z', sourceModifiedAt:'2026-12-01T00:00:00Z', recentResults:[] } } : {}),
+  } }));
+  await page.route('**/rd-api/api/audit*', route => {
+    reads++;
+    return route.fulfill({ json:{
+      items:narrow ? [] : [{id:1,at:'2026-12-01T12:00:00Z',action:'member.claim',summary:'乙项目授权记录'}],
+      nextBefore:narrow ? null : JSON.stringify({id:1}),
+    } });
+  });
+  await page.goto('/#/v3/admin/settings/audit?shell=3');
+  await expect(page.getByText('乙项目授权记录')).toBeVisible();
+  await expect(page.getByRole('button',{name:'加载更多'})).toBeVisible();
+  narrow = true;
+  await expect(page.getByText('还没有审计记录。')).toBeVisible({timeout:12000});
+  await expect(page.getByText('乙项目授权记录')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'加载更多'})).toHaveCount(0);
+  const allowedReads = reads;
+  preview = true;
+  await expect(page.getByText('预览不提供审计记录。')).toBeVisible({timeout:12000});
+  expect(reads).toBe(allowedReads);
+});
+
 test('the sidebar shows the signed-in account and signs out through the CSRF-protected endpoint', async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error('OIDC browser test baseURL is missing');
   await context.addCookies([{ name: 'rd_test_session', value: 'admin', url: baseURL, httpOnly: true }]);

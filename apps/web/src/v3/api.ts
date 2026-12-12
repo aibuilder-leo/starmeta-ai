@@ -48,7 +48,7 @@ export const api = {
   derive: (id: string, body: { goal?: string } = {}) => post<{ task: { id: string; publicNumber: string } }>(`/api/sessions/${encodeURIComponent(id)}/derive`, body, true),
   sandboxOutput: (id: string, sandboxId: string, after = 0) =>
     rd<SandboxOutputPage>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/output?after=${after}`),
-  overview: () => rd<Overview>('/api/overview'),
+  overview: (signal?: AbortSignal) => rd<Overview>('/api/overview', { signal }),
   observations: (id: string) => rd<{ observations: Array<{ id: string; systemId: string; url: string; capturedAt: string; textDigest: string; textBytes: number; screenshotArtifactId: string | null; text: string }> }>(`/api/sessions/${encodeURIComponent(id)}/observations`),
   changeWorkKind: (id: string, body: { expectedVersion: number; workKind: 'code' | 'review' | 'analysis'; mergeRequestIid?: number }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/work-kind`, body),
