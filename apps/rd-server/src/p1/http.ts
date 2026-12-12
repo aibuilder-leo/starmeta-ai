@@ -349,7 +349,8 @@ export class P1Http {
     const canRemind = Boolean(handling && !handling.actionableByMe && handling.handlers.length && this.reminders?.available(task.project_id));
     const handoffs = this.options.handoffs?.view(caller, task, Boolean(this.chat));
     return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, canRetryDesignHandoff, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
-      ...value.session, memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
+      ...value.session, memoryTrails: this.options.preview ? [] : growth?.visibleMemoryTrails(caller, taskId) ?? [],
+      memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
   }
 

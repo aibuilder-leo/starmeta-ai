@@ -1,5 +1,5 @@
 import type {
-  AnalysisMode, AnalysisReport, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
+  AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
 
@@ -97,6 +97,7 @@ export interface V3Session {
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];
     gates: GateView[];
+    memoryTrails?: ProjectMemoryTrail[];
     memories?: Array<{ id: string; revision: number; scope: string; text: string }>;
     proposedMemories?: Array<{ id: string; text: string; version: number; scope: string }>;
     sandboxes: SandboxView[];

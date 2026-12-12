@@ -158,9 +158,6 @@ export function ShellApp() {
   const meName = identity?.displayName ?? '本机开发会话';
 
   const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
-  if (route.name === 'brief') return <Suspense fallback={<div role="status">正在读取工作记录…</div>}>
-    <Brief key={route.id ?? ''} id={route.id} overview={overview} />
-  </Suspense>;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
     <div className="sm-shell">
@@ -171,13 +168,15 @@ export function ShellApp() {
         }
       }}>
         {narrow && <header className="mobile-head"><button type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M1 3h14M1 8h14M1 13h14" stroke="currentColor" strokeWidth="1.5" /></svg></button>
-          <b>星伴</b><button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}>◫</button></header>}
+          <b>星伴</b>{route.name === 'brief' ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}>◫</button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projectName={project?.name} projectId={project?.id} meName={meName}
           manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && project && (!oidcMode || overview?.dispatchableProjectIds?.includes(project.id)) ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setWizard(true); } : undefined} />
-        {route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
+        {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
+          <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog} />
+        </Suspense> : route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
           route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <section className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></section>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
@@ -214,7 +213,7 @@ function NavPane({ manual, createGroup, meetings, collapsed, onToggle, route, ch
       <div className="rail"><button type="button" className="icon" title="展开导航" onClick={onToggle}>☰</button></div>
       <div className="brand"><b><Spark/>星伴</b><button type="button" className="icon" title="收起" onClick={onToggle}>⟨</button></div>
       <button type="button" className="newchat" onClick={() => go('/')}>＋ 新对话</button>
-      <button type="button" className="work-story" onClick={() => go('/brief')}><span aria-hidden="true">▷</span> 工作回放</button>
+      <button type="button" className="work-story" aria-current={route.name === 'brief' ? 'page' : undefined} onClick={() => go('/brief')}><span aria-hidden="true">▷</span> 工作回放</button>
       <div className="pb" style={{ padding: '0 0 12px' }}>
         <div className="sect"><span>对话</span></div>
         {route.name === 'home' && <div className="li on"><span className="t">新对话</span></div>}

@@ -127,7 +127,14 @@ describe('curated memories', () => {
       expect((await mutate(opened, proposed.id, 'forget', { expectedVersion: proposed.version, purge: false }, 'forget-stale')).statusCode).toBe(409);
       const afterId = await session(opened, '确认之后的任务', 'after-confirm');
       expect(opened.cp.getSession(afterId).session.memories.some((item) => item.id === proposed.id)).toBe(true);
+      const trails = opened.cp.getSession(sourceId).session.memoryTrails;
+      expect(trails).toMatchObject([{ memoryId: proposed.id, revision: 1, source: { taskId: sourceId }, recent: [{ taskId: afterId }] }]);
+      expect(opened.cp.getSession(afterId).session.memoryTrails).toEqual(trails);
+      expect(opened.cp.getSession(beforeId).session.memoryTrails).toEqual([]);
+      expect(JSON.stringify(trails)).not.toContain(proposed.text);
       expect((await mutate(opened, proposed.id, 'forget', { expectedVersion: proposed.version! + 1, purge: false }, 'forget-confirmed')).statusCode).toBe(200);
+      expect(opened.cp.getSession(sourceId).session.memoryTrails).toEqual([]);
+      expect(opened.cp.getSession(afterId).session.memoryTrails).toEqual([]);
       expect((await mutate(opened, proposed.id, 'restore', { expectedVersion: proposed.version! + 2 }, 'restore-confirmed')).statusCode).toBe(200);
     } finally { await opened.release(); removeTestDir(opened.dir); }
   }, 30000);
