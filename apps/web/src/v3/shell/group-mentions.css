@@ -1,0 +1,32 @@
+.sm-shell .composer.group-composer { position: relative; }
+.sm-shell .group-composer .cbar { flex-wrap: wrap; }
+.sm-shell .group-composer .bind { max-width: 56%; overflow-wrap: anywhere; }
+.sm-shell .mention-btn {
+  width: 34px; height: 34px; border-radius: 50%; background: transparent;
+  font: 600 18px/1 var(--font); color: var(--fg-2); border: 1px solid var(--line-2);
+}
+.sm-shell .mention-btn:hover, .sm-shell .mention-btn[aria-expanded="true"] { background: var(--accent-bg); color: var(--fg); }
+.sm-shell .mention-popup {
+  position: absolute; z-index: 8; bottom: calc(100% + 8px); left: 0; width: min(100%, 370px);
+  box-sizing: border-box; padding: 6px; background: var(--panel); color: var(--fg);
+  border-radius: var(--r); border: 1px solid var(--line-2); box-shadow: var(--pop);
+}
+.sm-shell .mention-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  font-size: 13px; font-weight: 600; gap: 4px; padding: 7px 10px 9px; }
+.sm-shell .mention-title span, .sm-shell .mention-mark, .sm-shell .mention-label small {
+  color: var(--fg-2); font-weight: 400; font-size: 12px;
+}
+.sm-shell .mention-empty, .sm-shell .mention-guide { font: 13px/1.6 var(--font); color: var(--fg-2); padding: 8px 10px; }
+.sm-shell .mention-list { max-height: min(270px, 32dvh); overflow-y: auto; overscroll-behavior: contain; }
+.sm-shell .mention-list [role="option"] {
+  display: flex; align-items: center; gap: 10px; border-radius: 10px; padding: 8px 10px; cursor: pointer;
+}
+.sm-shell .mention-list [aria-selected="true"] { background: var(--accent-bg); }
+.sm-shell .mention-list [aria-disabled="true"] { cursor: default; color: var(--fg-2); }
+.sm-shell .mention-label { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.sm-shell .mention-label > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sm-shell .mention-label b { font-size: 14px; font-weight: 550; }
+.sm-shell .mention-mark { max-width: 38%; }
+.sm-shell .mention-mark > span { font-size: 16px; }
+.sm-shell .mention-audience { color: var(--fg-2); margin: 0; font: 12px/1.5 var(--font); overflow-wrap: anywhere; }
+.sm-shell .mention-audience b { color: var(--fg); font-weight: 550; }

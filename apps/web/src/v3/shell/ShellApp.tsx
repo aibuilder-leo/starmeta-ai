@@ -225,12 +225,12 @@ export function ShellApp() {
           onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setWizard(true); } : undefined} />
         {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
-        </Suspense> : route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees}
+        </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} manageable={overview?.manageableProjectIds ?? []} id={route.id} employees={employees}
           meetingProjects={features?.meetings && !overview?.preview ? projects.filter(p=>!oidcMode || overview?.dispatchableProjectIds?.includes(p.id)) : []} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
           route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={() => refreshOverview()}
-          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
+          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={JSON.stringify([identity?.userId, route.id])} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
             {!scopeReady ? <main className="pane mainpane"><div className="empty" role="status">
               {scopeError ? <>暂时无法读取账号或项目。<button type="button" className="btn" onClick={() => location.reload()}>重新加载</button></> : '正在读取工作台…'}
@@ -249,7 +249,7 @@ export function ShellApp() {
           onCreated={id => { closeEntry(); refreshOverview(id); }} />
       </Suspense>}
       {notice && <div className="entry-notice" role="status">{notice}</div>}
-      {groupDialog && project && <GroupDialog research={Boolean(features?.research)} projects={projects} employees={employees} projectId={project.id} group={groupDialog === 'new' ? undefined : groupDialog}
+      {groupDialog && project && <GroupDialog userId={identity?.userId ?? 'local'} research={Boolean(features?.research)} projects={projects} employees={employees} projectId={project.id} group={groupDialog === 'new' ? undefined : groupDialog}
         close={closeModal} saved={value => { closeModal(); refreshGroups(); location.hash = shellLink('/groups/' + encodeURIComponent(value.id)); }} />}
       {wizard && <Wizard projects={(oidcMode ? projects.filter((item) => (overview?.manageableProjectIds ?? []).includes(item.id)) : projects)} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}

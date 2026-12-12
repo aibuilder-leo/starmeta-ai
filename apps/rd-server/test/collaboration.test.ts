@@ -49,9 +49,48 @@ describe('project collaboration', () => {
       expect(prompts[0]!.chatId).not.toBe(prompts[1]!.chatId);
       expect((await messages())[2]).toMatchObject({ state: 'posted', text: '可以先拆成两项讨论。' });
       expect(server.cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
+      server.cp.store.database.run("UPDATE employees SET state='offline' WHERE id=?", employee);
+      expect((await post(path, { requestId: 'offline', text: '@阿程 讨论' })).statusCode).toBe(409);
+      expect(await messages()).toHaveLength(3);
+      expect((await post(path, body)).statusCode).toBe(200);
       const stale = await server.app.inject({ method: 'PATCH', url: path.slice(0, -9), headers, payload: { expectedVersion: 4, name: '二组' } });
       expect(stale.statusCode).toBe(409);
     } finally { await server.release(); removeTestDir(server.dir); }
+  });
+
+  it('lets a second project member invite shared employees only in their group and checks the current audience before sending', async () => {
+    const { server, dir, signIn } = openPair();
+    try {
+      await server.ready;
+      const alice = await signIn('alice'), bob = await signIn('bob'), mallory = await signIn('mallory');
+      const projectId = (await alice.write('POST', '/projects', { requestId: 'project', name: '协作', codeHostKind: 'fake',
+        repoPath: server.cp.store.mustProject('prj_demo').repo_path, firstOwner: { issuer, sub: 'alice' } }, 'project')).json().project.id;
+      const members = '/projects/' + projectId + '/members';
+      for (const who of [bob, mallory]) {
+        await alice.write('PUT', members + '/' + who.userId, { expectedVersion: (await alice.read(members)).json().version, role: 'member' }, who.userId);
+      }
+      const hire = async (name: string) => (await server.cp.createEmployee({
+        name, responsibility: '编码', skills: ['code'], projectIds: [projectId], requestId: name,
+      }, name)).body.employee.id;
+      const a = await hire('阿程'), b = await hire('小禾'), other = await hire('小北');
+      const group = (await alice.write('POST', '/groups', { requestId: 'create', name: '对齐', employeeIds: [a, b], userIds: [bob.userId], projectId }, 'create')).json();
+      const path = '/groups/' + group.id + '/messages';
+      const post = (requestId: string, mentionIds: string[], expectedVersion = group.version) =>
+        bob.write('POST', path, { requestId, expectedVersion, text: '＠小禾 和 @阿程、@小北 核对范围', mentionIds }, requestId);
+      expect((await post('hidden', [b, a, other])).statusCode).toBe(409);
+      expect((await post('stale', [b, a], group.version + 1)).statusCode).toBe(409);
+      expect((await alice.read(path)).json().messages).toHaveLength(0);
+      expect((await post('question', [b, a])).statusCode).toBe(202);
+      await vi.waitFor(async () => expect((await alice.read(path)).json().messages).toMatchObject([
+        { authorId: bob.userId, authorKind: 'user' }, { authorId: b, state: 'posted' }, { authorId: a, state: 'posted' },
+      ]));
+      expect((await mallory.read(path)).statusCode).toBe(404);
+      expect((await bob.read(path)).json().messages).toEqual((await alice.read(path)).json().messages);
+      expect(server.cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
+      await alice.write('PATCH', '/groups/' + group.id, { expectedVersion: group.version, userIds: [] }, 'remove');
+      expect((await bob.read(path)).statusCode).toBe(404);
+      expect((await post('removed', [b, a])).statusCode).toBe(404);
+    } finally { await server.release(); removeTestDir(dir); }
   });
 
   it('limits research roles to an approved proxy, cites the source and never accepts coding work', async () => {

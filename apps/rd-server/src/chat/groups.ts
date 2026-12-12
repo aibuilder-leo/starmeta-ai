@@ -136,6 +136,13 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
     }
     if (store.getSetting('kill_switch')) throw new RdError(ErrorCodes.forbidden, '紧急停用中');
     const targets = mentions(body.text, group.employeeIds.map(id => store.mustEmployee(id)));
+    if ((body.expectedVersion !== undefined && body.expectedVersion !== group.version)
+      || (body.mentionIds && (targets.length !== body.mentionIds.length || body.mentionIds.some((id, i) => id !== targets[i])))) {
+      throw new RdError(ErrorCodes.version_conflict, '群成员已变更，请刷新后重新确认点名对象');
+    }
+    if (targets.some(id => store.mustEmployee(id).state !== 'ready')) {
+      throw new RdError(ErrorCodes.conflict, '被点名的员工暂未上线，请重新选择');
+    }
     limit.take(who.userId);
     const id = randomUUID(), at = new Date().toISOString();
     const responses = targets.map(emp => ({ emp, id: randomUUID() }));

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { post } from '../http';
 import { Markdown } from '../Markdown';
 import { shellLink } from './route';
@@ -9,6 +9,7 @@ import { shellApi, type TeamTimelineItem } from './api';
 import { Av, EmpAv, meColor, Ring, Typing } from './parts';
 import { Profile } from './Profile';
 import { deliveryLabel, testSummary, proofOf, currentReport, versionOf } from './evidence';
+import { useGroupMentions } from './GroupMentions';
 import { Voice } from './Voice';
 
 /**
@@ -108,16 +109,16 @@ function DesignSummary({ report }: { report: { conclusion: string; recommendatio
 
 export function GroupMain({ group, employees, meName, speech }: { speech: boolean; group: Group; employees: V3Employee[]; meName: string }) {
   const { session, items, refresh } = group;
-  const input = useRef<HTMLTextAreaElement>(null);
   const { thread } = group;
   const [busy, setBusy] = useState(false);
+  const members = session ? memberIds(session, employees) : [];
+  const composer = useGroupMentions(employees.filter(e => members.includes(e.id)), 'task', busy || !session);
   const [actionError, setActionError] = useState('');
   const [feedback, setFeedback] = useState<number>();
   const [rejection, setRejection] = useState<{ gateId: string; note: string }>();
   useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items.at(-1)?.id, session?.task.state]);
   if (!session) return <main className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">{group.error ?? '正在读取任务群…'}</div></div></div></main>;
   const owner = employeeOf(employees, session.task.employeeId);
-  const members = memberIds(session, employees);
   const gate = session.session.gates.find((item) => item.state === 'pending');
   const review = session.task.state === 'review' ? session.deliveries.find((item) => item.version === session.task.deliveryVersion) : undefined;
   const design = session.session.taskCard?.stage === 'design' ? session.session.taskCard : null;
@@ -126,19 +127,16 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   const report = session.deliveries.find(item => item.version === session.task.deliveryVersion)?.report;
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setActionError(''); try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); } };
   const send = () => {
-    const text = input.current?.value.trim();
-    if (!text) return;
+    const text = composer.text.trim();
+    if (!text || busy) return;
     if (feedback !== undefined) {
       if (!review || feedback !== review.version || !canDecide) {
         setActionError('交付版本或审阅权限已变更，请重新选择操作'); setFeedback(undefined); return;
       }
-      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment: text }); setFeedback(undefined); if (input.current) input.current.value = ''; });
+      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment: text }); setFeedback(undefined); composer.reset(); });
       return;
     }
-    void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); if (input.current) input.current.value = ''; });
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
+    void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); composer.reset(); });
   };
   return (
     <main className="pane mainpane">
@@ -171,7 +169,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
             <DesignSummary report={report} />
             {report.unreadSystems.length > 0 && <div className="fi-s">{'未读取：' + report.unreadSystems.map(s => s === 'monitor' ? '监控' : s === 'log' ? '日志' : s).join('、')}</div>}
             {review && canDecide && <div className="acts"><button className="btn ink" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>确认方案</button>
-              <button className="btn" onClick={() => { setFeedback(review.version); if (input.current) { input.current.value = '@' + (owner?.name ?? '') + ' '; input.current.focus(); } }}>提意见</button></div>}</div></div></div>}
+              <button className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>提意见</button></div>}</div></div></div>}
         {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
           {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
         {design?.buildTaskId && <div className="sys"><a className="btn" href={shellLink('/g/' + design.buildTaskId)}>{design.continuedIn ? '已转交开发，进入 ' + design.continuedIn.publicNumber : '查看开发工作项'}</a></div>}
@@ -184,13 +182,14 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
             <div className="acts"><button type="button" className="btn ink" onClick={() => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }))}>看改动</button>
               {canDecide && <><button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>通过</button>
-              <button type="button" className="btn" onClick={() => { setFeedback(review.version); if (input.current) { input.current.value = owner ? `@${owner.name} ` : ''; input.current.focus(); } }}>要改…</button></>}</div></div></div></div>}
+              <button type="button" className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>要改…</button></>}</div></div></div></div>}
       </div></div>
       <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback} 提意见
-        <button type="button" className="btn sm" onClick={() => { setFeedback(undefined); if (input.current) input.current.value = ''; }}>取消</button></div>}
-        <div className="composer"><textarea ref={input} placeholder="在群里说话，@成员 可以点名…" rows={1} onKeyDown={onKeyDown} aria-label="在群里说话" />
-        <div className="cbar"><span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
-          <Voice enabled={speech} onText={value => { if (input.current) { input.current.value += value; input.current.focus(); } }} />
+        <button type="button" className="btn sm" onClick={() => { setFeedback(undefined); composer.reset(); }}>取消</button></div>}
+        <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
+        {composer.mentionIds.length > 0 && <p className="mention-audience">{feedback !== undefined ? '发送后会退回当前交付并附上修改意见' : '仅补充到当前任务，独立讨论请使用普通群聊'}</p>}
+        <div className="cbar">{composer.button}<span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
+          <Voice enabled={speech} onText={composer.append} />
           <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy} onClick={send}>↑</button></div></div></div>
     </main>
   );
