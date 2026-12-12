@@ -41,7 +41,9 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
   const host = connection ? connection.source === 'ezone-token' ? 'Ezone' : 'GitHub' : project.codeHostKind ? hosts[project.codeHostKind] : '未配置';
   return <>
     {tab === 'overview' && <><div className="card"><h4>仓库</h4><dl><dt>地址</dt><dd className="mono">{project.displayHttpUrl ?? '未提供'}</dd>
-      <dt>基线分支</dt><dd className="mono">{project.baseBranch}</dd><dt>代码托管</dt><dd>{connection ? host + ' · 已绑定项目仓库' : host}</dd></dl></div>
+      <dt>基线分支</dt><dd className="mono">{project.baseBranch}</dd><dt>代码托管</dt>
+      <dd title={connection?.source === 'github-app' ? '仅指星伴为当前项目申请的 GitHub App 单仓令牌，不代表整个安装的权限范围。' : undefined}>
+        {connection?.source === 'github-app' ? 'GitHub · 只授权这一个仓库' : connection ? host + ' · 已绑定项目仓库' : host}</dd></dl></div>
       <Row label="允许检出到云端沙箱"><Toggle label="允许检出到云端沙箱" checked={Boolean(project.cloudAllowed)} disabled={!canManage || action.busy}
         onClick={() => project.cloudAllowed ? cloud(false) : setDialog('cloud')} /></Row>
       <div className="grp-t">就绪情况</div>{[

@@ -306,3 +306,18 @@ test('项目与设置保留页签，检出授权与紧急停用只在二次确�
   await knowledge.getByRole('button',{name:'启用接入'}).click();
   await expect.poll(() => writes[2]).toEqual({expectedVersion:4,knowledgeBaseId:'kb-fixture',enabled:true,acknowledgeExternalContent:true});
 });
+
+test('项目连接只为确有单仓令牌约束的 GitHub App 显示单仓范围', async ({page})=>{
+  await mock(page);
+  let source='github-token';
+  await page.route('**/api/projects/p1/repository-connection', route=>route.fulfill({json:{connection:{
+    source,repository:'acme/pay-service',url:'https://github.com/acme/pay-service',
+    github:{enabled:false,webhookConfigured:false,checkedAt:null,pollFailed:false,events:[]},
+  }}}));
+  await page.goto('/#/v3/admin/project/p1/overview?shell=3');
+  await expect(page.getByText('GitHub · 已绑定项目仓库')).toBeVisible();
+  await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveCount(0);
+  source='github-app';
+  await page.reload();
+  await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveAttribute('title', /单仓令牌/);
+});
