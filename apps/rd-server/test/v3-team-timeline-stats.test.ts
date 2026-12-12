@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ONBOARDING_GOAL } from '@starmeta-ai/contracts/rd';
 import { expect, it } from 'vitest';
 import { openGate, openPair } from './p1-pair';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
@@ -71,11 +73,18 @@ it('merges the request, plan, gate and delivery into one team timeline and count
     expect(after.evaluations.average).toBeCloseTo(0.8);
     expect(after.evaluations.items[0]).toMatchObject({ source: '人工评测', dimensions: { 正确性: 0.9, 可读性: 0.7 }, taskId: id });
 
-    // 上岗体检：目标以“上岗体检：”开头的只读分析任务，统计里显示状态。
-    const check = await call('POST', '/sessions', { requestId: 'onboard-1', goal: '上岗体检：阅读项目结构与约定，不修改任何文件。', projectId: 'prj_demo', workKind: 'code', employeeId });
-    expect(check.task?.id, JSON.stringify(check)).toBeTruthy();
-    const withCheck = await call('GET', `/employees/${employeeId}/stats`);
-    expect(withCheck.onboarding).toMatchObject({ taskId: check.task.id });
+    // User-entered text alone cannot identify an onboarding check.
+    const fake = await call('POST','/sessions',{ requestId:'look-alike', goal:'上岗体检：改动代码', projectId:'prj_demo',workKind:'code',employeeId });
+    expect(fake.task.id).toBeTruthy();
+    expect((await call('GET','/employees/'+employeeId+'/stats')).onboarding).toBeNull();
+    const path = '/employees/'+employeeId+'/onboarding';
+    const body = { requestId:randomUUID(),projectId:'prj_demo' };
+    const check = await call('POST',path,body);
+    expect(check.task, JSON.stringify(check)).toMatchObject({employeeId,workKind:'analysis'});
+    expect(server.cp.store.mustTask(check.task.id).goal).toBe(ONBOARDING_GOAL);
+    expect((await call('POST',path,body)).task.id).toBe(check.task.id);
+    const withCheck = await call('GET', '/employees/'+employeeId+'/stats');
+    expect(withCheck.onboarding).toMatchObject({taskId:check.task.id});
     expect(withCheck.trial.finished).toBe(1);
   } finally {
     await server.release();
@@ -104,5 +113,32 @@ it('scopes the team timeline and employee stats to project members in enterprise
   } finally {
     await server.release();
     removeTestDir(dir);
+  }
+});
+
+it('does not reassign a read-only check when the newly hired employee cannot submit reports', async () => {
+  const server = tempServer({ authToken:'token',presetEmployee:true,backgroundTasks:true });
+  try {
+    await server.ready;
+    acknowledgeCloud(server);
+    const post = (url:string,payload:Record<string,unknown>) => server.app.inject({method:'POST',url:'/api/'+url,payload,
+      headers:{ authorization:'Bearer token','idempotency-key':randomUUID() }});
+    const roles = (await server.app.inject({url:'/api/employee-templates',headers:{authorization:'Bearer token'}})).json().templates;
+    const tester = roles.find((entry:{id:string})=>entry.id==='test-engineer');
+    const hire = (templateId:string, templateVersion:string|undefined, skills:string[]) => post('employees',{
+      requestId:randomUUID(),templateId,templateVersion,name:'小测',responsibility:'补回归测试',skills,projectIds:['prj_demo']});
+    expect((await hire(tester.id,undefined,['code'])).statusCode).toBe(400);
+    expect((await hire(tester.id,'0.0.0',['code'])).statusCode).toBe(400);
+    expect((await hire(tester.id,tester.revision,['review'])).statusCode).toBe(400);
+    expect((await hire('backend-engineer','1.0.0',['code'])).statusCode).toBe(400);
+    const created = await hire(tester.id,tester.revision,['code']);
+    expect(created.statusCode,created.body).toBe(201);
+    const id = created.json().employee.id;
+    const onboarding = await post('employees/'+id+'/onboarding',{projectId:'prj_demo',requestId:randomUUID()});
+    expect(onboarding.json().error?.code,onboarding.body).toBe('assignment_invalid');
+    expect(server.cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
+  } finally {
+    await server.release();
+    removeTestDir(server.dir);
   }
 });
