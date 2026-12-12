@@ -169,3 +169,25 @@ test('项目加载完成再开放输入，同一权限刷新保留草稿，撤�
   await expect(input).toHaveValue('');
   expect(writes).toEqual([]);
 });
+
+test('引用后立即选择文本，下一帧仍保留用户选择', async ({page}) => {
+  const writes=await conversation(page);
+  const input = page.getByLabel('输入消息');
+  // Select as soon as the quote appears, before the first frame after the click.
+  const selected = await page.getByRole('button',{name:'引用',exact:true}).evaluate(async button => {
+    const field = document.querySelector<HTMLTextAreaElement>('.chat-composer textarea')!;
+    if (!(button instanceof HTMLButtonElement)) throw Error('未找到引用按钮');
+    button.click();
+    await Promise.resolve();
+    field.focus();
+    field.select();
+    await new Promise(requestAnimationFrame);
+    return { from:field.selectionStart, to:field.selectionEnd, length:field.value.length };
+  });
+  expect(selected.length).toBeGreaterThan(10);
+  expect(selected.from).toBe(0);
+  expect(selected.to).toBe(selected.length);
+  await page.keyboard.insertText('const amount = 1199;');
+  await expect(input).toHaveValue('const amount = 1199;');
+  expect(writes).toEqual([]);
+});

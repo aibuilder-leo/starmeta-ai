@@ -36,16 +36,20 @@ export function useChatDraft(scope: string) {
       return copy;
     });
   };
+  const selection = useRef<{ scope: string; text: string; start: number; end: number } | null>(null);
+  // Apply a programmatic selection with the value update. A later frame could overwrite a user's selection.
+  useLayoutEffect(() => {
+    const requested = selection.current;
+    selection.current = null;
+    const field = input.current;
+    if (!requested || requested.scope !== scope || requested.text !== value || !field || field.hidden) return;
+    field.focus();
+    field.setSelectionRange(requested.start, requested.end);
+  }, [drafts, scope, value]);
   const insert = (text: string, start = text.length, end = start) => {
+    selection.current = { scope, text, start, end };
     update(text);
     setPreview(undefined);
-    const target = input.current;
-    requestAnimationFrame(() => {
-      if (target && target === input.current) {
-        target.focus();
-        target.setSelectionRange(start, end);
-      }
-    });
   };
   return {
     input, value, update, insert, preview: previewFor === scope && Boolean(value),
