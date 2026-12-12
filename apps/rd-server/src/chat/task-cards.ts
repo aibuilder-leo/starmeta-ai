@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, TaskCard, requestHash, type TaskCardAdjust, type TaskCardGenerate,
+import { projectRules, ErrorCodes, RdError, TaskCard, requestHash, type TaskCardAdjust, type TaskCardGenerate,
   type TaskCardModelOutput, type TaskCardStage, type TaskCardStart } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime, ChatService } from './service';
 import type { Db } from '../db';
@@ -91,7 +91,7 @@ export class TaskCards {
     }));
     const recent = this.db.all<{ text: string; reply: string }>("SELECT text,reply FROM chat_turns WHERE chat_id=? AND state='completed' ORDER BY seq DESC LIMIT 20", ctx.chatId).reverse();
     const commands = JSON.parse(project.commands_json) as Array<{ kind: string }>;
-    return { employees, project: project.name, requestText, commandKinds: [...new Set(commands.map(cmd => cmd.kind))], turns: recentCardTurns(recent) };
+    return { employees, project: project.name, designSignals: projectRules(project.settings_json).taskCard.designSignals, requestText, commandKinds: [...new Set(commands.map(cmd => cmd.kind))], turns: recentCardTurns(recent) };
   }
 
   private read(ctx: CardContext, id?: string) {

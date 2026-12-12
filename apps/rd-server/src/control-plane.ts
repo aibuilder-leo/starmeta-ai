@@ -66,6 +66,7 @@ import type { ServerConfigView, ControlPlaneDeps } from './control-plane/deps';
 export type { ServerConfigView } from './control-plane/deps';
 export { failureAttentionText, FAILURE_ATTENTION_TEXT, GENERIC_FAILURE_ATTENTION_TEXT } from './control-plane/overview';
 
+import type { TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
 export class ControlPlane {
   private readonly deps: ControlPlaneDeps;
   readonly designHandoffs = new DesignHandoffs(this);
@@ -291,6 +292,8 @@ export class ControlPlane {
   }
 
   async updateProject(id: string, body: {
+    taskCard?: TaskCardRules;
+    parallel?: ParallelRules;
     expectedVersion: number;
     name?: string;
     baseBranch?: string;

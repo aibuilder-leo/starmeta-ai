@@ -44,5 +44,6 @@ export * from './p1-integrations';
 export * from './chat';
 export * from './task-card';
 export * from './evaluation';
+export * from './project-policy';
 export * from './handoff';
 export * from './repository-connection';

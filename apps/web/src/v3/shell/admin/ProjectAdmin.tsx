@@ -60,6 +60,7 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
     {tab === 'run' && <><div className="grp-t">验证命令</div>{project.commands?.map(c => <div className="task-i" key={c.id}><span className="mono grow">{c.command}</span>
       <span className="chip">{(c.kind === 'test' ? '测试' : '准备') + (c.required ? ' · 必需' : '')}</span></div>)}
       {canManage && <div className="acts"><button className="btn sm" onClick={() => setDialog('commands')}>管理验证命令</button></div>}
+      {project.taskCard && project.parallel && <ProjectRules key={project.version} project={project} canManage={canManage} onSave={saved} />}
       <div className="grp-t">监控与日志系统</div>{systems?.map(s => <div className="task-i" key={s.id}><span className="grow">{s.name}</span><span className="chip">{s.environment}</span>
         {canManage && !oidcMode && <><button className="btn sm" onClick={() => setEditing(s)}>编辑</button>
           <button className="btn sm" disabled={action.busy} onClick={() => void action.run(async () => { await api.deleteSystem(project.id,s.id); saved(); })}>移除</button></>}</div>)}
@@ -115,4 +116,30 @@ function WpsConnection({ projectId, onManage }: { projectId: string; onManage: (
   const label = state === 'ready' ? '已连接' : state === 'unconfigured' ? '未配置' : state === 'disabled' ? '已停用' : '待确认';
   return <Row label="WPS 提醒"><span className={'chip' + (state === 'ready' ? ' ok' : '')}>{label}</span>
     {view.status !== 'hidden' && <button className="btn sm" onClick={onManage}>{state === 'unconfigured' ? '连接' : '管理'}</button>}</Row>;
+}
+
+function ProjectRules({ project, canManage, onSave }: { project: Project; canManage: boolean; onSave: () => void }) {
+  const [signals, setSignals] = useState(project.taskCard!.designSignals.join('、'));
+  const [lanes, setLanes] = useState(project.parallel!);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  async function save() {
+    setBusy(true);
+    const designSignals = [...new Set(signals.split(/[,，、]/u).map(s => s.trim()).filter(Boolean))];
+    try {
+      if (!designSignals.length || lanes.minLanes > lanes.maxLanes) throw Error('请填入信号词，并检查分路范围。');
+      await api.updateProject(project.id, { expectedVersion: project.version, taskCard: { designSignals }, parallel: lanes });
+      onSave();
+    } catch (error) { setNotice(error instanceof Error ? error.message : '保存失败，请重试'); }
+    finally { setBusy(false); }
+  }
+  return <><div className="grp-t">任务安排</div>
+    <label className="fl">建议先出方案的信号词<input value={signals} disabled={!canManage || busy} onChange={e => setSignals(e.target.value)} /></label>
+    <Row label="并行开发"><Toggle label="并行开发" checked={lanes.enabled} disabled={!canManage || busy}
+      onClick={() => setLanes({ ...lanes, enabled: !lanes.enabled })} /></Row>
+    {lanes.enabled && <Row label="并行路数">{(['minLanes', 'maxLanes'] as const).map((key, i) =>
+      <label key={key}>{i ? ' 至 ' : ''}<select disabled={!canManage || busy} value={lanes[key]} aria-label={i ? '最多路数' : '最少路数'}
+        onChange={e => setLanes({ ...lanes, [key]: Number(e.target.value) })}><option value={2}>2</option><option value={3}>3</option></select></label>)}</Row>}
+    {canManage && <button type="button" className="btn sm" disabled={busy} onClick={() => void save()}>保存任务安排</button>}
+    {notice && <div role="alert" className="tiny">{notice}</div>}</>;
 }
