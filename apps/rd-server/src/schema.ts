@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS chat_group_sources (
   urls_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS group_messages_page ON chat_group_messages(group_id,seq);
+CREATE TABLE IF NOT EXISTS meeting_notes (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL, text TEXT NOT NULL,
+  summary_json TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, simulated INTEGER NOT NULL,
+  request_id TEXT NOT NULL, input_hash TEXT NOT NULL, UNIQUE(created_by,request_id)
+);
+CREATE INDEX IF NOT EXISTS meetings_by_project ON meeting_notes(project_id,created_at);
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY
 );

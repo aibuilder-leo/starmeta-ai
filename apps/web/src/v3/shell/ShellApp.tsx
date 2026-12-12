@@ -19,6 +19,7 @@ import './shell.css';
 
 const GroupDialog = lazy(() => import('./Collaboration').then(m => ({ default: m.GroupDialog })));
 const ManualGroup = lazy(() => import('./Collaboration').then(m => ({ default: m.ManualGroup })));
+const Meetings = lazy(() => import('./Collaboration').then(m => ({ default: m.Meetings })));
 const Wizard = lazy(() => import('./Wizard').then(m => ({ default: m.Wizard })));
 const AdminPanes = lazy(() => import('./admin/AdminPanes').then(m => ({ default: m.AdminPanes })));
 
@@ -146,6 +147,7 @@ export function ShellApp() {
     const seen = new Set<string>();
     return cards.filter((card) => !seen.has(card.id) && seen.add(card.id));
   }, [overview]);
+  const meetingProject = route.name === 'meetings' ? projects.find(p => p.id === route.id) : undefined;
   const side = { collapsed: !narrow && collapsed.c3, onToggle: () => toggle('c3'), refreshChats, speech: Boolean(features?.speech) };
   const meName = identity?.displayName ?? '本机开发会话';
 
@@ -164,9 +166,10 @@ export function ShellApp() {
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projectName={project?.name} projectId={project?.id} meName={meName}
-          manual={manual} research={Boolean(features?.research)} createGroup={features?.groups && project && (!oidcMode || overview?.dispatchableProjectIds?.includes(project.id)) ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
+          manual={manual} research={Boolean(features?.research)} meetings={Boolean(features?.meetings)} createGroup={features?.groups && project && (!oidcMode || overview?.dispatchableProjectIds?.includes(project.id)) ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setWizard(true); } : undefined} />
         {route.name === 'discussion' ? <ManualGroup key={route.id} id={route.id} employees={employees} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
+          route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <section className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></section>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
           collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
@@ -191,8 +194,8 @@ export function ShellApp() {
   );
 }
 
-function NavPane({ research, manual, createGroup, collapsed, onToggle, route, chats, groups, employees, projectName, projectId, meName, onNewEmployee }: {
-  research: boolean; manual: GroupSummary[]; createGroup: (() => void) | undefined;
+function NavPane({ research, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, employees, projectName, projectId, meName, onNewEmployee }: {
+  research: boolean; manual: GroupSummary[]; createGroup: (() => void) | undefined; meetings: boolean;
   collapsed: boolean; onToggle: () => void; route: ShellRoute; chats: ChatSummary[]; groups: V3SessionCard[];
   employees: V3Employee[]; projectName?: string | undefined; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
 }) {
@@ -229,7 +232,9 @@ function NavPane({ research, manual, createGroup, collapsed, onToggle, route, ch
         ))}
         <div className="sect"><span>项目</span></div>
         {projectName && <div className={'li' + (route.name === 'admin' && route.section === 'project' ? ' on' : '')} role="button" tabIndex={0} onClick={() => { if (projectId) location.hash = adminLink('project', 'overview', projectId); }}><span className="grp">⌂</span><span className="t">{projectName}</span></div>}
-          <div className="li dim" title="二期"><span className="grp">◉</span><span className="t">会议纪要</span><span className="pill">二期</span></div>
+        {meetings && projectId ? <div className={'li' + (route.name === 'meetings' ? ' on' : '')} role="button" tabIndex={0} onClick={() => go('/meetings/' + encodeURIComponent(projectId))}>
+          <span className="grp">◉</span><span className="t">会议纪要</span></div> :
+          <div className="li dim" title="二期"><span className="grp">◉</span><span className="t">会议纪要</span><span className="pill">二期</span></div>}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderTop: '1px solid var(--line)' }}>
         <Av name={meName} color={meColor} /><span style={{ flex: 1, fontSize: 13, cursor: 'pointer' }} title="设置与管理" role="button" tabIndex={0} onClick={() => { location.hash = adminLink('settings', 'account'); }}>{meName}</span>

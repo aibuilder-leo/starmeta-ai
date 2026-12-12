@@ -316,40 +316,31 @@ test('项目与设置保留页签，检出授权与紧急停用只在二次确�
   await expect.poll(() => writes[2]).toEqual({expectedVersion:4,knowledgeBaseId:'kb-fixture',enabled:true,acknowledgeExternalContent:true});
 });
 
-test('项目连接只为确有单仓令牌约束的 GitHub App 显示单仓范围', async ({page})=>{
-  await mock(page);
-  let source='github-token';
-  await page.route('**/api/projects/p1/repository-connection', route=>route.fulfill({json:{connection:{
-    source,repository:'acme/pay-service',url:'https://github.com/acme/pay-service',
-    github:{enabled:false,webhookConfigured:false,checkedAt:null,pollFailed:false,events:[]},
-  }}}));
-  await page.goto('/#/v3/admin/project/p1/overview?shell=3');
-  await expect(page.getByText('GitHub · 已绑定项目仓库')).toBeVisible();
-  await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveCount(0);
-  source='github-app';
-  await page.reload();
-  await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveAttribute('title', /单仓令牌/);
-});
-
-test('评审命令只派一次，刷新后仍可通过消息进入任务群',async({page})=>{
-  const sent=await mock(page);
-  const text='/review https://github.com/org/repo/pull/42';
-  const calls:unknown[]=[];
-  await page.route('**/chats/*/review',route=>{calls.push(route.request().postDataJSON());return route.fulfill({json:{taskId:'review-42'}});});
-  await page.route('**/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({
-    chat:{id:chatId,title:'只读评审',projectId:'p1',createdAt:now,updatedAt:now},
-    turns:[{id:'00000000-0000-4000-8000-000000000001',text,reply:'已派给评审员',state:'completed',reviewTaskId:'review-42',createdAt:now}],
-  })+'\n\n'}));
-  await page.goto('/#/v3?shell=3');
-  const input=page.getByLabel('输入消息');
-  await input.fill(text);await input.press('Enter');
-  await expect(page.getByRole('link',{name:'进入任务群'})).toHaveAttribute('href','#/v3/g/review-42');
-  await page.reload();
-  await expect(page.getByRole('link',{name:'进入任务群'})).toHaveAttribute('href','#/v3/g/review-42');
-  expect(sent).toEqual([]);
-  expect(calls).toHaveLength(1);
-  expect(calls[0]).toMatchObject({text,requestId:expect.any(String)});
-});
+for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
+  test('窄屏导航和详情可由键盘关闭，支持空指令与普通消息 ' + viewport.width, async ({ page }) => {
+    const sent = await mock(page);
+    await page.setViewportSize(viewport);
+    await page.goto('/#/v3?shell=3');
+    const menu = page.getByRole('button', { name: '打开导航' });
+    await menu.click();
+    await expect(page.locator('aside .brand')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeFocused();
+    await expect(page.locator('aside .brand')).toBeHidden();
+    await page.getByRole('button', { name: '打开详情' }).click();
+    await expect(page.locator('.ph h3').last()).toBeVisible();
+    await page.locator('.mobile-overlay').click({ position: { x: 10, y: 10 } });
+    await expect(page.locator('.mobile-overlay')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    const input = page.getByRole('textbox', { name: '输入消息' });
+    await input.fill('/do'); await input.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('先说说要做什么');
+    expect(sent).toHaveLength(0);
+    await input.fill('/doc 说明'); await input.press('Enter');
+    await expect.poll(() => sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ text: '/doc 说明' });
+  });
+}
 
 test('部署开关尊重个人关闭和强制回退', async ({ page }) => {
   await mock(page);
@@ -388,10 +379,72 @@ test('旧版发布链接显示项目记录、流水线下钻和任务链接', as
   await expect(page.getByText('ci-22')).toHaveCount(0);
 });
 
+test('独立键盘访问与 axe 检查覆盖首页、员工向导和移动导航', async ({page}) => {
+  await mock(page);
+  await page.goto('/#/v3?shell=3');
+  const scan = async (scope: string) => {
+    await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
+      .map(animation => animation.finished.catch(() => undefined))));
+    const result = await new AxeBuilder({page}).analyze();
+    const serious = result.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')
+      .map(({id,nodes}) => ({id,violations:nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)])}));
+    expect.soft(serious,scope).toEqual([]);
+  };
+  await expect(page.getByText('今天要做什么？')).toBeVisible();
+  await scan('首页');
+  const hire = page.getByTitle('新建员工');
+  await hire.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await scan('员工向导');
+  await page.keyboard.press('Escape');
+  await expect(hire).toBeFocused();
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('.mobile-head button').first().click();
+  await scan('移动导航');
+});
+
 const groupData = {
   task:{id:'job',publicNumber:'T-7',title:'增加筛选',employeeId:'e1',projectName:'pay-service',state:'review',version:8,deliveryVersion:1},
   session:{gates:[],sandboxes:[]}, timeline:[],questions:[],deliveries:[{version:1}],plan:null,report:null,mr:null,evidence:null,
 };
+for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
+  test('移动端任务卡暂停重试、派活、批准和审阅通过 '+viewport.width, async({page})=>{
+    await page.setViewportSize(viewport);
+    const normal={id:chatId,title:'增加筛选',projectId:'p1',createdAt:now,updatedAt:now};
+    const card={id:'card1',chatId,projectId:'p1',title:'增加筛选',requestText:'增加筛选',acceptance:['通过测试'],signals:[],workType:'feature',needsDesign:false,
+      version:1,assignments:[{stage:'build',employeeId:'e1'}]};
+    const gate={id:'g',state:'pending',summary:{ruleIds:[],what:'变更依赖',why:'需要授权',scope:['package.json'],consequence:''}};
+    const decisions:unknown[]=[];
+    let attempts=0;
+    await page.route('**/rd-api/api/**',route=>{
+      const req=route.request(), path=new URL(req.url()).pathname.slice(7);
+      const json=(value:unknown)=>route.fulfill({json:value});
+      if(path==='/api/overview')return json({projects:[{id:'p1',name:'pay-service'}],employees:[{id:'e1',name:'阿程',skills:['code'],projectIds:['p1'],state:'ready'}],sessions:{inbox:[],active:[],recent:[]}});
+      if(path==='/api/chats')return json(req.method()==='GET'?{chats:attempts?[normal]:[]}:normal);
+      if(path.endsWith(chatId+'/stream'))return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat:normal,turns:[]})+'\n\n'});
+      if(path.endsWith('/task-card')){
+        if(req.method()==='POST'){expect(req.postDataJSON().text).toBe('增加筛选');attempts++;}
+        return json({...card,state:attempts===1?'paused':'proposed'});
+      }
+      if(path.endsWith('/start'))return json({taskId:'job',card:{...card,state:'started',startedTaskId:'job'}});
+      if(path.endsWith('/job'))return json(decisions.length?groupData:{...groupData,task:{...groupData.task,state:'waiting',version:7,deliveryVersion:0,waitReason:'gate'},session:{...groupData.session,gates:[gate]},deliveries:[]});
+      if(path.endsWith('/decision')){decisions.push(req.postDataJSON());return json({});}
+      if(path.endsWith('team-timeline'))return json({items:[]});
+      return route.fulfill({status:404,json:{}});
+    });
+    await page.goto('/#/v3?shell=3');
+    await page.getByLabel('输入消息').fill('/do 增加筛选');
+    await page.getByLabel('输入消息').press('Enter');
+    await page.locator('.thread').getByRole('button',{name:'重新整理',exact:true}).click();
+    await page.locator('.thread').getByText('开始任务').click();
+    await page.locator('.thread').getByRole('button',{name:'批准'}).click();
+    await page.locator('.thread').getByRole('button',{name:'通过',exact:true}).click();
+    expect(attempts).toBe(2);
+    await expect.poll(()=>decisions).toEqual([{expectedVersion:7,decision:'approve'},{expectedVersion:8,decision:'accept'}]);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+  });
+}
 
 test('确认方案后可重新转交，三路交付各自显示进度',async({page})=>{
   await mock(page);
@@ -465,93 +518,63 @@ test('两千条群时间线首屏限时 1.5 秒，分页读取没有重复',asyn
   await expect(page.locator('.thread .bubble').last()).toBeInViewport();
 });
 
-for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
-  test('窄屏导航和详情可由键盘关闭，支持空指令与普通消息 ' + viewport.width, async ({ page }) => {
-    const sent = await mock(page);
-    await page.setViewportSize(viewport);
-    await page.goto('/#/v3?shell=3');
-    const menu = page.getByRole('button', { name: '打开导航' });
-    await menu.click();
-    await expect(page.locator('aside .brand')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(menu).toBeFocused();
-    await expect(page.locator('aside .brand')).toBeHidden();
-    await page.getByRole('button', { name: '打开详情' }).click();
-    await expect(page.locator('.ph h3').last()).toBeVisible();
-    await page.locator('.mobile-overlay').click({ position: { x: 10, y: 10 } });
-    await expect(page.locator('.mobile-overlay')).toHaveCount(0);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
-    const input = page.getByRole('textbox', { name: '输入消息' });
-    await input.fill('/do'); await input.press('Enter');
-    await expect(page.getByRole('alert')).toContainText('先说说要做什么');
-    expect(sent).toHaveLength(0);
-    await input.fill('/doc 说明'); await input.press('Enter');
-    await expect.poll(() => sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ text: '/doc 说明' });
+test('录音先进入草稿，取消授权或转写失败时保留已有内容', async ({page})=>{
+  const sent=await mock(page);
+  await page.addInitScript(()=>{
+    let allowed=true;
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{
+      if(!allowed)throw new DOMException('denied','NotAllowedError');
+      allowed=false;
+      return {getTracks:()=>[{stop(){ /* fake device */ }}]};
+    }});
+    Object.defineProperty(window,'MediaRecorder',{value:class {
+      state='inactive';mimeType='audio/webm';
+      constructor(public stream:MediaStream){}
+      start(){this.state='recording';}
+      ondataavailable?: (e:{data:Blob})=>void;
+      onstop?:()=>void;
+      stop(){this.state='inactive';this.ondataavailable?.({data:new Blob(['fixture'])});this.onstop?.();}
+    }});
   });
-}
-
-for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
-  test('移动端任务卡暂停重试、派活、批准和审阅通过 '+viewport.width, async({page})=>{
-    await page.setViewportSize(viewport);
-    const normal={id:chatId,title:'增加筛选',projectId:'p1',createdAt:now,updatedAt:now};
-    const card={id:'card1',chatId,projectId:'p1',title:'增加筛选',requestText:'增加筛选',acceptance:['通过测试'],signals:[],workType:'feature',needsDesign:false,
-      version:1,assignments:[{stage:'build',employeeId:'e1'}]};
-    const gate={id:'g',state:'pending',summary:{ruleIds:[],what:'变更依赖',why:'需要授权',scope:['package.json'],consequence:''}};
-    const decisions:unknown[]=[];
-    let attempts=0;
-    await page.route('**/rd-api/api/**',route=>{
-      const req=route.request(), path=new URL(req.url()).pathname.slice(7);
-      const json=(value:unknown)=>route.fulfill({json:value});
-      if(path==='/api/overview')return json({projects:[{id:'p1',name:'pay-service'}],employees:[{id:'e1',name:'阿程',skills:['code'],projectIds:['p1'],state:'ready'}],sessions:{inbox:[],active:[],recent:[]}});
-      if(path==='/api/chats')return json(req.method()==='GET'?{chats:attempts?[normal]:[]}:normal);
-      if(path.endsWith(chatId+'/stream'))return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat:normal,turns:[]})+'\n\n'});
-      if(path.endsWith('/task-card')){
-        if(req.method()==='POST'){expect(req.postDataJSON().text).toBe('增加筛选');attempts++;}
-        return json({...card,state:attempts===1?'paused':'proposed'});
-      }
-      if(path.endsWith('/start'))return json({taskId:'job',card:{...card,state:'started',startedTaskId:'job'}});
-      if(path.endsWith('/job'))return json(decisions.length?groupData:{...groupData,task:{...groupData.task,state:'waiting',version:7,deliveryVersion:0,waitReason:'gate'},session:{...groupData.session,gates:[gate]},deliveries:[]});
-      if(path.endsWith('/decision')){decisions.push(req.postDataJSON());return json({});}
-      if(path.endsWith('team-timeline'))return json({items:[]});
-      return route.fulfill({status:404,json:{}});
-    });
-    await page.goto('/#/v3?shell=3');
-    await page.getByLabel('输入消息').fill('/do 增加筛选');
-    await page.getByLabel('输入消息').press('Enter');
-    await page.locator('.thread').getByRole('button',{name:'重新整理',exact:true}).click();
-    await page.locator('.thread').getByText('开始任务').click();
-    await page.locator('.thread').getByRole('button',{name:'批准'}).click();
-    await page.locator('.thread').getByRole('button',{name:'通过',exact:true}).click();
-    expect(attempts).toBe(2);
-    await expect.poll(()=>decisions).toEqual([{expectedVersion:7,decision:'approve'},{expectedVersion:8,decision:'accept'}]);
-    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{speech:true}}));
+  await page.route('**/api/speech/transcribe',route=>{
+    expect(route.request().headers()['content-type']).toBe('audio/webm');
+    expect(route.request().postData()).toBe('fixture');
+    return route.fulfill({json:{text:'渠道筛选'}});
   });
-}
-
-test('独立键盘访问与 axe 检查覆盖首页、员工向导和移动导航', async ({page}) => {
-  await mock(page);
   await page.goto('/#/v3?shell=3');
-  const scan = async (scope: string) => {
-    await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
-      .map(animation => animation.finished.catch(() => undefined))));
-    const result = await new AxeBuilder({page}).analyze();
-    const serious = result.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')
-      .map(({id,nodes}) => ({id,violations:nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)])}));
-    expect.soft(serious,scope).toEqual([]);
-  };
-  await expect(page.getByText('今天要做什么？')).toBeVisible();
-  await scan('首页');
-  const hire = page.getByTitle('新建员工');
-  await hire.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await scan('员工向导');
-  await page.keyboard.press('Escape');
-  await expect(hire).toBeFocused();
-  await page.setViewportSize({width:390,height:844});
-  await page.locator('.mobile-head button').first().click();
-  await scan('移动导航');
+  const input=page.getByLabel('输入消息');
+  await input.fill('需要');
+  await page.getByRole('button',{name:'语音输入'}).click();
+  await expect(page.locator('.chip.run')).toHaveText('录音中');
+  await page.getByRole('button',{name:'结束录音'}).click();
+  await expect(input).toHaveValue('需要渠道筛选');
+  expect(sent).toHaveLength(0);
+  await page.getByRole('button',{name:'语音输入'}).click();
+  await expect(page.getByRole('alert')).toContainText('浏览器权限');
+  await expect(input).toHaveValue('需要渠道筛选');
+  await input.press('Enter');
+  await expect.poll(()=>sent).toHaveLength(1);
+});
+
+test('评审命令只派一次，刷新后仍可通过消息进入任务群',async({page})=>{
+  const sent=await mock(page);
+  const text='/review https://github.com/org/repo/pull/42';
+  const calls:unknown[]=[];
+  await page.route('**/chats/*/review',route=>{calls.push(route.request().postDataJSON());return route.fulfill({json:{taskId:'review-42'}});});
+  await page.route('**/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({
+    chat:{id:chatId,title:'只读评审',projectId:'p1',createdAt:now,updatedAt:now},
+    turns:[{id:'00000000-0000-4000-8000-000000000001',text,reply:'已派给评审员',state:'completed',reviewTaskId:'review-42',createdAt:now}],
+  })+'\n\n'}));
+  await page.goto('/#/v3?shell=3');
+  const input=page.getByLabel('输入消息');
+  await input.fill(text);await input.press('Enter');
+  await expect(page.getByRole('link',{name:'进入任务群'})).toHaveAttribute('href','#/v3/g/review-42');
+  await page.reload();
+  await expect(page.getByRole('link',{name:'进入任务群'})).toHaveAttribute('href','#/v3/g/review-42');
+  expect(sent).toEqual([]);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({text,requestId:expect.any(String)});
 });
 
 test('手动群聊只显示成员，重试失败回复并保留服务端检索来源',async({page})=>{
@@ -593,41 +616,43 @@ test('手动群聊只显示成员，重试失败回复并保留服务端检索�
   expect(retried).toBe(true);
 });
 
-test('录音先进入草稿，取消授权或转写失败时保留已有内容', async ({page})=>{
-  const sent=await mock(page);
-  await page.addInitScript(()=>{
-    let allowed=true;
-    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{
-      if(!allowed)throw new DOMException('denied','NotAllowedError');
-      allowed=false;
-      return {getTracks:()=>[{stop(){ /* fake device */ }}]};
-    }});
-    Object.defineProperty(window,'MediaRecorder',{value:class {
-      state='inactive';mimeType='audio/webm';
-      constructor(public stream:MediaStream){}
-      start(){this.state='recording';}
-      ondataavailable?: (e:{data:Blob})=>void;
-      onstop?:()=>void;
-      stop(){this.state='inactive';this.ondataavailable?.({data:new Blob(['fixture'])});this.onstop?.();}
-    }});
+test('会议候选转方案先生成可重试草稿，不直接启动工作项', async({page})=>{
+  await mock(page);
+  await page.route('**/api/collaboration',route=>route.fulfill({json:{meetings:true}}));
+  const note={id:'n',createdAt:now,title:'订单评审会',projectId:'p1',summary:{discussion:['订单列表'],decisions:[],todos:[],candidates:['新增渠道筛选']}};
+  await page.route('**/api/meetings**',route=>route.fulfill({json:{notes:[note]}}));
+  await page.route('**/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({
+    chat:{id:chatId,title:'订单评审会',projectId:'p1',createdAt:now,updatedAt:now},turns:[],
+  })+'\n\n'}));
+  const drafts:unknown[]=[],starts:unknown[]=[];
+  await page.route('**/api/chats/*/task-card**',route=>{
+    if(route.request().method()==='POST')drafts.push(route.request().postDataJSON());
+    if(route.request().url().endsWith('/start'))starts.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:'card',chatId,projectId:'p1',state:'paused',paused:{reason:'runtime_failed',designFirst:true},requestText:'新增渠道筛选',version:1,assignments:[],needsDesign:true}});
   });
-  await page.route('**/api/collaboration',route=>route.fulfill({json:{speech:true}}));
-  await page.route('**/api/speech/transcribe',route=>{
-    expect(route.request().headers()['content-type']).toBe('audio/webm');
-    expect(route.request().postData()).toBe('fixture');
-    return route.fulfill({json:{text:'渠道筛选'}});
-  });
-  await page.goto('/#/v3?shell=3');
-  const input=page.getByLabel('输入消息');
-  await input.fill('需要');
-  await page.getByRole('button',{name:'语音输入'}).click();
-  await expect(page.locator('.chip.run')).toHaveText('录音中');
-  await page.getByRole('button',{name:'结束录音'}).click();
-  await expect(input).toHaveValue('需要渠道筛选');
-  expect(sent).toHaveLength(0);
-  await page.getByRole('button',{name:'语音输入'}).click();
-  await expect(page.getByRole('alert')).toContainText('浏览器权限');
-  await expect(input).toHaveValue('需要渠道筛选');
-  await input.press('Enter');
-  await expect.poll(()=>sent).toHaveLength(1);
+  await page.goto('/#/v3/meetings/p1?shell=3');
+  await page.getByRole('button',{name:/订单评审会/}).click();
+  await page.getByRole('button',{name:'生成技术方案草稿'}).click();
+  await expect(page.locator('.thread').getByRole('button',{name:'重新整理'})).toBeVisible();
+  expect(drafts).toHaveLength(1);
+  expect(drafts[0]).toMatchObject({text:'新增渠道筛选',designFirst:true});
+  await page.locator('.thread').getByRole('button',{name:'重新整理'}).click();
+  await expect.poll(()=>drafts).toHaveLength(2);
+  expect(drafts[1]).toMatchObject({text:'新增渠道筛选',designFirst:true});
+  expect(starts).toHaveLength(0);
+});
+
+test('项目连接只为确有单仓令牌约束的 GitHub App 显示单仓范围', async ({page})=>{
+  await mock(page);
+  let source='github-token';
+  await page.route('**/api/projects/p1/repository-connection', route=>route.fulfill({json:{connection:{
+    source,repository:'acme/pay-service',url:'https://github.com/acme/pay-service',
+    github:{enabled:false,webhookConfigured:false,checkedAt:null,pollFailed:false,events:[]},
+  }}}));
+  await page.goto('/#/v3/admin/project/p1/overview?shell=3');
+  await expect(page.getByText('GitHub · 已绑定项目仓库')).toBeVisible();
+  await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveCount(0);
+  source='github-app';
+  await page.reload();
+  await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveAttribute('title', /单仓令牌/);
 });
