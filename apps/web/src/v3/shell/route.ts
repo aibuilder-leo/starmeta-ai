@@ -60,9 +60,14 @@ export function shellLink(path: string): string {
 
 const storageKey = 'starmate-shell';
 
+export function shellMode(): 'on' | 'off' | 'opt-in' {
+  const mode = document.querySelector<HTMLMetaElement>('meta[name="starmate-shell"]')?.content;
+  return mode === 'on' || mode === 'off' ? mode : 'opt-in';
+}
+
 /** 开关：地址带 shell=3 打开、shell=0 关闭，并记住选择。运维回退优先于本地选择。 */
 export function shellEnabled(): boolean {
-  const mode = document.querySelector<HTMLMetaElement>('meta[name="starmate-shell"]')?.content;
+  const mode = shellMode();
   if (mode === 'off') return false;
   const query = new URLSearchParams(location.hash.split('?')[1] ?? location.search);
   const value = query.get('shell');

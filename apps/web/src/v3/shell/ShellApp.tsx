@@ -170,9 +170,13 @@ export function ShellApp() {
     const seen = new Set<string>();
     return cards.filter((card) => !seen.has(card.id) && seen.add(card.id));
   }, [overview]);
+  const [chatContext, setChatContext] = useState<Pick<ChatSummary, 'id' | 'projectId'>>();
+  const activeChat = route.name === 'chat'
+    ? (chatContext?.id === route.id ? chatContext : chats.find(chat => chat.id === route.id)) : undefined;
+  const activityProject = route.name === 'chat' ? projects.find(item => item.id === activeChat?.projectId) : project;
   const recent = overview?.sessions?.recent ?? overview?.recent ?? [];
   const activity = [...groups,...recent.filter(c=>!groups.some(g=>g.id===c.id))]
-    .filter(c=>project && c.projectId===project.id);
+    .filter(c=>activityProject && c.projectId===activityProject.id);
   const meetingProject = route.name === 'meetings' ? projects.find(p => p.id === route.id) : undefined;
   const side = { collapsed: !narrow && collapsed.c3, onToggle: () => toggle('c3'), refreshChats, speech: Boolean(features?.speech) };
   const meName = identity?.displayName ?? (oidcMode ? '我的账号' : '本机开发会话');
@@ -193,7 +197,7 @@ export function ShellApp() {
           <b>星伴</b>{route.name === 'brief' ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}>◫</button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
-          employees={employees} projectName={project?.name} projectId={project?.id} meName={meName}
+          employees={employees} projects={projects} projectId={project?.id} meName={meName}
           manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && project && (!oidcMode || overview?.dispatchableProjectIds?.includes(project.id)) ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setWizard(true); } : undefined} />
         {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
@@ -210,9 +214,9 @@ export function ShellApp() {
             </div></main> : route.name === 'dm' ? <DmMain key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
-                onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}
+                onProjectChange={setProjectId} onChatContext={setChatContext}
                 onChatsChanged={refreshChats} />}
-            <RightPane items={activity} projectName={project?.name} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
+            <RightPane items={activity} projectName={activityProject?.name} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
               key={'profile:' + profileScope} profile={profile} record={record}
               canManage={Boolean(profile && (!oidcMode || profile.projectIds?.some(id => overview?.manageableProjectIds?.includes(id))))} />
           </>}
@@ -225,10 +229,10 @@ export function ShellApp() {
   );
 }
 
-function NavPane({ manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, employees, projectName, projectId, meName, onNewEmployee }: {
+function NavPane({ manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, employees, projects, projectId, meName, onNewEmployee }: {
   manual: GroupSummary[]; createGroup: (() => void) | undefined; meetings: boolean;
   collapsed: boolean; onToggle: () => void; route: ShellRoute; chats: ChatSummary[]; groups: V3SessionCard[];
-  employees: V3Employee[]; projectName?: string | undefined; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
+  employees: V3Employee[]; projects: NonNullable<Overview['projects']>; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
 }) {
   const go = (path: string) => { location.hash = shellLink(path); };
   return (
@@ -260,7 +264,11 @@ function NavPane({ manual, createGroup, meetings, collapsed, onToggle, route, ch
           </div>
         ))}
         <div className="sect"><span>项目</span></div>
-        {projectName && <div className={'li' + (route.name === 'admin' && route.section === 'project' ? ' on' : '')} role="button" tabIndex={0} onClick={() => { if (projectId) location.hash = adminLink('project', 'overview', projectId); }}><span className="grp">⌂</span><span className="t">{projectName}</span></div>}
+        {projects.map(item => <div key={item.id} title={item.name}
+          className={'li' + (route.name === 'admin' && route.section === 'project' && (route.id ?? projectId) === item.id ? ' on' : '')}
+          role="button" tabIndex={0} onClick={() => { location.hash = adminLink('project', 'overview', item.id); }}>
+          <span className="grp" aria-hidden="true">⌂</span><span className="t">{item.name}</span>
+        </div>)}
         {meetings && projectId && <div className={'li' + (route.name === 'meetings' ? ' on' : '')} role="button" tabIndex={0} onClick={() => go('/meetings/' + encodeURIComponent(projectId))}>
           <span className="grp">◉</span><span className="t">会议纪要</span></div>}
       </div>
@@ -271,10 +279,10 @@ function NavPane({ manual, createGroup, meetings, collapsed, onToggle, route, ch
     </aside>
   );
 }
-function MainPane({ speech, employees, route, chats, projectName, projectId, projectNames, onCycleProject, onChatsChanged }: {
+function MainPane({ speech, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
   speech: boolean;
   employees: V3Employee[]; route: ShellRoute; chats: ChatSummary[]; projectName?: string | undefined; projectId?: string | undefined; projectNames: Record<string, string>;
-  onCycleProject: () => void; onChatsChanged: () => void;
+  onProjectChange: (id: string) => void; onChatContext: (chat: Pick<ChatSummary, 'id' | 'projectId'> | undefined) => void; onChatsChanged: () => void;
 }) {
   const chatId = route.name === 'chat' ? route.id : undefined;
   const [card, setCard] = useState<TaskCard>();
@@ -300,7 +308,7 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
     if (!chatId) return;
     const controller = new AbortController();
     openChatStream(chatId, controller.signal, {
-      snapshot: next => { if (!controller.signal.aborted) { setConnection('ready'); setView(next); } },
+      snapshot: next => { if (!controller.signal.aborted) { setConnection('ready'); setView(next); onChatContext({id:next.chat.id,projectId:next.chat.projectId}); } },
       turn: (turn: ChatTurn) => setView((current) => {
         if (!current || current.chat.id !== chatId) return current;
         const turns = current.turns.some((item) => item.id === turn.id) ? current.turns.map((item) => item.id === turn.id ? turn : item) : [...current.turns, turn];
@@ -308,12 +316,12 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
       }),
       disconnected: error => {
         if (controller.signal.aborted) return;
-        if (error !== undefined) { setView(undefined); setCard(undefined); }
+        if (error !== undefined) { setView(undefined); setCard(undefined); onChatContext(undefined); }
         setConnection(error === undefined ? 'retrying' : 'unavailable');
       },
     });
-    return () => controller.abort();
-  }, [chatId]);
+    return () => { controller.abort(); onChatContext(undefined); };
+  }, [chatId, onChatContext]);
 
   const boundProject = chatId ? (view?.chat.id === chatId ? view.chat.projectId : chats.find(c => c.id === chatId)?.projectId) : projectId;
   const activeView = view?.chat.id === chatId ? view : undefined;
@@ -356,7 +364,10 @@ function MainPane({ speech, employees, route, chats, projectName, projectId, pro
   const composer = (placeholder: string, big: boolean) => <>
     <ChatComposer key={chatId ?? 'new'} draft={draft} placeholder={placeholder} speech={speech} big={big}
       busy={sending} send={() => void send()} chatId={chatId} running={running} unavailable={connection === 'unavailable'}>
-      {!chatId && <button type="button" className="bind" title={projectName ?? '未绑定项目'} onClick={onCycleProject}>{'⌂ ' + (projectName ?? '未绑定项目') + ' ▾'}</button>}
+      {!chatId && (projectId ? <select className="bind project-choice" aria-label="新对话关联项目" title={projectName}
+        value={projectId} disabled={sending} onChange={event => { setCardError(''); onProjectChange(event.target.value); }}>
+        {Object.entries(projectNames).map(([id, name]) => <option key={id} value={id}>{'⌂ ' + name}</option>)}
+      </select> : <span className="bind">未绑定项目</span>)}
     </ChatComposer>
     {cardError && <div className="hint" role="alert">{cardError}</div>}
   </>;

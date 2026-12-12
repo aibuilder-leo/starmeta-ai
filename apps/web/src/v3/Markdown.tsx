@@ -9,7 +9,7 @@ import './markdown.css';
 type Tree = ReturnType<typeof fromMarkdown>;
 type Node = Tree['children'][number];
 type Table = Extract<Node, { type: 'table' }>;
-type MarkdownProps = { text: string; className?: string; headingTag?: 'h2' | 'h3' };
+type MarkdownProps = { text: string; className?: string; headingTag?: 'h2' | 'h3'; assistantReply?: boolean };
 const options = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] };
 
 function safeHref(raw: string | undefined) {
@@ -108,7 +108,7 @@ function DataTable({ node, render }: { node: Table; render: (values: Node[]) => 
   </div>;
 }
 
-function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headingTag']) {
+function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headingTag'], assistantReply: boolean) {
   const definitions = new Map<string, string>();
   const literal = (node: Node) => source.slice(node.position?.start.offset, node.position?.end.offset);
   function collect(nodes: Node[], depth: number) {
@@ -139,10 +139,16 @@ function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headi
       case 'list': return node.ordered
         ? <ol className="v3-md-list" start={node.start ?? 1}>{children(node.children)}</ol>
         : <ul className="v3-md-list">{children(node.children)}</ul>;
-      case 'listItem': return <li className={node.checked == null ? undefined : 'v3-md-task'}>
-        {node.checked != null && <input type="checkbox" aria-label={node.checked ? '已完成' : '未完成'} checked={node.checked} disabled />}
-        {children(node.children)}
-      </li>;
+      case 'listItem': {
+        // Some older replies wrapped just one bullet in a bare paragraph. Never interpret HTML or alter code samples.
+        const first = node.children[0];
+        const text = assistantReply && node.children.length === 1 && first?.type === 'html'
+          ? /^<p>([^<>\r\n]+)<\/p>[ \t]*$/u.exec(first.value)?.[1] : undefined;
+        return <li className={node.checked == null ? undefined : 'v3-md-task'}>
+          {node.checked != null && <input type="checkbox" aria-label={node.checked ? '已完成' : '未完成'} checked={node.checked} disabled />}
+          {text ? <p className="v3-md-p">{text}</p> : children(node.children)}
+        </li>;
+      }
       case 'link': case 'linkReference': {
         const href = safeHref(node.type === 'link' ? node.url : definitions.get(node.identifier));
         return href ? <a className="v3-md-link" href={href} target="_blank" rel="noopener noreferrer">{children(node.children)}</a>
@@ -174,12 +180,12 @@ function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headi
   return tree.children.map((node, i) => <Fragment key={i}>{render(node, 0)}</Fragment>);
 }
 
-/** Render only explicit React elements. Raw HTML stays visible as inert text. */
-export const Markdown = memo(function Markdown({ text, className, headingTag }: MarkdownProps) {
+/** Render only explicit React elements. Untrusted HTML is never passed to the browser as markup. */
+export const Markdown = memo(function Markdown({ text, className, headingTag, assistantReply = false }: MarkdownProps) {
   if (!text.trim()) return null;
   let children: ReactNode;
   try {
-    children = renderTree(fromMarkdown(text, options), text, headingTag);
+    children = renderTree(fromMarkdown(text, options), text, headingTag, assistantReply);
   } catch {
     children = <p className="v3-md-p">{text}</p>;
   }

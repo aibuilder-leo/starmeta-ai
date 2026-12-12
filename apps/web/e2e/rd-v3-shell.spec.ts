@@ -66,7 +66,8 @@ test('三栏外壳默认关闭，shell=3 打开后可折叠两侧并在主对话
   await page.goto('/#/v3?shell=3');
   await expect(page.locator('.sm-shell .shell > .pane')).toHaveCount(3);
   await expect(page.getByRole('heading', { name: '今天要做什么？' })).toBeVisible();
-  await expect(page.locator('.sm-shell .bind').first()).toHaveText('⌂ pay-service ▾');
+  await expect(page.getByRole('combobox',{name:'新对话关联项目'})).toHaveValue('p1');
+  await expect(page.locator('.composer .bind option:checked')).toHaveText('⌂ pay-service');
 
   await page.locator('.brand .icon').click();
   await expect(page.locator('.sm-shell .shell > .pane').first()).toHaveClass(/collapsed/);
@@ -207,8 +208,12 @@ test('旧地址转发到三栏管理页，新对话带上绑定的项目', async
 
   await page.goto('/#/v3');
   await expect(page.locator('.sm-shell')).toHaveCount(1);
-  await page.locator('.composer .bind').click();
-  await expect(page.locator('.composer .bind')).toHaveText('⌂ order-web ▾');
+  const picker = page.getByRole('combobox',{name:'新对话关联项目'});
+  await expect(picker).toHaveValue('p1');
+  await picker.selectOption('p2');
+  await expect(page.locator('.composer .bind option:checked')).toHaveText('⌂ order-web');
+  await expect(page.getByRole('region',{name:'项目进展'})).toContainText('order-web');
+  expect(created).toEqual([]);
   await page.getByLabel('输入消息').fill('看下订单页');
   await page.keyboard.press('Enter');
   await expect.poll(() => created).toEqual([{ projectId: 'p2' }]);
@@ -464,6 +469,7 @@ test('部署开关尊重个人关闭和强制回退', async ({ page }) => {
   });
   await page.goto('about:blank'); await page.goto('/#/v3?shell=3');
   await expect(page.locator('meta[name="starmate-shell"]')).toHaveAttribute('content', 'off');
+  await expect(page.getByRole('link', {name:'试用三栏工作台'})).toHaveCount(0);
   await expect(page.locator('.sm-shell')).toHaveCount(0);
 });
 
@@ -518,7 +524,7 @@ test('项目概览能在较窄的三栏工作台阅读完整仓库地址和就�
   const overflow = () => page.locator('.mainpane .thread').evaluate(node => node.scrollWidth - node.clientWidth);
   await expect.poll(overflow).toBe(0);
   await page.goto('/#/v3/admin/settings/account?shell=3');
-  await expect(page.getByText(projects[2]!.name, {exact:true})).toBeVisible();
+  await expect(page.getByRole('main').getByText(projects[2]!.name, {exact:true})).toBeVisible();
   await expect.poll(overflow).toBe(0);
   await checkWorkspaceAccess(page,'窄屏多项目账号');
 });
@@ -911,4 +917,72 @@ test('窄屏回放保留单一页头，键盘可独立滚动长日志和代码',
     expect(report.violations).toEqual([]);
   }
   await expect(page.locator('.brief-diff code[data-line="1"]')).toHaveCSS('border-top-style','none');
+});
+
+test('原入口保留草稿，试用新版后原地址也能进入三栏', async ({page})=>{
+  await page.context().route('**/', async route => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace('<head>', '<head><meta name="starmate-shell" content="opt-in">');
+    await route.fulfill({ response, body });
+  });
+  const overview = {projects:[{id:'p1',name:'订单服务',cloudAllowed:true,commands:[{kind:'test',required:true}]}],
+    employees:[{id:'a',name:'阿程',state:'ready',projectIds:['p1']}],active:[],recent:[],inbox:[],triggers:[]};
+  await page.context().route('**/rd-api/api/**',route=>{
+    const name = new URL(route.request().url()).pathname.split('/').pop();
+    if(name==='overview') return route.fulfill({json:overview});
+    if(name==='chats') return route.fulfill({json:{chats:[]}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3');
+  const entry = page.getByRole('link',{name:'试用三栏工作台'});
+  await expect(page.locator('meta[name="starmate-shell"]')).toHaveAttribute('content','opt-in');
+  await expect(entry).toHaveAttribute('href','#/v3?shell=3');
+  await expect(entry).toHaveAttribute('target','_blank');
+  await expect(entry).toHaveAttribute('rel','noopener');
+  const draft = page.locator('.v3-desk textarea').first();
+  await draft.fill('原工作台未派发的草稿');
+  const opened = page.waitForEvent('popup');
+  await entry.click();
+  const next = await opened;
+  await expect(next.getByRole('heading',{name:'今天要做什么？'})).toBeVisible();
+  await expect(draft).toHaveValue('原工作台未派发的草稿');
+  await next.close();
+  await page.reload();
+  await expect(page.getByRole('heading',{name:'今天要做什么？'})).toBeVisible();
+});
+
+test('直接选中 Ezone 项目，区分仓库检出、派活准备和评审发布', async ({page})=>{
+  const writes = await mock(page);
+  const projects = [
+    {id:'g',name:'结算服务',baseBranch:'main'},
+    {id:'z',name:'结算服务 · Ezone',baseBranch:'master',cloudAllowed:true,commands:[],displayHttpUrl:'https://example.org/team/pay'},
+    {id:'s',name:'演练项目',baseBranch:'main'},
+  ];
+  const employees=[{id:'a',name:'阿程',projectIds:['z'],state:'offline',color:'#0071e3'}];
+  await page.route('**/api/overview',route=>route.fulfill({json:{projects,employees}}));
+  await page.route('**/api/projects/z/repository-connection',route=>route.fulfill({json:{connection:{
+    source:'ezone-token',repository:'team/pay',url:projects[1]!.displayHttpUrl,github:null,
+  }}}));
+  await page.route('**/api/projects/z/systems',route=>route.fulfill({json:{systems:[]}}));
+  await page.goto('/#/v3?shell=3');
+  const picker=page.getByRole('combobox',{name:'新对话关联项目'});
+  await picker.selectOption('z');
+  await expect(page.getByRole('region',{name:'项目进展'})).toContainText('结算服务 · Ezone');
+  const target=page.getByRole('button',{name:'结算服务 · Ezone',exact:true});
+  await target.press('Enter');
+  await expect(page).toHaveURL(/#\/v3\/admin\/project\/z\/overview$/);
+  await expect(page.getByText('Ezone · 已检出仓库')).toBeVisible();
+  await expect(page.getByText('配置一条必需的验证命令')).toBeVisible();
+  await expect(page.getByText('让绑定该项目的员工恢复在线')).toBeVisible();
+  await expect(page.getByText('Ezone 评审发布')).toBeVisible();
+  await expect(page.getByText('尚未接入')).toBeVisible();
+  await expect(page.getByRole('link',{name:'去配置'})).toHaveAttribute('href','#/v3/admin/project/z/run');
+  await page.setViewportSize({width:320,height:680});
+  await expect.poll(()=>page.locator('.mainpane .thread').evaluate(node=>node.scrollWidth-node.clientWidth)).toBe(0);
+  await checkWorkspaceAccess(page,'Ezone 窄屏就绪情况');
+  await page.getByRole('tab',{name:'连接'}).click();
+  await expect(page.getByText('已检出',{exact:true})).toBeVisible();
+  await expect(page.getByText('尚未接入')).toBeVisible();
+  await expect(page.getByText('自动接收 GitHub Issue 和 PR')).toHaveCount(0);
+  expect(writes).toHaveLength(0);
 });

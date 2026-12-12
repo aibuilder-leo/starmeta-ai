@@ -75,13 +75,18 @@ export function Question({ text }: { text: string }) {
 
 export function ChatReply({ turn, draft }: { turn: ChatTurn; draft: Draft }) {
   const { state, reply } = turn;
+  const [original, setOriginal] = useState(false);
+  const sourceLabel = original ? '返回回复排版' : '查看回复原文';
   return <>
-    {reply && <Markdown text={reply} className="shell-answer" headingTag="h2" />}
+    {reply && (original ? <pre className="answer-source">{reply}</pre> :
+      <Markdown text={reply} className="shell-answer" headingTag="h2" assistantReply />)}
     {state === 'running' && <span className="answer-status" role="status">{reply ? '正在生成…' : '正在思考…'}</span>}
     {state === 'failed' && <span className="answer-status" role="status">上次回复失败，原问题仍然保留。</span>}
     {state === 'cancelled' && <span className="answer-status" role="status">已停止生成</span>}
     {state !== 'running' && <div className="answer-tools">
       {reply && <><MarkdownCopy text={reply} />
+        <button type="button" className="source-mode" onClick={() => setOriginal(value => !value)}
+          aria-label={sourceLabel} title={sourceLabel}><Glyph name={original ? 'preview' : 'code'} /><span>{original ? '排版' : '原文'}</span></button>
         <button type="button" onClick={() => draft.quote(reply)} title="将这条回复作为引用添加到草稿"><Glyph name="quote" />引用</button></>}
       {!turn.reviewTaskId && <button type="button" onClick={() => draft.insert(draft.value ? draft.value + '\n' + turn.text : turn.text)}
         title="将原问题放入输入框，不会自动发送"><Glyph name="edit" />{draft.value ? '追加原问题' : '编辑原问题'}</button>}
