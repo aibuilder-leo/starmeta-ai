@@ -2,12 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { TaskCardModelOutput, type ChatTurn, type EmployeeSkill, type TaskCardStage } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime } from './service';
 
-export const TASK_CARD_PROMPT_VERSION = '3';
+export const TASK_CARD_PROMPT_VERSION = '4';
 const SYSTEM = '你只整理研发需求。仅输出一个 JSON 对象，不执行命令，不修改文件，不改变权限或流程。' +
-  '字段为 title、acceptance（1–6 条）、workType（feature/bugfix/refactor/test/analysis）、signals（0–4 条）、needsDesign、reasons（1–3 条）、assignments（stage/employeeId）。' +
-  '迁移、跨服务、接口、性能或安全取舍和多种实现路线建议先设计。小范围修复、测试、文案与只读分析直接处理。' +
-  '仅要求分析、排查或解释时 workType 必须是 analysis，needsDesign 为 false，只安排 design 员工做只读分析，禁止分配开发。' +
-  '只从各员工列出的 stages 中选人。design 选能分析的员工，优先架构师。build 选能开发的员工。review 选有评审能力且不同于开发的员工。不合适的阶段留空。';
+  '严格只写七个字段：title（1–80 字）、acceptance（1–6 条，每条最多 200 字）、workType（feature/bugfix/refactor/test/analysis）、' +
+  'signals（0–4 个短语，每个最多 20 字）、needsDesign（布尔值）、reasons（1–3 条，每条最多 120 字）、assignments。' +
+  'acceptance、signals、reasons 是非空字符串组成的数组。assignments 是最多 3 项的数组，每项只写 stage 和 employeeId。' +
+  'stage 只能是 design、build、review，每个 stage 最多出现一次，每个阶段只选一名负责人。employeeId 必须取自该阶段候选员工的 id，无人可选就省略该项。' +
+  '只要求分析、排查或解释时 workType 为 analysis，needsDesign 为 false，只安排 design 做只读分析。' +
+  '需要实现的迁移、跨服务、接口、性能或安全取舍和多种实现路线建议先设计。小范围修复、测试或文案直接开发。' +
+  '先设计时安排 design、build、review，直接开发时安排 build、review。design 优先架构师，review 选择有评审能力且不同于开发的员工。' +
+  '仅改测试时用 workType=test，可选 test-engineer 承担 build。功能开发附带测试时，测试写入验收条件，由一位研发负责 build，不再为测试安排第二个 build。';
 
 export interface CardEmployee { id: string; name: string; skills: EmployeeSkill[]; templateId: string; stages: TaskCardStage[] }
 export interface CardInput { designSignals?: string[]; turns: Array<{ text: string; reply: string }>; project: string; commandKinds: string[]; employees: CardEmployee[]; requestText: string | null }

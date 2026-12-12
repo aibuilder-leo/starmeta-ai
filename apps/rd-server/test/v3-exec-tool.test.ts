@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AuthorizationSnapshot, SANDBOX_OUTPUT_LIMIT_BYTES, type AgentCapability, type SandboxOutputChunk } from '@starmeta-ai/contracts/rd';
 import type { CompiledEmployeeConfiguration } from '../src/agent-config';
+import { buildDshTaskPrompt } from '../src/dsh-coding';
 import { gitOk } from '../src/git';
 import { openDatabase } from '../src/db';
 import { FakeSandboxProvider } from '../src/providers/fake-sandbox';
@@ -209,14 +210,19 @@ describe('V4 starmate_exec：授权快照与只读阶段', () => {
     ctx.snapshot = { ...ctx.snapshot, analysisMode: 'code_only', baseSha, delivery: 'analysis_report' };
     const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
     try {
-      const submit = (sha: string, endLine = 1, path = 'README.md') => toolCall(proxy, 'starmate_finish', {
+      const submit = (sha: string, endLine = 1, path = 'README.md', confidence: 'medium'|'high' = 'medium') => toolCall(proxy, 'starmate_finish', {
         type: 'analysis_report', analysisReport: {
-          conclusion: '固定基线检查', confidence: 'medium', notRuledOut: [], recommendation: '补测试',
+          conclusion: '固定基线检查', confidence, notRuledOut: [], recommendation: '补测试',
           claims: [{ text: '存在说明', status: 'confirmed', evidence: [
             { type: 'code', path, startLine: 1, endLine, sha },
           ] }],
         },
       });
+      const overclaim = await submit(baseSha, 1, 'README.md', 'high');
+      expect(overclaim.result.isError).toBe(true);
+      expect(overclaim.result.content[0]!.text).toContain('medium');
+      expect(proxy.result()).toBeFalsy();
+      expect(buildDshTaskPrompt(ctx)).toContain('将可信度只写在 confidence 字段');
       for (const wrong of ['b'.repeat(40), 'c'.repeat(64)]) {
         const rejected = await submit(wrong);
         expect(rejected.result.isError).toBe(true);

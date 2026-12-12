@@ -16,6 +16,11 @@ export const cardApi = {
   start: (card: TaskCard) => post<{ card: TaskCard; taskId: string }>(action(card, 'start'), { expectedVersion: card.version }, true),
 };
 const workLabels = { feature: '新功能', bugfix: '缺陷修复', test: '测试补全', analysis: '分析', refactor: '重构' };
+const pausedText = {
+  invalid_output: '任务卡格式有误，尚未派活。可以重新整理这条需求。',
+  runtime_timeout: '整理任务超时，尚未派活。请稍后重试。',
+  runtime_failed: '模型暂时不可用，尚未派活。请稍后重试。',
+};
 const labels = { design: '方案设计', build: '开发', review: '交叉检查' };
 const roleNames: Record<string, string> = { architect: '架构师', 'fullstack-engineer': '全栈研发', 'backend-engineer': '后端研发', 'review-engineer': '评审员', 'test-engineer': '测试研发' };
 
@@ -42,17 +47,19 @@ export function TaskCardMessage({ card, employees, onUpdate, onRetry }: { card: 
     (stage !== 'review' || e.id !== selected.build);
   return <>{card.requestText && <div className="m me"><div className="bubble">{'/do ' + card.requestText}</div></div>}
     <div className="m"><Av lg name="星伴" color={starColor} /><div className="body"><div className="who">星伴<small>助手</small></div>
-      {card.state === 'paused' ? <><div>模型暂不可用，已暂停，恢复后可重新整理。</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
+      {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
         <><div>需求清楚了，我整理成一个任务：</div><div className="card blue"><h4>{card.title}</h4>
           <dl><dt>判断</dt><dd>{card.signals.length ? <>{workLabels[card.workType] + ' · 涉及'}<b>{card.signals[0]}</b>{card.signals.slice(1).map(s => '和' + s).join('') + ' → '}</> : workLabels[card.workType] + ' → '}<b>{analysis ? '只读分析，不修改代码' : card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>{card.needsDesign ? '，再制定开发计划' : ''}</dd>
             <dt>验收</dt><dd>{card.acceptance.join('、')}</dd></dl>
           <div className="assign">{stages.map(stage => {
             const e = employees.find(e => e.id === assigned(stage));
+            const problem = card.assignments.find(a => a.stage === stage)?.problem;
+            const optional = stage === 'review' && !assigned(stage) && !problem;
             return <div className="row" key={stage}>{e && <EmpAv employee={e} />}<span className="grow"><b>{label(stage)}</b>
               {editing ? <select aria-label={label(stage)} value={selected[stage] ?? ''} onChange={event => select({ ...selected, [stage]: event.target.value })}>
                 <option value="">选择员工</option>{employees.filter(e => valid(e, stage)).map(e => <option value={e.id} key={e.id}>{e.name}</option>)}</select>
-                : e ? ' · ' + e.name + '（' + (roleNames[e.templateId] ?? e.skillLabel ?? '') + '）' : ' · 未找到合适的员工'}</span>
-              {!editing && (!e ? <span className="chip warn">{card.assignments.find(a => a.stage === stage)?.problem}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
+                : e ? ' · ' + e.name + '（' + (roleNames[e.templateId] ?? e.skillLabel ?? '') + '）' : optional ? ' · 未安排，可选' : ' · 待分配'}</span>
+              {!editing && !optional && (!e ? <span className="chip warn">{problem ?? '请重新选择员工'}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
           })}</div>
           {editing && !analysis && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
           <div style={{ fontSize: 12, color: 'var(--fg-3)', marginTop: 8 }}>{'开始后会自动建一个任务群，' + team + '都在群里，共享这段对话和项目上下文。'}</div>
