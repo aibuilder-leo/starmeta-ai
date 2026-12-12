@@ -2,7 +2,7 @@ import type { MetricsView } from '@starmeta-ai/contracts/rd';
 import type { Db } from './db';
 import { log } from './log';
 
-type Purpose = 'task_card' | 'retrospective' | 'chat' | 'private_chat' | 'group' | 'meeting';
+type Purpose = 'task_card' | 'retrospective' | 'chat' | 'private_chat' | 'group' | 'meeting' | 'cross_review';
 type Sample = { at: number; ok: boolean; ms: number };
 const windows = new WeakMap<Db, Sample[]>();
 const period = 300000;

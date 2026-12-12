@@ -6,7 +6,7 @@ import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { shellLink } from './route';
 import { parsePatch } from '../work/diff';
 import type { Overview, V3Session, V3SessionCard } from '../types';
-import { testSummary, deliveryLabel, proofOf, versionOf, currentReport } from './evidence';
+import { testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf } from './evidence';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
@@ -289,6 +289,7 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
       location.hash=shellLink('/chat/'+encodeURIComponent(chat.id));
     } catch {fail('无法生成任务卡，请检查项目权限和模型连接。');setBusy(false);}
   };
+  const crossCheck = reviewOf(delivery);
   const pr=delivery?.version===v.task.deliveryVersion && v.mr && !v.mr.simulated && v.mr.url && /^https:\/\//.test(v.mr.url) ? v.mr : null;
   return <>
     <Panel title={report?'交付报告':'版本与改动'} aside={pr && <a className="brief-text" href={pr.url!} rel="noreferrer" target="_blank">查看 PR #{pr.iid} <Icon name="link"/></a>}>
@@ -296,6 +297,14 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
         aria-pressed={delivery?.version===d.version} onClick={()=>choose(d.version)}>v{d.version} · {d.status==='rejected'?'已退回':d.status==='accepted'?'已通过':'已提交'}</button>)}</div>}
       {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-item"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code>{delivery.evidence.commitSha}</code>}</div>:null}
+      {crossCheck && <div className="brief-item">
+        <b>{crossCheck.reviewerName} · 第 {crossCheck.deliveryVersion} 版交叉检查</b>
+        <p>{crossCheck.summary}</p>
+        {crossCheck.needsAttention && <p className="brief-danger">有需要人工核对的细节</p>}
+        {crossCheck.observations.map(item=><div className="brief-item" key={item.path+':'+item.line}>
+          <code>{item.path} · 第 {item.line} 行</code><p>{item.note}</p>
+        </div>)}
+      </div>}
       {delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}
       {report && <div className="brief-pre">{'conclusion' in report?<><p>{report.conclusion}</p><h3>员工建议</h3><p>{report.recommendation}</p>
         {canDispatch && v.task.state==='done' && delivery?.version===v.task.deliveryVersion && !!report.recommendation &&

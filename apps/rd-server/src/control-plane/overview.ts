@@ -1,4 +1,4 @@
-import { projectRules } from '@starmeta-ai/contracts/rd';
+import { CandidateReview, projectRules } from '@starmeta-ai/contracts/rd';
 import { changeRequestStateOf } from '../change-request-store';
 import { readFileSync } from 'node:fs';
 import { readEmployeeTemplate, templateRoot, LEGACY_TEMPLATE_IDS } from '../agent-config';
@@ -477,12 +477,16 @@ export function evidenceJson(deps: ControlPlaneDeps, evidence: EvidenceRow) {
     ...(codingArtifacts ? { codingArtifacts } : {}) };
 }
 
-function frozenCodingDelivery(dataJson: string, baseSha: string, commitSha: string) {
+function frozenCodingDelivery(dataJson: string, baseSha: string, commitSha: string, version: number, evidenceId: string | null) {
   const data = JSON.parse(dataJson) as Record<string, unknown>;
   const evidence = data.evidence as (Record<string, unknown> & { baseSha: string; commitSha: string; tests: unknown }) | undefined;
   const codingArtifacts = persistedCodingArtifacts(data.codingArtifacts ?? evidence?.codingArtifacts, baseSha, commitSha);
   const bound = evidence?.baseSha === baseSha && evidence?.commitSha === commitSha;
   const verifiedArtifacts = bound ? codingArtifacts : persistedCodingArtifacts({}, baseSha, commitSha);
+  const review = CandidateReview.safeParse(data.candidateReview);
+  if (!(bound && evidence?.passed === true && evidence.deliveryVersion === version && evidence.id === evidenceId &&
+    review.success && review.data.commitSha === commitSha && review.data.evidenceId === evidenceId && review.data.deliveryVersion === version))
+    delete data.candidateReview;
   return { ...data, codingArtifacts: verifiedArtifacts,
     ...(evidence ? { evidence: { ...evidence, tests: persistedTestEvidence(evidence.tests), codingArtifacts: verifiedArtifacts } } : {}) };
 }
@@ -663,7 +667,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
         submittedAt,
         reworkComment: rework?.comment?.trim() ? rework.comment : null,
         report: item.kind === 'report' ? JSON.parse(item.data_json) as ReviewReport : null,
-        ...(item.kind === 'report' ? {} : frozenCodingDelivery(item.data_json, item.base_sha, item.sha256)),
+        ...(item.kind === 'report' ? {} : frozenCodingDelivery(item.data_json, item.base_sha, item.sha256, item.delivery_version, item.evidence_id)),
       };
     }),
     questions,

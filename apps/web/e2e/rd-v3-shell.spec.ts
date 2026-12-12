@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
-import { testSummary, proofOf } from '../src/v3/shell/evidence';
+import { testSummary, proofOf, reviewOf } from '../src/v3/shell/evidence';
 
 test('工作回放仅使用当前交付版本的验证，未知结果不算通过', () => {
   const prior = { passed: true, deliveryVersion: 2, checks: [] };
@@ -13,6 +13,18 @@ test('工作回放仅使用当前交付版本的验证，未知结果不算通�
   expect(testSummary([{...command,unknown:1}]).ok).toBe(false);
   expect(testSummary([{...command,status:'unknown'}]).ok).toBe(false);
   expect(testSummary([command]).text).toBe('3 项测试通过');
+});
+
+test('交叉检查仅随同一版通过验证的原始证据展示', () => {
+  const proof = { id:'proof', passed:true, checks:[], deliveryVersion:2, commitSha:'a'.repeat(40) };
+  const check = { reviewerId:'reviewer', reviewerName:'评审员', revisionId:'r1', teamTaskId:'tt1', deliveryVersion:2,
+    commitSha:proof.commitSha, evidenceId:proof.id, needsAttention:true, summary:'请核对', observations:[{path:'a.js',line:1,note:'核对空数组'}] };
+  const delivery = { version:2, evidence:proof, candidateReview:check };
+  expect(reviewOf(delivery)).toEqual(check);
+  expect(reviewOf({...delivery,version:1})).toBeUndefined();
+  for (const changed of [{id:'old'}, {passed:false}, {commitSha:'b'.repeat(40)}, {deliveryVersion:1}]) {
+    expect(reviewOf({...delivery,evidence:{...proof,...changed}})).toBeUndefined();
+  }
 });
 
 const now = '2026-12-10T08:00:00.000Z';

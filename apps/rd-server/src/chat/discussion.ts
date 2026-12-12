@@ -46,7 +46,7 @@ export class ReadOnlyRounds {
     await Promise.allSettled([...this.pending]);
   }
 
-  run(purpose: 'group' | 'meeting', system: string, text: string, active: () => boolean, simulated: () => string, research?: { id: string; query: string; cite?: (urls: string[]) => void }) {
+  run(purpose: 'group' | 'meeting' | 'cross_review', system: string, text: string, active: () => boolean, simulated: () => string, research?: { id: string; query: string; cite?: (urls: string[]) => void }) {
     const allowed = () => !this.closed.signal.aborted && this.store.getSetting('kill_switch') !== true && active();
     const work = measureCall(this.store.database, purpose, async () => {
       if (!allowed()) throw new RdError(ErrorCodes.forbidden, '当前不可生成内容');

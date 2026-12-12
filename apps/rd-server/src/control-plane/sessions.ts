@@ -61,6 +61,7 @@ import * as sessionView from './session-view';
 import * as gates from './gates';
 import * as release from './release';
 import * as deliveries from './deliveries';
+import { crossCheck } from './candidate-review';
 import * as shared from './shared';
 import * as authority from './authority';
 import { capacityReason, hasRoom, verifyInProject } from './sandbox-budget';
@@ -2060,6 +2061,11 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
     onSessionSettled(deps, fresh.id);
     deps.store.audit('task.verify_failed', '验证失败，已交给人', { taskId: fresh.id });
     return;
+  }
+  if (fresh.source_kind === 'task_card') {
+    await crossCheck(deps, fresh, evidence);
+    authority.assertEpoch(deps, fresh.id, fresh.lease_epoch);
+    if (deps.state.p1Active) authority.assertP1PublishActor(deps, fresh);
   }
   let mr: PublishResult | null = null;
   if (plan.delivery === 'push' || plan.delivery === 'merge_request') {

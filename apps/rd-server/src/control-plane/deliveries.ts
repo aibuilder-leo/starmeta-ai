@@ -23,6 +23,7 @@ import { SANDBOX_LIMITS } from '../providers/sandbox';
 import {
   AnalysisReportFailure, OBSERVE_UNAVAILABLE_MESSAGE, renderAnalysisReport,
 } from '../observations';
+import { reviewEvidence } from './candidate-review';
 import { invalidAnalysisReference } from '../analysis-references';
 import { contentHash } from '../runtime-files';
 import { exportBundle } from '../runners/bundle';
@@ -263,10 +264,12 @@ export async function replayPublish(deps: ControlPlaneDeps, ref: string, key: st
 export function finishCodingDelivery(deps: ControlPlaneDeps, fresh: TaskRow, plan: PlanRow, evidence: EvidenceRow, run: RunRow, node: NodeRow,
   mr: PublishResult | null, deliveryVersion: number, publishedAlready = false): void {
   const frozenEvidence = overview.evidenceJson(deps, evidence);
+  const candidateReview = fresh.source_kind === 'task_card'
+    ? reviewEvidence(deps.store, fresh.id, evidence.id, deliveryVersion, evidence.commit_sha) : undefined;
   const abandonedChildren = deps.store.children(fresh.id).filter((child) => child.state === 'cancelled')
     .map((child) => ({ childKey: child.child_key, goal: child.goal }));
   deps.store.putArtifact({ taskId: fresh.id, evidenceId: evidence.id, deliveryVersion, kind: 'coding_delivery', path: '', sha256: evidence.commit_sha, baseSha: fresh.base_sha!,
-    data: { mr, evidence: frozenEvidence, codingArtifacts: frozenEvidence.codingArtifacts, ...(abandonedChildren.length ? { abandonedChildren } : {}) } });
+    data: { mr, evidence: frozenEvidence, ...(candidateReview ? {candidateReview} : {}), codingArtifacts: frozenEvidence.codingArtifacts, ...(abandonedChildren.length ? { abandonedChildren } : {}) } });
   deps.store.patchNode(node.id, { status: 'succeeded', ended_at: new Date().toISOString() });
   const publish = deps.store.nodeByType(fresh.id, 'publish');
   deps.store.patchNode(publish.id, { status: plan.delivery === 'diff' ? 'skipped' : 'succeeded', ended_at: new Date().toISOString() });

@@ -63,7 +63,9 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
     const lead = id === task.employee_id;
     store.database.run('INSERT INTO team_members(root_task_id,employee_id,role,state,joined_at) VALUES(?,?,?,?,?)', task.id, id, lead ? 'lead' : 'member', lead ? 'working' : 'invited', new Date().toISOString());
   }
+  const reviewer = members[0] && store.mustEmployee(members[0]);
   store.event({ taskId: task.id, runId: null, type: 'team.auto_created', payload: {
+    ...(reviewer && reviewer.active_revision_id ? { reviewRevisionId: reviewer.active_revision_id } : {}),
     summary: '⚡ 任务启动，已自动建群 · 共享上下文：需求对话、项目约定、' + store.mustProject(task.project_id).name + ' 代码库',
   } });
 }
