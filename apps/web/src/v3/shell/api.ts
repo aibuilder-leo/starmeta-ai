@@ -24,7 +24,9 @@ export interface EmployeeStats {
 }
 
 export const shellApi = {
-  teamTimeline: (id: string) => rd<{ rootTaskId: string; items: TeamTimelineItem[] }>(`/api/sessions/${encodeURIComponent(id)}/team-timeline`),
+  teamTimeline: (id: string, cursor?: { after: string } | { before: string }) =>
+    rd<{ rootTaskId: string; items: TeamTimelineItem[]; hasEarlier?: boolean; reset?: boolean }>(
+      '/api/sessions/' + encodeURIComponent(id) + '/team-timeline' + (cursor ? '?' + new URLSearchParams(cursor) : '')),
   /** 复用现有成长接口处理记忆：确认（写入）或忘掉。 */
   memoryDecision: (memoryId: string, body: { projectId: string; expectedVersion: number; action: 'confirm' | 'forget' }) =>
     post<unknown>(`/api/memories/${encodeURIComponent(memoryId)}/growth/decision`, body),

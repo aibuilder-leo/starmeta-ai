@@ -60,6 +60,9 @@ export function ShellApp() {
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
+  useEffect(() => {
+    if (route.name === 'group' && location.hash.startsWith('#/v3/team')) history.replaceState(history.state, '', shellLink('/g/' + encodeURIComponent(route.id)));
+  }, [route]);
   const [wizard, setWizard] = useState(false);
   const refreshOverview = useCallback(() => { void api.overview().then(setOverview).catch(() => undefined); }, []);
   useEffect(() => {
@@ -100,7 +103,12 @@ export function ShellApp() {
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
     <div className="sm-shell">
-      <div className="shell" style={style}>
+      <div className="shell" style={style} onKeyDown={event => {
+        const el = event.target as HTMLElement;
+        if ((event.key === 'Enter' || event.key === ' ') && el.matches('[role="button"]:not(button),[role="checkbox"]:not(input)')) {
+          event.preventDefault(); el.click();
+        }
+      }}>
         <NavPane collapsed={collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projectName={project?.name} projectId={project?.id} meName={meName}
           onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => setWizard(true) : undefined} />
@@ -323,12 +331,12 @@ function GroupPanes({ id, employees, collapsed, onToggle, meName }: { id: string
   const group = useGroup(id);
   const card = group.session?.session.taskCard;
   const buildId = card?.stage === 'design' ? card.buildTaskId : null;
-  const pane = { employees, collapsed, onToggle };
+  const pane = { employees, collapsed, onToggle, conversation: group };
   return <><GroupMain group={group} employees={employees} meName={meName} />{buildId
     ? <ContinuedTaskRight key={buildId} id={buildId} {...pane} /> : <TaskRight group={group} {...pane} />}</>;
 }
 
-function ContinuedTaskRight({ id, ...pane }: { id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
+function ContinuedTaskRight({ id, ...pane }: { id: string; conversation: ReturnType<typeof useGroup>; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
   return <TaskRight group={useGroup(id)} {...pane} />;
 }
 

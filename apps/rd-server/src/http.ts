@@ -696,7 +696,20 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       ...(body.expectedVersion === undefined ? {} : { expectedVersion: body.expectedVersion }),
     }));
   });
-  app.get('/api/releases/:id', async (req) => cp.getRelease((req.params as { id: string }).id));
+  app.get('/api/projects/:id/releases', async req => {
+    const projectId = (req.params as { id: string }).id;
+    p1?.requireProjectRead(req, projectId);
+    cp.store.mustProject(projectId);
+    const rows = cp.store.database.all<{ id: string }>(
+      'SELECT r.id FROM releases r JOIN tasks t ON t.id=r.task_id WHERE t.project_id=? ORDER BY r.created_at DESC, r.rowid DESC LIMIT 100', projectId);
+    return { releases: rows.map(row => cp.getRelease(row.id).release) };
+  });
+  app.get('/api/releases/:id', async req => {
+    const id = (req.params as { id: string }).id;
+    const row = cp.store.v3.mustRelease(id);
+    p1?.requireProjectRead(req, cp.store.mustTask(row.task_id).project_id);
+    return cp.getRelease(id);
+  });
   app.post('/api/releases/:id/reconcile', async (req, reply) => send(reply,
     cp.reconcileRelease((req.params as { id: string }).id, idem(req.headers['idempotency-key']))));
   // 回看：至少一条成功的观察才算正常，否则发布记录只能是异常并转“等你处理”。
