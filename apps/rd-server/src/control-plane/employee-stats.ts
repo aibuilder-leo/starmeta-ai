@@ -1,4 +1,4 @@
-import { ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, ONBOARDING_GOAL, RdError } from '@starmeta-ai/contracts/rd';
 import type { ControlPlaneDeps } from './deps';
 
 /**
@@ -113,8 +113,8 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
     items: evaluationRows.map((row) => ({ id: row.id, source: row.source, score: row.score, dimensions: JSON.parse(row.dimensions_json) as Record<string, number>, note: row.note, taskId: row.task_id, at: row.created_at })),
   };
   const onboardingRow = db.get<{ id: string; public_number: string; state: string }>(
-    `SELECT t.id, t.public_number, t.state FROM tasks t WHERE t.employee_id = ? AND t.goal LIKE ? ${scope} ORDER BY t.created_at DESC LIMIT 1`,
-    employeeId, ONBOARDING_PREFIX + '%', ...(projectIds ?? []));
+    `SELECT t.id, t.public_number, t.state FROM tasks t WHERE t.employee_id = ? AND ${onboardingQuery} ${scope} ORDER BY t.created_at DESC LIMIT 1`,
+    employeeId, ONBOARDING_GOAL, legacyOnboardingGoal, ...(projectIds ?? []));
   const report = onboardingRow ? db.get<{ data_json: string | null }>(
     "SELECT data_json FROM artifacts WHERE task_id = ? AND kind = 'report' ORDER BY rowid DESC LIMIT 1", onboardingRow.id) : undefined;
   const parsed = report?.data_json ? JSON.parse(report.data_json) as { conclusion?: unknown; confidence?: unknown; notRuledOut?: unknown } : undefined;
@@ -134,16 +134,19 @@ export function employeeStats(deps: ControlPlaneDeps, employeeId: string, days: 
   };
 }
 
-/** 上岗体检任务的目标前缀（与新建员工向导一致）。 */
-export const ONBOARDING_PREFIX = '上岗体检：';
+// Keep the two historical local wizard requests readable. Ordinary work named “上岗体检” is still ordinary work.
+const legacyOnboardingGoal = '上岗体检：阅读项目结构与约定，运行项目登记的测试命令，不修改任何文件。汇报：能否读懂项目结构、测试是否通过、是否遵守只读范围、发现的缺口。';
+const onboardingQuery = `(t.work_kind = 'analysis' AND (
+  (t.source_kind = 'task_card' AND COALESCE(json_extract(t.source_ref_json, '$.cardId'), '') LIKE 'trial-%')
+  OR (t.source_kind = 'web' AND t.goal IN (?,?))))`;
 /** 试用评估看前几个任务（决定：5）。 */
 export const TRIAL_TASKS = 5;
 
 function trialOf(db: ControlPlaneDeps['store']['database'], employeeId: string, scope: string, projectIds?: readonly string[]): EmployeeStats['trial'] {
   const rows = db.all<{ id: string; state: string; rejects: number }>(`
     SELECT t.id, t.state, (SELECT COUNT(*) FROM reviews r WHERE r.task_id = t.id AND r.decision = 'reject') AS rejects
-    FROM tasks t WHERE t.employee_id = ? AND t.state IN ('done','failed','cancelled') AND t.goal NOT LIKE ? AND COALESCE(t.trial, 0) = 0 ${scope}
-    ORDER BY t.created_at LIMIT ?`, employeeId, ONBOARDING_PREFIX + '%', ...(projectIds ?? []), TRIAL_TASKS);
+    FROM tasks t WHERE t.employee_id = ? AND t.state IN ('done','failed','cancelled') AND NOT ${onboardingQuery} AND COALESCE(t.trial, 0) = 0 ${scope}
+    ORDER BY t.created_at LIMIT ?`, employeeId, ONBOARDING_GOAL, legacyOnboardingGoal, ...(projectIds ?? []), TRIAL_TASKS);
   const finished = rows.length;
   const empty = { required: TRIAL_TASKS, finished, state: 'collecting' as const, firstPassRate: null, averageReworkRounds: null, verificationPassRate: null, outOfScopeCount: 0, rejectReasons: [] };
   if (finished < TRIAL_TASKS) return empty;

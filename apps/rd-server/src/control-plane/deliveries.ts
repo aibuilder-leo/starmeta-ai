@@ -481,13 +481,13 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
   }
   if (issues.length) throw new AnalysisReportFailure('validation', `分析报告引用校验未通过（${issues.join('、')}）：已确认结论只能引用平台留存的观察、固定基线的代码位置或平台读到过的变更`);
   const readSystems = deps.observations.readSystems(task.id);
-  const ceiling = confidenceCeiling({ requiredSystems, readSystems, claims: report.claims });
-  const confidenceRank = { low: 0, medium: 1, high: 2 } as const;
-  if (!codeOnly && confidenceRank[report.confidence] > confidenceRank[ceiling]) throw new AnalysisReportFailure('validation', `分析结论可信度 ${report.confidence} 超过平台上限 ${ceiling}`);
-  // 全部必需系统都读取失败：工作项失败并写固定文案（不产出“没有依据的结论”）。
+  // 引用校验通过后，先确认实际读取过必需系统。全部未读时不采纳模型自评或生成报告。
   if (!codeOnly && !readSystems.some((systemId) => requiredSystems.includes(systemId))) {
     throw new AnalysisReportFailure('observe_unavailable', OBSERVE_UNAVAILABLE_MESSAGE);
   }
+  const ceiling = confidenceCeiling({ requiredSystems, readSystems, claims: report.claims });
+  const confidenceRank = { low: 0, medium: 1, high: 2 } as const;
+  if (!codeOnly && confidenceRank[report.confidence] > confidenceRank[ceiling]) throw new AnalysisReportFailure('validation', `分析结论可信度 ${report.confidence} 超过平台上限 ${ceiling}`);
   const uncertainty = '未读取监控与日志，线上表现未验证';
   const platformReport: AnalysisReport = codeOnly ? {
     ...report, confidence: ceiling === 'low' || report.confidence === 'low' ? 'low' : 'medium',

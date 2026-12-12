@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorCodes, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, ONBOARDING_GOAL, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { parseEmployeeSkills } from '../control-plane/shared';
 
@@ -13,6 +13,16 @@ export const CardSource = z.strictObject({
 export type CardSource = z.infer<typeof CardSource>;
 export type CardActor = CardSource['startedBy'];
 export type DispatchCard = (body: CreateSessionBody & { projectId: string }, source: CardSource) => Promise<{ task: { id: string } }>;
+
+// Both entry points must check the named employee. An onboarding report from a substitute is not evidence.
+export function onboardingSession(projectId: string, employeeId: string, requestId: string, startedBy: CardActor) {
+  const cardId = 'trial-' + requestHash([projectId,employeeId,startedBy,requestId]);
+  const body = { requestId:cardId,workKind:'analysis',goal:ONBOARDING_GOAL,projectId,employeeId,
+    memberEmployeeIds:[],runnerPref:'auto' } satisfies CreateSessionBody;
+  const source: CardSource = { cardId,startedBy,stage:'analysis',designEmployeeId:employeeId,
+    buildEmployeeId:null,reviewEmployeeId:null,title:ONBOARDING_GOAL,acceptance:['报告只读检查结果与缺口'] };
+  return { body,source };
+}
 
 export async function startFromCard(card: TaskCard, startedBy: CardActor, dispatch: DispatchCard) {
   const selected = (stage: string) => card.assignments.find(a => a.stage === stage)?.employeeId ?? null;

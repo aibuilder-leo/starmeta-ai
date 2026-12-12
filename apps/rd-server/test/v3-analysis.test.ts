@@ -138,6 +138,29 @@ describe('V7 分析工作项', () => {
     }
   });
 
+  it('when all required sources are unread an overconfident draft cannot obscure the unavailable status', async () => {
+    const runtime = new FakeRuntime();
+    const run = runtime.run.bind(runtime);
+    runtime.run = async ctx => {
+      const result = await run(ctx);
+      if (result.type === 'submit_analysis') result.report.confidence = 'medium';
+      return result;
+    };
+    const opened = tempServer({ runtime });
+    acknowledgeCloud(opened);
+    try {
+      const fixture = await setup(opened);
+      const taskId = await analyse(opened, fixture, 'down-medium', '【全部失败】线上订单消失了吗？');
+      const task = opened.cp.store.mustTask(taskId);
+      expect(task.state).toBe('failed');
+      expect(JSON.parse(task.failure_json!)).toMatchObject({ code: 'observe_unavailable', message: '没有结论' });
+      expect(opened.cp.store.artifacts(taskId).some(item => item.kind === 'report')).toBe(false);
+    } finally {
+      await opened.release();
+      removeTestDir(opened.dir);
+    }
+  });
+
   it('“已确认”只允许引用平台留存的观察，伪造 id 被拒', async () => {
     const opened = tempServer();
     acknowledgeCloud(opened);
