@@ -190,7 +190,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
         <div className="composer"><textarea ref={input} placeholder="在群里说话，@成员 可以点名…" rows={1} onKeyDown={onKeyDown} aria-label="在群里说话" />
         <div className="cbar"><span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
           <Voice enabled={speech} onText={value => { if (input.current) { input.current.value += value; input.current.focus(); } }} />
-          <button type="button" className="send" title="发送（Enter）" disabled={busy} onClick={send}>↑</button></div></div></div>
+          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy} onClick={send}>↑</button></div></div></div>
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GroupSummary, GroupMessage, MeetingNote } from '@starmeta-ai/contracts/rd/browser';
+import { Markdown } from '../Markdown';
 import { oidcMode, rdFetch } from '../../rd-transport';
 import { browserRequestId } from '../../browser-request-id';
 import type { Project, V3Employee } from '../types';
@@ -191,6 +192,7 @@ export function ManualGroup({ id, employees, edit, meetingProjects, userId, ...s
         return <div key={row.id} className="m">{employee && <EmpAv employee={employee} lg />}<div className="body">
           <div className="who">{employee?.name || (row.authorKind === 'user' ? '项目成员' : '员工')}<small>{employee?.templateName ?? employee?.positionName}</small></div>
           {row.state === 'running' ? '正在回复…' : row.state === 'failed' ? <>暂不可用 <button className="btn sm" onClick={() => void retry(row)}>重试</button></> :
+            row.authorKind === 'employee' ? <Markdown text={row.text} className="shell-answer" headingTag="h2" /> :
             <div style={{ whiteSpace: 'pre-wrap' }}>{row.text}</div>}
           {!!row.sources?.length && <div className="fi-s">来源{row.sources.map((url,i) =>
             <div key={url} style={{ overflowWrap: 'anywhere' }}>{'[' + (i+1) + '] '}<a href={url} target="_blank" rel="noreferrer noopener">{url}</a></div>)}</div>}</div></div>;

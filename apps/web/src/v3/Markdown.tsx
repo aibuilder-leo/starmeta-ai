@@ -127,7 +127,8 @@ function parseBlocks(source: string): Block[] {
       continue;
     }
 
-    const para: string[] = [];
+    // 未识别的围栏或空标题按普通文本展示，分段时也必须消费当前行。
+    const para: string[] = [lines[i++]!];
     while (
       i < lines.length &&
       lines[i]!.trim() &&
@@ -146,7 +147,7 @@ function parseBlocks(source: string): Block[] {
 }
 
 /** 轻量安全 Markdown 渲染：仅产出 React 节点，不注入原始 HTML。 */
-export function Markdown({ text, className }: { text: string; className?: string }) {
+export function Markdown({ text, className, headingTag }: { text: string; className?: string; headingTag?: 'h2' | 'h3' }) {
   const blocks = parseBlocks(text);
   if (blocks.length === 0) return null;
   return (
@@ -154,7 +155,7 @@ export function Markdown({ text, className }: { text: string; className?: string
       {blocks.map((block, index) => {
         if (block.kind === 'code') return <CodeBlock key={index} lang={block.lang} code={block.code} />;
         if (block.kind === 'heading') {
-          const Tag = block.level <= 2 ? 'h4' : 'h5';
+          const Tag = headingTag ?? (block.level <= 2 ? 'h4' : 'h5');
           return <Tag key={index} className="v3-md-heading">{renderInline(block.text)}</Tag>;
         }
         if (block.kind === 'ul') {

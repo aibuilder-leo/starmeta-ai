@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { evaluationLabel } from '@starmeta-ai/contracts/rd/browser';
+import { evaluationLabel, METRICS_MIN_RATIO_SAMPLE } from '@starmeta-ai/contracts/rd/browser';
 import { rd, post } from '../http';
 import type { SkillReview, MemoryRecord, MetricsView } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
 import type { V3Employee } from '../types';
 import { shellApi, type EmployeeStats } from './api';
 import { EmpAv } from './parts';
+import { useEmployeeStats, outcomeLabel, replayLink, type EmployeeRecordData } from './EmployeeRecord';
 
 /**
  * 员工档案（概览 / 工作 / 成长 / 记忆 / 设置）。数据来自员工统计、员工指标与员工范围记忆；
@@ -20,43 +21,59 @@ const reasonLabel: Record<string, string> = {
 const categoryLabel = { rule: '规则', coding: '编码方式', description: '描述方式' } as const;
 const evolutionLabel = { learn: ['学到', 'ok'], fix: ['被纠正', 'warn'], noted: ['仅记录', ''], conflict: ['记忆冲突', 'warn'] } as const;
 const evidenceLabel = (ref: string) => ref === 'decision' ? '审阅决定' : ref === 'plan' ? '计划' : ref === 'files' ? '改动' : ref.replace(/^comment:/, '行评 #');
-const outcomeLabel = { accepted: ['已合并', 'ok'], reworked: ['返工后通过', 'warn'], failed: ['未完成', 'err'], cancelled: ['已取消', ''], running: ['进行中', 'run'] } as const;
+const stateLabel: Record<string, string> = { creating: '创建中', needs_setup: '待配置', paused: '已暂停', offline: '离线', disabled: '已停用', ready: '可接活' };
 const skillLabel: Array<[string, string]> = [['code', '写代码并提 PR'], ['review', '评审'], ['observe', '问题分析'], ['release', '非生产发布']];
 
 /** 升级规则（只做展示）：上手 = 完成 3 个；熟练 = 完成 10 个且一次通过率 ≥ 70%；资深 = 完成 30 个且一次通过率 ≥ 85%。 */
-const NEXT_RULE = ['完成 3 个任务', '完成 10 个任务且一次通过率 ≥ 70%', '完成 30 个任务且一次通过率 ≥ 85%', '已是最高阶段'];
-function stageOf(stats: EmployeeStats | undefined, metrics: MetricsView | undefined): { stage: number; xp: number } {
+function stageOf(stats: EmployeeStats | undefined, metrics: MetricsView | undefined) {
   const done = stats?.completed ?? 0;
   const pass = metrics?.firstPassRate ?? 0;
   const stage = done >= 30 && pass >= .85 ? 3 : done >= 10 && pass >= .7 ? 2 : done >= 3 ? 1 : 0;
-  const next = [[3, 0], [10, .7], [30, .85], [30, .85]][stage]!;
-  return { stage, xp: Math.min(1, done / next[0]!, next[1] ? pass / next[1] : 1) };
+  const [target, rate] = ([[3, 0], [10, 70], [30, 85], [30, 85]] as const)[stage]!;
+  return { stage, target, rate, xp: Math.min(1, done / target) };
+}
+
+function ratioNote(count: number | undefined, metric: string) {
+  if (count === undefined) return '数据暂不可用';
+  return count < METRICS_MIN_RATIO_SAMPLE ? `样本不足 · ${count}/${METRICS_MIN_RATIO_SAMPLE} 件` : metric;
 }
 
 function ago(at: string): string {
-  const days = Math.floor((Date.now() - Date.parse(at)) / 86_400_000);
-  return days <= 0 ? '刚刚' : `${days} 天前`;
+  const minutes = Math.floor((Date.now() - Date.parse(at)) / 60_000);
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes <= 0) return '刚刚';
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
+  return `${Math.floor(minutes / 1440)} 天前`;
 }
 
 const pct = (value: number | null | undefined) => value == null ? '—' : Math.round(value * 100) + '%';
-const hours = (ms: number | null | undefined) => ms == null ? '—' : ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))} 分钟` : `${(ms / 3_600_000).toFixed(1)} 小时`;
+function duration(ms: number | null | undefined) {
+  if (ms == null) return '—';
+  if (ms < 60_000) return ms === 0 ? '0 分钟' : '不足 1 分钟';
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} 分钟`;
+  return `${Number((ms / 3_600_000).toFixed(1))} 小时`;
+}
 
-export function Profile({ employee: initial, drill, canManage = false }: { employee: V3Employee; drill?: boolean; canManage?: boolean }) {
+export function Profile({ employee: initial, drill, canManage = false, record }: {
+  employee: V3Employee; drill?: boolean; canManage?: boolean; record?: EmployeeRecordData;
+}) {
   const [employee, setEmployee] = useState(initial);
   const [skillError, setSkillError] = useState<string>();
   useEffect(() => setEmployee(initial), [initial]);
   const [tab, setTab] = useState<'overview' | 'work' | 'growth' | 'memory' | 'settings'>('overview');
-  const [stats, setStats] = useState<EmployeeStats>();
+  const separate = useEmployeeStats(record ? undefined : initial.id);
+  const { stats, failed, setStats } = record ?? separate;
   const [metrics, setMetrics] = useState<MetricsView>();
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   useEffect(() => {
     let cancelled = false;
-    void shellApi.employeeStats(employee.id).then((value) => { if (!cancelled) setStats(value); }).catch(() => undefined);
+    setMetrics(undefined); setMemories([]);
     void api.metrics(employee.id).then((value) => { if (!cancelled) setMetrics(value); }).catch(() => undefined);
     void api.employeeMemories(employee.id).then((value) => { if (!cancelled) setMemories(value.memories.filter((item) => item.state !== 'purged')); }).catch(() => undefined);
     return () => { cancelled = true; };
   }, [employee.id]);
-  const { stage, xp } = stageOf(stats, metrics);
+  const { stage, xp, target, rate } = stageOf(stats, metrics);
   const [conflictError, setConflictError] = useState<string>();
   type Evolution = NonNullable<EmployeeStats['evolution']>[number];
   // 冲突一律由人决定（D8）：用新的 = 确认新记忆并忘掉原来的；保留原来的 = 忘掉新记忆。
@@ -73,33 +90,37 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
     } catch (problem) { setConflictError(problem instanceof Error ? problem.message : '处理失败'); }
   };
   const working = employee.state === 'ready' && (stats?.recent.some((item) => item.outcome === 'running') ?? false);
-  const weekly = metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs ? [metrics.weeklyWallMs / 3_600_000, metrics.weeklyWallLimitMs / 3_600_000] : null;
+  const weekly = metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs
+    ? { used: metrics.weeklyWallMs, limit: metrics.weeklyWallLimitMs } : undefined;
+  const status = employee.state !== 'ready' ? stateLabel[employee.state] ?? '状态待确认' : !stats ? '就绪' : working ? '工作中' : '空闲';
+  const metricWindow = metrics ? `近 ${metrics.windowDays} 天` : '';
   const tabs = { overview: '概览', work: '工作', growth: '成长', memory: '记忆', settings: '设置' } as const;
   const reasonsTotal = (stats?.failureReasons ?? []).reduce((n, item) => n + item.count, 0);
   return <>
-    <div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.positionName ? employee.positionName + ' · ' : ''}{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · {STAGES[stage]}</div></div>
-      <span className={'chip' + (working ? ' run' : '')}>{employee.state === 'paused' ? '已暂停' : working ? '工作中' : '空闲'}</span></div>
+    <div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.positionName ? employee.positionName + ' · ' : ''}{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''}{stats && ' · ' + STAGES[stage]}</div></div>
+      <span className={'chip' + (working ? ' run' : '')}>{status}</span></div>
     {drill && <div className="acts" style={{ margin: '0 0 4px' }}><a className="btn sm" href={`#/v3/dm/${encodeURIComponent(employee.id)}`}>单独聊</a></div>}
     <div className="seg2 five">{(Object.keys(tabs) as Array<keyof typeof tabs>).map((id) => <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{tabs[id]}{id === 'memory' && stats?.evolution?.some((item) => item.type === 'conflict') ? <i className="dotb" /> : null}</button>)}</div>
+    {failed && <div className="tip" role="status">工作记录暂时无法读取。</div>}
     {tab === 'overview' && <>
       <div className="kpis">
-        <div className="kpi"><b>{pct(stats?.completionRate)}</b><span>任务完成率</span><small>{stats ? `${stats.completed}/${stats.total} 件` : ''}</small></div>
-        <div className="kpi"><b>{pct(metrics?.firstPassRate)}</b><span>一次通过率</span><small>无需返工</small></div>
-        <div className="kpi"><b>{metrics?.averageReworkRounds == null ? '—' : metrics.averageReworkRounds.toFixed(1)}</b><span>平均返工轮次</span></div>
-        <div className="kpi"><b>{hours(stats?.leadTimeMedianMs)}</b><span>派活到 PR</span><small>中位数</small></div>
-        <div className="kpi"><b>{pct(metrics?.noInterventionRate)}</b><span>无人工干预</span><small>没被问、没触发确认</small></div>
-        <div className="kpi"><b>{metrics?.modelCostMilli == null ? '—' : `¥${Math.round(metrics.modelCostMilli / 1000)}`}</b><span>近 7 天费用</span></div>
+        <div className="kpi"><b>{pct(stats?.completionRate)}</b><span>任务完成率</span><small>{stats && `近 ${stats.windowDays} 天 · ${stats.completed}/${stats.total} 件`}</small></div>
+        <div className="kpi"><b>{pct(metrics?.firstPassRate)}</b><span>一次通过率</span><small>{ratioNote(metrics?.sampleSize?.reviewed,metricWindow + ' · 首次审阅')}</small></div>
+        <div className="kpi"><b>{metrics?.averageReworkRounds == null ? '—' : metrics.averageReworkRounds.toFixed(1)}</b><span>平均返工轮次</span><small>{metricWindow}</small></div>
+        <div className="kpi"><b>{duration(stats?.leadTimeMedianMs)}</b><span>派活到首次验证通过</span><small>{stats && `近 ${stats.windowDays} 天 · 中位数`}</small></div>
+        <div className="kpi"><b>{pct(metrics?.noInterventionRate)}</b><span>无需提问或审批</span><small>{ratioNote(metrics?.sampleSize?.accepted,metricWindow + ' · 审阅前')}</small></div>
+        <div className="kpi"><b>{metrics?.modelCostMilli == null ? '—' : `${metrics.modelCostMilli.toLocaleString('zh-CN')} 毫`}</b><span>模型费用</span><small>{metrics?.modelCostMilli == null ? '暂无计费数据' : metricWindow}</small></div>
       </div>
-      {weekly && <><div className="grp-t">本周用量</div><div className="meter"><i style={{ width: `${Math.min(100, Math.round(weekly[0]! / weekly[1]! * 100))}%` }} /></div><div className="tiny">{Math.round(weekly[0]!)} / {Math.round(weekly[1]!)} 小时</div></>}
-      {stats?.daily && <><div className="grp-t">近 7 天完成</div><div className="spark big">{stats.daily.map((count, i) => <i key={i} style={{ height: `${Math.round(count / Math.max(1, ...stats.daily!) * 100)}%` }} />)}</div></>}
-      <div className="grp-t">现在</div>
-      <div className="now-box">{working ? <span>{`在做：${stats?.recent.find((item) => item.outcome === 'running')?.title ?? ''}`}</span> : <span className="muted">空闲，可以接活</span>}</div>
+      {weekly && <><div className="grp-t">近 7 天工时</div><div className="meter"><i style={{ width: `${Math.min(100, Math.round(weekly.used / weekly.limit * 100))}%` }} /></div><div className="tiny">{duration(weekly.used)} / {duration(weekly.limit)}</div></>}
+      {stats?.daily && <><div className="grp-t">近 7 天完成</div><div className="spark big" role="img" aria-label={`每天完成 ${stats.daily.join('、')} 件`}>{stats.daily.map((count, i) => <i key={i} title={`${count} 件`} style={{ height: `${Math.round(count / Math.max(1, ...stats.daily!) * 100)}%` }} />)}</div></>}
+      {stats && <><div className="grp-t">现在</div>
+        <div className="now-box">{working ? <span>{`在做：${stats.recent.find((item) => item.outcome === 'running')?.title ?? ''}`}</span> : <span className="muted">{employee.state === 'ready' ? '空闲，可以接活' : status}</span>}</div></>}
       {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">{`· ${item.publicNumber} ${item.title}`}</div>)}</> : null}
     </>}
-    {tab === 'work' && <>
+    {tab === 'work' && stats && <>
       <div className="grp-t">最近任务</div>
-      {stats?.recent.length ? stats.recent.map((item) => <div key={item.taskId} className="task-i"><span className="mono muted">{item.publicNumber}</span><span className="grow">{item.title}</span>
-        <span className={'chip ' + outcomeLabel[item.outcome][1]}>{outcomeLabel[item.outcome][0]}</span></div>) : <div className="empty">还没有任务。</div>}
+      {stats?.recent.length ? stats.recent.map((item) => <a href={replayLink(item.taskId)} key={item.taskId} className="task-i"><span className="mono muted">{item.publicNumber}</span><span className="grow">{item.title}</span>
+        <span className={'chip ' + outcomeLabel[item.outcome][1]}>{outcomeLabel[item.outcome][0]}</span></a>) : <div className="empty">还没有任务。</div>}
       <div className="grp-t">没完成或返工的原因</div>
       {reasonsTotal ? stats!.failureReasons.map((item) => <div key={item.code} className="fail-r"><span>{reasonLabel[item.code] ?? item.code}</span>
         <div className="meter sm"><i style={{ width: `${Math.round(item.count / reasonsTotal * 100)}%`, background: 'var(--warn)' }} /></div><span className="tiny">{item.count}</span></div>)
@@ -108,9 +129,13 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
     </>}
     {tab === 'growth' && <>
       <PrivateSkills id={employee.id} settings={false} onVersion={version => setEmployee({ ...employee, version })} />
-      <div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
-      <div className="tiny" style={{ margin: '6px 0 2px' }}>{`距离「${STAGES[Math.min(stage + 1, 3)]}」还差：${NEXT_RULE[stage]} · 阶段只做展示，不改变权限`}</div>
+      {stats && <><div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
+      <div className="tiny" style={{ margin: '6px 0 2px' }}>
+        {stage === 3 ? '已达到资深阶段' : `下一阶段「${STAGES[stage + 1]}」 · 近 ${stats.windowDays} 天完成 ${stats.completed}/${target} 件`}
+        {stage < 3 && rate > 0 && <div>一次通过率需达 {rate}% · {metrics?.firstPassRate == null ? ratioNote(metrics?.sampleSize?.reviewed,'暂无数据') : metricWindow + ' ' + pct(metrics.firstPassRate)}</div>}
+      </div>
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
+      <div className="tiny">阶段仅供参考，不改变权限。</div>
       <TrialBlock stats={stats} />
       <div className="grp-t">自进化动态</div>
       <div className="feed2">{stats?.evolution?.some((item) => item.type !== 'conflict') ? stats.evolution.filter((item) => item.type !== 'conflict').map((item, i) => (
@@ -119,7 +144,7 @@ export function Profile({ employee: initial, drill, canManage = false }: { emplo
           <div className="fi-b">{item.text}</div>
           {item.futureWhy && <div className="fi-s">{`对未来的帮助：${item.futureWhy}${item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}`}</div>}
           <div className="fi-s">{`来源：${item.source}${item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}`}</div></div>))
-        : <div className="empty">完成任务后这里会记录它学到了什么。</div>}</div>
+        : <div className="empty">完成任务后这里会记录它学到了什么。</div>}</div></>}
     </>}
     {tab === 'memory' && <>
       {(stats?.evolution ?? []).filter((item) => item.type === 'conflict' && item.memory && item.conflict && item.projectId).map((item, i) => (
@@ -161,7 +186,7 @@ function TrialBlock({ stats }: { stats: EmployeeStats | undefined }) {
   const { trial, evaluations, onboarding } = stats;
   const [label, tone] = onboarding ? onboardingState[onboarding.state] ?? ['进行中', 'run'] : ['', ''];
   return <>
-    {onboarding && <><div className="grp-t">上岗体检</div><div className="fi"><div className="fi-h"><span className={'chip ' + tone}>{label}</span><span className="grow" /></div>
+    {onboarding && <><div className="grp-t">上岗体检</div><div className="fi"><div className="fi-h"><span className={'chip ' + tone}>{label}</span><span className="grow" /><a href={replayLink(onboarding.taskId)} className="record-replay">{onboarding.publicNumber} · 回放</a></div>
       <div className="fi-b">{onboarding.conclusion ?? `体检任务 ${onboarding.publicNumber} 还没有结论`}</div>{onboarding.gaps.map((gap, i) => <div key={i} className="fi-s">{`缺口：${gap}`}</div>)}</div></>}
     {trial && (trial.state === 'collecting'
       ? <><div className="grp-t">试用评估</div><div className="tiny">{`已完成 ${trial.finished} / ${trial.required} 个任务，满 ${trial.required} 个后生成评估`}</div></>
@@ -170,8 +195,9 @@ function TrialBlock({ stats }: { stats: EmployeeStats | undefined }) {
           <div className="kpi"><b>{pct(trial.verificationPassRate)}</b><span>验证通过率</span></div><div className="kpi"><b>{`${trial.outOfScopeCount} 次`}</b><span>超出计划范围</span></div></div>
         {trial.rejectReasons.map((reason, i) => <div key={i} className="fi-s">{`被退回：${reason}`}</div>)}</>)}
     {evaluations && evaluations.items.length > 0 && <><div className="grp-t">外部评测 <span>{`平均 ${pct(evaluations.average)}`}</span></div>
-      {evaluations.items.map((item) => <div key={item.id} className="fi"><div className="fi-h"><span className="chip">{item.source}</span><span className="grow" /><span className="t">{pct(item.score)}</span></div>
-        <div className="fi-b">{item.note}</div><div className="ctx-chips" style={{ marginTop: 6 }}>{Object.entries(item.dimensions).map(([name, score]) => <span key={name} className="cchip">{`${evaluationLabel(name)} ${pct(score)}`}</span>)}</div></div>)}</>}
+      {evaluations.items.map((item) => <div key={item.id} className="fi record-review"><div className="fi-h"><span className="chip">{item.source}</span><span className="grow" /><span className="t">{pct(item.score)}</span></div>
+        <div className="fi-b">{item.note}</div><div className="ctx-chips" style={{ marginTop: 6 }}>{Object.entries(item.dimensions).map(([name, score]) => <span key={name} className="cchip">{`${evaluationLabel(name)} ${pct(score)}`}</span>)}
+          {item.taskId && <a href={replayLink(item.taskId)} className="record-replay">查看回放</a>}</div></div>)}</>}
   </>;
 }
 
