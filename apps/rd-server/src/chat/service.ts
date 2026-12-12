@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS chat_turns (
   created_at TEXT NOT NULL,
   UNIQUE (chat_id, request_id)
 );
+CREATE TABLE IF NOT EXISTS chat_review_links (
+  turn_id TEXT PRIMARY KEY REFERENCES chat_turns(id) ON DELETE CASCADE, task_id TEXT NOT NULL UNIQUE
+);
 CREATE INDEX IF NOT EXISTS chat_turns_order ON chat_turns(chat_id, seq);
 `;
 
@@ -113,7 +116,8 @@ export class ChatService {
   get(owner: string, id: string): ChatView {
     const chat = this.requireChat(owner, id);
     const turns = this.db.all<ChatTurn>(
-      'SELECT id, text, reply, state, created_at AS createdAt FROM chat_turns WHERE chat_id = ? ORDER BY seq', id);
+      'SELECT id, text, reply, state, created_at AS createdAt, task_id AS reviewTaskId FROM chat_turns LEFT JOIN chat_review_links ON turn_id=id WHERE chat_id = ? ORDER BY seq', id);
+    for (const turn of turns) if (!turn.reviewTaskId) delete turn.reviewTaskId;
     const active = this.active.get(id);
     if (active) {
       const last = turns.at(-1);
@@ -138,6 +142,20 @@ export class ChatService {
     this.deleting.set(id, removal);
     try { await removal; }
     finally { this.deleting.delete(id); }
+  }
+
+  recordReview(owner: string, id: string, request: ChatSend, reviewTaskId: string, name: string) {
+    this.requireChat(owner, id);
+    if (this.db.get('SELECT 1 FROM chat_review_links WHERE task_id=?', reviewTaskId)) return;
+    const turn: ChatTurn = { id: randomUUID(), text: request.text, reply: '已派给 ' + name, state: 'completed', createdAt: new Date().toISOString(), reviewTaskId };
+    this.db.tx(() => {
+      this.db.run('UPDATE chats SET title=CASE WHEN EXISTS (SELECT 1 FROM chat_turns WHERE chat_id=?) THEN title ELSE ? END,updated_at=? WHERE id=?',
+        id, turn.text.slice(0, 60), turn.createdAt, id);
+      this.db.run('INSERT INTO chat_turns (id, chat_id, request_id, text, reply, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        turn.id, id, 'review:' + request.requestId, turn.text, turn.reply, turn.state, turn.createdAt);
+      this.db.run('INSERT INTO chat_review_links VALUES (?,?)', turn.id, reviewTaskId);
+    });
+    this.publish(id, { type: 'turn', data: turn });
   }
 
   send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void): ChatTurn {

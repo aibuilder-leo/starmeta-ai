@@ -7,7 +7,7 @@ import type { P1Growth } from './growth';
 import { ProjectAccessError, recordP1Audit, type SqliteProjectAccess } from './project-access';
 
 type StartCommand = Extract<ExecutionCommand, { kind: 'start' }>;
-export type WorkRequest = CreateSessionBody & { projectId: string; cardSource?: CardSource };
+export type WorkRequest = CreateSessionBody & { projectId: string; commandReview?: true; cardSource?: CardSource };
 type StartView = { task: { id: string; publicNumber: string }; operationId: string };
 type Operation = { operation_id: string; command_json: string; command_digest: string; actor_issuer: string;
   state: 'queued' | ExecutionReceipt['state']; receipt_json: string | null; receipt_digest: string | null };

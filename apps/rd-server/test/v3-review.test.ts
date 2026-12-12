@@ -103,6 +103,29 @@ function postReview(opened: Opened, requestId: string, fields: Record<string, un
 }
 
 describe('review dispatch repository binding', () => {
+  it('dispatches /review once for a connected PR, persists its chat link and rejects other repositories', async () => {
+    const { opened, baseSha } = await openReview(sha => reviewReport(sha, TWO_FINDINGS), 'Acme/Service');
+    try {
+      const project = opened.cp.store.mustProject('prj_demo');
+      await opened.cp.updateProject(project.id, { expectedVersion: project.version, codeHostKind: 'github', remoteProjectRef: 'Acme/Service' }, 'bind');
+      const headers = { authorization: 'Bearer dev-session' };
+      const chat = (await opened.app.inject({ method: 'POST', url: '/api/chats', headers, payload: { projectId: project.id } })).json();
+      const url = '/api/chats/' + chat.id;
+      const post = (text: string) => opened.app.inject({ method: 'POST', url: url + '/review', headers, payload: { requestId: '9abc39a3-c88a-40e8-8696-e2b3f869af6a', text } });
+      const command = '/REVIEW https://github.com/acme/service/pull/' + MR_IID;
+      expect((await post(command)).statusCode).toBeGreaterThanOrEqual(400);
+      opened.cp.store.database.run("INSERT INTO repository_connections(project_id,actor,operation_key,request_digest,source,repository,remote,provider_repo_id) VALUES(?,'member','test','test','github-token','Acme/Service','git','123')", project.id);
+      expect((await post(command.replace('acme','other'))).statusCode).toBeGreaterThanOrEqual(400);
+      expect((await post(command.replace('REVIEW','reviewer'))).statusCode).toBeGreaterThanOrEqual(400);
+      const result = await post(command);
+      expect(result.statusCode, result.body).toBe(200);
+      const taskId = result.json().taskId;
+      expect((await post(command)).json().taskId).toBe(taskId);
+      expect(opened.cp.store.mustTask(taskId)).toMatchObject({ work_kind: 'review', base_sha: baseSha });
+      expect((await opened.app.inject({ url, headers })).json().turns).toMatchObject([{ text: command, state: 'completed', reviewTaskId: taskId }]);
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+
   it.each([
     ['github', 'Acme/Service', 'acme/SERVICE'], ['gitlab', 'Group/Subgroup/Service', 'Group/Subgroup/Service'],
   ] as const)('freezes the %s target from the current registration via HTTP', async (provider, registered, repository) => {

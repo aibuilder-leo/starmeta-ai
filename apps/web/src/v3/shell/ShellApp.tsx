@@ -236,7 +236,9 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
     setSending(true);
     try {
       const id = chatId ?? (await chatApi.create(projectId)).id;
-      await chatApi.send(id, text);
+      if (/^\/review(?:\s|$)/iu.test(text)) await cardApi.review(id, text);
+      else await chatApi.send(id, text);
+      setSlash(false); setCardError('');
       if (input.current) input.current.value = '';
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
       onChatsChanged();
@@ -261,7 +263,7 @@ function MainPane({ employees, route, chats, projectName, projectId, projectName
         <button type="button" className="send" title="发送（Enter）" disabled={sending} onClick={() => void send()}>↑</button>
       </div>
     </div>
-    {slash && <div className="hint">/do &lt;需求描述&gt; · 直接整理成任务，不用先聊</div>}
+    {slash && <div className="hint">/do &lt;需求描述&gt; · 直接整理成任务，不用先聊<br />/review &lt;GitHub PR 链接&gt; · 派给评审员</div>}
     {cardError && <div className="hint" role="alert">{cardError}</div>}</>
   );
 
@@ -307,7 +309,8 @@ function Turn({ turn }: { turn: ChatTurn }) {
   const reply: ReactNode = turn.reply || (turn.state === 'running' ? '…' : turn.state === 'failed' ? '这次没有回复成功，请重试。' : '');
   return <>
     <div className="m me"><div className="bubble">{turn.text}</div></div>
-    <div className="m"><Av name="星伴" color={starColor} lg /><div className="body"><div className="who">星伴<small>助手</small></div><div style={{ whiteSpace: 'pre-wrap' }}>{reply}</div></div></div>
+    <div className="m"><Av name="星伴" color={starColor} lg /><div className="body"><div className="who">星伴<small>助手</small></div><div style={{ whiteSpace: 'pre-wrap' }}>{reply}</div>
+      {turn.reviewTaskId && <div className="card blue"><a className="btn ink" href={shellLink('/g/' + encodeURIComponent(turn.reviewTaskId))}>进入任务群</a></div>}</div></div>
   </>;
 }
 

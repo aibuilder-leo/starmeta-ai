@@ -24,7 +24,7 @@ it('enumerates every enterprise API write and confirms that unlisted handlers ne
     await server.ready;
     const operator = await signIn('alice');
     expect(routes.size).toBeGreaterThan(50);
-    for (const path of ['/api/chats/:id/task-card',
+    for (const path of ['/api/chats/:id/task-card','/api/chats/:id/review',
       '/api/sessions/:id/design-handoff/retry','/api/employees/:id/evaluations']) {
       expect(routes.has('POST ' + path),path).toBe(true);
       expect(allowedEnterpriseWrite('POST',path),path).toBe(true);

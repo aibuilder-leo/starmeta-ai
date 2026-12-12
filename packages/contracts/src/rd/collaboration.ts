@@ -1,0 +1,10 @@
+import { z } from 'zod';
+
+export const ReviewCommand = z.strictObject({
+  requestId: z.uuid(),
+  text: z.string().trim().regex(/^\/review\s+https:\/\/github\.com\/[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}\/pull\/[1-9]\d{0,9}\/?$/iu,
+    '请填写 /review https://github.com/组织/仓库/pull/编号'),
+}).transform(({ requestId, text }) => {
+  const parts = text.split('/');
+  return { requestId, text, repository: parts[4] + '/' + parts[5], iid: Number(parts[7]) };
+});

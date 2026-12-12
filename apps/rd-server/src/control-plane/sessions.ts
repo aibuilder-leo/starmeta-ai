@@ -505,11 +505,13 @@ async function assignSession(deps: ControlPlaneDeps, body: CreateSessionBody, pr
 }
 
 export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, caller: CallerContext, deferContextFreeze = false) {
-  if ((!body.cardSource && ((body.workKind && body.workKind !== 'code') || body.taskKind === 'review' || (body.memberEmployeeIds?.length && body.workKind !== 'code'))) ||
-    (body.target && body.target.type !== 'none') || body.mergeRequestIid || body.reviewTarget || body.runnerPref === 'cloud') {
+  const linkedReview = body.commandReview && !body.cardSource && body.workKind === 'review' && !body.employeeId &&
+    !body.memberEmployeeIds?.length && !body.target && body.reviewTarget?.provider === 'github' && body.reviewTarget.iid === body.mergeRequestIid;
+  if (!linkedReview && ((!body.cardSource && ((body.workKind && body.workKind !== 'code') || body.taskKind === 'review' || (body.memberEmployeeIds?.length && body.workKind !== 'code'))) ||
+    (body.target && body.target.type !== 'none') || body.mergeRequestIid || body.reviewTarget || body.runnerPref === 'cloud')) {
     throw new RdError(ErrorCodes.validation, '此工作台支持向单名员工派发开发任务');
   }
-  const workKind = body.cardSource && body.cardSource.stage !== 'build' ? 'analysis' : 'code';
+  const workKind = linkedReview ? 'review' : body.cardSource && body.cardSource.stage !== 'build' ? 'analysis' : 'code';
   const { assignedBody, assignment } = await assignSession(deps, { ...body, workKind, taskKind: taskKindOf(workKind) }, body.projectId, true);
   if (body.cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
   const session = { assignment, runnerPref: 'local', ...(body.cardSource ? { cardSource: body.cardSource } : { teamMemberIds: body.memberEmployeeIds }), p1Start: { traceId: caller.traceId, deferContextFreeze } };

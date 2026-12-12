@@ -323,3 +323,23 @@ test('项目连接只为确有单仓令牌约束的 GitHub App 显示单仓范�
   await page.reload();
   await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveAttribute('title', /单仓令牌/);
 });
+
+test('评审命令只派一次，刷新后仍可通过消息进入任务群',async({page})=>{
+  const sent=await mock(page);
+  const text='/review https://github.com/org/repo/pull/42';
+  const calls:unknown[]=[];
+  await page.route('**/chats/*/review',route=>{calls.push(route.request().postDataJSON());return route.fulfill({json:{taskId:'review-42'}});});
+  await page.route('**/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({
+    chat:{id:chatId,title:'只读评审',projectId:'p1',createdAt:now,updatedAt:now},
+    turns:[{id:'00000000-0000-4000-8000-000000000001',text,reply:'已派给评审员',state:'completed',reviewTaskId:'review-42',createdAt:now}],
+  })+'\n\n'}));
+  await page.goto('/#/v3?shell=3');
+  const input=page.getByLabel('输入消息');
+  await input.fill(text);await input.press('Enter');
+  await expect(page.getByRole('link',{name:'进入任务群'})).toHaveAttribute('href','#/v3/g/review-42');
+  await page.reload();
+  await expect(page.getByRole('link',{name:'进入任务群'})).toHaveAttribute('href','#/v3/g/review-42');
+  expect(sent).toEqual([]);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({text,requestId:expect.any(String)});
+});

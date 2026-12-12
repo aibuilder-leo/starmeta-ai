@@ -266,11 +266,11 @@ export class P1Http {
     return { kind: 'user' as const, issuer: caller.issuer, subjectId: caller.subjectId };
   }
 
-  start(req: FastifyRequest, body: CreateSessionBody, cardSource?: CardSource) {
+  start(req: FastifyRequest, body: CreateSessionBody, cardSource?: CardSource, commandReview = false) {
     if (!this.options.start) throw new ProjectAccessError('not_found');
     if (!body.projectId || body.requestId.length > 180) throw new ProjectAccessError('validation');
     const { caller, session } = this.identity(req);
-    return this.options.start.start(caller, { ...body, projectId: body.projectId, ...(cardSource ? { cardSource } : {}) }, cardSource ? body.requestId : requestKey(req), () => {
+    return this.options.start.start(caller, { ...body, projectId: body.projectId, ...(cardSource ? { cardSource } : {}), ...(commandReview ? { commandReview: true as const } : {}) }, cardSource || commandReview ? body.requestId : requestKey(req), () => {
       if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
     });
   }
