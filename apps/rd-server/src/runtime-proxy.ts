@@ -359,6 +359,12 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         } else if (workKindOf(ctx.snapshot) === 'analysis') {
           // 分析类：报告只能引用平台留存的观察、固定基线的代码位置与平台读到过的变更。
           if (parsed.type !== 'analysis_report' || !parsed.analysisReport) throw new Error('分析任务需要提交 analysis_report 载荷');
+          // Reject incorrect identities while the worker can still correct its report.
+          // The control plane still verifies paths and line ranges against the pinned Git tree.
+          if (ctx.snapshot.analysisMode === 'code_only' && parsed.analysisReport.claims.some(claim =>
+            claim.evidence.some(ref => ref.type !== 'code' || !ctx.snapshot.baseSha || ref.sha !== ctx.snapshot.baseSha))) {
+            throw new Error('只读分析仅接受代码引用。请核对实际读取的文件与行号，使用任务 baseSha 作为每条证据的 sha，勿使用文件摘要，然后重新提交报告。');
+          }
           finish = { type: 'submit_analysis', report: parsed.analysisReport };
         } else if (workKindOf(ctx.snapshot) === 'release') {
           // 发布类：记录里的目标、提交、流水线与回看观察都由平台核对；没有成功观察不能写正常。
