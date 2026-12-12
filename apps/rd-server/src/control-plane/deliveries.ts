@@ -5,7 +5,7 @@ import { SqliteProjectAccess } from '../p1/project-access';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { verifyReviewReport, renderReviewReport, type ReviewCheck } from '../review-report';
-import { git, gitOk } from '../git';
+import { gitOk } from '../git';
 import { publishDescription, reviewNotes, extractReviewMarker } from '../publish-description';
 import type { WorkTarget } from '@starmeta-ai/contracts/rd';
 import {
@@ -23,7 +23,8 @@ import { SANDBOX_LIMITS } from '../providers/sandbox';
 import {
   AnalysisReportFailure, OBSERVE_UNAVAILABLE_MESSAGE, renderAnalysisReport,
 } from '../observations';
-import { assertProtectedRepositoryPath, contentHash } from '../runtime-files';
+import { invalidAnalysisReference } from '../analysis-references';
+import { contentHash } from '../runtime-files';
 import { exportBundle } from '../runners/bundle';
 import { p1RunAuthority } from '../p1/run-authority';
 import * as sandboxes from './sandboxes';
@@ -457,15 +458,6 @@ function requiredSystemIds(deps: ControlPlaneDeps, task: TaskRow): string[] {
  * 平台读到过的变更；可信度不高于平台上限；`unreadSystems` 由平台填写；全部必需系统
  * 都失败时工作项失败并写“没有结论”。
  */
-function codeReferenceExists(task: TaskRow, ref: { path: string; sha: string; endLine: number }, protectedPaths: string[]): boolean {
-  if (ref.sha !== task.base_sha || !task.workspace_path || !task.home_path) return false;
-  try { assertProtectedRepositoryPath(ref.path, protectedPaths); } catch { return false; }
-  const entry = git(task.workspace_path, ['--literal-pathspecs', 'ls-tree', '-z', ref.sha, '--', ref.path], task.home_path);
-  if (entry.status || !/^100(?:644|755) blob /.test(entry.stdout)) return false;
-  // Inspect a single line of the pinned blob. Git rejects line numbers beyond its end.
-  return git(task.workspace_path, ['--literal-pathspecs', 'blame', '-s', '-L', ref.endLine + ',+1', ref.sha, '--', ref.path], task.home_path).status === 0;
-}
-
 async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, nodeId: string, attemptId: string): Promise<void> {
   const draft = deps.store.artifacts(task.id).find((item) => item.kind === 'report_draft');
   if (!draft) throw new Error('report.missing');
@@ -482,7 +474,7 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
   if (codeOnly) {
     const project = shared.projectSnapshot(deps, task);
     const protectedPaths = [...JSON.parse(project.protected_paths_json) as string[], ...shared.environment(deps).protectedPaths];
-    if (report.claims.some(claim => claim.evidence.some(ref => ref.type !== 'code' || !codeReferenceExists(task, ref, protectedPaths)))) issues.push('code_ref_invalid');
+    if (invalidAnalysisReference(report, task.workspace_path, task.home_path, task.base_sha, protectedPaths)) issues.push('code_ref_invalid');
   }
   if (issues.length) throw new AnalysisReportFailure('validation', `分析报告引用校验未通过（${issues.join('、')}）：已确认结论只能引用平台留存的观察、固定基线的代码位置或平台读到过的变更`);
   const readSystems = deps.observations.readSystems(task.id);

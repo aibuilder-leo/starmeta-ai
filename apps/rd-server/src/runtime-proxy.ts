@@ -1,3 +1,4 @@
+import { invalidAnalysisReference } from './analysis-references';
 import { randomBytes } from 'node:crypto';
 import { authorized, body, json, openRuntimeListener } from './runtime-http';
 import { z } from 'zod';
@@ -360,11 +361,11 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         } else if (workKindOf(ctx.snapshot) === 'analysis') {
           // 分析类：报告只能引用平台留存的观察、固定基线的代码位置与平台读到过的变更。
           if (parsed.type !== 'analysis_report' || !parsed.analysisReport) throw new Error('分析任务需要提交 analysis_report 载荷');
-          // Reject incorrect identities while the worker can still correct its report.
-          // The control plane still verifies paths and line ranges against the pinned Git tree.
-          if (ctx.snapshot.analysisMode === 'code_only' && parsed.analysisReport.claims.some(claim =>
-            claim.evidence.some(ref => ref.type !== 'code' || !ctx.snapshot.baseSha || ref.sha !== ctx.snapshot.baseSha))) {
-            throw new Error('只读分析仅接受代码引用。请核对实际读取的文件与行号，使用任务 baseSha 作为每条证据的 sha，勿使用文件摘要，然后重新提交报告。');
+          // Let the employee correct a bad citation before closing the DSH turn.
+          if (ctx.snapshot.analysisMode === 'code_only') {
+            const issue = invalidAnalysisReference(parsed.analysisReport, ctx.cwd, ctx.home, ctx.snapshot.baseSha, ctx.snapshot.protectedPaths ?? []);
+            if (issue === 'base') throw new Error('只读分析仅接受代码引用。使用任务 baseSha 作为每条证据的 sha，勿使用文件摘要。');
+            if (issue) throw new Error('引用的文件或行号在固定基线中不可用。请重新读取对应文件，按实际行号修正证据后重新提交。');
           }
           finish = { type: 'submit_analysis', report: parsed.analysisReport };
         } else if (workKindOf(ctx.snapshot) === 'release') {

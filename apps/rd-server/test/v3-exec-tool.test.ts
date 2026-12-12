@@ -189,18 +189,31 @@ describe('V4 starmate_exec：授权快照与只读阶段', () => {
     } finally { await proxy.close(); }
   });
 
+  it('文件读取与 Git 行号一致，末尾分隔符不增加行号，保留真正的空白行', async () => {
+    const f = await fixture();
+    const ctx = context(f);
+    const sandbox = sandboxWorkspaceBackend(ctx, f.provider, f.sandboxId);
+    for (const [text, total] of [['', 0], ['a', 1], ['a\n', 1], ['a\r\n', 1], ['a\n\n', 2], ['a\nb', 2]] as const) {
+      writeFileSync(join(f.workspace, 'README.md'), text);
+      const read = await sandbox.readFile('README.md');
+      expect(read).toMatchObject({ totalLines: total, endLine: total });
+      expect(read.text).not.toContain((total + 1) + ': ');
+    }
+  });
+
   it('只读分析发现文件摘要被误用作提交号时，允许同一回合改正且不代填引用', async () => {
     const f = await fixture();
     const ctx = context(f, { nodeType: 'execute', taskKind: 'review', workKind: 'analysis', planConfirmed: true });
-    const baseSha = 'a'.repeat(40);
+    initRepo(f);
+    const baseSha = gitOk(f.workspace, ['rev-parse','HEAD'], f.home);
     ctx.snapshot = { ...ctx.snapshot, analysisMode: 'code_only', baseSha, delivery: 'analysis_report' };
     const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
     try {
-      const submit = (sha: string) => toolCall(proxy, 'starmate_finish', {
+      const submit = (sha: string, endLine = 1, path = 'README.md') => toolCall(proxy, 'starmate_finish', {
         type: 'analysis_report', analysisReport: {
           conclusion: '固定基线检查', confidence: 'medium', notRuledOut: [], recommendation: '补测试',
           claims: [{ text: '存在说明', status: 'confirmed', evidence: [
-            { type: 'code', path: 'README.md', startLine: 1, endLine: 1, sha },
+            { type: 'code', path, startLine: 1, endLine, sha },
           ] }],
         },
       });
@@ -208,6 +221,13 @@ describe('V4 starmate_exec：授权快照与只读阶段', () => {
         const rejected = await submit(wrong);
         expect(rejected.result.isError).toBe(true);
         expect(rejected.result.content[0]!.text).toContain('baseSha');
+        expect(proxy.result()).toBeFalsy();
+      }
+      // A local change cannot make the trailing newline of the pinned blob a citable line.
+      writeFileSync(join(f.workspace,'README.md'), '# 合成仓库\nextra\n');
+      for (const result of [await submit(baseSha, 2), await submit(baseSha, 1, 'missing.md')]) {
+        expect(result.result.isError).toBe(true);
+        expect(result.result.content[0]!.text).toContain('行号');
         expect(proxy.result()).toBeFalsy();
       }
       expect((await submit(baseSha)).result.isError).toBeFalsy();
