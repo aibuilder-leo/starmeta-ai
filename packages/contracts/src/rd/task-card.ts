@@ -33,10 +33,10 @@ export const TaskCard = z.strictObject({
     employeeId: z.string().nullable(),          // 校验不通过时为 null
     problem: z.string().nullable(),             // 例：'员工不在线'、'员工没有评审能力'
   })),
-  paused: z.strictObject({ reason: z.enum(['runtime_failed', 'runtime_timeout', 'invalid_output']), at: z.iso.datetime() }).nullable(),
+  paused: z.strictObject({ designFirst: z.literal(true).optional(), reason: z.enum(['runtime_failed', 'runtime_timeout', 'invalid_output']), at: z.iso.datetime() }).nullable(),
   startedTaskId: z.string().nullable(),
   startedPlan: z.strictObject({
-    mode: z.enum(['build', 'design_first']), designTaskId: z.string().nullable(), buildTaskId: z.string().nullable(),
+    mode: z.enum(['build', 'design_first', 'analysis']), designTaskId: z.string().nullable(), buildTaskId: z.string().nullable(),
     pending: z.strictObject({ buildEmployeeId: z.string(), reviewEmployeeId: z.string().nullable() }).nullable(),
   }).nullable(),
   designHandoff: z.strictObject({ state: z.enum(['pending','paused','done']), pausedReason: z.string().nullable() }).nullable(),
@@ -52,7 +52,7 @@ export const TaskCardAdjust = z.strictObject({
   assignments: choices.optional(),
 });
 /** 生成任务卡的请求体：text 来自 `/do <需求描述>`，可省略（从多轮对话整理）。 */
-export const TaskCardGenerate = z.strictObject({ requestId: z.string().min(1).max(120), text: z.string().trim().min(1).max(4000).optional() });
+export const TaskCardGenerate = z.strictObject({ designFirst: z.literal(true).optional(), requestId: z.string().min(1).max(120), text: z.string().trim().min(1).max(4000).optional() });
 export const TaskCardStart = z.strictObject({ expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(120) });
 
 export type TaskCardStage = z.infer<typeof TaskCardStage>;

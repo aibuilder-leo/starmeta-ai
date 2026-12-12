@@ -39,6 +39,44 @@ describe('project chat task cards', () => {
     expect((await post(path + '/' + card.id + '/dismiss', { expectedVersion: 1 })).json().state).toBe('dismissed');
   });
 
+  it('charges only new card generations and emits a bounded retry hint', async () => {
+    const { post, path } = await fixture();
+    for (let i = 0; i < 6; i++) expect((await post(path, { requestId: 'g' + i, text: '变更' + i })).statusCode).toBe(202);
+    expect((await post(path, { requestId: 'repeat', text: '变更5' })).statusCode).toBe(202);
+    const excess = await post(path, { requestId: 'extra', text: '另一项' });
+    expect(excess.statusCode).toBe(429);
+    expect(Number(excess.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it('keeps a read-only request read-only through edits, acceptance, and recovery', async () => {
+    const { cp, path, post, dir, app, headers, scheduler } = await fixture();
+    for (const [name, templateId, skill] of [['架构','architect','observe'], ['开发','fullstack-engineer','code']] as const) {
+      await cp.createEmployee({ requestId: name, name, templateId, responsibility: name, skills: [skill], projectIds: ['prj_demo'] }, name);
+    }
+    const card = TaskCard.parse((await post(path, { requestId: 'inspect', text: '只读排查数据库迁移失败原因' })).json());
+    expect(card).toMatchObject({ workType: 'analysis', needsDesign: false, assignments: [{ stage: 'design' }] });
+    const endpoint = path + '/' + card.id;
+    expect((await post(endpoint + '/adjust', { expectedVersion: 1, needsDesign: true })).statusCode).toBe(400);
+    const first = await post(endpoint + '/start', { expectedVersion: 1, requestId: 'inspect-start' });
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json().card.startedPlan.mode).toBe('analysis');
+    const task = cp.store.mustTask(first.json().taskId);
+    expect(task).toMatchObject({ work_kind: 'analysis', state: 'review', analysis_mode: 'code_only' });
+    await cp.decide(task.id, task.delivery_version, { expectedVersion: task.version, decision: 'accept' }, 'approve');
+    await cp.designHandoffs.recover();
+    expect(cp.store.database.all('SELECT id FROM tasks WHERE derived_from=?', task.id)).toEqual([]);
+    expect(cp.store.database.all('SELECT * FROM design_handoffs WHERE design_task_id=?', task.id)).toEqual([]);
+    expect(cp.store.database.all('SELECT * FROM external_ops WHERE task_id=?', task.id)).toEqual([]);
+    expect(cp.getSession(task.id).session.taskCard?.stage).toBe('analysis');
+    const chats = openChatDatabase(dir + '/starmate-chats.sqlite');
+    try {
+      chats.run("UPDATE chat_task_cards SET card_json=?, state='proposed',version=1 WHERE id=?", JSON.stringify(card), card.id);
+      await scheduler.tick(new Date());
+      expect((await app.inject({ url: path, headers })).json()).toMatchObject({ state: 'started', startedTaskId: task.id });
+      expect(cp.store.database.all('SELECT id FROM tasks')).toHaveLength(1);
+    } finally { chats.raw.close(); }
+  });
+
   it('starts a direct build with its reviewer exactly once and requires a valid assignment', async () => {
     const { cp, path, post } = await fixture();
     for (const [name, templateId, skill] of [['开发','fullstack-engineer','code'], ['评审','review-engineer','review']] as const) {
@@ -97,7 +135,9 @@ describe('project chat task cards', () => {
       if (ctx.nodeType === 'understand') planningNotes.push(...ctx.snapshot.notes ?? []);
       return run(ctx);
     });
-    await cp.designHandoffs.retry(cp.store.mustTask(design.id), { kind: 'local' });
+    const retried = await post('/api/sessions/' + design.id + '/design-handoff/retry', {});
+    expect(retried.statusCode, retried.body).toBe(200);
+    expect(retried.json().handoff).toMatchObject({ state: 'done' });
     const current = await read();
     expect(current.designHandoff?.state).toBe('done');
     const build = cp.store.mustTask(current.startedPlan!.buildTaskId!);
@@ -106,6 +146,15 @@ describe('project chat task cards', () => {
     expect(planningNotes).toContainEqual(note);
     expect(cp.getSession(design.id).session.taskCard?.continuedIn).toEqual({ taskId: build.id, publicNumber: build.public_number });
     const timeline = cp.teamTimeline(build.id).items;
+    expect(design.goal).toContain('请只读阅读代码');
+    const requests = timeline.filter(item => item.kind === 'request');
+    expect(requests.find(item => item.taskId === design.id)).toMatchObject({
+      actor: { kind: 'user' }, text: card.title + '\n验收：' + card.acceptance.join('、'),
+    });
+    expect(requests.find(item => item.taskId === build.id)).toMatchObject({
+      actor: { kind: 'platform' }, text: expect.stringContaining('按已确认方案开发：' + card.title),
+    });
+    expect(requests.map(item => item.text).join('')).not.toContain('请只读阅读代码');
     expect(timeline).toContainEqual(expect.objectContaining({ taskId: design.id, kind: 'handoff', text: '方案已确认，已转交 ' + coder.name }));
     expect(timeline.some(item => item.text === note.text)).toBe(false);
     const approved = cp.store.artifacts(design.id).find(a => a.kind === 'report' && a.delivery_version === design.delivery_version)!;
@@ -127,6 +176,39 @@ describe('project chat task cards', () => {
     expect(monitored.eligibleEmployeeIds?.design).not.toContain(assignment('design'));
     expect(monitored.assignments.find(a => a.stage === 'design')?.employeeId).toBeNull();
   }, 120_000);
+
+  it.each(['offline reviewer', 'failed derive', 'crash before dispatch'])('commits acceptance once with %s', async fault => {
+    const { cp, post, path } = await fixture();
+    for (const [name, skill, templateId] of [['架构','observe','architect'], ['开发','code','fullstack-engineer'], ['评审','review','review-engineer']] as const) {
+      await cp.createEmployee({ requestId: 'hire-' + skill, name, templateId, responsibility: name, skills: [skill], projectIds: ['prj_demo'] }, 'hire-' + skill);
+    }
+    const card = TaskCard.parse((await post(path, { requestId: 'design', text: '数据库迁移和接口变更' })).json());
+    const started = await post(path + '/' + card.id + '/start', { expectedVersion: card.version, requestId: 'start' });
+    const design = cp.store.mustTask(started.json().taskId as string);
+    const reviewer = cp.store.mustEmployee(card.assignments.find(a => a.stage === 'review')!.employeeId!);
+    if (fault === 'offline reviewer') cp.store.patchEmployee(reviewer.id, reviewer.version, { state: 'paused' });
+    if (fault === 'failed derive') vi.spyOn(cp,'createSession').mockRejectedValueOnce(Error('fixture'));
+    if (fault === 'crash before dispatch') vi.spyOn(cp.designHandoffs,'accepted').mockResolvedValueOnce();
+    await cp.decide(design.id, design.delivery_version, { expectedVersion: design.version, decision: 'accept' }, 'accept');
+    expect(cp.store.mustTask(design.id).state).toBe('done');
+    expect(cp.store.reviews(design.id).filter(row => row.decision === 'accept')).toHaveLength(1);
+    const builds = () => cp.store.database.all<{id:string}>('SELECT id FROM tasks WHERE derived_from=?',design.id);
+    if (fault === 'failed derive') {
+      expect(cp.getSession(design.id).session.taskCard?.handoff).toMatchObject({state:'paused',pausedReason:'derive_failed'});
+      await cp.designHandoffs.recover();
+      expect(builds()).toHaveLength(0);
+      expect((await post('/api/sessions/' + design.id + '/design-handoff/retry', {})).statusCode).toBe(200);
+    }
+    if (fault === 'crash before dispatch') expect(builds()).toHaveLength(0);
+    await Promise.all([cp.designHandoffs.recover(),cp.designHandoffs.recover()]);
+    expect(builds()).toHaveLength(1);
+    const build = cp.store.mustTask(builds()[0]!.id);
+    expect(build.employee_id).toBe(card.assignments.find(a => a.stage === 'build')!.employeeId);
+    expect(cp.store.eventsAfter(design.id,0).filter(event => event.type==='design.accepted')).toHaveLength(1);
+    expect(cp.getSession(design.id).session.taskCard?.continuedIn?.taskId).toBe(build.id);
+    expect(cp.store.eventsAfter(build.id,0).some(e=>e.type==='team.reviewer_unavailable')).toBe(fault==='offline reviewer');
+    expect(cp.store.database.get('SELECT state,build_task_id FROM design_handoffs WHERE design_task_id=?',design.id)).toEqual({state:'done',build_task_id:build.id});
+  });
 
   it('honors dispatch revocation at design acceptance and binds an explicit retry to the new dispatcher', async () => {
     const { server, dir, signIn } = openPair();
@@ -191,7 +273,9 @@ describe('project chat task cards', () => {
     const first = await cards.generate(ctx, { requestId: 'a', text: '修复' });
     expect(first).toMatchObject({ state: 'paused', simulated: false, paused: { reason: 'invalid_output' }, assignments: [] });
     fail = true;
-    expect((await cards.generate(ctx, { requestId: 'b', text: '修复' })).paused?.reason).toBe('runtime_failed');
+    expect((await cards.generate(ctx, { requestId: 'b', text: '修复', designFirst: true })).paused)
+      .toMatchObject({reason:'runtime_failed',designFirst:true});
+    expect(cards.latest(ctx)?.paused?.designFirst).toBe(true);
     expect(() => cards.latest({ ...ctx, owner: 'bob' })).toThrow();
     expect(() => cards.latest({ ...ctx, authorize: () => { throw Error('revoked'); } })).toThrow('revoked');
   });

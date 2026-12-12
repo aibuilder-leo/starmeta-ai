@@ -105,7 +105,7 @@ it('recovers a paused lead and keeps the work with it after three invalid propos
   } finally { await opened.release(); removeTestDir(opened.dir); }
 }, 120_000);
 
-it.each(['clean', 'conflict'] as const)('starts dependencies in order and handles a %s candidate integration', async outcome => {
+it.each(['clean', 'conflict', 'independent-failure', 'paused-lead'] as const)('validates dependency order and handles a %s candidate integration', async outcome => {
   const runtime = new FakeRuntime();
   const opened = tempServer({ runtime, integrationHook({parentWorkspace, home, childKey}) {
     if (outcome !== 'conflict' || childKey !== 'api') return;
@@ -127,16 +127,22 @@ it.each(['clean', 'conflict'] as const)('starts dependencies in order and handle
     runtime.run = async ctx => {
       if (ctx.nodeType==='understand' && ctx.snapshot.goal==='合并独立改动') {
         const plan=split(ids[1]!,ids[2]!);
-        plan.lanes[0]!.writeScopes=['test/api.spec.ts']; plan.lanes[1]!.writeScopes=['test/web.spec.ts']; plan.lanes[1]!.dependsOn=['api'];
+        plan.lanes[0]!.writeScopes=['test/api.spec.ts']; plan.lanes[1]!.writeScopes=['test/web.spec.ts']; if (outcome !== 'independent-failure') plan.lanes[1]!.dependsOn=['api'];
         const team=(ctx as AttemptContext & {team?:TeamToolkit}).team;
         expect(await team?.proposeParallel?.(plan)).toMatchObject({accepted:true});
         return {type:'plan',plan:{goal:ctx.snapshot.goal,context:{},acceptance:['两份测试文件'],stages:[{name:'分工',detail:'按依赖提交'}],allowedPaths:['test/**'],forbidden:[],delivery:'diff'}};
       }
+      if (outcome === 'independent-failure' && ctx.nodeType === 'understand' && ctx.snapshot.goal === '整理接口测试')
+        throw new RuntimeFailure('runtime_model_upstream');
       if (ctx.nodeType==='understand' && ctx.snapshot.goal==='整理页面测试') {
         observedDependency=Boolean(opened.cp.store.database.get("SELECT 1 FROM tasks WHERE child_key='api' AND state='done'"));
       }
       const result = await base(ctx);
       if (ctx.nodeType === 'execute' && ctx.snapshot.goal === '整理接口测试') {
+        if (outcome === 'paused-lead') {
+          const lead = opened.cp.store.database.get<{id:string}>('SELECT root_id AS id FROM parallel_lanes LIMIT 1')!;
+          opened.cp.store.systemPatch(lead.id, {state:'failed',failure_json:JSON.stringify({code:'runtime_model_upstream'})});
+        }
         const report = (ctx as AttemptContext & { team?: TeamToolkit }).team?.reportStage;
         expect(report).toBeTypeOf('function');
         const total = ctx.snapshot.plan!.stages.length;
@@ -150,8 +156,26 @@ it.each(['clean', 'conflict'] as const)('starts dependencies in order and handle
     const { body } = await opened.cp.createSession({requestId:'merge-branches',goal:'合并独立改动',projectId:'prj_demo',workKind:'code',
       employeeId:ids[0],memberEmployeeIds:ids.slice(1),runnerPref:'local'},'merge-branches');
     await opened.cp.dispatchQueued();
+    if (outcome === 'paused-lead') {
+      const children=opened.cp.store.children(body.task.id);
+      expect(children.find(c=>c.child_key==='api')?.state).toBe('done');
+      expect(children.find(c=>c.child_key==='web')?.state).toBe('queued');
+      expect(opened.cp.getSession(body.task.id).session.parallel?.pausedReason).toBe('model_unavailable');
+      expect(opened.cp.store.latestEvidence(body.task.id)).toBeUndefined();
+      // The lead is once again available. Only lanes still awaiting a dispatch should run.
+      opened.cp.store.systemPatch(body.task.id,{state:'running',failure_json:null});
+      await opened.cp.dispatchQueued();
+      await expect.poll(()=>opened.cp.store.mustTask(body.task.id).state,{timeout:30000}).toBe('review');
+    }
     const root=opened.cp.store.mustTask(body.task.id);
     const children=opened.cp.store.children(root.id);
+    if (outcome === 'independent-failure') {
+      expect(children.find(c=>c.child_key==='api')?.state).toBe('failed');
+      expect(children.find(c=>c.child_key==='web')?.state).toBe('done');
+      expect(opened.cp.store.eventsAfter(root.id,0).some(e=>e.type==='parallel.blocked')).toBe(true);
+      expect(opened.cp.store.latestEvidence(root.id)).toBeUndefined();
+      return;
+    }
     expect(children.map(c=>[c.child_key,c.state,c.failure_json,c.queue_reason])).toEqual(expect.arrayContaining([
       ['api','done',null,null],['web','done',null,null],
     ]));

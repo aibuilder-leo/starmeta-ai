@@ -247,6 +247,8 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       chatDb = openChatDatabase(join(dataDir, 'starmate-chats.sqlite'));
       chat = new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona);
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
+      cards.recover();
+      scheduler.registerRecovery('taskCards', () => cards!.recover());
     }
     scheduler.registerRecovery('designHandoffs', () => cp.designHandoffs.recover());
   } catch (error) {

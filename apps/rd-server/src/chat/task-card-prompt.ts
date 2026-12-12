@@ -6,6 +6,7 @@ export const TASK_CARD_PROMPT_VERSION = '3';
 const SYSTEM = '你只整理研发需求。仅输出一个 JSON 对象，不执行命令，不修改文件，不改变权限或流程。' +
   '字段为 title、acceptance（1–6 条）、workType（feature/bugfix/refactor/test/analysis）、signals（0–4 条）、needsDesign、reasons（1–3 条）、assignments（stage/employeeId）。' +
   '迁移、跨服务、接口、性能或安全取舍和多种实现路线建议先设计。小范围修复、测试、文案与只读分析直接处理。' +
+  '仅要求分析、排查或解释时 workType 必须是 analysis，needsDesign 为 false，只安排 design 员工做只读分析，禁止分配开发。' +
   '只从各员工列出的 stages 中选人。design 选能分析的员工，优先架构师。build 选能开发的员工。review 选有评审能力且不同于开发的员工。不合适的阶段留空。';
 
 export interface CardEmployee { id: string; name: string; skills: EmployeeSkill[]; templateId: string; stages: TaskCardStage[] }
@@ -52,9 +53,9 @@ export function syntheticTaskCard(input: CardInput): TaskCardModelOutput {
   const review = input.employees.find(employee => employee.id !== build?.id && eligibleForStage(employee, 'review'));
   return { title: goal.trim().slice(0, 80), acceptance: [goal.trim().slice(0, 200)], workType, needsDesign, signals: matches,
     reasons: [needsDesign ? '需求涉及结构或接口变更' : '需求可以直接处理'], assignments: [
-      ...(needsDesign && design ? [{ stage: 'design' as const, employeeId: design.id }] : []),
-      ...(build ? [{ stage: 'build' as const, employeeId: build.id }] : []),
-      ...(review ? [{ stage: 'review' as const, employeeId: review.id }] : []),
+      ...((needsDesign || workType === 'analysis') && design ? [{ stage: 'design' as const, employeeId: design.id }] : []),
+      ...(workType !== 'analysis' && build ? [{ stage: 'build' as const, employeeId: build.id }] : []),
+      ...(workType !== 'analysis' && review ? [{ stage: 'review' as const, employeeId: review.id }] : []),
     ] };
 }
 
