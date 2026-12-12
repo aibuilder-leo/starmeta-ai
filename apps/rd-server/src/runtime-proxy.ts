@@ -137,7 +137,7 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
   }
   const allowed = tools.filter((tool) => configuration.template.toolCeiling.includes(tool.name));
   if (team?.proposeParallel && ['team_task_create','spawn_teammate'].every(name => allowed.some(tool => tool.name === name))) {
-    allowed.push({ name: 'propose_parallel', description: 'During planning, propose 2–3 distinct rostered developers for disjoint write scopes within the final plan. Small or tightly coupled changes should stay with the lead. Inspect list_agents for member IDs. Nothing starts until the platform publishes the plan.',
+    allowed.push({ name: 'propose_parallel', description: 'During planning, use list_agents, then propose 2–3 distinct rostered members (never the lead) with disjoint write scopes. A test engineer can own only test paths. Use dependsOn to make verified prerequisite commits available to a dependent lane. Each subject must be actionable. Include all write scopes in plan.allowedPaths and finish the plan after acceptance. The platform starts the lanes, integrates them and verifies the complete change. Keep small changes with the lead.',
       inputSchema: z.toJSONSchema(ParallelPlan) as Record<string, unknown> });
   }
   if (team?.reportStage && allowed.some(tool => tool.name === 'team_task_update')) {

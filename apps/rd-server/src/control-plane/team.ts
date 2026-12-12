@@ -1,3 +1,4 @@
+import { laneInputRepository } from './lane-inputs';
 import { log } from '../log';
 import { laneStageReporter } from './parallel';
 import { adoptP1ChildTrees, p1IntegrationProof, registeredChildTasks } from '../p1/child-execution';
@@ -422,7 +423,11 @@ export function integrateChildren(deps: ControlPlaneDeps, task: TaskRow, nodeId:
       if (!proof || proof.sha !== evidence.commit_sha || proof.repo !== child.workspace_path || evidence.base_sha !== child.base_sha) {
         throw new RdError(ErrorCodes.conflict, '子会话缺少独立验证回执');
       }
-    } else if (evidence.base_sha !== task.base_sha) throw new RdError(ErrorCodes.conflict, '子会话缺少可信验证结果');
+    } else {
+      const seeded = plannedLanes && laneInputRepository(deps,child);
+      if (evidence.base_sha !== (seeded ? child.base_sha : task.base_sha))
+        throw new RdError(ErrorCodes.conflict, '子会话缺少可信验证结果');
+    }
     deps.integrationHook?.({ parentWorkspace: task.workspace_path, home: task.home_path, childKey: child.child_key ?? '' });
     gitOk(task.workspace_path, ['fetch', '--no-tags', '--', child.workspace_path, evidence.commit_sha], task.home_path);
     if (gitOk(task.workspace_path, ['rev-parse', 'FETCH_HEAD^{commit}'], task.home_path) !== evidence.commit_sha) throw new Error('integration.sha_mismatch');

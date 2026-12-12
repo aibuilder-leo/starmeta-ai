@@ -1,6 +1,6 @@
 import { ChildSessionRequest, ErrorCodes, RdError, requestHash, validateChildSessions } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
-import { git, gitOk } from '../git';
+import { materializeVerifiedInputs } from '../verified-inputs';
 import type { Store, TaskRow } from '../store';
 import type { Workspace } from '../workspace';
 
@@ -245,25 +245,9 @@ export function childReady(db: Db, task: TaskRow, runId: string, workspace: Work
     if (binding.seed_inputs !== frozenInputs) throw new RdError(ErrorCodes.conflict, '前置子任务的候选已变化');
     return;
   }
-  let sha = binding.root_base;
-  if (inputs.length === 1) {
-    sha = inputs[0]!.sha;
-    repo = inputs[0]!.repo;
-  }
-  if (inputs.length > 1) {
-    // A private platform clone contains only the fixed base and verified prerequisites.
-    const place = workspace.prepare({ repoPath: repo, publicNumber: task.public_number + '-inputs', branch: 'inputs', baseSha: sha });
-    for (const input of inputs) {
-      gitOk(place.cwd, ['fetch', '--no-tags', '--', input.repo, input.sha], place.home);
-      if (gitOk(place.cwd, ['rev-parse', 'FETCH_HEAD^{commit}'], place.home) !== input.sha) throw new Error('child_input_changed');
-      if (git(place.cwd, ['merge', '--no-edit', '--ff', input.sha], place.home).status !== 0) {
-        git(place.cwd, ['merge', '--abort'], place.home);
-        throw new RdError(ErrorCodes.conflict, '前置子任务的候选无法合并');
-      }
-    }
-    sha = gitOk(place.cwd, ['rev-parse', 'HEAD'], place.home);
-    repo = place.cwd;
-  }
+  const seedInput = materializeVerifiedInputs(workspace, task.public_number, binding.root_base, repo, inputs);
+  const sha = seedInput.sha;
+  repo = seedInput.repo;
   db.tx(() => {
     const seed = db.run('UPDATE p1_child_executions SET seed_sha=?,seed_repo=?,seed_inputs=? WHERE child_run_id=? AND seed_sha IS NULL',
       sha, repo, frozenInputs, runId);
