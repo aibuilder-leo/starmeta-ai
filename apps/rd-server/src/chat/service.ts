@@ -1,3 +1,4 @@
+import { measureCall } from '../operations-metrics';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ErrorCodes, RdError, type ChatSend, type ChatSummary, type ChatTurn, type ChatView } from '@starmeta-ai/contracts/rd';
@@ -218,7 +219,7 @@ export class ChatService {
       signal.throwIfAborted();
       const employeeId = this.db.get<{ employee_id: string | null }>('SELECT employee_id FROM chats WHERE id = ?', id)?.employee_id;
       const system = employeeId ? this.persona?.(employeeId) : undefined;
-      await this.runtime.run({
+      await measureCall(this.db, employeeId ? 'private_chat' : 'chat', () => this.runtime.run({
         chatId: id,
         text: turn.text,
         signal,
@@ -236,7 +237,7 @@ export class ChatService {
             this.publish(id, { type: 'turn', data: turn });
           }, 40);
         },
-      });
+      }));
       turn.state = signal.aborted ? 'cancelled' : 'completed';
     } catch {
       turn.state = signal.aborted ? 'cancelled' : 'failed';

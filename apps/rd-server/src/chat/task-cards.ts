@@ -3,6 +3,8 @@ import { ErrorCodes, RdError, TaskCard, requestHash, type TaskCardAdjust, type T
   type TaskCardModelOutput, type TaskCardStage, type TaskCardStart } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime, ChatService } from './service';
 import type { Db } from '../db';
+import { log } from '../log';
+import { measureCall } from '../operations-metrics';
 import type { Store } from '../store';
 import { currentCard } from '../control-plane/design-stage';
 import { eligibleForStage, modelTaskCard, recentCardTurns, syntheticTaskCard, taskCardPrompt, TASK_CARD_PROMPT_VERSION, type CardInput } from './task-card-prompt';
@@ -125,12 +127,13 @@ export class TaskCards {
         this.db.run('INSERT INTO chat_card_requests VALUES(?,?,?,?)', ctx.chatId, body.requestId, card.id, digest);
         return card;
       }
+      const startedAt = Date.now();
       const timeout = AbortSignal.timeout(60_000);
       const signal = AbortSignal.any([timeout, this.closeSignal.signal]);
       let output: TaskCardModelOutput | null;
       let reason: NonNullable<TaskCard['paused']>['reason'] = 'invalid_output';
       try {
-        output = this.simulated ? syntheticTaskCard(input) : await modelTaskCard(this.runtime, prompt, signal);
+        output = this.simulated ? syntheticTaskCard(input) : await measureCall(this.store.database, 'task_card', () => modelTaskCard(this.runtime, prompt, signal));
         signal.throwIfAborted();
       } catch { output = null; reason = timeout.aborted ? 'runtime_timeout' : 'runtime_failed'; }
       const current = output ? await this.input(projectId, ctx, requestText) : input;
@@ -147,6 +150,8 @@ export class TaskCards {
           card.id, ctx.chatId, ctx.owner, projectId, body.requestId, seq, requestText, card.version, card.state, JSON.stringify(card), hash, TASK_CARD_PROMPT_VERSION, at);
         this.db.run('INSERT INTO chat_card_requests VALUES(?,?,?,?)', ctx.chatId, body.requestId, card.id, digest);
       });
+      const ms = Date.now() - startedAt;
+      log.info(output ? 'task_card.generated' : 'task_card.paused', { cardId: card.id, projectId, ms, needsDesign: card.needsDesign, reason: card.paused?.reason });
       if (!output) this.store.audit('task_card.paused', [ctx.chatId, card.id, reason].join(' '), {});
       return card;
     });
@@ -203,6 +208,7 @@ export class TaskCards {
       try { started = await launch(card); }
       catch (error) { this.db.run('UPDATE chat_task_cards SET start_request_id=NULL WHERE id=?', id); throw error; }
       const next = this.save(card, { ...started, state: 'started' });
+      log.info('task_card.started', { cardId: id, projectId: card.projectId, needsDesign: card.needsDesign, taskId: next.startedTaskId });
       this.store.audit('task_card.started', [ctx.chatId, card.id, ...choices.map(c => c.stage + '=' + c.employeeId)].join(' '), { taskId: started.startedTaskId });
       return { card: next, taskId: next.startedTaskId! };
     });

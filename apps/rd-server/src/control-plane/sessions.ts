@@ -1372,11 +1372,13 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     const failure = { code, message: budgetExhausted ? '预算已耗尽，需要新会话授权' : controller.signal.aborted ? '执行超过剩余预算，已停止' : error instanceof shared.IntegrationConflict ? '子会话集成存在冲突' : error instanceof ReviewReportError || error instanceof RuntimeFailure || error instanceof ObservationFailure || error instanceof AnalysisReportFailure ? error.message : '执行失败；已保留上下文，可修复配置后重试', retryable: budgetExhausted || needsNewSession ? false : !controller.signal.aborted, recoveryAction: budgetExhausted || needsNewSession ? 'new_session' : 'retry', checkpoint: task.checkpoint,
       ...(error instanceof shared.IntegrationConflict ? { paths: error.paths } : {}) };
     if (parallel.isModelPause(code) && parallel.canSplit(deps.store, task)) {
+      log.warn('parallel.paused', { rootTaskId: taskId, reason: 'model_unavailable', lanes: deps.store.children(taskId).length });
       deps.store.event({ taskId, runId: null, type: 'parallel.paused', payload: { reason: 'model_unavailable', summary: '牵头模型暂不可用，新的分路已暂停' } });
     }
     if (error instanceof shared.IntegrationConflict && deps.store.database.get('SELECT 1 FROM parallel_plans WHERE root_id=?', taskId)) {
       const summary = '合并冲突：' + error.paths.length + ' 个文件，已退回牵头员工处理';
       deps.store.atomic(() => {
+        log.warn('parallel.conflict', { rootTaskId: taskId, reason: 'integration_conflict', lanes: deps.store.children(taskId).length });
         deps.store.addInput(taskId, 'parallel_conflict', JSON.stringify({ type: 'parallel_conflict', paths: error.paths, summary }));
         deps.store.event({ taskId, runId: null, type: 'parallel.conflict', payload: { paths: error.paths, summary } });
       });

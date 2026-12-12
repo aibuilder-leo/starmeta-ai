@@ -1,3 +1,4 @@
+import type { MetricsView } from '@starmeta-ai/contracts/rd';
 import { employeeRoleCatalog } from './agent-config';
 import { MinuteLimit, RateLimited } from './limits';
 import { registerChat } from './chat/http';
@@ -121,6 +122,7 @@ const STATIC_MIME: Record<string, string> = {
 };
 
 export interface HttpOptions {
+  operationsMetrics?: (days: number) => MetricsView['operations'];
   /** 生产单容器托管构建后的 `apps/web/dist` 静态产物；缺省不托管静态文件。 */
   staticDir?: string;
   /** 仅当显式置 true 时才读取受信任反向代理注入的 `x-forwarded-user` 操作人标识。 */
@@ -475,7 +477,9 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/metrics', async (req) => {
     const query = parse(MetricsQuery, req.query);
     const input = { ...query, now: new Date() };
-    return { ...computeMetrics(cp.store, p1 ? { ...input, ...p1.metricsScope(req, query.projectId) } : input), maxProjectSandboxes: projectSandboxLimit() };
+    const result = computeMetrics(cp.store, p1 ? { ...input, ...p1.metricsScope(req, query.projectId) } : input);
+    const global = !query.projectId && !query.employeeId && (!p1 || p1.platformMetrics(req));
+    return { ...result, maxProjectSandboxes: projectSandboxLimit(), ...(global && options.operationsMetrics ? { operations: options.operationsMetrics(query.days) } : {}) };
   });
   app.post('/api/sessions', async (req, reply) => {
     const body = parse(CreateSessionBody, req.body);

@@ -1,3 +1,4 @@
+import { log } from '../log';
 import { randomUUID } from 'node:crypto';
 import { AnalysisReport, ErrorCodes, RdError, type CallerContext, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
@@ -94,10 +95,11 @@ export class DesignHandoffs {
       const complete = (buildId: string, employeeName: string) => db.tx(() => {
         db.run("UPDATE design_handoffs SET state='done',build_task_id=?,paused_reason=NULL,updated_at=? WHERE design_task_id=?", buildId, new Date().toISOString(), design.id);
         store.event({ taskId: design.id, runId: null, type: 'design.accepted', payload: { buildTaskId: buildId, summary: '方案已确认，已转交 ' + employeeName } });
+        log.info('design.handoff', { designTaskId: design.id, buildTaskId: buildId });
         store.audit('design.handoff', [design.id, buildId, actor.kind === 'local' ? 'local' : actor.subjectId].join(' '), { taskId: design.id });
       });
       if (existing) { complete(existing.id, existing.name); return; }
-      const coder = store.getEmployee(source.buildEmployeeId);
+      const coder = source.buildEmployeeId && store.getEmployee(source.buildEmployeeId);
       if (!coder || coder.state !== 'ready' || !store.employeeProjects(coder.id).includes(design.project_id))
         throw new RdError(ErrorCodes.assignment_invalid, '开发员工不可用');
       const reviewer = source.reviewEmployeeId && store.getEmployee(source.reviewEmployeeId);
@@ -124,6 +126,8 @@ export class DesignHandoffs {
         : error instanceof RdError && ['assignment_invalid','not_ready'].includes(error.code) ? 'employee_not_ready' : 'derive_failed';
       db.tx(() => {
         db.run("UPDATE design_handoffs SET state='paused',paused_reason=?,updated_at=? WHERE design_task_id=?", reason, new Date().toISOString(), design.id);
+        log.warn('design.paused', { designTaskId: design.id, reason });
+        store.audit('design.paused', reason, { taskId: design.id });
         store.event({ taskId: design.id, runId: null, type: 'design.paused', payload: { reason, summary: '方案已确认，开发交接已暂停' } });
       });
     }
@@ -132,6 +136,7 @@ export class DesignHandoffs {
   async recover() {
     const rows = this.cp.store.database.all<{ id: string }>(`SELECT t.id FROM tasks t LEFT JOIN design_handoffs h ON h.design_task_id=t.id
       WHERE t.source_kind='task_card' AND t.work_kind='analysis' AND t.state='done' AND (h.state IS NULL OR h.state='pending')
+      AND json_extract(t.source_ref_json,'$.stage')='design'
       AND EXISTS (SELECT 1 FROM reviews r WHERE r.task_id=t.id AND r.delivery_version=t.delivery_version AND r.decision='accept')`);
     for (const { id } of rows) { const task = this.cp.store.mustTask(id); await this.accepted(task, task.delivery_version); }
   }
