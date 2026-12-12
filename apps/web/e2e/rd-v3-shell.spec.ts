@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 const now = '2026-12-10T08:00:00.000Z';
@@ -527,3 +528,28 @@ for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
   });
 }
+
+test('独立键盘访问与 axe 检查覆盖首页、员工向导和移动导航', async ({page}) => {
+  await mock(page);
+  await page.goto('/#/v3?shell=3');
+  const scan = async (scope: string) => {
+    await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
+      .map(animation => animation.finished.catch(() => undefined))));
+    const result = await new AxeBuilder({page}).analyze();
+    const serious = result.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')
+      .map(({id,nodes}) => ({id,violations:nodes.map(item => [item.target.join('/'),item.failureSummary?.slice(-170)])}));
+    expect.soft(serious,scope).toEqual([]);
+  };
+  await expect(page.getByText('今天要做什么？')).toBeVisible();
+  await scan('首页');
+  const hire = page.getByTitle('新建员工');
+  await hire.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await scan('员工向导');
+  await page.keyboard.press('Escape');
+  await expect(hire).toBeFocused();
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('.mobile-head button').first().click();
+  await scan('移动导航');
+});
