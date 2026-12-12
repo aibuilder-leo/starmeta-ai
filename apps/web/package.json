@@ -64,6 +64,7 @@
     "zustand": "~4.5.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.10.2",
     "@playwright/test": "1.56.1",
     "@starmeta-ai/contracts": "workspace:*",
     "@types/react": "^19.3.0",
