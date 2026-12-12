@@ -66,3 +66,17 @@
 .sm-shell .shell-answer .v3-md-pre-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; border-bottom: 1px solid var(--line); color: var(--fg-2); font-size: 12px; }
 .sm-shell .shell-answer .v3-md-copy { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; border: 0; background: none; color: var(--pine); font-size: 12px; padding: 5px; }
 .sm-shell .shell-answer .v3-md-pre { margin: 0; padding: 10px; overflow-x: auto; font-size: 12px; line-height: 1.55; }
+
+.sm-shell .entry-actions { display: flex; flex: none; gap: 7px; margin: 0 12px 8px; }
+.sm-shell .entry-actions .work-story, .sm-shell .entry-project {
+  margin: 0; padding: 7px 4px; display: inline-flex; align-items: center; justify-content: center;
+  flex: 1; gap: 5px; min-height: 36px; font-size: 13px; font-weight: 550; white-space: nowrap;
+}
+.sm-shell .entry-project { background: var(--panel); color: var(--fg-2); border-radius: 10px; border: 1px solid var(--line-2); }
+.sm-shell .entry-project:hover { border-color: var(--pine); color: var(--pine); }
+.sm-shell .entry-project > span { font-size: 16px; line-height: 1; }
+.sm-shell .entry-notice {
+  position: fixed; inset: auto auto 22px 50%; transform: translateX(-50%);
+  z-index: 25; padding: 8px 16px; border-radius: 12px; color: var(--on-ink); background: var(--ink);
+  max-width: calc(100vw - 24px); overflow-wrap: anywhere;
+}

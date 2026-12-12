@@ -18,6 +18,7 @@ import { WorkPage } from './work/WorkPage';
 import { EmployeePage } from './employee/EmployeePage';
 import { ProjectPage } from './project/ProjectPage';
 import { NewProjectDialog } from './project/NewProjectDialog';
+import { useProjectRegistration } from './project/useProjectRegistration';
 import { ReleasePage } from './release/ReleasePage';
 import { DutiesPage } from './duty/DutiesPage';
 import { TeamBoard } from './work/TeamBoard';
@@ -72,8 +73,7 @@ export function V3App() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [toast, notify] = useToast();
   const [newEmployee, setNewEmployee] = useState(false);
-  const [newProject, setNewProject] = useState(false);
-  const [authorizationError, setAuthorizationError] = useState<string>();
+  const registration = useProjectRegistration(overview);
   const [menuOpen, setMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
@@ -88,16 +88,6 @@ export function V3App() {
   useEffect(() => {
     if (route.name === 'proposals') location.replace(v3Link('/w?kind=proposal'));
   }, [route.name]);
-
-  useEffect(() => {
-    const url = new URL(location.href);
-    const outcome = url.searchParams.get('repository-connection');
-    if (outcome !== 'denied' && outcome !== 'failed') return;
-    url.searchParams.delete('repository-connection');
-    history.replaceState(history.state, '', url);
-    setAuthorizationError(outcome === 'denied' ? 'GitHub 授权未完成，请确认当前账号和选中的仓库。' : '接入未完成，请重试或检查仓库权限。');
-    setNewProject(true);
-  }, []);
 
   const prepareWork = (text: string, projectId?: string) => {
     setDraft(current => ({ text, revision: (current?.revision ?? 0) + 1, ...(projectId ? { projectId } : {}) }));
@@ -179,8 +169,7 @@ export function V3App() {
 
   const preview = overview?.preview;
   const readOnly = Boolean(preview);
-  const registration = overview?.projectRegistration;
-  const canCreateProject = overview !== null && !readOnly && (registration?.allowed ?? !oidcMode);
+  const canCreateProject = registration.allowed;
   const manageableProjectIds = overview?.manageableProjectIds;
   const canCreateEmployee = !readOnly && (!oidcMode || (manageableProjectIds?.length ?? 0) > 0);
 
@@ -220,7 +209,7 @@ export function V3App() {
       case 'proposals': return null;
       case 'settings': return <SettingsPage overview={overview} onChanged={refresh} notify={notify} />;
       default: return <Desk key={draft?.revision ?? 0} initialGoal={draft?.text} initialProjectId={draft?.projectId} onDispatched={() => setDraft(undefined)} overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify}
-        onNewProject={canCreateProject ? () => setNewProject(true) : undefined} onNewEmployee={canCreateEmployee ? () => setNewEmployee(true) : undefined} />;
+        onNewProject={canCreateProject ? registration.show : undefined} onNewEmployee={canCreateEmployee ? () => setNewEmployee(true) : undefined} />;
     }
   })();
 
@@ -228,8 +217,6 @@ export function V3App() {
   const runtime = overview?.runtime;
   const runtimeBadge = readOnly ? '预发只读预览' : runtime?.simulated || runtime?.id === 'fake' ? copy.simulated
     : runtime?.id === 'dsh' ? 'DSH 运行' : '运行状态待确认';
-  const publisher = overview?.publisher ?? overview?.connections?.publisher;
-  const defaultPublisher = publisher === 'fake' || publisher === 'gitlab' || publisher === 'github' ? publisher : undefined;
   const themeAction = `当前为${themeLabel[theme]}，切换为${themeLabel[nextTheme[theme]]}`;
 
   return (
@@ -271,7 +258,7 @@ export function V3App() {
               <NavIcon name="project" /><span className="v3-ellipsis">{project.name}</span>
             </NavLink>
           ))}
-          {canCreateProject && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-project" onClick={() => setNewProject(true)}><PlusIcon size={16} />接入项目</button>}
+          {canCreateProject && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-project" onClick={registration.show}><PlusIcon size={16} />接入项目</button>}
           {(overview?.employees ?? []).length > 0 && <div className="v3-nav-group" data-testid="nav-group-employees">员工</div>}
           {(overview?.employees ?? []).map((employee) => (
             <NavLink key={employee.id} path={`/e/${encodeURIComponent(employee.id)}`} active={route.name === 'employee' && route.id === employee.id}>
@@ -306,9 +293,9 @@ export function V3App() {
       </main>
       <CommandPalette open={paletteOpen} overview={overview} readOnly={readOnly} onClose={() => setPaletteOpen(false)} />
       {canCreateEmployee && <NewEmployeeDialog open={newEmployee} allowedProjectIds={manageableProjectIds} onClose={() => setNewEmployee(false)} onCreated={refresh} notify={notify} />}
-      {canCreateProject && newProject && <NewProjectDialog defaultPublisher={defaultPublisher} ownerIssuer={registration?.issuer} authorizationError={authorizationError}
-        onClose={() => { setNewProject(false); setAuthorizationError(undefined); }} onCreated={(projectId) => {
-        setNewProject(false); setAuthorizationError(undefined); refresh();
+      {registration.open && <NewProjectDialog {...registration.props}
+        onClose={registration.close} onCreated={(projectId) => {
+        registration.close(); refresh();
         location.hash = v3Link(`/p/${encodeURIComponent(projectId)}/run`);
       }} notify={notify} />}
       <Toast message={toast} />
