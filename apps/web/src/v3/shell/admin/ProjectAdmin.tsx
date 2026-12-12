@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { oidcMode, type RdIdentity } from '../../../rd-transport';
+import { rd, post } from '../../http';
 import { api } from '../../api';
 import { DutyDialog, changeDutyState } from '../../duty/DutiesPage';
 import { SystemDialog, VerificationSettings, changeCloudAccess } from '../../project/ProjectPage';
@@ -56,7 +57,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
       {integrationOwner ? <WpsConnection projectId={project.id} onManage={() => setDialog('integrations')} /> :
         <Row label="WPS 提醒"><span className="chip">{oidcMode ? '由项目负责人管理' : '本地未开放'}</span></Row>}
       {connection?.github && <Row label="自动接收 GitHub Issue 和 PR"><Toggle label="自动接收 GitHub Issue 和 PR" checked={connection.github.enabled}
-        disabled={!canManage || source.action.busy} onClick={source.toggle} /></Row>}</>}
+        disabled={!canManage || source.action.busy} onClick={source.toggle} /></Row>}
+      {canManage && oidcMode && connection?.github && <MentionSettings key={project.id} project={project.id} />}</>}
     {tab === 'run' && <><div className="grp-t">验证命令</div>{project.commands?.map(c => <div className="task-i" key={c.id}><span className="mono grow">{c.command}</span>
       <span className="chip">{(c.kind === 'test' ? '测试' : '准备') + (c.required ? ' · 必需' : '')}</span></div>)}
       {canManage && <div className="acts"><button className="btn sm" onClick={() => setDialog('commands')}>管理验证命令</button></div>}
@@ -142,4 +144,35 @@ function ProjectRules({ project, canManage, onSave }: { project: Project; canMan
         onChange={e => setLanes({ ...lanes, [key]: Number(e.target.value) })}><option value={2}>2</option><option value={3}>3</option></select></label>)}</Row>}
     {canManage && <button type="button" className="btn sm" disabled={busy} onClick={() => void save()}>保存任务安排</button>}
     {notice && <div role="alert" className="tiny">{notice}</div>}</>;
+}
+
+type Mentions = { enabled: boolean; version: number; bot: string; identities: Array<{ userId: string; name: string; login: string | null }> };
+function MentionSettings({ project }: { project: string }) {
+  const path = '/api/projects/' + encodeURIComponent(project) + '/github-mentions';
+  const [value, set] = useState<Mentions>();
+  const [error, fail] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    void rd<Mentions>(path, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted && Array.isArray(result?.identities)) set(result);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [path]);
+  if (!value) return null;
+  const save = (request: Promise<Mentions>) => {
+    fail('');
+    void request.then(set).catch((e: unknown) => fail(e instanceof Error ? e.message : '保存失败'));
+  };
+  return <>
+    <Row label={'允许 GitHub PR 评论 @' + value.bot + ' 派活'}><Toggle label="允许 PR 评论派活" checked={value.enabled}
+      onClick={() => save(post<Mentions>(path,{ enabled: !value.enabled, expectedVersion: value.version, bot: value.bot }))} /></Row>
+    <div className="tip">只接受当前项目成员的评论。绑定时 GitHub 公开邮箱须与已验证的登录邮箱一致。</div>
+    {value.identities.map(user => <form key={user.userId + user.login} className="task-i" onSubmit={event => {
+      event.preventDefault();
+      const login = String(new FormData(event.currentTarget).get('login') ?? '').trim();
+      save(rd<Mentions>(path + '/members/' + encodeURIComponent(user.userId), { method: 'PUT', body: { login: login || null } }));
+    }}><label className="grow">{user.name} <input name="login" aria-label={user.name + ' 的 GitHub 登录名'} defaultValue={user.login ?? ''} placeholder="GitHub 登录名" /></label>
+      <button className="btn sm" type="submit">保存绑定</button></form>)}
+    {error && <div role="alert">{error}</div>}
+  </>;
 }

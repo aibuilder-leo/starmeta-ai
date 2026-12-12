@@ -1,4 +1,5 @@
 import type { MetricsView } from '@starmeta-ai/contracts/rd';
+import { registerGithubMentions, receiveMention } from './p1/github-mentions';
 import { employeeRoleCatalog } from './agent-config';
 import { MinuteLimit, RateLimited } from './limits';
 import { registerChat } from './chat/http';
@@ -153,7 +154,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     if (!p1 && corsOriginAllowed(req.headers.origin, options.allowedOrigins ?? [])) {
       reply.header('Access-Control-Allow-Origin', req.headers.origin).header('Vary', 'Origin');
       reply.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Forwarded-User');
-      reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+      reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     }
     if (req.method === 'OPTIONS') return reply.code(204).send();
     const pathname = (req.url ?? '/').split('?')[0] ?? '/';
@@ -225,6 +226,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       const scope = p1.projectScope(req);
       return cp.store.employeeProjects(employeeId).some((id) => scope.includes(id));
     }, (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }));
+  const mentions = p1 && !options.p1?.preview && options.repositories && process.env.STARMATE_GITHUB_MENTIONS === '1';
+  if (mentions) registerGithubMentions(app, cp, p1!, options.repositories!);
   if (options.cards && !options.p1?.preview) registerTaskCards(app, options.cards, cp, p1);
   if (!options.p1?.preview) app.post('/api/sessions/:id/design-handoff/retry', async req => {
     const task = cp.store.mustTaskByRef((req.params as { id: string }).id);
@@ -427,6 +430,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       let payload: unknown;
       try { payload = JSON.parse(req.body.toString('utf8')) as unknown; }
       catch { throw new RdError(ErrorCodes.validation, '请求字段不正确'); }
+      if (mentions && (event === 'issue_comment' || event === 'pull_request_review_comment'))
+        return receiveMention(cp, options.p1!, options.repositories!, event, payload);
       const received = options.repositories ? receiveGithubSource(cp.store.database, event, payload) : 0;
       if (legacy) return cp.ingestGithubInbound(payload, event, deliveryId);
       return { received };

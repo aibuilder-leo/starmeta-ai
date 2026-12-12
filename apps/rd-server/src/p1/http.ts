@@ -1,3 +1,4 @@
+import { githubMentionRead, githubMentionWrites } from './github-mentions';
 import type { CardSource } from '../chat/task-start';
 import { chatRoutes, registerChat } from '../chat/http';
 import type { ChatService } from '../chat/service';
@@ -81,6 +82,7 @@ const handoffDecision = handoffCollection + '/:handoffId/decision';
 const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 
 const protectedReadRoutes = new Set([
+  githubMentionRead,
   ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
   '/api/auth/me',
@@ -113,6 +115,7 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
+  ...githubMentionWrites,
   ...repositoryWriteRoutes,
   ...chatRoutes().write, ...chatRoutes(handoffChatCollection).write,
   'POST ' + handoffCollection, 'POST ' + handoffDecision,
@@ -358,6 +361,11 @@ export class P1Http {
   userKey(req: FastifyRequest): string {
     const { caller } = this.identity(req);
     return `${caller.issuer}\u0000${caller.subjectId}`;
+  }
+
+  collaborationIdentity(req: FastifyRequest) {
+    const { session } = this.identity(req);
+    return { userId: session.userId, active: () => this.options.auth.sessionActive(session) };
   }
 
   chatIdentity(req: FastifyRequest) {
