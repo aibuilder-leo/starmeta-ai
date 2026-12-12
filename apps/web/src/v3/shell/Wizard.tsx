@@ -93,7 +93,7 @@ export function Wizard({ projects, onClose, onCreated }: {
   const steps = ['选岗位', '基本信息', '工作方式'];
   return (
     <div className="modal-bg">
-      <div className="modal wz" role="dialog" aria-label="新建员工"><h3>新建员工</h3>
+      <div className="modal wz" role="dialog" aria-modal="true" aria-label="新建员工"><h2>新建员工</h2>
         <div className="wz-steps">{steps.map((label, i) => <span key={label} style={{ display: 'contents' }}>{i > 0 && <i />}<span className={i === step ? 'on' : i < step ? 'done' : ''}>{i < step ? '✓ ' : ''}{label}</span></span>)}</div>
         <div className="wz-body">
           {step === 0 && <><div className="tpl-grid">{CARDS.filter(item => item.id !== 'advisor' || available?.has('advisor')).map((item) => {
