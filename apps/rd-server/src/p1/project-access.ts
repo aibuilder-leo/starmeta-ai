@@ -315,6 +315,8 @@ export class ProjectMemberships {
     this.db.run('INSERT INTO p1_project_members(project_id,user_id,role) VALUES (?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=excluded.role,version=version+1',
       projectId, userId, input.role);
     const at = this.now();
+    // Also clear any memberships left by older releases before re-admission.
+    if (!previous) this.dropGroupAccess(projectId, userId, at);
     if (input.role === 'viewer' && canOperate(previous)) this.transfer(projectId, userId, null, at);
     this.audit(caller, projectId, userId, 'member.set', membershipVersion, at);
     return { membershipVersion, userId, role: input.role };
@@ -327,6 +329,14 @@ export class ProjectMemberships {
     });
   }
 
+  private dropGroupAccess(projectId: string, userId: string, at: string) {
+    // Rejoining a project must not restore access to private group history without another invitation.
+    this.db.run('UPDATE chat_groups SET version=version+1,updated_at=? WHERE project_id=? AND id IN ' +
+      "(SELECT group_id FROM chat_group_members WHERE member_kind='user' AND member_id=?)", at, projectId, userId);
+    this.db.run("DELETE FROM chat_group_members WHERE member_kind='user' AND member_id=? AND group_id IN " +
+      '(SELECT id FROM chat_groups WHERE project_id=?)', userId, projectId);
+  }
+
   private deleteMember(caller: CallerContext, projectId: string, userId: string, input: { expectedVersion: number; transferToUserId?: string }) {
     this.access.require(caller, 'manage_members', { projectId, kind: 'member', resourceId: userId });
     this.preserveOwner(projectId, this.memberRole(projectId, userId));
@@ -336,6 +346,7 @@ export class ProjectMemberships {
     this.db.run('DELETE FROM github_members WHERE project_id=? AND user_id=?', projectId, userId);
     this.db.run('DELETE FROM p1_project_members WHERE project_id=? AND user_id=?', projectId, userId);
     const at = this.now();
+    this.dropGroupAccess(projectId, userId, at);
     const count = this.transfer(projectId, userId, to, at);
     this.audit(caller, projectId, userId, 'member.revoke', membershipVersion, at);
     return { membershipVersion, revokedUserId: userId, transferCount: to ? count : 0, unassignedCount: to ? 0 : count };

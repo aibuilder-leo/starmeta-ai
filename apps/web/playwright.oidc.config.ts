@@ -6,7 +6,7 @@ const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: './e2e',
-  testMatch: ['**/p1-personal-repository.spec.ts', '**/p1-auth-browser.spec.ts', '**/p1-delivery-review.spec.ts', '**/p1-project-integrations.spec.ts',
+  testMatch: ['**/p1-group-people.spec.ts', '**/p1-personal-repository.spec.ts', '**/p1-auth-browser.spec.ts', '**/p1-delivery-review.spec.ts', '**/p1-project-integrations.spec.ts',
     '**/p1-project-retrospective.spec.ts'],
   timeout: 60_000,
   workers: 1,

@@ -6,6 +6,13 @@ const palette = ['#AF52DE', '#0071E3', '#FF9500', '#34C759', '#FF2D55', '#5856D6
 export const starColor = '#5856D6';
 export const meColor = '#8E8E93';
 
+const roleNames: Record<string, string> = { architect: '架构师', 'fullstack-engineer': '全栈研发', 'backend-engineer': '后端研发', 'review-engineer': '评审员', 'test-engineer': '测试研发' };
+export function employeeRole(employee: V3Employee): string {
+  const template = employee.templateName;
+  if (template && template !== employee.templateId) return template;
+  return roleNames[employee.templateId] || employee.positionName || template || employee.skillLabel || employee.responsibility || '数字员工';
+}
+
 export function colorOf(employee: Pick<V3Employee, 'id' | 'color'>): string {
   if (employee.color) return employee.color;
   let hash = 0;
