@@ -65,6 +65,7 @@ export function ShellApp() {
   const [collapsed, setCollapsed] = useState<Collapsed>(readCollapsed);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [scopeError, setScopeError] = useState(false);
   const [identity, setIdentity] = useState<RdIdentity | undefined>();
   const [projectId, setProjectId] = useState<string>();
 
@@ -106,7 +107,9 @@ export function ShellApp() {
     void api.overview(request.signal).then(value => {
       if (!request.signal.aborted) setOverview(value);
     }).catch(() => {
-      if (!request.signal.aborted && oidcMode) setOverview(null);
+      if (request.signal.aborted) return;
+      setScopeError(true);
+      if (oidcMode) setOverview(null);
     }).finally(() => {
       if (overviewRequest.current === request) overviewRequest.current = undefined;
     });
@@ -116,7 +119,8 @@ export function ShellApp() {
     if (legacy) return;
     let cancelled = false;
     refreshOverview();
-    void rdIdentity().then((value) => { if (!cancelled) setIdentity(value); }).catch(() => undefined);
+    void rdIdentity().then(value => { if (!cancelled) setIdentity(value); })
+      .catch(() => { if (!cancelled) setScopeError(true); });
     const timer = setInterval(() => {
       if (!overviewRequest.current) refreshOverview();
     }, oidcMode ? 5000 : 12000);
@@ -171,7 +175,9 @@ export function ShellApp() {
     .filter(c=>project && c.projectId===project.id);
   const meetingProject = route.name === 'meetings' ? projects.find(p => p.id === route.id) : undefined;
   const side = { collapsed: !narrow && collapsed.c3, onToggle: () => toggle('c3'), refreshChats, speech: Boolean(features?.speech) };
-  const meName = identity?.displayName ?? '本机开发会话';
+  const meName = identity?.displayName ?? (oidcMode ? '我的账号' : '本机开发会话');
+  // Mount the draft only once its owner and project scope are known. A later revocation still unmounts it.
+  const scopeReady = overview !== null && (!oidcMode || Boolean(identity));
 
   const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
@@ -199,7 +205,9 @@ export function ShellApp() {
           tab={route.tab} projectId={route.id ?? project?.id} overview={overview} identity={identity} onChanged={refreshOverview}
           collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={route.id} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} />
           : <>
-            {route.name === 'dm' ? <DmMain key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
+            {!scopeReady ? <main className="pane mainpane"><div className="empty" role="status">
+              {scopeError ? <>暂时无法读取账号或项目。<button type="button" className="btn" onClick={() => location.reload()}>重新加载</button></> : '正在读取工作台…'}
+            </div></main> : route.name === 'dm' ? <DmMain key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 onCycleProject={() => { if (projects.length > 1) setProjectId(projects[(projects.indexOf(project!) + 1) % projects.length]!.id); }}

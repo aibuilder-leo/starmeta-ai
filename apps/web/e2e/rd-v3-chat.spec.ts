@@ -130,3 +130,42 @@ test('停止生成只取消当前回合，流更新后保留现有回答和下�
   await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
   expect(writes).toEqual([{path:'chats/'+chat.id+'/cancel',body:{turnId}}]);
 });
+
+test('项目加载完成再开放输入，同一权限刷新保留草稿，撤权后清空', async ({page}) => {
+  await page.clock.install();
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  let name = '订单服务';
+  let allowed = true;
+  const writes:string[] = [];
+  await page.route('**/rd-api/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.slice('/rd-api/api/'.length);
+    if (request.method() !== 'GET') writes.push(path);
+    if (path === 'overview') {
+      await ready;
+      return route.fulfill({json:{projects:allowed?[{id:'p1',name}]:[], employees:[], inbox:[], active:[], recent:[]}});
+    }
+    return route.fulfill({json:path==='chats'?{chats:[]}:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await expect(page.getByRole('button',{name:'＋ 新对话'})).toBeVisible();
+  const input = page.getByLabel('输入消息');
+  await expect(page.getByText('正在读取工作台…')).toBeVisible();
+  await expect(input).toHaveCount(0);
+  release();
+  const binding = page.locator('.composer .bind');
+  await expect(binding).toContainText('订单服务');
+  await input.fill('/do 增加筛选');
+  await expect(input).toHaveValue('/do 增加筛选');
+  await expect(page.getByText(/直接整理成任务/)).toBeVisible();
+  name = '订单服务二期';
+  await page.clock.fastForward(12_100);
+  await expect(binding).toContainText(name);
+  await expect(input).toHaveValue('/do 增加筛选');
+  allowed = false;
+  await page.clock.fastForward(12_100);
+  await expect(binding).toContainText('未绑定项目');
+  await expect(input).toHaveValue('');
+  expect(writes).toEqual([]);
+});
