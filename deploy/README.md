@@ -10,6 +10,8 @@
 
 ### 从星伴接入项目
 
+三栏工作台在「工作回放」旁提供项目入口。可登记的账号会看到「接入项目」，其余成员可查看「项目接入」说明。登记权限由平台管理员配置决定，拥有已有项目不授予登记权限。企业工作台使用 HTTP 时不能在页面提供远端访问凭证。可登记服务端已有检出，或按下文配置 Ezone 后台检出。请勿通过聊天或工单传递令牌。
+
 - GitHub 一键授权在以上 App 配置基础上填写 `GITHUB_APP_SLUG`、`GITHUB_APP_CLIENT_ID`、`GITHUB_APP_CLIENT_SECRET`。在 App 管理页启用 **Request user authorization (OAuth) during installation**，登记工作台的 HTTPS 地址加 `/rd-api/api/repository-connections/github/callback` 为 Callback URL。星伴校验登录者对同一个安装和仓库的权限后检出仓库。
 - 有 GitHub Token 的管理员可在「接入项目 → GitHub」选择 Token。企业部署配置独立的 `STARMATE_REPOSITORY_CREDENTIAL_KEY` 后，星伴按项目加密保存 Token，发布时使用该项目的连接。
 - Ezone 管理员设置 `STARMATE_EZONE_ORIGIN` 后，可在「接入项目 → Ezone」使用用户名与具有仓库读取权限的 Git Token 进行 HTTPS 检出。令牌仅用于本次检出。Ezone 评审发布需要独立验证。
@@ -123,7 +125,7 @@ helm upgrade --install starmeta deploy/helm/starmeta \
 
 | 配置 | 效果和回退 |
 | --- | --- |
-| `STARMATE_SHELL_DEFAULT` | 未设置时保留原入口，原工作台首页提供「试用三栏工作台」链接，`#/v3?shell=3` 可试用。设为 `on` 后新浏览器进入三栏，`shell=0` 可记住个人退出选择。设为 `off` 强制旧界面，优先于已存选择和地址参数。Helm 的 `writable.shellDefault` 初始为 `off`。切换界面不降级数据库。 |
+| `STARMATE_SHELL_DEFAULT` | 未设置时保留原入口，原工作台首页提供「试用三栏工作台」链接，`#/v3?shell=3` 可试用。记住选择后会移除地址中的切换参数，保留原路径及其他参数。设为 `on` 后新浏览器进入三栏，`shell=0` 可记住个人退出选择。设为 `off` 强制旧界面，优先于已存选择和地址参数。Helm 的 `writable.shellDefault` 初始为 `off`。切换界面不降级数据库。 |
 | `STARMATE_V3_DESIGN_ROLE` | 设为 1 后开放方案岗位。只读方案需人工确认，转交前再校验派活权限和负责员工可用性。 |
 | `STARMATE_MAX_PROJECT_SANDBOXES` | 正整数，默认 6。计入工作、验证、创建中与清理未确认的实例，给独立验证预留容量。上限 1 无法同时运行工作与验证实例。 |
 | `STARMATE_COLLABORATION` | 模拟控制面可以本地试用。真实控制面须显式设为 1 并启用对话运行时，才处理群聊和会议材料。启用后，任务卡指定的评审员会在平台验证通过后，只读检查本版差异和测试摘要。交叉检查不向仓库发评论，不代替验收。无法定位证据时任务群会提示人工核对。关闭后已有记录仍保留。 |

@@ -65,15 +65,27 @@ export function shellMode(): 'on' | 'off' | 'opt-in' {
   return mode === 'on' || mode === 'off' ? mode : 'opt-in';
 }
 
-/** 开关：地址带 shell=3 打开、shell=0 关闭，并记住选择。运维回退优先于本地选择。 */
+/** 选择只用于首次切换。确认记住后复用原地址，存储不可用时保留链接中的开关。 */
 export function shellEnabled(): boolean {
   const mode = shellMode();
   if (mode === 'off') return false;
-  const query = new URLSearchParams(location.hash.split('?')[1] ?? location.search);
-  const value = query.get('shell');
+  const url = new URL(location.href);
+  const question = url.hash.indexOf('?');
+  const fragment = new URLSearchParams(question < 0 ? '' : url.hash.slice(question + 1));
+  const value = fragment.get('shell') ?? url.searchParams.get('shell');
+  const explicit = value === '3' || value === '0';
+  let saved: string | null;
   try {
-    if (value === '3' || value === '0') localStorage.setItem(storageKey, value);
-    const saved = localStorage.getItem(storageKey);
-    return saved === '3' || (saved !== '0' && mode === 'on');
-  } catch { return value === '3' || (value !== '0' && mode === 'on'); }
+    if (explicit) localStorage.setItem(storageKey, value);
+    saved = localStorage.getItem(storageKey);
+  } catch { return explicit ? value === '3' : mode === 'on'; }
+  if (explicit && saved === value) {
+    if (fragment.has('shell')) {
+      fragment.delete('shell');
+      url.hash = url.hash.slice(0, question) + (fragment.size ? '?' + fragment.toString() : '');
+    }
+    if (url.searchParams.has('shell')) url.searchParams.delete('shell');
+    try { history.replaceState(history.state, '', url); } catch { /* 受限浏览器仍能用原链接打开。 */ }
+  }
+  return explicit ? value === '3' : saved === '3' || (saved !== '0' && mode === 'on');
 }

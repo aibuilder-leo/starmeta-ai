@@ -767,3 +767,100 @@ test('a viewer without review rights sees who can review and the enterprise work
   await expect(page.getByTestId('review-workbench')).toBeVisible();
   await expect(page.getByTestId('review-workbench').getByRole('button', { name: /^批注 / })).toHaveCount(0);
 });
+
+test('项目接入按平台登记权限展示说明，窄屏保留草稿、不调用管理接口', async ({page})=>{
+  await page.setViewportSize({width:360,height:740});
+  await installRoutes(page,{projectRegistration:{allowed:false,issuer:'https://id.example.test'},manageableProjectIds:['prj_demo']});
+  await page.route('**/rd-api/api/auth/me',route=>route.fulfill({json:{userId:'user1',displayName:'项目负责人',csrfToken:'synthetic-test'}}));
+  const calls:string[]=[];
+  page.on('request',r=>{
+    const path=new URL(r.url()).pathname;
+    if(path.includes('repository-connections')||path.includes('owner-directory')||r.method()==='POST')calls.push(path);
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByLabel('输入消息',{exact:true}).fill('未发送的草稿');
+  const nav=page.getByRole('button',{name:'打开导航'});
+  await nav.click();
+  await expect(page.getByRole('button',{name:'接入项目',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'项目接入说明'}).click();
+  const guide=page.getByRole('dialog',{name:'怎样接入新项目'});
+  await expect(guide).toContainText('平台管理员');
+  await expect(guide).toContainText('基线分支');
+  await expect(guide.locator('input,select')).toHaveCount(0);
+  await expect(guide.getByRole('button',{name:'验证并接入'})).toHaveCount(0);
+  expect(await guide.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Escape');
+  await expect(guide).toBeHidden();
+  await expect(nav).toBeFocused();
+  await expect(page.getByLabel('输入消息',{exact:true})).toHaveValue('未发送的草稿');
+  expect(calls).toEqual([]);
+});
+
+test('项目接入复用企业授权失败回调，HTTP 不显示令牌，撤权后收起表单',async ({page})=>{
+  await installRoutes(page);
+  await page.route('**/rd-api/api/auth/me',route=>route.fulfill({json:{userId:'u1',displayName:'登记员',csrfToken:'test-only'}}));
+  let allowed=true;
+  await page.route('**/rd-api/api/overview',route=>route.fulfill({json:{projects:[],employees:[],
+    projectRegistration:{allowed,issuer:'https://id.example.test'}}}));
+  await page.route('**/rd-api/api/repository-connections/options',route=>route.fulfill({json:{
+    secureOrigin:false,githubToken:false,githubApp:null,ezoneOrigin:null,
+  }}));
+  const writes:string[]=[];
+  page.on('request',r=>{if(r.method()==='POST')writes.push(r.url());});
+  await page.goto('/?ref=work&repository-connection=denied#/v3?shell=3');
+  const dialog=page.getByRole('dialog',{name:'接入项目仓库'});
+  await expect(dialog).toContainText('GitHub 授权未完成');
+  await expect(page).toHaveURL(/\/\?ref=work#\/v3$/);
+  await dialog.getByRole('button',{name:'Ezone'}).click();
+  await expect(dialog).toContainText('HTTPS');
+  await expect(dialog).toContainText('已选负责人 登记员');
+  await expect(dialog.locator('input[type=password]')).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'验证并接入'})).toBeDisabled();
+  allowed=false;
+  await expect(dialog).toBeHidden({timeout:11000});
+  await expect(page.getByRole('button',{name:'项目接入说明'})).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test('项目接入在企业只读预览中关闭，显式回调不能越权', async ({page})=>{
+  await installRoutes(page);
+  await page.route('**/rd-api/api/auth/me',route=>route.fulfill({json:{userId:'v1',displayName:'预览',csrfToken:'test-only'}}));
+  await page.route('**/rd-api/api/overview',route=>route.fulfill({json:{projects:[],employees:[],preview:{readOnly:true},
+    projectRegistration:{allowed:true,issuer:'https://id.example.test'}}}));
+  await page.goto('/?repository-connection=failed#/v3?shell=3');
+  await expect(page.getByRole('heading',{name:'今天要做什么？'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'接入项目',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('dialog',{name:'接入项目仓库'})).toHaveCount(0);
+});
+
+test('项目接入在已有检出时指定首任负责人，通过会话防护提交，项目不可见时留在工作台', async ({page})=>{
+  await installRoutes(page,{projectRegistration:{allowed:true,issuer:'https://id.example.test'}});
+  await page.route('**/rd-api/api/auth/me',route=>route.fulfill({json:{userId:'reg1',displayName:'登记员',csrfToken:'session-csrf'}}));
+  await page.route('**/rd-api/api/repository-connections/options',route=>route.fulfill({json:{
+    secureOrigin:false,githubToken:false,githubApp:null,ezoneOrigin:null,
+  }}));
+  const created:unknown[]=[];
+  await page.route('**/rd-api/api/projects',route=>{
+    if (route.request().method() !== 'POST') return route.fallback();
+    expect(route.request().headers()['x-csrf-token']).toBe('session-csrf');
+    expect(route.request().headers().authorization).toBeUndefined();
+    created.push(route.request().postDataJSON());
+    return route.fulfill({status:201,json:{project:{id:'prj_new',name:'订单检查'}}});
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByRole('button',{name:'接入项目',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'接入项目仓库'});
+  await expect(dialog).toContainText('已选负责人 登记员');
+  await dialog.getByRole('button',{name:'已有检出'}).click();
+  await dialog.getByText('高级选项（手填 OIDC sub）').click();
+  await dialog.getByLabel('首任负责人 OIDC sub').fill('owner-2');
+  await dialog.getByLabel('项目名称').fill('订单检查');
+  await dialog.getByLabel('本地 Git 仓库路径').fill('/source/orders');
+  await dialog.getByRole('button',{name:'接入',exact:true}).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('status').filter({hasText:'已接入项目 订单检查'})).toBeVisible();
+  expect(created).toHaveLength(1);
+  expect(created[0]).toMatchObject({firstOwner:{issuer:'https://id.example.test',sub:'owner-2'},name:'订单检查',repoPath:'/source/orders'});
+  await expect(page).toHaveURL(/#\/v3$/);
+  await expect(page.getByRole('button',{name:'订单检查',exact:true})).toHaveCount(0);
+});

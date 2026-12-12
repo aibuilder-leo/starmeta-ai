@@ -8,6 +8,7 @@ import { ProjectAdmin } from './ProjectAdmin';
 import { SettingsAdmin } from './SettingsAdmin';
 
 import { help } from './help';
+import '../project-entry.css';
 
 export function AdminPanes({ section, tab, projectId, overview, identity, onChanged, collapsed, onToggle }: {
   section: 'settings' | 'project'; tab: string; projectId: string | undefined; overview: Overview | null; identity: RdIdentity | undefined;

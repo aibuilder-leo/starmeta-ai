@@ -47,7 +47,7 @@ export function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCre
   const available = provider === 'ezone' ? Boolean(options?.ezoneOrigin) : githubApp ? Boolean(options?.githubApp) : Boolean(options?.githubToken);
   const canSubmit = Boolean((!ownerIssuer || firstOwner) && (existing ? name.trim() && repoPath.trim()
     : available && repo && (githubApp || (tokenEntered && (provider !== 'ezone' || username.trim())))));
-  const unavailableReason = available || existing ? undefined : options?.secureOrigin === false ? '远端授权需要通过 HTTPS 访问星伴。'
+  const unavailableReason = available || existing ? undefined : options?.secureOrigin === false ? '远端授权需要通过 HTTPS 访问星伴。请使用受信任的 HTTPS 入口，或由管理员登记服务端已有检出。'
     : provider === 'ezone' ? '部署方配置 Ezone 实例地址后可使用 Token 接入。'
       : githubApp ? '部署方配置 GitHub App 后可发起授权。' : '部署方配置仓库凭证密钥后可保存 GitHub Token。';
 
@@ -97,6 +97,7 @@ export function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCre
       <label>{existing ? '项目名称' : '项目名称（可选）'}<input value={name} maxLength={80} placeholder={existing ? '例如 demo-project' : '默认使用仓库名'} onChange={e => setName(e.target.value)} /></label>
       {ownerIssuer && <FirstOwnerPicker key={ownerIssuer} issuer={ownerIssuer} onChange={setFirstOwner} />}
       {existing ? <>
+        {ownerIssuer && <p className="v3-muted">请填写星伴服务端可访问的 Git 仓库路径。仓库尚未检出时，请选择已配置的远端授权方式。</p>}
         <label>本地 Git 仓库路径<input value={repoPath} placeholder="/path/to/repo" onChange={e => setRepoPath(e.target.value)} /></label>
         <label>基线分支<input value={baseBranch} placeholder="main" onChange={e => setBaseBranch(e.target.value)} /></label>
         <label>代码托管平台<select value={codeHostKind ?? ''} onChange={e => setSelectedCodeHost(e.target.value as typeof codeHostKind)}>
@@ -119,9 +120,10 @@ export function NewProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCre
             maxLength={4096} onChange={e => setTokenEntered(Boolean(e.target.value.trim()))} /></label>
         </>}
         {unavailableReason && <p className="v3-muted">{unavailableReason}</p>}
+        {provider === 'ezone' && available && <p className="v3-muted">仅在首次检出时使用仓库读取令牌。接入后还需配置开发条件，Ezone 评审发布尚未接入。</p>}
         {!unavailableReason && githubApp && <p className="v3-muted">在 GitHub 选择要授权的仓库，完成后返回星伴。</p>}
       </>}
-      {authorizationError && <p role="alert">{authorizationError}</p>}
+      {authorizationError && githubApp && <p role="alert">{authorizationError}</p>}
       <InlineError message={error} onDismiss={clear} />
       <div className="v3-dialog-actions">
         <Button disabled={busy} onClick={onClose}>取消</Button>
