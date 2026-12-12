@@ -88,7 +88,7 @@ function fakeExec(script: (command: string) => { exitCode?: number | null; stdou
   };
 }
 
-function provider(options: { fetchImpl?: typeof fetch; execChannel?: PodExecChannel } = {}) {
+function provider(options: { fetchImpl?: typeof fetch; execChannel?: PodExecChannel; pollIntervalMs?: number } = {}) {
   return new PodSandboxProvider({
     apiServerUrl: 'https://k8s.example.com', token: 'SERVICE_ACCOUNT_TOKEN', namespace: 'starmate-sandbox',
     image, serviceAccount: 'starmate-sandbox', ...options,
@@ -276,6 +276,27 @@ describe('V13a Pod 沙箱提供方（合成运行时）', () => {
     expect(await sandbox.release(acquired.sandboxId)).toEqual({ confirmed: true });
     // 已删除：回读 404 仍然确认。
     expect(await sandbox.reconcile(acquired.remoteRef)).toBe('gone');
+  });
+
+  it('waits for terminating Pods before releasing the network policy, and refuses uncertain reads', async () => {
+    for (const uncertain of [false, true]) {
+      const cluster = fakeKubernetes();
+      let deleting = false, reads = 0;
+      const sandbox = provider({ pollIntervalMs: 1, fetchImpl: async (url, init) => {
+        if (String(url).includes('/pods/')) {
+          if (init?.method === 'DELETE') deleting = true;
+          else if (deleting && ++reads <= 2)
+            return Response.json({ metadata: { deletionTimestamp: new Date().toISOString() } });
+          else if (deleting && uncertain) return new Response(null, { status: 503 });
+        }
+        return cluster.fetchImpl(url, init);
+      } });
+      sandbox.setAdmission({ available: true });
+      const pod = await sandbox.acquire({ taskId: 'tsk_1', employeeId: 'emp_1', purpose: 'work', epoch: 1, egress: [], limits });
+      expect(await sandbox.release(pod.sandboxId)).toEqual({ confirmed: !uncertain });
+      expect(reads).toBe(3);
+      expect(cluster.calls.some(c => c.method === 'DELETE' && c.url.includes('/networkpolicies/'))).toBe(!uncertain);
+    }
   });
 
   it('runs read-only commands in the read-only sidecar on both work and verification Pods', async () => {
