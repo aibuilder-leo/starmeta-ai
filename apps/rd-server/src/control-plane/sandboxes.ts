@@ -1,3 +1,4 @@
+import { laneInputRepository } from './lane-inputs';
 import { hasRoom, withWorkSlot } from './sandbox-budget';
 import { p1ChildBinding, p1ChildSource } from '../p1/child-execution';
 import { mkdirSync } from 'node:fs';
@@ -125,7 +126,8 @@ function exportBaselineBundle(deps: ControlPlaneDeps, repoPath: string, baseSha:
 
 /** 工作项是否显式绑定沙箱后端；缺失即本机后端（v2/v2-lite 旧行不受影响）。 */
 export function childInputRepository(deps: ControlPlaneDeps, task: TaskRow, project: ProjectRow): string {
-  return (deps.state.p1Active && task.parent_task_id ? p1ChildSource(deps.store.database, task) : undefined) ?? project.repo_path;
+  if (deps.state.p1Active) return (task.parent_task_id ? p1ChildSource(deps.store.database, task) : undefined) ?? project.repo_path;
+  return laneInputRepository(deps, task) ?? project.repo_path;
 }
 
 export function sandboxBackendOf(task: TaskRow): 'sandbox' | 'local' {

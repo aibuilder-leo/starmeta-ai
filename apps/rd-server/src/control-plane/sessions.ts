@@ -1,3 +1,4 @@
+import { freezeLaneInputs } from './lane-inputs';
 import {
   bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, rebindP1ChildParent,
 } from '../p1/child-execution';
@@ -1448,7 +1449,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       forbidden: JSON.parse(plan.forbidden_json) as string[], delivery: plan.delivery as DeliveryKind,
       acceptanceChecks: JSON.parse(plan.acceptance_checks_json) as PlanDraft['acceptanceChecks'],
       children: (JSON.parse(plan.extras_json) as { children?: ChildSessionRequest[] }).children ?? [] } : undefined,
-    notes: deps.store.inputs(task.id).filter((item) => ['note', 'approved_scope', 'source_report', 'gate_rejected', 'parallel_conflict'].includes(item.kind)), rework: deps.store.inputs(task.id).filter((item) => item.kind === 'review'),
+    notes: deps.store.inputs(task.id).filter((item) => ['note', 'approved_scope', 'source_report', 'gate_rejected', 'parallel_conflict', 'parallel_context'].includes(item.kind)), rework: deps.store.inputs(task.id).filter((item) => item.kind === 'review'),
     previousReport: previousReport ? { source: 'untrusted_previous_report', deliveryVersion: previousReport.delivery_version, reportHash: previousReport.sha256, report: JSON.parse(previousReport.data_json) as ReviewReport } : undefined,
     failureEvidence: { evidence: deps.store.latestEvidence(task.id) ?? null, failure: task.failure_json ? JSON.parse(task.failure_json) as unknown : null },
     memories: (JSON.parse(task.memory_set_json) as FrozenMemory[]).map(({ id, revision, text }) => ({ id, revision, text })),
@@ -1499,7 +1500,7 @@ async function driveSteps(deps: ControlPlaneDeps, taskId: string, epoch: number)
     const task = deps.store.mustTask(taskId);
     if (task.lease_epoch !== epoch) return;
     if (task.state === 'understanding') {
-      await runUnderstand(deps, task);
+      await runUnderstand(deps, freezeLaneInputs(deps, task));
       continue;
     }
     if (task.state === 'running') {
@@ -1687,7 +1688,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
         if (!rootKnowledge) throw new RdError(ErrorCodes.conflict, '根会话知识快照缺失');
         const prepared: shared.PreparedSession = { employee, project: projectSnapshot, environment: frozenEnvironment, configuration,
           baseSha: task.base_sha!, knowledge: rootKnowledge.snapshot };
-        const taskIds = split ? parallel.recordPlan(deps.store, task, split, plan.plan_hash) : null;
+        const taskIds = split ? parallel.recordPlan(deps.store, task, split, plan.plan_hash, laneOwners) : null;
         for (const child of extras.children) {
           const lane = split?.lanes.find(l => l.key === child.childKey);
           const owner = laneOwners.get(child.childKey);
