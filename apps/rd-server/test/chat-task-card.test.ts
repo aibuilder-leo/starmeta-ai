@@ -203,6 +203,8 @@ describe('project chat task cards', () => {
     expect(planningNotes).toContainEqual(note);
     expect(cp.getSession(design.id).session.taskCard?.continuedIn).toEqual({ taskId: build.id, publicNumber: build.public_number });
     const timeline = cp.teamTimeline(build.id).items;
+    expect(timeline).toContainEqual(expect.objectContaining({ taskId: design.id, kind: 'message', text: '补充回滚步骤' }));
+    expect(timeline).toContainEqual(expect.objectContaining({ taskId: design.id, kind: 'decision', text: '第 2 版已验收' }));
     expect(design.goal).toContain('请只读阅读代码');
     const requests = timeline.filter(item => item.kind === 'request');
     expect(requests.find(item => item.taskId === design.id)).toMatchObject({

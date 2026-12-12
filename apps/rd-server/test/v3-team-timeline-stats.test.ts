@@ -25,7 +25,16 @@ it('merges the request, plan, gate and delivery into one team timeline and count
     await call('POST', `/sessions/${id}/deliveries/1/decision`, { expectedVersion: current.task.version, decision: 'accept' });
     await expect.poll(async () => (await view()).task.state, { timeout: 45_000, interval: 150 }).toBe('done');
 
+    // A real note can contain the same word as a decision code.
+    server.cp.store.addInput(id, 'note', 'accept');
     const timeline = await call('GET', `/sessions/${id}/team-timeline`);
+    expect(timeline.items).toContainEqual(expect.objectContaining({
+      actor: { kind: 'user' }, kind: 'decision', text: '第 1 版已验收',
+    }));
+    expect(timeline.items.filter((item: { text: string }) => item.text === 'accept')).toEqual([
+      expect.objectContaining({ kind: 'message' }),
+    ]);
+    expect(server.cp.store.inputs(id).find(input => input.kind === 'review')?.text).toBe('accept');
     expect(timeline.rootTaskId).toBe(id);
     const kinds = timeline.items.map((item: { kind: string }) => item.kind);
     expect(kinds[0]).toBe('request');

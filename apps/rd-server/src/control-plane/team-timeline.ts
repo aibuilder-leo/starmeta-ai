@@ -1,5 +1,5 @@
 import { CardSource } from '../chat/task-start';
-import type { TaskRow } from '../store';
+import type { Store, TaskRow } from '../store';
 import type { ControlPlaneDeps } from './deps';
 import { teamRootOf } from './team';
 
@@ -38,6 +38,25 @@ const eventKinds: Record<string, { kind: TeamTimelineItem['kind']; by: 'employee
   'task.failed': { kind: 'failure', by: 'platform' },
   'children.updated': { kind: 'status', by: 'platform' },
 };
+
+// The decision and its input are appended together. Use their insertion order
+// rather than timestamps, which can coincide across consecutive decisions.
+function decisionLabels(store: Store, taskId: string, inputs: ReturnType<Store['inputs']>) {
+  const labels = new Map<number, string>();
+  const notes = inputs.filter(i => i.kind === 'review');
+  if (!notes.some(i => ['accept', 'reject', 'partial'].includes(i.text))) return labels;
+  const reviews = store.reviews(taskId).reverse();
+  if (reviews.length !== notes.length) return labels;
+  for (const [index, review] of reviews.entries()) {
+    const note = notes[index]!;
+    if (review.comment || note.text !== review.decision) continue;
+    const version = '第 ' + review.delivery_version + ' 版';
+    if (review.decision === 'accept') labels.set(note.id, version + '已验收');
+    if (review.decision === 'reject') labels.set(note.id, version + '已退回修改');
+    if (review.decision === 'partial') labels.set(note.id, version + '部分完成');
+  }
+  return labels;
+}
 
 const MAX_ITEMS = 500;
 
@@ -79,10 +98,14 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
     items.push({ id: 'request:' + item.id, at: item.created_at, actor: { kind: derived ? 'platform' : 'user' }, kind: 'request', text, ...base(item) });
   }
   for (const task of tasks) {
-    for (const input of deps.store.inputs(task.id)) {
+    const inputs = deps.store.inputs(task.id);
+    const decisions = decisionLabels(deps.store, task.id, inputs);
+    for (const input of inputs) {
       // The handoff event already describes these employee inputs in the group.
       if (input.kind === 'parallel_conflict' || (input.kind === 'source_report' && task.source_kind === 'task_card')) continue;
-      items.push({ id: `input:${input.id}`, at: input.at, actor: { kind: 'user' }, kind: 'message', text: input.text, ...base(task) });
+      const decision = decisions.get(input.id);
+      items.push({ id: `input:${input.id}`, at: input.at, actor: { kind: 'user' },
+        kind: decision ? 'decision' : 'message', text: decision ?? input.text, ...base(task) });
     }
     for (const event of deps.store.eventsAfter(task.id, 0)) {
       const mapped = eventKinds[event.type];
