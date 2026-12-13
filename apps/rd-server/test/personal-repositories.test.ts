@@ -1,3 +1,4 @@
+import { assertIndependentWorkspace, isIndependentWorkspace } from '../src/repositories/independent-workspace';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -230,4 +231,109 @@ it('revalidates current access on an OAuth return and does not send a code for a
   expect((await bob.read(stopped)).headers.location).toContain('repository-connection=');
   expect(fetchImpl).not.toHaveBeenCalled();
   expect(checkout).not.toHaveBeenCalled();
+});
+
+const create = (user: User, body: Record<string, unknown>, key = randomUUID()) => user.write('POST', '/me/projects', body, key);
+
+it('creates an independent project over HTTP with only the caller as owner and no remote credentials or dispatch', async () => {
+  const { bob, mallory, db, server, dir, shared, install, checkout, fetchImpl } = await setup({ origin: 'http://rd.example.test' });
+  const body = { source: 'new', name: '我的任务清单' };
+  const key = randomUUID();
+  for (const change of [{ name: '/tmp' }, { firstOwner: 'other' }, { name: 'ghp_private' }, { token: 'example' },
+    { commands: [] }, { repoPath: dir }, { remoteProjectRef: 'a/b' }]) {
+    expect((await create(bob, { ...body, ...change })).statusCode).toBe(400);
+  }
+  const saved = await create(bob, body, key);
+  expect(saved.statusCode, saved.body).toBe(201);
+  const { project } = saved.json();
+  expect(project.name).toBe(body.name);
+  expect(saved.body).not.toContain(dir);
+  expect((await create(bob, body, key)).json()).toEqual({ project });
+  expect((await create(bob, { ...body, name: '另一个' }, key)).statusCode).toBe(409);
+  expect(db.all('SELECT user_id,role FROM p1_project_members WHERE project_id=?', project.id))
+    .toEqual([{ user_id: bob.userId, role: 'owner' }]);
+  const source = server.cp.store.mustProject(project.id);
+  expect(source.display_http_url).toBe('local://personal');
+  expect(JSON.parse(source.commands_json)).toMatchObject([{ required: true, command: 'node --test' }]);
+  expect(execFileSync('git', ['-C', source.repo_path, 'remote'], { encoding: 'utf8' })).toBe('');
+  expect(execFileSync('git', ['-C', source.repo_path, 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf8' })).toContain('test/project.test.mjs');
+  expect((await bob.read('/overview')).json().manageableProjectIds).toContain(project.id);
+  expect((await mallory.read('/overview')).body).not.toContain(project.id);
+  expect((await bob.read('/users?query=a')).statusCode).toBe(403);
+  expect(db.all('SELECT * FROM repository_connections')).toHaveLength(0);
+  expect(db.all('SELECT * FROM tasks')).toHaveLength(0);
+  for (const spy of [shared, install, checkout, fetchImpl]) expect(spy).not.toHaveBeenCalled();
+});
+
+it('independent workspaces distrust a changed local binding or remote even when the display URL stays the same', async () => {
+  const { server, bob, dir } = await setup({ origin: 'http://rd.example.test' });
+  const saved = await create(bob, { source: 'new', name: '订单管理' });
+  expect(saved.statusCode).toBe(201);
+  const store = server.cp.store;
+  const project = store.mustProject(saved.json().project.id);
+  expect(isIndependentWorkspace(store, project.id)).toBe(true);
+  expect(isIndependentWorkspace(store, 'prj_demo')).toBe(false);
+  assertIndependentWorkspace(store, project, dir);
+  expect(() => assertIndependentWorkspace(store, { ...project, repo_path: dir }, dir)).toThrow(/绑定/);
+  execFileSync('git', ['-C', project.repo_path, 'remote', 'add', 'another', 'https://github.com/example/repo.git']);
+  expect(() => assertIndependentWorkspace(store, project, dir)).toThrow(/绑定/);
+});
+
+it('pins anonymous GitHub snapshots to the same public repository, branch and commit and cleans up revoked attempts', async () => {
+  const clone = vi.fn<NonNullable<RepositoryOptions['anonymousCheckout']>>();
+  const { bob, mallory, server, dir, db, shared, install, checkout, fetchImpl } = await setup({
+    origin: 'http://rd.example.test', anonymousCheckout: clone,
+  });
+  const fixture = ensureSeedRepo(join(dir, 'fixture'));
+  const item = { source: 'public-github', url };
+  for (const input of [url + '?token=hidden', 'https://u@github.com/a/b', ezoneOrigin + '/a/b/c', 'https://example.test/a/b']) {
+    expect((await create(bob, { ...item, url: input })).statusCode).toBe(400);
+  }
+  expect(fetchImpl).not.toHaveBeenCalled();
+  let visibility = 'private', head = fixture.sha, repoId = 123, changed = false;
+  fetchImpl.mockImplementation(async (target, init) => {
+    expect(init?.redirect).toBe('error');
+    expect(init?.credentials).toBe('omit');
+    expect(new Headers(init?.headers).has('authorization')).toBe(false);
+    if (target === 'https://api.github.com/repos/acme/widget') return Response.json({
+      id: repoId, private: visibility !== 'public', visibility, full_name: 'acme/widget', size: 10, default_branch: 'main',
+    });
+    expect(target).toBe('https://api.github.com/repos/acme/widget/branches/main');
+    return Response.json({ commit: { sha: head } });
+  });
+  clone.mockImplementation(async (_home, destination) => {
+    execFileSync('git', ['clone', '--quiet', '--bare', fixture.path, destination]);
+    if (changed) repoId++;
+  });
+  await put(bob, url); await put(mallory, url);
+  expect((await create(bob, item)).statusCode).toBe(403);
+  expect(clone).not.toHaveBeenCalled();
+  visibility = 'public'; head = '0'.repeat(40);
+  expect((await create(bob, item)).statusCode).toBe(409);
+  head = fixture.sha; changed = true;
+  expect((await create(bob, item)).statusCode).toBe(409);
+  expect(readdirSync(join(dir, 'personal-projects'))).toEqual([]);
+  expect(await listing(bob)).toHaveLength(1);
+  changed = false;
+  const result = await create(bob, item);
+  expect(result.statusCode, result.body).toBe(201);
+  const project = server.cp.store.mustProject(result.json().project.id);
+  expect(project.gitlab_id).toBeNull();
+  assertIndependentWorkspace(server.cp.store, project, dir);
+  expect(project.display_http_url).toBe(url);
+  expect(execFileSync('git', ['-C', project.repo_path, 'remote'], { encoding: 'utf8' })).toBe('');
+  expect(await listing(bob)).toHaveLength(0);
+  expect(await listing(mallory)).toHaveLength(1);
+  expect(db.all('SELECT * FROM repository_connections')).toHaveLength(0);
+  for (const spy of [shared, install, checkout]) expect(spy).not.toHaveBeenCalled();
+});
+
+it('does not allow personal creation when the enterprise option is disabled or the platform is stopped', async () => {
+  const off = await setup({ personalEnrollment: false });
+  const input = { source: 'new', name: '演示' };
+  expect((await create(off.bob, input)).statusCode).toBe(404);
+  const enabled = await setup();
+  enabled.server.cp.store.setSetting('kill_switch', true);
+  expect((await create(enabled.bob, input)).statusCode).toBe(403);
+  expect(enabled.db.all('SELECT * FROM p1_project_members')).toEqual([]);
 });

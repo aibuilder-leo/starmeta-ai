@@ -1,3 +1,5 @@
+import { createPersonalProject, type AnonymousCheckout } from './personal-project';
+import type { PersonalProjectInput } from '@starmeta-ai/contracts/rd';
 import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -61,6 +63,7 @@ export interface RepositoryOptions {
   connector?: GithubConnector;
   fetchImpl?: typeof fetch;
   checkout?: typeof checkoutRepository;
+  anonymousCheckout?: AnonymousCheckout;
 }
 
 interface ConnectionRow {
@@ -210,6 +213,15 @@ export class RepositoryConnections {
   get personalPolicy(): PersonalRepositoryPolicy | undefined {
     if (this.local || !this.options.personalEnrollment) return;
     return { secureOrigin: this.capabilities().secureOrigin, ezoneOrigin: this.options.ezoneOrigin ?? null };
+  }
+
+  async createPersonal(input: PersonalProjectInput, actor: string, key: string, guard: () => void, register: RegisterRepository) {
+    if (!this.personalPolicy || !personalCheckout({ actor })) throw new RdError(ErrorCodes.forbidden, '未开启个人接入');
+    if (this.connecting.has(actor)) throw new RdError(ErrorCodes.conflict, '正在创建项目，请稍后再试');
+    this.connecting.add(actor);
+    try {
+      return await createPersonalProject(this.documents, input, key, guard, register, this.fetchImpl, this.options.connector, this.options.anonymousCheckout);
+    } finally { this.connecting.delete(actor); }
   }
 
   canAuthorizePersonal(url: string) {

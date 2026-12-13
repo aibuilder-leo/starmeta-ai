@@ -122,3 +122,37 @@ test('平台管理员也默认使用个人入口，只有显式切换才挂载�
   await expect(page.getByRole('dialog', { name: '接入项目仓库' })).toBeVisible();
   await expect.poll(() => privileged.includes('/rd-api/api/repository-connections/options')).toBe(true);
 });
+
+test('个人项目只提交名称或公开地址，不能改负责人和凭证', async ({ page }) => {
+  const { dialog, writes, privileged } = await arrange(page);
+  await page.route('**/rd-api/api/me/projects', route => route.fulfill({
+    status: 201, json: { project: { id: 'prj_personal', name: '订单列表' } },
+  }));
+  await dialog.getByRole('button', { name: '新建项目' }).click();
+  const field = dialog.getByLabel('项目名称');
+  await field.fill('https://user@github.com/o/r');
+  const create = dialog.getByRole('button', { name: '创建项目' });
+  await expect(create).toBeDisabled();
+  await field.fill('订单列表');
+  await create.click();
+  await expect(dialog).toBeHidden();
+  expect(writes).toMatchObject([{ method: 'POST', path: '/rd-api/api/me/projects',
+    body: { source: 'new', name: '订单列表' }, csrf: 'synthetic-csrf' }]);
+  expect(Object.keys(writes[0]!.body as object).sort()).toEqual(['name', 'source']);
+  expect(privileged).toEqual([]);
+});
+
+test('接入公开仓库需要明确选择，拒绝时保留原地址', async ({ page }) => {
+  const { dialog, input, writes, privileged } = await arrange(page);
+  await page.route('**/rd-api/api/me/projects', route => route.fulfill({
+    status: 403, json: { error: { message: '没有公开读取权限' } },
+  }));
+  await input.fill(github + '.git');
+  await dialog.getByRole('button', { name: '接入公开仓库' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('没有公开读取权限');
+  await expect(input).toHaveValue(github + '.git');
+  expect(writes).toMatchObject([{ method: 'POST', path: '/rd-api/api/me/projects',
+    body: { source: 'public-github', url: github }, csrf: 'synthetic-csrf' }]);
+  expect(Object.keys(writes[0]!.body as object).sort()).toEqual(['source', 'url']);
+  expect(privileged).toEqual([]);
+});

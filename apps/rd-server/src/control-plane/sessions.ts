@@ -1,3 +1,4 @@
+import { isIndependentWorkspace } from '../repositories/independent-workspace';
 import { freezeLaneInputs } from './lane-inputs';
 import {
   bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, rebindP1ChildParent,
@@ -525,6 +526,9 @@ export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, 
     if (employee.version !== prepared.employee.version || employee.active_revision_id !== prepared.employee.active_revision_id ||
       employee.state !== 'ready' || project.version !== prepared.project.version ||
       prepared.environment.version !== shared.environment(deps).version) throw new RdError(ErrorCodes.version_conflict, '项目或员工配置已变化，请重新派活');
+    if (isIndependentWorkspace(deps.store, project.id) &&
+        (!body.cardSource || linkedReview || (workKind === 'code' && !body.cardSource.diffOnly)))
+      throw new RdError(ErrorCodes.unauthorized_action, '请从项目对话发起任务，独立工作区仅交付代码差异');
     authority.assertP1StartEnvironment(deps, project);
     const task = insertPreparedSession(deps, { ...assignedBody, requestId: internalRequestId }, body, prepared, session);
     const runId = deps.store.openRun(task.id).id;

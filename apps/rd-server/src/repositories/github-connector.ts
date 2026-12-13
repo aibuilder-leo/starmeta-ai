@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, personalRepositoryAddress } from '@starmeta-ai/contracts/rd';
 
 export const githubItems = z.array(z.object({
   number: z.number().int().positive(), title: z.string().min(1), created_at: z.iso.datetime(), updated_at: z.iso.datetime(),
@@ -41,6 +41,19 @@ export class GithubConnector {
       // Connector errors never expose upstream response bodies or deployment credentials.
     }
     throw new RdError(ErrorCodes.not_ready, 'GitHub 连接器暂不可用');
+  }
+
+  private publicPath(repository: string) {
+    if (personalRepositoryAddress('https://github.com/' + repository, null)?.repository !== repository)
+      throw new RdError(ErrorCodes.validation, '请核对公开仓库地址');
+    return '/github/public/' + repository;
+  }
+
+  publicRemote(repository: string) { return this.origin + this.publicPath(repository) + '/git'; }
+  async publicInfo(repository: string) {
+    return this.request(this.publicPath(repository) + '/head').catch(() => {
+      throw new RdError(ErrorCodes.not_ready, '无法核验公开仓库，请检查仓库地址和可见性。私有仓库请先保存地址。');
+    });
   }
 
   async repositoryInfo(signal?: AbortSignal) {

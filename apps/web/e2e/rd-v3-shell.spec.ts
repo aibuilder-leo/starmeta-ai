@@ -395,6 +395,31 @@ test('任务卡从快捷指令生成，允许调整分工，启动后连接任�
   expect(started).toBe(true);
 });
 
+test('运行页按当前项目准备派活，检出须确认，员工只绑定所选项目', async ({page}) => {
+  const projects = [{id:'p1',name:'旧项目'}, {id:'p2',name:'合并检查清单',version:1,cloudAllowed:false,
+    commands:[{id:'check',kind:'test',command:'node --test',required:true}]}];
+  const writes:string[]=[];
+  await page.route('**/rd-api/api/**',route=>{
+    const req=route.request(),path=new URL(req.url()).pathname.slice('/rd-api'.length);
+    if (req.method()==='POST') writes.push(path);
+    if (path==='/api/overview') return route.fulfill({json:{projects,employees:[],sessions:{inbox:[],active:[],recent:[]}}});
+    if (path==='/api/chats') return route.fulfill({json:{chats:[]}});
+    if (path.endsWith('/systems')) return route.fulfill({json:{systems:[]}});
+    if (path==='/api/employee-templates') return route.fulfill({json:{templates:[{id:'fullstack-engineer',name:'全栈研发',revision:'1',skills:['code','observe']}]}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/admin/project/p2/run?shell=3');
+  const start=page.getByRole('region',{name:'首次派活'});
+  await expect(start).toContainText('已配置');
+  await start.getByRole('button',{name:'确认检出'}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'取消'}).click();
+  await start.getByRole('button',{name:'为此项目新建员工'}).click();
+  await page.locator('.modal .btn.ink').click();
+  await expect(page.locator('.modal').getByRole('checkbox',{name:/合并检查清单/})).toBeChecked();
+  await expect(page.locator('.modal').getByRole('checkbox',{name:/旧项目/})).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
 test('项目与设置保留页签，检出授权与紧急停用只在二次确认后提交', async ({page}) => {
   const project = {id:'p1',name:'pay-service',version:3,baseBranch:'main',displayHttpUrl:'example.invalid/pay',codeHostKind:'github',commands:[],cloudAllowed:false};
   let stopped=false;

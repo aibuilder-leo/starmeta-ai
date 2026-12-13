@@ -29,8 +29,10 @@ export const TaskCard = z.strictObject({
   state: z.enum(['proposed', 'paused', 'started', 'dismissed']),
   version: z.number().int().positive(),         // 乐观锁
   title: z.string(), acceptance: z.array(z.string()),
-  /** 用户在启动前手动收紧的交付范围。历史卡片沿用原有项目权限。 */
+  /** 项目限制或用户在启动前收紧的交付范围。历史卡片沿用原有项目权限。 */
   diffOnly: z.boolean().optional(),
+  /** 由服务端根据独立工作区设置，客户端不能解除。 */
+  diffOnlyRequired: z.literal(true).optional(),
   workType: TaskCardWorkType, signals: z.array(z.string()),
   needsDesign: z.boolean(), reasons: z.array(z.string()),
   eligibleEmployeeIds: z.record(TaskCardStage, z.array(z.string()).max(20)).optional(),
@@ -50,7 +52,7 @@ export const TaskCard = z.strictObject({
   requestText: z.string().max(4000).nullable(),
   simulated: z.boolean(),                       // 模拟运行时生成的卡为 true，界面不显示差异，仅用于测试与记录
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
-});
+}).refine(c => !c.diffOnlyRequired || (c.diffOnly && c.workType !== 'analysis'));
 
 export const TaskCardAdjust = z.strictObject({
   expectedVersion: z.number().int().positive(),

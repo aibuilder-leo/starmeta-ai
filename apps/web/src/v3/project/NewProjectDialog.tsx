@@ -22,7 +22,7 @@ interface ProjectDialogProps {
 export function NewProjectDialog(props: ProjectDialogProps) {
   const [advanced, setAdvanced] = useState(false);
   if (props.personal && !(props.administrative && advanced)) {
-    return <PersonalRepositoryDialog policy={props.personal} onClose={props.onClose} authorizationError={props.authorizationError}
+    return <PersonalRepositoryDialog policy={props.personal} onCreated={props.onCreated} notify={props.notify} onClose={props.onClose} authorizationError={props.authorizationError}
       advanced={props.administrative ? () => setAdvanced(true) : undefined} />;
   }
   return <AdminProjectDialog {...props} />;

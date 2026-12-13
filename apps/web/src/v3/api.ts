@@ -1,6 +1,6 @@
 import type { UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
-import { EmployeeModelStatus, EmployeeModelView, type EmployeeModelChoice, PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
+import { EmployeeModelStatus, EmployeeModelView, type EmployeeModelChoice, PersonalProjectResult, type PersonalProjectInput, PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
   type RepositoryConnectionView, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../rd-transport';
 import { rd, post } from './http';
@@ -18,6 +18,8 @@ export { rd, post, openOverviewStream, openSessionStream };
 export type { Connections };
 
 export const api = {
+  createPersonalProject: async (body: PersonalProjectInput, idempotencyKey: string) => PersonalProjectResult.parse(
+    await rd('/api/me/projects', { method: 'POST', body, idempotencyKey })),
   personalRepositories: async (signal: AbortSignal) => PersonalRepositoryList.parse(await rd('/api/me/repositories', { signal })),
   savePersonalRepository: async (url: string, idempotencyKey: string) => {
     const saved = await rd<{ draft: unknown }>('/api/me/repositories', { method: 'POST', body: { url }, idempotencyKey });
