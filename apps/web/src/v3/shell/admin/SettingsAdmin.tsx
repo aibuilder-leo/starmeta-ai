@@ -68,7 +68,7 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
     {['runtime','budget'].includes(tab) && values.map(([label,value]) => <Row key={label} label={label!}><span className={'chip' + (label === '模型连接' && value === '已配置' ? ' ok' : '')}>{value}</span></Row>)}
     {tab === 'runtime' && !readOnly && !!overview?.employees?.length && <>
       <Row label="按员工配置模型">
-        <select className="btn sm" aria-label="选择员工配置模型" value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
+        <select className="btn sm emp-model-picker" aria-label="选择员工配置模型" value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
           <option value="">选择员工</option>
           {overview.employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
         </select>
