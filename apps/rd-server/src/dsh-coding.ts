@@ -6,6 +6,8 @@ import type { ChildProcess } from 'node:child_process';
 import type { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol';
 import { ErrorCodes, executionAnswers, RdError, RuntimeLoadReceipt, WPS_CONTEXT_HEADING, type RuntimeBinding } from '@starmeta-ai/contracts/rd';
 import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from './agent-config';
+import { EmployeeModels, employeeModelCatalog } from './employee-models';
+import type { Store } from './store';
 import { git } from './git';
 import { checkedRepositoryPath, checkedSandboxPath, contentHash } from './runtime-files';
 import { codingFinishFor, openRuntimeProxy, reviewEvidenceRule } from './runtime-proxy';
@@ -23,6 +25,8 @@ export interface DshModelConfig {
   apiKey?: string;
   timeoutMs?: number;
   maxTokens?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  catalog?: ReturnType<typeof employeeModelCatalog>;
   maxModelCalls?: number;
   /** Server-configured prices in milli-currency per 1000 tokens. Both absent means cost unknown. */
   priceMilliPer1kInput?: number;
@@ -53,7 +57,7 @@ export function modelConfigFromEnv(env: NodeJS.ProcessEnv): DshModelConfig {
   };
   const priceInput = price('STARMATE_MODEL_PRICE_MILLI_PER_1K_INPUT');
   const priceOutput = price('STARMATE_MODEL_PRICE_MILLI_PER_1K_OUTPUT');
-  return { baseUrl: parsed.toString().replace(/\/$/, ''), model: env.STARMATE_MODEL_NAME!.trim(), ...(env.STARMATE_MODEL_API_KEY?.trim() ? { apiKey: env.STARMATE_MODEL_API_KEY.trim() } : {}), ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}), ...(priceInput !== undefined ? { priceMilliPer1kInput: priceInput } : {}), ...(priceOutput !== undefined ? { priceMilliPer1kOutput: priceOutput } : {}) };
+  return { catalog: employeeModelCatalog(env), baseUrl: parsed.toString().replace(/\/$/, ''), model: env.STARMATE_MODEL_NAME!.trim(), ...(env.STARMATE_MODEL_API_KEY?.trim() ? { apiKey: env.STARMATE_MODEL_API_KEY.trim() } : {}), ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}), ...(priceInput !== undefined ? { priceMilliPer1kInput: priceInput } : {}), ...(priceOutput !== undefined ? { priceMilliPer1kOutput: priceOutput } : {}) };
 }
 
 interface ActiveRun { abort: AbortController; done: Promise<void> }
@@ -65,6 +69,12 @@ export class DshCodingRuntime implements AgentRuntime {
   private readonly active = new Map<string, ActiveRun>();
   constructor(private readonly config: DshModelConfig, private readonly fetchImpl: typeof fetch = fetch) {
     if (!config.baseUrl || !config.model) throw new Error('DSH 模型地址和模型名不能为空');
+  }
+
+  private routes?: EmployeeModels;
+  bindModels(store: Store) {
+    this.routes = new EmployeeModels(store, this.config);
+    store.employeeModels = this.routes;
   }
 
   async stop(taskId: string): Promise<void> { const active = this.active.get(taskId); if (!active) return; active.abort.abort(new Error('runtime.stopped')); await active.done; }
@@ -98,8 +108,9 @@ export class DshCodingRuntime implements AgentRuntime {
     try {
       ctx.fence(ctx.epoch); signal.throwIfAborted();
       const configuration = await this.configuration(ctx);
-      proxy = await openRuntimeProxy(ctx, configuration, this.config, this.fetchImpl);
-      try { launch = await this.launch(ctx, configuration, proxy); }
+      const route = this.routes?.route(configuration.manifest.employeeId, ctx.taskId) ?? this.config;
+      proxy = await openRuntimeProxy(ctx, configuration, route, this.fetchImpl);
+      try { launch = await this.launch(ctx, configuration, proxy, route); }
       catch (error) {
         if (signal.aborted && !(error instanceof RuntimeFailure)) throw new RuntimeFailure(timeout.aborted ? 'runtime_timeout' : 'runtime_cancelled');
         throw error;
@@ -162,7 +173,7 @@ export class DshCodingRuntime implements AgentRuntime {
     return configuration;
   }
 
-  private async launch(ctx: AttemptContext, configuration: CompiledEmployeeConfiguration, proxy: Awaited<ReturnType<typeof openRuntimeProxy>>): Promise<Launch> {
+  private async launch(ctx: AttemptContext, configuration: CompiledEmployeeConfiguration, proxy: Awaited<ReturnType<typeof openRuntimeProxy>>, route = this.config): Promise<Launch> {
     const binding = ctx.snapshot.configBinding!;
     const taskRoot = join(ctx.home!, 'dsh');
     const home = join(taskRoot, contentHash(`${ctx.taskId}:${ctx.runId}`).slice(-32));
@@ -170,7 +181,7 @@ export class DshCodingRuntime implements AgentRuntime {
     await mkdir(profile, { recursive: true, mode: 0o700 });
     const statePath = join(home, 'starmate-session.json');
     const sessionId = `rd-${contentHash(`${ctx.taskId}:${ctx.runId}`).slice(-32)}`;
-    const state = { sessionId, taskId: ctx.taskId, runId: ctx.runId, revisionId: binding.revisionId, bundleHash: binding.bundleHash, platformPromptHash: contentHash(PLATFORM_PROMPT), modelRouteHash: contentHash(JSON.stringify({ baseUrl: this.config.baseUrl, model: this.config.model, maxTokens: this.config.maxTokens })) };
+    const state = { sessionId, taskId: ctx.taskId, runId: ctx.runId, revisionId: binding.revisionId, bundleHash: binding.bundleHash, platformPromptHash: contentHash(PLATFORM_PROMPT), modelRouteHash: contentHash(JSON.stringify({ baseUrl: route.baseUrl, model: route.model, maxTokens: route.maxTokens, reasoningEffort: route.reasoningEffort })) };
     const taskBinding = JSON.stringify({ taskId: ctx.taskId, revisionId: binding.revisionId, bundleHash: binding.bundleHash, platformPromptHash: state.platformPromptHash, modelRouteHash: state.modelRouteHash, environmentVersion: binding.environmentVersion, profileVersion: binding.profileVersion });
     const taskBindingPath = join(taskRoot, `task-${contentHash(ctx.taskId).slice(-24)}.json`);
     if (existsSync(taskBindingPath)) { if (await readFile(taskBindingPath, 'utf8') !== taskBinding) throw new RuntimeFailure('runtime_task_configuration_changed'); }

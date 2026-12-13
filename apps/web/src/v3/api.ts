@@ -1,6 +1,6 @@
 import type { UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
-import { PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
+import { EmployeeModelView, type EmployeeModelChoice, PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
   type RepositoryConnectionView, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../rd-transport';
 import { rd, post } from './http';
@@ -71,6 +71,11 @@ export const api = {
   employee: (id: string) => rd<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}`),
   employeeTemplates: () => rd<{ templates: Array<{ id: string; name: string; revision: string; position?: 'engineer' | 'test' | 'review'; skills: string[] }> }>('/api/employee-templates'),
   createEmployee: (body: Record<string, unknown>) => post<{ employee: V3Employee }>('/api/employees', body, true),
+  employeeModel: (id: string) => rd<unknown>(`/api/employees/${encodeURIComponent(id)}/model`).then(value => EmployeeModelView.parse(value)),
+  setEmployeeModel: (id: string, expectedVersion: number, choice: EmployeeModelChoice) =>
+    post<unknown>(`/api/employees/${encodeURIComponent(id)}/model`, { expectedVersion, choice }).then(value => EmployeeModelView.parse(value)),
+  testEmployeeModel: (id: string, expectedVersion: number, choice: EmployeeModelChoice) =>
+    post<{ ok: true; model: string }>(`/api/employees/${encodeURIComponent(id)}/model/test`, { expectedVersion, choice }),
   updateEmployeeSkills: (id: string, body: { expectedVersion: number; skills: string[] }) =>
     post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/skills`, body),
   setEmployeeState: (id: string, body: { expectedVersion: number; state: 'paused' | 'disabled' | 'ready' }) =>

@@ -1,7 +1,8 @@
+import { modelLimits, type EmployeeModels } from '../employee-models';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { sandboxPlatform } from '../runtime-sandbox';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -16,6 +17,19 @@ const profile = 'starmate-chat-v1';
 
 export class DshChatRuntime implements ChatRuntime {
   constructor(private readonly dataDir: string, private readonly config: DshModelConfig, private readonly fetchImpl: typeof fetch = fetch) {}
+
+  private routes?: EmployeeModels;
+  bindModels(routes: EmployeeModels) { this.routes = routes; }
+
+  async probeModel(route: DshModelConfig, signal: AbortSignal) {
+    const chatId = randomUUID();
+    let answered = false;
+    try {
+      const probe = new DshChatRuntime(this.dataDir, route, this.fetchImpl);
+      await probe.run({ chatId, signal, text: '请只回复 OK。', emit: text => { if (text.trim()) answered = true; } });
+      return answered;
+    } finally { await this.removeHistory(chatId); }
+  }
 
   /** Local runtime readiness only. A health probe never spends model credits. */
   available() {
@@ -34,7 +48,7 @@ export class DshChatRuntime implements ChatRuntime {
   }
 
   async run(input: ChatRun): Promise<void> {
-    const { config } = this;
+    const config = input.employeeId && this.routes ? this.routes.route(input.employeeId, input.modelTaskId) : this.config;
     const { chatId, text, signal: userSignal, system } = input;
     const directory = join(this.dataDir, 'chat-runtime', chatId);
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -57,7 +71,7 @@ export class DshChatRuntime implements ChatRuntime {
         const result = await this.fetchImpl(`${config.baseUrl}/chat/completions`, {
           method: 'POST', redirect: 'error', signal,
           headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) },
-          body: JSON.stringify({ model: config.model, stream: true, messages: requested.messages, ...(config.maxTokens ? { max_tokens: config.maxTokens } : {}) }),
+          body: JSON.stringify({ model: config.model, stream: true, messages: requested.messages, ...modelLimits(config) }),
         });
         if (!result.ok || !result.body || !result.headers.get('content-type')?.includes('text/event-stream')) {
           return json(response, 502, { error: 'model_unavailable' });

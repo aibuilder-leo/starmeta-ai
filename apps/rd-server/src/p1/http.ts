@@ -96,6 +96,7 @@ const protectedReadRoutes = new Set([
   '/api/projects/:id/releases', '/api/releases/:id',
   '/api/employees',
   '/api/employees/:id',
+  '/api/employees/:id/model',
   '/api/employees/:id/stats',
   '/api/employees/:id/connections',
   '/api/employee-templates',
@@ -134,6 +135,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/projects/:id/retrospective',
   'POST /api/projects/:id/config',
   'POST /api/settings/kill-switch',
+  'POST /api/employees/:id/model', 'POST /api/employees/:id/model/test',
   'POST /api/employees/:id/state',
   'POST /api/sessions/:id/gates/:gateId/decision',
   'POST /api/sessions/:id/answers',
@@ -247,6 +249,14 @@ export class P1Http {
 
   killSwitch(req: FastifyRequest, port: P1OperationsPort, enabled: boolean) {
     return this.operations().killSwitch(this.identity(req).caller, port, enabled, requestKey(req));
+  }
+
+  employeeModelAccess(req: FastifyRequest, employeeId: string) {
+    const { caller, session } = this.identity(req);
+    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    const editable = this.operations().canManageEmployee(caller, employeeId);
+    if (req.method === 'POST' && !editable) throw new ProjectAccessError('forbidden');
+    return { editable, actor: requestHash([caller.issuer, caller.subjectId]) };
   }
 
   employeeState(req: FastifyRequest, port: P1OperationsPort, employeeId: string, body: { expectedVersion: number; state: 'paused' | 'disabled' | 'ready' }) {

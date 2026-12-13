@@ -3,6 +3,7 @@ import { operationsMetrics } from './operations-metrics';
 import { ReadOnlyRounds } from './chat/discussion';
 import { searchSources } from './chat/research';
 import { TaskCards } from './chat/task-cards';
+import { DshChatRuntime } from './chat/runtime';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -145,6 +146,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     gitlabId: opts.view?.gitlab?.projectId ?? null,
   });
   const runtime = opts.runtime ?? new FakeRuntime();
+  if (runtime instanceof DshCodingRuntime) runtime.bindModels(store);
   const publisher = opts.publisher ?? new FakePublisher();
   const knowledgeClient = opts.knowledgeClient ?? new NullKnowledgeClient();
   const view: ServerConfigView = {
@@ -252,6 +254,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   try {
     if (chatRuntime) {
       chatDb = openChatDatabase(join(dataDir, 'starmate-chats.sqlite'));
+      if (chatRuntime instanceof DshChatRuntime && store.employeeModels) chatRuntime.bindModels(store.employeeModels);
       chat = new ChatService(chatDb, chatRuntime, () => store.getSetting('kill_switch') === true, persona, (id, query, signal) => searchSources(store, id, query, signal));
       // Opt in explicitly before the real runtime is allowed to process a shared conversation.
       if (runtime.id === 'fake' || process.env.STARMATE_COLLABORATION === '1')
@@ -272,6 +275,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     readiness,
     operationsMetrics: days => operationsMetrics(db, chatDb, days),
     ...(chat ? { chat } : {}),
+    ...(chatRuntime instanceof DshChatRuntime ? { modelProbe: chatRuntime } : {}),
     ...(discussion ? { discussion } : {}),
     ...(cards ? { cards } : {}),
     ...(repositories ? { repositories } : {}),

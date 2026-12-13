@@ -1,3 +1,4 @@
+import { EmployeeModelSettings } from '../../employee/EmployeeModelSettings';
 import { useEffect, useState } from 'react';
 import { DEFAULT_EMPLOYEE_BUDGET, initialBudget, type AuditPage, type MetricsView } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode, type RdIdentity } from '../../../rd-transport';
@@ -14,6 +15,7 @@ import { Confirm, Row, Toggle } from './parts';
 
 export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: string; overview: Overview | null;
   identity: RdIdentity | undefined; refresh: () => void }) {
+  const [employeeId, setEmployeeId] = useState('');
   const [prefs, setPrefs] = useState(readNotificationPrefs);
   const [metrics, setMetrics] = useState<MetricsView>();
   const [items, setItems] = useState<AuditPage['items']>([]);
@@ -64,6 +66,15 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
       {oidcMode && identity && <div className="acts"><button className="btn" disabled={action.busy} onClick={() => void action.run(logoutAccount)}>退出登录</button></div>}</>}
     {tab === 'notify' && <Row label="有事等我时浏览器通知"><Toggle label="浏览器通知" description="当前浏览器需要允许本站发送通知。" checked={prefs.enabled} onClick={changeNotify} disabled={!loaded || readOnly || action.busy || !notificationSupported()} /></Row>}
     {['runtime','budget'].includes(tab) && values.map(([label,value]) => <Row key={label} label={label!}><span className={'chip' + (label === '模型连接' && value === '已配置' ? ' ok' : '')}>{value}</span></Row>)}
+    {tab === 'runtime' && !readOnly && !!overview?.employees?.length && <>
+      <Row label="按员工配置模型">
+        <select className="btn sm" aria-label="选择员工配置模型" value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
+          <option value="">选择员工</option>
+          {overview.employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
+        </select>
+      </Row>
+      {overview.employees.some(e => e.id === employeeId) && <EmployeeModelSettings key={employeeId} id={employeeId} onSave={refresh} />}
+    </>}
     {tab === 'budget' && <>{metrics?.maxProjectSandboxes && <Row label="单项目沙箱上限"><span className="chip">{metrics.maxProjectSandboxes} 个</span></Row>}<div className="grp-t">本周用量</div>{metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs != null && metrics.weeklyWallLimitMs > 0 ?
       <><div className="meter"><i style={{ width: Math.min(100, Math.round(100 * metrics.weeklyWallMs / metrics.weeklyWallLimitMs)) + '%' }} /></div>
         <div className="tiny">{formatHours(metrics.weeklyWallMs).replace(/ 小时$/, '') + ' / ' + formatHours(metrics.weeklyWallLimitMs) + (overview?.employees && !overview.employeesFailed ? '（' + overview.employees.length + ' 名员工）' : '')}</div></> : <div className="tiny">数据未提供</div>}</>}

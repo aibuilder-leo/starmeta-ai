@@ -1,3 +1,4 @@
+import { EmployeeModelSettings } from '../employee/EmployeeModelSettings';
 import { useEffect, useState } from 'react';
 import { evaluationLabel, METRICS_MIN_RATIO_SAMPLE } from '@starmeta-ai/contracts/rd/browser';
 import { rd, post } from '../http';
@@ -168,6 +169,7 @@ export function Profile({ employee: initial, drill, canManage = false, record }:
       <EmployeeMemories employee={initial} />
     </>}
     {tab === 'settings' && <>
+      <EmployeeModelSettings key={employee.id} id={employee.id} onSave={version => setEmployee(prev => ({ ...prev, version }))} />
       <PrivateSkills id={employee.id} settings onVersion={version => setEmployee({ ...employee, version })} />
       {employee.skills?.includes('research') ? <div className="tip">只读检索，仅在私聊与群内发言。</div> : skillLabel.map(([id, baseLabel]) => {
         const label = employee.position === 'test' && id === 'code' ? '编写测试 · 交付 diff' : baseLabel;

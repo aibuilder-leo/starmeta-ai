@@ -1,3 +1,4 @@
+import { EmployeeModelSettings } from './EmployeeModelSettings';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { capabilityLabel, changeRequestTerm, copy, withTerm, employeeStateLabel, loginStateLabel, memoryScopeLabel, runtimeText, v3Link } from '../copy';
@@ -140,6 +141,7 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
       )}
       {tab === 'connections' && !overview?.preview && (
         <Section title="连接与权限">
+          <EmployeeModelSettings key={employee.id} id={employee.id} onSave={() => refresh()} />
           {connections === null || connections === 'failed' ? <ListShell state={connections === 'failed' ? 'failed' : 'loading'} onRetry={refresh}>{null}</ListShell> : (
             <>
               <table className="v3-table"><thead><tr><th>系统</th><th>账号</th><th>读</th><th>写</th><th>状态</th></tr></thead>
