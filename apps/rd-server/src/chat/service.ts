@@ -52,6 +52,8 @@ export function openChatDatabase(path: string): Db {
 }
 
 export interface ChatRun {
+  employeeId?: string;
+  modelTaskId?: string;
   chatId: string;
   text: string;
   signal: AbortSignal;
@@ -244,6 +246,7 @@ export class ChatService {
       if (!allowed()) throw new Error('chat.revoked');
       await measureCall(this.db, employeeId ? 'private_chat' : 'chat', () => this.runtime.run({
         chatId: id,
+        ...(employeeId ? { employeeId } : {}),
         text: turn.text,
         signal,
         ...(system ? { system } : {}),

@@ -19,6 +19,7 @@ import {
   type ProjectCommand,
   type WorkKind,
 } from '@starmeta-ai/contracts/rd';
+import type { EmployeeModels } from './employee-models';
 import type { Db } from './db';
 import { AutomationStore } from './automation-store';
 import { ExecutionStore } from './execution-store';
@@ -246,6 +247,7 @@ const TASK_FIELDS = new Set([
 ]);
 
 export class Store {
+  employeeModels?: EmployeeModels;
   readonly automation: AutomationStore;
   readonly executions: ExecutionStore;
   readonly knowledge: KnowledgeStore;
@@ -424,6 +426,7 @@ export class Store {
       input.trace_id, input.budget_json, input.workspace_path, input.home_path, now, now,
     );
     this.db.run('UPDATE tasks SET task_kind = ?, request_id = ?, request_hash = ?, project_snapshot_json = ? WHERE id = ?', input.task_kind ?? 'coding', input.request_id ?? null, input.request_hash ?? null, input.project_snapshot_json ?? null, input.id);
+    this.employeeModels?.freeze(input.id, input.employee_id);
     return this.mustTask(input.id);
   }
 

@@ -8,6 +8,8 @@ import { registerChat } from './chat/http';
 import { MinuteLimit, RateLimited } from './limits';
 import { EvaluationBody } from './control-plane/employee-evaluations';
 import type { ChatService } from './chat/service';
+import type { DshChatRuntime } from './chat/runtime';
+import { registerEmployeeModels } from './employee-model-http';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -140,6 +142,7 @@ export interface HttpOptions {
   operationsMetrics?: (days: number) => MetricsView['operations'];
   p1?: P1HttpOptions;
   chat?: ChatService;
+  modelProbe?: Pick<DshChatRuntime, 'probeModel'>;
   discussion?: ReadOnlyRounds;
   cards?: TaskCards;
   repositories?: RepositoryConnections;
@@ -228,6 +231,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   const idem = (header: string | string[] | undefined) => (Array.isArray(header) ? header[0] : header);
 
   p1?.register(app);
+  registerEmployeeModels(app, cp, p1, options.modelProbe);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.discussion && !options.p1?.preview) {
     registerGroups(app, cp.store, options.discussion, p1);

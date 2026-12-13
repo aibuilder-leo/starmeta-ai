@@ -1,3 +1,4 @@
+import { modelLimits } from './employee-models';
 import { invalidAnalysisReference } from './analysis-references';
 import { randomBytes } from 'node:crypto';
 import { authorized, body, json, openRuntimeListener } from './runtime-http';
@@ -462,7 +463,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         modelBusy = true;
         const prices = modelPrices(config);
         try {
-          const upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: JSON.stringify({ ...requested, model: config.model, stream: true, ...(config.maxTokens ? { max_tokens: config.maxTokens } : {}), ...(prices ? { stream_options: { include_usage: true } } : {}) }) });
+          const upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config), ...(prices ? { stream_options: { include_usage: true } } : {}) }) });
           guard();
           if (!upstream.ok || !upstream.body || !upstream.headers.get('content-type')?.includes('text/event-stream')) { modelFailure = 'runtime_model_upstream'; json(res, 502, { error: `model_http_${upstream.status}` }); return; }
           res.writeHead(200, { 'content-type': 'text/event-stream' });

@@ -1,0 +1,26 @@
+.emp-model {
+  display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr);
+  margin: 6px 0 16px; padding: 14px; max-width: 560px;
+  border: 1px solid var(--line-2, #cbcbd0); border-radius: 14px;
+  color: var(--fg, inherit); background: var(--panel-2, transparent); font-size: 13px;
+}
+.emp-model-head, .emp-model-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.emp-model-head { justify-content: space-between; }
+.emp-model-head strong { font-size: 15px; }
+.emp-model-head span { font-size: 12px; padding: 2px 8px; background: var(--accent-bg, transparent); border-radius: 12px; }
+.emp-model small { font-size: 12px; line-height: 1.6; color: var(--fg-2, inherit); overflow-wrap: anywhere; }
+.emp-model label { display: grid; min-width: 0; gap: 4px; font-size: 12px; }
+.emp-model select {
+  font: inherit; color: inherit; width: 100%; min-width: 0; text-overflow: ellipsis;
+  padding: 8px; background: var(--panel, Canvas); border: 1px solid var(--line-2, #aaa); border-radius: 8px;
+}
+.emp-model-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr)); gap: 8px; }
+.emp-model .emp-model-actions button, .emp-model small button {
+  border: 1px solid var(--line-2, #aaa); border-radius: 9px; background: var(--panel, transparent);
+  color: inherit; font-size: 12px; padding: 7px 9px;
+}
+.emp-model .emp-model-actions button:first-child { background: transparent; border-color: transparent; margin-right: auto; padding-inline: 0; }
+.emp-model .emp-model-actions button:last-child { color: var(--on-ink, white); background: var(--ink, #1d1d1f); }
+.emp-model button:disabled { opacity: .55; cursor: default; }
+.emp-model :is(button,select):focus-visible { outline: 2px solid var(--accent, #006bce); outline-offset: 2px; }
+.emp-model small[role="alert"] { color: var(--fg, inherit); font-weight: 600; }

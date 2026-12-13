@@ -189,7 +189,7 @@ export async function crossCheck(deps: ControlPlaneDeps, task: TaskRow, ev: Evid
     }, diff.patch.text, additions, reviewBuiltinImports(store.mustTask(task.id),diff.commitSha,additions));
     if (!context) return skip('材料超出只读范围');
     notify('team.review_started', reviewer.name + ' 正在交叉检查第 ' + ev.delivery_version + ' 版');
-    const answer = await reviewRounds.run('cross_review', context.system, context.text, active, () => { throw Error('simulation_disabled'); });
+    const answer = await reviewRounds.run('cross_review', context.system, context.text, active, () => { throw Error('simulation_disabled'); }, undefined, { employeeId: reviewerId, modelTaskId: task.id });
     const safe = sanitizeEvidenceText(answer, {maxBytes: 8000});
     if (safe.truncated || safe.redacted) throw Error('invalid_review');
     const result = resolveReviewReply(safe.text, additions);

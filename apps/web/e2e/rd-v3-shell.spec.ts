@@ -229,12 +229,17 @@ test('员工档案的能力开关可以修改，至少保留一项', async ({ pa
     const path = new URL(request.url()).pathname.replace('/rd-api', '');
     if (path === '/api/overview') return route.fulfill({ json: { projects: [{ id: 'p1', name: 'pay-service' }], employees: [employee], employeesFailed: false, inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] }, connections: null, triggers: [], errors: [] } });
     if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/employees/e1/model') return route.fulfill({ json: {
+      editable: true, version: employee.version, models: ['primary'], reasoningModels: [], defaultModel: 'primary',
+      ceiling: 32768, choice: { model: null, reasoning: 'default', maxTokens: null },
+    } });
     if (path === '/api/employees/e1/skills') { const body = request.postDataJSON(); updates.push(body); return route.fulfill({ json: { employee: { ...employee, skills: body.skills, version: 5 } } }); }
     if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 0, completed: 0, completionRate: null, leadTimeMedianMs: null, recent: [], failureReasons: [], daily: [0, 0, 0, 0, 0, 0, 0], queue: [], evolution: [] } });
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto('/#/v3/dm/e1');
   await page.locator('.seg2 button', { hasText: '设置' }).click();
+  await expect(page.getByRole('region', { name: '模型配置' })).toContainText('平台当前只接入了一个模型');
   await page.getByRole('button', { name: '评审', exact: true }).click();
   await expect.poll(() => updates).toEqual([{ expectedVersion: 4, skills: ['code', 'review'] }]);
   await expect(page.getByRole('button', { name: '评审', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -983,4 +988,42 @@ test('直接选中 Ezone 项目，区分仓库检出、派活准备和评审发�
   await expect(page.getByText('尚未接入')).toBeVisible();
   await expect(page.getByText('自动接收 GitHub Issue 和 PR')).toHaveCount(0);
   expect(writes).toHaveLength(0);
+});
+
+test('员工模型按当前员工加载，测试连接不保存，另存后可恢复默认', async ({page}) => {
+  await mock(page);
+  const url = '**/rd-api/api/employees/e1/model';
+  let view = { version: 3, editable: true, defaultModel: 'primary', models: ['primary','secondary'],
+    reasoningModels: ['secondary'], ceiling: 8192, choice: { model: null, reasoning: 'default', maxTokens: null } };
+  const updates: unknown[] = [];
+  await page.route(url, async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      updates.push(body);
+      view = { ...view, version: view.version + 1, choice: body.choice };
+    }
+    await route.fulfill({json:view});
+  });
+  await page.route(url + '/test', async route => {
+    expect(route.request().postDataJSON()).toEqual({ expectedVersion: 3, choice: { model: 'secondary', reasoning: 'high', maxTokens: 4096 } });
+    await route.fulfill({json:{ ok: true, model: 'secondary' }});
+  });
+  await page.goto('/#/v3/dm/e1?shell=3');
+  await page.locator('.seg2 button', { hasText: '设置' }).click();
+  const panel = page.getByRole('region', { name: '模型配置' });
+  await expect(panel.getByLabel('推理强度')).toBeDisabled();
+  await panel.getByLabel('使用模型').selectOption('secondary');
+  await panel.getByLabel('推理强度').selectOption('high');
+  await panel.getByLabel('每次输出上限').selectOption('4096');
+  await panel.getByText('测试连接').click();
+  await expect(panel.getByRole('status')).toContainText('修改尚未保存');
+  expect(updates).toEqual([]);
+  await panel.getByText('保存模型').click();
+  await expect(panel.getByRole('status')).toContainText('已保存');
+  await panel.getByText('恢复默认').click();
+  await panel.getByText('保存模型').click();
+  await expect.poll(() => updates).toEqual([
+    { expectedVersion: 3, choice: { model: 'secondary', reasoning: 'high', maxTokens: 4096 } },
+    { expectedVersion: 4, choice: { model: null, reasoning: 'default', maxTokens: null } },
+  ]);
 });

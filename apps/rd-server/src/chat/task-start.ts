@@ -82,6 +82,7 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
     const lead = id === task.employee_id;
     store.database.run('INSERT INTO team_members(root_task_id,employee_id,role,state,joined_at) VALUES(?,?,?,?,?)', task.id, id, lead ? 'lead' : 'member', lead ? 'working' : 'invited', new Date().toISOString());
   }
+  for (const member of members) store.employeeModels?.freeze(task.id, member);
   const reviewer = members[0] && store.mustEmployee(members[0]);
   store.event({ taskId: task.id, runId: null, type: 'team.auto_created', payload: {
     ...(reviewer && reviewer.active_revision_id ? { reviewRevisionId: reviewer.active_revision_id } : {}),

@@ -137,6 +137,7 @@ try {
   await expect(owner.getByText(dutyName, { exact: true })).toBeVisible();
   await owner.getByRole('tab', { name: '连接与权限', exact: true }).click();
   await expect(owner.getByText('还没有登记任何系统。')).toBeVisible();
+  await expect(owner.getByText('当前环境未连接真实模型。')).toBeVisible();
   await owner.getByTestId('nav-new-employee').click();
   await expect(owner.getByLabel('岗位').locator('option:checked')).toContainText('全栈');
   await owner.getByTestId('new-employee-dialog').getByRole('button', { name: '取消' }).click();
