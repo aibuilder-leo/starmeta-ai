@@ -1015,6 +1015,27 @@ test('直接选中 Ezone 项目，区分仓库检出、派活准备和评审发�
   expect(writes).toHaveLength(0);
 });
 
+test('运行设置的员工选择器在明暗主题和窄屏下都可读', async ({page}) => {
+  await mock(page);
+  await page.route('**/rd-api/api/overview', route => route.fulfill({json:{
+    projects:[{id:'p1',name:'pay-service'}],
+    employees:[{id:'e1',name:'支付与结算服务开发工程师（订单及对账）',projectIds:['p1'],state:'ready'}],
+  }}));
+  await page.goto('/#/v3/admin/settings/runtime?shell=3');
+  for (const colorScheme of ['dark','light'] as const) {
+    await page.emulateMedia({colorScheme});
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme',colorScheme);
+    for (const width of [1024,320]) {
+      await page.setViewportSize({width,height:768});
+      const picker = page.getByRole('combobox',{name:'选择员工配置模型'});
+      await expect(picker).toBeVisible();
+      await expect.poll(() => picker.evaluate(el => el.parentElement!.scrollWidth - el.parentElement!.clientWidth)).toBe(0);
+      await checkWorkspaceAccess(page, `运行设置 ${colorScheme} ${width}`);
+    }
+  }
+});
+
 test('员工模型按当前员工加载，测试连接不保存，另存后可恢复默认', async ({page}) => {
   await mock(page);
   const url = '**/rd-api/api/employees/e1/model';

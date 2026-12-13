@@ -1,3 +1,7 @@
+.sm-shell .emp-model-picker {
+  color: var(--fg); min-width: 0; max-width: 58%; text-overflow: ellipsis;
+}
+:root[data-theme='dark'] .sm-shell .emp-model-picker { color-scheme: dark; }
 .emp-model {
   display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr);
   margin: 6px 0 16px; padding: 14px; max-width: 560px;
