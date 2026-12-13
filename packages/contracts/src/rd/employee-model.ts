@@ -20,4 +20,6 @@ export const EmployeeModelView = z.strictObject({
   reasoningModels: z.array(EmployeeModelId).max(32), ceiling: z.number().int().positive(),
   choice: EmployeeModelChoice,
 });
+/** A missing real runtime is a normal read-only state, with no selectable routes. */
+export const EmployeeModelStatus = EmployeeModelView.nullable();
 export type EmployeeModelView = z.infer<typeof EmployeeModelView>;

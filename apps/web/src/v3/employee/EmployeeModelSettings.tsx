@@ -7,7 +7,7 @@ const describe = (error: unknown) => error instanceof Error ? error.message : '�
 const defaults: EmployeeModelChoice = { model: null, reasoning: 'default', maxTokens: null };
 
 export function EmployeeModelSettings({ id, onSave }: { id: string; onSave: (version: number) => void }) {
-  const [view, setView] = useState<EmployeeModelView>();
+  const [view, setView] = useState<EmployeeModelView | null>();
   const [form, setForm] = useState<EmployeeModelChoice>(defaults);
   const [busy, setBusy] = useState<'save' | 'test'>();
   const [error, setError] = useState('');
@@ -17,7 +17,7 @@ export function EmployeeModelSettings({ id, onSave }: { id: string; onSave: (ver
     let stale = false;
     setError(''); setNotice(''); setView(undefined);
     void api.employeeModel(id).then(data => {
-      if (!stale) { setView(data); setForm(data.choice); }
+      if (!stale) { setView(data); setForm(data?.choice ?? defaults); }
     }).catch(reason => { if (!stale) setError(describe(reason)); });
     return () => { stale = true; };
   }, [id, reload]);
@@ -49,7 +49,8 @@ export function EmployeeModelSettings({ id, onSave }: { id: string; onSave: (ver
   return <section className="emp-model" aria-label="模型配置">
     <div className="emp-model-head"><strong>模型配置</strong>
       {view && <span>{view.choice.model ? '单独指定' : '跟随平台'}</span>}</div>
-    {!view && !error && <small role="status">正在读取可用模型…</small>}
+    {view === null && <small>当前环境未连接真实模型。</small>}
+    {view === undefined && !error && <small role="status">正在读取可用模型…</small>}
     {view && <>
       <label>使用模型
         <select value={form.model ?? ''} disabled={!!busy || !view.editable}

@@ -8,11 +8,15 @@ const path = '/api/employees/:id/model';
 
 export function registerEmployeeModels(app: FastifyInstance, cp: ControlPlane, p1?: P1Http, probe?: Pick<DshChatRuntime, 'probeModel'>) {
   const busy = new Map<string, number>();
-  function access(req: FastifyRequest) {
+  function visible(req: FastifyRequest) {
     const { id } = req.params as { id: string };
     const projects = p1?.projectScope(req);
     if (!cp.store.getEmployee(id) || (projects && !cp.store.employeeProjects(id).some(project => projects.includes(project))))
       throw new RdError(ErrorCodes.not_found, '员工不存在');
+    return id;
+  }
+  function access(req: FastifyRequest) {
+    const id = visible(req);
     const auth = p1?.employeeModelAccess(req, id) ?? { editable: true, actor: 'local' };
     const models = cp.store.employeeModels;
     if (!models || !probe) throw new RdError(ErrorCodes.not_ready, '当前环境未接入真实模型');
@@ -26,6 +30,7 @@ export function registerEmployeeModels(app: FastifyInstance, cp: ControlPlane, p
     return { key, body: body.data };
   }
   app.get(path, async req => {
+    if (!cp.store.employeeModels || !probe) { visible(req); return null; }
     const { models, id, editable } = access(req);
     return models.view(id, editable);
   });
