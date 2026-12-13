@@ -1,8 +1,9 @@
+import { markIndependentWorkspace } from './independent-workspace';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  ErrorCodes, PendingRepository, PersonalRepositoryDraft, PersonalRepositoryInput, PersonalRepositoryList,
+  ErrorCodes, PersonalProjectInput, PersonalProjectResult, PendingRepository, PersonalRepositoryDraft, PersonalRepositoryInput, PersonalRepositoryList,
   RdError, personalRepositoryAddress, requestHash,
 } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
@@ -13,7 +14,8 @@ import { personalActorPrefix, type RepositoryConnections } from './connections';
 export const personalPath = '/api/me/repositories';
 const item = personalPath + '/:id';
 const authorize = item + '/github/start';
-export const personalWrites = ['POST ' + personalPath, 'DELETE ' + item, 'POST ' + authorize];
+const projectsPath = '/api/me/projects';
+export const personalWrites = ['POST ' + projectsPath, 'POST ' + personalPath, 'DELETE ' + item, 'POST ' + authorize];
 const record = PersonalRepositoryDraft.extend({ operation: z.uuid() });
 const drafts = z.array(record);
 const notFound = () => new RdError(ErrorCodes.not_found, '未找到待授权仓库');
@@ -82,8 +84,44 @@ export function registerPersonalRepositories(app: FastifyInstance, cp: ControlPl
       const register = registerPersonalCheckout(cp, caller, check, () => remove(id));
       return connections.finishGithub(actor, state, code, register, check, proof);
     };
-    return { actor, sessionBinding, save, remove, checked, finish, pending: () => list().map(view) };
+    async function create(raw: unknown, requestId: string) {
+      const parsed = PersonalProjectInput.safeParse(raw);
+      if (!parsed.success) throw new RdError(ErrorCodes.validation, '请填写项目名或不含凭证的公开 GitHub 仓库地址');
+      const input = parsed.data;
+      const operation = 'personal.project.' + requestHash([actor, requestId]);
+      const digest = requestHash(input);
+      const address = input.source === 'public-github' ? personalRepositoryAddress(input.url, null) : undefined;
+      const check = () => {
+        guard();
+        if (cp.store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.forbidden, '平台已暂停接入');
+      };
+      check();
+      const existing = cp.store.getIdem(operation);
+      if (existing) {
+        if (existing.request_hash !== digest || !existing.response_json)
+          throw new RdError(ErrorCodes.idempotency_conflict, '该请求已用于其他项目');
+        const result = PersonalProjectResult.parse(JSON.parse(existing.response_json));
+        if (!db.get('SELECT 1 FROM p1_project_members WHERE project_id=? AND user_id=?', result.project.id, caller.subjectId))
+          throw new RdError(ErrorCodes.not_found, '项目不存在');
+        return result;
+      }
+      const register = registerPersonalCheckout(cp, caller, check, () => {
+        const row = address && list().find(d => canonical(d.url) === canonical(address.url));
+        if (row) remove(row.id);
+      });
+      const project = await connections.createPersonal(input, actor, requestId, check, (body, saveConnection) =>
+        register(body, projectId => {
+          // registerPersonalCheckout owns the transaction, including the operation and the member grant.
+          markIndependentWorkspace(cp.store, cp.store.mustProject(projectId));
+          cp.store.insertIdem(operation, digest);
+          saveConnection(projectId);
+          cp.store.completeIdem(operation, 201, PersonalProjectResult.parse({ project: { id: projectId, name: body.name } }));
+        }));
+      return PersonalProjectResult.parse({ project });
+    }
+    return { actor, sessionBinding, save, create, remove, checked, finish, pending: () => list().map(view) };
   }
+  app.post(projectsPath, async (req, reply) => reply.code(201).send(await personal(req).create(req.body, requestKey(req))));
   app.get(personalPath, async req => PersonalRepositoryList.parse({ pending: personal(req).pending() }));
   app.post(personalPath, async (req, reply) => {
     const draft = personal(req).save(req.body, requestKey(req));

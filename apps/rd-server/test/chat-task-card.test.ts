@@ -1,3 +1,4 @@
+import { markIndependentWorkspace } from '../src/repositories/independent-workspace';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TaskCard, type TaskCard as Card } from '@starmeta-ai/contracts/rd';
 import { ChatService, openChatDatabase, type ChatRuntime } from '../src/chat/service';
@@ -80,6 +81,18 @@ describe('project chat task cards', () => {
       expect((await app.inject({ url: path, headers })).json()).toMatchObject({ state: 'started', startedTaskId: task.id });
       expect(cp.store.database.all('SELECT id FROM tasks')).toHaveLength(1);
     } finally { chats.raw.close(); }
+  });
+
+  it('locks independent workspaces to diff delivery on the server and rejects widening the scope', async () => {
+    const { cp, path, post } = await fixture();
+    markIndependentWorkspace(cp.store, cp.store.mustProject('prj_demo'));
+    const card = TaskCard.parse((await post(path, { requestId: 'scope', text: '修正退款汇总' })).json());
+    expect(card).toMatchObject({ diffOnlyRequired: true, diffOnly: true });
+    expect(TaskCard.safeParse({ ...card, diffOnly: false }).success).toBe(false);
+    const adjust = path + '/' + card.id + '/adjust';
+    expect((await post(adjust, { expectedVersion: 1, diffOnly: false })).json().error.code).toBe('forbidden');
+    expect((await post(adjust, { expectedVersion: 1, acceptance: ['检查退款汇总'] })).json())
+      .toMatchObject({ diffOnlyRequired: true, diffOnly: true, version: 2 });
   });
 
   it('freezes edited checks and a non-publishing ceiling before planning, even if the model asks for a PR', async () => {

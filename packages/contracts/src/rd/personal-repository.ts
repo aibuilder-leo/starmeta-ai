@@ -30,3 +30,16 @@ export const PendingRepository = PersonalRepositoryDraft.extend({
 export type PendingRepository = z.infer<typeof PendingRepository>;
 export const PersonalRepositoryList = z.strictObject({ pending: z.array(PendingRepository) });
 export type PersonalRepositoryPolicy = { ezoneOrigin: string | null; secureOrigin: boolean };
+
+export const PersonalProjectName = z.string().trim().min(1).max(64)
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N} ._()·（）-]*$/u)
+  .refine(name => !/(?:github_pat_|gh[pousr]_|glpat-|xox[baprs]-|sk-[a-z0-9]{12}|bearer )/i.test(name));
+export const PersonalProjectInput = z.discriminatedUnion('source', [
+  z.strictObject({ source: z.literal('new'), name: PersonalProjectName }),
+  z.strictObject({ source: z.literal('public-github'), url: z.string().trim().max(400)
+    .refine(value => personalRepositoryAddress(value, null)?.provider === 'github') }),
+]);
+export type PersonalProjectInput = z.infer<typeof PersonalProjectInput>;
+export const PersonalProjectResult = z.strictObject({ project: z.strictObject({
+  id: z.string().min(1).max(120), name: z.string().min(1).max(80),
+}) });

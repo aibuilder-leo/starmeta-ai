@@ -62,8 +62,8 @@ export function CardAcceptance({ initial, stale, busy, onCancel, onSave }: EditP
       setRows(current => [...current, { id, text: '' }]);
     }}>＋ 添加条件</button>
     {code && <label className="diff-only">
-      <input type="checkbox" checked={diffOnly} disabled={busy} onChange={event => setDiffOnly(event.target.checked)} />
-      <span><strong>仅交付代码差异</strong><small>不推送分支，不创建合并请求。启动后无法放宽。</small></span>
+      <input type="checkbox" checked={diffOnly} disabled={busy || initial.diffOnlyRequired} onChange={event => setDiffOnly(event.target.checked)} />
+      <span><strong>仅交付代码差异</strong><small>{initial.diffOnlyRequired ? '独立工作区未连接上游仓库，不能推送或创建合并请求。' : '不推送分支，不创建合并请求。启动后无法放宽。'}</small></span>
     </label>}
     {stale && <div role="alert">任务卡已更新。请复制要保留的内容，取消后重新核对。</div>}
     <div className="acts"><button type="submit" className="btn ink" disabled={busy || stale || !valid}>{busy ? '保存中…' : '保存验收'}</button>

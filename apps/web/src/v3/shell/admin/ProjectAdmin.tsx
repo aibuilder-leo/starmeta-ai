@@ -15,8 +15,8 @@ import { Dialog, useAction } from '../../ui';
 import { EmpAv } from '../parts';
 import { Confirm, Row, Toggle } from './parts';
 
-export function ProjectAdmin({ tab, project, overview, canManage, identity, refresh, notify }: {
-  tab: string; project: Project; overview: Overview; canManage: boolean; identity: RdIdentity | undefined; refresh: () => void; notify: (s: string) => void;
+export function ProjectAdmin({ tab, project, overview, canManage, identity, refresh, onHire, notify }: {
+  tab: string; project: Project; overview: Overview; canManage: boolean; identity: RdIdentity | undefined; refresh: () => void; onHire: () => void; notify: (s: string) => void;
 }) {
   const [systems, setSystems] = useState<ProjectSystemView[]>();
   const [duties, setDuties] = useState<DutyView[]>();
@@ -42,6 +42,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
   const ezone = connection?.source === 'ezone-token';
   const secondApprover = useSecondApprover(ezone && tab === 'overview' && canManage && identity?.features?.projectMembers ? project.id : undefined);
   const readiness = projectReadiness(project, scoped.employees, secondApprover);
+  const hasTests = readiness.some(item => item.id === 'tests' && item.done);
+  const coder = scoped.employees.find(employee => employee.state === 'ready' && employee.skills?.includes('code'));
   const integrationOwner = canManage && identity?.features?.projectIntegrations === true;
   const hosts = { github: 'GitHub', gitlab: 'GitLab', fake: '模拟代码托管' };
   const host = connection ? connection.source === 'ezone-token' ? 'Ezone' : 'GitHub' : project.codeHostKind ? hosts[project.codeHostKind] : '未配置';
@@ -76,7 +78,21 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
       {connection?.github && <Row label="自动接收 GitHub Issue 和 PR"><Toggle label="自动接收 GitHub Issue 和 PR" checked={connection.github.enabled}
         disabled={!canManage || source.action.busy} onClick={source.toggle} /></Row>}
       {canManage && oidcMode && connection?.github && <MentionSettings key={project.id} project={project.id} />}</>}
-    {tab === 'run' && <><div className="grp-t">验证命令</div>{project.commands?.map(c => <div className="task-i" key={c.id}><span className="mono grow">{c.command}</span>
+    {tab === 'run' && <>
+      {canManage && <section className="card project-start" aria-label="首次派活">
+        <h2>派活前准备</h2>
+        <div className="task-i"><span className="grow">允许检出到云端沙箱</span>
+          {project.cloudAllowed ? <span className="chip ok">已确认</span> :
+            <button className="btn sm" disabled={action.busy} onClick={() => setDialog('cloud')}>确认检出</button>}</div>
+        <div className="task-i"><span className="grow">必需的测试命令</span>
+          {hasTests ? <span className="chip ok">已配置</span> :
+            <button className="btn sm" onClick={() => setDialog('commands')}>配置测试</button>}</div>
+        <div className="task-i"><span className="grow">在线研发员工</span>
+          {overview.employeesFailed ? <span className="chip">待确认</span> : coder ? <span className="chip ok">{coder.name}</span> :
+            <button className="btn sm" onClick={onHire}>为此项目新建员工</button>}</div>
+        {project.cloudAllowed && hasTests && coder && <p>在新对话中选择「{project.name}」，输入 /do 和开发需求，核对任务卡后再开始。</p>}
+      </section>}
+      <div className="grp-t">验证命令</div>{project.commands?.map(c => <div className="task-i" key={c.id}><span className="mono grow">{c.command}</span>
       <span className="chip">{(c.kind === 'test' ? '测试' : '准备') + (c.required ? ' · 必需' : '')}</span></div>)}
       {canManage && <div className="acts"><button className="btn sm" onClick={() => setDialog('commands')}>管理验证命令</button></div>}
       {project.taskCard && project.parallel && <ProjectRules key={project.version} project={project} canManage={canManage} onSave={saved} />}

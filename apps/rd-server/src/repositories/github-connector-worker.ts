@@ -1,3 +1,5 @@
+import { personalRepositoryAddress } from '@starmeta-ai/contracts/rd';
+import { verifyPublic } from './personal-project';
 import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
@@ -58,14 +60,18 @@ export function buildGithubConnectorWorker(access: GithubConnectorAccess, secret
     return githubItems.parse(await githubJson(api + '/issues?' + query, token));
   });
 
-  const uploadPack = async (req: FastifyRequest, reply: FastifyReply, advertise: boolean) => {
-    const { token } = await access.readAccess();
-    const headers: Record<string, string> = { authorization: 'Basic ' + Buffer.from('x-access-token:' + token).toString('base64') };
+  const uploadPack = async (req: FastifyRequest, reply: FastifyReply, advertise: boolean, anonymous?: string) => {
+    const headers: Record<string, string> = {};
+    if (anonymous === undefined) {
+      const { token } = await access.readAccess();
+      headers.authorization = 'Basic ' + Buffer.from('x-access-token:' + token).toString('base64');
+    }
+    const remote = anonymous === undefined ? git : 'https://github.com/' + anonymous + '.git';
     if (!advertise) headers['content-type'] = uploadPackRequest;
     if (req.headers['git-protocol'] === 'version=2') headers['git-protocol'] = 'version=2';
     const abort = new AbortController();
     reply.raw.once('close', () => { if (!reply.raw.writableEnded) abort.abort(); });
-    const response = await upstream(git + (advertise ? '/info/refs?service=git-upload-pack' : '/git-upload-pack'), {
+    const response = await upstream(remote + (advertise ? '/info/refs?service=git-upload-pack' : '/git-upload-pack'), {
       method: advertise ? 'GET' : 'POST', headers,
       ...(advertise ? {} : { body: new Uint8Array(req.body as Buffer) }),
       redirect: 'error',
@@ -87,6 +93,25 @@ export function buildGithubConnectorWorker(access: GithubConnectorAccess, secret
   app.post('/github/git/git-upload-pack', (req, reply) => {
     if (!Buffer.isBuffer(req.body)) return reply.code(400).send();
     return uploadPack(req, reply, false);
+  });
+  // Public Git is deliberately separate from the single-repository App. Neither
+  // the inbound service token nor any caller headers are forwarded to GitHub.
+  const publicName = (req: FastifyRequest) => {
+    const { owner, repo } = req.params as { owner: string; repo: string };
+    const name = owner + '/' + repo;
+    if (!owner || !repo || personalRepositoryAddress('https://github.com/' + name, null)?.repository !== name)
+      throw new Error('invalid public repository');
+    return name;
+  };
+  const path = '/github/public/:owner/:repo';
+  app.get(path + '/head', async req => verifyPublic(upstream, publicName(req)));
+  app.get(path + '/git/info/refs', (req, reply) => {
+    if ((req.query as { service?: string }).service !== 'git-upload-pack') return reply.code(404).send();
+    return uploadPack(req, reply, true, publicName(req));
+  });
+  app.post(path + '/git/git-upload-pack', (req, reply) => {
+    if (!Buffer.isBuffer(req.body)) return reply.code(400).send();
+    return uploadPack(req, reply, false, publicName(req));
   });
   return app;
 }

@@ -1,3 +1,4 @@
+import { isIndependentWorkspace } from '../repositories/independent-workspace';
 import { randomUUID } from 'node:crypto';
 import { projectRules, ErrorCodes, RdError, TaskCard, requestHash, type TaskCardAdjust, type TaskCardGenerate,
   type ChatSummary, type TaskCardModelOutput, type TaskCardStage, type TaskCardStart } from '@starmeta-ai/contracts/rd';
@@ -221,6 +222,8 @@ export class TaskCards {
       if (this.closeSignal.signal.aborted || this.store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.forbidden, '任务整理已停止');
       const at = new Date().toISOString();
       const card = TaskCard.parse({ title: '', acceptance: [], workType: 'feature', signals: [], needsDesign: false, reasons: [], ...output,
+        ...(output && output.workType !== 'analysis' && isIndependentWorkspace(this.store, projectId)
+          ? { diffOnly: true, diffOnlyRequired: true } : {}),
         assignments: output ? assignments(current, output.needsDesign, output.assignments, output.workType) : [], eligibleEmployeeIds: eligibleIds(current),
         id: 'tcard_' + randomUUID(), chatId: ctx.chatId, projectId, state: output ? 'proposed' : 'paused', version: 1,
         paused: output ? null : { reason, at, ...(body.designFirst ? { designFirst: true } : {}) }, startedTaskId: null, startedPlan: null, designHandoff: null,
@@ -255,6 +258,8 @@ export class TaskCards {
       if (row.start_request_id) throw new RdError(ErrorCodes.conflict, '任务正在启动');
       if (card.workType === 'analysis' && (body.diffOnly || body.needsDesign || body.assignments?.some(a => a.stage !== 'design')))
         throw new RdError(ErrorCodes.validation, '只读分析不能变更为开发任务');
+      if (body.diffOnly === false && (card.diffOnlyRequired || isIndependentWorkspace(this.store, card.projectId)))
+        throw new RdError(ErrorCodes.forbidden, '独立工作区仅交付代码差异');
       const needsDesign = body.needsDesign ?? card.needsDesign;
       const choices = body.assignments ?? card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);
       const input = await this.input(card.projectId, ctx, card.requestText);

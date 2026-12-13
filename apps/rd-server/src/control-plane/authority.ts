@@ -1,3 +1,4 @@
+import { assertIndependentWorkspace, isIndependentWorkspace } from '../repositories/independent-workspace';
 import { isModelPause } from './parallel';
 import { isDiffOnlyCard } from '../chat/task-start';
 import { git } from '../git';
@@ -18,10 +19,18 @@ export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: Projec
   }
   if (!deps.sandboxProvider?.health().available) throw new RdError(ErrorCodes.not_ready, '工作沙箱不可用');
   if (!deps.sandboxProvider.health('verify').available) throw new RdError(ErrorCodes.not_ready, '当前沙箱提供方尚不支持独立候选验证');
+  if (isIndependentWorkspace(deps.store, project.id)) {
+    if (deps.runtime.id !== 'dsh' || deps.sandboxProvider.id === 'fake')
+      throw new RdError(ErrorCodes.not_ready, '独立工作区需要真实模型和已准入的云端沙箱');
+    assertIndependentWorkspace(deps.store, project, deps.workspace.dataDir);
+    return;
+  }
   assertP1Repository(deps, project);
 }
 
 export function publisherForProject(deps: ControlPlaneDeps, projectId: string) {
+  if (isIndependentWorkspace(deps.store, projectId))
+    throw new RdError(ErrorCodes.unauthorized_action, '独立工作区没有发布连接');
   const bound = deps.repositoryConnections?.githubPublisher(projectId);
   if (!bound) return deps.publisher;
   if (!deps.state.p1Active || deps.runtime.id !== 'dsh' || !deps.sandboxProvider || deps.sandboxProvider.id === 'fake') {
@@ -31,6 +40,7 @@ export function publisherForProject(deps: ControlPlaneDeps, projectId: string) {
 }
 
 export function codeHostForProject(deps: ControlPlaneDeps, projectId: string) {
+  if (isIndependentWorkspace(deps.store, projectId)) return undefined;
   return deps.repositoryConnections?.githubCodeHost(projectId) ?? deps.codeHost;
 }
 
@@ -93,7 +103,7 @@ export function fenceTreeRoot(deps: ControlPlaneDeps, rootId: string): void {
 
 export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: DeliveryKind): void {
   if (delivery !== 'diff' && task.task_kind === 'coding' &&
-    (isDiffOnlyCard(task) || (task.parent_task_id && isDiffOnlyCard(deps.store.mustTask(task.parent_task_id)))))
+    (isIndependentWorkspace(deps.store, task.project_id) || isDiffOnlyCard(task) || (task.parent_task_id && isDiffOnlyCard(deps.store.mustTask(task.parent_task_id)))))
     throw new RdError(ErrorCodes.unauthorized_action, '任务卡限定仅交付代码差异');
   const role = taskPosition(deps.store, task);
   if ((role?.position === 'test' && delivery !== 'diff') || (role?.position === 'review' && !['analysis_report','report'].includes(delivery)))

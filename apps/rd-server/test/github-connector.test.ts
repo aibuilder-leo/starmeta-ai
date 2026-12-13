@@ -91,3 +91,39 @@ it('serves a ready workbench during connector enrollment and cancels enrollment 
   }
   expect(paused?.aborted).toBe(true);
 });
+
+it('keeps public GitHub reads anonymous and isolated from the installed repository', async () => {
+  const readAccess = vi.fn(async () => { throw new Error('no shared credentials'); });
+  const auth = { authorization: 'Bearer ' + 'a'.repeat(64) };
+  const path = '/github/public/owner/example';
+  const upstream = vi.fn<typeof fetch>(async (input, init) => {
+    const headers = new Headers(init?.headers);
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has('cookie')).toBe(false);
+    expect(init?.redirect).toBe('error');
+    const url = new URL(String(input));
+    if (url.href === 'https://api.github.com/repos/owner/example') return Response.json({
+      full_name: 'owner/example', id: 71, private: false, visibility: 'public', default_branch: 'main', size: 10,
+    });
+    if (url.href === 'https://api.github.com/repos/owner/example/branches/main') return Response.json({ commit: { sha: '1'.repeat(40) } });
+    expect(url.origin).toBe('https://github.com');
+    expect(url.pathname).toBe('/owner/example.git/' + (init?.method === 'POST' ? 'git-upload-pack' : 'info/refs'));
+    return new Response('git data', { headers: { 'content-type': 'application/x-git-upload-pack-' +
+      (init?.method === 'POST' ? 'result' : 'advertisement') } });
+  });
+  const worker = buildGithubConnectorWorker({ repo: 'private/other', readAccess }, 'a'.repeat(64), upstream);
+  try {
+    expect((await worker.inject(path + '/head')).statusCode).toBe(401);
+    expect((await worker.inject({ url: path + '/git/info/refs?service=git-receive-pack', headers: auth })).statusCode).toBe(404);
+    expect((await worker.inject({ method: 'POST', url: path + '/git/git-receive-pack', headers: auth })).statusCode).toBe(404);
+    expect((await worker.inject({ url: '/github/public/name%2Fx/example/head', headers: auth })).statusCode).toBeGreaterThanOrEqual(400);
+    expect(upstream).not.toHaveBeenCalled();
+    const header = await worker.inject({ url: path + '/head', headers: auth });
+    expect(header.json()).toEqual({ repository: 'owner/example', branch: 'main', providerId: 71, sha: '1'.repeat(40) });
+    expect((await worker.inject({ url: path + '/git/info/refs?service=git-upload-pack', headers: auth })).body).toBe('git data');
+    expect((await worker.inject({ method: 'POST', url: path + '/git/git-upload-pack',
+      headers: { ...auth, 'content-type': 'application/x-git-upload-pack-request' }, payload: Buffer.from('pack') })).body).toBe('git data');
+    expect(readAccess).not.toHaveBeenCalled();
+    expect(upstream).toHaveBeenCalledTimes(4);
+  } finally { await worker.close(); }
+});
