@@ -105,6 +105,9 @@ export class TaskCards {
 
   async close() { this.closeSignal.abort(); await Promise.allSettled(this.queues.values()); }
 
+  // A dispatched task may still be waiting for its link to be saved in the chat database.
+  isProcessing(chatId: string) { return this.queues.has(chatId); }
+
   private async serial<T>(id: string, work: () => Promise<T>): Promise<T> {
     const next = (this.queues.get(id) ?? Promise.resolve()).catch(() => undefined).then(work);
     this.queues.set(id, next);

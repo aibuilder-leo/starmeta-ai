@@ -120,6 +120,26 @@ try {
   await expect(page.getByRole('navigation', { name: '对话历史' }).getByText('暂无历史对话')).toBeVisible();
   await page.goto(conversationUrl);
   await expect(page.getByRole('alert')).toContainText('无法读取对话');
+  // Delete an inactive chat in the default workspace, preserving the new draft and the completed task.
+  await page.goto(frontend + '/#/v3?shell=3');
+  const message = page.getByRole('textbox', { name:'输入消息' });
+  await message.fill('验证新版对话删除');
+  await message.press('Enter');
+  await expect(page.getByRole('button', { name:'编辑原问题' })).toBeVisible();
+  const nav = page.getByRole('complementary', { name:'工作台导航' });
+  await nav.getByRole('button', { name:'新对话', exact:true }).click();
+  await message.fill('另一段未发送的内容');
+  const previous = nav.getByRole('button', { name:'验证新版对话删除', exact:true });
+  await previous.hover();
+  await nav.getByRole('button', { name:'删除对话 验证新版对话删除' }).click();
+  const [deleted] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'DELETE'
+      && new URL(response.url()).pathname.startsWith('/rd-api/api/chats/')),
+    page.getByRole('dialog', { name:'删除对话' }).getByRole('button', { name:'永久删除' }).click(),
+  ]);
+  expect(deleted.status()).toBe(204);
+  await expect(previous).toHaveCount(0);
+  await expect(message).toHaveValue('另一段未发送的内容');
   // Exercise playback against the versioned session created above, including the earlier rejection.
   await page.goto(frontend + '/#/v3/brief?shell=3');
   await expect(page.getByText('已验收', { exact:true })).toBeVisible();

@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ChatPrompt, TaskCardGenerate, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
+import { ChatPrompt, TaskCardGenerate, type ChatSummary, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
 import { Markdown } from '../Markdown';
 import { MarkdownCopy } from '../MarkdownCopy';
 import { chatApi } from '../chat/transport';
@@ -22,10 +22,21 @@ function Glyph({ name }: { name: keyof typeof icons }) {
 }
 
 // Keep drafts in memory only. The parent unmounts on identity and permission changes.
-export function useChatDraft(scope: string) {
+export function useChatDraft(scope: string, removed?: Pick<ChatSummary, 'id' | 'employeeId'>) {
   const [drafts, setDrafts] = useState<Map<string,string>>(() => new Map());
   const input = useRef<HTMLTextAreaElement>(null);
   const [previewFor, setPreview] = useState<string>();
+  useLayoutEffect(() => {
+    if (!removed) return;
+    const key = removed.employeeId ? 'dm:' + removed.employeeId : 'chat:' + removed.id;
+    setDrafts(previous => {
+      if (!previous.has(key)) return previous;
+      const next = new Map(previous);
+      next.delete(key);
+      return next;
+    });
+    setPreview(previous => previous === key ? undefined : previous);
+  }, [removed]);
   const value = drafts.get(scope) ?? '';
   const update = (next: string, expected?: string) => {
     setDrafts(previous => {

@@ -129,8 +129,9 @@ export class ChatService {
     return { chat, turns };
   }
 
-  async remove(owner: string, id: string): Promise<void> {
+  async remove(owner: string, id: string, cardOperationPending = false): Promise<void> {
     this.requireChat(owner, id);
+    if (cardOperationPending) throw new RdError(ErrorCodes.conflict, '正在处理任务，请稍后再删除对话');
     if (this.active.has(id)) throw new RdError(ErrorCodes.conflict, '请先停止回复，再删除对话');
     const pending = this.deleting.get(id);
     if (pending) return pending;

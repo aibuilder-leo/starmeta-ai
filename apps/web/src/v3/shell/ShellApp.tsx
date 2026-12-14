@@ -5,6 +5,8 @@ import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
 import { api } from '../api';
 import { useProjectRegistration } from '../project/useProjectRegistration';
 import { useToast } from '../ui';
+import { TrashIcon } from '../icons';
+import { DeleteChatDialog } from './DeleteChatDialog';
 import { chatApi, openChatStream } from '../chat/transport';
 import type { Overview, V3Employee, V3SessionCard } from '../types';
 import { useChatScroll } from './useChatScroll';
@@ -64,12 +66,15 @@ function toggleTheme(): void {
 }
 
 export function ShellApp() {
-  const [route, setRoute] = useState<ShellRoute>(() => parseShellRoute(location.hash));
+  const [routeHash, setRouteHash] = useState(() => location.hash);
+  const route = useMemo(() => parseShellRoute(routeHash), [routeHash]);
   const [activityOpen, setActivityOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Collapsed>(readCollapsed);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [deleting, setDeleting] = useState<ChatSummary>();
+  const [removed, setRemoved] = useState<Pick<ChatSummary, 'id' | 'employeeId'>>();
   const [briefingReady, setBriefingReady] = useState(false);
   const [scopeError, setScopeError] = useState(false);
   const [identity, setIdentity] = useState<RdIdentity | undefined>();
@@ -134,19 +139,24 @@ export function ShellApp() {
       if (overviewRequest.current === request) overviewRequest.current = undefined;
     });
   }, []);
-  useEffect(() => {
-    const update = () => {
-      const next = parseShellRoute(location.hash);
-      setRoute(next);
-      // A decision in a task group may have just invalidated the previous action.
-      if (next.name === 'home' && route.name !== 'home' && !legacy) {
-        setBriefingReady(false);
-        refreshOverview();
-      }
-    };
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
+  const syncRoute = useCallback(() => {
+    setRouteHash(location.hash);
+    // A decision in a task group may have just invalidated the previous action.
+    if (parseShellRoute(location.hash).name === 'home' && route.name !== 'home' && !legacy) {
+      setBriefingReady(false);
+      refreshOverview();
+    }
   }, [legacy, route.name, refreshOverview]);
+  useEffect(() => {
+    window.addEventListener('hashchange', syncRoute);
+    return () => window.removeEventListener('hashchange', syncRoute);
+  }, [syncRoute]);
+  const go = (path: string) => {
+    location.hash = shellLink(path);
+    // Change the composer scope in the click itself. A fast send can beat hashchange.
+    syncRoute();
+    if (narrow) show(undefined);
+  };
   useEffect(() => {
     if (legacy) return;
     let cancelled = false;
@@ -224,6 +234,20 @@ export function ShellApp() {
   // Mount the draft only once its owner and project scope are known. A later revocation still unmounts it.
   const scopeReady = overview !== null && (!oidcMode || Boolean(identity));
 
+  const onRemove = scopeReady && !overview?.preview ? setDeleting : undefined;
+  const onRemoved = (chat: ChatSummary) => {
+    setDeleting(undefined);
+    setRemoved({id: chat.id, employeeId: chat.employeeId});
+    setChats(previous => previous.filter(item => item.id !== chat.id));
+    const current = parseShellRoute(location.hash);
+    if (current.name === 'chat' && current.id === chat.id) {
+      location.replace(shellLink('/'));
+      syncRoute();
+    }
+    refreshChats();
+    notify(chat.employeeId ? '已删除私聊记录' : '已删除对话');
+  };
+
   const groupProjects = !scopeReady || overview?.preview ? [] : projects.filter(p => !oidcMode || overview?.dispatchableProjectIds?.includes(p.id));
   const groupProject = groupProjects.find(p => p.id === project?.id) ?? groupProjects[0];
 
@@ -245,7 +269,7 @@ export function ShellApp() {
         {narrow && <header className="mobile-head"><button ref={navToggle} type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M1 3h14M1 8h14M1 13h14" stroke="currentColor" strokeWidth="1.5" /></svg></button>
           <b>星伴</b>{route.name === 'brief' ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}>◫</button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
-        <NavPane collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
+        <NavPane go={go} onRemove={onRemove} collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projects={projects} projectId={project?.id} meName={meName}
           projectEntry={registration.available && <button type="button" className="entry-project"
             aria-label={registration.allowed ? '接入项目' : '项目接入说明'} aria-haspopup="dialog"
@@ -267,8 +291,8 @@ export function ShellApp() {
           : <>
             {!scopeReady ? <main className="pane mainpane"><div className="empty" role="status">
               {scopeError ? <>暂时无法读取账号或项目。<button type="button" className="btn" onClick={() => location.reload()}>重新加载</button></> : '正在读取工作台…'}
-            </div></main> : route.name === 'dm' ? <DmMain key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
-              : <MainPane key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
+            </div></main> : route.name === 'dm' ? <DmMain onRemove={onRemove} removed={removed} key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
+              : <MainPane removed={removed} key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 openActivity={reading ? () => setActivityOpen(true) : undefined}
                 overview={overview} onHire={openWizard}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
@@ -286,6 +310,8 @@ export function ShellApp() {
         <ProjectEntry key={identity?.userId} registration={registration} onClose={closeEntry} notify={notify}
           onCreated={id => { closeEntry(); refreshOverview(id); }} />
       </Suspense>}
+      {onRemove && deleting && <DeleteChatDialog chat={deleting} employee={employees.find(e => e.id === deleting.employeeId)?.name}
+        close={() => setDeleting(undefined)} removed={onRemoved}/>}
       {notice && <div className="entry-notice" role="status">{notice}</div>}
       {groupDialog && groupProject && <GroupDialog key={identity?.userId} userId={identity?.userId ?? 'local'} research={Boolean(features?.research)} projects={groupProjects} employees={employees} projectId={groupProject.id} group={groupDialog === 'new' ? undefined : groupDialog}
         close={closeModal} saved={value => { closeModal(); refreshGroups(); location.hash = shellLink('/groups/' + encodeURIComponent(value.id)); }} />}
@@ -296,12 +322,12 @@ export function ShellApp() {
   );
 }
 
-function NavPane({ projectEntry, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, employees, projects, projectId, meName, onNewEmployee }: {
+function NavPane({ go, onRemove, projectEntry, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, employees, projects, projectId, meName, onNewEmployee }: {
+  go: (path: string) => void; onRemove: ((chat: ChatSummary) => void) | undefined;
   projectEntry: ReactNode; manual: GroupSummary[]; createGroup: (() => void) | undefined; meetings: boolean;
   collapsed: boolean; onToggle: () => void; route: ShellRoute; chats: ChatSummary[]; groups: V3SessionCard[];
   employees: V3Employee[]; projects: NonNullable<Overview['projects']>; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
 }) {
-  const go = (path: string) => { location.hash = shellLink(path); };
   const [showAll, setShowAll] = useState(false);
   const [search, setSearch] = useState<string>();
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -343,11 +369,19 @@ function NavPane({ projectEntry, manual, createGroup, meetings, collapsed, onTog
         {query && !history.length && !teams.length && !tasks.length && !people.length && !folders.length &&
           !(meetings && projectId && matches('会议纪要')) && <p className="empty" role="status">没有找到匹配的内容</p>}
         {history.length>0 && <div className="sect"><span>{query ? '对话' : '最近对话'}</span></div>}
-        {recent.map((chat) => (
-          <div key={chat.id} className={route.name === 'chat' && route.id === chat.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/chat/' + encodeURIComponent(chat.id))}>
-            <WorkspaceIcon name="chat" size={15}/><span className="t" title={chat.title}>{chat.title}</span>{(chat.title==='新对话' || repeated.has(chat.title)) && Number.isFinite(Date.parse(chat.createdAt)) && <small className="untitled-time">{new Date(chat.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})}</small>}
-          </div>
-        ))}
+        {recent.map(chat => {
+          const active = route.name === 'chat' && route.id === chat.id;
+          const timestamp = (chat.title==='新对话' || repeated.has(chat.title)) && Number.isFinite(Date.parse(chat.createdAt))
+            ? new Date(chat.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}) : '';
+          return <div key={chat.id} className={'li chat-row' + (active ? ' on' : '')}>
+            <button type="button" className="open-chat" aria-current={active ? 'page' : undefined} onClick={() => go('/chat/' + encodeURIComponent(chat.id))}>
+              <WorkspaceIcon name="chat" size={15}/><span className="t" title={chat.title}>{chat.title}</span>
+              {timestamp && <small className="untitled-time">{timestamp}</small>}
+            </button>
+            {onRemove && <button type="button" className="icon remove-chat" aria-haspopup="dialog" title="删除对话"
+              aria-label={['删除对话',chat.title,timestamp].filter(Boolean).join(' ')} onClick={() => onRemove(chat)}><TrashIcon size={16}/></button>}
+          </div>;
+        })}
         {!query && (history.length > recent.length || showAll && history.length>5) && <button className="history-more" type="button"
           aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
           <WorkspaceIcon name="chevron" size={14}/>{showAll ? '收起对话' : '全部对话 · '+history.length}</button>}
@@ -392,7 +426,8 @@ function repositoryQuestion(text: string) {
   return text.trim().length<=80 && /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:只读)?(?:分析|梳理|看看|介绍|解读|看)(?:一下|下)?(?:当前|这个|该|本|咱们|我们|的)*(?:代码库|代码仓库|仓库|项目|项目代码|仓库代码)(?:的?(?:代码结构|结构|架构|入口|主要模块|目录结构))?[。！!？?吧]*$/u.test(text.replace(/\s+/gu,''));
 }
 
-function MainPane({ speech, briefing, openActivity, overview, onHire, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
+function MainPane({ removed, speech, briefing, openActivity, overview, onHire, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
+  removed: Pick<ChatSummary, 'id' | 'employeeId'> | undefined;
   speech: boolean; briefing: ReactNode; openActivity:(()=>void)|undefined; overview:Overview|null; onHire:(id:string)=>void;
   employees: V3Employee[]; route: ShellRoute; chats: ChatSummary[]; projectName?: string | undefined; projectId?: string | undefined; projectNames: Record<string, string>;
   onProjectChange: (id: string) => void; onChatContext: (chat: Pick<ChatSummary, 'id' | 'projectId'> | undefined) => void; onChatsChanged: () => void;
@@ -400,7 +435,7 @@ function MainPane({ speech, briefing, openActivity, overview, onHire, employees,
   const chatId = route.name === 'chat' ? route.id : undefined;
   const [card, setCard] = useState<TaskCard>();
   const [cardError, setCardError] = useState('');
-  const draft = useChatDraft(chatId ? 'chat:' + chatId : 'new');
+  const draft = useChatDraft(chatId ? 'chat:' + chatId : 'new', removed);
   const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
   const currentChat = useRef(chatId);
   currentChat.current = chatId;
@@ -596,9 +631,12 @@ function ContinuedTaskRight({ id, ...pane }: { id: string; conversation: ReturnT
   return <TaskRight group={useGroup(id)} {...pane} />;
 }
 
-function DmMain({ speech, employee, chats, onChatsChanged, record }: { record: EmployeeRecordData; speech:boolean; employee: V3Employee | undefined; chats: ChatSummary[]; onChatsChanged: () => void }) {
+function DmMain({ speech, employee, chats, onChatsChanged, record, onRemove, removed }: {
+  record: EmployeeRecordData; speech:boolean; employee: V3Employee | undefined; chats: ChatSummary[]; onChatsChanged: () => void;
+  onRemove: ((chat: ChatSummary) => void) | undefined; removed: Pick<ChatSummary, 'id' | 'employeeId'> | undefined;
+}) {
   const existing = employee ? chats.find((chat) => chat.employeeId === employee.id) : undefined;
-  const draft = useChatDraft('dm:' + employee?.id);
+  const draft = useChatDraft('dm:' + employee?.id, removed);
   const [showRecord, setShowRecord] = useState(false);
   const [sendError, setSendError] = useState(false);
   const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
@@ -642,7 +680,10 @@ function DmMain({ speech, employee, chats, onChatsChanged, record }: { record: E
       <div className="main-head"><EmpAv employee={employee} lg /><div className="title"><h1><b>{employee.name}</b></h1>
         <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 私聊 · 只读讨论</div></div>
         {hasTurns && record.stats && (record.stats.recent.length > 0 || !!record.stats.evaluations?.items.length) &&
-          <button type="button" className="btn sm" aria-pressed={showRecord} onClick={() => setShowRecord(value => !value)}>{showRecord ? '回到对话' : '工作记录'}</button>}</div>
+          <button type="button" className="btn sm" aria-pressed={showRecord} onClick={() => setShowRecord(value => !value)}>{showRecord ? '回到对话' : '工作记录'}</button>}
+        {onRemove && existing && !showRecord && <button type="button" className="icon remove-chat" aria-haspopup="dialog"
+          title="删除私聊记录" aria-label="删除私聊记录" onClick={() => onRemove(existing)}><TrashIcon size={17}/></button>}
+      </div>
       <div className="thread" ref={scroll.ref} role="region" aria-label="私聊记录" tabIndex={0}><div className="thread-inner">
         {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
         {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}

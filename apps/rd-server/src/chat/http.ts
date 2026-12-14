@@ -54,7 +54,8 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
   });
   app.get(chat, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send(service.get(identity(request).owner, id(request))));
   if (collection === defaultCollection) app.delete(chat, async (request, reply) => {
-    await service.remove(identity(request).owner, id(request));
+    const chatId = id(request);
+    await service.remove(identity(request).owner, chatId, cards?.isProcessing(chatId));
     return reply.code(204).send();
   });
   app.post(messages, async (request, reply) => {

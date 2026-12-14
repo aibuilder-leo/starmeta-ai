@@ -123,7 +123,7 @@ test('引用、代码块、Markdown 预览、展开和指令选择均保留为�
   await input.fill('本会话未发送');
   await page.getByRole('button',{name:'新对话'}).click();
   await expect(input).toHaveValue('');
-  await page.getByRole('button',{name:/渠道对账/}).click();
+  await button(chat.title).click();
   await expect(input).toHaveValue('本会话未发送');
   expect(writes).toEqual([]);
 });
@@ -297,4 +297,29 @@ test('历史对话的工作动态按实际绑定展示，未绑定时不借用�
   await expand.click();
   await expect(activity).toContainText('选择项目后');
   await expect(activity).not.toContainText('默认项目');
+});
+
+test('生成中的对话删除被拒绝，取消后仍可在新旧对话间切换草稿', async ({page}) => {
+  await conversation(page);
+  const field = page.getByRole('textbox', { name:'输入消息' });
+  await field.fill('原对话草稿');
+  const nav = page.getByRole('complementary', { name:'工作台导航' });
+  const remove = nav.getByRole('button', { name:'删除对话 ' + chat.title });
+  const confirm = page.getByRole('dialog', { name:'删除对话' });
+  await page.route('**/api/chats/' + chat.id, route => {
+    expect(route.request().method()).toBe('DELETE');
+    return route.fulfill({ status:409, json:{error:{code:'conflict',message:'请先停止回复，再删除对话'}} });
+  });
+  await remove.click();
+  await confirm.getByRole('button', { name:'永久删除' }).click();
+  await expect(confirm.getByRole('alert')).toHaveText('请先停止回复，再删除对话');
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+  await expect(field).toHaveValue('原对话草稿');
+  await nav.getByRole('button', { name:'新对话', exact:true }).click();
+  await field.fill('新对话草稿');
+  await expect(page.getByRole('heading', { name:'今天要做什么？' })).toBeVisible();
+  await expect(field).toHaveValue('新对话草稿');
+  await nav.getByRole('button', { name:chat.title, exact:true }).click();
+  await expect(field).toHaveValue('原对话草稿');
 });

@@ -77,6 +77,38 @@
 .sm-shell aside .li:hover,.sm-shell .history-more:hover { background: var(--hover); }
 .sm-shell aside .li.on { background: color-mix(in srgb,var(--fg) 6.5%, transparent); color: var(--fg); font-weight: 560; }
 .sm-shell aside .li.on > svg { color: var(--brand); }
+.sm-shell aside .li.chat-row { gap: 0; padding: 0 4px 0 0; }
+.sm-shell .open-chat {
+  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; text-align: left;
+  min-height: 36px; padding: 7px 3px 7px 10px; border: 0; border-radius: 8px; background: transparent;
+}
+.sm-shell .open-chat svg, .sm-shell .remove-chat { color: var(--muted-ink); }
+.sm-shell .open-chat[aria-current] svg { color: var(--brand); }
+.sm-shell .remove-chat { flex: none; }
+.sm-shell .remove-chat:is(:hover,:focus-visible) { color: var(--err); background: var(--err-bg); }
+@media (min-width: 901px) and (hover: hover) and (pointer: fine) {
+  .sm-shell .chat-row:not(.on,:hover,:focus-within) .remove-chat { opacity: 0; pointer-events: none; }
+}
+@media (pointer: coarse), (max-width: 900px) {
+  .sm-shell .remove-chat { width: 36px; height: 36px; }
+  .sm-shell .open-chat { min-height: 40px; }
+}
+.sm-shell .chat-removal .v3-dialog {
+  color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 20px;
+  width: min(398px, 100vw - 32px); max-height: calc(100dvh - 40px); margin: auto; padding: 22px; font: inherit; box-shadow: var(--pop);
+}
+.sm-shell .chat-removal dialog::backdrop { background: #10122255; }
+.sm-shell .chat-removal .v3-dialog-head { display: flex; align-items: center; justify-content: space-between; font-size: 17px; }
+.sm-shell .chat-removal .v3-dialog-head button { border: 0; background: transparent; color: var(--fg-3); font-size: 21px; line-height: 1; width: 30px; height: 30px; border-radius: 8px; }
+.sm-shell .chat-removal .v3-dialog-head button:hover { background: var(--panel-2); }
+.sm-shell .removal-target { margin-top: 14px; padding: 12px 14px; background: var(--panel-2); border-radius: 12px; overflow-wrap: anywhere; }
+.sm-shell .removal-target small { display: block; color: var(--fg-3); font-size: 12px; margin-top: 4px; }
+.sm-shell .chat-removal p { color: var(--fg-2); font-size: 14px; margin: 14px 0; }
+.sm-shell .chat-removal p[role=alert] { color: var(--fg); background: var(--err-bg); padding: 8px 12px; border-radius: 8px; }
+.sm-shell .chat-removal .acts { justify-content: flex-end; margin-top: 22px; }
+.sm-shell .chat-removal .btn { min-height: 38px; padding: 6px 16px; font-size: 14px; }
+.sm-shell .chat-removal .confirm-remove { background: #bf302c; border-color: transparent; color: white; }
+.sm-shell .chat-removal .confirm-remove:hover { background: #a92725; }
 .sm-shell .history-more { color: var(--fg-3); background: none; border: 0; font-size: 12px; padding-block: 3px; min-height: 30px; }
 .sm-shell .history-more[aria-expanded=true] svg { transform: rotate(180deg); }
 .sm-shell aside .li .av { width: 24px; height: 24px; margin: -2px 0 -2px -3px; }
