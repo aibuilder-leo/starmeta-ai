@@ -7,26 +7,25 @@
   overflow-wrap: anywhere;
 }
 .sm-shell .sm-brief:fullscreen { height: 100dvh; width: 100%; border-radius: 0; background: var(--panel); }
-.sm-shell .brief-home { font-size: 13px; color: var(--pine); }
+.sm-shell .brief-home { font-size: 13px; color: var(--accent); }
 .sm-shell .sm-brief :is(h1,h2,h3,p,ol,blockquote) { margin: 0; }
 .sm-shell .sm-brief :where(a,button,summary) { cursor: pointer; }
 .sm-shell .sm-brief button:disabled { opacity: .45; cursor: default; }
 .sm-shell .sm-brief :where(code,time) { font: 12px/1.6 var(--mono); overflow-wrap: anywhere; }
 .sm-shell .sm-brief svg { flex: none; }
 .sm-shell .sm-brief :where(button:not(.btn,.icon)) { background: none; padding: 0; border: 0; }
-.sm-shell .sm-brief :is(.brief-top,.brief-foot,.brief-path,.brief-back,.brief-picker,.brief-text,.brief-meta,.brief-team,.brief-person,.brief-progress,.brief-tail,.brief-h,.brief-row,.brief-commit,.brief-keys) {
+.sm-shell .sm-brief :is(.brief-top,.brief-path,.brief-back,.brief-picker,.brief-text,.brief-meta,.brief-team,.brief-person,.brief-tail,.brief-h,.brief-row,.brief-commit) {
   display: flex; align-items: center; gap: 8px;
 }
 .sm-shell .brief-gap { flex: 1; }
-.sm-shell .brief-top,.sm-shell .brief-foot {
+.sm-shell .brief-top {
   flex: none;
   padding: 10px max(var(--gutter), calc((100% - 1112px)/2));
   color: var(--caption); font-size: 13px;
 }
 .sm-shell .brief-top { border-bottom: 1px solid var(--line); min-height: 54px; }
-.sm-shell .brief-foot { border-top: 1px solid var(--line); min-height: 56px; }
 .sm-shell .brief-path { font-size: 15px; font-weight: 600; color: var(--fg); white-space: nowrap; }
-.sm-shell .brief-play { display: grid; color: var(--pine); place-items: center; }
+.sm-shell .brief-play { display: grid; color: var(--accent); place-items: center; }
 .sm-shell .brief-picker { position: relative; background: var(--panel-2); color: var(--fg-2); border-radius: 9px; padding: 5px 10px; font: 12.5px/1.6 var(--mono); }
 .sm-shell .brief-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sm-shell .brief-picker select { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
@@ -39,7 +38,7 @@
 .sm-shell .brief-hero { padding: clamp(18px, 3.2vh, 36px) 0 16px; }
 .sm-shell .brief-meta { color: var(--caption); font-size: 12.5px; }
 .sm-shell .brief-env { white-space: nowrap; font-size: 12px; }
-.sm-shell .brief-badge { display: inline-flex; align-items: center; flex: none; font-size: 12px; line-height: 1.55; padding: 2px 7px; border-radius: 6px; background: var(--pine-bg); color: var(--pine); font-weight: 550; }
+.sm-shell .brief-badge { display: inline-flex; align-items: center; flex: none; font-size: 12px; line-height: 1.55; padding: 2px 7px; border-radius: 6px; background: var(--accent-bg); color: var(--accent); font-weight: 550; }
 .sm-shell .brief-badge.warn { background: var(--err-bg); color: var(--danger); }
 .sm-shell .brief-badge.waiting { background: var(--accent-bg); color: var(--fg-2); }
 .sm-shell .sm-brief h1 { font-size: clamp(21px, 2.5cqi, 28px); line-height: 1.36; font-weight: 650; letter-spacing: -.025em; margin: 10px 0 11px; text-wrap: pretty; }
@@ -53,13 +52,8 @@
 .sm-shell .sm-brief .brief-phases { flex-wrap: nowrap; margin: 0 0 18px; background: var(--bg); padding: 4px; gap: 4px; border-radius: 12px; }
 .sm-shell .brief-phases button { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 7px 4px; min-width: 0; color: var(--caption); font-size: 13.5px; }
 .sm-shell .brief-phases button.on { font-weight: 600; color: var(--fg); }
-.sm-shell .brief-phases button.on svg { color: var(--pine); }
+.sm-shell .brief-phases button.on svg { color: var(--accent); }
 .sm-shell .brief-phases button:hover { color: var(--fg); }
-.sm-shell .brief-progress { font: 12px/1.5 var(--mono); white-space: nowrap; color: var(--caption); }
-.sm-shell .brief-progress strong { color: var(--fg); font-size: 16px; }
-.sm-shell .brief-progress span { padding-left: 4px; font: 13px/1.6 var(--font); color: var(--fg-2); }
-.sm-shell .sm-brief .brief-keys { gap: 4px; font-size: 12px; margin-right: 12px; }
-.sm-shell .brief-keys kbd { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 5px; font: 13px/1.45 var(--font); padding: 0 5px; }
 .sm-shell .sm-brief .brief-next { font-weight: 520; font-size: 13px; padding: 6px 12px 6px 16px; white-space: nowrap; }
 .sm-shell .brief-stage { animation: sm-brief-in .18s ease-out; font-size: 14px; color: var(--fg-2); }
 @keyframes sm-brief-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
@@ -71,7 +65,7 @@
 .sm-shell .brief-h { justify-content: space-between; color: var(--caption); margin-bottom: 10px; }
 .sm-shell .sm-brief h2 { color: var(--fg); font-size: 15px; font-weight: 600; }
 .sm-shell .sm-brief h3 { color: var(--fg); font-size: 14px; margin: 14px 0 5px; }
-.sm-shell .sm-brief .brief-text { color: var(--pine); gap: 4px; font-size: 13px; text-align: left; }
+.sm-shell .sm-brief .brief-text { color: var(--accent); gap: 4px; font-size: 13px; text-align: left; }
 .sm-shell .brief-muted { color: var(--caption); font-size: 13px; margin: 6px 0; }
 .sm-shell .brief-danger { color: var(--danger); }
 .sm-shell .brief-pre,.sm-shell .brief-item p { white-space: pre-wrap; line-height: 1.75; }
@@ -81,13 +75,13 @@
 .sm-shell .brief-events li:before { content: ''; position: absolute; top: 50%; left: 9px; height: 100%; width: 1px; background: var(--line-2); }
 .sm-shell .brief-events li:last-child:before { display: none; }
 .sm-shell .brief-events i { display: grid; place-items: center; border-radius: 50%; width: 20px; height: 20px; font: normal 12px/1 var(--mono); color: var(--caption); background: var(--bg); z-index: 1; }
-.sm-shell .brief-events .has i { color: var(--pine); background: var(--pine-bg); }
+.sm-shell .brief-events .has i { color: var(--accent); background: var(--accent-bg); }
 .sm-shell .brief-events b { color: var(--fg); font-weight: 550; }
 .sm-shell .brief-events span,.sm-shell .brief-events time { color: var(--caption); }
 .sm-shell .brief-events time { white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
-.sm-shell .sm-brief .brief-tail { margin-top: 9px; padding: 8px 10px; background: var(--panel-2); color: var(--pine); border-radius: 9px; font-size: 13px; }
+.sm-shell .sm-brief .brief-tail { margin-top: 9px; padding: 8px 10px; background: var(--panel-2); color: var(--accent); border-radius: 9px; font-size: 13px; }
 .sm-shell .brief-tail span,.sm-shell .brief-row span { flex: 1; }
-.sm-shell .brief-tail:hover { background: var(--pine-bg); }
+.sm-shell .brief-tail:hover { background: var(--accent-bg); }
 .sm-shell .brief-result { display: flex; gap: 4px; padding: 4px 0 13px; }
 .sm-shell .brief-result div { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 3px; }
 .sm-shell .brief-result div+div { border-left: 1px solid var(--line); padding-left: 8%; }
@@ -96,11 +90,11 @@
 .sm-shell .brief-cut { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .sm-shell .sm-brief .brief-row { padding: 10px 0; width: 100%; text-align: left; font-size: 13.5px; border-top: 1px solid var(--line); }
 .sm-shell .brief-row svg,.sm-shell .brief-note svg,.sm-shell .brief-use svg { color: var(--caption); }
-.sm-shell .brief-row:hover,.sm-shell .brief-row:hover svg { color: var(--pine); }
+.sm-shell .brief-row:hover,.sm-shell .brief-row:hover svg { color: var(--accent); }
 .sm-shell .sm-brief .brief-note { display: flex; gap: 18px; align-items: center; width: 100%; text-align: left; grid-column: 1 / -1; padding: 13px 17px; background: var(--panel-2); border-radius: 12px; font-size: 13px; line-height: 1.75; }
 .sm-shell .brief-note .brief-person { flex: none; }
 .sm-shell .brief-note span+span { flex: 1; }
-.sm-shell .sm-brief .brief-note:hover { background: var(--pine-bg); }
+.sm-shell .sm-brief .brief-note:hover { background: var(--accent-bg); }
 .sm-shell .brief-original { grid-column: 1 / -1; font-size: 13px; }
 .sm-shell .brief-original summary { font-weight: 550; color: var(--fg-2); }
 .sm-shell .brief-original p { padding: 10px 0; }
@@ -140,7 +134,7 @@
 .sm-shell .brief-diff code.marked { background: var(--accent-bg); box-shadow: inset 3px 0 var(--accent); outline: 0; color: var(--fg); }
 .sm-shell .brief-versions { display: flex; gap: 6px; flex-wrap: wrap; }
 .sm-shell .brief-versions button { border: 1px solid var(--line-2); border-radius: 8px; padding: 5px 10px; font-size: 12.5px; }
-.sm-shell .brief-versions button[aria-pressed=true] { border-color: var(--pine); color: var(--pine); background: var(--pine-bg); font-weight: 550; }
+.sm-shell .brief-versions button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); font-weight: 550; }
 .sm-shell .brief-commit { padding: 11px 0 4px; color: var(--caption); font-size: 13px; justify-content: space-between; }
 .sm-shell .brief-commit b { color: var(--fg); font-weight: 550; }
 .sm-shell .sm-brief blockquote { margin-top: 10px; white-space: pre-wrap; padding: 8px 12px; border-left: 3px solid var(--line-2); background: var(--panel-2); font-size: 13px; }
@@ -150,7 +144,7 @@
 .sm-shell .brief-delivery.has-review .brief-panel > p { margin: 8px 0 12px; }
 @container playback (width < 890px) {
   .sm-shell .brief-body { padding-inline: 20px; }
-  .sm-shell .sm-brief .brief-top,.sm-shell .sm-brief .brief-foot { padding-inline: 20px; }
+  .sm-shell .sm-brief .brief-top { padding-inline: 20px; }
   .sm-shell .brief-panel { padding: 14px 15px; }
   .sm-shell .brief-events li { gap: 8px; font-size: 12.5px; }
   .sm-shell .brief-columns { grid-template-columns: minmax(0,1.05fr) minmax(0,1fr); gap: 12px; }
@@ -166,7 +160,7 @@
 }
 @container playback (width < 565px) {
   .sm-shell .brief-body { padding: 0 14px 16px; }
-  .sm-shell .sm-brief .brief-top,.sm-shell .sm-brief .brief-foot { padding: 8px 14px; gap: 6px; font-size: 12px; min-height: 48px; }
+  .sm-shell .sm-brief .brief-top { padding: 8px 14px; gap: 6px; font-size: 12px; min-height: 48px; }
   .sm-shell .sm-brief .brief-path { font-size: 14px; gap: 3px; }
   .sm-shell .sm-brief .brief-picker { padding: 5px; gap: 4px; font-size: 12px; }
   .sm-shell .sm-brief .brief-back { padding-left: 0; white-space: nowrap; }
@@ -181,15 +175,13 @@
   .sm-shell .brief-team>svg { width: 11px; }
   .sm-shell .sm-brief .brief-phases { gap: 2px; padding: 3px; margin-bottom: 12px; }
   .sm-shell .sm-brief .brief-phases button { flex-direction: column; padding: 7px 0; font-size: 11.5px; gap: 3px; white-space: nowrap; }
-  .sm-shell .sm-brief .brief-keys { display: none; }
-  .sm-shell .brief-progress span { font-size: 12px; }
   .sm-shell .brief-panel { padding: 14px; }
   .sm-shell .brief-events li { gap: 7px; }
   .sm-shell .brief-events time { font-size: 11.5px; }
   .sm-shell .brief-item p { font-size: 13px; }
 }
 @container playback (width < 365px) {
-  .sm-shell .brief-play,.sm-shell .brief-back svg,.sm-shell .brief-progress span { display: none; }
+  .sm-shell .brief-play,.sm-shell .brief-back svg { display: none; }
   .sm-shell .brief-events li { grid-template-columns: 20px auto 1fr; }
   .sm-shell .brief-events time { display: none; }
   .sm-shell .brief-person .av { width: 20px; height: 20px; }

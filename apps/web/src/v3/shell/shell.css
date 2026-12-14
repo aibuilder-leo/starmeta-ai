@@ -1,9 +1,9 @@
-/* 由演示稿 .local/design/ux-demo/index.html 的样式原样生成，只加了 .sm-shell 作用域前缀。改样式请先改演示稿再重新生成。 */
+/* 基础组件与布局。工作台导航、首页及对话见 workspace.css。 */
 
 .sm-shell {
-  --bg: #F7F6F3; --panel: #FFFFFF; --panel-2: #FBFAF8; --line: #ECEAE5; --line-2: #DFDCD5;
-  --fg: #1D1D1F; --fg-2: #424245; --fg-3: #6E6E73; --fg-4: #A1A1A6;
-  --ink: #1D1D1F; --on-ink: #FFFFFF; --accent: #0071E3; --accent-bg: #EAF3FD;
+  --bg: #f7f7f8; --panel: #fff; --panel-2: #f7f8fa; --line: #eaeaf0; --line-2: #dddde5;
+  --fg: #19191f; --fg-2: #43434f; --fg-3: #696975; --fg-4: var(--fg-3);
+  --ink: #212127; --on-ink: #fff; --accent: #384dd0; --accent-bg: #eef1ff;
   --ok: #1E8E4E; --ok-bg: #E8F6EE; --warn: #B25E00; --warn-bg: #FFF4E5; --err: #D13B2E; --err-bg: #FDEDEB;
   --add: #E8F6EE; --del: #FDEDEB; --term: #1C1C1E; --term-fg: #E5E5EA;
   --shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 24px rgba(0,0,0,.04); --pop: 0 20px 60px rgba(0,0,0,.18);
@@ -12,9 +12,9 @@
   --r: 16px;
 }
 :root[data-theme='dark'] .sm-shell {
-  --bg: #0B0B0C; --panel: #161618; --panel-2: #1C1C1F; --line: #26262A; --line-2: #333338;
-  --fg: #F5F5F7; --fg-2: #D2D2D7; --fg-3: #98989D; --fg-4: #6E6E73;
-  --ink: #F5F5F7; --on-ink: #0B0B0C; --accent: #2997FF; --accent-bg: rgba(41,151,255,.14);
+  --bg: #141419; --panel: #1b1b21; --panel-2: #24242c; --line: #30303b; --line-2: #3f3f4a;
+  --fg: #f5f5f8; --fg-2: #d2d2dd; --fg-3: #aaaab9; --fg-4: var(--fg-3);
+  --ink: #fafaff; --on-ink: #17171f; --accent: #acb6ff; --accent-bg: #2d3152;
   --ok: #30D158; --ok-bg: rgba(48,209,88,.12); --warn: #FF9F0A; --warn-bg: rgba(255,159,10,.12); --err: #FF453A; --err-bg: rgba(255,69,58,.12);
   --add: rgba(48,209,88,.12); --del: rgba(255,69,58,.12); --term: #000; --term-fg: #D2D2D7;
   --shadow: 0 1px 2px rgba(0,0,0,.3), 0 6px 24px rgba(0,0,0,.3); --pop: 0 20px 60px rgba(0,0,0,.6);
@@ -303,7 +303,7 @@
 .sm-shell .li.dim { opacity: 1; }
 /* 时间、步骤和验证状态也是可核对的内容。 */
 .sm-shell .m .who small, .sm-shell .sys, .sm-shell .grp-t, .sm-shell .grp-t span, .sm-shell .mem-s, .sm-shell .cchip small, .sm-shell .tiny, .sm-shell .step, .sm-shell .fi-s, .sm-shell .fi-h .t, .sm-shell .dfile .fh small, .sm-shell .fchip small { color: var(--fg-3); }
-.sm-shell .step.done, .sm-shell .chip.ok, .sm-shell .wz-steps .done, .sm-shell .fchip.seen { color: var(--pine, var(--fg-2)); }
+.sm-shell .step.done, .sm-shell .chip.ok, .sm-shell .wz-steps .done, .sm-shell .fchip.seen { color: var(--accent, var(--fg-2)); }
 .sm-shell .main-head .title h1 { margin: 0; font-size: 15px; font-weight: inherit; line-height: inherit; overflow-wrap: anywhere; }
 .sm-shell .card dd { min-width: 0; overflow-wrap: anywhere; }
 .sm-shell .task-i:has(.assigned-list) .grow, .sm-shell .set-r:has(.assigned-list) .grow { flex: 1 0 auto; }

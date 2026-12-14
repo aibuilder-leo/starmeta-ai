@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react';
+import { Portrait } from './Portrait';
+import { StarMark } from './Brand';
 import type { V3Employee } from '../types';
 
-/** 与演示稿一致的小部件：头像与进度环。 */
-const palette = ['#AF52DE', '#0071E3', '#FF9500', '#34C759', '#FF2D55', '#5856D6', '#00C7BE'];
-export const starColor = '#5856D6';
-export const meColor = '#8E8E93';
+const palette = ['#7972ef', '#5d9bff', '#fe8758', '#aa7ce6', '#f3b642', '#ef7b9c', '#5dbac3'];
+export const meColor = '#444556';
+
+export function AssistantMark() {
+  return <span aria-hidden="true" className="av lg assistant-mark"><StarMark/></span>;
+}
 
 const roleNames: Record<string, string> = { architect: '架构师', 'fullstack-engineer': '全栈研发', 'backend-engineer': '后端研发', 'review-engineer': '评审员', 'test-engineer': '测试研发' };
 export function employeeRole(employee: V3Employee): string {
@@ -13,11 +17,10 @@ export function employeeRole(employee: V3Employee): string {
   return roleNames[employee.templateId] || employee.positionName || template || employee.skillLabel || employee.responsibility || '数字员工';
 }
 
-export function colorOf(employee: Pick<V3Employee, 'id' | 'color'>): string {
-  if (employee.color) return employee.color;
+function variantOf(id:string) {
   let hash = 0;
-  for (const char of employee.id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return palette[hash % palette.length]!;
+  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return hash;
 }
 
 export function Av({ name, color, lg }: { name: string; color: string; lg?: boolean }) {
@@ -25,7 +28,8 @@ export function Av({ name, color, lg }: { name: string; color: string; lg?: bool
 }
 
 export function EmpAv({ employee, lg }: { employee: Pick<V3Employee, 'id' | 'color' | 'name'>; lg?: boolean }) {
-  return <Av name={employee.name} color={colorOf(employee)} {...(lg ? { lg } : {})} />;
+  const variant = variantOf(employee.id);
+  return <Portrait large={!!lg} color={employee.color || palette[variant % palette.length]!} variant={variant}/>;
 }
 
 export function Ring({ pct, size = 44 }: { pct: number; size?: number }) {

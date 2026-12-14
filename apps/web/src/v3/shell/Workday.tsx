@@ -7,19 +7,18 @@ const labels: Record<string,string> = {
   done:'已完成', failed:'执行失败', stopped:'已停止', cancelled:'已取消', partial:'部分完成', paused:'已暂停',
 };
 
-export function Spark(){
-  return <svg aria-hidden="true" width="44" height="44" viewBox="0 0 48 48">
-    <path fill="currentColor" d="M22 2C24 17 27 21 42 23 27 25 24 29 22 44 19 29 16 25 2 23 16 21 19 17 22 2Z"/>
-    <path fill="#75cdb2" d="M22 2V23H2C16 21 19 17 22 2ZM22 44V23H42C27 25 24 29 22 44ZM39 1Q40 8 47 9 40 10 39 17 38 10 31 9 38 8 39 1"/>
-  </svg>;
+export function Today() {
+  const now = new Date();
+  const day = now.toLocaleDateString('zh-CN', { month:'long', day:'numeric', weekday:'long' });
+  return <time className="today" dateTime={now.toISOString()}>{day}</time>;
 }
 
 export function Team({employees,projectId}:{employees:V3Employee[];projectId:string|undefined}){
   const ready=employees.filter(e=>e.state==='ready' && projectId && (e.projectIds?.includes(projectId) || e.projectId===projectId));
   if (!ready.length) return null;
   return <section className="work-team" aria-label="项目员工">
-    <h2>可以一起工作的员工</h2>
-    <div>{ready.map(e=><a key={e.id} href={shellLink('/dm/'+encodeURIComponent(e.id))} title={e.responsibility ?? e.name}>
+    <h2>项目成员 <span>{ready.length}</span></h2>
+    <div>{ready.map(e=><a key={e.id} href={shellLink('/dm/'+encodeURIComponent(e.id))} title={'与'+e.name+'私聊'}>
       <EmpAv employee={e} lg/><span><b>{e.name}</b><small>{e.positionName || e.templateName || e.skillLabel}</small></span>
     </a>)}</div>
   </section>;

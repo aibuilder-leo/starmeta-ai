@@ -124,6 +124,7 @@ test('自动任务群仅标注当前任务成员，不触发独立回复或派�
 test('侧栏点名同样会插入分隔符，选择后可以继续输入', async ({ page }) => {
   const { input, posted } = await visit(page);
   await input.fill('review');
+  await page.getByRole('button',{name:'群组成员'}).click();
   await page.getByRole('button', { name: '@ 提问' }).first().click();
   await expect(input).toHaveValue('review @阿程 ');
   await expect(input).toBeFocused();

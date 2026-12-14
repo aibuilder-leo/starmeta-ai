@@ -2,7 +2,7 @@
 .sm-shell .shell-answer { gap: 10px; font-size: 14.5px; line-height: 1.76; }
 .sm-shell .shell-answer .v3-md-heading { font-size: 1.12em; line-height: 1.5; }
 .sm-shell .shell-answer .v3-md-heading[data-depth="1"] { font-size: 1.23em; }
-.sm-shell .shell-answer .v3-md-quote { background: var(--panel-2); border-color: var(--pine); border-radius: 0 8px 8px 0; padding: 8px 13px; }
+.sm-shell .shell-answer .v3-md-quote { background: var(--panel-2); border-color: var(--accent); border-radius: 0 8px 8px 0; padding: 8px 13px; }
 .sm-shell .shell-answer .v3-md-pre { padding: 13px 15px; font: 13px/1.62 var(--mono, ui-monospace, monospace); }
 .sm-shell .shell-answer .v3-md-pre-head { font: 12px/1.6 var(--mono, ui-monospace, monospace); gap: 12px; color: var(--fg-2); }
 .sm-shell .shell-answer .v3-md-copy { min-height: 26px; }
@@ -19,11 +19,11 @@
   color: var(--fg-2); background: transparent; font: 12px/1.4 var(--font); min-height: 28px; padding: 3px 6px;
 }
 .sm-shell .answer-tools button:hover, .sm-shell .chat-composer .compose-tool:is(:hover, [aria-pressed=true], [aria-expanded=true]):enabled {
-  background: var(--panel-2); color: var(--pine);
+  background: var(--panel-2); color: var(--accent);
 }
 .sm-shell .answer-tools svg { width: 14px; height: 14px; }
 .sm-shell .chat-composer { min-width: 0; position: relative; }
-.sm-shell .chat-composer:focus-within { border-color: var(--pine); box-shadow: var(--shadow), 0 0 0 2px color-mix(in srgb,var(--pine) 10%,transparent); }
+.sm-shell .chat-composer:focus-within { border-color: var(--accent); box-shadow: var(--shadow), 0 0 0 2px color-mix(in srgb,var(--accent) 10%,transparent); }
 .sm-shell .chat-composer textarea { box-sizing: border-box; max-height: min(200px, 32dvh); padding: 2px 0; }
 .sm-shell .chat-composer textarea[hidden] { display: none; }
 .sm-shell .chat-composer .cbar { gap: 4px; flex-wrap: wrap; }
@@ -37,7 +37,7 @@
 .sm-shell .chat-composer .compose-tool:disabled { cursor: default; opacity: .42; }
 .sm-shell .edit-hint { font-size: 11.5px; color: var(--fg-2); font-variant-numeric: tabular-nums; margin-right: 6px; }
 .sm-shell .chat-composer .send { width: 34px; height: 34px; flex: none; }
-.sm-shell .chat-composer .send:hover:enabled { background: var(--pine); color: var(--on-ink); }
+.sm-shell .chat-composer .send:hover:enabled { background: var(--accent); color: var(--on-ink); }
 .sm-shell .chat-composer .send svg { width: 19px; height: 19px; }
 .sm-shell .chat-composer .stop-answer { background: var(--ink); }
 .sm-shell .chat-composer .draft-preview { min-height: 56px; max-height: 32dvh; overflow: auto; padding: 5px 4px 9px 0; }
@@ -51,7 +51,7 @@
   text-align: left; font: 13px/1.6 var(--font); padding: 7px; gap: 10px;
 }
 .sm-shell .chat-composer .command-list .chosen { background: var(--panel-2); }
-.sm-shell .chat-composer .command-list code { font-size: 12px; font-weight: 600; min-width: 60px; color: var(--pine); }
+.sm-shell .chat-composer .command-list code { font-size: 12px; font-weight: 600; min-width: 60px; color: var(--accent); }
 .sm-shell .chat-composer .command-list small { color: var(--fg-2); font-size: 12px; margin-left: auto; }
 .sm-shell .chat-composer { container-type: inline-size; }
 @container (max-width: 490px) {
@@ -100,4 +100,4 @@
   color: var(--fg); background: var(--panel); box-shadow: var(--shadow); padding: 6px 14px;
   font: 12px/1.35 var(--font); border: 1px solid var(--line-2); border-radius: 999px;
 }
-.sm-shell .chat-footer .to-latest:hover { border-color: var(--pine); color: var(--pine); }
+.sm-shell .chat-footer .to-latest:hover { border-color: var(--accent); color: var(--accent); }

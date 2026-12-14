@@ -39,7 +39,7 @@ for (const mode of ['code','analysis'] as const) {
     const add = button('＋ 添加条件'), save = button('保存验收');
     await edit.click();
     await expect(box(1)).toBeFocused();
-    await expect(button('开始任务')).toHaveCount(0);
+    await expect(button(analysis ? '开始只读分析' : '开始任务')).toHaveCount(0);
     await expect(panel.getByRole('checkbox')).toHaveCount(analysis?0:1);
     await box(1).fill(' ');
     await expect(save).toBeDisabled();
@@ -85,7 +85,7 @@ for (const mode of ['code','analysis'] as const) {
     await page.reload();
     await expect(panel.getByRole('listitem')).toHaveText(acceptance);
     await expect(panel.getByText('仅交付代码差异')).toHaveCount(analysis?0:1);
-    await expect(button('开始任务')).toBeEnabled();
+    await expect(button(analysis ? '开始只读分析' : '开始任务')).toBeEnabled();
     await checkWorkspaceAccess(page,'窄屏深色任务卡');
     await edit.click();
     await box(1).fill('x'.repeat(200));

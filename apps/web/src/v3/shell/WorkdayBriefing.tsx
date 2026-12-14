@@ -78,7 +78,7 @@ function Row({item,now}:{item:Focus;now:number}){
         aria-label={callToAction(item)+' '+task.publicNumber}>{callToAction(item)}
         <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M2 8h11m-5-5 5 5-5 5"/></svg>
       </a>
-      {kind==='done' && <a href={shellLink('/brief/'+id+'?show=1')} aria-label={'投屏讲解 '+task.publicNumber}>投屏讲解</a>}
+      {kind==='done' && <a href={shellLink('/brief/'+id+'?summary=1')} aria-label={'任务小结 '+task.publicNumber}>任务小结</a>}
     </div>
   </article>;
 }
@@ -89,14 +89,15 @@ export function WorkdayBriefing({overview,projectId}:{overview:Overview;projectI
   const list=select(overview,projectId);
   const first=list[0];
   if (!first) return null;
+  const limit = 2;
   const mine=list.filter(row=>row.kind==='mine').length;
   const heading=mine ? mine+' 项等你处理' : first.kind==='other' ? '等待处理' : first.kind==='work' ? '正在推进' : '最近完成';
   return <section className="work-briefing" aria-label="项目交接" data-kind={first.kind}>
     <div className="briefing-title">
       <h2 aria-live="polite">{heading}</h2>
-      {list.length>1 && <button type="button" aria-expanded={more} onClick={()=>setMore(!more)}>
-        {more?'收起':'查看其余 '+(list.length-1)+' 项'}</button>}
+      {list.length>limit && <button type="button" aria-expanded={more} onClick={()=>setMore(!more)}>
+        {more?'收起':'查看其余 '+(list.length-limit)+' 项'}</button>}
     </div>
-    {(more?list:[first]).map(row=><Row item={row} key={row.task.id} now={now}/>)}
+    {(more?list:list.slice(0,limit)).map(row=><Row item={row} key={row.task.id} now={now}/>)}
   </section>;
 }

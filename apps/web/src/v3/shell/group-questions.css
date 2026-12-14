@@ -16,8 +16,8 @@
   padding:7px 12px; border-radius:10px; border:1px solid var(--line-2); background:var(--panel);
   color:var(--fg-2); font-size:13px; line-height:1.5; white-space:normal; overflow-wrap:anywhere;
 }
-.sm-shell .task-questions .v3-btn:hover:enabled { border-color:var(--pine); }
-.sm-shell .task-questions .v3-btn[aria-pressed=true] { color:var(--pine); background:var(--pine-bg); border-color:var(--pine); font-weight:600; }
+.sm-shell .task-questions .v3-btn:hover:enabled { border-color:var(--accent); }
+.sm-shell .task-questions .v3-btn[aria-pressed=true] { color:var(--accent); background:var(--accent-bg); border-color:var(--accent); font-weight:600; }
 .sm-shell .task-questions .v3-btn[type=submit] { border:0; background:var(--ink); color:var(--on-ink); min-width:104px; }
 .sm-shell .task-questions button:disabled { cursor:default; opacity:.58; }
 .sm-shell .task-questions label { display:block; color:var(--fg-2); font-size:13px; margin:12px 0 0; }

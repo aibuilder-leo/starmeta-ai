@@ -158,7 +158,7 @@ try {
   await page.setViewportSize({width:390,height:820});
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('heading',{name:'启动时带入的经验'})).toBeVisible();
-  await page.getByRole('button',{name:'回到简报'}).click();
+  await summary.click();
   await expect(page.getByRole('heading',{name:'成果一览'})).toBeVisible();
   expect(await page.locator('main').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
   await inspectPlayback('mobile');

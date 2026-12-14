@@ -49,8 +49,8 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
       plan:{ id:'plan-3',replySummary:options.replies, stages:[{name:'核对订单来源'},{name:'验证退款归属'}], acceptance:['保留原有行为','金额无误'], allowedPaths:[], forbidden:[] },
       mr:{iid:99, sha:'1'.repeat(40), simulated:false, url:'https://example.invalid/pull/99'},
       session:{sandboxes:[],gates:[], ...options.learning && {
-        memories:[{id:'known',scope:'project',revision:1,text:'请勿投屏项目记忆正文'}],
-        proposedMemories:[{id:'suggestion',scope:'employee',text:'请勿投屏待确认建议',version:1}],
+        memories:[{id:'known',scope:'project',revision:1,text:'请勿显示项目记忆正文'}],
+        proposedMemories:[{id:'suggestion',scope:'employee',text:'请勿显示待确认建议',version:1}],
         memoryTrails:[
           {memoryId:'known', revision:1, source:{taskId:'older',publicNumber:'T-8'}, recent:[]},
           {memoryId:'new', revision:1, source:{taskId:'tsk_story',publicNumber:'T-10'}, recent:[{taskId:'next',publicNumber:'T-11'}]},
@@ -60,7 +60,7 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
     }});
     return route.fulfill({status:404,json:{}});
   });
-  await page.goto('/#/v3/brief/tsk_story?shell=3' + (options.show ? '&show=1' : ''));
+  await page.goto('/#/v3/brief/tsk_story?shell=3' + (options.show ? '&source=history&show=1' : ''));
   if (options.show) return writes;
   await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'交付成果'}).click();
   return writes;
@@ -143,34 +143,30 @@ test('单次交付保留原视图，不显示对照入口', async({page})=>{
   await expect(page.getByRole('button',{name:/v3 · 已通过/})).toBeVisible();
 });
 
-test('投屏讲解按实际交付串联任务、返工、验收和项目经验，退出可回到单版', async ({page}) => {
+test('任务小结按实际交付串联任务、返工、验收和项目经验，退出可回到单版', async ({page}) => {
   const a = candidate(1,4), b = candidate(2,4);
   b.evidence.commitSha = b.codingArtifacts.commitSha = a.evidence.commitSha;
   const writes = await playback(page, [candidate(3,6,true), b, a], { learning:true });
-  const trigger = page.getByRole('button',{name:'投屏讲解'});
+  const trigger = page.getByRole('button',{name:'任务小结'});
   await trigger.click({timeout:4500});
-  const screen = page.getByRole('dialog',{name:'工作讲解'});
+  const screen = page.getByRole('dialog',{name:'任务小结'});
   await expect(screen).toContainText('核准部分退款的归属');
   await expect(screen).toContainText('模拟运行');
   await expect(screen).toContainText('2 项验收条件');
-  expect(await screen.locator('h2').evaluate(element=>parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(30);
+  await expect(screen.getByRole('heading',{level:2})).toContainText('核准部分退款的归属');
   await expect(screen.locator('a,input,textarea,form')).toHaveCount(0);
-  await page.keyboard.press('ArrowRight');
   await expect(screen).toContainText('核对订单来源');
-  await page.keyboard.press('ArrowRight');
   await expect(screen).toContainText('2 次退回');
   await expect(screen).toContainText('第 2 版的审阅记录');
   await expect(screen).toContainText('第 1、2 版指向同一提交');
   await expect(screen).toContainText('6 项测试通过');
-  await screen.getByRole('button',{name:'下一幕'}).click();
   await expect(screen).toContainText('1 项需人工核对');
   await expect(screen).toContainText('已验收');
   await expect(screen).not.toContainText('PR #99');
-  await page.keyboard.press('End');
   await expect(screen).toContainText('来自 T-8');
   await expect(screen).toContainText('已带入 T-11');
   await expect(screen).toContainText('1 条建议待确认');
-  await expect(screen).not.toContainText('请勿投屏');
+  await expect(screen).not.toContainText('请勿显示');
   await page.keyboard.press('Escape');
   await expect(screen).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -178,45 +174,36 @@ test('投屏讲解按实际交付串联任务、返工、验收和项目经验�
   expect(writes).toEqual([]);
 });
 
-test('移动投屏按键可暂停，自动翻页停在最后一幕，重读链接回到普通回放', async ({page}) => {
+test('手机旧链接打开同一份任务小结，阅读位置不被翻页打断，退出时保留其他参数', async ({page}) => {
   await page.clock.install({time:new Date('2026-01-02T00:00:00Z')});
   await page.setViewportSize({width:320,height:630});
   await playback(page, [candidate(3,7,true)], { show:true });
-  const screen = page.getByRole('dialog',{name:'工作讲解'});
+  const screen = page.getByRole('dialog',{name:'任务小结'});
   await expect(screen).toBeVisible({timeout:6000});
-  await checkWorkspaceAccess(page,'.replay-show');
+  await checkWorkspaceAccess(page,'.task-summary');
+  await expect(screen).toContainText('7 项测试通过');
+  const content = screen.getByRole('region',{name:'任务小结正文'});
+  expect(await content.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+  await content.evaluate(el=>el.scrollTo(0,120));
+  const offset=await content.evaluate(el=>el.scrollTop);
+  expect(offset).toBeGreaterThan(0);
   await page.clock.fastForward(38000);
-  await expect(screen.locator('[aria-current="step"]')).toHaveText(/任务/);
-  await screen.getByRole('button',{name:'自动翻页'}).click();
-  await page.clock.fastForward(36000);
-  await expect(screen).toContainText('核对订单来源');
-  await page.keyboard.press('ArrowRight');
-  await expect(screen.getByRole('button',{name:'自动翻页'})).toBeVisible();
-  await page.clock.fastForward(38000);
-  await expect(screen.locator('[aria-current="step"]')).toHaveText(/交付/);
-  await screen.getByRole('button',{name:'自动翻页'}).click();
-  for (let i=0;i<3;i++) await page.clock.fastForward(36000);
-  await expect(screen.locator('[aria-current="step"]')).toHaveText(/经验/);
-  await expect(screen.getByRole('button',{name:'暂停翻页'})).toHaveCount(0);
-  await expect(screen).toContainText('没有可见的经验记录');
-  await expect(screen.getByRole('button',{name:'回到开场'})).toBeInViewport({ratio:0.98});
-  expect(await screen.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
-  await checkWorkspaceAccess(page,'.replay-show');
-  await screen.getByRole('button',{name:'退出讲解'}).click();
-  await expect(page).not.toHaveURL(/show=1/);
+  expect(await content.evaluate(el=>el.scrollTop)).toBe(offset);
+  await expect(screen.getByRole('button',{name:'关闭小结'})).toBeInViewport();
+  await screen.getByRole('button',{name:'关闭小结'}).click();
+  await expect(page).toHaveURL(/tsk_story\?source=history$/);
+  await expect(page.getByRole('button',{name:'任务小结'})).toBeVisible();
   await page.reload();
-  await expect(page.getByRole('button',{name:'投屏讲解'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'成果一览'})).toBeVisible();
   await expect(screen).toHaveCount(0);
 });
 
-test('返工中的讲解不沿用旧版测试、旧 PR 或历史验收结论，权限失效立即退出', async ({page}) => {
+test('返工中的小结不沿用旧版测试、旧 PR 或历史验收结论，权限失效立即退出', async ({page}) => {
   const access = { unavailable:false, show:true, reworking:true };
   await page.clock.install();
   await playback(page,[candidate(1,93,true)],access);
-  const screen = page.getByRole('dialog',{name:'工作讲解'});
+  const screen = page.getByRole('dialog',{name:'任务小结'});
   await expect(screen).toBeVisible();
-  await page.keyboard.press('End');
-  await page.keyboard.press('ArrowLeft');
   await expect(screen).toContainText('第 3 版');
   await expect(screen).toContainText('暂无本版验证记录');
   await expect(screen).not.toContainText(/93 项测试通过|PR #99|已验收/);
@@ -227,13 +214,12 @@ test('返工中的讲解不沿用旧版测试、旧 PR 或历史验收结论，�
   await expect(page.getByText('核准部分退款的归属')).toHaveCount(0);
 });
 
-test('投屏核对交付提交和文件证明，错版时隐藏对应的结论和测试数', async ({page}) => {
+test('小结核对交付提交和文件证明，错版时隐藏对应的结论和测试数', async ({page}) => {
   const v = candidate(3,93,true);
   v.codingArtifacts.commitSha = 'd'.repeat(40);
   await playback(page,[v],{show:true});
-  const screen = page.getByRole('dialog',{name:'工作讲解'});
+  const screen = page.getByRole('dialog',{name:'任务小结'});
   await expect(screen).toBeVisible();
-  await screen.getByRole('button',{name:/验证/}).click();
   await expect(screen).toContainText('本版证据不一致');
   await expect(screen).not.toContainText(/93 项测试通过|PR #99/);
 });
@@ -250,14 +236,12 @@ test('同一版再次交回报告，保留各次正文，只为最新一份提�
   await expect(latest).toHaveAttribute('aria-pressed','false');
   await expect(page.getByText('结算方案初稿')).toBeVisible();
   await expect(follow).toHaveCount(0);
-  await page.getByRole('button',{name:'投屏讲解'}).click();
-  const screen = page.getByRole('dialog',{name:'工作讲解'});
-  await screen.getByRole('button',{name:'交付'}).click();
+  await page.getByRole('button',{name:'任务小结'}).click();
+  const screen = page.getByRole('dialog',{name:'任务小结'});
   await expect(screen).toContainText('1 版交付');
   await expect(screen).toContainText('2 份交付记录');
   await expect(screen).toContainText('已转交 T-11');
-  await expect(screen.locator('.show-versions li')).toHaveCount(1);
-  await screen.getByRole('button',{name:'验证'}).click();
+  await expect(screen.locator('.summary-versions li')).toHaveCount(1);
   await expect(screen).toContainText('结算方案修订稿');
   await expect(screen).not.toContainText('结算方案初稿');
   expect(writes).toEqual([]);
@@ -266,7 +250,7 @@ test('同一版再次交回报告，保留各次正文，只为最新一份提�
 const replies = {planId:'plan-3',choices:1,written:1,askedAt:'2026-01-01T00:00:01.000Z',
   answeredAt:'2026-01-01T00:02:19.000Z',publishedAt:'2026-01-01T00:03:28.000Z'};
 
-test('回放从提问、正式答复追到计划公示，手机投屏只展示数量', async ({page})=>{
+test('回放从提问、正式答复追到计划公示，手机小结只展示数量', async ({page})=>{
   await page.setViewportSize({width:390,height:844});
   const writes=await playback(page,[candidate(3,4,true)],{replies});
   const phases=page.getByRole('navigation',{name:'工作阶段'});
@@ -279,25 +263,23 @@ test('回放从提问、正式答复追到计划公示，手机投屏只展示�
   expect(await trail.locator('time').evaluateAll(els=>els.map(e=>e.getAttribute('datetime'))))
     .toEqual([replies.askedAt,replies.answeredAt,replies.publishedAt]);
   await checkWorkspaceAccess(page,'.brief-activity[aria-label]');
-  await page.getByRole('button',{name:'投屏讲解'}).click();
-  const screen=page.getByRole('dialog',{name:'工作讲解'});
-  await page.keyboard.press('ArrowRight');
+  await page.getByRole('button',{name:'任务小结'}).click();
+  const screen=page.getByRole('dialog',{name:'任务小结'});
   await expect(screen).toContainText('计划公示前，收到 2 项答复');
   await expect(screen).toContainText('选项答复 1 项 · 书面答复 1 项');
   await expect(screen).toContainText('核对订单来源');
   await expect(screen).not.toContainText('plan-3');
-  await checkWorkspaceAccess(page,'.replay-show');
+  await checkWorkspaceAccess(page,'.task-summary');
   expect(writes).toEqual([]);
 });
 
 for (const [why,override] of [['计划不符',{planId:'plan-1'}],['答复晚于计划',{answeredAt:'2026-01-02T01:00:00.000Z'}]] as const) {
-  test('不把无效澄清证据带入回放或投屏 · '+why, async({page})=>{
+  test('不把无效澄清证据带入回放或小结 · '+why, async({page})=>{
     const writes=await playback(page,[candidate(3,4,true)],{replies:{...replies,...override}});
     await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'自主执行'}).click();
     await expect(page.getByRole('list',{name:'计划公示前的澄清'})).toHaveCount(0);
-    await page.getByRole('button',{name:'投屏讲解'}).click();
-    await page.keyboard.press('ArrowRight');
-    const screen=page.getByRole('dialog',{name:'工作讲解'});
+    await page.getByRole('button',{name:'任务小结'}).click();
+    const screen=page.getByRole('dialog',{name:'任务小结'});
     await expect(screen).toContainText('计划分成 2 步');
     await expect(screen).not.toContainText('答复');
     expect(writes).toEqual([]);
@@ -332,7 +314,7 @@ const reviewDelivery = () => {
   return {...delivery,candidateReview};
 };
 
-test('交叉检查区分差异和待核实意见，投屏隐藏具体问题', async ({page})=>{
+test('交叉检查区分差异和待核实意见，小结隐藏具体问题', async ({page})=>{
   await page.setViewportSize({width:360,height:780});
   const delivery=reviewDelivery();
   const writes=await playback(page,[delivery]);
@@ -342,9 +324,8 @@ test('交叉检查区分差异和待核实意见，投屏隐藏具体问题', as
   await pane.getByRole('button',{name:/test.mjs · 第 2 行/}).click();
   await expect(page.getByText('check3',{exact:false}).first()).toBeVisible();
   await checkWorkspaceAccess(page,'.brief-delivery');
-  await page.getByRole('button',{name:'投屏讲解'}).click();
-  const show=page.getByRole('dialog',{name:'工作讲解'});
-  await show.getByRole('button',{name:'验证'}).click();
+  await page.getByRole('button',{name:'任务小结'}).click();
+  const show=page.getByRole('dialog',{name:'任务小结'});
   await expect(show).toContainText('小审 · 有待核实项');
   await expect(show).not.toContainText(/test.mjs|请核实调用前的导入/);
   expect(writes).toEqual([]);

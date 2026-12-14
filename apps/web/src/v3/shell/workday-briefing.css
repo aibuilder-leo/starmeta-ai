@@ -1,41 +1,43 @@
 .sm-shell .work-briefing {
-  container:briefing / inline-size; max-width:760px; margin:0 auto;
-  background:linear-gradient(105deg,color-mix(in srgb,var(--pine-bg) 64%,var(--panel)),var(--panel));
-  border:1px solid color-mix(in srgb,var(--pine) 14%,var(--line)); border-radius:17px;
-  padding:14px 20px; color:var(--fg); overflow-wrap:anywhere;
+  container:briefing / inline-size; margin:36px 0 0; overflow-wrap:anywhere;
+  color:var(--fg);
 }
 .sm-shell .work-briefing+.work-team { margin-top:clamp(20px,3.8vh,40px); }
 .sm-shell .work-briefing :is(.briefing-title,.briefing-row,.briefing-links,h2),
 .sm-shell .work-briefing .briefing-links a {
   display:flex; align-items:center; justify-content:space-between; gap:10px;
 }
-.sm-shell .work-briefing .briefing-title { margin-bottom:8px; }
+.sm-shell .work-briefing .briefing-title { margin-bottom:12px; }
 .sm-shell .work-briefing .briefing-title h2 {
-  justify-content:flex-start; gap:8px; margin:0; color:var(--pine); font-size:13px; font-weight:600;
+  justify-content:flex-start; gap:8px; margin:0; color:var(--fg-2); font-size:14px; font-weight:550;
 }
-.sm-shell .briefing-title h2::before {
-  content:''; width:7px; height:7px; border-radius:50%; background:currentColor;
+.sm-shell .briefing-row {
+  border:1px solid var(--line); border-radius:15px; padding:17px 20px; background:var(--panel);
+  box-shadow:0 2px 4px #18183f04;
+}
+.sm-shell .work-briefing[data-kind=mine] .briefing-title h2::before {
+  content:''; width:7px; height:7px; margin:0 3px; border-radius:50%; background:#fa8852; box-shadow:0 0 0 3px #fe9e611a;
 }
 .sm-shell .work-briefing .briefing-title button {
-  padding:5px; font:inherit; background:none; border:0; color:var(--pine); font-size:13px; font-weight:550;
+  padding:5px; font:inherit; background:none; border:0; color:var(--accent); font-size:13px; font-weight:550;
 }
-.sm-shell .work-briefing .briefing-title button:hover { text-decoration:underline; }
-.sm-shell .briefing-row+.briefing-row { border-top:1px solid var(--line-2); margin-top:14px; padding-top:14px; }
+.sm-shell .work-briefing .briefing-title button:hover { background:var(--accent-bg); }
+.sm-shell .briefing-row+.briefing-row { margin-top:9px; }
 .sm-shell .briefing-row>div:first-child { flex:1; min-width:0; }
-.sm-shell .briefing-row strong { display:block; font-size:16px; line-height:1.5; font-weight:600; }
-.sm-shell .briefing-row p { font-size:13px; line-height:1.6; margin:5px 0 0; color:var(--fg-2); }
+.sm-shell .briefing-row strong { display:block; font-size:15px; line-height:1.5; font-weight:560; }
+.sm-shell .briefing-row p { font-size:13px; line-height:1.6; margin:5px 0 0; color:var(--fg-3); }
 .sm-shell .work-briefing .briefing-links { flex:none; gap:8px; }
 .sm-shell .work-briefing .briefing-links a {
   border-radius:10px; padding:8px 13px; justify-content:center; gap:6px;
-  color:var(--pine); background:var(--pine-bg); white-space:nowrap; text-decoration:none; font-size:13px; font-weight:550;
+  color:var(--accent); background:var(--accent-bg); white-space:nowrap; text-decoration:none; font-size:13px; font-weight:550;
 }
-.sm-shell .work-briefing .briefing-links a:hover { box-shadow:inset 0 0 0 1px var(--pine); }
-.sm-shell .work-briefing[data-kind=mine] .briefing-row:first-of-type a { background:var(--pine); color:var(--panel); }
-.sm-shell .work-briefing[data-kind=mine] .briefing-row:first-of-type a:hover { text-decoration:underline; }
+.sm-shell .work-briefing .briefing-links a:hover { box-shadow:inset 0 0 0 1px var(--accent); }
+.sm-shell .work-briefing[data-kind=mine] .briefing-row:first-of-type a { background:var(--ink); color:var(--on-ink); }
+.sm-shell .work-briefing[data-kind=mine] .briefing-row:first-of-type a:hover { background:var(--accent); }
 @container briefing (width < 530px) {
   .sm-shell .work-briefing .briefing-row { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
   .sm-shell .work-briefing .briefing-row strong { font-size:15px; }
   .sm-shell .work-briefing .briefing-links { flex-wrap:wrap; justify-content:flex-start; }
   .sm-shell .work-briefing .briefing-links a { min-height:40px; flex:1; }
 }
-@media(max-width:560px) { .sm-shell .work-briefing { padding:14px; } }
+@media(max-width:560px) { .sm-shell .briefing-row { padding:14px; } }

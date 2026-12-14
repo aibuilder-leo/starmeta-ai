@@ -121,7 +121,7 @@ test('引用、代码块、Markdown 预览、展开和指令选择均保留为�
   await input.fill('/do ' + '分'.repeat(4001));
   await expect(button('发送（Enter）')).toBeDisabled();
   await input.fill('本会话未发送');
-  await page.getByRole('button',{name:'＋ 新对话'}).click();
+  await page.getByRole('button',{name:'新对话'}).click();
   await expect(input).toHaveValue('');
   await page.getByRole('button',{name:/渠道对账/}).click();
   await expect(input).toHaveValue('本会话未发送');
@@ -159,7 +159,7 @@ test('项目加载完成再开放输入，同一权限刷新保留草稿，撤�
     return route.fulfill({json:path==='chats'?{chats:[]}:{}});
   });
   await page.goto('/#/v3?shell=3');
-  await expect(page.getByRole('button',{name:'＋ 新对话'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'新对话'})).toBeVisible();
   const input = page.getByLabel('输入消息');
   await expect(page.getByText('正在读取工作台…')).toBeVisible();
   await expect(input).toHaveCount(0);
@@ -286,12 +286,15 @@ test('历史对话的工作动态按实际绑定展示，未绑定时不借用�
     return route.fulfill({status:404,json:{}});
   });
   await page.goto('/#/v3/chat/'+chat.id+'?shell=3');
+  const expand = page.getByRole('button',{name:'工作动态',exact:true});
+  await expand.click();
   const activity = page.getByRole('region',{name:'工作动态'});
   await expect(activity.getByRole('region',{name:'项目进展'})).toContainText('历史订单');
   await expect(activity).not.toContainText('默认项目');
   linked = false;
   await page.reload();
   await expect(page.getByText('我已收到。')).toBeVisible();
+  await expand.click();
   await expect(activity).toContainText('选择项目后');
   await expect(activity).not.toContainText('默认项目');
 });

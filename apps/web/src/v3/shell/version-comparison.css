@@ -1,8 +1,8 @@
 .sm-shell .brief-versions .compare-open {
   margin-left: auto; display: inline-flex; gap: 6px; align-items: center;
-  color: var(--pine); background: var(--pine-bg); border-color: transparent; font-weight: 550;
+  color: var(--accent); background: var(--accent-bg); border-color: transparent; font-weight: 550;
 }
-.sm-shell .brief-versions .compare-open:hover { border-color: var(--pine); }
+.sm-shell .brief-versions .compare-open:hover { border-color: var(--accent); }
 .sm-shell .version-comparison { position: relative; color: var(--fg); font-variant-numeric: tabular-nums; }
 .sm-shell .version-comparison:focus { outline: none; }
 .sm-shell .version-comparison > header,
@@ -28,7 +28,7 @@
 .sm-shell .compare-sheets article > header { background: var(--panel-2); flex-wrap: wrap; }
 .sm-shell .compare-sheets header code { margin-left: auto; color: var(--caption); }
 .sm-shell .compare-decision { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; background: var(--bg); }
-.sm-shell .compare-decision[data-state=accepted] { color: var(--pine); background: var(--pine-bg); }
+.sm-shell .compare-decision[data-state=accepted] { color: var(--accent); background: var(--accent-bg); }
 .sm-shell .compare-decision[data-state=rejected] { color: color-mix(in srgb, var(--warn) 70%, var(--fg)); background: var(--warn-bg); }
 .sm-shell .compare-outcome { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .sm-shell .compare-outcome strong { font-size: clamp(18px, 2.1cqi, 24px); line-height: 1.5; font-weight: 600; letter-spacing: -.02em; }
@@ -39,7 +39,7 @@
 .sm-shell .compare-note .brief-text { margin-left: 6px; display: inline; }
 .sm-shell .compare-cross { margin-top: 13px; border-left: 2px solid var(--line-2); padding-left: 10px; font-size: 13px; }
 .sm-shell .compare-cross b { display: block; font-weight: 550; }
-.sm-shell .compare-files .compare-added { margin: 0 6px 0 10px; color: var(--pine); }
+.sm-shell .compare-files .compare-added { margin: 0 6px 0 10px; color: var(--accent); }
 .sm-shell .compare-files .compare-removed { margin-right: 10px; color: var(--danger); }
 .sm-shell .compare-file { display: block; margin-top: 3px; }
 .sm-shell .compare-sheets footer { display: flex; align-items: center; }

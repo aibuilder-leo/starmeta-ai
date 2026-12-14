@@ -100,6 +100,7 @@ type ComposerProps = {
   placeholder: string;
   speech: boolean;
   big?: boolean;
+  taskMode?: boolean;
   privateChat?: boolean;
   unavailable?: boolean;
   busy: boolean;
@@ -112,7 +113,7 @@ const commands = [
   { prefix: '/review ', label: '评审 PR', details: '输入 GitHub PR 链接' },
 ];
 
-export function ChatComposer({ draft, children, placeholder, speech, big, privateChat, unavailable, busy, send, chatId, running }: ComposerProps) {
+export function ChatComposer({ draft, children, placeholder, speech, big, taskMode, privateChat, unavailable, busy, send, chatId, running }: ComposerProps) {
   const [wide, setWide] = useState(false);
   const [showCommands, setShow] = useState(false);
   const [choice, setChoice] = useState(0);
@@ -122,7 +123,7 @@ export function ChatComposer({ draft, children, placeholder, speech, big, privat
   const { value, input, preview } = draft;
   const trimmed = value.trim();
   const task = !privateChat && /^\/do(?:\s|$)/iu.test(trimmed);
-  const limit = (task ? TaskCardGenerate.shape.text.unwrap() : ChatPrompt).maxLength;
+  const limit = (task || taskMode ? TaskCardGenerate.shape.text.unwrap() : ChatPrompt).maxLength;
   const size = task ? trimmed.slice(3).trim().length : trimmed.length;
   const exceeds = limit !== null && size > limit;
   const blocked = busy || unavailable || exceeds;
@@ -207,7 +208,7 @@ export function ChatComposer({ draft, children, placeholder, speech, big, privat
         <Voice enabled={speech} onText={text => draft.insert((input.current?.value ?? value) + text)} />
         {running ? <button type="button" className="send stop-answer" title="停止生成" aria-label="停止生成" disabled={unavailable || stopping === running.id}
           onClick={() => void stop()}><Glyph name="stop" /></button> :
-          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={blocked} onClick={submit}><Glyph name="send" /></button>}
+          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={blocked || !trimmed} onClick={submit}><Glyph name="send" /></button>}
       </div>
     </div>
     {exceeds && <div className="hint" role="alert">内容超出 {size - limit} 字，请精简后再发送。草稿已保留。</div>}

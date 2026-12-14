@@ -2,6 +2,12 @@ import type { V3Session, DeliveryView } from '../types';
 
 type Check = NonNullable<NonNullable<V3Session['evidence']>['tests']>[number];
 
+// Do not include logs, diffs, private links or memory bodies in the summary.
+export function excerpt(value: string, limit = 52) {
+  const text = Array.from(value.replace(/(?:https?:\/\/|www\.)[^\s]+/giu, '〔链接〕').replace(/\s+/gu,' ').trim());
+  return text.length > limit ? text.slice(0,limit).join('') + '…' : text.join('');
+}
+
 /** The command exit code alone does not establish how many assertions passed. */
 export function testSummary(tests: Check[] = []) {
   if (!tests.length) return { ok: false, text: '暂无测试记录' };

@@ -10,10 +10,12 @@ import type { Overview, V3Employee, V3SessionCard } from '../types';
 import { useChatScroll } from './useChatScroll';
 import { useShellLayout } from './useShellLayout';
 import { adminLink, parseShellRoute, shellLink, type ShellRoute } from './route';
-import { Av, colorOf, EmpAv, meColor, starColor, useFadeIn } from './parts';
+import { AssistantMark, Av, EmpAv, meColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
+import { WorkspaceIcon } from './WorkspaceIcon';
 import { WorkdayBriefing } from './WorkdayBriefing';
-import { Activity, Spark, Team } from './Workday';
+import { Daybreak, StarMark } from './Brand';
+import { Activity, Today, Team } from './Workday';
 import { Profile } from './Profile';
 import { GrowthScope } from './EmployeeMemories';
 import { EmployeeRecord, useEmployeeStats, type EmployeeRecordData } from './EmployeeRecord';
@@ -25,6 +27,7 @@ import { rd, RdApiError } from '../http';
 import './shell.css';
 import './entry.css';
 import './conversation.css';
+import './workspace.css';
 
 const ProjectEntry = lazy(() => import('./ProjectEntry'));
 const Brief = lazy(() => import('./Brief'));
@@ -35,11 +38,6 @@ const Wizard = lazy(() => import('./Wizard').then(m => ({ default: m.Wizard })))
 const AdminPanes = lazy(() => import('./admin/AdminPanes').then(m => ({ default: m.AdminPanes })));
 
 const LegacyApp = lazy(() => import('../App').then((module) => ({ default: module.V3App })));
-
-/**
- * 三栏外壳（交互依据 .local/design/ux-demo/index.html）。DOM 结构与类名和演示稿一致，样式来自 shell.css。
- * 第一个 PR：外壳、导航、主对话（接现有对话接口）、右侧占位与折叠。
- */
 
 type Collapsed = { c1: boolean; c3: boolean };
 
@@ -67,6 +65,8 @@ function toggleTheme(): void {
 
 export function ShellApp() {
   const [route, setRoute] = useState<ShellRoute>(() => parseShellRoute(location.hash));
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Collapsed>(readCollapsed);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [chats, setChats] = useState<ChatSummary[]>([]);
@@ -227,13 +227,16 @@ export function ShellApp() {
   const groupProjects = !scopeReady || overview?.preview ? [] : projects.filter(p => !oidcMode || overview?.dispatchableProjectIds?.includes(p.id));
   const groupProject = groupProjects.find(p => p.id === project?.id) ?? groupProjects[0];
 
-  const style = { '--c1': collapsed.c1 ? '40px' : '236px', '--c3': collapsed.c3 ? '40px' : '360px' } as CSSProperties;
+  const conversations = route.name === 'home' || route.name === 'chat';
+  const discussion = route.name==='discussion';
+  const reading = !narrow && (conversations && !activityOpen || discussion && !membersOpen);
+  const style = { '--c1': collapsed.c1 ? '48px' : '252px', '--c3': reading ? '0px' : !conversations && !discussion && collapsed.c3 ? '44px' : '328px' } as CSSProperties;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
     <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
       ? { user: identity.userId, projects } : undefined}>
     <div className="sm-shell">
-      <div className="shell" style={style} data-sheet={sheet} onKeyDown={event => {
+      <div className="shell" style={style} data-reading={reading || undefined} data-sheet={sheet} onKeyDown={event => {
         const el = event.target as HTMLElement;
         if ((event.key === 'Enter' || event.key === ' ') && el.matches('[role="button"]:not(button),[role="checkbox"]:not(input)')) {
           event.preventDefault(); el.click();
@@ -254,7 +257,9 @@ export function ShellApp() {
         {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}
-          groupProjects={groupProjects} meetings={Boolean(features?.meetings)} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side} /> :
+          groupProjects={groupProjects} meetings={Boolean(features?.meetings)} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side}
+          collapsed={false} onToggle={() => narrow ? show(undefined) : setMembersOpen(false)}
+          reveal={reading ? () => setMembersOpen(true) : undefined} /> :
           route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} onHire={openWizard} overview={overview} identity={identity} onChanged={() => refreshOverview()}
@@ -264,12 +269,15 @@ export function ShellApp() {
               {scopeError ? <>暂时无法读取账号或项目。<button type="button" className="btn" onClick={() => location.reload()}>重新加载</button></> : '正在读取工作台…'}
             </div></main> : route.name === 'dm' ? <DmMain key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
+                openActivity={reading ? () => setActivityOpen(true) : undefined}
+                overview={overview} onHire={openWizard}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 briefing={route.name==='home' && briefingReady && project && overview &&
                   <WorkdayBriefing key={project.id} projectId={project.id} overview={overview}/>}
                 onProjectChange={setProjectId} onChatContext={setChatContext}
                 onChatsChanged={refreshChats} />}
-            <RightPane items={activity} projectName={activityProject?.name} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} employees={employees.slice(0, 3)}
+            <RightPane items={activity} projectName={activityProject?.name} collapsed={!conversations && !narrow && collapsed.c3}
+              onToggle={() => conversations && !narrow ? setActivityOpen(false) : toggle('c3')} employees={employees.slice(0, 3)}
               key={'profile:' + profileScope} profile={profile} record={record}
               canManage={Boolean(profile && (!oidcMode || profile.projectIds?.some(id => overview?.manageableProjectIds?.includes(id))))} />
           </>}
@@ -294,55 +302,98 @@ function NavPane({ projectEntry, manual, createGroup, meetings, collapsed, onTog
   employees: V3Employee[]; projects: NonNullable<Overview['projects']>; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
 }) {
   const go = (path: string) => { location.hash = shellLink(path); };
+  const [showAll, setShowAll] = useState(false);
+  const [search, setSearch] = useState<string>();
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const query = search?.trim().toLocaleLowerCase() ?? '';
+  const matches = (value:string) => value.toLocaleLowerCase().includes(query);
+  const history = chats.filter(chat => !chat.employeeId && matches(chat.title));
+  const teams = manual.filter(item=>matches(item.name));
+  const tasks = groups.filter(item=>matches(item.title));
+  const people = employees.filter(item=>matches(item.name));
+  const folders = projects.filter(item=>matches(item.name));
+  const closeSearch = () => { setSearch(undefined); searchButton.current?.focus(); };
+
+  const titles = new Set<string>();
+  const repeated = new Set<string>();
+  for (const {title} of history) {
+    if (titles.has(title)) repeated.add(title);
+    titles.add(title);
+  }
+  const recent = showAll || query ? history : history.filter((chat,i) => i < 5 || (route.name==='chat' && route.id===chat.id));
   return (
     <aside aria-label="工作台导航" className={collapsed ? 'pane collapsed' : 'pane'}>
-      <div className="rail"><button type="button" className="icon" title="展开导航" onClick={onToggle}>☰</button></div>
-      <div className="brand"><b><Spark/>星伴</b><button type="button" className="icon" title="收起" onClick={onToggle}>⟨</button></div>
-      <button type="button" className="newchat" onClick={() => go('/')}>＋ 新对话</button>
-      <div className="entry-actions">
-        <button type="button" className="work-story" aria-current={route.name === 'brief' ? 'page' : undefined} onClick={() => go('/brief')}><span aria-hidden="true">▷</span> 工作回放</button>
-        {projectEntry}
+      <div className="rail"><button type="button" className="icon" title="展开导航" onClick={onToggle}><WorkspaceIcon name="panel"/></button></div>
+      <div className="brand"><b><StarMark/>星伴</b><button type="button" className="icon" title="收起" aria-label="收起导航" onClick={onToggle}><WorkspaceIcon name="panel"/></button></div>
+      <div className="nav-start">
+        <button type="button" className="newchat" onClick={() => { setSearch(undefined); go('/'); }}><WorkspaceIcon name="write"/>新对话</button>
+        <button type="button" className="nav-lookup" ref={searchButton} aria-label="搜索工作台" title="搜索工作台" aria-expanded={search!==undefined}
+          onClick={()=> search===undefined ? setSearch('') : closeSearch()}><WorkspaceIcon name="search" size={18}/></button>
       </div>
-      <div className="pb" style={{ padding: '0 0 12px' }}>
-        <div className="sect"><span>对话</span></div>
-        {route.name === 'home' && <div className="li on"><span className="t">新对话</span></div>}
-        {chats.filter((chat) => !chat.employeeId).map((chat) => (
+      {search!==undefined && <div className="nav-search">
+        <input autoFocus aria-label="搜索工作台" placeholder="查找对话、群组、员工或项目" value={search}
+          onKeyDown={e=>{if(e.key==='Escape' && !e.nativeEvent.isComposing) {e.stopPropagation(); closeSearch();}}}
+          onChange={e=>setSearch(e.target.value)}/>
+        <button className="icon" type="button" aria-label="关闭搜索" onClick={closeSearch}><WorkspaceIcon name="close"/></button>
+      </div>}
+      <div className="entry-actions">
+        <button type="button" className="work-story" aria-current={route.name === 'brief' ? 'page' : undefined} onClick={() => go('/brief')}><WorkspaceIcon name="history"/> 工作回放</button>
+      </div>
+      <div className="pb nav-list">
+        {query && !history.length && !teams.length && !tasks.length && !people.length && !folders.length &&
+          !(meetings && projectId && matches('会议纪要')) && <p className="empty" role="status">没有找到匹配的内容</p>}
+        {history.length>0 && <div className="sect"><span>{query ? '对话' : '最近对话'}</span></div>}
+        {recent.map((chat) => (
           <div key={chat.id} className={route.name === 'chat' && route.id === chat.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/chat/' + encodeURIComponent(chat.id))}>
-            <span className="t" title={chat.title}>{chat.title}</span>{chat.title==='新对话' && Number.isFinite(Date.parse(chat.createdAt)) && <small className="untitled-time">{new Date(chat.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})}</small>}
+            <WorkspaceIcon name="chat" size={15}/><span className="t" title={chat.title}>{chat.title}</span>{(chat.title==='新对话' || repeated.has(chat.title)) && Number.isFinite(Date.parse(chat.createdAt)) && <small className="untitled-time">{new Date(chat.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})}</small>}
           </div>
         ))}
-        <div className="sect"><span>群组</span><button type="button" className="icon" title="新建群组" style={{ width: 20, height: 20, fontSize: 13 }} disabled={!createGroup} onClick={createGroup}>＋</button></div>
-        {manual.map(row => <div key={row.id} className={route.name === 'discussion' && route.id === row.id ? 'li on' : 'li'} role="button" tabIndex={0}
-          onClick={() => go('/groups/' + encodeURIComponent(row.id))}><span className="grp">#</span><span className="t">{row.name}</span></div>)}
-        {groups.map((card) => (
+        {!query && (history.length > recent.length || showAll && history.length>5) && <button className="history-more" type="button"
+          aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+          <WorkspaceIcon name="chevron" size={14}/>{showAll ? '收起对话' : '全部对话 · '+history.length}</button>}
+        {(!query && createGroup || teams.length>0) && <div className="sect"><span>群组</span>{createGroup &&
+          <button type="button" className="icon" title="新建群组" aria-label="新建群组" onClick={createGroup}>＋</button>}</div>}
+        {teams.map(row => <div key={row.id} className={route.name === 'discussion' && route.id === row.id ? 'li on' : 'li'} role="button" tabIndex={0}
+          onClick={() => go('/groups/' + encodeURIComponent(row.id))}><WorkspaceIcon name="hash"/><span className="t">{row.name}</span></div>)}
+        {tasks.length>0 && <div className="sect"><span>任务群</span></div>}
+        {tasks.map((card) => (
           <div key={card.id} className={route.name === 'group' && route.id === card.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/g/' + encodeURIComponent(card.id))}>
-            <span className="grp">⚡</span><span className="t">{card.title}</span>
+            <WorkspaceIcon name="task"/><span className="t" title={card.title}>{card.title}</span>
+            {card.state==='review' && <small className="nav-indicator">待审阅</small>}
+            {card.state==='failed' && <small className="nav-indicator interrupted">失败</small>}
           </div>
         ))}
-        <div className="sect"><span>员工</span>{onNewEmployee && <button type="button" className="icon" title="新建员工" style={{ width: 20, height: 20, fontSize: 13 }} onClick={onNewEmployee}>＋</button>}</div>
-        {employees.map((employee) => (
+        {(!query || people.length>0) && <div className="sect"><span>员工</span>{onNewEmployee && <button type="button" className="icon" title="新建员工" aria-label="新建员工" style={{ width: 20, height: 20, fontSize: 13 }} onClick={onNewEmployee}>＋</button>}</div>}
+        {people.map((employee) => (
           <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
-            <Av name={employee.name} color={colorOf(employee)} /><span className="t">{employee.name}</span>
+            <EmpAv employee={employee}/><span className="t">{employee.name}</span>
           </div>
         ))}
-        <div className="sect"><span>项目</span></div>
-        {projects.map(item => <div key={item.id} title={item.name}
+        {(!query || folders.length>0 || (meetings && projectId && matches('会议纪要'))) &&
+          <div className="sect"><span>项目</span>{projectEntry}</div>}
+        {folders.map(item => <div key={item.id} title={item.name}
           className={'li' + (route.name === 'admin' && route.section === 'project' && (route.id ?? projectId) === item.id ? ' on' : '')}
           role="button" tabIndex={0} onClick={() => { location.hash = adminLink('project', 'overview', item.id); }}>
-          <span className="grp" aria-hidden="true">⌂</span><span className="t">{item.name}</span>
+          <WorkspaceIcon name="folder"/><span className="t">{item.name}</span>
         </div>)}
-        {meetings && projectId && <div className={'li' + (route.name === 'meetings' ? ' on' : '')} role="button" tabIndex={0} onClick={() => go('/meetings/' + encodeURIComponent(projectId))}>
-          <span className="grp">◉</span><span className="t">会议纪要</span></div>}
+        {meetings && projectId && matches('会议纪要') && <div className={'li' + (route.name === 'meetings' ? ' on' : '')} role="button" tabIndex={0} onClick={() => go('/meetings/' + encodeURIComponent(projectId))}>
+          <WorkspaceIcon name="note"/><span className="t">会议纪要</span></div>}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderTop: '1px solid var(--line)' }}>
         <Av name={meName} color={meColor} /><span style={{ flex: 1, fontSize: 13, cursor: 'pointer' }} title="设置与管理" role="button" tabIndex={0} onClick={() => { location.hash = adminLink('settings', 'account'); }}>{meName}</span>
-        <button type="button" className="icon" onClick={toggleTheme} title="深色">◐</button>
+        <button type="button" className="icon mode-button" onClick={toggleTheme} title="深色" aria-label="切换深浅模式"><WorkspaceIcon name="moon"/><WorkspaceIcon name="sun"/></button>
       </div>
     </aside>
   );
 }
-function MainPane({ speech, briefing, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
-  speech: boolean; briefing: ReactNode;
+// Only explicit, self-contained requests for the selected repository bypass text chat.
+// Suggestions never start an employee or read the repository.
+function repositoryQuestion(text: string) {
+  return text.trim().length<=80 && /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:只读)?(?:分析|梳理|看看|介绍|解读|看)(?:一下|下)?(?:当前|这个|该|本|咱们|我们|的)*(?:代码库|代码仓库|仓库|项目|项目代码|仓库代码)(?:的?(?:代码结构|结构|架构|入口|主要模块|目录结构))?[。！!？?吧]*$/u.test(text.replace(/\s+/gu,''));
+}
+
+function MainPane({ speech, briefing, openActivity, overview, onHire, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
+  speech: boolean; briefing: ReactNode; openActivity:(()=>void)|undefined; overview:Overview|null; onHire:(id:string)=>void;
   employees: V3Employee[]; route: ShellRoute; chats: ChatSummary[]; projectName?: string | undefined; projectId?: string | undefined; projectNames: Record<string, string>;
   onProjectChange: (id: string) => void; onChatContext: (chat: Pick<ChatSummary, 'id' | 'projectId'> | undefined) => void; onChatsChanged: () => void;
 }) {
@@ -390,17 +441,28 @@ function MainPane({ speech, briefing, employees, route, chats, projectName, proj
   const running = activeView?.turns.find(t => t.state === 'running');
   const showIntro = route.name === 'home' || (route.name === 'chat' && activeView?.turns.length === 0 && !visibleCard);
   const scroll = useChatScroll(chatId, route.name === 'chat' && !showIntro);
-  const generate = async (text?: string, designFirst = false, fromComposer?: string) => {
+  const [choice, choose] = useState<'auto'|'chat'|'task'>('auto');
+  useEffect(() => { choose('auto'); }, [chatId, boundProject]);
+  const canAssign = Boolean(boundProject && !overview?.preview && (!oidcMode || overview?.dispatchableProjectIds?.includes(boundProject)));
+  const canManage = Boolean(boundProject && !overview?.preview && (!oidcMode || overview?.manageableProjectIds?.includes(boundProject)));
+  const question = repositoryQuestion(draft.value);
+  const shortcut = /^\/(do|review)(?:\s|$)/iu.test(draft.value.trim());
+  const analyze = question && choice!=='chat' && canAssign && !visibleCard;
+  const taskMode = !shortcut && canAssign && choice==='task';
+  const last = activeView?.turns.at(-1);
+  const followUp = last?.state==='completed' && !last.reviewTaskId && canAssign && !visibleCard && repositoryQuestion(last.text);
+  const generate = async (text?: string, designFirst = false, fromComposer?: string, repositoryAnalysis = false) => {
     if (sending || running || connection === 'unavailable') return;
     if (!boundProject) { setCardError('先选择项目'); return; }
     if (!text && !view?.turns.some(turn => turn.state === 'completed')) { setCardError('先说说要做什么，或者写成 /do <需求描述>'); return; }
     setSending(true); setCardError('');
     try {
       const id = chatId ?? (await chatApi.create(boundProject)).id;
-      const next = await cardApi.generate(id, text, designFirst);
+      const next = await cardApi.generate(id, text, designFirst, repositoryAnalysis);
       if (currentChat.current !== chatId) return;
       setCard(next);
-      if (fromComposer) draft.clearSent(fromComposer);
+      if (fromComposer) { draft.clearSent(fromComposer); choose('auto'); }
+      scroll.latest();
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
       onChatsChanged();
     } catch (error) { if (currentChat.current === chatId) setCardError(error instanceof Error ? error.message : '整理失败'); } finally { setSending(false); }
@@ -408,13 +470,14 @@ function MainPane({ speech, briefing, employees, route, chats, projectName, proj
   const send = async () => {
     const text = draft.value.trim();
     if (!text || sending || running || connection === 'unavailable') return;
+    if (analyze || taskMode) { await generate(text, false, text, analyze); return; }
     if (/^\/do(?:\s|$)/iu.test(text)) { await generate(text.slice(3).trim() || undefined, false, text); return; }
     setSending(true);
     try {
       const id = chatId ?? (await chatApi.create(projectId)).id;
       if (/^\/review(?:\s|$)/iu.test(text)) await cardApi.review(id, text);
       else await chatApi.send(id, text);
-      draft.clearSent(text);
+      draft.clearSent(text); choose('auto');
       scroll.latest();
       if (currentChat.current !== chatId) { onChatsChanged(); return; }
       setCardError('');
@@ -423,28 +486,50 @@ function MainPane({ speech, briefing, employees, route, chats, projectName, proj
     } catch (problem) { if (currentChat.current === chatId) setCardError(problem instanceof Error ? problem.message : '发送失败，请重试'); } finally { setSending(false); }
   };
   const boundName = boundProject ? projectNames[boundProject] ?? (!chatId ? projectName : undefined) : undefined;
+  const activityButton = openActivity && <button type="button" className="open-activity" onClick={openActivity}>
+    <WorkspaceIcon name="activity"/>工作动态</button>;
   const composer = (placeholder: string, big: boolean) => <>
-    <ChatComposer key={chatId ?? 'new'} draft={draft} placeholder={placeholder} speech={speech} big={big}
+    {canAssign && !shortcut && <div className="draft-purpose" data-active={analyze || taskMode || undefined}>
+      {analyze || taskMode ? <>
+        <span role="status">{analyze ? '只读分析 · 确认后才会查看代码' : '起草任务 · 确认后员工才会开始'}</span>
+        <button type="button" disabled={sending} onClick={() => choose('chat')}>仅聊天</button>
+      </> : !big && !visibleCard && <>
+        <span>对话只讨论文字</span>
+        <button type="button" disabled={sending} onClick={() => { choose('task'); draft.input.current?.focus(); }}>
+          <WorkspaceIcon name="task" size={15}/>交给员工</button></>}
+    </div>}
+    {question && !canAssign && <div className="hint" role="status">{boundProject ? '此项目下当前账号只能讨论，无法发起仓库分析。' : '此对话未关联项目。请在新对话中选择项目后再分析。'}</div>}
+    <ChatComposer taskMode={taskMode || analyze} key={chatId ?? 'new'} draft={draft} placeholder={taskMode ? '描述希望员工完成的工作，发送后先核对任务…' : placeholder} speech={speech} big={big}
       busy={sending} send={() => void send()} chatId={chatId} running={running} unavailable={connection === 'unavailable'}>
-      {!chatId && (projectId ? <select className="bind project-choice" aria-label="新对话关联项目" title={projectName}
+      {!chatId && (projectId ? <label className="pick-project"><WorkspaceIcon name="folder" size={16}/><select className="bind project-choice" aria-label="新对话关联项目" title={projectName}
         value={projectId} disabled={sending} onChange={event => { setCardError(''); onProjectChange(event.target.value); }}>
-        {Object.entries(projectNames).map(([id, name]) => <option key={id} value={id}>{'⌂ ' + name}</option>)}
-      </select> : <span className="bind">未绑定项目</span>)}
+        {Object.entries(projectNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </select><WorkspaceIcon name="chevron" size={13}/></label> : <span className="bind">未绑定项目</span>)}
     </ChatComposer>
     {cardError && <div className="hint" role="alert">{cardError}</div>}
   </>;
 
   if (showIntro) {
     return (
-      <main className="pane mainpane" data-project={projectId}>
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          <div className="hero work-welcome"><Spark/><h1>今天要做什么？</h1><p>说说业务需求，和研发团队一起把它交付。</p></div>
+      <main className="pane mainpane work-home" data-project={boundProject}>
+        <div className="home-tools"><span>工作台</span>{activityButton}</div>
+        <div className="home-scroll">
           <div className="composer-wrap">
-            {composer('描述需求、贴一段报错，或者聊聊想法…', true)}
-            <div className="work-actions">
-              {([['/do ','整理成任务'],['/review ','评审 PR']] as const).map(([command,label])=>
-                <button type="button" key={command} disabled={!boundProject || sending} onClick={() => draft.command(command)}><code>{command.trim()}</code>{label}</button>)}
+            <div className="welcome">
+              <Daybreak/>
+              <Today/>
+              <h1>今天要做什么？</h1>
+              {!boundProject && <p>先聊想法，接入项目后就能请员工查看代码。</p>}
             </div>
+            {composer('直接提问，或描述想交给团队的工作…', true)}
+            {canAssign && !draft.value.trim() && !taskMode && <div className="work-actions">
+              <button type="button" disabled={sending} onClick={() => { choose('auto'); draft.insert('分析一下当前这个代码库'); }}>
+                <WorkspaceIcon name="analyze"/>分析代码库</button>
+              <button type="button" disabled={sending} onClick={() => { choose('task'); draft.input.current?.focus(); }}>
+                <WorkspaceIcon name="terminal"/>安排开发</button>
+              <button type="button" disabled={sending} onClick={() => draft.command('/review ')}>
+                <WorkspaceIcon name="review"/>评审 PR</button>
+            </div>}
             {briefing}
             <Team employees={employees} projectId={boundProject??undefined}/>
           </div>
@@ -457,20 +542,23 @@ function MainPane({ speech, briefing, employees, route, chats, projectName, proj
       : activeView?.chat.title ?? chats.find((chat) => chat.id === route.id)?.title ?? '对话';
     return (
       <main className="pane mainpane">
-        <div className="main-head chat-heading"><div className="title"><h1><b className="conversation-title" title={title}>{title}</b></h1></div><span className="bind">{`⌂ ${boundName ?? '未绑定项目'}`}</span></div>
+        <div className="main-head chat-heading"><div className="title"><h1><b className="conversation-title" title={title}>{title}</b></h1></div><span className="bind"><WorkspaceIcon name="folder" size={15}/>{boundName ?? '未绑定项目'}</span>{activityButton}</div>
         <div className="thread" ref={scroll.ref} role="region" aria-label="对话记录" tabIndex={0}><div className="thread-inner">
           {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
           {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
           {(activeView?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} draft={draft} />)}
-          {connection !== 'unavailable' && visibleCard && <TaskCardMessage key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
+          {connection !== 'unavailable' && visibleCard && <TaskCardMessage projectName={boundName} canAssign={canAssign}
+            repeated={last?.text === visibleCard.requestText} onHire={canManage ? () => onHire(visibleCard.projectId) : undefined} key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
             onRetry={() => void generate(visibleCard.requestText ?? undefined, visibleCard.paused?.designFirst)} />}
-          {connection !== 'unavailable' && !visibleCard && boundProject && (view?.turns.filter(t => t.state === 'completed').length ?? 0) >= 2 && view?.turns.at(-1)?.state === 'completed' &&
-            <div className="quick"><button type="button" disabled={sending} onClick={() => void generate()}>整理成任务</button></div>}
-          {sending && <div className="sys" role="status">…</div>}
+          {connection !== 'unavailable' && !visibleCard && canAssign && last?.state === 'completed' && !last.reviewTaskId &&
+            <div className="quick followup"><button type="button" disabled={sending}
+              onClick={() => void (followUp ? generate(last.text, false, undefined, true) : generate())}>
+              <WorkspaceIcon name={followUp ? 'analyze' : 'task'}/>{followUp ? '用当前项目做只读分析' : '整理成任务'}</button></div>}
+          {sending && <div className="sys" role="status">正在处理…</div>}
         </div></div>
         <div className="composer-wrap chat-footer">
           {scroll.away && <button className="to-latest" type="button" onClick={scroll.latest}>↓ 回到最新</button>}
-          {composer('继续聊，或者让我整理成任务…', false)}
+          {composer('继续提问，或补充需求…', false)}
         </div>
       </main>
     );
@@ -485,7 +573,7 @@ function MainPane({ speech, briefing, employees, route, chats, projectName, proj
 function Turn({ turn, draft }: { turn: ChatTurn; draft: ReturnType<typeof useChatDraft> }) {
   return <>
     <div className="m me"><Question text={turn.text} /></div>
-    <div className="m"><Av name="星伴" color={starColor} lg /><div className="body"><div className="who">星伴<small>助手</small></div><ChatReply turn={turn} draft={draft} />
+    <div className="m"><AssistantMark/><div className="body"><div className="who">星伴<small>助手</small></div><ChatReply turn={turn} draft={draft} />
       {turn.reviewTaskId && <div className="card blue"><a className="btn ink" href={shellLink('/g/' + encodeURIComponent(turn.reviewTaskId))}>进入任务群</a></div>}</div></div>
   </>;
 }
@@ -589,8 +677,8 @@ function RightPane({ items, projectName, collapsed, onToggle, employees, profile
   return (
     <section aria-label="工作动态" className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button>
-        <div className="rail-stack">{employees.map((employee) => <span key={employee.id}><Av name={employee.name} color={colorOf(employee)} /></span>)}</div></div>
-      <div className="ph"><h2>工作动态</h2><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
+        <div className="rail-stack">{employees.map((employee) => <span key={employee.id}><EmpAv employee={employee}/></span>)}</div></div>
+      <div className="ph"><h2>工作动态</h2><button type="button" className="icon" aria-label="收起工作动态" title="收起" onClick={onToggle}>⟩</button></div>
       <FadePb fadeKey={projectName??'empty'}>
         <Activity items={items} project={projectName} />
       </FadePb>

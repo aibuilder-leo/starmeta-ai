@@ -68,7 +68,7 @@ test('三栏外壳默认关闭，shell=3 打开后可折叠两侧并在主对话
   await expect(page.locator('.sm-shell .shell > .pane')).toHaveCount(3);
   await expect(page.getByRole('heading', { name: '今天要做什么？' })).toBeVisible();
   await expect(page.getByRole('combobox',{name:'新对话关联项目'})).toHaveValue('p1');
-  await expect(page.locator('.composer .bind option:checked')).toHaveText('⌂ pay-service');
+  await expect(page.locator('.composer .bind option:checked')).toHaveText('pay-service');
 
   await page.locator('.brand .icon').click();
   await expect(page.locator('.sm-shell .shell > .pane').first()).toHaveClass(/collapsed/);
@@ -156,6 +156,7 @@ test('员工记录复用档案数据，区分工作完成和实际合并，切�
   await page.goto('/#/v3/dm/e1');
   await expect(page.getByRole('region',{name:'私聊记录'})).toHaveAttribute('tabindex','0');
   const record = page.getByRole('region',{name:'员工工作记录'});
+  await page.getByRole('textbox',{name:'私聊输入'}).fill('请看一下订单');
   await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
   await expect(record.getByRole('link',{name:/兼容历史订单/})).toHaveAttribute('href','#/v3/brief/tsk_ok');
   await expect(record).toContainText('已完成');
@@ -212,7 +213,8 @@ test('旧地址转发到三栏管理页，新对话带上绑定的项目', async
   const picker = page.getByRole('combobox',{name:'新对话关联项目'});
   await expect(picker).toHaveValue('p1');
   await picker.selectOption('p2');
-  await expect(page.locator('.composer .bind option:checked')).toHaveText('⌂ order-web');
+  await expect(page.locator('.composer .bind option:checked')).toHaveText('order-web');
+  await page.getByRole('button',{name:'工作动态',exact:true}).click();
   await expect(page.getByRole('region',{name:'项目进展'})).toContainText('order-web');
   expect(created).toEqual([]);
   await page.getByLabel('输入消息').fill('看下订单页');
@@ -671,7 +673,7 @@ test('两千条群时间线首屏限时 1.5 秒，分页读取没有重复',asyn
     return route.fulfill({status:404,json:{}});
   });
   await page.goto('/#/v3?shell=3');
-  await expect(page.locator('.hero')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'今天要做什么？'})).toBeVisible();
   const ms=await page.evaluate(async()=>{
     const start=performance.now();
     location.hash='#/v3/g/job?shell=3';
@@ -794,7 +796,12 @@ test('手动群聊只显示成员，重试失败回复并保留服务端检索�
   await expect(page.locator('.thread .fi-s a')).toHaveAttribute('href','https://example.org/guide');
   await expect(page.getByRole('region',{name:'群聊记录'})).toHaveAttribute('tabindex','0');
   await checkWorkspaceAccess(page, '带来源的群聊回复');
-  await expect(page.getByRole('button',{name:'整理成任务'})).toBeVisible();
+  const organize=page.getByRole('button',{name:'整理讨论'});
+  await organize.click();
+  await expect(page.getByRole('button',{name:/起草任务/})).toContainText('最近 1 条');
+  await expect(page.getByRole('button',{name:/起草纪要/})).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(organize).toBeFocused();
   expect(retried).toBe(true);
 });
 
@@ -822,7 +829,9 @@ test('群聊转项目纪要先核对可见范围，提交只发送确认过的�
     return route.fulfill({status:201,json:{...data,id:'note1',createdAt:now,summary:{discussion:[],decisions:[],todos:[],candidates:['增加退款测试']}}});
   });
   await page.goto('/#/v3/groups/g1?shell=3');
-  const prepare=page.getByRole('button',{name:'整理为纪要'});
+  const prepare=page.getByRole('button',{name:/起草纪要/});
+  const organize=page.getByRole('button',{name:'整理讨论'});
+  await organize.click();
   await prepare.click();
   const body=page.getByRole('textbox',{name:'会议原文'});
   await expect(body).toHaveValue(/核对渠道订单退款[\s\S]*阿程[\s\S]*需要覆盖负数金额/);
@@ -830,6 +839,7 @@ test('群聊转项目纪要先核对可见范围，提交只发送确认过的�
   await expect(page.getByText(/项目的所有成员/)).toBeVisible();
   expect(published).toEqual([]);
   await page.getByRole('button',{name:'返回群聊'}).click();
+  await organize.click();
   await prepare.click();
   manager=false;
   const share=page.getByRole('button',{name:'确认并整理为项目纪要'});
@@ -995,6 +1005,7 @@ test('直接选中 Ezone 项目，区分仓库检出、派活准备和评审发�
   await page.goto('/#/v3?shell=3');
   const picker=page.getByRole('combobox',{name:'新对话关联项目'});
   await picker.selectOption('z');
+  await page.getByRole('button',{name:'工作动态',exact:true}).click();
   await expect(page.getByRole('region',{name:'项目进展'})).toContainText('结算服务 · Ezone');
   const target=page.getByRole('button',{name:'结算服务 · Ezone',exact:true});
   await target.press('Enter');
@@ -1072,4 +1083,67 @@ test('员工模型按当前员工加载，测试连接不保存，另存后可�
     { expectedVersion: 3, choice: { model: 'secondary', reasoning: 'high', maxTokens: 4096 } },
     { expectedVersion: 4, choice: { model: null, reasoning: 'default', maxTokens: null } },
   ]);
+});
+
+test('长对话列表按需展开，滚动不挤动标题，也能直接搜索旧对话', async({page})=>{
+  await mock(page);
+  const chats=Array.from({length:90},(_,index)=>({
+    id:'chat'+index, title:'核对订单 #'+(index+1), projectId:'p1', createdAt:now, updatedAt:now,
+  }));
+  await page.route('**/api/chats',route=>route.fulfill({json:{chats}}));
+  await page.setViewportSize({width:1260,height:700});
+  await page.goto('/#/v3?shell=3');
+  const nav=page.getByRole('complementary',{name:'工作台导航'});
+  const old=nav.getByText('核对订单 #90',{exact:true});
+  await expect(old).toHaveCount(0);
+  await nav.getByRole('button',{name:/全部对话/}).click();
+  const first=nav.getByText('核对订单 #1',{exact:true});
+  const width = (await first.boundingBox())!.width;
+  await first.hover();
+  await old.scrollIntoViewIfNeeded();
+  await expect(old).toBeInViewport();
+  expect((await first.boundingBox())!.width).toEqual(width);
+  await nav.getByRole('button',{name:'搜索工作台'}).click();
+  const input=nav.getByRole('textbox',{name:'搜索工作台'});
+  await input.fill('#90');
+  await expect(old).toBeVisible();
+  await expect(first).toHaveCount(0);
+  await input.press('Escape');
+  await expect(nav.getByRole('button',{name:'搜索工作台'})).toBeFocused();
+  await expect(first).toHaveCount(1);
+});
+
+test('直接描述仓库分析会先起草，只聊天可退出，没有分析员工时指明原因',async({page})=>{
+  const sent=await mock(page);
+  const writes:unknown[]=[];
+  const request='分析一下当前这个代码库';
+  const chat={id:chatId,title:request,projectId:'p1',createdAt:now,updatedAt:now};
+  const proposal={id:'analysis',chatId,projectId:'p1',state:'proposed',version:1,workType:'analysis',requestText:request,
+    title:request,assignments:[],signals:[],acceptance:['说明代码入口'],eligibleEmployeeIds:{design:[],build:[],review:[]}};
+  await page.route('**/api/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',
+    body:'event: snapshot\ndata: '+JSON.stringify({chat,turns:[]})+'\n\n'}));
+  await page.route('**/api/chats/*/task-card**',route=>{
+    if(route.request().method()==='POST') writes.push(route.request().postDataJSON());
+    return route.fulfill({json:proposal});
+  });
+  await page.goto('/#/v3?shell=3');
+  const input=page.getByRole('textbox',{name:'输入消息'});
+  await page.getByRole('button',{name:'分析代码库'}).click();
+  await expect(input).toHaveValue(request);
+  await page.getByRole('button',{name:'仅聊天'}).click();
+  await expect(page.getByText(/确认后才会查看代码/)).toHaveCount(0);
+  await expect(input).toHaveValue(request);
+  await page.reload();
+  await page.getByRole('combobox',{name:'新对话关联项目'}).waitFor();
+  await input.fill('不用分析当前的代码库');
+  await expect(page.getByRole('button',{name:'仅聊天'})).toHaveCount(0);
+  await input.fill(request);
+  await expect(page.getByText(/确认后才会查看代码/)).toBeVisible();
+  expect(writes).toEqual([]);
+  await input.press('Enter');
+  await expect(page.getByText('还没有能分析这个项目的在线员工')).toBeVisible();
+  await expect(page.getByRole('link',{name:'检查项目配置'})).toHaveAttribute('href','#/v3/admin/project/p1/run');
+  await expect(page.getByRole('button',{name:'开始只读分析'})).toHaveCount(0);
+  expect(writes).toEqual([expect.objectContaining({text:request,repositoryAnalysis:true})]);
+  expect(sent).toEqual([]);
 });
