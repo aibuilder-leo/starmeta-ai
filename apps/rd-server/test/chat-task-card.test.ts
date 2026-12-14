@@ -53,6 +53,24 @@ describe('project chat task cards', () => {
     expect(Number(excess.headers['retry-after'])).toBeGreaterThan(0);
   });
 
+  it('proposes only a report for an explicit repository question and rechecks eligibility after setup', async () => {
+    const { cp, path, post } = await fixture();
+    const text = '分析一下当前这个代码库';
+    const first = { requestId: 'inspect', text, repositoryAnalysis: true };
+    const draft = TaskCard.parse((await post(path, first)).json());
+    expect(draft).toMatchObject({ title: text, workType: 'analysis', state: 'proposed', startedTaskId: null, needsDesign: false });
+    expect((await post(path, { requestId: 'inspect', text })).statusCode).toBe(409);
+    const standard = TaskCard.parse((await post(path, { requestId: 'standard', text })).json());
+    expect(standard.id).not.toBe(draft.id);
+    const { body: { employee } } = await cp.createEmployee({ requestId: 'staff', templateId:'architect', name: '项目分析员',
+      skills:['observe'], responsibility:'只读分析', projectIds:['prj_demo'] },'staff');
+    const card = TaskCard.parse((await post(path, { ...first, requestId: 'again' })).json());
+    expect(card.assignments).toEqual([{ stage: 'design', employeeId: employee.id, problem: null }]);
+    const started = await post(path + '/' + card.id + '/start', { requestId: 'begin', expectedVersion: card.version });
+    expect(started.statusCode, started.body).toBe(200);
+    expect(cp.store.mustTask(started.json().taskId)).toMatchObject({ work_kind:'analysis', employee_id: employee.id });
+  });
+
   it('keeps a read-only request read-only through edits, acceptance, and recovery', async () => {
     const { cp, path, post, dir, app, headers, scheduler } = await fixture();
     for (const [name, templateId, skill] of [['架构','architect','observe'], ['开发','fullstack-engineer','code']] as const) {
