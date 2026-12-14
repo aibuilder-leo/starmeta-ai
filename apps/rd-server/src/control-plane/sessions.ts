@@ -24,7 +24,7 @@ import {
   type SetSessionRunnerBody, type ChildSessionRequest, AnalysisReport,
 } from '@starmeta-ai/contracts/rd';
 import type { PublishResult } from '../publisher';
-import type { AttemptContext, PlanDraft, Question, ReviewRuntime, ToolActivity } from '../runtime';
+import type { AttemptContext, ContextCompaction, ModelUsageSummary, PlanDraft, Question, ReviewRuntime, ToolActivity } from '../runtime';
 import {
   bindReviewRepository, codeHostProjectRef, reviewSessionRequest, type ReviewProjectSnapshot,
 } from '../review-target';
@@ -1574,6 +1574,8 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     gatePolicy: currentGatePolicy(deps.store),
     onLoadReceipt: (receipt) => { authority.assertEpoch(deps, task.id, task.lease_epoch); deps.store.saveRuntimeReceipt(task.id, attempt.id, receipt); },
     onToolActivity: (activity) => recordToolActivity(deps, task.id, run.id, activity),
+    onModelUsage: (usage) => recordModelUsage(deps, task.id, run.id, usage),
+    onContextCompacted: (event) => recordContextCompaction(deps, task.id, run.id, event),
     ...(rememberEnabled ? { remember: (text: string, scope: 'project' | 'employee', callId: string) => memory.remember(deps, task, run.id, text, scope, callId) } : {}),
     snapshot: runtimeSnapshot(deps, deps.store.mustTask(task.id)),
     fence: (epoch) => authority.assertEpoch(deps, task.id, epoch),
@@ -1805,6 +1807,8 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
     gatePolicy: currentGatePolicy(deps.store),
     onLoadReceipt: (receipt) => { authority.assertEpoch(deps, fresh.id, fresh.lease_epoch); deps.store.saveRuntimeReceipt(fresh.id, attempt.id, receipt); },
     onToolActivity: (activity) => recordToolActivity(deps, fresh.id, run.id, activity),
+    onModelUsage: (usage) => recordModelUsage(deps, fresh.id, run.id, usage),
+    onContextCompacted: (event) => recordContextCompaction(deps, fresh.id, run.id, event),
     ...(rememberEnabled ? { remember: (text: string, scope: 'project' | 'employee', callId: string) => memory.remember(deps, fresh, run.id, text, scope, callId) } : {}),
     snapshot: runtimeSnapshot(deps, fresh, plan),
     fence: (epoch) => authority.assertEpoch(deps, fresh.id, epoch),
@@ -2240,6 +2244,17 @@ const knowledgeStatusText: Record<string, string> = { ready: '已检索', empty:
 const toolActivityText = { read: '查看', search: '搜索', write: '写入', command: '运行命令' } as const;
 
 /** 工具活动写入时间线（T17）：只记类别、路径、命令 ID 与退出码。 */
+function recordModelUsage(deps: ControlPlaneDeps, taskId: string, runId: string, usage: ModelUsageSummary): void {
+  const prompt = usage.unknownUsageCalls < usage.calls ? `，单次输入最多约 ${Math.max(1, Math.round(usage.promptTokensMax / 1000))}K tokens` : '';
+  deps.store.event({ taskId, runId, type: 'model.usage', payload: { summary: `本次尝试调用模型 ${usage.calls} 次${prompt}`, ...usage } });
+}
+
+function recordContextCompaction(deps: ControlPlaneDeps, taskId: string, runId: string, event: ContextCompaction): void {
+  const size = event.freedTokens ? `约 ${Math.max(1, Math.round(event.freedTokens / 1000))}K tokens 的` : '';
+  const how = event.kind === 'prune' ? '截短了' : '摘要了';
+  deps.store.event({ taskId, runId, type: 'runtime.context_compacted', payload: { summary: `上下文已整理：${how}${size}较早内容`, ...event } });
+}
+
 function recordToolActivity(deps: ControlPlaneDeps, taskId: string, runId: string, activity: ToolActivity): void {
   const target = activity.path ?? activity.commandId ?? '';
   const exit = activity.exitCode === undefined || activity.exitCode === null ? '' : `（退出码 ${activity.exitCode}）`;

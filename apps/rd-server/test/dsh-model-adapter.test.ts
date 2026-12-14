@@ -76,3 +76,25 @@ describe('DSH tool call identity', () => {
     expect(completed).toBe(0);
   });
 });
+
+describe('DSH context capacity and usage', () => {
+  it('reports provider usage with cached prompt tokens counted separately', async () => {
+    const chunks = await collect(adapterFor([packet([first])]));
+    expect(chunks.at(-2)).toEqual({ type: 'usage', usage: { inputTokens: 7, outputTokens: 4, totalTokens: 11 } });
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish' });
+  });
+
+  it('declares the configured context window only when one is set', async () => {
+    const respond = async () => new Response('', { headers: { 'content-type': 'text/event-stream' } });
+    const plain = new OpenAiCompletionsAdapter({ baseUrl: 'http://127.0.0.1:9/v1', model: 'test' }, respond);
+    expect((await plain.resolveModel('test', 'test')).context).toBeUndefined();
+    const sized = new OpenAiCompletionsAdapter({ baseUrl: 'http://127.0.0.1:9/v1', model: 'test', maxTokens: 4096 }, respond, 131072);
+    expect(await sized.resolveModel('test', 'test')).toMatchObject({ context: { contextWindow: 131072 }, defaultMaxTokens: 4096 });
+  });
+
+  it('maps the proxy context overflow status to the DSH overflow code without provider text', async () => {
+    const adapter = new OpenAiCompletionsAdapter({ baseUrl: 'http://127.0.0.1:9/v1', model: 'test' },
+      async () => new Response('{"error":"model_context_exceeded"}', { status: 413, headers: { 'content-type': 'application/json' } }));
+    await expect(collect(adapter)).rejects.toMatchObject({ code: 'CONTEXT_WINDOW_EXCEEDED' });
+  });
+});

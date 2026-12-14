@@ -42,6 +42,7 @@ export const FAILURE_ATTENTION_TEXT: Record<string, string> = {
   // RuntimeFailureCode（运行时按码给出固定诊断，控制面再转成失败摘要）。
   runtime_max_tokens: '模型输出达到令牌上限，未形成交付',
   runtime_model_upstream: '模型服务调用失败或上游错误，请稍后再试',
+  runtime_context_exceeded: '任务上下文超过模型上限；可拆分工作项或改用更大窗口的模型',
   runtime_model_budget: '模型调用次数达到上限，需要新会话',
   runtime_missing_finish: '模型回合结束但未提交结构化交付',
   runtime_cancelled: '运行已取消',

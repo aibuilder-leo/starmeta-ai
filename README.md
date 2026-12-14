@@ -31,6 +31,8 @@ pnpm dev
 
 服务端默认使用 `STARMATE_MODEL_NAME`。可在 `STARMATE_EMPLOYEE_MODELS` 中用 JSON 字符串数组登记同一网关和凭证可调用的其他模型，默认模型会自动加入。只将确实接受 `reasoning_effort` 的名称加入 `STARMATE_REASONING_MODELS` 数组。其他模型不沿用默认模型的单价。没有额外模型时界面显示实际情况，不提供虚构选项。
 
+填写 `STARMATE_MODEL_CONTEXT_WINDOW`（默认模型的上下文窗口，token）后，长任务接近上限时 DSH 会先截短过大的工具输出，再摘要较早的对话；提供方报告超窗时整理后重试一次。其他模型的窗口写在 `STARMATE_MODEL_CONTEXT_WINDOWS`，格式为 `{"模型名": token数}`。`STARMATE_MODEL_COMPACTION_HEADROOM` 可调整摘要前保留的余量，默认取窗口的 20%，最多 65536。没有登记窗口的模型不整理上下文。已确认的计划、允许路径、验收和回答放在系统提示里，整理后保持原文。整理和每次尝试的模型用量会记入过程记录。提供方不接受 `stream_options` 时设置 `STARMATE_MODEL_USAGE=off`。
+
 私聊、群组点名使用该员工的新配置。工作项创建时分别固定执行员工和交叉评审员的模型，返工沿用原配置，下线的模型会拒绝调用。普通对话、任务卡整理和纪要使用平台默认模型。既有任务缺少模型快照时沿用原平台路径。
 
 ## OIDC 只读工作台
