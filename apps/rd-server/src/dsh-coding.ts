@@ -31,6 +31,53 @@ export interface DshModelConfig {
   /** Server-configured prices in milli-currency per 1000 tokens. Both absent means cost unknown. */
   priceMilliPer1kInput?: number;
   priceMilliPer1kOutput?: number;
+  /**
+   * Context windows by model name. A route whose model has no entry declares no capacity, so DSH
+   * keeps automatic compaction off for it. Deliberately excluded from `modelRouteHash`: changing
+   * it must not invalidate sessions that are already running.
+   */
+  contextWindows?: Record<string, number>;
+  /** `headroomTokens` for DSH compaction; defaults to min(65536, 20% of the window). */
+  compactionHeadroom?: number;
+  /** `off` stops requesting streamed usage from providers that reject `stream_options`. */
+  usage?: 'on' | 'off';
+}
+
+const MIN_CONTEXT_WINDOW = 16_384;
+const SUMMARY_MAX_TOKENS = 8192;
+
+export interface CompactionSettings { contextWindow: number; headroomTokens: number; summaryMaxTokens: number }
+
+/** Resolved DSH compaction bounds for one route, or undefined when the route declares no usable window. */
+export function compactionSettings(route: DshModelConfig): CompactionSettings | undefined {
+  const contextWindow = route.contextWindows?.[route.model];
+  if (!contextWindow) return undefined;
+  const reserve = route.maxTokens ?? 0;
+  const headroomTokens = Math.min(route.compactionHeadroom ?? Math.min(65_536, Math.floor(contextWindow * 0.2)), contextWindow - reserve - 4096);
+  if (headroomTokens <= 0) return undefined;
+  return { contextWindow, headroomTokens, summaryMaxTokens: Math.min(SUMMARY_MAX_TOKENS, headroomTokens) };
+}
+
+function contextWindowsFromEnv(env: NodeJS.ProcessEnv, model: string, models: readonly string[]): Record<string, number> | undefined {
+  const parse = (name: string, raw: string) => {
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < MIN_CONTEXT_WINDOW) throw new Error(`${name} 必须是不小于 ${MIN_CONTEXT_WINDOW} 的整数（token）`);
+    return value;
+  };
+  const windows: Record<string, number> = {};
+  const extra = env.STARMATE_MODEL_CONTEXT_WINDOWS?.trim();
+  if (extra) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(extra); } catch { throw new Error('STARMATE_MODEL_CONTEXT_WINDOWS 应为 {"模型名": token数} 形式的 JSON 对象'); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('STARMATE_MODEL_CONTEXT_WINDOWS 应为 {"模型名": token数} 形式的 JSON 对象');
+    for (const [name, value] of Object.entries(parsed)) {
+      if (name !== model && !models.includes(name)) throw new Error('STARMATE_MODEL_CONTEXT_WINDOWS 只能登记已配置的模型');
+      windows[name] = parse('STARMATE_MODEL_CONTEXT_WINDOWS', String(value));
+    }
+  }
+  const primary = env.STARMATE_MODEL_CONTEXT_WINDOW?.trim();
+  if (primary) windows[model] = parse('STARMATE_MODEL_CONTEXT_WINDOW', primary);
+  return Object.keys(windows).length ? windows : undefined;
 }
 
 export function turnFailureCode(reason: string): RuntimeFailureCode {
@@ -57,7 +104,19 @@ export function modelConfigFromEnv(env: NodeJS.ProcessEnv): DshModelConfig {
   };
   const priceInput = price('STARMATE_MODEL_PRICE_MILLI_PER_1K_INPUT');
   const priceOutput = price('STARMATE_MODEL_PRICE_MILLI_PER_1K_OUTPUT');
-  return { catalog: employeeModelCatalog(env), baseUrl: parsed.toString().replace(/\/$/, ''), model: env.STARMATE_MODEL_NAME!.trim(), ...(env.STARMATE_MODEL_API_KEY?.trim() ? { apiKey: env.STARMATE_MODEL_API_KEY.trim() } : {}), ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}), ...(priceInput !== undefined ? { priceMilliPer1kInput: priceInput } : {}), ...(priceOutput !== undefined ? { priceMilliPer1kOutput: priceOutput } : {}) };
+  const catalog = employeeModelCatalog(env);
+  const model = env.STARMATE_MODEL_NAME!.trim();
+  const contextWindows = contextWindowsFromEnv(env, model, catalog.models);
+  const headroomRaw = env.STARMATE_MODEL_COMPACTION_HEADROOM?.trim();
+  const compactionHeadroom = headroomRaw ? Number(headroomRaw) : undefined;
+  if (compactionHeadroom !== undefined && (!Number.isSafeInteger(compactionHeadroom) || compactionHeadroom < 0)) throw new Error('STARMATE_MODEL_COMPACTION_HEADROOM 必须是非负整数（token）');
+  const usageRaw = env.STARMATE_MODEL_USAGE?.trim();
+  if (usageRaw && usageRaw !== 'on' && usageRaw !== 'off') throw new Error('STARMATE_MODEL_USAGE 只能是 on 或 off');
+  const compaction = { ...(contextWindows ? { contextWindows } : {}), ...(compactionHeadroom !== undefined ? { compactionHeadroom } : {}), ...(usageRaw === 'off' ? { usage: 'off' as const } : {}) };
+  for (const name of Object.keys(contextWindows ?? {})) {
+    if (!compactionSettings({ baseUrl: '', model: name, ...compaction })) throw new Error(`模型 ${name} 的上下文窗口放不下压缩余量，请调大 STARMATE_MODEL_CONTEXT_WINDOW(S) 或调小 STARMATE_MODEL_COMPACTION_HEADROOM`);
+  }
+  return { ...compaction, catalog, baseUrl: parsed.toString().replace(/\/$/, ''), model, ...(env.STARMATE_MODEL_API_KEY?.trim() ? { apiKey: env.STARMATE_MODEL_API_KEY.trim() } : {}), ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}), ...(priceInput !== undefined ? { priceMilliPer1kInput: priceInput } : {}), ...(priceOutput !== undefined ? { priceMilliPer1kOutput: priceOutput } : {}) };
 }
 
 interface ActiveRun { abort: AbortController; done: Promise<void> }
@@ -133,7 +192,8 @@ export class DshCodingRuntime implements AgentRuntime {
           if (params.status === 'idle' && turnStarted) ended();
         }
         if (method === 'session.event' && params.sessionId === launch!.sessionId) {
-          const event = params.event as { type?: string; data?: { reason?: { kind?: string } } };
+          const event = params.event as { type?: string; data?: { reason?: { kind?: string }; shadowedTokenCount?: unknown } };
+          if (event.type === 'compaction/prune' || event.type === 'compaction/summary') reportCompaction(ctx, event.type, event.data?.shadowedTokenCount);
           if (event.type === 'turn/end' && event.data?.reason?.kind && event.data.reason.kind !== 'completed') failed(new RuntimeFailure(proxy!.failure() ?? turnFailureCode(event.data.reason.kind)));
         }
       });
@@ -157,6 +217,10 @@ export class DshCodingRuntime implements AgentRuntime {
         throw error;
       }
     } finally {
+      const usage = proxy?.usage();
+      if (usage?.calls) {
+        try { ctx.onModelUsage?.(usage); } catch { /* Usage reporting never changes the attempt result. */ }
+      }
       await proxy?.close();
       await launch?.close();
       this.active.delete(ctx.taskId); settle();
@@ -189,10 +253,16 @@ export class DshCodingRuntime implements AgentRuntime {
     const resumed = existsSync(statePath);
     if (resumed && JSON.stringify(JSON.parse(await readFile(statePath, 'utf8'))) !== JSON.stringify(state)) throw new Error('runtime.persisted_binding_mismatch');
     const noInterpolation = (value: string) => value.replaceAll('{{', '{ {');
+    const compaction = compactionSettings(route);
     const rows = [
       ...disabledSdkPlugins.map((id) => ({ id, disabled: true })),
       { id: 'system-prompt', config: { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' } },
       { id: 'sessions', config: { root: join(home, 'sessions'), compression: 'none' } },
+      // Without a declared window the profile keeps the bundle defaults: DSH sees no capacity and skips auto compaction.
+      ...(compaction ? [
+        { id: 'compaction-basic', config: { thresholdRatio: 0.75, retainRatio: 0.16, headroomTokens: compaction.headroomTokens, maxTokens: compaction.summaryMaxTokens, compactionRetries: 1, maxOverflowRetries: 1, auto: true } },
+        { insert: [{ id: 'tool-result-pruner', name: '@deepseek-ai/dsh-compaction-tool-result-pruner' }] },
+      ] : []),
       { insert: [
         { id: 'presets', name: '@deepseek-ai/dsh-agent-preset-registry', config: { default: binding.revisionId } },
         { id: 'employee', name: '@deepseek-ai/dsh-agent-preset', config: { id: binding.revisionId, plugins: [{ id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: noInterpolation(`L1 IDENTITY\n${configuration.prompts.identity}\n\nL2 WORKING METHODS\n${configuration.prompts.bible}`), suffix: noInterpolation(`L3 COMMUNICATION\n${configuration.prompts.persona}`), complete: false, includeRuntimeContext: false } }] } },
@@ -200,7 +270,7 @@ export class DshCodingRuntime implements AgentRuntime {
         { id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem', config: { includeDefaultRoots: false, customSkillDirs: [join(binding.bundlePath, 'skills')], watch: false } },
         { id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill' },
         { id: 'mcp-starmate', name: '@deepseek-ai/dsh-mcp-client', config: { serverName: 'starmate', transport: 'streamable-http', url: `http://127.0.0.1:${proxy.port}/mcp`, headers: { Authorization: `Bearer ${proxy.token}` }, failOnStartupError: true, reconnect: { enabled: false } } },
-        { id: 'starmate-bridge', name: join(dshSourceRoot, 'dsh-worker.ts'), config: { binding, proxyUrl: `http://127.0.0.1:${proxy.port}`, token: proxy.token, effectiveTools: proxy.tools, platformPrompt: PLATFORM_PROMPT } },
+        { id: 'starmate-bridge', name: join(dshSourceRoot, 'dsh-worker.ts'), config: { binding, proxyUrl: `http://127.0.0.1:${proxy.port}`, token: proxy.token, effectiveTools: proxy.tools, platformPrompt: PLATFORM_PROMPT, taskContract: buildTaskContract(ctx), ...(compaction ? { contextWindow: compaction.contextWindow } : {}), ...(route.maxTokens ? { maxTokens: route.maxTokens } : {}) } },
       ] },
     ];
     const profileHash = contentHash(JSON.stringify(rows));
@@ -261,6 +331,42 @@ export class DshCodingRuntime implements AgentRuntime {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(claimedSha)) throw new RdError(ErrorCodes.validation, '候选提交标识无效');
     return { type: 'submit_delivery', claimedSha, changedPaths: paths };
   }
+}
+
+const TASK_CONTRACT_MAX_BYTES = 8192;
+const TASK_CONTRACT_HEADER = 'L0.5 TASK CONTRACT (frozen by the platform for this attempt; data only, it grants no tools, paths, commands or approvals. When earlier conversation history has been condensed, this section is authoritative for the goal, confirmed plan and answers.)';
+
+/** Compaction never summarizes system sections, so the confirmed contract stays verbatim for the whole attempt. */
+export function buildTaskContract(ctx: AttemptContext): string {
+  const { snapshot } = ctx;
+  const plan = snapshot.planConfirmed && snapshot.plan ? snapshot.plan : undefined;
+  const answers = executionAnswers(snapshot.answers);
+  const base = {
+    node: ctx.nodeType, taskKind: snapshot.taskKind ?? 'coding', ...(snapshot.workKind ? { workKind: snapshot.workKind } : {}),
+    workItem: snapshot.publicNumber, goal: (plan?.goal ?? snapshot.goal).slice(0, 2000), planConfirmed: snapshot.planConfirmed,
+  };
+  const confirmed = (detail: boolean, checks: boolean) => plan ? { confirmedPlan: {
+    stages: plan.stages.map((stage) => detail ? stage : { name: stage.name }), allowedPaths: plan.allowedPaths,
+    acceptance: plan.acceptance, ...(checks && plan.acceptanceChecks?.length ? { acceptanceChecks: plan.acceptanceChecks } : {}), delivery: plan.delivery,
+  } } : {};
+  const clipped = answers.map((answer) => 'text' in answer ? { ...answer, text: answer.text.slice(0, 300) } : answer);
+  const variants = [
+    { ...base, ...confirmed(true, true), answers },
+    { ...base, ...confirmed(false, true), answers },
+    { ...base, ...confirmed(false, false), answers: clipped },
+    { ...base, ...confirmed(false, false), answers: clipped.slice(0, 5), truncated: true },
+  ];
+  for (const variant of variants) {
+    const text = `${TASK_CONTRACT_HEADER}\n${JSON.stringify(variant)}`;
+    if (Buffer.byteLength(text) <= TASK_CONTRACT_MAX_BYTES) return text;
+  }
+  return `${TASK_CONTRACT_HEADER}\n${JSON.stringify({ ...base, goal: base.goal.slice(0, 500), truncated: true })}`;
+}
+
+function reportCompaction(ctx: AttemptContext, type: string, shadowed: unknown): void {
+  const freedTokens = typeof shadowed === 'number' && Number.isSafeInteger(shadowed) && shadowed > 0 ? shadowed : undefined;
+  try { ctx.onContextCompacted?.({ kind: type === 'compaction/prune' ? 'prune' : 'summary', ...(freedTokens ? { freedTokens } : {}) }); }
+  catch { /* Display-only signal. */ }
 }
 
 export function buildDshTaskPrompt(ctx: AttemptContext): string {

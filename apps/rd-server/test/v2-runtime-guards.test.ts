@@ -344,7 +344,7 @@ describe('model cost metering', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 
-  it('does not meter or request usage when no price is configured', async () => {
+  it('does not meter when no price is configured, but still measures usage', async () => {
     const dir = tmp('rd-proxy-unpriced-');
     const meterCalls: Array<{ modelCostMilli: number }> = [];
     const chunks = ['data: {"usage":{"prompt_tokens":1500,"completion_tokens":500}}\n\n', 'data: [DONE]\n\n'];
@@ -355,8 +355,26 @@ describe('model cost metering', () => {
         const response = await callModel(proxy);
         expect(response.status).toBe(200);
         expect(response.text).toBe(chunks.join(''));
+        expect(upstream.calls[0]!.body).toHaveProperty('stream_options', { include_usage: true });
+        expect(meterCalls).toHaveLength(0);
+        expect(proxy.usage()).toEqual({ calls: 1, promptTokensMax: 1500, promptTokensTotal: 1500, completionTokensTotal: 500, unknownUsageCalls: 0 });
+      } finally { await proxy.close(); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
+
+  it('does not request usage when usage is switched off and no price is configured', async () => {
+    const dir = tmp('rd-proxy-usage-off-');
+    const meterCalls: Array<{ modelCostMilli: number }> = [];
+    const chunks = ['data: {"usage":{"prompt_tokens":1500,"completion_tokens":500}}\n\n', 'data: [DONE]\n\n'];
+    const upstream = fakeUpstream(chunks);
+    try {
+      const proxy = await openProxy(dir, { meter: (value) => meterCalls.push(value) }, { usage: 'off' }, upstream.fetchImpl);
+      try {
+        const response = await callModel(proxy);
+        expect(response.status).toBe(200);
         expect(upstream.calls[0]!.body).not.toHaveProperty('stream_options');
         expect(meterCalls).toHaveLength(0);
+        expect(proxy.usage()).toMatchObject({ calls: 1, unknownUsageCalls: 1 });
       } finally { await proxy.close(); }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
@@ -452,7 +470,7 @@ function fakeUpstream(chunks: string[]): { fetchImpl: typeof fetch; calls: Upstr
 async function openProxy(
   dir: string,
   hooks: { meter?: (value: { modelCostMilli: number }) => void; blocked?: () => boolean },
-  prices: { priceMilliPer1kInput?: number; priceMilliPer1kOutput?: number },
+  prices: { priceMilliPer1kInput?: number; priceMilliPer1kOutput?: number; usage?: 'on' | 'off' },
   fetchImpl: typeof fetch,
 ) {
   const template = (await readEmployeeTemplate()).template;

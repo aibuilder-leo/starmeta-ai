@@ -18,7 +18,7 @@ import { DSH_ENGINE_VERSION } from './dsh-process';
 
 export const name = 'starmate-sdk-bridge';
 export const inject = ['llm', 'agents', 'tools', 'systemPrompt', 'agentPresets', 'skills'];
-export interface WorkerConfig { binding: RuntimeBinding; proxyUrl: string; token: string; profileHash: string; effectiveTools: string[]; platformPrompt: string }
+export interface WorkerConfig { binding: RuntimeBinding; proxyUrl: string; token: string; profileHash: string; effectiveTools: string[]; platformPrompt: string; taskContract?: string; contextWindow?: number; maxTokens?: number }
 interface Presets { mount(ctx: Context, id: string): Promise<unknown>; composedPreset(ctx: Context): string | undefined }
 interface Skills { list(options: object): Promise<Array<{ name: string }>>; get(name: string, options: object): Promise<{ content: string } | undefined> }
 
@@ -43,6 +43,7 @@ export async function apply(ctx: Context, config: WorkerConfig): Promise<void> {
   let closing = false;
   const presetId = config.binding.revisionId;
   ctx.systemPrompt.section({ name: 'starmate-platform-l0', order: -1100, text: config.platformPrompt, interpolate: false });
+  if (config.taskContract) ctx.systemPrompt.section({ name: 'starmate-task-contract', order: -1000, text: config.taskContract, interpolate: false });
   class ProxyAdapter extends OpenAiCompletionsAdapter {
     override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
       if (!receipt) throw new Error('runtime.not_prepared');
@@ -52,7 +53,8 @@ export async function apply(ctx: Context, config: WorkerConfig): Promise<void> {
       yield* super.stream(options);
     }
   }
-  ctx.llm.registerAdapter(['starmate'], new ProxyAdapter({ baseUrl: `${config.proxyUrl}/model`, model: 'proxy-bound', apiKey: config.token }, fetch));
+  ctx.llm.registerAdapter(['starmate'], new ProxyAdapter({ baseUrl: `${config.proxyUrl}/model`, model: 'proxy-bound', apiKey: config.token,
+    ...(config.maxTokens ? { maxTokens: config.maxTokens } : {}) }, fetch, config.contextWindow));
   transport.onRequest(async (method, params) => {
     if (method === 'initialize') {
       await (ctx.get('loader') as unknown as { await(): Promise<void> }).await();

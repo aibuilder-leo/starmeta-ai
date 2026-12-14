@@ -7,7 +7,7 @@ import { ParallelPlan, pathPatternWithin, ReviewReport, ProjectCommand, GateRule
   RuntimeSearchTextInput, classifyCommand, intersectCapabilities, type WorkKind } from '@starmeta-ai/contracts/rd';
 import type { CompiledEmployeeConfiguration } from './agent-config';
 import type { DshModelConfig } from './dsh-coding';
-import type { AttemptContext, RuntimeResult, RuntimeFailureCode, ToolActivity } from './runtime';
+import type { AttemptContext, ModelUsageSummary, RuntimeResult, RuntimeFailureCode, ToolActivity } from './runtime';
 import { GatePendingError } from './runtime';
 import { acceptanceMappingProblem } from './acceptance-mapping';
 import { executeProjectCommand } from './commands';
@@ -180,6 +180,26 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
 
 interface ModelUsage { prompt: number; completion: number }
 
+const CONTEXT_OVERFLOW = /context[_ ]length[_ ]exceeded|maximum context length|context window|too many tokens|prompt is too long|input is too long/i;
+
+/** Reads at most 4 KiB of an error body to recognise a provider context overflow; the text is discarded. */
+async function isContextOverflow(response: Response): Promise<boolean> {
+  if (response.status !== 400 && response.status !== 413) return false;
+  try {
+    const reader = response.body?.getReader();
+    if (!reader) return false;
+    let text = '';
+    const decoder = new TextDecoder();
+    while (text.length < 4096) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    await reader.cancel().catch(() => undefined);
+    return CONTEXT_OVERFLOW.test(text.slice(0, 4096));
+  } catch { return false; }
+}
+
 /** Server-configured prices; null keeps the model-cost dimension unknown (never metered). */
 function modelPrices(config: DshModelConfig): { input: number; output: number } | null {
   if (config.priceMilliPer1kInput === undefined && config.priceMilliPer1kOutput === undefined) return null;
@@ -222,6 +242,9 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
   let modelCalls = 0;
   let rememberCalls = 0;
   let modelFailure: RuntimeFailureCode | undefined;
+  let contextExceeded = false;
+  const usageTotals = { calls: 0, promptTokensMax: 0, promptTokensTotal: 0, completionTokensTotal: 0 };
+  let usageReported = 0;
   const guard = () => { if (!live) throw new Error('runtime.identity_revoked'); signal.throwIfAborted(); ctx.fence(ctx.epoch); };
   let activityCount = 0;
   const activityOf = (name: string, args: Record<string, unknown>, result: unknown, failed: boolean): ToolActivity | undefined => {
@@ -462,14 +485,23 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         if (modelBusy || ++modelCalls > (config.maxModelCalls ?? 80)) { modelFailure = 'runtime_model_budget'; throw new Error('runtime.model_budget_exceeded'); }
         modelBusy = true;
         const prices = modelPrices(config);
+        const withUsage = Boolean(prices) || config.usage !== 'off';
+        usageTotals.calls++;
         try {
-          const upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config), ...(prices ? { stream_options: { include_usage: true } } : {}) }) });
+          const upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config), ...(withUsage ? { stream_options: { include_usage: true } } : {}) }) });
           guard();
+          if (!upstream.ok && await isContextOverflow(upstream)) {
+            // DSH compacts and retries once on CONTEXT_WINDOW_EXCEEDED; only an unrecovered turn
+            // reports runtime_context_exceeded. Provider text never leaves this function.
+            contextExceeded = true;
+            json(res, 413, { error: 'model_context_exceeded' });
+            return;
+          }
           if (!upstream.ok || !upstream.body || !upstream.headers.get('content-type')?.includes('text/event-stream')) { modelFailure = 'runtime_model_upstream'; json(res, 502, { error: `model_http_${upstream.status}` }); return; }
           res.writeHead(200, { 'content-type': 'text/event-stream' });
           // Forward the upstream bytes unchanged while collecting the last usage chunk. Parsing is
-          // best effort: failures only mean this call's cost is unknown, never a broken stream.
-          const decoder = prices ? new TextDecoder() : null;
+          // best effort: failures only mean this call's usage is unknown, never a broken stream.
+          const decoder = withUsage ? new TextDecoder() : null;
           let buffered = '';
           let usage: ModelUsage | null = null;
           for await (const bytes of upstream.body) {
@@ -487,6 +519,12 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
           if (decoder) {
             buffered += decoder.decode();
             for (const line of buffered.split('\n')) usage = usageFromSseLine(line) ?? usage;
+          }
+          if (usage) {
+            usageTotals.promptTokensMax = Math.max(usageTotals.promptTokensMax, usage.prompt);
+            usageTotals.promptTokensTotal += usage.prompt;
+            usageTotals.completionTokensTotal += usage.completion;
+            usageReported++;
           }
           if (prices && usage) {
             ctx.meter?.({ modelCostMilli: Math.round((usage.prompt / 1000) * prices.input + (usage.completion / 1000) * prices.output) });
@@ -517,7 +555,8 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
       if (finish?.type === 'gate_pending') setImmediate(resolveGate);
     } catch { if (res.headersSent) res.destroy(); else json(res, 409, { error: 'runtime_request_rejected' }); }
   })(); });
-  return { port: listener.port, socketPath: listener.socketPath, token, tools: tools.map((tool) => `mcp__starmate__${tool.name}`), result: () => finish, failure: () => modelFailure, gatePending,
+  return { port: listener.port, socketPath: listener.socketPath, token, tools: tools.map((tool) => `mcp__starmate__${tool.name}`), result: () => finish, failure: () => modelFailure ?? (contextExceeded ? 'runtime_context_exceeded' : undefined),
+    usage: (): ModelUsageSummary => ({ ...usageTotals, unknownUsageCalls: usageTotals.calls - usageReported }), gatePending,
     close: async () => {
       live = false;
       abort.abort(new Error('runtime.identity_revoked'));

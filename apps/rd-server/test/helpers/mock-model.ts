@@ -34,6 +34,8 @@ export interface MockModelOptions {
   frames: (body: ModelBody) => unknown[] | null | undefined;
   /** HTTP status to fail with instead of streaming (e.g. 401). */
   reject?: (body: ModelBody) => number | undefined;
+  /** Response body for a rejected request; defaults to `{}`. */
+  rejectBody?: (body: ModelBody) => string | undefined;
   onRequest?: (request: MockModelRequest) => void;
 }
 
@@ -51,7 +53,7 @@ export async function startMockModel(options: MockModelOptions): Promise<MockMod
       const failure = options.reject?.(body);
       if (failure !== undefined) {
         res.writeHead(failure, { 'content-type': 'application/json' });
-        res.end('{}');
+        res.end(options.rejectBody?.(body) ?? '{}');
         return;
       }
       const frames = options.frames(body);

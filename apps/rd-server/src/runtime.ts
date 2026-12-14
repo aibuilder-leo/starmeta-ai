@@ -20,12 +20,22 @@ const RUNTIME_FAILURE_MESSAGES = {
   runtime_timeout: '运行达到配置的超时时间',
   runtime_child_exited: '运行单元提前退出',
   runtime_turn_blocked: '模型回合受阻，未形成有效交付',
+  runtime_context_exceeded: '任务上下文超过模型上限；可拆分工作项或改用更大窗口的模型',
   // Y1-10: platform prompt / model route changed after the session was bound; the frozen task
   // binding no longer matches, so the old session must not silently resume. Recovery is a new
   // session (never an automatic retry with different platform rules).
   runtime_task_configuration_changed: '平台规则已升级，请新开会话',
 } as const;
 export type RuntimeFailureCode = keyof typeof RUNTIME_FAILURE_MESSAGES;
+export interface ModelUsageSummary {
+  calls: number;
+  promptTokensMax: number;
+  promptTokensTotal: number;
+  completionTokensTotal: number;
+  /** Calls whose provider stream carried no usage frame; totals exclude them. */
+  unknownUsageCalls: number;
+}
+export interface ContextCompaction { kind: 'prune' | 'summary'; freedTokens?: number }
 /** Only fixed, non-sensitive diagnostics cross the runtime/control-plane boundary. */
 export class RuntimeFailure extends Error {
   constructor(readonly code: RuntimeFailureCode) { super(RUNTIME_FAILURE_MESSAGES[code]); this.name = 'RuntimeFailure'; }
@@ -120,6 +130,10 @@ export interface AttemptContext {
   remember?: (text: string, scope: 'project' | 'employee', callId: string) => unknown;
   /** 工具活动的非敏感摘要（T17）：只含工具类别、仓库相对路径、命令 ID 与退出码，不含文件内容和命令输出。 */
   onToolActivity?: (activity: ToolActivity) => void;
+  /** Per-attempt model usage totals (numbers only), reported once when the attempt ends. */
+  onModelUsage?: (usage: ModelUsageSummary) => void;
+  /** DSH replaced older context with a pruned or summarized form; never carries the summary text. */
+  onContextCompacted?: (event: ContextCompaction) => void;
   /** Parent-owned cost meter. Prices come from server configuration, never from model output. */
   meter?: (input: { modelCostMilli: number }) => void;
   /** True after the platform aborted this attempt for exceeding its model-cost budget. */
