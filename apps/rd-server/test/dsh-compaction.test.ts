@@ -37,7 +37,24 @@ describe('压缩配置', () => {
     expect(compactionSettings(config)).toEqual({ contextWindow: 131072, headroomTokens: 26214, summaryMaxTokens: 8192 });
     expect(compactionSettings({ ...config, model: 'small-model' })).toEqual({ contextWindow: 32768, headroomTokens: 6553, summaryMaxTokens: 6553 });
     expect(compactionSettings({ ...config, model: 'unlisted-model' })).toBeUndefined();
-    expect(compactionSettings({ ...config, compactionHeadroom: 999_999 })).toMatchObject({ headroomTokens: 131072 - 4096 });
+    expect(compactionSettings({ ...config, compactionHeadroom: 999_999 })).toMatchObject({ headroomTokens: 65536 });
+  });
+
+  it('同一全局余量作用于大小窗口时，按路由下调余量，保留量始终低于触发阈值', () => {
+    const shared = { baseUrl: '', contextWindows: { large: 131072, small: 32768, capped: 65536 }, compactionHeadroom: 30_000 };
+    const valid = (settings: ReturnType<typeof compactionSettings>, reserve = 0) => {
+      const budget = settings!.contextWindow - reserve;
+      const threshold = Math.floor(Math.min(settings!.contextWindow * 0.75, budget - settings!.headroomTokens));
+      return Math.floor(budget * 0.16) < threshold;
+    };
+    const large = compactionSettings({ ...shared, model: 'large' });
+    const small = compactionSettings({ ...shared, model: 'small' });
+    const capped = compactionSettings({ ...shared, model: 'capped', maxTokens: 32768 });
+    expect(large).toMatchObject({ headroomTokens: 30_000 });
+    expect(small).toMatchObject({ headroomTokens: 16_384 });
+    expect(capped).toMatchObject({ headroomTokens: 16_384, summaryMaxTokens: 8192 });
+    expect(valid(large) && valid(small) && valid(capped, 32768)).toBe(true);
+    expect(compactionSettings({ ...shared, model: 'small', maxTokens: 32768 })).toBeUndefined();
   });
 
   it.each([
@@ -136,7 +153,7 @@ describe('DSH 原生压缩', () => {
       expect(result.type).toBe('submit_delivery');
     } finally { await runtime.close(); }
     const rows = profileRows(place.home);
-    expect(rows.some((row) => row.id === 'compaction-basic')).toBe(false);
+    expect(rows.filter((row) => row.id === 'compaction-basic').map((row) => row.config)).toEqual([{ auto: false }]);
     expect(JSON.stringify(rows)).not.toContain('tool-result-pruner');
     const requests = mock.seen.slice(before);
     const system = requests[0]!.body.messages.find((message) => message.role === 'system');
@@ -205,14 +222,38 @@ describe('DSH 原生压缩', () => {
       if (nonSummary === 4 && !overflowed) { overflowed = true; return 400; }
       return undefined;
     };
-    const runtime = runtimeWith({ contextWindows: { 'mock-model': 65_536 } });
+    const runtime = runtimeWith({ contextWindows: { 'mock-model': 65_536 }, maxTokens: 32_768 });
     const before = mock.seen.length;
     try {
       const result = await runtime.run(attempt({ nodeType: 'execute', planConfirmed: true, cwd: place.cwd, home: place.home, taskId: 'tsk_overflow' }));
       expect(result.type).toBe('submit_delivery');
     } finally { await runtime.close(); }
     expect(overflowed).toBe(true);
-    expect(mock.seen.slice(before).some((request) => isSummary(request.body))).toBe(true);
+    const requests = mock.seen.slice(before);
+    const maxTokens = (body: ModelBody) => (body as unknown as { max_tokens?: number }).max_tokens;
+    const summaries = requests.filter((request) => isSummary(request.body));
+    expect(summaries.length).toBeGreaterThan(0);
+    expect(summaries.every((request) => maxTokens(request.body) === 8192)).toBe(true);
+    expect(requests.filter((request) => !isSummary(request.body)).every((request) => maxTokens(request.body) === 32_768)).toBe(true);
+  });
+
+  it('未登记窗口的模型超窗时不发起摘要，直接报超窗原因', async () => {
+    const place = workspace('unsized-overflow');
+    handler = deliveryScript({ reads: 3 });
+    let nonSummary = 0;
+    reject = (body) => {
+      if (isSummary(body)) return undefined;
+      nonSummary += 1;
+      return nonSummary === 4 ? 400 : undefined;
+    };
+    const runtime = runtimeWith();
+    const before = mock.seen.length;
+    try {
+      const failure = await runtime.run(attempt({ nodeType: 'execute', planConfirmed: true, cwd: place.cwd, home: place.home, taskId: 'tsk_unsized_overflow' })).catch((error: unknown) => error);
+      expect(failure).toMatchObject({ name: 'RuntimeFailure', code: 'runtime_context_exceeded' });
+    } finally { await runtime.close(); }
+    expect(nonSummary).toBe(4);
+    expect(mock.seen.slice(before).some((request) => isSummary(request.body))).toBe(false);
   });
 
   it('压缩也无法恢复时报固定的超窗原因，不透出提供方原文', async () => {

@@ -362,6 +362,22 @@ describe('model cost metering', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 
+  it('lets a per-call output cap lower the route limit but never raise it', async () => {
+    const dir = tmp('rd-proxy-output-cap-');
+    const upstream = fakeUpstream(['data: [DONE]\n\n']);
+    try {
+      const capped = await openProxy(dir, {}, { maxTokens: 4096 }, upstream.fetchImpl);
+      try {
+        await callModel(capped, { messages: [], max_tokens: 1024 });
+        await callModel(capped, { messages: [], max_tokens: 65_536 });
+        await callModel(capped, { messages: [] });
+      } finally { await capped.close(); }
+      const open = await openProxy(dir, {}, {}, upstream.fetchImpl);
+      try { await callModel(open, { messages: [], max_tokens: 2048 }); } finally { await open.close(); }
+      expect(upstream.calls.map((call) => call.body.max_tokens)).toEqual([1024, 4096, 4096, 2048]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
+
   it('does not request usage when usage is switched off and no price is configured', async () => {
     const dir = tmp('rd-proxy-usage-off-');
     const meterCalls: Array<{ modelCostMilli: number }> = [];
@@ -470,7 +486,7 @@ function fakeUpstream(chunks: string[]): { fetchImpl: typeof fetch; calls: Upstr
 async function openProxy(
   dir: string,
   hooks: { meter?: (value: { modelCostMilli: number }) => void; blocked?: () => boolean },
-  prices: { priceMilliPer1kInput?: number; priceMilliPer1kOutput?: number; usage?: 'on' | 'off' },
+  prices: { priceMilliPer1kInput?: number; priceMilliPer1kOutput?: number; usage?: 'on' | 'off'; maxTokens?: number },
   fetchImpl: typeof fetch,
 ) {
   const template = (await readEmployeeTemplate()).template;

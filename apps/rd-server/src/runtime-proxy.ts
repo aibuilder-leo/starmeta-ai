@@ -180,6 +180,13 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
 
 interface ModelUsage { prompt: number; completion: number }
 
+/** A per-call cap from DSH may only lower the route's configured output limit, never raise it. */
+function outputCap(requested: unknown, route: number | undefined): { max_tokens?: number } {
+  const call = typeof requested === 'number' && Number.isSafeInteger(requested) && requested > 0 ? requested : undefined;
+  const cap = call !== undefined && route !== undefined ? Math.min(call, route) : call ?? route;
+  return cap === undefined ? {} : { max_tokens: cap };
+}
+
 const CONTEXT_OVERFLOW = /context[_ ]length[_ ]exceeded|maximum context length|context window|too many tokens|prompt is too long|input is too long/i;
 
 /** Reads at most 4 KiB of an error body to recognise a provider context overflow; the text is discarded. */
@@ -488,7 +495,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         const withUsage = Boolean(prices) || config.usage !== 'off';
         usageTotals.calls++;
         try {
-          const upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config), ...(withUsage ? { stream_options: { include_usage: true } } : {}) }) });
+          const upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config), ...outputCap(requested.max_tokens, config.maxTokens), ...(withUsage ? { stream_options: { include_usage: true } } : {}) }) });
           guard();
           if (!upstream.ok && await isContextOverflow(upstream)) {
             // DSH compacts and retries once on CONTEXT_WINDOW_EXCEEDED; only an unrecovered turn

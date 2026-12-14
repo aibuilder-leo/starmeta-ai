@@ -45,6 +45,8 @@ export interface DshModelConfig {
 
 const MIN_CONTEXT_WINDOW = 16_384;
 const SUMMARY_MAX_TOKENS = 8192;
+const COMPACTION_THRESHOLD_RATIO = 0.75;
+const COMPACTION_RETAIN_RATIO = 0.16;
 
 export interface CompactionSettings { contextWindow: number; headroomTokens: number; summaryMaxTokens: number }
 
@@ -52,9 +54,13 @@ export interface CompactionSettings { contextWindow: number; headroomTokens: num
 export function compactionSettings(route: DshModelConfig): CompactionSettings | undefined {
   const contextWindow = route.contextWindows?.[route.model];
   if (!contextWindow) return undefined;
-  const reserve = route.maxTokens ?? 0;
-  const headroomTokens = Math.min(route.compactionHeadroom ?? Math.min(65_536, Math.floor(contextWindow * 0.2)), contextWindow - reserve - 4096);
+  const budget = contextWindow - (route.maxTokens ?? 0);
+  // Half the message budget at most, so a shared headroom never pushes a small window's trigger below the retained tail.
+  const headroomTokens = Math.min(route.compactionHeadroom ?? Math.min(65_536, Math.floor(contextWindow * 0.2)), Math.floor(budget * 0.5));
   if (headroomTokens <= 0) return undefined;
+  // Mirrors dsh-compaction-basic: threshold = floor(min(W * ratio, W - O - B)); the verbatim tail must stay strictly below it.
+  const threshold = Math.floor(Math.min(contextWindow * COMPACTION_THRESHOLD_RATIO, budget - headroomTokens));
+  if (Math.floor(budget * COMPACTION_RETAIN_RATIO) >= threshold) return undefined;
   return { contextWindow, headroomTokens, summaryMaxTokens: Math.min(SUMMARY_MAX_TOKENS, headroomTokens) };
 }
 
@@ -258,11 +264,11 @@ export class DshCodingRuntime implements AgentRuntime {
       ...disabledSdkPlugins.map((id) => ({ id, disabled: true })),
       { id: 'system-prompt', config: { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' } },
       { id: 'sessions', config: { root: join(home, 'sessions'), compression: 'none' } },
-      // Without a declared window the profile keeps the bundle defaults: DSH sees no capacity and skips auto compaction.
+      // Without a usable window the route never compacts: auto off also disables overflow recovery, so an overflow fails with its own reason.
       ...(compaction ? [
-        { id: 'compaction-basic', config: { thresholdRatio: 0.75, retainRatio: 0.16, headroomTokens: compaction.headroomTokens, maxTokens: compaction.summaryMaxTokens, compactionRetries: 1, maxOverflowRetries: 1, auto: true } },
+        { id: 'compaction-basic', config: { thresholdRatio: COMPACTION_THRESHOLD_RATIO, retainRatio: COMPACTION_RETAIN_RATIO, headroomTokens: compaction.headroomTokens, maxTokens: compaction.summaryMaxTokens, compactionRetries: 1, maxOverflowRetries: 1, auto: true } },
         { insert: [{ id: 'tool-result-pruner', name: '@deepseek-ai/dsh-compaction-tool-result-pruner' }] },
-      ] : []),
+      ] : [{ id: 'compaction-basic', config: { auto: false } }]),
       { insert: [
         { id: 'presets', name: '@deepseek-ai/dsh-agent-preset-registry', config: { default: binding.revisionId } },
         { id: 'employee', name: '@deepseek-ai/dsh-agent-preset', config: { id: binding.revisionId, plugins: [{ id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: noInterpolation(`L1 IDENTITY\n${configuration.prompts.identity}\n\nL2 WORKING METHODS\n${configuration.prompts.bible}`), suffix: noInterpolation(`L3 COMMUNICATION\n${configuration.prompts.persona}`), complete: false, includeRuntimeContext: false } }] } },

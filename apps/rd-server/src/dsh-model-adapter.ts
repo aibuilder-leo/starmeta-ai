@@ -23,6 +23,7 @@ export class OpenAiCompletionsAdapter extends LlmAdapter {
           model: this.config.model,
           stream: true,
           temperature: 0,
+          ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
           messages: openAiMessages(options),
           ...(options.tools?.length ? { tools: options.tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })) } : {}),
         }),
