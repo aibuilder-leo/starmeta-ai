@@ -48,7 +48,7 @@ export const TaskCard = z.strictObject({
     pending: z.strictObject({ buildEmployeeId: z.string(), reviewEmployeeId: z.string().nullable() }).nullable(),
   }).nullable(),
   designHandoff: z.strictObject({ state: z.enum(['pending','paused','done']), pausedReason: z.string().nullable() }).nullable(),
-  /** 用 `/do <需求描述>` 触发时的需求原文（去掉 `/do` 前缀）；从对话入口触发时为 null。界面把它显示为一条用户消息。 */
+  /** 从输入框直接整理时的需求原文；从对话入口触发时为 null。界面把它显示为一条用户消息。 */
   requestText: z.string().max(4000).nullable(),
   simulated: z.boolean(),                       // 模拟运行时生成的卡为 true，界面不显示差异，仅用于测试与记录
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
@@ -61,8 +61,13 @@ export const TaskCardAdjust = z.strictObject({
   acceptance: TaskCardAcceptance.optional(),
   diffOnly: z.boolean().optional(),
 });
-/** 生成任务卡的请求体：text 来自 `/do <需求描述>`，可省略（从多轮对话整理）。 */
-export const TaskCardGenerate = z.strictObject({ designFirst: z.literal(true).optional(), requestId: z.string().min(1).max(120), text: z.string().trim().min(1).max(4000).optional() });
+/** 仓库分析快捷入口原样使用用户的短问题作标题，不允许混入开发选项。 */
+export const TaskCardGenerate = z.strictObject({
+  repositoryAnalysis: z.literal(true).optional(),
+  designFirst: z.literal(true).optional(),
+  requestId: z.string().min(1).max(120),
+  text: z.string().trim().min(1).max(4000).optional(),
+}).refine(body => !body.repositoryAnalysis || (!body.designFirst && TaskCardModelOutput.shape.title.safeParse(body.text).success));
 export const TaskCardStart = z.strictObject({ expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(120) });
 
 export type TaskCardStage = z.infer<typeof TaskCardStage>;

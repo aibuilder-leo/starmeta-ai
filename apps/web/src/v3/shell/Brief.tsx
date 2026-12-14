@@ -8,7 +8,7 @@ import { EmpAv } from './parts';
 import { parsePatch, LARGE_FILE_ROWS } from '../work/diff';
 import type { Overview, V3Session, V3SessionCard } from '../types';
 import { planReplies } from './plan-replies';
-import { Presentation } from './Presentation';
+import { TaskSummary } from './TaskSummary';
 import { VersionComparison } from './VersionComparison';
 import { deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
 import { chatApi } from '../chat/transport';
@@ -117,8 +117,8 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
           {view && !tasks.some(t=>t.id===view.task.id) && <option value={view.task.id}>{view.task.publicNumber} · {view.task.title}</option>}
           {tasks.map(t=><option key={t.id} value={t.id}>{t.publicNumber} · {t.title}</option>)}
         </select></label>}
-      {view && <Presentation key={view.task.id} v={view} overview={overview} status={statusOf(view)} suspended={suspended}/>}
-      {document.fullscreenEnabled && <button type="button" className="icon brief-square" aria-label={full?'退出全屏':'全屏演示'} title={full?'退出全屏':'全屏演示'} onClick={()=>void (full ? document.exitFullscreen() : root.current?.requestFullscreen())?.catch(()=>undefined)}><Icon name={full?'close':'expand'} size={16}/></button>}
+      {view && <TaskSummary key={view.task.id} v={view} overview={overview} status={statusOf(view)} suspended={suspended}/>}
+      {document.fullscreenEnabled && <button type="button" className="icon brief-square" aria-label={full?'退出全屏':'全屏查看'} title={full?'退出全屏':'全屏查看'} onClick={()=>void (full ? document.exitFullscreen() : root.current?.requestFullscreen())?.catch(()=>undefined)}><Icon name={full?'close':'expand'} size={16}/></button>}
       <a className="brief-back" href={task ? group(task) : shellLink('/')}>{task ? '回到任务' : '回工作台'} <Icon name="link" size={14}/></a>
     </div>
     {view ? <main ref={region} className="brief-main">
@@ -137,12 +137,6 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
         </div>
       </div>
     </main> : <div role="status" className="brief-empty">{error ? '工作项不可见或读取失败，正在重新连接。' : !overview ? '正在加载项目…' : !task ? '暂无可回放的任务。先在工作台派发一项工作。' : !scope ? '当前没有可访问的项目。' : '正在核对工作记录…'}</div>}
-    {view && <footer className="brief-foot">
-      <div className="brief-progress" aria-live="polite"><strong>0{step+1}</strong> / 05 <span>{phases[step]}</span></div>
-      <div className="brief-gap" /><span className="brief-keys"><kbd>←</kbd><kbd>→</kbd> 切换阶段</span>
-      <button className="icon brief-square" type="button" aria-label="上一页" disabled={!step} onClick={()=>setStep(s=>s-1)}><Icon name="back"/></button>
-      <button className="btn ink brief-next" type="button" onClick={()=>setStep((step+1)%phases.length)}>{step===4?'回到简报':phases[step+1]} <Icon name="next" size={16}/></button>
-    </footer>}
   </div>;
 }
 

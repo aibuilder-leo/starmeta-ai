@@ -1,130 +1,60 @@
-.rd-login {
+.rd-startup, .rd-login {
   color-scheme: light dark;
-  --login-page: light-dark(#f2f4fa, #0e111a);
-  --login-glow: light-dark(#e4eafe, #1b2444);
-  --login-surface: light-dark(#fff, #171b2a);
-  --login-ink: light-dark(#151a2e, #f3f5ff);
-  --login-muted: light-dark(#5c647b, #b2bad3);
-  --login-border: light-dark(#dce2f0, #2e3854);
-  --login-focus: light-dark(#263ec8, #a6b5ff);
-
-  display: grid;
-  place-items: center;
-  min-block-size: 100dvh;
-  padding: clamp(20px, 5vw, 64px);
-  background: radial-gradient(ellipse at 18% 0, var(--login-glow), transparent 64%), var(--login-page);
-  color: var(--login-ink);
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', Inter, sans-serif;
+  --panel: light-dark(#fdfdfe, #131319);
+  --ink: light-dark(#19191f, #f5f5fa);
+  --brand: light-dark(#4056ef, #a5b2ff);
+  --muted: light-dark(#646474, #afafbc);
+  display: grid; place-items: center; min-height: 100dvh;
+  padding: 62px 24px max(150px, 26dvh);
+  position: relative; isolation: isolate; overflow: hidden;
+  color: var(--ink); background: var(--panel);
+  font: 15px/1.65 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
-
+.rd-startup { align-content: center; padding: 0; color: var(--muted); }
+.rd-startup button { color: var(--panel); background: var(--ink); padding: 10px 22px; border: 0; border-radius: 12px; font: inherit; cursor: pointer; }
 .rd-login, .rd-login * { box-sizing: border-box; }
-:root[data-theme='light'] .rd-login { color-scheme: light; }
-:root[data-theme='dark'] .rd-login { color-scheme: dark; }
+:root[data-theme=light] :is(.rd-login,.rd-startup) { color-scheme: light; }
+:root[data-theme=dark] :is(.rd-login,.rd-startup) { color-scheme: dark; }
 
-.rd-login-panel {
-  display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-  inline-size: min(100%, 1160px);
-  min-block-size: clamp(510px, 76dvh, 704px);
-  overflow: hidden;
-  border: 1px solid var(--login-border);
-  border-radius: 28px;
-  background: var(--login-surface);
-  box-shadow: 0 24px 80px #091d5022, 0 2px 10px #091d500a;
+.rd-login .daybreak {
+  --scene: max(820px, min(110vw, 164dvh));
+  position: absolute; z-index: -1; pointer-events: none;
+  width: var(--scene); height: auto; right: -5%;
+  bottom: min(0px, 46dvh - var(--scene) * 170 / 480);
+  color: var(--brand);
 }
-
-.rd-login-visual {
-  padding: clamp(24px, 3.2vw, 42px);
-  background:
-    linear-gradient(180deg, #04091e80, transparent 38%),
-    #050d2d url('./assets/login-star.webp') center 55% / cover no-repeat;
-  color: #fff;
+.rd-login-content { max-width: 100%; width: 318px; text-align: center; position: relative; isolation: isolate; }
+.rd-login-content::before {
+  content: ''; position: absolute; inset: -24px -16px -28px; z-index: -1;
+  background: var(--panel); border-radius: 22px; filter: blur(12px); pointer-events: none;
 }
-
-.rd-login-brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.rd-login-wordmark {
-  font-size: 21px;
-  font-weight: 700;
-  letter-spacing: .055em;
-}
-
-.rd-login-product {
-  border-inline-start: 1px solid #c6d3ff52;
-  padding-inline-start: 12px;
-  color: #d4deff;
-  font-size: 13px;
-}
-
-.rd-login-body {
-  display: grid;
-  place-items: center;
-  padding: 48px clamp(30px, 5vw, 72px);
-}
-
-.rd-login-content {
-  inline-size: min(100%, 344px);
-}
-
-.rd-login-content h1 {
-  margin: 0;
-  font-size: clamp(32px, 3.5vw, 46px);
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -.035em;
-}
-
-.rd-login-content p {
-  margin: 16px 0 32px;
-  color: var(--login-muted);
-  font-size: 15px;
-  line-height: 1.65;
-}
-
+.rd-login-content > svg { color: var(--brand); width: 59px; height: 59px; }
+.rd-login-content h1 { font-size: 34px; font-weight: 630; line-height: 1.4; letter-spacing: -.035em; margin: 14px 0 8px; }
+.rd-login-content p { font-size: 15px; color: var(--muted); margin: 0; }
+.rd-login-content small { font-size: 13px; color: var(--muted); }
 .rd-login-action {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-block-size: 56px;
-  padding: 12px 18px;
-  border-radius: 12px;
-  background: #3554f5;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.5;
-  text-decoration: none;
-  transition: background-color 160ms ease;
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  color: var(--panel); background: var(--ink); border-radius: 14px;
+  font-weight: 530; line-height: 1.5; padding: 15px 20px; margin: 34px 0 14px; text-decoration: none;
+  box-shadow: 0 2px 3px #17142820, 0 6px 18px -6px #17142835, inset 0 1px 1px #ffffff40;
 }
-
-.rd-login-action:hover { background: #2642d8; }
-.rd-login-action:focus-visible { outline: 3px solid var(--login-focus); outline-offset: 4px; }
-.rd-login-arrow { font-size: 21px; line-height: 1; }
-
-@media (max-width: 740px) {
-  .rd-login { padding: clamp(16px, 4vw, 28px); }
-
-  .rd-login-panel {
-    grid-template-columns: minmax(0, 1fr);
-    max-inline-size: 480px;
-    min-block-size: 0;
-    border-radius: 22px;
-  }
-
-  .rd-login-visual {
-    min-block-size: clamp(196px, 54vw, 282px);
-    padding: 20px 24px;
-  }
-
-  .rd-login-body { padding: 36px 26px 40px; }
-  .rd-login-content p { margin: 12px 0 24px; }
+.rd-login-action:hover { background: color-mix(in srgb, var(--ink), var(--brand) 24%); }
+.rd-login-action:focus-visible { outline: 3px solid var(--brand); outline-offset: 4px; }
+.rd-login-action:active { box-shadow: none; }
+@media (max-width: 700px) {
+  .rd-login .daybreak { right: calc(32% - 308px); bottom: min(0px, 40dvh - 290px); }
+  .rd-login { padding-bottom: max(130px, 19dvh); }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .rd-login-action { transition: none; }
+@media (max-height: 530px) {
+  .rd-login { padding-block: 22px; }
+  .rd-login .daybreak { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rd-startup[role=status] span { animation: sign-in-appear .25s .35s backwards; }
+  .rd-login-content { animation: sign-in-appear .45s ease-out; }
+  .rd-login-action, .rd-login-action svg { transition: transform .2s, background-color .2s; }
+  .rd-login-action:hover svg { transform: translateX(3px); }
+  .rd-login-action:active { transform: scale(.99); }
+  @keyframes sign-in-appear { from { opacity: 0; transform: translateY(6px); } }
 }

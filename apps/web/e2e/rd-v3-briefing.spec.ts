@@ -55,9 +55,9 @@ test('首页先显示我能处理的最早待办，分清同事的权限，切�
   await expect(box.getByRole('link',{name:/去回答/})).toHaveAttribute('href','#/v3/g/12');
   await expect(box).not.toContainText(other.title);
   await expect(box).not.toContainText('被替换的历史待办');
-  await box.getByRole('button',{name:'查看其余 2 项'}).click();
-  await expect(box.getByText(answer.title,{exact:true})).toHaveCount(1);
   await expect(box.getByRole('link',{name:/去审阅/})).toHaveAttribute('href','#/v3/g/13');
+  await box.getByRole('button',{name:'查看其余 1 项'}).click();
+  await expect(box.getByText(answer.title,{exact:true})).toHaveCount(1);
   await expect(box).toContainText('沈工');
   await expect(box).toContainText('发起人不能批准自己的高风险操作');
   await expect(box).not.toContainText('需要你确认');
@@ -67,7 +67,7 @@ test('首页先显示我能处理的最早待办，分清同事的权限，切�
   await expect(box).toContainText(other.title);
   await expect(box).not.toContainText(answer.title);
   await expect(box).not.toContainText('沈工');
-  await expect(box.getByRole('link',{name:/投屏讲解/})).toHaveAttribute('href','#/v3/brief/8?show=1');
+  await expect(box.getByRole('link',{name:/任务小结/})).toHaveAttribute('href','#/v3/brief/8?summary=1');
   expect(writes).toEqual([]);
 });
 
@@ -77,11 +77,11 @@ test('活跃任务优先于完成记录，状态更新后显示最新回放，�
   const {box,writes}=await openHome(page,records);
   await expect(box).toContainText(live.title);
   await expect(box).toContainText('验证中');
-  await expect(box.getByRole('link',{name:/投屏讲解/})).toHaveCount(0);
+  await expect(box.getByRole('link',{name:/任务小结/})).toHaveCount(0);
   records.active=[];
   records.recent=[prior,{...live,state:'done'},other];
   await page.clock.fastForward(13000);
-  await expect(box.getByRole('link',{name:/投屏讲解/})).toHaveAttribute('href','#/v3/brief/15?show=1');
+  await expect(box.getByRole('link',{name:/任务小结/})).toHaveAttribute('href','#/v3/brief/15?summary=1');
   await expect(box).not.toContainText('已验收');
   records.revoke=true;
   await page.clock.fastForward(13000);
@@ -125,7 +125,7 @@ test('刷新失败收回过期动作，恢复后展示新状态，保留未发�
   records.offline=false;
   records.inbox=[];
   await page.clock.fastForward(13000);
-  await expect(box.getByRole('link',{name:/投屏讲解/})).toBeVisible();
+  await expect(box.getByRole('link',{name:/任务小结/})).toBeVisible();
   await expect(box).not.toContainText(review.title);
   await expect(input).toHaveValue('继续核对');
   expect(writes).toEqual([]);

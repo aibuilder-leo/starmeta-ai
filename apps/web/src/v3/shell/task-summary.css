@@ -1,0 +1,54 @@
+.sm-shell .sm-brief .summary-trigger {
+  display:inline-flex; align-items:center; gap:5px; flex:none; white-space:nowrap;
+  border-radius:9px; color:var(--accent); background:var(--accent-bg); padding:6px 10px; font-weight:600;
+}
+.sm-shell .sm-brief .summary-trigger:hover { box-shadow:inset 0 0 0 1px var(--accent); }
+@container playback (width < 495px) {
+  .sm-shell .sm-brief .summary-trigger { gap:3px; padding-inline:6px; }
+  .sm-shell .summary-trigger svg { display:none; }
+}
+@container playback (width < 398px) {
+  .sm-shell .sm-brief .brief-top:has(.summary-trigger) .brief-path { display:none; }
+  .sm-shell .sm-brief .brief-top:has(.summary-trigger) .brief-gap { order:1; }
+  .sm-shell .sm-brief .brief-top:has(.summary-trigger) .brief-back { order:2; }
+}
+
+.sm-shell .task-summary[open] {
+  --space: clamp(16px, 3.2vw, 32px);
+  display: flex; flex-direction: column; width: min(700px, 100% - 28px); max-width: none; max-height: min(86dvh, 900px);
+  background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 18px;
+  margin: auto; padding: 0; overflow: hidden; box-shadow: var(--pop); line-height: 1.65;
+}
+.sm-shell .task-summary::backdrop { background: rgba(11, 27, 24, .38); }
+.sm-shell .task-summary .summary-bar {
+  display: flex; align-items: center; gap: 8px; padding: 12px var(--space);
+  border-bottom: 1px solid var(--line); color: var(--accent);
+}
+.sm-shell .task-summary .summary-bar span { font: 12px/1.6 var(--mono); color: var(--caption); }
+.sm-shell .task-summary .summary-bar button { margin-left: auto; margin-right: -6px; }
+.sm-shell .summary-content {
+  overflow-y: auto; padding: 0 var(--space); overscroll-behavior: contain;
+  overflow-wrap: anywhere; outline-offset: -3px;
+}
+.sm-shell .task-summary .summary-title, .sm-shell .summary-content section { padding: 20px 0; }
+.sm-shell .task-summary .summary-title h2 { font: 650 clamp(18px, 2.2vw, 23px)/1.48 var(--font); letter-spacing: -.02em; }
+.sm-shell .task-summary .summary-content p { margin-top: 6px; font-size: 14px; color: var(--fg-2); }
+.sm-shell .summary-content section { border-top: 1px solid var(--line); }
+.sm-shell .task-summary .summary-content h3 { color: var(--accent); font-size: 13px; margin-bottom: 6px; font-weight: 600; }
+.sm-shell .summary-content strong { font-size: 16px; font-weight: 600; }
+.sm-shell .summary-content small { display: block; margin-top: 10px; color: var(--caption); font-size: 12px; }
+.sm-shell .summary-content .summary-list { padding-left: 20px; margin-top: 8px; font-size: 14px; }
+.sm-shell .summary-list li + li { margin-top: 5px; }
+.sm-shell .summary-list li::marker { color: var(--caption); }
+.sm-shell .summary-content :is(.summary-versions,.summary-details) {
+  display: grid; gap: 8px; margin: 14px 0 0; padding: 14px 16px;
+  background: var(--panel-2); border-radius: 12px; font-size: 13px; list-style: none;
+}
+.sm-shell .summary-details div, .sm-shell .summary-versions li { display: flex; gap: 16px; justify-content: space-between; }
+.sm-shell .summary-details dt, .sm-shell .summary-versions span:first-child { flex: none; color: var(--fg-2); }
+.sm-shell .summary-details dd { margin: 0; text-align: right; }
+.sm-shell .summary-versions [data-state="rejected"] span:last-child { color: var(--danger); }
+@media (max-width: 480px) {
+  .sm-shell .task-summary[open] { max-height: 90dvh; margin: auto auto 0; width: 100%; border-radius: 18px 18px 0 0; }
+  .sm-shell .summary-content { padding-bottom: env(safe-area-inset-bottom); }
+}

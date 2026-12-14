@@ -50,6 +50,19 @@ function eligibleIds(input: CardInput) {
   return { design: ids('design'), build: ids('build'), review: ids('review') };
 }
 
+// A short explicit codebase question is already a complete request. Prepare only a
+// proposal here. The normal start route still checks the actor, employee and project.
+function repositoryAnalysis(input: CardInput, title: string): TaskCardModelOutput {
+  const candidates = input.employees.filter(e => eligibleForStage(e, 'design'));
+  const analyst = candidates.find(e => e.templateId === 'architect') ?? candidates[0];
+  return {
+    title, workType: 'analysis', needsDesign: false, signals: [],
+    reasons: ['只读查看当前项目的代码，交付分析报告'],
+    acceptance: ['说明项目入口、主要模块和一条核心调用路径', '给出关键文件和行号，注明未核实的部分'],
+    assignments: analyst ? [{ stage: 'design', employeeId: analyst.id }] : [],
+  };
+}
+
 export class TaskCards {
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly closeSignal = new AbortController();
@@ -91,6 +104,9 @@ export class TaskCards {
   }
 
   async close() { this.closeSignal.abort(); await Promise.allSettled(this.queues.values()); }
+
+  // A dispatched task may still be waiting for its link to be saved in the chat database.
+  isProcessing(chatId: string) { return this.queues.has(chatId); }
 
   private async serial<T>(id: string, work: () => Promise<T>): Promise<T> {
     const next = (this.queues.get(id) ?? Promise.resolve()).catch(() => undefined).then(work);
@@ -180,7 +196,7 @@ export class TaskCards {
     return this.serial(ctx.chatId, async () => {
       const projectId = this.project(ctx);
       const requestText = body.text ?? null;
-      const digest = requestHash({ requestText, ...(body.designFirst ? { designFirst: true } : {}) });
+      const digest = requestHash({ requestText, ...(body.repositoryAnalysis ? { repositoryAnalysis: true } : {}), ...(body.designFirst ? { designFirst: true } : {}) });
       const known = this.db.get<{ card_id: string; request_hash: string }>('SELECT card_id,request_hash FROM chat_card_requests WHERE chat_id=? AND request_id=?', ctx.chatId, body.requestId);
       if (known) {
         if (known.request_hash !== digest) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已用于另一需求');
@@ -192,7 +208,7 @@ export class TaskCards {
       if (!input.turns.length && !requestText) throw new RdError(ErrorCodes.text_required, '先说说要做什么，或者写成 /do <需求描述>');
       const seq = this.db.get<{ seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND state='completed'", ctx.chatId)!.seq;
       const prompt = taskCardPrompt(input);
-      const hash = requestHash(body.designFirst ? [prompt, 'design_first'] : prompt);
+      const hash = requestHash(body.repositoryAnalysis ? [prompt, 'repository_analysis'] : body.designFirst ? [prompt, 'design_first'] : prompt);
       const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND prompt_version=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, TASK_CARD_PROMPT_VERSION, new Date(Date.now() - 60_000).toISOString());
       if (cached) {
         const card = TaskCard.parse(JSON.parse(cached.card_json));
@@ -206,7 +222,8 @@ export class TaskCards {
       let output: TaskCardModelOutput | null;
       let reason: NonNullable<TaskCard['paused']>['reason'] = 'invalid_output';
       try {
-        output = this.simulated ? syntheticTaskCard(input) : await measureCall(this.store.database, 'task_card', () => modelTaskCard(this.runtime, prompt, signal));
+        output = body.repositoryAnalysis && requestText ? repositoryAnalysis(input, requestText)
+          : this.simulated ? syntheticTaskCard(input) : await measureCall(this.store.database, 'task_card', () => modelTaskCard(this.runtime, prompt, signal));
         signal.throwIfAborted();
       } catch { output = null; reason = timeout.aborted ? 'runtime_timeout' : 'runtime_failed'; }
       if (output?.workType === 'analysis') output.needsDesign = false;

@@ -74,6 +74,7 @@ test('普通成员直接选项目同事，跳过只读默认项目，保存时�
   expect(issues.map(v=>[v.id,v.nodes.map(n=>n.target)])).toEqual([]);
   await dialog.getByRole('button',{name:'创建群组'}).click();
   await expect(page).toHaveURL(/groups\/g1/);
+  await page.getByRole('button',{name:'群组成员'}).click();
   await expect(page.getByRole('region',{name:'群组成员'})).toContainText('项目同事甲');
   expect(writes).toHaveLength(1);
   expect(writes[0]).toMatchObject({projectId:'a',userIds:['u1'],employeeIds:['e']});

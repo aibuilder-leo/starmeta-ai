@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { TaskCardAdjust, TaskCardModelOutput, TaskCardStart } from '../src/rd/browser';
+import { TaskCardGenerate, TaskCardAdjust, TaskCardModelOutput, TaskCardStart } from '../src/rd/browser';
 
 const original = { expectedVersion: 2, assignments: [{ stage: 'build', employeeId: 'dev' }] };
 const model = { title: '汇总退款', acceptance: ['空数组为 0'], workType: 'feature', signals: [],
@@ -25,4 +25,11 @@ it('allows one to six bounded, non-blank criteria in both proposals and edits', 
     expect(TaskCardAdjust.safeParse({ ...edit, acceptance }).success).toBe(false);
     expect(TaskCardModelOutput.safeParse({ ...model, acceptance }).success).toBe(false);
   }
+});
+
+it('仓库只读分析只接受可直接作为标题的问题，不能同时请求设计转开发', () => {
+  const request = { requestId: 'read', repositoryAnalysis: true, text: '分析一下当前这个代码库' };
+  expect(TaskCardGenerate.parse(request)).toEqual(request);
+  for (const extra of [{ text: undefined }, { text: '字'.repeat(81) }, { designFirst: true }])
+    expect(TaskCardGenerate.safeParse({ ...request, ...extra }).success).toBe(false);
 });

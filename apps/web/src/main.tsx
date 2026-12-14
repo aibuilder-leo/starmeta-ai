@@ -1,6 +1,6 @@
-import { StrictMode, Suspense, lazy, useEffect, useState } from 'react';
+import { StrictMode, Suspense, lazy, useEffect, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import { needsRdLogin, onRdLoginRequired } from './rd-transport';
+import { needsRdLogin, oidcMode, onRdLoginRequired, rdIdentity } from './rd-transport';
 import { LoginPage } from './v3/LoginPage';
 import './reset.css';
 import { shellEnabled, shellMode } from './v3/shell/route';
@@ -16,17 +16,21 @@ function normalizeEntry(): void {
 }
 
 function Loading() {
-  return <div style={{ padding: 24, fontSize: 13.5, color: '#77777F' }}>正在加载…</div>;
+  return <div className="rd-startup" role="status"><span>正在加载星伴…</span></div>;
 }
 
 function Root() {
-  const [login, setLogin] = useState(needsRdLogin);
+  const login = useSyncExternalStore(onRdLoginRequired, needsRdLogin);
+  const [access, setAccess] = useState<'checking' | 'ready' | 'failed'>(oidcMode ? 'checking' : 'ready');
+  // Do not mount a workspace or start its streams before the first OIDC check.
   useEffect(() => {
-    const update = () => setLogin(needsRdLogin());
-    const unsubscribe = onRdLoginRequired(update);
-    update();
-    return unsubscribe;
-  }, []);
+    if (login || access !== 'checking') return;
+    let current = true;
+    rdIdentity().then(user => {
+      if (current && user) setAccess('ready');
+    }).catch(() => { if (current) setAccess('failed'); });
+    return () => { current = false; };
+  }, [access, login]);
   useEffect(() => {
     // 只改地址中的 shell 参数不会刷新页面：检测到开关变化时重新加载一次。
     const switchShell = () => { if (shellEnabled() !== shellOn) location.reload(); };
@@ -39,6 +43,11 @@ function Root() {
     return () => window.removeEventListener('hashchange', normalizeEntry);
   }, []);
   if (login) return <LoginPage />;
+  if (access === 'checking') return <Loading />;
+  if (access === 'failed') return <main className="rd-startup">
+    <p role="alert">暂时无法确认登录状态</p>
+    <button type="button" onClick={() => setAccess('checking')}>重新连接</button>
+  </main>;
   return <Suspense fallback={<Loading />}>{shellOn ? <ShellApp /> : <>{shellMode() === 'on' &&
     <div role="status">新版界面已上线，旧版将在下个版本移除。<a href="#/v3?shell=3">进入新版</a></div>}<V3App /></>}</Suspense>;
 }

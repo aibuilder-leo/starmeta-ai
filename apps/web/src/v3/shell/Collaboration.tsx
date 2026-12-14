@@ -4,6 +4,8 @@ import { Markdown } from '../Markdown';
 import { oidcMode, rdFetch } from '../../rd-transport';
 import { browserRequestId } from '../../browser-request-id';
 import type { Project, V3Employee } from '../types';
+import { DiscussionActions } from './DiscussionActions';
+import { WorkspaceIcon } from './WorkspaceIcon';
 import { GroupPeople } from './GroupPeople';
 import { post, rd } from '../http';
 import { chatApi } from '../chat/transport';
@@ -17,7 +19,7 @@ const message = (e: unknown) => e instanceof Error ? e.message : '请求失败�
 const groupPath = (id: string) => '/api/groups/' + encodeURIComponent(id);
 const flip = (selected: string[], id: string) => selected.includes(id) ? selected.filter(i => i !== id) : [...selected, id];
 export interface Features { research?: boolean; groups: boolean; speech: boolean; meetings: boolean; simulated: boolean }
-type Side = { collapsed: boolean; onToggle: () => void; refreshChats: () => void; speech: boolean };
+type Side = { reveal?: (() => void) | undefined; collapsed: boolean; onToggle: () => void; refreshChats: () => void; speech: boolean };
 function SidePanel({ title, children, collapsed, onToggle }: Side & { title: string; children: ReactNode }) {
   return <section aria-label={title} className={collapsed ? 'pane collapsed' : 'pane'}>
     <div className="rail"><button className="icon" title="展开" onClick={onToggle}>◫</button></div>
@@ -192,14 +194,19 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
     try { cursor.current = row.seq - 1; await post(groupPath(id) + '/messages/' + encodeURIComponent(row.id) + '/retry', {}); await refresh(); }
     catch (e) { setError(message(e)); }
   };
-  const context = items.filter(m => m.authorKind === 'user').slice(-3);
+  const context = items.filter(m => m.authorKind === 'user' && m.state === 'posted' && m.text.trim()).slice(-3);
+  const request = context.map(m => m.text).join('\n');
+  const canPrepare = group && groupProjects.some(p => p.id === group.projectId);
   const project = meetings ? managedProject : undefined;
   if (minutes && project && project.id===minutes.projectId && group?.version===minutes.version) {
     return <Meetings key={minutes.id} project={project} fromGroup={minutes} onBack={()=>setMinutes(undefined)} {...side} />;
   }
   const ready = project && group && !items.some(m=>m.state==='running') ? minutesDraft(group,items,members) : undefined;
-  return <><main className="pane mainpane"><div className="main-head"><span className="grp">#</span><div className="title"><h1><b>{group?.name ?? '群聊'}</b></h1>
-    <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>输入 @ 邀请最多 3 位员工回复</div></div>
+  return <><main className="pane mainpane discussion-pane"><div className="main-head"><span className="grp"><WorkspaceIcon name="hash"/></span><div className="title"><h1><b>{group?.name ?? '群聊'}</b></h1>
+    <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{groupProjects.find(item=>item.id===group?.projectId)?.name ?? '群聊'} · 输入 @ 邀请员工</div></div>
+    {group && side.reveal && <button type="button" className="open-activity" onClick={side.reveal} aria-label="群组成员">
+      <span className="members">{members.slice(0,3).map(e=><EmpAv employee={e} key={e.id}/>)}</span>
+      群成员</button>}
     {group && managedProject && <button className="btn sm" onClick={() => edit(group)}>管理群组</button>}</div>
     <div className="thread" ref={thread} role="region" aria-label="群聊记录" tabIndex={0}><div className="thread-inner">
       {!items.length && <div className="empty">{group ? '在这里讨论需求，点名邀请员工发言。' : error || '正在读取…'}</div>}
@@ -207,7 +214,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
         const employee = row.authorKind === 'employee' ? members.find(e => e.id === row.authorId) : undefined;
         if (row.authorKind === 'user' && row.authorId === userId) return <div key={row.id} className="m me"><div className="bubble">{row.text}</div></div>;
         return <div key={row.id} className="m">{employee && <EmpAv employee={employee} lg />}<div className="body">
-          <div className="who">{employee?.name || (row.authorKind === 'user' ? label(row.authorId) : '员工')}<small>{employee && employeeRole(employee)}</small></div>
+          <div className="who">{employee?.name || (row.authorKind === 'user' ? label(row.authorId) : '员工')}<small>{employee && employeeRole(employee) !== employee.name && employeeRole(employee)}</small></div>
           {row.state === 'running' ? '正在回复…' : row.state === 'failed' ? <>暂不可用 <button className="btn sm" onClick={() => void retry(row)}>重试</button></> :
             row.authorKind === 'employee' ? <Markdown text={row.text} className="shell-answer" headingTag="h2" /> :
             <div style={{ whiteSpace: 'pre-wrap' }}>{row.text}</div>}
@@ -215,17 +222,21 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
             <div key={url} style={{ overflowWrap: 'anywhere' }}>{'[' + (i+1) + '] '}<a href={url} target="_blank" rel="noreferrer noopener">{url}</a></div>)}</div>}</div></div>;
       })}
     </div></div>
-    {(error || draft.error) && <div role="alert" className="hint">{error || draft.error} <button className="btn sm" onClick={() => void refresh()}>重试</button></div>}
-    <div className="composer-wrap">
-      {context.length > 0 && group && <div className="quick"><button disabled={draft.busy} onClick={() => void draft.create(group.projectId, context.map(m => m.text).join('\n').slice(-3000))}>整理成任务</button>
-        {ready && ready.count>0 && <button disabled={busy || draft.busy} onClick={()=>setMinutes(ready)}>整理为纪要</button>}
-      </div>}
+    <div className="composer-wrap discussion-footer">
+      {error && <div role="alert" className="hint">{error} <button className="btn sm" onClick={() => void refresh()}>重试</button></div>}
+      {draft.error && <div role="alert" className="hint">任务草稿未生成。{draft.error}</div>}
+      {draft.busy && <div role="status" className="hint">正在整理任务，完成后会打开草稿供你确认。</div>}
       <div className="composer group-composer">
       {composer.editor(() => void send())}
       {!!mentionIds.length && <p className="mention-audience" aria-live="polite">将邀请 <b>{mentionIds.map(id => members.find(m => m.id === id)?.name).join('、')}</b> 在群里回复</p>}
       {text.trim().length > 4000 && <p role="alert" className="mention-audience">群消息最多 4000 字，请缩短后再发送。</p>}
-      <div className="cbar">{composer.button}<span className="grow" /><Voice enabled={side.speech} onText={composer.append} />
-        <button className="send" disabled={busy || !group || !text.trim() || text.trim().length > 4000} aria-label="发送群消息" onClick={() => void send()}>↑</button></div>
+      <div className="cbar">{composer.button}
+        {canPrepare && <DiscussionActions taskCount={context.length} truncated={request.length>3000}
+          minutesCount={ready?.count ?? 0} busy={draft.busy}
+          onTask={() => void draft.create(group.projectId, request.slice(-3000))}
+          onMinutes={() => setMinutes(ready)}/>}
+        <span className="grow" /><Voice enabled={side.speech} onText={composer.append} />
+        <button className="send" disabled={busy || !group || !text.trim() || text.trim().length > 4000} aria-label="发送群消息" onClick={() => void send()}><WorkspaceIcon name="send" size={19}/></button></div>
     </div></div></main>
     <SidePanel {...side} title="群组成员"><div className="grp-t">点名讨论 <span>{members.length}</span></div>
       {group && !members.length && <div className="mention-guide">{composer.empty}</div>}
@@ -233,7 +244,6 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
         <button className="btn sm" disabled={busy || !!composer.reason(e)} onClick={() => { composer.insert(e); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>{composer.reason(e) || '@ 提问'}</button></div>)}
       {!!group?.userIds.length && <><div className="grp-t">群内同事 <span>{group.userIds.length}</span></div>
         {group.userIds.map(id => <div key={id} className="done-i"><Av name={label(id)} color={meColor} /><span className="grow">{label(id)}</span></div>)}</>}
-      <div className="grp-t">最近讨论</div>{context.map(row => <div key={row.id} className="fi"><div className="fi-b">{row.text.slice(0, 180)}</div></div>)}
     </SidePanel></>;
 }
 
@@ -269,7 +279,8 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
   };
   return <><main className="pane mainpane"><div className="main-head">
     {onBack && <button className="btn sm" disabled={busy} onClick={onBack}>返回群聊</button>}
-    <div className="title"><h1><b>会议纪要</b></h1></div><span className="bind">⌂ {project.name}</span></div>
+    <div className="title"><h1><b>会议纪要</b></h1></div>
+    {side.reveal && <button className="open-activity" onClick={side.reveal}>历史纪要</button>}<span className="bind">⌂ {project.name}</span></div>
     <div className="thread" role="region" aria-label="会议内容" tabIndex={0}><div className="thread-inner">
     {!selected ? <div className="card"><h2>整理这次讨论</h2>
       {fromGroup && <p className="group-minute-notice">已选取「{fromGroup.title}」最近 {fromGroup.count} 条完整消息。确认后，「{project.name}」项目的所有成员都能查看原文和纪要。请先删去无需共享的内容。</p>}

@@ -8,6 +8,7 @@ const workStreamPath = '/rd-api/api/sessions/tsk_1/stream';
 const browserSession = 'rd_test_session=mock-same-origin';
 const unauthenticated = { status: 401, json: { error: { code: 'auth_required', message: '请先登录' } } };
 
+const validSession = { json: {userId:'viewer',displayName:'审阅人',csrfToken:'synthetic-viewer-csrf'} };
 const streamEnded = (route: Route) => route.fulfill({ status: 204 });
 
 test('an OIDC member dispatches only in an allowed project and a retry keeps the original request', async ({ page, context, baseURL }) => {
@@ -358,9 +359,9 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
 });
 
 test('the sign-in link follows hash navigation while logged out of the workspace', async ({ page }) => {
-  const loginRequests:string[] = [];
+  const requests:string[] = [];
   await page.route('**/rd-api/api/**', route => {
-    if (route.request().url().includes(loginPath)) loginRequests.push(route.request().url());
+    requests.push(new URL(route.request().url()).pathname);
     return route.fulfill(unauthenticated);
   });
   await page.goto('/#/v3/brief/tsk_1?shell=3');
@@ -371,7 +372,18 @@ test('the sign-in link follows hash navigation while logged out of the workspace
   await expect(signIn).toHaveAttribute('href',href('/#/v3/chat/c_1'));
   await page.goBack();
   await expect(signIn).toHaveAttribute('href',href('/#/v3/brief/tsk_1'));
-  expect(loginRequests).toEqual([]);
+  expect(requests).toEqual(['/rd-api/api/auth/me']);
+});
+
+test('身份服务暂不可用时保留原链接，重试收到 401 才显示登录按钮', async ({page}) => {
+  let attempts = 0;
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill(++attempts === 1 ? { status:503 } : unauthenticated));
+  await page.goto(deepLink);
+  await expect(page.getByRole('alert')).toContainText('暂时无法确认登录状态');
+  const signIn = page.getByRole('link',{name:'使用公司账号登录'});
+  await expect(signIn).toHaveCount(0);
+  await page.getByRole('button',{name:'重新连接'}).click();
+  await expect(signIn).toHaveAttribute('href',loginPath+'?'+new URLSearchParams({returnTo:deepLink}).toString());
 });
 
 test('a 401 preserves the full delivery link and signing in requires an explicit click', async ({ page, baseURL }) => {
@@ -384,6 +396,8 @@ test('a 401 preserves the full delivery link and signing in requires an explicit
   await page.clock.install();
   await installRoutes(page);
   await page.route('**/rd-api/api/sessions/stream', streamEnded);
+  await page.route('**/rd-api/api/auth/me', async route =>
+    route.fulfill((await route.request().allHeaders()).cookie?.includes(browserSession) ? validSession : unauthenticated));
   await page.route(`**${workStreamPath}`, streamEnded);
   await page.route('**/rd-api/api/sessions/tsk_1', async (route) => {
     const headers = await route.request().allHeaders();
@@ -438,6 +452,7 @@ test('a session stream 401 stops background requests and keeps the login action 
   await installRoutes(page);
   await page.route('**/rd-api/api/sessions/stream', streamEnded);
 
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill(validSession));
   let workStreamRequests = 0;
   const backgroundRequests: string[] = [];
   let rejectStreams!: () => void;

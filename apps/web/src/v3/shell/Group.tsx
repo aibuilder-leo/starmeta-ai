@@ -4,13 +4,14 @@ import './group-questions.css';
 import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
 import { shellLink } from './route';
+import { WorkspaceIcon } from './WorkspaceIcon';
 import { api, openSessionStream } from '../api';
 import type { TeamTaskView, V3Employee, V3Session } from '../types';
 import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
 import { Av, EmpAv, meColor, Ring, Typing } from './parts';
 import { Profile } from './Profile';
-import { deliveryLabel, testSummary, proofOf, currentReport, versionOf } from './evidence';
+import { excerpt, deliveryLabel, testSummary, proofOf, currentReport, versionOf } from './evidence';
 import { useGroupMentions } from './GroupMentions';
 import { Voice } from './Voice';
 
@@ -151,11 +152,12 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   if (!session) return <main className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">{group.error ?? '正在读取任务群…'}</div></div></div></main>;
   const owner = employeeOf(employees, session.task.employeeId);
   const gate = session.session.gates.find((item) => item.state === 'pending');
-  const review = session.task.state === 'review' ? session.deliveries.find((item) => item.version === session.task.deliveryVersion) : undefined;
+  const review = session.task.state === 'review' ? versionOf(session) : undefined;
   const design = session.session.taskCard?.stage === 'design' ? session.session.taskCard : null;
   const canDecide = session.p1Features?.canDecideDelivery !== false;
   const canApprove = gate && (session.p1Features?.approvableGateIds?.includes(gate.id) ?? true);
-  const report = session.deliveries.find(item => item.version === session.task.deliveryVersion)?.report;
+  const failure = session.failure ?? session.task.failure;
+  const report = versionOf(session)?.report;
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setActionError(''); try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); } };
   const send = () => {
     const text = composer.text.trim();
@@ -171,15 +173,15 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   };
   return (
     <main className="pane mainpane">
-      <div className="main-head"><span className="grp">⚡</span><div className="title"><h1><b>{session.task.title}</b></h1>
-        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{`任务启动时自动建群 · 成员共享任务上下文 · ${members.length + 1} 位成员`}</div></div>
-        <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><span aria-hidden="true">▷</span> 工作回放</a>
+      <div className="main-head"><span className="grp"><WorkspaceIcon name="task"/></span><div className="title"><h1><b>{session.task.title}</b></h1>
+        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{session.task.projectName} · {members.length+1} 位成员 · 共享任务上下文</div></div>
+        <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><WorkspaceIcon name="history"/> 工作回放</a>
         <div className="members"><Av name={meName} color={meColor} />{members.map((id) => { const e = employeeOf(employees, id); return e ? <EmpAv key={id} employee={e} /> : null; })}</div></div>
       <div className="thread" ref={thread} role="region" aria-label="任务时间线" tabIndex={0}><div className="thread-inner">
         {session.task.analysisMode === 'code_only' && <div className="sys">未登记监控或日志系统 · 本次只基于代码分析</div>}
         {group.earlier && <button className="btn sm" onClick={() => void group.loadEarlier()}>加载更早</button>}
         {group.timelineError && <div role="alert" className="tiny">消息读取失败 <button className="btn sm" onClick={refresh}>重试</button></div>}
-        {items.map((item) => <Item key={item.id} item={item} employees={employees} />)}
+        {items.map((item) => <Item key={item.id} item={item} employees={employees} submittedAt={review?.submittedAt} />)}
         {answerNote && <div className="sys" role="status">{answerNote}</div>}
         {questionKey && <section className="task-questions" aria-label="任务澄清">
           <div className="task-questions-head">{owner && <EmpAv employee={owner}/>}
@@ -211,14 +213,24 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
         {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
           {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
         {design?.buildTaskId && <div className="sys"><a className="btn" href={shellLink('/g/' + design.buildTaskId)}>{design.continuedIn ? '已转交开发，进入 ' + design.continuedIn.publicNumber : '查看开发工作项'}</a></div>}
+        {session.task.state==='failed' && <div className="task-interrupted" role="status">
+          <strong>任务未完成</strong>
+          {failure && <p>{failure.message}</p>}
+          <div className="acts">
+            {failure?.retryable && failure.recoveryAction==='retry' && (!session.p1Features || session.p1Features.canRetry) &&
+              <button type="button" className="btn sm ink" disabled={busy} onClick={() => void act(() => api.retry(session.task.id, {expectedVersion:session.task.version}))}>重试任务</button>}
+            <a className="btn sm" href={shellLink('/brief/'+encodeURIComponent(session.task.id))}>查看工作记录</a>
+          </div>
+        </div>}
         {actionError && <div role="alert" className="tiny">{actionError}</div>}
         {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
-          <div>{`成果 v${review.version} 已提交，等你审阅：`}</div>
-          <div className="card blue"><h2>{session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`} · {session.task.title}</h2>
-            <div style={{ fontSize: 12.5, color: 'var(--fg-3)' }}>{changeSummary(session, review.version)}</div>
+          <div>已提交{review.report ? '报告' : '成果'}，请审阅。</div>
+          <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+session.task.title}</h2>
+            {review.report ? <div className="report-preview">{excerpt('conclusion' in review.report ? review.report.conclusion : review.report.summary, 156)}</div> :
+              <div className="sub">{changeSummary(session,review.version)}</div>}
             {review.report && 'unreadSystems' in review.report && review.report.unreadSystems.length > 0 &&
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
-            <div className="acts"><button type="button" className="btn ink" onClick={() => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }))}>看改动</button>
+            <div className="acts"><button type="button" className="btn ink" onClick={() => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }))}>{review.report ? '查看报告' : '看改动'}</button>
               {canDecide && <><button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>通过</button>
               <button type="button" className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>要改…</button></>}</div></div></div></div>}
       </div></div>
@@ -227,17 +239,22 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
         {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
         {composer.mentionIds.length > 0 && <p className="mention-audience">{feedback !== undefined ? '发送后会退回当前交付并附上修改意见' : '仅补充到当前任务，独立讨论请使用普通群聊'}</p>}
-        <div className="cbar">{composer.button}<span className="bind">{`⌂ ${session.task.projectName ?? ''} ▾`}</span><span className="grow" />
+        <div className="cbar">{composer.button}{session.task.projectName && <span className="bind"><WorkspaceIcon name="folder" size={14}/>{session.task.projectName}</span>}<span className="grow" />
           <Voice enabled={speech} onText={composer.append} />
-          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy} onClick={send}>↑</button></div></div></div>
+          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy || !composer.text.trim()} onClick={send}><WorkspaceIcon name="send" size={19}/></button></div></div></div>
     </main>
   );
 }
 
-function Item({ item, employees }: { item: TeamTimelineItem; employees: V3Employee[] }) {
+function Item({ item, employees, submittedAt }: { item: TeamTimelineItem; employees: V3Employee[]; submittedAt: string | null | undefined }) {
   const anchor = { 'data-task-id': item.taskId, tabIndex: -1 };
   if (item.actor.kind === 'user') return <div className="m me" {...anchor}><div className="bubble">{item.text}</div></div>;
-  if (item.actor.kind === 'platform') return <div className="sys" {...anchor}>{item.text}</div>;
+  if (item.actor.kind === 'platform') return <div className="sys" {...anchor}>
+    {item.kind==='failure' ? <details className="task-event"><summary>一次执行未成功 · 查看原因</summary>{item.text}</details>
+      : item.kind==='status' && submittedAt && Date.parse(item.at) < Date.parse(submittedAt)
+        ? <details className="task-event"><summary>交付前的动态 · {new Date(item.at).toLocaleTimeString('zh-CN')}</summary>{item.text}</details>
+        : item.text.replace(/^⚡\s*/u,'')}
+  </div>;
   const actor = item.actor;
   const employee = employeeOf(employees, actor.id) ?? { id: actor.id, name: actor.name, color: null };
   return <div className="m" {...anchor}><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{'skillLabel' in employee ? employee.skillLabel ?? '' : ''}</small></div><Markdown text={item.text} className="shell-answer" headingTag="h2" /></div></div>;
@@ -245,6 +262,7 @@ function Item({ item, employees }: { item: TeamTimelineItem; employees: V3Employ
 
 function changeSummary(session: V3Session, version: number): string {
   const delivery = session.deliveries.find((item) => item.version === version);
+  if (delivery?.report) return 'conclusion' in delivery.report ? '已提交分析报告' : '已提交评审报告';
   const files = delivery?.codingArtifacts?.status === 'available' ? delivery.codingArtifacts.files : [];
   const add = files.reduce((n, file) => n + (file.additions ?? 0), 0), del = files.reduce((n, file) => n + (file.deletions ?? 0), 0);
   const tests = proofOf(session)?.tests ?? [];
@@ -312,7 +330,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   const owner = employeeOf(employees, session.task.employeeId);
   const members = memberIds(session, employees).map((id) => employeeOf(employees, id)!).filter(Boolean);
   const gate = session.session.gates.find((item) => item.state === 'pending');
-  const review = session.task.state === 'review' ? session.deliveries.find((item) => item.version === session.task.deliveryVersion) : undefined;
+  const review = session.task.state === 'review' ? versionOf(session) : undefined;
   const canDecide = session.p1Features?.canDecideDelivery !== false;
   const canApprove = gate && (session.p1Features?.approvableGateIds?.includes(gate.id) ?? true);
   const designStage = session.session.taskCard?.stage === 'design';
@@ -326,7 +344,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
       <button type="button" className="btn sm" onClick={() => go({ kind: 'lane', id: session.task.id })}>看上下文</button></> }
     : review ? { title: designStage ? '设计方案 v' + review.version + ' 等你审阅' : (session.mr ? 'PR #' + session.mr.iid : '成果 v' + review.version) + ' 等你审阅',
       desc: designStage && review.report && 'conclusion' in review.report ? review.report.conclusion : changeSummary(session, review.version),
-      acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>看改动</button>}
+      acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>{review?.report ? '查看报告' : '看改动'}</button>}
         {canDecide && <button type="button" className={designStage ? 'btn ink sm' : 'btn sm'} disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>{designStage ? '确认方案' : '通过'}</button>}</> }
     : session.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length ? { title: canAnswerQuestions(session) ? '有问题等你回答' : '等待负责人回答', desc: session.questions[0]?.prompt ?? '',
       acts: <button type="button" className="btn sm" onClick={()=>{
@@ -365,7 +383,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
         <div className="rail-ring"><Ring pct={pct} size={30} /></div>{need && <span className="rail-badge" title="有事等你">1</span>}
         <div className="rail-stack">{members.map((employee) => <span key={employee.id} className={activeOwners.has(employee.id) ? 'pulse' : ''}><EmpAv employee={employee} /></span>)}</div></div>
       <div className="ph">{title}<button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
-      <div className="pb">
+      <div className="pb" role="region" aria-label={focusLabel(focus, employees, lanes) + '正文'} tabIndex={0}>
         {actionError && <div role="alert" className="tiny">{actionError}</div>}
         {focus.kind === 'overview' && <>
           <div className="sum"><Ring pct={Math.min(1, pct)} /><div className="grow"><div className="sum-t">{session.task.title}</div>
@@ -461,8 +479,17 @@ function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: (() 
   const delivery = versionOf(session);
   const report = currentReport(session);
   const artifacts = delivery?.codingArtifacts;
-  if (report && 'conclusion' in report) return <div className="tip" style={{ whiteSpace: 'pre-wrap' }}>{report.conclusion}</div>;
-  if (report && 'summary' in report) return <div className="tip">{report.summary}</div>;
+  if (report) return <div className="report-detail">
+    {'conclusion' in report ? <>
+      <h3>分析结论</h3><Markdown text={report.conclusion} className="shell-answer"/>
+      <h3>建议</h3><Markdown text={report.recommendation} className="shell-answer"/>
+      {!!report.notRuledOut.length && <><h3>尚未排除</h3><ul>{report.notRuledOut.map((row,i)=><li key={i}>{row}</li>)}</ul></>}
+    </> : <>
+      <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
+      {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {item.title}</h3><p>{item.description}</p></section>)}
+      {!!report.limitations.length && <><h3>评审限制</h3><p>{report.limitations.join('、')}</p></>}
+    </>}
+  </div>;
   if (!artifacts || artifacts.status !== 'available') return <div className="empty">提交成果后可以在这里逐行审阅。</div>;
   const patch = artifacts.patch.status === 'available' ? parsePatch(artifacts.patch.text) : [];
   const tests = proofOf(session)?.tests ?? [];

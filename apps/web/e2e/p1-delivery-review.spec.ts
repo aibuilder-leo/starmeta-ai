@@ -188,6 +188,9 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
 
 test('A4 labels a missing compare object and leaves redacted text without an inline anchor', async ({ page }) => {
   await installRoutes(page);
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({
+    json: { userId:'synth-reviewer', displayName:'合成评审员', csrfToken:'synthetic-a4-csrf' },
+  }));
   await page.route('**/rd-api/api/sessions/stream', (route) => route.fulfill({ status: 204 }));
   await page.route('**/rd-api/api/sessions/*/stream', (route) => route.fulfill({ status: 204 }));
   await page.route('**/rd-api/api/sessions/tsk_1', (route) => {
@@ -214,6 +217,9 @@ test('A4 labels a missing compare object and leaves redacted text without an inl
 
 test('T10 review workbench opens diffs by default, keeps reviewed files and supports j/k/n/p/c keys', async ({ page }) => {
   await installRoutes(page);
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({
+    json: { userId:'synth-reviewer', displayName:'合成评审员', csrfToken:'synthetic-a4-csrf' },
+  }));
   await page.route('**/rd-api/api/sessions/stream', (route) => route.fulfill({ status: 204 }));
   await page.route('**/rd-api/api/sessions/*/stream', (route) => route.fulfill({ status: 204 }));
   await page.route('**/rd-api/api/sessions/tsk_1', (route) => {
