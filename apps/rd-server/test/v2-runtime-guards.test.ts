@@ -362,7 +362,7 @@ describe('model cost metering', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 
-  it('lets a per-call output cap lower the route limit but never raise it', async () => {
+  it('lets a per-call output cap lower the route limit, and keeps the provider default without one', async () => {
     const dir = tmp('rd-proxy-output-cap-');
     const upstream = fakeUpstream(['data: [DONE]\n\n']);
     try {
@@ -374,7 +374,7 @@ describe('model cost metering', () => {
       } finally { await capped.close(); }
       const open = await openProxy(dir, {}, {}, upstream.fetchImpl);
       try { await callModel(open, { messages: [], max_tokens: 2048 }); } finally { await open.close(); }
-      expect(upstream.calls.map((call) => call.body.max_tokens)).toEqual([1024, 4096, 4096, 2048]);
+      expect(upstream.calls.map((call) => call.body.max_tokens)).toEqual([1024, 4096, 4096, undefined]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 

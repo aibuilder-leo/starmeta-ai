@@ -237,6 +237,30 @@ describe('DSH 原生压缩', () => {
     expect(requests.filter((request) => !isSummary(request.body)).every((request) => maxTokens(request.body) === 32_768)).toBe(true);
   });
 
+  it('员工沿用模型默认输出上限时，摘要请求也不发送输出上限', async () => {
+    const place = workspace('default-output');
+    handler = deliveryScript({ reads: 3 });
+    let nonSummary = 0;
+    let overflowed = false;
+    reject = (body) => {
+      // A provider that accepts at most 4096 output tokens rejects any larger explicit cap.
+      if (((body as unknown as { max_tokens?: number }).max_tokens ?? 0) > 4096) return 422;
+      if (isSummary(body)) return undefined;
+      nonSummary += 1;
+      if (nonSummary === 4 && !overflowed) { overflowed = true; return 400; }
+      return undefined;
+    };
+    const runtime = runtimeWith({ contextWindows: { 'mock-model': 65_536 } });
+    const before = mock.seen.length;
+    try {
+      const result = await runtime.run(attempt({ nodeType: 'execute', planConfirmed: true, cwd: place.cwd, home: place.home, taskId: 'tsk_default_output' }));
+      expect(result.type).toBe('submit_delivery');
+    } finally { await runtime.close(); }
+    const requests = mock.seen.slice(before);
+    expect(requests.some((request) => isSummary(request.body))).toBe(true);
+    expect(requests.every((request) => (request.body as unknown as { max_tokens?: number }).max_tokens === undefined)).toBe(true);
+  });
+
   it('未登记窗口的模型超窗时不发起摘要，直接报超窗原因', async () => {
     const place = workspace('unsized-overflow');
     handler = deliveryScript({ reads: 3 });

@@ -180,11 +180,14 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
 
 interface ModelUsage { prompt: number; completion: number }
 
-/** A per-call cap from DSH may only lower the route's configured output limit, never raise it. */
-function outputCap(requested: unknown, route: number | undefined): { max_tokens?: number } {
+/**
+ * A per-call cap from DSH (e.g. a compaction summary) may only lower the route's configured output limit.
+ * Without a configured limit the provider default applies: the model's real maximum output is unknown here.
+ */
+function outputCap(requested: unknown, route: number | undefined): { max_tokens: number | undefined } {
+  if (route === undefined) return { max_tokens: undefined };
   const call = typeof requested === 'number' && Number.isSafeInteger(requested) && requested > 0 ? requested : undefined;
-  const cap = call !== undefined && route !== undefined ? Math.min(call, route) : call ?? route;
-  return cap === undefined ? {} : { max_tokens: cap };
+  return { max_tokens: call === undefined ? route : Math.min(call, route) };
 }
 
 const CONTEXT_OVERFLOW = /context[_ ]length[_ ]exceeded|maximum context length|context window|too many tokens|prompt is too long|input is too long/i;
