@@ -383,7 +383,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
         <div className="rail-ring"><Ring pct={pct} size={30} /></div>{need && <span className="rail-badge" title="有事等你">1</span>}
         <div className="rail-stack">{members.map((employee) => <span key={employee.id} className={activeOwners.has(employee.id) ? 'pulse' : ''}><EmpAv employee={employee} /></span>)}</div></div>
       <div className="ph">{title}<button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
-      <div className="pb">
+      <div className="pb" role="region" aria-label={focusLabel(focus, employees, lanes) + '正文'} tabIndex={0}>
         {actionError && <div role="alert" className="tiny">{actionError}</div>}
         {focus.kind === 'overview' && <>
           <div className="sum"><Ring pct={Math.min(1, pct)} /><div className="grow"><div className="sum-t">{session.task.title}</div>

@@ -310,7 +310,7 @@
 .sm-shell .assigned-list { min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .sm-shell .assigned-list .chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .sm-shell .assigned-list [role="img"] { display: flex; }
-.sm-shell .thread:focus-visible { outline-offset: -2px; }
+.sm-shell :is(.thread, .pb):focus-visible { outline-offset: -2px; }
 .sm-shell .mobile-head { display: none; }
 .sm-shell :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sm-shell button.task-i { width: 100%; background: transparent; text-align: left; }

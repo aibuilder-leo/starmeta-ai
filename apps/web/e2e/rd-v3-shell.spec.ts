@@ -580,6 +580,25 @@ const groupData = {
   task:{id:'job',publicNumber:'T-7',title:'增加筛选',employeeId:'e1',projectName:'pay-service',state:'review',version:8,deliveryVersion:1},
   session:{gates:[],sandboxes:[]}, timeline:[],questions:[],deliveries:[{version:1}],plan:null,report:null,mr:null,evidence:null,
 };
+
+test('长篇交付报告可聚焦并使用键盘翻页', async ({page}) => {
+  await mock(page);
+  const report = {conclusion:'按订单号合计\n\n'.repeat(65), recommendation:'补充验证', notRuledOut:[], unreadSystems:[]};
+  await page.route('**/api/sessions/job', route => route.fulfill({json:{
+    ...groupData, task:{...groupData.task, workKind:'analysis'},
+    deliveries:[{version:1, kind:'report', status:'submitted', report}],
+  }}));
+  await page.route('**/api/sessions/job/team-timeline', route => route.fulfill({json:{items:[]}}));
+  await page.goto('/#/v3/g/job?shell=3');
+  await page.locator('main').getByRole('button', {name:'查看报告'}).click();
+  const detail = page.getByRole('region', {name:'交付详情正文'});
+  await expect(detail).toContainText('补充验证');
+  await detail.focus();
+  await expect(detail).toBeFocused();
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => detail.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+});
+
 for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
   test('移动端任务卡暂停重试、派活、批准和审阅通过 '+viewport.width, async({page})=>{
     await page.setViewportSize(viewport);
