@@ -195,7 +195,7 @@ export function reworkComment(text = '', memberNames: readonly string[] = []): s
   // can be part of a real path or expression, so never discard it to discover a label.
   const separators = /^[\s\p{Cf}\p{P}\p{S}]*$/u;
   const parts = body.split(/[@＠]/u);
-  if (parts.length > 1 && parts.every((part, index) => separators.test(part) ||
+  if (/^[@＠]/u.test(body) && !body.includes('`') && parts.every((part, index) => separators.test(part) ||
       (index > 0 && names.some(name => part.startsWith(name) && separators.test(part.slice(name.length)))))) return '';
   while (/^[@＠]/u.test(body)) {
     const name = names.find(value => body.startsWith(value, 1) && !/\w/u.test(body[value.length + 1] ?? ''));

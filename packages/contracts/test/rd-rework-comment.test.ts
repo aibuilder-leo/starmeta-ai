@@ -59,6 +59,8 @@ it('rejects separated labels without stripping similarly named packages or liter
   for (const s of [' /', '/', '｜', '、', ' · ', ' → ', '😃 ', '\n/ ']) {
     expect(reworkComment('@阿程' + s + '@小禾', team)).toBe('');
   }
+  expect(reworkComment('/@小禾', team)).toBe('/@小禾');
+  expect(reworkComment('@阿程 `/@小禾`', team)).toBe('`/@小禾`');
   for (const s of ['@web/ui@2 有回归，请补测', '@web/ui@>=2 请补测', '/@小禾 这个地址要保留', '输入 @ 后应仍可提交']) {
     expect(reworkComment('@阿程 ' + s, team)).toBe(s);
   }

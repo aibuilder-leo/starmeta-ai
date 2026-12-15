@@ -37,8 +37,11 @@ describe('independent review of a task-card candidate', () => {
   it('preserves scoped packages and ranges while masking people, email and attachment links', () => {
     for (const spec of ['@scope/pkg@>=2','@scope/ui-kit@>=2 <3 || ^4','@scope/utils@*','@org.test/ui_core@1.2.3-beta','@scope/pkg@"~2 || ^3"'])
       expect(maskReviewReferences('使用 ' + spec + '，请 @同事 核对 user@example.org')).toBe('使用 ' + spec + '，请 [引用已隐藏] 核对 [引用已隐藏]');
-    for (const code of ['s/foo//g', '输入 @ 后应仍可提交', 'a // b', '仅显示「@」']) {
+    for (const code of ['s/foo//g', '输入 @ 后应仍可提交', 'a // b', '仅显示「@」', '显示 `@`']) {
       expect(maskReviewReferences(code)).toBe(code);
+    }
+    for (const ref of ['//示例.测试/路径','//示例。测试/路径','//示例/路径','@🧑‍💻小禾','＠-小禾']) {
+      expect(maskReviewReferences('核对 ' + ref + ' 后复测')).toBe('核对 [引用已隐藏] 后复测');
     }
     for (const link of ['https://docs.example.org/@scope/pkg','[文档](https://docs.example.org/@scope/pkg)','user@example.org/private',
       '@scope/pkg@https://docs.example.org/a.tgz','//docs.example.org/private','@scope/pkg@>=2 @Alice'])
