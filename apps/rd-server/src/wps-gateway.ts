@@ -9,6 +9,7 @@ import { P1IntegrationId, requestHash, WpsGatewayRpc, WpsPilot, WpsRobotMessage 
 import { acquireDataDirLock } from './lock';
 import { OutboxRetryableError } from './outbox';
 import { OfficialWpsClient } from './wps-official';
+import { WpsPrivateSync } from './wps-private';
 import { startWpsStream } from './wps-stream';
 
 export interface WpsGatewayOptions {
@@ -20,6 +21,7 @@ export interface WpsGatewayOptions {
   appSecret: string;
   companyId: string;
   pilot: WpsPilot;
+  syncPrivate?: boolean;
 }
 
 const maxBytes = 32 * 1024;
@@ -88,6 +90,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     (m.chatType === 'p2p' || groups.has(m.chatId));
   const client = new OfficialWpsClient({ appId, appSecret, companyId });
   let stream: ReturnType<typeof startWpsStream> | undefined;
+  let privateSync: WpsPrivateSync | undefined;
   const server = createServer({
     key: readFileSync(join(tlsDir, 'tls.key')), cert: readFileSync(join(tlsDir, 'tls.crt')),
     ca: readFileSync(join(tlsDir, 'ca.crt')), requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.2',
@@ -101,6 +104,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
   function close() {
     return closing ??= (async () => {
       clearInterval(cleanup);
+      privateSync?.stop();
       stream?.stop();
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       try { db?.close(); } finally { release(); }
@@ -170,6 +174,12 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
       if (closing) throw new Error('wps.gateway_closing');
       queue.put(message);
     } });
+    if (opts.syncPrivate) {
+      privateSync = new WpsPrivateSync(client, companyId, [...users], message => {
+        if (!closing && permitted(message)) queue.put(message);
+      }, Date.now());
+      privateSync.start();
+    }
     return { port: address.port, close };
   } catch (error) {
     await close();

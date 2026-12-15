@@ -91,6 +91,24 @@ function normalize(input: unknown, app: Installation): WpsRobotMessage | undefin
   }).data;
 }
 
+const privateItem = payload.shape.message.extend({
+  chat_id: z.string(), ctime: z.int().positive(), sender: identity,
+  content: payload.shape.message.shape.content.strict(),
+});
+
+/** Only for application-scoped history fetched by the gateway over authenticated HTTPS. */
+export function normalizeWpsPrivateMessage(item: unknown, companyId: string, userId: string, chatId: string) {
+  const row = privateItem.safeParse(item).data;
+  if (!row || row.chat_id !== chatId || row.sender.id !== userId || row.sender.company_id !== companyId ||
+      row.sender.type !== 'user' || row.sender.app_id) return;
+  const at = row.ctime >= 1e12 ? row.ctime : row.ctime * 1000;
+  const message = WpsRobotMessage.safeParse({
+    companyId, senderId: userId, chatId, chatType: 'p2p', messageId: row.id,
+    sendTime: Math.floor(at / 1000), text: extractText(row, { companyId, appId: '' }).text,
+  }).data;
+  return message && { at, message };
+}
+
 /** WPS v7 事件安全校验。验签失败不确认，签名有效但不处理的消息仅确认接收。 */
 export function readWpsStreamEvent(input: unknown, app: Installation & { appSecret: string }) {
   const frame = event.safeParse(input).data;
