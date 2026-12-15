@@ -13,7 +13,7 @@ import { registerEmployeeModels } from './employee-model-http';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { computeMetrics } from './metrics';
@@ -26,6 +26,8 @@ import {
   CreateEmployeeBody,
   CreateEmployeeV2Body,
   CreateEmployeeV3Body,
+  EmployeeProjectChange,
+  requestHash,
   OnboardingRequest,
   UpdateEmployeeSkillsBody,
   CreateSessionBody,
@@ -73,6 +75,7 @@ import {
   ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
 import { statusOf, type ControlPlane } from './control-plane';
+import { readEmployeeAccess } from './employee-access';
 import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
 import { registerRepositoryRoutes, repositoryCallback } from './repositories/http';
@@ -237,14 +240,21 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     registerGroups(app, cp.store, options.discussion, p1);
     registerMeetings(app, cp.store, options.discussion, p1);
   }
+  const employeeAccess = (req: FastifyRequest, id: string) => {
+    const viewer = p1?.employeeViewer(req);
+    if (p1 && !viewer) return undefined;
+    return readEmployeeAccess(cp.store, id, viewer?.userId ?? 'local', p1?.projectScope(req) ?? [], viewer?.isAdmin ?? false);
+  };
+  const workScope = (req: FastifyRequest, id: string) => {
+    if (!p1) return undefined;
+    const access = employeeAccess(req, id);
+    if (!access) throw new RdError(ErrorCodes.not_found, '员工不存在');
+    return access.projectReadiness.filter(item => item.status !== 'suspended').map(item => item.projectId);
+  };
   if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true }, undefined,
     (req, projectId) => p1 ? p1.projectScope(req).includes(projectId) : Boolean(cp.store.getProject(projectId)),
-    (req, employeeId) => {
-      if (!cp.store.getEmployee(employeeId)) return false;
-      if (!p1) return true;
-      const scope = p1.projectScope(req);
-      return cp.store.employeeProjects(employeeId).some((id) => scope.includes(id));
-    }, (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }), options.p1?.preview ? undefined : options.cards);
+    (req, employeeId) => employeeAccess(req, employeeId)?.canChat === true,
+    (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }), options.p1?.preview ? undefined : options.cards);
   const mentions = p1 && !options.p1?.preview && options.repositories && process.env.STARMATE_GITHUB_MENTIONS === '1';
   if (mentions) registerGithubMentions(app, cp, p1!, options.repositories!);
   if (options.cards && !options.p1?.preview) registerTaskCards(app, options.cards, cp, p1);
@@ -348,8 +358,25 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/skills/local/:id/activate', async (req, reply) => send(reply, cp.activateLocalSkill((req.params as { id: string }).id,
     parse(ConfirmMemoryBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/employees/:id/config', async (req, reply) => send(reply, cp.updateEmployee((req.params as { id: string }).id, parse(UpdateEmployeeConfigurationBody, req.body), idem(req.headers['idempotency-key']))));
-  app.get('/api/employees', async (req) => cp.listEmployees(p1?.projectScope(req)));
-  app.get('/api/employees/:id', async (req) => cp.getEmployee((req.params as { id: string }).id, p1?.projectScope(req)));
+  app.get('/api/employees', async (req) => cp.listEmployees(p1?.projectScope(req), p1?.employeeViewer(req)));
+  app.get('/api/employees/:id', async (req) => cp.getEmployee((req.params as { id: string }).id, p1?.projectScope(req), p1?.employeeViewer(req)));
+  if (!options.p1?.preview) {
+    app.route({ method: ['PUT', 'DELETE'], url: '/api/employees/:id/projects/:projectId', async handler(req, reply) {
+      const { id, projectId } = req.params as { id: string; projectId: string };
+      const { expectedVersion } = parse(EmployeeProjectChange, req.body);
+      const add = req.method === 'PUT';
+      const guard = () => {
+        const caller = p1?.projectOwner(req, projectId);
+        const access = employeeAccess(req, id);
+        if (!access) throw new RdError(ErrorCodes.not_found, '员工不存在');
+        if (add && access.ownership !== 'mine' && !(access.ownership === 'legacy' && access.canManage))
+          throw new RdError(ErrorCodes.forbidden, '无权分配该员工');
+        return caller;
+      };
+      const actor = p1?.employeeViewer(req)?.userId ?? 'local';
+      return send(reply, cp.changeEmployeeProject({ id, projectId, expectedVersion, add, actor }, idem(req.headers['idempotency-key']), guard));
+    } });
+  }
   const evaluationLimit = new MinuteLimit(60);
   app.post('/api/employees/:id/evaluations', async (req, reply) => {
     const body = parse(EvaluationBody, req.body);
@@ -359,10 +386,15 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     evaluationLimit.take(body.projectId);
     return send(reply, Promise.resolve(cp.recordEvaluation((req.params as { id: string }).id, body, caller ? `${caller.issuer}#${caller.subjectId}` : 'local')));
   });
-  app.get('/api/employees/:id/stats', async (req) => cp.employeeStats((req.params as { id: string }).id,
-    Number((req.query as { days?: string }).days ?? 30), p1?.projectScope(req)));
+  app.get('/api/employees/:id/stats', async (req) => {
+    const { id } = req.params as { id: string };
+    return cp.employeeStats(id, Number((req.query as { days?: string }).days ?? 30), workScope(req, id), Boolean(p1));
+  });
   // 连接与权限：只读展示账号标识与状态，不接收凭证（PRD FR-3.11～3.13）。
-  app.get('/api/employees/:id/connections', async (req) => cp.employeeConnections((req.params as { id: string }).id, p1?.projectScope(req)));
+  app.get('/api/employees/:id/connections', async (req) => {
+    const { id } = req.params as { id: string };
+    return cp.employeeConnections(id, workScope(req, id), Boolean(p1));
+  });
   app.post('/api/employees', async (req, reply) => {
     if (p1) {
       const result = await p1.hire(req);
@@ -378,7 +410,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
         throw new RdError(ErrorCodes.validation, '请按当前岗位目录选择已登记的岗位、修订和能力');
       }
     }
-    const result = await cp.createEmployee(body, idem(req.headers['idempotency-key']));
+    const result = await cp.createEmployee(body, idem(req.headers['idempotency-key']), 'skills' in body ? 'local' : undefined);
     return reply.code(result.status).send(result.body);
   });
   if (!p1) app.post('/api/employees/:id/onboarding', async (req,reply) => {
@@ -392,16 +424,38 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     const owner = (req: FastifyRequest) => (project: string) => {
       if (!p1) return 'local';
       const caller = p1.projectOwner(req, project);
+      if (!employeeAccess(req, (req.params as { id: string }).id)?.canManage)
+        throw new RdError(ErrorCodes.forbidden, '无权管理这名员工');
       if (caller.kind !== 'user' || !p1.collaborationIdentity(req).active()) throw new RdError(ErrorCodes.forbidden, '需要项目负责人');
       return caller.subjectId;
     };
     app.get('/api/employees/:id/skill-proposals', async req => cp.privateSkills((req.params as { id: string }).id, owner(req)));
     app.post('/api/employees/:id/skill-proposals', async req => cp.privateSkills((req.params as { id: string }).id, owner(req), SkillDecision.parse(req.body)));
   }
-  app.post('/api/employees/:id/skills', async (req, reply) => send(reply,
-    cp.updateEmployeeSkills((req.params as { id: string }).id, parse(UpdateEmployeeSkillsBody, req.body), idem(req.headers['idempotency-key']))));
-  app.post('/api/employees/:id/setup/retry', async (req, reply) => {
-    const result = await cp.retrySetup((req.params as { id: string }).id, idem(req.headers['idempotency-key']));
+  for (const action of ['skills', 'setup/retry']) app.post('/api/employees/:id/' + action, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const guard = () => {
+      if (!p1) return;
+      const access = employeeAccess(req, id);
+      if (!access) throw new RdError(ErrorCodes.not_found, '员工不存在');
+      if (!access.canManage) throw new RdError(ErrorCodes.forbidden, '无权管理这名员工');
+    };
+    guard();
+    const raw = idem(req.headers['idempotency-key']);
+    const key = p1 && raw ? 'p1.employee.' + requestHash([p1.userKey(req), action, raw]) : raw;
+    const update = action === 'skills' ? parse(UpdateEmployeeSkillsBody, req.body) : undefined;
+    if (p1 && update) {
+      const employee = cp.store.mustEmployee(id);
+      const template = (await employeeRoleCatalog()).find(role => role.id === employee.template_id);
+      if (!template || update.skills.some(skill => !template.skills.includes(skill)))
+        throw new RdError(ErrorCodes.forbidden, '所选能力超出当前岗位范围');
+      guard();
+    }
+    const result = update ? await cp.updateEmployeeSkills(id, update, key, guard) : await cp.retrySetup(id, key);
+    if (p1) {
+      guard();
+      return reply.code(result.status).send(await cp.getEmployee(id, p1.projectScope(req), p1.employeeViewer(req)));
+    }
     return reply.code(result.status).send(result.body);
   });
   app.post('/api/employees/:id/state', async (req, reply) => {
@@ -411,7 +465,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       const changed = await p1.employeeState(req, cp, id, body);
       // 企业模式只返回按调用者项目范围裁剪的员工资料。
       if (changed.status >= 300) return reply.code(changed.status).send(changed.body);
-      const scoped = await cp.getEmployee(id, p1.projectScope(req)).catch(() => undefined);
+      const scoped = await cp.getEmployee(id, p1.projectScope(req), p1.employeeViewer(req)).catch(() => undefined);
       const row = cp.store.mustEmployee(id);
       return reply.code(changed.status).send(scoped ?? { employee: { id: row.id, name: row.name, state: row.state, version: row.version } });
     }
@@ -823,7 +877,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       }
       const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
       const candidate = resolve(staticRoot, relativePath);
-      const target = candidate.startsWith(`${staticRoot}/`) && existsSync(candidate) && statSync(candidate).isFile()
+      const target = candidate.startsWith(staticRoot + sep) && existsSync(candidate) && statSync(candidate).isFile()
         ? candidate : join(staticRoot, 'index.html');
       if (!existsSync(target)) return reply.code(404).send({ error: { code: 'not_found', message: '前端构建产物不存在' } });
       const mime = STATIC_MIME[extname(target).toLowerCase()] ?? 'application/octet-stream';

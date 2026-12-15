@@ -1,7 +1,67 @@
+import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { ChatService, FakeChatRuntime, openChatDatabase } from '../src/chat/service';
 import { buildHttp } from '../src/http';
 import { removeTestDir, tempServer } from './helpers';
+import { openPair } from './p1-pair';
+
+it('lets the creator chat before any project assignment while keeping the employee and transcript private', async () => {
+  const { server, dir, signIn } = openPair();
+  try {
+    await server.ready;
+    const creator = await signIn('bob'), other = await signIn('mallory');
+    const hire = await creator.write('POST', '/employees', { requestId: 'new', name: '小林', skills: ['code'] }, 'new');
+    expect(hire.statusCode, hire.body).toBe(201);
+    const employeeId = hire.json().employee.id;
+    expect((await other.write('POST', '/chats', { employeeId }, 'hidden')).statusCode).toBe(404);
+    const chat = await creator.write('POST', '/chats', { employeeId }, 'my-chat');
+    expect(chat.statusCode, chat.body).toBe(201);
+    expect(chat.json()).toMatchObject({ employeeId, projectId: null });
+    const path = '/chats/' + chat.json().id;
+    const message = { requestId: randomUUID(), text: '讨论方案' };
+    expect((await creator.write('POST', path + '/messages', message, 'send')).statusCode).toBe(202);
+    await expect.poll(async () => (await creator.read(path)).json().turns[0].state).toBe('completed');
+    expect((await other.read(path)).statusCode).toBe(404);
+    expect((await other.read('/chats')).json().chats).toEqual([]);
+    expect((await creator.write('POST', path + '/task-card', { requestId: 'task', text: '修复文案' }, 'task')).statusCode).toBe(403);
+    expect(server.cp.store.database.all('SELECT id FROM tasks')).toEqual([]);
+  } finally { await server.release(); removeTestDir(dir); }
+});
+
+it('does not inject project experience into private chat and stops an in-flight reply when disabled', async () => {
+  const calls: string[] = [];
+  const opened = tempServer({ chatRuntime: { async run(input) {
+    calls.push(input.system ?? '');
+    await new Promise<void>(done => input.signal.addEventListener('abort', () => done(), { once: true }));
+    input.emit('撤权后的回复');
+  } } });
+  try {
+    await opened.ready;
+    const { cp, app } = opened;
+    const employee = (await cp.createEmployee({ name: '小江', requestId: 'staff', skills: ['code'],
+      responsibility: '讨论实现', projectIds: ['prj_demo'] }, 'staff')).body.employee;
+    cp.store.knowledge.createMemory({ scope: 'employee', scopeRef: employee.id, state: 'active', text: '来源不明的旧项目经验', sourceKind: 'manual' });
+    const headers = { authorization: 'Bearer dev-session' };
+    const post = (url: string, payload: object) => app.inject({ url, headers, method: 'POST', payload });
+    const mixed = await post('/api/chats', { employeeId: employee.id, projectId: 'prj_demo' });
+    expect(mixed.statusCode).toBe(400);
+    expect(mixed.json()).toMatchObject({ error: { code: 'validation' } });
+    const created = await post('/api/chats', { employeeId: employee.id });
+    expect(created.statusCode, created.body).toBe(201);
+    const path = '/api/chats/' + created.json().id;
+    const send = () => post(path + '/messages', { requestId: randomUUID(), text: '讨论方案' });
+    expect((await send()).statusCode).toBe(202);
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0]).toContain('讨论实现');
+    expect(calls[0]).not.toContain('旧项目经验');
+    cp.store.patchEmployee(employee.id, employee.version, { state: 'disabled' });
+    await expect.poll(async () => (await app.inject({ url: path, headers })).json().turns[0], { timeout: 5000 })
+      .toMatchObject({ state: 'cancelled', reply: '' });
+    expect((await send()).json()).toMatchObject({ error: { code: 'forbidden' } });
+    expect((await app.inject({ url: path + '/stream', headers })).json()).toMatchObject({ error: { code: 'forbidden' } });
+    expect((await app.inject({ method: 'DELETE', url: path, headers })).statusCode).toBe(204);
+  } finally { await opened.release(); removeTestDir(opened.dir); }
+});
 
 it('binds a chat to a project the caller can use and rejects unknown projects', async () => {
   const opened = tempServer({ authToken: 'token' });

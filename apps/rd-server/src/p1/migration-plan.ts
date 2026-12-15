@@ -1,4 +1,5 @@
 import type { Db } from '../db';
+import { migrateEmployeeAssignments } from '../migrations';
 import { migrateAuth } from '../auth';
 import { migrateP1DeliveryDecisions } from './delivery-decisions';
 import { migrateP1DeliveryComments } from './delivery-comments';
@@ -29,6 +30,11 @@ const aFragments: Record<P1BatchVersion, P1MigrationFragment> = {
   14: migrateP1Handoffs,
   15: migrateP1Retrospective,
   16: migrateP1TaskLearnings,
+  17(db) {
+    migrateEmployeeAssignments(db);
+    // A local identity has no mapping to an authenticated enterprise user.
+    db.exec("UPDATE employees SET owner_user_id=NULL WHERE owner_user_id='local'");
+  },
 };
 
 export interface P1MigrationPlan {
@@ -50,7 +56,7 @@ export function migrateP1PreviewA(db: Db): void {
 /** The integrated bootstrap supplies B's actual registered fragments and backup function. */
 export function p1MigrationPlan(through: P1BatchVersion, bFragments: Readonly<Partial<Record<P1BatchVersion, P1MigrationFragment>>>,
   beforeBatch: P1MigrationPlan['beforeBatch']): P1MigrationPlan {
-  const versions = ([11, 12, 13, 14, 15, 16] as const).filter((version) => version <= through);
+  const versions = ([11, 12, 13, 14, 15, 16, 17] as const).filter((version) => version <= through);
   if (versions.at(-1) !== through || typeof beforeBatch !== 'function') throw new Error('p1_migration_plan_invalid');
   const batches = versions.map((version) => {
     const b = bFragments[version];

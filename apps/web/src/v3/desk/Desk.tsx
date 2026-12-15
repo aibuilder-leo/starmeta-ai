@@ -1,3 +1,4 @@
+import { hasReadyProject, readyForProject } from '../employee/assignments';
 import { useRef, useState } from 'react';
 import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, type HandoffInboxItem, type ReviewTarget } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
@@ -44,7 +45,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
   const checklistProject = dispatchProjects.find((project) => overview?.manageableProjectIds?.includes(project.id) ?? true) ?? dispatchProjects[0];
   // 本地模式可以派只读评审与分析，只有完全没有项目或没有检出确认时才用清单替换派活框；缺验证命令等只提示。
   const reviewOnlyReady = !requireProject && dispatchProjects.some((project) => project.cloudAllowed &&
-    employees.some((employee) => employee.state === 'ready' && (employee.projectIds ?? []).includes(project.id)));
+    employees.some((employee) => readyForProject(employee, project.id)));
   const showChecklist = canPrepare && !anyReady && !reviewOnlyReady && (!requireProject || dispatchProjects.length > 0 || projects.length === 0);
   const showReadinessHint = canPrepare && !anyReady && reviewOnlyReady;
   const dispatchHint = loading ? '正在读取工作台…' : state === 'failed' ? '工作台读取失败，重试后可以派活。' : killSwitch ? '紧急停用中，不能派新工作。' : undefined;
@@ -211,7 +212,7 @@ function EmployeeCard({ employee, sessions, inbox, recent, terminals }: {
         </>
       ) : (
         <>
-          <div className="v3-mini-idle">{employee.state === 'ready' ? '空闲 · 值守中' : employee.state === 'needs_setup' ? '工位未就绪' : '已停止'}</div>
+          <div className="v3-mini-idle">{employee.state === 'ready' ? hasReadyProject(employee) ? '空闲 · 值守中' : '暂不可派活' : employee.state === 'needs_setup' ? '工位未就绪' : '已停止'}</div>
           <div className="v3-subline" data-testid={`employee-waiting-${employee.id}`}>{waiting > 0 ? `有 ${waiting} 件在等你` : '现在没有等你处理的事'}</div>
           {lastDelivery && <div className="v3-subline v3-ellipsis" data-testid={`employee-last-${employee.id}`}>最近成果：{lastDelivery.title}</div>}
         </>
@@ -282,7 +283,7 @@ function AskBox({ initialGoal, initialProjectId, projects, requireProject, emplo
           : repository && links.some(link => link.target.provider !== provider || (repository.origin && link.origin !== repository.origin) ||
             !matchesReviewRepository(link.target, repository.repository)) ? withTerm(`请使用所选项目的 ${term} 链接。`)
             : undefined;
-  const ready = employees.filter((employee) => employee.state === 'ready' && (!requireProject || employee.projectIds.includes(projectId)));
+  const ready = employees.filter((employee) => projectId ? readyForProject(employee, projectId) : !requireProject && hasReadyProject(employee));
   const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
   const disabled = Boolean(disabledReason);
   const needsCheckoutConfirmation = project?.cloudAllowed === false && (requireProject || workKind === 'code' || workKind === 'review');

@@ -71,7 +71,7 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
     const skills = parseEmployeeSkills(employee.skills_json);
     const qualified = skills.includes(skill) || (skill === 'observe' && (employee.template_id === 'architect' ||
       (isOnboardingCard(source) && skills.some(item => ONBOARDING_SKILLS.includes(item)))));
-    if (employee.state !== 'ready' || !store.employeeProjects(id).includes(task.project_id) || !qualified)
+    if (employee.state !== 'ready' || !store.readyEmployeeProjects(id).includes(task.project_id) || !qualified)
       throw new RdError(ErrorCodes.assignment_invalid, '员工状态、能力或负责项目已变化');
   }
   if (source.stage === 'analysis') {

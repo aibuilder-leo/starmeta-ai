@@ -1,4 +1,5 @@
-import type { ManualConfirmation } from '@starmeta-ai/contracts/rd';
+import type { EmployeeAccess, ManualConfirmation } from '@starmeta-ai/contracts/rd';
+import { readEmployeeAccess } from '../employee-access';
 import { CandidateReview, projectRules } from '@starmeta-ai/contracts/rd';
 import { planReplySummary } from './review-clarifications';
 import { currentWorkOutput } from './work-output';
@@ -75,16 +76,29 @@ function attentionQuestionText(prompt: string | undefined): string | null {
   return clean ? Array.from(clean).slice(0, 60).join('') : null;
 }
 
-export async function listEmployees(deps: ControlPlaneDeps, projectIds?: readonly string[]) {
+export type EmployeeViewer = { userId: string; isAdmin: boolean };
+
+export async function listEmployees(deps: ControlPlaneDeps, projectIds?: readonly string[], viewer?: EmployeeViewer) {
+  if (viewer && projectIds) {
+    return { employees: deps.store.listEmployees(projectIds, viewer.userId).flatMap(employee => {
+      const access = readEmployeeAccess(deps.store, employee.id, viewer.userId, projectIds, viewer.isAdmin);
+      return access ? [employeeJson(deps, employee, projectIds, access)] : [];
+    }) };
+  }
   const employees = deps.store.listEmployees(projectIds);
   if (projectIds !== undefined) return { employees: employees.map((employee) => employeeJson(deps, employee, projectIds)) };
   await Promise.all(employees.map((employee) => shared.configuration(deps, employee).catch(() => null)));
   return { employees: deps.store.listEmployees().map((employee) => employeeJson(deps, employee)) };
 }
 
-export async function getEmployee(deps: ControlPlaneDeps, id: string, projectIds?: readonly string[]) {
+export async function getEmployee(deps: ControlPlaneDeps, id: string, projectIds?: readonly string[], viewer?: EmployeeViewer) {
   if (projectIds !== undefined) {
     const employee = deps.store.getEmployee(id);
+    if (viewer) {
+      const access = employee && readEmployeeAccess(deps.store, id, viewer.userId, projectIds, viewer.isAdmin);
+      if (!employee || !access) throw new RdError(ErrorCodes.not_found, '员工不存在');
+      return { employee: employeeJson(deps, employee, projectIds, access) };
+    }
     if (!employee || !deps.store.employeeProjects(id).some((projectId) => projectIds.includes(projectId))) throw new RdError(ErrorCodes.not_found, '员工不存在');
     return { employee: employeeJson(deps, employee, projectIds) };
   }
@@ -96,10 +110,10 @@ export async function getEmployee(deps: ControlPlaneDeps, id: string, projectIds
  * 员工“连接与权限”只读视图（PRD FR-3.11～3.13）：逐系统展示账号标识、读范围、
  * 登录状态与“不能做的事”。接口永不接收、不返回凭证；凭证只由管理员通过服务端配置。
  */
-export function employeeConnections(deps: ControlPlaneDeps, id: string, visibleProjectIds?: readonly string[]) {
+export function employeeConnections(deps: ControlPlaneDeps, id: string, visibleProjectIds?: readonly string[], authorized = false) {
   const employee = deps.store.mustEmployee(id);
   const projectIds = deps.store.employeeProjects(id).filter((projectId) => visibleProjectIds?.includes(projectId) ?? true);
-  if (visibleProjectIds && !projectIds.length) throw new RdError(ErrorCodes.not_found, '员工不存在');
+  if (visibleProjectIds && !projectIds.length && !authorized) throw new RdError(ErrorCodes.not_found, '员工不存在');
   const logins = deps.store.v3.listSystemLogins(id);
   const systems = projectIds.flatMap((projectId) =>
     deps.store.v3.systemsForProject(projectId).map((system) => {
@@ -288,9 +302,9 @@ export function eventsAfter(deps: ControlPlaneDeps, ref: string, afterId: number
  * 工作台一次读取（复核 F7）：把会话、员工、项目、连接、值守与“等你处理”聚合成一个响应，
  * 并带每名有在途工作项的员工的终端末 4 行。只读；任何子读取失败都只影响对应字段。
  */
-export async function overview(deps: ControlPlaneDeps, projectIds?: readonly string[]) {
+export async function overview(deps: ControlPlaneDeps, projectIds?: readonly string[], viewer?: EmployeeViewer) {
   const [employees, projects, triggers] = await Promise.all([
-    listEmployees(deps, projectIds), listProjects(deps, projectIds),
+    listEmployees(deps, projectIds, viewer), listProjects(deps, projectIds),
     Promise.resolve(projectIds === undefined ? listTriggers(deps) : { triggers: [] }),
   ]);
   const inbox = listSessions(deps, 'inbox', projectIds);
@@ -420,15 +434,20 @@ function projectPublisherStatus(deps:ControlPlaneDeps, project?:ProjectRow) {
   } catch { return blocked; }
 }
 
-export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allowedProjects?: readonly string[]) {
+export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allowedProjects?: readonly string[], scopedAccess?: EmployeeAccess) {
   const configuration = deps.configurations.get(employee.id);
-  const projectIds = deps.store.employeeProjects(employee.id).filter((id) => allowedProjects === undefined || allowedProjects.includes(id));
-  const projectId = allowedProjects === undefined ? employee.project_id : employee.project_id && projectIds.includes(employee.project_id) ? employee.project_id : (projectIds[0] ?? null);
+  const access = scopedAccess ?? (allowedProjects === undefined
+    ? readEmployeeAccess(deps.store, employee.id, 'local', [], false) : undefined);
+  const projectIds = access?.projectReadiness.map(row => row.projectId)
+    ?? deps.store.employeeProjects(employee.id).filter((id) => allowedProjects === undefined || allowedProjects.includes(id));
+  const projectId = access?.projectReadiness.find(item => item.status === 'ready')?.projectId ??
+    (employee.project_id && projectIds.includes(employee.project_id) ? employee.project_id : (projectIds[0] ?? null));
   const project = projectId ? deps.store.getProject(projectId) : undefined;
   const environment = shared.environment(deps);
   const commands = project ? JSON.parse(project.commands_json) as ProjectCommand[] : [];
   const skills = shared.parseEmployeeSkills(employee.skills_json);
-  const ready = employee.state === 'ready';
+  const ready = employee.state === 'ready' && Boolean(project) && (!access ||
+    access.projectReadiness.some(item => item.projectId === projectId && item.status === 'ready'));
   const readReady = ready && environment.capabilities.includes('read_code');
   const testsReady = ready && environment.capabilities.includes('run_tests') && environment.dependencyPolicy === 'approved_commands' && commands.some((command) => command.kind === 'test' && command.required);
   const ceiling = configuration?.template.capabilityCeiling;
@@ -448,6 +467,7 @@ export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allo
   return {
     id: employee.id,
     name: employee.name,
+    ...access,
     templateId: employee.template_id,
     position: configuration?.template.position ?? 'engineer',
     templateName: configuration?.template.displayName ?? employee.template_id,
@@ -470,7 +490,7 @@ export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allo
     readiness,
     setup: employee.setup_json ? JSON.parse(employee.setup_json) as unknown : null,
     configuration: allowedProjects === undefined && configuration ? { manifest: configuration.manifest, roleDocs: configuration.prompts, skills: configuration.skills.map((item) => ({ ...item.manifest, content: item.content, loaded: false, used: false })) } : null,
-    activeTaskCount: deps.store.listTasks(['understanding', 'waiting', 'running', 'verifying', 'review', 'stopped'], { projectIds: allowedProjects, employeeId: employee.id })
+    activeTaskCount: deps.store.listTasks(['understanding', 'waiting', 'running', 'verifying', 'review', 'stopped'], { projectIds: allowedProjects && projectIds, employeeId: employee.id })
       .filter((task) => task.employee_id === employee.id).length,
   };
 }

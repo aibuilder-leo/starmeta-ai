@@ -1,10 +1,10 @@
 import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
-import type { UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
+import type { EmployeeProjectChange, UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
 import { EmployeeModelStatus, EmployeeModelView, type EmployeeModelChoice, PersonalProjectResult, type PersonalProjectInput, PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
   type RepositoryConnectionView, type RepositoryTokenConnection } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../rd-transport';
-import { rd, post } from './http';
+import { rd, post, writeRequest } from './http';
 import { openOverviewStream, openSessionStream } from './stream';
 import type { Connections } from './base-types';
 import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
@@ -74,6 +74,8 @@ export const api = {
   employee: (id: string) => rd<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}`),
   employeeTemplates: () => rd<{ templates: Array<{ id: string; name: string; revision: string; position?: 'engineer' | 'test' | 'review'; skills: string[] }> }>('/api/employee-templates'),
   createEmployee: (body: Record<string, unknown>) => post<{ employee: V3Employee }>('/api/employees', body, true),
+  changeEmployeeProject: (id: string, projectId: string, method: 'PUT' | 'DELETE', body: EmployeeProjectChange) =>
+    writeRequest<{ ok: true }>(`/api/employees/${encodeURIComponent(id)}/projects/${encodeURIComponent(projectId)}`, method, body),
   employeeModel: (id: string) => rd<unknown>(`/api/employees/${encodeURIComponent(id)}/model`).then(value => EmployeeModelStatus.parse(value)),
   setEmployeeModel: (id: string, expectedVersion: number, choice: EmployeeModelChoice) =>
     post<unknown>(`/api/employees/${encodeURIComponent(id)}/model`, { expectedVersion, choice }).then(value => EmployeeModelView.parse(value)),

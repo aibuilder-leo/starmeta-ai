@@ -29,6 +29,7 @@ import { V3Store } from './v3-store';
 import { KnowledgeSnapshotStore } from './knowledge-snapshot-store';
 
 export interface EmployeeRow {
+  owner_user_id: string | null;
   default_runner: string;
   bio: string;
   color: string | null;
@@ -292,7 +293,8 @@ export class Store {
     name: string;
     templateId: string;
     scopeText: string;
-    projectId: string;
+    projectId: string | null;
+    ownerUserId?: string;
     environmentId: string;
     state: EmployeeState;
     setup: unknown;
@@ -304,9 +306,9 @@ export class Store {
     const id = this.id('emp');
     const rev = this.id('rev');
     this.db.run(
-      `INSERT INTO employees(id, name, avatar, template_id, active_revision_id, state, scope_text, project_id, environment_id, version, setup_json, caps_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-      id, input.name, null, input.templateId, rev, input.state, input.scopeText, input.projectId, input.environmentId,
+      `INSERT INTO employees(id, owner_user_id, name, avatar, template_id, active_revision_id, state, scope_text, project_id, environment_id, version, setup_json, caps_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      id, input.ownerUserId ?? null, input.name, null, input.templateId, rev, input.state, input.scopeText, input.projectId, input.environmentId,
       JSON.stringify(input.setup), JSON.stringify(input.caps), now, now,
     );
     this.db.run(
@@ -315,12 +317,20 @@ export class Store {
       rev, id, now,
     );
     if (input.requestId) this.db.run('UPDATE employees SET request_id = ?, request_hash = ? WHERE id = ?', input.requestId, input.requestHash ?? null, id);
-    this.db.run('INSERT INTO employee_projects(employee_id, project_id, created_at) VALUES (?, ?, ?)', id, input.projectId, now);
+    if (input.projectId !== null) this.db.run('INSERT INTO employee_projects(employee_id, project_id, created_at) VALUES (?, ?, ?)', id, input.projectId, now);
     return this.mustEmployee(id);
   }
 
   employeeProjects(id: string): string[] {
     return this.db.all<{ project_id: string }>('SELECT project_id FROM employee_projects WHERE employee_id = ? ORDER BY rowid', id).map((row) => row.project_id);
+  }
+
+  activeEmployeeProjects(id: string): string[] {
+    return this.db.all<{ project_id: string }>("SELECT project_id FROM employee_projects WHERE employee_id=? AND status!='suspended' ORDER BY rowid", id).map(row => row.project_id);
+  }
+
+  readyEmployeeProjects(id: string): string[] {
+    return this.db.all<{ project_id: string }>("SELECT project_id FROM employee_projects WHERE employee_id=? AND status='ready' ORDER BY rowid", id).map(row => row.project_id);
   }
 
   bindEmployeeProject(employeeId: string, projectId: string): void {
@@ -344,7 +354,11 @@ export class Store {
     return row;
   }
 
-  listEmployees(projectIds?: readonly string[]): EmployeeRow[] {
+  listEmployees(projectIds?: readonly string[], ownerUserId?: string): EmployeeRow[] {
+    if (projectIds !== undefined && ownerUserId) return this.db.all<EmployeeRow>(`
+      SELECT e.* FROM employees e WHERE e.owner_user_id=? OR EXISTS (
+        SELECT 1 FROM employee_projects ep WHERE ep.employee_id=e.id AND ep.project_id IN (SELECT value FROM json_each(?))
+      ) ORDER BY e.created_at`, ownerUserId, JSON.stringify(projectIds));
     if (projectIds !== undefined) return this.db.all<EmployeeRow>('SELECT e.* FROM employees e WHERE EXISTS (SELECT 1 FROM employee_projects ep WHERE ep.employee_id=e.id AND ep.project_id IN (SELECT value FROM json_each(?))) ORDER BY e.created_at', JSON.stringify(projectIds));
     return this.db.all<EmployeeRow>('SELECT * FROM employees ORDER BY created_at');
   }

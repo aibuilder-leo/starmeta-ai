@@ -27,7 +27,7 @@ const id = (request: FastifyRequest) => ChatId.parse((request.params as { id: st
 
 /** 对话绑定项目时校验调用者能访问该项目；没有提供时不允许绑定。 */
 type ProjectAllowed = (request: FastifyRequest, projectId: string) => boolean;
-/** 员工私聊时校验调用者能看到该员工。 */
+/** 员工私聊时按实际身份、当前绑定和员工状态校验能否对话。 */
 type EmployeeAllowed = (request: FastifyRequest, employeeId: string) => boolean;
 
 export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection, projectAllowed?: ProjectAllowed, employeeAllowed?: EmployeeAllowed,
@@ -35,6 +35,18 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
   const privateLimit = new MinuteLimit(20);
   const { chat, stream, messages, cancel } = endpoints(collection);
   const streams = new Set<() => void>();
+  // 历史读取和删除仍然只认本人，继续生成和订阅实时回复需要当前授权。
+  function liveAccess(request: FastifyRequest, owner: string, active: () => boolean, chatId: string) {
+    const { projectId, employeeId } = service.requireChat(owner, chatId);
+    const allowed = () => {
+      try {
+        return active() && (!projectId || Boolean(projectAllowed?.(request, projectId))) &&
+          (!employeeId || Boolean(employeeAllowed?.(request, employeeId)));
+      } catch { return false; }
+    };
+    if (!allowed()) throw new RdError(ErrorCodes.forbidden, '当前不可继续对话');
+    return { employeeId, allowed };
+  }
   app.addHook('preClose', async () => { for (const end of streams) end(); });
   app.get(collection, async (request, reply) => {
     const { owner, active } = identity(request);
@@ -45,7 +57,9 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
   });
   app.post(collection, async (request, reply) => {
     const owner = identity(request).owner;
-    const { projectId, employeeId } = ChatCreate.parse(request.body ?? {});
+    const parsed = ChatCreate.safeParse(request.body ?? {});
+    if (!parsed.success) throw new RdError(ErrorCodes.validation, '请分别创建项目对话和员工私聊');
+    const { projectId, employeeId } = parsed.data;
     if (projectId && !projectAllowed?.(request, projectId)) throw new RdError(ErrorCodes.not_found, '项目不存在');
     if (employeeId && !employeeAllowed?.(request, employeeId)) throw new RdError(ErrorCodes.not_found, '员工不存在');
     const created = service.create(owner, projectId ?? null, employeeId ?? null);
@@ -61,9 +75,7 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
   app.post(messages, async (request, reply) => {
     const { owner, active, handoff } = identity(request);
     const chatId = id(request);
-    const { employeeId } = service.requireChat(owner, chatId);
-    const allowed = () => active() && (!employeeId || Boolean(employeeAllowed?.(request, employeeId)));
-    if (!allowed()) throw new RdError(ErrorCodes.forbidden, '当前不可继续对话');
+    const { employeeId, allowed } = liveAccess(request, owner, active, chatId);
     return reply.code(202).send(service.send(owner, chatId, ChatSend.parse(request.body), allowed, handoff?.(),
       employeeId ? () => privateLimit.take(owner) : undefined));
   });
@@ -74,7 +86,7 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
   app.get(stream, { exposeHeadRoute: false }, async (request, reply) => {
     const { owner, active } = identity(request);
     const chatId = id(request);
-    service.requireChat(owner, chatId);
+    const { allowed } = liveAccess(request, owner, active, chatId);
     reply.hijack();
     reply.raw.writeHead(200, {
       'X-Starmate-API': '1',
@@ -83,14 +95,14 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
       'X-Accel-Buffering': 'no',
     });
     const stop = service.watch(owner, chatId, (event) => {
-      if (event.type === 'deleted' || !active() || reply.raw.writableLength > 1_048_576) {
+      if (event.type === 'deleted' || !allowed() || reply.raw.writableLength > 1_048_576) {
         reply.raw.end();
         return;
       }
       reply.raw.write(`event: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`);
     });
     const heartbeat = setInterval(() => {
-      if (active() && reply.raw.writableLength <= 1_048_576) reply.raw.write(': keep-alive\n\n');
+      if (allowed() && reply.raw.writableLength <= 1_048_576) reply.raw.write(': keep-alive\n\n');
       else reply.raw.end();
     }, 5000);
     heartbeat.unref();

@@ -19,6 +19,7 @@ import { WorkdayBriefing } from './WorkdayBriefing';
 import { Daybreak, StarMark } from './Brand';
 import { Activity, Today, Team } from './Workday';
 import { Profile } from './Profile';
+import { employeeGroups, projectCountLabel } from '../employee/assignments';
 import { GrowthScope } from './EmployeeMemories';
 import { EmployeeRecord, useEmployeeStats, type EmployeeRecordData } from './EmployeeRecord';
 
@@ -225,9 +226,9 @@ export function ShellApp() {
   // The selected project can stay unchanged when access to another one is revoked.
   const scopeKey = JSON.stringify([Boolean(overview), Boolean(overview?.preview),
     projects.map(p => p.id).sort(), [...overview?.manageableProjectIds ?? []].sort()]);
-  const employees = (overview?.employees ?? []).filter((employee) => employee.state !== 'disabled');
+  const employees = (overview?.employees ?? []).filter(employee => employee.state !== 'disabled' || employee.canManage);
   const profile = route.name === 'dm' ? employees.find(item => item.id === route.id) : undefined;
-  const profileScope = JSON.stringify([scopeKey, profile?.id, profile?.projectIds]);
+  const profileScope = JSON.stringify([scopeKey, profile?.id, profile?.projectIds, profile?.canChat, profile?.canManage]);
   const record = useEmployeeStats(profile?.id, profileScope);
   const groups = useMemo(() => {
     const cards = [...(overview?.sessions?.inbox ?? overview?.inbox ?? []), ...(overview?.sessions?.active ?? overview?.active ?? [])];
@@ -287,7 +288,7 @@ export function ShellApp() {
             <span aria-hidden="true">{registration.allowed ? '＋' : 'ⓘ'}</span>{registration.allowed ? '接入项目' : '项目接入'}
           </button>}
           manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && groupProject ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
-          onNewEmployee={!oidcMode || (overview?.manageableProjectIds?.length ?? 0) > 0 ? () => openWizard() : undefined} />
+          onNewEmployee={scopeReady && !overview?.preview && (!oidcMode || identity?.features?.employeeRoles) ? () => openWizard() : undefined} />
         {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}
@@ -313,7 +314,8 @@ export function ShellApp() {
             <RightPane items={activity} projectName={activityProject?.name} collapsed={!conversations && !narrow && collapsed.c3}
               onToggle={() => conversations && !narrow ? setActivityOpen(false) : toggle('c3')} employees={employees.slice(0, 3)}
               key={'profile:' + profileScope} profile={profile} record={record}
-              canManage={Boolean(profile && (!oidcMode || profile.projectIds?.some(id => overview?.manageableProjectIds?.includes(id))))} />
+              overview={overview} refresh={() => { refreshOverview(); if (features?.groups) refreshGroups(); }}
+              canManage={Boolean(!overview?.preview && profile && (profile.canManage ?? (!oidcMode || profile.projectIds?.some(id => overview?.manageableProjectIds?.includes(id)))))} />
           </>}
       </div>
       {entryOpen && <Suspense fallback={<span role="status">正在打开项目接入…</span>}>
@@ -325,7 +327,7 @@ export function ShellApp() {
       {notice && <div className="entry-notice" role="status">{notice}</div>}
       {groupDialog && groupProject && <GroupDialog key={identity?.userId} userId={identity?.userId ?? 'local'} research={Boolean(features?.research)} projects={groupProjects} employees={employees} projectId={groupProject.id} group={groupDialog === 'new' ? undefined : groupDialog}
         close={closeModal} saved={value => { closeModal(); refreshGroups(); location.hash = shellLink('/groups/' + encodeURIComponent(value.id)); }} />}
-      {wizard && (!hireFor || hireProjects.length > 0) && <Wizard projects={hireProjects} onClose={closeModal}
+      {wizard && (!hireFor || hireProjects.length > 0) && <Wizard projects={hireProjects} initialProjectId={hireFor} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>
     </GrowthScope.Provider>
@@ -407,12 +409,16 @@ function NavPane({ go, onRemove, projectEntry, manual, createGroup, meetings, co
             {card.state==='failed' && <small className="nav-indicator interrupted">失败</small>}
           </div>
         ))}
-        {(!query || people.length>0) && <div className="sect"><span>员工</span>{onNewEmployee && <button type="button" className="icon" title="新建员工" aria-label="新建员工" style={{ width: 20, height: 20, fontSize: 13 }} onClick={onNewEmployee}>＋</button>}</div>}
-        {people.map((employee) => (
-          <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
-            <EmpAv employee={employee}/><span className="t">{employee.name}</span>
-          </div>
-        ))}
+        {employeeGroups(people).map(({ name, people: group }, index) => group.length || (!query && !index && onNewEmployee) ? (
+          <Fragment key={name}>
+            <div className="sect"><span>{name}</span>{!index && onNewEmployee && <button type="button" className="icon" title="新建员工" aria-label="新建员工" style={{ width: 20, height: 20, fontSize: 13 }} onClick={onNewEmployee}>＋</button>}</div>
+            {group.map(employee => (
+              <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
+                <EmpAv employee={employee}/><span className="t">{employee.name}</span><span className="tiny">{projectCountLabel(employee)}</span>
+              </div>
+            ))}
+          </Fragment>
+        ) : null)}
         {(!query || folders.length>0 || (meetings && projectId && matches('会议纪要'))) &&
           <div className="sect"><span>项目</span>{projectEntry}</div>}
         {folders.map(item => <div key={item.id} title={item.name}
@@ -675,7 +681,7 @@ function DmMain({ speech, employee, chats, onChatsChanged, record, onRemove, rem
   if (!employee) return <main className="pane mainpane employee-conversation"><div className="thread"><div className="thread-inner"><div className="sys">员工不存在或你没有权限查看。</div></div></div></main>;
   const send = async () => {
     const text = draft.value.trim();
-    if (!text || sending || running || connection === 'unavailable') return;
+    if (employee.canChat === false || !text || sending || running || connection === 'unavailable') return;
     setSending(true); setSendError(false);
     try {
       const id = existing?.id ?? (await chatApi.create(undefined, employee.id)).id;
@@ -711,19 +717,20 @@ function DmMain({ speech, employee, chats, onChatsChanged, record, onRemove, rem
       {sendError && <div role="alert" className="sys">未确认发送成功，请先核对对话。输入内容已保留。</div>}
       <div className="composer-wrap chat-footer">
         {scroll.away && <button className="to-latest" type="button" onClick={scroll.latest}>↓ 回到最新</button>}
+        {employee.canChat === false ? <div className="sys" role="status">这名员工当前不可私聊，请检查员工状态和项目权限。</div> :
         <ChatComposer draft={draft} placeholder={`和${employee.name}单独聊…`} privateChat speech={speech}
-          busy={sending} send={() => void send()} chatId={existing?.id} running={running} unavailable={connection === 'unavailable'} />
+          busy={sending} send={() => void send()} chatId={existing?.id} running={running} unavailable={connection === 'unavailable'} />}
       </div>
     </main>
   );
 }
 
-function RightPane({ items, projectName, collapsed, onToggle, employees, profile, canManage = false, record }: { record: EmployeeRecordData; items:V3SessionCard[]; projectName:string|undefined; collapsed: boolean; onToggle: () => void; employees: V3Employee[]; profile?: V3Employee | undefined; canManage?: boolean }) {
+function RightPane({ items, projectName, collapsed, onToggle, employees, profile, canManage = false, record, overview, refresh }: { overview: Overview | null; refresh: () => void; record: EmployeeRecordData; items:V3SessionCard[]; projectName:string|undefined; collapsed: boolean; onToggle: () => void; employees: V3Employee[]; profile?: V3Employee | undefined; canManage?: boolean }) {
   if (profile) return (
     <section aria-label="员工档案" className={collapsed ? 'pane employee-profile collapsed' : 'pane employee-profile'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button><div className="rail-stack"><span><EmpAv employee={profile} /></span></div></div>
       <div className="ph"><h2>员工档案</h2><button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
-      <FadePb fadeKey={'profile:' + profile.id}><Profile key={profile.id} employee={profile} record={record} canManage={canManage} /></FadePb>
+      <FadePb fadeKey={'profile:' + profile.id}><Profile key={profile.id} employee={profile} record={record} canManage={canManage} overview={overview} refresh={refresh} /></FadePb>
     </section>
   );
   return (

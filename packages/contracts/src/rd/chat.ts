@@ -16,7 +16,9 @@ export const ChatSummary = z.object({
   /** 员工私聊（T4）：私聊的员工；普通对话为 null。 */
   employeeId: z.string().min(1).max(200).nullable().optional(),
 }).strict();
-export const ChatCreate = z.object({ projectId: z.string().min(1).max(200).optional(), employeeId: z.string().min(1).max(200).optional() }).strict();
+/** 私聊只归属于本人和员工，不继承任何项目上下文。旧记录仍可用 ChatSummary 读取。 */
+export const ChatCreate = z.object({ projectId: z.string().min(1).max(200).optional(), employeeId: z.string().min(1).max(200).optional() }).strict()
+  .refine(body => !(body.projectId && body.employeeId), { message: '员工私聊不能同时绑定项目' });
 export type ChatSummary = z.infer<typeof ChatSummary>;
 
 export const ChatTurn = z.object({

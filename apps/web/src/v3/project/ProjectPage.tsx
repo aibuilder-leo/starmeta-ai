@@ -1,3 +1,4 @@
+import { ProjectEmployees } from '../employee/ProjectAssignments';
 import { browserRequestId } from '../../browser-request-id';
 import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS, type ProjectCommand } from '@starmeta-ai/contracts/rd/browser';
 import { useEffect, useState } from 'react';
@@ -87,7 +88,8 @@ export function changeCloudAccess(project: { id: string; version: number }, allo
   return api.updateProjectCloud(project.id, { expectedVersion: project.version, allowed, ...(allowed ? { acknowledgeUpload: true as const } : {}) });
 }
 
-export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
+export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft, onHire }: {
+  onHire?: (() => void) | undefined;
   id: string; tab: ProjectTab; overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
   onDraft: (text: string) => void;
 }) {
@@ -188,12 +190,11 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft }: {
               </li>)}</ul>
             </ListShell>
           </Section>
-          <Section title="可用员工">
-            <ul className="v3-rows">{(overview?.employees ?? []).filter((employee) => (employee.projectIds ?? []).includes(id)).map((employee) => (
-              <li key={employee.id} className="v3-row"><a className="v3-grow" href={v3Link(`/e/${encodeURIComponent(employee.id)}`)}>{employee.name}</a><span className="v3-tiny">{employee.skillLabel}</span></li>
-            ))}</ul>
-          </Section>
+
         </>}
+        {overview && (visibleTab === 'overview' || visibleTab === 'run') && <Section title="可用员工">
+          <ProjectEmployees project={project} overview={overview} refresh={refresh} onHire={onHire} />
+        </Section>}
         {visibleTab === 'members' && identity?.features?.projectMembers && <ProjectMembersPanel project={project} currentUserId={identity.userId} notify={notify} />}
         {visibleTab === 'integrations' && identity?.features?.projectIntegrations && <ProjectIntegrationsPanel project={project} notify={notify} />}
         {visibleTab === 'run' && <>

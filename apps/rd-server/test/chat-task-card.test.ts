@@ -64,6 +64,12 @@ describe('project chat task cards', () => {
     expect(await read()).toEqual({ ...edited, eligibleEmployeeIds:{ ...edited.eligibleEmployeeIds, review:[] } });
     expect((await post(endpoint + '/start', { expectedVersion:edited.version, requestId:'paused' })).statusCode).toBe(409);
     toggle('ready');
+    for (const status of ['needs_setup', 'suspended']) {
+      cp.store.database.run('UPDATE employee_projects SET status=? WHERE employee_id=?', status, employee.id);
+      expect((await read()).eligibleEmployeeIds?.review).toEqual([]);
+      expect((await post(endpoint + '/start', { expectedVersion:edited.version, requestId:status })).statusCode).toBe(409);
+    }
+    cp.store.database.run("UPDATE employee_projects SET status='ready' WHERE employee_id=?", employee.id);
     const started = await post(endpoint + '/start', { expectedVersion:edited.version, requestId:'start' });
     expect(started.statusCode, started.body).toBe(200);
     toggle('paused');

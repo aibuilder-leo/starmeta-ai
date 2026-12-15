@@ -104,10 +104,10 @@ export class DesignHandoffs {
       });
       if (existing) { complete(existing.id, existing.name); return; }
       const coder = source.buildEmployeeId && store.getEmployee(source.buildEmployeeId);
-      if (!coder || coder.state !== 'ready' || !store.employeeProjects(coder.id).includes(design.project_id))
+      if (!coder || coder.state !== 'ready' || !store.readyEmployeeProjects(coder.id).includes(design.project_id))
         throw new RdError(ErrorCodes.assignment_invalid, '开发员工不可用');
       const reviewer = source.reviewEmployeeId && store.getEmployee(source.reviewEmployeeId);
-      const reviewEmployeeId = reviewer && reviewer.state === 'ready' && store.employeeProjects(reviewer.id).includes(design.project_id)
+      const reviewEmployeeId = reviewer && reviewer.state === 'ready' && store.readyEmployeeProjects(reviewer.id).includes(design.project_id)
         && parseEmployeeSkills(reviewer.skills_json).includes('review') ? reviewer.id : null;
       const build = { ...source, stage: 'build' as const, designTaskId: design.id, startedBy: actor, reviewEmployeeId };
       const id = 'card:' + source.cardId + ':build';

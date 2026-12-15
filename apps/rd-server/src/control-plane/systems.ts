@@ -92,12 +92,19 @@ export async function deleteProjectSystem(deps: ControlPlaneDeps, projectId: str
   });
 }
 
+function activeLogin(deps: ControlPlaneDeps, projectId: string, employeeId: string, version?: number) {
+  const current = deps.store.getEmployee(employeeId);
+  return current?.state === 'ready' && (version === undefined || version === current.version) &&
+    deps.store.readyEmployeeProjects(employeeId).includes(projectId);
+}
+
 /** 一次性登录会话地址：只给人打开，不进入模型输入，也不保存任何凭证。 */
 export async function systemLoginSession(deps: ControlPlaneDeps, projectId: string, systemId: string) {
   const system = mustProjectSystem(deps, projectId, systemId);
-  const employee = deps.store.listEmployees().find((item) => deps.store.employeeProjects(item.id).includes(projectId));
+  const employee = deps.store.listEmployees([projectId]).find(item => activeLogin(deps, projectId, item.id));
   if (!employee) throw new RdError(ErrorCodes.not_ready, '项目没有绑定员工，不能创建登录会话');
   const session = await deps.browserProvider.loginSession(employee.id, clientSystem(system));
+  if (!activeLogin(deps, projectId, employee.id, employee.version)) throw new RdError(ErrorCodes.forbidden, '员工的项目授权已变更');
   deps.store.audit('project.system.login_session', `打开系统登录会话 ${system.name}`, { employeeId: employee.id });
   return { systemId, url: session.url, expiresAt: session.expiresAt, simulated: deps.browserProvider.id === 'fake' };
 }
@@ -105,9 +112,10 @@ export async function systemLoginSession(deps: ControlPlaneDeps, projectId: stri
 /** 登录状态：每次读取都更新 `system_logins`，不可用时返回明确状态而不是缓存。 */
 export async function systemLoginState(deps: ControlPlaneDeps, projectId: string, systemId: string, employeeId: string) {
   const system = mustProjectSystem(deps, projectId, systemId);
-  deps.store.mustEmployee(employeeId);
-  if (!deps.store.employeeProjects(employeeId).includes(projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
+  const employee = deps.store.mustEmployee(employeeId);
+  if (!activeLogin(deps, projectId, employeeId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目或未就绪');
   const state = await deps.browserProvider.loginState(employeeId, clientSystem(system));
+  if (!activeLogin(deps, projectId, employeeId, employee.version)) throw new RdError(ErrorCodes.forbidden, '员工的项目授权已变更');
   const row = deps.store.v3.setSystemLogin({ systemId, employeeId, state });
   return { systemId, employeeId, state: row.state, checkedAt: row.checked_at };
 }
@@ -117,12 +125,14 @@ export async function patrolSystemLogins(deps: ControlPlaneDeps, now = new Date(
   if (deps.state.lastLoginPatrolAt && now.getTime() - deps.state.lastLoginPatrolAt.getTime() < 10 * 60_000) return;
   deps.state.lastLoginPatrolAt = now;
   for (const project of deps.store.listProjects()) {
-    const employees = deps.store.listEmployees().filter((employee) => employee.state !== 'disabled' && deps.store.employeeProjects(employee.id).includes(project.id));
+    const employees = deps.store.listEmployees([project.id]);
     for (const system of deps.store.v3.systemsForProject(project.id)) {
       for (const employee of employees) {
+        if (!activeLogin(deps, project.id, employee.id, employee.version)) continue;
         let state: SystemLoginState;
         try { state = await deps.browserProvider.loginState(employee.id, clientSystem(system)); }
         catch { state = 'unreachable'; }
+        if (!activeLogin(deps, project.id, employee.id, employee.version)) continue;
         deps.store.v3.setSystemLogin({ systemId: system.id, employeeId: employee.id, state, checkedAt: now.toISOString() });
       }
     }
@@ -141,6 +151,7 @@ export function observeRuntime(deps: ControlPlaneDeps, task: TaskRow): ObserveRu
   const changes = refs;
   const pages = new Map<string, ProjectSystemRow>();
   const systemOfPage = (pageId: string): ProjectSystemRow => {
+    if (!activeLogin(deps, projectId, employeeId)) throw new RdError(ErrorCodes.forbidden, '员工的项目授权已变更');
     const system = pages.get(pageId);
     if (!system) throw new RdError(ErrorCodes.not_found, '页面不存在或已关闭');
     return system;
@@ -155,6 +166,11 @@ export function observeRuntime(deps: ControlPlaneDeps, task: TaskRow): ObserveRu
     return new ObservationFailure(summary);
   };
   const assertObservedOrigin = async (system: ProjectSystemRow, pageId: string, url: string, login?: SystemLoginState): Promise<void> => {
+    if (!activeLogin(deps, projectId, employeeId)) {
+      await deps.browserProvider.close(pageId).catch(() => undefined);
+      pages.delete(pageId);
+      throw new RdError(ErrorCodes.forbidden, '员工的项目授权已变更');
+    }
     const same = sameOrigin(system.url, url);
     const loginOk = login === undefined || login === 'ok';
     if (same && loginOk) {
@@ -170,6 +186,7 @@ export function observeRuntime(deps: ControlPlaneDeps, task: TaskRow): ObserveRu
     systems: async () => deps.store.v3.systemsForProject(projectId)
       .map((system) => ({ id: system.id, kind: system.kind, name: system.name, environment: system.environment })),
     open: async ({ systemId, pathAndQuery }) => {
+      if (!activeLogin(deps, projectId, employeeId)) throw new RdError(ErrorCodes.forbidden, '员工的项目授权已变更');
       const system = mustProjectSystem(deps, projectId, systemId);
       let page;
       try { page = await deps.browserProvider.open(employeeId, clientSystem(system), pathAndQuery ?? '/'); }

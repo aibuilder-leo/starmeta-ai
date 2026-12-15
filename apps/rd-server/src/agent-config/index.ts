@@ -73,6 +73,8 @@ export interface CompileEmployeeConfigurationInput {
   templateRoot?: string;
   baseBundlePath?: string;
   approvedSkill?: PrivateSkillDraft;
+  /** Rebuild a frozen employee without project-derived guidance when assignments change. */
+  omitPrivateSkills?: boolean;
 }
 
 export class ConfigurationError extends Error {
@@ -232,6 +234,13 @@ export async function compileEmployeeConfiguration(input: CompileEmployeeConfigu
     const suffix = `\n\n<employee-input encoding="json">\n${oldData}\n</employee-input>\n`;
     if (!source.prompts.identity.endsWith(suffix)) throw new ConfigurationError('integrity_failed', 'Frozen employee input does not match');
     source.prompts.identity = source.prompts.identity.slice(0, -suffix.length);
+    if (input.omitPrivateSkills) {
+      source.skills = source.skills.filter(skill => {
+        if (skill.source !== 'employee-private') return true;
+        for (const path of skill.files) source.files.delete(`skills/${skill.skillId}/${path}`);
+        return false;
+      });
+    }
   }
   if (input.templateVersion && input.templateVersion !== source.template.templateVersion) {
     throw new ConfigurationError('invalid_template', 'Requested template version is not available');

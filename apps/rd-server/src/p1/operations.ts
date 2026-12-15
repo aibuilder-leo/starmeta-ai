@@ -1,5 +1,6 @@
 import { requestHash, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
+import { readEmployeeAccess } from '../employee-access';
 import { canRegisterProject, type PlatformAdmin } from './project-admin';
 import { ProjectAccessError, recordP1Audit, type SqliteProjectAccess } from './project-access';
 
@@ -8,7 +9,7 @@ export interface P1OperationsPort {
   setEmployeeState(id: string, body: { expectedVersion: number; state: 'paused' | 'disabled' | 'ready' }, key: string): Promise<{ status: number; body: unknown }>;
 }
 
-/** 企业模式的止损操作：紧急停用只给平台管理员，暂停员工给员工所属全部项目的负责人或平台管理员。 */
+/** 紧急停用只给平台管理员。员工级操作与员工档案使用同一授权判断。 */
 export class P1Operations {
   constructor(private readonly db: Db, private readonly access: SqliteProjectAccess, private readonly admins: readonly PlatformAdmin[]) {}
 
@@ -29,10 +30,14 @@ export class P1Operations {
       .map(({ project_id }) => project_id);
   }
 
+  private employeeAccess(caller: CallerContext, employeeId: string) {
+    if (caller.kind !== 'user' || !this.db.get('SELECT 1 FROM auth_users WHERE id=? AND issuer=?', caller.subjectId, caller.issuer)) return;
+    return readEmployeeAccess({ database: this.db }, employeeId, caller.subjectId,
+      this.access.visibleProjectIds(caller), this.isPlatformAdmin(caller));
+  }
+
   canManageEmployee(caller: CallerContext, employeeId: string): boolean {
-    if (this.isPlatformAdmin(caller)) return true;
-    const projects = this.employeeProjects(employeeId);
-    return projects.length > 0 && projects.every((projectId) => this.access.allows(caller, 'manage_project', { projectId, kind: 'project' }));
+    return this.employeeAccess(caller, employeeId)?.canManage ?? false;
   }
 
   async killSwitch(caller: CallerContext, port: P1OperationsPort, enabled: boolean, key: string) {
@@ -50,8 +55,9 @@ export class P1Operations {
 
   async employeeState(caller: CallerContext, port: P1OperationsPort, employeeId: string,
     body: { expectedVersion: number; state: 'paused' | 'disabled' | 'ready' }, key: string) {
-    if (!this.db.get('SELECT id FROM employees WHERE id=?', employeeId)) throw new ProjectAccessError('not_found');
-    if (!this.canManageEmployee(caller, employeeId)) throw new ProjectAccessError('forbidden');
+    const access = this.employeeAccess(caller, employeeId);
+    if (!access) throw new ProjectAccessError('not_found');
+    if (!access.canManage) throw new ProjectAccessError('forbidden');
     const result = await port.setEmployeeState(employeeId, body, this.scopedKey(caller, 'employee-state', key));
     if (result.status < 300) {
       const at = new Date().toISOString();

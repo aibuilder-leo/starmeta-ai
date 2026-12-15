@@ -73,7 +73,9 @@ export async function createProject(deps: ControlPlaneDeps, body: Parameters<typ
 
 export function recordLocalProject(deps: ControlPlaneDeps, id: string, name: string): void {
   for (const emp of deps.store.listEmployees()) {
-    if (emp.request_id === shared.PRESET_EMPLOYEE_REQUEST_ID) deps.store.bindEmployeeProject(emp.id, id);
+    if (emp.request_id === shared.PRESET_EMPLOYEE_REQUEST_ID && deps.store.employeeProjects(emp.id).length < 10 &&
+      !deps.store.database.get("SELECT 1 FROM employee_skill_decisions WHERE employee_id=? AND action='adopt'", emp.id))
+      deps.store.bindEmployeeProject(emp.id, id);
   }
   deps.store.audit('project.created', `接入项目 ${name.trim()}`, {});
 }

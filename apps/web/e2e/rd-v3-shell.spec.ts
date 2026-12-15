@@ -408,12 +408,91 @@ test('新建员工向导：选岗位、改信息、开启试用后创建员工�
   await page.locator('.modal .btn.ink').click();
   await expect(page.locator('.fl input').first()).toHaveValue('小审');
   await page.locator('.modal .btn.ink').click();
+  const target = page.getByRole('checkbox', { name: /pay-service/ });
+  await expect(target).not.toBeChecked();
+  await target.click();
   await page.locator('.modal .btn.ink').click();
   await expect.poll(() => created).toHaveLength(1);
   expect(created[0]).toMatchObject({ name: '小审', templateId: 'review-engineer', templateVersion:'1.1.0', skills: ['review'], projectIds: ['p1'] });
   await expect.poll(() => sessions).toHaveLength(1);
   expect(sessions[0]).toEqual({projectId:'p1',requestId:expect.any(String)});
   await expect(page).toHaveURL(/#\/v3\/dm\/e9/);
+});
+
+test('没有项目也能创建个人员工，创建后进入私聊，不发起体检', async ({ page }) => {
+  const requests: string[] = [];
+  const employee = { id: 'mine', name: '小全', version: 1, state: 'ready', projectIds: [], projectReadiness: [],
+    ownership: 'mine', canChat: true, canManage: true };
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname.slice('/rd-api'.length);
+    if (request.method() === 'POST') requests.push(path);
+    if (path === '/api/overview') return route.fulfill({ json: { projects: [], employees: requests.length ? [employee] : [], active: [], inbox: [], recent: [] } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/employee-templates') return route.fulfill({ json: { templates: [{ id: 'fullstack-engineer', name: '全栈研发', revision: '1', skills: ['code','observe'] }] } });
+    if (path === '/api/employees') {
+      expect(request.postDataJSON()).toMatchObject({ projectIds: [], name: employee.name });
+      return route.fulfill({ status: 201, json: { employee } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3?shell=3');
+  await page.getByTitle('新建员工').click();
+  const wizard = page.getByRole('dialog');
+  await wizard.getByRole('button', { name: '下一步' }).click();
+  await wizard.getByRole('button', { name: '下一步' }).click();
+  await expect(wizard).toContainText('仅你可见');
+  await expect(wizard).not.toContainText('体检');
+  await wizard.getByRole('button', { name: '创建员工' }).click();
+  await expect(page).toHaveURL(/#\/v3\/dm\/mine/);
+  await expect(page.getByTestId('employee-projects')).toContainText('未分配项目');
+  await expect(page.getByPlaceholder('和小全单独聊…')).toBeEnabled();
+  expect(requests).toEqual(['/api/employees']);
+});
+
+test('可将已有员工分配到项目，按项目重试就绪，移出先确认并保留服务端冲突原因', async ({ page }) => {
+  const project = { id: 'p2', name: '订单' };
+  const mine = { id: 'owned', name: '小齐', state: 'ready', canChat: true, canManage: true, ownership: 'mine', skills: ['code'] };
+  const operations: string[] = [];
+  let version = 1;
+  await page.route('**/rd-api/api/**', route => {
+    const req = route.request(), path = new URL(req.url()).pathname.slice('/rd-api'.length);
+    const bound = version > 1 && version < 4;
+    if (path === '/api/overview') return route.fulfill({ json: {
+      projects: [project], sessions: { inbox: [], active: [], recent: [] },
+      employees: [{ ...mine, version, projectIds: bound ? ['p2'] : [], projectReadiness: bound ? [
+        { projectId: 'p2', status: version === 2 ? 'needs_setup' : 'ready', message: version === 2 ? '等待检出' : '' }
+      ] : [] }, { ...mine, id: 'other', ownership: 'shared', canManage: false, name: '他人', projectIds: ['p3'] }],
+    } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path.endsWith('/systems')) return route.fulfill({ json: { systems: [] } });
+    if (path === '/api/employees/owned/projects/p2') {
+      operations.push(req.method());
+      expect(req.headers()['idempotency-key']).toBeTruthy();
+      expect(req.postDataJSON()).toEqual({ expectedVersion: version });
+      if (operations.length === 3) return route.fulfill({ status: 409, json: { error: { message: '该项目仍有在途任务' } } });
+      version++;
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/admin/project/p2/run?shell=3');
+  const team = page.getByTestId('project-employees');
+  await expect(team.getByRole('combobox').locator('option')).toHaveCount(2);
+  await team.getByRole('combobox').selectOption('owned');
+  await team.getByRole('button', { name: '添加已有员工' }).click();
+  await expect(team).toContainText('等待检出');
+  await team.getByRole('link', { name: '小齐' }).click();
+  const projects = page.getByTestId('employee-projects');
+  await projects.getByRole('button', { name: '重试配置' }).click();
+  await expect(projects).toContainText('已就绪');
+  await projects.getByRole('button', { name: '移出' }).click();
+  expect(operations).toEqual(['PUT', 'PUT']);
+  await projects.getByRole('button', { name: '确认移出' }).click();
+  await expect(projects.getByRole('alert')).toContainText('在途任务');
+  await projects.getByRole('button', { name: '确认移出' }).click();
+  await expect(projects).toContainText('未分配项目');
+  await expect(projects.getByRole('combobox')).toBeVisible();
+  expect(operations).toEqual(['PUT', 'PUT', 'DELETE', 'DELETE']);
 });
 
 test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修订与能力', async ({ page }) => {
@@ -434,6 +513,7 @@ test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修�
   await expect(page.getByRole('button',{name:'写代码并提 PR',exact:true})).toBeDisabled();
   await checkWorkspaceAccess(page, '填写员工职责');
   await page.getByRole('button',{name:'下一步'}).click();
+  await page.getByRole('checkbox', { name: /pay-service/ }).click();
   await expect(page.getByRole('button',{name:'上岗前先试用'})).toBeDisabled();
   await expect(page.getByRole('button',{name:'只读',exact:true})).toBeDisabled();
   await expect(page.getByRole('dialog')).toContainText('60 小时');
@@ -503,7 +583,11 @@ test('运行页按当前项目准备派活，检出须确认，员工只绑定�
   await page.getByRole('dialog').getByRole('button',{name:'取消'}).click();
   await start.getByRole('button',{name:'为此项目新建员工'}).click();
   await page.locator('.modal .btn.ink').click();
-  await expect(page.locator('.modal').getByRole('checkbox',{name:/合并检查清单/})).toBeChecked();
+  await page.locator('.modal .btn.ink').click();
+  const project = page.locator('.modal').getByRole('checkbox',{name:/合并检查清单/});
+  await expect(project).toBeChecked();
+  await project.click();
+  await expect(page.getByRole('button', { name: '上岗前先试用' })).toHaveCount(0);
   await expect(page.locator('.modal').getByRole('checkbox',{name:/旧项目/})).toHaveCount(0);
   expect(writes).toEqual([]);
 });

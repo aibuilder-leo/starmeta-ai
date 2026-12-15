@@ -54,6 +54,7 @@ import * as employeeStatsModule from './control-plane/employee-stats';
 import * as evaluations from './control-plane/employee-evaluations';
 import * as sandboxes from './control-plane/sandboxes';
 import * as employees from './control-plane/employees';
+import { changeEmployeeProject, stopSuspendedAssignments, type ProjectChange } from './control-plane/employee-projects';
 import * as overview from './control-plane/overview';
 import * as projects from './control-plane/projects';
 import * as systems from './control-plane/systems';
@@ -191,6 +192,14 @@ export class ControlPlane {
     return employees.ensurePresetEmployee(this.deps);
   }
 
+  changeEmployeeProject(input: ProjectChange, key: string | undefined, guard: Parameters<typeof changeEmployeeProject>[3]) {
+    return changeEmployeeProject(this.deps, input, key, guard);
+  }
+
+  stopSuspendedAssignments(projectId: string, userId: string) {
+    return stopSuspendedAssignments(this.deps, projectId, userId);
+  }
+
   async reconcileExecutions(now: Date): Promise<void> {
     return sessions.reconcileExecutions(this.deps, now);
   }
@@ -208,8 +217,8 @@ export class ControlPlane {
     templateVersion?: string;
     projectId: string;
     environmentId: string;
-  } | CreateEmployeeV2Body | CreateEmployeeV3Body, key: string | undefined) {
-    return employees.createEmployee(this.deps, body, key);
+  } | CreateEmployeeV2Body | CreateEmployeeV3Body, key: string | undefined, ownerUserId?: string, guard?: () => void) {
+    return employees.createEmployee(this.deps, body, key, ownerUserId, guard);
   }
 
   async retrySetup(id: string, key: string | undefined) {
@@ -220,20 +229,20 @@ export class ControlPlane {
     return employees.setEmployeeState(this.deps, id, body, key);
   }
 
-  async listEmployees(projectIds?: readonly string[]) {
-    return overview.listEmployees(this.deps, projectIds);
+  async listEmployees(projectIds?: readonly string[], viewer?: overview.EmployeeViewer) {
+    return overview.listEmployees(this.deps, projectIds, viewer);
   }
 
-  async getEmployee(id: string, projectIds?: readonly string[]) {
-    return overview.getEmployee(this.deps, id, projectIds);
+  async getEmployee(id: string, projectIds?: readonly string[], viewer?: overview.EmployeeViewer) {
+    return overview.getEmployee(this.deps, id, projectIds, viewer);
   }
 
   /**
    * 员工“连接与权限”只读视图（PRD FR-3.11～3.13）：逐系统展示账号标识、读范围、
    * 登录状态与“不能做的事”。接口永不接收、不返回凭证；凭证只由管理员通过服务端配置。
    */
-  employeeConnections(id: string, visibleProjectIds?: readonly string[]) {
-    return overview.employeeConnections(this.deps, id, visibleProjectIds);
+  employeeConnections(id: string, visibleProjectIds?: readonly string[], authorized = false) {
+    return overview.employeeConnections(this.deps, id, visibleProjectIds, authorized);
   }
 
   listProjects(projectIds?: readonly string[]) {
@@ -380,8 +389,8 @@ export class ControlPlane {
     return decision ? decideSkill(this.deps, id, decision, owner) : skillReview(this.deps, id, owner);
   }
 
-  async updateEmployeeSkills(id: string, body: UpdateEmployeeSkillsBody, key?: string) {
-    return employees.updateEmployeeSkills(this.deps, id, body, key);
+  async updateEmployeeSkills(id: string, body: UpdateEmployeeSkillsBody, key?: string, guard?: () => void) {
+    return employees.updateEmployeeSkills(this.deps, id, body, key, guard);
   }
 
   async createTask(body: { goal: string; employeeId: string; projectId: string; requestId: string; taskKind?: TaskKind; sourceTaskId?: string; sourceDeliveryVersion?: number }, key: string | undefined) {
@@ -577,8 +586,8 @@ export class ControlPlane {
     return evaluations.recordEvaluation(this.deps, id, body, createdBy);
   }
 
-  employeeStats(id: string, days: number, projectIds?: readonly string[]) {
-    return employeeStatsModule.employeeStats(this.deps, id, days, projectIds);
+  employeeStats(id: string, days: number, projectIds?: readonly string[], authorized = false) {
+    return employeeStatsModule.employeeStats(this.deps, id, days, projectIds, undefined, authorized);
   }
 
   teamTimeline(ref: string, after?: string, before?: string) {
@@ -840,8 +849,8 @@ export class ControlPlane {
    * 工作台一次读取（复核 F7）：把会话、员工、项目、连接、值守与“等你处理”聚合成一个响应，
    * 并带每名有在途工作项的员工的终端末 4 行。只读；任何子读取失败都只影响对应字段。
    */
-  async overview(projectIds?: readonly string[]) {
-    return overview.overview(this.deps, projectIds);
+  async overview(projectIds?: readonly string[], viewer?: overview.EmployeeViewer) {
+    return overview.overview(this.deps, projectIds, viewer);
   }
 
   runtimeStatus() {

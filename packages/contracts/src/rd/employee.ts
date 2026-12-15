@@ -74,9 +74,23 @@ export const CreateEmployeeV3Body = z.object({
   name: z.string().trim().min(1).max(40).refine((name) => !name.includes('@')),
   responsibility: z.string().trim().max(200).default(''),
   skills: z.array(EmployeeSkill).min(1).refine(uniqueSkills, { path: ['skills'], message: 'Skills must be unique' }),
-  projectIds: z.array(z.string().min(1)).min(1).max(10).refine(uniqueProjectIds, { path: ['projectIds'], message: 'Project IDs must be unique' }),
+  projectIds: z.array(z.string().min(1)).max(10).refine(uniqueProjectIds, { path: ['projectIds'], message: 'Project IDs must be unique' }).default([]),
 }).strict();
 export type CreateEmployeeV3Body = z.infer<typeof CreateEmployeeV3Body>;
+
+export const EmployeeProjectChange = z.strictObject({ expectedVersion: z.number().int().positive() });
+export type EmployeeProjectChange = z.infer<typeof EmployeeProjectChange>;
+export const EmployeeAccess = z.object({
+  ownership: z.enum(['mine', 'shared', 'legacy']),
+  canManage: z.boolean(),
+  canChat: z.boolean(),
+  projectReadiness: z.array(z.object({
+    projectId: z.string().min(1),
+    status: z.enum(['ready', 'needs_setup', 'suspended']),
+    message: z.string(),
+  })),
+});
+export type EmployeeAccess = z.infer<typeof EmployeeAccess>;
 
 export const OnboardingRequest = z.strictObject({ projectId: z.string().min(1).max(160), requestId: z.uuid() });
 export const ONBOARDING_GOAL = '上岗体检：只读检查项目结构和约定，列出可核对的测试证据及缺口。不运行命令、不改文件。';

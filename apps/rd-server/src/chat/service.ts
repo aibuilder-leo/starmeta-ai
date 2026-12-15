@@ -93,7 +93,7 @@ export class ChatService {
   private readonly listeners = new Map<string, Set<(event: ChatEvent) => void>>();
   private closing = false;
 
-  /** persona：私聊时按员工生成只读人设（人设、职责与员工记忆），没有时按普通对话处理。 */
+  /** 私聊仅使用员工的只读人设和职责，不注入项目经历。 */
   constructor(private readonly db: Db, private readonly runtime: ChatRuntime, private readonly stopped: () => boolean,
     private readonly persona?: (employeeId: string) => string | undefined,
     private readonly search?: (id: string, query: string, signal: AbortSignal) => Promise<{ context: string; sources: string } | undefined>) {
@@ -261,11 +261,13 @@ export class ChatService {
           if (turn.reply.length >= maximumReplyLength) throw new Error('chat.response_too_long');
           update ??= setTimeout(() => {
             update = undefined;
+            if (!allowed()) { controller.abort(); return; }
             this.publish(id, { type: 'turn', data: turn });
           }, 40);
         },
       }));
-      if (references && !signal.aborted && allowed()) turn.reply = turn.reply.slice(0,maximumReplyLength - references.sources.length) + references.sources;
+      if (!allowed()) controller.abort();
+      if (references && !signal.aborted) turn.reply = turn.reply.slice(0,maximumReplyLength - references.sources.length) + references.sources;
       turn.state = signal.aborted ? 'cancelled' : 'completed';
     } catch {
       turn.state = signal.aborted ? 'cancelled' : 'failed';

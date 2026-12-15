@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { DEFAULT_EMPLOYEE_BUDGET, EMPLOYEE_ACTIVE_LIMIT, ONBOARDING_SKILLS } from '@starmeta-ai/contracts/rd/browser';
 import { post } from '../http';
 import { api } from '../api';
+import { readyForProject } from '../employee/assignments';
 import type { Project, V3Employee } from '../types';
 
 /**
@@ -24,16 +25,17 @@ const CAPS = ['写代码并提 PR', '评审', '问题分析', '方案设计', '�
 const SKILL_OF: Record<string, 'code' | 'review' | 'observe' | 'release' | 'research' | null> = {
   '写代码并提 PR': 'code', 评审: 'review', 问题分析: 'observe', 非生产发布: 'release', 方案设计: 'observe', 写测试: 'code', 受控调研: 'research',
 };
-export function Wizard({ projects, onClose, onCreated }: {
-  projects: Project[]; onClose: () => void; onCreated: (employee: V3Employee) => void;
+export function Wizard({ projects, initialProjectId, onClose, onCreated }: {
+  projects: Project[]; initialProjectId?: string | undefined; onClose: () => void; onCreated: (employee: V3Employee) => void;
 }) {
   const [step, setStep] = useState(0);
   const [cardId, setCardId] = useState('fullstack');
   const card = CARDS.find((item) => item.id === cardId)!;
   const research = card.caps.includes('受控调研');
   const [name, setName] = useState(DEFAULT_NAMES.fullstack!);
-  const [duty, setDuty] = useState(`负责 ${projects[0]?.name ?? '项目'} 的写代码`);
-  const [projectIds, setProjectIds] = useState<string[]>(projects[0] ? [projects[0].id] : []);
+  const [duty, setDuty] = useState(card.desc);
+  const [chosen, setChosen] = useState<string[]>(initialProjectId ? [initialProjectId] : []);
+  const projectIds = chosen.filter(id => projects.some(project => project.id === id));
   const [caps, setCaps] = useState<string[]>(card.caps);
   const [risk, setRisk] = useState<'ask' | 'ro'>('ask');
   const [trial, setTrial] = useState(true);
@@ -59,7 +61,7 @@ export function Wizard({ projects, onClose, onCreated }: {
   }, []);
   const pick = (next: Card) => {
     setCardId(next.id); setRisk('ask'); setCaps([...next.caps]); setName(DEFAULT_NAMES[next.id] ?? '');
-    setDuty(`负责 ${projects.find((item) => item.id === projectIds[0])?.name ?? projects[0]?.name ?? '项目'} 的${next.desc.split('、')[0]}`);
+    setDuty(next.desc);
   };
   const permitted = (cap: string) => {
     const skill = SKILL_OF[cap];
@@ -73,12 +75,16 @@ export function Wizard({ projects, onClose, onCreated }: {
   const restricted = canInspect && risk === 'ro';
   const skills = restricted ? readOnly : selected;
   const submit = async () => {
-    if (!name.trim() || !projectIds.length || !card.templateId) return;
+    if (!name.trim() || !card.templateId) return;
     if (!skills.length) { setError('请至少保留一项当前岗位可用的能力'); return; }
     setBusy(true); setError(undefined);
     try {
       const { employee } = await api.createEmployee({ name: name.trim(), responsibility: duty.trim(), skills, projectIds, templateId: card.templateId, ...(revisions[card.templateId] ? { templateVersion: revisions[card.templateId] } : {}) });
-      if (trial && canInspect) {
+      if (projectIds[0] && trial && canInspect) {
+        if (!readyForProject(employee, projectIds[0])) {
+          setDone({ employee, problem: '项目尚未就绪，请在员工档案中检查。' });
+          return;
+        }
         try { await post('/api/employees/' + encodeURIComponent(employee.id) + '/onboarding',{ projectId:projectIds[0] },true); }
         catch (problem) {
           // 体检与员工创建分别报告。
@@ -105,15 +111,20 @@ export function Wizard({ projects, onClose, onCreated }: {
           {step === 1 && <>
             <label className="fl">名字<input type="text" value={name} maxLength={40} onChange={(event) => setName(event.target.value)} /></label>
             <label className="fl">一句话职责<input type="text" value={duty} maxLength={200} onChange={(event) => setDuty(event.target.value)} /></label>
-            <div className="fl">负责项目<div className="ctx-chips">{projects.map((project) => {
-              const on = projectIds.includes(project.id);
-              return <button type="button" key={project.id} className={on ? 'cchip on' : 'cchip'} role="checkbox" aria-checked={on} onClick={() => setProjectIds((ids) => on ? ids.filter((id) => id !== project.id) : [...ids, project.id])}>{on ? `${project.name} ✓` : project.name}</button>;
-            })}</div></div>
             <div className="fl">{`能力范围（来自「${card.name}」模板）`}{(research ? card.caps : CAPS).map((cap) => (
               <div key={cap} className="set-r"><span className="grow">{cap}</span>
                 <button type="button" aria-label={cap} aria-pressed={permitted(cap) && caps.includes(cap)} className={permitted(cap) && caps.includes(cap) ? 'switch2 on' : 'switch2'} disabled={!permitted(cap)}
                   onClick={() => setCaps((list) => list.includes(cap) ? list.filter((item) => item !== cap) : [...list, cap])} /></div>))}</div>
-            <div className="tip">员工只能在所选项目的授权范围内工作。项目知识库需单独配置。</div>
+            <div className="tip">下一步可选负责的项目，也可以先创建员工，单独聊一聊。</div>
+          </>}
+          {step === 2 && <>
+            <div className="fl">负责项目（选填）{projects.length > 0 && <div className="ctx-chips">{projects.map(project => {
+              const on = projectIds.includes(project.id);
+              return <button type="button" key={project.id} className={on ? 'cchip on' : 'cchip'} role="checkbox" aria-checked={on}
+                disabled={busy || (!on && projectIds.length >= 10)}
+                onClick={() => setChosen(on ? projectIds.filter(id => id !== project.id) : [...projectIds, project.id])}>{project.name}{on && ' ✓'}</button>;
+            })}</div>}</div>
+            <div className="tiny">{projectIds.length ? '最多选 10 个。所选项目的成员可以看到这名员工。' : '暂不分配项目，仅你可见。创建后可私聊，之后在员工档案中分配项目。'}</div>
           </>}
           {step === 2 && research && <div className="tip">只在群聊和私聊中回答。检索词提交给项目配置的检索代理，回复附来源链接，不能接开发任务。</div>}
           {step === 2 && !research && <>
@@ -123,18 +134,18 @@ export function Wizard({ projects, onClose, onCreated }: {
             <div className="tiny">{restricted ? '只保留评审和分析能力，不允许修改代码或发布。评审意见仍受项目权限约束。' : '风险操作遵循项目审批规则。'}</div>
             <div className="set-r"><span className="grow">自动触发的并发上限</span><span className="chip">{EMPLOYEE_ACTIVE_LIMIT} 件</span></div>
             <div className="set-r"><span className="grow">自动触发的每周工时上限</span><span className="chip">{DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs / 3_600_000} 小时</span></div>
-            <div className="set-r"><span className="grow">上岗前先试用</span><button type="button" aria-label="上岗前先试用" disabled={!canInspect} aria-pressed={canInspect && trial} className={canInspect && trial ? 'switch2 on' : 'switch2'} onClick={() => setTrial(value => !value)} /></div>
+            {projectIds.length > 0 && <><div className="set-r"><span className="grow">上岗前先试用</span><button type="button" aria-label="上岗前先试用" disabled={!canInspect} aria-pressed={canInspect && trial} className={canInspect && trial ? 'switch2 on' : 'switch2'} onClick={() => setTrial(value => !value)} /></div>
             <div className="tip">{!canInspect ? '当前能力不支持提交只读报告，无法安排上岗体检。'
               : !trial ? '只创建员工，暂不派发体检任务。'
-              : <>在「{projects.find(project => project.id === projectIds[0])?.name}」只读检查项目结构、约定和已有测试证据，列出缺口。不运行命令、不改文件。</>}</div>
+              : <>在「{projects.find(project => project.id === projectIds[0])?.name}」只读检查项目结构、约定和已有测试证据，列出缺口。不运行命令、不改文件。</>}</div></>}
           </>}
           {error && <div className="tiny" role="alert" style={{ color: 'var(--err)', marginTop: 8 }}>{error}</div>}
           {done && <div className="tiny" role="alert" style={{ color: 'var(--warn)', marginTop: 8 }}>{`员工已创建；上岗体检未能开始：${done.problem}`}</div>}
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
           {done ? <button type="button" className="btn ink" onClick={() => onCreated(done.employee)}>知道了</button> : <>
-            <button type="button" className="btn" onClick={() => step ? setStep(step - 1) : onClose()}>{step ? '上一步' : '取消'}</button>
-            <button type="button" className="btn ink" disabled={busy || !card.templateId || !available?.has(card.templateId) || (step === 1 && (!name.trim() || !projectIds.length))} onClick={() => step < 2 ? setStep(step + 1) : void submit()}>{step < 2 ? '下一步' : '创建并上岗'}</button></>}
+            <button type="button" className="btn" disabled={busy} onClick={() => step ? setStep(step - 1) : onClose()}>{step ? '上一步' : '取消'}</button>
+            <button type="button" className="btn ink" disabled={busy || !card.templateId || !available?.has(card.templateId) || (step === 1 && !name.trim())} onClick={() => step < 2 ? setStep(step + 1) : void submit()}>{step < 2 ? '下一步' : projectIds.length ? '创建并上岗' : '创建员工'}</button></>}
         </div>
       </div>
     </div>

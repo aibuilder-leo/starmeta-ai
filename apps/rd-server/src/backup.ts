@@ -89,7 +89,7 @@ function publish(work: string, directory: string, manifest: BackupManifest): voi
 // Migration snapshots need an explicit name. Daily rotation and automatic selection stay date-only.
 function isSnapshotName(file: string): boolean {
   return /^starmate-\d{4}-\d{2}-\d{2}\.sqlite$/.test(file)
-    || /^pre-p1-(?:v[1-9]\d*|owner-directory)-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.sqlite$/.test(file);
+    || /^pre-(?:p1-(?:v[1-9]\d*|owner-directory)|employee-access)-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.sqlite$/.test(file);
 }
 
 /** Both databases have the same exclusive process owner. No await or other writer between snapshots. */

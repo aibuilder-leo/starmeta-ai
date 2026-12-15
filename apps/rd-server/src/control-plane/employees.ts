@@ -17,6 +17,7 @@ import * as overview from './overview';
 import * as shared from './shared';
 import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
+import { inspectAssignment, saveInspection } from './employee-projects';
 
 async function setup(deps: ControlPlaneDeps, employee: EmployeeRow, templateVersion?: string) {
   const project = employee.project_id ? deps.store.getProject(employee.project_id) : undefined;
@@ -47,6 +48,28 @@ async function setup(deps: ControlPlaneDeps, employee: EmployeeRow, templateVers
       deps.store.completeRevision(revisionId, { templateVersion: configuration.manifest.templateVersion, bundlePath: configuration.bundlePath, hash: configuration.manifest.bundleHash, manifest: configuration.manifest });
     }
     deps.configurations.set(employee.id, configuration);
+    if (employee.owner_user_id) {
+      // Chat uses the employee profile alone. A failed checkout must only block work in that project.
+      const projects = deps.store.activeEmployeeProjects(employee.id);
+      const modelReady = deps.runtime.id !== 'dsh' || shared.modelRouteConfigured(deps);
+      const results: Awaited<ReturnType<typeof inspectAssignment>>[] = [];
+      for (const id of projects) {
+        results.push(await inspectAssignment(deps, employee, id, projects, configuration));
+      }
+      return deps.store.atomic(() => {
+        for (const result of results) saveInspection(deps.store, employee.id, result);
+        const current = deps.store.mustEmployee(employee.id);
+        const canWork = deps.store.readyEmployeeProjects(employee.id).length > 0;
+        return deps.store.patchEmployee(employee.id, current.version, {
+          project_id: deps.store.readyEmployeeProjects(employee.id)[0] ?? current.project_id,
+          active_revision_id: configuration.manifest.revisionId,
+          state: modelReady ? 'ready' : 'needs_setup',
+          setup_json: JSON.stringify({ projectBound: projects.length > 0, environment: envOk, readOnlyProbe: canWork,
+            failedStep: modelReady ? null : 'model', message: modelReady ? '岗位配置已就绪' : '模型路由未配置' }),
+          caps_json: JSON.stringify(shared.caps(canWork, canWork)),
+        });
+      });
+    }
     // 拉起工位（V3 步骤 3）：提供方不可用即失败，不回退到无工位执行。
     failedStep = 'workstation';
     await ensureWorkstation(deps, employee);
@@ -157,12 +180,14 @@ export async function createEmployee(deps: ControlPlaneDeps, body: {
   templateVersion?: string;
   projectId: string;
   environmentId: string;
-} | CreateEmployeeV2Body | CreateEmployeeV3Body, key: string | undefined) {
+} | CreateEmployeeV2Body | CreateEmployeeV3Body, key: string | undefined, ownerUserId?: string, guard?: () => void) {
   return shared.idempotent(deps, key, { op: 'create_employee', ...body }, async () => {
     // v3 请求体带 `skills`；v2 请求体带 `projectIds`（v1 用 projectId）。
     const v3: CreateEmployeeV3Body | undefined = 'skills' in body ? body as CreateEmployeeV3Body : undefined;
     const v2: CreateEmployeeV2Body | undefined = !v3 && 'projectIds' in body ? body as CreateEmployeeV2Body : undefined;
-    const projectId = (v2 ?? v3)?.projectIds[0] ?? ('projectId' in body ? body.projectId : '');
+    const projectId = (v2 ?? v3)?.projectIds[0] ?? ('projectId' in body ? body.projectId : null);
+    const owner = ownerUserId ?? (v3 && !projectId && !deps.state.p1Active ? 'local' : undefined);
+    if (!projectId && !owner) throw new RdError(ErrorCodes.validation, '需要员工所有者');
     const environmentId = 'environmentId' in body ? body.environmentId ?? 'env_local' : 'env_local';
     const templateId = ('templateId' in body ? body.templateId : undefined) ?? DEFAULT_TEMPLATE_ID;
     const templateVersion = 'templateVersion' in body ? body.templateVersion : undefined;
@@ -186,12 +211,14 @@ export async function createEmployee(deps: ControlPlaneDeps, body: {
         throw new RdError(ErrorCodes.validation, '所选技能或修订超出岗位范围');
     }
     const created = deps.store.atomic(() => {
+      guard?.();
       const employee = deps.store.insertEmployee({ name: body.name, templateId, scopeText: 'scopeText' in body ? body.scopeText ?? '' : '',
-        projectId, environmentId, state: 'creating', setup: null,
+        projectId, ...(owner ? { ownerUserId: owner } : {}), environmentId, state: 'creating', setup: null,
         caps: shared.caps(false, false), requestId: body.requestId, requestHash: requestHash(body) });
       if (v2) deps.store.setEmployeeV2(employee.id, v2);
       if (v3) {
         deps.store.setEmployeeV2(employee.id, { projectIds: v3.projectIds, defaultRunner: 'auto' });
+        if (owner) deps.store.database.run("UPDATE employee_projects SET status='needs_setup', message='等待检查' WHERE employee_id=?", employee.id);
         return deps.store.patchEmployee(employee.id, employee.version, { responsibility: v3.responsibility, skills_json: JSON.stringify(v3.skills) });
       }
       return employee;
@@ -268,7 +295,7 @@ export async function updateEmployee(deps: ControlPlaneDeps, id: string, body: {
  * 收紧立即生效——失去所需能力的在途工作项在下一个检查点被围栏停止（复用撤权/停用路径）；
  * 放宽不改变在途工作项，只对新工作项生效。
  */
-export async function updateEmployeeSkills(deps: ControlPlaneDeps, id: string, body: UpdateEmployeeSkillsBody, key?: string) {
+export async function updateEmployeeSkills(deps: ControlPlaneDeps, id: string, body: UpdateEmployeeSkillsBody, key?: string, guard?: () => void) {
   if (researchRoles.includes(deps.store.mustEmployee(id).template_id) || body.skills.includes('research'))
     throw new RdError(ErrorCodes.validation, '调研能力不能与其他岗位混用');
   return shared.idempotent(deps, key, { op: 'employee_skills', id, ...body }, async () => {
@@ -292,6 +319,7 @@ export async function updateEmployeeSkills(deps: ControlPlaneDeps, id: string, b
         skills: body.skills, baseBundlePath: frozen?.bundlePath,
         outputRoot: join(deps.workspace.dataDir, 'employee-configs') });
     } catch { throw new RdError(ErrorCodes.validation, '配置升级失败，当前生效版本保持不变'); }
+    guard?.();
     if (deps.store.mustEmployee(id).version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '员工配置已更新，请刷新');
     deps.store.completeRevision(revisionId, { templateVersion: configuration.manifest.templateVersion, bundlePath: configuration.bundlePath, hash: configuration.manifest.bundleHash, manifest: configuration.manifest });
     const employee = deps.store.patchEmployee(id, body.expectedVersion, { skills_json: JSON.stringify(body.skills), active_revision_id: revisionId });
@@ -312,15 +340,17 @@ function activeSessionsOf(deps: ControlPlaneDeps, employeeId: string): TaskRow[]
     .sort((a, b) => Number(Boolean(b.parent_task_id)) - Number(Boolean(a.parent_task_id)));
 }
 
-/** 判断在途工作项是否仍具备能力时使用的代表能力：v3 按 work_kind，v2 按 task_kind。 */
-function requiredCapabilityOf(task: TaskRow): AgentCapability {
-  if (task.work_kind === 'code' && task.task_kind === 'review') return 'submit_report';
-  return shared.WORK_KIND_CAPABILITY[task.work_kind];
+function retainsTaskCapabilities(task: TaskRow, ceiling: readonly AgentCapability[]): boolean {
+  // A read-only onboarding report never consults project monitoring systems.
+  if (task.work_kind === 'analysis' && task.analysis_mode === 'code_only')
+    return ceiling.includes('read_code') && ceiling.includes('submit_report');
+  if (task.work_kind === 'code' && task.task_kind === 'review') return ceiling.includes('submit_report');
+  return ceiling.includes(shared.WORK_KIND_CAPABILITY[task.work_kind]);
 }
 
 /** 收紧能力范围：围栏并停止失去所需能力的在途工作项；放宽不触碰在途。 */
 async function revokeSessionsLosingCapability(deps: ControlPlaneDeps, employeeId: string, ceiling: readonly AgentCapability[]): Promise<void> {
-  const losing = activeSessionsOf(deps, employeeId).filter((task) => !ceiling.includes(requiredCapabilityOf(task)));
+  const losing = activeSessionsOf(deps, employeeId).filter((task) => !retainsTaskCapabilities(task, ceiling));
   for (const rootId of new Set(losing.map((task) => task.root_task_id ?? task.id))) authority.fenceTreeRoot(deps, rootId);
   for (const task of losing) {
     const fresh = deps.store.mustTask(task.id);

@@ -1,10 +1,12 @@
 import { EmployeeModelSettings } from '../employee/EmployeeModelSettings';
+import { EmployeeAvailability, EmployeeProjects } from '../employee/ProjectAssignments';
 import { useEffect, useState } from 'react';
+import { hasReadyProject } from '../employee/assignments';
 import { evaluationLabel, METRICS_MIN_RATIO_SAMPLE } from '@starmeta-ai/contracts/rd/browser';
 import { rd, post } from '../http';
 import type { SkillReview, MetricsView } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
-import type { V3Employee } from '../types';
+import type { Overview, V3Employee } from '../types';
 import { shellApi, type EmployeeStats } from './api';
 import { EmpAv } from './parts';
 import { EmployeeMemories } from './EmployeeMemories';
@@ -66,7 +68,8 @@ function duration(ms: number | null | undefined) {
   return `${Number((ms / 3_600_000).toFixed(1))} 小时`;
 }
 
-export function Profile({ employee: initial, drill, canManage = false, record }: {
+export function Profile({ employee: initial, drill, canManage = false, record, overview, refresh }: {
+  overview?: Overview | null; refresh?: () => void;
   employee: V3Employee; drill?: boolean; canManage?: boolean; record?: EmployeeRecordData;
 }) {
   const [employee, setEmployee] = useState(initial);
@@ -109,10 +112,13 @@ export function Profile({ employee: initial, drill, canManage = false, record }:
   return <>
     <div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.positionName ? employee.positionName + ' · ' : ''}{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''}{stats && ' · ' + STAGES[stage]}</div></div>
       <span className={'chip' + (working ? ' run' : '')}>{status}</span></div>
-    {drill && <div className="acts" style={{ margin: '0 0 4px' }}><a className="btn sm" href={`#/v3/dm/${encodeURIComponent(employee.id)}`}>单独聊</a></div>}
+    {drill && employee.canChat !== false && <div className="acts" style={{ margin: '0 0 4px' }}><a className="btn sm" href={`#/v3/dm/${encodeURIComponent(employee.id)}`}>单独聊</a></div>}
     <div className="seg2 five">{(Object.keys(tabs) as Array<keyof typeof tabs>).map((id) => <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{tabs[id]}{id === 'memory' && stats?.evolution?.some((item) => item.type === 'conflict') ? <i className="dotb" /> : null}</button>)}</div>
     {failed && <div className="tip" role="status">工作记录暂时无法读取。</div>}
     {tab === 'overview' && <>
+      {canManage && refresh && employee.state === 'needs_setup' && <EmployeeAvailability shell employee={employee} refresh={refresh} />}
+      {overview && refresh && <><div className="grp-t">负责项目</div>
+        <EmployeeProjects shell employee={employee} overview={overview} refresh={refresh} /></>}
       <div className="kpis">
         <div className="kpi"><b>{pct(stats?.completionRate)}</b><span>任务完成率</span><small>{stats && `近 ${stats.windowDays} 天 · ${stats.completed}/${stats.total} 件`}</small></div>
         <div className="kpi"><b>{pct(metrics?.firstPassRate)}</b><span>一次通过率</span><small>{ratioNote(metrics?.sampleSize?.reviewed,metricWindow + ' · 首次审阅')}</small></div>
@@ -124,7 +130,7 @@ export function Profile({ employee: initial, drill, canManage = false, record }:
       {weekly && <><div className="grp-t">近 7 天工时</div><div className="meter"><i style={{ width: `${Math.min(100, Math.round(weekly.used / weekly.limit * 100))}%` }} /></div><div className="tiny">{duration(weekly.used)} / {duration(weekly.limit)}</div></>}
       {stats?.daily && <><div className="grp-t">近 7 天完成</div><div className="spark big" role="img" aria-label={`每天完成 ${stats.daily.join('、')} 件`}>{stats.daily.map((count, i) => <i key={i} title={`${count} 件`} style={{ height: `${Math.round(count / Math.max(1, ...stats.daily!) * 100)}%` }} />)}</div></>}
       {stats && <><div className="grp-t">现在</div>
-        <div className="now-box">{working ? <span>{`在做：${stats.recent.find((item) => item.outcome === 'running')?.title ?? ''}`}</span> : <span className="muted">{employee.state === 'ready' ? '空闲，可以接活' : status}</span>}</div></>}
+        <div className="now-box">{working ? <span>{`在做：${stats.recent.find((item) => item.outcome === 'running')?.title ?? ''}`}</span> : <span className="muted">{employee.state === 'ready' ? hasReadyProject(employee) ? '空闲，可以接活' : '尚无就绪项目' : status}</span>}</div></>}
       {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">{`· ${item.publicNumber} ${item.title}`}</div>)}</> : null}
     </>}
     {tab === 'work' && stats && <>
@@ -169,6 +175,7 @@ export function Profile({ employee: initial, drill, canManage = false, record }:
       <EmployeeMemories employee={initial} />
     </>}
     {tab === 'settings' && <>
+      {canManage && refresh && <EmployeeAvailability key={employee.state} shell employee={employee} refresh={refresh} />}
       <EmployeeModelSettings key={employee.id} id={employee.id} onSave={version => setEmployee(prev => ({ ...prev, version }))} />
       <PrivateSkills id={employee.id} settings onVersion={version => setEmployee({ ...employee, version })} />
       {employee.skills?.includes('research') ? <div className="tip">只读检索，仅在私聊与群内发言。</div> : skillLabel.map(([id, baseLabel]) => {
@@ -184,7 +191,7 @@ export function Profile({ employee: initial, drill, canManage = false, record }:
         return <div key={id} className="set-r"><span className="grow">{label}</span><button type="button" aria-label={label} aria-pressed={on} className={'switch2' + (on ? ' on' : '')} disabled={!canManage} onClick={() => void toggle()} /></div>;
       })}
       {skillError && <div className="tiny" role="alert" style={{ color: 'var(--err)' }}>{skillError}</div>}
-      {!canManage && <div className="tiny">只有项目负责人可以修改能力范围。</div>}
+      {!canManage && <div className="tiny">你没有修改这名员工能力范围的权限。</div>}
       <div className="tip">能力开关决定它能做什么，实际权限还受项目权限和平台规则约束；改动只对新任务生效。</div>
     </>}
   </>;

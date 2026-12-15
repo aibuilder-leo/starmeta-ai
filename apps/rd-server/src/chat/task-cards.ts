@@ -143,9 +143,10 @@ export class TaskCards {
 
   private async roster(projectId: string): Promise<CardInput['employees']> {
     const systems = this.store.v3.systemsForProject(projectId).some(s => s.kind === 'monitor' || s.kind === 'log');
-    const roster = this.store.listEmployees().filter(e => e.state === 'ready' && this.store.employeeProjects(e.id).includes(projectId))
+    const eligible = (id: string) => this.store.readyEmployeeProjects(id).includes(projectId);
+    const roster = this.store.listEmployees([projectId]).filter(e => e.state === 'ready' && eligible(e.id))
       .sort((a, b) => a.id.localeCompare(b.id)).slice(0, 20);
-    return Promise.all(roster.map(async e => {
+    const candidates = await Promise.all(roster.map(async e => {
       const revision = e.active_revision_id && this.store.revision(e.active_revision_id);
       const config = revision && revision.bundle_path ? await loadEmployeeConfiguration(revision.bundle_path).catch(() => null) : null;
       const caps = config?.template.capabilityCeiling ?? [];
@@ -158,6 +159,11 @@ export class TaskCards {
       if (skills.includes('review') && caps.includes('read_code') && caps.includes('submit_report')) stages.push('review');
       return { id: e.id, name: e.name, templateId: e.template_id, skills, stages };
     }));
+    // Configuration loading yields to the event loop. Do not carry revoked staff into a model prompt.
+    return candidates.filter(({ id }, index) => {
+      const current = this.store.getEmployee(id);
+      return current?.state === 'ready' && current.version === roster[index]!.version && eligible(id);
+    });
   }
 
   private async input(projectId: string, ctx: CardContext, requestText: string | null): Promise<CardInput> {

@@ -30,6 +30,8 @@ describe('project collaboration', () => {
       await server.ready;
       const created = await server.cp.createEmployee({ name: '阿程', responsibility: '编码', skills: ['code'], projectIds: ['prj_demo'], requestId: 'hire' }, 'hire');
       const employee = created.body.employee.id;
+      // Project execution checks do not gate a text-only group conversation.
+      server.cp.store.database.run("UPDATE employee_projects SET status='needs_setup' WHERE employee_id=?", employee);
       const post = (url: string, payload: object) => server.app.inject({ method: 'POST', url, headers, payload });
       const group = await post('/api/groups', { requestId: 'create', name: '评审组', employeeIds: [employee], projectId: 'prj_demo' });
       expect(group.statusCode, group.body).toBe(201);
@@ -55,6 +57,10 @@ describe('project collaboration', () => {
       expect((await post(path, body)).statusCode).toBe(200);
       const stale = await server.app.inject({ method: 'PATCH', url: path.slice(0, -9), headers, payload: { expectedVersion: 4, name: '二组' } });
       expect(stale.statusCode).toBe(409);
+      server.cp.store.database.run("UPDATE employees SET state='ready' WHERE id=?", employee);
+      server.cp.store.database.run("UPDATE employee_projects SET status='suspended' WHERE employee_id=?", employee);
+      expect((await post(path, { requestId: 'suspended', text: '@阿程 讨论', mentionIds: [employee] })).statusCode).toBe(409);
+      expect(prompts).toHaveLength(2);
     } finally { await server.release(); removeTestDir(server.dir); }
   });
 
@@ -106,6 +112,14 @@ describe('project collaboration', () => {
       expect(hired.body.employee.state).toBe('ready');
       const fetch = vi.fn(async () => Response.json({ results: [{ title: '证据', excerpt: '内容', url: 'https://example.org/article' }] }));
       vi.stubGlobal('fetch',fetch);
+      const personal = await cp.createEmployee({ ...options, projectIds: [], requestId: 'solo' }, 'solo');
+      const direct = await server.app.inject({ method: 'POST', url: '/api/chats', headers, payload: { employeeId: personal.body.employee.id } });
+      expect(direct.statusCode, direct.body).toBe(201);
+      const dm = '/api/chats/' + direct.json().id;
+      await server.app.inject({ method: 'POST', url: dm + '/messages', headers, payload: {
+        requestId: '00000000-0000-4000-8000-000000000004', text: '不联网，只讨论' } });
+      await vi.waitFor(async () => expect((await server.app.inject({ url: dm, headers })).json().turns[0].state).toBe('completed'));
+      expect(fetch).not.toHaveBeenCalled();
       await expect(searchSources(cp.store,id,'compare',new AbortController().signal,'https://outside.example.org')).rejects.toThrow(/不可用/);
       expect(fetch).not.toHaveBeenCalled();
       const post = (url: string, payload: object) => server.app.inject({ url, headers, payload, method: 'POST' });

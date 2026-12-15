@@ -40,7 +40,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
     snapshotDatabases(db, dataDir, backups, `pre-p1-${label}-${randomUUID()}.sqlite`);
   };
   return {
-    migrationPlan: p1MigrationPlan(16, {
+    migrationPlan: p1MigrationPlan(17, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
       },
@@ -55,6 +55,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       14() { /* The A fragment owns the handoff tables. */ },
       15() { /* The A fragment owns the retrospective tables and trigger rebuild. */ },
       16() { /* The A fragment owns the task learning table. */ },
+      17() { /* The A fragment owns employee assignments. */ },
     }, (db, version) => backup(db, 'v' + version)),
     http(db, cp) {
       upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));
@@ -69,6 +70,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       return {
         auth: options.auth(new SqliteAuthRepository(db, { indexVerifiedEmail: true })), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
+        onMemberChange: (projectId, userId) => cp.stopSuspendedAssignments(projectId, userId),
         ...(growth ? { growth: { growth } } : {}),
         retrospectives,
         falsePass: new P1FalsePass(db, access),
@@ -84,8 +86,12 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
           list: employeeRoleCatalog,
           async hire(caller, body, _template, key) {
             const scope = [caller.issuer, caller.subjectId, body.projectIds];
-            return cp.createEmployee({ ...body, templateVersion: _template.revision, requestId: 'p1:' + requestHash([...scope, body.requestId]) },
-              'p1.hire.' + requestHash([...scope, key]));
+            const created = await cp.createEmployee({ ...body, templateVersion: _template.revision, requestId: 'p1:' + requestHash([...scope, body.requestId]) },
+              'p1.hire.' + requestHash([...scope, key]), caller.subjectId, () => {
+                for (const projectId of body.projectIds) access.require(caller, 'manage_project', { projectId, kind: 'project' });
+              });
+            return { status: created.status, body: await cp.getEmployee(created.body.employee.id, access.visibleProjectIds(caller),
+              { userId: caller.subjectId, isAdmin: false }) };
           },
         },
         decisions: new P1DeliveryDecisions(db, access, { audit: recordP1Audit, executionPort: port, applyResult: port.applyResult }),

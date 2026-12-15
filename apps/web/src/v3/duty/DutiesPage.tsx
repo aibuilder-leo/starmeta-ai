@@ -1,3 +1,4 @@
+import { readyForProject } from '../employee/assignments';
 import { useEffect, useState } from 'react';
 import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
@@ -72,7 +73,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
       setDailyLimit(initial.dailyLimit);
     } else {
       setName('');
-      setEmployeeId(employees[0]?.id ?? '');
+      setEmployeeId('');
       setProjectId(projects[0]?.id ?? '');
       setKind('schedule');
       setMode('propose');
@@ -90,8 +91,10 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
     return { kind };
   };
 
+  const eligible = employees.filter(employee => readyForProject(employee, projectId));
+  const assignee = eligible.find(employee => employee.id === employeeId) ?? eligible[0];
   const submit = async () => {
-    if (!name.trim() || !goalTemplate.trim()) return;
+    if (!name.trim() || !goalTemplate.trim() || (!initial && !assignee)) return;
     const spec = buildSpec();
     if (initial) {
       await api.updateTrigger(initial.id, {
@@ -112,8 +115,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
         workKind,
         mode,
         duty: true,
-        employeeId: employeeId || employees[0]?.id || 'emp_1',
-        projectId: projectId || projects[0]?.id || 'prj_demo',
+        employeeId: assignee!.id, projectId,
         goalTemplate: goalTemplate.trim(),
         runnerPref: 'auto',
         budget: { maxWallMs: 4 * 60 * 60 * 1000, maxModelCostMilli: 0, maxRetries: 3 },
@@ -132,8 +134,9 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
         <label>职责名称<input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
         {!initial && (
           <>
-            <label>负责员工<select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
-              {employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
+            <label>负责员工<select value={assignee?.id ?? ''} onChange={(e) => setEmployeeId(e.target.value)}>
+              {!assignee && <option value="">暂无就绪员工</option>}
+              {eligible.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
             </select></label>
             <label>所属项目<select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
               {projects.map((prj) => <option key={prj.id} value={prj.id}>{prj.name}</option>)}
@@ -163,7 +166,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
         <label>目标模板（支持 &#123;&#123;text&#125;&#125;）<textarea rows={2} value={goalTemplate} onChange={(e) => setGoalTemplate(e.target.value)} /></label>
         <div className="v3-dialog-actions">
           <Button onClick={onClose}>取消</Button>
-          <ActionButton kind="primary" disabled={!name.trim() || !goalTemplate.trim()} action={submit} fallback="保存职责失败" testId="duty-dialog-submit">保存</ActionButton>
+          <ActionButton kind="primary" disabled={!name.trim() || !goalTemplate.trim() || (!initial && !assignee)} action={submit} fallback="保存职责失败" testId="duty-dialog-submit">保存</ActionButton>
         </div>
       </div>
     </Dialog>

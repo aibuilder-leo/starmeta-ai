@@ -7,7 +7,7 @@ import type { ControlPlaneDeps } from './deps';
 export { EvaluationBody } from '@starmeta-ai/contracts/rd';
 
 export function recordEvaluation(deps: ControlPlaneDeps, employeeId: string, body: EvaluationBody, createdBy: string) {
-  if (!deps.store.getEmployee(employeeId) || !deps.store.employeeProjects(employeeId).includes(body.projectId)) throw new RdError(ErrorCodes.not_found, '员工不存在');
+  if (!deps.store.getEmployee(employeeId) || !deps.store.readyEmployeeProjects(employeeId).includes(body.projectId)) throw new RdError(ErrorCodes.not_found, '员工不存在');
   if (body.taskId) {
     const task = deps.store.getTask(body.taskId);
     if (!task || task.employee_id !== employeeId || task.project_id !== body.projectId) throw new RdError(ErrorCodes.validation, '评测关联的工作项不属于该员工与项目');

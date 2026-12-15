@@ -33,6 +33,18 @@ export class KnowledgeStore {
   }
   memoryByRequest(request: string): MemoryRow | undefined { return this.db.get('SELECT * FROM memories WHERE request_id = ?', request); }
   memories(): MemoryRow[] { return this.db.all('SELECT * FROM memories ORDER BY created_at DESC, id'); }
+  /** An employee ID alone never proves a lesson belongs to the requested project. */
+  employeeMemoryProjectFilter(): string {
+    const source = 'SELECT 1 FROM tasks t WHERE t.id=m.source_session_id AND t.employee_id=m.scope_ref AND t.project_id=';
+    return this.db.get("SELECT 1 FROM pragma_table_info('memories') WHERE name='origin_project_id'")
+      ? `m.origin_project_id=? AND (m.source_session_id IS NULL OR EXISTS(${source}m.origin_project_id))`
+      : `EXISTS(${source}?)`;
+  }
+  employeeLessons(employeeId: string, projectId: string): string[] {
+    return this.db.all<{ text: string }>(`SELECT m.text FROM memories m
+      WHERE m.scope='employee' AND m.scope_ref=? AND m.state='active' AND m.purge_pending=0
+      AND ${this.employeeMemoryProjectFilter()} ORDER BY m.updated_at DESC LIMIT 100`, employeeId, projectId).map(row => row.text);
+  }
   memoryJson(row: MemoryRow): MemoryRecord {
     return MemoryRecord.parse({ id: row.id, scope: row.scope, scopeRef: row.scope_ref, text: row.text, state: row.state,
       revision: row.revision, version: row.version, purgePending: Boolean(row.purge_pending),
@@ -106,7 +118,10 @@ export class KnowledgeStore {
       selected = JSON.parse(root.memory_set_json) as FrozenMemory[]; hash = root.memory_set_hash;
       skills = JSON.parse(root.skill_set_json) as FrozenSkill[]; skillsHash = root.skill_set_hash;
     } else {
-      const chosen = selectMemories(this.memories().filter((row) => !row.purge_pending).map((row) => this.memoryJson(row)), ctx);
+      const candidates = this.db.all<MemoryRow>(`SELECT m.* FROM memories m WHERE m.purge_pending=0 AND m.state='active'
+        AND (m.scope!='employee' OR (m.scope_ref=? AND ${this.employeeMemoryProjectFilter()}))
+        ORDER BY m.created_at DESC, m.id`, ctx.employeeId, ctx.projectId);
+      const chosen = selectMemories(candidates.map(row => this.memoryJson(row)), ctx);
       selected = chosen.map(({ id: memoryId, revision, scope, text }) => ({ id: memoryId, revision, scope, text }));
       hash = memorySetHash(chosen);
       const installs = this.installed().filter((item) => item.scope === 'global' ||

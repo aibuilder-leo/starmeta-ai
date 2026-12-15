@@ -36,7 +36,7 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
     const members = db.all<{ member_kind: string; member_id: string }>('SELECT member_kind,member_id FROM chat_group_members WHERE group_id=? ORDER BY rowid', id);
     const ids = (kind: string) => members.filter(m => m.member_kind === kind).map(m => m.member_id);
     return GroupSummary.parse({ id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at, version: row.version,
-      canManage: row.created_by === who.userId, employeeIds: ids('employee').filter(e => store.employeeProjects(e).includes(row.project_id)), userIds: ids('user') });
+      canManage: row.created_by === who.userId, employeeIds: ids('employee').filter(e => store.activeEmployeeProjects(e).includes(row.project_id)), userIds: ids('user') });
   }
   function membership(id: string, projectId: string, who: Person, userIds: string[], employeeIds: string[]) {
     const users = new Set([who.userId, ...userIds]);
@@ -47,7 +47,7 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
       db.run("INSERT INTO chat_group_members VALUES(?,'user',?)", id, user);
     }
     for (const emp of new Set(employeeIds)) {
-      if (!store.employeeProjects(emp).includes(projectId) || store.mustEmployee(emp).state !== 'ready') missing();
+      if (!store.activeEmployeeProjects(emp).includes(projectId) || store.mustEmployee(emp).state !== 'ready') missing();
       db.run("INSERT INTO chat_group_members VALUES(?,'employee',?)", id, emp);
     }
   }

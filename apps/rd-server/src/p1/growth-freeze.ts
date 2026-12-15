@@ -42,7 +42,7 @@ function findTask(db: Db, id: string): TaskSnapshotRow | undefined {
     SELECT t.id,t.project_id,t.employee_id,e.template_id,t.root_task_id,t.goal,t.state,t.plan_version_id,t.memory_set_json,
       t.memory_set_hash,t.skill_set_json,t.skill_set_hash
     FROM tasks t JOIN employees e ON e.id=t.employee_id
-    JOIN employee_projects p ON p.project_id=t.project_id AND p.employee_id=t.employee_id WHERE t.id=?`, id);
+    JOIN employee_projects p ON p.project_id=t.project_id AND p.employee_id=t.employee_id AND p.status='ready' WHERE t.id=?`, id);
 }
 
 function task(db: Db, id: string): TaskSnapshotRow {

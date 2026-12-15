@@ -61,7 +61,7 @@ export function p1ChildBinding(db: Db, taskId: string, runId: string) {
         OR EXISTS (SELECT 1 FROM parallel_lanes l JOIN parallel_plans pp ON pp.root_id=l.root_id
           JOIN session_team_selection selected ON selected.root_id=l.root_id AND selected.employee_id=l.owner_id
           JOIN team_members m ON m.root_task_id=l.root_id AND m.employee_id=l.owner_id AND m.member_task_id=l.child_id AND m.state!='left'
-          JOIN employee_projects ep ON ep.employee_id=l.owner_id AND ep.project_id=p.project_id
+          JOIN employee_projects ep ON ep.employee_id=l.owner_id AND ep.project_id=p.project_id AND ep.status='ready'
           JOIN plan_versions v ON v.task_id=p.id AND v.plan_hash=pp.plan_hash
           JOIN run_events e ON e.task_id=p.id AND e.run_id=b.original_root_run_id AND e.type='plan.published'
             AND json_extract(e.payload_json,'$.planId')=v.id

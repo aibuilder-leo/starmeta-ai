@@ -489,11 +489,11 @@ function analysisModeFor(deps: ControlPlaneDeps, projectId: string, source?: Car
 async function assignSession(deps: ControlPlaneDeps, body: CreateSessionBody, projectId: string, source?: CardSource, projectOnly = false) {
     // v3：显式 workKind 决定所需能力；缺省 taskKind 时按工作项类型推导，避免只读类型被要求写权限。
     const taskKind = body.taskKind ?? (body.workKind ? taskKindOf(body.workKind) : inferTaskKind(body.goal));
-    const records = deps.store.listEmployees().filter(employee => !projectOnly || deps.store.employeeProjects(employee.id).includes(projectId));
+    const records = deps.store.listEmployees().filter(employee => !projectOnly || deps.store.readyEmployeeProjects(employee.id).includes(projectId));
     const employees = await Promise.all(records.map(async (employee) => {
       const configuration = await shared.configuration(deps, employee).catch(() => null);
       return { id: employee.id, name: employee.name, state: configuration ? employee.state : 'needs_setup' as const,
-        projectIds: deps.store.employeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [], position: configuration?.template.position };
+        projectIds: deps.store.readyEmployeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [], position: configuration?.template.position };
     }));
     // 自动指派：只选在线、已绑定项目、具备对应能力的员工；并列时取进行中工作项最少的。
     const assignment = resolveAssignee({ codeOnlyAnalysis: body.workKind === 'analysis' && analysisModeFor(deps, projectId, source) === 'code_only', goal: body.goal, explicitEmployeeId: body.employeeId, projectId, taskKind,
@@ -609,7 +609,7 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     const employee = deps.store.mustEmployee(body.employeeId);
     if (employee.state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工尚未就绪，不能派代码任务', { state: employee.state });
     const registeredProject = deps.store.mustProject(body.projectId);
-    if (!deps.store.employeeProjects(employee.id).includes(registeredProject.id)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
+    if (!deps.store.readyEmployeeProjects(employee.id).includes(registeredProject.id)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
     const project = bindReviewRepository(registeredProject, body.reviewTarget, authority.codeHostForProject(deps, registeredProject.id)?.mode);
     const environment = shared.environment(deps);
     // v3 分析类工作项需要观察系统的能力；评审只读，编码需要写入与测试能力；发布需要触发流水线。
@@ -725,6 +725,10 @@ async function insertSession(deps: ControlPlaneDeps, body: shared.InsertSessionB
 
 export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.InsertSessionBody, request: unknown, prepared: shared.PreparedSession, session?: shared.SessionInsertOptions, sandbox?: shared.AcquiredSandbox): TaskRow {
     const { employee, project, environment, configuration, baseSha } = prepared;
+    const current = deps.store.mustEmployee(employee.id);
+    if (current.state !== 'ready' || current.active_revision_id !== employee.active_revision_id ||
+      !deps.store.readyEmployeeProjects(employee.id).includes(project.id))
+      throw new RdError(ErrorCodes.assignment_invalid, '员工或项目授权已变化，请重新选择');
     if (session?.runnerPref === 'cloud' && (JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
       throw new RdError(ErrorCodes.conflict, '该项目不允许云端运行');
     }
@@ -783,7 +787,7 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
       if (memberIds.length > 3) throw new RdError(ErrorCodes.validation, '团队最多可有三名成员');
       for (const id of [employee.id, ...memberIds]) {
         const who = deps.store.mustEmployee(id);
-        if (who.state !== 'ready' || !deps.store.employeeProjects(id).includes(project.id)) throw new RdError(ErrorCodes.not_ready, '所选成员不可用');
+        if (who.state !== 'ready' || !deps.store.readyEmployeeProjects(id).includes(project.id)) throw new RdError(ErrorCodes.not_ready, '所选成员不可用');
         const lead = id === employee.id;
         deps.store.database.run('INSERT INTO team_members(root_task_id,employee_id,role,state,joined_at) VALUES(?,?,?,?,?)',
           task.id, id, lead ? 'lead' : 'member', lead ? 'working' : 'invited', new Date().toISOString());
