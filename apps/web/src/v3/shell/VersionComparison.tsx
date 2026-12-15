@@ -100,7 +100,7 @@ function Revision({ entry, open }: { entry: DeliveryView; open: Props['close'] }
         {entry.evidence?.passed === false && <span className="brief-danger">本版未通过整体验证</span>}
         {!!facts.checks && <div className="compare-checks">
           <span>{facts.verified} / {facts.checks} 项条件通过</span>
-          {facts.manual > 0 && <span>{facts.manual} 项需人工核对</span>}
+          {facts.manual > 0 && <span>{entry.manualConfirmation ? facts.manual+' 项已人工核对' : facts.manual+' 项需人工核对'}</span>}
           {facts.checks > facts.manual + facts.verified && <span>{facts.checks - facts.manual - facts.verified} 项未通过</span>}
         </div>}
       </>}

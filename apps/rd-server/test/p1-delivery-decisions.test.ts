@@ -147,6 +147,29 @@ describe('P1 delivery decisions', () => {
     expect(opened.cp.store.database.get('SELECT MAX(version) AS version FROM schema_migrations')).toEqual({ version: 10 });
   }));
 
+  it('requires every unchecked condition on the delivered evidence and preserves the decision on replay', async () => setup(async (opened, task) => {
+    const db = opened.cp.store.database;
+    const decisions = new P1DeliveryDecisions(db, new SqliteProjectAccess(db), options);
+    const evidenceId = opened.cp.store.latestEvidence(task.id)!.id;
+    const checks = [{ text: '范围', result: 'unverified' }, { text: '单测', result: 'pass' }, { text: '交付', result: 'unverified' }];
+    db.run('UPDATE evidence SET checks_json = ? WHERE id = ?', JSON.stringify(checks), evidenceId);
+    const decision = { expectedVersion: task.version, decision: 'accept' as const };
+    const accept = (manualConfirmation?: { evidenceId: string; checkIndexes: number[] }) =>
+      opened.cp.decide(task.id, 1, { ...decision, ...(manualConfirmation ? {manualConfirmation} : {}) },
+        'check', { caller: callers.approver, decisions });
+    await expect(accept()).rejects.toThrow('逐项核对');
+    await expect(accept({ evidenceId: 'older', checkIndexes: [0,2] })).rejects.toThrow('逐项核对');
+    await expect(accept({ evidenceId, checkIndexes: [0] })).rejects.toThrow('逐项核对');
+    await expect(accept({ evidenceId, checkIndexes: [0,1] })).rejects.toThrow('逐项核对');
+    expect(decisions.forTask(task.id)).toHaveLength(0);
+    const checked = { evidenceId, checkIndexes: [0,2] };
+    const response = await accept(checked);
+    expect(response.body.deliveries[0]).toMatchObject({ status: 'accepted', manualConfirmation: checked });
+    expect((await accept(checked)).body.task.state).toBe('done');
+    await expect(accept({ evidenceId, checkIndexes: [0] })).rejects.toThrow('Idempotency-Key');
+    expect(opened.cp.store.eventsAfter(task.id,0).filter(e=>e.type==='delivery.manual_checked')).toHaveLength(1);
+  }));
+
   it('records an acceptance without creating a rework operation', async () => setup(async (opened, task) => {
     const db = opened.cp.store.database;
     const decisions = new P1DeliveryDecisions(db, new SqliteProjectAccess(db), options);

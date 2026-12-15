@@ -55,6 +55,8 @@ export type CodingArtifacts = z.infer<typeof CodingArtifacts>;
 export const DEFAULT_PROJECT_COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
 export const MAX_PROJECT_COMMAND_TIMEOUT_MS = 30 * 60 * 1000;
 
+const CommandResultFormat = z.enum(['exit_code', 'starmate', 'junit', 'vitest_json']);
+
 export const ProjectCommand = z.object({
   id: z.string().min(1).max(100),
   kind: z.enum(['prepare', 'test']),
@@ -62,9 +64,29 @@ export const ProjectCommand = z.object({
   required: z.boolean(),
   cwd: z.union([z.literal('.'), RepositoryPath]).default('.'),
   timeoutMs: z.number().int().positive().max(MAX_PROJECT_COMMAND_TIMEOUT_MS).default(DEFAULT_PROJECT_COMMAND_TIMEOUT_MS),
-  resultFormat: z.enum(['exit_code', 'starmate', 'junit', 'vitest_json']).default('exit_code'),
+  resultFormat: CommandResultFormat.default('exit_code'),
 }).strict();
 export type ProjectCommand = z.infer<typeof ProjectCommand>;
+
+/** The verification runner freezes the format alongside its counters. Older records lack it.
+ * exit_code counters represent command outcomes, not individual test cases. */
+export const CommandResultCounts = z.object({
+  resultFormat: CommandResultFormat.optional(),
+  passed: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+});
+export type CommandResultCounts = z.infer<typeof CommandResultCounts>;
+
+/** A legacy runner recorded at most one outcome per exit_code command. A lone
+ * legacy outcome is ambiguous, so report only the command, without parsing logs. */
+export function testCaseCounts(record: Partial<CommandResultCounts>) {
+  const { resultFormat, passed = 0, failed = 0 } = record;
+  if (resultFormat !== undefined && resultFormat !== 'starmate') return;
+  if (!Number.isSafeInteger(passed) || passed < 0 || !Number.isSafeInteger(failed) || failed < 0) return;
+  const total = passed + failed;
+  if (!Number.isSafeInteger(total) || total === 0 || (!resultFormat && total === 1)) return;
+  return { passed, failed };
+}
 
 /** Only explicitly linked command evidence can automatically satisfy a criterion. */
 export const AcceptanceCheck = z.object({

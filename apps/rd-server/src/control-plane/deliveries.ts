@@ -42,6 +42,20 @@ const PUBLISH_RECONCILE_BACKOFF_MS = [15_000, 60_000, 5 * 60_000, 15 * 60_000, 6
 
 const PUBLISH_RECONCILE_MAX_ATTEMPTS = PUBLISH_RECONCILE_BACKOFF_MS.length;
 
+// Only the exact, ordered set of unchecked rows of this delivery can be attested.
+function requireConfirmation(body: DeliveryDecisionBody, evidence: EvidenceRow | undefined, version: number) {
+  if (body.decision !== 'accept') return;
+  const confirmation = body.manualConfirmation;
+  const checks: Array<{result:string}> = evidence ? JSON.parse(evidence.checks_json) : [];
+  const required = checks.flatMap((row, i) => row.result === 'unverified' ? [i] : []);
+  if (!required.length && !confirmation) return;
+  if (!evidence || evidence.delivery_version !== version || !required.length ||
+      confirmation?.evidenceId !== evidence.id || confirmation.checkIndexes.length !== required.length ||
+      required.some((i, pos) => confirmation.checkIndexes[pos] !== i)) {
+    throw new RdError(ErrorCodes.validation, '请逐项核对当前交付版本的人工验收条件');
+  }
+}
+
 export async function decide(deps: ControlPlaneDeps, ref: string, deliveryVersion: number, body: DeliveryDecisionBody, key: string | undefined, context?: P1DecisionContext) {
   if (context) return decideP1(deps, ref, deliveryVersion, body, key, context);
   const { commentIds, recurringMemoryRevisionIds, ...legacyBody } = body;
@@ -55,7 +69,13 @@ export async function decide(deps: ControlPlaneDeps, ref: string, deliveryVersio
     if (task.autonomy_policy === 'v2_publish' && body.decision === 'partial') throw new RdError(ErrorCodes.conflict, 'v2 会话不支持部分完成');
     if (body.decision === 'reject' && (shared.killSwitch(deps) || deps.store.mustEmployee(task.employee_id).state !== 'ready')) throw new RdError(ErrorCodes.not_ready, '员工或环境当前不能返工');
     if (body.decision === 'reject') authority.assertCurrentTaskAuthorization(deps, task);
-    const evidence = deps.store.latestEvidence(task.id);
+    const delivery = deps.store.artifacts(task.id).find(item => item.delivery_version === deliveryVersion &&
+      (item.kind === 'coding_delivery' || item.kind === 'report'));
+    const evidence = delivery?.evidence_id
+      ? deps.store.listEvidence(task.id).find(row => row.id === delivery.evidence_id)
+      : deps.store.latestEvidence(task.id);
+    if (delivery?.evidence_id && !evidence) throw new RdError(ErrorCodes.conflict, '当前交付证据缺失');
+    requireConfirmation(body, evidence, deliveryVersion);
     const checks = evidence ? JSON.parse(evidence.checks_json) as Array<{ result: string }> : [];
     if (body.decision === 'partial' && !checks.some((check) => check.result === 'unverified')) {
       throw new RdError(ErrorCodes.unauthorized_action, '没有未验证项，不能标记部分完成');
@@ -70,7 +90,7 @@ export async function decide(deps: ControlPlaneDeps, ref: string, deliveryVersio
       evidenceId: evidence?.id ?? null,
       decision: body.decision,
       comment: body.comment ?? '',
-      scopeChange: body.scopeChange ?? 'none',
+      scopeChange: body.scopeChange ?? 'none', manualConfirmation: body.manualConfirmation,
     });
     deps.store.resolveHuman(task.id, 'review');
     if (body.decision === 'accept') {
@@ -121,6 +141,11 @@ async function decideP1(deps: ControlPlaneDeps, ref: string, deliveryVersion: nu
       if (shared.killSwitch(deps) || deps.store.mustEmployee(task.employee_id).state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工或环境当前不能返工');
       authority.assertCurrentTaskAuthorization(deps, task);
     }
+    if (body.decision === 'accept') {
+      const evidence = deps.store.listEvidence(task.id).find(row => row.id === evidenceId);
+      if (evidenceId && !evidence) throw new RdError(ErrorCodes.conflict, '当前交付证据缺失');
+      requireConfirmation(body, evidence, deliveryVersion);
+    }
     if (body.decision === 'partial') {
       const evidence = deps.store.latestEvidence(task.id);
       const checks = evidence?.id === evidenceId && evidence ? JSON.parse(evidence.checks_json) as Array<{ result: string }> : [];
@@ -131,7 +156,7 @@ async function decideP1(deps: ControlPlaneDeps, ref: string, deliveryVersion: nu
       memory.rememberReview(deps, task, body.comment);
     }
     const decisionId = deps.store.insertReview({
-      taskId: task.id, deliveryVersion, evidenceId, decision: body.decision,
+      taskId: task.id, deliveryVersion, evidenceId, decision: body.decision, manualConfirmation: body.manualConfirmation,
       comment: body.comment ?? '', scopeChange: body.scopeChange ?? 'none', decidedBy: context.caller.subjectId, decidedAt: at,
     });
     if (body.recurringMemoryRevisionIds?.length) {

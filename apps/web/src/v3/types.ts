@@ -1,5 +1,7 @@
+import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import type {
-  PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
+  SessionWorkOutput,
+  CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
 
@@ -24,6 +26,7 @@ export interface GateView {
 }
 
 export interface DeliveryView {
+  manualConfirmation?: ManualConfirmation;
   version: number;
   kind: PreviewRecentResult['kind'];
   status: PreviewRecentResult['status'];
@@ -76,7 +79,7 @@ export interface V3Session {
   task: {
     id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; analysisMode?: AnalysisMode; target?: WorkTarget | null;
     employeeId?: string; employeeName?: string; projectId?: string; projectName?: string; branch: string; createdAt?: string; goal?: string; baseSha?: string;
-    state: TaskState; waitReason: WaitReason | null; version: number; deliveryVersion: number;
+    state: TaskState; waitReason: WaitReason | null; version: number; deliveryVersion: number; runId?: string | null;
     failure?: { code: string; message: string; retryable: boolean; recoveryAction: string } | null;
   };
   /** 服务端把失败放在顶层（与 task 并列）。 */
@@ -88,7 +91,7 @@ export interface V3Session {
   report: (ReviewReport | AnalysisReport) | null;
   mr: { iid: number; url: string | null; simulated: boolean; sha: string; changeRequest?: { state: 'open' | 'merged' | 'closed' | 'unknown'; checkedAt: string } } | null;
   evidence: { id?: string; passed: boolean; commitSha?: string; baseSha?: string; deliveryVersion?: number; checks: Array<{ text: string; result: string; basis?: string }>; rangeCheck?: string;
-    tests?: Array<{ commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; passed?: number; failed?: number; unknown?: number; notRun?: number; log?: {status:string; text?:string; truncated?:boolean} }> } | null;
+    tests?: Array<Partial<CommandResultCounts> & { commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; unknown?: number; notRun?: number; log?: {status:string; text?:string; truncated?:boolean} }> } | null;
   session: {
     /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
     autonomyPolicy?: 'v1_confirm' | 'v2_publish';
@@ -102,6 +105,7 @@ export interface V3Session {
     memories?: Array<{ id: string; revision: number; scope: string; text: string }>;
     proposedMemories?: Array<{ id: string; text: string; version: number; scope: string }>;
     sandboxes: SandboxView[];
+    workOutput?: SessionWorkOutput | null;
   };
 }
 

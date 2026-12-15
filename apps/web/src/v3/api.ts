@@ -1,3 +1,4 @@
+import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import type { UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
 import { EmployeeModelStatus, EmployeeModelView, type EmployeeModelChoice, PersonalProjectResult, type PersonalProjectInput, PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
@@ -56,13 +57,13 @@ export const api = {
   answer: (id: string, body: AnswersBody) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/answers`, body),
   derive: (id: string, body: { goal?: string } = {}) => post<{ task: { id: string; publicNumber: string } }>(`/api/sessions/${encodeURIComponent(id)}/derive`, body, true),
-  sandboxOutput: (id: string, sandboxId: string, after = 0) =>
-    rd<SandboxOutputPage>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/output?after=${after}`),
+  sandboxOutput: (id: string, sandboxId: string, after = 0, signal?: AbortSignal) =>
+    rd<SandboxOutputPage>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/output?after=${after}`, { signal }),
   overview: (signal?: AbortSignal) => rd<Overview>('/api/overview', { signal }),
   observations: (id: string) => rd<{ observations: Array<{ id: string; systemId: string; url: string; capturedAt: string; textDigest: string; textBytes: number; screenshotArtifactId: string | null; text: string }> }>(`/api/sessions/${encodeURIComponent(id)}/observations`),
   changeWorkKind: (id: string, body: { expectedVersion: number; workKind: 'code' | 'review' | 'analysis'; mergeRequestIid?: number }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/work-kind`, body),
-  decideDelivery: (id: string, version: number, body: { expectedVersion: number; decision: 'accept' | 'reject' | 'partial'; comment?: string; commentIds?: string[];
+  decideDelivery: (id: string, version: number, body: { expectedVersion: number; decision: 'accept' | 'reject' | 'partial'; manualConfirmation?: ManualConfirmation; comment?: string; commentIds?: string[];
     recurringMemoryRevisionIds?: Array<{ memoryId: string; revision: number }> }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/deliveries/${version}/decision`, body),
   retry: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/retry`, body),

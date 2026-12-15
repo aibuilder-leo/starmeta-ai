@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CandidateReview, CodingArtifacts, ReviewObservationBasis } from '@starmeta-ai/contracts/rd';
+import { CandidateReview, CodingArtifacts, ReviewObservationBasis, testCaseCounts } from '@starmeta-ai/contracts/rd';
 import type { EvidenceRow, Store, TaskRow } from '../store';
 import type { TestRecord } from '../commands';
 import { CardSource } from '../chat/task-start';
@@ -74,7 +74,7 @@ export function reviewAdditions(diff: CodingArtifacts) {
 
 type ReviewDetails = Partial<ClarifiedPlan> & {
   reviewer: string; role: string; duty: string; title: string; acceptance: string[];
-  checks: Pick<TestRecord, 'commandId' | 'status' | 'passed' | 'failed'>[];
+  checks: Array<Pick<TestRecord, 'commandId' | 'status'> & Partial<Pick<TestRecord, 'passed' | 'failed'>>>;
 };
 
 export function reviewContext(details: ReviewDetails, patch: string, additions: ReturnType<typeof reviewAdditions>, builtinImports: BuiltinImport[] = []) {
@@ -182,7 +182,9 @@ export async function crossCheck(deps: ControlPlaneDeps, task: TaskRow, ev: Evid
     for (const file of diff.files) assertProtectedRepositoryPath(file.path, protectedPaths);
     const additions = reviewAdditions(diff);
     if (!additions.length) return skip('没有可定位的新增行');
-    const checks = persistedTestEvidence(JSON.parse(ev.tests_json)).map(({commandId,status,passed,failed}) => ({commandId,status,passed,failed}));
+    const checks = persistedTestEvidence(JSON.parse(ev.tests_json)).map(record => ({
+      commandId: record.commandId, status: record.status, ...testCaseCounts(record),
+    }));
     const context = reviewContext({
       reviewer: reviewer.name, role: config.template.displayName, duty: reviewer.responsibility, title: card.title,
       acceptance: card.acceptance, ...reviewClarifications(store, ev), checks,

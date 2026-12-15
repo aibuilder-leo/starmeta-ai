@@ -213,7 +213,6 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   const versionCount = latestDeliveries(v.deliveries).length;
   const report = currentReport(v);
   const checked = proof && v.timeline.filter(t=>t.type==='verify.finished' && t.deliveryVersion===v.task.deliveryVersion).at(-1);
-  const total = tests.ok && proof?.tests?.length && proof.tests.every(t=>t.passed!=null) ? proof.tests.reduce((n,t)=>n+t.passed!,0) : null;
   const manual = proof?.checks?.filter(c=>c.result==='unverified').length??0;
   const used = v.session.memories?.length??0;
   const learned = v.session.memoryTrails?.filter(m=>m.source.taskId===v.task.id) ?? [];
@@ -253,11 +252,11 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
       <div className="brief-result">
         {report ? <p className="brief-cut">{'conclusion' in report ? report.conclusion : report.findings.length+' 条评审意见 · '+(report.findings[0]?.title??'未列出问题')}</p> : <>
           <div><strong>{files.length || '—'}</strong><span>改动文件</span></div>
-          <div><strong>{total ?? '—'}</strong><span>测试通过</span></div>
+          <div><strong>{tests.total ?? '—'}</strong><span>{tests.label ?? '测试通过'}</span></div>
           {checker && <div><strong>{checker.observations.length}</strong><span>评审标注</span></div>}
         </>}
       </div>
-      <button className="brief-row" onClick={()=>jump(2)}><Icon name="proof" size={16}/><span>{proof?.tests?.length?tests.text:proof?.passed?'报告校验通过':'验证详情'}{manual>0?' · '+manual+' 项需人工核对':''}</span><Icon name="next" size={15}/></button>
+      <button className="brief-row" onClick={()=>jump(2)}><Icon name="proof" size={16}/><span>{proof?.tests?.length?tests.text:proof?.passed?'报告校验通过':'验证详情'}{manual>0?' · '+manual+(versionOf(v)?.manualConfirmation?' 项已人工核对':' 项需人工核对'):''}</span><Icon name="next" size={15}/></button>
       <button className="brief-row" onClick={()=>jump(3)}><Icon name="branch" size={16}/><span>{linkLabel || (report?'查看报告':'版本与改动')}{versionCount>1?' · '+versionCount+' 个版本':''}</span><Icon name="next" size={15}/></button>
       <button className="brief-row" onClick={()=>jump(4)}><Icon name="grow" size={16}/><span>{followups ? '查看 '+followups+' 个带入经验的后续任务':used ? '带入 '+used+' 条历史经验':learned.length ? '已确认 '+learned.length+' 条项目约定':'查看经验与反馈'}</span><Icon name="next" size={15}/></button>
     </Panel>
@@ -303,7 +302,7 @@ function Verification({v}:Details){
         {t.log?.status==='available' && t.log.text && <details className="brief-log" open={t.log.text.length<1200}><summary>测试输出{t.log.truncated?'（已截断）':''}</summary><pre role="region" tabIndex={0} aria-label={`${t.cmd??t.commandId} 测试输出`}>{t.log.text}</pre></details>}
       </div>)}
       {!tests.length&&<Empty>此版本暂无测试命令记录。</Empty>}
-      {proof?.checks?.map((c,i)=><div key={i} className="brief-item"><b>{c.text}</b><p className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':'需人工核对'}{c.basis?' · '+c.basis:''}</p></div>)}
+      {proof?.checks?.map((c,i)=><div key={i} className="brief-item"><b>{c.text}</b><p className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':versionOf(v)?.manualConfirmation?.checkIndexes.includes(i)?'已人工核对':'需人工核对'}{c.basis?' · '+c.basis:''}</p></div>)}
       {report && 'unreadSystems' in report && <div className="brief-item">未读取的系统 · {report.unreadSystems.join('、')||'未列出'}</div>}
     </Panel>
     <Panel title="执行环境">

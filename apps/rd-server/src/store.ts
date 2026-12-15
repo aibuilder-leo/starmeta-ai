@@ -1,3 +1,4 @@
+import type { ManualConfirmation } from '@starmeta-ai/contracts/rd';
 import {
   ErrorCodes,
   RdError,
@@ -970,18 +971,23 @@ export class Store {
     return this.db.get<EvidenceRow>('SELECT * FROM evidence WHERE task_id = ? ORDER BY rowid DESC LIMIT 1', taskId);
   }
 
-  insertReview(input: { taskId: string; deliveryVersion: number; evidenceId: string | null; decision: string; comment: string; scopeChange: string; decidedBy?: string; decidedAt?: string }): string {
+  insertReview(input: { taskId: string; deliveryVersion: number; evidenceId: string | null; decision: string; comment: string; scopeChange: string; decidedBy?: string; decidedAt?: string; manualConfirmation?: ManualConfirmation | undefined }): string {
     const id = this.id('rv');
     this.db.run(
       `INSERT INTO reviews(id, task_id, delivery_version, evidence_id, decision, comment, scope_change, decided_by, decided_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, input.taskId, input.deliveryVersion, input.evidenceId, input.decision, input.comment, input.scopeChange, input.decidedBy ?? 'owner', input.decidedAt ?? this.now(),
     );
+    if (input.decision === 'accept' && input.manualConfirmation) {
+      this.event({ taskId: input.taskId, runId: null, type: 'delivery.manual_checked',
+        payload: { reviewId: id, deliveryVersion: input.deliveryVersion, confirmation: input.manualConfirmation,
+          summary: '第 ' + input.deliveryVersion + ' 版已人工核对 ' + input.manualConfirmation.checkIndexes.length + ' 项' } });
+    }
     return id;
   }
 
-  reviews(taskId: string): Array<{ delivery_version: number; decision: string; comment: string; decided_at: string }> {
-    return this.db.all('SELECT delivery_version,decision,comment,decided_at FROM reviews WHERE task_id = ? ORDER BY rowid DESC', taskId);
+  reviews(taskId: string): Array<{ id: string; delivery_version: number; decision: string; comment: string; decided_at: string }> {
+    return this.db.all('SELECT id,delivery_version,decision,comment,decided_at FROM reviews WHERE task_id = ? ORDER BY rowid DESC', taskId);
   }
 
   employeeByRequest(requestId: string): EmployeeRow | undefined {

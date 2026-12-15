@@ -3,6 +3,7 @@ import { CreateEmployeeV3Body } from '@starmeta-ai/contracts/rd';
 import type { FakeSandboxProvider } from '../src/providers/fake-sandbox';
 import type { SandboxView } from '@starmeta-ai/contracts/rd';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
+import { bindWorkOutput, currentWorkOutput } from '../src/control-plane/work-output';
 
 const headers = (key: string) => ({ authorization: 'Bearer dev-session', 'idempotency-key': key });
 const TOKEN = `glpat-${'a1B2c3D4e5'.repeat(3)}`;
@@ -117,6 +118,33 @@ describe('V4 沙箱生命周期：申请、执行与回收', () => {
         .rejects.toMatchObject({ code: 'not_ready', details: { reason: 'sandbox.simulated_unavailable' } });
       expect(opened.cp.store.taskByRequest('req-unavailable')).toBeUndefined();
       expect(opened.cp.store.v3.sandboxesInStates(['acquiring', 'ready', 'releasing', 'release_unconfirmed'])).toEqual([]);
+    } finally {
+      await opened.release();
+      removeTestDir(opened.dir);
+    }
+  });
+
+  it('换运行先清空实况，复用工作沙箱只读取新输出，独立验证不覆盖工作沙箱', async () => {
+    const opened = tempServer();
+    acknowledgeCloud(opened);
+    try {
+      await setup(opened);
+      const { task } = await v3Session(opened, 'req-output-cursor');
+      const store = opened.cp.store;
+      const first = opened.cp.getSession(task.id).session.workOutput!;
+      const before = store.v3.sandboxOutputStats(first.sandboxId).lastSeq;
+      expect(before).toBeGreaterThan(0);
+      expect(first.afterSeq).toBe(0);
+      store.patchRun(first.runId, { status: 'failed', ended_at: new Date().toISOString(), end_reason: 'rework' });
+      const run = store.insertRun({ taskId: task.id, parentRunId: first.runId, trigger: 'rework' });
+      expect(currentWorkOutput(store, task.id, run.id)).toBeNull();
+      bindWorkOutput(store, task.id, run.id, first.sandboxId);
+      store.v3.appendSandboxOutput({ sandboxId: first.sandboxId, stream: 'stdout', text: 'new round' });
+      bindWorkOutput(store, task.id, run.id, first.sandboxId);
+      const second = currentWorkOutput(store, task.id, run.id)!;
+      expect(second).toEqual({ ...first, runId: run.id, afterSeq: before });
+      expect(opened.cp.sandboxOutputView(task.id, second.sandboxId, second.afterSeq).chunks.map(c => c.text)).toEqual(['new round']);
+      expect(currentWorkOutput(store, task.id, first.runId)).toEqual(first);
     } finally {
       await opened.release();
       removeTestDir(opened.dir);

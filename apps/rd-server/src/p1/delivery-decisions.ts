@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   DeliveryEventV1, ExecutionCommand, ExecutionReceipt, ExecutionResults, ErrorCodes, RdError, requestHash, parseReworkReceipt,
-  type CallerContext,
+  type CallerContext, type ManualConfirmation,
 } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import type { ExecutionPort, ProjectAccess } from './ports';
@@ -9,6 +9,7 @@ import { UnregisteredExecutionOperation } from './ports';
 import type { P1Growth, RecurringRevision } from './growth';
 
 export interface DeliveryDecisionBody {
+  manualConfirmation?: ManualConfirmation | undefined;
   expectedVersion: number;
   decision: 'accept' | 'reject' | 'partial';
   comment?: string | undefined;
@@ -162,6 +163,7 @@ export class P1DeliveryDecisions {
       const commentIds = body.commentIds ?? [];
       const fingerprint = requestHash({
         expectedVersion: body.expectedVersion, decision: body.decision, comment: reason, scopeChange: body.scopeChange ?? 'none',
+        ...(body.manualConfirmation ? { manualConfirmation: body.manualConfirmation } : {}),
         commentIds, ...(body.recurringMemoryRevisionIds?.length ? { recurringMemoryRevisionIds: body.recurringMemoryRevisionIds } : {}),
       });
       const identity = [caller.kind, caller.issuer, caller.subjectId, target.projectId, target.taskId, target.deliveryVersion, key] as const;

@@ -66,6 +66,26 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
   return writes;
 }
 
+test('回放、命令明细、版本对照和小结只把退出码标为命令结果', async ({page}) => {
+  const latest = candidate(3,1,true), prior = candidate(2,1);
+  Object.assign(latest.evidence.tests[0]!, { cmd:'node --test', resultFormat:'exit_code', failed:0,
+    log:{status:'available',text:'TAP version 13\n# tests 9\n# pass 9\n# fail 0'} });
+  Object.assign(prior.evidence.tests[0]!, { resultFormat:'starmate', failed:0 });
+  await playback(page, [latest,prior]);
+  await expect(page.locator('.brief-commit')).toContainText('1 条命令通过');
+  await page.getByRole('button',{name:'版本对照'}).click();
+  await expect(page.getByRole('article',{name:'第 2 版'})).toContainText('1 项测试通过');
+  await expect(page.getByRole('article',{name:'第 3 版'})).toContainText('1 条命令通过');
+  const phases = page.getByRole('navigation',{name:'工作阶段'});
+  await phases.getByRole('button',{name:'独立验证'}).click();
+  await expect(page.getByText('1 条命令通过 · 退出码 0')).toBeVisible();
+  await expect(page.getByRole('region',{name:'node --test 测试输出'})).toContainText('# pass 9');
+  await phases.getByRole('button',{name:'任务简报'}).click();
+  await expect(page.locator('.brief-result')).toContainText('1命令通过');
+  await page.getByRole('button',{name:'任务小结'}).click();
+  await expect(page.getByRole('dialog',{name:'任务小结'})).toContainText('1 条命令通过');
+});
+
 test('对照先后交付，保留每版的退回依据、测试结果和手工检查',async({page})=>{
   const writes=await playback(page,[candidate(3,7,true),candidate(1,3),candidate(2,5)]);
   await page.getByRole('button',{name:'版本对照'}).click({timeout:5000});

@@ -1,3 +1,5 @@
+import { AcceptDelivery } from './ManualAcceptance';
+import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
@@ -9,8 +11,9 @@ import { ActionButton, Button, Chip, DefinitionList, InlineError, useAction, use
 import { BlockingQuestions } from './BlockingQuestions';
 import { HandlerNotice } from './HandlerNotice';
 
-function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: {
-  accept: () => Promise<void>;
+function DecisionActions({ session, accept, rejectDecision, labels, recurrenceOptions }: {
+  session?: V3Session;
+  accept: (confirmation?: ManualConfirmation) => Promise<void>;
   rejectDecision: (note: string, recurrences: Array<{ memoryId: string; revision: number }>) => Promise<void>;
   labels: { accept: string; reject: string; reason: string; confirm: string };
   recurrenceOptions?: NonNullable<V3Session['session']['memories']> | undefined;
@@ -38,12 +41,13 @@ function DecisionActions({ accept, rejectDecision, labels, recurrenceOptions }: 
       .map(({ id, revision }) => ({ memoryId: id, revision }));
     void rejection.run(() => rejectDecision(note.trim(), selected), close);
   };
-  const approve = () => { if (!busy && !rejecting) void approval.run(accept); };
+  const approve = (confirmation?: ManualConfirmation) => { if (!busy && !rejecting) void approval.run(() => accept(confirmation)); };
   return (
     <>
       <div className="v3-dock-actions">
-        <Button kind="primary" disabled={rejecting || busy} onClick={approve}>{labels.accept}</Button>
-        <InlineError message={approval.error} onRetry={!busy && !rejecting ? approve : undefined} onDismiss={approval.clear} />
+        {session ? <AcceptDelivery session={session} disabled={rejecting || busy} className="v3-btn v3-btn-primary" accept={approve}/>
+          : <Button kind="primary" disabled={rejecting || busy} onClick={() => approve()}>{labels.accept}</Button>}
+        <InlineError message={approval.error} onRetry={!session && !busy && !rejecting ? () => approve() : undefined} onDismiss={approval.clear} />
         <button ref={reject} type="button" className="v3-btn v3-btn-default" disabled={rejecting || busy} aria-expanded={rejecting}
           onClick={() => setRejecting(true)}>{labels.reject}</button>
       </div>
@@ -89,9 +93,9 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     notify(decision === 'approve' ? '已批准' : '已拒绝');
     refresh();
   };
-  const decideDelivery = async (decision: 'accept' | 'reject', comment?: string, recurrences?: Array<{ memoryId: string; revision: number }>) => {
+  const decideDelivery = async (decision: 'accept' | 'reject', comment?: string, recurrences?: Array<{ memoryId: string; revision: number }>, manualConfirmation?: ManualConfirmation) => {
     if (!reviewDelivery) return;
-    await api.decideDelivery(task.id, reviewDelivery.version, { expectedVersion: task.version, decision, ...(comment ? { comment } : {}),
+    await api.decideDelivery(task.id, reviewDelivery.version, { expectedVersion: task.version, decision, ...(manualConfirmation ? { manualConfirmation } : {}), ...(comment ? { comment } : {}),
       ...(decision === 'reject' && commentIds?.length ? { commentIds } : {}),
       ...(decision === 'reject' && recurrences?.length ? { recurringMemoryRevisionIds: recurrences } : {}) });
     notify(decision === 'accept' ? '已通过该成果' : '已退回返工');
@@ -199,7 +203,7 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
         ))}
         {session.p1Features?.canDecideDelivery === false
           ? <HandlerNotice taskId={task.id} handling={session.handling} canRemind={Boolean(session.p1Features.canRemind)} notify={notify} />
-          : <DecisionActions key={reviewDelivery.version} accept={() => decideDelivery('accept')} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
+          : <DecisionActions session={session} key={reviewDelivery.version} accept={confirmation => decideDelivery('accept', undefined, undefined, confirmation)} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
             recurrenceOptions={session.p1Features?.growth ? session.session.memories : undefined}
             labels={{ accept: '通过', reject: '退回返工', reason: '返工理由', confirm: '确认退回' }} />}
         <p className="v3-note">返工在原工作项里继续，产生新版本。{Boolean(commentIds?.length) && ' 将一并提交 ' + commentIds!.length + ' 条行评。'}</p>

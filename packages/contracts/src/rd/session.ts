@@ -9,7 +9,7 @@ import { ChildSessionRequest } from './child-session';
 import { ProjectEgress } from './release';
 import { WorkKind, WorkTarget, taskKindOf, type SourceCategory } from './workitem';
 import { ReviewTarget } from './review-target';
-import type { SandboxView } from './sandbox';
+import type { SandboxView, SessionWorkOutput } from './sandbox';
 import type { TeamMember } from './team';
 export { RunnerKind, RunnerPreference } from './runner';
 
@@ -203,6 +203,8 @@ export type SessionWorkView = {
   target: WorkTarget;
   team: TeamMember[] | null;
   sandboxes: SandboxView[];
+  /** null 表示本轮尚未接入工作沙箱。旧版本未提供此字段。 */
+  workOutput?: SessionWorkOutput | null;
 };
 
 export const AnalysisMode = z.enum(['code_only', 'with_systems']);

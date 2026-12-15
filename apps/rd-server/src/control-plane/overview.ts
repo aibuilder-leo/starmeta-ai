@@ -1,5 +1,7 @@
+import type { ManualConfirmation } from '@starmeta-ai/contracts/rd';
 import { CandidateReview, projectRules } from '@starmeta-ai/contracts/rd';
 import { planReplySummary } from './review-clarifications';
+import { currentWorkOutput } from './work-output';
 import { changeRequestStateOf } from '../change-request-store';
 import { readFileSync } from 'node:fs';
 import { readEmployeeTemplate, templateRoot, LEGACY_TEMPLATE_IDS } from '../agent-config';
@@ -306,11 +308,14 @@ export async function overview(deps: ControlPlaneDeps, projectIds?: readonly str
   for (const employee of employees.employees) {
     const session = [...inbox.tasks, ...active.tasks].find((item) => item.employee.id === employee.id);
     if (!session) continue;
-    const sandbox = deps.store.v3.sandboxesForTask(session.id).find((item) => item.purpose === 'work');
-    if (!sandbox) continue;
+    const output = currentWorkOutput(deps.store, session.id, session.runId);
+    if (!output) continue;
+    const tail = deps.store.database.all<{ stream: string; text: string }>(
+      'SELECT stream, text FROM sandbox_output WHERE sandbox_id=? AND seq>? ORDER BY seq DESC LIMIT 4',
+      output.sandboxId, output.afterSeq);
     terminals[employee.id] = {
       sessionId: session.id, publicNumber: session.publicNumber,
-      tail: deps.store.v3.sandboxOutput(sandbox.id).slice(-4).map((row) => `${row.stream === 'cmd' ? '$ ' : ''}${row.text}`),
+      tail: tail.reverse().map((row) => `${row.stream === 'cmd' ? '$ ' : ''}${row.text}`),
     };
   }
   return {
@@ -601,6 +606,11 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
   const evidenceById = new Map(deps.store.listEvidence(task.id).map((row) => [row.id, row]));
   const reportArtifact = artifacts.find((item) => item.kind === 'report');
   const history = deps.store.eventsAfter(task.id, 0);
+  const confirmations = new Map<string, ManualConfirmation>();
+  for (const event of history) if (event.type === 'delivery.manual_checked') {
+    const { reviewId, confirmation } = JSON.parse(event.payload_json);
+    confirmations.set(reviewId, confirmation);
+  }
   const replySummary = plan && plan.task_id === task.id && plan.id === task.plan_version_id
     && history.some(event => event.type === 'question.asked') ? planReplySummary(deps.store, plan) : undefined;
   const employee = deps.store.mustEmployee(task.employee_id);
@@ -663,6 +673,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
     deliveries: artifacts.filter((item) => ['report', 'coding_delivery'].includes(item.kind)).map((item) => {
       const review = reviews.find((entry) => entry.delivery_version === item.delivery_version);
       const rework = reviews.find((entry) => entry.delivery_version === item.delivery_version && entry.decision === 'reject');
+      const checked = review?.decision === 'accept' ? confirmations.get(review.id) : undefined;
       const submittedAt = (item.evidence_id ? evidenceById.get(item.evidence_id)?.created_at : undefined) ?? null;
       return {
         version: item.delivery_version,
@@ -674,6 +685,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
         reworkComment: rework?.comment?.trim() ? rework.comment : null,
         report: item.kind === 'report' ? JSON.parse(item.data_json) as ReviewReport : null,
         ...(item.kind === 'report' ? {} : frozenCodingDelivery(item.data_json, item.base_sha, item.sha256, item.delivery_version, item.evidence_id)),
+        ...(checked && checked.evidenceId === item.evidence_id ? { manualConfirmation: checked } : {}),
       };
     }),
     questions,

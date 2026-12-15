@@ -1,3 +1,5 @@
+import { AcceptDelivery } from '../work/ManualAcceptance';
+import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions';
 import './group-questions.css';
@@ -14,6 +16,7 @@ import { Profile } from './Profile';
 import { excerpt, deliveryLabel, testSummary, proofOf, currentReport, versionOf } from './evidence';
 import { useGroupMentions } from './GroupMentions';
 import { Voice } from './Voice';
+import { currentProgress, WorkTerminal } from './WorkTerminal';
 
 /**
  * 任务群：主区是群时间线（需求、补充、计划、闸门、交付、评审、交接），右侧是任务进度与下钻。
@@ -208,7 +211,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
           <div className={'card' + (review ? ' attn' : '')}><h2>{'设计方案 v' + session.task.deliveryVersion} {session.task.state === 'done' && <span className="chip ok">已确认</span>}</h2>
             <DesignSummary report={report} />
             {report.unreadSystems.length > 0 && <div className="fi-s">{'未读取：' + report.unreadSystems.map(s => s === 'monitor' ? '监控' : s === 'log' ? '日志' : s).join('、')}</div>}
-            {review && canDecide && <div className="acts"><button className="btn ink" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>确认方案</button>
+            {review && canDecide && <div className="acts"><AcceptDelivery session={session} className="btn ink" disabled={busy} label="确认方案" accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>
               <button className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>提意见</button></div>}</div></div></div>}
         {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
           {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
@@ -231,7 +234,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
             {review.report && 'unreadSystems' in review.report && review.report.unreadSystems.length > 0 &&
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
             <div className="acts"><button type="button" className="btn ink" onClick={() => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }))}>{review.report ? '查看报告' : '看改动'}</button>
-              {canDecide && <><button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>通过</button>
+              {canDecide && <><AcceptDelivery session={session} className="btn" disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>
               <button type="button" className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>要改…</button></>}</div></div></div></div>}
       </div></div>
       <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback} 提意见
@@ -345,7 +348,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     : review ? { title: designStage ? '设计方案 v' + review.version + ' 等你审阅' : (session.mr ? 'PR #' + session.mr.iid : '成果 v' + review.version) + ' 等你审阅',
       desc: designStage && review.report && 'conclusion' in review.report ? review.report.conclusion : changeSummary(session, review.version),
       acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>{review?.report ? '查看报告' : '看改动'}</button>}
-        {canDecide && <button type="button" className={designStage ? 'btn ink sm' : 'btn sm'} disabled={busy} onClick={() => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' }))}>{designStage ? '确认方案' : '通过'}</button>}</> }
+        {canDecide && <AcceptDelivery session={session} className={designStage ? 'btn ink sm' : 'btn sm'} label={designStage ? '确认方案' : '通过'} disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>}</> }
     : session.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length ? { title: canAnswerQuestions(session) ? '有问题等你回答' : '等待负责人回答', desc: session.questions[0]?.prompt ?? '',
       acts: <button type="button" className="btn sm" onClick={()=>{
         if (conversation !== group) { location.hash=shellLink('/g/'+encodeURIComponent(session.task.id)); return; }
@@ -361,7 +364,8 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   const lanes = split?.lanes.length ? split.lanes.map(lane => ({ id: lane.childTaskId!, label: '@' + lane.key, title: lane.subject,
     state: lane.state, waitReason: children.find(child => child.id === lane.childTaskId)?.waitReason ?? null, employee: employeeOf(employees, lane.ownerEmployeeId),
     progress: lane.progress, step: lane.currentStep })) : legacyLanes.map(lane => ({ ...lane, employee: owner, progress: null, step: null }));
-  const latest = [...session.timeline].reverse().find((event) => event.type === 'agent.action' || event.type === 'timeline.step')?.summary ?? '';
+  const progress = currentProgress(session).at(-1);
+  const latest = progress?.summary ?? '';
   const showMessage = (taskId: string) => {
     if (!conversation.jumpToLane(taskId)) {
       setActionError(conversation.earlier ? '当前页没有这一路的消息。请在群里加载更早的记录。' : '这一路还没有群消息，稍后再看。');
@@ -373,6 +377,11 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   const live = lanes.filter((lane) => ['understanding', 'running', 'verifying', 'waiting', 'queued'].includes(lane.state));
   const done = lanes.filter((lane) => lane.state === 'done');
   const activeOwners = new Set(live.filter(lane => ['understanding','running','verifying'].includes(lane.state)).map(lane => lane.employee?.id));
+  const reviewerId = session.session.taskCard?.reviewEmployeeId;
+  if (session.task.state === 'verifying' && progress?.type === 'team.review_started' && reviewerId) {
+    activeOwners.delete(owner?.id);
+    activeOwners.add(reviewerId);
+  }
   const status = split?.state === 'conflict' ? '合并冲突，等待处理' : split?.state === 'paused' ? '并行开发已暂停'
     : designStage && session.task.state === 'done' ? (session.session.taskCard?.handoff?.state === 'paused' ? '转交开发已暂停' : '方案已确认')
     : session.task.state === 'done' ? '全部完成' : need ? '等待审阅或确认' : working ? '进行中' : session.task.state === 'failed' ? '执行失败' : '等待中';
@@ -427,7 +436,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
           <div className="tip">群里的成员都能读到这些；每个人的记忆和知识是独立的，点头像查看。</div>
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}
-        {focus.kind === 'diff' && <DiffDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session} onAccept={review && canDecide && !busy && !designStage ? () => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept' })) : undefined} />}
+        {focus.kind === 'diff' && <DiffDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session} onAccept={review && canDecide && !busy && !designStage ? manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) })) : undefined} />}
         {focus.kind === 'person' && employeeOf(employees, focus.id) && <Profile employee={employeeOf(employees, focus.id)!} drill />}
         {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
           {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}>{item}</li>)}</ul></>}</>
@@ -446,35 +455,27 @@ function focusLabel(focus: Focus, employees: V3Employee[], lanes: Array<{ id: st
 }
 
 function LaneDetail({ session, laneId }: { session: V3Session; laneId: string }) {
-  const [lines, setLines] = useState<string[]>([]);
   const [child, setChild] = useState<V3Session>();
   useEffect(() => {
     setChild(undefined);
     if (laneId === session.task.id) return;
     const controller = new AbortController();
-    const refresh = () => { void api.session(laneId).then(value => { if (!controller.signal.aborted) setChild(value); }).catch(() => undefined); };
+    let request = 0;
+    const refresh = () => {
+      const latest = ++request;
+      void api.session(laneId).then(value => {
+        if (!controller.signal.aborted && request === latest) setChild(value);
+      }).catch(() => { if (!controller.signal.aborted && request === latest) setChild(undefined); });
+    };
     refresh();
     openSessionStream(laneId, refresh, () => undefined, controller.signal);
     return () => controller.abort();
   }, [laneId, session.task.id]);
   const current = laneId === session.task.id ? session : child?.task.id === laneId ? child : undefined;
-  const sandbox = current?.session.sandboxes.find(item => item.purpose === 'work');
-  useEffect(() => {
-    let active = true;
-    setLines([]);
-    if (sandbox) void api.sandboxOutput(laneId, sandbox.id, 0).then(value => {
-      if (active) setLines((value as { chunks: Array<{ text: string }> }).chunks.flatMap(chunk => chunk.text.split('\n')).filter(Boolean).slice(-200));
-    }).catch(() => undefined);
-    return () => { active = false; };
-  }, [laneId, sandbox?.id, current?.task.version]);
-  const steps = (current?.timeline ?? []).filter((event) => event.type === 'agent.action' || event.type === 'timeline.step').slice(-12);
-  return <>
-    <div className="term">{(lines.length ? lines : steps.map((event) => event.summary)).map((line, i, all) => <div key={i} className="tl"><span className="tm">{i < all.length - 1 ? '✓' : '›'}</span>{line}</div>)}
-      {current && ['running', 'understanding', 'verifying'].includes(current.task.state) && <span className="caret" />}</div>
-  </>;
+  return current ? <WorkTerminal session={current} /> : <div className="muted">正在读取实况…</div>;
 }
 
-function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: (() => void) | undefined }) {
+function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: ((confirmation?: ManualConfirmation) => void) | undefined }) {
   const [seen, setSeen] = useState<Record<string, boolean>>({});
   const delivery = versionOf(session);
   const report = currentReport(session);
@@ -506,6 +507,6 @@ function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: (() 
           <div key={i} className={'dl' + (row.kind === 'add' ? ' add' : row.kind === 'del' ? ' del' : '')}>
             <span className="n">{row.newLine ?? row.oldLine ?? ''}</span><span>{row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}</span><span>{row.text}</span></div>))}
       </details>))}
-    {onAccept && <div className="acts"><button type="button" className="btn ink sm" onClick={onAccept}>通过</button></div>}
+    {onAccept && <div className="acts"><AcceptDelivery session={session} className="btn ink sm" disabled={false} accept={onAccept}/></div>}
   </>;
 }

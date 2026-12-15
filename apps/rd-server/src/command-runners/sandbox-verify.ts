@@ -7,7 +7,7 @@ import type { PodSandboxProvider } from '../providers/pod-sandbox';
 import { SANDBOX_LIMITS, type SandboxLimits, type SandboxProvider } from '../providers/sandbox';
 import { truncateTailUtf8 } from '../sandbox-output';
 import type { VerifyResult } from '../verify';
-import { matchGlob } from '../verify';
+import { commandCheck, matchGlob } from '../verify';
 import { probeAvailability, runnerUnavailableRecord } from './fail-closed';
 import type {
   CommandRunner,
@@ -76,7 +76,7 @@ async function executeInSandbox(command: ProjectCommand, input: CommandRunnerInp
   const sandbox = input.sandbox;
   if (!sandbox) return unknownRecord(command, input, 'sandbox_verification_context_required');
   const commandText = sanitizeEvidenceText(command.command, { maxBytes: 16384, paths: [input.cwd, input.home, ...sandboxPaths(sandbox)] });
-  const record: TestRecord = { commandId: command.id, cmd: commandText.text, exitCode: null, passed: 0, failed: 0, notRun: 1, unknown: 1, status: 'unknown', durationMs: 0, timeoutMs: command.timeoutMs, log: unavailableEvidenceText('not_started') };
+  const record: TestRecord = { commandId: command.id, resultFormat: command.resultFormat, cmd: commandText.text, exitCode: null, passed: 0, failed: 0, notRun: 1, unknown: 1, status: 'unknown', durationMs: 0, timeoutMs: command.timeoutMs, log: unavailableEvidenceText('not_started') };
   if (input.signal?.aborted) return { ...record, status: 'cancelled' };
   if (!['exit_code', 'starmate'].includes(command.resultFormat)) return { ...record, reason: 'unsupported_result_format' };
   let output = '';
@@ -344,11 +344,7 @@ function passed(request: SandboxVerificationRequest, tests: TestRecord[], rangeC
 /** 与 `verify.ts` 相同的验收映射口径（检测点二在 `sandbox-verify` 路径复用）。 */
 function acceptanceChecks(request: SandboxVerificationRequest, tests: TestRecord[], source: SourceIntegrity): VerifyResult['checks'] {
   const checks: VerifyResult['checks'] = request.acceptance.map((text) => {
-    const mapping = request.acceptanceChecks?.find((check) => check.text === text);
-    const evidence = mapping?.commandIds.map((id) => tests.find((test) => test.commandId === id));
-    const result = evidence?.length && evidence.every((test) => test?.status === 'pass') ? 'pass' as const
-      : evidence?.some((test) => test?.status === 'fail') ? 'fail' as const : 'unverified' as const;
-    return { text, result, basis: result === 'unverified' ? '未配置可验证的验收与命令映射，需要人工核对' : `固定提交上的命令证据：${mapping!.commandIds.join(', ')}` };
+    return commandCheck(text, request.acceptanceChecks?.find(check => check.text === text), tests);
   });
   checks.push({ text: '固定提交源码保持不变', result: source, basis: '平台在独立验证沙箱核对候选提交和受 Git 跟踪的源码' });
   return checks;

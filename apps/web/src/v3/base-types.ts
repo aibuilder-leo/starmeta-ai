@@ -1,4 +1,4 @@
-import type { AgentCapability, CodingArtifacts, EmployeeRevisionManifest, EvidenceText, KnowledgeBinding, ProjectCommand, ReadinessCheck, ReviewReport, SkillManifest } from '@starmeta-ai/contracts/rd';
+import type { AgentCapability, CodingArtifacts, CommandResultCounts, EmployeeRevisionManifest, EvidenceText, KnowledgeBinding, ProjectCommand, ReadinessCheck, ReviewReport, SkillManifest } from '@starmeta-ai/contracts/rd';
 
 export interface RoleDocs { identity: string; bible: string; persona: string }
 export type SkillView = SkillManifest & { contentHash?: string; content?: string; loaded?: boolean; used?: boolean };
@@ -61,7 +61,7 @@ export interface Question { id: string; prompt: string; options: Array<{ id: str
 export interface Evidence {
   id?: string; deliveryVersion?: number;
   passed: boolean; commitSha: string; baseSha: string; rangeCheck: string; replayCmd: string;
-  tests: Array<{ commandId?: string; cmd: string; exitCode: number | null; passed: number; failed: number; unknown: number; status?: string; durationMs?: number; reason?: string; log?: EvidenceText }>;
+  tests: Array<CommandResultCounts & { commandId?: string; cmd: string; exitCode: number | null; unknown: number; status?: string; durationMs?: number; reason?: string; log?: EvidenceText }>;
   checks: Array<{ text: string; result: string; basis?: string; evidenceIds?: string[] }>;
   codingArtifacts?: CodingArtifacts;
 }
