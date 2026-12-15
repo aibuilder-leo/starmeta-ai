@@ -138,7 +138,10 @@ test('任务群实况按运行切换工作沙箱，续读到末页且不混入�
     const sandbox = path.includes('/w1/') ? work : next;
     const chunk = (seq: number, text: string) => ({ sandboxId: sandbox.id, seq, stream: 'stdout', text, at: now });
     if (path.endsWith('/stream')) {
-      const body = sandbox === next && after === 208 ? 'data: ' + JSON.stringify({ type: 'output', chunk: chunk(209, 'EXIT=0') }) + '\n\n' : '';
+      // The server writes a state event, then raw output chunks. Closing the body triggers a reconnect.
+      const output = sandbox !== next ? [] : after === 208 ? [chunk(209, '正在收尾')] : after === 209 ? [chunk(210, 'EXIT=0')] : [];
+      const body = `event: state\ndata: ${JSON.stringify(sandbox)}\n\n` +
+        output.map(item => `id: ${item.seq}\nevent: output\ndata: ${JSON.stringify(item)}\n\n`).join('');
       return route.fulfill({ contentType: 'text/event-stream', body });
     }
     const chunks = sandbox === work ? [chunk(1, 'passed=10')] : after === 7
@@ -159,13 +162,16 @@ test('任务群实况按运行切换工作沙箱，续读到末页且不混入�
   phase = 'next';
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(terminal).toContainText('passed=12');
+  await expect(terminal).toContainText('正在收尾');
   await expect(terminal).toContainText('EXIT=0');
+  await expect(terminal.getByText('正在收尾')).toHaveCount(1);
   await expect(terminal.getByText('EXIT=0')).toBeInViewport();
   await expect(terminal).not.toContainText('passed=10');
   await expect(page.getByText('工作沙箱 · 第 2 版')).toBeVisible();
   expect(requests).toContain('/sandboxes/w2/output?after=7');
   expect(requests).toContain('/sandboxes/w2/output?after=207');
   expect(requests).toContain('/sandboxes/w2/stream?after=208');
+  expect(requests).toContain('/sandboxes/w2/stream?after=209');
   expect(requests.some(path => path.includes('/verify/'))).toBe(false);
 });
 

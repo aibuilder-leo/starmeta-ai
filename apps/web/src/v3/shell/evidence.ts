@@ -96,6 +96,15 @@ export function deliveredVersions(deliveries: DeliveryView[]) {
   return latestDeliveries(deliveries).filter(d => d.kind === 'coding').sort((a,b) => a.version - b.version);
 }
 
+/** Older accepted deliveries have no row-level attestation. Never infer it from acceptance. */
+export function manualStatus(delivery: DeliveryView | undefined, proof: V3Session['evidence'] | undefined, index?: number) {
+  const record = delivery?.manualConfirmation;
+  const rows = proof?.checks?.flatMap((c,i)=>c.result==='unverified'?[i]:[]) ?? [];
+  if (record && record.evidenceId===proof?.id && rows.length && rows.length===record.checkIndexes.length &&
+      rows.every((i,pos)=>record.checkIndexes[pos]===i) && (index===undefined || rows.includes(index))) return '已人工核对';
+  return delivery?.status==='accepted' ? '未记录人工核对' : '需人工核对';
+}
+
 export function deliveryStatus(status: DeliveryView['status']) {
   return { submitted:'已提交', rejected:'已退回', accepted:'已通过', partial:'部分交付' }[status];
 }

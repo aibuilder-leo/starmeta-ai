@@ -26,6 +26,15 @@ export function issueApprovalCard(db: Db, taskId: string, kind: string, recipien
   if (!cardEnabled() || (kind !== 'gate' && kind !== 'review')) return;
   const task = db.get<{ version: number; delivery_version: number; created_by_user_id: string }>('SELECT version,delivery_version,created_by_user_id FROM tasks WHERE id=?', taskId);
   if (!task || task.created_by_user_id === recipient) return;
+  if (kind === 'review') {
+    // WPS 不能逐项核对。与 decideP1 一致，只读本版交付绑定的证据，不能用最近一次验证替代。
+    const delivery = db.get<{ checks_json: string | null }>(`
+      SELECT e.checks_json FROM artifacts a
+      LEFT JOIN evidence e ON e.task_id=a.task_id AND e.id=a.evidence_id AND e.delivery_version=a.delivery_version
+      WHERE a.task_id=? AND a.delivery_version=? AND a.kind IN ('coding_delivery','report')
+      ORDER BY a.rowid DESC LIMIT 1`,taskId,task.delivery_version);
+    if (!delivery?.checks_json || (JSON.parse(delivery.checks_json) as Array<{ result: string }>).some(check => check.result === 'unverified')) return;
+  }
   const gate = kind === 'gate' && db.get<{ id: string }>("SELECT id FROM gates WHERE session_id=? AND state='pending' ORDER BY created_at DESC LIMIT 1",taskId);
   if (kind === 'gate' && !gate) return;
   const cardId = randomUUID();

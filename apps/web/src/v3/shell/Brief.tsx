@@ -10,7 +10,7 @@ import type { Overview, V3Session, V3SessionCard } from '../types';
 import { planReplies } from './plan-replies';
 import { TaskSummary } from './TaskSummary';
 import { VersionComparison } from './VersionComparison';
-import { deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
+import { manualStatus, deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
@@ -256,7 +256,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
           {checker && <div><strong>{checker.observations.length}</strong><span>评审标注</span></div>}
         </>}
       </div>
-      <button className="brief-row" onClick={()=>jump(2)}><Icon name="proof" size={16}/><span>{proof?.tests?.length?tests.text:proof?.passed?'报告校验通过':'验证详情'}{manual>0?' · '+manual+(versionOf(v)?.manualConfirmation?' 项已人工核对':' 项需人工核对'):''}</span><Icon name="next" size={15}/></button>
+      <button className="brief-row" onClick={()=>jump(2)}><Icon name="proof" size={16}/><span>{proof?.tests?.length?tests.text:proof?.passed?'报告校验通过':'验证详情'}{manual>0?' · '+manual+' 项'+manualStatus(versionOf(v),proof):''}</span><Icon name="next" size={15}/></button>
       <button className="brief-row" onClick={()=>jump(3)}><Icon name="branch" size={16}/><span>{linkLabel || (report?'查看报告':'版本与改动')}{versionCount>1?' · '+versionCount+' 个版本':''}</span><Icon name="next" size={15}/></button>
       <button className="brief-row" onClick={()=>jump(4)}><Icon name="grow" size={16}/><span>{followups ? '查看 '+followups+' 个带入经验的后续任务':used ? '带入 '+used+' 条历史经验':learned.length ? '已确认 '+learned.length+' 条项目约定':'查看经验与反馈'}</span><Icon name="next" size={15}/></button>
     </Panel>
@@ -295,7 +295,7 @@ function Execution({v,overview}:Details & Roster){
 }
 function Verification({v}:Details){
   const proof=proofOf(v),tests=proof?.tests??[],report=currentReport(v);
-  const confirmation=versionOf(v)?.manualConfirmation;
+  const delivery=versionOf(v);
   return <div className="brief-columns">
     <Panel title="验证结果" aside={proof && <span className={'brief-badge '+(proof.passed?'':'warn')}>{proof.passed?'平台验证通过':'平台验证未通过'}</span>}>
       {tests.map(t=><div className="brief-item" key={t.commandId}>
@@ -304,10 +304,10 @@ function Verification({v}:Details){
       </div>)}
       {!tests.length&&<Empty>此版本暂无测试命令记录。</Empty>}
       {proof?.checks?.map((c,i)=>{
-        const confirmed=c.result==='unverified' && confirmation?.evidenceId===proof.id && confirmation?.checkIndexes.includes(i);
+        const status=c.result==='unverified' ? manualStatus(delivery,proof,i) : undefined;
         return <div key={i} className="brief-item"><b>{c.text}</b>
-          {confirmed ? <>
-            <p>已人工核对</p>
+          {status && status!=='需人工核对' ? <>
+            <p>{status}</p>
             {c.basis && <details className="brief-log"><summary>原始自动验证说明</summary><p>{c.basis}</p></details>}
           </> : <p className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':'需人工核对'}{c.basis?' · '+c.basis:''}</p>}
         </div>;

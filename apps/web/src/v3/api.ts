@@ -8,7 +8,7 @@ import { rd, post } from './http';
 import { openOverviewStream, openSessionStream } from './stream';
 import type { Connections } from './base-types';
 import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
-import { AuditPage, type CreateSessionBody } from '@starmeta-ai/contracts/rd/browser';
+import { AuditPage, type CreateSessionBody, SandboxOutputChunk } from '@starmeta-ai/contracts/rd/browser';
 import type { NotificationPrefs } from './notifications';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
@@ -197,11 +197,16 @@ export function openSandboxStream(sessionId: string, sandboxId: string, after: n
           buffer += decoder.decode(chunk.value, { stream: true });
           const frames = buffer.split(/\r?\n\r?\n/); buffer = frames.pop() ?? '';
           for (const frame of frames) {
-            const data = frame.split(/\r?\n/).find((line) => line.startsWith('data:'));
-            if (!data) continue;
+            const lines = frame.split(/\r?\n/);
+            const event = lines.find(line => line.startsWith('event:'))?.slice(6).trim();
+            const data = lines.find(line => line.startsWith('data:'));
+            if (!data || (event && event !== 'output')) continue;
             try {
-              const parsed = JSON.parse(data.slice(5).trim()) as { type?: string; chunk?: SandboxOutputPage['chunks'][number] };
-              if (parsed.type === 'output' && parsed.chunk && parsed.chunk.seq > last) { last = parsed.chunk.seq; onChunk(parsed.chunk); }
+              const payload = JSON.parse(data.slice(5));
+              const parsed = SandboxOutputChunk.safeParse(payload?.type === 'output' ? payload.chunk : event === 'output' ? payload : null);
+              if (!parsed.success || parsed.data.sandboxId !== sandboxId || parsed.data.seq <= last) continue;
+              last = parsed.data.seq;
+              onChunk(parsed.data);
             } catch { /* 忽略非 JSON 帧 */ }
           }
         }
