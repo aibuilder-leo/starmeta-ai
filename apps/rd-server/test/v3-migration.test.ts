@@ -88,6 +88,16 @@ describe('legacy v6 database migrations', () => {
         ]);
         expect(db.get("SELECT responsibility, skills_json FROM employees WHERE id = 'emp_legacy'"))
           .toEqual({ responsibility: '', skills_json: '["code","review"]' });
+        expect(db.get("SELECT owner_user_id FROM employees WHERE id='emp_legacy'")).toEqual({ owner_user_id: null });
+        expect(db.get("SELECT project_id,status,message FROM employee_projects WHERE employee_id='emp_legacy'"))
+          .toEqual({ project_id: 'prj_demo', status: 'ready', message: '' });
+        const snapshots = readdirSync(join(dir, 'backups')).filter(name => /^pre-employee-access-[\da-f-]+\.sqlite$/.test(name));
+        expect(snapshots).toHaveLength(1);
+        const snapshot = new DatabaseSync(join(dir, 'backups', snapshots[0]!), { readOnly: true });
+        try {
+          expect(snapshot.prepare("SELECT 1 FROM pragma_table_info('employees') WHERE name='owner_user_id'").get()).toBeUndefined();
+          expect(snapshot.prepare("SELECT project_id FROM employee_projects WHERE employee_id='emp_legacy'").get()).toEqual({ project_id: 'prj_demo' });
+        } finally { snapshot.close(); }
         expect(db.get("SELECT work_kind, mode, duty FROM triggers WHERE id = 'trg_legacy'"))
           .toEqual({ work_kind: null, mode: 'act', duty: 1 });
         const tables = db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").map((row) => row.name);

@@ -160,7 +160,7 @@ export async function crossCheck(deps: ControlPlaneDeps, task: TaskRow, ev: Evid
       return !deps.state.shuttingDown && !fresh.stopping && fresh.state === 'verifying' && fresh.base_sha === ev.base_sha
         && fresh.plan_version_id === ev.plan_version_id && ev.task_id === fresh.id && store.latestEvidence(fresh.id)?.id === ev.id
         && reviewer.state === 'ready' && reviewer.active_revision_id === revision && parseEmployeeSkills(reviewer.skills_json).includes('review')
-        && store.employeeProjects(reviewer.id).includes(task.project_id) && store.employeeProjects(fresh.employee_id).includes(task.project_id)
+        && store.readyEmployeeProjects(reviewer.id).includes(task.project_id) && store.readyEmployeeProjects(fresh.employee_id).includes(task.project_id)
         && store.v3.teamMembers(task.id).some(m => m.employee_id === reviewerId && m.state !== 'left')
         && caps.includes('read_code') && caps.includes('submit_report');
     } catch { return false; }

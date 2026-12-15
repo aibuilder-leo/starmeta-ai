@@ -1,3 +1,4 @@
+import { readyForProject } from '../employee/assignments';
 import type { V3Employee, V3SessionCard } from '../types';
 import { EmpAv } from './parts';
 import { shellLink } from './route';
@@ -14,7 +15,7 @@ export function Today() {
 }
 
 export function Team({employees,projectId}:{employees:V3Employee[];projectId:string|undefined}){
-  const ready=employees.filter(e=>e.state==='ready' && projectId && (e.projectIds?.includes(projectId) || e.projectId===projectId));
+  const ready=employees.filter(e=>readyForProject(e, projectId));
   if (!ready.length) return null;
   return <section className="work-team" aria-label="项目员工">
     <h2>项目成员 <span>{ready.length}</span></h2>

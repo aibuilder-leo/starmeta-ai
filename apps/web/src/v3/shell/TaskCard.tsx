@@ -1,3 +1,4 @@
+import { readyForProject, projectStatus } from '../employee/assignments';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { CardAcceptance } from './CardAcceptance';
 import type { TaskCard, TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
@@ -74,14 +75,18 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
     }
     edit(current);
   });
-  const valid = (e: V3Employee, stage: TaskCardStage) => e.state === 'ready' && e.projectIds.includes(card.projectId) &&
+  const valid = (e: V3Employee, stage: TaskCardStage) => readyForProject(e, card.projectId) &&
     (editing?.eligibleEmployeeIds ? editing.eligibleEmployeeIds[stage].includes(e.id) :
       stage === 'design' ? e.templateId === 'architect' || e.skills?.includes('observe') : e.skills?.includes(stage === 'build' ? 'code' : 'review')) &&
     (stage !== 'review' || e.id !== selected.build);
   const unavailable = (stage: TaskCardStage) => selected[stage] && !employees.some(e => e.id === selected[stage] && valid(e,stage));
+  const stale = (stage: TaskCardStage) => {
+    const employee = employees.find(e => e.id === assigned(stage));
+    return employee?.projectReadiness !== undefined && !readyForProject(employee, card.projectId);
+  };
   const noAnalyst = analysis && card.state==='proposed' && !assigned('design') && !card.eligibleEmployeeIds?.design.length;
-  const available = employees.filter(e => e.projectIds?.includes(card.projectId) && e.state==='ready' && (e.templateId==='architect' || e.skills?.includes('observe')));
-  const pending = employees.find(e => e.projectIds?.includes(card.projectId) && e.state==='needs_setup');
+  const available = employees.filter(e => readyForProject(e, card.projectId) && (e.templateId==='architect' || e.skills?.includes('observe')));
+  const pending = employees.find(e => e.projectIds?.includes(card.projectId) && (e.state==='needs_setup' || projectStatus(e, card.projectId)?.status === 'needs_setup'));
   return <>{card.requestText && !repeated && <div className="m me"><div className="bubble">{card.requestText}</div></div>}
     <div className="m"><AssistantMark/><div className="body"><div className="who">星伴<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
@@ -97,7 +102,7 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
             })} /> : <>
           {noAnalyst ? <div className="setup-reason" role="status">
             <b>{available.length ? '请选择员工，系统会核对能否接手' : '还没有能分析这个项目的在线员工'}</b>
-            <p>{pending && pending.name+' 待配置。'+(pending.setup?.message ?? '')}
+            <p>{pending && pending.name+' 待配置。'+(projectStatus(pending, card.projectId)?.message ?? pending.setup?.message ?? '')}
               {onHire ? '请选择具备问题分析能力的员工。' : '请项目负责人配置具备问题分析能力的员工。'}</p>
             {onHire && <div className="acts"><a className="btn" href={adminLink('project','run',card.projectId)}>检查项目配置</a>
               <button type="button" className="btn" onClick={onHire}>新建员工</button></div>}
@@ -111,7 +116,7 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
                 {unavailable(stage) && <option disabled value={selected[stage]}>原员工不可选，请重新选择</option>}
                 {employees.filter(e => valid(e, stage)).map(e => <option value={e.id} key={e.id}>{e.name}</option>)}</select>
                 : e ? ' · ' + e.name + '（' + employeeRole(e) + '）' : optional ? ' · 未安排，可选' : ' · 待分配'}</span>
-              {!editing && !optional && (!e ? <span className="chip warn">{problem ?? '请重新选择员工'}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
+              {!editing && !optional && (!e || stale(stage) ? <span className="chip warn">{problem ?? '请重新选择员工'}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
           })}</div>}
           {editing && !analysis && !employees.some(e => valid(e,'review')) &&
             <p className="tiny" role="status">暂无其他在线员工可交叉检查。添加本项目的评审员工后，点击「刷新名单」。</p>}
@@ -127,7 +132,7 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
             : editing ? <><button className="btn ink" disabled={busy || stages.some(unavailable) || editing.version !== card.version}
               onClick={() => void update(async () => { onUpdate(await cardApi.adjust(editing, needsDesign, stages.flatMap(stage => selected[stage] ? [{ stage, employeeId: selected[stage]! }] : []))); edit(null); })}>确认分工</button>
               <button className="btn" disabled={busy} onClick={refreshTeam}>刷新名单</button>
-              <button className="btn" disabled={busy} onClick={() => { edit(null); setError(''); }}>取消</button></> : <><button className="btn ink" disabled={busy || (!analysis && !assigned('build')) || ((analysis || card.needsDesign) && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>{analysis ? '开始只读分析' : '开始任务'}</button>
+              <button className="btn" disabled={busy} onClick={() => { edit(null); setError(''); }}>取消</button></> : <><button className="btn ink" disabled={busy || stages.some(stale) || (!analysis && !assigned('build')) || ((analysis || card.needsDesign) && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>{analysis ? '开始只读分析' : '开始任务'}</button>
               <button ref={editButton} className="btn" disabled={busy} onClick={() => { setError(''); setCriteria(card); }}>{analysis ? '修改验收' : '修改验收与交付'}</button>
               <button className="btn" disabled={busy} onClick={refreshTeam}>调整分工</button></>}</div></>}</div></>}
       {error && <div role="alert" className="tiny">{error}</div>}</div></div></>;

@@ -1,6 +1,6 @@
 import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import type {
-  SessionWorkOutput,
+  EmployeeAccess, SessionWorkOutput,
   CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
@@ -109,7 +109,7 @@ export interface V3Session {
   };
 }
 
-export type V3Employee = EmployeeView & { position?: 'engineer' | 'test' | 'review'; positionName?: string; templateName?: string; responsibility?: string; skills?: EmployeeSkill[]; skillLabel?: string };
+export type V3Employee = EmployeeView & Partial<EmployeeAccess> & { position?: 'engineer' | 'test' | 'review'; positionName?: string; templateName?: string; responsibility?: string; skills?: EmployeeSkill[]; skillLabel?: string };
 
 export interface ProjectSystemView {
   id: string; projectId: string; kind: 'monitor' | 'log' | 'pipeline'; name: string; url: string;

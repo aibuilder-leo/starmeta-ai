@@ -55,6 +55,7 @@ export interface P1HttpOptions {
   /** F4 交付后复盘：enqueue 同步、drain 异步；由 boot 的独立定时器驱动。 */
   retrospectives?: { enqueue(limit?: number): { queued: number; skipped: number }; drain(): Promise<{ processed: number }> };
   operations?: P1Operations;
+  onMemberChange?: (projectId: string, userId: string) => Promise<void>;
   /** 每次请求新建一个，用于计算待处理事项的可处理人（T13）。 */
   attention?: () => P1Attention;
   handoffs?: P1Handoffs;
@@ -128,6 +129,8 @@ const protectedWriteRoutes = new Set([
   ...p1GrowthWriteRoutes,
   ...p1IntegrationWriteRoutes,
   'POST /api/employees',
+  'PUT /api/employees/:id/projects/:projectId',
+  'DELETE /api/employees/:id/projects/:projectId',
   'POST /api/employees/:id/evaluations',
   'POST /api/sessions',
   'POST /api/tasks',
@@ -137,6 +140,8 @@ const protectedWriteRoutes = new Set([
   'POST /api/settings/kill-switch',
   'POST /api/employees/:id/model', 'POST /api/employees/:id/model/test',
   'POST /api/employees/:id/state',
+  'POST /api/employees/:id/skills',
+  'POST /api/employees/:id/setup/retry',
   'POST /api/sessions/:id/gates/:gateId/decision',
   'POST /api/sessions/:id/answers',
   'POST /api/tasks/:id/answers',
@@ -401,10 +406,17 @@ export class P1Http {
     return this.options.access.visibleProjectIds(this.identity(req).caller);
   }
 
+  employeeViewer(req: FastifyRequest) {
+    if (this.options.preview) return undefined;
+    const { caller, session } = this.identity(req);
+    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    return { userId: session.userId, isAdmin: this.options.operations?.isPlatformAdmin(caller) ?? false };
+  }
+
   async overview(req: FastifyRequest, cp: ControlPlane, selfService?: PersonalRepositoryPolicy) {
     const before = this.streamScope(req);
     if (!before) throw new AuthError('auth_required');
-    const value = await cp.overview(before);
+    const value = await cp.overview(before, this.employeeViewer(req));
     const after = this.streamScope(req);
     if (!after) throw new AuthError('auth_required');
     if (JSON.stringify(before) !== JSON.stringify(after)) throw new ProjectAccessError('forbidden');
@@ -539,7 +551,6 @@ export class P1Http {
     if (roles) app.get('/api/employee-templates', async (req) => {
       const { caller, session } = this.identity(req);
       const projects = this.projectScope(req);
-      if (projects.length === 0) return { templates: [] };
       const templates = z.array(employeeTemplate).max(100).parse(await roles.list(caller, projects));
       if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
       if (JSON.stringify(projects) !== JSON.stringify(this.projectScope(req))) throw new ProjectAccessError('forbidden');
@@ -581,14 +592,18 @@ export class P1Http {
     });
     app.put('/api/projects/:id/members/:userId', async (req) => {
       const { id, userId: target } = req.params as { id: string; userId: string };
-      return this.options.memberships.put(this.identity(req).caller, id, target, memberPut.parse(req.body), requestKey(req));
+      const result = this.options.memberships.put(this.identity(req).caller, id, target, memberPut.parse(req.body), requestKey(req));
+      await this.options.onMemberChange?.(id, target);
+      return result;
     });
     app.delete('/api/projects/:id/members/:userId', async (req) => {
       const { id, userId: target } = req.params as { id: string; userId: string };
       const data = memberDelete.parse(req.body);
-      return this.options.memberships.delete(this.identity(req).caller, id, target, {
+      const result = this.options.memberships.delete(this.identity(req).caller, id, target, {
         expectedVersion: data.expectedVersion, ...(data.transferToUserId ? { transferToUserId: data.transferToUserId } : {}),
       }, requestKey(req));
+      await this.options.onMemberChange?.(id, target);
+      return result;
     });
     app.post('/api/sessions/:id/attention/remind', async (req) => {
       if (!this.reminders) throw new ProjectAccessError('not_found');

@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { CallerContext } from '@starmeta-ai/contracts/rd';
 import { openDatabase, type Db } from '../src/db';
 import { migrateAuth } from '../src/auth';
+import { readEmployeeAccess } from '../src/employee-access';
+import { P1Operations } from '../src/p1/operations';
 import { migrateProjectAccess, ProjectMemberships, SqliteProjectAccess } from '../src/p1/project-access';
+import { Store } from '../src/store';
 
 const date = '2026-12-01T12:00:00.000Z';
 const issuer = 'https://identity.invalid';
@@ -37,6 +40,97 @@ function fixture() {
   const access = new SqliteProjectAccess(db);
   return { db, access, members: new ProjectMemberships(db, access, () => date) };
 }
+
+describe('employee ownership and project assignments', () => {
+  const defaults = { name: '研发', templateId: 'fullstack-engineer', scopeText: '', environmentId: 'env_local',
+    state: 'ready' as const, setup: null, caps: {} };
+
+  it('allows a local hire without a project, including after the last binding is removed', () => {
+    const db = openDatabase(':memory:');
+    databases.push(db);
+    const store = new Store(db);
+    const { id } = store.insertEmployee({ ...defaults, projectId: null, ownerUserId: 'local' });
+    expect(store.employeeProjects(id)).toEqual([]);
+    expect(store.mustEmployee(id).project_id).toBeNull();
+    expect(readEmployeeAccess(store, id, 'local', [], false)).toEqual({
+      ownership: 'mine', canManage: true, canChat: true, projectReadiness: [],
+    });
+    store.patchEmployee(id, 1, { state: 'disabled' });
+    expect(readEmployeeAccess(store, id, 'local', [], false)?.canChat).toBe(false);
+  });
+
+  it('keeps personal employees private and retains legacy all-project management without elevating co-owners', () => {
+    const { db, access } = fixture();
+    const store = new Store(db);
+    const operations = new P1Operations(db, access, [{ issuer, sub: 'external-viewer' }]);
+    const { id } = store.insertEmployee({ ...defaults, projectId: null, ownerUserId: 'outsider' });
+    const read = (who: string) => readEmployeeAccess(store, id, who, access.visibleProjectIds(principal(who)), who === 'viewer');
+    expect(read('outsider')).toEqual({ ownership: 'mine', canManage: true, canChat: true, projectReadiness: [] });
+    expect(read('owner')).toBeUndefined();
+    expect(read('viewer')).toBeUndefined();
+    expect(operations.canManageEmployee(principal('outsider', 'https://foreign.invalid'), id)).toBe(false);
+    expect(operations.canManageEmployee(principal('viewer'), id)).toBe(false);
+    db.run("INSERT INTO p1_project_members VALUES ('project-a','outsider','owner',1)");
+    store.bindEmployeeProject(id, 'project-a');
+    store.bindEmployeeProject(id, 'project-b');
+    db.run("UPDATE employee_projects SET status='needs_setup' WHERE project_id='project-a' AND employee_id=?", id);
+    expect(store.activeEmployeeProjects(id)).toEqual(['project-a', 'project-b']);
+    expect(store.readyEmployeeProjects(id)).toEqual(['project-b']);
+    expect(read('owner')).toEqual({ ownership: 'shared', canManage: false, canChat: true,
+      projectReadiness: [{ projectId: 'project-a', status: 'needs_setup', message: '' }] });
+    expect(operations.canManageEmployee(principal('viewer'), id)).toBe(true);
+    expect(operations.canManageEmployee(principal('owner'), id)).toBe(false);
+    const old = store.insertEmployee({ ...defaults, projectId: 'project-a' });
+    expect(operations.canManageEmployee(principal('owner'), old.id)).toBe(true);
+    store.bindEmployeeProject(old.id, 'project-b');
+    expect(operations.canManageEmployee(principal('owner'), old.id)).toBe(false);
+    expect(operations.canManageEmployee(principal('outsider'), old.id)).toBe(true);
+  });
+
+  it.each(['demote', 'revoke'])('suspends just the affected project when the employee owner loses authority via %s', action => {
+    const { db, members, access } = fixture();
+    const store = new Store(db);
+    db.run("INSERT INTO p1_project_members VALUES ('project-a','outsider','owner',1)");
+    const { id } = store.insertEmployee({ ...defaults, projectId: 'project-a', ownerUserId: 'outsider' });
+    store.bindEmployeeProject(id, 'project-b');
+    const other = store.insertEmployee({ ...defaults, projectId: 'project-a', ownerUserId: 'owner' });
+    for (const project of ['project-a', 'project-b']) {
+      db.run('INSERT INTO chat_groups(id,project_id,name,created_by,created_at,updated_at,request_id,input_hash) VALUES(?,?,?,?,?,?,?,?)',
+        project, project, 'group', 'owner', date, date, project, 'hash');
+      db.run("INSERT INTO chat_group_members VALUES(?,'employee',?)", project, id);
+      db.run(`INSERT INTO triggers(id,name,kind,spec_json,task_kind,employee_id,project_id,goal_template,runner_pref,
+        budget_json,daily_limit,max_concurrency,consecutive_failure_limit,state,request_id,request_hash,created_at,updated_at)
+        VALUES (?,'schedule','schedule','{}','coding',?,?,'work','auto','{}',4,1,3,'enabled',?,'hash',?,?)`,
+      project, id, project, project, date, date);
+      db.run(`INSERT INTO project_systems(id,project_id,kind,name,url,environment,account_label,how_to,created_at,updated_at)
+        VALUES (?,?,'web','test','https://example.invalid','qa','test','',?,?)`, project, project, date, date);
+      db.run("INSERT INTO system_logins VALUES(?,?,'ready',?)", project, id, date);
+    }
+    if (action === 'demote') members.put(principal('owner'), 'project-a', 'outsider', { role: 'member', expectedVersion: 1 });
+    else members.delete(principal('owner'), 'project-a', 'outsider', { expectedVersion: 1 });
+    expect(store.employeeProjects(id)).toEqual(['project-a', 'project-b']);
+    expect(store.readyEmployeeProjects(id)).toEqual(['project-b']);
+    expect(store.activeEmployeeProjects(id)).toEqual(['project-b']);
+    expect(store.readyEmployeeProjects(other.id)).toEqual(['project-a']);
+    expect(store.mustEmployee(id)).toMatchObject({ version: 2, state: 'ready' });
+    expect(readEmployeeAccess(store, id, 'member', ['project-a'], false)).toBeUndefined();
+    expect(readEmployeeAccess(store, id, 'owner', ['project-a'], false)).toMatchObject({
+      canChat: false, canManage: false, projectReadiness: [{ projectId: 'project-a', status: 'suspended' }],
+    });
+    expect(access.allows(principal('member'), 'read', { projectId: 'project-a', kind: 'employee', resourceId: id })).toBe(false);
+    expect(access.allows(principal('owner'), 'dispatch', { projectId: 'project-a', kind: 'employee', resourceId: id })).toBe(false);
+    expect(db.all('SELECT group_id FROM chat_group_members WHERE member_id=?', id)).toEqual([{ group_id: 'project-b' }]);
+    expect(db.all('SELECT system_id FROM system_logins WHERE employee_id=?', id)).toEqual([{ system_id: 'project-b' }]);
+    expect(db.all('SELECT state FROM triggers WHERE employee_id=? ORDER BY project_id', id)).toEqual([{ state: 'disabled' }, { state: 'enabled' }]);
+    expect(db.get("SELECT employee_id,project_id FROM audit_log WHERE action='employee.project_suspended'"))
+      .toEqual({ employee_id: id, project_id: 'project-a' });
+    members.put(principal('owner'), 'project-a', 'outsider', { role: 'owner', expectedVersion: 2 });
+    expect(store.activeEmployeeProjects(id)).toEqual(['project-b']);
+    expect(readEmployeeAccess(store, id, 'outsider', ['project-a', 'project-b'], false)).toMatchObject({
+      canManage: true, canChat: true, projectReadiness: [{ status: 'suspended' }, { status: 'ready' }],
+    });
+  });
+});
 
 describe('P1 A2 project access and ownership', () => {
   it('scopes visibility and conceals same and cross-project absence with one error', () => {

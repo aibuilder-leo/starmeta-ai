@@ -28,9 +28,9 @@ export interface EmployeeStats {
     projectId?: string; memory?: { id: string; version: number; state: string }; conflict?: { id: string; version: number; text: string; state: string } }>;
 }
 
-export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId: string, days: number, projectIds?: readonly string[], now = new Date()): EmployeeStats {
+export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId: string, days: number, projectIds?: readonly string[], now = new Date(), authorized = false): EmployeeStats {
   const employee = deps.store.getEmployee(employeeId);
-  if (!employee || (projectIds !== undefined && !deps.store.employeeProjects(employeeId).some((id) => projectIds.includes(id)))) {
+  if (!employee || (!authorized && projectIds !== undefined && !deps.store.employeeProjects(employeeId).some((id) => projectIds.includes(id)))) {
     throw new RdError(ErrorCodes.not_found, '员工不存在');
   }
   const windowDays = Math.max(1, Math.min(90, Math.trunc(days) || 30));

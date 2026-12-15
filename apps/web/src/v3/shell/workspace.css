@@ -298,3 +298,4 @@
 .sm-shell .report-detail { font-size: 14px; overflow-wrap: anywhere; }
 .sm-shell .report-detail h3 { margin: 18px 0 6px; font-size: 15px; }
 .sm-shell .report-detail .shell-answer { font-size: 14px; }
+.sm-shell aside .li.on > .tiny { color: inherit; }

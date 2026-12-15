@@ -18,9 +18,11 @@ const response = z.object({ results: z.array(z.object({
   url: z.string().max(400).transform(secureUrl), title: z.string().min(1).max(180), excerpt: z.string().min(1).max(800),
 })).min(1).max(5) });
 
-export async function searchSources(store: Store, employeeId: string, question: string, signal: AbortSignal, endpoint = researchEndpoints()[0]) {
+export async function searchSources(store: Store, employeeId: string, question: string, signal: AbortSignal, endpoint?: string) {
   const employee = store.mustEmployee(employeeId);
-  if (!researchRoles.includes(employee.template_id)) return undefined;
+  // A personal conversation with an unassigned employee stays text-only, including research roles.
+  if (!researchRoles.includes(employee.template_id) || !store.activeEmployeeProjects(employeeId).length) return undefined;
+  endpoint ??= researchEndpoints()[0];
   if (!endpoint || !researchEndpoints().includes(endpoint) || employee.state !== 'ready' || store.getSetting('kill_switch'))
     throw new RdError(ErrorCodes.forbidden, '受控检索不可用');
   // No prompt, repository, group history, or model-controlled URL crosses the proxy.
@@ -42,6 +44,8 @@ export async function searchSources(store: Store, employeeId: string, question: 
       chunks.push(part.value);
     }
   } finally { await reader.cancel(); }
+  if (store.mustEmployee(employeeId).state !== 'ready' || !store.activeEmployeeProjects(employeeId).length || store.getSetting('kill_switch'))
+    throw new RdError(ErrorCodes.forbidden, '受控检索不可用');
   const { results } = response.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
   const urls = [...new Set(results.map(item => item.url))];
   store.audit('employee.research', JSON.stringify({ digest: requestHash(query), urls }), { employeeId });

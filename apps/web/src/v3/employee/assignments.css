@@ -1,0 +1,30 @@
+.employee-assignments, .employee-assignments .assignment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.employee-assignments .assignment {
+  gap: 4px;
+  padding: 4px 0;
+}
+.employee-assignments .assignment-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.employee-assignments .assignment-name, .employee-assignments select {
+  flex: 1 1 100px;
+  min-width: 0;
+}
+.employee-assignments .assignment-select {
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  font: inherit;
+  padding: 6px 8px;
+}
+.employee-assignments [role="alert"] { color: var(--err, #b33124); }

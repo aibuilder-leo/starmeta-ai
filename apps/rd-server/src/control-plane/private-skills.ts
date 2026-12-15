@@ -14,17 +14,42 @@ function previous(deps: ControlPlaneDeps, id: string, active: string) {
   return deps.store.database.get<{ previous_id: string }>("SELECT previous_id FROM employee_skill_decisions WHERE employee_id=? AND adopted_id=? AND action='adopt'", id, active);
 }
 
+// Skill adoption can be followed by capability or profile edits. Rebuild from the current frozen
+// revision instead of rolling those edits back. Historical bundles and decisions remain immutable.
+export async function prepareCleanEmployeeRevision(deps: ControlPlaneDeps, id: string) {
+  const { store } = deps;
+  if (!store.database.get("SELECT 1 FROM employee_skill_decisions WHERE employee_id=? AND action='adopt'", id)) return;
+  const employee = store.mustEmployee(id);
+  const active = revision(deps, id, employee.active_revision_id);
+  const base = await loadEmployeeConfiguration(active.bundle_path);
+  if (base.manifest.employeeId !== id || base.manifest.revisionId !== active.id || base.manifest.bundleHash !== active.files_sha256)
+    throw new RdError(ErrorCodes.conflict, '配置完整性校验未通过');
+  if (!base.skills.some(skill => skill.manifest.source === 'employee-private')) return;
+  const revisionId = store.reserveRevision(id);
+  const clean = await compileEmployeeConfiguration({
+    employeeId: id, revisionId, baseBundlePath: base.bundlePath, omitPrivateSkills: true,
+    ...base.employee, outputRoot: join(deps.workspace.dataDir, 'employee-configs'),
+  });
+  if (store.mustEmployee(id).version !== employee.version) throw new RdError(ErrorCodes.version_conflict, '员工配置已变化，请刷新');
+  store.completeRevision(revisionId, { templateVersion: clean.manifest.templateVersion,
+    bundlePath: clean.bundlePath, hash: clean.manifest.bundleHash, manifest: clean.manifest });
+  // The caller commits active_revision_id together with the assignment, then updates the cache.
+  return { revisionId, configuration: clean, activate: () => { deps.configurations.set(id, clean); } };
+}
+
 // Never propagate one project's notes into a shared employee's bundle.
 export function skillReview(deps: ControlPlaneDeps, id: string, owner: (project: string) => string): SkillReview {
   const projects = deps.store.employeeProjects(id);
-  if (projects.length !== 1) throw new RdError(ErrorCodes.not_found, '仅专属员工可将项目经验编入配置');
+  if (projects.length !== 1 || !deps.store.activeEmployeeProjects(id).includes(projects[0]!))
+    throw new RdError(ErrorCodes.not_found, '仅专属员工可将项目经验编入配置');
   owner(projects[0]!);
   const employee = deps.store.mustEmployee(id);
   const active = revision(deps, id, employee.active_revision_id);
   const proposals: EmployeeSkillProposal[] = [];
   const rows = deps.store.database.all<{ id: string; text: string; revision: number; task: string }>(
     "SELECT m.id,m.text,m.revision,t.id AS task FROM memories m JOIN tasks t ON t.id=m.source_session_id AND t.employee_id=m.scope_ref " +
-    "WHERE m.scope='employee' AND m.scope_ref=? AND t.project_id=? AND m.state='active' AND m.purge_pending=0 " +
+    "WHERE m.scope='employee' AND m.scope_ref=? AND m.state='active' AND m.purge_pending=0 " +
+    `AND ${deps.store.knowledge.employeeMemoryProjectFilter()} ` +
     "AND NOT EXISTS (SELECT 1 FROM employee_skill_decisions d WHERE d.employee_id=m.scope_ref AND d.proposal_id=m.id||':'||m.revision) " +
     "ORDER BY m.updated_at DESC LIMIT 20", id, projects[0]!);
   for (const row of rows) {

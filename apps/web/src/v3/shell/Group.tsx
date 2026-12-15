@@ -1,3 +1,4 @@
+import { readyForProject } from '../employee/assignments';
 import { AcceptDelivery } from '../work/ManualAcceptance';
 import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
@@ -140,7 +141,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   const { thread } = group;
   const [busy, setBusy] = useState(false);
   const members = session ? memberIds(session, employees) : [];
-  const composer = useGroupMentions(employees.filter(e => members.includes(e.id)), 'task', busy || !session);
+  const composer = useGroupMentions(employees.filter(e => members.includes(e.id) && (!e.projectReadiness || readyForProject(e, session?.task.projectId))), 'task', busy || !session);
   const [actionError, setActionError] = useState('');
   const [feedback, setFeedback] = useState<number>();
   const [answerNote, setAnswerNote] = useState('');

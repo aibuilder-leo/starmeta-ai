@@ -1,0 +1,94 @@
+import { expect, it } from 'vitest';
+import { removeTestDir, tempServer } from './helpers';
+import { issuer, openGate, openPair } from './p1-pair';
+
+const hire = { name: '小云', requestId: 'employee', skills: ['code', 'review'] };
+
+it('allows a zero-project user to hire, assign, share and withdraw an employee without losing personal access', async () => {
+  const { server, signIn, dir } = openPair();
+  try {
+    await server.ready;
+    const alice = await signIn('alice');
+    const bob = await signIn('bob');
+    const other = await signIn('mallory');
+    expect((await bob.read('/projects')).json().projects).toEqual([]);
+    expect((await bob.read('/employee-templates')).json().templates.length).toBeGreaterThan(0);
+    const response = await bob.write('POST', '/employees', hire, 'create');
+    expect(response.statusCode, response.body).toBe(201);
+    const { employee } = response.json();
+    const path = '/employees/' + employee.id;
+    expect(employee).toMatchObject({ ownership: 'mine', canManage: true, canChat: true, state: 'ready',
+      projectIds: [], projectId: null, projectReadiness: [], caps: { readCode: 'missing', editCode: 'missing' } });
+    expect(server.cp.store.v3.getWorkstation(employee.id)).toBeUndefined();
+    expect((await bob.read('/overview')).json().employees).toMatchObject([{ id: employee.id }]);
+    expect((await bob.read(path + '/stats')).statusCode).toBe(200);
+    expect((await bob.read(path + '/connections')).statusCode).toBe(200);
+    for (const user of [alice, other]) {
+      expect((await user.read('/employees')).json().employees).toEqual([]);
+      for (const sub of ['', '/stats', '/connections', '/model']) expect((await user.read(path + sub)).statusCode).toBe(404);
+    }
+    const registered = await alice.write('POST', '/projects', { requestId: 'bob-repo', name: '测试项目',
+      repoPath: server.cp.store.mustProject('prj_demo').repo_path, codeHostKind: 'fake', firstOwner: { issuer, sub: 'bob' } }, 'register');
+    expect(registered.statusCode, registered.body).toBe(201);
+    const projectId = registered.json().project.id;
+    const project = '/projects/' + projectId;
+    const route = path + project;
+    const members = (await bob.read(project + '/members')).json();
+    expect((await bob.write('PUT', project + '/members/' + other.userId, { role: 'member', expectedVersion: members.version }, 'add')).statusCode).toBe(200);
+    const input = { expectedVersion: employee.version };
+    const bound = await bob.write('PUT', route, input, 'bind');
+    expect(bound.statusCode, bound.body).toBe(200);
+    expect((await bob.write('PUT', route, input, 'bind')).statusCode).toBe(200);
+    expect((await bob.write('PUT', route, input, 'stale')).statusCode).toBe(409);
+    const shared = (await other.read(path)).json().employee;
+    expect(shared).toMatchObject({ ownership: 'shared', canManage: false, canChat: true, projectIds: [projectId],
+      projectReadiness: [{ projectId, status: 'ready' }] });
+    const current = { expectedVersion: shared.version };
+    expect((await other.write('DELETE', route, current, 'remove')).statusCode).toBe(403);
+    expect((await other.write('POST', path + '/state', { ...current, state: 'paused' }, 'pause')).statusCode).toBe(403);
+    const unbound = await bob.write('DELETE', route, current, 'remove');
+    expect(unbound.statusCode, unbound.body).toBe(200);
+    expect((await bob.write('DELETE', route, current, 'remove')).statusCode).toBe(200);
+    expect((await other.read(path)).statusCode).toBe(404);
+    expect((await bob.read(path)).json().employee).toMatchObject({ projectId: null, projectIds: [], canChat: true });
+    expect(server.cp.store.readyEmployeeProjects(employee.id)).toEqual([]);
+  } finally { await server.release(); removeTestDir(dir); }
+});
+
+it('isolates project setup failures, permits retry and never promotes the failed first project', async () => {
+  const server = tempServer();
+  try {
+    await server.ready;
+    const { cp } = server;
+    const demo = cp.store.mustProject('prj_demo');
+    cp.store.database.run(`INSERT INTO projects(id,name,repo_path,base_branch,display_http_url,test_commands_json,protected_paths_json)
+      SELECT 'broken','未就绪项目',repo_path||'/absent',base_branch,display_http_url,test_commands_json,protected_paths_json
+      FROM projects WHERE id='prj_demo'`);
+    const response = await server.app.inject({ method: 'POST', url: '/api/employees',
+      headers: { authorization: 'Bearer dev-session', 'idempotency-key': 'create' },
+      payload: { ...hire, projectIds: ['broken', demo.id] } });
+    expect(response.statusCode, response.body).toBe(201);
+    const { employee } = response.json();
+    expect(employee).toMatchObject({ canChat: true, state: 'ready', projectId: demo.id, projectReadiness: [
+      { projectId: 'broken', status: 'needs_setup' }, { projectId: demo.id, status: 'ready' }] });
+    expect(cp.store.readyEmployeeProjects(employee.id)).toEqual([demo.id]);
+    cp.store.database.run("UPDATE projects SET repo_path=? WHERE id='broken'", demo.repo_path);
+    const retry = await server.app.inject({ method: 'PUT', url: '/api/employees/' + employee.id + '/projects/broken',
+      headers: { authorization: 'Bearer dev-session', 'idempotency-key': 'retry' }, payload: { expectedVersion: employee.version } });
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(cp.store.readyEmployeeProjects(employee.id)).toEqual(['broken', demo.id]);
+  } finally { await server.release(); removeTestDir(server.dir); }
+});
+
+it('blocks withdrawal while delivery awaits approval and leaves authorization intact', async () => {
+  const pair = openPair();
+  try {
+    const { alice, projectId } = await openGate(pair, 'withdraw');
+    const employee = (await alice.read('/employees')).json().employees[0];
+    const result = await alice.write('DELETE', '/employees/' + employee.id + '/projects/' + projectId,
+      { expectedVersion: employee.version }, 'busy');
+    expect(result.statusCode, result.body).toBe(409);
+    expect(result.json().error.message).toContain('工作项');
+    expect(pair.server.cp.store.readyEmployeeProjects(employee.id)).toContain(projectId);
+  } finally { await pair.server.release(); removeTestDir(pair.dir); }
+}, 60_000);

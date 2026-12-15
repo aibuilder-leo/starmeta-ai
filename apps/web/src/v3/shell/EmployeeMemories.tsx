@@ -1,3 +1,4 @@
+import { projectStatus } from '../employee/assignments';
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { GrowthTimelineItem } from '@starmeta-ai/contracts/rd/browser';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
@@ -15,7 +16,7 @@ export function EmployeeMemories({ employee }: { employee: V3Employee }) {
   if (!oidcMode) return <LocalMemories key={employee.id} employee={employee} />;
   if (!scope) return <div className="tip">当前工作台未开放项目记忆。</div>;
   const projectIds = employee.projectIds ?? (employee.projectId ? [employee.projectId] : []);
-  const visible = scope.projects.filter(project => projectIds.includes(project.id));
+  const visible = scope.projects.filter(project => projectIds.includes(project.id) && projectStatus(employee, project.id)?.status !== 'suspended');
   if (!visible.length) return <div className="tip">没有可查看记忆的项目。</div>;
   return <ProjectMemories key={JSON.stringify([scope.user, employee.id, visible.map(p => p.id)])}
     employeeId={employee.id} projects={visible} />;

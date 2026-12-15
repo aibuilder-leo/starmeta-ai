@@ -1,3 +1,4 @@
+import { readyForProject } from '../employee/assignments';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { GROUP_EMPLOYEE_LIMIT, type GroupPerson, type GroupSummary, type GroupMessage, type MeetingNote } from '@starmeta-ai/contracts/rd/browser';
 import { Markdown } from '../Markdown';
@@ -54,7 +55,7 @@ export function GroupDialog({ projects, employees, projectId, group, close, save
   const [people, setPeople] = useState<GroupPerson[]>(() => (group?.userIds ?? []).filter(id => id !== userId).map(id =>
     group?.people?.find(person => person.userId === id) ?? { userId: id, displayName: '原群成员' }));
   const inScope = projects.some(item => item.id === project);
-  const online = employees.filter(e => e.state === 'ready' && e.projectIds?.includes(project));
+  const online = employees.filter(e => readyForProject(e, project));
   const unavailable = members.filter(id => !online.some(row => row.id === id));
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const save = async () => {
@@ -182,7 +183,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
   const managedProject = group?.canManage ? groupProjects.find(p => p.id === group.projectId) : undefined;
   const members = employees.filter(e => group?.employeeIds.includes(e.id));
   const label = (id: string) => id === userId ? '我' : (group?.people?.find(p => p.userId === id)?.displayName || '项目成员');
-  const composer = useGroupMentions(members, 'discussion', busy || !group, Boolean(managedProject));
+  const composer = useGroupMentions(members.filter(e => !e.projectReadiness || readyForProject(e, group?.projectId)), 'discussion', busy || !group, Boolean(managedProject));
   const { text, mentionIds } = composer;
   const send = async () => {
     if (!text.trim() || text.trim().length > 4000 || busy || !group) return;

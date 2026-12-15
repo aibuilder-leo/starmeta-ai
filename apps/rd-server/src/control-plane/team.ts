@@ -131,7 +131,7 @@ export async function setTeam(deps: ControlPlaneDeps, ref: string, body: SetTeam
     for (const employeeId of memberIds) {
       const employee = deps.store.mustEmployee(employeeId);
       if (employee.state !== 'ready') throw new RdError(ErrorCodes.not_ready, '成员尚未就绪，不能加入团队', { employeeId });
-      if (!deps.store.employeeProjects(employee.id).includes(root.project_id)) throw new RdError(ErrorCodes.unauthorized_action, '成员未绑定该项目', { employeeId });
+      if (!deps.store.readyEmployeeProjects(employee.id).includes(root.project_id)) throw new RdError(ErrorCodes.unauthorized_action, '成员未绑定该项目', { employeeId });
       const configuration = await shared.configuration(deps, employee);
       if (!configuration) throw new RdError(ErrorCodes.not_ready, '成员配置尚未编译', { employeeId });
       members.push({ employeeId, role: 'member', state: 'invited' });
@@ -139,6 +139,8 @@ export async function setTeam(deps: ControlPlaneDeps, ref: string, body: SetTeam
     if (deps.store.database.get('SELECT 1 FROM parallel_plans WHERE root_id=?', root.id))
       throw new RdError(ErrorCodes.conflict, '已发布的并行计划固定了团队成员');
     // `setTeamMembers` 自带事务（整体替换），不能再包一层事务。
+    if (members.some(member => !deps.store.readyEmployeeProjects(member.employeeId).includes(root.project_id)))
+      throw new RdError(ErrorCodes.unauthorized_action, '成员的项目授权已变化');
     deps.store.v3.setTeamMembers(root.id, members);
     deps.store.event({ taskId: root.id, runId: null, type: 'team.updated', payload: { summary: `团队已设置：${members.length} 人`, memberEmployeeIds: memberIds } });
     deps.store.audit('team.set', '设置团队成员', { taskId: root.id });
@@ -185,7 +187,7 @@ export async function createTeamTask(deps: ControlPlaneDeps, ref: string, body: 
     if (!body.ownerEmployeeId && (body.kind === 'test' || body.kind === 'review')) {
       const candidates = await Promise.all(team.filter(member => member.state !== 'left').map(async member => {
         const employee = deps.store.mustEmployee(member.employee_id);
-        if (employee.state !== 'ready' || !deps.store.employeeProjects(employee.id).includes(root.project_id)) return null;
+        if (employee.state !== 'ready' || !deps.store.readyEmployeeProjects(employee.id).includes(root.project_id)) return null;
         const config = await shared.configuration(deps, employee);
         return config?.template.position === body.kind ? employee.id : null;
       }));

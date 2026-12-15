@@ -1,3 +1,4 @@
+import { readyForProject } from '../employee/assignments';
 import { useEffect, useState } from 'react';
 import { oidcMode, rdIdentity } from '../../rd-transport';
 import { api } from '../api';
@@ -12,13 +13,13 @@ const hasRequiredTest = (project: Project) => Boolean(project.commands?.some((co
 export function projectReadiness(project: Project | undefined, employees: readonly V3Employee[], approver?: boolean): ReadinessItem[] {
   const id = project ? encodeURIComponent(project.id) : '';
   const bound = project ? employees.filter((employee) => (employee.projectIds ?? []).includes(project.id)) : [];
-  const ready = bound.find((employee) => employee.state === 'ready');
+  const ready = bound.find(employee => readyForProject(employee, project?.id));
   const items: ReadinessItem[] = [
     { id: 'project', done: Boolean(project), label: '接入一个项目仓库', action: '接入项目', blocking: true },
     { id: 'checkout', done: Boolean(project?.cloudAllowed), label: '负责人确认代码可以检出到云端沙箱', action: '去确认', ...(project ? { href: v3Link(`/p/${id}/run`) } : {}), blocking: true },
     { id: 'tests', done: Boolean(project && hasRequiredTest(project)), label: '配置一条必需的验证命令', action: '去配置', ...(project ? { href: v3Link(`/p/${id}/run`) } : {}), blocking: true },
     { id: 'employee', done: Boolean(ready), label: bound.length && !ready ? '让绑定该项目的员工恢复在线' : '为该项目安排一名在线员工',
-      action: bound.length && !ready ? '查看员工' : '新建员工', ...(bound[0] ? { href: v3Link(`/e/${encodeURIComponent(bound[0].id)}`) } : {}), blocking: true },
+      action: bound.length && !ready ? '查看员工' : (project ? '安排员工' : '新建员工'), ...(bound[0] ? { href: v3Link(`/e/${encodeURIComponent(bound[0].id)}`) } : project ? { href: v3Link(`/p/${id}/run`) } : {}), blocking: true },
   ];
   if (approver !== undefined) items.push({ id: 'approver', done: approver, label: '添加第二位负责人或审批人，高风险操作才有人审批', action: '去添加',
     ...(project ? { href: v3Link(`/p/${id}/members`) } : {}), blocking: false });

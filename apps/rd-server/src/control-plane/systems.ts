@@ -95,7 +95,7 @@ export async function deleteProjectSystem(deps: ControlPlaneDeps, projectId: str
 /** 一次性登录会话地址：只给人打开，不进入模型输入，也不保存任何凭证。 */
 export async function systemLoginSession(deps: ControlPlaneDeps, projectId: string, systemId: string) {
   const system = mustProjectSystem(deps, projectId, systemId);
-  const employee = deps.store.listEmployees().find((item) => deps.store.employeeProjects(item.id).includes(projectId));
+  const employee = deps.store.listEmployees().find((item) => deps.store.readyEmployeeProjects(item.id).includes(projectId));
   if (!employee) throw new RdError(ErrorCodes.not_ready, '项目没有绑定员工，不能创建登录会话');
   const session = await deps.browserProvider.loginSession(employee.id, clientSystem(system));
   deps.store.audit('project.system.login_session', `打开系统登录会话 ${system.name}`, { employeeId: employee.id });
@@ -106,7 +106,7 @@ export async function systemLoginSession(deps: ControlPlaneDeps, projectId: stri
 export async function systemLoginState(deps: ControlPlaneDeps, projectId: string, systemId: string, employeeId: string) {
   const system = mustProjectSystem(deps, projectId, systemId);
   deps.store.mustEmployee(employeeId);
-  if (!deps.store.employeeProjects(employeeId).includes(projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
+  if (!deps.store.readyEmployeeProjects(employeeId).includes(projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
   const state = await deps.browserProvider.loginState(employeeId, clientSystem(system));
   const row = deps.store.v3.setSystemLogin({ systemId, employeeId, state });
   return { systemId, employeeId, state: row.state, checkedAt: row.checked_at };
@@ -117,7 +117,7 @@ export async function patrolSystemLogins(deps: ControlPlaneDeps, now = new Date(
   if (deps.state.lastLoginPatrolAt && now.getTime() - deps.state.lastLoginPatrolAt.getTime() < 10 * 60_000) return;
   deps.state.lastLoginPatrolAt = now;
   for (const project of deps.store.listProjects()) {
-    const employees = deps.store.listEmployees().filter((employee) => employee.state !== 'disabled' && deps.store.employeeProjects(employee.id).includes(project.id));
+    const employees = deps.store.listEmployees().filter((employee) => employee.state !== 'disabled' && deps.store.readyEmployeeProjects(employee.id).includes(project.id));
     for (const system of deps.store.v3.systemsForProject(project.id)) {
       for (const employee of employees) {
         let state: SystemLoginState;

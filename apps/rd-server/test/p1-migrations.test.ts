@@ -18,6 +18,44 @@ function tableExists(db: Db, table: string): boolean {
 }
 
 describe('P1 combined SQLite migrations', () => {
+  it('preserves v16 employees without inventing owners, with one restorable snapshot before v17', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rd-p1-employees-'));
+    const path = join(dir, 'starmate.sqlite');
+    const { migrationPlan } = createWritableP1(dir, {
+      auth: () => { throw new Error('migration does not use OIDC'); },
+      redirectUri: new URL('https://fixture.invalid/callback'),
+    });
+    const old = { ...migrationPlan, batches: migrationPlan.batches.filter(batch => batch.version < 17) };
+    try {
+      const v16 = openDatabase(path, { p1: old });
+      try {
+        v16.exec(`INSERT INTO employees(id,name,template_id,state,project_id,caps_json,created_at,updated_at)
+            VALUES ('employee','研发','fullstack-engineer','ready','existing','{}','then','then');
+          INSERT INTO employee_projects VALUES ('employee','existing','then'),('employee','another','later');`);
+      } finally { v16.raw.close(); }
+      for (let i = 0; i < 2; i++) {
+        const upgraded = openDatabase(path, { p1: migrationPlan });
+        try {
+          expect(version(upgraded)).toBe(17);
+          expect(upgraded.get("SELECT owner_user_id,project_id FROM employees WHERE id='employee'"))
+            .toEqual({ owner_user_id: null, project_id: 'existing' });
+          expect(upgraded.all("SELECT project_id,status,message FROM employee_projects WHERE employee_id='employee' ORDER BY rowid"))
+            .toEqual([{ project_id: 'existing', status: 'ready', message: '' }, { project_id: 'another', status: 'ready', message: '' }]);
+          expect(() => upgraded.exec("UPDATE employee_projects SET status='unexpected'")).toThrow();
+        } finally { upgraded.raw.close(); }
+      }
+      expect(() => openDatabase(path, { p1: old })).toThrow('newer');
+      const files = readdirSync(join(dir, 'backups')).filter(name => /^pre-p1-v17-[\da-f-]+\.sqlite$/.test(name));
+      expect(files).toHaveLength(1);
+      const backup = new Db(new DatabaseSync(join(dir, 'backups', files[0]!), { readOnly: true }));
+      try {
+        expect(version(backup)).toBe(16);
+        expect(backup.get("SELECT 1 FROM pragma_table_info('employees') WHERE name='owner_user_id'")).toBeUndefined();
+        expect(backup.get('SELECT COUNT(*) AS n FROM employee_projects')).toEqual({ n: 2 });
+      } finally { backup.raw.close(); }
+    } finally { removeTestDir(dir); }
+  });
+
   it('upgrades a writable v12 database once and preserves the pre-upgrade snapshot', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rd-p1-v12-upgrade-'));
     const path = join(dir, 'workbench.sqlite');
@@ -35,7 +73,7 @@ describe('P1 combined SQLite migrations', () => {
       for (let launch = 0; launch < 2; launch++) {
         const upgraded = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(upgraded)).toBe(16);
+          expect(version(upgraded)).toBe(17);
           expect(tableExists(upgraded, 'p1_work_handoffs')).toBe(true);
           expect(tableExists(upgraded, 'p1_child_executions')).toBe(true);
           expect(tableExists(upgraded, 'p1_task_actions')).toBe(true);
@@ -77,7 +115,7 @@ describe('P1 combined SQLite migrations', () => {
       } finally { v14.raw.close(); }
       const upgraded = openDatabase(path, { p1: migrationPlan });
       try {
-        expect(version(upgraded)).toBe(16);
+        expect(version(upgraded)).toBe(17);
         expect(tableExists(upgraded, 'p1_retrospectives')).toBe(true);
         expect(tableExists(upgraded, 'p1_retrospective_sources')).toBe(true);
         expect(upgraded.get('SELECT COUNT(*) AS n FROM p1_memory_search')).toEqual({ n: 1 });

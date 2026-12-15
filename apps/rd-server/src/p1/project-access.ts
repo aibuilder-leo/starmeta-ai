@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { requestHash, type AuditQuery, type CallerContext, type ProjectAccessResource, type ProjectAction, type ProjectRole, TerminalTaskStates } from '@starmeta-ai/contracts/rd';
 import { readAuditPage } from '../audit-page';
 import type { Db } from '../db';
+import { dropEmployeeProjectAccess } from '../employee-access';
 import type { ProjectAccess } from './ports';
 
 export function migrateProjectAccess(db: Db): void {
@@ -183,10 +184,17 @@ export class SqliteProjectAccess implements ProjectAccess {
           resourceId, task.id, projectId,
         )) notFound();
         break;
-      case 'employee':
-        if (!resourceId || (task ? !this.db.get('SELECT id FROM tasks WHERE id=? AND employee_id=?', task.id, resourceId) :
-          !this.db.get('SELECT employee_id FROM employee_projects WHERE project_id=? AND employee_id=?', projectId, resourceId))) notFound();
+      case 'employee': {
+        if (!resourceId) notFound();
+        if (task) {
+          if (!this.db.get('SELECT id FROM tasks WHERE id=? AND employee_id=?', task.id, resourceId)) notFound();
+        } else {
+          // Read-only snapshots prepared before v17 have no status column.
+          const assignment = this.db.get<{ status?: string }>('SELECT * FROM employee_projects WHERE project_id=? AND employee_id=?', projectId, resourceId);
+          if (!assignment || (assignment.status === 'suspended' && (role !== 'owner' || action !== 'read'))) notFound();
+        }
         break;
+      }
       case 'memory':
         if (!resourceId || !this.db.get("SELECT id FROM memories WHERE id=? AND scope='project' AND scope_ref=?", resourceId, projectId)) notFound();
         break;
@@ -317,6 +325,7 @@ export class ProjectMemberships {
     const at = this.now();
     // Also clear any memberships left by older releases before re-admission.
     if (!previous) this.dropGroupAccess(projectId, userId, at);
+    if (previous === 'owner' && input.role !== 'owner') this.suspendAssignments(caller, projectId, userId, at);
     if (input.role === 'viewer' && canOperate(previous)) this.transfer(projectId, userId, null, at);
     this.audit(caller, projectId, userId, 'member.set', membershipVersion, at);
     return { membershipVersion, userId, role: input.role };
@@ -337,9 +346,23 @@ export class ProjectMemberships {
       '(SELECT id FROM chat_groups WHERE project_id=?)', userId, projectId);
   }
 
+  private suspendAssignments(caller: CallerContext, projectId: string, userId: string, at: string): void {
+    const rows = this.db.all<{ employee_id: string }>(`UPDATE employee_projects SET status='suspended',message=?
+      WHERE project_id=? AND status!='suspended' AND employee_id IN (SELECT id FROM employees WHERE owner_user_id=?)
+      RETURNING employee_id`, '员工创建人已失去项目管理权限，请重新分配', projectId, userId);
+    for (const { employee_id: employeeId } of rows) {
+      dropEmployeeProjectAccess(this.db, employeeId, projectId);
+      const { version } = this.db.get<{ version: number }>(
+        'UPDATE employees SET version=version+1,updated_at=? WHERE id=? RETURNING version', at, employeeId)!;
+      recordP1Audit(this.db, caller, { projectId, employeeId, targetType: 'employee', targetId: employeeId,
+        action: 'employee.project_suspended', version, summary: '员工创建人失去项目管理权限，已暂停项目分配' }, at);
+    }
+  }
+
   private deleteMember(caller: CallerContext, projectId: string, userId: string, input: { expectedVersion: number; transferToUserId?: string }) {
     this.access.require(caller, 'manage_members', { projectId, kind: 'member', resourceId: userId });
-    this.preserveOwner(projectId, this.memberRole(projectId, userId));
+    const previous = this.memberRole(projectId, userId);
+    this.preserveOwner(projectId, previous);
     const to = input.transferToUserId ?? null;
     if (to && (to === userId || !canOperate(this.memberRole(projectId, to)))) throw new ProjectAccessError('validation');
     const membershipVersion = this.changeVersion(projectId, input.expectedVersion);
@@ -347,6 +370,7 @@ export class ProjectMemberships {
     this.db.run('DELETE FROM p1_project_members WHERE project_id=? AND user_id=?', projectId, userId);
     const at = this.now();
     this.dropGroupAccess(projectId, userId, at);
+    if (previous === 'owner') this.suspendAssignments(caller, projectId, userId, at);
     const count = this.transfer(projectId, userId, to, at);
     this.audit(caller, projectId, userId, 'member.revoke', membershipVersion, at);
     return { membershipVersion, revokedUserId: userId, transferCount: to ? count : 0, unassignedCount: to ? 0 : count };

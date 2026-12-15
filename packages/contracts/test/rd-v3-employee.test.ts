@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  capabilitiesOf, CreateEmployeeV3Body, EmployeeSkill, resolveAssignee, SKILL_CAPABILITIES, skillLabel, UpdateEmployeeSkillsBody,
+  capabilitiesOf, CreateEmployeeV3Body, EmployeeSkill, resolveAssignee, SKILL_CAPABILITIES, skillLabel, UpdateEmployeeSkillsBody, EmployeeProjectChange,
 } from '../src/rd';
 import type { AgentCapability, EmployeeState } from '../src/rd';
 
@@ -49,13 +49,18 @@ describe('v3 employee skills', () => {
     const body = { requestId: 'r', name: ' 阿程 ', skills: ['code', 'review'], projectIds: ['p'] };
     expect(CreateEmployeeV3Body.parse(body)).toMatchObject({ name: '阿程', responsibility: '', skills: ['code', 'review'] });
     expect(CreateEmployeeV3Body.safeParse({ ...body, responsibility: '负责支付' }).success).toBe(true);
+    expect(CreateEmployeeV3Body.parse({ ...body, projectIds: undefined }).projectIds).toEqual([]);
+    expect(CreateEmployeeV3Body.parse({ ...body, projectIds: [] }).projectIds).toEqual([]);
+    expect(EmployeeProjectChange.safeParse({ expectedVersion: 1 }).success).toBe(true);
+    expect(EmployeeProjectChange.safeParse({ expectedVersion: 0 }).success).toBe(false);
+    expect(EmployeeProjectChange.safeParse({ expectedVersion: 1, owner: 'other' }).success).toBe(false);
     for (const invalid of [
       { ...body, name: 'a@b' },
       { ...body, name: '' },
       { ...body, skills: [] },
       { ...body, skills: ['code', 'code'] },
       { ...body, skills: ['unknown'] },
-      { ...body, projectIds: [] },
+      { ...body, projectIds: [''] },
       { ...body, projectIds: ['p', 'p'] },
       { ...body, projectIds: Array.from({ length: 11 }, (_, index) => `p${index}`) },
       { ...body, responsibility: 'x'.repeat(201) },

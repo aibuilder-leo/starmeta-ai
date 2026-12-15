@@ -20,7 +20,7 @@ function member(store: Store, root: TaskRow, id: string) {
   const employee = store.mustEmployee(id);
   const roster = store.v3.teamMembers(root.id).find(m => m.employee_id === id && m.role === 'member');
   if (root.employee_id === id || !roster || roster.state === 'left' || roster.member_task_id ||
-    employee.state !== 'ready' || !store.employeeProjects(id).includes(root.project_id)) invalid('分路负责人不在可用项目成员名单内');
+    employee.state !== 'ready' || !store.readyEmployeeProjects(id).includes(root.project_id)) invalid('分路负责人不在可用项目成员名单内');
   if (!parseEmployeeSkills(employee.skills_json).includes('code')) invalid('分路负责人缺少编码技能');
   return employee;
 }

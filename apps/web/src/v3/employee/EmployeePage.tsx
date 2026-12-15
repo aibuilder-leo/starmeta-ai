@@ -1,3 +1,6 @@
+import { EmployeeAvailability, EmployeeProjects } from './ProjectAssignments';
+import { hasReadyProject, projectStatus } from './assignments';
+import { shellMode } from '../shell/route';
 import { EmployeeModelSettings } from './EmployeeModelSettings';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
@@ -13,7 +16,7 @@ import { ActionButton, Avatar, Button, Chip, DefinitionList, Dot, Dialog, Inline
 
 type Tab = 'overview' | 'work' | 'growth' | 'duties' | 'connections';
 
-const skills = ['code', 'review', 'observe', 'release'] as const;
+const skills = ['code', 'review', 'observe', 'release', 'research'] as const;
 
 function commonCodeHost(projects: readonly Project[], expectedCount: number) {
   const kind = projects[0]?.codeHostKind;
@@ -36,7 +39,9 @@ function CapabilitySwitch({ checked, label, update }: { checked: boolean; label:
 export function EmployeePage({ id, overview, onChanged, notify }: {
   id: string; overview: Overview | null; onChanged: () => void; notify: (message: string) => void;
 }) {
-  const [employee, setEmployee] = useState<V3Employee | null>(null);
+  const [detail, setEmployee] = useState<V3Employee | null>(null);
+  const currentEmployee = overview?.employees?.find(person => person.id === id);
+  const employee = currentEmployee && detail && currentEmployee.version >= detail.version ? currentEmployee : detail;
   const [state, setState] = useState<'loading' | 'failed' | 'ready'>('loading');
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
@@ -82,12 +87,12 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
 
   const responsibility = employee.responsibility || employee.scopeText;
   const projectIds = employee.projectIds ?? (employee.projectId ? [employee.projectId] : []);
-  const employeeProjects = (overview?.projects ?? []).filter((project) => projectIds.includes(project.id));
+  const employeeProjects = (overview?.projects ?? []).filter((project) => projectIds.includes(project.id) && projectStatus(employee, project.id)?.status !== 'suspended');
   const codeHostKind = commonCodeHost(employeeProjects, projectIds.length);
   const term = changeRequestTerm(codeHostKind);
   const current = overview?.active?.find((item) => item.employee.id === employee.id);
-  const canChangeState = !overview?.preview && stateControl.enabled && (stateControl.admin
-    || (projectIds.length > 0 && projectIds.every((projectId) => overview?.manageableProjectIds?.includes(projectId) ?? !oidcMode)));
+  const canChangeState = !overview?.preview && stateControl.enabled && (employee.canManage ?? (stateControl.admin
+    || (projectIds.length > 0 && projectIds.every((projectId) => overview?.manageableProjectIds?.includes(projectId) ?? !oidcMode))));
   const toggleSkill = async (skill: string, on: boolean) => {
     const next = on ? [...(employee.skills ?? []), skill] : (employee.skills ?? []).filter((item) => item !== skill);
     if (next.length === 0) { notify('至少保留一项能力'); return; }
@@ -106,12 +111,10 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
             <div className="v3-subline">{employee.positionName ?? employee.templateId} · {employee.skillLabel || '未设定'} · <span className="v3-status"><Dot tone={employeeTone(employee.state)} />{employeeStateLabel[employee.state] ?? '状态未知'}</span>{responsibility && ' · ' + responsibility}</div>
           </div>
           <div className="v3-work-actions">
-            {canChangeState && <ActionButton key={employee.state} action={async () => {
-              await api.setEmployeeState(employee.id, { expectedVersion: employee.version, state: employee.state === 'paused' ? 'ready' : 'paused' });
-              notify(employee.state === 'paused' ? '已恢复接活' : '已暂停接活');
-              refresh();
-            }}>{employee.state === 'paused' ? '恢复接活' : '暂停接活'}</ActionButton>}
-            {!overview?.preview && <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>}
+            {canChangeState && <EmployeeAvailability key={employee.state} employee={employee} refresh={refresh} />}
+            {!overview?.preview && employee.canChat !== false && shellMode() !== 'off' &&
+              <a className="v3-btn v3-btn-default v3-link-btn" href={v3Link('/dm/' + encodeURIComponent(employee.id) + '?shell=3')}>私聊</a>}
+            {!overview?.preview && hasReadyProject(employee) && <Button kind="primary" onClick={() => { location.hash = v3Link('/desk'); }}>交给他一件事</Button>}
           </div>
         </div>
         <p className="v3-employee-current">正在做 {current
@@ -126,16 +129,17 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
       {tab === 'overview' && (
         <div className="v3-stack">
           <Section title="职责"><p>{responsibility || '—'}</p><p className="v3-tiny">职责只说明分工，不授予权限；实际能做的事以能力范围和各系统账号的权限为准。</p></Section>
+          {overview && <Section title="负责项目"><EmployeeProjects employee={employee} overview={overview} refresh={refresh} /></Section>}
           <Section title="能力范围">
-            {skills.map((skill) => (
+            {skills.filter(skill => skill !== 'research' || employee.skills?.includes(skill)).map((skill) => (
               <div key={skill} className="v3-row">
-                <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel(skill, codeHostKind)}</span><span className="v3-tiny">{skill === 'code' ? withTerm(`可写代码并创建任务分支、提交 ${term}`) : skill === 'review' ? withTerm(`只读检出 ${term} 头提交并发表评审意见`) : skill === 'observe' ? '查看已登记的监控与日志系统' : '触发非生产环境清单内的流水线'}</span></span>
-                {oidcMode ? <Chip tone={employee.skills?.includes(skill) ? 'ok' : 'muted'}>{employee.skills?.includes(skill) ? '已授权' : '未授权'}</Chip>
+                <span className="v3-grow v3-capability"><span className="v3-capability-name">{capabilityLabel(skill, codeHostKind)}</span><span className="v3-tiny">{skill === 'code' ? withTerm(`可写代码并创建任务分支、提交 ${term}`) : skill === 'review' ? withTerm(`只读检出 ${term} 头提交并发表评审意见`) : skill === 'observe' ? '查看已登记的监控与日志系统' : skill === 'research' ? '仅在对话中提供受控调研' : '触发非生产环境清单内的流水线'}</span></span>
+                {overview?.preview || !(employee.canManage ?? !oidcMode) ? <Chip tone={employee.skills?.includes(skill) ? 'ok' : 'muted'}>{employee.skills?.includes(skill) ? '已授权' : '未授权'}</Chip>
                   : <CapabilitySwitch key={String((employee.skills ?? []).includes(skill))} checked={(employee.skills ?? []).includes(skill)} update={(on) => toggleSkill(skill, on)} label={capabilityLabel(skill, codeHostKind)} />}
               </div>
             ))}
           </Section>
-          <Section title="工位"><DefinitionList items={[{ label: '状态', value: employeeStateLabel[employee.state] ?? '状态未知' }, { label: '项目', value: (employee.projectIds ?? []).map((id) => overview?.projects?.find((project) => project.id === id)?.name ?? id).join('、') || '—' }, { label: '运行', value: runtimeText(overview?.runtime?.id) }]} /></Section>
+          <Section title="工位"><DefinitionList items={[{ label: '状态', value: employeeStateLabel[employee.state] ?? '状态未知' }, { label: '运行', value: runtimeText(overview?.runtime?.id) }]} /></Section>
           <MetricsDetails employeeId={employee.id} metrics={metrics} />
         </div>
       )}
@@ -263,24 +267,21 @@ function HistoryTab({ employeeId }: { employeeId: string }) {
 }
 
 /** 新建员工弹窗：只有名字、职责、能力范围、项目四项。 */
-export function NewEmployeeDialog({ open, allowedProjectIds, onClose, onCreated, notify }: {
-  open: boolean; allowedProjectIds?: readonly string[]; onClose: () => void; onCreated: () => void; notify: (message: string) => void;
+export function NewEmployeeDialog({ open, projects, initialProjectId, onClose, onCreated, notify }: {
+  open: boolean; projects: Project[]; initialProjectId?: string | undefined; onClose: () => void; onCreated: () => void; notify: (message: string) => void;
 }) {
   const [name, setName] = useState('');
   const [responsibility, setResponsibility] = useState('');
   const [selected, setSelected] = useState<string[]>(['code', 'review']);
-  const [projectIds, setProjectIds] = useState<string[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectIds, setProjectIds] = useState<string[]>(initialProjectId ? [initialProjectId] : []);
   const [templates, setTemplates] = useState<Awaited<ReturnType<typeof api.employeeTemplates>>['templates']>();
   const [templateId, setTemplateId] = useState('');
   const [templatesError, setTemplatesError] = useState(false);
   const template = templates?.find((item) => item.id === templateId);
-  const availableProjects = projects.filter((project) => allowedProjectIds?.includes(project.id) ?? true);
-  const selectedProjectIds = availableProjects.filter((project) => projectIds.includes(project.id)).map((project) => project.id);
-  const selectedProjects = selectedProjectIds.length === 0 && availableProjects.length === 1 ? [availableProjects[0]!.id] : selectedProjectIds;
-  const codeHostKind = commonCodeHost(availableProjects.filter((project) => selectedProjects.includes(project.id)), selectedProjects.length);
-  const availableSkills = template ? skills.filter((skill) => template.skills.includes(skill)) : skills;
-  const unavailableTemplate = templatesError || ((oidcMode || templates !== undefined) && !template);
+  const selectedProjects = projects.filter(project => projectIds.includes(project.id)).map(project => project.id);
+  const codeHostKind = commonCodeHost(projects.filter(project => selectedProjects.includes(project.id)), selectedProjects.length);
+  const availableSkills = template ? skills.filter((skill) => template.skills.includes(skill)) : skills.filter(skill => skill !== 'research');
+  const unavailableTemplate = templatesError || !template;
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -293,26 +294,20 @@ export function NewEmployeeDialog({ open, allowedProjectIds, onClose, onCreated,
       setTemplates(entries);
       const preferred = entries.find((item) => item.id === 'fullstack-engineer') ?? entries[0];
       setTemplateId(preferred?.id ?? '');
-      setSelected(preferred?.skills.filter((skill) => skill === 'code' || skill === 'review') ?? []);
+      setSelected(preferred?.skills.filter(skill => skill === 'code' || skill === 'review') ?? []);
     }).catch(() => { if (!cancelled) setTemplatesError(true); });
     return () => { cancelled = true; };
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    api.projects().then((value) => {
-      setProjects(value.projects);
-      if (value.projects.length === 1) setProjectIds([value.projects[0]!.id]);
-    }).catch(() => setProjects([]));
-  }, [open]);
-
   const submit = async () => {
-    if (!name.trim() || selected.length === 0 || selectedProjects.length === 0 || unavailableTemplate) return;
-    await api.createEmployee({ name: name.trim(), responsibility, skills: selected, projectIds: selectedProjects, ...(template ? { templateId: template.id, templateVersion: template.revision } : {}) });
-    notify('已创建员工；正在拉起工位');
+    if (!name.trim() || selected.length === 0 || unavailableTemplate) return;
+    const { employee } = await api.createEmployee({ name: name.trim(), responsibility, skills: selected, projectIds: selectedProjects, ...(template ? { templateId: template.id, templateVersion: template.revision } : {}) });
+    notify('已创建员工');
     setName(''); setResponsibility('');
     onCreated();
     onClose();
+    location.hash = !selectedProjects.length && employee.canChat !== false && shellMode() !== 'off'
+      ? v3Link('/dm/' + encodeURIComponent(employee.id) + '?shell=3') : v3Link('/e/' + encodeURIComponent(employee.id));
   };
 
   return (
@@ -323,19 +318,20 @@ export function NewEmployeeDialog({ open, allowedProjectIds, onClose, onCreated,
         {templates !== undefined && <label>岗位<select value={templateId} onChange={(event) => {
           const selectedTemplate = templates.find((item) => item.id === event.target.value);
           setTemplateId(event.target.value);
-          setSelected((current) => current.filter((skill) => selectedTemplate?.skills.includes(skill)));
+          setSelected(selectedTemplate?.skills ?? []);
         }}><option value="">选择岗位</option>{templates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.revision}</option>)}</select></label>}
         {templatesError && <p role="alert">岗位目录暂不可用。</p>}
         <div className="v3-form-label">能力范围</div>
         {availableSkills.map((skill) => (
           <label key={skill} className="v3-check"><input type="checkbox" checked={selected.includes(skill)} onChange={(event) => setSelected(event.target.checked ? [...selected, skill] : selected.filter((item) => item !== skill))} />{capabilityLabel(skill, codeHostKind)}</label>
         ))}
-        <div className="v3-form-label">项目</div>
-        {availableProjects.map((project) => (
-          <label key={project.id} className="v3-check"><input type="checkbox" checked={selectedProjects.includes(project.id)} disabled={availableProjects.length === 1} onChange={(event) => setProjectIds(event.target.checked ? [...selectedProjects, project.id] : selectedProjects.filter((item) => item !== project.id))} />{project.name}</label>
+        <div className="v3-form-label">负责项目（选填）</div>
+        {projects.map((project) => (
+          <label key={project.id} className="v3-check"><input type="checkbox" checked={selectedProjects.includes(project.id)} disabled={!selectedProjects.includes(project.id) && selectedProjects.length >= 10} onChange={(event) => setProjectIds(event.target.checked ? [...selectedProjects, project.id] : selectedProjects.filter((item) => item !== project.id))} />{project.name}</label>
         ))}
+        <p className="v3-tiny">{selectedProjects.length ? '最多选 10 个。所选项目的成员可以看到这名员工。' : '暂不分配项目，仅你可见。创建后可私聊，之后在员工档案中分配项目。'}</p>
         <p className="v3-tiny">职责文字只说明分工，不授予权限；生产发布和合并不在可选项内。创建任一步失败可在原记录上重试。</p>
-        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><ActionButton kind="primary" action={submit} fallback="创建失败" disabled={unavailableTemplate || !name.trim() || selected.length === 0 || selectedProjects.length === 0}>创建</ActionButton></div>
+        <div className="v3-dialog-actions"><Button onClick={onClose}>取消</Button><ActionButton kind="primary" action={submit} fallback="创建失败" disabled={unavailableTemplate || !name.trim() || selected.length === 0}>创建</ActionButton></div>
       </div>
     </Dialog>
   );

@@ -209,6 +209,43 @@ try {
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('Escape');
   await expect(phases.getByRole('button',{name:'任务简报'})).toHaveAttribute('aria-current','step');
+  // Create in the original workbench, then chat and manage the assignment in the three-pane view.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(frontend + '/#/v3/desk?shell=0');
+  await page.getByTestId('nav-new-employee').click();
+  const hire = page.getByTestId('new-employee-dialog');
+  await hire.getByLabel('名字').fill('小星');
+  await expect(hire.getByLabel('岗位').locator('option:checked')).toContainText('全栈');
+  await expect(hire.getByText(/暂不分配项目/)).toBeVisible();
+  const [created] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/rd-api/api/employees')),
+    hire.getByRole('button', { name: '创建', exact: true }).click(),
+  ]);
+  expect(created.ok()).toBeTruthy();
+  expect(created.request().postDataJSON()).toMatchObject({ name: '小星', projectIds: [] });
+  await expect(page).toHaveURL(/#\/v3\/dm\/[^/?]+$/);
+  const employeeId = page.url().split('/dm/')[1]!;
+  await expect(page.getByText('我的员工', { exact: true })).toBeVisible();
+  const assignments = page.getByTestId('employee-projects');
+  await expect(assignments).toContainText('未分配项目');
+  const dm = page.getByPlaceholder('和小星单独聊…');
+  await dm.fill('聊聊如何整理需求');
+  await dm.press('Enter');
+  await expect(page.getByRole('button', { name: '编辑原问题' })).toBeVisible();
+  await page.screenshot({ path: join(artifacts, 'private-employee.png') });
+  await assignments.getByLabel('选择负责项目').selectOption({ index: 1 });
+  await assignments.getByRole('button', { name: '分配项目' }).click();
+  await expect(assignments).toContainText('已就绪');
+  await page.reload();
+  await expect(assignments).toContainText('已就绪');
+  await page.screenshot({ path: join(artifacts, 'assigned-employee.png') });
+  await assignments.getByRole('button', { name: '移出' }).click();
+  await assignments.getByRole('button', { name: '确认移出' }).click();
+  await expect(assignments).toContainText('未分配项目');
+  await expect(dm).toBeEnabled();
+  await expect(page.getByRole('region', { name: '私聊记录' })).toContainText('聊聊如何整理需求');
+  expect(responses.filter(item => item.path.startsWith('/api/employees/' + employeeId + '/projects/')).map(item => item.method))
+    .toEqual(['PUT', 'DELETE']);
   expect(scriptErrors).toEqual([]);
   expect(responses.filter((item) => item.status >= 500)).toEqual([]);
   writeFileSync(join(artifacts, 'result.json'), `${JSON.stringify({ passed: true, runtime: 'FakeRuntime', realHttp: true, routeMocks: false, publicNumber, responses: responses.length }, null, 2)}\n`);

@@ -1,3 +1,4 @@
+import { readyForProject } from '../employee/assignments';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { V3Employee, V3Session } from '../types';
@@ -7,6 +8,7 @@ export function TeamMembersDialog({ open, session, onClose, onSaved, notify }: {
   open: boolean; session: V3Session; onClose: () => void; onSaved: () => void; notify: (message: string) => void;
 }) {
   const [employees, setEmployees] = useState<V3Employee[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!open) return;
@@ -14,8 +16,18 @@ export function TeamMembersDialog({ open, session, onClose, onSaved, notify }: {
       .filter((m) => m.role === 'member');
     const map: Record<string, string> = {};
     for (const m of existing) map[m.employeeId] = m.duty || '协作验证与评审';
-    setSelected(map);
-    api.employees().then((res) => setEmployees(res.employees.filter((e) => e.id !== session.task.employeeId && e.state === 'ready'))).catch(() => setEmployees([]));
+    let active = true;
+    setLoaded(false);
+    setSelected({});
+    setEmployees([]);
+    api.employees().then(({ employees }) => {
+      if (!active) return;
+      const available = employees.filter(e => e.id !== session.task.employeeId && readyForProject(e, session.task.projectId));
+      setLoaded(true);
+      setEmployees(available);
+      setSelected(Object.fromEntries(available.filter(e => Object.hasOwn(map, e.id)).map(e => [e.id, map[e.id]!])));
+    }).catch(() => { if (active) setEmployees([]); });
+    return () => { active = false; };
   }, [open, session]);
   const save = async () => {
     const members = Object.entries(selected).map(([employeeId, duty]) => ({ employeeId, duty: duty.trim() || '协作开发与验证' }));
@@ -46,7 +58,7 @@ export function TeamMembersDialog({ open, session, onClose, onSaved, notify }: {
         <p className="v3-tiny">每名成员拥有独立沙箱且互不可见；最终由主责员工统一合并交付一份成果。</p>
         <div className="v3-dialog-actions">
           <Button onClick={onClose}>取消</Button>
-          <ActionButton kind="primary" action={save} fallback="保存团队失败" testId="team-members-submit">保存团队</ActionButton>
+          <ActionButton kind="primary" disabled={!loaded} action={save} fallback="保存团队失败" testId="team-members-submit">保存团队</ActionButton>
         </div>
       </div>
     </Dialog>

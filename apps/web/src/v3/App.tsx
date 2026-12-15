@@ -1,6 +1,7 @@
-import { lazy, Suspense } from 'react';
+import { Fragment, lazy, Suspense } from 'react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { oidcMode } from '../rd-transport';
+import { employeeGroups, projectCountLabel } from './employee/assignments';
+import { oidcMode, rdIdentity } from '../rd-transport';
 import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
 import { CloseIcon, MenuIcon, NavIcon, PlusIcon, SearchIcon, SettingsIcon, ThemeIcon } from './icons';
@@ -72,7 +73,11 @@ export function V3App() {
   const [revision, setRevision] = useState(0);
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [toast, notify] = useToast();
-  const [newEmployee, setNewEmployee] = useState(false);
+  const [newEmployee, setNewEmployee] = useState<{ projectId?: string }>();
+  const [rolesEnabled, setRolesEnabled] = useState(!oidcMode);
+  useEffect(() => {
+    if (oidcMode) void rdIdentity().then(identity => setRolesEnabled(Boolean(identity?.features?.employeeRoles))).catch(() => setRolesEnabled(false));
+  }, []);
   const registration = useProjectRegistration(overview);
   const [menuOpen, setMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -171,7 +176,7 @@ export function V3App() {
   const readOnly = Boolean(preview);
   const canCreateProject = registration.allowed;
   const manageableProjectIds = overview?.manageableProjectIds;
-  const canCreateEmployee = !readOnly && (!oidcMode || (manageableProjectIds?.length ?? 0) > 0);
+  const canCreateEmployee = overview !== null && !readOnly && rolesEnabled;
 
   useEffect(() => {
     if (readOnly) return;
@@ -201,7 +206,7 @@ export function V3App() {
       case 'work-item': return <WorkPage key={route.requestedDeliveryVersion === undefined ? route.id : JSON.stringify([route.id, route.requestedDeliveryVersion])}
         id={route.id} projects={overview?.projects} requestedDeliveryVersion={route.requestedDeliveryVersion} handoff={route.handoff} onChanged={refresh} notify={notify} />;
       case 'employee': return <EmployeePage key={route.id} id={route.id} overview={overview} onChanged={refresh} notify={notify} />;
-      case 'project': return <ProjectPage key={route.id} id={route.id} tab={route.tab ?? 'overview'} overview={overview} onChanged={refresh} notify={notify}
+      case 'project': return <ProjectPage key={route.id} id={route.id} onHire={canCreateEmployee ? () => setNewEmployee({ projectId: route.id }) : undefined} tab={route.tab ?? 'overview'} overview={overview} onChanged={refresh} notify={notify}
         onDraft={text => prepareWork(text, route.id)} />;
       case 'release': return <ReleasePage key={route.id} id={route.id} notify={notify} />;
       case 'team': return <TeamBoard key={route.id} id={route.id} notify={notify} />;
@@ -209,7 +214,7 @@ export function V3App() {
       case 'proposals': return null;
       case 'settings': return <SettingsPage overview={overview} onChanged={refresh} notify={notify} />;
       default: return <Desk key={draft?.revision ?? 0} initialGoal={draft?.text} initialProjectId={draft?.projectId} onDispatched={() => setDraft(undefined)} overview={overview} refreshKey={revision} state={overviewError} onRetry={refresh} onChanged={refresh} notify={notify}
-        onNewProject={canCreateProject ? registration.show : undefined} onNewEmployee={canCreateEmployee ? () => setNewEmployee(true) : undefined} />;
+        onNewProject={canCreateProject ? registration.show : undefined} onNewEmployee={canCreateEmployee ? () => setNewEmployee({}) : undefined} />;
     }
   })();
 
@@ -259,14 +264,19 @@ export function V3App() {
             </NavLink>
           ))}
           {canCreateProject && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-project" onClick={registration.show}><PlusIcon size={16} />接入项目</button>}
-          {(overview?.employees ?? []).length > 0 && <div className="v3-nav-group" data-testid="nav-group-employees">员工</div>}
-          {(overview?.employees ?? []).map((employee) => (
-            <NavLink key={employee.id} path={`/e/${encodeURIComponent(employee.id)}`} active={route.name === 'employee' && route.id === employee.id}>
-              <Dot tone={employeeTone(employee.state)} />
-              <span className="v3-ellipsis">{employee.name} · {employee.skillLabel || '未设定'}</span>
-            </NavLink>
+          {employeeGroups(overview?.employees ?? []).map(({ name, people }) => people.length > 0 && (
+            <Fragment key={name}>
+              <div className="v3-nav-group" data-testid={people[0]?.ownership === 'mine' ? 'nav-group-mine' : 'nav-group-employees'}>{people[0]?.ownership ? name : '员工'}</div>
+              {people.map(employee => (
+                <NavLink key={employee.id} path={`/e/${encodeURIComponent(employee.id)}`} active={route.name === 'employee' && route.id === employee.id}>
+                  <Dot tone={employeeTone(employee.state)} />
+                  <span className="v3-ellipsis">{employee.name} · {employee.skillLabel || '未设定'}</span>
+                  <span className="v3-tiny">{projectCountLabel(employee)}</span>
+                </NavLink>
+              ))}
+            </Fragment>
           ))}
-          {canCreateEmployee && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-employee" onClick={() => setNewEmployee(true)}><PlusIcon size={16} />新建员工</button>}
+          {canCreateEmployee && <button type="button" className="v3-nav-item v3-nav-muted" data-testid="nav-new-employee" onClick={() => setNewEmployee({})}><PlusIcon size={16} />新建员工</button>}
         </nav>
         <div className="v3-sidebar-foot">
           <NavLink path="/settings" active={route.name === 'settings'} testId="nav-settings"><SettingsIcon size={16} />设置</NavLink>
@@ -292,7 +302,9 @@ export function V3App() {
         </ErrorBoundary>
       </main>
       <CommandPalette open={paletteOpen} overview={overview} readOnly={readOnly} onClose={() => setPaletteOpen(false)} />
-      {canCreateEmployee && <NewEmployeeDialog open={newEmployee} allowedProjectIds={manageableProjectIds} onClose={() => setNewEmployee(false)} onCreated={refresh} notify={notify} />}
+      {canCreateEmployee && newEmployee && <NewEmployeeDialog open initialProjectId={newEmployee.projectId}
+        projects={(overview?.projects ?? []).filter(project => !oidcMode || manageableProjectIds?.includes(project.id))}
+        onClose={() => setNewEmployee(undefined)} onCreated={refresh} notify={notify} />}
       {registration.open && <NewProjectDialog {...registration.props}
         onClose={registration.close} onCreated={(projectId) => {
         registration.close(); refresh();

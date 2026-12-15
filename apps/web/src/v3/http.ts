@@ -36,7 +36,11 @@ const pendingKeys = new Map<string, string>();
 
 /** Persist only a payload digest and request ID; never persist task text or credentials. */
 export async function post<T>(path: string, body?: Record<string, unknown>, withRequestId = false): Promise<T> {
-  const bytes = new TextEncoder().encode(JSON.stringify([path, body ?? null]));
+  return writeRequest(path, 'POST', body, withRequestId);
+}
+
+export async function writeRequest<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', body?: Record<string, unknown>, withRequestId = false): Promise<T> {
+  const bytes = new TextEncoder().encode(JSON.stringify(method === 'POST' ? [path, body ?? null] : [method, path, body ?? null]));
   const digest = crypto.subtle ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)) : sha256(bytes);
   const slot = `rd-request:${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
   let key = pendingKeys.get(slot);
@@ -44,7 +48,7 @@ export async function post<T>(path: string, body?: Record<string, unknown>, with
   key ??= browserRequestId();
   pendingKeys.set(slot, key);
   try { sessionStorage.setItem(slot, key); } catch { /* Keep the same request key for in-session retries. */ }
-  const result = await rd<T>(path, { method: 'POST', body: withRequestId ? { ...body, requestId: key } : body, idempotencyKey: key });
+  const result = await rd<T>(path, { method, body: withRequestId ? { ...body, requestId: key } : body, idempotencyKey: key });
   pendingKeys.delete(slot);
   try { sessionStorage.removeItem(slot); } catch { /* A completed request does not depend on storage cleanup. */ }
   return result;

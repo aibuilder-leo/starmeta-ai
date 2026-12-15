@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { EmployeeModelUpdate, ErrorCodes, RdError, requestHash } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from './control-plane';
+import { readEmployeeAccess } from './employee-access';
 import type { P1Http } from './p1/http';
 import type { DshChatRuntime } from './chat/runtime';
 
@@ -10,8 +11,8 @@ export function registerEmployeeModels(app: FastifyInstance, cp: ControlPlane, p
   const busy = new Map<string, number>();
   function visible(req: FastifyRequest) {
     const { id } = req.params as { id: string };
-    const projects = p1?.projectScope(req);
-    if (!cp.store.getEmployee(id) || (projects && !cp.store.employeeProjects(id).some(project => projects.includes(project))))
+    const viewer = p1?.employeeViewer(req);
+    if (!cp.store.getEmployee(id) || (p1 && (!viewer || !readEmployeeAccess(cp.store, id, viewer.userId, p1.projectScope(req), viewer.isAdmin))))
       throw new RdError(ErrorCodes.not_found, '员工不存在');
     return id;
   }

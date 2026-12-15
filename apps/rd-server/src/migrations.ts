@@ -1,6 +1,8 @@
 import type { Db } from './db';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { snapshotDatabases } from './backup';
 
 /** Forward-only additions for the RD configuration/report contract; legacy rows remain coding tasks. */
 export function migrateRdConfiguration(db: Db): void {
@@ -416,4 +418,31 @@ export function migrateQuestionAnswers(db: Db): void {
     answer_id TEXT PRIMARY KEY REFERENCES task_answers(id) ON DELETE CASCADE,
     text TEXT NOT NULL
   )`);
+}
+
+// Shared by local v10 and writable P1 v17. Legacy created_by was always "local",
+// including enterprise hires. Keep these rows under their existing project authority.
+export function migrateEmployeeAssignments(db: Db): void {
+  if (!db.raw.isTransaction) throw new Error('Employee migration requires a transaction');
+  if (!db.get("SELECT 1 FROM pragma_table_info('employees') WHERE name='owner_user_id'")) {
+    db.exec('ALTER TABLE employees ADD COLUMN owner_user_id TEXT');
+  }
+  if (!db.get("SELECT 1 FROM pragma_table_info('employee_projects') WHERE name='status'")) {
+    db.exec("ALTER TABLE employee_projects ADD COLUMN status TEXT NOT NULL DEFAULT 'ready' CHECK(status IN ('ready','needs_setup','suspended'))");
+  }
+  if (!db.get("SELECT 1 FROM pragma_table_info('employee_projects') WHERE name='message'")) {
+    db.exec("ALTER TABLE employee_projects ADD COLUMN message TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS employees_by_owner ON employees(owner_user_id) WHERE owner_user_id IS NOT NULL');
+}
+
+export function migrateLocalEmployeeAssignments(db: Db, existing: boolean): void {
+  if (db.get("SELECT 1 FROM sqlite_master WHERE type='index' AND name='employees_by_owner'")) return;
+  const path = db.get<{ file: string }>("SELECT file FROM pragma_database_list WHERE name='main'")?.file;
+  if (path && existing) {
+    const backups = join(dirname(path), 'backups');
+    mkdirSync(backups, { recursive: true, mode: 0o700 });
+    snapshotDatabases(db, dirname(path), backups, `pre-employee-access-${randomUUID()}.sqlite`);
+  }
+  db.tx(() => migrateEmployeeAssignments(db));
 }

@@ -55,10 +55,12 @@ it('lets only platform admins stop the platform and only owners or admins pause 
     expect((await post(admin, '/api/settings/kill-switch', { enabled: false }, 'admin-resume')).statusCode).toBe(200);
 
     const hired = await server.cp.createEmployee(CreateEmployeeV3Body.parse({ requestId: 'ops-hire', name: '全栈员工',
-      responsibility: '研发', skills: ['code'], projectIds: ['prj_demo'] }), 'ops-hire');
+      responsibility: '研发', skills: ['code'], projectIds: ['prj_demo'] }), 'ops-hire', owner.me.userId);
     const employee = server.cp.store.mustEmployee(hired.body.employee.id);
     const pause = (who: typeof owner, key: string, version: number) => post(who, `/api/employees/${employee.id}/state`, { expectedVersion: version, state: 'paused' }, key);
-    expect((await pause(outsider, 'outsider-pause', employee.version)).statusCode).toBe(403);
+    expect((await pause(outsider, 'outsider-pause', employee.version)).statusCode).toBe(404);
+    expect((await pause(admin, 'invisible-admin-pause', employee.version)).statusCode).toBe(404);
+    db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES ('prj_demo',?,'viewer')", admin.me.userId);
     const paused = await pause(owner, 'owner-pause', employee.version);
     expect(paused.statusCode, paused.body).toBe(200);
     const scoped = (await server.app.inject({ url: '/rd-api/api/employees/' + employee.id, headers: { cookie: owner.cookie } })).json();

@@ -1,3 +1,5 @@
+import { ProjectEmployees } from '../../employee/ProjectAssignments';
+import { readyForProject } from '../../employee/assignments';
 import { useEffect, useMemo, useState } from 'react';
 import { oidcMode, type RdIdentity } from '../../../rd-transport';
 import { rd, post } from '../../http';
@@ -43,7 +45,7 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
   const secondApprover = useSecondApprover(ezone && tab === 'overview' && canManage && identity?.features?.projectMembers ? project.id : undefined);
   const readiness = projectReadiness(project, scoped.employees, secondApprover);
   const hasTests = readiness.some(item => item.id === 'tests' && item.done);
-  const coder = scoped.employees.find(employee => employee.state === 'ready' && employee.skills?.includes('code'));
+  const coder = scoped.employees.find(employee => readyForProject(employee, project.id) && employee.skills?.includes('code'));
   const integrationOwner = canManage && identity?.features?.projectIntegrations === true;
   const hosts = { github: 'GitHub', gitlab: 'GitLab', fake: '模拟代码托管' };
   const host = connection ? connection.source === 'ezone-token' ? 'Ezone' : 'GitHub' : project.codeHostKind ? hosts[project.codeHostKind] : '未配置';
@@ -69,7 +71,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
       ].map(([label,state]) => <div key={label} className="task-i"><span className="grow">{label}</span><span className={'chip' + (['就绪','已登记'].includes(state!) ? ' ok' : '')}>{state}</span></div>)}
       <div className="task-i"><span className="grow">负责员工</span><div className="assigned-list">
         {scoped.employees.map(e => <span key={e.id} role="img" aria-label={e.name} title={e.name}><EmpAv employee={e} /></span>)}
-      </div></div></>}
+      </div></div>
+      <ProjectEmployees shell overview={overview} project={project} refresh={refresh} onHire={onHire} /></>}
     {tab === 'members' && (canManage && identity?.features?.projectMembers ? <ProjectMembersPanel compact project={project} currentUserId={identity.userId} notify={notify} /> : <p>只有项目负责人可以管理成员。</p>)}
     {tab === 'links' && <><Row label={host + ' 代码托管'}><span className={'chip' + (connected ? ' ok' : '')}>{connection?.checkoutOnly ? '仅本人检出' : ezone ? '已检出' : connected ? '已连接' : connection?.github?.pollFailed ? '同步失败' : '待确认'}</span></Row>
       {ezone && <Row label="Ezone 评审发布"><span className="chip">尚未接入</span></Row>}
@@ -89,7 +92,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
             <button className="btn sm" onClick={() => setDialog('commands')}>配置测试</button>}</div>
         <div className="task-i"><span className="grow">在线研发员工</span>
           {overview.employeesFailed ? <span className="chip">待确认</span> : coder ? <span className="chip ok">{coder.name}</span> :
-            <button className="btn sm" onClick={onHire}>为此项目新建员工</button>}</div>
+            <span className="chip">待安排</span>}</div>
+        <ProjectEmployees shell overview={overview} project={project} refresh={refresh} onHire={onHire} />
         {project.cloudAllowed && hasTests && coder && <p>在新对话中选择「{project.name}」，输入 /do 和开发需求，核对任务卡后再开始。</p>}
       </section>}
       <div className="grp-t">验证命令</div>{project.commands?.map(c => <div className="task-i" key={c.id}><span className="mono grow">{c.command}</span>

@@ -91,7 +91,7 @@ export async function ingestWps(deps: ControlPlaneDeps, message: WpsMessage): Pr
       const candidates = await Promise.all(deps.store.listEmployees().map(async (employee) => {
         const configuration = await shared.configuration(deps, employee).catch(() => null);
         return { id: employee.id, name: employee.name, state: configuration ? employee.state : 'needs_setup' as const,
-          projectIds: deps.store.employeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [], position: configuration?.template.position };
+          projectIds: deps.store.readyEmployeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [], position: configuration?.template.position };
       }));
       const assignment = resolveAssignee({ goal: '', intentText: original, explicitEmployeeId: explicit?.id, projectId: projectId!, taskKind, employees: candidates });
       if (!assignment.ok) throw new RdError(ErrorCodes.not_ready, '没有可接活的员工');
@@ -109,7 +109,7 @@ export async function ingestWps(deps: ControlPlaneDeps, message: WpsMessage): Pr
         projects.length === 1 ? projects[0]!.id : undefined;
       if (employee.state !== 'ready' || employee.active_revision_id !== prepared.prepared.employee.active_revision_id ||
         currentProject !== prepared.body.projectId ||
-        !deps.store.employeeProjects(employee.id).includes(prepared.body.projectId) ||
+        !deps.store.readyEmployeeProjects(employee.id).includes(prepared.body.projectId) ||
         deps.store.mustProject(prepared.body.projectId).version !== prepared.prepared.project.version ||
         shared.environment(deps).version !== prepared.prepared.environment.version) throw new RdError(ErrorCodes.version_conflict, '来源配置已变化，请重试');
       return deps.lifecycle.insertPreparedSession(prepared.body, prepared.body, prepared.prepared, {
@@ -190,7 +190,7 @@ export async function createTrigger(deps: ControlPlaneDeps, body: CreateTriggerB
     }
     const employee = deps.store.mustEmployee(body.employeeId);
     deps.store.mustProject(body.projectId);
-    if (!deps.store.employeeProjects(employee.id).includes(body.projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
+    if (!deps.store.readyEmployeeProjects(employee.id).includes(body.projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
     const token = body.spec.kind === 'api' ? randomBytes(32).toString('base64url') : undefined;
     const created = deps.store.atomic(() => {
       const trigger = deps.store.automation.insertTrigger(body, body.requestId, requestHash(body), token ? sha256(token) : null);
