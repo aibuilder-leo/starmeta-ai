@@ -84,7 +84,28 @@ try {
   await waitDock(/需要你确认|成果 v2 待审/);
   if (await dock.filter({ hasText: /需要你确认/ }).count()) await dock.getByRole('button', { name: '批准' }).click();
   await waitDock(/成果 v2 待审/);
-  await dock.getByRole('button', { name: '通过' }).click();
+  // FakeRuntime leaves its three human criteria unmapped. The fourth, source integrity, is automatic.
+  await dock.getByRole('button', { name: '验收 v2 · 3 项需核对', exact: true }).click();
+  const review = page.getByRole('dialog', { name: '验收 v2', exact: true });
+  const accept = review.getByRole('button', { name: '确认验收 v2' });
+  await expect(review.getByRole('checkbox')).toHaveCount(3);
+  await expect(accept).toBeDisabled();
+  await review.getByRole('checkbox', { name: /未执行的检查不算通过/ }).check();
+  await review.getByRole('checkbox', { name: /改动不超出允许路径/ }).check();
+  await expect(accept).toBeDisabled();
+  await review.getByRole('checkbox', { name: /约定测试命令有结构化结果且失败数为 0/ }).check();
+  await expect(accept).toBeEnabled();
+  const [decision] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname.endsWith('/deliveries/2/decision')),
+    accept.click(),
+  ]);
+  expect(decision.status()).toBe(200);
+  const receipt = await decision.json();
+  expect(receipt.evidence.id).toEqual(expect.any(String));
+  const confirmation = { evidenceId: receipt.evidence.id, checkIndexes: [0, 1, 2] };
+  expect(decision.request().postDataJSON()).toMatchObject({ decision: 'accept', manualConfirmation: confirmation });
+  expect(receipt.deliveries).toContainEqual(expect.objectContaining({ version: 2, status: 'accepted', manualConfirmation: confirmation }));
   await expect(page.getByTestId('dock')).toHaveCount(0, { timeout: 30_000 });
   const publicNumber = decodeURIComponent(new URL(page.url()).hash.split('/').at(-1) ?? '');
   await page.screenshot({ path: join(artifacts, 'v3-work-item.png'), fullPage: true });
@@ -143,6 +164,7 @@ try {
   // Exercise playback against the versioned session created above, including the earlier rejection.
   await page.goto(frontend + '/#/v3/brief?shell=3');
   await expect(page.getByText('已验收', { exact:true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /3 项已人工核对/ })).toBeVisible();
   await expect(page.getByText('模拟运行', { exact:false }).first()).toBeVisible();
   const phases = page.getByRole('navigation', { name:'工作阶段' });
   await expect(phases.getByRole('button')).toHaveCount(5);

@@ -1,3 +1,4 @@
+import { fixtureConfirmation } from './fixture-confirmation';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +49,7 @@ try {
   const accepted = await opened.cp.decide(taskId, started.body.task.deliveryVersion, {
     expectedVersion: started.body.task.version,
     decision: 'accept',
+    ...fixtureConfirmation(started.body.evidence),
     comment: '可以合入，仍由人在 GitLab 合并',
   }, 'e2e_accept');
   if (accepted.body.task.state !== 'done') throw new Error(`验收后应为已完成，实际 ${accepted.body.task.state}`);

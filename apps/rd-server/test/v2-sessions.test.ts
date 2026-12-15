@@ -1,3 +1,4 @@
+import { fixtureConfirmation } from '../scripts/fixture-confirmation';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,7 +69,7 @@ describe('v2 sessions and gates', () => {
         headers: headers('v2-partial'), payload: { expectedVersion: projection.task.version, decision: 'partial' } });
       expect(partial.statusCode).toBe(409);
       const accepted = await opened.cp.decide(projection.task.id, projection.task.deliveryVersion,
-        { expectedVersion: projection.task.version, decision: 'accept' }, 'v2-accept');
+        { expectedVersion: projection.task.version, decision: 'accept', ...fixtureConfirmation(projection.evidence) }, 'v2-accept');
       expect(accepted.body.task.state).toBe('done');
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });

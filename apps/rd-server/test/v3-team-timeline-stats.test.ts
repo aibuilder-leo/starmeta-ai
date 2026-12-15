@@ -1,3 +1,4 @@
+import { fixtureConfirmation } from '../scripts/fixture-confirmation';
 import { randomUUID } from 'node:crypto';
 import { ONBOARDING_GOAL } from '@starmeta-ai/contracts/rd';
 import { expect, it } from 'vitest';
@@ -15,14 +16,14 @@ it('merges the request, plan, gate and delivery into one team timeline and count
     })).json();
     const created = await call('POST', '/sessions', { requestId: 'tl-1', goal: '修复导出乱码【依赖】', projectId: 'prj_demo', workKind: 'code' });
     const id = created.task.id as string;
-    type View = { task: { state: string; version: number }; session: { gates: Array<{ id: string; state: string }> } };
+    type View = { evidence: {id:string; checks:unknown}; task: { state: string; version: number }; session: { gates: Array<{ id: string; state: string }> } };
     const view = async (): Promise<View> => call('GET', '/sessions/' + id);
     await expect.poll(async () => (await view()).session.gates.some((gate) => gate.state === 'pending'), { timeout: 45_000, interval: 150 }).toBe(true);
     let current = await view();
     await call('POST', `/sessions/${id}/gates/${current.session.gates.find((gate) => gate.state === 'pending')!.id}/decision`, { expectedVersion: current.task.version, decision: 'approve' });
     await expect.poll(async () => (await view()).task.state, { timeout: 45_000, interval: 150 }).toBe('review');
     current = await view();
-    await call('POST', `/sessions/${id}/deliveries/1/decision`, { expectedVersion: current.task.version, decision: 'accept' });
+    await call('POST', `/sessions/${id}/deliveries/1/decision`, { expectedVersion: current.task.version, decision: 'accept', ...fixtureConfirmation(current.evidence) });
     await expect.poll(async () => (await view()).task.state, { timeout: 45_000, interval: 150 }).toBe('done');
 
     // A real note can contain the same word as a decision code.

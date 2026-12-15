@@ -1,3 +1,4 @@
+import { fixtureConfirmation } from '../scripts/fixture-confirmation';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { CallerContext, CreateEmployeeV3Body, DeliveryEventV1, ExecutionReceipt, ExecutionResults, requestHash, type ExecutionCommand } from '@starmeta-ai/contracts/rd';
@@ -179,7 +180,7 @@ describe('P1 delivery decisions', () => {
     opened.cp.store.completeIdem('legacy-accept', 200, legacyReceipt);
     await expect(opened.cp.decide(task.id, 1, { ...body, commentIds: [] }, 'legacy-accept'))
       .resolves.toEqual({ status: 200, body: legacyReceipt });
-    const result = await opened.cp.decide(task.id, 1, body, 'accept',
+    const result = await opened.cp.decide(task.id, 1, { ...body, ...fixtureConfirmation(opened.cp.getSession(task.id).evidence) }, 'accept',
       { caller: callers.approver, decisions });
     expect(result.body.task.state).toBe('done');
     expect(decisions.forTask(task.id)[0]).toMatchObject({ decision: 'accept', operationId: null, decidedBy: callers.approver.subjectId });
