@@ -271,7 +271,7 @@ export class AutomationStore {
   dueOutbox(now: string): OutboxRow[] {
     return this.db.all(`SELECT * FROM outbox WHERE state = 'unknown' OR
       (state IN ('pending','failed_retryable') AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
-      ORDER BY created_at LIMIT 100`, now);
+      ORDER BY state='unknown',created_at LIMIT 100`, now);
   }
   recoverOutbox(): void {
     this.db.run("UPDATE outbox SET state = 'unknown', last_error = 'interrupted', updated_at = ? WHERE state = 'sending'", this.now());

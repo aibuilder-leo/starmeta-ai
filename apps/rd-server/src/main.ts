@@ -11,6 +11,7 @@ import { existingProjectOwnersFromEnv, projectAdminsFromEnv } from './p1/project
 import { allowedOriginsFromEnv, isLoopbackHost, serviceTokenFromEnv } from './startup-guard';
 import { repositoryOptionsFromEnv } from './repositories/connections';
 import { officialWpsClientFromEnv } from './wps-official';
+import { wpsGatewayFromEnv } from './wps-gateway-client';
 
 const env = process.env;
 const dataDir = resolve(env.STARMATE_DATA_DIR || '.local/rd-data');
@@ -32,8 +33,10 @@ if (env.STARMATE_RUNTIME === 'dsh') {
 let authToken: string;
 let allowedOrigins: string[];
 let wpsClient: ReturnType<typeof officialWpsClientFromEnv>;
+let wpsPilot: ReturnType<typeof wpsGatewayFromEnv>;
 try {
-  wpsClient = officialWpsClientFromEnv(env);
+  wpsPilot = wpsGatewayFromEnv(env);
+  if (!wpsPilot) wpsClient = officialWpsClientFromEnv(env);
   authToken = serviceTokenFromEnv(env, host, env.STARMATE_P1_MODE === 'writable');
   allowedOrigins = allowedOriginsFromEnv(env);
 } catch (error) {
@@ -55,7 +58,7 @@ const p1Auth = env.STARMATE_P1_MODE === 'writable' ? p1AuthConfigFromEnv(env, 'w
 const existingProjectOwners = p1Auth ? existingProjectOwnersFromEnv(env) : [];
 const p1 = env.STARMATE_P1_MODE === 'writable'
   ? createWritableP1(dataDir, { ...p1Auth!, platformAdmins: projectAdminsFromEnv(env),
-    existingProjectOwners, growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1', ...(wpsClient ? { wps: wpsClient } : {}),
+    existingProjectOwners, growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1', wps: wpsPilot ?? wpsClient,
     ...(modelConfig ? { modelConfig } : {}) })
   : undefined;
 const repositories = repositoryOptionsFromEnv(env, dataDir, p1Auth?.redirectUri.origin ?? `http://127.0.0.1:${port}`, !p1 && isLoopbackHost(host));
@@ -74,6 +77,7 @@ const opened = openServer(dataDir, {
   authToken,
   allowedOrigins,
   ...(wpsClient ? { wpsClient } : {}),
+  ...(wpsPilot ? { wpsPilot } : {}),
   backgroundTasks: true,
   baseBranch: env.STARMATE_PROJECT_BASE_BRANCH,
   projectName: env.STARMATE_PROJECT_NAME,

@@ -104,13 +104,56 @@ export class OfficialWpsClient implements WpsClient {
   /** 应用所属企业（核验成功才返回）。 */
   async tenant(): Promise<string> { await this.credentials(); return this.opts.companyId; }
 
-  /** 成员在企业内存在且在职时返回其邮箱（小写），否则返回 undefined。 */
-  async activeUserEmail(userId: string): Promise<string | undefined> {
-    if (!boundedId(userId, 128)) return undefined;
+  /** 邮箱另需字段授权。缺少邮箱不代表成员已停用，非活跃账号不披露邮箱。 */
+  async activeUser(userId: string): Promise<{ active: boolean; email: string | null; externalIdHash?: string }> {
+    if (!boundedId(userId, 128) || userId === '.' || userId === '..') return { active: false, email: null };
     const token = await this.credentials();
     const path = `/v7/users/${encodeURIComponent(userId)}`;
     const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) })).data);
-    return data?.id === userId && data.status === 'active' && typeof data.email === 'string' ? data.email.trim().toLowerCase() : undefined;
+    if (data?.id !== userId || data.status !== 'active') return { active: false, email: null };
+    const externalId = typeof data.ex_user_id === 'string' ? data.ex_user_id.trim().toLowerCase() : '';
+    return { active: true, email: typeof data.email === 'string' ? data.email.trim().toLowerCase() : null,
+      ...(externalId ? { externalIdHash: createHash('sha256').update(externalId).digest('hex') } : {}) };
+  }
+
+  async activeUserEmail(userId: string): Promise<string | undefined> {
+    return (await this.activeUser(userId)).email ?? undefined;
+  }
+
+  /** 群成员接口默认仅返回用户，须另查应用。检查所有页，不按禁言状态过滤。 */
+  async chatRestrictedTo(chatId: string, users: ReadonlySet<string>): Promise<boolean> {
+    if (!boundedId(chatId) || chatId === '.' || chatId === '..') return false;
+    const token = await this.credentials();
+    for (const type of ['user', 'app']) {
+      const cursors = new Set<string>();
+      const members = new Set<string>();
+      const query = new URLSearchParams({ page_size: '100', type });
+      for (;;) {
+        const path = `/v7/chats/${encodeURIComponent(chatId)}/members?${query}`;
+        const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) })).data);
+        if (!Array.isArray(data?.items) || !data.items.length) return false;
+        for (const item of data.items) {
+          const identity = object(object(item)?.identity);
+          if (!identity || (identity.company_id && identity.company_id !== this.opts.companyId)) return false;
+          const id = type === 'app' ? identity.app_id || identity.id : identity.id;
+          if (!boundedId(id) || members.has(id)) return false;
+          if (type === 'user') {
+            if (identity.type !== 'user' || !users.has(id)) return false;
+          } else if ((identity.type !== 'sp' && identity.type !== 'app') || id !== this.opts.appId) return false;
+          members.add(id);
+        }
+        const next = data.next_page_token;
+        if (next == null || next === '') {
+          if (data.has_more || (data.total != null && data.total !== members.size) ||
+              (type === 'user' && members.size !== users.size)) return false;
+          break;
+        }
+        if (!boundedId(next, 4096) || cursors.has(next)) return false;
+        cursors.add(next);
+        query.set('page_token', next);
+      }
+    }
+    return true;
   }
 
   sendCard(chatId: string, card: WpsCard) { return this.send('chat', chatId, card); }

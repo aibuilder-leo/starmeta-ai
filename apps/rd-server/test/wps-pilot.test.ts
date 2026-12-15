@@ -1,0 +1,220 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import type { WpsPilot, WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+import { openServer } from '../src/boot';
+import { OutboxWorker } from '../src/outbox';
+import { P1Attention } from '../src/p1/attention';
+import { P1AttentionRemind } from '../src/p1/attention-remind';
+import { p1AuthConfigFromEnv } from '../src/p1/preview-auth-config';
+import { createWritableP1 } from '../src/p1/writable';
+import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
+import { WpsPilotBridge } from '../src/p1/wps-pilot';
+import type { WpsTransport } from '../src/wps-gateway-client';
+import { cleanup, confirmationCode, openWpsPair } from './wps-fixture';
+
+const companyId = 'pilot-company';
+const group = { chatId: 'team', chatType: 'group' as const };
+const hash = (name: string) => createHash('sha256').update(name).digest('hex');
+
+async function fixture() {
+  const pair = await openWpsPair();
+  // Drive the bridge and outbox explicitly. The ordinary P1 start worker still executes the real task flow.
+  await pair.server.scheduler.stop();
+  const { alice, bob, projectId, conversation, options: { chatDb, store } } = pair;
+  const db = store.database;
+  const pilot: WpsPilot = { projectId, groups: [group.chatId], users: [
+    { userId: alice.userId, wpsUserId: 'wps-alice' }, { userId: bob.userId, wpsUserId: 'wps-bob' },
+  ] };
+  const profiles = new Map<string, Awaited<ReturnType<WpsTransport['user']>>>();
+  for (const { userId, wpsUserId } of pilot.users) {
+    const email = wpsUserId.slice(4) + '@example.test';
+    db.run('INSERT INTO auth_directory_emails(user_id,email) VALUES (?,?)', userId, email);
+    profiles.set(wpsUserId, { active: true, email: email.toUpperCase() });
+  }
+  let message: WpsRobotMessage | null = null;
+  const send = vi.fn<WpsTransport['send']>(async () => ({ messageId: randomUUID() }));
+  const ack = vi.fn<WpsTransport['ack']>(async () => ({ ok: true as const }));
+  const pull = vi.fn<WpsTransport['pull']>(async () => ({ companyId, connected: true, message }));
+  const gateway: WpsTransport = { send, ack, pull, user: async ({ userId }) => profiles.get(userId)! };
+  const port = new WpsIntegrationPort(db, { companyId, pilot, gateway });
+  const control = { paused: false };
+  const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation,
+    pilot, gateway, paused: () => control.paused, origin: 'https://rd.example.test' });
+  let bridge = create();
+  cleanup.push(() => bridge.stop());
+  const restart = async () => { await bridge.stop(); bridge = create(); };
+  const deliver = async (text: string, override: Partial<WpsRobotMessage> = {}) => {
+    message = { companyId, senderId: 'wps-bob', chatType: 'p2p', chatId: 'direct', messageId: randomUUID(),
+      sendTime: Math.floor(Date.now() / 1000), text, ...override };
+    const offset = send.mock.calls.length;
+    expect(await bridge.poll()).toBe(true);
+    expect(ack).toHaveBeenLastCalledWith({ chatId: message.chatId, messageId: message.messageId });
+    message = null;
+    return send.mock.calls.slice(offset).map(([reply]) => reply);
+  };
+  const binding = () => port.readBinding(db, { kind: 'wps', projectId })?.view.state;
+  return { ...pair, pilot, db, port, profiles, deliver, binding, send, restart, pull, ack, gateway, control, get bridge() { return bridge; } };
+}
+
+it('opens the existing writable databases with pilot workers and does not reply again after process restart', async () => {
+  const { server, bridge, pilot, gateway, pull, ack, send } = await fixture();
+  const dir = server.dataDir;
+  await bridge.stop();
+  await server.release();
+  const auth = p1AuthConfigFromEnv({
+    STARMATE_P1_PUBLIC_ORIGIN: 'https://rd.example.test', STARMATE_P1_OIDC_ISSUER: 'https://id.example.test',
+    STARMATE_P1_OIDC_CLIENT_ID: 'test', STARMATE_P1_OIDC_CLIENT_SECRET: randomUUID(),
+    STARMATE_P1_CHALLENGE_KEY: randomBytes(32).toString('base64url'), STARMATE_P1_CSRF_KEY: randomBytes(32).toString('base64url'),
+  }, 'writable');
+  const wps = { companyId, pilot, gateway };
+  const message: WpsRobotMessage = { companyId, senderId: 'wps-bob', chatId: 'direct', chatType: 'p2p',
+    messageId: 'replayed', sendTime: Math.floor(Date.now() / 1000), text: '启动测试' };
+  for (const attempt of [1, 2]) {
+    pull.mockResolvedValueOnce({ companyId, connected: true, message });
+    const service = openServer(dir, { backgroundTasks: true, p1: createWritableP1(dir, { ...auth, wps }), wpsPilot: wps });
+    try {
+      await service.ready;
+      await expect.poll(() => ack.mock.calls.length, { timeout: 10_000 }).toBe(attempt);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith({ target: 'user', id: 'wps-bob', text: expect.stringContaining('启动测试') });
+    } finally { await service.release(); }
+  }
+}, 60_000);
+
+it('enrolls the pair atomically only for verified, unique, matching corporate emails and active WPS identities', async () => {
+  const { alice, bob, db, pilot, binding, restart, deliver, profiles, port, run } = await fixture();
+  const blocked = async () => {
+    await restart();
+    expect(await deliver('测试')).toEqual([]);
+    expect(binding()).toBeUndefined();
+    expect(db.all('SELECT * FROM p1_wps_bindings')).toHaveLength(0);
+  };
+  db.run('DELETE FROM auth_directory_emails WHERE user_id=?', bob.userId);
+  await blocked();
+  db.run('INSERT INTO auth_directory_emails VALUES (?,?)', bob.userId, 'bob@example.test');
+  db.run('UPDATE auth_directory_emails SET email=? WHERE user_id=?', 'BOB@example.test', alice.userId);
+  profiles.get('wps-alice')!.email = 'bob@example.test';
+  await blocked();
+  profiles.get('wps-alice')!.email = 'alice@example.test';
+  db.run('UPDATE auth_directory_emails SET email=? WHERE user_id=?', 'alice@example.test', alice.userId);
+  const profile = profiles.get('wps-bob')!;
+  profile.active = false;
+  await blocked();
+  profile.active = true;
+  profile.email = 'bob@other.example.test';
+  await blocked();
+  profile.email = 'BOB@EXAMPLE.TEST';
+  await restart();
+  expect(await deliver('你好')).toEqual([{ id: 'wps-bob', target: 'user', text: '回复 你好' }]);
+  expect(binding()).toBe('ready');
+  expect(db.all('SELECT * FROM p1_wps_bindings')).toHaveLength(3);
+  expect(await port.catalog('prj_demo')).toEqual([]);
+  expect(await port.verify({ kind: 'wps', connectionRef: 'wps-official', projectId: 'prj_demo' },
+    new AbortController().signal)).toBeNull();
+  expect(port.readBinding(db, { kind: 'wps_member', projectId: pilot.projectId, userId: bob.userId })?.view)
+    .toMatchObject({ state: 'verified', wpsUserId: 'wps-bob', tenantId: companyId });
+  run.mockImplementationOnce(async ({ emit }) => { profile.active = false; emit('离职后不得发送'); });
+  expect(await deliver('回复前离职')).toEqual([]);
+  expect(await deliver('离职')).toEqual([]);
+  profile.active = true;
+  db.run('DELETE FROM auth_directory_emails WHERE user_id=?', bob.userId);
+  expect(await deliver('未核验')).toEqual([]);
+});
+
+it('requires explicit matching domain and exact external ID when WPS has no email, never overriding a conflicting address', async () => {
+  const { pilot, profiles, binding, deliver, restart } = await fixture();
+  const profile = profiles.get('wps-bob')!;
+  profile.email = null;
+  profile.externalIdHash = hash('bob');
+  expect(await deliver('未启用外部标识')).toEqual([]);
+  pilot.externalIdEmailDomain = 'other.example.test';
+  await restart();
+  expect(await deliver('域名不匹配')).toEqual([]);
+  pilot.externalIdEmailDomain = 'EXAMPLE.TEST';
+  profile.externalIdHash = hash('bob2');
+  await restart();
+  expect(await deliver('用户名不匹配')).toEqual([]);
+  expect(binding()).toBeUndefined();
+  profile.externalIdHash = hash('bob');
+  await restart();
+  expect(await deliver('继续')).toEqual([{ id: 'wps-bob', target: 'user', text: '回复 继续' }]);
+  profile.email = 'other@example.test';
+  expect(await deliver('邮箱冲突')).toEqual([]);
+});
+
+it('filters tenant, sender, group and clock, and persists replay protection through restart and uncertain delivery', async () => {
+  const f = await fixture();
+  const { pull, deliver, restart, send, run, control, options: { chatDb } } = f;
+  pull.mockResolvedValueOnce({ connected: true, companyId: 'other', message: null });
+  await expect(f.bridge.poll()).rejects.toThrow('wps_tenant_mismatch');
+  const now = Math.floor(Date.now() / 1000);
+  for (const override of [{ companyId: 'other' }, { senderId: 'outsider' }, { ...group, chatId: 'unlisted' },
+    { sendTime: now - 301 }, { sendTime: now + 120 }]) expect(await deliver('忽略', override)).toEqual([]);
+  control.paused = true;
+  expect(await deliver('已暂停')).toEqual([]);
+  control.paused = false;
+  expect(run).not.toHaveBeenCalled();
+  const event = { messageId: 'msg-1' };
+  expect(await deliver('私聊', event)).toHaveLength(1);
+  await restart();
+  expect(await deliver('私聊', event)).toEqual([]);
+  send.mockRejectedValueOnce(new Error('unconfirmed'));
+  await deliver('勿重复发送', { messageId: 'msg-2' });
+  expect(await deliver('勿重复发送', { messageId: 'msg-2' })).toEqual([]);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(chatDb.all('SELECT status FROM wps_receipts ORDER BY rowid')).toEqual([{ status: 'completed' }, { status: 'delivery_unconfirmed' }]);
+  expect(JSON.stringify(chatDb.all('SELECT * FROM wps_receipts'))).not.toMatch(/私聊|勿重复发送|msg-1/u);
+});
+
+it('invalidates the previous thread and draft after project removal and readmission, and respects a disabled connection', async () => {
+  const { alice, bob, port, db, deliver, path, projectId, run, setRole, restart, tasks, configure } = await fixture();
+  await configure();
+  await deliver('原对话');
+  const token = confirmationCode(await deliver('派活 修复首页'));
+  const expectedVersion = (await alice.read(path + '/members')).json().version;
+  expect((await alice.write('DELETE', path + '/members/' + bob.userId, { expectedVersion }, 'remove')).statusCode).toBe(200);
+  expect(await deliver('移除后')).toEqual([]);
+  await setRole('member');
+  const reply = await deliver('确认 ' + token);
+  expect(tasks()).toHaveLength(0);
+  expect(reply[0]?.text).toContain('确认码无效');
+  await deliver('重新加入');
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(run.mock.calls[0]![0].chatId).not.toEqual(run.mock.calls[1]![0].chatId);
+  expect(port.writeBinding(db, { target: { kind: 'wps', projectId }, view: { state: 'disabled', version: 2 } }, 1)).toBe('applied');
+  await restart();
+  expect(await deliver('已停用')).toEqual([]);
+});
+
+it('routes a group draft only to the requester, starts once on private confirmation and notifies the other approver', async () => {
+  const { configure, bridge, deliver, send, tasks, options, db, actor, bob, port, projectId } = await fixture();
+  await configure();
+  const draft = await deliver('修复敏感页面【依赖】', group);
+  expect(draft[0]).toMatchObject({ id: 'wps-bob', target: 'user', text: expect.stringContaining('验收条件') });
+  expect(draft[1]).toEqual({ id: 'team', target: 'chat', text: '请在与星伴的私聊中查看处理结果。' });
+  const text = '确认 ' + confirmationCode(draft);
+  expect((await deliver(text, { senderId: 'wps-alice', chatId: 'other' }))[0]?.text).toContain('确认码无效');
+  expect(tasks()).toHaveLength(0);
+  expect((await deliver(text, { messageId: 'start' }))[0]?.text).toContain('已创建');
+  expect(await deliver(text, { messageId: 'start' })).toEqual([]);
+  expect(tasks()).toHaveLength(1);
+  const id = tasks()[0]!.id;
+  expect(options.store.mustTask(id)).toMatchObject({ project_id: projectId, created_by_user_id: bob.userId });
+  await expect.poll(async () => (await bob.read('/sessions/' + id)).json().handling?.kind, { timeout: 45_000 }).toBe('gate');
+  const worker = new OutboxWorker(options.store.automation, [bridge.notifications, bridge.reminders]);
+  send.mockClear();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    bridge.notifications.poll();
+    await worker.tick(new Date());
+  }
+  const number = options.store.mustTask(id).public_number;
+  expect(send.mock.calls).toEqual([[{ target: 'user', id: 'wps-alice',
+    text: number + ' 有操作待你审批\nhttps://rd.example.test/#/v3/w/' + number }]]);
+  const manual = new P1AttentionRemind(db, options.access, port, () => new P1Attention(db, options.access));
+  expect(manual.remind(actor(bob.userId), id).recipients).toBe(1);
+  db.run('DELETE FROM auth_directory_emails WHERE email=?', 'alice@example.test');
+  await worker.tick(new Date());
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(db.get("SELECT state FROM outbox WHERE kind='attention.remind'")).toMatchObject({ state: 'failed_final' });
+}, 90_000);

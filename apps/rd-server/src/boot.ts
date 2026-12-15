@@ -31,6 +31,9 @@ import { FakeRemoteClient } from './runners/fake-remote';
 import { AgentKitClient } from './runners/agentkit';
 import type { RemoteExecutionClient } from './runners/types';
 import { FakeWpsClient, WpsOutboxChannel, type WpsClient } from './wps-outbox';
+import type { WpsPilotOptions } from './wps-gateway-client';
+import { WpsPilotBridge } from './p1/wps-pilot';
+import { WpsConversation } from './p1/wps-conversation';
 import { FakeSandboxProvider } from './providers/fake-sandbox';
 import { podSandboxFromEnv } from './providers/pod-sandbox';
 import { e2bSandboxFromEnv } from './providers/e2b-sandbox';
@@ -70,6 +73,7 @@ export interface OpenOptions {
   fakeCloudCapacity?: number;
   remoteClient?: RemoteExecutionClient;
   wpsClient?: WpsClient;
+  wpsPilot?: WpsPilotOptions;
   view?: Partial<ServerConfigView>;
   /** Server-only AgentKit knowledge retrieval; absent keeps K1 unconfigured. */
   knowledgeClient?: KnowledgeSearchClient;
@@ -202,7 +206,8 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   }
   if (!p1) store.automation.recoverOutbox();
   const wpsClient = opts.wpsClient ?? new FakeWpsClient();
-  const scheduler = new Scheduler(cp, opts.questionTimeoutMs, [new WpsOutboxChannel(wpsClient), ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
+  let bridge: WpsPilotBridge | undefined;
+  let scheduler: Scheduler;
 
   let started = false;
   const bootedAt = Date.now();
@@ -258,8 +263,18 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (runtime.id === 'dsh' && discussion) cp.enableTeamReview(discussion);
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
       cards.recover();
-      scheduler.registerRecovery('taskCards', () => cards!.recover());
     }
+    if (opts.wpsPilot) {
+      if (!p1?.start || p1.preview || !p1.integrations || !chatDb || !chat || !cards || opts.wpsClient) throw new Error('wps_pilot_requires_writable');
+      const origin = p1.redirectUri.origin;
+      const conversation = new WpsConversation({ chatDb, chat, cards, store, access: p1.access, start: p1.start, publicOrigin: origin });
+      bridge = new WpsPilotBridge({ ...opts.wpsPilot, chatDb, db, port: p1.integrations.port, conversation, origin,
+        paused: () => store.getSetting('kill_switch') === true });
+    }
+    const channels = bridge ? [bridge.reminders, bridge.notifications] : [new WpsOutboxChannel(wpsClient)];
+    scheduler = new Scheduler(cp, opts.questionTimeoutMs, [...channels, ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
+    if (cards) scheduler.registerRecovery('taskCards', () => cards!.recover());
+    if (bridge) scheduler.registerRecovery('wps-notify', () => bridge!.notifications.poll());
     scheduler.registerRecovery('designHandoffs', () => cp.designHandoffs.recover());
   } catch (error) {
     chatDb?.raw.close();
@@ -355,6 +370,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   }
   const ready = (opts.presetEmployee ? cp.ensurePresetEmployee() : Promise.resolve()).then(() => cp.designHandoffs.recover()).then(() => {
     if (cp.background) scheduler.start();
+    if (cp.background) bridge?.start();
     started = true;
     enrollRepositories();
   }).catch((error: unknown) => { log.error('startup_failed', { error: errorSummary(error) }); throw error; });
@@ -378,12 +394,14 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (growthTimer) clearInterval(growthTimer);
       if (repositoryPollTimer) clearInterval(repositoryPollTimer);
       repositoryPolling.abort();
+      const wpsStopped = bridge?.stop();
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       await scheduler.stop();
       await operationRecovery;
       await discussion?.close();
       await cards?.close();
       await chat?.close();
+      await wpsStopped;
       await cp.shutdown(Boolean(p1));
       await app.close();
       chatDb?.raw.close();

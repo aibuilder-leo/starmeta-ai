@@ -1,0 +1,24 @@
+import { readFileSync } from 'node:fs';
+import { launchWpsGateway } from './wps-gateway';
+
+function required(name: string): string {
+  const value = process.env['STARMATE_WPS_' + name]?.trim();
+  if (!value) throw new Error('wps.gateway_configuration_missing');
+  return value;
+}
+
+try {
+  const gateway = await launchWpsGateway({
+    host: process.env.STARMATE_WPS_GATEWAY_HOST?.trim() || '127.0.0.1',
+    port: Number(process.env.STARMATE_WPS_GATEWAY_PORT ?? '8443'),
+    tlsDir: required('TLS_DIR'), dataDir: required('DATA_DIR'), pilot: JSON.parse(required('PILOT')),
+    appId: required('APP_ID'), companyId: required('COMPANY_ID'),
+    appSecret: readFileSync(required('APP_SECRET_FILE'), 'utf8').trimEnd(),
+  });
+  const stop = () => { void gateway.close(); };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+} catch {
+  console.error('WPS 网关启动失败，请核对证书、试点配置、企业授权以及数据目录。');
+  process.exitCode = 1;
+}
