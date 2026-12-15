@@ -423,7 +423,8 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         ...(args.write_scopes === undefined ? {} : { writeScopes: (args.write_scopes as unknown[]).map((value) => z.string().parse(value)) }),
       });
       case 'starmate_finish': {
-        const parsed = FinishBody.parse(args);
+        const schema: z.ZodType<z.infer<typeof FinishBody>> = ctx.snapshot.onboarding ? taskFinishFor(ctx)!.schema : FinishBody;
+        const parsed = schema.parse(args);
         if (ctx.nodeType === 'understand') {
           if (parsed.type === 'ask' && parsed.questions?.length) finish = { type: 'ask', questions: parsed.questions };
           else if (parsed.type === 'plan' && parsed.plan) {

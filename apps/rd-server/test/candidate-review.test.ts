@@ -98,6 +98,7 @@ describe('independent review of a task-card candidate', () => {
     expect(JSON.parse(context.text).additions[0].text).toBe(line);
     expect(context.text).not.toMatch(/private|secret command/u);
     expect(context.system).toContain('区分空串与原始空白');
+    expect(context.system).toContain('区分整串输入和内部片段');
     expect(context.system).toContain('exit_code 不提供用例数');
   });
 
@@ -234,15 +235,21 @@ describe('independent review of a task-card candidate', () => {
       expect(prompt.reviewer).toBe(reviewer.name);
       expect(prompt.deliveryVersion).toBe(1);
       expect(prompt).not.toHaveProperty('rework');
+      const criteria: string[] = JSON.parse(cp.store.mustPlan(evidence.plan_version_id).acceptance_json);
+      const outcomes: { text:string; result:string }[] = JSON.parse(evidence.checks_json);
+      expect(prompt.planCriteria).toEqual(criteria);
+      expect(prompt.criterionResults).toEqual(criteria.map(text => outcomes.find(row => row.text === text)!.result));
       if (asks) {
         const decision=choice?{method:'choice',selected:'按现有范围处理'}:{method:'written'};
         expect(prompt.clarifications).toEqual([{question:'应按什么范围处理？',...decision}]);
-        expect(prompt.planCriteria).toEqual(JSON.parse(cp.store.mustPlan(evidence.plan_version_id).acceptance_json));
         expect(inputs[0]).not.toContain(written);
         expect(inputs[0]).not.toContain('调整范围');
       } else {
         expect(prompt).not.toHaveProperty('clarifications');
-        expect(prompt).not.toHaveProperty('planCriteria');
+        expect(reviewClarifications(cp.store,evidence)).toEqual({planCriteria:criteria});
+        expect(reviewClarifications(cp.store,{...evidence,task_id:'other'})).toBeUndefined();
+        expect(reviewClarifications(cp.store,{...evidence,created_at:'2000-01-01T00:00:00.000Z'})).toBeUndefined();
+        if (scenario === 'ok') expect(criteria).not.toEqual(prompt.acceptance);
       }
       expect(prompt.additions[0]).toMatchObject({change:1});
       expect(inputs[0]).not.toContain('starmate_finish');
@@ -268,10 +275,11 @@ describe('independent review of a task-card candidate', () => {
           sql.run(`INSERT INTO task_answers(id,task_id,question_id,option_id,assumed,created_at)
             SELECT 'after-publication',task_id,question_id,'adjust',0,? FROM task_answers WHERE task_id=?`,
             evidence.created_at,taskId);
-          const comments = ['@开发请增加 4 条断言，覆盖空白和纯换行。', '前一版保留，补充说明。请 @外部同事 核对 [附件](https://files.invalid/private)'];
+          const comments = ['@开发请给 @app/ui-kit 增加 4 条断言，覆盖空白和纯换行。',
+            '@org.test/ui_core@1.2.3 保留。请 @外部同事 核对 [附件](https://files.invalid/@org/test) 和 user@example.org'];
           const expectedRequests = [
-            {fromVersion:1,request:'请增加 4 条断言，覆盖空白和纯换行。'},
-            {fromVersion:2,request:'前一版保留，补充说明。请 [引用已隐藏] 核对 [引用已隐藏]'},
+            {fromVersion:1,request:'请给 @app/ui-kit 增加 4 条断言，覆盖空白和纯换行。'},
+            {fromVersion:2,request:'@org.test/ui_core@1.2.3 保留。请 [引用已隐藏] 核对 [引用已隐藏] 和 [引用已隐藏]'},
           ];
           for (const delivery of [1,2]) {
             await cp.decide(taskId,delivery,{expectedVersion:store.mustTask(taskId).version,

@@ -265,6 +265,14 @@ describe('P1 A6 memory growth v13', () => {
     } finally { db.raw.close(); }
   });
 
+  it('only extracts rules outside code examples with matching fence type and length', () => {
+    const rule = '用例需要标明预期。';
+    const example = '````md\n项目约定：示例\n```\n~~~\n项目约定：仍在示例里\n````';
+    expect(reviewLesson(example + '\n项目约定：' + rule)).toBe(rule);
+    expect(reviewLesson('项目约定：' + rule + '\n~~~txt\n项目约定：示例\n~~~~')).toBe(rule);
+    expect(reviewLesson('```js\n项目约定：不完整的示例')).toBeUndefined();
+  });
+
   it('skips ambiguous, quoted, redacted or one-off review rules', () => {
     for (const text of [
       '项目约定：本次补齐 2 条断言', '项目约定：@测试员 明天交付', '项目约定：…', '项目约定：不得复制 [REDACTED] 内容',
@@ -272,6 +280,8 @@ describe('P1 A6 memory growth v13', () => {
       '> 项目约定：引用内容', '示例\n~~~\n项目约定：这是示例\n~~~',
       '项目约定：不得复制 /home/demo/work/inbox 的内容', '不采纳项目约定：先复跑',
     ]) expect(reviewLesson(text)).toBeUndefined();
+    expect(reviewLesson('项目约定：统一使用 @scope/pkg 和 @scope/utils@2。')).toBe('统一使用 @scope/pkg 和 @scope/utils@2。');
+    expect(reviewLesson('项目约定：@小研 升级 @scope/pkg')).toBeUndefined();
     expect(reviewLesson('项目约定:  金额使用整数分。')).toBe('金额使用整数分。');
   });
 

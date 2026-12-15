@@ -36,7 +36,10 @@ export function reviewRework(store: Store, evidence: EvidenceRow, enterprise: bo
     // Check the decoded value before JSON escaping. Do not resolve mentions or forward attachment links.
     const safe = sanitizeEvidenceText(row.request.replaceAll('\r\n','\n'), { maxBytes: 8000 });
     if (safe.redacted || safe.truncated) return;
-    row.request = reworkComment(safe.text, names).replace(/!?\[[^\]\n]*\]\([^)\n]*\)|(?:https?|file):\/\/\S+|[\w.+-]*[@＠][^\s，。；、：]+/giu, '[引用已隐藏]');
+    // A scoped package is part of the requirement. Match links first and keep masking emails and people.
+    row.request = reworkComment(safe.text, names).replace(
+      /!?\[[^\]\n]*\]\([^)\n]*\)|(?:https?|file):\/\/\S+|(@[\w.-]+\/[\w.-]+(?:@[\w~^.+-]+)?)|[\w.+-]*[@＠][^\s，。；、：]+/giu,
+      (_match, packageName?: string) => packageName ?? '[引用已隐藏]');
     if (!row.request.replaceAll('[引用已隐藏]', '').trim()) return;
   }
   return rows;

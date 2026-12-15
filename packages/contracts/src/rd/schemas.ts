@@ -192,11 +192,16 @@ export function reworkComment(text = '', memberNames: readonly string[] = []): s
   let body = text.replace(/^[\s\p{Cf}]+/u, '').trimEnd();
   const names = memberNames.filter(Boolean).sort((a, b) => b.length - a.length);
   while (/^[@＠]/u.test(body)) {
+    // A package scope may also be a member name.
+    if (/^@[\w.-]+\/[\w.-]/u.test(body)) break;
     const name = names.find(value => body.startsWith(value, 1) && !/\w/u.test(body[value.length + 1] ?? ''));
     if (!name) break;
-    body = body.slice(name.length + 1).replace(/^[\s\p{Cf},，、:：;；]+/u, '');
+    // Only consume sentence punctuation between labels. Preserve leading code such as .env and !flag.
+    body = body.slice(name.length + 1)
+      .replace(/^[\s\p{Cf},，、:：;；。.!！?？…/]+(?=[@＠])/u, '')
+      .replace(/^[\s\p{Cf},，、:：;；]+/u, '');
   }
-  return /[^\s\p{Cf}@＠,，、:：;；。.!！?？]/u.test(body) ? body : '';
+  return /[^\s\p{Cf}@＠,，、:：;；。.!！?？…]/u.test(body) ? body : '';
 }
 
 export const DecisionBody = z.object({

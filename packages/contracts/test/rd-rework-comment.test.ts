@@ -24,3 +24,21 @@ it('removes leading task member labels, preserving the actual comment and any in
   expect(reworkComment('@Lee2 是用户名', members)).toBe('@Lee2 是用户名');
   expect(reworkComment('检查 a@Lee.com', members)).toBe('检查 a@Lee.com');
 });
+
+it('rejects member labels separated only by sentence punctuation, including mixed full-width labels', () => {
+  for (const separator of ['。', '. ', ' ？！', '…', '!\n', '？； ', '、 ', ' / ']) {
+    expect(reworkComment('@阿程' + separator + '＠小禾。', members)).toBe('');
+  }
+  expect(reworkComment('@阿程。@小禾：请补测', members)).toBe('请补测');
+  expect(reworkComment('@阿程 .env 文件不要提交', members)).toBe('.env 文件不要提交');
+  expect(reworkComment('@小禾 !flag 条件有误', members)).toBe('!flag 条件有误');
+});
+
+it('preserves a scoped package when a member has the same name as its scope', () => {
+  const team = [...members, 'org', 'org.tools'];
+  for (const text of ['@org/pkg', '@org/pkg 的导入路径不对', '@org.tools/ui-core@2', '@org-dev/tool/src 必须保留']) {
+    expect(reworkComment(text, team)).toBe(text);
+    expect(reworkComment('@阿程 @org。' + text, team)).toBe(text);
+  }
+  expect(reworkComment('@org 请更新 @org/pkg', team)).toBe('请更新 @org/pkg');
+});
