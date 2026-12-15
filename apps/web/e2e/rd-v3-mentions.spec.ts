@@ -4,7 +4,8 @@ import { expect, test, type Page } from '@playwright/test';
 const employees = ['阿程', '小禾', 'Leo', '阿林', '小北', '未入群', '同名', '同名'].map((name, i) => ({
   id: 'e' + i, name, color: '#356355', state: i === 4 ? 'offline' : 'ready', projectIds: ['p1'], templateName: i === 1 ? '代码评审' : '开发',
 }));
-async function visit(page: Page, kind: 'group' | 'empty' | 'task' | 'fail' = 'group') {
+async function visit(page: Page, kind: 'group' | 'empty' | 'task' | 'review' | 'fail' = 'group') {
+  const taskGroup = kind === 'task' || kind === 'review';
   const posted: { path: string; body: unknown }[] = [];
   const group = { id: 'g1', projectId: 'p1', name: '讨论订单', userIds: ['local'], version: 2, canManage: kind !== 'empty',
     employeeIds: kind === 'empty' ? [] : employees.filter(e => e.id !== 'e5').map(e => e.id) };
@@ -17,8 +18,11 @@ async function visit(page: Page, kind: 'group' | 'empty' | 'task' | 'fail' = 'gr
     if (path === 'groups') return route.fulfill({ json: { groups: [group] } });
     if (path === 'groups/g1') return route.fulfill({ json: group });
     if (path === 'sessions/t1') return route.fulfill({ json: {
-      task: { id: 't1', publicNumber: 'T-1', title: '对账', employeeId: 'e1', projectName: '订单', state: 'running', version: 8, deliveryVersion: 0 },
-      plan: null, timeline: [], deliveries: [], questions: [], report: null, mr: null, evidence: null, session: { gates: [], sandboxes: [] },
+      task: { id: 't1', publicNumber: 'T-1', title: '对账', employeeId: 'e1', projectName: '订单',
+        state: kind === 'review' ? 'review' : 'running', version: 8, deliveryVersion: kind === 'review' ? 2 : 0 },
+      plan: null, timeline: [], deliveries: kind === 'review' ? [{ version: 2, status: 'submitted', kind: 'coding' }] : [],
+      questions: [], report: null, mr: null, evidence: null, session: { gates: [], sandboxes: [],
+        taskCard: kind === 'review' ? { stage: 'build', reviewEmployeeId: 'e0' } : null },
     } });
     if (path === 'sessions/t1/team-timeline') return route.fulfill({ json: { items: [] } });
     if (req.method() === 'POST') {
@@ -29,8 +33,8 @@ async function visit(page: Page, kind: 'group' | 'empty' | 'task' | 'fail' = 'gr
     if (path === 'groups/g1/messages') return route.fulfill({ json: { messages: [] } });
     return route.fulfill({ status: 404, json: {} });
   });
-  await page.goto('/#/v3/' + (kind === 'task' ? 'g/t1' : 'groups/g1') + '?shell=3');
-  const input = page.getByRole('textbox', { name: kind === 'task' ? '在群里说话' : '群消息' });
+  await page.goto('/#/v3/' + (taskGroup ? 'g/t1' : 'groups/g1') + '?shell=3');
+  const input = page.getByRole('textbox', { name: taskGroup ? '在群里说话' : '群消息' });
   await expect(input).toBeEnabled();
   return { input, posted };
 }
@@ -119,6 +123,46 @@ test('自动任务群仅标注当前任务成员，不触发独立回复或派�
   await input.press('Enter');
   await expect.poll(() => posted.length).toBe(1);
   expect(posted[0]).toEqual({ path: 'sessions/t1/messages', body: { text: '@小禾 保留审计记录', expectedVersion: 8 } });
+});
+
+test('退回交付必须填写意见，预填和多人标注不能提交，输入法确认也不会触发退回', async ({ page }) => {
+  const { input, posted } = await visit(page, 'review');
+  await page.getByRole('button', { name: '要改…' }).click();
+  const submit = page.getByRole('button', { name: '提交退回意见' });
+  await expect(input).toHaveValue('@小禾 ');
+  await expect(submit).toBeDisabled();
+  await input.press('Enter');
+  await input.fill(' ＠小禾、@阿程　\n\u200b');
+  await expect(submit).toBeDisabled();
+  await input.press('Enter');
+  await input.fill('@小禾 ' + '改'.repeat(2001));
+  await expect(submit).toBeDisabled();
+  await input.press('Enter');
+  const comment = '请补充对账测试\n项目约定：金额一律用分';
+  await input.fill('@小禾 ＠阿程 ' + comment);
+  await expect(page.locator('.mention-audience')).toContainText('另起一行');
+  await expect(submit).toBeEnabled();
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  expect(posted).toEqual([]);
+  await submit.click();
+  await expect(submit).toHaveCount(0);
+  expect(posted).toEqual([{ path: 'sessions/t1/deliveries/2/decision', body: { expectedVersion: 8, decision: 'reject', comment } }]);
+});
+
+test('取消退回后按普通群消息发送，重新填写意见后可回车退回', async ({ page }) => {
+  const { input, posted } = await visit(page, 'review');
+  const change = page.getByRole('button', { name: '要改…' });
+  await change.click();
+  await page.locator('.composer-wrap').getByRole('button', { name: '取消' }).click();
+  await input.fill('@小禾 请核对');
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  expect(posted).toEqual([{ path: 'sessions/t1/messages', body: { text: '@小禾 请核对', expectedVersion: 8 } }]);
+  await change.click();
+  await input.fill('@小禾补测边界');
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  expect(posted[1]).toEqual({ path: 'sessions/t1/deliveries/2/decision', body: { expectedVersion: 8, decision: 'reject', comment: '补测边界' } });
 });
 
 test('侧栏点名同样会插入分隔符，选择后可以继续输入', async ({ page }) => {

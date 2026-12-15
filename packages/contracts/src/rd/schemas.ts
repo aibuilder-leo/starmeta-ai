@@ -187,6 +187,18 @@ export const ManualConfirmation = z.strictObject({
 });
 export type ManualConfirmation = z.infer<typeof ManualConfirmation>;
 
+/** A task's leading member labels address the reviewer’s feedback. They are not the feedback itself. */
+export function reworkComment(text = '', memberNames: readonly string[] = []): string {
+  let body = text.replace(/^[\s\p{Cf}]+/u, '').trimEnd();
+  const names = memberNames.filter(Boolean).sort((a, b) => b.length - a.length);
+  while (/^[@＠]/u.test(body)) {
+    const name = names.find(value => body.startsWith(value, 1) && !/\w/u.test(body[value.length + 1] ?? ''));
+    if (!name) break;
+    body = body.slice(name.length + 1).replace(/^[\s\p{Cf},，、:：;；]+/u, '');
+  }
+  return /[^\s\p{Cf}@＠,，、:：;；。.!！?？]/u.test(body) ? body : '';
+}
+
 export const DecisionBody = z.object({
   manualConfirmation: ManualConfirmation.optional(),
   expectedVersion: z.number().int().positive(),
@@ -196,7 +208,9 @@ export const DecisionBody = z.object({
   recurringMemoryRevisionIds: z.array(z.strictObject({ memoryId: z.string().min(1).max(160), revision: z.number().int().positive() })).max(20).optional(),
   scopeChange: z.enum(['none', 'expand']).optional(),
 }).strict().refine(value => !value.manualConfirmation || value.decision === 'accept',
-  { message: '只有验收通过时可提交人工核对结果' });
+  { message: '只有验收通过时可提交人工核对结果' })
+  .refine(value => value.decision !== 'reject' || !!reworkComment(value.comment),
+    { message: '请填写具体退回意见', path: ['comment'] });
 
 export const KillSwitchBody = z.object({
   enabled: z.boolean(),

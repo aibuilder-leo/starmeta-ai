@@ -88,14 +88,14 @@ try {
     !treeView.session.children.every((child) => child.state === 'done') || !treeView.evidence?.passed ||
     treeView.evidence.codingArtifacts?.files.length !== 2) throw new Error('并行子会话未完成本地集成验证');
   // X1（第二轮）把记忆缺省值改为“确认后生效”；本段继续验证项目显式关闭确认时
-  // “返工意见直接生效并注入下一会话”的既有行为，因此先显式写入 requireConfirm:false。
+  // “明确的项目约定直接生效并注入下一会话”的既有行为，因此先显式写入 requireConfirm:false。
   const memoryProject = opened.cp.store.mustProject(project.id);
   opened.cp.store.updateProject(project.id, memoryProject.version, { settings: {
     ...(JSON.parse(memoryProject.settings_json) as Record<string, unknown>), memory: { requireConfirm: false } } });
   const memorySource = await opened.cp.createSession({ requestId: 'e2e-memory-source', goal: '验证记忆生成', runnerPref: 'local' }, 'e2e-memory-source');
   const sourceView = opened.cp.getSession(memorySource.body.task.id);
   await opened.cp.decide(sourceView.task.id, sourceView.task.deliveryVersion,
-    { expectedVersion: sourceView.task.version, decision: 'reject', comment: '以后先验证边界输入' }, 'e2e-memory-rework');
+    { expectedVersion: sourceView.task.version, decision: 'reject', comment: '仅修正本版用例。\n项目约定：以后先验证边界输入' }, 'e2e-memory-rework');
   const learned = opened.cp.listMemories().memories.find((item) => item.text === '以后先验证边界输入');
   if (!learned) throw new Error('返工意见没有生成记忆');
   const nextSession = await opened.cp.createSession({ requestId: 'e2e-memory-next', goal: '验证冻结记忆', runnerPref: 'local' }, 'e2e-memory-next');

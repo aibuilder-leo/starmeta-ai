@@ -3,6 +3,7 @@ import {
   capabilitiesOf, CreateEmployeeV3Body, EmployeeSkill, resolveAssignee, SKILL_CAPABILITIES, skillLabel, UpdateEmployeeSkillsBody,
 } from '../src/rd';
 import type { AgentCapability, EmployeeState } from '../src/rd';
+import { ONBOARDING_SKILLS } from '../src/rd/browser';
 
 const employee = (
   id: string, name: string, state: EmployeeState, projectIds: string[], capabilityCeiling: AgentCapability[],
@@ -16,6 +17,14 @@ const employees = [
 ];
 
 describe('v3 employee skills', () => {
+  it('allows a reviewer to submit the onboarding report without granting observation or writing', () => {
+    expect(ONBOARDING_SKILLS).toEqual(['review', 'observe']);
+    for (const skill of ONBOARDING_SKILLS) {
+      expect(capabilitiesOf([skill])).toEqual(expect.arrayContaining(['read_code', 'submit_report']));
+    }
+    expect(capabilitiesOf(['review'])).toEqual(['read_code', 'submit_report', 'comment_mr']);
+  });
+
   it('derives the capability ceiling from skills and always includes read_code', () => {
     expect(EmployeeSkill.options).toEqual(['code', 'review', 'observe', 'release','research']);
     expect(SKILL_CAPABILITIES).toEqual({

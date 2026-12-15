@@ -80,6 +80,8 @@ export type CreateEmployeeV3Body = z.infer<typeof CreateEmployeeV3Body>;
 
 export const OnboardingRequest = z.strictObject({ projectId: z.string().min(1).max(160), requestId: z.uuid() });
 export const ONBOARDING_GOAL = '上岗体检：只读检查项目结构和约定，列出可核对的测试证据及缺口。不运行命令、不改文件。';
+/** Only the fixed onboarding report accepts either skill. Normal analysis and design retain their own requirements. */
+export const ONBOARDING_SKILLS: readonly EmployeeSkill[] = ['review', 'observe'];
 
 export const UpdateEmployeeSkillsBody = z.object({
   expectedVersion: z.number().int().positive(),

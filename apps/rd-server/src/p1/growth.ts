@@ -5,6 +5,7 @@ import {
 import { ZodError } from 'zod';
 import type { Db } from '../db';
 import { memoryTrails } from '../memory-trail';
+import { reviewLesson } from '../review-lesson';
 import { KnowledgeStore } from '../knowledge-store';
 import { acceptedCriterion, verifiedReviewEvidence } from './growth-evidence';
 import { freezeGrowthTask, visibleGrowthMemories } from './growth-freeze';
@@ -137,8 +138,12 @@ export class P1Growth {
       const evidence = verifiedReviewEvidence(this.db, review);
       if (!evidence) return this.consume(eventId, null);
       const criterion = accepted ? acceptedCriterion(this.db, review.task_id, evidence) : undefined;
-      const text = growthText(accepted ? (criterion ? `保留与“${criterion}”关联的验证覆盖。` : '') : review.comment);
-      if (!text) return this.consume(eventId, null);
+      // A pre-upgrade link was keyed by the exact old quote. Never create a new
+      // memory from that quote, but keep existing links and replay idempotent.
+      const sourceQuote = accepted ? '' : growthText(review.comment);
+      const text = accepted
+        ? (criterion ? growthText(`保留与“${criterion}”关联的验证覆盖。`) : undefined)
+        : reviewLesson(review.comment);
       const comments = this.db.all<{ id: string }>(`
         SELECT id FROM p1_delivery_comments WHERE project_id=? AND task_id=? AND delivery_version=? AND review_id=? ORDER BY id`,
       review.project_id, review.task_id, review.delivery_version, review.id);
@@ -150,7 +155,7 @@ export class P1Growth {
         }
         memory = candidate;
         if (accepted || memory.scope !== 'project' || memory.source_kind !== 'review_comment' ||
-            memory.source_session_id !== review.task_id || memory.source_quote !== text || memory.state === 'purged' ||
+            memory.source_session_id !== review.task_id || !sourceQuote || memory.source_quote !== sourceQuote || memory.state === 'purged' ||
             this.db.get('SELECT memory_id FROM memory_sources WHERE memory_id=?', memory.id)) {
           throw new RdError(ErrorCodes.validation, '旧记忆无法关联到当前审阅');
         }
@@ -159,10 +164,11 @@ export class P1Growth {
         if (!accepted && this.db.get(`
           SELECT m.id FROM memories m LEFT JOIN memory_sources s ON s.memory_id=m.id
           WHERE m.scope_ref=? AND m.scope='project' AND m.source_kind='review_comment' AND m.source_session_id=?
-            AND m.source_quote=? AND m.state<>'purged' AND s.memory_id IS NULL LIMIT 1`, review.project_id, review.task_id, text)) {
+            AND m.source_quote=? AND m.state<>'purged' AND s.memory_id IS NULL LIMIT 1`, review.project_id, review.task_id, sourceQuote)) {
           this.db.run("INSERT OR IGNORE INTO p1_growth_consumed(event_id,consumer,memory_id,outcome) VALUES (?,?,NULL,'legacy_link_required')", eventId, CONSUMER);
           return { status: 'legacy_link_required' };
         }
+        if (!text) return this.consume(eventId, null);
         const created = this.knowledge.createMemory({ scope: 'project', scopeRef: review.project_id, text, state: 'proposed',
           sourceKind: accepted ? 'session_summary' : 'review_comment', sessionId: review.task_id });
         this.db.run('UPDATE memories SET origin_project_id=? WHERE id=?', review.project_id, created.id);

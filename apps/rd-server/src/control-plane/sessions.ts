@@ -43,7 +43,7 @@ import { deletionEntriesFromCommit } from '../deletion';
 import { RemoteOutcomeUnknown } from '../runners/remote';
 import { FakeRemoteClient } from '../runners/fake-remote';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
-import { bindCardTeam, isDiffOnlyCard, type CardSource } from '../chat/task-start';
+import { bindCardTeam, CardSource, isDiffOnlyCard, isOnboardingCard } from '../chat/task-start';
 import { acceptedDesignInput } from './design-stage';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
 import { contentHash, localWorkspaceBackend } from '../runtime-files';
@@ -474,18 +474,19 @@ export async function createSession(deps: ControlPlaneDeps, body: CreateSessionB
     const projectId = body.projectId ?? (projects.length === 1 ? projects[0]!.id : undefined);
     if (!projectId) throw new RdError(ErrorCodes.validation, '请选择项目');
     deps.store.mustProject(projectId);
-    const { assignedBody, assignment } = await assignSession(deps, reviewSessionRequest(body), projectId);
+    const { assignedBody, assignment } = await assignSession(deps, reviewSessionRequest(body), projectId, cardSource);
     if (cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
     const result = await insertSession(deps, assignedBody, body, { assignment, runnerPref: body.runnerPref, ...(cardSource ? { cardSource } : { teamMemberIds: body.memberEmployeeIds }) });
     return { ...result, body: { ...result.body, assignment: sessionAssignment(deps, result.body.task.id) ?? assignment } };
   });
 }
 
-function analysisModeFor(deps: ControlPlaneDeps, projectId: string) {
+function analysisModeFor(deps: ControlPlaneDeps, projectId: string, source?: CardSource) {
+  if (isOnboardingCard(source)) return 'code_only' as const;
   return deps.store.v3.systemsForProject(projectId).some(system => system.kind === 'monitor' || system.kind === 'log') ? 'with_systems' as const : 'code_only' as const;
 }
 
-async function assignSession(deps: ControlPlaneDeps, body: CreateSessionBody, projectId: string, projectOnly = false) {
+async function assignSession(deps: ControlPlaneDeps, body: CreateSessionBody, projectId: string, source?: CardSource, projectOnly = false) {
     // v3：显式 workKind 决定所需能力；缺省 taskKind 时按工作项类型推导，避免只读类型被要求写权限。
     const taskKind = body.taskKind ?? (body.workKind ? taskKindOf(body.workKind) : inferTaskKind(body.goal));
     const records = deps.store.listEmployees().filter(employee => !projectOnly || deps.store.employeeProjects(employee.id).includes(projectId));
@@ -495,7 +496,7 @@ async function assignSession(deps: ControlPlaneDeps, body: CreateSessionBody, pr
         projectIds: deps.store.employeeProjects(employee.id), capabilityCeiling: configuration?.template.capabilityCeiling ?? [], position: configuration?.template.position };
     }));
     // 自动指派：只选在线、已绑定项目、具备对应能力的员工；并列时取进行中工作项最少的。
-    const assignment = resolveAssignee({ codeOnlyAnalysis: body.workKind === 'analysis' && analysisModeFor(deps, projectId) === 'code_only', goal: body.goal, explicitEmployeeId: body.employeeId, projectId, taskKind,
+    const assignment = resolveAssignee({ codeOnlyAnalysis: body.workKind === 'analysis' && analysisModeFor(deps, projectId, source) === 'code_only', goal: body.goal, explicitEmployeeId: body.employeeId, projectId, taskKind,
       workKind: body.workKind, activeCount: (employeeId) => activeWorkCount(deps, employeeId), employees });
     if (!assignment.ok) throw new RdError(ErrorCodes.not_ready, '没有可接活的员工', { reason: assignment.reason });
     const assigned = { employeeId: assignment.employeeId, via: assignment.via,
@@ -515,7 +516,7 @@ export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, 
     throw new RdError(ErrorCodes.validation, '此工作台支持向单名员工派发开发任务');
   }
   const workKind = linkedReview ? 'review' : body.cardSource && body.cardSource.stage !== 'build' ? 'analysis' : 'code';
-  const { assignedBody, assignment } = await assignSession(deps, { ...body, workKind, taskKind: taskKindOf(workKind) }, body.projectId, true);
+  const { assignedBody, assignment } = await assignSession(deps, { ...body, workKind, taskKind: taskKindOf(workKind) }, body.projectId, body.cardSource, true);
   if (body.cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
   const session = { assignment, runnerPref: 'local', ...(body.githubComment ? { sourceKind: 'inbound' as const, sourceRef: body.githubComment } : {}), ...(body.cardSource ? { cardSource: body.cardSource } : { teamMemberIds: body.memberEmployeeIds }), p1Start: { traceId: caller.traceId, deferContextFreeze } };
   const prepared = await prepareSession(deps, assignedBody, session);
@@ -613,7 +614,7 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     const environment = shared.environment(deps);
     // v3 分析类工作项需要观察系统的能力；评审只读，编码需要写入与测试能力；发布需要触发流水线。
     const workKind = body.workKind ?? (body.taskKind === 'review' ? 'review' : 'code');
-    const analysisMode = workKind === 'analysis' ? analysisModeFor(deps, project.id) : undefined;
+    const analysisMode = workKind === 'analysis' ? analysisModeFor(deps, project.id, session?.cardSource) : undefined;
     const analysisCapabilities: AgentCapability[] = analysisMode === 'code_only' ? ['read_code', 'submit_report'] : ['read_code', 'submit_report', 'observe_systems'];
     const required: AgentCapability[] = workKind === 'analysis' ? analysisCapabilities
       : workKind === 'release' ? ['read_code', 'submit_report', 'observe_systems', 'trigger_pipeline']
@@ -1439,6 +1440,8 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
   const environment = (project as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
   const currentEnvironment = shared.environment(deps);
   const diffOnly = isDiffOnlyCard(task);
+  const onboarding = task.work_kind === 'analysis' && task.analysis_mode === 'code_only' && task.source_kind === 'task_card' &&
+    isOnboardingCard(CardSource.parse(JSON.parse(task.source_ref_json)));
   const authorization = task.autonomy_policy === 'v2_publish' && plan?.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json)) : undefined;
   const position = taskPosition(deps.store, task);
   const previousReport = task.task_kind === 'review' ? deps.store.artifacts(task.id).find((item) => item.kind === 'report' && item.base_sha === task.base_sha && item.delivery_version < task.delivery_version) : undefined;
@@ -1462,6 +1465,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
     // v3 分析 / 发布：把登记系统（只含 id、类别、名称）放进任务输入，模型才能选择 systemId。
     ...(task.work_kind === 'analysis' || task.work_kind === 'release' ? {
       ...(task.work_kind === 'analysis' ? { analysisMode: task.analysis_mode ?? 'with_systems' } : {}),
+      ...(onboarding ? { onboarding: true as const } : {}),
       systems: task.analysis_mode === 'code_only' ? [] : deps.store.v3.systemsForProject(task.project_id)
         .filter((system) => system.kind === 'monitor' || system.kind === 'log')
         .map((system) => ({ id: system.id, kind: system.kind, name: system.name })),
@@ -1480,13 +1484,14 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       return typeof ct === 'string' && ct.trim() ? { conventionsText: ct.trim() } : {};
     })()),
     environmentCapabilities: environment.capabilities.filter((capability) => currentEnvironment.capabilities.includes(capability) && (!authorization || authorization.capabilities.includes(capability)) &&
+      (!onboarding || capability === 'read_code' || capability === 'submit_report') &&
       (!diffOnly || !['publish_branch', 'create_mr'].includes(capability)) &&
       (!task.read_only_reason || !['edit_code', 'run_tests', 'publish_branch', 'create_mr'].includes(capability))),
     ...(position?.writablePaths ? { positionWritablePaths: position.writablePaths } : {}),
-    ...(task.autonomy_policy === 'v2_publish' ? { publisherCapabilities: diffOnly || task.trial || task.read_only_reason || task.parent_task_id ? [] :
+    ...(task.autonomy_policy === 'v2_publish' ? { publisherCapabilities: onboarding || diffOnly || task.trial || task.read_only_reason || task.parent_task_id ? [] :
       environment.capabilities.filter(capability => currentEnvironment.capabilities.includes(capability) && (!position || position.ceiling.includes(capability))) } : {}),
     protectedPaths: [...new Set([...JSON.parse(project.protected_paths_json) as string[], ...environment.protectedPaths, ...currentEnvironment.protectedPaths, ...(authorization?.protectedPaths ?? [])])],
-    commands: environment.dependencyPolicy === 'approved_commands' && currentEnvironment.dependencyPolicy === 'approved_commands' ? (JSON.parse(project.commands_json) as ProjectCommand[]).filter((command) => !authorization || authorization.commands.includes(command.id)) : [],
+    commands: !onboarding && environment.dependencyPolicy === 'approved_commands' && currentEnvironment.dependencyPolicy === 'approved_commands' ? (JSON.parse(project.commands_json) as ProjectCommand[]).filter((command) => !authorization || authorization.commands.includes(command.id)) : [],
     ...(task.autonomy_policy === 'v2_publish' ? {
       autonomyPolicy: task.autonomy_policy,
       authorization,

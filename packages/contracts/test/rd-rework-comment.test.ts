@@ -1,0 +1,26 @@
+import { expect, it } from 'vitest';
+import { DecisionBody, reworkComment } from '../src/rd/browser';
+
+const members = ['阿程', '阿程同学', '阿程', '小禾', 'Lee', '设计 团队'];
+
+it('requires feedback only for rejection, excluding empty and invisible input', () => {
+  const reject = { decision: 'reject', expectedVersion: 3 };
+  for (const comment of [undefined, ' \n\u200b　', '＠', '@ ，：']) {
+    expect(DecisionBody.safeParse({ ...reject, comment }).success).toBe(false);
+  }
+  for (const decision of ['accept', 'partial']) {
+    expect(DecisionBody.safeParse({ decision, expectedVersion: 3 }).success).toBe(true);
+  }
+  const original = { ...reject, comment: ' 请核对前台提示。 ', commentIds: ['c1'] };
+  expect(DecisionBody.parse(original)).toEqual(original);
+});
+
+it('removes leading task member labels, preserving the actual comment and any inline mentions', () => {
+  for (const text of [' @阿程 ', '@阿程同学', '＠阿程，@小禾\n@Lee @设计 团队：\u200b', '@阿程@小禾。']) {
+    expect(reworkComment(text, members)).toBe('');
+  }
+  expect(reworkComment('＠阿程同学、@小禾：请与 @Lee 核对\n第二行  ', members)).toBe('请与 @Lee 核对\n第二行');
+  expect(reworkComment('@阿程补测试', members)).toBe('补测试');
+  expect(reworkComment('@Lee2 是用户名', members)).toBe('@Lee2 是用户名');
+  expect(reworkComment('检查 a@Lee.com', members)).toBe('检查 a@Lee.com');
+});

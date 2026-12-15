@@ -78,7 +78,7 @@ describe('curated memories', () => {
       const stale = await mutate(opened, memory.id, 'correct', { expectedVersion: 1, text: '旧版本不应生效' }, 'memory-stale');
       expect(stale.statusCode).toBe(409);
       const rejected = await opened.cp.decide(firstId, first.task.deliveryVersion,
-        { expectedVersion: first.task.version, decision: 'reject', comment: '返工时补充边界用例' }, 'memory-rework');
+        { expectedVersion: first.task.version, decision: 'reject', comment: '先处理本次问题。\n项目约定：返工时补充边界用例' }, 'memory-rework');
       expect(rejected.body.task.state).toBe('review');
       expect(opened.cp.getSession(firstId).session.memories).toContainEqual(expect.objectContaining({ id: memory.id, revision: 1, text: memory.text }));
       const learned = opened.cp.listMemories().memories.find((item) => item.source.kind === 'review_comment')!;
@@ -118,7 +118,7 @@ describe('curated memories', () => {
       finally { raw.close(); }
       const sourceId = await session(opened, '做一个简单功能', 'proposed-source');
       const source = opened.cp.getSession(sourceId);
-      await opened.cp.decide(sourceId, source.task.deliveryVersion, { expectedVersion: source.task.version, decision: 'reject', comment: '添加异常分支的测试' }, 'proposed-rework');
+      await opened.cp.decide(sourceId, source.task.deliveryVersion, { expectedVersion: source.task.version, decision: 'reject', comment: '项目约定：添加异常分支的测试' }, 'proposed-rework');
       const proposed = opened.cp.listMemories({ state: 'proposed' }).memories[0]!;
       expect(proposed.text).toBe('添加异常分支的测试');
       const beforeId = await session(opened, '确认之前的任务', 'before-confirm');
@@ -147,7 +147,7 @@ describe('curated memories', () => {
       const source = opened.cp.getSession(sourceId);
       const comment = '默认项目：补充边界用例';
       const rejected = await opened.cp.decide(sourceId, source.task.deliveryVersion,
-        { expectedVersion: source.task.version, decision: 'reject', comment }, 'default-proposed-rework');
+        { expectedVersion: source.task.version, decision: 'reject', comment: '项目约定：' + comment }, 'default-proposed-rework');
       expect(rejected.body.task.state).toBe('review');
       const learned = opened.cp.listMemories().memories.find((item) => item.source.kind === 'review_comment')!;
       expect(learned).toMatchObject({ state: 'proposed', text: comment });

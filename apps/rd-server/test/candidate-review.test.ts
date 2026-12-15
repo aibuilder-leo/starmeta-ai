@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CandidateReview, CodingArtifacts, TaskCard } from '@starmeta-ai/contracts/rd';
 import { reviewClarifications } from '../src/control-plane/review-clarifications';
+import { reviewRework } from '../src/control-plane/review-rework';
 import { ReadOnlyRounds } from '../src/chat/discussion';
-import { resolveReviewReply, reviewAdditions, reviewContext, reviewEvidence } from '../src/control-plane/candidate-review';
+import { resolveReviewReply, reviewAdditions, reviewChecks, reviewContext, reviewEvidence } from '../src/control-plane/candidate-review';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 
 const patch = [
@@ -14,7 +15,7 @@ const example = CodingArtifacts.parse({
   files: [{path:'a.js',additions:2,deletions:1,binary:false},{path:'b.js',additions:1,deletions:0,binary:false}],
   totals:{files:2, additions:3, deletions:1,binaryFiles:0},patch:{text:patch,status:'available',truncated:false,redacted:false},
 });
-const reply = (change: number) => JSON.stringify({summary:'还需核对空数组',needsAttention:true,observations:[{change,note:'空列表的行为需要核对'}]});
+const reply = (change: number) => JSON.stringify({summary:'还需核对空数组',needsAttention:true,observations:[{change,basis:'needs_context',note:'空列表的行为需要核对'}]});
 
 const details = {
   reviewer: '评审', role: '工程师', duty: '评审', title: '汇总订单', acceptance: ['按编号去重'],
@@ -52,7 +53,8 @@ describe('independent review of a task-card candidate', () => {
       {path:'a.js',line:4,note:unresolved.note,basis:'needs_context'},
     ]);
     expect(resolveReviewReply(answer([visible]),changes).needsAttention).toBe(false);
-    expect(resolveReviewReply(reply(1),changes).observations[0]).not.toHaveProperty('basis');
+    // Legacy artifacts remain readable, but a fresh model response must label each observation.
+    expect(()=>resolveReviewReply(answer([{change:1,note:'未说明依据'}]),changes)).toThrow();
     for (const extra of [{basis:'approved'},{change:42},{source:'outside'}])
       expect(()=>resolveReviewReply(answer([{...unresolved,...extra}]),changes)).toThrow();
     expect(()=>resolveReviewReply(answer([visible,{...unresolved,change:3}]),changes)).toThrow('invalid_change');
@@ -67,7 +69,36 @@ describe('independent review of a task-card candidate', () => {
       expect(system).toContain('未展示');
       expect(system).toContain('导入');
       expect(system).toContain('同一个 change 编号只能出现一次');
+      expect(system).toContain('不因原卡未列出就判为计划外');
+      expect(system).toContain('静态推演不是运行复现');
+      expect(system).toContain('不得声称功能错误、测试失败或已复现');
     }
+  });
+
+  it('keeps command status, known counts and matching criteria separate from runtime claims', () => {
+    const tests = [
+      {commandId:'test',status:'pass',resultFormat:'exit_code',passed:1,failed:0,cmd:'secret command',log:{text:'private'}},
+      {commandId:'unit',status:'pass',resultFormat:'starmate',passed:4,failed:0},
+    ];
+    const outcomes = [
+      {text:'名称为空时回退',result:'pass',basis:'private'},
+      {text:'约束',result:'pass'}, {text:'约束',result:'unverified'}, {text:'private',result:'pass'},
+    ];
+    const proof = reviewChecks({tests_json:JSON.stringify(tests),checks_json:JSON.stringify(outcomes)},
+      ['名称为空时回退','空白及换行','约束']);
+    expect(proof).toEqual({checks:[
+      {commandId:'test',status:'pass',resultFormat:'exit_code'},
+      {commandId:'unit',status:'pass',resultFormat:'starmate',passed:4,failed:0},
+    ],criterionResults:['pass','unverified','unverified']});
+
+    const line = String.raw`const name = input.trim().replace(/\s+/g, ' ') || 'Guest';`;
+    const diff = {...example,patch:{...example.patch,text:patch.replace('+new','+'+line)}};
+    const context = reviewContext({...details,...proof,acceptance:['名称为空时回退','空白及换行','约束']},
+      diff.patch.text,reviewAdditions(diff))!;
+    expect(JSON.parse(context.text).additions[0].text).toBe(line);
+    expect(context.text).not.toMatch(/private|secret command/u);
+    expect(context.system).toContain('区分空串与原始空白');
+    expect(context.system).toContain('exit_code 不提供用例数');
   });
 
   it('marks only the missing start of a file, even if it has multiple hunks', () => {
@@ -110,6 +141,9 @@ describe('independent review of a task-card candidate', () => {
     const diff = manyChanges(340, '一条用例 ');
     const additions = reviewAdditions(diff);
     expect(reviewContext({...details,clarifications:[{question:'请选择',method:'choice',selected:'/tmp/restricted'}]},
+      diff.patch.text,additions)).toBeUndefined();
+    expect(reviewContext({...details,rework:[{fromVersion:1,request:'password=example'}]},diff.patch.text,additions)).toBeUndefined();
+    expect(reviewContext({...details,rework:Array.from({length:6},(_,i)=>({fromVersion:i+1,request:'界'.repeat(2000)}))},
       diff.patch.text,additions)).toBeUndefined();
     expect(reviewContext({...details,planCriteria:['password=example']},diff.patch.text,additions)).toBeUndefined();
     expect(reviewContext({...details,duty:'/tmp/private-example'},diff.patch.text,additions)).toBeUndefined();
@@ -198,6 +232,8 @@ describe('independent review of a task-card candidate', () => {
         expect(prompt).not.toHaveProperty('replySummary');
       } else expect(trace()).toBeUndefined();
       expect(prompt.reviewer).toBe(reviewer.name);
+      expect(prompt.deliveryVersion).toBe(1);
+      expect(prompt).not.toHaveProperty('rework');
       if (asks) {
         const decision=choice?{method:'choice',selected:'按现有范围处理'}:{method:'written'};
         expect(prompt.clarifications).toEqual([{question:'应按什么范围处理？',...decision}]);
@@ -232,19 +268,39 @@ describe('independent review of a task-card candidate', () => {
           sql.run(`INSERT INTO task_answers(id,task_id,question_id,option_id,assumed,created_at)
             SELECT 'after-publication',task_id,question_id,'adjust',0,? FROM task_answers WHERE task_id=?`,
             evidence.created_at,taskId);
+          const comments = ['@开发请增加 4 条断言，覆盖空白和纯换行。', '前一版保留，补充说明。请 @外部同事 核对 [附件](https://files.invalid/private)'];
+          const expectedRequests = [
+            {fromVersion:1,request:'请增加 4 条断言，覆盖空白和纯换行。'},
+            {fromVersion:2,request:'前一版保留，补充说明。请 [引用已隐藏] 核对 [引用已隐藏]'},
+          ];
           for (const delivery of [1,2]) {
             await cp.decide(taskId,delivery,{expectedVersion:store.mustTask(taskId).version,
-              decision:'reject',scopeChange:'none',comment:'检查空数组用例'},'return-'+delivery);
+              decision:'reject',scopeChange:'none',comment:comments[delivery-1]!},'return-'+delivery);
             const next = store.latestEvidence(taskId)!;
             expect(store.mustTask(taskId).delivery_version).toBe(delivery+1);
             expect(next.plan_version_id).not.toBe(original.planId);
             expect(trace()).toEqual({...original,planId:next.plan_version_id});
             expect(reviewClarifications(store,next)).toEqual(first);
-            expect(JSON.parse(inputs[delivery]!)).toMatchObject(first);
+            expect(JSON.parse(inputs[delivery]!)).toMatchObject({...first,acceptance:prompt.acceptance,
+              deliveryVersion:delivery+1,rework:expectedRequests.slice(0,delivery)});
+            expect(inputs[delivery]).not.toMatch(/外部同事|files\.invalid|@开发/u);
             expect(inputs[delivery]).not.toContain(written);
           }
           await rounds.close();
           const last = store.latestEvidence(taskId)!;
+          expect(reviewRework(store,evidence,false)).toEqual([]);
+          expect(reviewRework(store,last,true)).toBeUndefined();
+          for (const mismatch of [{task_id:'other'},{base_sha:'wrong'},{created_at:evidence.created_at},{delivery_version:4}])
+            expect(reviewRework(store,{...last,...mismatch},false)).toBeUndefined();
+          const decision = store.reviews(taskId)[0]!;
+          for (const unsafe of ['password=example','/tmp/private-example','@开发','[附件](https://files.invalid/private)']) {
+            sql.run('UPDATE reviews SET comment=? WHERE id=?',unsafe,decision.id);
+            expect(reviewRework(store,last,false)).toBeUndefined();
+          }
+          sql.run("UPDATE reviews SET comment=?,scope_change='expand' WHERE id=?",decision.comment,decision.id);
+          expect(reviewRework(store,last,false)).toBeUndefined();
+          sql.run("UPDATE reviews SET scope_change='none' WHERE id=?",decision.id);
+          expect(reviewRework(store,last,false)).toEqual(expectedRequests);
           expect(reviewClarifications(store,{...last,created_at:evidence.created_at})).toBeUndefined();
           const revisions = store.eventsAfter(taskId,0).filter(e=>e.type==='plan.revised');
           expect(revisions).toHaveLength(2);
