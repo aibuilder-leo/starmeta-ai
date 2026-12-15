@@ -385,6 +385,31 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect.poll(() => decision?.decision).toBe('accept');
   });
 
+  test('返工时按 PR 的提交显示已有验证，缺少匹配证据时不误报失败', async ({ page }) => {
+    await installRoutes(page);
+    const base = sessionView();
+    const evidence = { id:'ev_1', deliveryVersion:1, baseSha, commitSha, passed:true,
+      checks:[{text:'核对空字符串',result:'unverified'}] };
+    let sha=commitSha;
+    await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({json:sessionView({
+      task: { ...base.task, state:'running', waitReason:null, deliveryVersion:2 },
+      mr:{iid:10,sha,simulated:true,url:null}, evidence:null,
+      deliveries:[{version:1,kind:'coding',status:'rejected',baseSha,commitSha,evidence,submittedAt:null,reworkComment:'请补测'}],
+      session:{gates:[],memories:[],sandboxes:[]},
+    })}));
+    await page.goto('/#/v3/w/tsk_1');
+    await page.getByTestId('work-tab-result').click();
+    const result=page.getByTestId('result');
+    await expect(result).toContainText('需人工核对 · 核对空字符串');
+    await expect(result).not.toContainText('未通过');
+    sha='f'.repeat(40);
+    await page.reload();
+    await page.getByTestId('work-tab-result').click();
+    await expect(result).toContainText('暂无验证记录');
+    await expect(result).not.toContainText('需人工核对');
+    await expect(result).not.toContainText('未通过');
+  });
+
   test('工作项列表：筛选与列，点击进入详情', async ({ page }) => {
     await installRoutes(page);
     await page.goto('/#/v3/w');

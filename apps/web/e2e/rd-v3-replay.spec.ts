@@ -93,6 +93,7 @@ test('验收后独立验证显示当前人工结论，原始说明可展开追�
   Object.assign(latest.evidence.checks[1]!,{basis:'未配置映射，需要人工核对'});
   await playback(page,[latest]);
   await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'独立验证'}).click();
+  await expect(page.getByText('第 3 版 · 平台验证通过')).toBeVisible();
   const status=page.getByText('已人工核对',{exact:true});
   await expect(status).toBeVisible();
   await expect(status).not.toHaveClass(/brief-danger/);

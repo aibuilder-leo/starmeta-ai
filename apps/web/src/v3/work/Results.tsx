@@ -1,11 +1,24 @@
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { changeRequestTerm, copy, v3Link, withTerm, type CodeHostKind } from '../copy';
-import { manualStatus, proofOf, versionOf } from '../shell/evidence';
+import { manualStatus, proofOf } from '../shell/evidence';
 import { Markdown } from '../Markdown';
 import type { DeliveryView, V3Session } from '../types';
 import { Chip, DefinitionList, Section, Time } from '../ui';
 import { CompareFrozenDeliveries, FrozenDeliveryEvidence, FrozenDeliveryReview, PublishedDeliveryStatus } from './DeliveryReview';
 import { FalsePassPanel } from './FalsePassPanel';
+
+// A PR can still point at the previous candidate while its replacement is running.
+function requestEvidence(session: V3Session) {
+  const sha = session.mr?.sha;
+  if (!sha) return;
+  for (const delivery of session.deliveries) {
+    if (delivery.kind !== 'coding' || (delivery.commitSha && delivery.commitSha !== sha)) continue;
+    const evidence = delivery.evidence ?? session.evidence;
+    if (evidence?.commitSha !== sha || (evidence.deliveryVersion ?? 1) !== delivery.version) continue;
+    if (evidence.baseSha && delivery.baseSha && evidence.baseSha !== delivery.baseSha) continue;
+    return { delivery, evidence };
+  }
+}
 
 export function Results({ session, codeHostKind, requestedDeliveryVersion, reviewVersion, commentSelection, onSelection }: {
   session: V3Session;
@@ -17,6 +30,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
 }) {
   const term = changeRequestTerm(codeHostKind);
   const proof = proofOf(session);
+  const request = requestEvidence(session);
   const selected = session.deliveries.find((delivery) => delivery.version === requestedDeliveryVersion);
   const deliveries = requestedDeliveryVersion === undefined ? session.deliveries : selected ? [selected] : [];
   const preview = session.p1Features?.readOnlyPreview === true;
@@ -48,8 +62,10 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
             ...(session.mr.changeRequest ? [{ label: '合并状态', value: <span data-testid="change-request-state">
               <Chip tone={session.mr.changeRequest.state === 'merged' ? 'ok' : session.mr.changeRequest.state === 'closed' ? 'err' : 'muted'}>
                 {changeRequestStateLabel[session.mr.changeRequest.state]}</Chip> <span className="v3-tiny">核对于 <Time value={session.mr.changeRequest.checkedAt} /></span></span> }] : []),
-            { label: '平台验证', value: proof?.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
-            { label: '人工判断', value: (proof?.checks ?? []).flatMap((check,i) => check.result === 'unverified' ? [manualStatus(versionOf(session),proof,i)+' · '+check.text] : []).join('；') || '无' },
+            ...(request ? [{ label: '对应交付', value: 'v' + request.delivery.version }] : []),
+            { label: '平台验证', value: !request ? '暂无验证记录' : request.evidence.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
+            { label: '人工判断', value: !request ? '暂无记录' : (request.evidence.checks ?? []).flatMap((check,i) =>
+              check.result === 'unverified' ? [manualStatus(request.delivery,request.evidence,i)+' · '+check.text] : []).join('；') || '无' },
           ]} />
           <p className="v3-tiny">{copy.mergeByHuman}</p>
         </Section>

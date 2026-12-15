@@ -297,7 +297,9 @@ function Verification({v}:Details){
   const proof=proofOf(v),tests=proof?.tests??[],report=currentReport(v);
   const delivery=versionOf(v);
   return <div className="brief-columns">
-    <Panel title="验证结果" aside={proof && <span className={'brief-badge '+(proof.passed?'':'warn')}>{proof.passed?'平台验证通过':'平台验证未通过'}</span>}>
+    <Panel title="验证结果" aside={proof && <span className={'brief-badge '+(proof.passed?'':'warn')}>
+      {proof.deliveryVersion && <span>第 {proof.deliveryVersion} 版 · </span>}{proof.passed?'平台验证通过':'平台验证未通过'}
+    </span>}>
       {tests.map(t=><div className="brief-item" key={t.commandId}>
         <code>{t.cmd??t.commandId}</code><p>{testSummary([t]).text} · 退出码 {t.exitCode??'未知'} {t.durationMs!=null?' · '+t.durationMs+' ms':''}</p>
         {t.log?.status==='available' && t.log.text && <details className="brief-log" open={t.log.text.length<1200}><summary>测试输出{t.log.truncated?'（已截断）':''}</summary><pre role="region" tabIndex={0} aria-label={`${t.cmd??t.commandId} 测试输出`}>{t.log.text}</pre></details>}
