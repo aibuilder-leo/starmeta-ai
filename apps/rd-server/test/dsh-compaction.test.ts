@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { RuntimeBinding } from '@starmeta-ai/contracts/rd';
 import { compileEmployeeConfiguration } from '../src/agent-config';
 import { buildTaskContract, compactionSettings, DshCodingRuntime, modelConfigFromEnv, type DshModelConfig } from '../src/dsh-coding';
+import { isContextOverflowText } from '../src/runtime-proxy';
 import type { AttemptContext, ContextCompaction, ModelUsageSummary, PlanDraft } from '../src/runtime';
 import { ensureSeedRepo, Workspace } from '../src/workspace';
 import { sseText, sseToolCall, startMockModel, type MockModelHandle, type ModelBody } from './helpers/mock-model';
@@ -66,6 +67,14 @@ describe('压缩配置', () => {
     [{ STARMATE_MODEL_USAGE: 'sometimes' }, /STARMATE_MODEL_USAGE/],
   ])('拒绝无效配置 %o', (extra, message) => {
     expect(() => modelConfigFromEnv({ ...base, ...extra })).toThrow(message);
+  });
+
+  it('识别实测的提供方超窗错误，不误判其他 400', () => {
+    // 2026-12-14 实测原文：DeepSeek 官方接口与金山云模型网关（vLLM 预填充）。
+    expect(isContextOverflowText('{"error":{"message":"This model\'s maximum context length is 1048576 tokens. However, you requested 1200036 tokens (1200031 in the messages, 5 in the completion).","type":"invalid_request_error","code":"invalid_request_error"}}')).toBe(true);
+    expect(isContextOverflowText('{"error":{"type":"Internal Server Error","message":"Prefill server error (400 Bad Request): {\\"object\\":\\"error\\",\\"message\\":\\"The input (1200031 tokens) is longer than the model\'s context length (1048320 tokens).\\",\\"code\\":400}"}}')).toBe(true);
+    expect(isContextOverflowText('{"error":{"message":"Insufficient Balance","type":"insufficient_balance_error"}}')).toBe(false);
+    expect(isContextOverflowText('{"error":{"message":"The supported API model names are deepseek-flash, deepseek-v4-pro","type":"invalid_request_error"}}')).toBe(false);
   });
 
   it('任务契约只在计划确认后带上计划，并限制在 8 KB 内', () => {
