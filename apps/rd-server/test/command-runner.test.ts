@@ -64,6 +64,7 @@ describe('X5 command runner abstraction', () => {
       const result = await executeProjectCommand(command('blocked', `node -e "require('fs').writeFileSync('${marker}','x')"`), { cwd: f.cwd, home: f.home });
       expect(result.status).toBe('unknown');
       expect(result.reason).toBe('runner_unavailable:synthetic_runner_down');
+      expect(result.resultFormat).toBe('exit_code');
       expect(result.exitCode).toBeNull();
       expect(result.passed + result.failed).toBe(0);
       expect(result.notRun).toBe(1);
@@ -93,7 +94,7 @@ describe('X5 command runner abstraction', () => {
     }
   });
 
-  it('keeps the pre-X5 single-process behavior and the TestRecord evidence shape unchanged', async () => {
+  it('keeps single-process behavior and freezes the result format with command evidence', async () => {
     if (sandboxPlatform() !== 'macos-seatbelt') return;
     const f = fixture();
     try {
@@ -103,9 +104,9 @@ describe('X5 command runner abstraction', () => {
       expect(passed.passed).toBe(1);
       expect(passed.failed).toBe(0);
       expect(passed.notRun).toBe(0);
-      // X5 adds no evidence/contract field: the persisted record shape is identical.
+      expect(passed.resultFormat).toBe('exit_code');
       expect(Object.keys(passed).sort()).toEqual([
-        'cmd', 'commandId', 'durationMs', 'exitCode', 'failed', 'log', 'notRun', 'passed', 'status', 'unknown',
+        'cmd', 'commandId', 'durationMs', 'exitCode', 'failed', 'log', 'notRun', 'passed', 'resultFormat', 'status', 'unknown',
       ]);
 
       const failed = await executeProjectCommand(command('bad', 'exit 1'), { cwd: f.cwd, home: f.home });

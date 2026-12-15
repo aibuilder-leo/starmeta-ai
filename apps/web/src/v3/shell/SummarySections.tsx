@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { DeliveryView, Overview, V3Session } from '../types';
 import { planReplies } from './plan-replies';
-import { excerpt, currentReport, currentRequest, deliveryStatus, latestDeliveries, proofOf, replayTitle, testSummary, versionFacts, versionOf } from './evidence';
+import { excerpt, currentReport, currentRequest, deliveryStatus, manualStatus, latestDeliveries, proofOf, replayTitle, testSummary, versionFacts, versionOf } from './evidence';
 
 type Details = { v: V3Session; overview: Overview | null; status: string };
 
@@ -131,6 +131,10 @@ function Evidence({v, status}:Details) {
   </Section>;
   const tests = testSummary(proof.tests);
   const checks = proof.checks ?? [];
+  const criteria = v.plan?.acceptance ?? [];
+  // Only attribute extra checks when the recorded criteria match this plan in order.
+  const extra = criteria.length && checks.length > criteria.length && criteria.every((text,i)=>checks[i]?.text===text)
+    ? checks.slice(criteria.length) : [];
   const manual = checks.filter(c=>c.result==='unverified').length;
   const request = currentRequest(v.mr,proof);
   const state = request?.changeRequest?.state;
@@ -142,8 +146,9 @@ function Evidence({v, status}:Details) {
   return <Section title={tests.text} note={decision + (outcome ? '　'+outcome : '')} caption="验证与审阅">
     <dl className="summary-details">
       <div><dt>平台验证</dt><dd>{proof.passed?'通过':'未通过'}</dd></div>
-      {checks.length>0 && <div><dt>条件通过</dt><dd>{checks.filter(c=>c.result==='pass').length} / {checks.length} 项</dd></div>}
-      {manual>0 && <div><dt>人工判断</dt><dd>{manual} 项需人工核对</dd></div>}
+      {checks.length>0 && <div><dt>自动验证通过</dt><dd>{checks.filter(c=>c.result==='pass').length} / {checks.length} 项</dd></div>}
+      {extra.length>0 && <div><dt>其中的附加检查</dt><dd>{extra.map(c=>c.text).join('、')}</dd></div>}
+      {manual>0 && <div><dt>人工判断</dt><dd>{manual+' 项'+manualStatus(delivery,proof)}</dd></div>}
       {review && <div><dt>交叉检查</dt><dd>{review.reviewerName}{needsContext ? ' · 有待核实项' : review.needsAttention ? ' · 有提醒' : ' · 已检查'}</dd></div>}
     </dl>
   </Section>;

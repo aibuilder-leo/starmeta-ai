@@ -21,7 +21,7 @@ export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: Co
     } };
   };
   const cardId = (req: FastifyRequest) => (req.params as { cardId: string }).cardId;
-  app.get(collection, async (req, reply) => reply.header('Cache-Control', 'private, no-store').send(cards.latest(context(req))));
+  app.get(collection, async (req, reply) => reply.header('Cache-Control', 'private, no-store').send(await cards.latest(context(req))));
   app.post(collection, async (req, reply) => reply.code(202).send(await cards.generate(context(req), TaskCardGenerate.parse(req.body))));
   app.post(cardPaths.review, async req => {
     const command = ReviewCommand.parse(req.body);

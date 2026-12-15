@@ -66,6 +66,51 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
   return writes;
 }
 
+test('回放、命令明细、版本对照和小结只把退出码标为命令结果', async ({page}) => {
+  const latest = candidate(3,1,true), prior = candidate(2,1);
+  Object.assign(latest.evidence.tests[0]!, { cmd:'node --test', resultFormat:'exit_code', failed:0,
+    log:{status:'available',text:'TAP version 13\n# tests 9\n# pass 9\n# fail 0'} });
+  Object.assign(prior.evidence.tests[0]!, { resultFormat:'starmate', failed:0 });
+  await playback(page, [latest,prior]);
+  await expect(page.locator('.brief-commit')).toContainText('1 条命令通过');
+  await page.getByRole('button',{name:'版本对照'}).click();
+  await expect(page.getByRole('article',{name:'第 2 版'})).toContainText('1 项测试通过');
+  await expect(page.getByRole('article',{name:'第 3 版'})).toContainText('1 条命令通过');
+  const phases = page.getByRole('navigation',{name:'工作阶段'});
+  await phases.getByRole('button',{name:'独立验证'}).click();
+  await expect(page.getByText('1 条命令通过 · 退出码 0')).toBeVisible();
+  await expect(page.getByRole('region',{name:'node --test 测试输出'})).toContainText('# pass 9');
+  await phases.getByRole('button',{name:'任务简报'}).click();
+  await expect(page.locator('.brief-result')).toContainText('1命令通过');
+  await page.getByRole('button',{name:'任务小结'}).click();
+  await expect(page.getByRole('dialog',{name:'任务小结'})).toContainText('1 条命令通过');
+});
+
+test('验收后独立验证显示当前人工结论，原始说明可展开追溯',async({page})=>{
+  const latest=candidate(3,12,true);
+  Object.assign(latest,{manualConfirmation:{evidenceId:latest.evidence.id,checkIndexes:[1]}});
+  latest.evidence.checks.push({text:'固定提交源码保持不变',result:'pass'});
+  Object.assign(latest.evidence.checks[1]!,{basis:'未配置映射，需要人工核对'});
+  await playback(page,[latest]);
+  await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'独立验证'}).click();
+  await expect(page.getByText('第 3 版 · 平台验证通过')).toBeVisible();
+  const status=page.getByText('已人工核对',{exact:true});
+  await expect(status).toBeVisible();
+  await expect(status).not.toHaveClass(/brief-danger/);
+  const basis=page.getByText('未配置映射，需要人工核对',{exact:true});
+  await expect(basis).toBeHidden();
+  await page.getByText('原始自动验证说明').click();
+  await expect(basis).toBeVisible();
+  await expect(status).toBeVisible();
+  await page.getByRole('button',{name:'任务小结'}).click();
+  const summary=page.getByRole('dialog',{name:'任务小结'});
+  await expect(summary).toContainText('2 项验收条件');
+  await expect(summary).toContainText('2 / 3 项');
+  await expect(summary).toContainText('其中的附加检查');
+  await expect(summary).toContainText('固定提交源码保持不变');
+  await expect(summary).toContainText('1 项已人工核对');
+});
+
 test('对照先后交付，保留每版的退回依据、测试结果和手工检查',async({page})=>{
   const writes=await playback(page,[candidate(3,7,true),candidate(1,3),candidate(2,5)]);
   await page.getByRole('button',{name:'版本对照'}).click({timeout:5000});
@@ -76,7 +121,9 @@ test('对照先后交付，保留每版的退回依据、测试结果和手工�
   await expect(pane).toContainText('第 1 版的审阅记录');
   await expect(pane).toContainText('3 项测试通过');
   await expect(pane).toContainText('7 项测试通过');
-  await expect(pane.getByText('1 项需人工核对')).toHaveCount(2);
+  await expect(pane.getByText('1 项自动验证通过')).toHaveCount(2);
+  await expect(pane.getByRole('article',{name:'第 1 版'})).toContainText('1 项需人工核对');
+  await expect(pane.getByRole('article',{name:'第 3 版'})).toContainText('1 项未记录人工核对');
   await earlier.selectOption('2');
   await expect(pane).not.toContainText('第 1 版的审阅记录');
   await expect(pane).toContainText('5 项测试通过');
@@ -160,7 +207,7 @@ test('任务小结按实际交付串联任务、返工、验收和项目经验�
   await expect(screen).toContainText('第 2 版的审阅记录');
   await expect(screen).toContainText('第 1、2 版指向同一提交');
   await expect(screen).toContainText('6 项测试通过');
-  await expect(screen).toContainText('1 项需人工核对');
+  await expect(screen).toContainText('1 项未记录人工核对');
   await expect(screen).toContainText('已验收');
   await expect(screen).not.toContainText('PR #99');
   await expect(screen).toContainText('来自 T-8');

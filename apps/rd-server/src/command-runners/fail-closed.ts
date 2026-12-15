@@ -15,6 +15,7 @@ export function runnerUnavailableRecord(
   const detail = availability.reason?.trim();
   return {
     commandId: command.id,
+    resultFormat: command.resultFormat,
     cmd: sanitizeEvidenceText(command.command, { maxBytes: 16384, paths: [input.cwd, input.home] }).text,
     exitCode: null,
     passed: 0,

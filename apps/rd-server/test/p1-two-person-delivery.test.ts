@@ -1,3 +1,4 @@
+import { fixtureConfirmation } from '../scripts/fixture-confirmation';
 import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
 import { CreateTriggerBody } from '@starmeta-ai/contracts/rd';
 import { expect, it, vi } from 'vitest';
@@ -82,8 +83,12 @@ it('dispatches as the owner and lets another approver return and accept two veri
     expect(v2.evidence.commitSha).not.toBe(v1.evidence.commitSha);
     expect(v2.mr).toMatchObject({ iid: v1.mr.iid, url: v1.mr.url, sha: v2.evidence.commitSha });
     expect(v2.deliveries).toMatchObject([{ version: 2, reportHash: v2.evidence.commitSha }, { version: 1, reportHash: v1.evidence.commitSha }]);
+    const pending = await bob.write('POST', path + '/deliveries/2/decision',
+      { decision: 'accept', expectedVersion: v2.task.version }, 'incomplete-v2');
+    expect(pending.statusCode, pending.body).toBe(400);
+    expect(pending.json().error.message).toContain('逐项核对');
     const accepted = await bob.write('POST', path + '/deliveries/2/decision',
-      { decision: 'accept', expectedVersion: v2.task.version }, 'accept-v2');
+      { decision: 'accept', expectedVersion: v2.task.version, ...fixtureConfirmation(v2.deliveries[0].evidence) }, 'accept-v2');
     expect(accepted.statusCode, accepted.body).toBe(200);
     expect((await view()).task.state).toBe('done');
     expect(publisher.size).toBe(1);

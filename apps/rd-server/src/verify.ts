@@ -63,7 +63,7 @@ export async function verifyCandidate(input: {
         cacheSaved = true;
       }
       if (preparationFailed || input.signal?.aborted) {
-        tests.push({ commandId: command.id, cmd: sanitizeEvidenceText(command.command, { maxBytes: 16384, paths: [input.worktree, input.home] }).text, exitCode: null, passed: 0, failed: 0, notRun: 1, unknown: 1, status: input.signal?.aborted ? 'cancelled' : 'unknown', durationMs: 0, log: unavailableEvidenceText('not_started') });
+        tests.push({ commandId: command.id, resultFormat: command.resultFormat, cmd: sanitizeEvidenceText(command.command, { maxBytes: 16384, paths: [input.worktree, input.home] }).text, exitCode: null, passed: 0, failed: 0, notRun: 1, unknown: 1, status: input.signal?.aborted ? 'cancelled' : 'unknown', durationMs: 0, log: unavailableEvidenceText('not_started') });
         continue;
       }
       const result = await executeProjectCommand(command, { cwd: checkout, home, signal: input.signal, deniedWriteRoots: trackedFiles, lockedDirectories: [...lockedDirectories] });
@@ -76,11 +76,7 @@ export async function verifyCandidate(input: {
   const required = commands.filter((command) => command.required);
   const testsOk = commands.some((command) => command.kind === 'test' && command.required) && required.every((command) => tests.find((test) => test.commandId === command.id)?.status === 'pass');
   const checks = input.acceptance.map((text) => {
-    const mapping = input.acceptanceChecks?.find((check) => check.text === text);
-    const evidence = mapping?.commandIds.map((id) => tests.find((test) => test.commandId === id));
-    const result = evidence?.length && evidence.every((test) => test?.status === 'pass') ? 'pass' as const
-      : evidence?.some((test) => test?.status === 'fail') ? 'fail' as const : 'unverified' as const;
-    return { text, result, basis: result === 'unverified' ? '未配置可验证的验收与命令映射，需要人工核对' : `固定提交上的命令证据：${mapping!.commandIds.join(', ')}` };
+    return commandCheck(text, input.acceptanceChecks?.find(check => check.text === text), tests);
   });
   const requiredMappingsPass = (input.acceptanceChecks ?? []).filter((mapping) => mapping.required)
     .every((mapping) => input.acceptance.includes(mapping.text) && mapping.commandIds.length > 0 &&
@@ -90,4 +86,15 @@ export async function verifyCandidate(input: {
   return { commitSha, baseSha: input.baseSha, rangeCheck, changedPaths, tests, checks, dependencyCache, codingArtifacts,
     replayCmd: tests.map((test) => test.cmd).join(' && ') || '(未配置测试命令)',
     passed: rangeCheck === 'pass' && testsOk && sourceIntegrity && requiredMappingsPass && !checks.some((check) => check.result === 'fail') };
+}
+
+export function commandCheck(text: string, mapping: AcceptanceCheck | undefined, tests: Pick<TestRecord, 'commandId' | 'status'>[]) {
+  const evidence = mapping?.commandIds.map((id) => tests.find((test) => test.commandId === id));
+  const result = evidence?.length && evidence.every((test) => test?.status === 'pass') ? 'pass' as const
+    : evidence?.some((test) => test?.status === 'fail') ? 'fail' as const : 'unverified' as const;
+  // A green command does not prove that a mixed requirement about files or publication was respected.
+  if (result === 'pass' && /(?:仅|只)(?:允许|能|可)?(?:新增|改动|修改|更改|改|交付|变更|触及)|不(?:得|允许)?(?:推送|修改其他|改动其他|创建合并请求)|only (?:change|edit|modify|touch|add)|do not (?:push|modify other)/iu.test(text)) {
+    return { text, result: 'unverified' as const, basis: '命令已通过，文件范围或交付限制需人工核对' };
+  }
+  return { text, result, basis: result === 'unverified' ? '未配置可验证的验收与命令映射，需要人工核对' : `固定提交上的命令证据：${mapping!.commandIds.join(', ')}` };
 }

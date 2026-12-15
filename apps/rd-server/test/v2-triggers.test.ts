@@ -1,3 +1,4 @@
+import { fixtureConfirmation } from '../scripts/fixture-confirmation';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -251,7 +252,7 @@ describe('v2 automatic triggers', () => {
       const second = await fire(opened, trigger.id, 'second');
       const review = opened.cp.getSession(second.sessionId!);
       expect(review.task.state).toBe('review');
-      await opened.cp.decide(review.task.id, review.task.deliveryVersion, { expectedVersion: review.task.version, decision: 'accept' }, 'accept-reset');
+      await opened.cp.decide(review.task.id, review.task.deliveryVersion, { expectedVersion: review.task.version, decision: 'accept', ...fixtureConfirmation(review.evidence) }, 'accept-reset');
       expect(opened.cp.getTrigger(trigger.id).trigger.consecutiveFailures).toBe(0);
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });

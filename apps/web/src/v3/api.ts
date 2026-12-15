@@ -1,3 +1,4 @@
+import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import type { UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
 import { EmployeeModelStatus, EmployeeModelView, type EmployeeModelChoice, PersonalProjectResult, type PersonalProjectInput, PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
@@ -7,7 +8,7 @@ import { rd, post } from './http';
 import { openOverviewStream, openSessionStream } from './stream';
 import type { Connections } from './base-types';
 import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
-import { AuditPage, type CreateSessionBody } from '@starmeta-ai/contracts/rd/browser';
+import { AuditPage, type CreateSessionBody, SandboxOutputChunk } from '@starmeta-ai/contracts/rd/browser';
 import type { NotificationPrefs } from './notifications';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
@@ -56,13 +57,13 @@ export const api = {
   answer: (id: string, body: AnswersBody) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/answers`, body),
   derive: (id: string, body: { goal?: string } = {}) => post<{ task: { id: string; publicNumber: string } }>(`/api/sessions/${encodeURIComponent(id)}/derive`, body, true),
-  sandboxOutput: (id: string, sandboxId: string, after = 0) =>
-    rd<SandboxOutputPage>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/output?after=${after}`),
+  sandboxOutput: (id: string, sandboxId: string, after = 0, signal?: AbortSignal) =>
+    rd<SandboxOutputPage>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/output?after=${after}`, { signal }),
   overview: (signal?: AbortSignal) => rd<Overview>('/api/overview', { signal }),
   observations: (id: string) => rd<{ observations: Array<{ id: string; systemId: string; url: string; capturedAt: string; textDigest: string; textBytes: number; screenshotArtifactId: string | null; text: string }> }>(`/api/sessions/${encodeURIComponent(id)}/observations`),
   changeWorkKind: (id: string, body: { expectedVersion: number; workKind: 'code' | 'review' | 'analysis'; mergeRequestIid?: number }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/work-kind`, body),
-  decideDelivery: (id: string, version: number, body: { expectedVersion: number; decision: 'accept' | 'reject' | 'partial'; comment?: string; commentIds?: string[];
+  decideDelivery: (id: string, version: number, body: { expectedVersion: number; decision: 'accept' | 'reject' | 'partial'; manualConfirmation?: ManualConfirmation; comment?: string; commentIds?: string[];
     recurringMemoryRevisionIds?: Array<{ memoryId: string; revision: number }> }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/deliveries/${version}/decision`, body),
   retry: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/retry`, body),
@@ -196,11 +197,16 @@ export function openSandboxStream(sessionId: string, sandboxId: string, after: n
           buffer += decoder.decode(chunk.value, { stream: true });
           const frames = buffer.split(/\r?\n\r?\n/); buffer = frames.pop() ?? '';
           for (const frame of frames) {
-            const data = frame.split(/\r?\n/).find((line) => line.startsWith('data:'));
-            if (!data) continue;
+            const lines = frame.split(/\r?\n/);
+            const event = lines.find(line => line.startsWith('event:'))?.slice(6).trim();
+            const data = lines.find(line => line.startsWith('data:'));
+            if (!data || (event && event !== 'output')) continue;
             try {
-              const parsed = JSON.parse(data.slice(5).trim()) as { type?: string; chunk?: SandboxOutputPage['chunks'][number] };
-              if (parsed.type === 'output' && parsed.chunk && parsed.chunk.seq > last) { last = parsed.chunk.seq; onChunk(parsed.chunk); }
+              const payload = JSON.parse(data.slice(5));
+              const parsed = SandboxOutputChunk.safeParse(payload?.type === 'output' ? payload.chunk : event === 'output' ? payload : null);
+              if (!parsed.success || parsed.data.sandboxId !== sandboxId || parsed.data.seq <= last) continue;
+              last = parsed.data.seq;
+              onChunk(parsed.data);
             } catch { /* 忽略非 JSON 帧 */ }
           }
         }

@@ -46,6 +46,21 @@ it('exercises a two-person HTTP approval using a synthetic project and checks th
   const fixture={...field,api:async()=>({task:{id:'abc',state:'review'},evidence:{passed:true,tests:[{exitCode:0}]},mr:{simulated:true}})};
   await expect(attempt(fixture as unknown as Field,'R1',2)).rejects.toThrow(/missing_pr/);
 });
+it('stops before an approval requiring human confirmation of this candidate',async()=>{
+  const writes=vi.fn();
+  const api=async(_who:string,url:string)=>{
+    if (url==='/sessions') return {task:{id:'abc'}};
+    if (url==='/sessions/abc') return {
+      task:{id:'abc',state:'review',deliveryVersion:2,version:7,branch:'starmate/a'},
+      mr:{sha:'candidate',iid:42,simulated:false},evidence:{passed:true,tests:[{exitCode:0}]},
+      deliveries:[{version:1,evidence:{checks:[{result:'pass'}]}},{version:2,evidence:{checks:[{result:'unverified'}]}}],
+    };
+    return writes(url);
+  };
+  const field={projectId:'synthetic',employees:[],goals:{},record:vi.fn(),candidate:vi.fn(),api} as unknown as Field;
+  await expect(attempt(field,'R1',1)).rejects.toThrow('manual_review_required');
+  expect(writes).not.toHaveBeenCalled();
+});
 it('rejects missing pod isolation evidence and hidden or injected environment data',()=>{
   const pod={metadata:{labels:{}},spec:{automountServiceAccountToken:false,containers:[{env:[{name:'HOME',value:'sandbox'}]}]}};
   expect(safePod(pod,[])).toBe(true);

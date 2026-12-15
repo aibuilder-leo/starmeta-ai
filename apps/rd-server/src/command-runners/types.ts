@@ -1,17 +1,11 @@
-import type { EvidenceText, ProjectCommand } from '@starmeta-ai/contracts/rd';
+import type { CommandResultCounts, EvidenceText, ProjectCommand } from '@starmeta-ai/contracts/rd';
 import type { SandboxProvider } from '../providers/sandbox';
 
-/**
- * One project-command result. The shape and meaning are unchanged from the
- * pre-X5 `commands.ts` definition (X5 does not add evidence fields); adding the
- * runner description to the evidence contract is an X6 item.
- */
-export interface TestRecord {
+/** One frozen command result, also used when reading historical evidence. */
+export interface TestRecord extends CommandResultCounts {
   commandId: string;
   cmd: string;
   exitCode: number | null;
-  passed: number;
-  failed: number;
   notRun: number;
   unknown: number;
   status: 'pass' | 'fail' | 'unknown' | 'timeout' | 'cancelled';

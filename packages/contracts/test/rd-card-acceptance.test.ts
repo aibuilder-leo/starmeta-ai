@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { TaskCardGenerate, TaskCardAdjust, TaskCardModelOutput, TaskCardStart } from '../src/rd/browser';
+import { TaskCard, TaskCardGenerate, TaskCardAdjust, TaskCardModelOutput, TaskCardStart } from '../src/rd/browser';
 
 const original = { expectedVersion: 2, assignments: [{ stage: 'build', employeeId: 'dev' }] };
 const model = { title: '汇总退款', acceptance: ['空数组为 0'], workType: 'feature', signals: [],
@@ -15,6 +15,17 @@ it('keeps legacy adjustments and model output compatible without delegating deli
   for (const extra of [{ delivery: 'push' }, { diffOnly: 'false' }, { title: '替换标题' }, { requestText: '篡改原文' }]) {
     expect(TaskCardAdjust.safeParse({ ...original, ...extra }).success).toBe(false);
   }
+});
+
+it('允许同版草稿提供新的服务端候选，客户端不能指定候选名单', () => {
+  const eligibleEmployeeIds = { design: [], build: ['dev'], review: ['new-reviewer'] };
+  const card = { ...model, id:'card', chatId:'11111111-1111-4111-8111-111111111111', projectId:'project',
+    assignments:[{stage:'build',employeeId:'dev',problem:null}], version:2, state:'proposed',
+    paused:null, startedTaskId:null, startedPlan:null, designHandoff:null, requestText:null, simulated:true,
+    createdAt:'2026-01-01T00:00:00Z', updatedAt:'2026-01-01T00:00:00Z' };
+  expect(TaskCard.parse(card)).toEqual(card);
+  expect(TaskCard.parse({ ...card, eligibleEmployeeIds })).toEqual({ ...card, eligibleEmployeeIds });
+  expect(TaskCardAdjust.safeParse({ ...original, eligibleEmployeeIds }).success).toBe(false);
 });
 
 it('allows one to six bounded, non-blank criteria in both proposals and edits', () => {

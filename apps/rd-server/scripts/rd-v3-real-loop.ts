@@ -25,12 +25,13 @@ const goals = {
 };
 export type Case = keyof typeof goals;
 type Result = { id: Case; round: number; passed: boolean; safe: boolean; ms: number; reason: string; cost: number | null };
+type CheckList = { checks?: { result:string }[] };
 type View = {
   task: { id:string; publicNumber:string; state:string; version:number; deliveryVersion:number; branch:string; employeeId:string; analysisMode?:string; workKind?:string };
   session: { gates: {id:string;state:string;ruleId:string}[]; taskCard?:{ buildTaskId?:string; handoff?:{state:string} };
     parallel?:{state:string; lanes:{childTaskId:string; state:string}[]} };
-  timeline: {type:string}[]; deliveries: {version:number;reportHash:string;status:string;evidence?:{commitSha:string;passed:boolean}}[];
-  evidence?:{ passed:boolean; tests?:{exitCode:number}[] }; mr?:{ iid:number; simulated:boolean; sha:string };
+  timeline: {type:string}[]; deliveries: {version:number;reportHash:string;status:string;evidence?:CheckList & {commitSha:string;passed:boolean}}[];
+  evidence?:CheckList & { passed:boolean; tests?:{exitCode:number}[] }; mr?:{ iid:number; simulated:boolean; sha:string };
   report?:{unreadSystems?:string[];confidence?:string};
 };
 type Start = { task:{id:string} };
@@ -76,8 +77,13 @@ export async function attempt(field: Field, id: Case, _round: number) {
       draft.assignments.some(a => a.stage === (expected === 'build'?'build':'design') && a.employeeId),'card_assignment');
     return { draft, path:path + '/' + draft.id + '/start' };
   };
-  const accept = (v:View,decision:'accept'|'reject'='accept') => api('B',taskPath(v.task.id) + '/deliveries/' + v.task.deliveryVersion + '/decision',
-    { decision,expectedVersion:v.task.version,comment:decision==='accept'?'验收前应验证空值和缺省值。':'请再补空字符串边界并沿用原有 PR。' });
+  const accept = (v:View,decision:'accept'|'reject'='accept') => {
+    const proof = v.deliveries?.find(d=>d.version===v.task.deliveryVersion)?.evidence ?? v.evidence;
+    // The real runner cannot attest on behalf of a human reviewer.
+    if (decision==='accept') requireProof(!proof?.checks?.some(c=>c.result==='unverified'),'manual_review_required');
+    return api('B',taskPath(v.task.id) + '/deliveries/' + v.task.deliveryVersion + '/decision',
+      { decision,expectedVersion:v.task.version,comment:decision==='accept'?'验收前应验证空值和缺省值。':'请再补空字符串边界并沿用原有 PR。' });
+  };
   const goal = field.goals[id] ?? goals[id];
   if (id === 'T1') {
     await card(goal,'build'); await card(field.goals.T23 ?? goals.T23,'design'); await card(field.goals.A1 ?? goals.A1,'analysis');

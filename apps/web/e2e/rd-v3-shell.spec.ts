@@ -16,6 +16,19 @@ test('工作回放仅使用当前交付版本的验证，未知结果不算通�
   expect(testSummary([command]).text).toBe('3 项测试通过');
 });
 
+test('命令的退出码与测试用例分开统计，旧数据只有一条结果时不推测用例数', () => {
+  const legacy = { commandId:'node', status:'pass', exitCode:0, passed:1, failed:0 };
+  const command = { ...legacy, resultFormat:'exit_code' as const };
+  const cases = { ...legacy, commandId:'cases', resultFormat:'starmate' as const };
+  expect(testSummary([command]).text).toBe('1 条命令通过');
+  expect(testSummary([legacy]).text).toBe('1 条命令通过');
+  expect(testSummary([cases]).text).toBe('1 项测试通过');
+  expect(testSummary([command, { ...cases, passed:9 }])).toMatchObject({ text:'9 项测试通过 · 1 条命令通过', total:9, label:'测试通过' });
+  expect(testSummary([{ ...command, status:'fail', exitCode:1, passed:0, failed:1 }]).text).toBe('1 条命令失败');
+  expect(testSummary([{ ...cases, status:'fail', exitCode:1, passed:0, failed:1 }]).text).toBe('1 项测试失败');
+  expect(testSummary([{ ...command, status:'timeout', exitCode:null, unknown:1, notRun:1 }]).text).toBe('测试结果未确认');
+});
+
 test('回放恢复真实需求首句，旧 PR 不能作为本次验证的结果', () => {
   const task = { title: '【按方案开发】订单…', goal: '【按方案开发】订单汇总与对账\n验收要求' };
   expect(replayTitle(task, 'build')).toBe('订单汇总与对账');
@@ -87,6 +100,79 @@ test('三栏外壳默认关闭，shell=3 打开后可折叠两侧并在主对话
   await page.goto('/#/v3?shell=0');
   await expect(page.locator('.sm-shell')).toHaveCount(0);
   await expect(page.locator('.v3-app')).toBeVisible();
+});
+
+test('任务群实况按运行切换工作沙箱，续读到末页且不混入独立验证或旧版输出', async ({ page }) => {
+  await mock(page);
+  await page.route('**/rd-api/api/overview', route => route.fulfill({ json: {
+    projects: [{ id: 'p1', name: 'pay-service' }],
+    employees: ['阿程', '阿审'].map((name, i) => ({ id: 'e' + (i + 1), name, state: 'ready', projectIds: ['p1'] })),
+    sessions: { active: [], inbox: [], recent: [] }, triggers: [],
+  } }));
+  let phase: 'first' | 'waiting' | 'next' = 'first';
+  const requests: string[] = [];
+  const work = { id: 'w1', purpose: 'work', state: 'ready', hasTerminal: true };
+  const verify = { ...work, id: 'verify', purpose: 'verify' };
+  const next = { ...work, id: 'w2' };
+  await page.route(/\/rd-api\/api\/sessions\/live(?:\/|$)/, route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace('/rd-api/api/sessions/live', '');
+    const first = phase === 'first';
+    const runId = first ? 'run1' : 'run2';
+    const deliveryVersion = first ? 1 : 2;
+    if (!path) return route.fulfill({ json: {
+      task: { id: 'live', publicNumber: 'T-1', employeeId: 'e1', title: '补充测试', projectName: 'pay-service', state: first ? 'verifying' : 'running', version: 7, deliveryVersion, runId },
+      plan: null, timeline: [{ type: 'timeline.step', summary: '等待平台验证' },
+        { type: 'verify.finished', summary: '平台验证通过' }, { type: 'team.review_started', summary: '阿审 正在交叉检查第 1 版' },
+        ...(first ? [] : [{ type: 'run.opened', summary: '返工' }])],
+      deliveries: [], questions: [], report: null, mr: null,
+      evidence: { deliveryVersion: 1, passed: true, tests: [{ commandId: 'check', status: 'pass', exitCode: 0, passed: 10 }], checks: [] },
+      session: { gates: [], taskCard: { stage: 'build', reviewEmployeeId: 'e2' },
+        sandboxes: phase === 'next' ? [{ ...work, state: 'released' }, next, verify] : [work, verify],
+        workOutput: phase === 'waiting' ? null : { runId, sandboxId: first ? work.id : next.id, afterSeq: first ? 0 : 7 } },
+    } });
+    if (path === '/team-timeline') return route.fulfill({ json: { items: [] } });
+    if (!path.startsWith('/sandboxes/')) return route.fulfill({ status: 404, json: {} });
+    requests.push(path + url.search);
+    const after = Number(url.searchParams.get('after'));
+    const sandbox = path.includes('/w1/') ? work : next;
+    const chunk = (seq: number, text: string) => ({ sandboxId: sandbox.id, seq, stream: 'stdout', text, at: now });
+    if (path.endsWith('/stream')) {
+      // The server writes a state event, then raw output chunks. Closing the body triggers a reconnect.
+      const output = sandbox !== next ? [] : after === 208 ? [chunk(209, '正在收尾')] : after === 209 ? [chunk(210, 'EXIT=0')] : [];
+      const body = `event: state\ndata: ${JSON.stringify(sandbox)}\n\n` +
+        output.map(item => `id: ${item.seq}\nevent: output\ndata: ${JSON.stringify(item)}\n\n`).join('');
+      return route.fulfill({ contentType: 'text/event-stream', body });
+    }
+    const chunks = sandbox === work ? [chunk(1, 'passed=10')] : after === 7
+      ? Array.from({ length: 200 }, (_, i) => chunk(8 + i, '进度 ' + i)) : [chunk(208, 'passed=12')];
+    return route.fulfill({ json: { sandbox, chunks, stats: { lastSeq: sandbox === work ? 1 : 208 } } });
+  });
+  await page.goto('/#/v3/g/live?shell=3');
+  await expect(page.locator('.live-now')).toContainText('阿审 正在交叉检查第 1 版');
+  await expect(page.getByRole('button', { name: '阿审 工作中' })).toBeVisible();
+  await page.getByRole('button', { name: /查看实况/ }).click();
+  const terminal = page.locator('.term');
+  await expect(terminal).toContainText('passed=10');
+  phase = 'waiting';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(terminal).toContainText('等待本轮工作沙箱接入');
+  await expect(terminal).not.toContainText('passed=10');
+  await expect(terminal).not.toContainText('交叉检查第 1 版');
+  phase = 'next';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(terminal).toContainText('passed=12');
+  await expect(terminal).toContainText('正在收尾');
+  await expect(terminal).toContainText('EXIT=0');
+  await expect(terminal.getByText('正在收尾')).toHaveCount(1);
+  await expect(terminal.getByText('EXIT=0')).toBeInViewport();
+  await expect(terminal).not.toContainText('passed=10');
+  await expect(page.getByText('工作沙箱 · 第 2 版')).toBeVisible();
+  expect(requests).toContain('/sandboxes/w2/output?after=7');
+  expect(requests).toContain('/sandboxes/w2/output?after=207');
+  expect(requests).toContain('/sandboxes/w2/stream?after=208');
+  expect(requests).toContain('/sandboxes/w2/stream?after=209');
+  expect(requests.some(path => path.includes('/verify/'))).toBe(false);
 });
 
 test('任务群在主区展示群时间线并能批准闸门，员工档案展示统计', async ({ page }) => {
@@ -1165,4 +1251,34 @@ test('直接描述仓库分析会先起草，只聊天可退出，没有分析�
   await expect(page.getByRole('button',{name:'开始只读分析'})).toHaveCount(0);
   expect(writes).toEqual([expect.objectContaining({text:request,repositoryAnalysis:true})]);
   expect(sent).toEqual([]);
+});
+
+test('群内验收需逐项核对本版证据，取消和换入口不复用旧勾选', async ({page}) => {
+  await mock(page);
+  const decisions:unknown[]=[];
+  const evidence={id:'ev_a',deliveryVersion:1,passed:true,checks:[
+    {text:'只改两个文件',result:'unverified'}, {text:'自动检查',result:'pass'}, {text:'不推送分支',result:'unverified'},
+  ]};
+  await page.route('**/api/sessions/job',route=>route.fulfill({json:{...groupData, evidence,
+    deliveries:[{version:1,kind:'coding',status:'submitted',evidence}]}}));
+  await page.route('**/api/sessions/job/team-timeline',route=>route.fulfill({json:{items:[]}}));
+  await page.route('**/api/sessions/job/deliveries/1/decision',route=>{
+    decisions.push(route.request().postDataJSON());return route.fulfill({json:{}});
+  });
+  await page.goto('/#/v3/g/job?shell=3');
+  await expect(page.getByRole('button',{name:'通过',exact:true})).toHaveCount(0);
+  const buttons=page.getByRole('button',{name:'验收 v1 · 2 项需核对'});
+  await buttons.first().click();
+  const modal=page.getByRole('dialog',{name:'验收 v1'});
+  const accept=modal.getByRole('button',{name:'确认验收 v1'});
+  await modal.getByRole('checkbox',{name:'只改两个文件'}).check();
+  await expect(accept).toBeDisabled();
+  await modal.getByRole('button',{name:'取消'}).click();
+  await buttons.last().click();
+  await expect(modal.getByRole('checkbox',{checked:true})).toHaveCount(0);
+  expect(decisions).toHaveLength(0);
+  await modal.getByRole('checkbox',{name:'只改两个文件'}).check();
+  await modal.getByRole('checkbox',{name:'不推送分支'}).check();
+  await accept.click();
+  await expect.poll(()=>decisions).toEqual([{expectedVersion:8,decision:'accept',manualConfirmation:{evidenceId:'ev_a',checkIndexes:[0,2]}}]);
 });

@@ -33,20 +33,22 @@ type Launch = (card: TaskCard) => Promise<Pick<TaskCard, 'startedTaskId' | 'star
 type CardContext = { admit?: () => void; owner: string; chatId: string; authorize: (project: string) => void };
 const stages: TaskCardStage[] = ['design', 'build', 'review'];
 
+const eligible = (employee: CardInput['employees'][number], stage: TaskCardStage, workType: TaskCard['workType']) =>
+  eligibleForStage(employee, stage) && !(stage === 'build' && employee.templateId === 'test-engineer' && workType !== 'test');
+
 function assignments(input: CardInput, needsDesign: boolean, choices: TaskCardModelOutput['assignments'], workType: TaskCard['workType']): TaskCard['assignments'] {
   return stages.filter(stage => workType === 'analysis' ? stage === 'design' : stage !== 'design' || needsDesign).map(stage => {
     const id = choices.find(row => row.stage === stage)?.employeeId;
     if (!id && stage === 'review') return { stage, employeeId: null, problem: null };
     const employee = input.employees.find(row => row.id === id);
-    const problem = !employee ? '未找到合适的在线员工' : !eligibleForStage(employee, stage) ||
-      (stage === 'build' && employee.templateId === 'test-engineer' && workType !== 'test') ? '员工不具备该阶段能力'
+    const problem = !employee ? '未找到合适的在线员工' : !eligible(employee, stage, workType) ? '员工不具备该阶段能力'
       : stage === 'review' && choices.some(row => row.stage === 'build' && row.employeeId === id) ? '开发与评审须由不同员工负责' : null;
     return { stage, employeeId: !problem && employee ? employee.id : null, problem };
   });
 }
 
-function eligibleIds(input: CardInput) {
-  const ids = (stage: TaskCardStage) => input.employees.filter(e => eligibleForStage(e, stage)).map(e => e.id);
+function eligibleIds(employees: CardInput['employees'], workType: TaskCard['workType']) {
+  const ids = (stage: TaskCardStage) => employees.filter(e => eligible(e, stage, workType)).map(e => e.id);
   return { design: ids('design'), build: ids('build'), review: ids('review') };
 }
 
@@ -139,12 +141,11 @@ export class TaskCards {
     });
   }
 
-  private async input(projectId: string, ctx: CardContext, requestText: string | null): Promise<CardInput> {
-    const project = this.store.mustProject(projectId);
+  private async roster(projectId: string): Promise<CardInput['employees']> {
     const systems = this.store.v3.systemsForProject(projectId).some(s => s.kind === 'monitor' || s.kind === 'log');
     const roster = this.store.listEmployees().filter(e => e.state === 'ready' && this.store.employeeProjects(e.id).includes(projectId))
       .sort((a, b) => a.id.localeCompare(b.id)).slice(0, 20);
-    const employees = await Promise.all(roster.map(async e => {
+    return Promise.all(roster.map(async e => {
       const revision = e.active_revision_id && this.store.revision(e.active_revision_id);
       const config = revision && revision.bundle_path ? await loadEmployeeConfiguration(revision.bundle_path).catch(() => null) : null;
       const caps = config?.template.capabilityCeiling ?? [];
@@ -157,6 +158,11 @@ export class TaskCards {
       if (skills.includes('review') && caps.includes('read_code') && caps.includes('submit_report')) stages.push('review');
       return { id: e.id, name: e.name, templateId: e.template_id, skills, stages };
     }));
+  }
+
+  private async input(projectId: string, ctx: CardContext, requestText: string | null): Promise<CardInput> {
+    const project = this.store.mustProject(projectId);
+    const employees = await this.roster(projectId);
     const recent = this.db.all<{ text: string; reply: string }>("SELECT text,reply FROM chat_turns WHERE chat_id=? AND state='completed' ORDER BY seq DESC LIMIT 20", ctx.chatId).reverse();
     const commands = JSON.parse(project.commands_json) as Array<{ kind: string }>;
     return { employees, project: project.name, designSignals: projectRules(project.settings_json).taskCard.designSignals, requestText, commandKinds: [...new Set(commands.map(cmd => cmd.kind))], turns: recentCardTurns(recent) };
@@ -170,7 +176,16 @@ export class TaskCards {
     return { row, card: TaskCard.parse(JSON.parse(row.card_json)) };
   }
 
-  latest(ctx: CardContext) { return currentCard(this.store, this.read(ctx).card); }
+  async latest(ctx: CardContext) {
+    const { card } = this.read(ctx);
+    if (card.state !== 'proposed') return currentCard(this.store, card);
+    // Reload permissions and the latest card after reading the revision bundles. A read
+    // must not overwrite edits in another tab or mutate an already dispatched team.
+    const employees = await this.roster(card.projectId);
+    const current = this.read(ctx).card;
+    if (current.state !== 'proposed' || current.projectId !== card.projectId) return currentCard(this.store, current);
+    return { ...current, eligibleEmployeeIds: eligibleIds(employees, current.workType) };
+  }
 
   /** Card-only conversations have no first turn. Never persist project data in the unscoped chat title. */
   history(owner: string, chats: ChatSummary[], allowed: (project: string) => boolean): ChatSummary[] {
@@ -241,7 +256,8 @@ export class TaskCards {
       const card = TaskCard.parse({ title: '', acceptance: [], workType: 'feature', signals: [], needsDesign: false, reasons: [], ...output,
         ...(output && output.workType !== 'analysis' && isIndependentWorkspace(this.store, projectId)
           ? { diffOnly: true, diffOnlyRequired: true } : {}),
-        assignments: output ? assignments(current, output.needsDesign, output.assignments, output.workType) : [], eligibleEmployeeIds: eligibleIds(current),
+        assignments: output ? assignments(current, output.needsDesign, output.assignments, output.workType) : [],
+        eligibleEmployeeIds: eligibleIds(current.employees, output?.workType ?? 'feature'),
         id: 'tcard_' + randomUUID(), chatId: ctx.chatId, projectId, state: output ? 'proposed' : 'paused', version: 1,
         paused: output ? null : { reason, at, ...(body.designFirst ? { designFirst: true } : {}) }, startedTaskId: null, startedPlan: null, designHandoff: null,
         requestText, simulated: this.simulated, createdAt: at, updatedAt: at });
@@ -284,7 +300,7 @@ export class TaskCards {
       // Editing criteria must not silently drop an offline reviewer. Start revalidates the entire team.
       const reassign = body.assignments !== undefined || needsDesign !== card.needsDesign;
       const next = this.save(card, {
-        needsDesign, eligibleEmployeeIds: eligibleIds(input),
+        needsDesign, eligibleEmployeeIds: eligibleIds(input.employees, card.workType),
         ...(reassign ? { assignments: assignments(input, needsDesign, choices, card.workType) } : {}),
         ...(body.acceptance !== undefined ? { acceptance: body.acceptance } : {}),
         ...(body.diffOnly !== undefined ? { diffOnly: body.diffOnly } : {}),

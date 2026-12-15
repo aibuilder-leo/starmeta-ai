@@ -19,6 +19,14 @@ export const SandboxView = z.object({
 }).strict();
 export type SandboxView = z.infer<typeof SandboxView>;
 
+/** 本轮执行实际接入的工作沙箱。复用沙箱时，从接入前的最后一条输出之后读取。 */
+export const SessionWorkOutput = z.strictObject({
+  runId: z.string().min(1),
+  sandboxId: z.string().min(1),
+  afterSeq: z.number().int().nonnegative(),
+});
+export type SessionWorkOutput = z.infer<typeof SessionWorkOutput>;
+
 /** 一次命令输出分片。入库前与返回模型前各脱敏一次（技术方案 6 章）。 */
 export const SandboxOutputChunk = z.object({
   sandboxId: z.string().min(1),

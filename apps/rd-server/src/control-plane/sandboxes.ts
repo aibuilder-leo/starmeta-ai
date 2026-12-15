@@ -1,4 +1,5 @@
 import { laneInputRepository } from './lane-inputs';
+import { bindWorkOutput } from './work-output';
 import { hasRoom, withWorkSlot } from './sandbox-budget';
 import { p1ChildBinding, p1ChildSource } from '../p1/child-execution';
 import { mkdirSync } from 'node:fs';
@@ -226,6 +227,7 @@ export function reworkSandboxSeed(deps: ControlPlaneDeps, task: TaskRow, run: Ru
 
 /** 把沙箱句柄与文件后端注入模型回合上下文；没有沙箱时保持本机后端。 */
 export function attachSandboxContext(deps: ControlPlaneDeps, context: AttemptContext, sandbox: { sandboxId: string; provider: SandboxProvider }): void {
+  bindWorkOutput(deps.store, context.taskId, context.runId, sandbox.sandboxId);
   const output = createSandboxOutput({ sandboxId: sandbox.sandboxId, store: deps.store, paths: [deps.workspace.dataDir] });
   context.sandbox = { sandboxId: sandbox.sandboxId, provider: sandbox.provider, output };
   context.workspaceBackend = sandboxWorkspaceBackend(context, sandbox.provider, sandbox.sandboxId);

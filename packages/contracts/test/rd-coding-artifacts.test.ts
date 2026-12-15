@@ -1,11 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { CandidateReview, CodingArtifacts, EvidenceText } from '../src/rd';
+import { CandidateReview, CodingArtifacts, CommandResultCounts, EvidenceText, testCaseCounts } from '../src/rd';
 
 const sha = 'a'.repeat(40);
 const text = { status: 'available', text: 'diff --git a/src/x b/src/x\n', truncated: false, redacted: false };
 const artifact = { baseSha: sha, commitSha: 'b'.repeat(40), status: 'available', files: [{ path: 'src/x', additions: 1, deletions: 0, binary: false }], filesTruncated: false, totals: { files: 1, additions: 1, deletions: 0, binaryFiles: 0 }, patch: text };
 
 describe('frozen coding evidence contract', () => {
+  it('counts structured test cases separately from exit-code outcomes, including old evidence', () => {
+    const one = { passed: 1, failed: 0 };
+    expect(CommandResultCounts.parse(one)).toEqual(one);
+    expect(testCaseCounts(one)).toBeUndefined();
+    expect(testCaseCounts({ passed: 0, failed: 1 })).toBeUndefined();
+    expect(testCaseCounts({ passed: 2, failed: 0 })).toEqual({ passed: 2, failed: 0 });
+    expect(testCaseCounts(CommandResultCounts.parse({ ...one, resultFormat: 'exit_code' }))).toBeUndefined();
+    expect(testCaseCounts(CommandResultCounts.parse({ ...one, resultFormat: 'starmate' }))).toEqual(one);
+    expect(testCaseCounts({ passed: 0, failed: 1, resultFormat: 'starmate' })).toEqual({ passed: 0, failed: 1 });
+    expect(testCaseCounts({ passed: 0, failed: 0, resultFormat: 'starmate' })).toBeUndefined();
+    expect(CommandResultCounts.safeParse({ ...one, resultFormat: 'unrecognized' }).success).toBe(false);
+  });
   it('distinguishes missing historical evidence from an empty captured log', () => {
     expect(EvidenceText.parse({ ...text, text: '' }).status).toBe('available');
     expect(EvidenceText.parse({ ...text, text: '', status: 'unavailable', reason: 'legacy_not_recorded' }).status).toBe('unavailable');

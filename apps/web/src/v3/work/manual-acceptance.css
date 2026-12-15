@@ -1,0 +1,16 @@
+dialog.manual-acceptance {
+  box-sizing: border-box; width:min(32rem,calc(100vw - 2rem)); max-height:85dvh; margin:auto;
+  color: CanvasText; background: Canvas; border:1px solid color-mix(in srgb,currentColor 22%,transparent);
+  border-radius:16px; padding:22px; text-align:left; font-size:14px; line-height:1.6;
+  white-space:normal; overflow:auto; overflow-wrap:anywhere;
+}
+.manual-acceptance::backdrop {background:rgba(12,22,47,.42)}
+dialog.manual-acceptance h2 {font-size:19px; margin:0}
+.manual-acceptance p,.manual-acceptance details {margin:10px 0}
+.manual-acceptance summary {cursor:pointer}
+.manual-acceptance ul {max-height:8rem;overflow:auto;padding-left:20px}
+.manual-acceptance label {display:flex;gap:10px;align-items:flex-start;cursor:pointer;padding:12px 0;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}
+.manual-acceptance input[type=checkbox] {flex:none;width:16px;height:16px;margin:3px 0}
+.manual-acceptance small {display:block;opacity:.78;font-size:13px}
+.manual-acceptance footer {display:flex;gap:12px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px}
+.manual-acceptance button:disabled {opacity:.48;cursor:not-allowed}

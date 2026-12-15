@@ -4,6 +4,61 @@ import { checkWorkspaceAccess } from './shell-accessibility';
 const now = '2026-12-10T08:00:00.000Z';
 const chatId = '11111111-1111-4111-8111-111111111111';
 
+test('首次调整就能选新评审，刷新仅更新可选员工且不会提交分工', async ({page}) => {
+  const chat = {id:chatId, title:'补充测试',projectId:'p1',createdAt:now,updatedAt:now};
+  const dev = {id:'dev',name:'小林',state:'ready',skills:['code','review'],projectIds:['p1']};
+  const reviewer = {id:'rev',name:'新评审',state:'ready',skills:['review'],projectIds:['p1']};
+  const excluded = [{...reviewer,id:'another',projectIds:['p2']},{...reviewer,id:'restricted'}];
+  let hired = false, paused = false, version = 1;
+  const edits: unknown[] = [];
+  await page.route('**/rd-api/api/**', route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    if (path.endsWith('/overview')) return route.fulfill({json:{projects:[{id:'p1',name:'退款对账'}],
+      employees:hired ? [dev,...excluded,{...reviewer,state:paused?'paused':'ready'}] : [dev],sessions:{inbox:[],active:[],recent:[]}}});
+    if (path.endsWith('/chats')) return route.fulfill({json:{chats:[chat]}});
+    if (path.endsWith('/stream')) return route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat,turns:[]})+'\n\n'});
+    const card = { id:'card-1', chatId, projectId:'p1', title:chat.title, acceptance:['保留原有测试'], signals:[],
+      workType:'feature', needsDesign:false, state:'proposed',version, requestText:chat.title,
+      eligibleEmployeeIds:{design:[],build:['dev'],review:hired && !paused ? ['dev','rev','another'] : ['dev']},
+      assignments:[{stage:'build',employeeId:'dev'},{stage:'review',employeeId:null}] };
+    if (path.endsWith('/task-card') && req.method()==='GET') return route.fulfill({json:card});
+    if (path.endsWith('/adjust')) {
+      const body=req.postDataJSON();
+      edits.push(body);
+      return route.fulfill({json:{...card,version:++version,assignments:body.assignments}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3/chat/'+chatId+'?shell=3');
+  const panel = page.locator('.thread .task-proposal');
+  const button = (name:string) => panel.getByRole('button',{name,exact:true});
+  const review = panel.getByRole('combobox',{name:'交叉检查'});
+  await expect(button('调整分工')).toBeVisible();
+  hired = true;
+  await button('调整分工').click();
+  await expect(review.locator('option')).toHaveText(['不安排交叉检查','新评审']);
+  await review.selectOption('rev');
+  paused = true;
+  await button('刷新名单').click();
+  await expect(button('确认分工')).toBeDisabled();
+  await expect(panel.getByText(/暂无其他在线员工/)).toBeVisible();
+  paused = false;
+  await button('刷新名单').click();
+  await expect(button('确认分工')).toBeEnabled();
+  await expect(review).toHaveValue('rev');
+  expect(edits).toEqual([]);
+  await button('确认分工').click();
+  await expect(button('调整分工')).toBeVisible();
+  await expect(panel).toContainText('新评审');
+  expect(edits).toEqual([{expectedVersion:1,needsDesign:false,assignments:[
+    {stage:'build',employeeId:'dev'},{stage:'review',employeeId:'rev'}]}]);
+  version++;
+  await button('调整分工').click();
+  await expect(page.getByRole('alert')).toContainText('任务卡已更新');
+  await expect(review).toHaveCount(0);
+  expect(edits).toHaveLength(1);
+});
+
 for (const mode of ['code','analysis'] as const) {
   test('启动前核对验收、保留草稿并尊重交付方式 · ' + mode, async ({page}) => {
     const analysis = mode === 'analysis';

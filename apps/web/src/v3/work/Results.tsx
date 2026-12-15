@@ -1,10 +1,24 @@
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { changeRequestTerm, copy, v3Link, withTerm, type CodeHostKind } from '../copy';
+import { manualStatus, proofOf } from '../shell/evidence';
 import { Markdown } from '../Markdown';
 import type { DeliveryView, V3Session } from '../types';
 import { Chip, DefinitionList, Section, Time } from '../ui';
 import { CompareFrozenDeliveries, FrozenDeliveryEvidence, FrozenDeliveryReview, PublishedDeliveryStatus } from './DeliveryReview';
 import { FalsePassPanel } from './FalsePassPanel';
+
+// A PR can still point at the previous candidate while its replacement is running.
+function requestEvidence(session: V3Session) {
+  const sha = session.mr?.sha;
+  if (!sha) return;
+  for (const delivery of session.deliveries) {
+    if (delivery.kind !== 'coding' || (delivery.commitSha && delivery.commitSha !== sha)) continue;
+    const evidence = delivery.evidence ?? session.evidence;
+    if (evidence?.commitSha !== sha || (evidence.deliveryVersion ?? 1) !== delivery.version) continue;
+    if (evidence.baseSha && delivery.baseSha && evidence.baseSha !== delivery.baseSha) continue;
+    return { delivery, evidence };
+  }
+}
 
 export function Results({ session, codeHostKind, requestedDeliveryVersion, reviewVersion, commentSelection, onSelection }: {
   session: V3Session;
@@ -15,6 +29,8 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
   onSelection: (version: number, ids: string[]) => void;
 }) {
   const term = changeRequestTerm(codeHostKind);
+  const proof = proofOf(session);
+  const request = requestEvidence(session);
   const selected = session.deliveries.find((delivery) => delivery.version === requestedDeliveryVersion);
   const deliveries = requestedDeliveryVersion === undefined ? session.deliveries : selected ? [selected] : [];
   const preview = session.p1Features?.readOnlyPreview === true;
@@ -46,8 +62,10 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
             ...(session.mr.changeRequest ? [{ label: '合并状态', value: <span data-testid="change-request-state">
               <Chip tone={session.mr.changeRequest.state === 'merged' ? 'ok' : session.mr.changeRequest.state === 'closed' ? 'err' : 'muted'}>
                 {changeRequestStateLabel[session.mr.changeRequest.state]}</Chip> <span className="v3-tiny">核对于 <Time value={session.mr.changeRequest.checkedAt} /></span></span> }] : []),
-            { label: '平台验证', value: session.evidence?.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
-            { label: '未验证项', value: (session.evidence?.checks ?? []).filter((check) => check.result === 'unverified').map((check) => check.text).join('；') || '无' },
+            ...(request ? [{ label: '对应交付', value: 'v' + request.delivery.version }] : []),
+            { label: '平台验证', value: !request ? '暂无验证记录' : request.evidence.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
+            { label: '人工判断', value: !request ? '暂无记录' : (request.evidence.checks ?? []).flatMap((check,i) =>
+              check.result === 'unverified' ? [manualStatus(request.delivery,request.evidence,i)+' · '+check.text] : []).join('；') || '无' },
           ]} />
           <p className="v3-tiny">{copy.mergeByHuman}</p>
         </Section>
@@ -66,7 +84,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
             { label: '提交时间', value: <Time value={delivery.submittedAt} /> },
           ]} />
           {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
-          {delivery.version === session.task.deliveryVersion && session.evidence && <VerificationBlock evidence={session.evidence} />}
+          {delivery.version === session.task.deliveryVersion && proof && <VerificationBlock evidence={proof} delivery={delivery} />}
           {!session.p1Features?.deliveryComments && delivery.codingArtifacts && <FrozenDeliveryReview taskId={session.task.id} version={delivery.version}
             evidence={delivery.codingArtifacts} comments={false} />}
           {session.p1Features?.falsePass && <FalsePassPanel taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />}
@@ -86,8 +104,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
 }
 
 /** 审阅时的验证与范围：逐条命令的退出码与耗时、未验证项、范围检查（T10）。 */
-function VerificationBlock({ evidence }: { evidence: NonNullable<V3Session['evidence']> }) {
-  const unverified = evidence.checks.filter((check) => check.result === 'unverified');
+function VerificationBlock({ evidence, delivery }: { evidence: NonNullable<V3Session['evidence']>; delivery: DeliveryView }) {
   return <div className="v3-review-verify" data-testid="review-verification">
     <p className="v3-review-verify-head"><strong>验证</strong>{evidence.passed ? <Chip tone="ok">平台验证通过</Chip> : <Chip tone="err">平台验证未通过</Chip>}
       {evidence.rangeCheck && <span className="v3-tiny">范围：{evidence.rangeCheck === 'pass' ? '全部改动在计划公示的路径内' : '有计划外改动'}</span>}</p>
@@ -97,7 +114,7 @@ function VerificationBlock({ evidence }: { evidence: NonNullable<V3Session['evid
       <span className="v3-tiny">退出码 {test.exitCode ?? '—'}</span>
       {typeof test.durationMs === 'number' && <span className="v3-tiny">{(test.durationMs / 1000).toFixed(1)} 秒</span>}
     </li>)}</ul>}
-    {unverified.map((check, index) => <p key={index} className="v3-tiny">! 未验证：{check.text}</p>)}
+    {evidence.checks?.map((check, index) => check.result === 'unverified' && <p key={index} className="v3-tiny">{manualStatus(delivery,evidence,index)} · {check.text}</p>)}
   </div>;
 }
 

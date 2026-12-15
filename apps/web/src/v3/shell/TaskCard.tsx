@@ -26,11 +26,14 @@ const pausedText = {
 };
 const labels = { design: '方案设计', build: '开发', review: '交叉检查' };
 
-export function TaskCardMessage({ card, projectName, employees, repeated, canAssign, onHire, onUpdate, onRetry }: {
+export function TaskCardMessage({ card, projectName, employees, repeated, canAssign, refreshEmployees, onHire, onUpdate, onRetry }: {
   card: TaskCard; projectName: string | undefined; employees: V3Employee[]; repeated:boolean; canAssign:boolean;
+  refreshEmployees: () => Promise<boolean>;
   onHire:(()=>void)|undefined; onUpdate: (value: TaskCard) => void; onRetry: () => void;
 }) {
-  const [editing, edit] = useState(false);
+  const [editing, edit] = useState<TaskCard | null>(null);
+  const lookup = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => () => lookup.current?.abort(), []);
   const [editingCriteria, setCriteria] = useState<TaskCard | null>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
@@ -55,11 +58,27 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
     try { await fn(); } catch (problem) { setError(problem instanceof Error ? problem.message : '操作失败'); } finally { setBusy(false); }
   };
   const assigned = (stage: TaskCardStage) => card.assignments.find(a => a.stage === stage)?.employeeId ?? '';
-  const begin = () => { setDesign(card.needsDesign); select(Object.fromEntries(card.assignments.map(a => [a.stage, a.employeeId ?? '']))); edit(true); };
+  const refreshTeam = () => void update(async () => {
+    const controller = new AbortController();
+    lookup.current = controller;
+    const [current, loaded] = await Promise.all([cardApi.latest(card.chatId, controller.signal), refreshEmployees()]);
+    if (controller.signal.aborted) return;
+    if (!loaded) throw new Error('读取项目员工失败，请重试');
+    if (current.id !== card.id || current.version !== card.version || current.state !== 'proposed' ||
+        current.projectId !== card.projectId || current.chatId !== card.chatId) {
+      throw new Error('任务卡已更新，请刷新页面后重新核对分工');
+    }
+    if (!editing) {
+      setDesign(current.needsDesign);
+      select(Object.fromEntries(current.assignments.map(a => [a.stage, a.employeeId ?? ''])));
+    }
+    edit(current);
+  });
   const valid = (e: V3Employee, stage: TaskCardStage) => e.state === 'ready' && e.projectIds.includes(card.projectId) &&
-    (card.eligibleEmployeeIds ? card.eligibleEmployeeIds[stage].includes(e.id) :
+    (editing?.eligibleEmployeeIds ? editing.eligibleEmployeeIds[stage].includes(e.id) :
       stage === 'design' ? e.templateId === 'architect' || e.skills?.includes('observe') : e.skills?.includes(stage === 'build' ? 'code' : 'review')) &&
     (stage !== 'review' || e.id !== selected.build);
+  const unavailable = (stage: TaskCardStage) => selected[stage] && !employees.some(e => e.id === selected[stage] && valid(e,stage));
   const noAnalyst = analysis && card.state==='proposed' && !assigned('design') && !card.eligibleEmployeeIds?.design.length;
   const available = employees.filter(e => e.projectIds?.includes(card.projectId) && e.state==='ready' && (e.templateId==='architect' || e.skills?.includes('observe')));
   const pending = employees.find(e => e.projectIds?.includes(card.projectId) && e.state==='needs_setup');
@@ -87,11 +106,15 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
             const problem = card.assignments.find(a => a.stage === stage)?.problem;
             const optional = stage === 'review' && !assigned(stage) && !problem;
             return <div className="row" key={stage}>{e && <EmpAv employee={e} />}<span className="grow"><b>{label(stage)}</b>
-              {editing ? <select aria-label={label(stage)} value={selected[stage] ?? ''} onChange={event => select({ ...selected, [stage]: event.target.value })}>
-                <option value="">选择员工</option>{employees.filter(e => valid(e, stage)).map(e => <option value={e.id} key={e.id}>{e.name}</option>)}</select>
+              {editing ? <select aria-label={label(stage)} disabled={busy} value={selected[stage] ?? ''} onChange={event => select({ ...selected, [stage]: event.target.value })}>
+                <option value="">{stage === 'review' ? '不安排交叉检查' : '选择员工'}</option>
+                {unavailable(stage) && <option disabled value={selected[stage]}>原员工不可选，请重新选择</option>}
+                {employees.filter(e => valid(e, stage)).map(e => <option value={e.id} key={e.id}>{e.name}</option>)}</select>
                 : e ? ' · ' + e.name + '（' + employeeRole(e) + '）' : optional ? ' · 未安排，可选' : ' · 待分配'}</span>
               {!editing && !optional && (!e ? <span className="chip warn">{problem ?? '请重新选择员工'}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
           })}</div>}
+          {editing && !analysis && !employees.some(e => valid(e,'review')) &&
+            <p className="tiny" role="status">暂无其他在线员工可交叉检查。添加本项目的评审员工后，点击「刷新名单」。</p>}
           {editing && !analysis && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
           {card.state === 'proposed' && !noAnalyst && <div className="task-disclosure">{'开始后会自动建一个任务群，' + team + '都在群里。群内可见任务和项目上下文，私聊仍仅本人可见。'}</div>}
           <div className="acts">{card.state === 'started' && card.startedTaskId ? <a className="btn" href={shellLink('/g/' + card.startedTaskId)}>进入任务群</a>
@@ -101,9 +124,11 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
                 onUpdate(updated);
                 if (!updated.assignments.some(a=>a.employeeId===e.id)) setError('该员工无法接手，请核对岗位和项目权限。');
               })}>选择{e.name}</button>)
-            : editing ? <><button className="btn ink" disabled={busy} onClick={() => void update(async () => { onUpdate(await cardApi.adjust(card, needsDesign, stages.flatMap(stage => selected[stage] ? [{ stage, employeeId: selected[stage]! }] : []))); edit(false); })}>确认分工</button>
-              <button className="btn" disabled={busy} onClick={() => edit(false)}>取消</button></> : <><button className="btn ink" disabled={busy || (!analysis && !assigned('build')) || ((analysis || card.needsDesign) && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>{analysis ? '开始只读分析' : '开始任务'}</button>
+            : editing ? <><button className="btn ink" disabled={busy || stages.some(unavailable) || editing.version !== card.version}
+              onClick={() => void update(async () => { onUpdate(await cardApi.adjust(editing, needsDesign, stages.flatMap(stage => selected[stage] ? [{ stage, employeeId: selected[stage]! }] : []))); edit(null); })}>确认分工</button>
+              <button className="btn" disabled={busy} onClick={refreshTeam}>刷新名单</button>
+              <button className="btn" disabled={busy} onClick={() => { edit(null); setError(''); }}>取消</button></> : <><button className="btn ink" disabled={busy || (!analysis && !assigned('build')) || ((analysis || card.needsDesign) && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>{analysis ? '开始只读分析' : '开始任务'}</button>
               <button ref={editButton} className="btn" disabled={busy} onClick={() => { setError(''); setCriteria(card); }}>{analysis ? '修改验收' : '修改验收与交付'}</button>
-              <button className="btn" disabled={busy} onClick={begin}>调整分工</button></>}</div></>}</div></>}
+              <button className="btn" disabled={busy} onClick={refreshTeam}>调整分工</button></>}</div></>}</div></>}
       {error && <div role="alert" className="tiny">{error}</div>}</div></div></>;
 }

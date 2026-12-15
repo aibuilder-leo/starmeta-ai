@@ -5,6 +5,7 @@ import * as team from './team';
 import { parallelView } from './parallel';
 import { designView } from './design-stage';
 import * as sandboxes from './sandboxes';
+import { currentWorkOutput } from './work-output';
 import * as overview from './overview';
 import * as memory from './memory';
 import type { ControlPlaneDeps } from './deps';
@@ -12,7 +13,8 @@ import type { ControlPlaneDeps } from './deps';
 export function getSession(deps: ControlPlaneDeps, ref: string) {
   const task = deps.store.mustTaskByRef(ref);
   const plan = task.plan_version_id ? deps.store.getPlan(task.plan_version_id) : undefined;
-  return { ...overview.project(deps, task.id), session: {
+  const projection = overview.project(deps, task.id);
+  return { ...projection, session: {
     autonomyPolicy: task.autonomy_policy, sourceKind: task.source_kind, sourceRef: JSON.parse(task.source_ref_json) as unknown,
     triggerId: task.trigger_id, triggerName: task.trigger_id ? deps.store.automation.getTrigger(task.trigger_id)?.name ?? null : null, trial: Boolean(task.trial),
     runnerPref: task.runner_pref, parentId: task.parent_task_id, rootId: task.root_task_id ?? task.id,
@@ -35,6 +37,7 @@ export function getSession(deps: ControlPlaneDeps, ref: string) {
       createdAt: handle.created_at, updatedAt: handle.updated_at,
     })),
     sandboxes: deps.store.v3.sandboxesForTask(task.id).map((sandbox) => sandboxes.sandboxView(sandbox)),
+    workOutput: currentWorkOutput(deps.store, task.id, projection.task.runId),
     team: team.teamView(deps, task.id),
     parallel: parallelView(deps.store, task),
     taskCard: designView(deps.store, task),

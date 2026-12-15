@@ -44,6 +44,32 @@ describe('project chat task cards', () => {
     expect(await listTitle()).toBe('新对话');
   });
 
+  it('refreshes eligible reviewers on read without saving, reassigning or changing a dispatched team', async () => {
+    const { cp, path, app, headers, post } = await fixture();
+    const read = async () => TaskCard.parse((await app.inject({ url:path, headers })).json());
+    await cp.createEmployee({ requestId:'dev', name:'开发', templateId:'fullstack-engineer', responsibility:'开发',
+      skills:['code'], projectIds:['prj_demo'] }, 'dev');
+    const draft = TaskCard.parse((await post(path, { requestId:'proposal', text:'修正退款汇总' })).json());
+    expect(draft.eligibleEmployeeIds?.review).toEqual([]);
+    const { body:{employee} } = await cp.createEmployee({ requestId:'review', name:'新评审', templateId:'review-engineer',
+      responsibility:'评审', skills:['review'], projectIds:['prj_demo'] }, 'review');
+    expect(await read()).toEqual({ ...draft, eligibleEmployeeIds:{ ...draft.eligibleEmployeeIds, review:[employee.id] } });
+    const endpoint = path + '/' + draft.id;
+    const edited = TaskCard.parse((await post(endpoint + '/adjust', { expectedVersion:draft.version,
+      assignments:draft.assignments.map(a => ({stage:a.stage, employeeId:a.stage === 'review' ? employee.id : a.employeeId})) })).json());
+    expect(edited.version).toBe(draft.version + 1);
+    expect(edited.assignments).toContainEqual({ stage:'review', employeeId:employee.id, problem:null });
+    const toggle = (state:'paused'|'ready') => cp.store.patchEmployee(employee.id, cp.store.mustEmployee(employee.id).version, {state});
+    toggle('paused');
+    expect(await read()).toEqual({ ...edited, eligibleEmployeeIds:{ ...edited.eligibleEmployeeIds, review:[] } });
+    expect((await post(endpoint + '/start', { expectedVersion:edited.version, requestId:'paused' })).statusCode).toBe(409);
+    toggle('ready');
+    const started = await post(endpoint + '/start', { expectedVersion:edited.version, requestId:'start' });
+    expect(started.statusCode, started.body).toBe(200);
+    toggle('paused');
+    expect(await read()).toEqual(started.json().card);
+  });
+
   it('charges only new card generations and emits a bounded retry hint', async () => {
     const { post, path } = await fixture();
     for (let i = 0; i < 6; i++) expect((await post(path, { requestId: 'g' + i, text: '变更' + i })).statusCode).toBe(202);
@@ -426,9 +452,9 @@ describe('project chat task cards', () => {
     fail = true;
     expect((await cards.generate(ctx, { requestId: 'b', text: '修复', designFirst: true })).paused)
       .toMatchObject({reason:'runtime_failed',designFirst:true});
-    expect(cards.latest(ctx)?.paused?.designFirst).toBe(true);
-    expect(() => cards.latest({ ...ctx, owner: 'bob' })).toThrow();
-    expect(() => cards.latest({ ...ctx, authorize: () => { throw Error('revoked'); } })).toThrow('revoked');
+    expect((await cards.latest(ctx)).paused?.designFirst).toBe(true);
+    await expect(cards.latest({ ...ctx, owner: 'bob' })).rejects.toThrow();
+    await expect(cards.latest({ ...ctx, authorize: () => { throw Error('revoked'); } })).rejects.toThrow('revoked');
   });
 
   it('bounds multi-byte history without dropping the latest turn', () => {

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { parsePatch } from './diff';
 import { DiffView } from './DiffView';
-import { api, openSandboxStream } from '../api';
+import { api } from '../api';
+import { followSandboxOutput, workOutputOf } from './sandbox-output';
 import { copy } from '../copy';
 import type { SandboxDiffView, SandboxOutputPage, V3Session } from '../types';
 import { Button, Dot, Segmented, Time } from '../ui';
@@ -10,11 +11,19 @@ import { ObservationEvidencePanel } from './ObservationEvidencePanel';
 export interface SandboxFocus { view: 'terminal' | 'files'; path?: string; nonce: number }
 
 export function SandboxPanel({ session, focus }: { session: V3Session; focus?: SandboxFocus | undefined }) {
+  const source = workOutputOf(session);
+  return <SandboxContent key={JSON.stringify([session.task.id, session.task.runId, source?.sandbox.id, source?.afterSeq])}
+    session={session} focus={focus} source={source} />;
+}
+
+function SandboxContent({ session, focus, source }: {
+  session: V3Session; focus?: SandboxFocus; source: ReturnType<typeof workOutputOf>;
+}) {
   const sandboxes = session.session.sandboxes;
-  const [sandboxId, setSandboxId] = useState(sandboxes[0]?.id ?? '');
+  const [sandboxId, setSandboxId] = useState(source?.sandbox.id ?? '');
   const [view, setView] = useState<'terminal' | 'files' | 'browser'>('terminal');
   const [output, setOutput] = useState<SandboxOutputPage['chunks']>([]);
-  const [stats, setStats] = useState<SandboxOutputPage['stats'] | null>(null);
+  const [truncated, setTruncated] = useState(false);
   const [diff, setDiff] = useState<SandboxDiffView | null>(null);
   const [observations, setObservations] = useState<Array<{ id: string; systemId: string; url: string; capturedAt: string; text: string }> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -22,37 +31,35 @@ export function SandboxPanel({ session, focus }: { session: V3Session; focus?: S
   const [stick, setStick] = useState(true);
   const [unseen, setUnseen] = useState(false);
   const [diffOpenOverride, setDiffOpenOverride] = useState<{ open: boolean; nonce: number }>();
-  const sandbox = sandboxes.find((item) => item.id === sandboxId) ?? sandboxes[0];
+  const sandbox = sandboxes.find((item) => item.id === sandboxId);
+  const afterSeq = sandboxId === source?.sandbox.id ? source.afterSeq : 0;
+  const live = sandbox?.state === 'ready' && ['running', 'understanding', 'verifying', 'waiting', 'queued'].includes(session.task.state);
   const analysis = session.task.workKind === 'analysis';
 
-  useEffect(() => { setSandboxId(sandboxes[0]?.id ?? ''); }, [sandboxes]);
   useEffect(() => { if (focus) setView(focus.view); }, [focus]);
   useEffect(() => {
     if (!focus?.path || view !== 'files' || !diff) return;
     document.getElementById(diffAnchor(focus.path))?.scrollIntoView({ block: 'start' });
   }, [focus, view, diff]);
-  useEffect(() => { setOutput([]); setStats(null); setUnseen(false); setStick(true); }, [sandboxId]);
+  useEffect(() => { setUnseen(false); setStick(true); }, [sandboxId]);
 
   // 首次加载 + SSE 续读：只追加 seq 更大的分片，不从头重复拉取（复核 F8）。
   useEffect(() => {
-    if (!sandbox) return;
+    if (!sandboxId) return;
     const controller = new AbortController();
+    setOutput([]); setTruncated(false);
     setError(null);
-    api.sandboxOutput(session.task.id, sandbox.id, 0).then((page) => {
+    void followSandboxOutput(session.task.id, sandboxId, afterSeq, live, (chunks, omitted) => {
+      setOutput(previous => [...previous, ...chunks]);
+      if (omitted) setTruncated(true);
+      if (chunks.length) setUnseen(true);
+    }, controller.signal).catch((readError) => {
       if (controller.signal.aborted) return;
-      setOutput(page.chunks);
-      setStats(page.stats);
-    }).catch((readError) => {
-      if (controller.signal.aborted) return;
-      setOutput([]); setStats(null);
+      setOutput([]);
       setError(readError instanceof Error ? readError.message : '读取失败');
     });
-    openSandboxStream(session.task.id, sandbox.id, 0, (chunk) => {
-      setOutput((previous) => previous.some((item) => item.seq === chunk.seq) ? previous : [...previous, chunk]);
-      setUnseen(true);
-    }, controller.signal);
     return () => controller.abort();
-  }, [sandbox, session.task.id]);
+  }, [sandboxId, session.task.id, afterSeq, live]);
 
   useEffect(() => {
     if (!sandbox || view !== 'files') return;
@@ -90,7 +97,7 @@ export function SandboxPanel({ session, focus }: { session: V3Session; focus?: S
     <div className="v3-sandbox" data-testid="sandbox-panel">
       <div className="v3-sandbox-head">
         <Dot tone={sandbox.state === 'ready' ? 'run' : sandbox.state === 'released' ? 'muted' : 'warn'} />
-        <span className="v3-mono">{sandbox.id.slice(0, 14)}</span>
+        <span className="v3-mono">{sandbox.purpose === 'verify' ? '验证沙箱' : sandbox.id === source?.sandbox.id ? '本轮工作沙箱' : '历史工作沙箱'}</span>
         <span className="v3-muted">{sandbox.state === 'ready' ? '运行中' : sandbox.state === 'released' ? '留存记录' : sandbox.state === 'release_unconfirmed' ? '回收未确认' : '已停止'}</span>
         {sandboxes.length > 1 && (
           <select className="v3-select" aria-label="切换沙箱" value={sandbox.id} onChange={(event) => setSandboxId(event.target.value)}>
@@ -111,8 +118,8 @@ export function SandboxPanel({ session, focus }: { session: V3Session; focus?: S
           }}>
             <TerminalBlocks output={output} />
             {output.length === 0 && <div className="v3-term-line v3-muted">还没有输出。</div>}
-            {stats?.truncated && <div className="v3-term-line v3-term-note">中间已省略较早输出；完整输出保留在留存记录里。</div>}
-            {sandbox.state === 'ready' && <span className="v3-cursor" aria-hidden="true" />}
+            {truncated && <div className="v3-term-line v3-term-note">中间已省略较早输出。</div>}
+            {live && <span className="v3-cursor" aria-hidden="true" />}
           </div>
           {unseen && !stick && <Button kind="ghost" onClick={() => { setStick(true); setUnseen(false); }}>有新输出 ↓</Button>}
         </div>

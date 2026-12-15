@@ -35,6 +35,7 @@ export const TaskCard = z.strictObject({
   diffOnlyRequired: z.literal(true).optional(),
   workType: TaskCardWorkType, signals: z.array(z.string()),
   needsDesign: z.boolean(), reasons: z.array(z.string()),
+  /** 读取未启动草稿时按当前项目和员工修订计算。刷新候选不改写已选分工或版本。 */
   eligibleEmployeeIds: z.record(TaskCardStage, z.array(z.string()).max(20)).optional(),
   assignments: z.array(z.strictObject({
     stage: TaskCardStage,

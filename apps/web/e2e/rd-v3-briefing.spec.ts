@@ -71,6 +71,70 @@ test('首页先显示我能处理的最早待办，分清同事的权限，切�
   expect(writes).toEqual([]);
 });
 
+test('项目页与纪要的导航沿用可见项目，历史对话仍绑定原项目', async ({ page }) => {
+  const chat = { id:'11111111-1111-4111-8111-111111111111', projectId:project.id, title:'北区历史讨论',
+    createdAt:started(60), updatedAt:started(60) };
+  const secondChat = { ...chat, id:'22222222-2222-4222-8222-222222222222', projectId:second.id, title:'南区新对话' };
+  const turn = {id:'00000000-0000-4000-8000-000000000001', text:'北区问题', reply:'已答复', state:'completed', createdAt:started(59)};
+  const created: unknown[] = [];
+  await page.route('**/rd-api/api/**', r => {
+    const req = r.request(), path = new URL(req.url()).pathname;
+    if (path.endsWith('/overview')) return r.fulfill({json:{projects:[project,second],employees:[staff],
+      sessions:{inbox:[],active:[],recent:[prior,other]}}});
+    if (path.endsWith('/collaboration')) return r.fulfill({json:{meetings:true}});
+    if (path.endsWith('/meetings')) return r.fulfill({json:{notes:[]}});
+    if (path.endsWith('/systems')) return r.fulfill({json:{systems:[]}});
+    if (path.endsWith('/chats')) {
+      if (req.method()==='GET') return r.fulfill({json:{chats:[chat]}});
+      created.push(req.postDataJSON());
+      return r.fulfill({json:secondChat});
+    }
+    if (path.endsWith('/messages')) return r.fulfill({json:{...turn,text:'只在南区发送'}});
+    if (path.endsWith('/stream')) return r.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+
+      JSON.stringify(path.includes(secondChat.id) ? {chat:secondChat,turns:[{...turn,text:'只在南区发送'}]} : {chat,turns:[turn]})+'\n\n'});
+    return r.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const picker = page.getByRole('combobox',{name:'新对话关联项目'});
+  const nav = (name:string) => page.getByRole('button',{name,exact:true});
+  const input = page.getByLabel('输入消息');
+  await expect(picker).toHaveValue('north');
+  await input.fill('只在北区发送');
+  await picker.selectOption('south');
+  await expect(input).toHaveValue('');
+  await picker.selectOption('north');
+  await expect(input).toHaveValue('只在北区发送');
+
+  await nav(second.name).click();
+  await expect(page.getByRole('heading',{name:second.name,level:1})).toBeVisible();
+  await nav('会议纪要').click();
+  await expect(page).toHaveURL(/#\/v3\/meetings\/south$/);
+  await expect(page.locator('.main-head .bind')).toContainText(second.name);
+  await page.reload();
+  await expect(page.locator('.main-head .bind')).toContainText(second.name);
+  await nav('新对话').click();
+  await expect(picker).toHaveValue('south');
+  await expect(page.getByRole('region',{name:'项目交接'})).toContainText(other.title);
+  await nav(chat.title).click();
+  await expect(page.locator('.chat-heading .bind')).toContainText(project.name);
+  await expect(page.getByText(turn.text,{exact:true})).toBeVisible();
+  await expect(picker).toHaveCount(0);
+  await nav('会议纪要').click();
+  await expect(page).toHaveURL(/#\/v3\/meetings\/north$/);
+  await nav(second.name).click();
+  await expect(page.getByRole('heading',{name:second.name,level:1})).toBeVisible();
+  await nav('新对话').click();
+  await expect(picker).toHaveValue('south');
+  await input.fill('只在南区发送');
+  await input.press('Enter');
+  await expect(page.locator('.chat-heading .bind')).toContainText(second.name);
+  expect(created).toEqual([{projectId:'south'}]);
+
+  await page.goto('/#/v3/admin/project/revoked/overview');
+  await expect(page.getByText('项目不存在或当前账号不可见。')).toBeVisible();
+  await expect(nav('会议纪要')).toHaveCount(0);
+});
+
 test('活跃任务优先于完成记录，状态更新后显示最新回放，撤权清除上一项目',async({page})=>{
   await page.clock.install();
   const records:State={inbox:[],active:[live],recent:[prior,other]};

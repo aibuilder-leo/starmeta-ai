@@ -122,19 +122,21 @@ export function ShellApp() {
     overviewRequest.current?.abort();
     const request = new AbortController();
     overviewRequest.current = request;
-    void api.overview(request.signal).then(value => {
-      if (request.signal.aborted) return;
+    return api.overview(request.signal).then(value => {
+      if (request.signal.aborted) return false;
       setOverview(value);
       setBriefingReady(true);
       if (createdId && value.projects?.some(item => item.id === createdId)) {
         setProjectId(createdId);
         location.hash = adminLink('project', 'run', createdId);
       }
+      return !value.employeesFailed;
     }).catch(() => {
-      if (request.signal.aborted) return;
+      if (request.signal.aborted) return false;
       setScopeError(true);
       setBriefingReady(false);
       if (oidcMode) setOverview(null);
+      return false;
     }).finally(() => {
       if (overviewRequest.current === request) overviewRequest.current = undefined;
     });
@@ -193,7 +195,18 @@ export function ShellApp() {
     });
   };
   const projects = overview?.projects ?? [];
-  const project = projects.find((item) => item.id === projectId) ?? projects[0];
+  const [chatContext, setChatContext] = useState<Pick<ChatSummary, 'id' | 'projectId'>>();
+  const activeChat = route.name === 'chat'
+    ? (chatContext?.id === route.id ? chatContext : chats.find(chat => chat.id === route.id)) : undefined;
+  // Explicit project pages own the current scope, including on reload and back/forward.
+  // Never fall back to a different project's meetings while the route is inaccessible.
+  const routeProjectId = route.name === 'meetings' || (route.name === 'admin' && route.section === 'project')
+    ? route.id : activeChat?.projectId;
+  const project = routeProjectId ? projects.find(p => p.id === routeProjectId)
+    : projects.find(p => p.id === projectId) ?? projects[0];
+  useEffect(() => {
+    if (routeProjectId && routeProjectId === project?.id) setProjectId(routeProjectId);
+  }, [routeProjectId, project?.id]);
   const hireProjects = projects.filter(item => (!oidcMode || overview?.manageableProjectIds?.includes(item.id)) &&
     (!hireFor || item.id === hireFor));
   const openWizard = (id?: string) => {
@@ -221,9 +234,6 @@ export function ShellApp() {
     const seen = new Set<string>();
     return cards.filter((card) => !seen.has(card.id) && seen.add(card.id));
   }, [overview]);
-  const [chatContext, setChatContext] = useState<Pick<ChatSummary, 'id' | 'projectId'>>();
-  const activeChat = route.name === 'chat'
-    ? (chatContext?.id === route.id ? chatContext : chats.find(chat => chat.id === route.id)) : undefined;
   const activityProject = route.name === 'chat' ? projects.find(item => item.id === activeChat?.projectId) : project;
   const recent = overview?.sessions?.recent ?? overview?.recent ?? [];
   const activity = [...groups,...recent.filter(c=>!groups.some(g=>g.id===c.id))]
@@ -294,7 +304,7 @@ export function ShellApp() {
             </div></main> : route.name === 'dm' ? <DmMain onRemove={onRemove} removed={removed} key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane removed={removed} key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 openActivity={reading ? () => setActivityOpen(true) : undefined}
-                overview={overview} onHire={openWizard}
+                overview={overview} onHire={openWizard} refreshEmployees={refreshOverview}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 briefing={route.name==='home' && briefingReady && project && overview &&
                   <WorkdayBriefing key={project.id} projectId={project.id} overview={overview}/>}
@@ -426,16 +436,17 @@ function repositoryQuestion(text: string) {
   return text.trim().length<=80 && /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:只读)?(?:分析|梳理|看看|介绍|解读|看)(?:一下|下)?(?:当前|这个|该|本|咱们|我们|的)*(?:代码库|代码仓库|仓库|项目|项目代码|仓库代码)(?:的?(?:代码结构|结构|架构|入口|主要模块|目录结构))?[。！!？?吧]*$/u.test(text.replace(/\s+/gu,''));
 }
 
-function MainPane({ removed, speech, briefing, openActivity, overview, onHire, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
+function MainPane({ removed, speech, briefing, openActivity, overview, onHire, refreshEmployees, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
   removed: Pick<ChatSummary, 'id' | 'employeeId'> | undefined;
   speech: boolean; briefing: ReactNode; openActivity:(()=>void)|undefined; overview:Overview|null; onHire:(id:string)=>void;
+  refreshEmployees: () => Promise<boolean>;
   employees: V3Employee[]; route: ShellRoute; chats: ChatSummary[]; projectName?: string | undefined; projectId?: string | undefined; projectNames: Record<string, string>;
   onProjectChange: (id: string) => void; onChatContext: (chat: Pick<ChatSummary, 'id' | 'projectId'> | undefined) => void; onChatsChanged: () => void;
 }) {
   const chatId = route.name === 'chat' ? route.id : undefined;
   const [card, setCard] = useState<TaskCard>();
   const [cardError, setCardError] = useState('');
-  const draft = useChatDraft(chatId ? 'chat:' + chatId : 'new', removed);
+  const draft = useChatDraft(chatId ? 'chat:' + chatId : 'new:' + (projectId ?? ''), removed);
   const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
   const currentChat = useRef(chatId);
   currentChat.current = chatId;
@@ -582,7 +593,7 @@ function MainPane({ removed, speech, briefing, openActivity, overview, onHire, e
           {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
           {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
           {(activeView?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} draft={draft} />)}
-          {connection !== 'unavailable' && visibleCard && <TaskCardMessage projectName={boundName} canAssign={canAssign}
+          {connection !== 'unavailable' && visibleCard && <TaskCardMessage projectName={boundName} canAssign={canAssign} refreshEmployees={refreshEmployees}
             repeated={last?.text === visibleCard.requestText} onHire={canManage ? () => onHire(visibleCard.projectId) : undefined} key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
             onRetry={() => void generate(visibleCard.requestText ?? undefined, visibleCard.paused?.designFirst)} />}
           {connection !== 'unavailable' && !visibleCard && canAssign && last?.state === 'completed' && !last.reviewTaskId &&

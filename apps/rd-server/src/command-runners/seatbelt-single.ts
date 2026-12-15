@@ -66,7 +66,7 @@ function isSingleCommand(value: string): boolean {
 async function executeSingleProcess(command: ProjectCommand, input: CommandRunnerInput): Promise<TestRecord> {
   const started = Date.now();
   const commandText = sanitizeEvidenceText(command.command, { maxBytes: 16384, paths: [input.cwd, input.home] });
-  const record: TestRecord = { commandId: command.id, cmd: commandText.text, exitCode: null, passed: 0, failed: 0, notRun: 1, unknown: 1, status: 'unknown', durationMs: 0, log: unavailableEvidenceText('not_started') };
+  const record: TestRecord = { commandId: command.id, resultFormat: command.resultFormat, cmd: commandText.text, exitCode: null, passed: 0, failed: 0, notRun: 1, unknown: 1, status: 'unknown', durationMs: 0, log: unavailableEvidenceText('not_started') };
   if (input.signal?.aborted) return { ...record, status: 'cancelled' };
   if (!['exit_code', 'starmate'].includes(command.resultFormat)) return { ...record, reason: 'unsupported_result_format' };
   if (!isSingleCommand(command.command)) return { ...record, reason: 'single_process_command_required' };

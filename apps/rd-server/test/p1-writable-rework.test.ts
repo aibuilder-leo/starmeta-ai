@@ -43,6 +43,8 @@ it('reworks a migrated MR through P1 HTTP, preserves its lineage and replays eac
     const id = initial.body.task.id;
     const v1 = legacy.cp.getSession(id);
     expect(v1.task.state).toBe('review');
+    expect(v1.session.workOutput).toEqual({ runId: v1.task.runId, afterSeq: 0,
+      sandboxId: v1.session.sandboxes.find(s => s.purpose === 'work')!.id });
     expect(v1.mr).toMatchObject({ iid: expect.any(Number), url: expect.any(String), sha: v1.evidence!.commitSha });
     expect(publisher.get(v1.task.branch)).toMatchObject({ iid: v1.mr!.iid, sha: v1.evidence!.commitSha });
     await active.release();
@@ -75,6 +77,10 @@ it('reworks a migrated MR through P1 HTTP, preserves its lineage and replays eac
       deliveryVersion: 1, comment: reason, reworkState: 'succeeded', operationId: expect.any(String),
     })]);
     const v2Sha = after.evidence.commitSha;
+    const current = writable.cp.store.v3.sandboxesForTask(id).filter(s => s.purpose === 'work').at(-1)!;
+    expect(current.id).not.toBe(v1.session.workOutput!.sandboxId);
+    expect(after.session.workOutput).toEqual({ runId: after.task.runId, sandboxId: current.id, afterSeq: 0 });
+    expect(after.task.runId).not.toBe(v1.task.runId);
     expect(v2Sha).toMatch(/^[a-f0-9]{40}$/);
     expect(v2Sha).not.toBe(v1.evidence!.commitSha);
     const task = writable.cp.store.mustTask(id);
@@ -96,6 +102,7 @@ it('reworks a migrated MR through P1 HTTP, preserves its lineage and replays eac
     expect((await next.app.inject(decision)).statusCode).toBe(200);
     const refresh = await read(next);
     expect(refresh.statusCode).toBe(200);
+    expect(refresh.json().session.workOutput).toEqual(after.session.workOutput);
     expect(refresh.json()).toMatchObject({ mr: after.mr, deliveries: after.deliveries, deliveryDecisions: after.deliveryDecisions });
     const sandboxes = next.cp.store.v3.sandboxesForTask(id);
     for (const purpose of ['work', 'verify']) {
@@ -113,6 +120,7 @@ it('reworks a migrated MR through P1 HTTP, preserves its lineage and replays eac
     const secondReview = await next.app.inject(v2Decision);
     expect(secondReview.statusCode, secondReview.body).toBe(200);
     const third = (await read(next)).json();
+    expect(third.session.workOutput.sandboxId).not.toBe(after.session.workOutput.sandboxId);
     expect(third.deliveryDecisions).toHaveLength(2);
     expect(third.deliveryDecisions).toContainEqual(expect.objectContaining({ deliveryVersion: 2, reworkState: 'succeeded' }));
     const v3Sha = third.evidence.commitSha;

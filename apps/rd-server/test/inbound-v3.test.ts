@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { P1HttpOptions } from '../src/p1/http';
+import { issueApprovalCard } from '../src/p1/wps-cards';
 import type { P1IntegrationBindingRecord, ProjectIntegrationPort } from '../src/p1/ports';
 import { GithubPublisher } from '../src/publisher';
 import { RepositoryConnections } from '../src/repositories/connections';
@@ -9,7 +10,7 @@ import { removeTestDir } from './helpers';
 
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
-it('signs and binds WPS approvals to one recipient, one version and a single pending gate', async () => {
+it('binds WPS approvals to the recipient and version, sending only a link for reviews needing manual checks', async () => {
   const secret = randomUUID();
   vi.stubEnv('STARMATE_WPS_CARD_SIGNING_SECRET',secret);
   vi.stubEnv('STARMATE_WPS_CARDS','1');
@@ -20,7 +21,7 @@ it('signs and binds WPS approvals to one recipient, one version and a single pen
   const pair = openPair(port);
   const { server,dir } = pair;
   try {
-    const { alice,bob,path,projectId } = await openGate(pair,'wps-approval');
+    const { alice,bob,path,project,projectId } = await openGate(pair,'wps-approval');
     const checkedAt = new Date().toISOString();
     bindings.set('wps',{ target:{kind:'wps',projectId},view:{state:'ready',version:1,tenantId:'org',connectionRef:'wps',checkedAt} });
     bindings.set(bob.userId,{ target:{kind:'wps_member',projectId,userId:bob.userId},wpsBindingVersion:1,
@@ -47,6 +48,29 @@ it('signs and binds WPS approvals to one recipient, one version and a single pen
     expect(approval.json(),approval.body).toMatchObject({state:'approved'});
     expect((await interact('bob')).json().state).toBe('approved');
     expect(db.all("SELECT id FROM audit_log WHERE action='wps.card_approved'")).toHaveLength(1);
+
+    const taskId = path.split('/').at(-1)!;
+    const store = server.cp.store;
+    await expect.poll(() => store.mustTask(taskId).state,{timeout:45000,interval:150}).toBe('review');
+    const viewer = await pair.signIn('mallory');
+    const expectedVersion = (await alice.read(project + '/members')).json().version;
+    expect((await alice.write('PUT',project + '/members/' + viewer.userId,{role:'viewer',expectedVersion},'add-viewer')).statusCode).toBe(200);
+    const evidence = store.latestEvidence(taskId)!;
+    expect(JSON.parse(evidence.checks_json)).toContainEqual(expect.objectContaining({result:'unverified'}));
+    // A newer successful verification is not the evidence attached to this delivery.
+    const verified = store.insertEvidence({ taskId, deliveryVersion:evidence.delivery_version, planVersionId:evidence.plan_version_id,
+      commitSha:evidence.commit_sha, baseSha:evidence.base_sha, tests:[], rangeCheck:'pass', replayCmd:'', passed:true,
+      checks:[{text:'自动验证',result:'pass',basis:'test'}] });
+    const reminder = await viewer.write('POST',path + '/attention/remind',{},'remind-review');
+    expect(reminder.json(),reminder.body).toMatchObject({recipients:1,deduplicated:false});
+    const message = db.get<{payload_json:string}>("SELECT payload_json FROM outbox WHERE kind='attention.remind' ORDER BY rowid DESC LIMIT 1")!;
+    expect(JSON.parse(message.payload_json)).toEqual({kind:'attention.remind',summary:expect.stringContaining('成果待审阅'),
+      path:'/#/v3/w/' + (await alice.read(path)).json().task.publicNumber});
+    expect(db.all('SELECT id FROM wps_approval_cards WHERE delivery IS NOT NULL')).toHaveLength(0);
+
+    store.putArtifact({taskId,deliveryVersion:verified.delivery_version,evidenceId:verified.id,kind:'report',path:'report.json',
+      sha256:verified.commit_sha,baseSha:verified.base_sha,data:{}});
+    expect(issueApprovalCard(db,taskId,'review',bob.userId,1,Date.now())).toMatchObject({action:'approve'});
   } finally { await server.release(); removeTestDir(dir); }
 });
 

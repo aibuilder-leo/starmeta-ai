@@ -179,14 +179,24 @@ export const RetryBody = z.object({
   expectedVersion: z.number().int().positive(),
 }).strict();
 
+/** Zero-based indices in the immutable evidence, in the order shown to the reviewer. */
+export const ManualConfirmation = z.strictObject({
+  evidenceId: z.string().trim().min(1).max(160),
+  checkIndexes: z.array(z.number().int().nonnegative()).min(1).max(256)
+    .refine(rows => rows.every((row, i) => i === 0 || rows[i - 1]! < row)),
+});
+export type ManualConfirmation = z.infer<typeof ManualConfirmation>;
+
 export const DecisionBody = z.object({
+  manualConfirmation: ManualConfirmation.optional(),
   expectedVersion: z.number().int().positive(),
   decision: z.enum(['accept', 'reject', 'partial']),
   comment: z.string().max(2000).optional(),
   commentIds: z.array(z.string().min(1).max(160)).max(100).optional(),
   recurringMemoryRevisionIds: z.array(z.strictObject({ memoryId: z.string().min(1).max(160), revision: z.number().int().positive() })).max(20).optional(),
   scopeChange: z.enum(['none', 'expand']).optional(),
-}).strict();
+}).strict().refine(value => !value.manualConfirmation || value.decision === 'accept',
+  { message: '只有验收通过时可提交人工核对结果' });
 
 export const KillSwitchBody = z.object({
   enabled: z.boolean(),

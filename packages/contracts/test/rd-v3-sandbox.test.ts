@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  SANDBOX_OUTPUT_LIMIT_BYTES, SandboxOutputChunk, SandboxPurpose, SandboxState, SandboxView, WorkstationState,
+  SANDBOX_OUTPUT_LIMIT_BYTES, SandboxOutputChunk, SandboxPurpose, SandboxState, SandboxView, SessionWorkOutput, WorkstationState,
 } from '../src/rd/sandbox';
 
 describe('sandbox contract', () => {
@@ -23,6 +23,14 @@ describe('sandbox contract', () => {
     expect(SandboxView.safeParse({ ...view, extra: true }).success).toBe(false);
     expect(SandboxView.safeParse({ ...view, id: '' }).success).toBe(false);
     expect(SandboxView.safeParse({ ...view, employeeId: '' }).success).toBe(false);
+  });
+  it('binds current work output to a run, a sandbox and a nonnegative exclusive cursor', () => {
+    const binding = { runId: 'run-2', sandboxId: 'work-2', afterSeq: 0 };
+    expect(SessionWorkOutput.parse(binding)).toEqual(binding);
+    expect(SessionWorkOutput.safeParse({ ...binding, afterSeq: 203 }).success).toBe(true);
+    for (const invalid of [{ runId: '' }, { sandboxId: '' }, { afterSeq: -1 }, { afterSeq: 0.5 }, { path: '/' }]) {
+      expect(SessionWorkOutput.safeParse({ ...binding, ...invalid }).success).toBe(false);
+    }
   });
   it('bounds output chunks by sequence, stream and text size', () => {
     const chunk = {

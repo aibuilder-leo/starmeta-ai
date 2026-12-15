@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DeliveryView } from '../types';
-import { deliveryStatus, versionFacts } from './evidence';
+import { deliveryStatus, manualStatus, versionFacts } from './evidence';
 import './version-comparison.css';
 
 type Props = {
@@ -99,8 +99,8 @@ function Revision({ entry, open }: { entry: DeliveryView; open: Props['close'] }
         <strong>{facts.tests.text}</strong>
         {entry.evidence?.passed === false && <span className="brief-danger">本版未通过整体验证</span>}
         {!!facts.checks && <div className="compare-checks">
-          <span>{facts.verified} / {facts.checks} 项条件通过</span>
-          {facts.manual > 0 && <span>{facts.manual} 项需人工核对</span>}
+          <span>{facts.verified} 项自动验证通过</span>
+          {facts.manual > 0 && <span>{facts.manual+' 项'+manualStatus(entry,entry.evidence)}</span>}
           {facts.checks > facts.manual + facts.verified && <span>{facts.checks - facts.manual - facts.verified} 项未通过</span>}
         </div>}
       </>}

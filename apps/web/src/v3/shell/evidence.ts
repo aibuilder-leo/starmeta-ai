@@ -1,3 +1,4 @@
+import { testCaseCounts } from '@starmeta-ai/contracts/rd/browser';
 import type { V3Session, DeliveryView } from '../types';
 
 type Check = NonNullable<NonNullable<V3Session['evidence']>['tests']>[number];
@@ -12,11 +13,18 @@ export function excerpt(value: string, limit = 52) {
 export function testSummary(tests: Check[] = []) {
   if (!tests.length) return { ok: false, text: '暂无测试记录' };
   const ok = tests.every(t => t.status === 'pass' && t.exitCode === 0 && !t.failed && !t.unknown && !t.notRun);
-  const count = tests.reduce((n,t) => n + (t.passed ?? 0), 0);
-  const errors = tests.reduce((n,t) => n + (t.failed ?? 0), 0);
-  const text = ok ? count ? count + ' 项测试通过' : tests.length + ' 条命令通过'
-    : errors ? errors + ' 项测试失败' : tests.some(t => t.status === 'fail' || (t.exitCode != null && t.exitCode !== 0)) ? '验证失败' : '测试结果未确认';
-  return { ok, text };
+  let cases = 0, commands = 0;
+  for (const test of tests) {
+    const counts = testCaseCounts(test);
+    if (ok) {
+      if (counts) cases += counts.passed;
+      else commands++;
+    } else if (counts?.failed) cases += counts.failed;
+    else if (test.status === 'fail' || (test.exitCode != null && test.exitCode !== 0)) commands++;
+  }
+  const outcome = ok ? '通过' : '失败';
+  const text = [cases && cases + ' 项测试' + outcome, commands && commands + ' 条命令' + outcome].filter(Boolean).join(' · ');
+  return { ok, text: text || '测试结果未确认', total: ok ? cases || commands : undefined, label: cases ? '测试通过' : '命令通过' };
 }
 
 export function deliveryLabel(v: Pick<V3Session,'task'|'mr'|'plan'>) {
@@ -86,6 +94,15 @@ export function latestDeliveries(deliveries: DeliveryView[]) {
 /** A comparison belongs to two delivered revisions, never a work item in flight. */
 export function deliveredVersions(deliveries: DeliveryView[]) {
   return latestDeliveries(deliveries).filter(d => d.kind === 'coding').sort((a,b) => a.version - b.version);
+}
+
+/** Older accepted deliveries have no row-level attestation. Never infer it from acceptance. */
+export function manualStatus(delivery: DeliveryView | undefined, proof: V3Session['evidence'] | undefined, index?: number) {
+  const record = delivery?.manualConfirmation;
+  const rows = proof?.checks?.flatMap((c,i)=>c.result==='unverified'?[i]:[]) ?? [];
+  if (record && record.evidenceId===proof?.id && rows.length && rows.length===record.checkIndexes.length &&
+      rows.every((i,pos)=>record.checkIndexes[pos]===i) && (index===undefined || rows.includes(index))) return '已人工核对';
+  return delivery?.status==='accepted' ? '未记录人工核对' : '需人工核对';
 }
 
 export function deliveryStatus(status: DeliveryView['status']) {
