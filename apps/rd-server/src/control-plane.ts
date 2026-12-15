@@ -192,7 +192,7 @@ export class ControlPlane {
     return employees.ensurePresetEmployee(this.deps);
   }
 
-  changeEmployeeProject(input: ProjectChange, key: string | undefined, guard: () => void) {
+  changeEmployeeProject(input: ProjectChange, key: string | undefined, guard: Parameters<typeof changeEmployeeProject>[3]) {
     return changeEmployeeProject(this.deps, input, key, guard);
   }
 

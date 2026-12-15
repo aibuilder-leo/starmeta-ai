@@ -191,7 +191,8 @@ export class SqliteProjectAccess implements ProjectAccess {
         } else {
           // Read-only snapshots prepared before v17 have no status column.
           const assignment = this.db.get<{ status?: string }>('SELECT * FROM employee_projects WHERE project_id=? AND employee_id=?', projectId, resourceId);
-          if (!assignment || (assignment.status === 'suspended' && (role !== 'owner' || action !== 'read'))) notFound();
+          if (!assignment || (assignment.status === 'suspended' && (role !== 'owner' || action !== 'read')) ||
+            (action === 'dispatch' && assignment.status === 'needs_setup')) notFound();
         }
         break;
       }

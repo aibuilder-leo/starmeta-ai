@@ -1,4 +1,5 @@
-import type { ManualConfirmation } from '@starmeta-ai/contracts/rd';
+import type { EmployeeAccess, ManualConfirmation } from '@starmeta-ai/contracts/rd';
+import { readEmployeeAccess } from '../employee-access';
 import { CandidateReview, projectRules } from '@starmeta-ai/contracts/rd';
 import { planReplySummary } from './review-clarifications';
 import { currentWorkOutput } from './work-output';
@@ -75,14 +76,11 @@ function attentionQuestionText(prompt: string | undefined): string | null {
   return clean ? Array.from(clean).slice(0, 60).join('') : null;
 }
 
-import { readEmployeeAccess } from '../employee-access';
-import type { EmployeeAccess } from '@starmeta-ai/contracts/rd';
-
 export type EmployeeViewer = { userId: string; isAdmin: boolean };
 
 export async function listEmployees(deps: ControlPlaneDeps, projectIds?: readonly string[], viewer?: EmployeeViewer) {
   if (viewer && projectIds) {
-    return { employees: deps.store.listEmployees().flatMap(employee => {
+    return { employees: deps.store.listEmployees(projectIds, viewer.userId).flatMap(employee => {
       const access = readEmployeeAccess(deps.store, employee.id, viewer.userId, projectIds, viewer.isAdmin);
       return access ? [employeeJson(deps, employee, projectIds, access)] : [];
     }) };

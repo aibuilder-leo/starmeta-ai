@@ -13,7 +13,7 @@ import { registerEmployeeModels } from './employee-model-http';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { computeMetrics } from './metrics';
@@ -27,6 +27,7 @@ import {
   CreateEmployeeV2Body,
   CreateEmployeeV3Body,
   EmployeeProjectChange,
+  requestHash,
   OnboardingRequest,
   UpdateEmployeeSkillsBody,
   CreateSessionBody,
@@ -75,7 +76,6 @@ import {
 } from '@starmeta-ai/contracts/rd';
 import { statusOf, type ControlPlane } from './control-plane';
 import { readEmployeeAccess } from './employee-access';
-import { requestHash as scopeEmployeeKey } from '@starmeta-ai/contracts/rd';
 import { secretMatches } from './gitlab-inbound';
 import { verifyGithubSignature } from './github-inbound';
 import { registerRepositoryRoutes, repositoryCallback } from './repositories/http';
@@ -366,11 +366,12 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       const { expectedVersion } = parse(EmployeeProjectChange, req.body);
       const add = req.method === 'PUT';
       const guard = () => {
-        p1?.projectOwner(req, projectId);
+        const caller = p1?.projectOwner(req, projectId);
         const access = employeeAccess(req, id);
         if (!access) throw new RdError(ErrorCodes.not_found, '员工不存在');
         if (add && access.ownership !== 'mine' && !(access.ownership === 'legacy' && access.canManage))
           throw new RdError(ErrorCodes.forbidden, '无权分配该员工');
+        return caller;
       };
       const actor = p1?.employeeViewer(req)?.userId ?? 'local';
       return send(reply, cp.changeEmployeeProject({ id, projectId, expectedVersion, add, actor }, idem(req.headers['idempotency-key']), guard));
@@ -423,6 +424,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     const owner = (req: FastifyRequest) => (project: string) => {
       if (!p1) return 'local';
       const caller = p1.projectOwner(req, project);
+      if (!employeeAccess(req, (req.params as { id: string }).id)?.canManage)
+        throw new RdError(ErrorCodes.forbidden, '无权管理这名员工');
       if (caller.kind !== 'user' || !p1.collaborationIdentity(req).active()) throw new RdError(ErrorCodes.forbidden, '需要项目负责人');
       return caller.subjectId;
     };
@@ -439,10 +442,16 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     };
     guard();
     const raw = idem(req.headers['idempotency-key']);
-    const key = p1 && raw ? 'p1.employee.' + scopeEmployeeKey([p1.userKey(req), action, raw]) : raw;
-    const result = action === 'skills'
-      ? await cp.updateEmployeeSkills(id, parse(UpdateEmployeeSkillsBody, req.body), key, guard)
-      : await cp.retrySetup(id, key);
+    const key = p1 && raw ? 'p1.employee.' + requestHash([p1.userKey(req), action, raw]) : raw;
+    const update = action === 'skills' ? parse(UpdateEmployeeSkillsBody, req.body) : undefined;
+    if (p1 && update) {
+      const employee = cp.store.mustEmployee(id);
+      const template = (await employeeRoleCatalog()).find(role => role.id === employee.template_id);
+      if (!template || update.skills.some(skill => !template.skills.includes(skill)))
+        throw new RdError(ErrorCodes.forbidden, '所选能力超出当前岗位范围');
+      guard();
+    }
+    const result = update ? await cp.updateEmployeeSkills(id, update, key, guard) : await cp.retrySetup(id, key);
     if (p1) {
       guard();
       return reply.code(result.status).send(await cp.getEmployee(id, p1.projectScope(req), p1.employeeViewer(req)));
@@ -868,7 +877,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       }
       const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
       const candidate = resolve(staticRoot, relativePath);
-      const target = candidate.startsWith(`${staticRoot}/`) && existsSync(candidate) && statSync(candidate).isFile()
+      const target = candidate.startsWith(staticRoot + sep) && existsSync(candidate) && statSync(candidate).isFile()
         ? candidate : join(staticRoot, 'index.html');
       if (!existsSync(target)) return reply.code(404).send({ error: { code: 'not_found', message: '前端构建产物不存在' } });
       const mime = STATIC_MIME[extname(target).toLowerCase()] ?? 'application/octet-stream';

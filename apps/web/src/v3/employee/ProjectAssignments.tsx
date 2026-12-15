@@ -82,22 +82,20 @@ function Assignments({ overview, refresh, shell, assigned, choices, project, onH
       const status = state?.status === 'suspended' ? '授权已暂停' : state?.status === 'needs_setup' ? '待配置'
         : ready ? '已就绪' : employee.state === 'ready' ? '待确认' : employeeStateLabel[employee.state] ?? '未就绪';
       const editable = canManage(target.id) && employee.ownership !== undefined;
-      const lastLegacy = employee.ownership === 'legacy' && employeeProjectIds(employee).length === 1;
       const retry = canAssign(employee) && (state?.status === 'needs_setup' || state?.status === 'suspended');
       return <div key={id} className="assignment">
         <div className="assignment-line">
           <div className="assignment-name">{project
             ? <a href={v3Link((shell ? '/dm/' : '/e/') + encodeURIComponent(employee.id))}>{employee.name}</a>
-            : <a href={v3Link('/p/' + encodeURIComponent(target.id) + '/run')}>{target.name}</a>}
+            : <a aria-label={`查看${target.name}的运行配置`} href={v3Link('/p/' + encodeURIComponent(target.id) + '/run')}>{target.name}</a>}
             <div className={note}>{project && employee.skillLabel ? employee.skillLabel + ' · ' : ''}{status}</div>
           </div>
           {editable && retry && <button type="button" className={button} disabled={busy} onClick={() => void change(item, 'PUT')}>
             {state?.status === 'suspended' ? '恢复授权' : '重试配置'}</button>}
-          {editable && !lastLegacy && removing !== id && <button type="button" className={button} disabled={busy} onClick={() => { confirm(id); setError(''); }}>移出</button>}
+          {editable && removing !== id && <button type="button" className={button} disabled={busy} onClick={() => { confirm(id); setError(''); }}>移出</button>}
         </div>
         {!ready && state?.message && state.status !== 'ready' && <div className={note}>{state.message}</div>}
-        {editable && lastLegacy && <div className={note}>历史员工需保留至少一个项目。</div>}
-        {editable && !lastLegacy && removing === id && <>
+        {editable && removing === id && <>
           <div className={note}>将「{employee.name}」移出「{target.name}」？员工会退出该项目的群组，相关值守将停用，历史记录保留。</div>
           <div className="assignment-line">
             <button type="button" className={button} disabled={busy} onClick={() => confirm('')}>取消</button>

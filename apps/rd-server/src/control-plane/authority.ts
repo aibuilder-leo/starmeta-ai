@@ -69,6 +69,8 @@ export function assertP1PublishActor(deps: ControlPlaneDeps, task: TaskRow): voi
 /** Publish authorization shared by the normal verify path and the publish reconciliation path. */
 export function assertPlanAuthorization(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, evidence: EvidenceRow): void {
   const current = deps.store.mustTask(task.id);
+  if (!deps.store.readyEmployeeProjects(current.employee_id).includes(current.project_id))
+    throw new RdError(ErrorCodes.forbidden, '员工的项目授权已撤回，无法发布');
   if (current.autonomy_policy === 'v2_publish') {
     if (plan.status !== 'published' || current.plan_version_id !== plan.id || evidence.plan_version_id !== plan.id || !plan.authorization_json) {
       throw new RdError(ErrorCodes.plan_not_confirmed, '公示计划已失效');

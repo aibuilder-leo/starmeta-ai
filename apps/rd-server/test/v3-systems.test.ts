@@ -1,6 +1,6 @@
 import { existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CreateEmployeeV3Body } from '@starmeta-ai/contracts/rd';
 import type { FakeBrowserProvider } from '../src/providers/browser';
 import { MODEL_OBSERVATION_MAX_BYTES, OBSERVATION_TEXT_MAX_BYTES, UNTRUSTED_PAGE_HEADER, observationDirectory } from '../src/observations';
@@ -93,6 +93,25 @@ describe('V7 系统登记（project_systems）', () => {
       expect(Number.isFinite(Date.parse(session.expiresAt))).toBe(true);
       expect(session.simulated).toBe(true);
       await expect(opened.cp.systemLoginState('prj_demo', system.body.id, 'emp_missing')).rejects.toMatchObject({ code: 'not_found' });
+    } finally {
+      await opened.release();
+      removeTestDir(opened.dir);
+    }
+  });
+
+  it('巡检期间撤销项目授权后，丢弃迟到的登录结果', async () => {
+    const opened = tempServer();
+    acknowledgeCloud(opened);
+    try {
+      const { employeeId } = await setup(opened);
+      const system = await opened.cp.createProjectSystem('prj_demo', monitor(), 'sys-patrol-revoke');
+      const check = vi.spyOn(browserOf(opened), 'loginState').mockImplementationOnce(async () => {
+        opened.cp.store.database.run("UPDATE employee_projects SET status='suspended' WHERE employee_id=? AND project_id='prj_demo'", employeeId);
+        return 'ok';
+      });
+      await opened.cp.patrolSystemLogins();
+      expect(check).toHaveBeenCalledOnce();
+      expect(opened.cp.store.v3.systemLogin(system.body.id, employeeId)).toBeUndefined();
     } finally {
       await opened.release();
       removeTestDir(opened.dir);

@@ -46,12 +46,27 @@ it('allows a zero-project user to hire, assign, share and withdraw an employee w
     const current = { expectedVersion: shared.version };
     expect((await other.write('DELETE', route, current, 'remove')).statusCode).toBe(403);
     expect((await other.write('POST', path + '/state', { ...current, state: 'paused' }, 'pause')).statusCode).toBe(403);
+    const nextMembership = (await bob.read(project + '/members')).json();
+    expect((await bob.write('PUT', project + '/members/' + other.userId, {
+      role: 'owner', expectedVersion: nextMembership.version,
+    }, 'co-owner')).statusCode).toBe(200);
+    expect((await other.read(path + '/skill-proposals')).statusCode).toBe(403);
+    expect((await other.write('POST', path + '/skills', { ...current, skills: ['code'] }, 'other-skills')).statusCode).toBe(403);
+    expect((await bob.read(path + '/skill-proposals')).statusCode).toBe(200);
     const unbound = await bob.write('DELETE', route, current, 'remove');
     expect(unbound.statusCode, unbound.body).toBe(200);
     expect((await bob.write('DELETE', route, current, 'remove')).statusCode).toBe(200);
     expect((await other.read(path)).statusCode).toBe(404);
     expect((await bob.read(path)).json().employee).toMatchObject({ projectId: null, projectIds: [], canChat: true });
     expect(server.cp.store.readyEmployeeProjects(employee.id)).toEqual([]);
+    const patched = await bob.write('POST', path + '/skills', {
+      expectedVersion: (await bob.read(path)).json().employee.version, skills: ['code'],
+    }, 'skills');
+    expect(patched.statusCode, patched.body).toBe(200);
+    expect(patched.json().employee).toMatchObject({ skills: ['code'], projectIds: [], ownership: 'mine' });
+    const audit = server.cp.store.database.all(`SELECT action FROM audit_log WHERE project_id=? AND employee_id=?
+      AND actor_subject_id=? ORDER BY rowid`, projectId, employee.id, bob.userId);
+    expect(audit).toEqual([{ action: 'employee.assigned' }, { action: 'employee.unassigned' }]);
   } finally { await server.release(); removeTestDir(dir); }
 });
 

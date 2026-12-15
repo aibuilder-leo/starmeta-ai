@@ -1,4 +1,5 @@
-import { ErrorCodes, RdError, requestHash, type EmployeeAccess } from '@starmeta-ai/contracts/rd';
+import { randomUUID } from 'node:crypto';
+import { ErrorCodes, RdError, requestHash, type CallerContext, type EmployeeAccess } from '@starmeta-ai/contracts/rd';
 import type { CompiledEmployeeConfiguration } from '../agent-config';
 import { dropEmployeeProjectAccess } from '../employee-access';
 import { sandboxAvailable } from '../runtime-sandbox';
@@ -6,7 +7,7 @@ import type { EmployeeRow, Store } from '../store';
 import { readOnlyProbe } from '../workspace';
 import type { ControlPlaneDeps } from './deps';
 import { prepareCleanEmployeeRevision } from './private-skills';
-import { randomUUID } from 'node:crypto';
+import { recordP1Audit } from '../p1/project-access';
 import * as shared from './shared';
 
 type Inspection = EmployeeAccess['projectReadiness'][number];
@@ -101,7 +102,8 @@ function ensureIdle(deps: ControlPlaneDeps, id: string, projectId: string) {
     throw new RdError(ErrorCodes.conflict, '员工有尚未确认释放的沙箱，请稍后重试');
 }
 
-export async function changeEmployeeProject(deps: ControlPlaneDeps, input: ProjectChange, key: string | undefined, guard: () => void) {
+export async function changeEmployeeProject(deps: ControlPlaneDeps, input: ProjectChange, key: string | undefined,
+  guard: () => CallerContext | undefined) {
   const { id, projectId, actor, add, expectedVersion } = input;
   const { store } = deps;
   const db = store.database;
@@ -122,7 +124,7 @@ export async function changeEmployeeProject(deps: ControlPlaneDeps, input: Proje
     }
     return employee;
   };
-  guard();
+  const caller = guard();
   return shared.idempotent(deps, key && 'employee.project.' + requestHash([actor, key]), input, async () => {
     const employee = validate();
     const active = store.activeEmployeeProjects(id);
@@ -148,13 +150,16 @@ export async function changeEmployeeProject(deps: ControlPlaneDeps, input: Proje
       }
       const ready = store.readyEmployeeProjects(id);
       const bound = store.employeeProjects(id);
-      store.patchEmployee(id, expectedVersion, {
+      const updated = store.patchEmployee(id, expectedVersion, {
         project_id: ready[0] ?? next[0] ?? bound[0] ?? null,
         active_revision_id: clean?.revisionId ?? employee.active_revision_id,
         caps_json: JSON.stringify(shared.caps(ready.length > 0, bound.length > 0)),
         setup_json: JSON.stringify({ projectBound: bound.length > 0, readOnlyProbe: ready.length > 0, message: '项目分配已更新' }),
       });
-      store.audit(add ? 'employee.assigned' : 'employee.unassigned', JSON.stringify({ projectId, actor }), { employeeId: id });
+      const action = add ? 'employee.assigned' : 'employee.unassigned';
+      if (caller) recordP1Audit(db, caller, { projectId, employeeId: id, action, targetType: 'employee', targetId: id,
+        version: updated.version, summary: add ? '已更新项目员工分配' : '员工已移出项目' }, new Date().toISOString());
+      else store.audit(action, JSON.stringify({ projectId, actor }), { employeeId: id });
     });
     clean?.activate();
     return { status: 200, body: { ok: true } };

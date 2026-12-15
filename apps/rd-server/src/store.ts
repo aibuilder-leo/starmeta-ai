@@ -354,7 +354,11 @@ export class Store {
     return row;
   }
 
-  listEmployees(projectIds?: readonly string[]): EmployeeRow[] {
+  listEmployees(projectIds?: readonly string[], ownerUserId?: string): EmployeeRow[] {
+    if (projectIds !== undefined && ownerUserId) return this.db.all<EmployeeRow>(`
+      SELECT e.* FROM employees e WHERE e.owner_user_id=? OR EXISTS (
+        SELECT 1 FROM employee_projects ep WHERE ep.employee_id=e.id AND ep.project_id IN (SELECT value FROM json_each(?))
+      ) ORDER BY e.created_at`, ownerUserId, JSON.stringify(projectIds));
     if (projectIds !== undefined) return this.db.all<EmployeeRow>('SELECT e.* FROM employees e WHERE EXISTS (SELECT 1 FROM employee_projects ep WHERE ep.employee_id=e.id AND ep.project_id IN (SELECT value FROM json_each(?))) ORDER BY e.created_at', JSON.stringify(projectIds));
     return this.db.all<EmployeeRow>('SELECT * FROM employees ORDER BY created_at');
   }
