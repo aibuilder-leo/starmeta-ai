@@ -194,8 +194,10 @@ export function reworkComment(text = '', memberNames: readonly string[] = []): s
   // Check the whole message independently of what we trim for display. A separator
   // can be part of a real path or expression, so never discard it to discover a label.
   const separators = /^[\s\p{Cf}\p{P}\p{S}]*$/u;
-  const parts = body.split(/[@＠]/u);
-  if (/^[@＠]/u.test(body) && !body.includes('`') && parts.every((part, index) => separators.test(part) ||
+  // Normalize list markers only for validation. Keep the original feedback for review.
+  const labels = body.replace(/^[\t ]*(?:[-*+•·‣▪–—]|\d+[.)、])[\t ]*(?=[@＠])/gmu, '');
+  const parts = labels.split(/[@＠]/u);
+  if (/^[@＠]/u.test(labels) && !body.includes('`') && parts.every((part, index) => separators.test(part) ||
       (index > 0 && names.some(name => part.startsWith(name) && separators.test(part.slice(name.length)))))) return '';
   while (/^[@＠]/u.test(body)) {
     const name = names.find(value => body.startsWith(value, 1) && !/\w/u.test(body[value.length + 1] ?? ''));

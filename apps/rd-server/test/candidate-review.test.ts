@@ -40,6 +40,8 @@ describe('independent review of a task-card candidate', () => {
     for (const code of ['s/foo//g', '输入 @ 后应仍可提交', 'a // b', '仅显示「@」', '显示 `@`']) {
       expect(maskReviewReferences(code)).toBe(code);
     }
+    expect(maskReviewReferences('见 https://docs.example.org/notes。请补测边界。')).toBe('见 [引用已隐藏]。请补测边界。');
+    expect(maskReviewReferences('@-webkit-keyframes spin')).toBe('@-webkit-keyframes spin');
     for (const ref of ['//示例.测试/路径','//示例。测试/路径','//示例/路径','@🧑‍💻小禾','＠-小禾']) {
       expect(maskReviewReferences('核对 ' + ref + ' 后复测')).toBe('核对 [引用已隐藏] 后复测');
     }
