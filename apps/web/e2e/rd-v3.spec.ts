@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { dutyView, installRoutes, proposalView, releaseView, sessionView, teamView } from './fixtures/v3';
+import { baseSha, commitSha, dutyView, installRoutes, proposalView, releaseView, sessionView, teamView } from './fixtures/v3';
 
 test('opens managed repository authorization and drafts work from GitHub intake', async ({ page }) => {
   await installRoutes(page);
@@ -366,7 +366,8 @@ test.describe('v3 常驻研发员工界面', () => {
     await page.route('**/rd-api/api/sessions/tsk_1', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(sessionView({
       // 有待审交付时服务端的工作项状态是 review（不是等待闸门）。
       task: { ...base.task, state: 'review', waitReason: 'review', deliveryVersion: 1 },
-      deliveries: [{ version: 1, kind: 'coding', status: 'submitted', baseSha: 'b'.repeat(40), commitSha: 'c'.repeat(40), submittedAt: null, reworkComment: null }],
+      evidence: { ...base.evidence, id: 'ev_1', deliveryVersion: 1, baseSha, commitSha },
+      deliveries: [{ version: 1, kind: 'coding', status: 'submitted', baseSha, commitSha, submittedAt: null, reworkComment: null }],
       session: { gates: [], memories: [], sandboxes: [] },
     })) }));
     await page.route('**/rd-api/api/sessions/tsk_1/deliveries/*/decision', (route) => {

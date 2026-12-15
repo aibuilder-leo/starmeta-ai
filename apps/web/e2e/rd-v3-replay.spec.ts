@@ -86,6 +86,22 @@ test('回放、命令明细、版本对照和小结只把退出码标为命令�
   await expect(page.getByRole('dialog',{name:'任务小结'})).toContainText('1 条命令通过');
 });
 
+test('验收后独立验证显示当前人工结论，原始说明可展开追溯',async({page})=>{
+  const latest=candidate(3,12,true);
+  Object.assign(latest,{manualConfirmation:{evidenceId:latest.evidence.id,checkIndexes:[1]}});
+  Object.assign(latest.evidence.checks[1]!,{basis:'未配置映射，需要人工核对'});
+  await playback(page,[latest]);
+  await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'独立验证'}).click();
+  const status=page.getByText('已人工核对',{exact:true});
+  await expect(status).toBeVisible();
+  await expect(status).not.toHaveClass(/brief-danger/);
+  const basis=page.getByText('未配置映射，需要人工核对',{exact:true});
+  await expect(basis).toBeHidden();
+  await page.getByText('原始自动验证说明').click();
+  await expect(basis).toBeVisible();
+  await expect(status).toBeVisible();
+});
+
 test('对照先后交付，保留每版的退回依据、测试结果和手工检查',async({page})=>{
   const writes=await playback(page,[candidate(3,7,true),candidate(1,3),candidate(2,5)]);
   await page.getByRole('button',{name:'版本对照'}).click({timeout:5000});

@@ -295,6 +295,7 @@ function Execution({v,overview}:Details & Roster){
 }
 function Verification({v}:Details){
   const proof=proofOf(v),tests=proof?.tests??[],report=currentReport(v);
+  const confirmation=versionOf(v)?.manualConfirmation;
   return <div className="brief-columns">
     <Panel title="验证结果" aside={proof && <span className={'brief-badge '+(proof.passed?'':'warn')}>{proof.passed?'平台验证通过':'平台验证未通过'}</span>}>
       {tests.map(t=><div className="brief-item" key={t.commandId}>
@@ -302,7 +303,15 @@ function Verification({v}:Details){
         {t.log?.status==='available' && t.log.text && <details className="brief-log" open={t.log.text.length<1200}><summary>测试输出{t.log.truncated?'（已截断）':''}</summary><pre role="region" tabIndex={0} aria-label={`${t.cmd??t.commandId} 测试输出`}>{t.log.text}</pre></details>}
       </div>)}
       {!tests.length&&<Empty>此版本暂无测试命令记录。</Empty>}
-      {proof?.checks?.map((c,i)=><div key={i} className="brief-item"><b>{c.text}</b><p className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':versionOf(v)?.manualConfirmation?.checkIndexes.includes(i)?'已人工核对':'需人工核对'}{c.basis?' · '+c.basis:''}</p></div>)}
+      {proof?.checks?.map((c,i)=>{
+        const confirmed=c.result==='unverified' && confirmation?.evidenceId===proof.id && confirmation?.checkIndexes.includes(i);
+        return <div key={i} className="brief-item"><b>{c.text}</b>
+          {confirmed ? <>
+            <p>已人工核对</p>
+            {c.basis && <details className="brief-log"><summary>原始自动验证说明</summary><p>{c.basis}</p></details>}
+          </> : <p className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':'需人工核对'}{c.basis?' · '+c.basis:''}</p>}
+        </div>;
+      })}
       {report && 'unreadSystems' in report && <div className="brief-item">未读取的系统 · {report.unreadSystems.join('、')||'未列出'}</div>}
     </Panel>
     <Panel title="执行环境">
