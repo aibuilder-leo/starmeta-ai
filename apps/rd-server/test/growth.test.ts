@@ -273,6 +273,16 @@ describe('P1 A6 memory growth v13', () => {
     expect(reviewLesson('```js\n项目约定：不完整的示例')).toBeUndefined();
   });
 
+  it('keeps scoped package ranges in rules without promoting links or mentions', () => {
+    for (const spec of ['@scope/pkg@>=2','@scope/pkg@>=2 <3 || ^4','@scope/pkg@*','@scope/pkg@next']) {
+      const rule = '统一使用 ' + spec + '。';
+      expect(reviewLesson('项目约定：' + rule)).toBe(rule);
+    }
+    for (const input of ['@scope/pkg@>=2 @成员','user@example.org/team','https://docs.example.org/@scope/pkg',
+      '@scope/pkg@https://docs.example.org/pkg.tgz','[内部说明](files/private)'])
+      expect(reviewLesson('项目约定：请使用 ' + input)).toBeUndefined();
+  });
+
   it('skips ambiguous, quoted, redacted or one-off review rules', () => {
     for (const text of [
       '项目约定：本次补齐 2 条断言', '项目约定：@测试员 明天交付', '项目约定：…', '项目约定：不得复制 [REDACTED] 内容',

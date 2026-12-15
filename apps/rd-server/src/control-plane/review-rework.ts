@@ -1,5 +1,6 @@
 import { reworkComment } from '@starmeta-ai/contracts/rd';
 import { sanitizeEvidenceText } from '../evidence-text';
+import { hiddenReviewReference, maskReviewReferences } from '../review-references';
 import type { EvidenceRow, Store } from '../store';
 
 export type ReworkRequest = { fromVersion: number; request: string };
@@ -36,11 +37,8 @@ export function reviewRework(store: Store, evidence: EvidenceRow, enterprise: bo
     // Check the decoded value before JSON escaping. Do not resolve mentions or forward attachment links.
     const safe = sanitizeEvidenceText(row.request.replaceAll('\r\n','\n'), { maxBytes: 8000 });
     if (safe.redacted || safe.truncated) return;
-    // A scoped package is part of the requirement. Match links first and keep masking emails and people.
-    row.request = reworkComment(safe.text, names).replace(
-      /!?\[[^\]\n]*\]\([^)\n]*\)|(?:https?|file):\/\/\S+|(@[\w.-]+\/[\w.-]+(?:@[\w~^.+-]+)?)|[\w.+-]*[@＠][^\s，。；、：]+/giu,
-      (_match, packageName?: string) => packageName ?? '[引用已隐藏]');
-    if (!row.request.replaceAll('[引用已隐藏]', '').trim()) return;
+    row.request = maskReviewReferences(reworkComment(safe.text, names));
+    if (!row.request.replaceAll(hiddenReviewReference, '').trim()) return;
   }
   return rows;
 }

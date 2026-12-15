@@ -192,13 +192,14 @@ export function reworkComment(text = '', memberNames: readonly string[] = []): s
   let body = text.replace(/^[\s\p{Cf}]+/u, '').trimEnd();
   const names = memberNames.filter(Boolean).sort((a, b) => b.length - a.length);
   while (/^[@＠]/u.test(body)) {
-    // A package scope may also be a member name.
-    if (/^@[\w.-]+\/[\w.-]/u.test(body)) break;
     const name = names.find(value => body.startsWith(value, 1) && !/\w/u.test(body[value.length + 1] ?? ''));
     if (!name) break;
-    // Only consume sentence punctuation between labels. Preserve leading code such as .env and !flag.
-    body = body.slice(name.length + 1)
-      .replace(/^[\s\p{Cf},，、:：;；。.!！?？…/]+(?=[@＠])/u, '')
+    // An exact member name can itself contain a slash. A prefix of a path, package
+    // or handle is not an address, even when its first part matches a member.
+    const tail = body.slice(name.length + 1);
+    if (/^[./-][\w]/u.test(tail)) break;
+    // A spaced slash separates labels. Keep /@vite/client, .env and !flag intact.
+    body = tail.replace(/^[\s\p{Cf},，、:：;；。.!！?？…]+(?:\/\s+)?(?=[@＠])/u, '')
       .replace(/^[\s\p{Cf},，、:：;；]+/u, '');
   }
   return /[^\s\p{Cf}@＠,，、:：;；。.!！?？…]/u.test(body) ? body : '';

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CandidateReview, CodingArtifacts, TaskCard } from '@starmeta-ai/contracts/rd';
 import { reviewClarifications } from '../src/control-plane/review-clarifications';
 import { reviewRework } from '../src/control-plane/review-rework';
+import { maskReviewReferences } from '../src/review-references';
 import { ReadOnlyRounds } from '../src/chat/discussion';
 import { resolveReviewReply, reviewAdditions, reviewChecks, reviewContext, reviewEvidence } from '../src/control-plane/candidate-review';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
@@ -33,6 +34,14 @@ function manyChanges(n: number, content: string) {
 }
 
 describe('independent review of a task-card candidate', () => {
+  it('preserves scoped packages and ranges while masking people, email and attachment links', () => {
+    for (const spec of ['@scope/pkg@>=2','@scope/ui-kit@>=2 <3 || ^4','@scope/utils@*','@org.test/ui_core@1.2.3-beta','@scope/pkg@"~2 || ^3"'])
+      expect(maskReviewReferences('使用 ' + spec + '，请 @同事 核对 user@example.org')).toBe('使用 ' + spec + '，请 [引用已隐藏] 核对 [引用已隐藏]');
+    for (const link of ['https://docs.example.org/@scope/pkg','[文档](https://docs.example.org/@scope/pkg)','user@example.org/private',
+      '@scope/pkg@https://docs.example.org/a.tgz','//docs.example.org/private','@scope/pkg@>=2 @Alice'])
+      expect(maskReviewReferences(link)).not.toMatch(/internal|example|private|Alice|文档/u);
+  });
+
   it('keeps small prompts compatible without exposing internal line offsets', () => {
     const request = reviewContext(details, example.patch.text, reviewAdditions(example))!;
     const input = JSON.parse(request.text);
@@ -275,10 +284,10 @@ describe('independent review of a task-card candidate', () => {
           sql.run(`INSERT INTO task_answers(id,task_id,question_id,option_id,assumed,created_at)
             SELECT 'after-publication',task_id,question_id,'adjust',0,? FROM task_answers WHERE task_id=?`,
             evidence.created_at,taskId);
-          const comments = ['@开发请给 @app/ui-kit 增加 4 条断言，覆盖空白和纯换行。',
+          const comments = ['@开发请给 @app/ui-kit@>=2 增加 4 条断言，覆盖空白和纯换行。',
             '@org.test/ui_core@1.2.3 保留。请 @外部同事 核对 [附件](https://files.invalid/@org/test) 和 user@example.org'];
           const expectedRequests = [
-            {fromVersion:1,request:'请给 @app/ui-kit 增加 4 条断言，覆盖空白和纯换行。'},
+            {fromVersion:1,request:'请给 @app/ui-kit@>=2 增加 4 条断言，覆盖空白和纯换行。'},
             {fromVersion:2,request:'@org.test/ui_core@1.2.3 保留。请 [引用已隐藏] 核对 [引用已隐藏] 和 [引用已隐藏]'},
           ];
           for (const delivery of [1,2]) {

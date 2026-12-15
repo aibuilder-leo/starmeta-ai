@@ -1,4 +1,5 @@
 import { sanitizeEvidenceText } from './evidence-text';
+import { hiddenReviewReference, maskReviewReferences } from './review-references';
 
 /**
  * A rejection is a request for this delivery. Only a separately labelled line
@@ -23,8 +24,8 @@ export function reviewLesson(comment: string, paths?: string[]): string | undefi
   }
   const rule = rules[0];
   if (rules.length !== 1 || !rule || rule.length > 500 || !/[\p{L}\p{N}]/u.test(rule)) return;
-  const withoutPackages = rule.replace(/(?<![\w.+-])@[\w.-]+\/[\w.-]+(?:@[\w~^.+-]+)?/gu, '');
-  if (/[@＠]/u.test(withoutPackages) || /(?:本次|这次|本轮|本版|此次|这版|当前交付)|\bT-\d+\b|\[REDACTED/iu.test(rule)) return;
+  if (maskReviewReferences(rule).includes(hiddenReviewReference)) return;
+  if (/(?:本次|这次|本轮|本版|此次|这版|当前交付)|\bT-\d+\b|\[REDACTED/iu.test(rule)) return;
   const safe = sanitizeEvidenceText(rule, { maxBytes: 2000, ...(paths ? { paths } : {}) });
   if (!safe.redacted && !safe.truncated) return safe.text;
 }

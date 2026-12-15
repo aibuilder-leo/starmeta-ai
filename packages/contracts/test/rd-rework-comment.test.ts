@@ -42,3 +42,14 @@ it('preserves a scoped package when a member has the same name as its scope', ()
   }
   expect(reworkComment('@org 请更新 @org/pkg', team)).toBe('请更新 @org/pkg');
 });
+
+it('distinguishes slash-containing member names from paths and scopes', () => {
+  const team = [...members, 'QA', 'QA/Frontend', 'vite'];
+  for (const text of ['@QA/Frontend ', '@QA/Frontend...', '＠QA/Frontend。', '@阿程 / @QA/Frontend']) {
+    expect(reworkComment(text, team)).toBe('');
+  }
+  expect(reworkComment('@QA/Frontend 请补测', team)).toBe('请补测');
+  for (const text of ['/@vite/client', '/@QA/Frontend', '@QA/Frontend-kit', '@vite/client', '@Lee.tools']) {
+    expect(reworkComment('@阿程 ' + text + ' 路径有误', team)).toBe(text + ' 路径有误');
+  }
+});
