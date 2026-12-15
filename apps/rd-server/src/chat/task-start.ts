@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorCodes, ONBOARDING_GOAL, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { parseEmployeeSkills } from '../control-plane/shared';
 
@@ -22,9 +22,15 @@ export function isDiffOnlyCard(task: Pick<TaskRow, 'task_kind' | 'source_kind' |
 export type CardActor = CardSource['startedBy'];
 export type DispatchCard = (body: CreateSessionBody & { projectId: string }, source: CardSource) => Promise<{ task: { id: string } }>;
 
+// Only the onboarding endpoints mint this source. Preserve its shape for retries and frozen sessions.
+const onboardingPrefix = 'trial-';
+export function isOnboardingCard(source?: CardSource) {
+  return source?.stage === 'analysis' && source.cardId.startsWith(onboardingPrefix) && source.title === ONBOARDING_GOAL;
+}
+
 // Both entry points must check the named employee. An onboarding report from a substitute is not evidence.
 export function onboardingSession(projectId: string, employeeId: string, requestId: string, startedBy: CardActor) {
-  const cardId = 'trial-' + requestHash([projectId,employeeId,startedBy,requestId]);
+  const cardId = onboardingPrefix + requestHash([projectId,employeeId,startedBy,requestId]);
   const body = { requestId:cardId,workKind:'analysis',goal:ONBOARDING_GOAL,projectId,employeeId,
     memberEmployeeIds:[],runnerPref:'auto' } satisfies CreateSessionBody;
   const source: CardSource = { cardId,startedBy,stage:'analysis',designEmployeeId:employeeId,
@@ -62,8 +68,10 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
   for (const [id, skill] of [[source.buildEmployeeId,'code'],[source.reviewEmployeeId,'review'],[source.stage !== 'build' ? source.designEmployeeId : null,'observe']] as const) {
     if (!id) continue;
     const employee = store.mustEmployee(id);
-    if (employee.state !== 'ready' || !store.readyEmployeeProjects(id).includes(task.project_id) ||
-      !(parseEmployeeSkills(employee.skills_json).includes(skill) || (skill === 'observe' && employee.template_id === 'architect')))
+    const skills = parseEmployeeSkills(employee.skills_json);
+    const qualified = skills.includes(skill) || (skill === 'observe' && (employee.template_id === 'architect' ||
+      (isOnboardingCard(source) && skills.some(item => ONBOARDING_SKILLS.includes(item)))));
+    if (employee.state !== 'ready' || !store.readyEmployeeProjects(id).includes(task.project_id) || !qualified)
       throw new RdError(ErrorCodes.assignment_invalid, '员工状态、能力或负责项目已变化');
   }
   if (source.stage === 'analysis') {

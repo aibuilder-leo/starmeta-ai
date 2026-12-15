@@ -153,6 +153,8 @@ export interface AttemptContext {
     /** v3 工作项类型；未设置时按 v2 的 `taskKind` 推断。 */
     workKind?: WorkKind;
     analysisMode?: AnalysisMode;
+    /** Set by the server for a frozen onboarding card, never inferred from the user's goal. */
+    onboarding?: true;
     baseSha?: string;
     configBinding?: RuntimeBinding;
     plan?: PlanDraft;

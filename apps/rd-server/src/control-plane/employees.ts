@@ -340,15 +340,17 @@ function activeSessionsOf(deps: ControlPlaneDeps, employeeId: string): TaskRow[]
     .sort((a, b) => Number(Boolean(b.parent_task_id)) - Number(Boolean(a.parent_task_id)));
 }
 
-/** 判断在途工作项是否仍具备能力时使用的代表能力：v3 按 work_kind，v2 按 task_kind。 */
-function requiredCapabilityOf(task: TaskRow): AgentCapability {
-  if (task.work_kind === 'code' && task.task_kind === 'review') return 'submit_report';
-  return shared.WORK_KIND_CAPABILITY[task.work_kind];
+function retainsTaskCapabilities(task: TaskRow, ceiling: readonly AgentCapability[]): boolean {
+  // A read-only onboarding report never consults project monitoring systems.
+  if (task.work_kind === 'analysis' && task.analysis_mode === 'code_only')
+    return ceiling.includes('read_code') && ceiling.includes('submit_report');
+  if (task.work_kind === 'code' && task.task_kind === 'review') return ceiling.includes('submit_report');
+  return ceiling.includes(shared.WORK_KIND_CAPABILITY[task.work_kind]);
 }
 
 /** 收紧能力范围：围栏并停止失去所需能力的在途工作项；放宽不触碰在途。 */
 async function revokeSessionsLosingCapability(deps: ControlPlaneDeps, employeeId: string, ceiling: readonly AgentCapability[]): Promise<void> {
-  const losing = activeSessionsOf(deps, employeeId).filter((task) => !ceiling.includes(requiredCapabilityOf(task)));
+  const losing = activeSessionsOf(deps, employeeId).filter((task) => !retainsTaskCapabilities(task, ceiling));
   for (const rootId of new Set(losing.map((task) => task.root_task_id ?? task.id))) authority.fenceTreeRoot(deps, rootId);
   for (const task of losing) {
     const fresh = deps.store.mustTask(task.id);

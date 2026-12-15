@@ -12,7 +12,7 @@ import {
   ErrorCodes, type ExecutionCommand, classifyPublish, RdError, inheritBudget, requestHash,
   runOpenFor, transitionTask, type ProjectCommand, type ReviewReport, type DeliveryKind,
   type TaskState, type WaitReason, type PublishObservation, type ReconcilePublishBody,
-  AnalysisReport, analysisReportIssues, confidenceCeiling,
+  AnalysisReport, analysisReportIssues, confidenceCeiling, reworkComment,
 } from '@starmeta-ai/contracts/rd';
 import type { PublishRequest, PublishResult } from '../publisher';
 import { codeHostProjectRef } from '../review-target';
@@ -24,6 +24,7 @@ import {
   AnalysisReportFailure, OBSERVE_UNAVAILABLE_MESSAGE, renderAnalysisReport,
 } from '../observations';
 import { reviewEvidence } from './candidate-review';
+import { designView } from './design-stage';
 import { invalidAnalysisReference } from '../analysis-references';
 import { contentHash } from '../runtime-files';
 import { exportBundle } from '../runners/bundle';
@@ -41,6 +42,15 @@ import type { ControlPlaneDeps } from './deps';
 const PUBLISH_RECONCILE_BACKOFF_MS = [15_000, 60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
 
 const PUBLISH_RECONCILE_MAX_ATTEMPTS = PUBLISH_RECONCILE_BACKOFF_MS.length;
+
+// Validate against the task's members after authorization and before recording any review or rework.
+function requireReworkComment(deps: ControlPlaneDeps, task: TaskRow, comment?: string) {
+  const card = designView(deps.store, task);
+  const ids = new Set([task.employee_id, card?.designEmployeeId, card?.buildEmployeeId, card?.reviewEmployeeId,
+    ...deps.store.v3.teamMembers(task.root_task_id ?? task.id).map(row => row.employee_id)]);
+  const names = Array.from(ids, id => id ? deps.store.getEmployee(id)?.name ?? '' : '');
+  if (!reworkComment(comment, names)) throw new RdError(ErrorCodes.validation, '请填写具体退回意见，不能只标注成员');
+}
 
 // Only the exact, ordered set of unchecked rows of this delivery can be attested.
 function requireConfirmation(body: DeliveryDecisionBody, evidence: EvidenceRow | undefined, version: number) {
@@ -68,7 +78,10 @@ export async function decide(deps: ControlPlaneDeps, ref: string, deliveryVersio
     }
     if (task.autonomy_policy === 'v2_publish' && body.decision === 'partial') throw new RdError(ErrorCodes.conflict, 'v2 会话不支持部分完成');
     if (body.decision === 'reject' && (shared.killSwitch(deps) || deps.store.mustEmployee(task.employee_id).state !== 'ready')) throw new RdError(ErrorCodes.not_ready, '员工或环境当前不能返工');
-    if (body.decision === 'reject') authority.assertCurrentTaskAuthorization(deps, task);
+    if (body.decision === 'reject') {
+      authority.assertCurrentTaskAuthorization(deps, task);
+      requireReworkComment(deps, task, body.comment);
+    }
     const delivery = deps.store.artifacts(task.id).find(item => item.delivery_version === deliveryVersion &&
       (item.kind === 'coding_delivery' || item.kind === 'report'));
     const evidence = delivery?.evidence_id
@@ -140,6 +153,7 @@ async function decideP1(deps: ControlPlaneDeps, ref: string, deliveryVersion: nu
       if (body.scopeChange === 'expand') throw new RdError(ErrorCodes.validation, '扩大范围需要新的授权，不能作为普通返工提交');
       if (shared.killSwitch(deps) || deps.store.mustEmployee(task.employee_id).state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工或环境当前不能返工');
       authority.assertCurrentTaskAuthorization(deps, task);
+      requireReworkComment(deps, task, body.comment);
     }
     if (body.decision === 'accept') {
       const evidence = deps.store.listEvidence(task.id).find(row => row.id === evidenceId);

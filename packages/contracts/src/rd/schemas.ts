@@ -187,6 +187,32 @@ export const ManualConfirmation = z.strictObject({
 });
 export type ManualConfirmation = z.infer<typeof ManualConfirmation>;
 
+/** A task's leading member labels address the reviewer’s feedback. They are not the feedback itself. */
+export function reworkComment(text = '', memberNames: readonly string[] = []): string {
+  let body = text.replace(/^[\s\p{Cf}]+/u, '').trimEnd();
+  const names = memberNames.filter(Boolean).sort((a, b) => b.length - a.length);
+  // Check the whole message independently of what we trim for display. A separator
+  // can be part of a real path or expression, so never discard it to discover a label.
+  const separators = /^[\s\p{Cf}\p{P}\p{S}]*$/u;
+  // Normalize list markers only for validation. Keep the original feedback for review.
+  const labels = body.replace(/^[\t ]*(?:[-*+•·‣▪–—]|\d+[.)、])[\t ]*(?=[@＠])/gmu, '');
+  const parts = labels.split(/[@＠]/u);
+  if (/^[@＠]/u.test(labels) && !body.includes('`') && parts.every((part, index) => separators.test(part) ||
+      (index > 0 && names.some(name => part.startsWith(name) && separators.test(part.slice(name.length)))))) return '';
+  while (/^[@＠]/u.test(body)) {
+    const name = names.find(value => body.startsWith(value, 1) && !/\w/u.test(body[value.length + 1] ?? ''));
+    if (!name) break;
+    // An exact member name can itself contain a slash. A prefix of a path, package
+    // or handle is not an address, even when its first part matches a member.
+    const tail = body.slice(name.length + 1);
+    if (/^[./-]\w/u.test(tail) || (name.includes('/') && tail.startsWith('@'))) break;
+    // A spaced slash separates labels. Keep /@vite/client, .env and !flag intact.
+    body = tail.replace(/^[\s\p{Cf},，、:：;；。.!！?？…]+(?:\/\s+)?(?=[@＠])/u, '')
+      .replace(/^[\s\p{Cf},，、:：;；]+/u, '');
+  }
+  return /[^\s\p{Cf}@＠,，、:：;；。.!！?？…]/u.test(body) ? body : '';
+}
+
 export const DecisionBody = z.object({
   manualConfirmation: ManualConfirmation.optional(),
   expectedVersion: z.number().int().positive(),
@@ -196,7 +222,9 @@ export const DecisionBody = z.object({
   recurringMemoryRevisionIds: z.array(z.strictObject({ memoryId: z.string().min(1).max(160), revision: z.number().int().positive() })).max(20).optional(),
   scopeChange: z.enum(['none', 'expand']).optional(),
 }).strict().refine(value => !value.manualConfirmation || value.decision === 'accept',
-  { message: '只有验收通过时可提交人工核对结果' });
+  { message: '只有验收通过时可提交人工核对结果' })
+  .refine(value => value.decision !== 'reject' || !!reworkComment(value.comment),
+    { message: '请填写具体退回意见', path: ['comment'] });
 
 export const KillSwitchBody = z.object({
   enabled: z.boolean(),

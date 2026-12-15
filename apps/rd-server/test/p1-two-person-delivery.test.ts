@@ -1,3 +1,4 @@
+import { reviewRework } from '../src/control-plane/review-rework';
 import { fixtureConfirmation } from '../scripts/fixture-confirmation';
 import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
 import { CreateTriggerBody } from '@starmeta-ai/contracts/rd';
@@ -81,6 +82,7 @@ it('dispatches as the owner and lets another approver return and accept two veri
     if (hasGate(next)) await approve(next);
     const v2 = await waitFor(ready);
     expect(v2.evidence.commitSha).not.toBe(v1.evidence.commitSha);
+    expect(reviewRework(server.cp.store,server.cp.store.latestEvidence(id)!,true)).toEqual([{fromVersion:1,request:feedback}]);
     expect(v2.mr).toMatchObject({ iid: v1.mr.iid, url: v1.mr.url, sha: v2.evidence.commitSha });
     expect(v2.deliveries).toMatchObject([{ version: 2, reportHash: v2.evidence.commitSha }, { version: 1, reportHash: v1.evidence.commitSha }]);
     const pending = await bob.write('POST', path + '/deliveries/2/decision',

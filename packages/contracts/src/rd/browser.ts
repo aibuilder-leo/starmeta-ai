@@ -35,3 +35,4 @@ export * from './handoff';
 export * from './repository-connection';
 export * from './personal-repository';
 export * from './employee-model';
+export { ONBOARDING_SKILLS } from './employee';

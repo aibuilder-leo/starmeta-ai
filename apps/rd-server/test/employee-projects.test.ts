@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { removeTestDir, tempServer } from './helpers';
+import { FakeRuntime } from '../src/runtime';
+import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 import { issuer, openGate, openPair } from './p1-pair';
 
 const hire = { name: '小云', requestId: 'employee', skills: ['code', 'review'] };
@@ -92,6 +94,41 @@ it('isolates project setup failures, permits retry and never promotes the failed
       headers: { authorization: 'Bearer dev-session', 'idempotency-key': 'retry' }, payload: { expectedVersion: employee.version } });
     expect(retry.statusCode, retry.body).toBe(200);
     expect(cp.store.readyEmployeeProjects(employee.id)).toEqual(['broken', demo.id]);
+  } finally { await server.release(); removeTestDir(server.dir); }
+});
+
+it('checks the named review employee on assignment and preserves an in-flight read-only trial when saving unchanged skills', async () => {
+  const runtime = new FakeRuntime();
+  const server = tempServer({ runtime });
+  try {
+    await server.ready;
+    acknowledgeCloud(server);
+    const { app, cp } = server;
+    const projectId = 'prj_demo';
+    const send = (url: string, key: string, payload: object, method: 'POST' | 'PUT' = 'POST') => app.inject({
+      method, url: '/api/employees' + url, payload,
+      headers: { authorization: 'Bearer dev-session', 'idempotency-key': key },
+    });
+    const created = await send('', 'hire-reviewer', { ...hire, skills: ['review'], templateId: 'review-engineer',
+      templateVersion: '1.1.0', projectIds: [] });
+    expect(created.statusCode, created.body).toBe(201);
+    const { employee } = created.json();
+    const path = '/' + employee.id;
+    const trial = (key: string) => send(path + '/onboarding', key, { requestId: randomUUID(), projectId });
+    const denied = await trial('unassigned');
+    expect(denied.statusCode, denied.body).toBe(409);
+    expect(cp.store.database.all('SELECT id FROM tasks')).toEqual([]);
+    const bound = await send(path + '/projects/' + projectId, 'assign', { expectedVersion: employee.version }, 'PUT');
+    expect(bound.statusCode, bound.body).toBe(200);
+    runtime.deferExecute = true;
+    const result = await trial('assigned');
+    expect(result.statusCode, result.body).toBe(201);
+    const taskId = result.json().task.id;
+    expect(cp.store.mustTask(taskId)).toMatchObject({ employee_id: employee.id, analysis_mode: 'code_only', state: 'running' });
+    runtime.deferExecute = false;
+    const saved = await send(path + '/skills', 'save', { skills: ['review'], expectedVersion: cp.store.mustEmployee(employee.id).version });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(cp.store.mustTask(taskId).state).toBe('running');
   } finally { await server.release(); removeTestDir(server.dir); }
 });
 
