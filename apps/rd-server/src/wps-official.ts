@@ -1,10 +1,11 @@
 import { createHash, createHmac } from 'node:crypto';
+import { P1IntegrationId } from '@starmeta-ai/contracts/rd';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
 
 /**
  * WPS 开放平台官方客户端（移植自旧 starmeta 仓库 packages/wps 的 OfficialWpsTextClient）。
- * 应用凭证换取令牌、KSO-1 签名、确认应用所属租户后才发送；凭证与上游响应不进入错误、日志或返回值。
+ * 应用凭证换取令牌、KSO-1 签名、确认应用所属租户后才收发。凭证与上游响应不进入错误或日志。
  */
 export interface OfficialWpsOptions {
   baseUrl?: string; appId: string; appSecret: string; companyId: string;
@@ -14,6 +15,9 @@ export interface OfficialWpsOptions {
 }
 
 const MAX_BYTES = 65_536;
+const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+const safeChatId = (value: unknown): value is string => typeof value === 'string' &&
+  value !== '.' && value !== '..' && /^[a-zA-Z0-9._-]{1,160}$/.test(value);
 const boundedId = (value: unknown, max = 256): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\s\p{Cc}]/u.test(value);
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
@@ -46,14 +50,20 @@ export class OfficialWpsClient implements WpsClient {
 
   private now(): number { return (this.opts.now?.() ?? new Date()).getTime(); }
 
-  private async request(path: string, init: RequestInit, unknown = false): Promise<Record<string, unknown>> {
-    const fail = () => unknown ? new OutboxUnknownError('wps_delivery_unknown') : new OutboxRetryableError('wps_unavailable');
+  private async request(path: string, init: RequestInit, mode: 'read' | 'send' | 'history' = 'read'): Promise<Record<string, unknown>> {
+    const fail = () => mode === 'send' ? new OutboxUnknownError('wps_delivery_unknown') : new OutboxRetryableError('wps_unavailable');
+    const limit = mode === 'history' ? MAX_PAGE_BYTES : MAX_BYTES;
     try {
       const response = await (this.opts.fetch ?? globalThis.fetch)(`${this.baseUrl}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs) });
-      if (!response.ok || Number(response.headers.get('content-length')) > MAX_BYTES) { await response.body?.cancel(); throw fail(); }
-      const text = await response.text();
-      if (Buffer.byteLength(text) > MAX_BYTES) throw fail();
-      const data = object(JSON.parse(text));
+      if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for await (const chunk of response.body) {
+        size += chunk.byteLength;
+        if (size > limit) throw fail();
+        chunks.push(chunk);
+      }
+      const data = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       if (!data || (data.code !== undefined && data.code !== 0)) throw fail();
       return data;
     } catch { throw fail(); }
@@ -95,7 +105,7 @@ export class OfficialWpsClient implements WpsClient {
     const body = JSON.stringify({ type: 'text', content: { text: { content: this.text(card) } }, receiver: { receiver_id: id, type: kind } });
     const token = await this.credentials();
     const path = '/v7/messages/create';
-    const response = await this.request(path, { method: 'POST', headers: this.headers(token, 'POST', path, body), body }, true);
+    const response = await this.request(path, { method: 'POST', headers: this.headers(token, 'POST', path, body), body }, 'send');
     const messageId = object(response.data)?.message_id;
     if (typeof messageId !== 'string' || !/^[a-z0-9_.:@-]{1,160}$/iu.test(messageId)) throw new OutboxUnknownError('wps_delivery_unknown');
     return { messageId };
@@ -104,13 +114,95 @@ export class OfficialWpsClient implements WpsClient {
   /** 应用所属企业（核验成功才返回）。 */
   async tenant(): Promise<string> { await this.credentials(); return this.opts.companyId; }
 
-  /** 成员在企业内存在且在职时返回其邮箱（小写），否则返回 undefined。 */
-  async activeUserEmail(userId: string): Promise<string | undefined> {
-    if (!boundedId(userId, 128)) return undefined;
+  /** 邮箱另需字段授权。缺少邮箱不代表成员已停用，非活跃账号不披露邮箱。 */
+  async activeUser(userId: string): Promise<{ active: boolean; email: string | null; externalIdHash?: string }> {
+    if (!boundedId(userId, 128) || userId === '.' || userId === '..') return { active: false, email: null };
     const token = await this.credentials();
     const path = `/v7/users/${encodeURIComponent(userId)}`;
     const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) })).data);
-    return data?.id === userId && data.status === 'active' && typeof data.email === 'string' ? data.email.trim().toLowerCase() : undefined;
+    if (data?.id !== userId || data.status !== 'active') return { active: false, email: null };
+    const externalId = typeof data.ex_user_id === 'string' ? data.ex_user_id.trim().toLowerCase() : '';
+    return { active: true, email: typeof data.email === 'string' ? data.email.trim().toLowerCase() : null,
+      ...(externalId ? { externalIdHash: createHash('sha256').update(externalId).digest('hex') } : {}) };
+  }
+
+  async activeUserEmail(userId: string): Promise<string | undefined> {
+    return (await this.activeUser(userId)).email ?? undefined;
+  }
+
+  /** 只接受官方用户与本应用之间的单聊，不按会话名或会话列表猜测。 */
+  async privateChatId(userId: string): Promise<string | undefined> {
+    if (!P1IntegrationId.safeParse(userId).success) return;
+    const token = await this.credentials();
+    const path = `/v7/chats/get_p2p_chat?${new URLSearchParams({ user_id: userId })}`;
+    const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) })).data);
+    if (data?.type === 'p2p' && safeChatId(data.id)) return data.id;
+  }
+
+  /** 仅由网关用已核验的单聊 ID 读取一页。查询按秒，响应时间兼容秒和毫秒。 */
+  async privateMessages(chatId: string, startTime: number, endTime: number, pageToken?: string):
+    Promise<{ items: unknown[]; nextPageToken?: string }> {
+    if (!safeChatId(chatId) || !Number.isSafeInteger(startTime) || !Number.isSafeInteger(endTime) ||
+      startTime < 0 || endTime < startTime || endTime >= 1e10 || (pageToken !== undefined && !boundedId(pageToken, 4096))) {
+      throw new OutboxRetryableError('wps_request_invalid');
+    }
+    // 当前租户会把 order 解析成整数，拒绝文档中的 asc。网关在取完各页后统一排序。
+    const query = new URLSearchParams({ start_time: String(startTime), end_time: String(endTime), page_size: '50' });
+    if (pageToken) query.set('page_token', pageToken);
+    const path = `/v7/chats/${encodeURIComponent(chatId)}/messages?${query}`;
+    const token = await this.credentials();
+    const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, 'history')).data);
+    if (!Array.isArray(data?.items) || data.items.length > 50) throw new OutboxRetryableError('wps_history_invalid');
+    for (const item of data.items) {
+      const message = object(item);
+      const time = message?.ctime;
+      if (message?.chat_id !== chatId || typeof time !== 'number' || !Number.isSafeInteger(time)) throw new OutboxRetryableError('wps_history_invalid');
+      const seconds = time >= 1e12 ? Math.floor(time / 1000) : time;
+      if (seconds < startTime || seconds > endTime) throw new OutboxRetryableError('wps_history_invalid');
+    }
+    const next = data.next_page_token;
+    if (next == null || next === '') {
+      if (data.has_more) throw new OutboxRetryableError('wps_history_invalid');
+      return { items: data.items };
+    }
+    if (!boundedId(next, 4096) || next === pageToken) throw new OutboxRetryableError('wps_history_invalid');
+    return { items: data.items, nextPageToken: next };
+  }
+
+  /** 群成员接口默认仅返回用户，须另查应用。检查所有页，不按禁言状态过滤。 */
+  async chatRestrictedTo(chatId: string, users: ReadonlySet<string>): Promise<boolean> {
+    if (!boundedId(chatId) || chatId === '.' || chatId === '..') return false;
+    const token = await this.credentials();
+    for (const type of ['user', 'app']) {
+      const cursors = new Set<string>();
+      const members = new Set<string>();
+      const query = new URLSearchParams({ page_size: '100', type });
+      for (;;) {
+        const path = `/v7/chats/${encodeURIComponent(chatId)}/members?${query}`;
+        const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) })).data);
+        if (!Array.isArray(data?.items) || !data.items.length) return false;
+        for (const item of data.items) {
+          const identity = object(object(item)?.identity);
+          if (!identity || (identity.company_id && identity.company_id !== this.opts.companyId)) return false;
+          const id = type === 'app' ? identity.app_id || identity.id : identity.id;
+          if (!boundedId(id) || members.has(id)) return false;
+          if (type === 'user') {
+            if (identity.type !== 'user' || !users.has(id)) return false;
+          } else if ((identity.type !== 'sp' && identity.type !== 'app') || id !== this.opts.appId) return false;
+          members.add(id);
+        }
+        const next = data.next_page_token;
+        if (next == null || next === '') {
+          if (data.has_more || (data.total != null && data.total !== members.size) ||
+              (type === 'user' && members.size !== users.size)) return false;
+          break;
+        }
+        if (!boundedId(next, 4096) || cursors.has(next)) return false;
+        cursors.add(next);
+        query.set('page_token', next);
+      }
+    }
+    return true;
   }
 
   sendCard(chatId: string, card: WpsCard) { return this.send('chat', chatId, card); }

@@ -158,3 +158,16 @@ helm upgrade --install starmeta deploy/helm/starmeta \
 - 在获准的环境中用 `pnpm exec tsx apps/rd-server/scripts/import-evaluations.ts <CSV或JSON文件> <服务地址>` 导入外部评测。使用短期 `STARMATE_SESSION_TOKEN` 或配对的 `STARMATE_SESSION_COOKIE` 和 `STARMATE_CSRF_TOKEN`。从失败行号定位问题，不把会话或评语复制到共享日志。
 
 `pnpm eval:replay` 评估真实模型对合成用例的表现。现场闭环命令 `pnpm test:real` 会启动可写企业实例，可能创建分支和 PR，仅在获准的独立环境使用。它只读取本地忽略目录中的 `real-loop.env`，要求 `STARMATE_REAL_LOOP_AUTHORIZED=1`、两个已登录的独立账号、指定仓库和专用沙箱。任一条件缺失都应先停止，保留失败或未验证状态。
+
+## WPS 协作双人试点
+
+仅在一个独立可写项目启用。用现有企业应用的机器人能力订阅长连接事件 `kso.app_chat.message.create`。确认应用可见范围、项目成员、群成员为同两人且群中只有这个机器人。需要应用授权读取用户和群成员、收发消息。停用其他同应用的长连接消费者，避免连接互相替换。
+
+1. 两端分别挂载专用 CA 签发的双向 TLS 证书目录 `STARMATE_WPS_TLS_DIR`，文件为 `ca.crt`、`tls.crt`、`tls.key`。两端配置相同的 `STARMATE_WPS_COMPANY_ID` 和 `STARMATE_WPS_PILOT`。后者是 JSON 对象，包含 `projectId`、两条 `{userId, wpsUserId}` 组成的 `users` 和群内部 ID 数组 `groups`。空数组只启用私聊。真实值通过服务端密钥配置，双方核对配置摘要。
+2. 在可访问 WPS 的隔离区以单实例运行 `node --import tsx apps/rd-server/src/wps-gateway-main.ts`。设置 `STARMATE_WPS_APP_ID`、`STARMATE_WPS_APP_SECRET_FILE` 和独立可写的 `STARMATE_WPS_DATA_DIR`。监听地址与端口由 `STARMATE_WPS_GATEWAY_HOST` 和 `STARMATE_WPS_GATEWAY_PORT` 控制，默认回环地址和 8443。只允许控制面访问。收件确认后立即清除正文，未确认正文保留约十分钟。需在 Pod 重建后保留未确认消息时挂载持久卷。
+3. 控制面配置 `STARMATE_P1_MODE=writable` 和 `STARMATE_WPS_GATEWAY_URL`（内网 HTTPS 源），不挂载 WPS 应用密钥。首次登记要求项目尚未配置 WPS，两位成员的有效账号均能通过企业目录邮箱核验。仅当企业管理的 WPS 外部用户 ID 确实等于已验证邮箱用户名时，可在试点 JSON 中显式指定 `externalIdEmailDomain` 以核验缺少邮箱的成员。已有邮箱冲突时拒绝绑定。停用的连接不会自动重开。
+4. 两位成员分别私聊机器人，或在指定群用客户端选择机器人并发送「@星伴 派活 为加法函数补一个测试」。任务草稿发给本人，群里只有查看私聊的提示。私聊回复「确认 八位确认码」或「取消 八位确认码」。有效期 30 分钟，卡片修改、成员关系或绑定变更后重新生成。风险审批和验收仍在工作台完成。任务进入待处理或结束状态时，只向有相应权限的成员私发编号、状态和链接，不补发启用前的历史通知。
+
+如果长连接只推送群内提及，网关可设置 `STARMATE_WPS_PRIVATE_SYNC=1`。它每轮间隔五秒查询这两人各自与本应用的单聊，忽略启动前的历史消息，与长连接共用同一个收件箱，按会话和消息 ID 去重。无需订阅群聊全量消息。网关停机期间未推送的私聊需重发。
+
+验收时同步检查连接日志、重复投递、非试点账号、未提及机器人的群消息、群成员变化和撤权。外发结果不明时保留记录，避免自动重复发送。回退前先停止网关，核对在途任务并备份工作库和对话库，再撤下控制面的网关与试点配置、证书挂载，恢复上一版本。保留原有绑定和投递记录供核查。

@@ -41,6 +41,7 @@ export * from './team';
 export * from './glob';
 export * from './p1';
 export * from './p1-integrations';
+export * from './wps-pilot';
 export * from './chat';
 export * from './task-card';
 export * from './evaluation';

@@ -25,13 +25,12 @@ import { P1Operations } from './operations';
 import { P1Attention } from './attention';
 import { P1Handoffs } from './handoffs';
 import { WpsIntegrationPort } from './wps-integration-port';
-import type { OfficialWpsClient } from '../wps-official';
 import type { DshModelConfig } from '../dsh-coding';
 import { DshChatRuntime } from '../chat/runtime';
 import { ChatRetrospectiveRuntime, P1Retrospectives, type RetrospectiveRuntime } from './retrospective';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
-  Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean; wps?: OfficialWpsClient;
+  Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean; wps?: ConstructorParameters<typeof WpsIntegrationPort>[1];
     /** F4：配置了模型时用于复盘回合；测试可注入 FakeRetrospectiveRuntime。 */
     modelConfig?: DshModelConfig; retrospectiveRuntime?: RetrospectiveRuntime }): NonNullable<OpenOptions['p1']> {
   const backup = (db: Db, label: string) => {

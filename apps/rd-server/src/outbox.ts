@@ -8,6 +8,8 @@ export interface OutboxChannel {
 }
 export class OutboxRetryableError extends Error {}
 export class OutboxUnknownError extends Error {}
+/** The send never started and the recipient or request is no longer eligible. */
+export class OutboxCancelledError extends Error {}
 
 export class FakeOutboxChannel implements OutboxChannel {
   readonly sent = new Map<string, string>();
@@ -63,6 +65,10 @@ export class OutboxWorker {
         if (!result || typeof result.externalRef !== 'string' || !result.externalRef) throw new OutboxUnknownError('invalid result');
         this.store.patchOutbox(row.id, 'sending', { state: 'sent', external_ref: result.externalRef, last_error: null });
       } catch (error) {
+        if (error instanceof OutboxCancelledError) {
+          this.store.patchOutbox(row.id, 'sending', { state: 'failed_final', last_error: 'no_longer_applicable', next_attempt_at: null });
+          continue;
+        }
         const retryable = error instanceof OutboxRetryableError;
         const final = retryable && attempts >= OUTBOX_MAX_ATTEMPTS;
         this.store.patchOutbox(row.id, 'sending', {
