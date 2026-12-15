@@ -1,4 +1,5 @@
 import type { WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+import { log } from './log';
 import type { OfficialWpsClient } from './wps-official';
 import { normalizeWpsPrivateMessage } from './wps-stream-event';
 
@@ -49,10 +50,10 @@ export class WpsPrivateSync {
     await Promise.all([...this.cursors].map(async ([user, cursor]) => {
       try {
         await this.read(user, cursor, now);
-        if (cursor.failed) console.info('wps_private_recovered');
+        if (cursor.failed) log.info('wps_private_recovered');
         cursor.failed = false;
       } catch {
-        if (!cursor.failed) console.warn('wps_private_unavailable');
+        if (!cursor.failed) log.warn('wps_private_unavailable');
         cursor.failed = true;
         cursor.refreshAt = 0;
       }
