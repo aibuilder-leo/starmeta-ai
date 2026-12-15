@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DEFAULT_EMPLOYEE_BUDGET, EMPLOYEE_ACTIVE_LIMIT } from '@starmeta-ai/contracts/rd/browser';
+import { DEFAULT_EMPLOYEE_BUDGET, EMPLOYEE_ACTIVE_LIMIT, ONBOARDING_SKILLS } from '@starmeta-ai/contracts/rd/browser';
 import { post } from '../http';
 import { api } from '../api';
 import type { Project, V3Employee } from '../types';
@@ -68,7 +68,7 @@ export function Wizard({ projects, onClose, onCreated }: {
     return allowed?.includes(skill) ?? false;
   };
   const selected = [...new Set(caps.filter(permitted).map(cap => SKILL_OF[cap]).filter((skill): skill is NonNullable<typeof skill> => Boolean(skill)))];
-  const readOnly = selected.filter(skill => skill === 'review' || skill === 'observe');
+  const readOnly = selected.filter(skill => ONBOARDING_SKILLS.includes(skill));
   const canInspect = !research && readOnly.length > 0;
   const restricted = canInspect && risk === 'ro';
   const skills = restricted ? readOnly : selected;

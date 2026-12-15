@@ -97,6 +97,9 @@ describe('P1 delivery decisions', () => {
     await expect(decide(callers.outside)).rejects.toMatchObject({ code: 'not_found' });
     await expect(decide(callers.viewer)).rejects.toMatchObject({ code: 'forbidden' });
     await expect(decide(callers.member, '   ')).rejects.toMatchObject({ code: 'validation' });
+    await expect(decide(callers.member, '＠评审夹具 @评审夹具　\u200b')).rejects.toMatchObject({ code: 'validation' });
+    await expect(opened.cp.decide(task.id, 1, { expectedVersion: task.version, decision: 'reject', comment: '@评审夹具 ' },
+      'legacy-empty-rework')).rejects.toMatchObject({ code: 'validation' });
     await expect(opened.cp.decide(task.id, 1, { expectedVersion: task.version, decision: 'reject', comment: reason, commentIds: ['v12-only'] },
       'batch-one-no-comments', { caller: callers.member, decisions: new P1DeliveryDecisions(db, access, options) })).rejects.toMatchObject({ code: 'validation' });
     expect(counts(db)).toEqual({ reviews: 0, requests: 0, events: 0, commands: 0, audits: 0 });

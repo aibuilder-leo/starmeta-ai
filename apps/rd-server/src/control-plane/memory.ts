@@ -1,3 +1,4 @@
+import { reviewLesson } from '../review-lesson';
 import { randomUUID } from 'node:crypto';
 import { loadEmployeeConfiguration, TEMPLATE_ROOTS } from '../agent-config';
 import { sanitizeEvidenceText } from '../evidence-text';
@@ -126,7 +127,8 @@ export function remember(deps: ControlPlaneDeps, task: TaskRow, runId: string, t
 }
 
 export function rememberReview(deps: ControlPlaneDeps, task: TaskRow, text: string): void {
-  const value = memoryText(deps, text);
+  const value = reviewLesson(text, [deps.workspace.dataDir]);
+  if (!value) return;
   const settings = JSON.parse(deps.store.mustProject(task.project_id).settings_json) as { memory?: { requireConfirm?: boolean } };
   const state = initialMemoryState(settings);
   const created = deps.store.knowledge.createMemory({ scope: 'project', scopeRef: task.project_id, text: value,

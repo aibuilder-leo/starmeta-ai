@@ -1,5 +1,5 @@
 import { AcceptDelivery } from '../work/ManualAcceptance';
-import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
+import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions';
 import './group-questions.css';
@@ -140,9 +140,12 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   const { thread } = group;
   const [busy, setBusy] = useState(false);
   const members = session ? memberIds(session, employees) : [];
-  const composer = useGroupMentions(employees.filter(e => members.includes(e.id)), 'task', busy || !session);
+  const participants = employees.filter(e => members.includes(e.id));
+  const composer = useGroupMentions(participants, 'task', busy || !session);
   const [actionError, setActionError] = useState('');
   const [feedback, setFeedback] = useState<number>();
+  const comment = feedback === undefined ? '' : reworkComment(composer.text, participants.map(e => e.name));
+  const canSubmitFeedback = !!comment && comment.length <= 2000 && !busy;
   const [answerNote, setAnswerNote] = useState('');
   const [rejection, setRejection] = useState<{ gateId: string; note: string }>();
   const questionKey = session?.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length
@@ -166,10 +169,11 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
     const text = composer.text.trim();
     if (!text || busy) return;
     if (feedback !== undefined) {
+      if (!canSubmitFeedback) return;
       if (!review || feedback !== review.version || !canDecide) {
-        setActionError('交付版本或审阅权限已变更，请重新选择操作'); setFeedback(undefined); return;
+        setActionError('交付版本或审阅权限已变更，请取消后重新选择操作'); return;
       }
-      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment: text }); setFeedback(undefined); composer.reset(); });
+      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment }); setFeedback(undefined); composer.reset(); });
       return;
     }
     void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); composer.reset(); });
@@ -238,13 +242,19 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
               <button type="button" className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>要改…</button></>}</div></div></div></div>}
       </div></div>
       <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback} 提意见
-        <button type="button" className="btn sm" onClick={() => { setFeedback(undefined); composer.reset(); }}>取消</button></div>}
+        <button type="button" className="btn sm" disabled={busy} onClick={() => { setFeedback(undefined); setActionError(''); composer.reset(); }}>取消</button></div>}
         {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
-        {composer.mentionIds.length > 0 && <p className="mention-audience">{feedback !== undefined ? '发送后会退回当前交付并附上修改意见' : '仅补充到当前任务，独立讨论请使用普通群聊'}</p>}
+        {feedback !== undefined ? <p className="mention-audience">
+          {comment.length > 2000 ? '退回意见不能超过 2000 字。' : '请写明需要修改的内容，提交后将退回当前交付。'}
+          意见仅用于本轮返工。要建议长期规则，请另起一行写「项目约定：…」。
+        </p> : composer.mentionIds.length > 0 && <p className="mention-audience">仅补充到当前任务，独立讨论请使用普通群聊</p>}
         <div className="cbar">{composer.button}{session.task.projectName && <span className="bind"><WorkspaceIcon name="folder" size={14}/>{session.task.projectName}</span>}<span className="grow" />
           <Voice enabled={speech} onText={composer.append} />
-          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy || !composer.text.trim()} onClick={send}><WorkspaceIcon name="send" size={19}/></button></div></div></div>
+          {feedback !== undefined
+            ? <button type="button" className="btn ink" disabled={!canSubmitFeedback} onClick={send}>提交退回意见</button>
+            : <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy || !composer.text.trim()} onClick={send}><WorkspaceIcon name="send" size={19}/></button>}
+        </div></div></div>
     </main>
   );
 }

@@ -6,7 +6,7 @@ type Decision =
   | { question: string; method: 'choice'; selected: string }
   | { question: string; method: 'written' };
 export interface ClarifiedPlan {
-  clarifications: Decision[];
+  clarifications?: Decision[];
   planCriteria: string[];
 }
 
@@ -84,7 +84,9 @@ function repliesFor(store: Store, plan: PlanRow, before?: string) {
        EXISTS (SELECT 1 FROM task_answer_texts t WHERE t.answer_id=a.id) AS written
      FROM task_answers a WHERE a.task_id=? AND a.created_at<=? ORDER BY a.created_at,a.rowid`,
     plan.task_id, publication.at);
-  if (!answers.length) return;
+  // A published plan also supplies the criteria for tasks that never needed a question.
+  // Keep this distinct from an unprovable publication or ambiguous answer history.
+  if (!answers.length) return { clarifications: [], summary: undefined };
   const requests = db.all<{ payload_json: string; created_at: string; resolved_at: string }>(
     `SELECT payload_json,created_at,resolved_at FROM human_requests
      WHERE task_id=? AND type='question' AND status='done' AND resolved_at<=?`,
@@ -137,5 +139,8 @@ export function reviewClarifications(store: Store, evidence: EvidenceRow): Clari
   if (!plan || plan.task_id !== evidence.task_id) return;
   const replies = repliesFor(store, plan, evidence.created_at);
   if (!replies) return;
-  return { clarifications: replies.clarifications, planCriteria: z.array(z.string()).parse(JSON.parse(plan.acceptance_json)) };
+  return {
+    planCriteria: z.array(z.string()).parse(JSON.parse(plan.acceptance_json)),
+    ...(replies.clarifications.length ? { clarifications: replies.clarifications } : {}),
+  };
 }

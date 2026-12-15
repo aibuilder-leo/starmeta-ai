@@ -7,6 +7,7 @@ import Fastify from 'fastify';
 import fixture from '../../../packages/contracts/test/fixtures/rd-p1-contract-fixtures.json';
 import { migrateAuth } from '../src/auth/repository';
 import { openDatabase, type Db } from '../src/db';
+import { reviewLesson } from '../src/review-lesson';
 import { KnowledgeStore } from '../src/knowledge-store';
 import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
 import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
@@ -77,7 +78,7 @@ function addReview(db: Db, id: string, options: { taskId?: string; version?: num
     INSERT INTO reviews(id,task_id,delivery_version,evidence_id,decision,comment,scope_change,decided_by,decided_at)
     VALUES (?,?,?,?,?,?,'none',?,?)`,
   id, taskId, version, options.evidenceId ?? null, options.decision ?? 'reject',
-  options.comment ?? '请在边界测试覆盖超时重试。', member.subjectId, at);
+  options.comment ?? '项目约定：请在边界测试覆盖超时重试。', member.subjectId, at);
 }
 
 function addPlan(db: Db, planId: string, taskId: string, status: 'published' | 'draft', criterion: string) {
@@ -178,7 +179,7 @@ describe('P1 A6 memory growth v13', () => {
       addEvent(db, 'evt_unsigned', 'unsigned', 'delivery.rejected', { authority: false });
       addReview(db, 'failed');
       addEvent(db, 'evt_failed', 'failed', 'delivery.rejected', { failed: true });
-      addReview(db, 'valid', { comment: '超时重试覆盖应保留。' });
+      addReview(db, 'valid', { comment: '项目约定：超时重试覆盖应保留。' });
       addEvent(db, 'evt_valid', 'valid');
       addEvent(db, 'evt_duplicate', 'valid');
       expect(growth.drainReviews(2)).toEqual({ processed: 0, proposed: 0, deferred: 0, invalid: 2, more: true });
@@ -239,6 +240,59 @@ describe('P1 A6 memory growth v13', () => {
       expect(growth.visibleTaskMemories(task)).toEqual([]);
       expect(growth.visibleTaskMemories('child_freeze')).toEqual([]);
     } finally { db.raw.close(); }
+  });
+
+  it('keeps task-specific review notes out of project memory and extracts only the explicit rule', () => {
+    const { db, growth, knowledge } = harness();
+    try {
+      const notes = '@阿程 请在 test/check.mjs 追加四条断言。目标 14 条通过，不推送。';
+      addReview(db, 'single', { comment: notes });
+      addEvent(db, 'evt_single', 'single');
+      expect(growth.replayReview('evt_single')).toEqual({ status: 'processed', memoryId: null });
+      expect(growth.replayReview('evt_single')).toEqual({ status: 'processed', memoryId: null });
+      expect(knowledge.memories()).toHaveLength(0);
+      expect(db.get<{comment:string}>("SELECT comment FROM reviews WHERE id='single'")?.comment).toBe(notes);
+
+      const rule = '姓名归一化要保留普通空格与制表符。';
+      addReview(db, 'marked', { comment: notes + '\r\n项目约定：' + rule + '\r\n本次先只交付差异。' });
+      addEvent(db, 'evt_marked', 'marked');
+      const record = growth.replayReview('evt_marked');
+      expect(record).toMatchObject({ status: 'processed', memoryId: expect.any(String) });
+      expect(growth.replayReview('evt_marked')).toEqual(record);
+      expect(knowledge.memories()).toMatchObject([{ state: 'proposed', text: rule, source_kind: 'review_comment' }]);
+      expect(growth.visibleTaskProposals(task)).toMatchObject([{ text: rule }]);
+      expect(growth.visibleTaskMemories(task)).toEqual([]);
+    } finally { db.raw.close(); }
+  });
+
+  it('only extracts rules outside code examples with matching fence type and length', () => {
+    const rule = '用例需要标明预期。';
+    const example = '````md\n项目约定：示例\n```\n~~~\n项目约定：仍在示例里\n````';
+    expect(reviewLesson(example + '\n项目约定：' + rule)).toBe(rule);
+    expect(reviewLesson('项目约定：' + rule + '\n~~~txt\n项目约定：示例\n~~~~')).toBe(rule);
+    expect(reviewLesson('```js\n项目约定：不完整的示例')).toBeUndefined();
+  });
+
+  it('keeps scoped package ranges in rules without promoting links or mentions', () => {
+    for (const spec of ['@scope/pkg@>=2','@scope/pkg@>=2 <3 || ^4','@scope/pkg@*','@scope/pkg@next']) {
+      const rule = '统一使用 ' + spec + '。';
+      expect(reviewLesson('项目约定：' + rule)).toBe(rule);
+    }
+    for (const input of ['@scope/pkg@>=2 @成员','user@example.org/team','https://docs.example.org/@scope/pkg',
+      '@scope/pkg@https://docs.example.org/pkg.tgz','[内部说明](files/private)'])
+      expect(reviewLesson('项目约定：请使用 ' + input)).toBeUndefined();
+  });
+
+  it('skips ambiguous, quoted, redacted or one-off review rules', () => {
+    for (const text of [
+      '项目约定：本次补齐 2 条断言', '项目约定：@测试员 明天交付', '项目约定：…', '项目约定：不得复制 [REDACTED] 内容',
+      '项目约定：第一条\n项目约定：第二条', '项目约定：' + '长'.repeat(501),
+      '> 项目约定：引用内容', '示例\n~~~\n项目约定：这是示例\n~~~',
+      '项目约定：不得复制 /home/demo/work/inbox 的内容', '不采纳项目约定：先复跑',
+    ]) expect(reviewLesson(text)).toBeUndefined();
+    expect(reviewLesson('项目约定：统一使用 @scope/pkg 和 @scope/utils@2。')).toBe('统一使用 @scope/pkg 和 @scope/utils@2。');
+    expect(reviewLesson('项目约定：@小研 升级 @scope/pkg')).toBeUndefined();
+    expect(reviewLesson('项目约定:  金额使用整数分。')).toBe('金额使用整数分。');
   });
 
   it('deduplicates by event and review, records accepted no-result and safely links attributed legacy candidates', () => {
@@ -450,7 +504,7 @@ describe('P1 A6 growth HTTP plugin', () => {
     };
     try {
       const original = '检查边界条件'.repeat(55);
-      addReview(db, 'long_lesson', { comment: original, evidenceId: 'ev_growth' });
+      addReview(db, 'long_lesson', { comment: '项目约定：' + original, evidenceId: 'ev_growth' });
       addEvent(db, 'long_event', 'long_lesson');
       const created = growth.replayReview('long_event');
       if (created.status !== 'processed' || !created.memoryId) throw new Error('Expected the test lesson');
@@ -514,7 +568,7 @@ describe('P1 A6 growth HTTP plugin', () => {
       expect(mismatch.statusCode).toBe(400);
       expect((await app.inject({ url: history + '?projectId=' + alpha, headers: { 'x-test-actor': 'outside' } })).statusCode).toBe(404);
 
-      addReview(db, 'domain_pending', { comment: '需要二次确认这条经验。' });
+      addReview(db, 'domain_pending', { comment: '项目约定：需要二次确认这条经验。' });
       addEvent(db, 'evt_domain_pending', 'domain_pending');
       const replayed = growth.replayReview('evt_domain_pending');
       if (replayed.status !== 'processed' || !replayed.memoryId) throw new Error('Missing candidate');
