@@ -190,7 +190,14 @@ function outputCap(requested: unknown, route: number | undefined): { max_tokens:
   return { max_tokens: call === undefined ? route : Math.min(call, route) };
 }
 
-const CONTEXT_OVERFLOW = /context[_ ]length[_ ]exceeded|maximum context length|context window|too many tokens|prompt is too long|input is too long/i;
+// Real samples: OpenAI/DeepSeek "maximum context length is N tokens"; vLLM behind gateways
+// "The input (N tokens) is longer than the model's context length (M tokens)".
+const CONTEXT_OVERFLOW = /context[_ ]length|context window|too many tokens|prompt is too long|input is too long/i;
+
+/** Whether a provider error body reports a context overflow. Only the first 4 KiB is inspected. */
+export function isContextOverflowText(text: string): boolean {
+  return CONTEXT_OVERFLOW.test(text.slice(0, 4096));
+}
 
 /** Reads at most 4 KiB of an error body to recognise a provider context overflow; the text is discarded. */
 async function isContextOverflow(response: Response): Promise<boolean> {
@@ -206,7 +213,7 @@ async function isContextOverflow(response: Response): Promise<boolean> {
       text += decoder.decode(value, { stream: true });
     }
     await reader.cancel().catch(() => undefined);
-    return CONTEXT_OVERFLOW.test(text.slice(0, 4096));
+    return isContextOverflowText(text);
   } catch { return false; }
 }
 
