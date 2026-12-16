@@ -182,3 +182,124 @@ helm upgrade --install starmeta deploy/helm/starmeta \
 4. 两人分别从 WPS 工作台进入，核对本人身份、私聊隔离和项目权限。检查换号、退出、取消授权和成员撤权。登录失败时可重试或回到原工作台。别把授权码放入地址、截图或工单。
 
 每次从专用入口启动都会重新校验当前协作账号。独立的安全会话仅驻留于单实例内存，最长一小时，重启失效。本地绑定和成员版本随请求复查，另每 30 秒复核在职状态，复核失败即失效，超过 60 秒未核验也会失效。回退时先将 WPS 桌面主页恢复为原入口，再移除两端网页配置并按上述流程重启。无需回退账号或聊天数据库。
+
+## AgentKit 项目知识库
+
+工作项启动时，星伴把项目名、任务类型和任务目标组成检索词。请先在 AgentKit 导入一份可供目标项目全体成员使用的文档，等索引完成，并在控制台测试召回。检索词可能包含用户提交的原文，任务目标中请勿填写凭证或其他不允许外发的材料。普通聊天不触发这次检索。
+
+### 选择检索服务
+
+只给 RD 服务注入以下配置。签名凭证或代理令牌由部署方通过专用密钥管理，禁止放入前端构建、模型提示、任务沙箱、请求日志或版本库。对出站目标设置网络白名单。
+
+| 方式 | 服务端配置 |
+| --- | --- |
+| 金山云开放平台（KOP） | 设置 `STARMATE_KSYUN_KNOWLEDGE=1`。将 `STARMATE_KSYUN_AICP_ENDPOINT` 设为 AICP 的 HTTPS 根地址，不附带用户信息、路径、查询参数或片段。用 `STARMATE_KSYUN_REGION` 指定知识库所在地域，默认 `cn-beijing-6`。 |
+| KOP 身份 | 用 `STARMATE_KSYUN_ACCESS_KEY_ID` 和 `STARMATE_KSYUN_SECRET_ACCESS_KEY` 提供有目标库检索权限的专用身份。临时凭证还需设置 `STARMATE_KSYUN_SESSION_TOKEN`。使用内网时通过部署方的 DNS 解析服务域名，保留 HTTPS 和证书校验。 |
+| 兼容检索代理 | 关闭 KOP 知识库开关，同时设置 `STARMATE_KNOWLEDGE_SEARCH_URL` 和 `STARMATE_KNOWLEDGE_TOKEN`。代理通过 HTTPS 接收 Bearer 认证的 JSON POST，请求字段为 `knowledgeBaseId`、`query`、`topK`。响应的 `hits` 数组每项至少包含 `documentId`、`chunkId` 和 `text`，可选 `title`、`sourceUri`、`locator`、`score`。 |
+
+KOP 开关开启时仅使用签名的 `RetrieveKnowledge`（版本 `2025-11-14`），知识库 ID 对应 `DatasetId`，实际发送并保存的检索词最多 250 个 Unicode 字符。缺少必需配置会阻止启动，调用失败也不会转发给另一服务。两种方式均未配置时停用检索。`STARMATE_KNOWLEDGE_TIMEOUT_MS` 默认为 3000，允许 100 至 30000 毫秒，KOP 请求另有 10 秒上限。两种方式都拒绝重定向和超过 512 KiB 的响应。
+
+如果部署网络要求通过内网入口访问 KOP，可将 `STARMATE_KSYUN_AICP_CONNECT_HOST` 设为部署方核准的内网 DNS 全名，不含协议、端口、路径或 IP。先确认控制面能将该名称解析到获准的内网地址，再重启 RD 服务。此项作用于使用同一 KOP 客户端的请求，仅替换建连时的 DNS 查询目标。请求的 Host、签名、TLS 服务名和证书校验仍使用 `STARMATE_KSYUN_AICP_ENDPOINT` 的原始服务域名。解析或证书校验失败时不会回退到公网。移除该变量并重启可恢复默认解析。
+
+### 企业项目授权、验证和回退
+
+1. 设置 `STARMATE_KNOWLEDGE_BINDINGS`，用 JSON 将星伴项目 ID 映射到单个获准的知识库 ID，例如 `{"project_demo":"dataset_demo"}`。白名单缺失、格式错误或项目不在其中时，不允许企业项目外发检索。更新部署配置后重启 RD 服务。
+2. 项目负责人在「接入的知识」中选择「＋ 接入」，核对只读的知识库 ID，确认外发范围和保存方式，再点「启用接入」。只配置白名单不会自动启用。更换目标库后需重新确认。
+3. 用专用验收项目派发一个包含测试文档特有关键词的新工作项。核对会话的 `knowledge.status`、命中的文档及分段 ID 和 `snapshotHash`。`ready` 表示有命中，`empty` 表示检索成功但无结果，`unavailable` 需按 `reason` 检查身份、地域、超时或响应格式。最多保留 6 个片段，每段上限 2000 字，总计上限 8000 字。子任务与重试复用原快照，材料只能作为参考。
+4. 回退时在「管理接入」中停用或解除绑定，或撤回项目白名单并重启。新任务不再检索该库，旧任务已保存的证据保留，企业工作台隐藏已撤权的命中片段。切换服务前先停用相关项目，核对新服务的库 ID 和访问权限后再启用。
+
+在仓库根目录运行 `pnpm exec vitest run apps/rd-server/test/knowledge-ksyun.test.ts apps/rd-server/test/knowledge-agentkit.test.ts apps/rd-server/test/knowledge-session.test.ts apps/rd-server/test/p1-knowledge.test.ts` 可离线检查签名、错误处理、快照复用和项目授权。实际服务连通性需用上面的验收项目另行确认。
+
+## AgentKit 项目记忆库
+
+只有明确允许外发已确认经验和工作项目标的项目才可启用。部署方需要先取得对应项目的授权。工作台不会回填旧经验、上传私聊或自动确认候选。云端匹配只影响排序，任务使用本地仍有效且来源可核验的修订正文。检索失败时继续用本地全文索引。
+
+1. 将 `STARMATE_KSYUN_MEMORY_PROVIDER` 设为 `mem0` 或 `ksmem`，根据实际实例选择协议。两种实例的 ID 和凭证不能混用。
+2. mem0 使用专用服务端凭据 `STARMATE_MEM0_API_KEY`、实例 UUID `STARMATE_MEM0_MEMORY_ID` 和服务根地址 `STARMATE_MEM0_BASE_URL`。优先使用 HTTPS。仅当控制面在受控专网内且服务端只提供私网 HTTP 时，才显式设置 `STARMATE_MEM0_ALLOW_PRIVATE_HTTP=1`，地址必须使用私网 IPv4 字面量。核对路由和出站限制，不向公网暴露实例。ksmem 使用上文的 KOP 身份和服务地址，授权范围仅限指定集合的检索、写入、列举和删除。
+3. 配置 `STARMATE_KSYUN_MEMORY_BINDINGS` 为以下 JSON 映射。命名空间用于隔离不同部署，需保持稳定。mem0 的 `collectionId` 必须与实例 UUID 相同。服务端按项目和员工计算分区，凭证不下发给 DSH。
+
+```json
+{
+  "<星伴项目 ID>": {
+    "namespace": "uat",
+    "collectionId": "<实例或集合 UUID>",
+    "sendConfirmed": true,
+    "sendTaskGoals": true
+  }
+}
+```
+
+4. 在隔离项目确认一条无敏感内容的经验，检查决定回执中的 `agentkit`。用新工作项核对经验修订，再做纠正、遗忘和跨项目隔离验证。任务目标最多发送 512 个字符。远端最多对最近 500 条有效候选补充排序，工作项最多冻结 20 条。仅在指定员工时查询对应员工分区。
+5. 本地决定先提交。相同请求键重放不会再次发送。回执 `submitted` 表示已提交提取，`removal_requested` 表示已请求移除能通过分区和修订标识核对的条目。服务端仅尝试查找首批 100 条。提取可能改写或丢失标识。同步中断、服务不支持删除或无法核对旧条目时，回执可能停在 `pending` 或返回 `unverified`。请在云端单独核查留存与清理情况。
+6. 回退时移除项目绑定并重启控制面。此后新任务使用本地检索，云端已有记录不会随之删除。已冻结的任务保留原修订。
+
+## AgentKit 工作沙箱
+
+星伴可通过官方 E2B SDK 在 AgentKit 按任务创建断网工作沙箱，按固定提交导入代码，读写文件并导出候选提交。开关作用于整个控制面，建议先用专用验收实例。项目负责人仍需确认云端检出。需要出网白名单或强制只读挂载的命令会被拒绝。企业交付仍需独立的、已准入的 Pod 验证沙箱。普通私聊无需分配任务沙箱。
+
+### 配置和探针
+
+在服务端通过专用密钥配置注入以下变量。现场配置、日志和证据只保存在 Git 忽略的 `.local/deploy/` 中。不要把管理凭据交给模型、浏览器或沙箱内的程序。
+
+| 变量 | 要求 |
+| --- | --- |
+| `E2B_API_URL` | 管理 API 的 HTTPS 源，不能含用户信息、路径、查询或片段 |
+| `E2B_DOMAIN` | 实例域名，不带协议、端口或路径。原生连接必须显式指定 |
+| `E2B_API_KEY` | 专用管理凭据，需有创建、查询和回收实例的权限 |
+| `KSADK_SANDBOX_TEMPLATE_ID` | Linux 模板，最多 2 核、4096 MiB，需有可写临时目录、Git、GNU coreutils、grep、find 和 Python 3 |
+| `KSADK_SANDBOX_ALLOW_INTERNET_ACCESS` | 明确设为 `false`。管理端还需返回断网状态、实例令牌和租约元数据。实例禁用公开访问，不挂载外部卷，到期销毁，不自动恢复 |
+| `KSADK_SANDBOX_TIMEOUT` | 可选，单位秒，默认 900，范围 1 至 3600，按任务时限取较小值 |
+
+控制面需能通过 HTTPS 访问管理 API 和实例命令、文件通道。不要设置 `E2B_DEBUG`、`E2B_SANDBOX_URL` 或 `E2B_ACCESS_TOKEN`。原生 SDK 无需 JSON 命令网关。基线与候选的 Git bundle 各限 32 MiB。
+
+1. 在仓库根目录运行 `pnpm exec tsx apps/rd-server/scripts/ksadk-preflight.ts` 检查声明，再运行 `pnpm exec tsx apps/rd-server/scripts/provider-probe/index.ts --provider=ksadk --synthetic` 检查选择和拒绝逻辑。这两步都不创建实例，离线预检允许缺省实例域名。
+2. 获准试点后，在隔离的探针进程设置 `STARMATE_PROVIDER_PROBE_AUTHORIZED=1`，运行 `pnpm exec tsx apps/rd-server/scripts/provider-probe/index.ts --provider=ksadk --real`。这会创建一个最多存活 180 秒的实例，可能产生费用。工具只上传临时生成的 Git 仓库，检查基线、访问一个公网 HTTPS 端口的 TCP 连接是否受阻、标准输出与错误流、退出码、文件回读和候选提交传输。单个端口的连通性检查无法证明所有网络路径均已隔离。
+3. 查看退出码与 `.local/deploy/provider-probes/` 中的检查项。即使中间步骤失败，工具也会尝试回收已取得句柄的实例。只有管理端明确确认实例不存在才算回收成功。若创建结果不明或清理未确认，先在控制台核对该时段、模板和租约，只处理本次试点创建的实例。保留失败和重试记录。
+
+### 启用和回退
+
+确认没有在途任务，核对上一个可用镜像与配置并备份数据。单独验证 Pod 提供方后，在试点控制面设置 `STARMATE_KSADK_SANDBOX_ENABLED=1` 和 `STARMATE_PROVIDER_PROBE_AUTHORIZED=1`。保持原 Pod 配置供独立验证使用。若部署要求 `STARMATE_K8S_SANDBOX_REQUIRED=1`，工作与验证均继续使用 Pod。重启后检查运行环境与专用项目的工作沙箱、候选 SHA、验证记录和回收状态。仅当这些检查通过时，才能确认实际任务链路已接通。
+
+回退前停止新派活，等工作和验证实例均确认释放后再移除原生开关与专用凭据，恢复原镜像和 Pod 配置。控制面按实例所属提供方对账。若仍有 `release_unconfirmed`，应保留对应连接继续核对，避免提前释放项目写锁。
+
+## 给项目安装 AgentKit 交付证据核对技能
+
+星伴只安装仓库内经过审核的 [SKILL.md](../templates/rd/agentkit/starmate-evidence-review/SKILL.md)。安装时向 AgentKit 核对云端版本，不下载或执行云端包。材料作为任务参考，不能授予工具权限或替代审批。
+
+### 发布并固定版本
+
+1. 审核模板，用 UTF-8 和 LF 换行保存。将这一个文件打包为 ZIP，在指定的 AgentKit 技能空间发布 `starmate-evidence-review`，记下空间、技能和版本信息。保留本次上传的原始 ZIP。
+2. 在仓库根目录计算模板摘要。另行核对原始 ZIP 的 SHA-256 与云端 `ContentHash` 相同。重新压缩可能改变 ZIP 摘要。
+
+```sh
+node -e "const text = require('node:fs').readFileSync('templates/rd/agentkit/starmate-evidence-review/SKILL.md', 'utf8').replaceAll('\r\n', '\n'); console.log(require('node:crypto').createHash('sha256').update(text).digest('hex'))"
+```
+
+3. 在服务端设置 `STARMATE_KSYUN_AICP_ENDPOINT`、`STARMATE_KSYUN_REGION`、`STARMATE_KSYUN_ACCESS_KEY_ID` 和 `STARMATE_KSYUN_SECRET_ACCESS_KEY`，临时凭证另设 `STARMATE_KSYUN_SESSION_TOKEN`。只需读取技能目录的权限。实际配置放在受控环境或 Git 忽略的 `.local/deploy/`，不要写入模板、命令行或提交。
+4. 将 `STARMATE_AGENTKIT_SKILL` 设为一个 JSON 对象，使用下列字段。两个摘要均为 64 位小写十六进制。
+
+```json
+{
+  "projectId": "<星伴项目 ID>",
+  "spaceId": "<AgentKit 空间 ID>",
+  "skillId": "<SkillId>",
+  "versionId": "<VersionId>",
+  "version": "<Version>",
+  "contentHash": "<上传 ZIP 的 SHA-256>",
+  "sha256": "<本地模板按 LF 统一换行后的 SHA-256>"
+}
+```
+
+### 检查、安装和回退
+
+先运行 `node --import tsx apps/rd-server/scripts/agentkit-skill.ts check`。此命令只核对模板和已签名空间查询返回的名称、技能 ID、版本、版本 ID 与 ZIP 摘要。目录未返回发布状态时会报告 `not_reported`，此时需要用控制台核实发布状态。通过校验后再单独安装。
+
+安装前将 `STARMATE_DATA_DIR` 指向已有的可写工作台数据目录。确认目标项目和授权，等在途任务结束后停服并备份数据目录。企业项目需已有负责人。脚本使用服务端的单实例锁。
+
+```sh
+node --import tsx apps/rd-server/scripts/agentkit-skill.ts install
+```
+
+看到 `installed` 或 `unchanged` 后重启工作台。在目标项目新建任务，检查技能快照中的名称和版本，并确认另一项目的新任务未继承该技能。可运行 `pnpm exec vitest run apps/rd-server/test/agentkit-skill.test.ts` 验证模拟目录下的校验、隔离、锁和回退。
+
+回退时按相同停服步骤，保留原项目和版本配置，运行 `node --import tsx apps/rd-server/scripts/agentkit-skill.ts remove`，再重启。移除无需连接云端，后续新任务停止使用该技能，旧任务保留已冻结的材料。更新内容时先移除旧绑定，用新版本重新发布、核对和安装。

@@ -7,7 +7,7 @@ import type { RuntimeSearchOptions, SandboxPurpose } from '@starmeta-ai/contract
  * 主机路径、凭证或用户名。`exec` 的 `readOnly=true` 用于计划公示前和评审 / 分析类
  * 工作项：提供方必须以只读方式挂载检出目录，做不到则拒绝。
  */
-export type SandboxProviderId = 'fake' | 'agentkit-e2b';
+export type SandboxProviderId = 'fake' | 'agentkit-e2b' | 'ksadk-e2b';
 export type SandboxNetwork = 'none' | 'allowlist';
 export type SandboxReconcileState = 'alive' | 'gone' | 'unknown';
 export type SandboxExecStatus = 'exited' | 'timeout' | 'cancelled' | 'killed';
@@ -105,6 +105,8 @@ export interface SandboxCandidate {
 
 export interface SandboxProvider {
   readonly id: SandboxProviderId;
+  /** A work-only backend may delegate verification to an independently admitted provider. */
+  readonly verificationProvider?: SandboxProvider;
   health(purpose?: SandboxPurpose): SandboxHealth;
   describe(): SandboxDescription;
   acquire(req: SandboxAcquireRequest): Promise<SandboxHandle>;

@@ -4,6 +4,15 @@ import { canonicalJson, sha256 } from './hash';
 import { MemoryStates, type MemoryState } from './states';
 export { MemoryStates, type MemoryState } from './states';
 
+/** Deployment approval is project-specific. No conversation history is sent. */
+export const AgentkitMemoryBindings = z.record(z.string().min(1).max(200), z.strictObject({
+  collectionId: z.uuid(),
+  namespace: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  sendConfirmed: z.literal(true),
+  sendTaskGoals: z.literal(true),
+}));
+export type AgentkitMemoryBindings = z.infer<typeof AgentkitMemoryBindings>;
+
 export const MemoryScope = z.enum(['global', 'project', 'employee']);
 export type MemoryScope = z.infer<typeof MemoryScope>;
 export function transitionMemory(from: MemoryState, event: 'confirm' | 'forget' | 'restore' | 'purge'): MemoryState {

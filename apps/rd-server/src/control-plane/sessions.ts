@@ -279,15 +279,16 @@ async function recoverP1Task(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
   const provider = deps.sandboxProvider;
   if (!provider) return;
   // A crash can fall between Pod creation and recording its handle. Use the provider's task labels as well.
-  if (provider.listSandboxPods) {
-    const pods = (await provider.listSandboxPods()).filter(pod => pod.taskId === task.id);
+  const podProvider = provider.verificationProvider ?? provider;
+  if (podProvider.listSandboxPods) {
+    const pods = (await podProvider.listSandboxPods()).filter(pod => pod.taskId === task.id);
     if (pods.length) {
-      for (const pod of pods) await provider.release(pod.sandboxId);
+      for (const pod of pods) await podProvider.release(pod.sandboxId);
       return;
     }
   } else if (provider.id !== 'fake') return;
   for (const box of deps.store.v3.sandboxesForTask(task.id)) {
-    if (box.state === 'released' || box.state === 'failed' || box.provider !== provider.id) continue;
+    if (box.state === 'released' || box.state === 'failed') continue;
     await sandboxes.releaseSandboxWithProvider(deps, provider, box);
   }
   if (deps.store.v3.sandboxesForTask(task.id).some(box => box.state !== 'released' && box.state !== 'failed') ||
@@ -1956,7 +1957,7 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
         throw error;
       }
     }
-    const provider = deps.sandboxProvider;
+    const provider = deps.sandboxProvider?.verificationProvider ?? deps.sandboxProvider;
     if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，不能验证', { reason: 'sandbox_provider_not_configured' });
     const bundle = exportBundle(fresh.workspace_path, fresh.home_path, deps.workspace.dataDir, claimedSha);
     let verifySandboxId: string | undefined;

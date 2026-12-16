@@ -3,14 +3,12 @@ import {
   type KnowledgeBinding, type KnowledgeSnapshot as Snapshot, type KnowledgeUnavailableReason, type TaskKind,
 } from '@starmeta-ai/contracts/rd';
 import type { KnowledgeSearchClient } from './agentkit';
+import { safeKnowledgeQuery } from './redaction';
 
-const MAX_QUERY_CHARS = 4_000;
-
-/** Server-generated query: user goal plus task context; no repository contents or absolute paths. */
+/** Preserve the complete input until retrieval can redact it with the provider's credentials. */
 export function knowledgeQuery(goal: string, taskKind: TaskKind, projectName: string): string {
   const header = `项目：${projectName}\n任务类型：${taskKind === 'review' ? '只读评审' : '编码'}\n目标：\n`;
-  const remaining = Math.max(0, MAX_QUERY_CHARS - Array.from(header).length);
-  return `${header}${Array.from(goal).slice(0, remaining).join('')}`;
+  return header + goal;
 }
 
 function snapshot(input: {
@@ -54,20 +52,21 @@ export async function retrieveKnowledge(input: RetrieveKnowledgeInput): Promise<
     return snapshot({ status: 'disabled', provider: binding.provider, knowledgeBaseId: binding.knowledgeBaseId,
       query: '', hits: [], createdAt });
   }
+  const query = safeKnowledgeQuery(input.query, client.redact, client.maxQueryChars);
   if (!client.configured) {
     return snapshot({ status: 'unavailable', provider: binding.provider, knowledgeBaseId: binding.knowledgeBaseId,
-      query: input.query, hits: [], reason: 'not_configured', createdAt });
+      query, hits: [], reason: 'not_configured', createdAt });
   }
   let result: Awaited<ReturnType<KnowledgeSearchClient['search']>>;
   try {
-    result = await client.search({ knowledgeBaseId: binding.knowledgeBaseId, query: input.query, topK: 6 });
+    result = await client.search({ knowledgeBaseId: binding.knowledgeBaseId, query, topK: 6 });
   } catch {
     result = { ok: false, reason: 'upstream' };
   }
   if (!result.ok || result.hits.some((hit) => hit.knowledgeBaseId !== binding.knowledgeBaseId)) {
     return snapshot({ status: 'unavailable', provider: binding.provider, knowledgeBaseId: binding.knowledgeBaseId,
-      query: input.query, hits: [], reason: result.ok ? 'invalid_response' : result.reason, createdAt });
+      query, hits: [], reason: result.ok ? 'invalid_response' : result.reason, createdAt });
   }
   return snapshot({ status: result.hits.length ? 'ready' : 'empty', provider: binding.provider,
-    knowledgeBaseId: binding.knowledgeBaseId, query: input.query, hits: result.hits, createdAt });
+    knowledgeBaseId: binding.knowledgeBaseId, query, hits: result.hits, createdAt });
 }

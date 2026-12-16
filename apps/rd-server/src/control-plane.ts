@@ -278,8 +278,12 @@ export class ControlPlane {
     });
   }
 
-  async updateProjectKnowledge(id: string, body: UpdateProjectKnowledgeBody, key?: string) {
-    return projects.updateProjectKnowledge(this.deps, id, body, key);
+  projectKnowledgeAccess(id: string) {
+    return projects.projectKnowledgeAccess(this.deps, id);
+  }
+
+  async updateProjectKnowledge(id: string, body: UpdateProjectKnowledgeBody, key?: string, caller?: CallerContext) {
+    return projects.updateProjectKnowledge(this.deps, id, body, key, caller);
   }
 
   listRunners() {

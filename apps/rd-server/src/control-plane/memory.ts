@@ -18,19 +18,27 @@ import * as shared from './shared';
 import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
 
+function currentBinding(deps: ControlPlaneDeps, projectId: string) {
+  return shared.projectKnowledge(deps.store.mustProject(projectId).settings_json, deps.state.p1Active ? projectId : undefined);
+}
+
 export async function knowledgeForSession(deps: ControlPlaneDeps, project: ProjectRow, body: shared.InsertSessionBody, session?: shared.SessionInsertOptions): Promise<KnowledgeSnapshot> {
-    const binding = shared.projectKnowledge(project.settings_json);
+    const binding = currentBinding(deps, project.id);
     if (session?.rootTaskId) {
       const root = deps.store.knowledgeSnapshots.forTask(session.rootTaskId);
-      if (!root) throw new RdError(ErrorCodes.conflict, '根会话知识快照缺失');
+      if (!root || root.projectId !== project.id) throw new RdError(ErrorCodes.conflict, '根会话知识快照缺失');
       if (!knowledgeBindingAllowsSnapshot(root.snapshot, binding)) {
         throw new RdError(ErrorCodes.conflict, '知识库绑定已变更，请新开会话');
       }
       return root.snapshot;
     }
-    return retrieveKnowledge({ binding, client: deps.knowledge,
+    const result = await retrieveKnowledge({ binding, client: deps.knowledge,
       query: knowledgeQuery(body.goal, body.taskKind ?? 'coding', project.name),
       createdAt: new Date().toISOString() });
+    if (!knowledgeBindingAllowsSnapshot(result, currentBinding(deps, project.id))) {
+      throw new RdError(ErrorCodes.conflict, '知识库绑定已变更，请新开会话');
+    }
+    return result;
 }
 
 function memoryText(deps: ControlPlaneDeps, text: string, max = 500): string {
@@ -56,6 +64,8 @@ export function listMemories(deps: ControlPlaneDeps, filter: { scope?: string; s
 export function knowledgeView(deps: ControlPlaneDeps, taskId: string) {
   const stored = deps.store.knowledgeSnapshots.forTask(taskId);
   if (!stored) return null;
+  if (deps.state.p1Active && (stored.projectId !== deps.store.mustTask(taskId).project_id ||
+    !knowledgeBindingAllowsSnapshot(stored.snapshot, currentBinding(deps, stored.projectId)))) return null;
   const { status, provider, knowledgeBaseId, queryHash, hits, reason, snapshotHash, createdAt } = stored.snapshot;
   return { snapshotId: stored.id, status, provider, knowledgeBaseId, queryHash, hits,
     ...(reason ? { reason } : {}), snapshotHash, createdAt };
@@ -64,8 +74,7 @@ export function knowledgeView(deps: ControlPlaneDeps, taskId: string) {
 export function knowledgeHits(deps: ControlPlaneDeps, task: TaskRow): KnowledgeHit[] {
   const stored = deps.store.knowledgeSnapshots.forTask(task.id);
   if (!stored || stored.snapshot.status !== 'ready') return [];
-  const binding = shared.projectKnowledge(deps.store.mustProject(task.project_id).settings_json);
-  if (!knowledgeBindingAllowsSnapshot(stored.snapshot, binding)) {
+  if (stored.projectId !== task.project_id || !knowledgeBindingAllowsSnapshot(stored.snapshot, currentBinding(deps, task.project_id))) {
     throw new RdError(ErrorCodes.conflict, '知识库绑定已变更，请新开会话');
   }
   return stored.snapshot.hits;

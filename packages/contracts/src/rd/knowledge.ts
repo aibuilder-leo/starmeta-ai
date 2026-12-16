@@ -9,6 +9,18 @@ export const KNOWLEDGE_MAX_TOTAL_CHARS = 8_000;
 
 const KnowledgeBaseId = z.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/,
   'Knowledge base ID must be an opaque identifier');
+
+/** Enterprise deployment policy. A project owner must still consent to external retrieval. */
+export const ProjectKnowledgeBindings = z.record(z.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/), KnowledgeBaseId);
+
+/** Only the current project's permitted target is disclosed to its owner. */
+export const ProjectKnowledgeAccess = z.object({
+  configured: z.boolean(),
+  knowledgeBaseId: KnowledgeBaseId.nullable(),
+  revoked: z.boolean(),
+}).strict();
+export type ProjectKnowledgeAccess = z.infer<typeof ProjectKnowledgeAccess>;
+
 const DisplayText = (max: number) => z.string().min(1).max(max).refine((value) =>
   ![...value].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127),
   'Expected display text without control characters');

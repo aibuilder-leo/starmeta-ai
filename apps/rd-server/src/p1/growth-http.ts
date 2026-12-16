@@ -84,7 +84,7 @@ export function registerP1GrowthRoutes(
   });
   app.post(memory + '/decision', async (req, reply) => {
     noStore(reply);
-    return options.growth.decideMemory(callerFor(req), { ...memoryDecision.parse(req.body), memoryId: memoryId(req) }, key(req));
+    return options.growth.decideAndSync(callerFor(req), { ...memoryDecision.parse(req.body), memoryId: memoryId(req) }, key(req));
   });
 
   const writeback = options.writeback;

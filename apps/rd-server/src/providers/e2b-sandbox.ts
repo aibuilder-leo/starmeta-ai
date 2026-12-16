@@ -10,7 +10,7 @@ import type {
 } from './sandbox';
 import { SANDBOX_READ_MAX_BYTES } from './sandbox';
 
-const shellQuote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
+export const shellQuote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
 const MAX_SEARCH_ARGUMENT_BYTES = 64 * 1024;
 const MAX_SEARCH_OUTPUT_BYTES = 256 * 1024;
 
@@ -60,7 +60,8 @@ function validateEndpoint(value: string): void {
 }
 
 export class E2bCompatibleSandboxProvider implements SandboxProvider {
-  readonly id = 'agentkit-e2b' as const;
+  readonly id: SandboxDescription['id'] = 'agentkit-e2b';
+  protected readonly workspace: string = '/workspace';
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutSeconds: number;
   private readonly requestTimeoutMs: number;
@@ -149,7 +150,7 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
     }
   }
 
-  private async runEnvdShell(sandboxId: string, command: string, timeoutMs: number, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  protected async runEnvdShell(sandboxId: string, command: string, timeoutMs: number, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     const url = this.envdUrl(sandboxId, '/commands');
     const instanceToken = this.instanceTokens.get(sandboxId);
     if (!instanceToken) throw new E2bSandboxError('e2b_unavailable', '缺少当前沙箱的实例授权');
@@ -195,7 +196,7 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
     const start = Math.max(1, Math.trunc(opts.startLine ?? 1));
     const end = opts.endLine === undefined ? null : Math.max(start, Math.trunc(opts.endLine));
     const result = await this.runEnvdShell(sandboxId,
-      `cd /workspace && ${guardPath(relative)}test -f ${quoted} && test -r ${quoted} && head -c ${SANDBOX_READ_MAX_BYTES + 1} < ${quoted} | base64 -w0`,
+      `cd ${this.workspace} && ${guardPath(relative)}test -f ${quoted} && test -r ${quoted} && head -c ${SANDBOX_READ_MAX_BYTES + 1} < ${quoted} | base64 -w0`,
       60_000);
     if (result.exitCode !== 0) throw new E2bSandboxError('e2b_rejected', '读取沙箱文件失败');
     const encoded = result.stdout.trim();
@@ -216,7 +217,7 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
       if (!/^sha256:[0-9a-f]{64}$/.test(expected)) throw new Error('edit_stale');
       const expectedHash = shellQuote(expected.slice('sha256:'.length));
       const result = await this.runEnvdShell(sandboxId, [
-        'cd /workspace && ' + guardPath(relative) + 'test -f ' + quoted + ' || exit 4',
+        'cd ' + this.workspace + ' && ' + guardPath(relative) + 'test -f ' + quoted + ' || exit 4',
         'staging=$(mktemp --tmpdir=' + parent + ' .starmate-edit-XXXXXXXX) || exit 5',
         'trap \'rm -f -- "$staging"\' EXIT',
         'base64 -d > "$staging" <<\'STARMATE_FILE\'',
@@ -232,7 +233,7 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
       return;
     }
     const result = await this.runEnvdShell(sandboxId,
-      `cd /workspace && ${guardPath(relative)}mkdir -p -- ${parent} && base64 -d > ${quoted} <<'STARMATE_FILE'\n${data}\nSTARMATE_FILE`,
+      `cd ${this.workspace} && ${guardPath(relative)}mkdir -p -- ${parent} && base64 -d > ${quoted} <<'STARMATE_FILE'\n${data}\nSTARMATE_FILE`,
       60_000);
     if (result.exitCode !== 0) throw new E2bSandboxError('e2b_rejected', '写入沙箱文件失败');
   }
@@ -243,7 +244,7 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
     const skipped = forMap ? ' -o -name dist -o -name build -o -name target -o -name vendor' : '';
     const prune = `\\( -type d \\( -name .git -o -name .local -o -name .ssh -o -name .aws -o -name node_modules${skipped} \\) -prune \\) -o`;
     const result = await this.runEnvdShell(sandboxId,
-      `cd /workspace && ${guardPath(relative)}test -e ${quoted} && find -P ${quoted} -mindepth ${relative === '.' ? 1 : 0} ${recursive ? '' : '-maxdepth 1 '}${prune} \\( -type f -o -type d \\) -printf '%y %p\\0' | head -z -n 1500`,
+      `cd ${this.workspace} && ${guardPath(relative)}test -e ${quoted} && find -P ${quoted} -mindepth ${relative === '.' ? 1 : 0} ${recursive ? '' : '-maxdepth 1 '}${prune} \\( -type f -o -type d \\) -printf '%y %p\\0' | head -z -n 1500`,
       60_000);
     if (result.exitCode !== 0) throw new E2bSandboxError('e2b_rejected', '列出沙箱目录失败');
     return result.stdout.split('\0').flatMap((line) => {
@@ -275,7 +276,7 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
       scopes.push(scope);
     }
     const result = await this.runEnvdShell(sandboxId,
-      `cd /workspace || exit 1; ${compile} ${locale}grep ${flags} -HnIZ -m ${limit} -- ${pattern} ${scopes.join(' ')} | head -n ${limit} | head -c ${MAX_SEARCH_OUTPUT_BYTES + 1}`,
+      `cd ${this.workspace} || exit 1; ${compile} ${locale}grep ${flags} -HnIZ -m ${limit} -- ${pattern} ${scopes.join(' ')} | head -n ${limit} | head -c ${MAX_SEARCH_OUTPUT_BYTES + 1}`,
       60_000);
     if (options.regex && result.exitCode === 3) throw new E2bSandboxError('e2b_not_supported', '沙箱缺少正则检索所需的 UTF-8 locale');
     if (result.exitCode !== 0) throw new E2bSandboxError('e2b_rejected', '检索沙箱文件失败');
@@ -293,12 +294,11 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
 
   async exec(sandboxId: string, req: SandboxExecRequest, onOutput: (chunk: SandboxExecChunk) => void): Promise<SandboxExecResult> {
     if (req.readOnly) throw new E2bSandboxError('e2b_not_supported', '该网关无法强制只读挂载检出目录');
-    this.envdUrl(sandboxId, '/commands');
     const started = Date.now();
-    const command = req.argv ? req.argv.map(shellQuote).join(' ') : req.shell ?? '';
-    if (!command.trim()) throw new E2bSandboxError('e2b_rejected', '命令不能为空');
+    const command = req.argv ? req.argv.map(shellQuote).join(' ') : req.shell?.trim() ? '/bin/sh -c ' + shellQuote(req.shell) : '';
+    if (!command) throw new E2bSandboxError('e2b_rejected', '命令不能为空');
     const cwd = this.checkedPath(req.cwd);
-    const wrapped = `cd /workspace && ${guardPath(cwd)}cd ${shellQuote('./' + cwd)} && ${command}`;
+    const wrapped = `cd ${this.workspace} && ${guardPath(cwd)}cd ${shellQuote('./' + cwd)} && ${command}`;
     const result = await this.runEnvdShell(sandboxId, wrapped, req.timeoutMs, req.signal);
     if (result.stdout) onOutput({ stream: 'stdout', text: result.stdout });
     if (result.stderr) onOutput({ stream: 'stderr', text: result.stderr });
@@ -310,7 +310,7 @@ export class E2bCompatibleSandboxProvider implements SandboxProvider {
 
   async exportCandidate(sandboxId: string, baseSha: string): Promise<SandboxCandidate> {
     const result = await this.runEnvdShell(sandboxId,
-      `cd /workspace && git rev-parse HEAD && git bundle create /tmp/candidate.bundle ${shellQuote(baseSha + '..HEAD')} >/dev/null 2>&1 && base64 -w0 /tmp/candidate.bundle`,
+      `cd ${this.workspace} && git rev-parse HEAD && git bundle create /tmp/candidate.bundle ${shellQuote(baseSha + '..HEAD')} >/dev/null 2>&1 && base64 -w0 /tmp/candidate.bundle`,
       120_000);
     if (result.exitCode !== 0) throw new E2bSandboxError('e2b_rejected', '导出候选失败');
     const [headSha, encoded] = result.stdout.trim().split('\n');

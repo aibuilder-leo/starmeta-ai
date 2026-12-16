@@ -137,6 +137,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/sessions',
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',
+  'POST /api/projects/:id/knowledge',
   'POST /api/projects/:id/retrospective',
   'POST /api/projects/:id/config',
   'POST /api/settings/kill-switch',
@@ -436,6 +437,8 @@ export class P1Http {
     if (JSON.stringify(before) !== JSON.stringify(after)) throw new ProjectAccessError('forbidden');
     const preview = this.options.preview;
     const { caller } = this.identity(req);
+    const manageableProjectIds = new Set(preview ? [] : after.filter((projectId) =>
+      this.options.access.allows(caller, 'manage_project', { projectId, kind: 'project' })));
     return preview ? { ...value, preview: {
       preparedAt: preview.preparedAt,
       sourceModifiedAt: preview.sourceModifiedAt,
@@ -443,7 +446,9 @@ export class P1Http {
     } } : { ...value, ...this.withHandling(caller, value), ...cp.runtimeStatus(), ...(this.options.handoffs ? { handoffInbox: this.options.handoffs.inbox(caller) } : {}),
       dispatchableProjectIds: this.options.start ? after.filter((projectId) =>
       this.options.access.allows(caller, 'dispatch', { projectId, kind: 'project' })) : [],
-    manageableProjectIds: after.filter((projectId) => this.options.access.allows(caller, 'manage_project', { projectId, kind: 'project' })),
+    manageableProjectIds: [...manageableProjectIds],
+    projects: value.projects.map(project => manageableProjectIds.has(project.id)
+      ? { ...project, knowledgeAccess: cp.projectKnowledgeAccess(project.id) } : project),
     projectRegistration: {
       ...(selfService ? { selfService } : {}),
       allowed: canRegisterProject(cp.store.database, caller, this.options.platformAdmins ?? []),

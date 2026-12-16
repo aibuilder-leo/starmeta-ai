@@ -9,6 +9,8 @@ import {
   type UpdateProjectCloudBody, type UpdateProjectKnowledgeBody, type UpdateProjectRetrospectiveBody,
 } from '@starmeta-ai/contracts/rd';
 import { contentHash } from '../runtime-files';
+import { allowedKnowledgeBase } from '../knowledge/bindings';
+import type { ProjectKnowledgeAccess } from '@starmeta-ai/contracts/rd';
 import * as sandboxes from './sandboxes';
 import * as overview from './overview';
 import * as shared from './shared';
@@ -80,8 +82,21 @@ export function recordLocalProject(deps: ControlPlaneDeps, id: string, name: str
   deps.store.audit('project.created', `接入项目 ${name.trim()}`, {});
 }
 
-export async function updateProjectKnowledge(deps: ControlPlaneDeps, id: string, body: UpdateProjectKnowledgeBody, key?: string) {
-  return shared.idempotent(deps, key, { op: 'project.knowledge', id, ...body }, async () => {
+export function projectKnowledgeAccess(deps: ControlPlaneDeps, id: string): ProjectKnowledgeAccess {
+  const knowledgeBaseId = allowedKnowledgeBase(id);
+  const previous = shared.projectKnowledge(deps.store.mustProject(id).settings_json);
+  return { knowledgeBaseId, configured: deps.knowledge.configured, revoked: !!previous && previous.knowledgeBaseId !== knowledgeBaseId };
+}
+
+export async function updateProjectKnowledge(deps: ControlPlaneDeps, id: string, body: UpdateProjectKnowledgeBody, key?: string, caller?: CallerContext) {
+  if (deps.state.p1Active && !caller) throw new RdError(ErrorCodes.forbidden, '需要项目负责人');
+  if (caller && body.knowledgeBaseId !== null) {
+    if (body.knowledgeBaseId !== allowedKnowledgeBase(id)) throw new RdError(ErrorCodes.forbidden, '项目未获准接入该知识库');
+    if (body.enabled && !deps.knowledge.configured) throw new RdError(ErrorCodes.conflict, '知识库服务尚未配置');
+    if (body.enabled && !body.acknowledgeExternalContent) throw new RdError(ErrorCodes.unauthorized_action, '启用知识库前需要确认内容会发送到外部服务');
+  }
+  const operationKey = caller && key ? 'p1.knowledge.' + requestHash([caller.issuer, caller.subjectId, id, key]) : key;
+  return shared.idempotent(deps, operationKey, { op: 'project.knowledge', id, ...body }, async () => {
     const current = deps.store.mustProject(id);
     if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '项目配置已变化');
     const settings = JSON.parse(current.settings_json) as Record<string, unknown>;
@@ -90,16 +105,21 @@ export async function updateProjectKnowledge(deps: ControlPlaneDeps, id: string,
     } else {
       const existing = shared.projectKnowledge(current.settings_json);
       const destinationChanged = existing?.knowledgeBaseId !== body.knowledgeBaseId;
-      const acknowledged = destinationChanged ? body.acknowledgeExternalContent === true : existing?.externalContentAcknowledged === true;
+      const acknowledged = body.acknowledgeExternalContent === true || (!destinationChanged && existing?.externalContentAcknowledged === true);
       if (body.enabled && !acknowledged) throw new RdError(ErrorCodes.unauthorized_action, '启用知识库前需要确认内容会发送到外部服务');
       settings.knowledge = KnowledgeBinding.parse({
         provider: 'agentkit', knowledgeBaseId: body.knowledgeBaseId, enabled: body.enabled,
         externalContentAcknowledged: acknowledged,
       });
     }
-    const updated = deps.store.updateProject(id, body.expectedVersion, { settings });
-    deps.store.audit('project.knowledge', body.knowledgeBaseId ? (body.enabled ? '绑定知识库' : '停用知识库') : '解除知识库绑定', {});
-    return { status: 200, body: { project: overview.listProjects(deps).projects.find((item) => item.id === updated.id) } };
+    const summary = body.knowledgeBaseId ? (body.enabled ? '确认外发检索内容并启用知识库' : '停用知识库') : '解除知识库绑定';
+    deps.store.atomic(() => {
+      const updated = deps.store.updateProject(id, body.expectedVersion, { settings });
+      if (caller) recordP1Audit(deps.store.database, caller, { projectId: id, action: 'project.knowledge', targetType: 'project',
+        targetId: id, version: updated.version, summary }, new Date().toISOString());
+      else deps.store.audit('project.knowledge', summary, {});
+    });
+    return { status: 200, body: { project: overview.listProjects(deps, [id]).projects[0] } };
   });
 }
 
