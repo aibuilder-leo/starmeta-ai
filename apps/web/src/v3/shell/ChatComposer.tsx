@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ChatPrompt, TaskCardGenerate, type ChatSummary, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
+import { ChatPrompt, GroupAutoRequest, TaskCardGenerate, type ChatSummary, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
 import { Markdown } from '../Markdown';
 import { MarkdownCopy } from '../MarkdownCopy';
 import { chatApi } from '../chat/transport';
@@ -66,7 +66,7 @@ export function useChatDraft(scope: string, removed?: Pick<ChatSummary, 'id' | '
     input, value, update, insert, preview: previewFor === scope && Boolean(value),
     togglePreview: () => { if (previewFor === scope) insert(value); else setPreview(scope); },
     clearSent: (sent: string) => { update('', sent); setPreview(undefined); },
-    command: (prefix: string) => insert(prefix + value.replace(/^\s*\/(?:do|review)?(?:\s+|$)/iu,'')),
+    command: (prefix: string) => insert(prefix + value.replace(/^\s*\/(?:do|review|team)?(?:\s+|$)/iu,'')),
     quote: (reply: string) => insert((value ? value + '\n\n' : '') + reply.split('\n').map(line => '> ' + line).join('\n') + '\n\n'),
   };
 }
@@ -112,6 +112,7 @@ type ComposerProps = {
   speech: boolean;
   big?: boolean;
   taskMode?: boolean;
+  team?: { available: boolean; active: boolean; text: string; blocked: boolean };
   privateChat?: boolean;
   unavailable?: boolean;
   busy: boolean;
@@ -119,12 +120,13 @@ type ComposerProps = {
   chatId?: string;
   running?: ChatTurn;
 };
-const commands = [
+const defaults = [
   { prefix: '/do ', label: '整理成任务', details: '生成任务卡，确认后开工' },
   { prefix: '/review ', label: '评审 PR', details: '输入 GitHub PR 链接' },
 ];
+const teamCommands = [...defaults, { prefix: '/team ', label: '自动组队', details: '发送后建群、分工并开工' }];
 
-export function ChatComposer({ draft, children, placeholder, speech, big, taskMode, privateChat, unavailable, busy, send, chatId, running }: ComposerProps) {
+export function ChatComposer({ draft, children, placeholder, speech, big, taskMode, team, privateChat, unavailable, busy, send, chatId, running }: ComposerProps) {
   const [wide, setWide] = useState(false);
   const [showCommands, setShow] = useState(false);
   const [choice, setChoice] = useState(0);
@@ -133,11 +135,12 @@ export function ChatComposer({ draft, children, placeholder, speech, big, taskMo
   const hintId = useId();
   const { value, input, preview } = draft;
   const trimmed = value.trim();
+  const commands = team?.available ? teamCommands : defaults;
   const task = !privateChat && /^\/do(?:\s|$)/iu.test(trimmed);
-  const limit = (task || taskMode ? TaskCardGenerate.shape.text.unwrap() : ChatPrompt).maxLength;
-  const size = task ? trimmed.slice(3).trim().length : trimmed.length;
+  const limit = (team?.active ? GroupAutoRequest.shape.text : task || taskMode ? TaskCardGenerate.shape.text.unwrap() : ChatPrompt).maxLength;
+  const size = team?.active ? team.text.length : task ? trimmed.slice(3).trim().length : trimmed.length;
   const exceeds = limit !== null && size > limit;
-  const blocked = busy || unavailable || exceeds;
+  const blocked = busy || unavailable || exceeds || (team?.active && team.blocked);
   const suggestions = !privateChat && !preview && showCommands;
   useLayoutEffect(() => {
     const box = input.current;
@@ -199,7 +202,7 @@ export function ChatComposer({ draft, children, placeholder, speech, big, taskMo
       {preview && <div className="draft-preview" tabIndex={0} role="region" aria-label="发送前预览">
         <Markdown text={value} className="shell-answer" headingTag="h2" />
       </div>}
-      <textarea hidden={preview} ref={input} placeholder={placeholder} rows={1} value={value} readOnly={busy} onKeyDown={keyDown}
+      <textarea hidden={preview} ref={input} placeholder={team?.active ? '描述开发需求和预期结果，发送后直接开工…' : placeholder} rows={1} value={value} readOnly={busy} onKeyDown={keyDown}
         onChange={event => {
           draft.update(event.target.value);
           setChoice(0); setShow(event.target.value.trimStart() === '/');
@@ -219,7 +222,8 @@ export function ChatComposer({ draft, children, placeholder, speech, big, taskMo
         <Voice enabled={speech} onText={text => draft.insert((input.current?.value ?? value) + text)} />
         {running ? <button type="button" className="send stop-answer" title="停止生成" aria-label="停止生成" disabled={unavailable || stopping === running.id}
           onClick={() => void stop()}><Glyph name="stop" /></button> :
-          <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={blocked || !trimmed} onClick={submit}><Glyph name="send" /></button>}
+          <button type="button" className="send" title={team?.active ? '组队并开工（Enter）' : '发送（Enter）'}
+            aria-label={team?.active ? '组队并开工' : '发送（Enter）'} disabled={blocked || !trimmed} onClick={submit}><Glyph name="send" /></button>}
       </div>
     </div>
     {exceeds && <div className="hint" role="alert">内容超出 {size - limit} 字，请精简后再发送。草稿已保留。</div>}

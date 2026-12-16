@@ -1,4 +1,4 @@
-import { ErrorCodes, ONBOARDING_GOAL, RdError } from '@starmeta-ai/contracts/rd';
+import { employeeTaskOutcome, ErrorCodes, ONBOARDING_GOAL, RdError, type EmployeeTaskOutcome, type TaskState } from '@starmeta-ai/contracts/rd';
 import type { ControlPlaneDeps } from './deps';
 
 /**
@@ -9,7 +9,7 @@ export interface EmployeeStats {
   windowDays: number;
   parallelShare: number | null;
   total: number; completed: number; completionRate: number | null; leadTimeMedianMs: number | null;
-  recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: 'accepted' | 'reworked' | 'failed' | 'cancelled' | 'running'; at: string }>;
+  recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: EmployeeTaskOutcome; at: string }>;
   failureReasons: Array<{ code: string; count: number }>;
   /** 近 7 天每天交付通过（完成）的工作项数，最后一项是今天。 */
   daily: number[];
@@ -37,7 +37,7 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
   const since = new Date(now.getTime() - windowDays * 86_400_000).toISOString();
   const db = deps.store.database;
   const scope = projectIds === undefined ? '' : `AND t.project_id IN (${projectIds.map(() => '?').join(',') || "''"})`;
-  const rows = db.all<{ id: string; public_number: string; title: string; state: string; failure_json: string | null; created_at: string; updated_at: string; rejects: number; first_pass: string | null; parallel: number; parent_task_id: string | null }>(`
+  const rows = db.all<{ id: string; public_number: string; title: string; state: TaskState; failure_json: string | null; created_at: string; updated_at: string; rejects: number; first_pass: string | null; parallel: number; parent_task_id: string | null }>(`
     SELECT t.id, t.public_number, t.title, t.state, t.failure_json, t.created_at, t.updated_at, t.parent_task_id,
       EXISTS(SELECT 1 FROM parallel_plans p WHERE p.root_id=t.id) AS parallel,
       (SELECT COUNT(*) FROM reviews r WHERE r.task_id = t.id AND r.decision = 'reject') AS rejects,
@@ -64,8 +64,6 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
     bump('verification_failed', db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM evidence WHERE passed = 0 AND task_id IN (${marks})`, ...ids)!.n);
     bump('out_of_scope', db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM evidence WHERE range_check NOT IN ('pass') AND task_id IN (${marks})`, ...ids)!.n);
   }
-  const outcome = (row: typeof rows[number]): EmployeeStats['recent'][number]['outcome'] => row.state === 'done' ? (row.rejects ? 'reworked' : 'accepted')
-    : row.state === 'failed' ? 'failed' : row.state === 'cancelled' ? 'cancelled' : 'running';
   const today = new Date(now.toISOString().slice(0, 10) + 'T00:00:00.000Z').getTime();
   const daily = Array.from({ length: 7 }, (_, i) => {
     const start = today - (6 - i) * 86_400_000, end = start + 86_400_000;
@@ -140,7 +138,7 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
     parallelShare: rootTasks.length ? rootTasks.filter(row => row.parallel).length / rootTasks.length : null,
     windowDays, total: terminal.length, completed: completed.length,
     completionRate: terminal.length ? completed.length / terminal.length : null, leadTimeMedianMs: median,
-    recent: rows.slice(0, 10).map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title, outcome: outcome(row), at: row.updated_at })),
+    recent: rows.slice(0, 10).map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title, outcome: employeeTaskOutcome(row.state, row.rejects), at: row.updated_at })),
     failureReasons: [...reasons].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count),
   };
 }

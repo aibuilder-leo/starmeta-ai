@@ -8,6 +8,12 @@
 2. 在控制面设置 `STARMATE_PUBLISHER=github`、`GITHUB_REPO` 和 `GITHUB_HTTP_REMOTE`。填入 App ID（`GITHUB_APP_ID`），将私钥通过部署 Secret 只读挂载到控制面，并通过 `GITHUB_APP_PRIVATE_KEY_FILE` 指定路径。使用 App 时将 `GITHUB_TOKEN` 留空。
 3. 平台管理员在星伴登记同一个仓库的受管检出和 GitHub 仓库标识。项目负责人确认云端检出、指定实际测试命令并绑定员工。发布时，控制面按仓库查找 App 安装，并申请仅限该仓库的短期令牌。工作项仍须通过原有闸门和候选验证，发布器将已验提交推到任务分支并创建 PR。[GitHub App 安装令牌说明](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
 
+### 使用本机代理发布单个 GitHub 项目
+
+如果组织在独立进程中保管凭据，可在可写工作台设置 `STARMATE_GITHUB_DELIVERY_FILE`，指向运维只读挂载的 JSON 文件。字段为 `projectId`、`repository`（owner/repo）和 `socketPath`（受保护的 Unix 套接字绝对路径）。仅对指定项目的受管检出生效，项目登记、origin 和仓库必须一致。个人、只读和已有连接保持原有权限。部署方须限制套接字及其父目录的访问，禁止将其挂入员工或验证沙箱。
+
+代理接收 `POST /github`，每个请求都带有上述项目和仓库标识。操作 `api` 带有 `method`、仓库内的相对 `path` 和可选的 JSON `body`，返回 GitHub 的 HTTP 状态和 JSON。只需支持查询任务分支、查询或创建 PR、更新原 PR 描述。操作 `push` 带有 `taskId`、`branch` 和完整的 `sha`，成功返回 2xx。代理须独立核对仓库、任务分支、当前授权及已验证提交，拒绝其余操作。控制面随后向 GitHub 核对分支和 PR 的 SHA。代理不可用时保留失败或待核对状态。停用前先完成在途交付的核对，再移除配置并重启服务。
+
 ### 从星伴接入项目
 
 三栏工作台在「工作回放」旁提供项目入口。个人接入默认关闭。可写 OIDC 环境显式设置 `STARMATE_P1_SELF_ENROLLMENT=1` 或 Helm 的 `writable.selfEnrollment=true` 后，个人和管理员默认打开同一个单地址表单。只读预览、本机开发和平台管理权限保持原状。

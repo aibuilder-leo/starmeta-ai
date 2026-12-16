@@ -7,7 +7,10 @@ const request = '订单列表按渠道筛选并补测试';
 const team = { mode: 'smart' as const, leadEmployeeId: 'lead' };
 const people = [['lead', '小程'], ['dev', '阿星'], ['rev', '小言']] as const;
 
-async function setup(page: Page, memberOnly = false) {
+async function setup(page: Page, memberOnly = false, entry: 'dialog' | 'home' | 'dm' = 'dialog', multiple = false) {
+  const projects = [{ id: 'p1', name: '订单项目', codeHostKind: 'github', remoteProjectRef: 'example/orders' },
+    ...(multiple ? [{ id: 'p2', name: '消息项目' }] : [])];
+  const projectIds = projects.map(p => p.id);
   const writes: { path: string; body: Record<string, unknown> }[] = [];
   const base = { id: 'g1', name: '订单改造', projectId: 'p1', userIds: ['user'], employeeIds: people.map(([id]) => id),
     canManage: !memberOnly, version: 1, updatedAt: new Date().toISOString(), team };
@@ -35,7 +38,14 @@ async function setup(page: Page, memberOnly = false) {
         group = { ...base, ...req.postDataJSON() };
         return json(group);
       }
-      if (path === 'groups/g1/works') { requested = true; return json(work); }
+      if (path === 'groups/auto' || path === 'groups/g1/works') {
+        requested = true;
+        if (path === 'groups/auto') group = base;
+        if (path === 'groups/auto' || req.postDataJSON().autoStart) {
+          Object.assign(work, { canStart: false, state: 'running', taskId: 't1', diffOnly: !!req.postDataJSON().diffOnly });
+        }
+        return json(work);
+      }
       if (path === 'groups/g1/works/w1/start') {
         Object.assign(work, { canStart: false, state: 'running', taskId: 't1' });
         return json(work);
@@ -43,9 +53,9 @@ async function setup(page: Page, memberOnly = false) {
       if (path === 'groups/g1/messages') return json({ id: 'm2' });
     }
     if (path === 'auth/me') return json({ userId: 'user', displayName: '项目同事', csrfToken: 'test-csrf' });
-    if (path === 'overview') return json({ projects: [{ id: 'p1', name: '订单项目' }],
-      employees: people.map(([id, name]) => ({ ...employee(id, name), projectIds: ['p1'] })),
-      dispatchableProjectIds: memberOnly ? [] : ['p1'], manageableProjectIds: [], sessions: { inbox: [], active: [], recent: [] } });
+    if (path === 'overview') return json({ projects,
+      employees: people.map(([id, name]) => ({ ...employee(id, name), projectIds })),
+      dispatchableProjectIds: memberOnly ? [] : projectIds, manageableProjectIds: [], sessions: { inbox: [], active: [], recent: [] } });
     if (path === 'chats') return json({ chats: [] });
     if (path === 'collaboration') return json({ groups: true });
     if (path === 'groups') return json({ groups: group ? [group] : [] });
@@ -58,8 +68,8 @@ async function setup(page: Page, memberOnly = false) {
     if (path === 'groups/g1/stream') return route.fulfill({ status: 204 });
     return route.fulfill({ status: 404, json: {} });
   });
-  await page.goto(memberOnly ? '/#/v3/groups/g1?shell=3' : '/#/v3?shell=3');
-  if (!memberOnly) {
+  await page.goto(entry === 'dm' ? '/#/v3/dm/lead?shell=3' : memberOnly ? '/#/v3/groups/g1?shell=3' : '/#/v3?shell=3');
+  if (!memberOnly && entry === 'dialog') {
     if ((page.viewportSize()?.width ?? 1280) < 901) await page.getByRole('button', { name: '打开导航' }).click();
     await page.getByTitle('新建群组').click();
   }
@@ -80,11 +90,13 @@ test('智能组队可调整人选，保留需求，确认分工后才启动并�
   expect(writes.map(w => w.path)).toEqual(['groups/recommend', 'groups']);
   expect(writes[1]?.body).toMatchObject({ team, employeeIds: ['lead', 'dev', 'rev'] });
   await page.getByRole('checkbox', { name: '仅交付代码差异' }).check();
+  await page.getByRole('checkbox', { name: '先确认分工' }).check();
   await page.getByRole('button', { name: '发送需求' }).click();
   const card = page.getByRole('article', { name: '群内分工' });
   await expect(card).toContainText('阿星 · 实现筛选与回归测试');
   await expect(card).toContainText('小言 · 交叉检查');
   expect(writes).toHaveLength(3);
+  expect(writes[2]?.body.autoStart).toBeUndefined();
   expect(writes[2]).toMatchObject({ path: 'groups/g1/works', body: { text: request, expectedVersion: 1, requestId: expect.any(String), diffOnly: true } });
   await card.getByRole('button', { name: '确认分工并开始' }).click();
   await expect(card.getByRole('link', { name: '查看任务进度' })).toHaveAttribute('href', /\/g\/t1$/);
@@ -117,9 +129,14 @@ test('手机手动组队需选择主 Agent，群讨论与需求分开', async ({
   await input.fill(request);
   await page.getByRole('button', { name: '提需求' }).click();
   await expect(input).toHaveValue('/do ' + request);
+  await expect(page.getByRole('checkbox', { name: '先确认分工' })).not.toBeChecked();
+  await expect(page.getByText(/发送后自动分工并开工/)).toBeVisible();
   await input.press('Enter');
   await expect(page.getByRole('article')).toContainText('空值覆盖全部渠道');
-  expect(writes[2]?.path).toBe('groups/g1/works');
+  await expect(page.getByRole('link', { name: '查看任务进度' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '确认分工并开始' })).toHaveCount(0);
+  expect(writes[2]).toMatchObject({ path: 'groups/g1/works', body: { autoStart: true, expectedVersion: 1, text: request } });
+  expect(writes).toHaveLength(3);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
@@ -149,6 +166,7 @@ test('讨论群可升级，修改团队后旧分工必须重新提出', async ({
   expect(writes[1]?.body).toMatchObject({ expectedVersion: 1, team: { mode: 'manual', leadEmployeeId: 'lead' } });
   work.groupVersion = 2;
   await input.fill('/do ' + request);
+  await page.getByRole('checkbox', { name: '先确认分工' }).check();
   await input.press('Enter');
   const start = page.getByRole('button', { name: '确认分工并开始' });
   await expect(start).toBeEnabled();
@@ -158,4 +176,84 @@ test('讨论群可升级，修改团队后旧分工必须重新提出', async ({
   await expect(page.getByRole('article')).toContainText('分工已过期');
   await expect(start).toHaveCount(0);
   expect(writes.map(w => w.path)).toEqual(['groups', 'groups/g1', 'groups/g1/works', 'groups/g1']);
+});
+
+test('私聊只把本条明确要求自动组队的需求带进群，由该员工牵头，发送一次直接开工', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 740 });
+  const { writes } = await setup(page, false, 'dm');
+  const input = page.getByRole('textbox', { name: '私聊输入' });
+  await expect(page.getByRole('button', { name: '自动组队' })).toBeVisible();
+  await input.fill('请问现在自动组队需要确认吗？');
+  await expect(page.getByRole('button', { name: '组队并开工' })).toHaveCount(0);
+  await input.fill('请自动组队：' + request);
+  await expect(page.getByText('小程 牵头')).toBeVisible();
+  await expect(page.getByText(/仅本条需求会带入群/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '组队并开工' })).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await input.press('Enter');
+  await expect(page.getByRole('link', { name: '查看任务进度' })).toHaveAttribute('href', /\/g\/t1$/);
+  await expect(page.getByRole('article')).toContainText('按项目设置交付');
+  expect(writes).toEqual([{ path: 'groups/auto', body: { projectId: 'p1', leadEmployeeId: 'lead', text: request, requestId: expect.any(String) } }]);
+});
+
+test('新对话可自动选主 Agent，网络错误重试复用原请求，并保留差异交付限制', async ({ page }) => {
+  const { writes } = await setup(page, false, 'home');
+  const input = page.getByRole('textbox', { name: '输入消息' });
+  await page.getByRole('button', { name: '自动组队' }).click();
+  await input.fill(request);
+  await page.getByRole('checkbox', { name: '仅交付代码差异' }).check();
+  const first = page.waitForRequest('**/rd-api/api/groups/auto');
+  await page.route('**/rd-api/api/groups/auto', route => route.abort(), { times: 1 });
+  await input.press('Enter');
+  const key = (await first).headers()['idempotency-key'];
+  expect(key).toBeTruthy();
+  await expect(input).toHaveValue(request);
+  await page.getByRole('alert').getByRole('button', { name: '重试' }).click();
+  await expect(page.getByRole('article')).toContainText('仅交付代码差异');
+  expect(writes).toEqual([{ path: 'groups/auto', body: { projectId: 'p1', text: request, requestId: key, diffOnly: true } }]);
+});
+
+test('多项目私聊只按所选项目执行，/team 拒绝空需求并提示发布仓库', async ({ page }) => {
+  const { writes } = await setup(page, false, 'dm', true);
+  const input = page.getByRole('textbox', { name: '私聊输入' });
+  await input.fill('/team ' + request);
+  const send = page.getByRole('button', { name: '组队并开工' });
+  await expect(send).toBeDisabled();
+  await input.press('Enter');
+  await page.getByRole('combobox', { name: '组队项目' }).selectOption('p1');
+  await expect(page.getByText(/向 example\/orders 推送分支并创建 PR/)).toBeVisible();
+  await input.fill('/team ');
+  await expect(send).toBeDisabled();
+  expect(writes).toEqual([]);
+  await input.fill('/team ' + request);
+  await input.press('Enter');
+  await expect(page.getByRole('link', { name: '查看任务进度' })).toBeVisible();
+  expect(writes).toEqual([{ path: 'groups/auto', body: { projectId: 'p1', leadEmployeeId: 'lead', text: request, requestId: expect.any(String) } }]);
+});
+
+test('新对话切换项目后不会丢失原草稿的交付限制', async ({ page }) => {
+  await setup(page, false, 'home', true);
+  const input = page.getByRole('textbox', { name: '输入消息' });
+  const project = page.getByRole('combobox', { name: '新对话关联项目' });
+  await input.fill('/team ' + request);
+  await page.getByRole('checkbox', { name: '仅交付代码差异' }).check();
+  await project.selectOption('p2');
+  await expect(input).toHaveValue('');
+  await expect(page.getByRole('button', { name: '组队并开工' })).toHaveCount(0);
+  await project.selectOption('p1');
+  await expect(input).toHaveValue('/team ' + request);
+  await expect(page.getByRole('checkbox', { name: '仅交付代码差异' })).toBeChecked();
+});
+
+test('私聊指令可切回仅聊天，失去派活权限时禁止开工', async ({ page }) => {
+  const { writes } = await setup(page, true, 'dm');
+  const input = page.getByRole('textbox', { name: '私聊输入' });
+  await expect(page.getByRole('button', { name: '自动组队' })).toHaveCount(0);
+  await input.fill('/team ' + request);
+  await expect(page.getByRole('button', { name: '组队并开工' })).toBeDisabled();
+  await input.press('Enter');
+  await page.getByRole('button', { name: '仅聊天' }).click();
+  await expect(input).toHaveValue(request);
+  await expect(page.getByRole('button', { name: '发送（Enter）' })).toBeEnabled();
+  expect(writes).toEqual([]);
 });

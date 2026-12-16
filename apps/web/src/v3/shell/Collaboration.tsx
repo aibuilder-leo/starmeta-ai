@@ -6,6 +6,7 @@ import { rdFetch } from '../../rd-transport';
 import type { Project, V3Employee } from '../types';
 import { DiscussionActions } from './DiscussionActions';
 import { WorkspaceIcon } from './WorkspaceIcon';
+import { teamDelivery } from './AutoTeam';
 import { GroupWorkCard, GroupWorkList, useGroupWorks, workPath } from './GroupWork';
 import { post, rd } from '../http';
 import { chatApi } from '../chat/transport';
@@ -93,6 +94,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
   const [group, setGroup] = useState<GroupSummary>();
   const { works, error: workError } = useGroupWorks(group);
   const [diffOnly, setDiffOnly] = useState(false);
+  const [previewPlan, setPreviewPlan] = useState(false);
   const [sendError, setSendError] = useState('');
   const [minutes, setMinutes] = useState<GroupMinutes>();
   const [items, setItems] = useState<GroupMessage[]>([]);
@@ -129,15 +131,17 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
   }, [latestVersion, group?.version, refresh]);
   useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items, works[0]?.id]);
   useEffect(() => { if (initialRequest) onPrepared(); }, [initialRequest, onPrepared]);
-  const managedProject = group?.canManage ? groupProjects.find(p => p.id === group.projectId) : undefined;
+  const dispatchProject = groupProjects.find(p => p.id === group?.projectId);
+  const managedProject = group?.canManage ? dispatchProject : undefined;
   const members = employees.filter(e => group?.employeeIds.includes(e.id));
   const lead = members.find(e => e.id === group?.team?.leadEmployeeId);
-  const canPrepare = group && groupProjects.some(p => p.id === group.projectId);
+  const canPrepare = group && !!dispatchProject;
   const canDispatch = !!canPrepare && !!group.team;
   const label = (id: string) => id === userId ? '我' : (group?.people?.find(p => p.userId === id)?.displayName || '项目成员');
   const composer = useGroupMentions(members.filter(e => !e.projectReadiness || readyForProject(e, group?.projectId)), 'discussion',
     busy || !group, Boolean(managedProject), initialRequest ? '/do ' + initialRequest : '');
   const { text, mentionIds } = composer;
+  useEffect(() => { setSendError(''); }, [text, diffOnly, previewPlan]);
   const demand = demandCommand.test(text.trim());
   const content = text.trim().replace(demandCommand, '');
   const disabled = busy || !group || !content || content.length > 4000 || (demand && !canDispatch);
@@ -145,9 +149,10 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
     if (disabled || !group) return;
     setBusy(true); setSendError('');
     try {
-      if (demand) await post(workPath(id), { text: content, expectedVersion: group.version, ...(diffOnly ? { diffOnly: true } : {}) }, true);
+      if (demand) await post(workPath(id), { text: content, expectedVersion: group.version,
+        ...(!previewPlan ? { autoStart: true } : {}), ...(diffOnly ? { diffOnly: true } : {}) }, true);
       else await post(groupPath(id) + '/messages', { text, mentionIds, expectedVersion: group.version }, true);
-      composer.reset('', true); setDiffOnly(false); await refresh();
+      composer.reset('', true); setDiffOnly(false); setPreviewPlan(false); await refresh();
     } catch (e) { setSendError(message(e)); } finally { setBusy(false); }
   };
   const retry = async (row: GroupMessage) => {
@@ -173,7 +178,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
       {!items.length && (canDispatch && lead ? <div className="group-welcome">
         <EmpAv employee={lead} lg />
         <h2>{lead.name} 负责协调开发和交付</h2>
-        <p>{demand ? '发送需求后，先在群里核对分工和验收条件。' : '点「提需求」或输入 /do，让主 Agent 安排分工。普通消息只用于讨论。'}</p>
+        <p>点「提需求」或输入 /do，发送后由主 Agent 自动分工、开发和交付。普通消息只用于讨论。</p>
       </div> : <div className="empty">{group ? '在这里讨论需求，点名邀请员工发言。' : error || '正在读取…'}</div>)}
       {group && !!previous.length &&
         <details className="group-previous"><summary>查看更早的待确认需求</summary>
@@ -199,13 +204,17 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
     </div></div>
     <div className="composer-wrap discussion-footer">
       {(error || workError) && <div role="alert" className="hint">{error || workError} <button className="btn sm" onClick={() => void refresh()}>重试</button></div>}
-      {sendError && <div role="alert" className="hint">{sendError} <button className="btn sm" onClick={() => { setSendError(''); void refresh(); }}>刷新群组</button></div>}
+      {sendError && <div role="alert" className="hint">{sendError} 发送内容已保留。
+        <button className="btn sm" disabled={disabled} onClick={() => void send()}>重试发送</button>
+        <button className="btn sm" onClick={() => { setSendError(''); void refresh(); }}>刷新群组</button></div>}
       {draft.error && <div role="alert" className="hint">任务草稿未生成。{draft.error}</div>}
       {draft.busy && <div role="status" className="hint">正在整理任务，完成后会打开草稿供你确认。</div>}
       {(canDispatch || demand) && <div className="draft-purpose group-purpose" data-active={demand || undefined}>
         {demand ? <>
           <span role="status">{!canDispatch ? (!group?.team ? '请先在管理群组中设置主 Agent。' : '需要项目派活权限。') :
-            busy ? '主 Agent 正在安排分工…' : '需求和分工对群内可见，确认后才开始。'}</span>
+            busy ? (previewPlan ? '主 Agent 正在安排分工…' : '主 Agent 正在分工并启动任务…') :
+            previewPlan ? '需求和分工对群内可见，确认后才开始。' :
+            '发送后自动分工并开工，项目成员可按权限查看。' + teamDelivery(dispatchProject, diffOnly)}</span>
           <button type="button" disabled={busy} onClick={() => composer.reset(content, true)}>仅讨论</button>
         </> : <button type="button" disabled={busy} onClick={() => composer.reset('/do ' + text, true)}><WorkspaceIcon name="task"/>提需求</button>}
       </div>}
@@ -214,8 +223,12 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
       {!demand && !!mentionIds.length && <p className="mention-audience" aria-live="polite">将邀请 <b>{mentionIds.map(id => members.find(m => m.id === id)?.name).join('、')}</b> 在群里回复</p>}
       {content.length > 4000 && <p role="alert" className="mention-audience">群消息最多 4000 字，请缩短后再发送。</p>}
       <div className="cbar">{!demand && composer.button}
-        {demand && canDispatch && <label className="group-diff"><input type="checkbox" checked={diffOnly} disabled={busy}
-          onChange={e => setDiffOnly(e.target.checked)} />仅交付代码差异</label>}
+        {demand && canDispatch && <>
+          <label className="group-diff"><input type="checkbox" checked={previewPlan} disabled={busy}
+            onChange={e => setPreviewPlan(e.target.checked)} />先确认分工</label>
+          <label className="group-diff"><input type="checkbox" checked={diffOnly} disabled={busy}
+            onChange={e => setDiffOnly(e.target.checked)} />仅交付代码差异</label>
+        </>}
         {canPrepare && !demand && <DiscussionActions taskCount={context.length} truncated={request.length>3000}
           minutesCount={ready?.count ?? 0} busy={draft.busy}
           onTask={() => void draft.create(group.projectId, request.slice(-3000))}

@@ -92,9 +92,12 @@ async function generate<T>(rounds: ReadOnlyRounds, active: () => boolean, instru
   throw new RdError(ErrorCodes.not_ready, '未生成有效分工，请补充具体需求后重试');
 }
 
-export async function recommend(rounds: ReadOnlyRounds, roster: Candidate[], text: string, active: () => boolean) {
-  requireLead(roster);
-  const { choices: people, resolve, describe } = choices(roster.filter(e => e.canLead || e.canDevelop || e.canReview));
+export async function recommend(rounds: ReadOnlyRounds, roster: Candidate[], text: string, active: () => boolean, auto?: { leadEmployeeId?: string }) {
+  const pinnedLead = auto?.leadEmployeeId;
+  requireLead(roster, pinnedLead);
+  const eligible = roster.filter(e => e.canLead || e.canDevelop || e.canReview);
+  const { choices: people, resolve, describe } = choices(pinnedLead
+    ? eligible.map(e => ({ ...e, canLead: e.employeeId === pinnedLead })) : eligible);
   const lead = people.find(p => p.canLead)!;
   return generate(rounds, active,
     '根据研发需求推荐精简团队，优先按岗位和职责匹配。仅输出 JSON 对象，字段 name（群名最多60字）、leadEmployeeId（canLead 为 true 的主 Agent 编号）、' +
@@ -105,10 +108,18 @@ export async function recommend(rounds: ReadOnlyRounds, roster: Candidate[], tex
     raw => {
       const parsed = GroupRecommendation.parse(raw);
       const leadEmployeeId = resolve(parsed.leadEmployeeId);
+      if (pinnedLead && leadEmployeeId !== pinnedLead) invalid('必须由指定的主 Agent 牵头，请选 canLead 为 true 的员工');
       requireLead(roster, leadEmployeeId);
       if (parsed.employeeIds.length > 5 || (people.length > 1 && parsed.employeeIds.length < 2)) invalid('请至少邀请一名可协作成员，最多五人');
-      return GroupRecommendation.parse({ ...parsed, reason: describe(parsed.reason), leadEmployeeId, employeeIds: parsed.employeeIds.map(resolve) });
-    });
+      const employeeIds = parsed.employeeIds.map(resolve);
+      if (auto) {
+        const developers = eligible.filter(e => e.canDevelop && e.employeeId !== leadEmployeeId);
+        const reviewers = eligible.filter(e => e.canReview && !e.canDevelop);
+        if (developers.length && !developers.some(e => employeeIds.includes(e.employeeId))) invalid('请邀请可协作的开发或测试员工');
+        if (reviewers.length && !reviewers.some(e => employeeIds.includes(e.employeeId))) invalid('请邀请独立评审员');
+      }
+      return GroupRecommendation.parse({ ...parsed, reason: describe(parsed.reason), leadEmployeeId, employeeIds });
+    }, pinnedLead);
 }
 
 export async function propose(store: Store, rounds: ReadOnlyRounds, group: GroupSummary, roster: Candidate[], text: string, active: () => boolean) {

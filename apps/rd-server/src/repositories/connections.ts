@@ -11,6 +11,7 @@ import type { Db } from '../db';
 import { git, gitEnv } from '../git';
 import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
 import { GithubPublisher } from '../publisher';
+import { brokeredGithubPublisher, readGithubDeliveryBinding, type GithubDeliveryBinding } from './github-delivery';
 import { GithubCodeHost } from '../codehost';
 import { githubCheckoutTimeoutMs, githubConnectorActor, githubConnectorFromEnv, githubItems, type GithubConnector } from './github-connector';
 import { setGithubSource } from './github-source';
@@ -61,6 +62,7 @@ export interface RepositoryOptions {
   ezoneEnrollment?: EzoneEnrollment;
   authorization?: GithubAuthorization;
   connector?: GithubConnector;
+  delivery?: GithubDeliveryBinding;
   fetchImpl?: typeof fetch;
   checkout?: typeof checkoutRepository;
   anonymousCheckout?: AnonymousCheckout;
@@ -116,7 +118,9 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
     authorization = { app, slug, clientId, clientSecret };
   }
   const connector = githubConnectorFromEnv(env);
+  const delivery = !local && env.STARMATE_GITHUB_DELIVERY_FILE?.trim();
   return { origin, local, ...(!local && env.STARMATE_P1_SELF_ENROLLMENT === '1' ? { personalEnrollment: true } : {}),
+    ...(delivery ? { delivery: readGithubDeliveryBinding(delivery) } : {}),
     ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin } : {}), ...(ezoneEnrollment ? { ezoneEnrollment } : {}),
     ...(authorization ? { authorization } : {}), ...(connector ? { connector } : {}) };
 }
@@ -257,7 +261,10 @@ export class RepositoryConnections {
 
   githubPublisher(id: string): GithubPublisher | undefined {
     const row = this.connection(id);
-    if (!row) return;
+    if (!row) {
+      const config = this.options.delivery;
+      return config?.projectId === id && !this.local ? brokeredGithubPublisher(config) : undefined;
+    }
     if (personalCheckout(row)) throw new RdError(ErrorCodes.not_ready, '个人检出未授权代理访问或发布');
     if (row.actor === githubConnectorActor) throw new RdError(ErrorCodes.not_ready, '该 GitHub 连接器只接收事件');
     if (row.source === 'ezone-token') throw new RdError(ErrorCodes.not_ready, 'Ezone 仓库已检出，尚未接通评审发布');

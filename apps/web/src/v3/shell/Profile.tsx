@@ -76,7 +76,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
   const [skillError, setSkillError] = useState<string>();
   useEffect(() => setEmployee(initial), [initial]);
   const [tab, setTab] = useState<'overview' | 'work' | 'growth' | 'memory' | 'settings'>('overview');
-  const separate = useEmployeeStats(record ? undefined : initial.id);
+  const separate = useEmployeeStats(record ? undefined : initial.id, initial.state);
   const { stats, failed, setStats } = record ?? separate;
   const [metrics, setMetrics] = useState<MetricsView>();
   useEffect(() => {
@@ -102,7 +102,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       setStats(await shellApi.employeeStats(employee.id));
     } catch (problem) { setConflictError(problem instanceof Error ? problem.message : '处理失败'); }
   };
-  const working = employee.state === 'ready' && (stats?.recent.some((item) => item.outcome === 'running') ?? false);
+  const working = employee.state === 'ready' && stats?.recent.find((item) => item.outcome === 'running');
   const weekly = metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs
     ? { used: metrics.weeklyWallMs, limit: metrics.weeklyWallLimitMs } : undefined;
   const status = employee.state !== 'ready' ? stateLabel[employee.state] ?? '状态待确认' : !stats ? '就绪' : working ? '工作中' : '空闲';
@@ -130,7 +130,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       {weekly && <><div className="grp-t">近 7 天工时</div><div className="meter"><i style={{ width: `${Math.min(100, Math.round(weekly.used / weekly.limit * 100))}%` }} /></div><div className="tiny">{duration(weekly.used)} / {duration(weekly.limit)}</div></>}
       {stats?.daily && <><div className="grp-t">近 7 天完成</div><div className="spark big" role="img" aria-label={`每天完成 ${stats.daily.join('、')} 件`}>{stats.daily.map((count, i) => <i key={i} title={`${count} 件`} style={{ height: `${Math.round(count / Math.max(1, ...stats.daily!) * 100)}%` }} />)}</div></>}
       {stats && <><div className="grp-t">现在</div>
-        <div className="now-box">{working ? <span>{`在做：${stats.recent.find((item) => item.outcome === 'running')?.title ?? ''}`}</span> : <span className="muted">{employee.state === 'ready' ? hasReadyProject(employee) ? '空闲，可以接活' : '尚无就绪项目' : status}</span>}</div></>}
+        <div className="now-box">{working ? <span>{`在做：${working.title}`}</span> : <span className="muted">{employee.state === 'ready' ? hasReadyProject(employee) ? '空闲，可以接活' : '尚无就绪项目' : status}</span>}</div></>}
       {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">{`· ${item.publicNumber} ${item.title}`}</div>)}</> : null}
     </>}
     {tab === 'work' && stats && <>
