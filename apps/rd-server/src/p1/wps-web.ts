@@ -17,7 +17,7 @@ type Entry = { session: AuthSession; proof: Proof; validUntil: number; expires: 
 
 /** This two-person pilot is single-instance. Forget all grants on restart or rollback. */
 export class WpsWebAuth {
-  private readonly pending = new Map<string, number>();
+  private readonly pending = new Map<string, { challenge: string; expires: number; claimed: boolean }>();
   private readonly redeemed = new Map<string, number>();
   private readonly sessions = new Map<string, Entry>();
   private readonly host: string;
@@ -45,9 +45,8 @@ export class WpsWebAuth {
 
   private prune() {
     const now = Date.now();
-    for (const items of [this.pending, this.redeemed]) {
-      for (const [key, expires] of items) if (expires <= now) items.delete(key);
-    }
+    for (const [key, tx] of this.pending) if (tx.expires <= now) this.pending.delete(key);
+    for (const [key, expires] of this.redeemed) if (expires <= now) this.redeemed.delete(key);
     for (const { session } of this.sessions.values()) this.sessionActive(session);
   }
 
@@ -66,9 +65,11 @@ export class WpsWebAuth {
       this.prune();
       const previous = readAuthCookie(req.headers.cookie, sessionName);
       if (previous) this.sessions.delete(digest(previous));
+      const superseded = readAuthCookie(req.headers.cookie, transactionName);
+      if (superseded) this.pending.delete(digest(superseded));
       if (this.pending.size >= 128) throw new AuthError('auth_unavailable');
       const tx = token(), challenge = token();
-      this.pending.set(digest(tx + challenge), Date.now() + 120_000);
+      this.pending.set(digest(tx), { challenge: digest(challenge), expires: Date.now() + 120_000, claimed: false });
       reply.header('Set-Cookie', [cookie(sessionName), cookie(transactionName, tx, 120)]);
       return WpsWebStart.parse({ appId: this.web.appId, challenge });
     });
@@ -76,13 +77,18 @@ export class WpsWebAuth {
       const input = WpsWebLogin.safeParse(req.body).data;
       const tx = readAuthCookie(req.headers.cookie, transactionName);
       this.prune();
-      if (!input || !tx || !this.pending.delete(digest(tx + input.challenge))) throw new AuthError('auth_required');
-      reply.header('Set-Cookie', cookie(transactionName));
+      if (!input || !tx) throw new AuthError('auth_required');
+      const transaction = digest(tx);
+      const pending = this.pending.get(transaction);
+      if (!pending || pending.claimed || pending.challenge !== digest(input.challenge)) throw new AuthError('auth_required');
+      pending.claimed = true;
       const key = digest(input.code);
       if (this.redeemed.has(key) || this.redeemed.size >= 256) throw new AuthError('auth_required');
       const issued = Date.now();
       this.redeemed.set(key, issued + 600_000);
       const proof = await this.bridge.webLogin(input.code).catch(() => undefined);
+      // A newer launch in the same webview may have switched accounts while we awaited WPS.
+      if (!this.pending.delete(transaction) || pending.expires <= Date.now()) throw new AuthError('auth_required');
       if (!proof || !proof.active()) throw new AuthError('auth_required');
       const expires = issued + Math.min(proof.expiresIn, 3600) * 1000;
       const remaining = Math.floor((expires - Date.now()) / 1000);
@@ -91,7 +97,7 @@ export class WpsWebAuth {
       const session: AuthSession = { provider: 'wps', userId: proof.userId, issuer: proof.issuer, displayName: proof.displayName,
         tokenHash: digest(value), csrfToken: token(), expiresAt: new Date(expires).toISOString() };
       this.sessions.set(session.tokenHash, { session, proof, expires, validUntil: Date.now() + 60_000 });
-      reply.removeHeader('Set-Cookie').header('Set-Cookie', [cookie(transactionName), cookie(sessionName, value, remaining)]);
+      reply.header('Set-Cookie', [cookie(transactionName), cookie(sessionName, value, remaining)]);
       return WpsWebSession.parse({ ok: true });
     });
   }
