@@ -7,6 +7,7 @@ import './group-questions.css';
 import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
 import { AnalysisDetails } from './AnalysisDetails';
+import { WatchTask } from '../assistant/Entry';
 import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { api, openSessionStream } from '../api';
@@ -185,6 +186,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
     <main className="pane mainpane">
       <div className="main-head"><span className="grp"><WorkspaceIcon name="task"/></span><div className="title"><h1><b>{session.task.title}</b></h1>
         <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{session.task.projectName} · {members.length+1} 位成员 · 共享任务上下文</div></div>
+        {!session.p1Features?.readOnlyPreview && <WatchTask task={session.task} className="story-link"/>}
         <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><WorkspaceIcon name="history"/> 工作回放</a>
         <div className="members"><Av name={meName} color={meColor} />{members.map((id) => { const e = employeeOf(employees, id); return e ? <EmpAv key={id} employee={e} /> : null; })}</div></div>
       <div className="thread" ref={thread} role="region" aria-label="任务时间线" tabIndex={0}><div className="thread-inner">

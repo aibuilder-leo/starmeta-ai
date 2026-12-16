@@ -5,6 +5,7 @@ import { searchSources } from './chat/research';
 import { TaskCards } from './chat/task-cards';
 import { DshChatRuntime } from './chat/runtime';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
+import { PersonalAgent } from './personal/agent';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -95,6 +96,8 @@ export interface OpenOptions {
   staticDir?: string;
   /** 显式信任网关透传的用户身份请求头。 */
   trustProxyUser?: boolean;
+  /** Only an isolated local development session may share the dev identity. */
+  loopbackOnly?: boolean;
   /** 非企业模式下允许跨源调用的来源；回环地址始终允许。 */
   allowedOrigins?: readonly string[];
 }
@@ -242,6 +245,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let chat: ChatService | undefined;
   let cards: TaskCards | undefined;
   let discussion: ReadOnlyRounds | undefined;
+  let personal: PersonalAgent | undefined;
   // Conversations are private account data and live outside the project preview snapshot.
   // 私聊只使用员工身份和职责。项目群仅检索来源可核对的本项目经验。
   const persona = (employeeId: string, projectId?: string): string | undefined => {
@@ -264,6 +268,9 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (runtime.id === 'fake' || process.env.STARMATE_COLLABORATION === '1')
         discussion = new ReadOnlyRounds(store, chatRuntime, chatRuntime instanceof FakeChatRuntime, persona);
       if (runtime.id === 'dsh' && discussion) cp.enableTeamReview(discussion);
+      const personalIdentity = p1 ? !p1.preview : !opts.trustProxyUser && opts.loopbackOnly !== false;
+      if (discussion && personalIdentity && process.env.STARMATE_PERSONAL_AGENT !== '0')
+        personal = new PersonalAgent(chatDb, store, discussion, p1?.access);
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
       cards.recover();
     }
@@ -281,6 +288,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     const channels = bridge ? [bridge.reminders, bridge.notifications] : [new WpsOutboxChannel(wpsClient)];
     scheduler = new Scheduler(cp, opts.questionTimeoutMs, [...channels, ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
     if (cards) scheduler.registerRecovery('taskCards', () => cards!.recover());
+    if (personal) scheduler.registerRecovery('personalAgent', now => personal!.tick(now.getTime()));
     if (bridge) scheduler.registerRecovery('wps-notify', () => bridge!.notifications.poll());
     scheduler.registerRecovery('designHandoffs', () => cp.designHandoffs.recover());
   } catch (error) {
@@ -295,6 +303,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(chat ? { chat } : {}),
     ...(chatRuntime instanceof DshChatRuntime ? { modelProbe: chatRuntime } : {}),
     ...(discussion ? { discussion } : {}),
+    ...(personal ? { personal } : {}),
     ...(cards ? { cards } : {}),
     ...(repositories ? { repositories } : {}),
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),

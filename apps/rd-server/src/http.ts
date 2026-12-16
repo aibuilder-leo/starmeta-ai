@@ -1,7 +1,9 @@
-import { SkillDecision, type MetricsView } from '@starmeta-ai/contracts/rd';
+import { SkillDecision, type MetricsView, type PersonalAvailability } from '@starmeta-ai/contracts/rd';
 import { employeeRoleCatalog } from './agent-config';
 import { registerGroups } from './chat/groups';
 import { registerMeetings } from './chat/meetings';
+import type { PersonalAgent } from './personal/agent';
+import { registerPersonalAgent } from './personal/http';
 import type { ReadOnlyRounds } from './chat/discussion';
 import { onboardingSession } from './chat/task-start';
 import { registerChat } from './chat/http';
@@ -147,6 +149,7 @@ export interface HttpOptions {
   chat?: ChatService;
   modelProbe?: Pick<DshChatRuntime, 'probeModel'>;
   discussion?: ReadOnlyRounds;
+  personal?: PersonalAgent;
   cards?: TaskCards;
   repositories?: RepositoryConnections;
 }
@@ -234,6 +237,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   const idem = (header: string | string[] | undefined) => (Array.isArray(header) ? header[0] : header);
 
   p1?.register(app);
+  if (options.personal && !options.p1?.preview) registerPersonalAgent(app, options.personal, p1);
   registerEmployeeModels(app, cp, p1, options.modelProbe);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.discussion && !options.p1?.preview) {
@@ -798,7 +802,11 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     cp.watchRelease((req.params as { id: string }).id, parse(z.object({
       observationIds: z.array(z.string().min(1)).min(0).max(50), note: z.string().max(1000).optional(),
     }).strict(), req.body), idem(req.headers['idempotency-key']))));
-  app.get('/api/overview', async (req) => p1 ? p1.overview(req, cp, options.repositories?.personalPolicy) : cp.overview());
+  app.get('/api/overview', async (req) => {
+    const value = await (p1 ? p1.overview(req, cp, options.repositories?.personalPolicy) : cp.overview());
+    const availability: PersonalAvailability = options.personal ? { personalAgent: true } : {};
+    return { ...value, ...availability };
+  });
   app.get('/api/sessions/:id/observations', async (req) => {
     const { id } = req.params as { id: string };
     return p1 ? p1.observations(req, id) : cp.listObservations(id);

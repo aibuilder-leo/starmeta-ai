@@ -17,6 +17,7 @@ import { AssistantMark, Av, EmpAv, meColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { WorkdayBriefing } from './WorkdayBriefing';
+import { AssistantNav, AssistantScope, AssistantSurface } from '../assistant/Entry';
 import { Daybreak, StarMark } from './Brand';
 import { Activity, Today, Team } from './Workday';
 import { Profile } from './Profile';
@@ -278,6 +279,7 @@ export function ShellApp() {
   const style = { '--c1': collapsed.c1 ? '48px' : '252px', '--c3': reading ? '0px' : !conversations && !discussion && collapsed.c3 ? '44px' : '328px' } as CSSProperties;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
+    <AssistantScope enabled={scopeReady && !overview?.preview && Boolean(overview?.personalAgent)}>
     <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
       ? { user: identity.userId, projects, notify } : undefined}>
     <div className="sm-shell">
@@ -288,7 +290,7 @@ export function ShellApp() {
         }
       }}>
         {narrow && <header className="mobile-head"><button ref={navToggle} type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M1 3h14M1 8h14M1 13h14" stroke="currentColor" strokeWidth="1.5" /></svg></button>
-          <b>星伴</b>{route.name === 'brief' ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}>◫</button>}</header>}
+          <b>星伴</b>{route.name === 'brief' || route.name === 'assistant' ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}>◫</button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane go={go} onRemove={onRemove} collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projects={projects} projectId={project?.id} meName={meName}
@@ -299,7 +301,9 @@ export function ShellApp() {
           </button>}
           manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && groupProject ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={scopeReady && !overview?.preview && (!oidcMode || identity?.features?.employeeRoles) ? () => openWizard() : undefined} />
-        {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
+        {route.name === 'assistant' ? <main className="pane mainpane assistant-pane">
+          <AssistantSurface key={userId} route={route} overview={overview}/>
+        </main> : route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}
           groupProjects={groupProjects} meetings={Boolean(features?.meetings)} userId={userId} edit={setGroupDialog} {...side}
@@ -348,6 +352,7 @@ export function ShellApp() {
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>
     </GrowthScope.Provider>
+    </AssistantScope>
   );
 }
 
@@ -392,6 +397,7 @@ function NavPane({ go, onRemove, projectEntry, manual, createGroup, meetings, co
         <button className="icon" type="button" aria-label="关闭搜索" onClick={closeSearch}><WorkspaceIcon name="close"/></button>
       </div>}
       <div className="entry-actions">
+        <AssistantNav shell go={go} active={route.name === 'assistant'} />
         <button type="button" className="work-story" aria-current={route.name === 'brief' ? 'page' : undefined} onClick={() => go('/brief')}><WorkspaceIcon name="history"/> 工作回放</button>
       </div>
       <div className="pb nav-list">

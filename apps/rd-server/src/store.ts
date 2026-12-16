@@ -504,6 +504,9 @@ export class Store {
     return this.db.all('SELECT * FROM tasks WHERE id = ? OR root_task_id = ? ORDER BY created_at, rowid', root, root);
   }
 
+  /** Hint only. Subscribers must re-read after the transaction has finished. */
+  onTaskChange?: (id: string) => void;
+
   patchTask(id: string, expectedVersion: number, fields: Record<string, string | number | null>): TaskRow {
     for (const key of Object.keys(fields)) {
       if (!TASK_FIELDS.has(key)) throw new Error(`拒绝写入任务字段 ${key}`);
@@ -516,6 +519,7 @@ export class Store {
       if (!current) throw new RdError(ErrorCodes.not_found, '任务不存在');
       throw new RdError(ErrorCodes.version_conflict, '任务已被更新，请刷新后重试', { currentVersion: current.version });
     }
+    this.onTaskChange?.(id);
     return this.mustTask(id);
   }
 

@@ -1,5 +1,8 @@
+import { assistantRoute, type AssistantRoute } from '../assistant/route';
+
 /** 三栏外壳的路由：沿用 #/v3 前缀，旧外壳的地址不受影响。 */
 export type ShellRoute =
+  | AssistantRoute
   | { name: 'home' }
   | { name: 'brief'; id?: string }
   | { name: 'chat'; id: string }
@@ -17,6 +20,7 @@ export function parseShellRoute(rawHash: string): ShellRoute {
   const parts = path.split('/').filter(Boolean);
   if (parts[0] === 'v3') parts.shift();
   try {
+    if (parts[0] === 'assistant') return assistantRoute(parts[1], hash);
     const id = parts[1] ? decodeURIComponent(parts[1]) : undefined;
     if (parts[0] === 'admin' && id === 'project' && parts[2]) return { name: 'admin', section: 'project', id: decodeURIComponent(parts[2]), tab: projectTab(parts[3]) };
     if (parts[0] === 'admin' && id === 'settings') return { name: 'admin', section: 'settings', tab: settingsTab(parts[2]) };

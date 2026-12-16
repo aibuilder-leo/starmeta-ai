@@ -16,6 +16,7 @@ import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
 import { MemoryReview } from './MemoryReview';
 import { AnalysisDetails } from './AnalysisDetails';
+import { WatchTask } from '../assistant/Entry';
 import './brief.css';
 
 const phases = ['任务简报','自主执行','独立验证','交付成果','经验沉淀'];
@@ -168,6 +169,7 @@ function Hero({v,overview,jump}:Details & Roster & Jump){
       <span className={'brief-badge '+(issue?'warn':v.task.state!=='done'?'waiting':'')}>{statusOf(v)}</span>
       <span>{v.task.projectName}</span>
       <div className="brief-gap"/>
+      {!overview?.preview && <WatchTask task={v.task} className="pa-brief-link"/>}
       <span className="brief-env">{simulated ? '模拟运行' : simulated===false && overview?.runtime?.id==='dsh' ? 'DSH' : '运行信息未提供'}{!!hasPod && ' · Pod 沙箱'}</span>
     </div>
     <h1>{replayTitle(v.task,card?.stage)}</h1>

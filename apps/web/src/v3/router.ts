@@ -1,10 +1,12 @@
 import { workKindLabel } from './copy';
 import type { WorkKind } from './types';
+import { assistantRoute, type AssistantRoute } from './assistant/route';
 
 const projectTabs = ['overview', 'members', 'integrations', 'run', 'conventions'] as const;
 export type ProjectTab = typeof projectTabs[number];
 
 export type V3Route =
+  | AssistantRoute
   | { name: 'desk' }
   | { name: 'chat'; id?: string }
   | { name: 'work'; kind?: WorkKind }
@@ -31,6 +33,7 @@ export function parseV3Route(rawHash: string): V3Route {
   const parts = (queryStart === -1 ? hash : hash.slice(0, queryStart)).split('/').filter(Boolean);
   if (parts[0] === 'v3') parts.shift();
   try {
+    if (parts[0] === 'assistant') return assistantRoute(parts[1], hash);
     if (parts[0] === 'chat') return { name: 'chat', id: parts[1] ? decodeURIComponent(parts[1]) : undefined };
     if (parts[0] === 'w' && parts[1]) {
       const query = queryStart === -1 ? '' : hash.slice(queryStart + 1);

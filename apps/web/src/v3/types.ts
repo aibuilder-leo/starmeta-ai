@@ -1,4 +1,4 @@
-import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
+import type { ManualConfirmation, PersonalAvailability } from '@starmeta-ai/contracts/rd/browser';
 import type {
   EmployeeAccess, SessionWorkOutput,
   CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
@@ -193,7 +193,7 @@ export interface DeployTargetView {
   watchSystemIds: string[]; watchMinutes: number; autoApprove: boolean;
 }
 
-export interface Overview {
+export interface Overview extends PersonalAvailability {
   handoffInbox?: HandoffInboxItem[];
   dispatchableProjectIds?: string[];
   manageableProjectIds?: string[];
