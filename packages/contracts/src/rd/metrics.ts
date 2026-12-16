@@ -1,6 +1,19 @@
 import { z } from 'zod';
+import type { TaskState } from './states';
 
 export const METRICS_MIN_RATIO_SAMPLE = 5;
+
+/** 员工工作记录中的 running 仅表示正在梳理需求、执行或验证。停止可恢复，区别于取消。 */
+export const EmployeeTaskOutcome = z.enum([
+  'accepted', 'reworked', 'partial', 'failed', 'cancelled', 'stopped', 'queued', 'waiting', 'review', 'running',
+]);
+export type EmployeeTaskOutcome = z.infer<typeof EmployeeTaskOutcome>;
+
+export function employeeTaskOutcome(state: TaskState, rejects: number): EmployeeTaskOutcome {
+  if (state === 'done') return rejects ? 'reworked' : 'accepted';
+  if (state === 'understanding' || state === 'verifying') return 'running';
+  return state;
+}
 
 export const MetricsQuery = z.object({
   employeeId: z.string().min(1).max(160).optional(),

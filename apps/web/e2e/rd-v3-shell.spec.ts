@@ -218,23 +218,26 @@ test('任务群在主区展示群时间线并能批准闸门，员工档案展�
 });
 
 test('员工记录复用档案数据，区分工作完成和实际合并，切换员工清除旧资料', async ({ page }) => {
+  await page.clock.install();
   await page.addInitScript(() => localStorage.setItem('starmate-shell','3'));
   const ids: string[] = [];
   const posts: string[] = [];
+  const current = {id:'tsk_103',publicNumber:'T-103',title:'同步订单价格',employeeId:'e1',projectId:'p1',state:'running'};
   await page.route('**/rd-api/api/**', route => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace('/rd-api','');
     if (req.method() === 'POST') posts.push(path);
     if (path === '/api/overview') return route.fulfill({json:{projects:[{id:'p1',name:'订单服务'}],employees:['e1','e2'].map((id,i)=>({
       id,name:i?'小睿':'阿程',state:'ready',skills:['code'],projectIds:['p1'],skillLabel:'开发',color:'#0071E3',
-    })),inbox:[],active:[],recent:[],sessions:{inbox:[],active:[],recent:[]},errors:[]}});
+    })),inbox:[],active:[],recent:[],sessions:{inbox:[],active:[current],recent:[]},errors:[]}});
     if (path === '/api/chats') return route.fulfill({json:{chats:[]}});
     if (path === '/api/metrics') return route.fulfill({json:{windowDays:7,sampleSize:{reviewed:3,accepted:3},firstPassRate:null,averageReworkRounds:0,noInterventionRate:null,weeklyWallMs:840_000,weeklyWallLimitMs:216_000_000,modelCostMilli:null}});
     if (path.endsWith('/stats')) {
       ids.push(path);
       if(path.includes('e2')) return route.fulfill({status:403,json:{}});
       return route.fulfill({json:{windowDays:30,total:3,completed:3,completionRate:1,leadTimeMedianMs:120_000,failureReasons:[],
-        recent:[{taskId:'tsk_ok',publicNumber:'T-102',title:'兼容历史订单',outcome:'accepted',at:'2026-12-09T08:00:00.000Z'}],
+        recent:[{taskId:current.id,publicNumber:current.publicNumber,title:current.title,outcome:current.state,at:'2026-12-10T08:00:00.000Z'},
+          {taskId:'tsk_ok',publicNumber:'T-102',title:'兼容历史订单',outcome:'accepted',at:'2026-12-09T08:00:00.000Z'}],
         evaluations:{average:.75,items:[{id:'e',source:'订单复测',taskId:'tsk_ok',score:.75,note:'退款未覆盖',dimensions:{testing:.75},at:'2026-12-09T08:00:00.000Z'}]}}});
     }
     return route.fulfill({status:404,json:{}});
@@ -245,6 +248,14 @@ test('员工记录复用档案数据，区分工作完成和实际合并，切�
   await page.getByRole('textbox',{name:'私聊输入'}).fill('请看一下订单');
   await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
   await expect(record.getByRole('link',{name:/兼容历史订单/})).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await expect(page.locator('.now-box')).toHaveText('在做：同步订单价格');
+  expect(ids).toEqual(['/api/employees/e1/stats']);
+  current.state = 'stopped';
+  await page.clock.fastForward(13_000);
+  await expect(record.getByRole('link',{name:/同步订单价格/})).toContainText('已停止');
+  await expect(page.getByRole('textbox',{name:'私聊输入'})).toHaveValue('请看一下订单');
+  await expect(page.locator('.now-box')).toHaveText('空闲，可以接活');
+  await expect(page.locator('.pro .chip')).toHaveText('空闲');
   await expect(record).toContainText('已完成');
   await expect(record).toContainText('75%');
   await record.getByText('订单复测').click();
@@ -253,8 +264,10 @@ test('员工记录复用档案数据，区分工作完成和实际合并，切�
   await expect(page.locator('.kpi').nth(1)).toContainText('3/5');
   await expect(page.getByText(/14 分钟.*60 小时/)).toBeVisible();
   await page.locator('.seg2 button', {hasText:'工作'}).click();
-  await expect(page.locator('.task-i')).toContainText('已完成');
-  await expect(page.locator('.task-i')).toHaveAttribute('href','#/v3/brief/tsk_ok');
+  await expect(page.locator('.task-i',{hasText:'同步订单价格'})).toContainText('已停止');
+  const completed = page.locator('.task-i',{hasText:'兼容历史订单'});
+  await expect(completed).toContainText('已完成');
+  await expect(completed).toHaveAttribute('href','#/v3/brief/tsk_ok');
   await expect(page.locator('.sm-shell')).not.toContainText('已合并');
   await page.setViewportSize({width:1024,height:768});
   await page.evaluate(() => document.fonts.ready);
@@ -264,7 +277,7 @@ test('员工记录复用档案数据，区分工作完成和实际合并，切�
   await page.locator('.seg2 button', {hasText:'成长'}).click();
   await expect(page.locator('.fi', {hasText:'退款未覆盖'}).getByRole('link')).toHaveAttribute('href','#/v3/brief/tsk_ok');
   await page.getByLabel('私聊输入').fill('仅给阿程的草稿');
-  expect(ids).toEqual(['/api/employees/e1/stats']);
+  expect(ids).toEqual(['/api/employees/e1/stats','/api/employees/e1/stats']);
   await page.goto('/#/v3/dm/e2');
   await expect(page.getByText('工作记录暂时无法读取。')).toBeVisible();
   await expect(page.locator('.sm-shell')).not.toContainText('兼容历史订单');

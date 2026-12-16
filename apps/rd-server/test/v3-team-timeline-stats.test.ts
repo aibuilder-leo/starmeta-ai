@@ -2,8 +2,37 @@ import { fixtureConfirmation } from '../scripts/fixture-confirmation';
 import { randomUUID } from 'node:crypto';
 import { ONBOARDING_GOAL } from '@starmeta-ai/contracts/rd';
 import { expect, it } from 'vitest';
+import { FakeRuntime } from '../src/runtime';
 import { openGate, openPair } from './p1-pair';
-import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
+import { acknowledgeCloud, hire, removeTestDir, tempServer } from './helpers';
+
+it('distinguishes stopped work from active, resumed and cancelled work in employee records', async () => {
+  const runtime = new FakeRuntime();
+  runtime.deferExecute = true;
+  const server = tempServer({ runtime, authToken: 'token' });
+  try {
+    const employee = await hire(server.cp);
+    const stats = async () => (await server.app.inject({
+      url: '/api/employees/' + employee.id + '/stats', headers: { authorization: 'Bearer token' },
+    })).json();
+    const { body: { task } } = await server.cp.createSession({
+      requestId: 'stats-work', goal: '同步订单价格', employeeId: employee.id, runnerPref: 'auto',
+    }, 'stats-work');
+    expect((await stats()).recent).toMatchObject([{ taskId: task.id, outcome: 'running' }]);
+    const paused = await server.cp.stop(task.id, { expectedVersion: task.version, intent: 'pause' }, 'stats-pause');
+    expect(await stats()).toMatchObject({
+      total: 0, completed: 0, completionRate: null, trial: { finished: 0 },
+      recent: [{ taskId: task.id, outcome: 'stopped' }],
+    });
+    const resumed = await server.cp.resume(task.id, { expectedVersion: paused.body.task.version }, 'stats-resume');
+    expect((await stats()).recent).toMatchObject([{ taskId: task.id, outcome: 'running' }]);
+    await server.cp.stop(task.id, { expectedVersion: resumed.body.task.version, intent: 'cancel' }, 'stats-cancel');
+    expect(await stats()).toMatchObject({ total: 1, completed: 0, recent: [{ taskId: task.id, outcome: 'cancelled' }] });
+  } finally {
+    await server.release();
+    removeTestDir(server.dir);
+  }
+});
 
 it('merges the request, plan, gate and delivery into one team timeline and counts them in employee stats', async () => {
   const server = tempServer({ backgroundTasks: true, presetEmployee: true, authToken: 'token' });

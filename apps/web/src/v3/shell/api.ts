@@ -1,3 +1,4 @@
+import type { EmployeeTaskOutcome } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 
 /** 三栏外壳用到的两个只读接口。 */
@@ -10,7 +11,7 @@ export interface TeamTimelineItem {
 export interface EmployeeStats {
   parallelShare?: number | null;
   windowDays: number; total: number; completed: number; completionRate: number | null; leadTimeMedianMs: number | null;
-  recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: 'accepted' | 'reworked' | 'failed' | 'cancelled' | 'running'; at: string }>;
+  recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: EmployeeTaskOutcome; at: string }>;
   failureReasons: Array<{ code: string; count: number }>;
   daily?: number[];
   trial?: { required: number; finished: number; state: 'collecting' | 'ready'; firstPassRate: number | null; averageReworkRounds: number | null;
