@@ -1,4 +1,4 @@
-import { ErrorCodes, ParallelPlan, RdError } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GroupDelegationPlan, RdError } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { materializeVerifiedInputs } from '../verified-inputs';
 import type { ControlPlaneDeps } from './deps';
@@ -41,7 +41,7 @@ function prerequisites(deps: ControlPlaneDeps, task: TaskRow) {
   const plan = store.database.get<{proposal_json:string}>('SELECT proposal_json FROM parallel_plans WHERE root_id=?',task.parent_task_id);
   if (!plan) return;
   const root = store.mustTask(task.parent_task_id);
-  const lane = ParallelPlan.parse(JSON.parse(plan.proposal_json)).lanes.find(l=>l.key===task.child_key);
+  const lane = GroupDelegationPlan.parse(JSON.parse(plan.proposal_json)).lanes.find(l=>l.key===task.child_key);
   if (!root.base_sha || root.project_id !== task.project_id || !lane || lane.ownerEmployeeId !== task.employee_id ||
     !store.database.get('SELECT 1 FROM parallel_lanes WHERE root_id=? AND child_id=? AND lane_key=? AND revision_id=?',
       root.id,task.id,lane.key,task.revision_id)) throw invalid();

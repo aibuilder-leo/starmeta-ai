@@ -1,0 +1,46 @@
+.sm-shell .group-modes {
+  display: flex; gap: 4px; margin: 14px 0 2px; padding: 4px;
+  background: var(--panel-2); border-radius: 12px;
+}
+.sm-shell .group-modes button {
+  display: flex; gap: 6px; align-items: center; justify-content: center; flex: 1;
+  border-radius: 9px; border: 0; padding: 8px 0; font-size: 13px;
+  background: transparent; color: var(--fg-2);
+}
+.sm-shell .group-modes button[aria-pressed="true"] {
+  background: var(--panel); color: var(--accent); box-shadow: 0 1px 4px #12152018; font-weight: 600;
+}
+.sm-shell .group-dialog textarea {
+  max-width: 100%; resize: vertical; min-height: 72px; font: 14px/1.6 var(--font);
+  padding: 9px 12px; border: 1px solid var(--line-2); border-radius: 10px;
+  background: var(--panel); color: var(--fg);
+}
+.sm-shell .group-recommend, .sm-shell .group-reason, .sm-shell .group-note {
+  color: var(--fg-2); font-size: 13px; line-height: 1.55; margin: 8px 0 0; overflow-wrap: anywhere;
+}
+.sm-shell .group-recommend { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.sm-shell .group-recommend button, .sm-shell .group-purpose button { flex: none; }
+.sm-shell .group-reason { padding: 12px 14px; border-radius: 10px; background: var(--accent-bg); color: var(--fg); }
+.sm-shell .group-dialog > .group-note { padding: 4px 22px 12px; }
+.sm-shell .group-dialog > [role=alert] { color: var(--err); }
+.sm-shell .group-diff { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg-2); }
+.sm-shell .group-diff input { accent-color: var(--accent); width: 16px; height: 16px; }
+.sm-shell .group-work, .sm-shell .group-work-link { overflow-wrap: anywhere; }
+.sm-shell .group-work .who { flex-wrap: wrap; }
+.sm-shell .group-work .card h2 { display: block; line-height: 1.5; }
+.sm-shell .group-work .card ul { margin: 0; padding-left: 16px; font-size: inherit; }
+.sm-shell .group-work .card p { font-size: 13px; color: var(--fg-2); }
+.sm-shell .group-work .card dt { color: var(--fg-2); }
+.sm-shell .group-work a.btn, .sm-shell a.group-work-link { text-decoration: none; }
+.sm-shell a.group-work-link:hover { color: var(--accent); }
+.sm-shell .group-welcome { text-align: center; margin: min(10vh, 88px) auto 0; max-width: 380px; overflow-wrap: anywhere; }
+.sm-shell .group-welcome h2 { font-size: 17px; font-weight: 600; margin: 10px 0 4px; }
+.sm-shell .group-welcome p, .sm-shell .group-previous > p { font-size: 14px; margin: 4px 0; color: var(--fg-2); line-height: 1.7; }
+.sm-shell .group-previous > p { margin-top: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sm-shell .group-previous > summary { cursor: pointer; font-size: 14px; color: var(--accent); }
+@media (max-width: 540px) {
+  .sm-shell .group-welcome { margin-top: 4vh; }
+  .sm-shell .group-work > .av { display: none; }
+  .sm-shell .group-work .card.task-proposal { padding: 14px; }
+  .sm-shell .group-dialog .group-modes button { gap: 4px; }
+}

@@ -97,7 +97,7 @@ export class P1StartRequests {
   private authorize(caller: CallerContext, body: WorkRequest): void {
     if (caller.kind !== 'user') throw new ProjectAccessError('forbidden');
     this.access.require(caller, 'dispatch', { projectId: body.projectId, kind: 'project' });
-    for (const employee of new Set([body.employeeId, ...(body.memberEmployeeIds ?? [])])) {
+    for (const employee of new Set([body.employeeId, ...(body.memberEmployeeIds ?? []), body.cardSource?.reviewEmployeeId])) {
       if (employee) this.access.require(caller, 'dispatch', { projectId: body.projectId, kind: 'employee', resourceId: employee });
     }
     if (body.sourceTaskId) {

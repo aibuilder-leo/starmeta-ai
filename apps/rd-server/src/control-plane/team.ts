@@ -1,4 +1,5 @@
 import { laneInputRepository } from './lane-inputs';
+import { groupTeamOf } from '../chat/task-start';
 import { log } from '../log';
 import { laneStageReporter } from './parallel';
 import { adoptP1ChildTrees, p1IntegrationProof, registeredChildTasks } from '../p1/child-execution';
@@ -61,6 +62,10 @@ export function teamRootOf(deps: ControlPlaneDeps, task: TaskRow): TaskRow {
   return task.root_task_id && task.root_task_id !== task.id ? deps.store.mustTask(task.root_task_id) : task;
 }
 
+function assertManualTeam(root: TaskRow) {
+  if (groupTeamOf(root)) throw new RdError(ErrorCodes.conflict, '群任务分工已经确认，不能单独变更团队或启动其他成员');
+}
+
 function teamTaskJson(row: TeamTaskRow): TeamTask {
   return {
     id: row.id,
@@ -120,6 +125,7 @@ export async function setTeam(deps: ControlPlaneDeps, ref: string, body: SetTeam
     const task = deps.store.mustTaskByRef(ref);
     shared.assertVersion(task, body.expectedVersion);
     const root = teamRootOf(deps, task);
+    assertManualTeam(root);
     if (root.id !== task.id) throw new RdError(ErrorCodes.unauthorized_action, '只能在根工作项上设置团队');
     if (!['queued', 'understanding', 'running', 'verifying', 'waiting', 'review'].includes(root.state)) {
       throw new RdError(ErrorCodes.conflict, '当前状态不能组队');
@@ -181,6 +187,7 @@ export async function createTeamTask(deps: ControlPlaneDeps, ref: string, body: 
   return shared.idempotent(deps, key, { op: 'create_team_task', ref, ...body }, async () => {
     const task = deps.store.mustTaskByRef(ref);
     const root = teamRootOf(deps, task);
+    assertManualTeam(root);
     const team = deps.store.v3.teamMembers(root.id);
     if (team.length === 0) throw new RdError(ErrorCodes.conflict, '还没有团队，不能创建共享任务');
     let recommended: string | null = null;
@@ -218,6 +225,7 @@ export async function updateTeamTask(deps: ControlPlaneDeps, ref: string, teamTa
   return shared.idempotent(deps, key, { op: 'update_team_task', ref, teamTaskId, ...body }, async () => {
     const task = deps.store.mustTaskByRef(ref);
     const root = teamRootOf(deps, task);
+    assertManualTeam(root);
     const current = deps.store.v3.mustTeamTask(teamTaskId);
     if (current.root_task_id !== root.id) throw new RdError(ErrorCodes.not_found, '团队任务不存在');
     const team = deps.store.v3.teamMembers(root.id);
@@ -275,6 +283,7 @@ export async function spawnTeammate(deps: ControlPlaneDeps, ref: string, body: {
     if (shared.killSwitch(deps)) throw new RdError(ErrorCodes.unauthorized_action, '紧急停用中，不能启动成员');
     const task = deps.store.mustTaskByRef(ref);
     const root = teamRootOf(deps, task);
+    assertManualTeam(root);
     const member = deps.store.v3.teamMembers(root.id).find((row) => row.employee_id === body.employeeId);
     if (!member || member.role !== 'member') throw new RdError(ErrorCodes.validation, '只能启动团队成员');
     const employee = deps.store.mustEmployee(body.employeeId);
@@ -353,6 +362,7 @@ export function teamToolkitFor(deps: ControlPlaneDeps, task: TaskRow): TeamToolk
     return member.employee_id;
   };
   return {
+    fixedAssignments: Boolean(groupTeamOf(root)),
     listAgents: () => teamView(deps, ref),
     spawnTeammate: async (input) => spawnTeammate(deps, ref, { employeeId: employeeIdOf(input.name) }, `team-spawn-${randomUUID()}`),
     sendMessage: async (input) => teamHandoff(deps, ref, { fromEmployeeId: task.employee_id,

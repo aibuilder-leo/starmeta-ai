@@ -1,16 +1,21 @@
 import { z } from 'zod';
-import { ErrorCodes, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GroupTeam, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { parseEmployeeSkills } from '../control-plane/shared';
+import { assertGroupDispatch } from './group-dispatch';
 
 const actor = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('local') }),
   z.strictObject({ kind: z.literal('user'), issuer: z.string().min(1), subjectId: z.string().min(1) })]);
 export const CardSource = z.strictObject({
   cardId: z.string().min(1), stage: z.enum(['design','build','analysis']), buildEmployeeId: z.string().nullable(), designEmployeeId: z.string().nullable(),
   reviewEmployeeId: z.string().nullable(), startedBy: actor, title: z.string().max(80), acceptance: z.array(z.string().max(200)).max(6),
-  designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(),
+  designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(), groupTeam: GroupTeam.optional(),
 });
 export type CardSource = z.infer<typeof CardSource>;
+
+export function groupTeamOf(task: Pick<TaskRow, 'source_kind' | 'source_ref_json'>) {
+  if (task.source_kind === 'task_card') return CardSource.parse(JSON.parse(task.source_ref_json)).groupTeam;
+}
 /** This restriction is frozen by the card owner, never inferred from a prompt or a model plan. */
 export function isDiffOnlyCard(task: Pick<TaskRow, 'task_kind' | 'source_kind' | 'source_ref_json'>): boolean {
   if (task.task_kind !== 'coding' || task.source_kind !== 'task_card') return false;
@@ -65,6 +70,14 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
 
 /** Called inside the same transaction that freezes the work item, before a run is dispatched. */
 export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
+  const delegates = source.groupTeam?.delegates ?? [];
+  if (source.groupTeam) {
+    if (source.stage !== 'build' || task.work_kind !== 'code' || task.employee_id !== source.buildEmployeeId ||
+        source.designEmployeeId || source.designTaskId ||
+        delegates.some(d => d.employeeId === task.employee_id || d.employeeId === source.reviewEmployeeId))
+      throw new RdError(ErrorCodes.assignment_invalid, '群组分工与任务不一致');
+    assertGroupDispatch(store, source, task.id);
+  }
   for (const [id, skill] of [[source.buildEmployeeId,'code'],[source.reviewEmployeeId,'review'],[source.stage !== 'build' ? source.designEmployeeId : null,'observe']] as const) {
     if (!id) continue;
     const employee = store.mustEmployee(id);
@@ -85,15 +98,25 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
     store.database.run('INSERT INTO card_stage_tasks(card_id,stage,project_id,task_id) VALUES(?,?,?,?)', source.cardId, source.stage, task.project_id, task.id);
   }
   store.systemPatch(task.id, { source_kind: 'task_card', source_ref_json: JSON.stringify(source), ...(source.designTaskId ? { derived_from: source.designTaskId } : {}) });
-  const members = source.stage === 'build' && source.reviewEmployeeId ? [source.reviewEmployeeId] : [];
+  const reviewer = source.stage === 'build' && source.reviewEmployeeId ? store.mustEmployee(source.reviewEmployeeId) : null;
+  const revisions = delegates.map(({ employeeId }) => {
+    const employee = store.mustEmployee(employeeId);
+    if (employee.state !== 'ready' || !employee.active_revision_id || !store.readyEmployeeProjects(employeeId).includes(task.project_id) ||
+        !parseEmployeeSkills(employee.skills_json).includes('code'))
+      throw new RdError(ErrorCodes.assignment_invalid, '组员配置或授权已变化');
+    store.database.run('INSERT INTO session_team_selection VALUES(?,?)', task.id, employeeId);
+    return { employeeId, revisionId: employee.active_revision_id };
+  });
+  const members = [...delegates.map(d => d.employeeId), ...(reviewer ? [reviewer.id] : [])];
   for (const id of [task.employee_id, ...members]) {
     const lead = id === task.employee_id;
     store.database.run('INSERT INTO team_members(root_task_id,employee_id,role,state,joined_at) VALUES(?,?,?,?,?)', task.id, id, lead ? 'lead' : 'member', lead ? 'working' : 'invited', new Date().toISOString());
   }
   for (const member of members) store.employeeModels?.freeze(task.id, member);
-  const reviewer = members[0] && store.mustEmployee(members[0]);
   store.event({ taskId: task.id, runId: null, type: 'team.auto_created', payload: {
+    ...(revisions.length ? { delegateRevisions: revisions } : {}),
     ...(reviewer && reviewer.active_revision_id ? { reviewRevisionId: reviewer.active_revision_id } : {}),
-    summary: '⚡ 任务启动，已自动建群 · 共享上下文：需求对话、项目约定、' + store.mustProject(task.project_id).name + ' 代码库',
+    summary: source.groupTeam ? '群内任务已启动，主 Agent 负责分工和交付' :
+      '⚡ 任务启动，已自动建群 · 共享上下文：需求对话、项目约定、' + store.mustProject(task.project_id).name + ' 代码库',
   } });
 }

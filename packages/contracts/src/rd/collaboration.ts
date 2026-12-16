@@ -25,8 +25,12 @@ export const GroupInviteChoices = z.strictObject({
 });
 export type GroupPerson = z.infer<typeof GroupPerson>;
 export type GroupInviteChoices = z.infer<typeof GroupInviteChoices>;
-export const GroupCreate = z.strictObject({ ...groupFields, userIds: groupFields.userIds.default([]), projectId: id, requestId: id });
-export const GroupPatch = z.strictObject(groupFields).partial().extend({ expectedVersion: z.number().int().positive(), archived: z.literal(true).optional() });
+const groupTeamSettings = z.strictObject({ mode: z.enum(['smart', 'manual']), leadEmployeeId: id }).nullish();
+const unique = (ids: string[]) => new Set(ids).size === ids.length;
+const hasLead = (input: { team?: z.infer<typeof groupTeamSettings>; employeeIds?: string[] }) =>
+  !input.employeeIds || !input.team || (input.employeeIds.includes(input.team.leadEmployeeId) && unique(input.employeeIds));
+export const GroupCreate = z.strictObject({ ...groupFields, team: groupTeamSettings, userIds: groupFields.userIds.default([]), projectId: id, requestId: id }).refine(hasLead);
+export const GroupPatch = z.strictObject(groupFields).partial().extend({ team: groupTeamSettings, expectedVersion: z.number().int().positive(), archived: z.literal(true).optional() }).refine(hasLead);
 export const GROUP_MENTION_LIMIT = 3;
 export const GroupPost = z.strictObject({
   requestId: id, text: z.string().trim().min(1).max(4000),
@@ -34,9 +38,38 @@ export const GroupPost = z.strictObject({
   mentionIds: z.array(id).max(GROUP_MENTION_LIMIT).optional(),
 });
 export const GroupSummary = z.strictObject({
-  ...groupFields, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string(),
+  ...groupFields, team: groupTeamSettings, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string(),
   people: z.array(GroupPerson).max(GROUP_USER_LIMIT).optional(),
 }).refine(g => !g.people || g.people.every(p => g.userIds.includes(p.userId)));
+
+const demand = z.string().trim().min(1).max(4000);
+const groupVersion = z.number().int().positive();
+export const GroupCandidateQuery = z.strictObject({ projectId: id });
+export const GroupCandidate = z.strictObject({ employeeId: id, canLead: z.boolean(), canDevelop: z.boolean(), canReview: z.boolean() });
+export const GroupRecommend = z.strictObject({ projectId: id, text: demand, requestId: id.optional() });
+export const GroupRecommendation = z.strictObject({
+  name: groupFields.name, leadEmployeeId: id, employeeIds: groupFields.employeeIds.min(1),
+  reason: z.string().trim().min(1).max(400),
+}).refine(row => unique(row.employeeIds) && row.employeeIds.includes(row.leadEmployeeId));
+export const GroupWorkRequest = z.strictObject({ requestId: id, expectedVersion: groupVersion, text: demand, diffOnly: z.boolean().optional() });
+export const GroupWorkStart = z.strictObject({ expectedVersion: groupVersion, requestId: id.optional() });
+const delegates = z.array(z.strictObject({ employeeId: id, subject: z.string().trim().min(1).max(80) }))
+  .max(3).refine(rows => unique(rows.map(r => r.employeeId)));
+export const GroupTeam = z.strictObject({ groupId: id, groupVersion, workId: id, delegates });
+export const GroupWorkPlan = z.strictObject({
+  summary: z.string().trim().min(1).max(80), acceptance: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
+  delegates, reviewEmployeeId: id.nullable(),
+}).refine(row => !row.delegates.some(d => d.employeeId === row.reviewEmployeeId));
+export const GroupWork = z.strictObject({
+  id, groupId: id, groupVersion, messageId: id, text: demand, createdAt: z.string(), authorId: id, canStart: z.boolean(),
+  leadEmployeeId: id, plan: GroupWorkPlan, taskId: id.nullable(), state: z.string().min(1),
+  deliveryVersion: z.number().int().nonnegative(), diffOnly: z.boolean(),
+});
+export type GroupTeam = z.infer<typeof GroupTeam>;
+export type GroupCandidate = z.infer<typeof GroupCandidate>;
+export type GroupRecommendation = z.infer<typeof GroupRecommendation>;
+export type GroupWork = z.infer<typeof GroupWork>;
+export type GroupWorkPlan = z.infer<typeof GroupWorkPlan>;
 export const GroupMessage = z.strictObject({
   id, seq: z.number().int().positive(), authorKind: z.enum(['employee', 'user']), authorId: id, text: z.string(),
   sources: z.array(z.string().max(400).url().startsWith('https://')).max(5).optional(),

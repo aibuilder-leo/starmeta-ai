@@ -16,15 +16,15 @@ function tokenAt(text: string, caret: number, members: V3Employee[]) {
 }
 
 /** The textarea keeps focus while choosing. The server resolves and checks the same names on send. */
-export function useGroupMentions(members: V3Employee[], mode: 'discussion' | 'task', disabled: boolean, canManage = false) {
+export function useGroupMentions(members: V3Employee[], mode: 'discussion' | 'task', disabled: boolean, canManage = false, initialText = '') {
   const discussion = mode === 'discussion';
   const id = useId();
   const ref = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false), restore = useRef<number | null>(null);
-  const [text, setText] = useState(''), [caret, setCaret] = useState<number | null>(null);
+  const [text, setText] = useState(initialText), [caret, setCaret] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
   const mentionIds = resolveGroupMentions(text, members);
-  const token = caret === null || disabled ? undefined : tokenAt(text, caret, members);
+  const token = caret === null || disabled || (discussion && /^\/do(?:\s|$)/iu.test(text.trim())) ? undefined : tokenAt(text, caret, members);
   const reason = (e: V3Employee) => {
     if (!discussion) return '';
     if (members.some(row => row.name === e.name && row.id !== e.id)) return '同名，请先改名';

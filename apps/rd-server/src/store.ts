@@ -431,6 +431,7 @@ export class Store {
     request_id?: string;
     request_hash?: string;
     project_snapshot_json?: string;
+    modelSourceTaskId?: string;
   }): TaskRow {
     const now = this.now();
     this.db.run(
@@ -441,7 +442,7 @@ export class Store {
       input.trace_id, input.budget_json, input.workspace_path, input.home_path, now, now,
     );
     this.db.run('UPDATE tasks SET task_kind = ?, request_id = ?, request_hash = ?, project_snapshot_json = ? WHERE id = ?', input.task_kind ?? 'coding', input.request_id ?? null, input.request_hash ?? null, input.project_snapshot_json ?? null, input.id);
-    this.employeeModels?.freeze(input.id, input.employee_id);
+    this.employeeModels?.freeze(input.id, input.employee_id, input.modelSourceTaskId);
     return this.mustTask(input.id);
   }
 

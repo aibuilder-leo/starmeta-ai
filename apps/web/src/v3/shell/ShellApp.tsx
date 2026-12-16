@@ -34,7 +34,7 @@ import './workspace.css';
 
 const ProjectEntry = lazy(() => import('./ProjectEntry'));
 const Brief = lazy(() => import('./Brief'));
-const GroupDialog = lazy(() => import('./Collaboration').then(m => ({ default: m.GroupDialog })));
+const GroupDialog = lazy(() => import('./GroupDialog'));
 const ManualGroup = lazy(() => import('./Collaboration').then(m => ({ default: m.ManualGroup })));
 const Meetings = lazy(() => import('./Collaboration').then(m => ({ default: m.Meetings })));
 const Wizard = lazy(() => import('./Wizard').then(m => ({ default: m.Wizard })));
@@ -93,6 +93,10 @@ export function ShellApp() {
   const [features, setFeatures] = useState<Features>();
   const [manual, setManual] = useState<GroupSummary[]>([]);
   const [groupDialog, setGroupDialog] = useState<GroupSummary | 'new'>();
+  // A suggested demand stays in memory only, until the matching group composer takes it.
+  const [suggestion, setSuggestion] = useState<{ userId: string; id: string; text: string }>();
+  const userId = identity?.userId ?? 'local';
+  const takeSuggestion = useCallback(() => setSuggestion(undefined), []);
   const modalTrigger = useRef<HTMLElement | null>(null);
   const closeModal = useCallback(() => {
     setWizard(false); setGroupDialog(undefined);
@@ -292,7 +296,9 @@ export function ShellApp() {
         {route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}
-          groupProjects={groupProjects} meetings={Boolean(features?.meetings)} userId={identity?.userId ?? 'local'} edit={setGroupDialog} {...side}
+          groupProjects={groupProjects} meetings={Boolean(features?.meetings)} userId={userId} edit={setGroupDialog} {...side}
+          latestVersion={manual.find(row => row.id === route.id)?.version}
+          initialRequest={suggestion?.userId === userId && suggestion.id === route.id ? suggestion.text : ''} onPrepared={takeSuggestion}
           collapsed={false} onToggle={() => narrow ? show(undefined) : setMembersOpen(false)}
           reveal={reading ? () => setMembersOpen(true) : undefined} /> :
           route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
@@ -326,7 +332,12 @@ export function ShellApp() {
         close={() => setDeleting(undefined)} removed={onRemoved}/>}
       {notice && <div className="entry-notice" role="status">{notice}</div>}
       {groupDialog && groupProject && <GroupDialog key={identity?.userId} userId={identity?.userId ?? 'local'} research={Boolean(features?.research)} projects={groupProjects} employees={employees} projectId={groupProject.id} group={groupDialog === 'new' ? undefined : groupDialog}
-        close={closeModal} saved={value => { closeModal(); refreshGroups(); location.hash = shellLink('/groups/' + encodeURIComponent(value.id)); }} />}
+        close={closeModal} saved={(value, text) => {
+          closeModal();
+          if (text) setSuggestion({ userId, id: value.id, text });
+          refreshGroups();
+          location.hash = shellLink('/groups/' + encodeURIComponent(value.id));
+        }} />}
       {wizard && (!hireFor || hireProjects.length > 0) && <Wizard projects={hireProjects} initialProjectId={hireFor} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>

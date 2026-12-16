@@ -1,13 +1,12 @@
 import { readyForProject } from '../employee/assignments';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { GROUP_EMPLOYEE_LIMIT, type GroupPerson, type GroupSummary, type GroupMessage, type MeetingNote } from '@starmeta-ai/contracts/rd/browser';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { GroupSummary, GroupMessage, MeetingNote } from '@starmeta-ai/contracts/rd/browser';
 import { Markdown } from '../Markdown';
-import { oidcMode, rdFetch } from '../../rd-transport';
-import { browserRequestId } from '../../browser-request-id';
+import { rdFetch } from '../../rd-transport';
 import type { Project, V3Employee } from '../types';
 import { DiscussionActions } from './DiscussionActions';
 import { WorkspaceIcon } from './WorkspaceIcon';
-import { GroupPeople } from './GroupPeople';
+import { GroupWorkCard, GroupWorkList, useGroupWorks, workPath } from './GroupWork';
 import { post, rd } from '../http';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
@@ -18,7 +17,7 @@ import { transcribe, Voice } from './Voice';
 
 const message = (e: unknown) => e instanceof Error ? e.message : '请求失败，请稍后重试';
 const groupPath = (id: string) => '/api/groups/' + encodeURIComponent(id);
-const flip = (selected: string[], id: string) => selected.includes(id) ? selected.filter(i => i !== id) : [...selected, id];
+const demandCommand = /^\/do(?:\s+|$)/iu;
 export interface Features { research?: boolean; groups: boolean; speech: boolean; meetings: boolean; simulated: boolean }
 type Side = { reveal?: (() => void) | undefined; collapsed: boolean; onToggle: () => void; refreshChats: () => void; speech: boolean };
 function SidePanel({ title, children, collapsed, onToggle }: Side & { title: string; children: ReactNode }) {
@@ -42,67 +41,6 @@ function useDraft(refresh: () => void) {
     } catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
   return { create, busy, error };
-}
-
-export function GroupDialog({ projects, employees, projectId, group, close, saved, research, userId }: {
-  research: boolean; userId: string;
-  projects: Project[]; employees: V3Employee[]; projectId: string; group?: GroupSummary | undefined;
-  close: () => void; saved: (value: GroupSummary) => void;
-}) {
-  const [project, setProject] = useState(group?.projectId ?? projectId);
-  const [name, setName] = useState(group?.name ?? '');
-  const [members, setMembers] = useState(group?.employeeIds ?? []);
-  const [people, setPeople] = useState<GroupPerson[]>(() => (group?.userIds ?? []).filter(id => id !== userId).map(id =>
-    group?.people?.find(person => person.userId === id) ?? { userId: id, displayName: '原群成员' }));
-  const inScope = projects.some(item => item.id === project);
-  const online = employees.filter(e => readyForProject(e, project));
-  const unavailable = members.filter(id => !online.some(row => row.id === id));
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const save = async () => {
-    if (!inScope || busy) return;
-    setBusy(true); setError('');
-    try {
-      const body = { name, userIds: people.map(p => p.userId), employeeIds: members };
-      const value = group ? await rd<GroupSummary>(groupPath(group.id), { method: 'PATCH', body: { ...body, expectedVersion: group.version }, idempotencyKey: browserRequestId() })
-        : await post<GroupSummary>('/api/groups', { ...body, projectId: project }, true);
-      saved(value);
-    } catch (e) { setError(message(e)); } finally { setBusy(false); }
-  };
-  return <div className="modal-bg" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}>
-    <div className="modal group-dialog" role="dialog" aria-modal="true" aria-label={group ? '管理群组' : '新建群组'}>
-      <div className="group-intro">
-        <h2>{group ? '管理群组' : '新建群组'}</h2>
-        <p>入群后可查看历史讨论，私聊仅本人可见。</p>
-      </div>
-      <div className="group-scroll">
-        <input type="text" aria-label="群名称" value={name} maxLength={60} placeholder="例如，支付改造讨论组" onChange={e => setName(e.target.value)} />
-        {(group || oidcMode || projects.length !== 1) && <label className="fl">项目<select value={inScope ? project : ''} disabled={Boolean(group) || busy} onChange={e => {
-          setProject(e.target.value); setMembers([]); setPeople([]); setError('');
-        }}>
-          {!inScope && <option value="" disabled>项目权限已变更</option>}
-          {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
-        {inScope && <>
-          <div className="grp-t">数字员工 <span>{members.length ? '已选 ' + members.length + ' 位' : '入群后可 @ 提问'}</span></div>
-          {!online.length && <div className="mention-guide">此项目还没有在线员工。请先将员工绑定到项目并上线。</div>}
-          {unavailable.map(id => <div className="done-i" key={id}><span className="grow">{employees.find(e => e.id === id)?.name ?? '原群员工'} · 已下线</span>
-            <button type="button" className="btn sm" onClick={() => setMembers(flip(members, id))}>从群移除</button></div>)}
-          {online.map(e => <label className="pick" key={e.id}>
-            <EmpAv employee={e} /><span className="grow">{e.name}
-              <span className="group-duty">{[employeeRole(e), e.responsibility].filter(Boolean).join(' · ')}</span></span>
-            <input type="checkbox" aria-label={e.name} checked={members.includes(e.id)}
-              disabled={!members.includes(e.id) && members.length >= GROUP_EMPLOYEE_LIMIT} onChange={() => setMembers(flip(members, e.id))} /></label>)}
-          {members.length >= GROUP_EMPLOYEE_LIMIT && <div className="mention-guide">已达到 {GROUP_EMPLOYEE_LIMIT} 位员工上限。</div>}
-          {!research && ([['首席科学家','实时信息收集'],['顾问','行业与产品顾问']] as const).map(([role, purpose]) =>
-            <div key={role} className="pick" aria-disabled="true"><Av name={role} color={meColor} /><span className="grow">{role}
-              <span className="group-duty">{purpose}</span></span><span className="pill">未启用检索</span></div>)}
-          {oidcMode && <GroupPeople key={project} projectId={project} selected={people} onChange={setPeople} />}
-          {!!unavailable.length && <div className="mention-guide">请先让离线员工上线，或从群移除后保存。</div>}
-        </>}
-        {error && <p role="alert">{error}</p>}
-      </div>
-      <div className="group-actions"><button className="btn" onClick={close}>取消</button>
-        <button className="btn ink" aria-label={group ? '保存' : '创建群组'} disabled={!name.trim() || !inScope || busy || !!unavailable.length} onClick={() => void save()}>{group ? '保存' : '创建'}</button></div>
-    </div></div>;
 }
 
 function watchGroup(id: string, update: () => void, signal: AbortSignal) {
@@ -148,8 +86,14 @@ function minutesDraft(group: GroupSummary, messages: GroupMessage[], members: V3
   return { id: group.id, version: group.version, projectId: group.projectId, title: group.name, text: lines.join('\n\n'), count: lines.length };
 }
 
-export function ManualGroup({ id, employees, edit, groupProjects, meetings, userId, ...side }: Side & { id: string; groupProjects: Project[]; meetings: boolean; employees: V3Employee[]; edit: (group: GroupSummary) => void; userId: string }) {
+export function ManualGroup({ id, employees, edit, groupProjects, meetings, userId, latestVersion, initialRequest, onPrepared, ...side }: Side & {
+  id: string; groupProjects: Project[]; meetings: boolean; employees: V3Employee[]; edit: (group: GroupSummary) => void;
+  userId: string; latestVersion: number | undefined; initialRequest: string; onPrepared: () => void;
+}) {
   const [group, setGroup] = useState<GroupSummary>();
+  const { works, error: workError } = useGroupWorks(group);
+  const [diffOnly, setDiffOnly] = useState(false);
+  const [sendError, setSendError] = useState('');
   const [minutes, setMinutes] = useState<GroupMinutes>();
   const [items, setItems] = useState<GroupMessage[]>([]);
   const [error, setError] = useState('');
@@ -179,70 +123,113 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
     watchGroup(id, () => void refresh(), controller.signal);
     return () => { controller.abort(); version.current++; };
   }, [id, refresh]);
-  useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items]);
+  // Saving the open group keeps the same URL, including when the SSE stream is disconnected.
+  useEffect(() => {
+    if (latestVersion && group && latestVersion > group.version) void refresh();
+  }, [latestVersion, group?.version, refresh]);
+  useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items, works[0]?.id]);
+  useEffect(() => { if (initialRequest) onPrepared(); }, [initialRequest, onPrepared]);
   const managedProject = group?.canManage ? groupProjects.find(p => p.id === group.projectId) : undefined;
   const members = employees.filter(e => group?.employeeIds.includes(e.id));
+  const lead = members.find(e => e.id === group?.team?.leadEmployeeId);
+  const canPrepare = group && groupProjects.some(p => p.id === group.projectId);
+  const canDispatch = !!canPrepare && !!group.team;
   const label = (id: string) => id === userId ? '我' : (group?.people?.find(p => p.userId === id)?.displayName || '项目成员');
-  const composer = useGroupMentions(members.filter(e => !e.projectReadiness || readyForProject(e, group?.projectId)), 'discussion', busy || !group, Boolean(managedProject));
+  const composer = useGroupMentions(members.filter(e => !e.projectReadiness || readyForProject(e, group?.projectId)), 'discussion',
+    busy || !group, Boolean(managedProject), initialRequest ? '/do ' + initialRequest : '');
   const { text, mentionIds } = composer;
+  const demand = demandCommand.test(text.trim());
+  const content = text.trim().replace(demandCommand, '');
+  const disabled = busy || !group || !content || content.length > 4000 || (demand && !canDispatch);
   const send = async () => {
-    if (!text.trim() || text.trim().length > 4000 || busy || !group) return;
-    setBusy(true);
-    try { await post(groupPath(id) + '/messages', { text, mentionIds, expectedVersion: group.version }, true); composer.reset('', true); await refresh(); }
-    catch (e) { setError(message(e)); } finally { setBusy(false); }
+    if (disabled || !group) return;
+    setBusy(true); setSendError('');
+    try {
+      if (demand) await post(workPath(id), { text: content, expectedVersion: group.version, ...(diffOnly ? { diffOnly: true } : {}) }, true);
+      else await post(groupPath(id) + '/messages', { text, mentionIds, expectedVersion: group.version }, true);
+      composer.reset('', true); setDiffOnly(false); await refresh();
+    } catch (e) { setSendError(message(e)); } finally { setBusy(false); }
   };
   const retry = async (row: GroupMessage) => {
     try { cursor.current = row.seq - 1; await post(groupPath(id) + '/messages/' + encodeURIComponent(row.id) + '/retry', {}); await refresh(); }
     catch (e) { setError(message(e)); }
   };
   const context = items.filter(m => m.authorKind === 'user' && m.state === 'posted' && m.text.trim()).slice(-3);
+  const byMessage = new Map(works.map(work => [work.messageId, work]));
+  const previous = works.filter(work => work.canStart && !items.some(item => item.id === work.messageId));
   const request = context.map(m => m.text).join('\n');
-  const canPrepare = group && groupProjects.some(p => p.id === group.projectId);
   const project = meetings ? managedProject : undefined;
   if (minutes && project && project.id===minutes.projectId && group?.version===minutes.version) {
     return <Meetings key={minutes.id} project={project} fromGroup={minutes} onBack={()=>setMinutes(undefined)} {...side} />;
   }
   const ready = project && group && !items.some(m=>m.state==='running') ? minutesDraft(group,items,members) : undefined;
   return <><main className="pane mainpane discussion-pane"><div className="main-head"><span className="grp"><WorkspaceIcon name="hash"/></span><div className="title"><h1><b>{group?.name ?? '群聊'}</b></h1>
-    <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{groupProjects.find(item=>item.id===group?.projectId)?.name ?? '群聊'} · 输入 @ 邀请员工</div></div>
+    <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{groupProjects.find(item=>item.id===group?.projectId)?.name ?? '群聊'} · {group?.team ? '主 Agent ' + (lead?.name ?? '待确认') : '输入 @ 邀请员工'}</div></div>
     {group && side.reveal && <button type="button" className="open-activity" onClick={side.reveal} aria-label="群组成员">
       <span className="members">{members.slice(0,3).map(e=><EmpAv employee={e} key={e.id}/>)}</span>
       群成员</button>}
     {group && managedProject && <button className="btn sm" onClick={() => edit(group)}>管理群组</button>}</div>
     <div className="thread" ref={thread} role="region" aria-label="群聊记录" tabIndex={0}><div className="thread-inner">
-      {!items.length && <div className="empty">{group ? '在这里讨论需求，点名邀请员工发言。' : error || '正在读取…'}</div>}
+      {!items.length && (canDispatch && lead ? <div className="group-welcome">
+        <EmpAv employee={lead} lg />
+        <h2>{lead.name} 负责协调开发和交付</h2>
+        <p>{demand ? '发送需求后，先在群里核对分工和验收条件。' : '点「提需求」或输入 /do，让主 Agent 安排分工。普通消息只用于讨论。'}</p>
+      </div> : <div className="empty">{group ? '在这里讨论需求，点名邀请员工发言。' : error || '正在读取…'}</div>)}
+      {group && !!previous.length &&
+        <details className="group-previous"><summary>查看更早的待确认需求</summary>
+          {previous.map(work =>
+            <Fragment key={work.id}><p>{work.text}</p>
+              <GroupWorkCard work={work} group={group} employees={employees} canDispatch={canDispatch} refresh={refresh} /></Fragment>)}
+        </details>}
       {items.map(row => {
         const employee = row.authorKind === 'employee' ? members.find(e => e.id === row.authorId) : undefined;
-        if (row.authorKind === 'user' && row.authorId === userId) return <div key={row.id} className="m me"><div className="bubble">{row.text}</div></div>;
-        return <div key={row.id} className="m">{employee && <EmpAv employee={employee} lg />}<div className="body">
+        const work = byMessage.get(row.id);
+        return <Fragment key={row.id}>
+          {row.authorKind === 'user' && row.authorId === userId ? <div className="m me"><div className="bubble">{row.text}</div></div>
+          : <div className="m">{employee && <EmpAv employee={employee} lg />}<div className="body">
           <div className="who">{employee?.name || (row.authorKind === 'user' ? label(row.authorId) : '员工')}<small>{employee && employeeRole(employee) !== employee.name && employeeRole(employee)}</small></div>
           {row.state === 'running' ? '正在回复…' : row.state === 'failed' ? <>暂不可用 <button className="btn sm" onClick={() => void retry(row)}>重试</button></> :
             row.authorKind === 'employee' ? <Markdown text={row.text} className="shell-answer" headingTag="h2" /> :
             <div style={{ whiteSpace: 'pre-wrap' }}>{row.text}</div>}
           {!!row.sources?.length && <div className="fi-s">来源{row.sources.map((url,i) =>
-            <div key={url} style={{ overflowWrap: 'anywhere' }}>{'[' + (i+1) + '] '}<a href={url} target="_blank" rel="noreferrer noopener">{url}</a></div>)}</div>}</div></div>;
+            <div key={url} style={{ overflowWrap: 'anywhere' }}>{'[' + (i+1) + '] '}<a href={url} target="_blank" rel="noreferrer noopener">{url}</a></div>)}</div>}</div></div>}
+          {work && group && <GroupWorkCard work={work} group={group} employees={employees} canDispatch={canDispatch} refresh={refresh} />}
+        </Fragment>;
       })}
     </div></div>
     <div className="composer-wrap discussion-footer">
-      {error && <div role="alert" className="hint">{error} <button className="btn sm" onClick={() => void refresh()}>重试</button></div>}
+      {(error || workError) && <div role="alert" className="hint">{error || workError} <button className="btn sm" onClick={() => void refresh()}>重试</button></div>}
+      {sendError && <div role="alert" className="hint">{sendError} <button className="btn sm" onClick={() => { setSendError(''); void refresh(); }}>刷新群组</button></div>}
       {draft.error && <div role="alert" className="hint">任务草稿未生成。{draft.error}</div>}
       {draft.busy && <div role="status" className="hint">正在整理任务，完成后会打开草稿供你确认。</div>}
+      {(canDispatch || demand) && <div className="draft-purpose group-purpose" data-active={demand || undefined}>
+        {demand ? <>
+          <span role="status">{!canDispatch ? (!group?.team ? '请先在管理群组中设置主 Agent。' : '需要项目派活权限。') :
+            busy ? '主 Agent 正在安排分工…' : '需求和分工对群内可见，确认后才开始。'}</span>
+          <button type="button" disabled={busy} onClick={() => composer.reset(content, true)}>仅讨论</button>
+        </> : <button type="button" disabled={busy} onClick={() => composer.reset('/do ' + text, true)}><WorkspaceIcon name="task"/>提需求</button>}
+      </div>}
       <div className="composer group-composer">
       {composer.editor(() => void send())}
-      {!!mentionIds.length && <p className="mention-audience" aria-live="polite">将邀请 <b>{mentionIds.map(id => members.find(m => m.id === id)?.name).join('、')}</b> 在群里回复</p>}
-      {text.trim().length > 4000 && <p role="alert" className="mention-audience">群消息最多 4000 字，请缩短后再发送。</p>}
-      <div className="cbar">{composer.button}
-        {canPrepare && <DiscussionActions taskCount={context.length} truncated={request.length>3000}
+      {!demand && !!mentionIds.length && <p className="mention-audience" aria-live="polite">将邀请 <b>{mentionIds.map(id => members.find(m => m.id === id)?.name).join('、')}</b> 在群里回复</p>}
+      {content.length > 4000 && <p role="alert" className="mention-audience">群消息最多 4000 字，请缩短后再发送。</p>}
+      <div className="cbar">{!demand && composer.button}
+        {demand && canDispatch && <label className="group-diff"><input type="checkbox" checked={diffOnly} disabled={busy}
+          onChange={e => setDiffOnly(e.target.checked)} />仅交付代码差异</label>}
+        {canPrepare && !demand && <DiscussionActions taskCount={context.length} truncated={request.length>3000}
           minutesCount={ready?.count ?? 0} busy={draft.busy}
           onTask={() => void draft.create(group.projectId, request.slice(-3000))}
           onMinutes={() => setMinutes(ready)}/>}
         <span className="grow" /><Voice enabled={side.speech} onText={composer.append} />
-        <button className="send" disabled={busy || !group || !text.trim() || text.trim().length > 4000} aria-label="发送群消息" onClick={() => void send()}><WorkspaceIcon name="send" size={19}/></button></div>
+        <button className="send" disabled={disabled} aria-label={demand ? '发送需求' : '发送群消息'} onClick={() => void send()}><WorkspaceIcon name="send" size={19}/></button></div>
     </div></div></main>
-    <SidePanel {...side} title="群组成员"><div className="grp-t">点名讨论 <span>{members.length}</span></div>
+    <SidePanel {...side} title="群组成员">
+      {group && <GroupWorkList works={works} version={group.version} />}
+      <div className="grp-t">点名讨论 <span>{members.length}</span></div>
       {group && !members.length && <div className="mention-guide">{composer.empty}</div>}
       {members.map(e => <div key={e.id} className="done-i"><EmpAv employee={e} /><span className="grow">{e.name}</span>
-        <button className="btn sm" disabled={busy || !!composer.reason(e)} onClick={() => { composer.insert(e); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>{composer.reason(e) || '@ 提问'}</button></div>)}
+        {lead?.id === e.id && <span className="chip run">主 Agent</span>}
+        <button className="btn sm" disabled={busy || demand || !!composer.reason(e)} onClick={() => { composer.insert(e); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>{composer.reason(e) || '@ 提问'}</button></div>)}
       {!!group?.userIds.length && <><div className="grp-t">群内同事 <span>{group.userIds.length}</span></div>
         {group.userIds.map(id => <div key={id} className="done-i"><Av name={label(id)} color={meColor} /><span className="grow">{label(id)}</span></div>)}</>}
     </SidePanel></>;

@@ -237,7 +237,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   registerEmployeeModels(app, cp, p1, options.modelProbe);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.discussion && !options.p1?.preview) {
-    registerGroups(app, cp.store, options.discussion, p1);
+    registerGroups(app, cp, options.discussion, p1);
     registerMeetings(app, cp.store, options.discussion, p1);
   }
   const employeeAccess = (req: FastifyRequest, id: string) => {

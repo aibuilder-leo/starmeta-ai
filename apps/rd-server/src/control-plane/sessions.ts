@@ -43,7 +43,7 @@ import { deletionEntriesFromCommit } from '../deletion';
 import { RemoteOutcomeUnknown } from '../runners/remote';
 import { FakeRemoteClient } from '../runners/fake-remote';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
-import { bindCardTeam, CardSource, isDiffOnlyCard, isOnboardingCard } from '../chat/task-start';
+import { bindCardTeam, CardSource, groupTeamOf, isDiffOnlyCard, isOnboardingCard } from '../chat/task-start';
 import { acceptedDesignInput } from './design-stage';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
 import { contentHash, localWorkspaceBackend } from '../runtime-files';
@@ -477,7 +477,7 @@ export async function createSession(deps: ControlPlaneDeps, body: CreateSessionB
     deps.store.mustProject(projectId);
     const { assignedBody, assignment } = await assignSession(deps, reviewSessionRequest(body), projectId, cardSource);
     if (cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
-    const result = await insertSession(deps, assignedBody, body, { assignment, runnerPref: body.runnerPref, ...(cardSource ? { cardSource } : { teamMemberIds: body.memberEmployeeIds }) });
+    const result = await insertSession(deps, assignedBody, body, { assignment, runnerPref: cardSource?.groupTeam ? 'local' : body.runnerPref, ...(cardSource ? { cardSource } : { teamMemberIds: body.memberEmployeeIds }) });
     return { ...result, body: { ...result.body, assignment: sessionAssignment(deps, result.body.task.id) ?? assignment } };
   });
 }
@@ -736,6 +736,7 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     const publicNumber = deps.store.nextPublicNumber();
     const task = deps.store.insertTask({
       id: sandbox?.taskId ?? shared.storeId(),
+      ...(session?.parentTaskId && groupTeamOf(deps.store.mustTask(session.parentTaskId)) ? { modelSourceTaskId: session.parentTaskId } : {}),
       public_number: publicNumber,
       title: shared.titleOf(body.goal),
       goal: body.goal,
@@ -1598,7 +1599,9 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     context.fence(context.epoch);
     context.signal?.throwIfAborted();
   }
-  const proposal = !task.parent_task_id && task.work_kind === 'code' && !task.read_only_reason && task.autonomy_policy === 'v2_publish'
+  const group = groupTeamOf(task);
+  if (group) await parallel.attachGroupPlanning(deps, task, context);
+  const proposal = !group && !task.parent_task_id && task.work_kind === 'code' && !task.read_only_reason && task.autonomy_policy === 'v2_publish'
     && runner.kind === 'local' && deps.store.v3.teamMembers(task.id).filter(m => m.role === 'member' && !m.member_task_id).length >= 2
     ? parallel.parallelProposal(deps, task) : undefined;
   team.attachTeamToolkit(deps, context, task, proposal?.propose);
@@ -1623,8 +1626,8 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
   let draft = { ...result.plan };
   if (isDiffOnlyCard(task) && (draft.delivery === 'push' || draft.delivery === 'merge_request')) draft.delivery = 'diff';
   delete draft.parallel;
-  if (proposal) delete draft.children;
-  const acceptedParallel = proposal?.finish(draft.allowedPaths);
+  const acceptedParallel = context.resolveDelegation?.(draft) ?? proposal?.finish(draft.allowedPaths);
+  if (proposal || group) delete draft.children;
   if (acceptedParallel) draft = { ...draft, parallel: acceptedParallel, children: acceptedParallel.lanes.map(lane => ({
     childKey: lane.key, goal: lane.subject, allowedPaths: lane.writeScopes, dependsOn: lane.dependsOn, runnerPref: 'local',
   })) };
@@ -1642,7 +1645,8 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
       if ((JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true &&
         draft.children.some((child) => child.runnerPref === 'cloud')) throw new Error('cloud_not_allowed');
       if (task.read_only_reason) throw new Error('assumptions_not_confirmed');
-    } catch {
+    } catch (error) {
+      if (group) throw error;
       deps.store.event({ taskId: task.id, runId: run.id, type: 'plan.children_rejected', payload: { summary: '子会话范围或运行器不符合约束，继续单线程执行' } });
       draft = { ...draft, children: [], parallel: undefined };
     }
@@ -2215,7 +2219,11 @@ export function onSessionSettled(deps: ControlPlaneDeps, taskId: string): void {
     deps.store.event({ taskId: parent.id, runId: deps.store.listRuns(parent.id).at(-1)?.id ?? null,
       type: 'children.updated', payload: { childId: task.id, state: task.state, needsAttention: aggregate.needsAttention,
         summary: aggregate.needsAttention ? `需要你处理（子会话 ${task.public_number}）` : '子会话状态已更新' } });
-    if (deps.inBackground()) void (deps.state.p1Active ? team.reconcileP1Children(deps) : dispatchQueued(deps));
+    // A successful handoff is still inside the delivery transaction. The next
+    // child needs a committed proof and its own transaction to bind the seed.
+    if (deps.inBackground()) queueMicrotask(() => {
+      if (!deps.state.shuttingDown) void (deps.state.p1Active ? team.reconcileP1Children(deps) : dispatchQueued(deps));
+    });
     if (aggregate.settled && parent.state === 'running' && !parent.stopping && !deps.drives.has(parent.id)) {
       if (!deps.state.p1Active || deps.store.listRuns(task.id).some(run => p1ChildBinding(deps.store.database, task.id, run.id))) {
         void dispatch(deps, parent.id, parent.lease_epoch);
