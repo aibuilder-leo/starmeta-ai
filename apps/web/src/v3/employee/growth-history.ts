@@ -1,5 +1,12 @@
-import { GrowthTimelinePage } from '@starmeta-ai/contracts/rd/browser';
+import { GrowthTimelinePage, type GrowthDecisionReceipt } from '@starmeta-ai/contracts/rd/browser';
 import { rd, RdApiError } from '../http';
+
+export function decisionMessage(local: string, status: GrowthDecisionReceipt['agentkit']) {
+  if (!status) return local;
+  if (status === 'submitted') return local + '，已提交云端提取';
+  if (status === 'removal_requested') return local + '，已请求云端移除';
+  return local + '，云端同步尚未确认';
+}
 
 export type ProjectHistory = GrowthTimelinePage & { failed?: true; denied?: true; loading?: true };
 

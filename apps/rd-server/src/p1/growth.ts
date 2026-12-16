@@ -280,7 +280,15 @@ export class P1Growth {
     const sourceTaskId = source?.task_id ?? (row.source_session_id && this.db.get(
       'SELECT id FROM tasks WHERE id=? AND project_id=?', row.source_session_id, input.projectId) ? row.source_session_id : null);
     const manager = role === 'owner' || role === 'approver';
+    // 冲突需在员工档案对照新旧两条处理，单条详情不返回另一条记忆的内容。
+    const requiresConflictReview = Boolean(available && row.state === 'proposed' && row.source_kind === 'session_summary' &&
+      this.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='p1_task_learnings'") &&
+      this.db.get(`SELECT 1 FROM p1_task_learnings l JOIN memories prior
+        ON prior.id=l.conflict_memory_id AND prior.origin_project_id=l.project_id
+        WHERE l.memory_id=? AND l.project_id=? AND l.state='pending_conflict'
+        AND prior.state='active' AND prior.purge_pending=0 LIMIT 1`, row.id, input.projectId));
     return {
+      requiresConflictReview,
       id: row.id, text: available ? row.text : null, state: row.state, version: row.version, revision: row.revision,
       selectedRevision: { revision: selectedRevision.revision, text: selectedRevision.text === null ? null : growthText(selectedRevision.text) },
       scope: row.scope, purgePending: Boolean(row.purge_pending), sourceTaskId, sourceDeliveryVersion: source?.delivery_version ?? null,

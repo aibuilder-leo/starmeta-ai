@@ -19,6 +19,15 @@ export const GrowthMemoryQuery = z.strictObject({
 });
 export const GrowthRevisionContent = z.strictObject({ revision: revisionNumber, text: z.string().max(500).nullable() });
 export type GrowthRevisionContent = z.infer<typeof GrowthRevisionContent>;
+// 确认前读取的最小详情。历史修订、统计、写回等字段不参与本次决定。
+export const GrowthMemoryReview = z.object({
+  id: growthId, version: revisionNumber, revision: revisionNumber, state: z.enum(MemoryStates),
+  text: z.string().nullable(), scope: z.enum(['employee', 'project']), purgePending: z.boolean(),
+  sourceTaskId: growthId.nullable(), currentActorId: growthId,
+  canConfirm: z.boolean(), canForget: z.boolean(), requiresConflictReview: z.boolean(),
+});
+export type GrowthMemoryReview = z.infer<typeof GrowthMemoryReview>;
+
 export const GrowthTimelineItem = z.strictObject({
   id: z.string().min(1), at: z.iso.datetime(), kind: z.string().min(1), memoryId: z.string().min(1),
   revision: z.number().int().positive(), taskId: z.string().min(1).nullable(),

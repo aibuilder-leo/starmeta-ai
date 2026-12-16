@@ -14,6 +14,7 @@ import { manualStatus, deliveryRecords, latestDeliveries, deliveredVersions, del
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
+import { MemoryReview } from './MemoryReview';
 import './brief.css';
 
 const phases = ['任务简报','自主执行','独立验证','交付成果','经验沉淀'];
@@ -486,9 +487,14 @@ function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:
       {(!!created.length || !!proposals.length || !followups.length) && <Panel title="本次沉淀" aside={employee && <a className="brief-text" href={shellLink('/dm/'+encodeURIComponent(employee))}>员工档案 <Icon name="link" size={15}/></a>}>
         {created.map(m=>{
           const record=active.find(a=>a.id===m.memoryId && a.revision===m.revision);
-          return <div className="brief-item" key={m.memoryId}><b>已生效 · 项目约定 v{m.revision}</b>{record && <p>{record.text}</p>}</div>;
+          return <div className="brief-item" key={m.memoryId}><b>已生效 · 项目约定 v{m.revision}</b>{record && <p>{record.text}</p>}
+            {oidcMode && employee && project && <MemoryReview projectId={project} employeeId={employee}
+              memoryId={m.memoryId} revision={m.revision} state="active" sourceTaskId={v.task.id} onChanged={reload} />}
+          </div>;
         })}
         {proposals.length>0 && <details open={!created.length} className="brief-log"><summary>待确认的建议（{proposals.length}）</summary>{proposals.map(m=><div className="brief-item" key={m.id}><b>{m.scope==='project'?'项目约定':'员工记忆'} · 待确认</b><p>{m.text}</p>
+          {oidcMode && m.scope==='project' && employee && project && <MemoryReview projectId={project} employeeId={employee}
+            memoryId={m.id} version={m.version} state="proposed" sourceTaskId={v.task.id} onChanged={reload} />}
           {canConfirm && m.scope==='project' && <button className="brief-text" disabled={!!saving} onClick={()=>void confirm(m.id,m.version)}>{saving===m.id?'保存中…':'确认为项目约定'} <Icon name="check" size={15}/></button>}
         </div>)}</details>}
         {!proposals.length && !created.length && <Empty>这次工作没有新增可见的项目约定。</Empty>}

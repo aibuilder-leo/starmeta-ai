@@ -1,5 +1,5 @@
 import { projectStatus } from '../employee/assignments';
-import { createContext, useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import type { GrowthTimelineItem } from '@starmeta-ai/contracts/rd/browser';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { oidcMode } from '../../rd-transport';
@@ -7,11 +7,11 @@ import { api } from '../api';
 import { readGrowth, type ProjectHistory } from '../employee/growth-history';
 import type { V3Employee } from '../types';
 import { replayLink } from './EmployeeRecord';
+import { GrowthScope, MemoryReview } from './MemoryReview';
 
 type Project = { id: string; name: string };
-export const GrowthScope = createContext<{ user: string; projects: readonly Project[] } | undefined>(undefined);
 
-export function EmployeeMemories({ employee }: { employee: V3Employee }) {
+export function EmployeeMemories({ employee, refreshStats }: { employee: V3Employee; refreshStats: () => void }) {
   const scope = useContext(GrowthScope);
   if (!oidcMode) return <LocalMemories key={employee.id} employee={employee} />;
   if (!scope) return <div className="tip">当前工作台未开放项目记忆。</div>;
@@ -19,21 +19,21 @@ export function EmployeeMemories({ employee }: { employee: V3Employee }) {
   const visible = scope.projects.filter(project => projectIds.includes(project.id) && projectStatus(employee, project.id)?.status !== 'suspended');
   if (!visible.length) return <div className="tip">没有可查看记忆的项目。</div>;
   return <ProjectMemories key={JSON.stringify([scope.user, employee.id, visible.map(p => p.id)])}
-    employeeId={employee.id} projects={visible} />;
+    employeeId={employee.id} projects={visible} refreshStats={refreshStats} />;
 }
 
-function ProjectMemories({ employeeId, projects }: { employeeId: string; projects: Project[] }) {
+function ProjectMemories({ employeeId, projects, refreshStats }: { employeeId: string; projects: Project[]; refreshStats: () => void }) {
   const [projectId, select] = useState(projects[0]!.id);
   return <section aria-label="项目记忆" className="profile-memory">
     {projects.length === 1 ? <div className="grp-t">{projects[0]!.name}</div>
       : <select aria-label="查看记忆的项目" value={projectId} onChange={event => select(event.target.value)}>
         {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
       </select>}
-    <MemoryList key={projectId} employeeId={employeeId} projectId={projectId} />
+    <MemoryList key={projectId} employeeId={employeeId} projectId={projectId} refreshStats={refreshStats} />
   </section>;
 }
 
-function MemoryList({ employeeId, projectId }: { employeeId: string; projectId: string }) {
+function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: string; projectId: string; refreshStats: () => void }) {
   const [request, load] = useState<{ before?: ProjectHistory }>({});
   const [page, setPage] = useState<ProjectHistory>();
   useEffect(() => {
@@ -43,9 +43,10 @@ function MemoryList({ employeeId, projectId }: { employeeId: string; projectId: 
     });
     return () => controller.abort();
   }, [employeeId, projectId, request]);
+  function reload() { setPage(undefined); load({}); }
   if (!page) return <div className="tip" role="status">正在读取项目记忆…</div>;
   if (page.denied) return <div className="tip" role="status">当前无法查看这个项目的记忆。</div>;
-  if (page.failed) return <div className="tip" role="alert">项目记忆读取失败。<button type="button" className="btn sm" onClick={() => { setPage(undefined); load({}); }}>重新读取</button></div>;
+  if (page.failed) return <div className="tip" role="alert">项目记忆读取失败。<button type="button" className="btn sm" onClick={reload}>重新读取</button></div>;
 
   // 一个经验会出现提议、确认和多次引用。按记忆归并，已撤回的旧版本不再展示。
   const latest = new Map<string, GrowthTimelineItem>();
@@ -67,6 +68,9 @@ function MemoryList({ employeeId, projectId }: { employeeId: string; projectId: 
           {item.sourceTaskPublicNumber && <span>来源 {item.sourceTaskPublicNumber}</span>}
           {item.lastUsedTaskPublicNumber && <span>最近使用 {item.lastUsedTaskPublicNumber}</span>}
           {item.taskId && item.taskPublicNumber && <a href={replayLink(item.taskId)}>回放 {item.taskPublicNumber}</a>}
+          {(item.canConfirm || item.canForget) && (item.state === 'active' || item.state === 'proposed') &&
+            <MemoryReview employeeId={employeeId} projectId={projectId} memoryId={item.memoryId} version={item.version}
+              revision={item.revision} state={item.state} disabled={page.loading} onChanged={() => { reload(); refreshStats(); }} />}
         </div>
       </article>)}
     </div> : <div className="empty">{page.nextBefore ? '这批记录中没有可见的记忆。' : '当前项目还没有可见的记忆。'}</div>}

@@ -4,8 +4,8 @@ import { migrateAuth } from '../src/auth/repository';
 import { openDatabase, type Db } from '../src/db';
 import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
 import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
-import { migrateP1Growth } from '../src/p1/growth';
-import { migrateProjectAccess } from '../src/p1/project-access';
+import { migrateP1Growth, P1Growth } from '../src/p1/growth';
+import { migrateProjectAccess, SqliteProjectAccess } from '../src/p1/project-access';
 import { migrateP1Retrospective, migrateP1TaskLearnings } from '../src/p1/retrospective-schema';
 import { FakeRetrospectiveRuntime, P1Retrospectives } from '../src/p1/retrospective';
 import { employeeStats } from '../src/control-plane/employee-stats';
@@ -297,6 +297,14 @@ describe('P1 retrospective (F4)', () => {
       expect(row).toMatchObject({ state: 'pending_conflict', conflict_memory_id: existing.id });
       expect(db.get('SELECT state FROM memories WHERE id=?', existing.id)).toEqual({ state: 'active' });
       expect(db.get('SELECT state FROM memories WHERE id=?', row!.memory_id)).toEqual({ state: 'proposed' });
+      db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES ('prj_1','owner-id','owner')");
+      const growth = new P1Growth(db, new SqliteProjectAccess(db));
+      const detail = () => growth.memoryDetails({ kind: 'user', issuer: 'https://id.example.test', subjectId: 'owner-id', traceId: 'check' },
+        { projectId: 'prj_1', memoryId: row!.memory_id });
+      expect(detail().requiresConflictReview).toBe(true);
+      expect(JSON.stringify(detail())).not.toContain(existing.text);
+      db.run("UPDATE memories SET state='forgotten' WHERE id=?", existing.id);
+      expect(detail().requiresConflictReview).toBe(false);
     } finally { db.raw.close(); }
   });
 });

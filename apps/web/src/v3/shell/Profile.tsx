@@ -172,7 +172,9 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
             <button type="button" className="btn ink sm" onClick={() => void resolve(item, 'new')}>用新的</button>
             <button type="button" className="btn sm" onClick={() => void resolve(item, 'old')}>保留原来的</button></div></div>))}
       {conflictError && <div className="tiny" role="alert" style={{ color: 'var(--err)' }}>{conflictError}</div>}
-      <EmployeeMemories employee={initial} />
+      <EmployeeMemories employee={initial} refreshStats={() => {
+        void shellApi.employeeStats(initial.id).then(setStats).catch(() => undefined);
+      }} />
     </>}
     {tab === 'settings' && <>
       {canManage && refresh && <EmployeeAvailability key={employee.state} shell employee={employee} refresh={refresh} />}
