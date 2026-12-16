@@ -1,4 +1,8 @@
-import type { RuntimeSearchOptions, SandboxPurpose } from '@starmeta-ai/contracts/rd';
+import type { RuntimeSearchOptions, SandboxProviderId, SandboxPurpose } from '@starmeta-ai/contracts/rd';
+export type { SandboxProviderId };
+
+/** Persistent Pod references are also checked when validating delivery receipts. */
+export const SANDBOX_POD_PREFIX = 'starmate-sbx-';
 
 /**
  * v3 沙箱提供方接口（技术方案 5.1 / 开发计划 V4）。
@@ -7,7 +11,6 @@ import type { RuntimeSearchOptions, SandboxPurpose } from '@starmeta-ai/contract
  * 主机路径、凭证或用户名。`exec` 的 `readOnly=true` 用于计划公示前和评审 / 分析类
  * 工作项：提供方必须以只读方式挂载检出目录，做不到则拒绝。
  */
-export type SandboxProviderId = 'fake' | 'agentkit-e2b' | 'ksadk-e2b';
 export type SandboxNetwork = 'none' | 'allowlist';
 export type SandboxReconcileState = 'alive' | 'gone' | 'unknown';
 export type SandboxExecStatus = 'exited' | 'timeout' | 'cancelled' | 'killed';
