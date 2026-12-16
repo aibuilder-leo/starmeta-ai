@@ -113,21 +113,35 @@ export async function propose(store: Store, rounds: ReadOnlyRounds, group: Group
   const { choices: members, resolve } = choices(roster.filter(e => e !== lead && (e.canDevelop || e.canReview)));
   const max = rules.enabled ? rules.maxLanes : 0;
   const developers = members.filter(e => e.canDevelop);
-  const reviewer = members.find(e => e.canReview && !e.canDevelop);
+  const reviewers = members.filter(e => e.canReview && !e.canDevelop);
+  const reviewer = reviewers[0];
+  // When there is only one valid assignment, the lead decides the scope, not the identities.
+  const sole = max && developers.length === 1 && reviewers.length <= 1 ? developers[0] : undefined;
   const persona = rounds.persona(lead.employeeId, group.projectId);
   if (!persona) return invalid('主 Agent 当前不可用');
-  const plan = await generate(rounds, active, persona +
-    '\n你是团队主 Agent，负责整体实现、调度、集成验证和交付。按需求和组员能力拟定分工。只输出一个 JSON 对象，严格四个字段：' +
-    'summary（约15字的中文任务标题）、acceptance（1至6条可验证验收标准，每条最多200字）、delegates（委派开发数组，每项只有 employeeId 和 subject 两字段，' +
+  const instruction = persona +
+    '\n本次你是团队主 Agent，负责调度、集成验证和交付。以当前群内分工和权限为准。测试岗位只改测试，功能优先分配研发。禁止编造人员、权限或外部操作。' +
+    '只输出一个 JSON 对象，包含 summary（约15字的中文任务标题）、acceptance（1至6条可验证验收标准，每条最多200字）、';
+  const draft = { summary: text.slice(0, 80), acceptance: [text.slice(0, 200)] };
+  const plan = sole ? await generate(rounds, active, instruction +
+    'subject（用15至30字概括交给唯一协作者 developer 的具体开发或测试任务）。只输出这三个字段，具体路径和用例写在验收标准内。' +
+    '你负责完成剩余工作，若指定了 reviewer 则由其独立评审。', { text, developer: sole, reviewer: reviewer ?? null },
+    () => ({ ...draft, subject: draft.summary }), raw => {
+      const { summary, acceptance, subject } = z.strictObject({ summary: z.string(), acceptance: z.array(z.string()), subject: z.string() }).parse(raw);
+      return modelPlan.parse({ summary, acceptance, delegates: [{ employeeId: resolve(sole.employeeId), subject }],
+        reviewEmployeeId: reviewer ? resolve(reviewer.employeeId) : null });
+    }, lead.employeeId) : await generate(rounds, active, instruction +
+    'delegates（委派开发数组，每项只有 employeeId 和 subject 两字段，' +
     '员工编号必须是 canDevelop=true 的 E 编号，subject 用15至30字概括独立任务，如“实现库存查询并补充边界测试”。不要列文件清单，具体路径和用例写在验收标准内）、reviewEmployeeId（独立评审的 canReview=true 编号，无则 null）。' +
     '每人只用一次，不要把自己列入组员。可委派上限为 maxDelegates，有可委派成员且上限大于0时至少委派一人；小任务只委派一人，复杂任务按不同文件分工，' +
-    '测试岗位只改测试，功能优先分配研发。另有独立评审时请安排评审。禁止编造人员、权限或外部操作。', {
+    '另有独立评审时请安排评审。只输出这四个字段。', {
       text, maxDelegates: max, members,
-    }, () => ({ summary: text.slice(0, 80), acceptance: [text.slice(0, 200)], delegates: developers.slice(0, Math.min(max, 1))
+    }, () => ({ ...draft, delegates: developers.slice(0, Math.min(max, 1))
       .map(e => ({ employeeId: e.employeeId, subject: text.slice(0, 80) })), reviewEmployeeId: reviewer?.employeeId ?? null }),
     raw => {
       const parsed = modelPlan.parse(raw);
-      if (parsed.delegates.length > max || (max && developers.length && !parsed.delegates.length)) invalid('主 Agent 未给出有效开发分工');
+      if (parsed.delegates.length > max) invalid('委派人数超过项目上限 ' + max);
+      if (max && developers.length && !parsed.delegates.length) invalid('delegates 不能为空，请从 canDevelop=true 的组员中至少委派一人');
       const delegates = parsed.delegates.map(d => {
         if (!members.find(e => e.employeeId === d.employeeId)?.canDevelop) invalid('所选员工没有开发能力');
         return { ...d, employeeId: resolve(d.employeeId) };

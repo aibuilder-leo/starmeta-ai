@@ -11,8 +11,8 @@ it('recommends project employees, plans as the lead, and refuses stale, forged a
     if (!input.employeeId) {
       input.emit(JSON.stringify({ name: '导出组', reason: 'E1 牵头、E2 协作', leadEmployeeId: 'E1', employeeIds: ['E1','E2'] }));
     } else {
-      input.emit(JSON.stringify({ summary: '导出结果'.repeat(25), acceptance: ['一行一条'], reviewEmployeeId: null,
-        delegates: [{ employeeId: forge ? 'E3' : 'E1', subject: '实现导出' }] }));
+      input.emit(JSON.stringify({ summary: '导出结果'.repeat(25), acceptance: ['一行一条'], subject: '实现导出',
+        ...(forge && { delegates: [{ employeeId: 'E3', subject: '替换成员' }] }) }));
     }
   } } });
   const headers = { authorization: 'Bearer dev-session' };
@@ -45,7 +45,7 @@ it('recommends project employees, plans as the lead, and refuses stale, forged a
     const proposal = response.json();
     expect(proposal.plan.summary.length).toBeLessThanOrEqual(80);
     expect(proposal).toMatchObject({ state: 'proposed', taskId: null, canStart: true, diffOnly: true,
-      leadEmployeeId, plan: { delegates: [{ employeeId: employeeIds[1] }] } });
+      leadEmployeeId, plan: { delegates: [{ employeeId: employeeIds[1], subject: '实现导出' }], reviewEmployeeId: null } });
     expect((await post(url, work)).json()).toEqual(proposal);
     expect(calls).toHaveLength(2);
     expect(calls[1]?.employeeId).toBe(leadEmployeeId);

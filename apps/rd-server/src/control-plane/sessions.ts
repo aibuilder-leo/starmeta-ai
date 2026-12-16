@@ -66,7 +66,7 @@ import * as deliveries from './deliveries';
 import { crossCheck } from './candidate-review';
 import * as shared from './shared';
 import * as authority from './authority';
-import { capacityReason, hasRoom, verifyInProject } from './sandbox-budget';
+import { capacityReason, hasRoom, projectSandboxLimit, verifyInProject } from './sandbox-budget';
 import type { ControlPlaneDeps } from './deps';
 import { errorSummary, log } from '../log';
 
@@ -607,6 +607,10 @@ export async function timeoutQuestions(deps: ControlPlaneDeps, now: Date, timeou
 
 export async function prepareSession(deps: ControlPlaneDeps, body: shared.InsertSessionBody, session?: shared.SessionInsertOptions): Promise<shared.PreparedSession> {
     if (shared.killSwitch(deps)) throw new RdError(ErrorCodes.unauthorized_action, '紧急停用中，不能派新任务');
+    // The lead retains a work lease while waiting for its children. Even a serial
+    // delegation needs room for one child plus an independent verifier.
+    if (session?.cardSource?.groupTeam?.delegates.length && projectSandboxLimit() < 3)
+      throw new RdError(ErrorCodes.not_ready, '群内委派需要主 Agent、组员和独立验证各一个沙箱。请将项目沙箱上限调至至少 3 后重试。');
     const employee = deps.store.mustEmployee(body.employeeId);
     if (employee.state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工尚未就绪，不能派代码任务', { state: employee.state });
     const registeredProject = deps.store.mustProject(body.projectId);

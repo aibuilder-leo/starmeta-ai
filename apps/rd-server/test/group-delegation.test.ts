@@ -37,6 +37,14 @@ it.each(['fullstack-engineer', 'test-engineer'])('dispatches confirmed group wor
     const work = GroupWork.parse(await post(works, { expectedVersion: 1, requestId: 'submit', text: '实现状态显示并补充测试', diffOnly: true }, 'submit'));
     expect(work.plan.delegates).toMatchObject([{ employeeId: member }]);
     const start = works + '/' + work.id + '/start';
+    vi.stubEnv('STARMATE_MAX_PROJECT_SANDBOXES', '2');
+    try {
+      const blocked = await owner.write('POST', start, { expectedVersion: 1 }, 'capacity');
+      expect(blocked.statusCode).toBeGreaterThanOrEqual(400);
+      expect(blocked.json().error.message).toContain('沙箱上限调至至少 3');
+      expect(store.database.all('SELECT id FROM tasks WHERE project_id=?', projectId)).toHaveLength(0);
+      expect((await owner.read(works)).json().works[0]).toMatchObject({ taskId: null, canStart: true });
+    } finally { vi.unstubAllEnvs(); }
     const id = GroupWork.parse(await post(start, { expectedVersion: 1 }, 'start')).taskId!;
     expect((await post(start, { expectedVersion: 1 }, 'repeat')).taskId).toBe(id);
     const terminal = (state: string) => ['review', 'failed', 'waiting', 'stopped', 'cancelled'].includes(state);
