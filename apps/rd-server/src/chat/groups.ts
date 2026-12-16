@@ -44,7 +44,18 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
     return GroupSummary.parse({ id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at, version: row.version,
       team: team && employeeIds.includes(team.leadEmployeeId) ? team : null, canManage: row.created_by === who.userId, employeeIds, userIds: ids('user') });
   }
-  registerGroupWork(app, cp, rounds, p1, req => read(groupId(req), person(req)), notify);
+  registerGroupWork(app, cp, rounds, p1, (req, id = groupId(req)) => read(id, person(req)), notify,
+    (req, group, requestId, hash) => insertGroup(person(req), group.id, group, requestId, hash));
+
+  function insertGroup(who: Person, id: string, body: Pick<GroupSummary, 'projectId'|'name'|'userIds'|'employeeIds'|'team'>,
+    requestId: string, hash: string) {
+    const at = new Date().toISOString();
+    db.run('INSERT INTO chat_groups(id,project_id,name,created_by,created_at,updated_at,request_id,input_hash) VALUES(?,?,?,?,?,?,?,?)',
+      id, body.projectId, body.name, who.userId, at, at, requestId, hash);
+    membership(id, body.projectId, who, body.userIds, body.employeeIds);
+    setLead(id, body.team);
+    store.audit('group.created', id, {});
+  }
 
   async function checkLead(projectId: string, team: GroupSummary['team'], employees: string[]) {
     if (!team) return;
@@ -117,14 +128,8 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
         return read(raced.id, who);
       }
     }
-    const id = randomUUID(), at = new Date().toISOString();
-    db.tx(() => {
-      db.run('INSERT INTO chat_groups(id,project_id,name,created_by,created_at,updated_at,request_id,input_hash) VALUES(?,?,?,?,?,?,?,?)',
-        id, body.projectId, body.name, who.userId, at, at, body.requestId, requestHash(body));
-      membership(id, body.projectId, who, body.userIds, body.employeeIds);
-      setLead(id, body.team);
-      store.audit('group.created', id, {});
-    });
+    const id = randomUUID();
+    db.tx(() => insertGroup(who, id, body, body.requestId, requestHash(body)));
     return reply.code(201).send(read(id, who));
   });
   // Use the same project authority as creating a group. Membership administration stays owner-only.

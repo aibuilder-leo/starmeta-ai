@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { evaluationLabel } from '@starmeta-ai/contracts/rd/browser';
+import { evaluationLabel, type EmployeeTaskOutcome } from '@starmeta-ai/contracts/rd/browser';
 import { shellApi, type EmployeeStats } from './api';
 import { shellLink } from './route';
 import './employee-record.css';
@@ -7,8 +7,9 @@ import './employee-record.css';
 // Completion of a work item does not establish the state of its pull request.
 export const outcomeLabel = {
   accepted: ['已完成', 'ok'], reworked: ['返工后通过', 'warn'], failed: ['未完成', 'err'],
-  cancelled: ['已取消', ''], running: ['进行中', 'run'],
-} as const;
+  cancelled: ['已取消', ''], stopped: ['已停止', ''], partial: ['部分完成', 'warn'],
+  queued: ['排队中', ''], waiting: ['等待中', ''], review: ['待审阅', ''], running: ['进行中', 'run'],
+} as const satisfies Record<EmployeeTaskOutcome, readonly [string, string]>;
 
 export const replayLink = (id: string) => shellLink('/brief/' + encodeURIComponent(id));
 

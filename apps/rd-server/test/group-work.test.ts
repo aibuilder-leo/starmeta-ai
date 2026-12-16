@@ -3,6 +3,39 @@ import type { ChatRun } from '../src/chat/service';
 import { removeTestDir, tempServer } from './helpers';
 import { issuer, openPair } from './p1-pair';
 
+it('pins the selected lead through both model rounds and rolls back an invalid automatic plan', async () => {
+  const calls: ChatRun[] = [];
+  let changeLead = true;
+  const server = tempServer({ chatRuntime: { async run(input) {
+    calls.push(input);
+    const { employees } = JSON.parse(input.text);
+    if (!employees) return input.emit('{"summary":"错误分工","acceptance":[],"subject":"不应开工"}');
+    const lead = employees.find((e: { canLead: boolean }) => e.canLead).employeeId;
+    const ids = ['E1', 'E2'];
+    input.emit(JSON.stringify({ name: '专用群', reason: '按能力选择', employeeIds: ids,
+      leadEmployeeId: changeLead ? ids.find(id => id !== lead) : lead }));
+  } } });
+  try {
+    await server.ready;
+    const projectId = 'prj_demo';
+    const hire = async (name: string) => (await server.cp.createEmployee({
+      name, responsibility: '开发', skills: ['code'], projectIds: [projectId], requestId: name,
+    }, name)).body.employee.id;
+    await hire('开发');
+    const leadEmployeeId = await hire('私聊主程');
+    const post = () => server.app.inject({ method: 'POST', url: '/api/groups/auto', headers: { authorization: 'Bearer dev-session' },
+      payload: { projectId, leadEmployeeId, requestId: 'auto', text: '新增导出功能' } });
+    expect((await post()).statusCode).toBeGreaterThanOrEqual(400);
+    expect(calls).toHaveLength(2);
+    changeLead = false;
+    expect((await post()).statusCode).toBeGreaterThanOrEqual(400);
+    expect(calls).toHaveLength(5);
+    expect(calls.every(input => input.employeeId === leadEmployeeId)).toBe(true);
+    expect(server.cp.store.database.all('SELECT id FROM chat_groups')).toHaveLength(0);
+    expect(server.cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
+  } finally { await server.release(); removeTestDir(server.dir); }
+});
+
 it('recommends project employees, plans as the lead, and refuses stale, forged and duplicate requests', async () => {
   const calls: ChatRun[] = [];
   let forge = false;

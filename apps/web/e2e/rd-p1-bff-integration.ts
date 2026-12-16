@@ -239,7 +239,46 @@ try {
   await visitor.getByTestId('nav-duties').click();
   await expect(visitor.getByTestId('duties-empty')).toBeVisible();
   await expect(visitor.getByText(dutyName, { exact: true })).toHaveCount(0);
-  process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff and foreign project access passed.\n');
+
+  // Use the real writable routes and the already authorized, disposable project. No chat history is shared.
+  await owner.goto(origin + '/#/v3/dm/' + employee + '?shell=3');
+  const privateInput = owner.getByRole('textbox', { name: '私聊输入' });
+  await expect(owner.getByRole('button', { name: '自动组队' })).toBeVisible();
+  await privateInput.fill('请自动组队：补充演示项目的空输入测试');
+  await owner.getByRole('checkbox', { name: '仅交付代码差异' }).check();
+  const [auto] = await Promise.all([
+    owner.waitForResponse(r => r.url() === origin + '/rd-api/api/groups/auto'),
+    privateInput.press('Enter'),
+  ]);
+  expect(auto.status(), await auto.text()).toBe(201);
+  const started = await auto.json();
+  expect(started).toMatchObject({ leadEmployeeId: employee, diffOnly: true, canStart: false, taskId: expect.any(String) });
+  const team = owner.getByRole('article', { name: '群内分工' });
+  await expect(team.getByRole('link')).toHaveAttribute('href', '#/v3/g/' + started.taskId);
+  await expect(team.getByRole('button', { name: '确认分工并开始' })).toHaveCount(0);
+  await expect(team.getByRole('link', { name: '查看交付' })).toBeVisible({ timeout: 35_000 });
+
+  await owner.getByRole('button', { name: '新建群组' }).click();
+  const dialog = owner.getByRole('dialog', { name: '新建群组' });
+  await dialog.getByRole('button', { name: '手动组队' }).click();
+  await dialog.getByRole('textbox', { name: '群名称' }).fill('手动演示组');
+  await dialog.getByRole('combobox', { name: '主 Agent' }).selectOption(employee);
+  await dialog.getByRole('button', { name: '创建群组' }).click();
+  await owner.getByRole('button', { name: '提需求' }).click();
+  const request = owner.getByRole('textbox', { name: '群消息' });
+  await request.pressSequentially('补充演示项目的输入长度测试');
+  const [manual] = await Promise.all([
+    owner.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/works')),
+    request.press('Enter'),
+  ]);
+  expect(manual.status(), await manual.text()).toBe(201);
+  const followup = await manual.json();
+  expect(followup).toMatchObject({ leadEmployeeId: employee, diffOnly: false, canStart: false, taskId: expect.any(String) });
+  expect(followup.groupId).not.toBe(started.groupId);
+  await expect(team.getByRole('link')).toHaveAttribute('href', '#/v3/g/' + followup.taskId);
+  await expect(team.getByRole('link', { name: '查看交付' })).toBeVisible({ timeout: 35_000 });
+  expect(pageErrors).toEqual([]);
+  process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff, foreign project access, automatic and manual team delivery passed.\n');
 } finally {
   if (originalBindings === undefined) delete process.env.STARMATE_KNOWLEDGE_BINDINGS;
   else process.env.STARMATE_KNOWLEDGE_BINDINGS = originalBindings;

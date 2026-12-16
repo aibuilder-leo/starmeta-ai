@@ -107,3 +107,65 @@ it.each(['fullstack-engineer', 'test-engineer'])('dispatches confirmed group wor
     await expect(server.cp.spawnTeammate(id, { employeeId: member }, 'spawn')).rejects.toThrow('群任务分工');
   } finally { calls.mockRestore(); await server.release(); removeTestDir(dir); }
 }, 180_000);
+
+it.each(['auto', 'manual'])('starts %s group work once and delivers only the integrated root', async mode => {
+  const { server, dir, signIn, publisher } = openPair();
+  try {
+    await server.ready;
+    const owner = await signIn('alice'), outsider = await signIn('mallory');
+    const { store } = server.cp;
+    const post = async (path: string, body: object, key: string) => {
+      const result = await owner.write('POST', path, body, key);
+      expect(result.statusCode, result.body).toBeLessThan(300);
+      return result.json();
+    };
+    const registration = await post('/projects', { requestId: 'project', name: '组队交付', codeHostKind: 'fake',
+      repoPath: store.mustProject('prj_demo').repo_path, firstOwner: { issuer, sub: 'alice' } }, 'project');
+    const projectId = registration.project.id as string;
+    const current = () => store.mustProject(projectId).version;
+    await post('/projects/' + projectId + '/config', { expectedVersion: current(), commands: [
+      { id: 'test-1', kind: 'test', command: 'node test/check.mjs', cwd: '.', required: true, resultFormat: 'starmate' },
+    ] }, 'tests');
+    await post('/projects/' + projectId + '/cloud', { expectedVersion: current(), allowed: true, acknowledgeUpload: true }, 'cloud');
+    for (const name of ['Member','Lead']) await post('/employees', { requestId: name, name, templateId: 'fullstack-engineer',
+      responsibility: '代码实现', projectIds: [projectId], skills: ['code'] }, name);
+    const employees = store.listEmployees([projectId]);
+    const leadEmployeeId = employees.find(e => e.name === 'Lead')!.id;
+    const member = employees.find(e => e.name === 'Member')!.id;
+    const demand = { text: '实现状态显示并补充测试，推送任务分支并发起 PR', requestId: 'single' };
+    const auto = { ...demand, projectId, leadEmployeeId };
+    const path = '/groups/auto';
+    expect((await outsider.write('POST', path, auto, 'single')).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await owner.write('POST', path, { ...auto, leadEmployeeId: 'unknown' }, 'bad')).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await owner.read('/groups')).json().groups).toHaveLength(0);
+    const manual = mode === 'manual' ? await post('/groups', { requestId: 'create', name: '开发组', projectId,
+      employeeIds: [member, leadEmployeeId], team: { mode: 'manual', leadEmployeeId } }, 'create') : undefined;
+    const url = manual ? '/groups/' + manual.id + '/works' : path;
+    const body = manual ? { ...demand, expectedVersion: 1, autoStart: true } : auto;
+    // A transient environment failure must leave exactly one resumable plan.
+    vi.stubEnv('STARMATE_MAX_PROJECT_SANDBOXES', '2');
+    try {
+      const rejected = await owner.write('POST', url, body, 'single');
+      expect(rejected.json().error?.message, rejected.body).toContain('沙箱上限调至至少 3');
+      expect(store.database.all('SELECT id FROM tasks WHERE project_id=?', projectId)).toHaveLength(0);
+    } finally { vi.unstubAllEnvs(); }
+    const work = GroupWork.parse(await post(url, body, 'retry'));
+    expect(work).toMatchObject({ canStart: false, text: demand.text, diffOnly: false, leadEmployeeId,
+      plan: { delegates: [{ employeeId: member }] } });
+    const id = work.taskId!;
+    expect(id).toBeTruthy();
+    expect((await post(url, body, 'again')).taskId).toBe(id);
+    expect((await owner.write('POST', url, { ...body, text: '不相同' }, 'changed')).statusCode).toBe(409);
+    const groups = (await owner.read('/groups')).json().groups;
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ id: work.groupId, team: { leadEmployeeId }, userIds: [owner.userId] });
+    expect((await outsider.read('/groups/' + work.groupId)).statusCode).toBe(404);
+    expect((await owner.read('/groups/' + work.groupId + '/works')).json().works).toHaveLength(1);
+    await expect.poll(() => ['review', 'failed', 'stopped', 'waiting'].includes(store.mustTask(id).state),
+      { timeout: 105_000, interval: 150 }).toBe(true);
+    expect(store.mustTask(id)).toMatchObject({ state: 'review', employee_id: leadEmployeeId });
+    expect(store.children(id)).toMatchObject([{ state: 'done', employee_id: member }]);
+    expect(store.mustPlan(store.mustTask(id).plan_version_id!).delivery).toBe('merge_request');
+    expect(publisher.size).toBe(1);
+  } finally { await server.release(); removeTestDir(dir); }
+}, 160_000);

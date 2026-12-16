@@ -25,6 +25,21 @@
 .sm-shell .group-dialog > [role=alert] { color: var(--err); }
 .sm-shell .group-diff { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg-2); }
 .sm-shell .group-diff input { accent-color: var(--accent); width: 16px; height: 16px; }
+.sm-shell .team-launch {
+  max-width: var(--reading-width); margin: 0 auto 8px; padding: 10px 14px;
+  color: var(--fg-2); background: var(--accent-bg); border-radius: 12px;
+  font-size: 13px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.sm-shell .team-launch .draft-purpose { flex-wrap: wrap; margin: 0 0 4px; padding: 0; justify-content: flex-start; }
+.sm-shell .team-launch strong { font-size: 14px; }
+.sm-shell .team-launch select {
+  max-width: 55%; min-width: 0; border: 1px solid var(--line-2); border-radius: 7px;
+  font: inherit; padding: 5px; color: var(--fg); background: var(--panel);
+}
+.sm-shell .team-launch .draft-purpose button { margin-left: auto; background: var(--panel); }
+.sm-shell .team-launch .group-diff { margin-top: 5px; }
+.sm-shell .team-launch [role=alert] { margin-top: 6px; color: var(--err); }
+.sm-shell .group-purpose [role=status] { color: var(--fg-2); overflow-wrap: anywhere; line-height: 1.6; }
 .sm-shell .group-work, .sm-shell .group-work-link { overflow-wrap: anywhere; }
 .sm-shell .group-work .who { flex-wrap: wrap; }
 .sm-shell .group-work .card h2 { display: block; line-height: 1.5; }

@@ -51,7 +51,9 @@ export const GroupRecommendation = z.strictObject({
   name: groupFields.name, leadEmployeeId: id, employeeIds: groupFields.employeeIds.min(1),
   reason: z.string().trim().min(1).max(400),
 }).refine(row => unique(row.employeeIds) && row.employeeIds.includes(row.leadEmployeeId));
-export const GroupWorkRequest = z.strictObject({ requestId: id, expectedVersion: groupVersion, text: demand, diffOnly: z.boolean().optional() });
+const workFields = { requestId: id, text: demand, diffOnly: z.boolean().optional() };
+export const GroupAutoRequest = z.strictObject({ ...workFields, projectId: id, leadEmployeeId: id.optional() });
+export const GroupWorkRequest = z.strictObject({ ...workFields, expectedVersion: groupVersion, autoStart: z.boolean().optional() });
 export const GroupWorkStart = z.strictObject({ expectedVersion: groupVersion, requestId: id.optional() });
 const delegates = z.array(z.strictObject({ employeeId: id, subject: z.string().trim().min(1).max(80) }))
   .max(3).refine(rows => unique(rows.map(r => r.employeeId)));

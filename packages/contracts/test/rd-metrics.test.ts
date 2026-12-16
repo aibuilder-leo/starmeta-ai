@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { MetricsQuery, MetricsView, SessionListMetadata, SessionListQuery } from '../src/rd';
+import { EmployeeTaskOutcome, employeeTaskOutcome, MetricsQuery, MetricsView, SessionListMetadata, SessionListQuery, TaskStates } from '../src/rd';
 
 describe('RD metrics and session list contracts', () => {
+  it('distinguishes stopped, pending and finished employee work from active execution', () => {
+    const outcomes = TaskStates.map(state => [state, EmployeeTaskOutcome.parse(employeeTaskOutcome(state, 0))]);
+    expect(Object.fromEntries(outcomes)).toEqual({
+      queued: 'queued', understanding: 'running', running: 'running', verifying: 'running',
+      waiting: 'waiting', review: 'review', stopped: 'stopped', failed: 'failed',
+      cancelled: 'cancelled', partial: 'partial', done: 'accepted',
+    });
+    expect(employeeTaskOutcome('done', 1)).toBe('reworked');
+    expect(employeeTaskOutcome('stopped', 1)).toBe('stopped');
+  });
+
   it('uses bounded lookback windows and explicit sample sizes', () => {
     expect(MetricsQuery.parse({})).toEqual({ days: 7 });
     expect(MetricsQuery.parse({ days: '90', employeeId: 'emp_1' })).toEqual({ days: 90, employeeId: 'emp_1' });
