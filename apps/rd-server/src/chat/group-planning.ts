@@ -45,8 +45,12 @@ function choices(employees: Candidate[]) {
   const choices = employees.map((e, i) => ({ employeeId: 'E' + (i + 1), name: e.name, role: e.role, responsibility: e.responsibility,
     canLead: e.canLead, canDevelop: e.canDevelop, canReview: e.canReview }));
   const resolve = (ref: string) => employees[choices.findIndex(e => e.employeeId === ref)]?.employeeId ?? invalid('所选员工不在本次候选名单，请重试');
-  const describe = (reason: string) => reason.replace(/\bE\d+\b/gu, ref =>
-    choices.find(e => e.employeeId === ref)?.name ?? ref);
+  const describe = (reason: string) => reason.replace(/\b(E\d+)\b(\s*)/gu, (token, ref: string, spaces: string, offset: number) => {
+    const person = choices.find(e => e.employeeId === ref);
+    if (!person) return token;
+    // The model may include both the short reference and the display name.
+    return reason.startsWith(person.name, offset + token.length) ? '' : person.name + spaces;
+  });
   return { choices, resolve, describe };
 }
 

@@ -167,9 +167,11 @@ export function recordPlan(store: Store, root: TaskRow, plan: ParallelPlan, hash
   const n = plan.lanes.length;
   const group = groupTeamOf(root);
   const ownersText = plan.lanes.map(l => '@' + (group ? store.mustEmployee(l.ownerEmployeeId).name : l.key)).join('、');
+  const assignment = n === 1 ? '已委派给 ' : plan.lanes.some(l => l.dependsOn.length)
+    ? '按依赖调度 ' + n + ' 项任务，负责人为 ' : '拆成 ' + n + ' 路并行：';
   log.info('parallel.started', { rootTaskId: root.id, lanes: n });
   store.event({ taskId: root.id, runId: store.openRun(root.id).id, type: 'parallel.started', payload: {
-    summary: (n === 1 ? '已委派给 ' : '拆成 ' + n + ' 路并行：') + ownersText + ' · 预计占用 ' + (n + 1) + ' 个沙箱' } });
+    summary: assignment + ownersText + ' · 预计占用 ' + (n + 1) + ' 个沙箱' } });
   return ids;
 }
 

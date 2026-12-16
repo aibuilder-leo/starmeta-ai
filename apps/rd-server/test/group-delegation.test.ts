@@ -59,6 +59,8 @@ it.each(['fullstack-engineer', 'test-engineer'])('dispatches confirmed group wor
     ]);
     expect(root.employee_id).toBe(lead);
     expect(root.goal).toBe(text);
+    const assigned = store.eventsAfter(id, 0).find(event => event.type === 'parallel.started')!;
+    expect(JSON.parse(assigned.payload_json).summary).toContain(templateId === 'test-engineer' ? '按依赖调度' : '已委派给');
     const planning = calls.mock.calls.map(([ctx]) => ctx).filter(ctx => ctx.resolveDelegation);
     expect(planning.map(ctx => ctx.taskId)).toEqual([id]);
     expect(planning[0]!.snapshot.goal).toBe(text);

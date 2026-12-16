@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CandidateReview, CodingArtifacts, TaskCard } from '@starmeta-ai/contracts/rd';
 import { reviewClarifications } from '../src/control-plane/review-clarifications';
 import { reviewRework } from '../src/control-plane/review-rework';
 import { maskReviewReferences } from '../src/review-references';
 import { ReadOnlyRounds } from '../src/chat/discussion';
-import { resolveReviewReply, reviewAdditions, reviewChecks, reviewContext, reviewEvidence } from '../src/control-plane/candidate-review';
+import type { ChatRun } from '../src/chat/service';
+import { requestReviewReply, resolveReviewReply, reviewAdditions, reviewChecks, reviewContext, reviewEvidence } from '../src/control-plane/candidate-review';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 
 const patch = [
@@ -188,6 +189,83 @@ describe('independent review of a task-card candidate', () => {
     expect(()=>resolveReviewReply(reply(1).replace('空列表的行为需要核对','\\u002ftmp/example'),changes)).toThrow('unsafe_review_text');
     expect(()=>resolveReviewReply(JSON.stringify({...JSON.parse(reply(1)),approve:true}),changes)).toThrow();
     expect(reviewAdditions({...example,files:example.files.slice(0,1)})).toEqual([]);
+  });
+
+  it('corrects a group review once on the same candidate without forwarding the rejected reply', async () => {
+    const s = tempServer({ authToken: 'local-test' });
+    const { cp, app } = s;
+    const calls: ChatRun[] = [];
+    const rejected = '首次无效回复不可传递';
+    const rounds = new ReadOnlyRounds(cp.store, { async run(input) {
+      calls.push(input);
+      input.emit(calls.length === 1 ? reply(999).replace('还需核对空数组', rejected) : reply(1));
+    } }, false, () => undefined);
+    try {
+      await s.ready;
+      acknowledgeCloud(s);
+      cp.enableTeamReview(rounds);
+      const post = async (url: string, payload: object) => {
+        const response = await app.inject({ method: 'POST', url, headers: { authorization: 'Bearer local-test' }, payload });
+        expect(response.statusCode, response.body).toBeLessThan(300);
+        return response.json();
+      };
+      const projectId = 'prj_demo';
+      const hire = async (name: string, templateId: string, skill: 'code' | 'review') => (await cp.createEmployee({
+        requestId: name, name, templateId, responsibility: name, skills: [skill], projectIds: [projectId],
+      }, name)).body.employee.id;
+      const lead = await hire('开发', 'fullstack-engineer', 'code');
+      const reviewer = await hire('评审', 'review-engineer', 'review');
+      const group = await post('/api/groups', { requestId: 'team', name: '交叉检查', projectId, employeeIds: [lead, reviewer],
+        team: { mode: 'manual', leadEmployeeId: lead } });
+      const works = '/api/groups/' + group.id + '/works';
+      const work = await post(works, { requestId: 'work', expectedVersion: 1, text: '修复说明文案', diffOnly: true });
+      const { taskId } = await post(works + '/' + work.id + '/start', { expectedVersion: 1 });
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toMatchObject({ employeeId: reviewer, modelTaskId: taskId });
+      expect(calls[1]).toMatchObject({ employeeId: reviewer, modelTaskId: taskId, text: calls[0]!.text });
+      expect(calls[1]!.chatId).not.toBe(calls[0]!.chatId);
+      expect(calls[1]!.system).toContain('不能使用文件行号');
+      expect(calls[1]!.system).not.toContain(rejected);
+      const ev = cp.store.latestEvidence(taskId)!;
+      const events = cp.store.eventsAfter(taskId, 0);
+      const starts = events.filter(e => e.type === 'team.review_started');
+      expect(starts).toHaveLength(2);
+      expect(JSON.parse(starts[1]!.payload_json)).toMatchObject({ evidenceId: ev.id, attempt: 2, previousFailure: 'invalid_change' });
+      expect(JSON.stringify(events)).not.toContain(rejected);
+      expect(reviewEvidence(cp.store, taskId, ev.id, 1, ev.commit_sha)).toMatchObject({ reviewerId: reviewer, summary: '还需核对空数组' });
+      expect(cp.store.v3.teamTasks(taskId).filter(t => t.kind === 'review')).toHaveLength(1);
+      expect(cp.store.mustTask(taskId).state).toBe('review');
+      expect(cp.store.reviews(taskId)).toHaveLength(0);
+    } finally { await rounds.close(); await s.release(); removeTestDir(s.dir); }
+  }, 120_000);
+
+  it('only retries fixable review formats and still validates the second answer', async () => {
+    const additions = reviewAdditions(example);
+    for (const malformed of ['bad JSON', reply(1).replace('needs_context', 'wrong')]) {
+      const ask = vi.fn().mockResolvedValueOnce(malformed).mockResolvedValue(reply(999));
+      const started = vi.fn();
+      await expect(requestReviewReply('检查', additions, ask, { active: () => true, started })).rejects.toThrow('invalid_change');
+      expect(ask).toHaveBeenCalledTimes(2);
+      expect(started).toHaveBeenCalledExactlyOnceWith('invalid_format');
+    }
+  });
+
+  it('does not retry sensitive or oversized output, revoked reviews or upstream errors', async () => {
+    const additions = reviewAdditions(example);
+    const escaped = reply(999).replace('还需核对空数组', 'pass\\u0077ord=x');
+    const blocked = [reply(999).replace('还需核对空数组', 'password=example'), escaped,
+      escaped.replace('needs_context', 'wrong'), '界'.repeat(3000),
+      reply(999).replace('还需核对空数组', '长'.repeat(301)), new SyntaxError('provider')];
+    for (const result of [...blocked, 'revoked']) {
+      const ask = vi.fn(async () => {
+        if (result instanceof Error) throw result;
+        return result === 'revoked' ? reply(999) : result;
+      });
+      const started = vi.fn();
+      await expect(requestReviewReply('检查', additions, ask, { active: () => result !== 'revoked', started })).rejects.toThrow();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(started).not.toHaveBeenCalled();
+    }
   });
 
   it.each(['ok','revoked','fabricated','written','choice','written-rework','choice-rework'] as const)('persists only a current, grounded review (%s), keeps the human decision open',async scenario=>{
