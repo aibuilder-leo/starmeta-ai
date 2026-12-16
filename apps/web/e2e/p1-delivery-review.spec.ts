@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
-import type { CandidateAnchor, CodingArtifacts } from '@starmeta-ai/contracts/rd';
+import type { AnalysisReport, CandidateAnchor, CodingArtifacts } from '@starmeta-ai/contracts/rd';
 import { baseSha, commitSha, installRoutes, sessionView } from './fixtures/v3';
+import { checkWorkspaceAccess } from './shell-accessibility';
 
 const commentPath = /\/rd-api\/api\/sessions\/tsk_1\/deliveries\/[12]\/comments$/;
 const comparePath = '**/rd-api/api/sessions/tsk_1/deliveries/compare?*';
@@ -31,6 +32,52 @@ function storedComment(id: string, text: string, anchor: CandidateAnchor, review
   return { id, projectId: 'prj_demo', taskId: 'tsk_1', deliveryVersion: 1, anchor, text,
     authorUserId: 'synth-reviewer', createdAt: now, reviewId };
 }
+
+test('企业任务群的分析报告区分证据和待核实示例，窄屏可读且不激活外部内容', async ({ page }) => {
+  const report: AnalysisReport = {
+    conclusion: '固定基线只有配置检查。', confidence: 'medium', unreadSystems: ['log'],
+    recommendation: '补充输入校验。', notRuledOut: ['其他分支可能已有实现。'],
+    claims: [
+      { status: 'confirmed', text: '只检查必填项。', evidence: [{ type: 'code', path: file, startLine: 6, endLine: 6, sha: baseSha }] },
+      { status: 'unconfirmed', text: '应拒绝 team/repo\\t.git，允许 team/repo.git。', evidence: [] },
+      { status: 'confirmed', text: '变更已记录。', evidence: [
+        { type: 'change', ref: '[外部说明](https://example.invalid/doc)' },
+        { type: 'observation', observationId: 'observation-' + 'x'.repeat(74) },
+      ] },
+    ],
+  };
+  const base = sessionView();
+  await installRoutes(page);
+  let accepted = false;
+  await page.route('**/rd-api/api/sessions/tsk_1/stream', route => route.fulfill({ status: 204 }));
+  await page.route('**/rd-api/api/collaboration', route => route.fulfill({ status: 404, json: {} }));
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({ json: { userId: 'owner', displayName: '负责人', csrfToken: 'test-only' } }));
+  await page.route('**/rd-api/api/chats', route => route.fulfill({ json: { chats: [] } }));
+  await page.route('**/rd-api/api/sessions/tsk_1/team-timeline', route => route.fulfill({ json: { items: [] } }));
+  await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({ json: {
+    ...base, task: { ...base.task, workKind: 'analysis', deliveryVersion: 1, state: accepted ? 'done' : 'review', waitReason: null },
+    session: { ...base.session, gates: [] }, deliveries: [{ version: 1, kind: 'report', status: accepted ? 'accepted' : 'submitted', report }],
+  } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#/v3/g/tsk_1?shell=3');
+  await page.locator('main').getByRole('button', { name: '查看报告' }).click();
+  const panel = page.getByRole('region', { name: '交付详情正文' });
+  await expect(panel).toContainText('可信度中');
+  const claims = panel.getByRole('list', { name: '分析依据' });
+  await expect(claims).toContainText('src/service.ts:6');
+  await expect(claims).toContainText('应拒绝 team/repo\\t.git，允许 team/repo.git。');
+  await expect(claims.getByText('待核实', { exact: true })).toHaveCount(1);
+  await expect(claims).toContainText('observation-');
+  await expect(claims).toContainText('[外部说明](https://example.invalid/doc)');
+  await expect(claims.getByRole('link')).toHaveCount(0);
+  expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await checkWorkspaceAccess(page, '企业分析报告');
+  accepted = true;
+  await page.reload();
+  await page.getByRole('button', { name: '查看分析报告' }).click();
+  await expect(claims).toContainText('只检查必填项。');
+  await expect(page.getByRole('button', { name: '通过', exact: true })).toHaveCount(0);
+});
 
 test('A4 reviewer sends a frozen line anchor and selects only that version’s saved comment for rework', async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error('OIDC browser test baseURL is missing');

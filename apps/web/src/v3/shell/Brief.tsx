@@ -15,6 +15,7 @@ import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
 import { MemoryReview } from './MemoryReview';
+import { AnalysisDetails } from './AnalysisDetails';
 import './brief.css';
 
 const phases = ['任务简报','自主执行','独立验证','交付成果','经验沉淀'];
@@ -401,10 +402,10 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
       {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
       {record?.latest && delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}
-      {report && <div className="brief-pre">{'conclusion' in report?<><p>{report.conclusion}</p><h3>员工建议</h3><p>{report.recommendation}</p>
+      {report && <div className="brief-pre">{'conclusion' in report?<AnalysisDetails report={report}>
         {canDispatch && v.task.state==='done' && current && !!report.recommendation &&
           <button className="btn ink brief-next" disabled={busy} onClick={()=>void go()}>{busy?'正在整理…':'从建议生成任务草稿'}<Icon name="next"/></button>}
-        {problem && <p role="alert">{problem}</p>}</>:<><p>{report.summary}</p>
+        {problem && <p role="alert">{problem}</p>}</AnalysisDetails>:<><p>{report.summary}</p>
           {report.findings.map(f=><div className="brief-item" key={f.id}><b>{f.severity} · {f.title}</b><p>{f.description}</p></div>)}
           {report.limitations.length>0 && <div className="brief-item"><b>评审范围与限制</b><p>{report.limitations.join('、')}</p></div>}
         </>}</div>}
