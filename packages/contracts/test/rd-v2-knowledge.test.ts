@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  KnowledgeBinding, KnowledgeHit, KnowledgeSnapshot, UpdateProjectKnowledgeBody,
+  KnowledgeBinding, KnowledgeHit, KnowledgeSnapshot, ProjectKnowledgeAccess, ProjectKnowledgeBindings, UpdateProjectKnowledgeBody,
   knowledgeHitHash, knowledgeQueryHash, knowledgeSnapshotHash, makeKnowledgeHit, makeKnowledgeSnapshot,
 } from '../src/rd';
 import type { KnowledgeSnapshot as Snapshot } from '../src/rd';
@@ -30,6 +30,16 @@ function readySnapshot(): Snapshot {
 }
 
 describe('knowledge bindings', () => {
+  it('limits enterprise bindings to project and knowledge base IDs and exposes no service details', () => {
+    expect(ProjectKnowledgeBindings.safeParse({ prj_demo: 'kb.demo:1' }).success).toBe(true);
+    expect(ProjectKnowledgeBindings.safeParse({ '*': 'kb' }).success).toBe(false);
+    expect(ProjectKnowledgeBindings.safeParse({ demo: 'https://example.test/' }).success).toBe(false);
+    expect(ProjectKnowledgeBindings.safeParse({ demo: ['kb'] }).success).toBe(false);
+    const access = { configured: true, knowledgeBaseId: null, revoked: true };
+    expect(ProjectKnowledgeAccess.safeParse(access).success).toBe(true);
+    expect(ProjectKnowledgeAccess.safeParse({ ...access, token: 'fixture' }).success).toBe(false);
+  });
+
   it('requires explicit external-content acknowledgement before enabling', () => {
     const binding = { provider: 'agentkit', knowledgeBaseId: 'kb_release', enabled: true, externalContentAcknowledged: true };
     expect(KnowledgeBinding.safeParse(binding).success).toBe(true);

@@ -22,6 +22,8 @@ const dir = mkdtempSync(join(tmpdir(), 'starmate-p1-browser-'));
 const staticDir = join(dir, 'dist');
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const project = 'prj_demo';
+const originalBindings = process.env.STARMATE_KNOWLEDGE_BINDINGS;
+const knowledgeBaseId = 'kb.integration';
 const projectName = '合成体验项目';
 const employee = 'emp_1';
 const workGoal = '补充演示项目说明';
@@ -74,7 +76,9 @@ try {
       },
     }),
   });
+  process.env.STARMATE_KNOWLEDGE_BINDINGS = JSON.stringify({ [project]: knowledgeBaseId });
   opened = openServer(dir, {
+    knowledgeClient: { id: 'agentkit-http', configured: true, async search() { return { ok: true, hits: [] }; } },
     staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true,
     repositories: { origin, local: false },
   });
@@ -126,6 +130,21 @@ try {
   await expect(owner.getByRole('button', { name: '撤销确认' })).toBeVisible();
   await owner.getByRole('tab', { name: '约定与知识' }).click();
   await expect(owner.getByRole('heading', { name: '项目约定' })).toBeVisible();
+  await owner.getByRole('button', { name: '＋ 接入', exact: true }).click();
+  const knowledge = owner.getByRole('dialog', { name: '项目知识库' });
+  await expect(knowledge.getByLabel('知识库 ID')).toHaveValue(knowledgeBaseId);
+  await expect(knowledge.getByLabel('知识库 ID')).not.toBeEditable();
+  await expect(knowledge.getByRole('button', { name: '启用接入' })).toBeDisabled();
+  await knowledge.getByRole('checkbox').check();
+  await knowledge.getByRole('button', { name: '启用接入' }).click();
+  await expect(owner.getByText('kb.integration · 已启用')).toBeVisible();
+  await owner.reload();
+  await owner.getByRole('button', { name: '管理接入' }).click();
+  await knowledge.getByRole('button', { name: '停用接入' }).click();
+  await expect(owner.getByText('kb.integration · 已停用')).toBeVisible();
+  await owner.getByRole('button', { name: '管理接入' }).click();
+  await knowledge.getByRole('button', { name: '解除绑定' }).click();
+  await expect(owner.getByRole('button', { name: '＋ 接入', exact: true })).toBeVisible();
 
   await nav.getByRole('link', { name: /全栈研发/ }).click();
   await expect(owner.getByTestId('employee-metrics')).toBeVisible();
@@ -222,6 +241,8 @@ try {
   await expect(visitor.getByText(dutyName, { exact: true })).toHaveCount(0);
   process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff and foreign project access passed.\n');
 } finally {
+  if (originalBindings === undefined) delete process.env.STARMATE_KNOWLEDGE_BINDINGS;
+  else process.env.STARMATE_KNOWLEDGE_BINDINGS = originalBindings;
   await browser?.close();
   await opened?.release();
   removeTestDir(dir);

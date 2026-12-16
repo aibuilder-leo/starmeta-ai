@@ -1,11 +1,12 @@
 import {
   DeliveryEventV1, ErrorCodes, GROWTH_SUMMARY_LIMIT, RdError, memorySetHash, requestHash,
-  type CallerContext, type GrowthRevisionContent, type GrowthTimelineItem, type MemoryRecord,
+  type CallerContext, type GrowthDecisionReceipt, type GrowthRevisionContent, type GrowthTimelineItem, type MemoryRecord,
 } from '@starmeta-ai/contracts/rd';
 import { ZodError } from 'zod';
 import type { Db } from '../db';
 import { memoryTrails } from '../memory-trail';
 import { reviewLesson } from '../review-lesson';
+import type { AgentkitMemory, MemoryHints } from '../knowledge/agentkit-memory';
 import { KnowledgeStore } from '../knowledge-store';
 import { acceptedCriterion, verifiedReviewEvidence } from './growth-evidence';
 import { freezeGrowthTask, visibleGrowthMemories } from './growth-freeze';
@@ -31,7 +32,7 @@ export interface GrowthCursor { at: string; id: string }
 export type MemoryChange = { projectId: string; memoryId: string; expectedVersion: number } &
   ({ action: 'confirm' | 'forget' } | { action: 'correct'; text: string });
 
-type MemoryChangeReceipt = { id: string; version: number; revision: number; state: MemoryRecord['state'] };
+type CommitEffect = { key: string; previous: MemoryRecord; updated: MemoryRecord };
 export interface ReviewRow {
   id: string;
   task_id: string;
@@ -75,7 +76,8 @@ export function verifyDecisionEvent(db: Db, eventId: string): { event: DeliveryE
 
 export class P1Growth {
   private readonly knowledge: KnowledgeStore;
-  constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly now = () => new Date().toISOString()) {
+  constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly now = () => new Date().toISOString(),
+    private readonly cloud?: AgentkitMemory) {
     this.knowledge = new KnowledgeStore(db, now);
   }
 
@@ -210,10 +212,31 @@ export class P1Growth {
     return this.db.tx(() => this.changeMemory(caller, input));
   }
 
-  decideMemory(caller: CallerContext, input: MemoryChange, key: string): MemoryChangeReceipt {
+  /** Dispatch only after the local decision commits. A replay never queues a second write. */
+  async decideAndSync(caller: CallerContext, input: MemoryChange, key: string): Promise<GrowthDecisionReceipt> {
+    const effects: CommitEffect[] = [];
+    const receipt = this.decideMemory(caller, input, key, effects);
+    const effect = effects[0];
+    if (!effect || !this.cloud) return receipt;
+    const agentkit = await this.cloud.synchronize(input.projectId, effect.previous, effect.updated, () => {
+      projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
+      const row = growthMemory(this.db, input.projectId, input.memoryId);
+      return row.version === receipt.version && row.state === receipt.state && !row.purge_pending;
+    });
+    const completed = { ...receipt, agentkit };
+    this.db.tx(() => {
+      this.db.run('UPDATE idempotency_keys SET response_json=? WHERE key=? AND response_json=?',
+        JSON.stringify(completed), effect.key, JSON.stringify(receipt));
+      this.db.run('INSERT INTO memory_events(memory_id,event,at) VALUES (?,?,?)',
+        receipt.id, 'agentkit.' + agentkit, this.now());
+    });
+    return completed;
+  }
+
+  decideMemory(caller: CallerContext, input: MemoryChange, key: string, effects?: CommitEffect[]): GrowthDecisionReceipt {
     return this.db.tx(() => {
       projectRole(this.access, caller, input.projectId, READ_ROLES);
-      growthMemory(this.db, input.projectId, input.memoryId);
+      const row = growthMemory(this.db, input.projectId, input.memoryId);
       projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
       const scopedKey = 'p1_memory_decision:' + requestHash([caller.issuer, caller.subjectId, input.projectId, input.memoryId, key]);
       const fingerprint = requestHash(input);
@@ -221,10 +244,15 @@ export class P1Growth {
         'SELECT request_hash,response_json FROM idempotency_keys WHERE key=?', scopedKey);
       if (saved) {
         if (saved.request_hash !== fingerprint) throw new RdError(ErrorCodes.idempotency_conflict, '请求键已用于其他经验决定');
-        return JSON.parse(saved.response_json) as MemoryChangeReceipt;
+        return JSON.parse(saved.response_json) as GrowthDecisionReceipt;
       }
       const updated = this.changeMemory(caller, input);
-      const response = { id: updated.id, revision: updated.revision, state: updated.state, version: updated.version! };
+      const response: GrowthDecisionReceipt = { id: updated.id, revision: updated.revision, state: updated.state, version: updated.version! };
+      if (effects && this.cloud?.enabled(input.projectId) && (row.state === 'active' || updated.state === 'active') &&
+          this.db.get('SELECT 1 FROM memories m WHERE m.id=? AND ' + TRUSTED_MEMORY_SOURCE, updated.id)) {
+        response.agentkit = 'pending';
+        effects.push({ key: scopedKey, previous: this.knowledge.memoryJson(row), updated });
+      }
       this.db.run('INSERT INTO idempotency_keys(key,request_hash,status,response_json,created_at) VALUES (?,?,200,?,?)',
         scopedKey, fingerprint, JSON.stringify(response), this.now());
       return response;
@@ -294,8 +322,13 @@ export class P1Growth {
     return { items, hash: memorySetHash(items) };
   }
 
-  freezeTaskContext(taskId: string) {
-    return freezeGrowthTask(this.db, this.knowledge, taskId, (input) => this.selectRelevant(input), this.now);
+  prepareMemoryHints(projectId: string, goal: string, employeeId?: string) {
+    if (!this.cloud?.enabled(projectId)) return;
+    return this.cloud.recall({ projectId, employeeId }, goal);
+  }
+
+  freezeTaskContext(taskId: string, hints?: MemoryHints) {
+    return freezeGrowthTask(this.db, this.knowledge, taskId, (input) => this.selectRelevant(input, hints), this.now);
   }
 
   visibleMemoryTrails(caller: CallerContext, taskId: string) {
@@ -335,18 +368,37 @@ export class P1Growth {
       ) u ORDER BY u.created_at,u.id`, taskId, taskId);
   }
 
-  private selectRelevant(input: { projectId: string; employeeId: string; goal: string; paths?: readonly string[]; publishedPlan?: string }): MemoryRecord[] {
+  private selectRelevant(input: { projectId: string; employeeId: string; goal: string; paths?: readonly string[]; publishedPlan?: string }, hints?: MemoryHints): MemoryRecord[] {
     const terms = growthTerms([input.goal, ...(input.paths ?? []), input.publishedPlan ?? ''].join(' ').slice(0, 8192)).slice(0, 80);
-    if (!terms.length) return [];
-    const rows = this.db.all<GrowthMemoryRow & { indexed_paths: string }>(`
+    const useHints = hints?.projectId === input.projectId && (!hints.employeeId || hints.employeeId === input.employeeId);
+    if (!terms.length && !useHints) return [];
+    const rows = !terms.length ? [] : this.db.all<GrowthMemoryRow & { indexed_paths: string }>(`
       SELECT m.*,f.paths AS indexed_paths FROM p1_memory_search f JOIN memories m ON m.id=f.memory_id
       WHERE p1_memory_search MATCH ? AND m.origin_project_id=? AND m.state='active' AND m.purge_pending=0
         AND ((m.scope='project' AND m.scope_ref=?) OR (m.scope='employee' AND m.scope_ref=?))
         AND ${TRUSTED_MEMORY_SOURCE}`,
     terms.map((term) => '"' + term + '"').join(' OR '), input.projectId, input.projectId, input.employeeId);
+    // Revalidate the local state, scope, source and revision in the freeze transaction.
+    // Remote strings never enter a snapshot, even if the provider replies with instructions.
+    const ranks = new Map<string, number>();
+    if (useHints && hints) {
+      const candidates = this.db.all<GrowthMemoryRow & { indexed_paths: string }>(`
+        SELECT m.*, '' AS indexed_paths FROM memories m
+        WHERE m.origin_project_id=? AND m.state='active' AND m.purge_pending=0
+          AND ((m.scope='project' AND m.scope_ref=?) OR (m.scope='employee' AND m.scope_ref=?))
+          AND ${TRUSTED_MEMORY_SOURCE} ORDER BY m.updated_at DESC, m.id LIMIT 500`,
+      input.projectId, input.projectId, input.employeeId);
+      const existing = new Set(rows.map(row => row.id));
+      for (const row of candidates) {
+        const score = hints.matches(this.knowledge.memoryJson(row));
+        if (score <= 0) continue;
+        ranks.set(row.id, score);
+        if (!existing.has(row.id)) rows.push(row);
+      }
+    }
     const matches = rows.map((row) => {
       const matches = new Set(growthTerms(row.text + ' ' + row.indexed_paths));
-      return { row, score: terms.filter((term) => matches.has(term)).length };
+      return { row, score: (ranks.get(row.id) ?? 0) + terms.filter((term) => matches.has(term)).length };
     }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score ||
       (b.row.last_used_at ?? '').localeCompare(a.row.last_used_at ?? '') || a.row.id.localeCompare(b.row.id));
     const items: MemoryRecord[] = [];

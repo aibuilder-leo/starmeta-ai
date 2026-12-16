@@ -142,7 +142,7 @@ export function employeeConnections(deps: ControlPlaneDeps, id: string, visibleP
   };
 }
 
-export function projectViewOf(project: ProjectRow, displayHttpUrl = project.display_http_url) {
+export function projectViewOf(project: ProjectRow, displayHttpUrl = project.display_http_url, enterprise = false) {
   const settings = JSON.parse(project.settings_json || '{}') as {
     cloudAllowed?: boolean;
     cloudFirstApproved?: boolean;
@@ -167,7 +167,7 @@ export function projectViewOf(project: ProjectRow, displayHttpUrl = project.disp
     egress: shared.sandboxEgress(project),
     cloudAllowed: settings.cloudAllowed === true,
     cloudFirstApproved: settings.cloudFirstApproved === true,
-    knowledge: shared.projectKnowledge(project.settings_json),
+    knowledge: shared.projectKnowledge(project.settings_json, enterprise ? project.id : undefined),
     // F4：开关默认关闭；enabledAt 不下发，界面按 identity.features.growth 决定是否显示。
     retrospective: { enabled: settings.retrospective?.enabled === true },
   };
@@ -177,7 +177,7 @@ export function listProjects(deps: ControlPlaneDeps, projectIds?: readonly strin
   const projects = deps.store.listProjects(projectIds);
   const ezoneUrls = deps.repositoryConnections?.ezoneWebUrls(projects.map(project => project.id));
   return {
-    projects: projects.map(project => projectViewOf(project, ezoneUrls?.get(project.id))),
+    projects: projects.map(project => projectViewOf(project, ezoneUrls?.get(project.id), deps.state.p1Active)),
   };
 }
 

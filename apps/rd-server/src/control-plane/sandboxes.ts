@@ -27,7 +27,7 @@ export async function releaseAllSandboxes(deps: ControlPlaneDeps, p1Only = false
   const provider = deps.sandboxProvider;
   if (!provider) return;
   for (const sandbox of deps.store.v3.sandboxesInStates(['acquiring', 'ready', 'releasing', 'release_unconfirmed'])) {
-    if (p1Only && !isP1Sandbox(deps, sandbox, provider.id)) continue;
+    if (p1Only && !isP1Sandbox(deps, sandbox, provider)) continue;
     await releaseSandboxWithProvider(deps, provider, sandbox).catch(() => undefined);
   }
   await settleSandboxReleases(deps);
@@ -157,6 +157,7 @@ export async function attemptSandbox(deps: ControlPlaneDeps, task: TaskRow, seed
   const health = provider.health();
   if (!health.available) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，不能执行', { reason: health.reason ?? 'sandbox_provider_unavailable' });
   const existing = deps.store.v3.sandboxesForTask(task.id).find((row) => row.purpose === 'work' && ['acquiring', 'ready'].includes(row.state));
+  if (existing && existing.provider !== provider.id) throw new RdError(ErrorCodes.not_ready, '工作沙箱提供方已更换，需先回收原实例');
   if (existing && (!seed || existing.base_sha === seed.sha)) {
     recordReworkSandbox(deps, task.id, task.lease_epoch, existing.id);
     return { sandboxId: existing.id, provider };
@@ -306,8 +307,15 @@ export function recordReworkSandbox(deps: ControlPlaneDeps, taskId: string, epoc
   if (claim) deps.store.event({ taskId, runId: claim.run_id, type: 'p1.rework.sandbox', payload: { sandboxId, epoch } });
 }
 
-function isP1Sandbox(deps: ControlPlaneDeps, sandbox: SandboxRow, providerId: string): boolean {
-  if (sandbox.provider !== providerId) return false;
+/** Never infer release of a foreign instance from a different backend's 404 after a restart or rollback. */
+function owner(provider: SandboxProvider, sandbox: SandboxRow): SandboxProvider | undefined {
+  if (sandbox.provider === provider.id) return provider;
+  if (sandbox.provider === provider.verificationProvider?.id) return provider.verificationProvider;
+  return undefined;
+}
+
+function isP1Sandbox(deps: ControlPlaneDeps, sandbox: SandboxRow, provider: SandboxProvider): boolean {
+  if (!owner(provider, sandbox)) return false;
   const child = deps.store.getTask(sandbox.task_id);
   if (child?.parent_task_id && deps.store.listRuns(child.id).some(run => p1ChildBinding(deps.store.database, child.id, run.id))) return true;
   return Boolean(deps.store.database.get(`SELECT 1 FROM run_events WHERE task_id=?
@@ -318,7 +326,7 @@ export async function releaseTaskSandboxes(deps: ControlPlaneDeps, taskId: strin
   const provider = deps.sandboxProvider;
   if (!provider) return;
   for (const sandbox of deps.store.v3.sandboxesForTask(taskId).filter((row) => !['released', 'failed'].includes(row.state))) {
-    if (p1Only && !isP1Sandbox(deps, sandbox, provider.id)) continue;
+    if (p1Only && !isP1Sandbox(deps, sandbox, provider)) continue;
     await releaseSandboxWithProvider(deps, provider, sandbox);
   }
   const task = deps.store.getTask(taskId);
@@ -334,7 +342,7 @@ export async function releaseSandboxWithProvider(deps: ControlPlaneDeps, provide
   deps.store.v3.updateSandbox(sandbox.id, { state: 'releasing' });
   let confirmed: boolean;
   try {
-    confirmed = (await provider.release(sandbox.id)).confirmed;
+    confirmed = (await owner(provider, sandbox)?.release(sandbox.id))?.confirmed === true;
   } catch {
     confirmed = false;
   }
@@ -366,14 +374,14 @@ export async function reconcileSandboxes(deps: ControlPlaneDeps, now = new Date(
   if (!provider) return;
   const failures: unknown[] = [];
   for (const sandbox of deps.store.v3.sandboxesInStates(['acquiring', 'releasing', 'release_unconfirmed'])) {
-    if (p1Only && !isP1Sandbox(deps, sandbox, provider.id)) continue;
+    if (p1Only && !isP1Sandbox(deps, sandbox, provider)) continue;
     // Work sandboxes are recorded before their task is inserted. Only acquisition can still be in progress.
     if (sandbox.state === 'acquiring' && !deps.store.getTask(sandbox.task_id)) continue;
     const retry = deps.sandboxReleaseRetries.get(sandbox.id);
     if (retry && now.getTime() < retry.nextAt) continue;
     let state: SandboxReconcileState;
     try {
-      state = sandbox.remote_ref ? await provider.reconcile(sandbox.remote_ref) : 'unknown';
+      state = sandbox.remote_ref ? (await owner(provider, sandbox)?.reconcile(sandbox.remote_ref)) ?? 'unknown' : 'unknown';
     } catch {
       state = 'unknown';
     }
@@ -403,7 +411,7 @@ export async function reclaimOrphanSandboxes(deps: ControlPlaneDeps, p1Only = fa
   const provider = deps.sandboxProvider;
   if (!provider) return;
   for (const sandbox of deps.store.v3.sandboxesInStates(['acquiring', 'ready', 'releasing', 'release_unconfirmed'])) {
-    if (p1Only && !isP1Sandbox(deps, sandbox, provider.id)) continue;
+    if (p1Only && !isP1Sandbox(deps, sandbox, provider)) continue;
     const task = deps.store.getTask(sandbox.task_id);
     if (!task || !['done', 'partial', 'cancelled'].includes(task.state)) continue;
     if (deps.sandboxReleaseRetries.has(sandbox.id)) continue;

@@ -8,6 +8,7 @@ import { api } from '../api';
 import type { ProjectTab } from '../router';
 import { ProjectIntegrationsPanel } from '../settings/ProjectIntegrationsPanel';
 import { RepositorySource } from './RepositorySource';
+import { ProjectKnowledge } from './ProjectKnowledge';
 import { ProjectMembersPanel } from '../settings/ProjectMembersPanel';
 import { LoginSessionButton } from '../LoginSessionDialog';
 import { changeRequestTerm, copy, systemKindLabel, v3Link, withTerm } from '../copy';
@@ -262,6 +263,9 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft, onH
                 <textarea rows={3} maxLength={8000} readOnly={!canManage} value={conventions} placeholder="填写项目编码规范、目录边界、验证要求等"
                   onChange={(e) => { setConventions(e.target.value); setConventionsDirty(true); }} />
               </div>
+            </Section>
+            <Section title="接入的知识">
+              <ProjectKnowledge key={project.id} project={project} canManage={canManage} onSaved={refresh} />
             </Section>
             {identity?.features?.growth && (
               <Section title={copy.project_retrospective}>

@@ -7,7 +7,7 @@
  * - 真实模式：需要**用户显式授权**并提供环境变量（`STARMATE_PROVIDER_PROBE_AUTHORIZED=1`），
  *   否则立即以退出码 2 失败关闭——未授权不得调用真实外部服务。
  *
- * 结果写入 `.local/provider-probes/<provider>-<ISO>.json`（Git 忽略），只含通过/失败与
+ * KSADK 现场结果写入 `.local/deploy/provider-probes/`，其余在 `.local/provider-probes/`，只含通过/失败与
  * 非敏感说明；凭证、地址与响应正文不落盘。
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -16,8 +16,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AgentkitBrowserProvider } from '../../src/providers/agentkit-workstation';
 import { buildNetworkPolicy, buildPodManifest, podToolCommand, podSandboxFromEnv } from '../../src/providers/pod-sandbox';
 import { E2bCompatibleSandboxProvider } from '../../src/providers/e2b-sandbox';
+import { ksadkSandboxFromEnv } from '../../src/providers/ksadk-sandbox';
 
 import { runPodProbe } from './pod';
+import { runKsadkProbe } from './ksadk';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 
@@ -66,7 +68,19 @@ function e2bChecks(): ProbeCheck[] {
   ];
 }
 
+function ksadkChecks(): ProbeCheck[] {
+  const sandbox = ksadkSandboxFromEnv({ STARMATE_KSADK_SANDBOX_ENABLED: '1', E2B_API_URL: 'https://manager.example.invalid',
+    E2B_DOMAIN: 'instance.example.invalid', E2B_API_KEY: 'fixture-only', KSADK_SANDBOX_TEMPLATE_ID: 'probe',
+    KSADK_SANDBOX_ALLOW_INTERNET_ACCESS: 'false' });
+  return [
+    { id: 'native_sdk_opt_in', passed: ksadkSandboxFromEnv({}) === undefined && sandbox?.describe().network === 'none' },
+    { id: 'native_work_needs_authorization', passed: sandbox?.health().available === false },
+    { id: 'native_work_never_verifies', passed: sandbox?.health('verify').available === false },
+  ];
+}
+
 const PROVIDERS = {
+  ksadk: { title: 'KSADK 原生 E2B 工作沙箱', checks: ksadkChecks, requiredEnv: ['E2B_API_URL', 'E2B_API_KEY', 'E2B_DOMAIN'] },
   pod: { title: 'PodSandboxProvider（V13a）', checks: podChecks, requiredEnv: ['STARMATE_K8S_API_URL', 'STARMATE_K8S_SANDBOX_NAMESPACE', 'STARMATE_K8S_SANDBOX_IMAGE', 'STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT', 'STARMATE_K8S_SANDBOX_NODE_SELECTOR'] },
   agentkit: { title: 'Workstation/Browser 真实实现（V13b）', checks: agentkitChecks, requiredEnv: ['STARMATE_AGENTKIT_DEPLOYMENT_URL', 'STARMATE_AGENTKIT_TOKEN'] },
   e2b: { title: 'E2bCompatibleSandboxProvider（V13c）', checks: e2bChecks, requiredEnv: ['STARMATE_E2B_API_URL', 'STARMATE_E2B_API_KEY', 'STARMATE_E2B_TEMPLATE_ID'] },
@@ -97,20 +111,25 @@ async function main(argv: string[]): Promise<number> {
         process.stderr.write(`[${provider}] 缺少环境变量：${missing.join('、')}\n`);
         return 2;
       }
-      if (provider !== 'pod') {
-        process.stderr.write('当前真实探针仅支持 Pod\n');
+      if (provider === 'ksadk' && providerArg === 'ksadk') {
+        const sandbox = ksadkSandboxFromEnv({ ...process.env, STARMATE_KSADK_SANDBOX_ENABLED: '1' });
+        if (!sandbox) return 2;
+        checks = await runKsadkProbe(sandbox);
+      } else if (provider === 'pod') {
+        const sandbox = podSandboxFromEnv();
+        if (!sandbox) return 2;
+        checks = await runPodProbe(sandbox);
+      } else {
+        process.stderr.write('请单独选择 --provider=pod 或 --provider=ksadk 运行真实探针\n');
         return 2;
       }
-      const sandbox = podSandboxFromEnv();
-      if (!sandbox) return 2;
-      checks = await runPodProbe(sandbox);
     } else {
       checks = definition.checks();
     }
     results.push({ provider, title: definition.title, mode: synthetic ? 'synthetic' : 'real', checks });
     for (const check of checks) process.stdout.write(`${check.passed ? 'PASS' : 'FAIL'} ${provider}.${check.id}${check.detail ? ` ${check.detail}` : ''}\n`);
   }
-  const directory = join(repoRoot, '.local', 'provider-probes');
+  const directory = join(repoRoot, '.local', ...(providerArg === 'ksadk' && !synthetic ? ['deploy'] : []), 'provider-probes');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = join(directory, (synthetic ? 'synthetic-' : 'real-') + new Date().toISOString().replace(/[:.]/g, '-') + '.json');
   writeFileSync(file, JSON.stringify({ mode: synthetic ? 'synthetic' : 'real', authorized: !synthetic, generatedAt: new Date().toISOString(), results }, null, 2), { mode: 0o600 });

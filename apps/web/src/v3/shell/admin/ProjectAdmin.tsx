@@ -1,4 +1,5 @@
 import { ProjectEmployees } from '../../employee/ProjectAssignments';
+import { ProjectKnowledge } from '../../project/ProjectKnowledge';
 import { readyForProject } from '../../employee/assignments';
 import { useEffect, useMemo, useState } from 'react';
 import { oidcMode, type RdIdentity } from '../../../rd-transport';
@@ -24,7 +25,7 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
   const [duties, setDuties] = useState<DutyView[]>();
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState('');
-  const [dialog, setDialog] = useState<'cloud' | 'commands' | 'duty' | 'conventions' | 'integrations' | 'knowledge' | null>(null);
+  const [dialog, setDialog] = useState<'cloud' | 'commands' | 'duty' | 'conventions' | 'integrations' | null>(null);
   const [editing, setEditing] = useState<ProjectSystemView | 'new' | null>(null);
   const [conventions, setConventions] = useState(project.conventionsText ?? '');
   const action = useAction('保存失败');
@@ -107,9 +108,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
       {canManage && !oidcMode && <div className="acts"><button className="btn sm" onClick={() => setEditing('new')}>登记系统</button></div>}</>}
     {tab === 'knowledge' && <><div className="grp-t">项目约定</div><div className="mem-list">{(project.conventionsText || project.conventionsRef || '尚未登记').split('\n').filter(Boolean).map((v,i) => <div key={i} className="mi">{v}</div>)}</div>
       {canManage && <button className="btn sm" onClick={() => { setConventions(project.conventionsText ?? ''); setDialog('conventions'); }}>编辑约定</button>}
-      <div className="grp-t">接入的知识</div><div className="ctx-chips"><span className="cchip">{project.name} 代码库</span>
-        {project.knowledge && <span className="cchip">{project.knowledge.knowledgeBaseId + (project.knowledge.enabled ? '' : ' · 已停用')}</span>}
-        {canManage && !oidcMode && <button className="cchip" onClick={() => setDialog('knowledge')}>{project.knowledge ? '管理接入' : '＋ 接入'}</button>}</div>
+      <div className="grp-t">接入的知识</div>
+      <ProjectKnowledge key={project.id} project={project} canManage={canManage} onSaved={saved} shell />
       {identity?.features?.growth && <Row label="交付后自动复盘"><Toggle label="交付后自动复盘" checked={Boolean(project.retrospective?.enabled)} disabled={!canManage || action.busy}
         onClick={() => void action.run(async () => { await api.saveProjectRetrospective(project.id,{ expectedVersion: project.version, enabled: !project.retrospective?.enabled }); saved(); })} /></Row>}</>}
     {tab === 'duties' && <>{duties?.map(d => { const owner = scoped.employees.find(e => e.id === d.employeeId);
@@ -126,27 +126,10 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
     {dialog === 'conventions' && canManage && <Confirm title="编辑项目约定" busy={action.busy} onClose={() => setDialog(null)}
       onConfirm={() => void action.run(async () => { await api.updateProject(project.id,{ expectedVersion: project.version, conventionsText: conventions }); setDialog(null); saved(); })}>
       <textarea aria-label="项目约定" maxLength={8000} value={conventions} onChange={e => setConventions(e.target.value)} /></Confirm>}
-    {dialog === 'knowledge' && canManage && !oidcMode && <KnowledgeBindingEditor project={project} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); saved(); }} />}
     {dialog === 'integrations' && integrationOwner && <Dialog open title="项目连接" size="md" onClose={() => { setDialog(null); saved(); }}>
       <ProjectIntegrationsPanel project={project} notify={notify} /></Dialog>}
     {(action.error || source.action.error || error) && <p role="alert">{action.error || source.action.error || error}</p>}
   </>;
-}
-
-function KnowledgeBindingEditor({ project, onClose, onSaved }: { project: Project; onClose: () => void; onSaved: () => void }) {
-  const [identifier, setIdentifier] = useState(project.knowledge?.knowledgeBaseId ?? '');
-  const [acknowledged, setAcknowledged] = useState(false);
-  const action = useAction('保存知识库绑定失败');
-  const save = (enabled: boolean) => void action.run(async () => {
-    await api.updateProjectKnowledge(project.id, { expectedVersion: project.version,
-      knowledgeBaseId: enabled ? identifier.trim() : project.knowledge!.knowledgeBaseId, enabled, ...(enabled && acknowledged ? { acknowledgeExternalContent: true } : {}) });
-    onSaved();
-  });
-  return <Dialog open title="项目知识库" onClose={onClose}><label className="fl">知识库 ID<input value={identifier} maxLength={200} onChange={e => { setIdentifier(e.target.value); setAcknowledged(false); }} /></label>
-    <label><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} /> 我确认允许将项目检索内容发送给已配置的知识服务。</label>
-    <div className="acts"><button className="btn ink" disabled={action.busy || !identifier.trim() || !acknowledged} onClick={() => save(true)}>启用接入</button>
-      {project.knowledge?.enabled && <button className="btn" disabled={action.busy} onClick={() => save(false)}>停用接入</button>}</div>
-    {action.error && <p role="alert">{action.error}</p>}</Dialog>;
 }
 
 function WpsConnection({ projectId, onManage }: { projectId: string; onManage: () => void }) {

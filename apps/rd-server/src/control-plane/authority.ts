@@ -18,7 +18,8 @@ export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: Projec
     throw new RdError(ErrorCodes.conflict, '项目未确认代码会检出到云端沙箱', { reason: 'cloud_upload_not_confirmed' });
   }
   if (!deps.sandboxProvider?.health().available) throw new RdError(ErrorCodes.not_ready, '工作沙箱不可用');
-  if (!deps.sandboxProvider.health('verify').available) throw new RdError(ErrorCodes.not_ready, '当前沙箱提供方尚不支持独立候选验证');
+  if (!(deps.sandboxProvider.verificationProvider ?? deps.sandboxProvider).health('verify').available)
+    throw new RdError(ErrorCodes.not_ready, '当前沙箱提供方尚不支持独立候选验证');
   if (isIndependentWorkspace(deps.store, project.id)) {
     if (deps.runtime.id !== 'dsh' || deps.sandboxProvider.id === 'fake')
       throw new RdError(ErrorCodes.not_ready, '独立工作区需要真实模型和已准入的云端沙箱');

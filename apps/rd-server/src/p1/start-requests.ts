@@ -62,6 +62,9 @@ export class P1StartRequests {
     if (replay) return replay;
     // Preparation may read the repository, employee bundle and knowledge. No execution or sandbox is started.
     const insert = await this.options.prepareTask(body, caller);
+    const raced = check();
+    if (raced) return raced;
+    const hints = await this.options.growth?.prepareMemoryHints(body.projectId, body.goal, body.employeeId);
     return this.db.tx(() => {
       const concurrent = check();
       if (concurrent) return concurrent;
@@ -75,7 +78,7 @@ export class P1StartRequests {
         WHERE id=? AND created_by_user_id IS NULL AND initiator_user_id IS NULL AND responsible_user_id IS NULL`,
       caller.subjectId, caller.subjectId, caller.subjectId, taskId);
       if (changed.changes !== 1) throw new ProjectAccessError('version_conflict', queued.version);
-      this.options.growth?.freezeTaskContext(taskId);
+      this.options.growth?.freezeTaskContext(taskId, hints);
       const at = this.now();
       const command = ExecutionCommand.parse({
         operationId: randomUUID(), kind: 'start', projectId: body.projectId, taskId, deliveryVersion: null,

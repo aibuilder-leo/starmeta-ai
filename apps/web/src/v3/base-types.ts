@@ -1,4 +1,4 @@
-import type { AgentCapability, CodingArtifacts, CommandResultCounts, EmployeeRevisionManifest, EvidenceText, KnowledgeBinding, ProjectCommand, ReadinessCheck, ReviewReport, SkillManifest } from '@starmeta-ai/contracts/rd';
+import type { AgentCapability, CodingArtifacts, CommandResultCounts, EmployeeRevisionManifest, EvidenceText, KnowledgeBinding, ProjectKnowledgeAccess, ProjectCommand, ReadinessCheck, ReviewReport, SkillManifest } from '@starmeta-ai/contracts/rd';
 
 export interface RoleDocs { identity: string; bible: string; persona: string }
 export type SkillView = SkillManifest & { contentHash?: string; content?: string; loaded?: boolean; used?: boolean };
@@ -21,6 +21,7 @@ export interface Project {
   remoteProjectRef?: string | null;
   commands?: ProjectCommand[]; protectedPaths?: string[]; egress?: string[];
   knowledge?: KnowledgeBinding | null;
+  knowledgeAccess?: ProjectKnowledgeAccess;
 }
 export interface Environment {
   id: string; name?: string; version?: number; status: string;

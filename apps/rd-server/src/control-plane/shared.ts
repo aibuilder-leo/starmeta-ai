@@ -11,13 +11,16 @@ import type { ReviewProjectSnapshot } from '../review-target';
 import type { EmployeeRow, PlanRow, ProjectRow, RunRow, TaskRow } from '../store';
 import type { SandboxProvider } from '../providers/sandbox';
 import { isP1BoundRun } from '../p1/run-authority';
+import { allowedKnowledgeBase } from '../knowledge/bindings';
 import type { ControlPlaneDeps } from './deps';
 
-export function projectKnowledge(settingsJson: string): KnowledgeBinding | null {
+export function projectKnowledge(settingsJson: string, enterpriseProjectId?: string): KnowledgeBinding | null {
   try {
     const raw = (JSON.parse(settingsJson) as { knowledge?: unknown }).knowledge;
     const parsed = KnowledgeBinding.safeParse(raw);
-    return parsed.success ? parsed.data : null;
+    if (!parsed.success || (enterpriseProjectId !== undefined &&
+      parsed.data.knowledgeBaseId !== allowedKnowledgeBase(enterpriseProjectId))) return null;
+    return parsed.data;
   } catch {
     return null;
   }

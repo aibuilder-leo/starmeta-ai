@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { expect } from 'vitest';
 import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService } from '../src/auth';
 import type { RepositoryOptions } from '../src/repositories/connections';
+import type { KnowledgeSearchClient } from '../src/knowledge/agentkit';
 import type { P1HttpOptions } from '../src/p1/http';
 import { openServer } from '../src/boot';
 import type { ProjectIntegrationPort } from '../src/p1/ports';
@@ -13,7 +14,7 @@ import { FakePublisher } from '../src/publisher';
 
 export const issuer = 'https://id.example.test';
 
-export function openPair(integrations?: ProjectIntegrationPort, extra?: { repositories: RepositoryOptions; configure: (options: P1HttpOptions) => void }) {
+export function openPair(integrations?: ProjectIntegrationPort, extra?: { repositories?: RepositoryOptions; knowledgeClient?: KnowledgeSearchClient; configure?: (options: P1HttpOptions) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-pair-'));
   const origin = 'https://rd.example.test';
   const publisher = new FakePublisher();
@@ -33,11 +34,12 @@ export function openPair(integrations?: ProjectIntegrationPort, extra?: { reposi
       },
     }),
   });
-  const server = openServer(dir, { publisher, ...(extra ? { repositories:extra.repositories } : {}), backgroundTasks: true, p1: {
+  const server = openServer(dir, { publisher, ...(extra?.repositories ? { repositories:extra.repositories } : {}),
+    ...(extra?.knowledgeClient ? { knowledgeClient: extra.knowledgeClient } : {}), backgroundTasks: true, p1: {
     ...writable,
     http(db, cp) {
       const options = writable.http(db, cp);
-      extra?.configure(options);
+      extra?.configure?.(options);
       return integrations ? { ...options, integrations: { db, access: options.access, port: integrations } } : options;
     },
   } });

@@ -330,8 +330,12 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     return cp.systemLoginState(id, sid, query.employeeId);
   });
   // K1 只读知识库：项目绑定（不接收凭证，凭证只在服务端环境变量）。
-  app.post('/api/projects/:id/knowledge', async (req, reply) => send(reply, cp.updateProjectKnowledge((req.params as { id: string }).id,
-    parse(UpdateProjectKnowledgeBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/projects/:id/knowledge', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const owner = p1?.projectOwner(req, id);
+    return send(reply, cp.updateProjectKnowledge(id, parse(UpdateProjectKnowledgeBody, req.body),
+      idem(req.headers['idempotency-key']), owner));
+  });
   app.get('/api/runners', async () => cp.listRunners());
   app.get('/api/memories', async (req) => cp.listMemories(z.object({ scope: z.string().optional(), scopeRef: z.string().optional(),
     state: z.string().optional(), q: z.string().optional() }).parse(req.query)));

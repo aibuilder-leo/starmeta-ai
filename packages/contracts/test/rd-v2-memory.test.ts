@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ProjectMemoryTrail, ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
+import { AgentkitMemoryBindings, GrowthDecisionReceipt, ProjectMemoryTrail, ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
 import type { MemoryRecord } from '../src/rd';
 
 const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | null, text: string, useCount = 0): MemoryRecord => ({
@@ -7,6 +7,18 @@ const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | nul
   createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', lastUsedAt: null,
 });
 describe('memories', () => {
+  it('requires explicit approval for both data flows and distinguishes submission from retrieval', () => {
+    const target = { collectionId: '155e8739-8e94-4db6-a20b-a4ad01d246e5', namespace: 'uat',
+      sendConfirmed: true, sendTaskGoals: true };
+    expect(AgentkitMemoryBindings.parse({ p: target })).toEqual({ p: target });
+    for (const bad of [{ sendConfirmed: false }, { sendTaskGoals: undefined }, { collectionId: '' }, { namespace: '' }, { extra: true }]) {
+      expect(AgentkitMemoryBindings.safeParse({ p: { ...target, ...bad } }).success).toBe(false);
+    }
+    const receipt = { id: 'm', revision: 1, version: 2, state: 'active' };
+    expect(GrowthDecisionReceipt.parse(receipt)).toEqual(receipt);
+    expect(GrowthDecisionReceipt.safeParse({ ...receipt, agentkit: 'submitted' }).success).toBe(true);
+    expect(GrowthDecisionReceipt.safeParse({ ...receipt, agentkit: 'deleted' }).success).toBe(false);
+  });
   it('bounds growth summaries by Unicode character and omits purged text', () => {
     const item = { id: 'event', at: '2026-12-01T00:00:00Z', kind: 'lesson.proposed', memoryId: 'm', revision: 1,
       taskId: null, summary: '🌟'.repeat(200), state: 'proposed', useCount: 0, sourceTaskPublicNumber: null,

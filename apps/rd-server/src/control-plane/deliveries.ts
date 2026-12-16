@@ -420,7 +420,7 @@ async function verifyReviewPlatform(deps: ControlPlaneDeps, task: TaskRow): Prom
   if (!commands.some((command) => command.kind === 'test')) {
     return { tests: [], checks: [{ text: '平台验证', result: 'unverified', basis: '项目未配置验证命令；评审结论只基于只读代码证据' }] };
   }
-  const provider = deps.sandboxProvider;
+  const provider = deps.sandboxProvider?.verificationProvider ?? deps.sandboxProvider;
   if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，评审不能验证', { reason: 'sandbox_provider_not_configured' });
   if (!task.base_sha || !task.workspace_path || !task.home_path) throw new RdError(ErrorCodes.conflict, '工作区缺失，不能验证');
   const bundle = exportBundle(task.workspace_path, task.home_path, deps.workspace.dataDir, task.base_sha);

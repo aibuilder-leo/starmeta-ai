@@ -17,6 +17,7 @@ import { createWritableStartRequests } from './start-execution';
 import { createWritableGateDecisions } from './gate-execution';
 import { migrateP1ChildExecutions } from './child-execution';
 import { P1FalsePass } from './false-pass';
+import { agentkitMemoryFromEnv } from '../knowledge/agentkit-memory';
 import { P1Growth } from './growth';
 import { isP1BoundRun } from './run-authority';
 import { migrateP1TaskActions, P1TaskActions } from './task-actions';
@@ -62,7 +63,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       const memberships = new ProjectMemberships(db, access);
       if (options.existingProjectOwners?.length) memberships.claimExistingProjects(options.existingProjectOwners);
       const port = createReworkExecution(db, cp);
-      const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access);
+      const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access, undefined, agentkitMemoryFromEnv());
       const retrospectiveRuntime = options.retrospectiveRuntime
         ?? (options.modelConfig ? new ChatRetrospectiveRuntime(new DshChatRuntime(dataDir, options.modelConfig)) : undefined);
       const retrospectives = new P1Retrospectives(db, retrospectiveRuntime, { emitEvent: (event) => cp.store.event(event) });

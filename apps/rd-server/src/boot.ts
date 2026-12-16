@@ -38,6 +38,7 @@ import { WpsConversation } from './p1/wps-conversation';
 import { FakeSandboxProvider } from './providers/fake-sandbox';
 import { podSandboxFromEnv } from './providers/pod-sandbox';
 import { e2bSandboxFromEnv } from './providers/e2b-sandbox';
+import { ksadkSandboxFromEnv } from './providers/ksadk-sandbox';
 import type { SandboxProvider } from './providers/sandbox';
 import { agentkitProvidersFromEnv } from './providers/agentkit-workstation';
 import type { WorkstationProvider } from './providers/workstation';
@@ -170,14 +171,15 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   const cloud = opts.remoteClient ?? ((opts.fakeCloud ?? process.env.STARMATE_FAKE_CLOUD === '1')
     ? new FakeRemoteClient(dataDir, opts.fakeCloudCapacity) : new AgentKitClient());
   // v3 默认全模拟：沙箱是数据目录下的独立 Git 工作区，不依赖本机 OS 隔离或云资源。
-  // v3 沙箱后端按显式环境变量装配：Pod（第一版主要后端）→ E2B 兼容（不依赖内网的项目）→
-  // 模拟实现。真实后端未通过准入探针时 `health().available=false`，v3 工作项失败关闭，
+  // 默认顺序为 Pod、E2B 兼容、模拟实现。仅显式开启 KSADK 时改用原生工作沙箱，验证仍走 Pod。
+  // 真实后端未通过准入探针时 `health().available=false`，v3 工作项失败关闭，
   // 绝不回退到本机无隔离执行。
   const podSandbox = opts.sandboxProvider ? undefined : podSandboxFromEnv();
   if (!opts.sandboxProvider && !podSandbox && process.env.STARMATE_K8S_SANDBOX_REQUIRED === '1') {
     throw new Error('STARMATE_K8S_SANDBOX_REQUIRED requires a configured Kubernetes sandbox');
   }
-  const sandboxProvider = opts.sandboxProvider ?? podSandbox ?? e2bSandboxFromEnv() ?? new FakeSandboxProvider({ dataDir });
+  const sandboxProvider = opts.sandboxProvider ?? ksadkSandboxFromEnv(process.env, podSandbox)
+    ?? podSandbox ?? e2bSandboxFromEnv() ?? new FakeSandboxProvider({ dataDir });
   // v3 代码托管默认模拟：评审只读 MR 与发评论都不发真实请求。
   // 本地演示仓库时预置一个打开的示例 MR !1（头提交 = 演示仓库基线），使评审在全模拟下也能走通；
   // 显式指定项目仓库或代码托管时不预置。

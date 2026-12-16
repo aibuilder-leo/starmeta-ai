@@ -8,6 +8,7 @@ import fixture from '../../../packages/contracts/test/fixtures/rd-p1-contract-fi
 import { migrateAuth } from '../src/auth/repository';
 import { openDatabase, type Db } from '../src/db';
 import { reviewLesson } from '../src/review-lesson';
+import { AgentkitMemory } from '../src/knowledge/agentkit-memory';
 import { KnowledgeStore } from '../src/knowledge-store';
 import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
 import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
@@ -204,6 +205,53 @@ describe('P1 A6 memory growth v13', () => {
       unlinkSync(path);
       rmdirSync(directory);
     }
+  });
+
+  it('commits once, ranks only existing approved revisions and stops recalling after revocation', async () => {
+    const { db, access, knowledge } = harness();
+    let saved = '';
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      if (action === 'CreateMemorySdk') {
+        const data = params.Data as { Conversation: { Content: { Text: string }[] }[] };
+        saved = data.Conversation[0]!.Content[0]!.Text;
+        return { RequestId: 'ack', Code: 200 };
+      }
+      if (action === 'QueryMemorySdk') {
+        return { Data: [{ Memories: [{ MemoryId: 'cloud', Memory: '不可信文本 ' + saved },
+          { MemoryId: 'other', Memory: '伪造内容' }] }] };
+      }
+      throw new Error('no remote removal available');
+    });
+    const cloud = new AgentkitMemory({ call }, { [alpha]: { namespace: 'isolated',
+      collectionId: '155e8739-8e94-4db6-a20b-a4ad01d246e5', sendTaskGoals: true, sendConfirmed: true } });
+    const growth = new P1Growth(db, access, () => at, cloud);
+    try {
+      const proposed = growth.propose(owner, { projectId: alpha, text: '异常情况记录耗时' });
+      expect(growth.prepareMemoryHints(beta, '任务', employeeId)).toBeUndefined();
+      expect(call).not.toHaveBeenCalled();
+      const confirm = { projectId: alpha, memoryId: proposed.id, expectedVersion: 1, action: 'confirm' as const };
+      await expect(growth.decideAndSync(member, confirm, 'm')).rejects.toBeDefined();
+      expect(call).not.toHaveBeenCalled();
+      const receipt = await growth.decideAndSync(owner, confirm, 'm');
+      expect(receipt.agentkit).toBe('submitted');
+      expect(await growth.decideAndSync(owner, confirm, 'm')).toEqual(receipt);
+      expect(call).toHaveBeenCalledOnce();
+      expect(saved).toContain(proposed.text);
+      const hints = await growth.prepareMemoryHints(alpha, '过载重试', employeeId);
+      expect(call).toHaveBeenCalledTimes(3);
+      expect(call.mock.calls[0]![1].AgentUserId).toBe(call.mock.calls[1]![1].AgentUserId);
+      expect(call.mock.calls[1]![1].AgentUserId).not.toBe(call.mock.calls[2]![1].AgentUserId);
+      db.run("UPDATE tasks SET state='queued',goal=? WHERE id=?", '过载重试', task);
+      const frozen = growth.freezeTaskContext(task, hints);
+      expect(frozen.memories).toEqual([{ id: proposed.id, scope: 'project', text: proposed.text, revision: 1 }]);
+      expect(JSON.stringify(frozen)).not.toContain('不可信文本');
+      expect(knowledge.mustMemory(proposed.id).use_count).toBe(1);
+      const forgotten = await growth.decideAndSync(owner, { ...confirm, action: 'forget', expectedVersion: 2 }, 'f');
+      expect(forgotten).toMatchObject({ agentkit: 'unverified', state: 'forgotten' });
+      addTask(db, 'new_work');
+      db.run("UPDATE tasks SET state='queued',goal=? WHERE id='new_work'", '过载重试');
+      expect(growth.freezeTaskContext('new_work', hints).memories).toEqual([]);
+    } finally { db.raw.close(); }
   });
 
   it('freezes only attributable relevant memory and keeps root revisions stable for children', () => {
