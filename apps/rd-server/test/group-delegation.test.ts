@@ -61,6 +61,9 @@ it.each(['fullstack-engineer', 'test-engineer'])('dispatches confirmed group wor
     expect(store.latestEvidence(id)).toMatchObject({ passed: 1, base_sha: root.base_sha });
     expect(store.v3.teamTasks(id).every(task => task.state === 'done')).toBe(true);
     expect(server.cp.getSession(id).session.parallel?.lanes).toHaveLength(children.length);
+    const timeline = await owner.read('/sessions/' + id + '/team-timeline');
+    expect(timeline.statusCode).toBe(200);
+    expect(timeline.body).not.toContain('untrusted_parent_goal');
     expect(children.find(c => c.child_key === 'work1')?.employee_id).toBe(member);
     if (templateId === 'test-engineer') {
       expect(() => resolve({ ...draft, allowedPaths: ['src/**'], children: [{ ...child, allowedPaths: ['src/data.ts'] }] })).toThrow('测试路径');

@@ -102,7 +102,8 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
     const decisions = decisionLabels(deps.store, task.id, inputs);
     for (const input of inputs) {
       // The handoff event already describes these employee inputs in the group.
-      if (input.kind === 'parallel_conflict' || (input.kind === 'source_report' && task.source_kind === 'task_card')) continue;
+      if (input.kind === 'parallel_context' || input.kind === 'parallel_conflict' ||
+        (input.kind === 'source_report' && task.source_kind === 'task_card')) continue;
       const decision = decisions.get(input.id);
       items.push({ id: `input:${input.id}`, at: input.at, actor: { kind: 'user' },
         kind: decision ? 'decision' : 'message', text: decision ?? input.text, ...base(task) });

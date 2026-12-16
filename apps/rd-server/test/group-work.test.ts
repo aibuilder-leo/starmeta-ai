@@ -9,9 +9,9 @@ it('recommends project employees, plans as the lead, and refuses stale, forged a
   const server = tempServer({ chatRuntime: { async run(input) {
     calls.push(input);
     if (!input.employeeId) {
-      input.emit(JSON.stringify({ name: '导出组', reason: '两人分工', leadEmployeeId: 'E1', employeeIds: ['E1','E2'] }));
+      input.emit(JSON.stringify({ name: '导出组', reason: 'E1 牵头、E2 协作', leadEmployeeId: 'E1', employeeIds: ['E1','E2'] }));
     } else {
-      input.emit(JSON.stringify({ summary: '导出结果', acceptance: ['一行一条'], reviewEmployeeId: null,
+      input.emit(JSON.stringify({ summary: '导出结果'.repeat(25), acceptance: ['一行一条'], reviewEmployeeId: null,
         delegates: [{ employeeId: forge ? 'E3' : 'E1', subject: '实现导出' }] }));
     }
   } } });
@@ -28,6 +28,8 @@ it('recommends project employees, plans as the lead, and refuses stale, forged a
     const recommended = await post('/api/groups/recommend', request);
     expect(recommended.statusCode, recommended.body).toBe(200);
     const { name, employeeIds, leadEmployeeId } = recommended.json();
+    expect(recommended.json().reason).toContain('阿青');
+    expect(recommended.json().reason).not.toContain('E2');
     expect(employeeIds).toHaveLength(2);
     const team = { mode: 'smart', leadEmployeeId };
     const create = { projectId, requestId: 'create', name, employeeIds, team };
@@ -41,6 +43,7 @@ it('recommends project employees, plans as the lead, and refuses stale, forged a
     const response = await post(url, work);
     expect(response.statusCode, response.body).toBe(201);
     const proposal = response.json();
+    expect(proposal.plan.summary.length).toBeLessThanOrEqual(80);
     expect(proposal).toMatchObject({ state: 'proposed', taskId: null, canStart: true, diffOnly: true,
       leadEmployeeId, plan: { delegates: [{ employeeId: employeeIds[1] }] } });
     expect((await post(url, work)).json()).toEqual(proposal);

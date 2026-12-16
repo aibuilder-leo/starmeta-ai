@@ -1,6 +1,7 @@
 import { ErrorCodes, GroupRecommendation, GroupWorkPlan, projectRules, RdError, templatePosition,
   type GroupCandidate, type GroupSummary } from '@starmeta-ai/contracts/rd';
 import { loadEmployeeConfiguration } from '../agent-config';
+import { z } from 'zod';
 import { parseEmployeeSkills } from '../control-plane/shared';
 import type { Store } from '../store';
 import type { ReadOnlyRounds } from './discussion';
@@ -44,15 +45,35 @@ function choices(employees: Candidate[]) {
   const choices = employees.map((e, i) => ({ employeeId: 'E' + (i + 1), name: e.name, role: e.role, responsibility: e.responsibility,
     canLead: e.canLead, canDevelop: e.canDevelop, canReview: e.canReview }));
   const resolve = (ref: string) => employees[choices.findIndex(e => e.employeeId === ref)]?.employeeId ?? invalid('所选员工不在本次候选名单，请重试');
-  return { choices, resolve };
+  const describe = (reason: string) => reason.replace(/\bE\d+\b/gu, ref =>
+    choices.find(e => e.employeeId === ref)?.name ?? ref);
+  return { choices, resolve, describe };
+}
+
+// Only the display title can be shortened. Never rewrite a delegate, acceptance
+// criterion or permission to make a malformed plan pass validation.
+const modelPlan = z.preprocess(raw => {
+  if (!raw || typeof raw !== 'object' || !('summary' in raw) || typeof raw.summary !== 'string' || raw.summary.length <= 80) return raw;
+  const prefix = raw.summary.slice(0, 78).replace(/[\uD800-\uDBFF]$/u, '');
+  return { ...raw, summary: prefix + '…' };
+}, GroupWorkPlan);
+
+function correction(error: unknown) {
+  if (error instanceof RdError) return error.message;
+  if (!(error instanceof z.ZodError)) return '请只输出标准 JSON 对象，不能加解释文字或代码块';
+  return error.issues.slice(0, 4).map(issue => {
+    const field = issue.path.filter(key => typeof key === 'string' && /^[a-zA-Z]+$/u.test(key)).join('.');
+    return (field || '字段') + (issue.code === 'too_big' ? '长度不能超过' + String(issue.maximum) : '格式或分工不符合要求');
+  }).join('，');
 }
 
 async function generate<T>(rounds: ReadOnlyRounds, active: () => boolean, instruction: string, data: object, mock: () => unknown,
   parse: (value: unknown) => T, leadId?: string) {
+  let retry = '';
   for (let attempt = 0; attempt < 2; attempt++) {
     let response: string;
     try {
-      response = await rounds.run('group', instruction + (attempt ? '\n上次格式或分工无效，请严格按字段、员工编号和权限重新分配。' : ''),
+      response = await rounds.run('group', instruction + retry,
         JSON.stringify(data), active, () => JSON.stringify(mock()), undefined, leadId ? { employeeId: leadId } : undefined);
     } catch {
       throw new RdError(ErrorCodes.not_ready, '组队模型暂不可用或权限已变化，请刷新后重试');
@@ -61,6 +82,7 @@ async function generate<T>(rounds: ReadOnlyRounds, active: () => boolean, instru
     try { return parse(JSON.parse(response.replace(/^\s*```(?:json)?\s*/iu, '').replace(/\s*```\s*$/u, ''))); }
     catch (error) {
       if (attempt && error instanceof RdError) throw error;
+      retry = '\n请修正上次分工并重新输出完整 JSON。' + correction(error) + '。用简短标题，具体标准只写进 acceptance。';
     }
   }
   throw new RdError(ErrorCodes.not_ready, '未生成有效分工，请补充具体需求后重试');
@@ -68,12 +90,12 @@ async function generate<T>(rounds: ReadOnlyRounds, active: () => boolean, instru
 
 export async function recommend(rounds: ReadOnlyRounds, roster: Candidate[], text: string, active: () => boolean) {
   requireLead(roster);
-  const { choices: people, resolve } = choices(roster.filter(e => e.canLead || e.canDevelop || e.canReview));
+  const { choices: people, resolve, describe } = choices(roster.filter(e => e.canLead || e.canDevelop || e.canReview));
   const lead = people.find(p => p.canLead)!;
   return generate(rounds, active,
     '根据研发需求推荐精简团队，优先按岗位和职责匹配。仅输出 JSON 对象，字段 name（群名最多60字）、leadEmployeeId（canLead 为 true 的主 Agent 编号）、' +
     'employeeIds（包含主 Agent 的不重复员工编号数组，另选合适的开发、测试或独立评审，有协作者至少选一位，最多共5人）、reason（中文分工理由最多400字）。' +
-    '有第二名合适的研发时优先纳入协同开发，有专职评审时邀请其独立检查。仅用提供的 E 编号，不编造员工。', { text, employees: people },
+    '有第二名合适的研发时优先纳入协同开发，有专职评审时邀请其独立检查。编号字段仅用提供的 E 编号，reason 用员工姓名简短解释选择理由，不复述需求。', { text, employees: people },
     () => ({ name: text.slice(0, 36), leadEmployeeId: lead.employeeId, employeeIds: [lead, ...people.filter(p => p !== lead)].slice(0, 5).map(p => p.employeeId),
       reason: '本地模拟 · 由可开发的员工牵头，其他成员按项目岗位协作。' }),
     raw => {
@@ -81,7 +103,7 @@ export async function recommend(rounds: ReadOnlyRounds, roster: Candidate[], tex
       const leadEmployeeId = resolve(parsed.leadEmployeeId);
       requireLead(roster, leadEmployeeId);
       if (parsed.employeeIds.length > 5 || (people.length > 1 && parsed.employeeIds.length < 2)) invalid('请至少邀请一名可协作成员，最多五人');
-      return { ...parsed, leadEmployeeId, employeeIds: parsed.employeeIds.map(resolve) };
+      return GroupRecommendation.parse({ ...parsed, reason: describe(parsed.reason), leadEmployeeId, employeeIds: parsed.employeeIds.map(resolve) });
     });
 }
 
@@ -96,15 +118,15 @@ export async function propose(store: Store, rounds: ReadOnlyRounds, group: Group
   if (!persona) return invalid('主 Agent 当前不可用');
   const plan = await generate(rounds, active, persona +
     '\n你是团队主 Agent，负责整体实现、调度、集成验证和交付。按需求和组员能力拟定分工。只输出一个 JSON 对象，严格四个字段：' +
-    'summary（需求摘要，最多80字）、acceptance（1至6条可验证验收标准，每条最多200字）、delegates（委派开发数组，每项只有 employeeId 和 subject 两字段，' +
-    '员工编号必须是 canDevelop=true 的 E 编号，subject 为具体独立可实现的任务，含已知文件名，最多80字）、reviewEmployeeId（独立评审的 canReview=true 编号，无则 null）。' +
+    'summary（约15字的中文任务标题）、acceptance（1至6条可验证验收标准，每条最多200字）、delegates（委派开发数组，每项只有 employeeId 和 subject 两字段，' +
+    '员工编号必须是 canDevelop=true 的 E 编号，subject 用15至30字概括独立任务，如“实现库存查询并补充边界测试”。不要列文件清单，具体路径和用例写在验收标准内）、reviewEmployeeId（独立评审的 canReview=true 编号，无则 null）。' +
     '每人只用一次，不要把自己列入组员。可委派上限为 maxDelegates，有可委派成员且上限大于0时至少委派一人；小任务只委派一人，复杂任务按不同文件分工，' +
     '测试岗位只改测试，功能优先分配研发。另有独立评审时请安排评审。禁止编造人员、权限或外部操作。', {
       text, maxDelegates: max, members,
     }, () => ({ summary: text.slice(0, 80), acceptance: [text.slice(0, 200)], delegates: developers.slice(0, Math.min(max, 1))
       .map(e => ({ employeeId: e.employeeId, subject: text.slice(0, 80) })), reviewEmployeeId: reviewer?.employeeId ?? null }),
     raw => {
-      const parsed = GroupWorkPlan.parse(raw);
+      const parsed = modelPlan.parse(raw);
       if (parsed.delegates.length > max || (max && developers.length && !parsed.delegates.length)) invalid('主 Agent 未给出有效开发分工');
       const delegates = parsed.delegates.map(d => {
         if (!members.find(e => e.employeeId === d.employeeId)?.canDevelop) invalid('所选员工没有开发能力');
