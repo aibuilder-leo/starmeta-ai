@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AgentkitMemoryBindings, GrowthDecisionReceipt, ProjectMemoryTrail, ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
+import { AgentkitMemoryBindings, GrowthDecisionReceipt, GrowthMemoryReview, ProjectMemoryTrail, ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
 import type { MemoryRecord } from '../src/rd';
 
 const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | null, text: string, useCount = 0): MemoryRecord => ({
@@ -19,6 +19,15 @@ describe('memories', () => {
     expect(GrowthDecisionReceipt.safeParse({ ...receipt, agentkit: 'submitted' }).success).toBe(true);
     expect(GrowthDecisionReceipt.safeParse({ ...receipt, agentkit: 'deleted' }).success).toBe(false);
   });
+  it('requires current authority and conflict information for review and excludes historical text', () => {
+    const record = { id: 'm', revision: 2, version: 4, text: '当前约定', scope: 'project', state: 'proposed', purgePending: false,
+      sourceTaskId: 'task', currentActorId: 'owner', canConfirm: true, canForget: true, requiresConflictReview: false };
+    expect(GrowthMemoryReview.parse({ ...record, selectedRevision: { text: '旧约定' } })).toEqual(record);
+    for (const key of ['version', 'currentActorId', 'canConfirm', 'canForget', 'requiresConflictReview']) {
+      expect(GrowthMemoryReview.safeParse({ ...record, [key]: undefined }).success).toBe(false);
+    }
+  });
+
   it('bounds growth summaries by Unicode character and omits purged text', () => {
     const item = { id: 'event', at: '2026-12-01T00:00:00Z', kind: 'lesson.proposed', memoryId: 'm', revision: 1,
       taskId: null, summary: '🌟'.repeat(200), state: 'proposed', useCount: 0, sourceTaskPublicNumber: null,
