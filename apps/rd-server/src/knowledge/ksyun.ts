@@ -142,7 +142,10 @@ export function ksyunClientFromEnv(env: NodeJS.ProcessEnv = process.env, fetchIm
   const accessKey = env.STARMATE_KSYUN_ACCESS_KEY_ID?.trim();
   const secret = env.STARMATE_KSYUN_SECRET_ACCESS_KEY?.trim();
   const token = env.STARMATE_KSYUN_SESSION_TOKEN?.trim();
-  const region = env.STARMATE_KSYUN_REGION?.trim() || 'cn-beijing-6';
+  // Like AgentKit Studio, sign pre-online requests with the real resource region.
+  const configuredRegion = env.STARMATE_KSYUN_REGION?.trim() || 'cn-beijing-6';
+  const pre = configuredRegion === 'pre-online';
+  const region = pre ? 'cn-beijing-6' : configuredRegion;
   if (!endpoint || !accessKey || !secret) return undefined;
   if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?\/?$/i.test(endpoint) || !URL.canParse(endpoint)) {
     throw new Error('STARMATE_KSYUN_AICP_ENDPOINT 必须是 HTTPS 服务根地址');
@@ -179,6 +182,7 @@ export function ksyunClientFromEnv(env: NodeJS.ProcessEnv = process.env, fetchIm
           headers: {
             ...headers, accept: 'application/json', 'x-action': action, 'x-version': version,
             'x-ksc-region': region, 'x-ksc-request-id': randomUUID(), 'x-traffic-source': 'agentkit',
+            ...(pre ? { 'x-ksc-custom-source': 'pre' } : {}),
             ...(body ? { 'content-type': 'application/json' } : {}),
             // KOP STS tokens are sent separately from the signed headers.
             ...(token ? { 'x-ksc-security-token': token } : {}),
