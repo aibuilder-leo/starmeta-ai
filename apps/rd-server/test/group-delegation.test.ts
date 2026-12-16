@@ -73,7 +73,13 @@ it.each(['fullstack-engineer', 'test-engineer'])('dispatches confirmed group wor
     expect(resolve(draft).lanes).toEqual([expect.objectContaining({ ownerEmployeeId: member, subject: work.plan.delegates[0]!.subject })]);
     expect(() => resolve({ ...draft, children: [child, { ...child, childKey: 'unknown' }] })).toThrow('员工名单');
     expect(() => resolve({ ...draft, allowedPaths: ['src/**'] })).toThrow('超出');
-    expect(() => resolve({ ...draft, children: [child, { ...child, childKey: 'lead' }] })).toThrow('write_scope_overlap');
+    expect(planning[0]!.snapshot.delegation?.canAddLead).toBe(templateId === 'test-engineer');
+    if (templateId === 'test-engineer') {
+      expect(() => resolve({ ...draft, children: [child, { ...child, childKey: 'lead' }] })).toThrow('write_scope_overlap');
+    } else {
+      const extra = { ...child, childKey: 'lead', goal: '只读检查', allowedPaths: ['review/**'] };
+      expect(() => resolve({ ...draft, allowedPaths: ['test/**', 'review/**'], children: [child, extra] })).toThrow('不要添加 lead 子任务');
+    }
     expect(store.latestEvidence(id)).toMatchObject({ passed: 1, base_sha: root.base_sha });
     expect(store.v3.teamTasks(id).every(task => task.state === 'done')).toBe(true);
     expect(server.cp.getSession(id).session.parallel?.lanes).toHaveLength(children.length);

@@ -118,7 +118,9 @@ export async function attachGroupPlanning(deps: ControlPlaneDeps, root: TaskRow,
     const config = await configuration(deps, employee);
     return { ...item, childKey: 'work' + (index + 1), config };
   }));
-  const canAddLead = assignments.length < rules.maxLanes;
+  // A child must produce a real patch. The lead integrates the result and the
+  // assigned reviewer checks it separately. Only test-only teams lack a coder.
+  const canAddLead = assignments.length < rules.maxLanes && assignments.every(a => a.config?.template.position === 'test');
   ctx.snapshot.delegation = {
     canAddLead, members: assignments.map(({ childKey, subject, config }) => ({
       childKey, subject, ...(config?.template.position === 'test' ? { testPaths: config.template.writablePaths } : {}),
@@ -134,7 +136,8 @@ export async function attachGroupPlanning(deps: ControlPlaneDeps, root: TaskRow,
     if (specs.length > 1 && specs.length < rules.minLanes) invalid('并行分工未达到项目约定的最少路数');
     const lanes = specs.map(spec => {
       const assignment = assignments.find(a => a.childKey === spec.childKey);
-      if (!assignment && (spec.childKey !== 'lead' || !canAddLead)) invalid('分工超出已确认的员工名单');
+      if (spec.childKey === 'lead' && !canAddLead) invalid('请将代码和测试分配给已确认的组员。平台单独执行集成、验证和交叉检查，不要添加 lead 子任务');
+      if (!assignment && spec.childKey !== 'lead') invalid('分工超出已确认的员工名单');
       return { key: spec.childKey, ownerEmployeeId: assignment?.employeeId ?? root.employee_id,
         subject: assignment?.subject ?? spec.goal.trim().slice(0, 80), writeScopes: spec.allowedPaths, dependsOn: spec.dependsOn };
     });

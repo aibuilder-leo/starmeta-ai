@@ -102,8 +102,11 @@ export function taskFinishFor(ctx: AttemptContext) {
       ' You are the group lead. Assign the entire implementation, including tests, through plan.children. ' +
       'For every delegation.members entry use its exact childKey and subject as goal. Each needs 1–10 explicit files or directory/** paths in allowedPaths. ' +
       'Use disjoint scopes, respect testPaths, and put their union in plan.allowedPaths. Set runnerPref to local. Set dependsOn to prerequisite child keys when a lane needs their verified changes. ' +
-      (ctx.snapshot.delegation.canAddLead ? 'For any requirements outside the delegated work, add one child with childKey lead and its own scope. If all delegates are testers and a feature needs implementation, you must own that code in lead, and tests depend on lead. ' : '') +
-      'The platform starts only these children, integrates their verified commits and verifies your final delivery. No separate coding turn follows for you.',
+      'Each child must write actual requested code or tests. Never create placeholder paths or children for coordination, read-only review, integration, verification or delivery. ' +
+      (ctx.snapshot.delegation.canAddLead
+        ? 'All delegates are testers. Only if feature code is required, add one child with childKey lead for that code and make the tests depend on lead. '
+        : 'Use exactly the supplied child keys. The confirmed developers own all requested code and tests. Do not add a lead child. ') +
+      'The platform integrates verified commits, verifies the final delivery and handles any designated reviewer separately.',
   };
   if (ctx.nodeType === 'understand') return planningFinish;
   if (ctx.nodeType === 'execute' && ctx.snapshot.planConfirmed) return deliveryFinish;

@@ -125,6 +125,7 @@ export async function propose(store: Store, rounds: ReadOnlyRounds, group: Group
   if (!persona) return invalid('主 Agent 当前不可用');
   const instruction = persona +
     '\n本次你是团队主 Agent，负责调度、集成验证和交付。以当前群内分工和权限为准。测试岗位只改测试，功能优先分配研发。禁止编造人员、权限或外部操作。' +
+    '评审由平台单独安排，开发分工应覆盖所需实现和测试。验收条件只描述交付结果和验证方式，不写人员编号。' +
     '只输出一个 JSON 对象，包含 summary（约15字的中文任务标题）、acceptance（1至6条可验证验收标准，每条最多200字）、';
   const draft = { summary: text.slice(0, 80), acceptance: [text.slice(0, 200)] };
   const plan = sole ? await generate(rounds, active, instruction +
