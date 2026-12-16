@@ -3,8 +3,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { defaultGatePolicy, GatePolicy } from '../src/rd/browser';
-import { defaultGatePolicy as serverDefault } from '../src/rd';
+import { defaultGatePolicy, GatePolicy, GrowthDecisionReceipt } from '../src/rd/browser';
+import { defaultGatePolicy as serverDefault, GrowthDecisionReceipt as serverReceipt } from '../src/rd';
 
 describe('browser contract entry', () => {
   it('has no reachable node: imports and shares the server policy', () => {
@@ -26,6 +26,7 @@ describe('browser contract entry', () => {
     };
     walk(fileURLToPath(new URL('../src/rd/browser.ts', import.meta.url)));
     expect(visited.size).toBeGreaterThan(5);
+    expect(GrowthDecisionReceipt).toBe(serverReceipt);
     expect(GatePolicy.parse(defaultGatePolicy())).toEqual(serverDefault());
   });
 });

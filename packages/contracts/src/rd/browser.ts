@@ -10,7 +10,6 @@ export * from './review-target';
 export * from './session-list';
 export * from './metrics';
 export * from './growth';
-export type { GrowthDecisionReceipt } from './memory';
 export * from './preview-workbench';
 export * from './execution';
 export * from './trigger';

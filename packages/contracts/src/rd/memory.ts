@@ -13,14 +13,6 @@ export const AgentkitMemoryBindings = z.record(z.string().min(1).max(200), z.str
 }));
 export type AgentkitMemoryBindings = z.infer<typeof AgentkitMemoryBindings>;
 
-export const GrowthDecisionReceipt = z.strictObject({
-  id: z.string().min(1), version: z.number().int().positive(), revision: z.number().int().positive(),
-  state: z.enum(MemoryStates),
-  // Receipt acknowledges extraction submission only. A remote purge is never inferred.
-  agentkit: z.enum(['pending', 'submitted', 'removal_requested', 'unverified']).optional(),
-});
-export type GrowthDecisionReceipt = z.infer<typeof GrowthDecisionReceipt>;
-
 export const MemoryScope = z.enum(['global', 'project', 'employee']);
 export type MemoryScope = z.infer<typeof MemoryScope>;
 export function transitionMemory(from: MemoryState, event: 'confirm' | 'forget' | 'restore' | 'purge'): MemoryState {

@@ -5,6 +5,14 @@ export const GROWTH_SUMMARY_LIMIT = 200;
 const taskNumber = z.string().min(1).nullable();
 const growthId = z.string().min(1).max(200);
 const revisionNumber = z.number().int().positive();
+export const GrowthDecisionReceipt = z.strictObject({
+  id: z.string().min(1), version: revisionNumber, revision: revisionNumber,
+  state: z.enum(MemoryStates),
+  // Receipt acknowledges extraction submission only. A remote purge is never inferred.
+  agentkit: z.enum(['pending', 'submitted', 'removal_requested', 'unverified']).optional(),
+});
+export type GrowthDecisionReceipt = z.infer<typeof GrowthDecisionReceipt>;
+
 export const GrowthMemoryQuery = z.strictObject({
   projectId: growthId, employeeId: growthId.optional(),
   revision: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(revisionNumber).optional(),
