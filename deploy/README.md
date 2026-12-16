@@ -193,7 +193,7 @@ helm upgrade --install starmeta deploy/helm/starmeta \
 
 | 方式 | 服务端配置 |
 | --- | --- |
-| 金山云开放平台（KOP） | 设置 `STARMATE_KSYUN_KNOWLEDGE=1`。将 `STARMATE_KSYUN_AICP_ENDPOINT` 设为 AICP 的 HTTPS 根地址，不附带用户信息、路径、查询参数或片段。用 `STARMATE_KSYUN_REGION` 指定知识库所在地域，默认 `cn-beijing-6`。 |
+| 金山云开放平台（KOP） | 设置 `STARMATE_KSYUN_KNOWLEDGE=1`。将 `STARMATE_KSYUN_AICP_ENDPOINT` 设为 AICP 的 HTTPS 根地址，不附带用户信息、路径、查询参数或片段。用 `STARMATE_KSYUN_REGION` 指定知识库所在地域，默认 `cn-beijing-6`。仅预发使用 `pre-online`，以 `cn-beijing-6` 签名并指定预发路由。此选项同时影响共用该客户端的记忆和技能服务。 |
 | KOP 身份 | 用 `STARMATE_KSYUN_ACCESS_KEY_ID` 和 `STARMATE_KSYUN_SECRET_ACCESS_KEY` 提供有目标库检索权限的专用身份。临时凭证还需设置 `STARMATE_KSYUN_SESSION_TOKEN`。使用内网时通过部署方的 DNS 解析服务域名，保留 HTTPS 和证书校验。 |
 | 兼容检索代理 | 关闭 KOP 知识库开关，同时设置 `STARMATE_KNOWLEDGE_SEARCH_URL` 和 `STARMATE_KNOWLEDGE_TOKEN`。代理通过 HTTPS 接收 Bearer 认证的 JSON POST，请求字段为 `knowledgeBaseId`、`query`、`topK`。响应的 `hits` 数组每项至少包含 `documentId`、`chunkId` 和 `text`，可选 `title`、`sourceUri`、`locator`、`score`。 |
 
@@ -215,7 +215,7 @@ KOP 开关开启时仅使用签名的 `RetrieveKnowledge`（版本 `2025-11-14`�
 只有明确允许外发已确认经验和工作项目标的项目才可启用。部署方需要先取得对应项目的授权。工作台不会回填旧经验、上传私聊或自动确认候选。云端匹配只影响排序，任务使用本地仍有效且来源可核验的修订正文。检索失败时继续用本地全文索引。
 
 1. 将 `STARMATE_KSYUN_MEMORY_PROVIDER` 设为 `mem0` 或 `ksmem`，根据实际实例选择协议。两种实例的 ID 和凭证不能混用。
-2. mem0 使用专用服务端凭据 `STARMATE_MEM0_API_KEY`、实例 UUID `STARMATE_MEM0_MEMORY_ID` 和服务根地址 `STARMATE_MEM0_BASE_URL`。优先使用 HTTPS。仅当控制面在受控专网内且服务端只提供私网 HTTP 时，才显式设置 `STARMATE_MEM0_ALLOW_PRIVATE_HTTP=1`，地址必须使用私网 IPv4 字面量。核对路由和出站限制，不向公网暴露实例。ksmem 使用上文的 KOP 身份和服务地址，授权范围仅限指定集合的检索、写入、列举和删除。
+2. mem0 使用专用服务端凭据 `STARMATE_MEM0_API_KEY`、实例 UUID `STARMATE_MEM0_MEMORY_ID` 和服务根地址 `STARMATE_MEM0_BASE_URL`。优先使用 HTTPS。仅当控制面在受控专网内且服务端只提供 HTTP 时，才启用对应选项。RFC 1918 私网使用 `STARMATE_MEM0_ALLOW_PRIVATE_HTTP=1`，受控 PubService 路由使用 `STARMATE_MEM0_ALLOW_PUBSERVICE_HTTP=1`（仅限 `198.18.0.0/15`）。两者独立，均只接受 IPv4 字面量。部署时核实目标服务、地址和出站限制，地址变化后重新核实并更新。ksmem 使用上文的 KOP 身份和服务地址，授权范围仅限指定集合的检索、写入、列举和删除。
 3. 配置 `STARMATE_KSYUN_MEMORY_BINDINGS` 为以下 JSON 映射。命名空间用于隔离不同部署，需保持稳定。mem0 的 `collectionId` 必须与实例 UUID 相同。服务端按项目和员工计算分区，凭证不下发给 DSH。
 
 ```json

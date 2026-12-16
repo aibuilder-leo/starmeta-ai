@@ -1,6 +1,7 @@
 import { ExecutionCommand, ExecutionResults, RdError, requestHash, type CallerContext, type ExecutionReceipt } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { Db } from '../db';
+import { VERIFIED_SANDBOX_PAIR } from '../verified-inputs';
 import type { P1Growth } from './growth';
 import { ProjectAccessError, type SqliteProjectAccess } from './project-access';
 import { P1StartRequests } from './start-requests';
@@ -34,7 +35,7 @@ export function createWritableStartRequests(db: Db, access: SqliteProjectAccess,
       JOIN tasks t ON t.id=e.task_id AND t.base_sha=e.base_sha AND t.project_id=?
       JOIN sandboxes w ON w.id=(SELECT work.id FROM sandboxes work WHERE work.task_id=t.id AND work.employee_id=t.employee_id
         AND work.purpose='work' AND work.base_sha=e.base_sha AND work.created_at<=s.created_at ORDER BY work.created_at DESC LIMIT 1)
-        AND w.provider=s.provider AND w.id<>s.id
+        AND ${VERIFIED_SANDBOX_PAIR}
       JOIN artifacts a ON a.task_id=t.id AND a.kind='coding_delivery' AND a.evidence_id=e.id AND a.delivery_version=e.delivery_version
         AND a.sha256=e.commit_sha AND a.base_sha=e.base_sha
       WHERE v.task_id=? AND v.run_id=? AND v.type='verify.finished' AND e.delivery_version=1 ORDER BY v.id DESC LIMIT 1`,

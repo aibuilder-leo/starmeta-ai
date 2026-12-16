@@ -17,6 +17,21 @@ const record = { Score: 0.8, Segment: { Id: 'seg-one', DocumentId: 'doc-one', Do
 afterEach(() => vi.useRealTimers());
 
 describe('KOP signed resource transport', () => {
+  it('routes only pre-online to staging and signs for the underlying resource region', async () => {
+    const send = vi.fn<typeof fetch>(async () => Response.json({ Records: [] }));
+    for (const region of ['pre-online', undefined, 'cn-shanghai-3']) {
+      const client = ksyunClientFromEnv({ ...env, STARMATE_KSYUN_REGION: region }, send)!;
+      await client.call('RetrieveKnowledge', { DatasetId: 'ds-one', Query: '项目约定' });
+      const init = send.mock.calls.at(-1)![1]!;
+      const headers = new Headers(init.headers);
+      const expected = region === 'cn-shanghai-3' ? region : 'cn-beijing-6';
+      expect(headers.get('x-ksc-custom-source')).toBe(region === 'pre-online' ? 'pre' : null);
+      expect(headers.get('x-ksc-region')).toBe(expected);
+      expect(headers.get('authorization')).toContain('/' + expected + '/aicp/aws4_request');
+      expect(JSON.parse(String(init.body)).Region).toBe(expected);
+    }
+  });
+
   it('maps indexed Markdown chunks without Segment.Id and checks the document identity', async () => {
     const indexed = { ...record.Segment, Id: undefined, IndexNodeId: 'idx-1' };
     const search = (Id: string) => knowledgeClientFromEnv(enabled, async () =>

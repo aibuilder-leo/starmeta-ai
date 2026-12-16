@@ -7,7 +7,7 @@ import type {
   SandboxAcquireRequest, SandboxCandidate, SandboxDescription, SandboxEntry, SandboxExecChunk, SandboxExecRequest,
   SandboxExecResult, SandboxHandle, SandboxHealth, SandboxProvider, SandboxReadResult, SandboxReconcileState, SandboxSearchMatch,
 } from './sandbox';
-import { SANDBOX_READ_MAX_BYTES } from './sandbox';
+import { SANDBOX_POD_PREFIX, SANDBOX_READ_MAX_BYTES } from './sandbox';
 
 /**
  * v3 沙箱提供方：Pod 后端（技术方案 5.1a / 开发计划 V13a）。
@@ -67,7 +67,7 @@ const POD_TOOL = '/opt/starmate/workspace-tool.mjs';
 const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
 const NETWORK_API = '/apis/networking.k8s.io/v1';
 const CORE_API = '/api/v1';
-const sandboxResourceName = (sandboxId: string) => 'starmate-sbx-' + sandboxId.replaceAll('_', '-');
+const sandboxResourceName = (sandboxId: string) => SANDBOX_POD_PREFIX + sandboxId.replaceAll('_', '-');
 
 function podAuthorization(token: PodSandboxOptions['token']): string {
   const value = typeof token === 'function' ? token() : token;

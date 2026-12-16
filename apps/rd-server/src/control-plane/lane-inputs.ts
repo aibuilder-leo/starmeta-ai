@@ -1,6 +1,6 @@
 import { ErrorCodes, ParallelPlan, RdError } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
-import { materializeVerifiedInputs } from '../verified-inputs';
+import { materializeVerifiedInputs, VERIFIED_SANDBOX_PAIR } from '../verified-inputs';
 import type { ControlPlaneDeps } from './deps';
 import { projectSnapshot } from './shared';
 
@@ -29,7 +29,7 @@ function predecessor(store: Store, root: TaskRow, key: string) {
     JOIN sandboxes s ON s.id=json_extract(q.payload_json,'$.sandboxId') AND s.task_id=t.id AND s.purpose='verify'
       AND s.state='released' AND s.released_at IS NOT NULL AND s.base_sha=t.base_sha
     WHERE l.root_id=? AND l.lane_key=? AND EXISTS
-      (SELECT 1 FROM sandboxes w WHERE w.task_id=t.id AND w.purpose='work' AND w.provider=s.provider AND w.id<>s.id)
+      (SELECT 1 FROM sandboxes w WHERE w.task_id=t.id AND w.purpose='work' AND ${VERIFIED_SANDBOX_PAIR})
     ORDER BY h.id DESC LIMIT 1`, root.project_id, root.id, key);
   if (!row || store.latestEvidence(row.id)?.id !== row.evidenceId) throw invalid();
   return row;

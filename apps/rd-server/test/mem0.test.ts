@@ -36,9 +36,28 @@ describe('mem0 connection policy', () => {
       const host = [...numbers, 0, 1].join('.');
       expect(connection(host, '0')).toThrow(/HTTPS/);
       expect(connection(host)).not.toThrow();
+      expect(() => mem0ClientFromEnv({ ...env, STARMATE_MEM0_BASE_URL: 'http://' + host,
+        STARMATE_MEM0_ALLOW_PUBSERVICE_HTTP: '1' })).toThrow(/HTTPS/);
     }
     for (const host of ['localhost', 'memory.example.invalid', '127.0.0.1', '[::1]', '10.1', '167772161', '0xa000001',
       '010.0.0.1', '172.15.0.1', '172.32.0.1', '192.169.0.1', [169, 254, 0, 1].join('.')]) {
+      expect(connection(host)).toThrow(/HTTPS/);
+    }
+  });
+
+  it('accepts PubService literals only with the dedicated opt-in and keeps it separate from private HTTP', () => {
+    const connection = (host: string, pub = '1', local = '0') => () => mem0ClientFromEnv({
+      ...env, STARMATE_MEM0_BASE_URL: 'http://' + host, STARMATE_MEM0_ALLOW_PRIVATE_HTTP: local,
+      STARMATE_MEM0_ALLOW_PUBSERVICE_HTTP: pub,
+    });
+    for (const second of [18, 19]) {
+      const host = [198, second, 0, 42].join('.');
+      expect(connection(host, '0')).toThrow(/HTTPS/);
+      expect(connection(host, '0', '1')).toThrow(/HTTPS/);
+      expect(connection(host)).not.toThrow();
+    }
+    for (const host of ['198.17.255.255', '198.20.0.1', '198.18.1', '198.19.0.012', '198.18.0.256',
+      '198.18.0.1.example.invalid', '198.18.0.1@localhost', '127.0.0.1', [169, 254, 0, 1].join('.')]) {
       expect(connection(host)).toThrow(/HTTPS/);
     }
   });

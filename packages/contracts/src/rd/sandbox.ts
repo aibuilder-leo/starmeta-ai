@@ -2,6 +2,15 @@ import { z } from 'zod';
 
 export const SandboxPurpose = z.enum(['work', 'verify']);
 export type SandboxPurpose = z.infer<typeof SandboxPurpose>;
+
+/** 工作沙箱对应的验证提供方。原生 E2B 只执行工作，验证必须由独立 Pod 完成。 */
+export const SANDBOX_VERIFIER_BY_WORK = {
+  fake: 'fake',
+  'agentkit-e2b': 'agentkit-e2b',
+  'ksadk-e2b': 'agentkit-e2b',
+} as const;
+export type SandboxProviderId = keyof typeof SANDBOX_VERIFIER_BY_WORK;
+
 export const SandboxState = z.enum(['acquiring', 'ready', 'releasing', 'released', 'failed', 'release_unconfirmed']);
 export type SandboxState = z.infer<typeof SandboxState>;
 
