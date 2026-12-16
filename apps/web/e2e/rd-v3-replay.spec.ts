@@ -39,7 +39,11 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
     if (path === 'tsk_story' && options.reports) return route.fulfill({json:{
       task:{id:'tsk_story',publicNumber:'T-10',projectId:'p1',title:'梳理结算规则',workKind:'analysis',state:'done',deliveryVersion:1},
       deliveries:['结算方案修订稿','结算方案初稿'].map((text,i)=>({
-        kind:'report', version:1, status:'accepted', reportHash:'id-'+i, report:{conclusion:text,recommendation:'完善回归测试'},
+        kind:'report', version:1, status:'accepted', reportHash:'id-'+i, report:{
+          conclusion:text,recommendation:'完善回归测试', confidence:'medium', unreadSystems:['log'],notRuledOut:['未核实历史订单'],
+          claims:[{status:'confirmed', text:i?'初稿按流水号汇总':'修订后按订单号汇总',
+            evidence:[{type:'code',path:'src/settle.ts',startLine:4,endLine:6,sha:baseSha}]}],
+        },
       })),
       session:{sandboxes:[],gates:[],taskCard:{stage:'design',continuedIn:{taskId:'next',publicNumber:'T-11'}}},timeline:[],
     }});
@@ -278,10 +282,15 @@ test('同一版再次交回报告，保留各次正文，只为最新一份提�
   const follow = page.getByRole('button',{name:'从建议生成任务草稿'});
   await expect(latest).toHaveAttribute('aria-pressed','true',{timeout:3000});
   await expect(follow).toBeVisible();
+  await expect(page.getByText('修订后按订单号汇总')).toBeVisible();
+  await expect(page.getByText('src/settle.ts:4–6')).toBeVisible();
+  await expect(page.getByText('未核实历史订单')).toBeVisible();
   await old.click();
   await expect(old).toHaveAttribute('aria-pressed','true');
   await expect(latest).toHaveAttribute('aria-pressed','false');
   await expect(page.getByText('结算方案初稿')).toBeVisible();
+  await expect(page.getByText('初稿按流水号汇总')).toBeVisible();
+  await expect(page.getByText('修订后按订单号汇总')).toHaveCount(0);
   await expect(follow).toHaveCount(0);
   await page.getByRole('button',{name:'任务小结'}).click();
   const screen = page.getByRole('dialog',{name:'任务小结'});
@@ -291,6 +300,8 @@ test('同一版再次交回报告，保留各次正文，只为最新一份提�
   await expect(screen.locator('.summary-versions li')).toHaveCount(1);
   await expect(screen).toContainText('结算方案修订稿');
   await expect(screen).not.toContainText('结算方案初稿');
+  await expect(screen).not.toContainText('按订单号汇总');
+  await expect(screen).not.toContainText('src/settle.ts');
   expect(writes).toEqual([]);
 });
 

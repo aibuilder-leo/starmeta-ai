@@ -6,6 +6,7 @@ import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions
 import './group-questions.css';
 import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
+import { AnalysisDetails } from './AnalysisDetails';
 import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { api, openSessionStream } from '../api';
@@ -165,6 +166,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   const canApprove = gate && (session.p1Features?.approvableGateIds?.includes(gate.id) ?? true);
   const failure = session.failure ?? session.task.failure;
   const report = versionOf(session)?.report;
+  const showDelivery = () => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }));
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setActionError(''); try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); } };
   const send = () => {
     const text = composer.text.trim();
@@ -231,6 +233,10 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
           </div>
         </div>}
         {actionError && <div role="alert" className="tiny">{actionError}</div>}
+        {!design && session.task.state === 'done' && report && 'conclusion' in report &&
+          <div className="sys"><button type="button" className="btn sm" onClick={showDelivery}>
+            <WorkspaceIcon name="note" size={15}/>查看分析报告
+          </button></div>}
         {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>已提交{review.report ? '报告' : '成果'}，请审阅。</div>
           <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+session.task.title}</h2>
@@ -238,7 +244,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
               <div className="sub">{changeSummary(session,review.version)}</div>}
             {review.report && 'unreadSystems' in review.report && review.report.unreadSystems.length > 0 &&
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
-            <div className="acts"><button type="button" className="btn ink" onClick={() => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }))}>{review.report ? '查看报告' : '看改动'}</button>
+            <div className="acts"><button type="button" className="btn ink" onClick={showDelivery}>{review.report ? '查看报告' : '看改动'}</button>
               {canDecide && <><AcceptDelivery session={session} className="btn" disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>
               <button type="button" className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>要改…</button></>}</div></div></div></div>}
       </div></div>
@@ -492,11 +498,7 @@ function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: ((co
   const report = currentReport(session);
   const artifacts = delivery?.codingArtifacts;
   if (report) return <div className="report-detail">
-    {'conclusion' in report ? <>
-      <h3>分析结论</h3><Markdown text={report.conclusion} className="shell-answer"/>
-      <h3>建议</h3><Markdown text={report.recommendation} className="shell-answer"/>
-      {!!report.notRuledOut.length && <><h3>尚未排除</h3><ul>{report.notRuledOut.map((row,i)=><li key={i}>{row}</li>)}</ul></>}
-    </> : <>
+    {'conclusion' in report ? <AnalysisDetails report={report} /> : <>
       <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
       {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {item.title}</h3><p>{item.description}</p></section>)}
       {!!report.limitations.length && <><h3>评审限制</h3><p>{report.limitations.join('、')}</p></>}
