@@ -42,11 +42,14 @@ function privateIPv4(host: string): boolean {
   return first === 10 || (first === 172 && second! >= 16 && second! <= 31) || (first === 192 && second === 168);
 }
 
-function endpoint(raw: string, allowPrivate: boolean) {
+function endpoint(raw: string, allowPrivate: boolean, allowPubService: boolean) {
   // Check the literal authority before URL normalization can expand hex or shortened IP forms.
   const match = /^(https?):\/\/([a-zA-Z0-9.-]+)(?::[0-9]+)?(?:\/[\w-]+)*\/?$/.exec(raw);
-  if (!match || !URL.canParse(raw) || (match[1] === 'http' && !(allowPrivate && privateIPv4(match[2]!)))) {
-    throw new Error('STARMATE_MEM0_BASE_URL 需要 HTTPS，专用内网 HTTP 仅接受显式允许的私网 IPv4 地址');
+  const host = match?.[2] ?? '';
+  const internal = (allowPrivate && privateIPv4(host)) ||
+    (allowPubService && isIPv4(host) && /^198\.(18|19)\./.test(host));
+  if (!match || !URL.canParse(raw) || (match[1] === 'http' && !internal)) {
+    throw new Error('STARMATE_MEM0_BASE_URL 需要 HTTPS，专用内网 HTTP 仅接受显式允许的内网 IPv4 地址');
   }
   return raw.replace(/\/$/, '');
 }
@@ -76,7 +79,8 @@ export function mem0ClientFromEnv(env: NodeJS.ProcessEnv = process.env, fetchImp
   if (!address || !memory || !key.test(memory) || !token || !/^[!-~]{1,16384}$/.test(token)) {
     throw new Error('mem0 需要有效的服务地址、实例 ID 和专用 API Key');
   }
-  const base = endpoint(address, env.STARMATE_MEM0_ALLOW_PRIVATE_HTTP === '1');
+  const base = endpoint(address, env.STARMATE_MEM0_ALLOW_PRIVATE_HTTP === '1',
+    env.STARMATE_MEM0_ALLOW_PUBSERVICE_HTTP === '1');
   // Synchronize shares one short-lived signal between listing and deletion.
   // Only real IDs observed in that operation and partition may be consumed.
   const listed = new WeakMap<AbortSignal, { user: string; ids: Set<string> }>();

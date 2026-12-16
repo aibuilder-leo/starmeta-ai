@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
-  SANDBOX_OUTPUT_LIMIT_BYTES, SandboxOutputChunk, SandboxPurpose, SandboxState, SandboxView, SessionWorkOutput, WorkstationState,
+  SANDBOX_OUTPUT_LIMIT_BYTES, SANDBOX_VERIFIER_BY_WORK, SandboxOutputChunk, SandboxPurpose, SandboxState,
+  SandboxView, SessionWorkOutput, WorkstationState,
 } from '../src/rd/sandbox';
 
 describe('sandbox contract', () => {
+  it('permits native E2B only as the work side of a Pod-verified delivery', () => {
+    expect(SANDBOX_VERIFIER_BY_WORK['ksadk-e2b']).toBe('agentkit-e2b');
+    expect(Object.values(SANDBOX_VERIFIER_BY_WORK)).not.toContain('ksadk-e2b');
+  });
+
   it('keeps the purpose, state and workstation vocabularies stable', () => {
     expect(SandboxPurpose.options).toEqual(['work', 'verify']);
     expect(SandboxState.options).toEqual(['acquiring', 'ready', 'releasing', 'released', 'failed', 'release_unconfirmed']);

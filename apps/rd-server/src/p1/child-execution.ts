@@ -1,6 +1,6 @@
 import { ChildSessionRequest, ErrorCodes, RdError, requestHash, validateChildSessions } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
-import { materializeVerifiedInputs } from '../verified-inputs';
+import { materializeVerifiedInputs, VERIFIED_SANDBOX_PAIR } from '../verified-inputs';
 import type { Store, TaskRow } from '../store';
 import type { Workspace } from '../workspace';
 
@@ -220,7 +220,7 @@ function childProof(db: Db, binding: Binding, key: string): Proof | undefined {
     JOIN sandboxes s ON s.id=json_extract(q.payload_json,'$.sandboxId') AND s.task_id=t.id AND s.purpose='verify'
       AND s.state='released' AND s.released_at IS NOT NULL AND s.base_sha=t.base_sha
     WHERE b.root_task_id=? AND b.root_run_id=? AND b.child_key=? AND t.workspace_path IS NOT NULL
-      AND EXISTS (SELECT 1 FROM sandboxes w WHERE w.task_id=t.id AND w.purpose='work' AND w.provider=s.provider AND w.id<>s.id)
+      AND EXISTS (SELECT 1 FROM sandboxes w WHERE w.task_id=t.id AND w.purpose='work' AND ${VERIFIED_SANDBOX_PAIR})
     ORDER BY h.id DESC LIMIT 1`, binding.root_task_id, binding.root_run_id, key);
   if (!proof || !p1ChildBinding(db, proof.taskId, proof.runId)) return;
   return { sha: proof.sha, repo: proof.repo };
