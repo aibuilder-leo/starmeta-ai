@@ -34,6 +34,7 @@ const string = { type: 'string' };
  * Agent Teams；所有副作用由控制面校验并落到 `team_tasks` / `team_handoffs` / 成员子会话。
  */
 export interface TeamToolkit {
+  fixedAssignments?: boolean;
   proposeParallel?(proposal: unknown): Promise<unknown>;
   reportStage?(stage: number): { done: number; total: number };
   listAgents(): unknown;
@@ -95,6 +96,18 @@ const onboardingReport = {
 export function taskFinishFor(ctx: AttemptContext) {
   if (ctx.snapshot.onboarding) return ctx.nodeType === 'understand' ? onboardingPlan : onboardingReport;
   if (ctx.snapshot.taskKind === 'review' || workKindOf(ctx.snapshot) !== 'code') return;
+  if (ctx.nodeType === 'understand' && ctx.snapshot.delegation) return {
+    schema: planningFinish.schema,
+    description: planningFinish.description +
+      ' You are the group lead. Assign the entire implementation, including tests, through plan.children. ' +
+      'For every delegation.members entry use its exact childKey and subject as goal. Each needs 1–10 explicit files or directory/** paths in allowedPaths. ' +
+      'Use disjoint scopes, respect testPaths, and put their union in plan.allowedPaths. Set runnerPref to local. Set dependsOn to prerequisite child keys when a lane needs their verified changes. ' +
+      'Each child must write actual requested code or tests. Never create placeholder paths or children for coordination, read-only review, integration, verification or delivery. ' +
+      (ctx.snapshot.delegation.canAddLead
+        ? 'All delegates are testers. Only if feature code is required, add one child with childKey lead for that code and make the tests depend on lead. '
+        : 'Use exactly the supplied child keys. The confirmed developers own all requested code and tests. Do not add a lead child. ') +
+      'The platform integrates verified commits, verifies the final delivery and handles any designated reviewer separately.',
+  };
   if (ctx.nodeType === 'understand') return planningFinish;
   if (ctx.nodeType === 'execute' && ctx.snapshot.planConfirmed) return deliveryFinish;
 }
@@ -180,12 +193,13 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
       { name: 'team_task_update', description: 'Update one shared team task with its latest revision. Claim/release/reassign change the owner; complete/reopen change state.', inputSchema: obj({ task_id: { type: 'string', minLength: 1 }, expected_revision: { type: 'integer', minimum: 1 }, action: { type: 'string', enum: ['claim', 'release', 'edit', 'set_dependencies', 'complete', 'reopen', 'reassign'] }, subject: { type: 'string', maxLength: 200 }, description: { type: 'string', maxLength: 2000 }, owner: { type: 'string' }, blocked_by: { type: 'array', items: { type: 'string' } }, write_scopes: { type: 'array', items: { type: 'string' } } }, ['task_id', 'expected_revision', 'action']) },
     );
   }
-  const allowed = tools.filter((tool) => configuration.template.toolCeiling.includes(tool.name));
+  const allowed = tools.filter((tool) => configuration.template.toolCeiling.includes(tool.name) &&
+    !(team?.fixedAssignments && ['spawn_teammate', 'team_task_create', 'team_task_update'].includes(tool.name)));
   if (team?.proposeParallel && ['team_task_create','spawn_teammate'].every(name => allowed.some(tool => tool.name === name))) {
     allowed.push({ name: 'propose_parallel', description: 'During planning, use list_agents, then propose 2–3 distinct rostered members (never the lead) with disjoint write scopes. A test engineer can own only test paths. Use dependsOn to make verified prerequisite commits available to a dependent lane. Each subject must be actionable. Include all write scopes in plan.allowedPaths and finish the plan after acceptance. The platform starts the lanes, integrates them and verifies the complete change. Keep small changes with the lead.',
       inputSchema: z.toJSONSchema(ParallelPlan) as Record<string, unknown> });
   }
-  if (team?.reportStage && allowed.some(tool => tool.name === 'team_task_update')) {
+  if (team?.reportStage && configuration.template.toolCeiling.includes('team_task_update')) {
     allowed.push({ name: 'report_parallel_stage', description: 'After completing each published plan stage in your own parallel lane, report its one-based stage number in order. This updates the progress display only.',
       inputSchema: obj({ stage: { type: 'integer', minimum: 1 } }, ['stage']) });
   }
@@ -444,6 +458,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
             const mappingProblem = acceptanceMappingProblem(parsed.plan.acceptance, parsed.plan.acceptanceChecks,
               (ctx.snapshot.commands ?? []).map((command) => command.id));
             if (mappingProblem) throw new Error(mappingProblem);
+            ctx.resolveDelegation?.(parsed.plan);
             finish = { type: 'plan', plan: parsed.plan };
           } else throw new Error('理解阶段只能澄清或提交计划');
         } else if (workKindOf(ctx.snapshot) === 'analysis') {

@@ -37,6 +37,7 @@ export function dropEmployeeProjectAccess(db: Db, employeeId: string, projectId:
   const at = new Date().toISOString();
   db.run(`UPDATE chat_groups SET version=version+1,updated_at=? WHERE project_id=? AND id IN
     (SELECT group_id FROM chat_group_members WHERE member_kind='employee' AND member_id=?)`, at, projectId, employeeId);
+  db.run('DELETE FROM group_teams WHERE lead_id=? AND group_id IN (SELECT id FROM chat_groups WHERE project_id=?)', employeeId, projectId);
   db.run(`DELETE FROM chat_group_members WHERE member_kind='employee' AND member_id=? AND group_id IN
     (SELECT id FROM chat_groups WHERE project_id=?)`, employeeId, projectId);
   db.run(`INSERT INTO trigger_events(trigger_id,type,payload_json,at)

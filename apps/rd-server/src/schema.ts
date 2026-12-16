@@ -49,6 +49,18 @@ CREATE TABLE IF NOT EXISTS chat_group_sources (
   urls_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS group_messages_page ON chat_group_messages(group_id,seq);
+CREATE TABLE IF NOT EXISTS group_teams (
+  group_id TEXT PRIMARY KEY REFERENCES chat_groups(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL CHECK(mode IN ('smart','manual')), lead_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS group_works (
+  id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  group_version INTEGER NOT NULL, lead_id TEXT NOT NULL, author_id TEXT NOT NULL, request_id TEXT NOT NULL,
+  input_hash TEXT NOT NULL, message_id TEXT UNIQUE NOT NULL REFERENCES chat_group_messages(id) ON DELETE CASCADE,
+  plan_json TEXT NOT NULL, revisions_json TEXT NOT NULL, diff_only INTEGER NOT NULL,
+  task_id TEXT UNIQUE REFERENCES tasks(id), UNIQUE(group_id,author_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS group_works_page ON group_works(group_id);
 CREATE TABLE IF NOT EXISTS meeting_notes (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL, text TEXT NOT NULL,
   summary_json TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, simulated INTEGER NOT NULL,

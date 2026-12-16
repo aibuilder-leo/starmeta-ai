@@ -11,6 +11,8 @@ export const ParallelPlan = z.strictObject({
   })).min(2).max(3),
 });
 export type ParallelPlan = z.infer<typeof ParallelPlan>;
+// A group may ask a single specialist to implement part of a lead's request.
+export const GroupDelegationPlan = ParallelPlan.extend({ lanes: z.array(ParallelPlan.shape.lanes.element).min(1).max(3) });
 
 export const ParallelLaneView = z.strictObject({
   key: laneKey, subject: z.string(), teamTaskId: z.string(), childTaskId: z.string().nullable(), ownerEmployeeId: z.string(),

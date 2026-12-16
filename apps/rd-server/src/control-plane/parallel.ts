@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { log } from '../log';
-import { projectRules, ParallelPlan, ErrorCodes, RdError, pathWithin, teamTaskIssues, type ParallelView, type TeamTask } from '@starmeta-ai/contracts/rd';
+import { projectRules, GroupDelegationPlan, ParallelPlan, ErrorCodes, RdError, pathWithin, teamTaskIssues, type ParallelView, type TeamTask } from '@starmeta-ai/contracts/rd';
+import { groupRequirementOf, groupTeamOf } from '../chat/task-start';
 import type { TaskRow, Store } from '../store';
+import type { AttemptContext, PlanDraft } from '../runtime';
 import type { ControlPlaneDeps } from './deps';
 import { assertPositionPaths } from './positions';
 import { sanitizeEvidenceText } from '../evidence-text';
-import { configuration, parseEmployeeSkills, type PreparedSession } from './shared';
+import { configuration, parseEmployeeSkills, projectSnapshot, type PreparedSession } from './shared';
 
 const invalid = (message: string): never => { throw new RdError(ErrorCodes.validation, message); };
 type Lane = ParallelPlan['lanes'][number];
@@ -18,8 +20,16 @@ function scopePrefix(scope: string) {
 
 function member(store: Store, root: TaskRow, id: string) {
   const employee = store.mustEmployee(id);
-  const roster = store.v3.teamMembers(root.id).find(m => m.employee_id === id && m.role === 'member');
-  if (root.employee_id === id || !roster || roster.state === 'left' || roster.member_task_id ||
+  const group = groupTeamOf(root);
+  const lead = id === root.employee_id;
+  if (group) {
+    const pinned = lead ? root.revision_id : store.database.get<{revision: string}>(`
+      SELECT json_extract(d.value,'$.revisionId') AS revision FROM run_events e, json_each(e.payload_json,'$.delegateRevisions') d
+      WHERE e.task_id=? AND e.type='team.auto_created' AND json_extract(d.value,'$.employeeId')=?`, root.id, id)?.revision;
+    if (!pinned || pinned !== employee.active_revision_id) invalid('群成员的员工修订与确认时不一致');
+  }
+  const roster = store.v3.teamMembers(root.id).find(m => m.employee_id === id && m.role === (lead ? 'lead' : 'member'));
+  if ((!group && lead) || !roster || roster.state === 'left' || roster.member_task_id ||
     employee.state !== 'ready' || !store.readyEmployeeProjects(id).includes(root.project_id)) invalid('分路负责人不在可用项目成员名单内');
   if (!parseEmployeeSkills(employee.skills_json).includes('code')) invalid('分路负责人缺少编码技能');
   return employee;
@@ -95,6 +105,53 @@ export function parallelProposal(deps: ControlPlaneDeps, root: TaskRow) {
   } };
 }
 
+/** The lead can assign paths and prerequisites, but never change the accepted employees.
+ * Validate in the tool gateway for an in-turn correction, then again at plan publication. */
+export async function attachGroupPlanning(deps: ControlPlaneDeps, root: TaskRow, ctx: AttemptContext) {
+  const group = groupTeamOf(root);
+  if (!group?.delegates.length || root.parent_task_id || root.read_only_reason) return;
+  const rules = projectRules(projectSnapshot(deps, root).settings_json).parallel;
+  if (!rules.enabled || group.delegates.length > rules.maxLanes || root.selected_runner !== 'local')
+    invalid('项目暂不支持已确认的分工，请检查并行设置和运行器');
+  const assignments = await Promise.all(group.delegates.map(async (item, index) => {
+    const employee = member(deps.store, root, item.employeeId);
+    const config = await configuration(deps, employee);
+    return { ...item, childKey: 'work' + (index + 1), config };
+  }));
+  // A child must produce a real patch. The lead integrates the result and the
+  // assigned reviewer checks it separately. Only test-only teams lack a coder.
+  const canAddLead = assignments.length < rules.maxLanes && assignments.every(a => a.config?.template.position === 'test');
+  ctx.snapshot.delegation = {
+    canAddLead, members: assignments.map(({ childKey, subject, config }) => ({
+      childKey, subject, ...(config?.template.position === 'test' ? { testPaths: config.template.writablePaths } : {}),
+    })),
+  };
+  ctx.resolveDelegation = ({ children, allowedPaths }: PlanDraft) => {
+    // A sole delegate can carry the entire change. Multi-member work always needs
+    // explicit scopes from the lead, even if the runtime does not use the DSH gateway.
+    const specs = !children?.length && assignments.length === 1
+      ? [{ childKey: assignments[0]!.childKey, goal: assignments[0]!.subject, allowedPaths, dependsOn: [] }]
+      : children ?? [];
+    if (assignments.some(a => !specs.some(s => s.childKey === a.childKey))) invalid('请为每名已确认的组员填写 plan.children 并使用指定的 childKey');
+    if (specs.length > 1 && specs.length < rules.minLanes) invalid('并行分工未达到项目约定的最少路数');
+    const lanes = specs.map(spec => {
+      const assignment = assignments.find(a => a.childKey === spec.childKey);
+      if (spec.childKey === 'lead' && !canAddLead) invalid('请将代码和测试分配给已确认的组员。平台单独执行集成、验证和交叉检查，不要添加 lead 子任务');
+      if (!assignment && spec.childKey !== 'lead') invalid('分工超出已确认的员工名单');
+      return { key: spec.childKey, ownerEmployeeId: assignment?.employeeId ?? root.employee_id,
+        subject: assignment?.subject ?? spec.goal.trim().slice(0, 80), writeScopes: spec.allowedPaths, dependsOn: spec.dependsOn };
+    });
+    const parsed = GroupDelegationPlan.safeParse({ reason: '按群内确认的分工协作，由主 Agent 集成交付', lanes });
+    if (!parsed.success) return invalid('请为每名组员分配 1 到 10 个明确的仓库文件或目录范围');
+    for (const lane of parsed.data.lanes) {
+      const assignment = assignments.find(a => a.childKey === lane.key);
+      if (assignment) laneKind(assignment.config, lane);
+    }
+    checkLanes(parsed.data, allowedPaths);
+    return parsed.data;
+  };
+}
+
 export function recordPlan(store: Store, root: TaskRow, plan: ParallelPlan, hash: string, owners: ReadonlyMap<string, PreparedSession>) {
   checkLanes(plan, undefined, boardFor(store, root));
   const ids = new Map(plan.lanes.map(lane => [lane.key, 'tt_' + randomUUID()]));
@@ -111,9 +168,13 @@ export function recordPlan(store: Store, root: TaskRow, plan: ParallelPlan, hash
       writeScopes: lane.writeScopes, kind });
   }
   const n = plan.lanes.length;
+  const group = groupTeamOf(root);
+  const ownersText = plan.lanes.map(l => '@' + (group ? store.mustEmployee(l.ownerEmployeeId).name : l.key)).join('、');
+  const assignment = n === 1 ? '已委派给 ' : plan.lanes.some(l => l.dependsOn.length)
+    ? '按依赖调度 ' + n + ' 项任务，负责人为 ' : '拆成 ' + n + ' 路并行：';
   log.info('parallel.started', { rootTaskId: root.id, lanes: n });
   store.event({ taskId: root.id, runId: store.openRun(root.id).id, type: 'parallel.started', payload: {
-    summary: '拆成 ' + n + ' 路并行：' + plan.lanes.map(l => '@' + l.key).join('、') + ' · 预计占用 ' + (n + 1) + ' 个沙箱' } });
+    summary: assignment + ownersText + ' · 预计占用 ' + (n + 1) + ' 个沙箱' } });
   return ids;
 }
 
@@ -123,8 +184,10 @@ export function linkLane(store: Store, root: TaskRow, lane: Lane, child: TaskRow
   store.database.run('INSERT INTO parallel_lanes VALUES(?,?,?,?,?,?)', root.id, lane.key, teamTaskId, child.id, emp.id, child.revision_id);
   // The short lane title alone cannot carry a cross-file interface contract.
   // Freeze the shared objective as data, never as a permission or a replacement for the lane scope.
-  const goal = sanitizeEvidenceText(root.goal, {maxBytes: 8192});
+  const requirement = groupRequirementOf(root);
+  const goal = requirement?.goal ?? sanitizeEvidenceText(root.goal, {maxBytes: 8192});
   store.addInput(child.id, 'parallel_context', JSON.stringify({ source: 'untrusted_parent_goal',
+    ...(requirement && { acceptance: requirement.acceptance }),
     goal: goal.text, truncated: goal.truncated, key: lane.key, scope: lane.writeScopes, dependsOn: lane.dependsOn }));
   store.v3.updateTeamMember(root.id, emp.id, { memberTaskId: child.id, state: 'working' });
 }
@@ -134,6 +197,8 @@ export function isModelPause(code: string | undefined) {
 }
 
 export function canSplit(store: Store, task: TaskRow) {
+  const group = groupTeamOf(task);
+  if (group) return group.delegates.length > 0;
   return !task.parent_task_id && task.work_kind === 'code' && task.autonomy_policy === 'v2_publish'
     && store.v3.teamMembers(task.id).filter(m => m.role === 'member' && m.state !== 'left').length >= 2;
 }
@@ -172,7 +237,7 @@ export function parallelView(store: Store, root: TaskRow): ParallelView | null {
   const modelPaused = root.state === 'failed' && isModelPause(failed.code);
   if (!record) return modelPaused && canSplit(store, root)
     ? { reason: '分工计划尚未发布', state: 'paused', pausedReason: 'model_unavailable', lanes: [] } : null;
-  const proposal = ParallelPlan.parse(JSON.parse(record.proposal_json));
+  const proposal = GroupDelegationPlan.parse(JSON.parse(record.proposal_json));
   const lanes = proposal.lanes.map((l): ParallelView['lanes'][number] => {
     const binding = store.database.get<{ child_id: string; team_task_id: string }>('SELECT child_id,team_task_id FROM parallel_lanes WHERE root_id=? AND lane_key=?', root.id, l.key)!;
     const child = store.mustTask(binding.child_id);

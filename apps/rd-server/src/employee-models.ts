@@ -68,11 +68,12 @@ export class EmployeeModels {
     return route;
   }
 
-  /** Called in the task creation transaction for the author and assigned reviewer. */
-  freeze(taskId: string, id: string) {
+  /** A delegated child inherits the choice pinned when its group accepted the work. */
+  freeze(taskId: string, id: string, sourceTaskId?: string) {
     const key = snapshot(taskId, id);
     if (this.store.getSetting(key) !== null) throw new RdError(ErrorCodes.conflict, '任务模型已固定');
-    const choice = this.current(id);
+    const choice = sourceTaskId ? EmployeeModelChoice.parse(this.store.getSetting(snapshot(sourceTaskId, id))) : this.current(id);
+    if (sourceTaskId && !choice.model) throw unavailable();
     const config = this.resolve(choice);
     this.store.setSetting(key, { ...choice, model: config.model });
   }

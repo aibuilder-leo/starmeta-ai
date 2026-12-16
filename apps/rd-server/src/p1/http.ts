@@ -86,6 +86,7 @@ const handoffDecision = handoffCollection + '/:handoffId/decision';
 const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 
 const protectedReadRoutes = new Set([
+  '/api/groups/candidates', '/api/groups/:id/works',
   githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/groups', '/api/groups/invitees', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
   ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
@@ -123,6 +124,7 @@ const protectedReadRoutes = new Set([
 const protectedWriteRoutes = new Set([
   'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
   'POST /api/groups/:id/messages/:messageId/retry',
+  'POST /api/groups/recommend', 'POST /api/groups/:id/works', 'POST /api/groups/:id/works/:workId/start',
   ...repositoryWriteRoutes,
   ...chatRoutes().write, ...chatRoutes(handoffChatCollection).write,
   'POST ' + handoffCollection, 'POST ' + handoffDecision,

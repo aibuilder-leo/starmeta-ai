@@ -3,6 +3,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ErrorCodes, GROUP_USER_LIMIT, GroupCreate, GroupInviteChoices, GroupInviteQuery, GroupPatch, GroupPost, GroupSummary, RdError, requestHash, type GroupMessage } from '@starmeta-ai/contracts/rd';
 import type { Store } from '../store';
+import type { ControlPlane } from '../control-plane';
+import { registerGroupWork } from './group-work';
+import { candidates, requireLead } from './group-planning';
 import type { P1Http } from '../p1/http';
 import { MinuteLimit } from '../limits';
 import { mentions, recentMessages, type ReadOnlyRounds } from './discussion';
@@ -23,7 +26,8 @@ export function memberContext(req: FastifyRequest, store: Store, p1?: P1Http): P
     } };
 }
 
-export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadOnlyRounds, p1?: P1Http) {
+export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: ReadOnlyRounds, p1?: P1Http) {
+  const store = cp.store;
   const db = store.database;
   const person = (req: FastifyRequest) => memberContext(req, store, p1);
   const limit = new MinuteLimit(20);
@@ -35,8 +39,21 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
     if (!row || !who.active() || !who.canRead(row.project_id)) return missing();
     const members = db.all<{ member_kind: string; member_id: string }>('SELECT member_kind,member_id FROM chat_group_members WHERE group_id=? ORDER BY rowid', id);
     const ids = (kind: string) => members.filter(m => m.member_kind === kind).map(m => m.member_id);
+    const employeeIds = ids('employee').filter(e => store.activeEmployeeProjects(e).includes(row.project_id));
+    const team = db.get<{ leadEmployeeId: string }>('SELECT mode,lead_id AS leadEmployeeId FROM group_teams WHERE group_id=?', id);
     return GroupSummary.parse({ id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at, version: row.version,
-      canManage: row.created_by === who.userId, employeeIds: ids('employee').filter(e => store.activeEmployeeProjects(e).includes(row.project_id)), userIds: ids('user') });
+      team: team && employeeIds.includes(team.leadEmployeeId) ? team : null, canManage: row.created_by === who.userId, employeeIds, userIds: ids('user') });
+  }
+  registerGroupWork(app, cp, rounds, p1, req => read(groupId(req), person(req)), notify);
+
+  async function checkLead(projectId: string, team: GroupSummary['team'], employees: string[]) {
+    if (!team) return;
+    if (!employees.includes(team.leadEmployeeId)) throw new RdError(ErrorCodes.assignment_invalid, '请重新指定群内的主 Agent');
+    requireLead(await candidates(store, projectId, [team.leadEmployeeId]), team.leadEmployeeId);
+  }
+  function setLead(groupId: string, team: GroupSummary['team']) {
+    db.run('DELETE FROM group_teams WHERE group_id=?', groupId);
+    if (team) db.run('INSERT INTO group_teams(group_id,mode,lead_id) VALUES(?,?,?)', groupId, team.mode, team.leadEmployeeId);
   }
   function membership(id: string, projectId: string, who: Person, userIds: string[], employeeIds: string[]) {
     const users = new Set([who.userId, ...userIds]);
@@ -91,11 +108,21 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
       if (known.input_hash !== requestHash(body)) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已使用');
       return read(known.id, who);
     }
+    if (body.team) {
+      await checkLead(body.projectId, body.team, body.employeeIds);
+      p1?.cardDispatcher(req, body.projectId);
+      const raced = db.get<GroupRow>('SELECT * FROM chat_groups WHERE created_by=? AND request_id=?', who.userId, body.requestId);
+      if (raced) {
+        if (raced.input_hash !== requestHash(body)) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已使用');
+        return read(raced.id, who);
+      }
+    }
     const id = randomUUID(), at = new Date().toISOString();
     db.tx(() => {
       db.run('INSERT INTO chat_groups(id,project_id,name,created_by,created_at,updated_at,request_id,input_hash) VALUES(?,?,?,?,?,?,?,?)',
         id, body.projectId, body.name, who.userId, at, at, body.requestId, requestHash(body));
       membership(id, body.projectId, who, body.userIds, body.employeeIds);
+      setLead(id, body.team);
       store.audit('group.created', id, {});
     });
     return reply.code(201).send(read(id, who));
@@ -127,8 +154,15 @@ export function registerGroups(app: FastifyInstance, store: Store, rounds: ReadO
     const who = person(req), group = read(groupId(req), who), body = GroupPatch.parse(req.body);
     if (!group.canManage) throw new RdError(ErrorCodes.forbidden, '只有创建人可修改群组');
     p1?.cardDispatcher(req, group.projectId);
+    const team = body.team === undefined ? group.team : body.team;
+    if (!body.archived && team && (body.team || body.employeeIds)) {
+      await checkLead(group.projectId, team, body.employeeIds ?? group.employeeIds);
+      read(group.id, who);
+      p1?.cardDispatcher(req, group.projectId);
+    }
     db.tx(() => {
       if (body.employeeIds || body.userIds) membership(group.id, group.projectId, who, body.userIds ?? group.userIds, body.employeeIds ?? group.employeeIds);
+      setLead(group.id, team);
       if (!db.run('UPDATE chat_groups SET name=?,archived=?,updated_at=?,version=version+1 WHERE id=? AND version=?',
         body.name ?? group.name, body.archived ? 1 : 0, new Date().toISOString(), group.id, body.expectedVersion).changes)
         throw new RdError(ErrorCodes.version_conflict, '群组已更新');

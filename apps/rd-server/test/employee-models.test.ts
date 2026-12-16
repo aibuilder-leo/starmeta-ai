@@ -103,8 +103,12 @@ it('limits model overrides to visible employees and owners, freezes both actors,
     expect(routes.route(employee.id).model).toBe('primary');
     expect(routes.route(employee.id, 'second').model).toBe('secondary');
     expect(routes.route(peer.id, 'second').model).toBe('primary');
+    routes.freeze('delegated-child', employee.id, 'second');
+    expect(routes.route(employee.id, 'delegated-child').model).toBe('secondary');
+    expect(() => routes.freeze('unbound-child', employee.id, 'missing-parent')).toThrow();
     expect(() => routes.freeze('second', employee.id)).toThrow();
     const withdrawn = new EmployeeModels(store, { ...config, catalog: { models: [], reasoningModels: [] } });
+    expect(() => withdrawn.freeze('withdrawn-child', employee.id, 'second')).toThrow();
     expect(() => withdrawn.route(employee.id, 'second')).toThrow();
     expect(JSON.stringify(db.all("SELECT value_json FROM settings WHERE key LIKE '%.model.v1.%'"))).not.toMatch(/gateway|private-test-value/);
   } finally {

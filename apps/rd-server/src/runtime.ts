@@ -141,7 +141,10 @@ export interface AttemptContext {
   /** Gate policy frozen for this attempt. Absent makes the write-time deletion detector fail closed. */
   gatePolicy?: GatePolicy;
   gate?: (request: { action: GateAction; ruleIds: GateRuleId[] }) => 'allow';
+  /** Server-side validation of a group lead's proposed paths, before ending the planning turn. */
+  resolveDelegation?: (draft: PlanDraft) => ParallelPlan;
   snapshot: {
+    delegation?: { members: Array<{ childKey: string; subject: string; testPaths?: string[] }>; canAddLead: boolean };
     goal: string;
     planHash: string | null;
     planConfirmed: boolean;
@@ -281,6 +284,15 @@ export class FakeRuntime implements AgentRuntime {
     const delivery: DeliveryKind = v2 ? strongest : chosen === 'diff' || chosen === 'push' || chosen === 'merge_request'
       ? chosen
       : 'merge_request';
+    const delegation = ctx.snapshot.delegation;
+    const assigned = delegation?.members.map(({ childKey, subject, testPaths }) => ({
+      childKey, goal: subject, allowedPaths: [(testPaths ? 'test/' : 'src/') + childKey + '.spec.ts'],
+      runnerPref: 'local' as const, dependsOn: [] as string[],
+    }));
+    if (assigned && delegation?.canAddLead && delegation.members.every(m => m.testPaths)) {
+      for (const member of assigned) member.dependsOn.push('lead');
+      assigned.push({ childKey: 'lead', goal: '实现需求中的业务改动', allowedPaths: ['src/lead.ts'], runnerPref: 'local', dependsOn: [] });
+    }
     return {
       type: 'plan',
       plan: {
@@ -296,7 +308,7 @@ export class FakeRuntime implements AgentRuntime {
         forbidden: ['合并默认分支', '部署', '删除分支'],
         delivery,
         ...(v2 && goal.includes('【依赖】') ? { riskyActions: [{ ruleId: 'dependency_change' as const, detail: '升级依赖' }] } : {}),
-        ...(v2 && goal.includes('【并行】') ? { children: [
+        ...(assigned ? { children: assigned } : v2 && goal.includes('【并行】') ? { children: [
           { childKey: 'backend', goal: '实现后端子任务', allowedPaths: ['src/**'], runnerPref: 'local' as const, dependsOn: [] },
           { childKey: 'tests', goal: '实现测试子任务', allowedPaths: ['test/**'], runnerPref: 'auto' as const, dependsOn: [] },
         ] } : {}),

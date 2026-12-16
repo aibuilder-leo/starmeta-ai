@@ -134,13 +134,15 @@ export function reviewContext(details: ReviewDetails, patch: string, additions: 
 
 export function resolveReviewReply(raw: string, additions: ReturnType<typeof reviewAdditions>) {
   const block = /^```(?:json)?\s*\n([\s\S]*?)\n```$/iu.exec(raw.trim());
-  const answer = Reply.parse(JSON.parse(block?.[1] ?? raw));
-  // Decode first so JSON escaping cannot prevent the evidence scrubber from
-  // recognising credentials, control characters or private filesystem paths.
-  for (const value of [answer.summary, ...answer.observations.map(item => item.note)]) {
-    const safe = sanitizeEvidenceText(value, { maxBytes: 2000 });
-    if (safe.redacted || safe.truncated) throw Error('unsafe_review_text');
-  }
+  // Screen decoded review text before schema validation, so a second format
+  // error cannot make a reply with JSON-escaped credentials eligible for retry.
+  const answer = Reply.parse(JSON.parse(block?.[1] ?? raw, (key, value: unknown) => {
+    if ((key === 'summary' || key === 'note') && typeof value === 'string') {
+      const safe = sanitizeEvidenceText(value, { maxBytes: 2000 });
+      if (safe.redacted || safe.truncated) throw Error('unsafe_review_text');
+    }
+    return value;
+  }));
   const seen = new Set<number>();
   const observations = answer.observations.map(({change, note, basis}) => {
     const row = additions[change - 1];
@@ -150,6 +152,35 @@ export function resolveReviewReply(raw: string, additions: ReturnType<typeof rev
   });
   const needsAttention = answer.needsAttention || observations.some(item => item.basis === 'needs_context');
   return { ...answer, observations, needsAttention };
+}
+
+type ReviewFailure = 'invalid_change' | 'invalid_format';
+
+/** Only a locally rejected reply is eligible. Never catch a provider or authorization
+ * error as a formatting problem, even if the provider throws a SyntaxError. */
+export async function requestReviewReply(system: string, additions: ReturnType<typeof reviewAdditions>,
+  ask: (instructions: string) => Promise<string>, correction?: { active: () => boolean; started: (reason: ReviewFailure) => void }) {
+  const read = async (instructions: string) => {
+    const safe = sanitizeEvidenceText(await ask(instructions), { maxBytes: 8000 });
+    if (safe.truncated || safe.redacted) throw Error('invalid_review');
+    return safe.text;
+  };
+  const raw = await read(system);
+  try {
+    return resolveReviewReply(raw, additions);
+  } catch (error) {
+    if (!correction) throw error;
+    const invalidChange = error instanceof Error && error.message === 'invalid_change';
+    const invalidFormat = error instanceof SyntaxError ||
+      (error instanceof z.ZodError && !error.issues.some(issue => issue.code === 'too_big'));
+    if ((!invalidChange && !invalidFormat) || !correction.active()) throw error;
+    correction.started(invalidChange ? 'invalid_change' : 'invalid_format');
+  }
+  const prompt = system + '\n上次回复的格式或新增行编号无效。请根据相同材料重新评审，只返回 JSON 对象，' +
+    '仅含 summary、needsAttention（布尔值）和 observations（数组）。每条意见仅含 change、basis 和 note。' +
+    'change 取 1 到 ' + additions.length + ' 之间不重复的整数，必须对应材料中的新增行编号，不能使用文件行号。' +
+    'basis 只能是 visible 或 needs_context。同一编号的意见合成一条。';
+  return resolveReviewReply(await read(prompt), additions);
 }
 
 export function reviewEvidence(store: Store, taskId: string, evidenceId: string, version: number, sha: string) {
@@ -163,7 +194,7 @@ export function reviewEvidence(store: Store, taskId: string, evidenceId: string,
     return parsed.data;
 }
 
-/** A designated reviewer gets one tool-free turn on the verified patch. Its
+/** Group reviews may correct their reply once, without tools. The reviewer's
  * opinion neither opens a gate nor replaces the human delivery decision. */
 export async function crossCheck(deps: ControlPlaneDeps, task: TaskRow, ev: EvidenceRow) {
   if (task.source_kind !== 'task_card' || task.parent_task_id || task.trial || task.work_kind !== 'code' || !ev.passed) return;
@@ -219,10 +250,12 @@ export async function crossCheck(deps: ControlPlaneDeps, task: TaskRow, ev: Evid
     }, diff.patch.text, additions, reviewBuiltinImports(store.mustTask(task.id),diff.commitSha,additions));
     if (!context) return skip('材料超出只读范围');
     notify('team.review_started', reviewer.name + ' 正在交叉检查第 ' + ev.delivery_version + ' 版');
-    const answer = await reviewRounds.run('cross_review', context.system, context.text, active, () => { throw Error('simulation_disabled'); }, undefined, { employeeId: reviewerId, modelTaskId: task.id });
-    const safe = sanitizeEvidenceText(answer, {maxBytes: 8000});
-    if (safe.truncated || safe.redacted) throw Error('invalid_review');
-    const result = resolveReviewReply(safe.text, additions);
+    const result = await requestReviewReply(context.system, additions,
+      system => reviewRounds.run('cross_review', system, context.text, active, () => { throw Error('simulation_disabled'); },
+        undefined, { employeeId: reviewerId, modelTaskId: task.id }),
+      card.groupTeam ? { active, started: reason => store.event({ taskId: task.id, runId: null, type: 'team.review_started',
+        payload: { evidenceId: ev.id, attempt: 2, previousFailure: reason,
+          summary: '首次交叉检查的' + (reason === 'invalid_change' ? '新增行编号' : '回复格式') + '无效，正在按原候选重新检查' } }) } : undefined);
     if (!active()) return skip('评审期间授权或候选发生变化');
     store.atomic(() => {
       if (reviewEvidence(store, task.id, ev.id, ev.delivery_version, ev.commit_sha)) return;
