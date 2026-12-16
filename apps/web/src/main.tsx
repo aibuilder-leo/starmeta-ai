@@ -1,13 +1,15 @@
 import { StrictMode, Suspense, lazy, useEffect, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { needsRdLogin, oidcMode, onRdLoginRequired, rdIdentity } from './rd-transport';
-import { LoginPage } from './v3/LoginPage';
+import { LoginPage, WpsLoginPage } from './v3/LoginPage';
 import './reset.css';
 import { shellEnabled, shellMode } from './v3/shell/route';
 
 const V3App = lazy(() => import('./v3/App').then((module) => ({ default: module.V3App })));
 const ShellApp = lazy(() => import('./v3/shell/ShellApp').then((module) => ({ default: module.ShellApp })));
-const shellOn = shellEnabled();
+// A WPS launch must establish its own identity before any previous OIDC session is read.
+const wpsEntry = oidcMode && new URLSearchParams(location.search).get('wps') === '1';
+const shellOn = !wpsEntry && shellEnabled();
 
 /** 只保留 v3 工作台：旧入口（v2-lite、#/v2、#/studio）一律转到 v3。 */
 function normalizeEntry(): void {
@@ -52,4 +54,4 @@ function Root() {
     <div role="status">新版界面已上线，旧版将在下个版本移除。<a href="#/v3?shell=3">进入新版</a></div>}<V3App /></>}</Suspense>;
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode>{wpsEntry ? <WpsLoginPage /> : <Root />}</StrictMode>);

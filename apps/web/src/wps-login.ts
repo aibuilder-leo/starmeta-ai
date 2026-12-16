@@ -1,0 +1,68 @@
+import { WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd/browser';
+
+type Sdk = {
+  ready(callback: () => void): void;
+  requestAccess(options: {
+    params: { app_id: string; scope_list: string[] };
+    onSuccess(result: { code?: unknown }): void;
+    onError(): void;
+  }): void;
+};
+
+let loadedSdk: Sdk | undefined;
+
+async function loadSdk(signal: AbortSignal) {
+  if (loadedSdk) return loadedSdk;
+  const script = document.createElement('script');
+  script.src = 'https://qn.cache.wpscdn.cn/koa/sdk-demo/static/sdk/xz-sdk-v0.35.0.js';
+  script.integrity = 'sha384-VQ6sf4tYvnz3NlQUJpgnCn6H8iLTxQggXH/yUf9xxt5TZgyamjhxpG+KkHmopk45';
+  script.crossOrigin = 'anonymous';
+  script.referrerPolicy = 'no-referrer';
+  try {
+    await new Promise<void>((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(), { once: true });
+      script.onload = () => resolve();
+      script.onerror = () => reject();
+      document.head.append(script);
+    });
+    signal.throwIfAborted();
+    const sdk = (window as Window & { ksoxz_sdk?: Sdk }).ksoxz_sdk;
+    if (!sdk) throw new Error();
+    loadedSdk = sdk;
+    return sdk;
+  } finally {
+    script.remove();
+  }
+}
+
+// These calls establish the session. Using rdFetch here would first look up the old user.
+async function post(action: 'start' | 'login', body: object, signal: AbortSignal) {
+  const response = await fetch('/rd-api/api/auth/wps/' + action, {
+    method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store',
+    redirect: 'error', referrerPolicy: 'strict-origin', signal,
+    headers: { 'Content-Type': 'application/json', 'X-Starmate-Wps': '1' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error();
+  return response.json();
+}
+
+export async function loginWithWps(signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { appId, challenge } = WpsWebStart.parse(await post('start', {}, signal));
+  signal.throwIfAborted();
+  const sdk = await loadSdk(signal);
+  await new Promise<void>(resolve => sdk.ready(resolve));
+  signal.throwIfAborted();
+  const code = await new Promise<unknown>((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(), { once: true });
+    sdk.requestAccess({
+      params: { app_id: appId, scope_list: ['kso.user_base.read'] },
+      onSuccess: result => resolve(result?.code),
+      onError: () => reject(),
+    });
+  });
+  signal.throwIfAborted();
+  const body = WpsWebLogin.parse({ challenge, code });
+  WpsWebSession.parse(await post('login', body, signal));
+}

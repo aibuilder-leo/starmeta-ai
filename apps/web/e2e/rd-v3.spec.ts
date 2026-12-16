@@ -1,6 +1,18 @@
 import { expect, test } from '@playwright/test';
 import { baseSha, commitSha, dutyView, installRoutes, proposalView, releaseView, sessionView, teamView } from './fixtures/v3';
 
+test('本地模拟工作台忽略企业 WPS 登录入口参数', async ({ page }) => {
+  await installRoutes(page);
+  const signIns: string[] = [];
+  await page.route('**/rd-api/api/auth/**', route => {
+    signIns.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto('/?wps=1#/v3');
+  await expect(page.getByTestId('simulated-badge')).toHaveText('模拟运行');
+  expect(signIns).toEqual([]);
+});
+
 test('opens managed repository authorization and drafts work from GitHub intake', async ({ page }) => {
   await installRoutes(page);
   await page.route('**/rd-api/api/repository-connections/options', route => route.fulfill({ json: {

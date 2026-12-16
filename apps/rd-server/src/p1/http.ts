@@ -8,6 +8,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
+import type { WpsWebAuth } from './wps-web';
 import type { P1DecisionContext, P1DeliveryDecisions } from './delivery-decisions';
 import type { P1DeliveryComments } from './delivery-comments';
 import type { P1FalsePass } from './false-pass';
@@ -39,6 +40,7 @@ export interface P1EmployeeRoleDirectory {
 export interface P1HttpOptions {
   platformAdmins?: readonly PlatformAdmin[];
   auth: AuthService;
+  wpsWeb?: WpsWebAuth;
   redirectUri: URL;
   access: SqliteProjectAccess;
   memberships: ProjectMemberships;
@@ -228,11 +230,23 @@ export class P1Http {
     return task.id;
   }
 
+  private sessionAuth(session: AuthSession) {
+    if (session.provider !== 'wps') return this.options.auth;
+    if (!this.options.wpsWeb) throw new AuthError('auth_required');
+    return this.options.wpsWeb;
+  }
+
+  private sessionActive(session: AuthSession) {
+    return this.sessionAuth(session).sessionActive(session);
+  }
+
   authorize(req: FastifyRequest): void {
     const route = req.routeOptions.url;
+    const web = this.options.wpsWeb;
+    if (web?.allowHandshake(req)) return;
     if (req.method === 'GET' && (route === '/api/auth/login' || route === '/api/auth/callback')) return;
-    const token = readAuthCookie(req.headers.cookie, this.options.auth.cookies.session);
-    const session = this.options.auth.authenticate(token);
+    const session = web?.matches(req) ? web.authenticate(req)
+      : this.options.auth.authenticate(readAuthCookie(req.headers.cookie, this.options.auth.cookies.session));
     if (!session) throw new AuthError('auth_required');
     const caller: CallerContext = { kind: 'user', subjectId: session.userId, issuer: session.issuer, traceId: randomUUID() };
     this.identities.set(req, { caller, session });
@@ -241,7 +255,7 @@ export class P1Http {
       if (!route || !readable.has(route)) throw new ProjectAccessError('not_found');
       if (taskReadRoutes.has(route)) this.authorizeTask(caller, (req.params as { id: string }).id);
     } else {
-      this.options.auth.requireCsrf(session, req.headers['x-csrf-token'] as string | undefined, req.headers.origin);
+      this.sessionAuth(session).requireCsrf(session, req.headers['x-csrf-token'] as string | undefined, req.headers.origin);
       if (this.options.preview && !(req.method === 'POST' && route === '/api/auth/logout')) throw new ProjectAccessError('forbidden');
       if (!allowedEnterpriseWrite(req.method, route)) throw new ProjectAccessError('not_found');
     }
@@ -258,7 +272,7 @@ export class P1Http {
 
   employeeModelAccess(req: FastifyRequest, employeeId: string) {
     const { caller, session } = this.identity(req);
-    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
     const editable = this.operations().canManageEmployee(caller, employeeId);
     if (req.method === 'POST' && !editable) throw new ProjectAccessError('forbidden');
     return { editable, actor: requestHash([caller.issuer, caller.subjectId]) };
@@ -282,7 +296,7 @@ export class P1Http {
 
   cardDispatcher(req: FastifyRequest, projectId: string) {
     const { caller, session } = this.identity(req);
-    if (!this.options.start || this.options.preview || caller.kind !== 'user' || !this.options.auth.sessionActive(session)) throw new ProjectAccessError('forbidden');
+    if (!this.options.start || this.options.preview || caller.kind !== 'user' || !this.sessionActive(session)) throw new ProjectAccessError('forbidden');
     this.options.access.require(caller, 'dispatch', { projectId, kind: 'project' });
     return { kind: 'user' as const, issuer: caller.issuer, subjectId: caller.subjectId };
   }
@@ -292,14 +306,14 @@ export class P1Http {
     if (!body.projectId || body.requestId.length > 180) throw new ProjectAccessError('validation');
     const { caller, session } = this.identity(req);
     return this.options.start.start(caller, { ...body, projectId: body.projectId, ...(cardSource ? { cardSource } : {}), ...(commandReview ? { commandReview: true as const } : {}) }, cardSource || commandReview ? body.requestId : requestKey(req), () => {
-      if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+      if (!this.sessionActive(session)) throw new AuthError('auth_required');
     });
   }
 
   async decideGate(req: FastifyRequest, taskId: string, gateId: string, body: GateDecisionBody) {
     if (!this.options.gates) throw new ProjectAccessError('not_found');
     const { caller, session } = this.identity(req);
-    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
     const receipt = this.options.gates.decide(caller, taskId, gateId, body, requestKey(req));
     await this.options.gates.drain(gateId);
     return receipt;
@@ -309,7 +323,7 @@ export class P1Http {
     const actions = this.options.taskActions;
     if (!actions) throw new ProjectAccessError('not_found');
     const { caller, session } = this.identity(req);
-    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
     const task = this.options.access.requireTaskOperator(caller, ref);
     const key = requestKey(req);
     const receipt = body.answers === undefined
@@ -323,7 +337,7 @@ export class P1Http {
     if (!this.options.taskActions) throw new ProjectAccessError('not_found');
     const { caller, session } = this.identity(req);
     const authorize = () => {
-      if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+      if (!this.sessionActive(session)) throw new AuthError('auth_required');
       return this.options.access.requireTaskOperator(caller, ref);
     };
     const task = authorize();
@@ -372,7 +386,7 @@ export class P1Http {
 
   streamActive(req: FastifyRequest, ref: string): boolean {
     const known = this.identities.get(req);
-    if (!known || !this.options.auth.sessionActive(known.session)) return false;
+    if (!known || !this.sessionActive(known.session)) return false;
     try { this.authorizeTask(known.caller, ref); return true; } catch { return false; }
   }
 
@@ -384,12 +398,12 @@ export class P1Http {
 
   collaborationIdentity(req: FastifyRequest) {
     const { session } = this.identity(req);
-    return { userId: session.userId, active: () => this.options.auth.sessionActive(session) };
+    return { userId: session.userId, active: () => this.sessionActive(session) };
   }
 
   chatIdentity(req: FastifyRequest) {
     const { session } = this.identity(req);
-    return { owner: this.userKey(req), active: () => this.options.auth.sessionActive(session) };
+    return { owner: this.userKey(req), active: () => this.sessionActive(session) };
   }
 
   private handoffChat(req: FastifyRequest, handoffs: P1Handoffs, taskRef: string) {
@@ -397,7 +411,7 @@ export class P1Http {
     const task = handoffs.requireDraftAuthority(caller, taskRef);
     return {
       owner: JSON.stringify(['handoff', this.userKey(req), task.id]),
-      active: () => this.options.auth.sessionActive(session) && handoffs.canDraft(caller, task),
+      active: () => this.sessionActive(session) && handoffs.canDraft(caller, task),
       handoff: () => handoffs.draftContext(task.id),
     };
   }
@@ -409,7 +423,7 @@ export class P1Http {
   employeeViewer(req: FastifyRequest) {
     if (this.options.preview) return undefined;
     const { caller, session } = this.identity(req);
-    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
     return { userId: session.userId, isAdmin: this.options.operations?.isPlatformAdmin(caller) ?? false };
   }
 
@@ -456,14 +470,14 @@ export class P1Http {
 
   createProject(req: FastifyRequest, cp: ControlPlane) {
     const { caller, session } = this.identity(req);
-    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
     return registerOwnedProject(cp, caller, this.options.platformAdmins ?? [], req.body, requestKey(req));
   }
 
   personalRepositorySession(req: FastifyRequest) {
     const { caller, session } = this.identity(req);
     const guard = () => {
-      if (this.options.preview || caller.kind !== 'user' || !this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+      if (this.options.preview || caller.kind !== 'user' || !this.sessionActive(session)) throw new AuthError('auth_required');
     };
     guard();
     return { caller, guard, sessionHash: session.tokenHash };
@@ -473,7 +487,7 @@ export class P1Http {
     const { caller, session } = this.identity(req);
     const admins = this.options.platformAdmins ?? [];
     const guard = () => {
-      if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+      if (!this.sessionActive(session)) throw new AuthError('auth_required');
       if (!canRegisterProject(cp.store.database, caller, admins)) throw new ProjectAccessError('forbidden');
     };
     const register: RegisterRepository = (body, save) => {
@@ -496,7 +510,7 @@ export class P1Http {
 
   streamScope(req: FastifyRequest): readonly string[] | undefined {
     const known = this.identities.get(req);
-    if (!known || !this.options.auth.sessionActive(known.session)) return undefined;
+    if (!known || !this.sessionActive(known.session)) return undefined;
     return this.options.access.visibleProjectIds(known.caller);
   }
 
@@ -510,7 +524,7 @@ export class P1Http {
     };
     verifyProjects();
     const templates = z.array(employeeTemplate).max(100).parse(await roles.list(caller, body.projectIds));
-    if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
     verifyProjects();
     const template = templates.find((item) => item.id === (body.templateId ?? 'fullstack-engineer'));
     if (!template || (body.templateVersion && body.templateVersion !== template.revision) || !body.skills.every((skill) => template.skills.includes(skill))) throw new ProjectAccessError('forbidden');
@@ -539,6 +553,7 @@ export class P1Http {
   }
 
   register(app: FastifyInstance): void {
+    this.options.wpsWeb?.register(app);
     const roles = this.options.employeeRoles;
     if (roles && this.options.start && !this.options.preview) app.post('/api/employees/:id/onboarding', async (req, reply) => {
       const { projectId, requestId } = OnboardingRequest.parse(req.body);
@@ -552,23 +567,29 @@ export class P1Http {
       const { caller, session } = this.identity(req);
       const projects = this.projectScope(req);
       const templates = z.array(employeeTemplate).max(100).parse(await roles.list(caller, projects));
-      if (!this.options.auth.sessionActive(session)) throw new AuthError('auth_required');
+      if (!this.sessionActive(session)) throw new AuthError('auth_required');
       if (JSON.stringify(projects) !== JSON.stringify(this.projectScope(req))) throw new ProjectAccessError('forbidden');
       return { templates };
     });
     if (this.options.growth) registerP1GrowthRoutes(app, this.options.growth, (req) => this.identity(req).caller);
     if (this.options.integrations) registerP1IntegrationRoutes(app, this.options.integrations, (req) => {
       const { caller, session } = this.identity(req);
-      return { caller, sessionActive: () => this.options.auth.sessionActive(session) };
+      return { caller, sessionActive: () => this.sessionActive(session) };
     });
     app.get('/api/auth/login', async (req, reply) => {
       reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
       const { returnTo } = loginQuery.parse(req.query);
+      if (this.options.wpsWeb?.matches(req)) {
+        const target = new URL('/rd-api/api/auth/login', this.options.redirectUri);
+        if (returnTo) target.searchParams.set('returnTo', returnTo);
+        return reply.header('Location', target.href).code(303).send();
+      }
       const transactionToken = readAuthCookie(req.headers.cookie, this.options.auth.cookies.login);
       const result = await this.options.auth.login({ ...(returnTo === undefined ? {} : { returnTo }), ...(transactionToken ? { transactionToken } : {}) });
       return reply.header('Set-Cookie', result.cookies).header('Location', result.location).code(303).send();
     });
     app.get('/api/auth/callback', async (req, reply) => {
+      if (this.options.wpsWeb?.matches(req)) throw new AuthError('forbidden');
       reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
       const url = new URL(this.options.redirectUri);
       const queryStart = req.url.indexOf('?');
@@ -585,7 +606,8 @@ export class P1Http {
       return { userId, displayName, csrfToken, platformAdmin, features: this.features() };
     });
     app.post('/api/auth/logout', async (req, reply) => {
-      return reply.header('Cache-Control', 'no-store').header('Set-Cookie', this.options.auth.logout(this.identity(req).session)).code(204).send();
+      const { session } = this.identity(req);
+      return reply.header('Cache-Control', 'no-store').header('Set-Cookie', this.sessionAuth(session).logout(session)).code(204).send();
     });
     app.get('/api/projects/:id/members', async (req) => {
       return this.options.memberships.list(this.identity(req).caller, (req.params as { id: string }).id);
@@ -659,7 +681,7 @@ export class P1Http {
       const { id, observationId } = req.params as { id: string; observationId: string };
       reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
       const { caller, session } = this.identity(req);
-      const result = await observations.readScreenshot(caller, id, observationId, () => this.options.auth.sessionActive(session));
+      const result = await observations.readScreenshot(caller, id, observationId, () => this.sessionActive(session));
       if (result.status !== 'available') throw new ProjectAccessError('not_found');
       return reply.header('Content-Length', result.byteLength).type(result.contentType).send(result.stream);
     });

@@ -1,5 +1,23 @@
 import { expect, it } from 'vitest';
-import { WpsGatewayRpc, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn } from '../src/rd';
+import {
+  WpsGatewayRpc, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
+} from '../src/rd';
+
+it('keeps WPS web login identity, tokens and redirect targets off the browser protocol', () => {
+  const challenge = 'a'.repeat(43);
+  const request = { challenge, code: 'temporary' };
+  const proof = { companyId: 't', wpsUserId: 'u', expiresIn: 600 };
+  expect(WpsWebStart.parse({ appId: 'app', challenge }).challenge).toBe(challenge);
+  expect(WpsWebLogin.parse(request)).toEqual(request);
+  for (const fields of [{ challenge: '' }, { code: 'x\n' }, { code: 'x'.repeat(2049) }, { ...proof }, { userId: 'u' }, { returnTo: '/' }]) {
+    expect(WpsWebLogin.safeParse({ ...request, ...fields }).success).toBe(false);
+  }
+  expect(WpsGatewayRpc.login.input.safeParse(request).success).toBe(false);
+  expect(WpsGatewayRpc.login.output.parse(proof)).toEqual(proof);
+  expect(WpsGatewayRpc.login.output.safeParse({ ...proof, access_token: 'extra' }).success).toBe(false);
+  expect(WpsGatewayRpc.login.output.safeParse({ ...proof, expiresIn: 0 }).success).toBe(false);
+  expect(WpsWebSession.safeParse({ ok: true, ...proof }).success).toBe(false);
+});
 
 it('limits gateway operations to typed inputs and results', () => {
   expect(WpsGatewayRpc.pull.input.safeParse({ url: 'https://example.org' }).success).toBe(false);

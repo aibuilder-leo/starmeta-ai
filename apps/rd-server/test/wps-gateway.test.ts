@@ -71,6 +71,9 @@ const pilot = { projectId: 'project', users: [{ userId: 'alice', wpsUserId: 'u1'
 const message: WpsRobotMessage = { companyId: 'tenant', senderId: 'u1', chatId: 'chat', chatType: 'p2p',
   sendTime: Math.floor(Date.now() / 1000), text: '任务草稿', messageId: 'message-1' };
 const app = { appId: 'app-1', appSecret: 'secret-1', companyId: 'tenant', tlsDir, host: '127.0.0.1', port: 0 };
+const webOrigin = 'https://wps.example.test';
+const loginScope = requestHash([app.companyId, pilot, webOrigin, app.appId]);
+const grants: string[] = [];
 const sent: unknown[] = [];
 const lookup: string[] = [];
 const groupChecks: string[] = [];
@@ -79,6 +82,7 @@ let service: Awaited<ReturnType<typeof launchWpsGateway>> | undefined;
 let dataDir: string;
 beforeEach(() => {
   dataDir = mkdtempSync(join(root, 'db-'));
+  grants.length = 0;
   sent.length = 0;
   lookup.length = 0;
   groupChecks.length = 0;
@@ -87,8 +91,18 @@ beforeEach(() => {
   stop.mockClear();
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname } = new URL(url);
-    if (pathname === '/oauth2/token') return Response.json({ access_token: 'test-token', expires_in: 3600 });
+    if (pathname === '/oauth2/token') {
+      const form = new URLSearchParams(String(init.body));
+      if (form.get('grant_type') === 'authorization_code') {
+        const code = form.get('code')!;
+        grants.push(code);
+        if (code === 'denied') return Response.json({ code: 401, msg: 'private-error' });
+        return Response.json({ access_token: 'user-token', token_type: 'bearer', expires_in: 3600 });
+      }
+      return Response.json({ access_token: 'test-token', expires_in: 3600 });
+    }
     if (pathname === '/v7/developer/applications/current') return Response.json({ data: { company_id: 'tenant' } });
+    if (pathname === '/v7/users/current') return Response.json({ code: 0, data: { company_id: 'tenant', id: nextUser } });
     if (pathname === '/v7/chats/g1/members') {
       const query = new URL(url).searchParams;
       const page = query.get('page_token');
@@ -121,11 +135,12 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function start(groups = pilot.groups) {
-  service = await launchWpsGateway({ ...app, dataDir, pilot: { ...pilot, groups } });
+async function start(groups = pilot.groups, origin?: string) {
+  service = await launchWpsGateway({ ...app, dataDir, pilot: { ...pilot, groups }, webOrigin: origin });
   return wpsGatewayFromEnv({
     STARMATE_P1_MODE: 'writable', STARMATE_WPS_COMPANY_ID: app.companyId, STARMATE_WPS_PILOT: JSON.stringify({ ...pilot, groups }),
     STARMATE_WPS_TLS_DIR: clientDir, STARMATE_WPS_GATEWAY_URL: 'https://127.0.0.1:' + service.port,
+    STARMATE_WPS_WEB_ORIGIN: origin, STARMATE_WPS_WEB_APP_ID: origin && app.appId,
   })!.gateway;
 }
 
@@ -149,6 +164,8 @@ function rawPost(path: string, text: string, withCertificate = true, scope = req
 
 it('requires the client certificate and exposes only the private JSON protocol', async () => {
   const client = await start();
+  expect((await rawPost('/login', '{"code":"x"}', true, loginScope)).status).toBe(404);
+  await expect(client.login({ code: 'x' })).rejects.toThrow('wps_gateway_unavailable');
   await expect(rawPost('/pull', '{}', false)).rejects.toThrow();
   expect((await rawPost('/pull', '{}', true, 'other-project')).status).toBe(403);
   expect(await client.pull({})).toEqual({ companyId: app.companyId, connected: true, message: null });
@@ -158,6 +175,39 @@ it('requires the client certificate and exposes only the private JSON protocol',
   const bad = await rawPost('/send', JSON.stringify({ id: 'u1', target: 'user', text: 'private', path: '/admin' }));
   expect(bad).toEqual({ status: 400, body: JSON.stringify({ ok: false }) });
   expect(sent).toHaveLength(0);
+});
+
+it('disables login without interrupting the IM protocol when the web origin is invalid', async () => {
+  const client = await start(pilot.groups, 'http://wps.example.test');
+  expect((await rawPost('/login', '{"code":"x"}', true, loginScope)).status).toBe(404);
+  expect((await client.pull({})).connected).toBe(true);
+  expect(grants).toHaveLength(0);
+});
+
+it('binds only login to the configured app and web origin, accepts only a code over mTLS and returns a pilot identity', async () => {
+  const client = await start(pilot.groups, webOrigin);
+  nextUser = 'u1';
+  expect((await client.pull({})).connected).toBe(true);
+  const body = JSON.stringify({ code: 'temporary' });
+  await expect(rawPost('/login', body, false, loginScope)).rejects.toThrow();
+  for (const scope of [requestHash([app.companyId, pilot]), requestHash([app.companyId, pilot, webOrigin, 'other']),
+    requestHash([app.companyId, pilot, 'https://other.example.test', app.appId])]) {
+    expect((await rawPost('/login', body, true, scope)).status).toBe(403);
+  }
+  expect((await rawPost('/pull', '{}', true, loginScope)).status).toBe(403);
+  for (const extra of [{ wpsUserId: 'u2' }, { companyId: 'tenant' }, { redirect_uri: webOrigin }, { code: 'bad code' }]) {
+    expect((await rawPost('/login', JSON.stringify({ code: 'x', ...extra }), true, loginScope)).status).toBe(400);
+  }
+  expect(grants).toHaveLength(0);
+  const account = await client.login({ code: 'temporary' });
+  expect(account).toEqual({ companyId: 'tenant', wpsUserId: 'u1', expiresIn: expect.any(Number) });
+  expect(account.expiresIn).toBeGreaterThan(0);
+  expect(account.expiresIn).toBeLessThanOrEqual(3600);
+  expect(grants).toEqual(['temporary']);
+  nextUser = 'outside';
+  expect(await rawPost('/login', '{"code":"private-code"}', true, loginScope)).toEqual({ status: 403, body: '{"ok":false}' });
+  expect(await rawPost('/login', '{"code":"denied"}', true, loginScope)).toEqual({ status: 503, body: '{"ok":false}' });
+  expect(readFileSync(join(dataDir, 'wps-gateway.sqlite')).includes(Buffer.from('private-code'))).toBe(false);
 });
 
 it('keeps only listed inbound messages, redelivers after restart and clears on matching acknowledgement', async () => {
