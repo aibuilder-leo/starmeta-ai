@@ -20,7 +20,7 @@ import { Daybreak, StarMark } from './Brand';
 import { Activity, Today, Team } from './Workday';
 import { Profile } from './Profile';
 import { employeeGroups, projectCountLabel } from '../employee/assignments';
-import { GrowthScope } from './EmployeeMemories';
+import { GrowthScope } from './MemoryReview';
 import { EmployeeRecord, useEmployeeStats, type EmployeeRecordData } from './EmployeeRecord';
 
 import { TaskCardMessage, cardApi } from './TaskCard';
@@ -273,7 +273,7 @@ export function ShellApp() {
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
     <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
-      ? { user: identity.userId, projects } : undefined}>
+      ? { user: identity.userId, projects, notify } : undefined}>
     <div className="sm-shell">
       <div className="shell" style={style} data-reading={reading || undefined} data-sheet={sheet} onKeyDown={event => {
         const el = event.target as HTMLElement;

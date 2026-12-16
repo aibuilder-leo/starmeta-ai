@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { readGrowth, type ProjectHistory } from './growth-history';
+import { decisionMessage, readGrowth, type ProjectHistory } from './growth-history';
 import type { GrowthDecisionReceipt, GrowthRevisionContent, GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../http';
 import { changeRequestTerm, v3Link, withTerm, type CodeHostKind } from '../copy';
@@ -143,10 +143,7 @@ function GrowthRow({ item, project, employeeId, expanded, toggle, notify, onChan
       try {
         const result = await post<GrowthDecisionReceipt>(memoryPath(item.memoryId) + '/growth/decision',
           { projectId: project.id, action: decision, expectedVersion: item.version });
-        const local = decision === 'confirm' ? '项目经验已生效' : '项目经验已遗忘';
-        const status = result?.agentkit;
-        notify(local + (!status ? '' : status === 'submitted' ? '，已提交云端提取' :
-          status === 'removal_requested' ? '，已请求云端移除' : '，云端同步尚未确认'));
+        notify(decisionMessage(decision === 'confirm' ? '项目经验已生效' : '项目经验已遗忘', result?.agentkit));
       } catch (error) {
         if (error instanceof RdApiError && [401, 403, 404, 409].includes(error.status)) onChanged();
         throw error;
