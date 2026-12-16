@@ -117,7 +117,10 @@ function privateRoute(connectHost: string): Send {
         return;
       }
       try {
-        resolve(new Response(Readable.toWeb(incoming), {
+        // IncomingMessage has no text encoding here, so every chunk is a Buffer.
+        // Keep the byte stream type shared by Node and the browser BFF test build.
+        const bytes = Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
+        resolve(new Response(bytes, {
           status, headers: {
             'content-type': incoming.headers['content-type'] ?? '',
             'content-length': incoming.headers['content-length'] ?? '',
