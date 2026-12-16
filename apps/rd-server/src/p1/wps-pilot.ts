@@ -110,6 +110,24 @@ export class WpsPilotBridge {
     return !!account && this.current(pair)?.bindingKey === key;
   }
 
+  /** A webview can prove control of a provisioned account, never create or rebind one. */
+  async webLogin(code: string) {
+    const { gateway, pilot, companyId, db } = this.opts;
+    const proof = await gateway.login({ code });
+    if (proof.companyId !== companyId) return;
+    const pair = pilot.users.find(user => user.wpsUserId === proof.wpsUserId);
+    if (!pair) return;
+    const bound = this.current(pair);
+    if (!bound || !await this.check(pair, bound.bindingKey)) return;
+    const profile = db.get<{ displayName: string }>('SELECT display_name AS displayName FROM auth_users WHERE id=?', pair.userId);
+    if (!profile) return;
+    return {
+      userId: pair.userId, issuer: bound.caller.issuer, displayName: profile.displayName, expiresIn: proof.expiresIn,
+      active: () => this.current(pair)?.bindingKey === bound.bindingKey,
+      recheck: () => this.check(pair, bound.bindingKey),
+    };
+  }
+
   private async notify(caller: CallerContext, card: { summary: string; path: string }, allowed: () => boolean) {
     const pair = this.opts.pilot.users.find(p => p.userId === caller.subjectId);
     const bound = pair && this.current(pair);

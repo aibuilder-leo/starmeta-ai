@@ -13,6 +13,7 @@ export interface WpsPilotOptions {
   gateway: WpsTransport;
   companyId: string;
   pilot: WpsPilot;
+  web?: { origin: string; appId: string };
 }
 
 /** Dedicated CA and client identity. Never forward browser cookies or use system trust. */
@@ -29,14 +30,22 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
     const companyId = P1IntegrationId.parse(env.STARMATE_WPS_COMPANY_ID);
     const pilot = WpsPilot.parse(JSON.parse(env.STARMATE_WPS_PILOT ?? ''));
     const scope = requestHash([companyId, pilot]);
+    const webOrigin = env.STARMATE_WPS_WEB_ORIGIN;
+    const appId = env.STARMATE_WPS_WEB_APP_ID;
+    const web = webOrigin && webOrigin.startsWith('https://') && URL.canParse(webOrigin) &&
+      new URL(webOrigin).origin === webOrigin && appId && P1IntegrationId.safeParse(appId).success
+      ? { origin: webOrigin, appId } : undefined;
+    const loginScope = web && requestHash([companyId, pilot, web.origin, web.appId]);
     const tls = { ca: readFileSync(join(dir, 'ca.crt')), cert: readFileSync(join(dir, 'tls.crt')),
       key: readFileSync(join(dir, 'tls.key')), rejectUnauthorized: true };
     const post = (route: keyof Rpc, value: unknown) => new Promise<unknown>((resolve, reject) => {
       const body = JSON.stringify(WpsGatewayRpc[route].input.parse(value));
       const failed = () => reject(new Error('wps_gateway_unavailable'));
+      const routeScope = route === 'login' ? loginScope : scope;
+      if (!routeScope) return failed();
       const req = request(new URL('/' + route, origin), {
         ...tls, method: 'POST', signal: AbortSignal.timeout(10_000),
-        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-starmeta-wps-scope': scope },
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-starmeta-wps-scope': routeScope },
       }, res => {
         let size = 0;
         const chunks: Buffer[] = [];
@@ -54,7 +63,8 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       req.on('error', failed);
       req.end(body);
     });
-    return { companyId, pilot, gateway: {
+    return { companyId, pilot, ...(web ? { web } : {}), gateway: {
+      login: async input => WpsGatewayRpc.login.output.parse(await post('login', input)),
       pull: async input => WpsGatewayRpc.pull.output.parse(await post('pull', input)),
       ack: async input => WpsGatewayRpc.ack.output.parse(await post('ack', input)),
       user: async input => WpsGatewayRpc.user.output.parse(await post('user', input)),

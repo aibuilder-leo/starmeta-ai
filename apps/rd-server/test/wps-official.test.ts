@@ -46,3 +46,78 @@ it('refuses another tenant, maps unknown delivery and validates configuration', 
   expect(officialWpsClientFromEnv({})).toBeUndefined();
   expect(() => officialWpsClientFromEnv({ STARMATE_WPS_APP_ID: 'a' })).toThrow();
 });
+
+const webOrigin = 'https://wps.example.test';
+const userToken = { access_token: 'user-token', token_type: 'Bearer', refresh_token: 'never-forward', expires_in: 7200 };
+const currentUser = { id: 'u1', company_id: opts.companyId, user_name: 'Private' };
+
+it('exchanges the code server-side, signs the current user request, and keeps bot and user tokens separate', async () => {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const responses = [
+    { access_token: 'app-token', expires_in: 7200 }, { data: { company_id: opts.companyId } },
+    userToken, { code: 0, data: currentUser }, { data: { id: 'u1', status: 'active' } },
+  ];
+  const client = new OfficialWpsClient({ ...opts, webOrigin, fetch: async (url, init) => {
+    calls.push({ url: String(url), init: init! });
+    return Response.json(responses.shift());
+  } });
+  await client.tenant();
+  expect(await client.login('one+time/code%&=')).toEqual({ companyId: opts.companyId, wpsUserId: 'u1', expiresIn: 7200 });
+  await client.activeUser('u1');
+  const exchange = calls[2]!;
+  expect(exchange.url).toBe('https://openapi.wps.cn/oauth2/token');
+  expect(exchange.init).toMatchObject({ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  expect(Object.fromEntries(new URLSearchParams(String(exchange.init.body)))).toEqual({
+    grant_type: 'authorization_code', client_id: opts.appId, client_secret: opts.appSecret,
+    code: 'one+time/code%&=', redirect_uri: webOrigin + '/',
+  });
+  const date = opts.now().toUTCString();
+  const signature = createHmac('sha256', opts.appSecret).update('KSO-1GET/v7/users/currentapplication/json' + date).digest('hex');
+  expect(calls[3]).toMatchObject({ url: 'https://openapi.wps.cn/v7/users/current', init: { method: 'GET', headers: {
+    authorization: 'Bearer user-token', 'x-kso-authorization': 'KSO-1 app-1:' + signature, 'x-kso-date': date,
+    'x-kso-id-type': 'internal', 'content-type': 'application/json',
+  } } });
+  expect(calls[4]!.init.headers).toMatchObject({ authorization: 'Bearer app-token' });
+  expect(calls.every(call => call.init.redirect === 'error')).toBe(true);
+});
+
+it('does not enable login for missing, insecure or noncanonical origins, or accept a malformed code', async () => {
+  let attempts = 0;
+  const fetch = async () => { attempts++; return Response.json({}); };
+  for (const origin of [undefined, 'http://wps.example.test', 'https://', webOrigin + '/', webOrigin + '/..',
+    webOrigin + '?', webOrigin + '#', 'https://user@wps.example.test', webOrigin + ' ']) {
+    expect(await new OfficialWpsClient({ ...opts, webOrigin: origin, fetch }).login('abc')).toBeUndefined();
+  }
+  expect(await new OfficialWpsClient({ ...opts, webOrigin, fetch }).login('bad code')).toBeUndefined();
+  expect(attempts).toBe(0);
+});
+
+it('rejects invalid or expired grants and invalid current identities without trusting token metadata', async () => {
+  const login = (token: unknown, data: unknown, elapsed = 0) => {
+    let now = opts.now().getTime();
+    return new OfficialWpsClient({ ...opts, webOrigin, now: () => new Date(now), fetch: async url => {
+      if (String(url).endsWith('/oauth2/token')) return Response.json(token);
+      now += elapsed;
+      return Response.json({ code: 0, data });
+    } }).login('temporary');
+  };
+  for (const patch of [{ access_token: '' }, { access_token: 'bad\nheader' }, { token_type: 'other' },
+    { error: 'invalid_grant' }, ...[0, -1, 1.5, '60', null, Number.MAX_SAFE_INTEGER + 1].map(expires_in => ({ expires_in }))]) {
+    expect(await login({ ...userToken, ...patch }, currentUser)).toBeUndefined();
+  }
+  for (const data of [{}, { id: 'u1' }, { ...currentUser, company_id: 'other' }, { ...currentUser, id: '' },
+    { ...currentUser, id: 123 }, { ...currentUser, id: 'a b' }]) {
+    expect(await login({ ...userToken, ...currentUser }, data)).toBeUndefined();
+  }
+  expect(await login({ ...userToken, expires_in: 1 }, currentUser, 1000)).toBeUndefined();
+  expect(await login(userToken, currentUser, 1510)).toMatchObject({ expiresIn: 7198 });
+});
+
+it('does not include a failed exchange, user token or upstream diagnostics in errors', async () => {
+  for (const failure of [() => { throw new Error('private-code'); }, () => Response.redirect('https://other.example.test/', 302),
+    () => Response.json({ code: 123, msg: 'sensitive diagnostic' })]) {
+    const client = new OfficialWpsClient({ ...opts, webOrigin, fetch: async url =>
+      String(url).endsWith('/oauth2/token') ? Response.json(userToken) : failure() });
+    await expect(client.login('private-code')).rejects.toEqual(new OutboxRetryableError('wps_unavailable'));
+  }
+});

@@ -35,7 +35,8 @@ async function fixture() {
   const send = vi.fn<WpsTransport['send']>(async () => ({ messageId: randomUUID() }));
   const ack = vi.fn<WpsTransport['ack']>(async () => ({ ok: true as const }));
   const pull = vi.fn<WpsTransport['pull']>(async () => ({ companyId, connected: true, message }));
-  const gateway: WpsTransport = { send, ack, pull, user: async ({ userId }) => profiles.get(userId)! };
+  const login = vi.fn<WpsTransport['login']>(async () => ({ companyId, wpsUserId: 'wps-bob', expiresIn: 600 }));
+  const gateway: WpsTransport = { send, ack, pull, login, user: async ({ userId }) => profiles.get(userId)! };
   const port = new WpsIntegrationPort(db, { companyId, pilot, gateway });
   const control = { paused: false };
   const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation,
@@ -53,8 +54,108 @@ async function fixture() {
     return send.mock.calls.slice(offset).map(([reply]) => reply);
   };
   const binding = () => port.readBinding(db, { kind: 'wps', projectId })?.view.state;
-  return { ...pair, pilot, db, port, profiles, deliver, binding, send, restart, pull, ack, gateway, control, get bridge() { return bridge; } };
+  return { ...pair, pilot, db, port, profiles, deliver, binding, send, restart, pull, ack, gateway, login, control, get bridge() { return bridge; } };
 }
+
+it('issues a separate secure session only for the signed-in member and invalidates it on switch or revocation', async () => {
+  const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId } = await fixture();
+  const headers = { host: 'wps.example.test', 'x-forwarded-proto': 'https', 'x-starmate-wps': '1',
+    origin: 'https://wps.example.test', 'content-type': 'application/json' };
+  const prefix = '/rd-api/api/auth';
+  const start = prefix + '/wps/start';
+  expect((await server.app.inject({ method: 'POST', url: start, headers, payload: {} })).statusCode).toBe(401);
+  await bridge.poll();
+  await bridge.stop();
+  await server.release();
+  const web = { origin: headers.origin, appId: 'app' };
+  const auth = p1AuthConfigFromEnv({
+    STARMATE_P1_PUBLIC_ORIGIN: 'https://rd.example.test', STARMATE_P1_OIDC_ISSUER: 'https://id.example.test',
+    STARMATE_P1_OIDC_CLIENT_ID: 'test', STARMATE_P1_OIDC_CLIENT_SECRET: randomUUID(),
+    STARMATE_P1_CHALLENGE_KEY: randomBytes(32).toString('base64url'), STARMATE_P1_CSRF_KEY: randomBytes(32).toString('base64url'),
+  }, 'writable');
+  const wps = { companyId, pilot, gateway, web };
+  const service = openServer(server.dataDir, { p1: createWritableP1(server.dataDir, { ...auth, wps }), wpsPilot: wps });
+  cleanup.push(() => service.release());
+  await service.ready;
+  const { app } = service;
+  const post = (url: string, payload: object, overrides: Record<string, string> = {}) =>
+    app.inject({ method: 'POST', url, headers: { ...headers, ...overrides }, payload });
+  const begin = async (previous = '') => {
+    const response = await post(start, {}, { cookie: previous });
+    expect(response.statusCode).toBe(200);
+    const { challenge, appId } = response.json();
+    expect(appId).toBe(web.appId);
+    const tx = response.cookies.find(c => c.name === '__Host-rd-wps-tx')!;
+    expect(tx).toMatchObject({ secure: true, httpOnly: true, path: '/' });
+    return { challenge, cookie: tx.name + '=' + tx.value };
+  };
+  const redeem = (tx: { challenge: string; cookie: string }, code: string, extra = {}) =>
+    post(prefix + '/wps/login', { challenge: tx.challenge, code, ...extra }, { cookie: tx.cookie });
+  const signIn = async (previous = '') => {
+    const tx = await begin(previous);
+    const code = randomUUID();
+    const response = await redeem(tx, code);
+    expect(response.json()).toEqual({ ok: true });
+    const issued = response.cookies.find(c => c.name === '__Host-rd-wps')!;
+    expect(issued).toMatchObject({ secure: true, httpOnly: true, path: '/' });
+    return { tx, code, cookie: issued.name + '=' + issued.value };
+  };
+  const me = (cookie: string, override = {}) => app.inject({ url: prefix + '/me', headers: { ...headers, cookie, ...override } });
+  const invalidHeaders: Record<string, string>[] = [{ origin: 'https://other.example.test' }, { host: 'other.example.test' },
+    { 'x-forwarded-proto': 'http' }, { 'x-starmate-wps': '' }];
+  for (const invalid of invalidHeaders) {
+    expect((await post(start, {}, invalid)).statusCode).toBe(403);
+  }
+  const invalid = await begin();
+  expect((await redeem(invalid, 'bad', { userId: alice.userId })).statusCode).toBe(401);
+  expect((await redeem({ ...invalid, cookie: '' }, 'bad')).statusCode).toBe(401);
+  expect(login).not.toHaveBeenCalled();
+  const { tx, code, cookie } = await signIn();
+  const user = (await me(cookie)).json();
+  expect(user).toMatchObject({ userId: bob.userId, displayName: 'bob' });
+  expect((await me(cookie, { 'x-forwarded-proto': 'http' })).statusCode).toBe(401);
+  expect((await redeem(tx, code)).statusCode).toBe(401);
+  expect((await redeem(await begin(), code)).statusCode).toBe(401);
+  expect(login).toHaveBeenCalledTimes(1);
+  const logout = prefix + '/logout';
+  expect((await post(logout, {}, { cookie })).statusCode).toBe(403);
+  const csrf = { cookie, 'x-csrf-token': user.csrfToken };
+  expect((await post(logout, {}, { ...csrf, origin: auth.redirectUri.origin })).statusCode).toBe(403);
+  expect((await post(logout, {}, csrf)).statusCode).toBe(204);
+  expect((await me(cookie)).statusCode).toBe(401);
+  const old = await begin();
+  type Proof = Awaited<ReturnType<WpsTransport['login']>>;
+  let release!: (proof: Proof) => void;
+  let signal!: () => void;
+  const slow = new Promise<Proof>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { signal = resolve; });
+  login.mockImplementationOnce(() => { signal(); return slow; });
+  const delayed = redeem(old, randomUUID()).then(response => response);
+  await started;
+  const newer = await signIn(old.cookie);
+  release({ companyId, wpsUserId: 'wps-alice', expiresIn: 300 });
+  const obsolete = await delayed;
+  expect(obsolete.statusCode).toBe(401);
+  expect(obsolete.headers['set-cookie']).toBeUndefined();
+  expect((await me(newer.cookie)).json().userId).toBe(bob.userId);
+  const second = await signIn();
+  login.mockResolvedValueOnce({ companyId, wpsUserId: 'wps-alice', expiresIn: 1800 });
+  const switched = await signIn(second.cookie);
+  expect((await me(second.cookie)).statusCode).toBe(401);
+  expect((await me(switched.cookie)).json().userId).toBe(alice.userId);
+  for (const fields of [{ companyId: 'other', wpsUserId: 'wps-bob' }, { companyId, wpsUserId: 'unknown' }]) {
+    login.mockResolvedValueOnce({ ...fields, expiresIn: 900 });
+    expect((await redeem(await begin(switched.cookie), randomUUID())).statusCode).toBe(401);
+    expect((await me(switched.cookie)).statusCode).toBe(401);
+  }
+  const third = await signIn();
+  profiles.set('wps-bob', { active: false, email: null });
+  expect((await redeem(await begin(), randomUUID())).statusCode).toBe(401);
+  const db = service.cp.store.database;
+  db.run('UPDATE p1_project_members SET version=version+1 WHERE project_id=? AND user_id=?', projectId, bob.userId);
+  expect((await me(third.cookie)).statusCode).toBe(401);
+  expect(db.all('SELECT * FROM auth_users')).toHaveLength(2);
+}, 60_000);
 
 it('opens the existing writable databases with pilot workers and does not reply again after process restart', async () => {
   const { server, bridge, pilot, gateway, pull, ack, send } = await fixture();

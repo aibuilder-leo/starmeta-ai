@@ -22,6 +22,7 @@ export interface WpsGatewayOptions {
   companyId: string;
   pilot: WpsPilot;
   syncPrivate?: boolean;
+  webOrigin?: string;
 }
 
 const maxBytes = 32 * 1024;
@@ -88,7 +89,9 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
   const groups = new Set(pilot.groups);
   const permitted = (m: WpsRobotMessage) => m.companyId === companyId && users.has(m.senderId) &&
     (m.chatType === 'p2p' || groups.has(m.chatId));
-  const client = new OfficialWpsClient({ appId, appSecret, companyId });
+  const client = new OfficialWpsClient({ appId, appSecret, companyId, webOrigin: opts.webOrigin });
+  // 只有免登依赖两端声明同一应用和 HTTPS 入口，分批升级不影响既有消息。
+  const loginScope = client.webOrigin ? requestHash([companyId, pilot, client.webOrigin, appId]) : undefined;
   let stream: ReturnType<typeof startWpsStream> | undefined;
   let privateSync: WpsPrivateSync | undefined;
   const server = createServer({
@@ -121,10 +124,19 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     }, 60_000).unref();
     async function handle(req: IncomingMessage, res: ServerResponse) {
       if (!(req.socket instanceof TLSSocket) || !req.socket.authorized) return respond(res, 403);
-      if (req.headers['x-starmeta-wps-scope'] !== scope) return respond(res, 403);
+      const expectedScope = req.url === '/login' ? loginScope : scope;
+      if (!expectedScope) return respond(res, 404);
+      if (req.headers['x-starmeta-wps-scope'] !== expectedScope) return respond(res, 403);
       if (req.method !== 'POST') return respond(res, 405);
       const raw = await json(req);
       switch (req.url) {
+        case '/login': {
+          const input = WpsGatewayRpc.login.input.safeParse(raw).data;
+          if (!input) return respond(res, 400);
+          const account = await client.login(input.code);
+          if (!account || !users.has(account.wpsUserId)) return respond(res, 403);
+          return respond(res, 200, account);
+        }
         case '/pull': {
           if (!WpsGatewayRpc.pull.input.safeParse(raw).success) return respond(res, 400);
           const message = queue.first();

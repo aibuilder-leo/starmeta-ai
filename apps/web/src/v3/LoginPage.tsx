@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { rdLoginHref } from '../rd-transport';
 import { Daybreak, StarMark } from './shell/Brand';
 import './login.css';
@@ -6,6 +6,46 @@ import './login.css';
 function onRouteChange(update: () => void) {
   window.addEventListener('hashchange', update);
   return () => window.removeEventListener('hashchange', update);
+}
+
+export function WpsLoginPage() {
+  const secure = window.isSecureContext && location.protocol === 'https:';
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!secure || failed) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      controller.abort();
+      setFailed(true);
+    }, 45_000);
+    // The first StrictMode effect is cleaned up before this import resolves.
+    void import('../wps-login').then(({ loginWithWps }) => loginWithWps(controller.signal))
+      .then(() => {
+        if (!controller.signal.aborted) location.replace('/#/v3');
+      }).catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      }).finally(() => clearTimeout(timer));
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [secure, failed]);
+
+  return (
+    <main className="rd-login" aria-labelledby="rd-login-heading">
+      <Daybreak/>
+      <div className="rd-login-content">
+        <StarMark/>
+        <h1 id="rd-login-heading">登录星伴</h1>
+        {secure && !failed ? <p role="status">正在确认你的 WPS 协作身份…</p> : <>
+          <p role="alert">{secure ? 'WPS 登录未完成，请确认当前账号有权访问星伴。'
+            : '当前连接不安全，请从 WPS 协作打开星伴的 HTTPS 入口。'}</p>
+          {secure && <button className="rd-login-action" type="button" onClick={() => setFailed(false)}>重新登录</button>}
+          <small>你也可以在原工作台使用公司账号登录。</small>
+        </>}
+      </div>
+    </main>
+  );
 }
 
 export function LoginPage() {

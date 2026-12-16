@@ -39,6 +39,7 @@
   font-weight: 530; line-height: 1.5; padding: 15px 20px; margin: 34px 0 14px; text-decoration: none;
   box-shadow: 0 2px 3px #17142820, 0 6px 18px -6px #17142835, inset 0 1px 1px #ffffff40;
 }
+button.rd-login-action { border: 0; width: 100%; font-family: inherit; font-size: inherit; cursor: pointer; }
 .rd-login-action:hover { background: color-mix(in srgb, var(--ink), var(--brand) 24%); }
 .rd-login-action:focus-visible { outline: 3px solid var(--brand); outline-offset: 4px; }
 .rd-login-action:active { box-shadow: none; }

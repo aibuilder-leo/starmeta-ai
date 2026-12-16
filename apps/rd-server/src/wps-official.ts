@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { P1IntegrationId } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, WpsGatewayRpc } from '@starmeta-ai/contracts/rd';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
 
@@ -11,6 +11,8 @@ export interface OfficialWpsOptions {
   baseUrl?: string; appId: string; appSecret: string; companyId: string;
   /** 卡片里的工作项链接前缀，例如企业工作台的公开地址。 */
   publicOrigin?: string;
+  /** 仅供独立网关兑换网页登录授权码，和工作项链接配置分开。 */
+  webOrigin?: string;
   timeoutMs?: number; fetch?: typeof globalThis.fetch; now?: () => Date;
 }
 
@@ -30,6 +32,7 @@ export function kso1Headers(input: { appId: string; appSecret: string; method: s
 export class OfficialWpsConfigError extends Error {}
 
 export class OfficialWpsClient implements WpsClient {
+  readonly webOrigin?: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private cached?: { token: string; expiresAt: number };
@@ -46,6 +49,9 @@ export class OfficialWpsClient implements WpsClient {
     }
     this.baseUrl = url.origin;
     this.timeoutMs = opts.timeoutMs ?? 8000;
+    const origin = opts.webOrigin;
+    if (origin?.startsWith('https://') && URL.canParse(origin) && new URL(origin).origin === origin &&
+        P1IntegrationId.safeParse(opts.appId).success) this.webOrigin = origin;
   }
 
   private now(): number { return (this.opts.now?.() ?? new Date()).getTime(); }
@@ -113,6 +119,28 @@ export class OfficialWpsClient implements WpsClient {
 
   /** 应用所属企业（核验成功才返回）。 */
   async tenant(): Promise<string> { await this.credentials(); return this.opts.companyId; }
+
+  /** 用户令牌只在本次查询中使用，不写入机器人凭证缓存。 */
+  async login(code: string) {
+    if (!this.webOrigin || !WpsGatewayRpc.login.input.safeParse({ code }).success) return;
+    const started = this.now();
+    const token = await this.request('/oauth2/token', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', client_id: this.opts.appId,
+        client_secret: this.opts.appSecret, code, redirect_uri: this.webOrigin + '/' }).toString(),
+    });
+    if (token.error !== undefined || !boundedId(token.access_token, 16_384) ||
+        (token.token_type !== undefined && (typeof token.token_type !== 'string' || token.token_type.toLowerCase() !== 'bearer')) ||
+        typeof token.expires_in !== 'number' || !Number.isSafeInteger(token.expires_in) || token.expires_in <= 0) return;
+    const path = '/v7/users/current';
+    const current = await this.request(path, { method: 'GET', headers: this.headers(token.access_token, 'GET', path) });
+    const user = object(current.data);
+    if (user?.company_id !== this.opts.companyId) return;
+    const elapsed = Math.max(0, Math.ceil((this.now() - started) / 1000));
+    return WpsGatewayRpc.login.output.safeParse({
+      companyId: user.company_id, wpsUserId: user.id, expiresIn: Math.min(7200, token.expires_in) - elapsed,
+    }).data;
+  }
 
   /** 邮箱另需字段授权。缺少邮箱不代表成员已停用，非活跃账号不披露邮箱。 */
   async activeUser(userId: string): Promise<{ active: boolean; email: string | null; externalIdHash?: string }> {

@@ -33,6 +33,7 @@ import type { RemoteExecutionClient } from './runners/types';
 import { FakeWpsClient, WpsOutboxChannel, type WpsClient } from './wps-outbox';
 import type { WpsPilotOptions } from './wps-gateway-client';
 import { WpsPilotBridge } from './p1/wps-pilot';
+import { WpsWebAuth } from './p1/wps-web';
 import { WpsConversation } from './p1/wps-conversation';
 import { FakeSandboxProvider } from './providers/fake-sandbox';
 import { podSandboxFromEnv } from './providers/pod-sandbox';
@@ -270,6 +271,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       const conversation = new WpsConversation({ chatDb, chat, cards, store, access: p1.access, start: p1.start, publicOrigin: origin });
       bridge = new WpsPilotBridge({ ...opts.wpsPilot, chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
+      if (opts.wpsPilot.web) {
+        if (opts.wpsPilot.web.origin === origin) throw new Error('wps_web_requires_separate_origin');
+        p1.wpsWeb = new WpsWebAuth(opts.wpsPilot.web, bridge);
+      }
     }
     const channels = bridge ? [bridge.reminders, bridge.notifications] : [new WpsOutboxChannel(wpsClient)];
     scheduler = new Scheduler(cp, opts.questionTimeoutMs, [...channels, ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));

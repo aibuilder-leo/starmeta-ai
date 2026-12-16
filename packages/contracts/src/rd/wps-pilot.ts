@@ -33,8 +33,19 @@ export const WpsPilot = z.strictObject({
 }).refine(({ users: [a, b] }) => !!a && !!b && a.userId !== b.userId && a.wpsUserId !== b.wpsUserId);
 export type WpsPilot = z.infer<typeof WpsPilot>;
 
+// The webview never asserts a user, tenant, return URL or OAuth client.
+export const WpsWebStart = z.strictObject({ appId: id, challenge: z.string().regex(/^[\w-]{43}$/) });
+export const WpsWebCode = z.strictObject({ code: z.string().min(1).max(2048).regex(/^[!-~]+$/) });
+export const WpsWebLogin = WpsWebCode.extend({ challenge: WpsWebStart.shape.challenge });
+export const WpsWebSession = z.strictObject({ ok: z.literal(true) });
+export type WpsWebLogin = z.infer<typeof WpsWebLogin>;
+
 // Private mutually authenticated gateway protocol. No arbitrary API forwarding.
 export const WpsGatewayRpc = {
+  login: {
+    input: WpsWebCode,
+    output: z.strictObject({ companyId: id, wpsUserId: id, expiresIn: z.number().int().positive() }),
+  },
   pull: {
     input: z.strictObject({}),
     output: z.strictObject({ companyId: id, connected: z.boolean(), message: WpsRobotMessage.nullable() }),

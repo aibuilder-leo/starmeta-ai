@@ -64,6 +64,7 @@ function keyring(ring: AuthKeys): { activeId: string; key: Buffer; keys: Map<str
 }
 
 export interface AuthSession {
+  provider?: 'wps';
   userId: string;
   issuer: string;
   displayName: string;
