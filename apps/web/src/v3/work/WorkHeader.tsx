@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
+import { WatchTask } from '../assistant/Entry';
 import { v3Link, workKindLabel } from '../copy';
 import { toneOf, userStateLabelOf } from '../status';
 import type { V3Session } from '../types';
@@ -73,6 +74,7 @@ export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify, han
         </div>
       </div>
       <div className="v3-work-actions">
+        {!readOnly && !handoff && <WatchTask task={task} className="v3-btn v3-btn-default" />}
         {handoff ? <a className="v3-btn v3-btn-default" href={workLink}>返回工作详情</a> :
           (workHandoffs?.canDraft || Boolean(workHandoffs?.handoffs.length)) &&
           <a className="v3-btn v3-btn-default" href={workLink + '?handoff=1'}>

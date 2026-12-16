@@ -12,6 +12,7 @@ import { post, rd } from '../http';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { shellLink } from './route';
+import { PersonalMeetingLink } from '../assistant/Entry';
 import { Av, EmpAv, employeeRole, meColor } from './parts';
 import { useGroupMentions } from './GroupMentions';
 import { transcribe, Voice } from './Voice';
@@ -284,6 +285,7 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
     {side.reveal && <button className="open-activity" onClick={side.reveal}>历史纪要</button>}<span className="bind">⌂ {project.name}</span></div>
     <div className="thread" role="region" aria-label="会议内容" tabIndex={0}><div className="thread-inner">
     {!selected ? <div className="card"><h2>整理这次讨论</h2>
+      {!fromGroup && <PersonalMeetingLink/>}
       {fromGroup && <p className="group-minute-notice">已选取「{fromGroup.title}」最近 {fromGroup.count} 条完整消息。确认后，「{project.name}」项目的所有成员都能查看原文和纪要。请先删去无需共享的内容。</p>}
       <label className="fl minutes-title">会议主题<input type="text" maxLength={100} value={title} onChange={e => setTitle(e.target.value)} placeholder="例如，订单筛选方案讨论" /></label>
       <div className="composer minutes-body"><textarea rows={9} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />

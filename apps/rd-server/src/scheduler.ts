@@ -16,9 +16,9 @@ export class Scheduler {
   private lastTickAt: Date | null = null;
   private lastSuccessAt: Date | null = null;
   private consecutiveFailures = 0;
-  private readonly recovery = new Map<string, { run: () => void | Promise<void>; last?: number }>();
+  private readonly recovery = new Map<string, { run: (now: Date) => void | Promise<void>; last?: number }>();
 
-  registerRecovery(name: string, run: () => void | Promise<void>) {
+  registerRecovery(name: string, run: (now: Date) => void | Promise<void>) {
     this.recovery.set(name, { run });
   }
   heartbeats(bootedAt: number, now: number) {
@@ -70,7 +70,7 @@ export class Scheduler {
   private async run(now: Date): Promise<void> {
     const failures: unknown[] = [];
     for (const job of this.recovery.values()) {
-      try { await job.run(); job.last = Date.now(); } catch (error) { failures.push(error); }
+      try { await job.run(now); job.last = Date.now(); } catch (error) { failures.push(error); }
     }
     if (this.maintenanceOnly) {
       for (const maintain of [

@@ -6,6 +6,7 @@ import { api, openOverviewStream } from './api';
 import { copy, v3Link } from './copy';
 import { CloseIcon, MenuIcon, NavIcon, PlusIcon, SearchIcon, SettingsIcon, ThemeIcon } from './icons';
 import { AccountCard } from './AccountCard';
+import { AssistantNav, AssistantScope, AssistantSurface } from './assistant/Entry';
 import { CommandPalette } from './CommandPalette';
 import { loadNotificationPrefs, newNotifications, notificationSupported, readNotificationPrefs } from './notifications';
 import { parseV3Route, type V3Route } from './router';
@@ -52,6 +53,7 @@ function applyTheme(theme: Theme): void {
 
 function routeTitle(route: V3Route, overview: Overview | null): string {
   switch (route.name) {
+    case 'assistant': return '我的助理';
     case 'chat': return '对话';
     case 'work': return '工作项';
     case 'work-item': return `工作项 ${route.id}`;
@@ -198,6 +200,7 @@ export function V3App() {
 
   const page = (() => {
     switch (route.name) {
+      case 'assistant': return <AssistantSurface route={route} overview={overview} />;
       case 'chat': return readOnly ? <div className="v3-page"><p>只读预览暂不提供对话。</p></div>
         : overviewError === 'ready' ? <Suspense fallback={<p className="v3-page" role="status">正在打开对话…</p>}>
           <ChatPage id={route.id} onDraft={prepareWork} />
@@ -225,6 +228,7 @@ export function V3App() {
   const themeAction = `当前为${themeLabel[theme]}，切换为${themeLabel[nextTheme[theme]]}`;
 
   return (
+    <AssistantScope enabled={overviewError === 'ready' && !readOnly && Boolean(overview?.personalAgent)}>
     <div className="v3-app">
       <aside id="v3-sidebar" className={menuOpen ? 'v3-sidebar v3-sidebar-open' : 'v3-sidebar'}
         role={menuOpen ? 'dialog' : undefined} aria-modal={menuOpen || undefined} aria-label="导航"
@@ -253,6 +257,7 @@ export function V3App() {
           <NavLink path="/desk" active={route.name === 'desk'} testId="nav-desk">
             <NavIcon name="desk" />工作台 {currency ? <ChipCount value={currency} /> : null}
           </NavLink>
+          <AssistantNav active={route.name === 'assistant'} />
           <NavLink path="/w" active={route.name === 'work' || route.name === 'work-item'} testId="nav-work"><NavIcon name="work" />工作项</NavLink>
           {overviewError === 'ready' && !readOnly && <NavLink path="/chat" active={route.name === 'chat'} testId="nav-chat"><NavIcon name="chat" />对话</NavLink>}
           {!readOnly && <NavLink path="/duties" active={route.name === 'duties'} testId="nav-duties"><NavIcon name="duties" />值守</NavLink>}
@@ -312,6 +317,7 @@ export function V3App() {
       }} notify={notify} />}
       <Toast message={toast} />
     </div>
+    </AssistantScope>
   );
 }
 

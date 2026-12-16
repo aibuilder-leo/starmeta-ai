@@ -94,6 +94,7 @@ const opened = openServer(dataDir, {
   presetEmployee: true,
   ...(staticDir ? { staticDir } : {}),
   trustProxyUser: env.STARMATE_TRUST_PROXY_USER === '1',
+  loopbackOnly: isLoopbackHost(host),
 });
 
 await opened.ready;

@@ -1,0 +1,146 @@
+/* The same account-only surface lives inside either version of the v3 workspace. */
+.pa-page {
+  --pa-surface: var(--panel, var(--bg));
+  --pa-soft: var(--panel-2, var(--bg-2));
+  --pa-text: color-mix(in srgb, var(--fg-3) 82%, var(--fg));
+  --pa-danger: color-mix(in srgb, var(--err) 80%, var(--fg));
+  --pa-ink: var(--ink, var(--fg));
+  --pa-on-ink: var(--on-ink, var(--bg));
+  container: personal / inline-size;
+  min-width: 0; min-height: 0; flex: 1; font-size: 14px; line-height: 1.7;
+  overflow-wrap: anywhere; color: var(--fg); background: var(--pa-surface);
+}
+.sm-shell .pa-page { overflow: auto; overscroll-behavior: contain; }
+:root[data-theme="dark"] .pa-page { color-scheme: dark; }
+.pa-inner {
+  max-width: 1040px; padding: 26px clamp(18px, 4cqi, 44px) 70px; margin: 0 auto;
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 22px;
+}
+.pa-inner:has(.pa-intake), .pa-inner:has(.pa-list) { max-width: 860px; }
+.pa-page :is(p,h1,h2,h3,ol,ul,blockquote,fieldset) { margin: 0; }
+.pa-page :is(input,textarea,select,button) { font: inherit; color: inherit; }
+.pa-page :is(h1,h2,h3) { font-weight: 600; line-height: 1.45; }
+.pa-page h1 { font-size: 21px; letter-spacing: -.03em; scroll-margin: 28px; }
+.pa-page h2 { font-size: 19px; }
+.pa-page h3 { font-size: 15px; }
+.pa-page :is(ul, ol) { padding-left: 21px; }
+.pa-page li { margin-top: 6px; }
+.pa-page li::marker { color: var(--pa-text); }
+.pa-page :is(small, .pa-small, .pa-private) { color: var(--pa-text); font-size: 12.5px; font-weight: 400; }
+.pa-page .pa-muted { color: var(--fg-2); }
+.pa-page .pa-pre { white-space: pre-wrap; }
+.pa-page :is(input, textarea, select, button, a, summary):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.pa-page :is(a, button, summary) { cursor: pointer; }
+.pa-page :is(input,textarea,button,select):disabled { opacity: .56; cursor: default; }
+.pa-page :is(.pa-alert, [role="alert"]) { color: var(--pa-danger); }
+.pa-page .pa-saved { font-size: 13px; color: color-mix(in srgb, var(--ok) 74%, var(--fg)); }
+.pa-row { display: flex; align-items: center; flex-wrap: wrap; gap: 9px 12px; }
+.pa-between { justify-content: space-between; }
+.pa-head { padding-bottom: 16px; border-bottom: 1px solid var(--line); min-height: 53px; }
+.pa-page .pa-private { display: inline-flex; align-items: center; gap: 4px; }
+.pa-page :is(.pa-btn,.pa-text) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  text-decoration: none; font-size: 13.5px; font-weight: 500; line-height: 1.5; min-height: 34px;
+}
+.pa-page .pa-text { padding: 0; border: 0; color: var(--accent); background: none; text-align: start; }
+.pa-page .pa-text:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pa-page .pa-btn {
+  padding: 7px 13px; color: var(--fg); background: var(--pa-surface); border: 1px solid var(--line-2);
+  border-radius: 10px;
+}
+.pa-page .pa-btn:hover:not(:disabled) { background: var(--pa-soft); border-color: var(--fg-3); }
+.pa-page .pa-primary { background: var(--pa-ink); color: var(--pa-on-ink); border-color: var(--pa-ink); }
+.pa-page .pa-primary:hover:not(:disabled) { background: var(--fg-2); border-color: var(--fg-2); }
+.pa-page .pa-danger { color: var(--pa-danger); border-color: color-mix(in srgb,var(--err) 52%,var(--line)); }
+.pa-page summary { color: var(--fg-2); font-size: 13px; padding-block: 4px; }
+.pa-page details[open] > summary { margin-bottom: 8px; }
+.pa-page summary:hover { color: var(--accent); }
+
+/* New intake and inline edits. */
+.pa-page :is(fieldset, .pa-action, .pa-section, .pa-report, .pa-controls, .pa-source, .pa-title) {
+  display: grid; gap: 13px; grid-template-columns: minmax(0,1fr); min-width: 0;
+}
+.pa-page fieldset { min-inline-size: 0; padding: 0; border: 0; }
+.pa-intake fieldset { gap: 18px; }
+.pa-intake h2 { font-size: 23px; }
+.pa-intake .pa-muted { margin-top: -12px; }
+.pa-page label { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; font-size: 13.5px; font-weight: 530; }
+.pa-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.pa-span { grid-column: 1 / -1; }
+.pa-page :is(input, textarea, select) {
+  min-width: 0; width: 100%; max-width: 100%; background: var(--pa-surface);
+  color: var(--fg); padding: 9px 12px; border: 1px solid var(--line-2);
+  border-radius: 10px; font-weight: 400; font-size: 14px;
+}
+.pa-page :is(input,textarea)::placeholder { color: var(--fg-3); opacity: 1; }
+.pa-page textarea { display: block; resize: vertical; min-height: 70px; }
+.pa-page :is(select,input) { min-height: 42px; }
+.pa-page .pa-pick { border-radius: 12px; background: var(--pa-soft); padding: 10px 14px; }
+.pa-page .pa-pick summary { font-size: 13.5px; font-weight: 500; }
+.pa-page .pa-submit .pa-primary { min-width: 118px; min-height: 42px; }
+
+/* Inbox. The full meeting excerpt stays on the detail page. */
+.pa-page .pa-tabs { gap: 3px; }
+.pa-page .pa-tabs button {
+  padding: 6px 10px; border-radius: 9px; font-size: 13px;
+  border: 0; background: none; color: var(--fg-2);
+}
+.pa-page .pa-tabs button:hover { background: var(--pa-soft); }
+.pa-page .pa-tabs button[aria-pressed=true] { color: var(--fg); font-weight: 600; background: var(--pa-soft); }
+.pa-page .pa-record { color: inherit; text-decoration: none; display: grid; gap: 8px; padding: 20px 3px; border-bottom: 1px solid var(--line); }
+.pa-page .pa-record h2 { font-size: 16px; }
+.pa-page .pa-record:hover h2 { color: var(--accent); }
+.pa-page .pa-record:first-child { padding-top: 0; }
+.pa-page .pa-notice { color: var(--accent); font-size: 13px; font-weight: 550; }
+.pa-page .pa-excerpt { color: var(--fg-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pa-page .pa-recap { background: var(--pa-soft); border-radius: 10px; padding: 12px; display: grid; gap: 6px; }
+.pa-page .pa-recap b { font-weight: 550; margin-inline-end: 5px; }
+.pa-page .pa-record:has(.pa-recap) .pa-excerpt { display: block; }
+.pa-page .pa-tag { display: inline-flex; background: var(--pa-soft); color: var(--fg-2); border-radius: 6px; padding: 2px 7px; font-size: 12.5px; }
+
+/* Follow-up schedule stays next to the report at desktop widths. */
+.pa-page .pa-title { gap: 7px; }
+.pa-page .pa-title h2 { font-size: 23px; }
+.pa-page .pa-outcome { display: grid; gap: 6px; background: var(--ok-bg); padding: 14px 18px; border-radius: 12px; }
+.pa-page .pa-notification { color: var(--accent); background: var(--accent-bg); padding: 10px 16px; border-radius: 12px; }
+.pa-notification p { flex: 1; }
+.pa-page .pa-layout { display: grid; gap: 32px; grid-template-columns: minmax(0,1fr) 304px; align-items: start; }
+.pa-page .pa-controls { grid-column: 2; grid-row: 1; padding: 19px; border: 1px solid var(--line-2); border-radius: 15px; font-size: 13px; }
+.pa-page .pa-controls .pa-grid { grid-template-columns: minmax(0,1fr); }
+.pa-page .pa-manage .pa-text { color: var(--pa-text); font-size: 13px; }
+.pa-page .pa-controls details { border-top: 1px solid var(--line); padding-top: 10px; }
+.pa-page .pa-events { list-style: none; padding-left: 0; }
+.pa-page .pa-events li + li { margin-top: 12px; }
+.pa-page .pa-report { gap: 26px; grid-column: 1; grid-row: 1; }
+.pa-page .pa-key { display: grid; gap: 8px; padding: 16px 18px; border-radius: 12px; background: var(--accent-bg); }
+.pa-page .pa-key :is(h3, summary) { color: var(--accent); }
+.pa-page .pa-key .pa-draft { background: var(--pa-surface); }
+.pa-page .pa-section + .pa-section { padding-top: 22px; border-top: 1px solid var(--line); }
+.pa-page .pa-draft { padding: 12px 16px 16px; background: var(--pa-soft); border-radius: 12px; display: grid; gap: 4px; }
+.pa-page .pa-draft h3 { font-size: 14px; }
+.pa-page .pa-source { color: var(--fg-2); font-size: 13px; border-left: 2px solid var(--line-2); padding-left: 15px; }
+.pa-page .pa-findings { list-style: none; padding: 0; }
+.pa-page .pa-finding { display: grid; grid-template-columns: 70px minmax(0,1fr); align-items: start; gap: 10px; margin: 0; padding-block: 15px; border-top: 1px solid var(--line); }
+.pa-page .pa-kind { font-weight: 550; color: var(--accent); font-size: 13px; }
+.pa-page .pa-finding .pa-muted { margin-top: 4px; font-size: 13px; }
+.pa-page blockquote { font-size: 12.5px; color: var(--pa-text); border-left: 2px solid var(--line-2); padding-left: 10px; margin-top: 8px; }
+
+@container personal (max-width: 810px) {
+  .pa-page .pa-layout { grid-template-columns: minmax(0,1fr); gap: 22px; }
+  .pa-page .pa-controls, .pa-page .pa-report { grid-column: auto; grid-row: auto; }
+}
+@container personal (max-width: 560px) {
+  .pa-inner { padding: 16px 16px 46px; gap: 18px; }
+  .pa-page .pa-grid { grid-template-columns: minmax(0,1fr); }
+  .pa-page .pa-row { gap: 6px 9px; }
+  .pa-page .pa-tabs { gap: 2px; }
+  .pa-page .pa-tabs button { padding-inline: 6px; }
+  .pa-page .pa-finding { grid-template-columns: minmax(0,1fr); gap: 4px; }
+  .pa-page .pa-controls { padding: 15px; }
+  .pa-page .pa-title h2, .pa-intake h2 { font-size: 20px; }
+  .pa-page :is(input,textarea,select) { font-size: 16px; }
+  .pa-page :is(.pa-btn,.pa-text,summary,.pa-tabs button) { min-height: 40px; }
+  .pa-page .pa-submit .pa-primary { width: 100%; }
+}

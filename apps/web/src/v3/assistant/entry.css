@@ -1,0 +1,19 @@
+.sm-shell .entry-actions:has([data-testid="nav-assistant"]) { flex-direction: column; gap: 1px; }
+.sm-shell .entry-actions .work-story .pa-count, .v3-app .pa-count {
+  padding: 1px 7px; background: var(--accent-bg); color: var(--accent);
+  margin-inline-start: auto; border-radius: 20px; font-size: 12px; line-height: 1.55;
+  font-variant-numeric: tabular-nums; font-weight: 600;
+}
+.sm-shell .assistant-pane { grid-column: 2 / -1; }
+.pa-fallback { margin: auto; color: var(--fg-3); padding: 32px; }
+.sm-shell .brief-meta:has([data-testid="watch-task"]) { flex-wrap: wrap; }
+.sm-shell .brief-meta .pa-brief-link {
+  display: inline-flex; align-items: center; gap: 5px; color: var(--accent);
+  font-size: 13px; white-space: nowrap; padding: 4px 0;
+}
+.sm-shell .brief-meta .pa-brief-link:hover { text-decoration: underline; }
+@media (max-width: 650px), (min-width: 901px) and (max-width: 1180px) {
+  .sm-shell .main-head:has([data-testid="watch-task"]) { flex-wrap: wrap; }
+  .sm-shell .main-head:has([data-testid="watch-task"]) .title { flex-basis: calc(100% - 48px); }
+  .sm-shell .main-head:has([data-testid="watch-task"]) .story-link { margin-left: 0; }
+}
