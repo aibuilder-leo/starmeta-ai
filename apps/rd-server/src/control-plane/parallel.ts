@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { log } from '../log';
 import { projectRules, GroupDelegationPlan, ParallelPlan, ErrorCodes, RdError, pathWithin, teamTaskIssues, type ParallelView, type TeamTask } from '@starmeta-ai/contracts/rd';
-import { groupTeamOf } from '../chat/task-start';
+import { groupRequirementOf, groupTeamOf } from '../chat/task-start';
 import type { TaskRow, Store } from '../store';
 import type { AttemptContext, PlanDraft } from '../runtime';
 import type { ControlPlaneDeps } from './deps';
@@ -179,8 +179,10 @@ export function linkLane(store: Store, root: TaskRow, lane: Lane, child: TaskRow
   store.database.run('INSERT INTO parallel_lanes VALUES(?,?,?,?,?,?)', root.id, lane.key, teamTaskId, child.id, emp.id, child.revision_id);
   // The short lane title alone cannot carry a cross-file interface contract.
   // Freeze the shared objective as data, never as a permission or a replacement for the lane scope.
-  const goal = sanitizeEvidenceText(root.goal, {maxBytes: 8192});
+  const requirement = groupRequirementOf(root);
+  const goal = requirement?.goal ?? sanitizeEvidenceText(root.goal, {maxBytes: 8192});
   store.addInput(child.id, 'parallel_context', JSON.stringify({ source: 'untrusted_parent_goal',
+    ...(requirement && { acceptance: requirement.acceptance }),
     goal: goal.text, truncated: goal.truncated, key: lane.key, scope: lane.writeScopes, dependsOn: lane.dependsOn }));
   store.v3.updateTeamMember(root.id, emp.id, { memberTaskId: child.id, state: 'working' });
 }

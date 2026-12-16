@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ErrorCodes, GroupTeam, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
+import { sanitizeEvidenceText } from '../evidence-text';
 import { parseEmployeeSkills } from '../control-plane/shared';
 import { assertGroupDispatch } from './group-dispatch';
 
@@ -16,6 +17,16 @@ export type CardSource = z.infer<typeof CardSource>;
 export function groupTeamOf(task: Pick<TaskRow, 'source_kind' | 'source_ref_json'>) {
   if (task.source_kind === 'task_card') return CardSource.parse(JSON.parse(task.source_ref_json)).groupTeam;
 }
+
+/** Keep the 4000-character request separate from the frozen criteria. Redact each value before JSON encoding. */
+export function groupRequirementOf(task: Pick<TaskRow, 'source_kind' | 'source_ref_json' | 'goal'>) {
+  if (task.source_kind !== 'task_card') return;
+  const card = CardSource.parse(JSON.parse(task.source_ref_json));
+  if (!card.groupTeam) return;
+  const clean = (text: string) => sanitizeEvidenceText(text, { maxBytes: 65536 });
+  return { goal: clean(task.goal), acceptance: card.acceptance.map(item => clean(item).text) };
+}
+
 /** This restriction is frozen by the card owner, never inferred from a prompt or a model plan. */
 export function isDiffOnlyCard(task: Pick<TaskRow, 'task_kind' | 'source_kind' | 'source_ref_json'>): boolean {
   if (task.task_kind !== 'coding' || task.source_kind !== 'task_card') return false;

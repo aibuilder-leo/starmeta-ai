@@ -43,7 +43,7 @@ import { deletionEntriesFromCommit } from '../deletion';
 import { RemoteOutcomeUnknown } from '../runners/remote';
 import { FakeRemoteClient } from '../runners/fake-remote';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
-import { bindCardTeam, CardSource, groupTeamOf, isDiffOnlyCard, isOnboardingCard } from '../chat/task-start';
+import { bindCardTeam, CardSource, groupRequirementOf, groupTeamOf, isDiffOnlyCard, isOnboardingCard } from '../chat/task-start';
 import { acceptedDesignInput } from './design-stage';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
 import { contentHash, localWorkspaceBackend } from '../runtime-files';
@@ -1455,9 +1455,15 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
   const authorization = task.autonomy_policy === 'v2_publish' && plan?.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json)) : undefined;
   const position = taskPosition(deps.store, task);
   const previousReport = task.task_kind === 'review' ? deps.store.artifacts(task.id).find((item) => item.kind === 'report' && item.base_sha === task.base_sha && item.delivery_version < task.delivery_version) : undefined;
+  const inputs = deps.store.inputs(task.id);
+  const notes: unknown[] = inputs.filter(item => ['note', 'approved_scope', 'source_report', 'gate_rejected', 'parallel_conflict', 'parallel_context'].includes(item.kind));
+  const requirement = groupRequirementOf(task);
+  const goal = plan?.goal ?? requirement?.goal.text ?? task.goal;
+  if (requirement) notes.push({ kind: 'group_requirement', acceptance: requirement.acceptance,
+    ...(goal !== requirement.goal.text && { goal: requirement.goal.text }) });
   return {
     // Published v2 plans are authorized for execution, not v1 confirmations.
-    goal: plan?.goal ?? task.goal, planHash: plan?.plan_hash ?? null, planConfirmed: plan?.status === 'confirmed' || (task.autonomy_policy === 'v2_publish' && plan?.status === 'published'),
+    goal, planHash: plan?.plan_hash ?? null, planConfirmed: plan?.status === 'confirmed' || (task.autonomy_policy === 'v2_publish' && plan?.status === 'published'),
     allowedPaths: authorization?.allowedPaths ?? (plan ? JSON.parse(plan.allowed_paths_json) as string[] : task.child_scope_json ? JSON.parse(task.child_scope_json) as string[] : []), answers: deps.store.answers(task.id),
     delivery: plan ? plan.delivery as DeliveryKind : null, publicNumber: task.public_number,
     taskKind: task.task_kind, workKind: task.work_kind, baseSha: task.base_sha ?? undefined,
@@ -1467,7 +1473,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       forbidden: JSON.parse(plan.forbidden_json) as string[], delivery: plan.delivery as DeliveryKind,
       acceptanceChecks: JSON.parse(plan.acceptance_checks_json) as PlanDraft['acceptanceChecks'],
       children: (JSON.parse(plan.extras_json) as { children?: ChildSessionRequest[] }).children ?? [] } : undefined,
-    notes: deps.store.inputs(task.id).filter((item) => ['note', 'approved_scope', 'source_report', 'gate_rejected', 'parallel_conflict', 'parallel_context'].includes(item.kind)), rework: deps.store.inputs(task.id).filter((item) => item.kind === 'review'),
+    notes, rework: inputs.filter(item => item.kind === 'review'),
     previousReport: previousReport ? { source: 'untrusted_previous_report', deliveryVersion: previousReport.delivery_version, reportHash: previousReport.sha256, report: JSON.parse(previousReport.data_json) as ReviewReport } : undefined,
     failureEvidence: { evidence: deps.store.latestEvidence(task.id) ?? null, failure: task.failure_json ? JSON.parse(task.failure_json) as unknown : null },
     memories: (JSON.parse(task.memory_set_json) as FrozenMemory[]).map(({ id, revision, text }) => ({ id, revision, text })),

@@ -44,7 +44,7 @@ export function workCommand(group: GroupSummary, row: WorkRow, startedBy: CardAc
   };
   const body: CreateSessionBody = {
     projectId: group.projectId, requestId: source.cardId, employeeId: row.lead_id, workKind: 'code', runnerPref: 'auto',
-    memberEmployeeIds: plan.delegates.map(d => d.employeeId), goal: row.text + '\n\n验收：\n' + plan.acceptance.join('\n'),
+    memberEmployeeIds: plan.delegates.map(d => d.employeeId), goal: row.text,
   };
   return { body, source };
 }
@@ -63,6 +63,7 @@ export function assertGroupDispatch(store: Store, source: CardSource, taskId: st
     author, team.groupId, task.project_id, row.group_version, row.lead_id);
   const plan = GroupWorkPlan.parse(JSON.parse(row.plan_json));
   if (!valid || author !== row.author_id || row.task_id || row.group_version !== team.groupVersion ||
+    row.text !== task.goal || requestHash(plan.acceptance) !== requestHash(source.acceptance) ||
     row.lead_id !== task.employee_id || row.lead_id !== source.buildEmployeeId || plan.reviewEmployeeId !== source.reviewEmployeeId ||
     requestHash(plan.delegates) !== requestHash(team.delegates) || Boolean(source.diffOnly) !== Boolean(row.diff_only) ||
     (!row.diff_only && isIndependentWorkspace(store, task.project_id))) {

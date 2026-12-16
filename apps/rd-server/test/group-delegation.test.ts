@@ -34,7 +34,10 @@ it.each(['fullstack-engineer', 'test-engineer'])('dispatches confirmed group wor
     const group = await post('/groups', { requestId: 'group', name: '发布协作', projectId, employeeIds: [lead, member],
       team: { mode: 'manual', leadEmployeeId: lead } }, 'group');
     const works = '/groups/' + group.id + '/works';
-    const work = GroupWork.parse(await post(works, { expectedVersion: 1, requestId: 'submit', text: '实现状态显示并补充测试', diffOnly: true }, 'submit'));
+    const text = templateId === 'fullstack-engineer'
+      ? '实现状态显示并补充测试，输出格式为 "状态"。\n'.padEnd(3996, '甲') + '保留末尾'
+      : '实现状态显示并补充测试';
+    const work = GroupWork.parse(await post(works, { expectedVersion: 1, requestId: 'submit', text, diffOnly: true }, 'submit'));
     expect(work.plan.delegates).toMatchObject([{ employeeId: member }]);
     const start = works + '/' + work.id + '/start';
     vi.stubEnv('STARMATE_MAX_PROJECT_SANDBOXES', '2');
@@ -55,8 +58,11 @@ it.each(['fullstack-engineer', 'test-engineer'])('dispatches confirmed group wor
       ['review', null], ['done', null], ...(templateId === 'test-engineer' ? [['done', null]] : []),
     ]);
     expect(root.employee_id).toBe(lead);
+    expect(root.goal).toBe(text);
     const planning = calls.mock.calls.map(([ctx]) => ctx).filter(ctx => ctx.resolveDelegation);
     expect(planning.map(ctx => ctx.taskId)).toEqual([id]);
+    expect(planning[0]!.snapshot.goal).toBe(text);
+    expect(planning[0]!.snapshot.notes).toContainEqual({ kind: 'group_requirement', acceptance: work.plan.acceptance });
     expect(taskFinishFor(planning[0]!)?.description).toContain('plan.children');
     const resolve = planning[0]!.resolveDelegation!;
     const child = { goal: '工作', childKey: 'work1', allowedPaths: ['test/check.mjs'], runnerPref: 'local' as const, dependsOn: [] };
@@ -80,6 +86,9 @@ it.each(['fullstack-engineer', 'test-engineer'])('dispatches confirmed group wor
       expect(children.find(c => c.employee_id === member)!.base_sha).toBe(store.latestEvidence(implementation.id)?.commit_sha);
     }
     for (const child of children) {
+      const context = store.inputs(child.id).find(item => item.kind === 'parallel_context')!;
+      expect(JSON.parse(context.text)).toMatchObject({ goal: text, acceptance: work.plan.acceptance, truncated: false });
+      expect(calls.mock.calls.find(([ctx]) => ctx.taskId === child.id)![0].snapshot.notes).toContainEqual(context);
       expect(p1ChildBinding(store.database, child.id, store.listRuns(child.id)[0]!.id)?.parentTaskId).toBe(id);
       expect(store.mustPlan(child.plan_version_id!).delivery).toBe('diff');
       expect(store.v3.sandboxesForTask(child.id)).toContainEqual(expect.objectContaining({ purpose: 'verify', state: 'released' }));
