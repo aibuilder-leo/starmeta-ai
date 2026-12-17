@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { sessionView } from './fixtures/v3';
 
 const staff = {id:'e1',name:'阿程',state:'ready',projectIds:['north'],color:'#00614d',templateName:'全栈工程师'};
 const project = {id:'north',name:'北区结算'};
@@ -61,6 +62,7 @@ test('首页先显示我能处理的最早待办，分清同事的权限，切�
   await expect(box).toContainText('沈工');
   await expect(box).toContainText('发起人不能批准自己的高风险操作');
   await expect(box).not.toContainText('需要你确认');
+  await expect(box.getByRole('link',{name:/查看审批/})).toHaveCount(0);
   await expect(box.locator('a[href="#/v3/g/10"]')).toHaveAccessibleName(/查看任务/);
   expect((await new AxeBuilder({page}).include('.work-briefing').analyze()).violations).toEqual([]);
   await page.getByRole('combobox',{name:'新对话关联项目'}).selectOption('south');
@@ -68,6 +70,44 @@ test('首页先显示我能处理的最早待办，分清同事的权限，切�
   await expect(box).not.toContainText(answer.title);
   await expect(box).not.toContainText('沈工');
   await expect(box.getByRole('link',{name:/任务小结/})).toHaveAttribute('href','#/v3/brief/8?summary=1');
+  expect(writes).toEqual([]);
+});
+
+test('侧栏只汇总可见项目内本人能处理的事项，查看审批定位主区且不提交决定', async ({ page }) => {
+  const mine = { ...item('tsk_1', '实现健康检查接口', 'waiting', 20), waitReason: 'gate',
+    handling: { kind: 'gate', actionableByMe: true, since: started(20), handlers: [] } };
+  const southern = { ...review, projectId: second.id };
+  const revoked = { ...answer, projectId: 'revoked' };
+  const { box, writes } = await openHome(page, { inbox: [decision, mine, southern, revoked], active: [], recent: [] });
+  const target = '#/v3/g/tsk_1?focus=gate';
+  await expect(box.getByRole('link', { name: /查看审批/ })).toHaveAttribute('href', target);
+  const button = page.getByRole('button', { name: '等你处理 2', exact: true });
+  await expect(page.getByRole('complementary', { name: '工作台导航' })).not.toContainText(revoked.title);
+  await button.click();
+  const inbox = page.getByRole('region', { name: '我的待办' });
+  await expect(button).toHaveAttribute('aria-expanded', 'true');
+  await expect(inbox).toBeFocused();
+  await expect(inbox.getByRole('link')).toHaveCount(2);
+  await expect(inbox).toContainText(southern.title);
+  await expect(inbox).not.toContainText(decision.title);
+  await expect(inbox).not.toContainText(revoked.title);
+  expect((await new AxeBuilder({ page }).include('.nav-inbox').analyze()).violations).toEqual([]);
+  const entry = inbox.getByRole('link', { name: /查看审批/ });
+  await expect(entry).toHaveAttribute('href', target);
+  await expect(entry).toHaveAccessibleName(/北区结算/);
+  const base = sessionView();
+  await page.route('**/rd-api/api/sessions/tsk_1', route => route.fulfill({ json: {
+    ...base, task: { ...base.task, ...mine, projectName: project.name },
+    p1Features: { approvableGateIds: ['gate_1'] },
+  } }));
+  await page.route('**/rd-api/api/sessions/tsk_1/team-timeline*', route => route.fulfill({ json: { items: [] } }));
+  await entry.click();
+  await expect(inbox).toBeHidden();
+  const card = page.getByRole('region', { name: '操作审批' });
+  await expect(card).toBeFocused();
+  await button.click();
+  await entry.click();
+  await expect(card).toBeFocused();
   expect(writes).toEqual([]);
 });
 
@@ -185,6 +225,7 @@ test('刷新失败收回过期动作，恢复后展示新状态，保留未发�
   records.offline=true;
   await page.clock.fastForward(13000);
   await expect(box).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /等你处理/ })).toHaveCount(0);
   await expect(input).toHaveValue('继续核对');
   records.offline=false;
   records.inbox=[];

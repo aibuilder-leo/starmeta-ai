@@ -175,12 +175,14 @@ test('任务群实况按运行切换工作沙箱，续读到末页且不混入�
   expect(requests.some(path => path.includes('/verify/'))).toBe(false);
 });
 
-test('任务群在主区展示群时间线并能批准闸门，员工档案展示统计', async ({ page }) => {
+async function openGateGroup(page: Page, permissions?: { readOnlyPreview?: boolean; approvableGateIds?: readonly string[] }) {
   await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
   const decisions: unknown[] = [];
+  const gate = { id: 'g1', state: 'pending', summary: { ruleIds: [], what: '变更依赖', why: '会改依赖清单', scope: ['package.json'], consequence: '未批准前不会执行该操作' } };
   const session = { task: { id: 'tsk_1', publicNumber: 'T-1', title: '修复导出乱码', employeeId: 'e1', projectName: 'pay-service', state: 'waiting', waitReason: 'gate', version: 3, deliveryVersion: 0, branch: 'b' },
     plan: { id: 'pl', version: 1, status: 'published', stages: [{ name: '改编码' }], acceptance: ['中文正常'], allowedPaths: [], forbidden: [] }, timeline: [], deliveries: [], questions: [], report: null, mr: null, evidence: null,
-    session: { gates: [{ id: 'g1', state: 'pending', summary: { ruleIds: [], what: '变更依赖', why: '会改依赖清单', scope: ['package.json'], consequence: '' } }], sandboxes: [] } };
+    p1Features: permissions && { deliveryComments: true, falsePass: false, observations: false, ...permissions },
+    session: { gates: [gate], sandboxes: [] } };
   await page.route('**/rd-api/api/**', (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/rd-api', '');
@@ -190,24 +192,59 @@ test('任务群在主区展示群时间线并能批准闸门，员工档案展�
     if (path === '/api/sessions/tsk_1/team-timeline') return route.fulfill({ json: { rootTaskId: 'tsk_1', items: [
       { id: 'r', at: '2026-12-10T08:00:00.000Z', actor: { kind: 'user' }, kind: 'request', text: '修复导出乱码', taskId: 'tsk_1', publicNumber: 'T-1' },
       { id: 'p', at: '2026-12-10T08:01:00.000Z', actor: { kind: 'employee', id: 'e1', name: '阿程' }, kind: 'plan', text: '计划已公示', taskId: 'tsk_1', publicNumber: 'T-1' }] } });
-    if (path === '/api/sessions/tsk_1/gates/g1/decision') { decisions.push(request.postDataJSON()); return route.fulfill({ json: {} }); }
+    if (path === '/api/sessions/tsk_1/gates/g1/decision') {
+      const decision = request.postDataJSON();
+      decisions.push(decision);
+      gate.state = decision.decision === 'approve' ? 'approved' : 'rejected';
+      session.task.version++;
+      return route.fulfill({ json: {} });
+    }
     if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 4, completed: 3, completionRate: .75, leadTimeMedianMs: 5_400_000, recent: [{ taskId: 'tsk_0', publicNumber: 'T-0', title: '对账超时', outcome: 'reworked', at: '2026-12-09T08:00:00.000Z' }], failureReasons: [{ code: 'rework', count: 1 }] } });
     if (path === '/api/metrics') return route.fulfill({ json: { windowDays: 7, generatedAt: '2026-12-10T08:00:00.000Z', sampleSize: { reviewed: 4, accepted: 3 }, acceptedCount: 3, firstPassRate: .5, averageReworkRounds: .3, noInterventionRate: .6, weeklyWallMs: 3_600_000, weeklyWallLimitMs: 36_000_000, modelCostMilli: 12_000 } });
     if (path === '/api/memories') return route.fulfill({ json: { memories: [] } });
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto('/#/v3/g/tsk_1');
+  const card = page.getByRole('region', { name: '操作审批' });
+  await expect(card).toContainText('package.json');
+  return { card, decisions };
+}
+
+test('任务群的右栏只定位审批，主区拒绝须填写原因，员工档案展示统计', async ({ page }) => {
+  const { card, decisions } = await openGateGroup(page);
   await expect(page.locator('.thread .m.me .bubble')).toHaveText('修复导出乱码');
-  await expect(page.locator('.thread .card.attn')).toContainText('会改依赖清单');
-  await expect(page.locator('.need')).toContainText('变更依赖');
-  await page.getByRole('button',{name:'先别执行'}).click();
-  await expect(page.getByRole('button',{name:'确认拒绝'})).toBeDisabled();
-  await page.getByLabel('拒绝理由').fill('  请保留当前依赖  ');
-  await page.getByRole('button',{name:'确认拒绝'}).click();
-  await expect.poll(() => decisions).toEqual([{expectedVersion:3,decision:'reject',note:'请保留当前依赖'}]);
-  await page.locator('.thread .card.attn').getByRole('button',{name:'批准',exact:true}).click();
-  await expect.poll(() => decisions).toHaveLength(2);
-  expect(decisions[1]).toEqual({ expectedVersion: 3, decision: 'approve' });
+  await expect(card).toContainText('会改依赖清单');
+  await expect(card).toContainText('变更依赖');
+  await expect(page.getByRole('button', { name: /^批准/ })).toHaveCount(1);
+  await expect(card.getByRole('button', { name: '批准本次变更', exact: true })).toBeEnabled();
+  await card.getByRole('button', { name: '查看计划 v1' }).click();
+  const plan = page.getByRole('region', { name: '计划正文' });
+  await expect(plan).toContainText('改编码');
+  await expect(plan).toContainText('中文正常');
+  expect(decisions).toEqual([]);
+  await page.getByRole('button', { name: '‹ 任务', exact: true }).click();
+  const locate = page.getByRole('region', { name: '任务详情' }).getByRole('button', { name: '定位审批' });
+  await locate.press('Enter');
+  await expect(card).toBeFocused();
+  await expect(card).toBeInViewport();
+  await checkWorkspaceAccess(page, '任务群审批与进度侧栏');
+  const reject = card.getByRole('button', { name: '拒绝并说明…' });
+  const reason = card.getByRole('textbox', { name: '拒绝理由' });
+  await reject.click();
+  await expect(reason).toBeFocused();
+  await reason.fill('   ');
+  await expect(card.getByRole('button', { name: '确认拒绝' })).toBeDisabled();
+  await card.getByRole('button', { name: '取消' }).click();
+  await expect(reason).toHaveCount(0);
+  await expect(reject).toBeFocused();
+  expect(decisions).toEqual([]);
+  await reject.click();
+  await reason.fill('  请保留当前依赖  ');
+  await card.getByRole('button', { name: '确认拒绝' }).click();
+  await expect(page.getByText('已拒绝本次变更', { exact: true })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await expect(locate).toHaveCount(0);
+  expect(decisions).toEqual([{ expectedVersion: 3, decision: 'reject', note: '请保留当前依赖' }]);
 
   await page.goto('/#/v3/dm/e1');
   await expect(page.locator('.kpi').first()).toContainText('75%');
@@ -216,6 +253,28 @@ test('任务群在主区展示群时间线并能批准闸门，员工档案展�
   await expect(page.locator('.task-i')).toContainText('返工后通过');
   await expect(page.locator('.fail-r')).toContainText('退回返工');
 });
+
+test('任务群的审批人只能在主区批准本次变更', async ({ page }) => {
+  const { card, decisions } = await openGateGroup(page, { approvableGateIds: ['g1'] });
+  await card.getByRole('button', { name: '批准本次变更' }).click();
+  await expect(page.getByText('已批准本次变更', { exact: true })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^批准/ })).toHaveCount(0);
+  expect(decisions).toEqual([{ expectedVersion: 3, decision: 'approve' }]);
+});
+
+for (const [scenario, permissions] of [
+  ['只读预览', { readOnlyPreview: true, approvableGateIds: ['g1'] }],
+  ['仅能批准其他操作', { approvableGateIds: ['other'] }],
+  ['未返回可审批列表', {}],
+] as const) {
+  test('任务群仅显示待审批内容，不提供批准或拒绝操作 · ' + scenario, async ({ page }) => {
+    const { card, decisions } = await openGateGroup(page, permissions);
+    await expect(card).toContainText('等待审批');
+    await expect(page.getByRole('button', { name: /批准|拒绝|先别执行/ })).toHaveCount(0);
+    expect(decisions).toEqual([]);
+  });
+}
 
 test('员工记录复用档案数据，区分工作完成和实际合并，切换员工清除旧资料', async ({ page }) => {
   await page.clock.install();
@@ -816,7 +875,17 @@ for (const viewport of [{width:390,height:844},{width:768,height:1024}]) {
     await expect(page.locator('.thread')).toContainText('未安排，可选');
     await expect(page.locator('.thread')).not.toContainText('未找到合适的员工');
     await page.locator('.thread').getByText('开始任务').click();
-    await page.locator('.thread').getByRole('button',{name:'批准'}).click();
+    const approval = page.getByRole('region', { name: '操作审批' });
+    await expect(approval).toBeVisible();
+    const details = page.getByRole('button', { name: '打开详情' });
+    await details.click();
+    await page.getByRole('button', { name: '定位审批' }).click();
+    await expect(details).toHaveAttribute('aria-expanded', 'false');
+    await expect(approval).toBeFocused();
+    await expect(approval).toBeInViewport();
+    expect(await approval.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    expect(decisions).toEqual([]);
+    await approval.getByRole('button', { name: '批准本次变更' }).click();
     await page.locator('.thread').getByRole('button',{name:'通过',exact:true}).click();
     expect(attempts).toBe(2);
     await expect.poll(()=>decisions).toEqual([{expectedVersion:7,decision:'approve'},{expectedVersion:8,decision:'accept'}]);

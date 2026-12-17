@@ -11,10 +11,21 @@
 .sm-shell .work-briefing .briefing-title h2 {
   justify-content:flex-start; gap:8px; margin:0; color:var(--fg-2); font-size:14px; font-weight:550;
 }
-.sm-shell .briefing-row {
-  border:1px solid var(--line); border-radius:15px; padding:17px 20px; background:var(--panel);
-  box-shadow:0 2px 4px #18183f04;
+.sm-shell .briefing-list {
+  border:1px solid var(--line-2); border-radius:14px; background:var(--panel);
+  padding:0 18px; box-shadow:0 2px 4px #18183f04;
 }
+.sm-shell .briefing-row { padding:16px 0; }
+.sm-shell .briefing-info { display:flex; gap:14px; align-items:center; }
+.sm-shell .briefing-icon {
+  display:grid; place-items:center; width:38px; height:38px; flex:none; border-radius:11px;
+  background:var(--panel-2); color:var(--fg-2);
+}
+.sm-shell [data-state=mine] .briefing-icon {
+  background:var(--warn-bg); color:color-mix(in srgb,var(--warn) 82%,var(--fg));
+}
+.sm-shell [data-state=work] .briefing-icon { background:var(--accent-bg); color:var(--accent); }
+.sm-shell [data-state=done] .briefing-icon { background:var(--ok-bg); color:var(--ok); }
 .sm-shell .work-briefing[data-kind=mine] .briefing-title h2::before {
   content:''; width:7px; height:7px; margin:0 3px; border-radius:50%; background:#fa8852; box-shadow:0 0 0 3px #fe9e611a;
 }
@@ -22,7 +33,7 @@
   padding:5px; font:inherit; background:none; border:0; color:var(--accent); font-size:13px; font-weight:550;
 }
 .sm-shell .work-briefing .briefing-title button:hover { background:var(--accent-bg); }
-.sm-shell .briefing-row+.briefing-row { margin-top:9px; }
+.sm-shell .briefing-row+.briefing-row { border-top:1px solid var(--line); }
 .sm-shell .briefing-row>div:first-child { flex:1; min-width:0; }
 .sm-shell .briefing-row strong { display:block; font-size:15px; line-height:1.5; font-weight:560; }
 .sm-shell .briefing-row p { font-size:13px; line-height:1.6; margin:5px 0 0; color:var(--fg-3); }
@@ -32,12 +43,16 @@
   color:var(--accent); background:var(--accent-bg); white-space:nowrap; text-decoration:none; font-size:13px; font-weight:550;
 }
 .sm-shell .work-briefing .briefing-links a:hover { box-shadow:inset 0 0 0 1px var(--accent); }
-.sm-shell .work-briefing[data-kind=mine] .briefing-row:first-of-type a { background:var(--ink); color:var(--on-ink); }
-.sm-shell .work-briefing[data-kind=mine] .briefing-row:first-of-type a:hover { background:var(--accent); }
+.sm-shell .work-briefing[data-kind=mine] .briefing-row:first-of-type a { background:var(--accent); color:var(--panel); }
+.sm-shell .work-briefing[data-kind=mine] .briefing-row:first-of-type a:hover { background:color-mix(in srgb,var(--accent) 90%, var(--fg)); }
 @container briefing (width < 530px) {
   .sm-shell .work-briefing .briefing-row { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
   .sm-shell .work-briefing .briefing-row strong { font-size:15px; }
   .sm-shell .work-briefing .briefing-links { flex-wrap:wrap; justify-content:flex-start; }
   .sm-shell .work-briefing .briefing-links a { min-height:40px; flex:1; }
 }
-@media(max-width:560px) { .sm-shell .briefing-row { padding:14px; } }
+@media(max-width:560px) {
+  .sm-shell .briefing-list { padding:0 14px; }
+  .sm-shell .briefing-info { gap:10px; }
+  .sm-shell .briefing-row { padding-block:14px; }
+}

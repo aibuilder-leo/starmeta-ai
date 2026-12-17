@@ -1,0 +1,69 @@
+.sm-shell .task-room { container: room / inline-size; --reading-width: 746px; }
+.sm-shell .shell .task-room .main-head { padding: 12px 28px; min-height: 78px; }
+.sm-shell .task-path, .sm-shell .task-tools, .sm-shell .task-members {
+  display: flex; align-items: center; gap: 7px; color: var(--fg-3); font-size: 13px;
+}
+.sm-shell .task-path { white-space: nowrap; margin-bottom: 2px; }
+.sm-shell .task-path span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
+.sm-shell .task-path i { font-style: normal; opacity: .6; }
+.sm-shell .task-room .main-head .title b {
+  font-size: 18px; font-weight: 650; display: -webkit-box; overflow: hidden;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.sm-shell .task-tools { flex: none; gap: 3px; }
+.sm-shell .task-members { margin-right: 6px; border-right: 1px solid var(--line-2); padding-right: 16px; }
+.sm-shell .task-members span { font-size: 12px; }
+.sm-shell .task-room .story-link { border: none; color: var(--fg-2); font-weight: 500; background: transparent; }
+.sm-shell .task-room .story-link:hover { color: var(--accent); background: var(--accent-bg); }
+.sm-shell .task-room .thread { padding: 26px 25px; overflow-wrap: anywhere; }
+.sm-shell .shell .task-room .thread .thread-inner { padding-inline: 0; }
+.sm-shell .task-room .follows-plan > .av { visibility: hidden; }
+.sm-shell .task-room .follows-plan .gate-decision { margin-top: 0; }
+.sm-shell .task-day, .sm-shell .task-byline, .sm-shell .task-room .who time {
+  display: flex; align-items: center; gap: 10px;
+  color: var(--fg-3); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums;
+}
+.sm-shell .task-day { align-self: center; }
+.sm-shell .task-receipt {
+  display: inline-flex; align-self: center; align-items: center; gap: 7px;
+  font-size: 13px; padding: 6px 12px; border-radius: 10px; background: var(--ok-bg);
+  color: color-mix(in srgb,var(--ok) 75%,var(--fg)); overflow-wrap: anywhere;
+}
+.sm-shell .task-receipt svg { flex: none; }
+.sm-shell .task-day::before, .sm-shell .task-day::after { content: ''; height: 1px; width: 32px; background: var(--line-2); }
+.sm-shell .task-room .m.me { flex-direction: column; align-items: flex-end; gap: 6px; }
+.sm-shell .task-room .m.me .bubble {
+  background: color-mix(in srgb,var(--accent-bg) 78%,var(--panel-2)); border-radius: 15px 4px 15px 15px;
+}
+.sm-shell .task-room .m .who { align-items: center; flex-wrap: wrap; font-size: 15px; gap: 5px 10px; }
+.sm-shell .task-room .m .who small:not(:empty) { padding: 1px 6px; border-radius: 5px; background: var(--panel-2); }
+.sm-shell .task-room .task-plan { display: flex; align-items: flex-start; gap: 7px; color: var(--fg-2); }
+.sm-shell .task-plan > svg { margin-top: 5px; color: var(--accent); flex: none; }
+.sm-shell .task-room .task-plan .shell-answer { min-width: 0; font-size: 14px; }
+.sm-shell .task-room .composer-wrap { padding: 8px 25px 24px; }
+.sm-shell .task-room .group-composer { border-radius: 16px; box-shadow: 0 2px 5px #29345905,0 5px 18px #29345908; }
+.sm-shell .task-preview { text-align: center; padding: 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--fg-3); }
+
+@container room (max-width: 740px) {
+  .sm-shell .task-members span { display: none; }
+  .sm-shell .shell .task-room .main-head { padding-inline: 18px; gap: 7px; }
+  .sm-shell .task-room .thread, .sm-shell .shell .task-room .composer-wrap { padding-inline: 16px; }
+}
+@container room (max-width: 565px) {
+  .sm-shell .task-members { display: none; }
+  .sm-shell .task-room .main-head .title b { font-size: 16px; }
+  .sm-shell .task-room .story-link { padding: 8px; margin: 0; }
+  .sm-shell .task-room .task-path { font-size: 12px; }
+  .sm-shell .task-room .thread { padding-block: 16px; }
+  .sm-shell .shell .task-room .thread-inner { gap: 14px; }
+  .sm-shell .task-room .m:not(.me) { gap: 8px; }
+  .sm-shell .task-room .m .av.lg { width: 30px; height: 30px; }
+}
+@container room (max-width: 465px) {
+  .sm-shell .shell .task-room .main-head { flex-wrap: wrap; padding: 10px 15px; min-height: auto; }
+  .sm-shell .task-room .main-head .title { flex-basis: 100%; }
+  .sm-shell .task-room .task-tools { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .sm-shell .task-tools .task-members { display: flex; margin-right: auto; padding: 0; border: none; }
+  .sm-shell .task-room .story-link { padding: 3px 0 3px 10px; }
+  .sm-shell .task-room .story-link, .sm-shell .task-room .task-members { font-size: 12px; gap: 4px; }
+}

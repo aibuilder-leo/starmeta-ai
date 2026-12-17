@@ -5,6 +5,7 @@ import { userStateLabelOf } from '../status';
 import type { Overview, V3SessionCard } from '../types';
 import { useNow, waitText } from '../ui';
 import { shellLink } from './route';
+import { WorkspaceIcon } from './WorkspaceIcon';
 import './workday-briefing.css';
 
 type Focus = { task:V3SessionCard; kind:'mine'|'other'|'work'|'done' };
@@ -14,12 +15,12 @@ function validTime(time?:string) {
 }
 const since = (t:V3SessionCard) => validTime(t.handling?.since) || validTime(t.updatedAt);
 
-/** Use only the current project's overview. Absence of an enterprise handling decision is not a grant. */
-function select(overview: Overview, projectId:string):Focus[] {
+/** The sidebar and the project briefing must agree about who can act. */
+function waitingItems(overview: Overview, projects: Set<string>): Focus[] {
   const lists = overview.sessions ?? overview;
   const ids = new Set<string>();
   const take = (item:V3SessionCard) => {
-    if (!item.id || item.projectId!==projectId || ids.has(item.id)) return false;
+    if (!item.id || !item.projectId || !projects.has(item.projectId) || ids.has(item.id)) return false;
     ids.add(item.id);
     return true;
   };
@@ -31,7 +32,19 @@ function select(overview: Overview, projectId:string):Focus[] {
     if (canHandle) mine.push({task,kind:'mine'});
     else other.push({task,kind:'other'});
   }
-  if (waiting.length) return [...mine,...other];
+  return [...mine,...other];
+}
+
+export function myInbox(overview: Overview): V3SessionCard[] {
+  return waitingItems(overview, new Set(overview.projects?.map(p => p.id)))
+    .filter(row => row.kind === 'mine').map(row => row.task);
+}
+
+function select(overview: Overview, projectId:string):Focus[] {
+  const waiting = waitingItems(overview,new Set([projectId]));
+  if (waiting.length) return waiting;
+  const lists = overview.sessions ?? overview;
+  const take = (task: V3SessionCard) => !!task.id && task.projectId === projectId;
   const latest = (items:V3SessionCard[])=>items.sort((a,b)=>validTime(b.updatedAt)-validTime(a.updatedAt))[0];
   const working = latest((lists.active ?? []).filter(t=>['queued','understanding','running','verifying'].includes(t.state) && take(t)));
   if (working) return [{task:working,kind:'work'}];
@@ -46,7 +59,7 @@ function otherPeople(task:V3SessionCard) {
   return row?.reason ? message+' · '+attentionReasonText[row.reason] : message;
 }
 
-function callToAction({task,kind}:Focus) {
+export function callToAction({task,kind}:Focus) {
   if (kind==='done') return '回看成果';
   if (kind==='work') return '查看进度';
   if (kind==='other') return '查看任务';
@@ -56,6 +69,12 @@ function callToAction({task,kind}:Focus) {
     if (task.waitReason==='question') return '去回答';
   }
   return task.state==='failed' ? '查看原因' : '查看任务';
+}
+
+export function taskLink({task,kind}:Focus) {
+  const id=encodeURIComponent(task.id);
+  const focus=kind==='mine' && task.state==='waiting' && task.waitReason==='gate' ? '?focus=gate' : '';
+  return shellLink((kind==='done' ? '/brief/' : '/g/') + id + focus);
 }
 
 function Row({item,now}:{item:Focus;now:number}){
@@ -68,13 +87,17 @@ function Row({item,now}:{item:Focus;now:number}){
     : kind==='work' ? userStateLabelOf(task.state,task.waitReason) : '';
   const wait=task.handling?.since;
   const time=waiting && wait && validTime(wait) ? waitText(wait,now) : '';
-  return <article className="briefing-row">
-    <div>
+  const icon=kind==='done'?'task':kind==='work'?'activity':kind==='other'?'history':task.waitReason==='gate'?'shield':task.waitReason==='question'?'chat':'note';
+  return <article className="briefing-row" data-state={kind}>
+    <div className="briefing-info">
+      <span className="briefing-icon"><WorkspaceIcon name={icon} size={19}/></span>
+      <div>
       <strong>{task.title}</strong>
       <p>{[task.publicNumber,employee,remark,time].filter(Boolean).join(' · ')}</p>
+      </div>
     </div>
     <div className="briefing-links">
-      <a href={shellLink((kind==='done'?'/brief/':'/g/')+id)}
+      <a href={taskLink(item)}
         aria-label={callToAction(item)+' '+task.publicNumber}>{callToAction(item)}
         <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M2 8h11m-5-5 5 5-5 5"/></svg>
       </a>
@@ -98,6 +121,8 @@ export function WorkdayBriefing({overview,projectId}:{overview:Overview;projectI
       {list.length>limit && <button type="button" aria-expanded={more} onClick={()=>setMore(!more)}>
         {more?'收起':'查看其余 '+(list.length-limit)+' 项'}</button>}
     </div>
-    {(more?list:list.slice(0,limit)).map(row=><Row item={row} key={row.task.id} now={now}/>)}
+    <div className="briefing-list">
+      {(more?list:list.slice(0,limit)).map(row=><Row item={row} key={row.task.id} now={now}/>)}
+    </div>
   </section>;
 }
