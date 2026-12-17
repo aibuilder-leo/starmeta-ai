@@ -152,6 +152,31 @@ function assertNoTokenUnder(root: string): void {
   visit(root);
 }
 
+it('只读搜索遇到不支持的语法时，能按工具提示改正并在原范围内找到不同间距的行', async () => {
+  const f = await fixture();
+  mkdirSync(join(f.workspace, 'src'), { recursive: true });
+  writeFileSync(join(f.workspace, 'src/index.txt'), 'group one\ngroup two\ngroup    one\n');
+  const ctx = context(f, { taskKind: 'review', workKind: 'review' });
+  attachSandbox(f, ctx);
+  const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+  try {
+    const search = (query: string) => toolCall(proxy, 'starmate_search_text', { path: 'src', query, regex: true });
+    const rejected = await search('group\\s+one');
+    expect(rejected.result.isError).toBe(true);
+    const hint = rejected.result.content[0]!.text;
+    expect(hint).toContain('search_regex_unsupported');
+    expect(hint).toContain('[ ]+');
+    const corrected = await search('group[ ]+one');
+    expect(corrected.result.isError).toBeFalsy();
+    expect(outputOf(corrected).matches).toMatchObject([
+      { path: 'src/index.txt', line: 1 }, { path: 'src/index.txt', line: 3 },
+    ]);
+    const outside = await toolCall(proxy, 'starmate_search_text', { query: 'group', path: '../' });
+    expect(outside.result.isError).toBe(true);
+    expect(outside.result.content[0]!.text).not.toContain('[ ]+');
+  } finally { await proxy.close(); }
+});
+
 describe('V4 starmate_exec：授权快照与只读阶段', () => {
   it('计划公示前 readOnly=false 的 exec 被拒，且只读 exec 不启动真实进程', async () => {
     const f = await fixture({ replay: { 'git log --oneline -3': { stdout: ['abc1234 合成基线'] } } });

@@ -29,8 +29,11 @@ export const RuntimeEditFileResult = z.object({
 }).strict();
 export type RuntimeEditFileResult = z.infer<typeof RuntimeEditFileResult>;
 
+export const runtimeSearchRegexGuide = 'Sandbox regex supports a portable ERE subset. Use [ ]+ for one or more spaces and [0-9] for a digit. '
+  + 'Shorthands such as \\s, \\d and \\b, POSIX named classes and lookaround are unsupported.';
+
 export const RuntimeSearchOptions = z.object({
-  regex: z.boolean().optional(),
+  regex: z.boolean().optional().describe(runtimeSearchRegexGuide),
   glob: z.string().min(1).max(200).optional(),
   ignoreCase: z.boolean().optional(),
   maxResults: z.number().int().min(1).max(200).optional(),
