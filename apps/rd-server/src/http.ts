@@ -4,6 +4,8 @@ import { registerGroups } from './chat/groups';
 import { registerMeetings } from './chat/meetings';
 import type { PersonalAgent } from './personal/agent';
 import { registerPersonalAgent } from './personal/http';
+import type { ProjectExplorations } from './exploration/agent';
+import { registerExplorations, explorationAvailability } from './exploration/http';
 import type { ReadOnlyRounds } from './chat/discussion';
 import { onboardingSession } from './chat/task-start';
 import { registerChat } from './chat/http';
@@ -150,6 +152,7 @@ export interface HttpOptions {
   modelProbe?: Pick<DshChatRuntime, 'probeModel'>;
   discussion?: ReadOnlyRounds;
   personal?: PersonalAgent;
+  explorations?: ProjectExplorations;
   cards?: TaskCards;
   repositories?: RepositoryConnections;
 }
@@ -250,6 +253,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
 
   p1?.register(app);
   if (options.personal && !options.p1?.preview) registerPersonalAgent(app, options.personal, p1);
+  if (options.explorations && !options.p1?.preview) registerExplorations(app, options.explorations, p1);
   registerEmployeeModels(app, cp, p1, options.modelProbe);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.discussion && !options.p1?.preview) {
@@ -817,6 +821,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/overview', async (req) => {
     const value = await (p1 ? p1.overview(req, cp, options.repositories?.personalPolicy) : cp.overview());
     const availability: PersonalAvailability = options.personal ? { personalAgent: true } : {};
+    if (options.explorations && !options.p1?.preview) {
+      const ids = explorationAvailability(req, value.projects ?? [], options.explorations, p1);
+      if (ids.length) return { ...value, ...availability, explorationProjectIds: ids };
+    }
     return { ...value, ...availability };
   });
   app.get('/api/sessions/:id/observations', async (req) => {

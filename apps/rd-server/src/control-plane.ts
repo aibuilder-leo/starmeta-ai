@@ -64,7 +64,7 @@ import * as sessionView from './control-plane/session-view';
 import * as gates from './control-plane/gates';
 import * as release from './control-plane/release';
 import * as deliveries from './control-plane/deliveries';
-import type { PublishReconcileOutcome } from './control-plane/shared';
+import { configuration, environment, type PublishReconcileOutcome } from './control-plane/shared';
 import type { ServerConfigView, ControlPlaneDeps } from './control-plane/deps';
 
 export type { ServerConfigView } from './control-plane/deps';
@@ -304,6 +304,20 @@ export class ControlPlane {
 
   listEnvironments() {
     return overview.listEnvironments(this.deps);
+  }
+
+  async explorationScope(projectId: string, employeeId: string, enterprise: boolean) {
+    const project = this.store.mustProject(projectId);
+    if (enterprise) authority.assertP1StartEnvironment(this.deps, project);
+    const employee = this.store.mustEmployee(employeeId);
+    const bound = employee.active_revision_id && this.store.revision(employee.active_revision_id);
+    const compiled = await configuration(this.deps, employee);
+    const env = environment(this.deps);
+    if (!bound || !compiled || compiled.manifest.bundleHash !== bound.files_sha256 ||
+      compiled.manifest.employeeId !== employee.id || compiled.manifest.revisionId !== employee.active_revision_id ||
+      !(['read_code', 'submit_report'] as const).every(cap => env.capabilities.includes(cap) && compiled.template.capabilityCeiling.includes(cap)))
+      throw new Error('exploration_scope_unavailable');
+    return [...env.protectedPaths, ...JSON.parse(project.protected_paths_json) as string[]];
   }
 
   async updateEnvironment(id: string, body: { expectedVersion: number; dependencyPolicy?: 'none' | 'approved_commands'; capabilities?: AgentCapability[]; protectedPaths?: string[] }, key?: string) {

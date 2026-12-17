@@ -36,5 +36,6 @@ export * from './handoff';
 export * from './repository-connection';
 export * from './personal-repository';
 export * from './personal-agent';
+export * from './exploration';
 export * from './employee-model';
 export { ONBOARDING_SKILLS } from './employee';

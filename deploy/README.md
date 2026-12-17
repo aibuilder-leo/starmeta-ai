@@ -2,6 +2,22 @@
 
 使用 [Dockerfile](Dockerfile) 构建 RD 控制面镜像。[容器环境模板](env.example) 列出了常规控制面所用的配置项。OIDC 只读工作台可以通过 [Helm Chart](helm/starmeta/Chart.yaml) 部署。
 
+## 配置项目主动探索
+
+仅在启用真实 DSH 和协作的工作台配置。可写企业工作台要求当前项目负责人具有对应员工的派活权限，且项目已确认云端处理。员工须就绪并具备代码读取和报告能力。保持 `STARMATE_EXPLORATION_FEEDS` 为空即可关闭入口。
+
+`STARMATE_EXPLORATION_FEEDS` 是以项目 ID 为键的 JSON 对象。每个项目配置 3 至 6 条公开 HTTPS 来源，每条包含 `kind`、`title`、`url` 和可选的正文定位短语 `anchor`。至少包括 `competitor`、`research`、`market` 各一份。`project` 仅用于该项目自己的公开信号。只选择经核对的公开来源，不填凭据、查询参数、内网地址或需要重定向的链接。直连时应在网络侧限制服务出站范围。
+
+不能直连公开网站时，在允许访问公开来源的环境设置相同的来源配置，然后运行以下命令。采集过程不需要项目代码、模型或用户凭据。
+
+```sh
+pnpm exec tsx apps/rd-server/scripts/capture-exploration.ts > public-sources.json
+```
+
+命令成功后，将文件只读挂载给控制面，把 `STARMATE_EXPLORATION_SNAPSHOT_FILE` 指向容器内的文件。每轮重新读取快照并校验项目、链接、顺序、摘录摘要与采集时间。文件缺失或校验失败时会停止本轮检查。更新公开资料时重新采集并原子替换文件。定期检查会使用最近一次挂载的资料，页面保留实际采集时间。
+
+在工作台打开「主动探索」，选择员工和检查频率。默认只检查一次。周期检查会额外每 15 分钟查看已授权检出的基线是否更新。依据未变化时跳过模型推理。可暂停，关闭入口前先暂停在用的周期检查。采纳建议后可起草任务，仍需人工确认开工。
+
 ## GitHub App 单仓授权
 
 1. 在组织下注册或选用供星伴使用的 GitHub App。仓库权限只授予 `Contents: Read and write` 和 `Pull requests: Read and write`，并保留 GitHub 自动授予的元数据读取权限。安装时选择 **Only select repositories** 和获准的交付仓库。[GitHub App 安装说明](https://docs.github.com/en/apps/using-github-apps/installing-a-github-app)

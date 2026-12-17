@@ -117,6 +117,47 @@ it('limits model overrides to visible employees and owners, freezes both actors,
   }
 });
 
+const migration = {
+  STARMATE_MODEL_NAME: 'current', STARMATE_MODEL_BASE_URL: 'https://current.invalid/v1',
+  STARMATE_MODEL_API_KEY: 'current-test-value', STARMATE_EMPLOYEE_MODELS: '["prior","third"]',
+  STARMATE_PREVIOUS_MODEL_NAME: 'prior', STARMATE_PREVIOUS_MODEL_BASE_URL: 'https://prior.invalid/v1/',
+  STARMATE_PREVIOUS_MODEL_API_KEY: 'prior-test-value',
+};
+
+it('keeps the original provider on pinned work when the default changes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-routes-'));
+  const server = openServer(dir);
+  try {
+    await server.ready;
+    const { store } = server.cp;
+    const before = new EmployeeModels(store, { model: 'prior', baseUrl: 'https://prior.invalid/v1', apiKey: 'prior-test-value' });
+    before.freeze('old-task', 'employee');
+    const after = new EmployeeModels(store, modelConfigFromEnv(migration));
+    after.freeze('new-task', 'employee');
+    after.freeze('delegated', 'employee', 'old-task');
+    for (const task of ['old-task', 'delegated', 'legacy']) {
+      expect(after.route('employee', task)).toMatchObject({ model: 'prior', baseUrl: 'https://prior.invalid/v1', apiKey: 'prior-test-value' });
+    }
+    expect(after.route('employee', 'new-task')).toMatchObject({ model: 'current', baseUrl: 'https://current.invalid/v1', apiKey: 'current-test-value' });
+    expect(after.resolve({ model: 'third', reasoning: 'default', maxTokens: null })).toMatchObject({ model: 'third', apiKey: 'current-test-value' });
+    expect(after.resolve({ model: 'prior', reasoning: 'default', maxTokens: 2048 })).toMatchObject({ apiKey: 'prior-test-value', maxTokens: 2048 });
+    expect(JSON.stringify(store.database.all("SELECT value_json FROM settings WHERE key LIKE '%.model.v1.%'"))).not.toMatch(/invalid|test-value/);
+  } finally {
+    await server.release();
+    removeTestDir(dir);
+  }
+});
+
+it('rejects ambiguous or incomplete provider changes without echoing credentials', () => {
+  for (const change of [
+    { STARMATE_PREVIOUS_MODEL_NAME: 'current' }, { STARMATE_PREVIOUS_MODEL_NAME: 'not-available' },
+    { STARMATE_PREVIOUS_MODEL_API_KEY: '' }, { STARMATE_PREVIOUS_MODEL_BASE_URL: '' },
+    { STARMATE_PREVIOUS_MODEL_BASE_URL: 'https://user:password@prior.invalid/' },
+    { STARMATE_PREVIOUS_MODEL_BASE_URL: 'https://prior.invalid/?secret=test-value' },
+    { STARMATE_PREVIOUS_MODEL_BASE_URL: 'http://prior.invalid/' },
+  ]) expect(() => modelConfigFromEnv({ ...migration, ...change })).toThrow('请核对原默认模型');
+});
+
 it('rejects endpoint, credential, excessive output and unsupported reasoning configuration', () => {
   for (const model of ['https://host.invalid','sk-test','x?y','a b','secret@url']) {
     expect(EmployeeModelUpdate.safeParse({ expectedVersion: 1, choice: { model, reasoning: 'default', maxTokens: 4096 } }).success).toBe(false);

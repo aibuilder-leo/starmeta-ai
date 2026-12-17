@@ -25,6 +25,20 @@ export function employeeModelCatalog(env: NodeJS.ProcessEnv) {
   return { models, reasoningModels };
 }
 
+/** A previous default may be pinned to a different gateway. Never retry on another identity. */
+export function previousModelRoute(env: NodeJS.ProcessEnv, models: string[]) {
+  const model = env.STARMATE_PREVIOUS_MODEL_NAME?.trim();
+  const endpoint = env.STARMATE_PREVIOUS_MODEL_BASE_URL?.trim();
+  const apiKey = env.STARMATE_PREVIOUS_MODEL_API_KEY?.trim();
+  if (!model && !endpoint && !apiKey) return;
+  const url = endpoint && URL.parse(endpoint);
+  if (!model || model === env.STARMATE_MODEL_NAME?.trim() || !models.includes(model) || !apiKey ||
+      !url || url.protocol !== 'https:' || url.username || url.password || url.href.includes('?') || url.href.includes('#')) {
+    throw new Error('请核对原默认模型、可选模型列表、HTTPS 网关和专用凭据');
+  }
+  return { model, baseUrl: url.href.replace(/\/$/, ''), apiKey };
+}
+
 export function modelLimits(config: DshModelConfig) {
   return {
     ...(config.maxTokens ? { max_tokens: config.maxTokens } : {}),
@@ -58,7 +72,12 @@ export class EmployeeModels {
     const model = choice.model ?? this.base.model;
     if (!this.models.includes(model) || (choice.maxTokens && choice.maxTokens > this.ceiling)
       || (choice.reasoning !== 'default' && !this.reasoningModels.includes(model))) throw unavailable();
-    const route = { ...this.base, model };
+    const { previous, ...defaults } = this.base;
+    const route = { ...defaults, model };
+    if (previous?.model === model) {
+      route.baseUrl = previous.baseUrl;
+      route.apiKey = previous.apiKey;
+    }
     if (model !== this.base.model) {
       delete route.priceMilliPer1kInput;
       delete route.priceMilliPer1kOutput;
@@ -82,7 +101,7 @@ export class EmployeeModels {
     if (!taskId) return this.resolve(this.current(id));
     const value = this.store.getSetting(snapshot(taskId, id));
     // A legacy task predating employee options must never read a later employee preference.
-    if (value === null) return this.base;
+    if (value === null) return this.resolve({ ...inherit, model: this.base.previous?.model ?? null });
     const parsed = EmployeeModelChoice.safeParse(value);
     if (!parsed.success || !parsed.data.model) throw unavailable();
     return this.resolve(parsed.data);

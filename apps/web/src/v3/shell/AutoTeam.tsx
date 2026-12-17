@@ -85,7 +85,7 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
         e instanceof Error ? e.message : '组队未完成，需求已保留。');
     } finally { pending.current = false; setSending(false); access.refresh(); }
   };
-  const button = available && <button type="button" disabled={sending || unavailable} onClick={() => {
+  const button = available && <button type="button" className="auto-team" disabled={sending || unavailable} onClick={() => {
     update({ enabled: true, diffOnly }); draft.input.current?.focus();
   }}><WorkspaceIcon name="tools"/>自动组队</button>;
   const panel = active && <div className="team-launch">
