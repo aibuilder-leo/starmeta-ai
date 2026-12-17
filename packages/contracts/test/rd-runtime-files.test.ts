@@ -12,6 +12,12 @@ describe('runtime file tool contracts', () => {
     expect(RuntimeEditFileInput.safeParse({ ...input, expectedSha256: 'invalid' }).success).toBe(false);
   });
 
+  it('advertises portable space and digit patterns to callers using the tool schema', () => {
+    const guide = RuntimeSearchTextInput.shape.regex.description;
+    expect(guide).toContain('[ ]+');
+    expect(guide).toContain('[0-9]');
+  });
+
   it('checks pattern and result caps independently of plain text length', () => {
     expect(RuntimeSearchTextInput.safeParse({ query: 'A'.repeat(300) }).success).toBe(true);
     expect(RuntimeSearchTextInput.safeParse({ query: 'A'.repeat(201), regex: true }).success).toBe(false);
