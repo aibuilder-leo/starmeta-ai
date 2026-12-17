@@ -571,7 +571,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const canManage = Boolean(boundProject && !overview?.preview && (!oidcMode || overview?.manageableProjectIds?.includes(boundProject)));
   const question = repositoryQuestion(draft.value);
   const shortcut = team.active || /^\/(do|review)(?:\s|$)/iu.test(draft.value.trim());
-  const analyze = question && choice!=='chat' && canAssign && !visibleCard;
+  const analyze = question && choice==='auto' && canAssign && !visibleCard;
   const taskMode = !shortcut && canAssign && choice==='task';
   const last = activeView?.turns.at(-1);
   const followUp = last?.state==='completed' && !last.reviewTaskId && canAssign && !visibleCard && repositoryQuestion(last.text);
@@ -618,12 +618,12 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
     {canAssign && !shortcut && <div className="draft-purpose" data-active={analyze || taskMode || undefined}>
       {analyze || taskMode ? <>
         <span role="status">{analyze ? '只读分析 · 确认后才会查看代码' : '起草任务 · 确认后员工才会开始'}</span>
-        <button type="button" disabled={sending} onClick={() => choose('chat')}>仅聊天</button>
+        <button type="button" disabled={sending} onClick={() => { choose('chat'); draft.input.current?.focus(); }}>仅聊天</button>
       </> : !big && !visibleCard && <>
         <span>对话只讨论文字</span>
         <button type="button" disabled={sending} onClick={() => { choose('task'); draft.input.current?.focus(); }}>
           <WorkspaceIcon name="task" size={15}/>交给员工</button></>}
-      {!analyze && !taskMode && (!big || draft.value.trim()) && team.button}
+      {!big && !analyze && !taskMode && team.button}
     </div>}
     {question && !canAssign && <div className="hint" role="status">{boundProject ? '此项目下当前账号只能讨论，无法发起仓库分析。' : '此对话未关联项目。请在新对话中选择项目后再分析。'}</div>}
     <ChatComposer team={team} taskMode={taskMode || analyze} key={chatId ?? 'new'} draft={draft} placeholder={taskMode ? '描述希望员工完成的工作，发送后先核对任务…' : placeholder} speech={speech} big={big}
@@ -649,14 +649,16 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
               {!boundProject && <p>先聊想法，接入项目后就能请员工查看代码。</p>}
             </div>
             {composer('直接提问，或描述想交给团队的工作…', true)}
-            {canAssign && !draft.value.trim() && !taskMode && !team.active && <div className="work-actions">
-              <button type="button" disabled={sending} onClick={() => { choose('auto'); draft.insert('分析一下当前这个代码库'); }}>
-                <WorkspaceIcon name="analyze"/>分析代码库</button>
-              <button type="button" disabled={sending} onClick={() => { choose('task'); draft.input.current?.focus(); }}>
+            {canAssign && !shortcut && !taskMode && !analyze && <div className="work-actions">
+              <button type="button" className="plan-development" disabled={sending} onClick={() => { choose('task'); draft.input.current?.focus(); }}>
                 <WorkspaceIcon name="terminal"/>安排开发</button>
               {team.button}
-              <button type="button" disabled={sending} onClick={() => draft.command('/review ')}>
-                <WorkspaceIcon name="review"/>评审 PR</button>
+              {draft.value.trim() ? <span className="send-hint">直接发送仅聊天</span> : <>
+                <button type="button" disabled={sending} onClick={() => { choose('auto'); draft.insert('分析一下当前这个代码库'); }}>
+                  <WorkspaceIcon name="analyze"/>分析代码库</button>
+                <button type="button" disabled={sending} onClick={() => draft.command('/review ')}>
+                  <WorkspaceIcon name="review"/>评审 PR</button>
+              </>}
             </div>}
             {briefing}
             <Team employees={employees} projectId={boundProject??undefined}/>

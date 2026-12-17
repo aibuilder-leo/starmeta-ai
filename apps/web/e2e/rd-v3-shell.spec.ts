@@ -595,6 +595,33 @@ test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修�
   await expect.poll(() => payload).toMatchObject({templateId:'test-engineer',templateVersion:'1.0.0',skills:['code'],projectIds:['p1']});
 });
 
+test('首页写完需求仍能安排开发，切换仅聊天保留草稿，发送前不派活', async ({ page }) => {
+  const sent = await mock(page);
+  const writes: string[] = [];
+  page.on('request', req => {
+    if (req.method() === 'POST') writes.push(new URL(req.url()).pathname);
+  });
+  await page.goto('/#/v3?shell=3');
+  const input = page.getByRole('textbox', { name: '输入消息' });
+  const assign = page.getByRole('button', { name: '安排开发', exact: true });
+  const request = '给工作回放加一个项目筛选器。\n切换项目后只显示该项目的任务。';
+  await expect(assign).toBeVisible();
+  await input.fill(request);
+  await expect(assign).toBeVisible();
+  await assign.click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(request);
+  await expect(page.getByText('起草任务 · 确认后员工才会开始')).toBeVisible();
+  await page.getByRole('button', { name: '仅聊天' }).click();
+  await expect(input).toHaveValue(request);
+  await expect(assign).toBeVisible();
+  await input.fill('/do ' + request);
+  await expect(assign).toHaveCount(0);
+  await expect(page.getByText(/直接整理成任务，确认任务卡后开工/)).toBeVisible();
+  expect(writes).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
 test('任务卡从快捷指令生成，允许调整分工，启动后连接任务群', async ({ page }) => {
   const employees = [
     {id:'a',name:'小林',templateId:'architect',skills:['observe']}, {id:'b',name:'阿程',templateId:'fullstack-engineer',skills:['code']},
