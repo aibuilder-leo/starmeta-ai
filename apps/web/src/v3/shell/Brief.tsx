@@ -10,6 +10,7 @@ import type { Overview, V3Session, V3SessionCard } from '../types';
 import { planReplies } from './plan-replies';
 import { TaskSummary } from './TaskSummary';
 import { VersionComparison } from './VersionComparison';
+import { patchDownload, savePatch } from './patch-download';
 import { manualStatus, deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
@@ -21,6 +22,7 @@ import './brief.css';
 
 const phases = ['任务简报','自主执行','独立验证','交付成果','经验沉淀'];
 const glyphs = {
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   play: 'M6 4v16l13-8L6 4Z',
   back: 'm14 6-6 6 6 6', next: 'm9 6 6 6-6 6', down: 'm6 9 6 6 6-6',
   expand: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
@@ -352,6 +354,7 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
   const [problem,fail]=useState('');
   const record = records.find(row=>row.key===selected) ?? records.find(row=>row.item.version===v.task.deliveryVersion);
   const delivery = record?.item;
+  const download = record && patchDownload(record.item, v.task.publicNumber, record.total > 1 ? record.position : undefined);
   const current = !!record?.latest && delivery?.version===v.task.deliveryVersion;
   const artifact=delivery?.codingArtifacts;
   const patch=artifact?.status==='available' && artifact.patch.status==='available' ? parsePatch(artifact.patch.text,{dropPartialLastLine:artifact.patch.truncated}) : [];
@@ -400,7 +403,18 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
             <rect x="1.5" y="2.5" width="5" height="11" rx="1.5"/><rect x="9.5" y="2.5" width="5" height="11" rx="1.5"/>
           </svg>版本对照
         </button>}
+        {download && <button type="button" className="brief-download" disabled={'reason' in download}
+          onClick={() => { if ('text' in download) savePatch(download.filename, download.text); }}>
+          <Icon name="download" size={15}/>下载补丁
+        </button>}
       </div>}
+      {download && ('reason' in download
+        ? <p className="brief-muted">无法下载补丁。{download.reason}</p>
+        : <details className="brief-log brief-apply" key={'apply-' + record?.key}>
+          <summary>如何在本地应用补丁</summary>
+          <p className="brief-muted">将补丁放到仓库根目录，核对基线提交 <code>{delivery?.baseSha.slice(0,12)}</code>。先运行第一条命令，检查通过后再运行第二条。</p>
+          <pre><code>{`git apply --check ${download.filename}\ngit apply ${download.filename}`}</code></pre>
+        </details>)}
       {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
       {record?.latest && delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}

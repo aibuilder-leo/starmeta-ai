@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { checkWorkspaceAccess } from './shell-accessibility';
 
@@ -17,7 +18,8 @@ function candidate(version: number, passed: number, accepted = false) {
       baseSha, commitSha, status:'available', filesTruncated:false,
       totals: { files:1, additions:version, deletions:0, binaryFiles:0 },
       files:[{path:'test.mjs',additions:version,deletions:0,binary:false}],
-      patch:{status:'available', text:'diff --git a/test.mjs b/test.mjs\n--- a/test.mjs\n+++ b/test.mjs\n@@ -1 +1,2 @@\n keep\n+check'+version},
+      patch:{status:'available', truncated:false, redacted:false,
+        text:'diff --git a/test.mjs b/test.mjs\n--- a/test.mjs\n+++ b/test.mjs\n@@ -1 +1,2 @@\n keep\n+check'+version+'\n'},
     },
   };
 }
@@ -69,6 +71,56 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
   await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'交付成果'}).click();
   return writes;
 }
+
+test('下载选中版本的原始补丁，保留中文、缩进和末尾换行', async ({page}) => {
+  const latest = candidate(3,1,true), prior = candidate(2,1);
+  prior.codingArtifacts.patch.text = prior.codingArtifacts.patch.text.replace('+check2','+  // 核对历史版本');
+  const writes = await playback(page,[latest, prior]);
+  for (const item of [latest, prior]) {
+    if (item === prior) {
+      await page.setViewportSize({width:360,height:780});
+      await page.getByRole('button',{name:'v2 · 已退回'}).click();
+    }
+    const name = `T-10-v${item.version}.patch`;
+    const download = page.waitForEvent('download');
+    await page.getByRole('button',{name:'下载补丁'}).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe(name);
+    expect(await readFile(await file.path(),'utf8')).toBe(item.codingArtifacts.patch.text);
+    const help = page.getByText('如何在本地应用补丁');
+    await expect(help).toHaveCount(1);
+    await help.click();
+    await expect(page.getByText('git apply --check '+name)).toBeVisible();
+    await expect(page.getByText(baseSha.slice(0,12),{exact:true})).toBeVisible();
+  }
+  expect(writes).toEqual([]);
+});
+
+test('不导出截断、脱敏、二进制或错版的差异，无改动时隐藏下载入口', async ({page}) => {
+  const items = Array.from({length:7},(_,i)=>candidate(i+1,1));
+  const [cut,hidden,binary,mismatch,list,missing,empty] = items.map(item=>item.codingArtifacts);
+  cut!.patch.truncated = true;
+  hidden!.patch.redacted = true;
+  binary!.totals.binaryFiles = 1;
+  binary!.files[0]!.binary = true;
+  mismatch!.commitSha = 'b'.repeat(40);
+  list!.filesTruncated = true;
+  missing!.patch.status = 'unavailable';
+  missing!.patch.text = '';
+  empty!.files = [];
+  empty!.totals.files = 0;
+  empty!.patch.text = '';
+  const writes = await playback(page,items);
+  const button = page.getByRole('button',{name:'下载补丁'});
+  for (const [index, reason] of ['截断','脱敏','二进制','不一致','截断','没有可用的补丁文本'].entries()) {
+    await page.getByRole('button',{name:'v'+(index+1)+' · 已退回'}).click();
+    await expect(button).toBeDisabled();
+    await expect(page.getByText(/无法下载补丁/)).toContainText(reason);
+  }
+  await page.getByRole('button',{name:'v7 · 已退回'}).click();
+  await expect(button).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
 
 test('回放、命令明细、版本对照和小结只把退出码标为命令结果', async ({page}) => {
   const latest = candidate(3,1,true), prior = candidate(2,1);
@@ -277,6 +329,7 @@ test('小结核对交付提交和文件证明，错版时隐藏对应的结论�
 
 test('同一版再次交回报告，保留各次正文，只为最新一份提供跟进操作', async ({page})=>{
   const writes = await playback(page,[],{reports:true});
+  await expect(page.getByRole('button',{name:'下载补丁'})).toHaveCount(0);
   const old = page.getByRole('button',{name:'v1 · 记录 1 · 历史'});
   const latest = page.getByRole('button',{name:'v1 · 记录 2 · 已通过'});
   const follow = page.getByRole('button',{name:'从建议生成任务草稿'});

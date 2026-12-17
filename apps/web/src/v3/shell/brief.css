@@ -135,6 +135,11 @@
 .sm-shell .brief-versions { display: flex; gap: 6px; flex-wrap: wrap; }
 .sm-shell .brief-versions button { border: 1px solid var(--line-2); border-radius: 8px; padding: 5px 10px; font-size: 12.5px; }
 .sm-shell .brief-versions button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); font-weight: 550; }
+.sm-shell .brief-versions .brief-download { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-weight: 550; }
+.sm-shell .brief-download:not(:disabled):hover { background: var(--accent-bg); border-color: var(--accent); }
+.sm-shell .brief-versions .brief-download:disabled { color: var(--caption); cursor: not-allowed; }
+.sm-shell .brief-apply summary { width: fit-content; padding: 3px 0; color: var(--accent); background: transparent; font-weight: 450; }
+.sm-shell .brief-apply pre { overflow-wrap: anywhere; }
 .sm-shell .brief-commit { padding: 11px 0 4px; color: var(--caption); font-size: 13px; justify-content: space-between; }
 .sm-shell .brief-commit b { color: var(--fg); font-weight: 550; }
 .sm-shell .sm-brief blockquote { margin-top: 10px; white-space: pre-wrap; padding: 8px 12px; border-left: 3px solid var(--line-2); background: var(--panel-2); font-size: 13px; }
