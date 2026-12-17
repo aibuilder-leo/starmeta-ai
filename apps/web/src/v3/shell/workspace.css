@@ -311,13 +311,19 @@
   .sm-shell .work-home .work-team > div { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .sm-shell .work-actions button { padding: 7px 8px; }
   .sm-shell .shell .main-head .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sm-shell .chat-composer .pick-project { max-width: 100%; }
   .sm-shell .m.me .bubble { max-width: 93%; }
   .sm-shell .m .who { font-size: 13px; }
   .sm-shell .shell-answer { font-size: 14px; }
   .sm-shell .composer:not(.minutes-body) { padding: 12px; }
   .sm-shell .composer.big textarea { min-height: 72px; }
   .sm-shell .task-proposal .acts { flex-wrap: wrap; }
+}
+@container (max-width: 490px) {
+  .sm-shell .chat-composer .cbar .pick-project { flex: 1 1 78px; min-width: 0; max-width: 48%; margin-right: 0; }
+  .sm-shell .chat-composer .cbar .pick-project ~ .grow { flex: 0 0 0; }
+  .sm-shell .chat-composer .cbar .send { margin-left: auto; }
+  .sm-shell .chat-composer .pick-project svg:first-child { display: none; }
+  .sm-shell .shell .chat-composer .pick-project select.project-choice { padding-left: 9px; min-width: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .sm-shell :is(.work-actions button,.composer,.organize,.entry-actions button,.open-activity,.li) {
