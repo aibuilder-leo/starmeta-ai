@@ -1,0 +1,141 @@
+/* Task rail: the stage and its navigation share a row. Decisions live in the conversation. */
+.sm-shell .task-pane {
+  --task-inset: 22px;
+  background: color-mix(in srgb, var(--panel-2) 48%, var(--panel));
+  overflow-wrap: anywhere;
+}
+.sm-shell .task-pane > .ph {
+  min-height: 78px;
+  margin-inline: var(--task-inset);
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.sm-shell .task-pane .ph h2 { font-size: 16px; }
+.sm-shell .task-pane .back + h2 { font-size: 14px; text-align: right; }
+.sm-shell .task-pane .icon svg { transform: scaleX(-1); }
+.sm-shell .task-pane .ph .icon { margin-right: -5px; }
+.sm-shell .task-pane > .pb { padding: 0 var(--task-inset) 16px; }
+.sm-shell .task-pane [role=alert] { color: var(--err); margin-top: 10px; }
+.sm-shell .task-block { padding: 22px 0; }
+.sm-shell .task-block + .task-block { border-top: 1px solid var(--line); }
+.sm-shell .task-block h3 {
+  margin: 0 0 13px;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.sm-shell .task-block small { font-size: 12px; color: var(--fg-3); font-weight: 400; }
+.sm-shell .task-block [role=status], .sm-shell .task-person small { margin-left: auto; flex: none; }
+.sm-shell .task-block :is(.task-ref, .tip, .live-now) {
+  display: block;
+  color: var(--fg-3);
+  line-height: 1.65;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.sm-shell .task-block .task-ref { margin: 0 0 12px; color: var(--fg); font-size: 14px; }
+.sm-shell .task-progress { list-style: none; margin: 0; padding: 0; }
+.sm-shell .task-progress li {
+  display: flex;
+  align-items: center;
+  position: relative;
+  gap: 6px;
+  min-height: 44px;
+}
+.sm-shell .task-progress li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 8.5px;
+  top: calc(50% + 9px);
+  height: calc(100% - 18px);
+  width: 1px;
+  background: var(--line-2);
+  pointer-events: none;
+}
+.sm-shell .task-progress li[data-stage=done]::after { background: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.sm-shell .task-block :is(.stage-link, .task-row, .task-person, .lane-overview) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-inline: -7px;
+  padding: 6px 7px;
+  min-height: 39px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-2);
+  text-align: left;
+  font-size: 13.5px;
+  gap: 10px;
+}
+.sm-shell .task-block :is(.task-row, .task-person, .lane-overview) { width: calc(100% + 14px); }
+.sm-shell .task-block .stage-link { flex: 1; gap: 12px; }
+.sm-shell .task-progress svg, .sm-shell .task-row svg { color: var(--fg-3); flex: none; }
+.sm-shell .task-progress :is([data-stage=pending], [data-stage=unknown]) button { color: var(--fg-3); }
+.sm-shell .task-progress [data-stage=done] svg { color: var(--ok); }
+.sm-shell .task-progress [aria-current=step] .stage-link { font-weight: 600; color: var(--fg); }
+.sm-shell .task-progress [data-stage=run] svg, .sm-shell .task-person .is-working { color: var(--accent); }
+.sm-shell .task-progress [data-stage=wait] svg { color: var(--warn); }
+.sm-shell .task-progress [data-stage=failed] svg { color: var(--err); }
+.sm-shell .task-progress .btn.gate-locate {
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--warn) 84%, var(--fg));
+  box-shadow: none;
+  padding: 6px 4px 6px 8px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.sm-shell .task-progress .btn.gate-locate:hover { background: var(--warn-bg); }
+.sm-shell .task-block :is(.gate-locate, .task-row:enabled, summary.task-row)::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 1.4px 1.4px 0 0;
+  transform: rotate(45deg);
+  flex: none;
+}
+.sm-shell .task-block .task-row::after { margin: 0 5px 0 auto; color: var(--fg-3); }
+.sm-shell .task-block :is(.stage-link, .task-row, .task-person, .lane-overview):not(:disabled):is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--fg);
+}
+.sm-shell .task-block summary { cursor: pointer; }
+.sm-shell .task-block .task-list > summary::-webkit-details-marker { display: none; }
+.sm-shell .task-block .task-list[open] > summary::after { transform: rotate(135deg); }
+.sm-shell .task-block .task-recent { margin-left: 27px; font-size: 12px; color: var(--fg-3); }
+.sm-shell .task-block .task-recent summary { padding: 3px 0; }
+.sm-shell .task-decision { margin-top: 8px; border-left: 2px solid var(--warn); padding-left: 12px; font-size: 13px; }
+.sm-shell .task-decision p { margin: 4px 0; color: var(--fg-2); }
+.sm-shell .task-decision .acts:not(:empty) { margin-top: 10px; }
+.sm-shell .task-block .live {
+  cursor: default;
+  box-shadow: none;
+  transform: none;
+  transition: none;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  margin: 0;
+  padding: 8px 0;
+}
+.sm-shell .task-block .live + .live { border-top: 1px solid var(--line); }
+.sm-shell .task-block .lane-overview { display: block; }
+.sm-shell .task-block .live-f { align-items: center; }
+.sm-shell .task-block .live-f button { background: none; border: 0; color: var(--accent); padding: 4px; font-size: 12px; }
+.sm-shell .task-block .live-f button:hover { text-decoration: underline; }
+.sm-shell .task-block .grp-t { font-size: 13px; color: var(--fg-2); margin: 8px 0 0; min-height: 36px; }
+.sm-shell .task-block .grp-t::after { margin-left: auto; }
+.sm-shell .task-block .task-person .av { width: 27px; height: 27px; }
+@media (max-width: 900px) {
+  .sm-shell .task-pane { --task-inset: 18px; }
+  .sm-shell .task-pane > .ph { min-height: 52px; padding: 10px 0; }
+  .sm-shell .task-block { padding: 16px 0; }
+  .sm-shell .task-block :is(.stage-link, .task-row, .task-person, .gate-locate, .grp-t) { min-height: 44px; }
+}

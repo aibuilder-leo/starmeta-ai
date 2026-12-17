@@ -1,13 +1,13 @@
 /* 基础组件与布局。工作台导航、首页及对话见 workspace.css。 */
 
 .sm-shell {
-  --bg: #f7f7f8; --panel: #fff; --panel-2: #f7f8fa; --line: #eaeaf0; --line-2: #dddde5;
-  --fg: #19191f; --fg-2: #43434f; --fg-3: #696975; --fg-4: var(--fg-3);
-  --ink: #212127; --on-ink: #fff; --accent: #384dd0; --accent-bg: #eef1ff;
+  --bg: #f7f8fb; --panel: #fff; --panel-2: #f5f6fa; --line: #e7eaf1; --line-2: #d9deea;
+  --fg: #1c2231; --fg-2: #424b60; --fg-3: #616c81; --fg-4: var(--fg-3);
+  --ink: #202538; --on-ink: #fff; --accent: #384dd0; --accent-bg: #edf0ff;
   --ok: #1E8E4E; --ok-bg: #E8F6EE; --warn: #B25E00; --warn-bg: #FFF4E5; --err: #D13B2E; --err-bg: #FDEDEB;
   --add: #E8F6EE; --del: #FDEDEB; --term: #1C1C1E; --term-fg: #E5E5EA;
   --shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 24px rgba(0,0,0,.04); --pop: 0 20px 60px rgba(0,0,0,.18);
-  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', 'Noto Sans SC', sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, monospace;
   --r: 16px;
 }
@@ -174,22 +174,9 @@
 /* ===== 右侧两栏 v2 ===== */
 .sm-shell .ring .rbg { fill: none; stroke: var(--line); stroke-width: 4; }
 .sm-shell .ring .rfg { fill: none; stroke: var(--accent); stroke-width: 4; stroke-linecap: round; transform: rotate(-90deg); transform-origin: center; transition: stroke-dashoffset .6s ease; }
-.sm-shell .sum { display: flex; align-items: center; gap: 12px; padding: 4px 2px 12px; }
-.sm-shell .sum .grow { flex: 1; min-width: 0; }
-.sm-shell .sum-t { font-weight: 600; font-size: 13.5px; line-height: 1.35; }
-.sm-shell .sum-s { font-size: 12px; color: var(--fg-3); margin-top: 2px; }
-.sm-shell .stack { display: flex; }
-.sm-shell .stack > span { margin-left: -6px; } .sm-shell .stack .av { border: 2px solid var(--panel); }
 .sm-shell .pulse { position: relative; display: inline-flex; border-radius: 50%; }
 .sm-shell .pulse::after { content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--accent); opacity: .0; animation: pulse 1.6s ease-out infinite; }
 @keyframes pulse { 0% { transform: scale(.9); opacity: .6; } 100% { transform: scale(1.35); opacity: 0; } }
-.sm-shell .stepper { display: flex; align-items: center; gap: 0; margin: 0 0 6px; padding: 6px; background: var(--panel-2); border-radius: 12px; }
-.sm-shell .stepper .sep { flex: 1; height: 1px; background: var(--line-2); min-width: 6px; }
-.sm-shell .step { border: 0; background: transparent; font-size: 12px; padding: 3px 8px; border-radius: 999px; color: var(--fg-4); white-space: nowrap; transition: all .2s; }
-.sm-shell .step.done { color: var(--ok); }
-.sm-shell .step.run { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
-.sm-shell .step.wait { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
-.sm-shell .step:hover { background: var(--bg); color: var(--fg); }
 .sm-shell .grp-t { font-size: 11.5px; color: var(--fg-4); margin: 16px 2px 8px; font-weight: 500; letter-spacing: .02em; display: flex; gap: 6px; align-items: center; list-style: none; cursor: default; }
 .sm-shell .grp-t span { color: var(--fg-4); font-weight: 400; }
 .sm-shell details > summary.grp-t { cursor: pointer; } .sm-shell details > summary.grp-t::-webkit-details-marker { display: none; }

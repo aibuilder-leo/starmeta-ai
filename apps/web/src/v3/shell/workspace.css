@@ -3,7 +3,7 @@
   --reading-width: 800px;
   --fg-4: var(--fg-3);
   --brand: #4056ef;
-  --muted-ink: #70717c;
+  --muted-ink: var(--fg-3);
   --hover: color-mix(in srgb, var(--fg) 4.5%, transparent);
 }
 :root[data-theme=dark] .sm-shell { --brand: #9ba8ff; --muted-ink:#a7a8b4; }
@@ -12,6 +12,13 @@
 .sm-shell .shell > .pane { border-radius: 0; box-shadow: none; }
 .sm-shell .shell > aside.pane { background: var(--bg); border-right: 1px solid var(--line); }
 .sm-shell .shell > section.pane { border-left: 1px solid var(--line); }
+.sm-shell .shell > section.pane:not(.collapsed) { background: color-mix(in srgb,var(--bg) 40%,var(--panel)); }
+.sm-shell .shell > aside.pane { min-height: 0; overflow-y: auto; }
+.sm-shell .shell > aside .pb { min-height: 88px; }
+.sm-shell .mobile-head b { display: flex; gap: 7px; align-items: center; font-size: 16px; }
+.sm-shell .mobile-head b svg { width: 22px; height: 22px; color: var(--brand); }
+.sm-shell .mobile-head .icon { width: 40px; height: 40px; }
+.sm-shell .mobile-head .icon:last-child svg { transform: scaleX(-1); }
 .sm-shell .shell[data-reading] > section.pane { display: none; }
 .sm-shell .shell :is(.pb, .home-scroll, .thread, .summary-content, .brief-main) {
   --thumb: transparent;
@@ -36,10 +43,10 @@
 @media (forced-colors: active) {
   .sm-shell .shell :is(.pb, .home-scroll, .thread, .summary-content, .brief-main) { scrollbar-color: auto; --thumb: ButtonText; }
 }
-.sm-shell .brand { padding: 19px 16px 16px 20px; }
-.sm-shell .brand b { font-size: 19px; gap: 9px; letter-spacing: -.025em; }
+.sm-shell .brand { padding: 20px 17px 17px 22px; }
+.sm-shell .brand b { font-size: 20px; gap: 10px; letter-spacing: .015em; }
 .sm-shell .brand svg { flex: none; }
-.sm-shell .brand b svg { color: var(--brand); width: 27px; height: 27px; }
+.sm-shell .brand b svg { color: var(--brand); width: 29px; height: 29px; }
 .sm-shell .brand .icon { color: var(--fg-3); }
 .sm-shell .nav-start { margin: 4px 14px 7px; display: flex; align-items: stretch; gap: 7px; }
 .sm-shell .nav-start button {
@@ -56,26 +63,55 @@
   border: 1px solid var(--line-2); border-radius: 9px; width: 100%; background: var(--panel);
 }
 .sm-shell .nav-search .icon { position: absolute; right: 4px; top: 5px; }
-.sm-shell .entry-actions { margin: 0 14px 4px; }
+.sm-shell .entry-actions { margin: 0 14px 3px; flex-direction: column; gap: 2px; }
 .sm-shell .entry-actions .work-story {
   background: transparent; color: var(--fg-2); justify-content: flex-start;
-  border: 0; font-size: 14px; font-weight: 470; padding-left: 12px; gap: 10px;
+  border: 0; font-size: 14px; font-weight: 470; padding: 8px 12px; gap: 11px; min-height: 39px;
 }
-.sm-shell .entry-actions .work-story:is(:hover,[aria-current]) { background: var(--hover); color: var(--fg); }
+.sm-shell .entry-actions .work-story:hover { background: var(--hover); color: var(--fg); }
+.sm-shell .work-story .inbox-count {
+  margin-left: auto; font-size: 12px; line-height: 20px; padding: 0 7px; color: var(--warn);
+  background: var(--warn-bg); border-radius: 6px; font-variant-numeric: tabular-nums;
+}
+.sm-shell .nav-account {
+  display: flex; flex: none; gap: 10px; align-items: center; padding: 13px 19px; border-top: 1px solid var(--line);
+}
+.sm-shell .nav-account .av { width: 28px; height: 28px; font-size: 12px; }
+.sm-shell .nav-identity {
+  background: transparent; border: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; padding: 7px 0; font-size: 13px; text-align: left;
+}
+.sm-shell .nav-identity:hover { color: var(--accent); }
+.sm-shell .nav-inbox { padding-inline: 14px; margin-top: 10px; }
+.sm-shell .inbox-back, .sm-shell .inbox-task span {
+  color: var(--accent); font-size: 13px; display: flex; align-items: center; gap: 4px;
+}
+.sm-shell .inbox-back { padding: 8px; background: none; border: 0; color: var(--fg-2); }
+.sm-shell .inbox-back svg { transform: rotate(90deg); }
+.sm-shell .inbox-task span svg { transform: rotate(-90deg); }
+.sm-shell .inbox-task {
+  display: grid; gap: 5px; padding: 13px 12px; overflow-wrap: anywhere; color: var(--fg);
+  border-top: 1px solid var(--line); text-decoration: none;
+}
+.sm-shell .inbox-task small { color: var(--fg-3); font-size: 12px; }
+.sm-shell .inbox-task:hover, .sm-shell .inbox-back:hover { background: var(--hover); border-radius: 8px; }
 .sm-shell .nav-list { overflow-x: hidden; padding: 0 0 18px; }
+.sm-shell .nav-list[hidden] { display: none; }
 .sm-shell aside .sect {
-  margin: 16px 14px 5px 24px; min-height: 24px; font-weight: 500; font-size: 12px; color: var(--muted-ink);
+  margin: 18px 18px 5px 25px; min-height: 24px; font-weight: 500; font-size: 12.5px; color: var(--muted-ink);
 }
 .sm-shell .sect .entry-project { flex: none; color: var(--fg-2); background: transparent; padding: 2px 5px; min-height: 26px; font-size: 12px; gap: 2px; border: 0; border-radius: 6px; }
 .sm-shell .sect .entry-project:hover { background: var(--hover); }
 .sm-shell aside .li, .sm-shell .history-more {
   display: flex; align-items: center; margin: 1px 10px 1px 14px; padding: 7px 10px;
-  gap: 10px; font-size: 13.5px; min-height: 36px; border-radius: 9px;
+  gap: 10px; font-size: 14px; min-height: 39px; border-radius: 9px;
 }
 .sm-shell aside .li svg { flex: none; }
 .sm-shell aside .li > svg { color: var(--muted-ink); }
 .sm-shell aside .li:hover,.sm-shell .history-more:hover { background: var(--hover); }
-.sm-shell aside .li.on { background: color-mix(in srgb,var(--fg) 6.5%, transparent); color: var(--fg); font-weight: 560; }
+.sm-shell aside .li.on, .sm-shell .entry-actions .work-story:is([aria-current],[aria-expanded=true]) {
+  background: color-mix(in srgb,var(--accent) 9%,var(--bg)); color: var(--accent); font-weight: 600;
+}
 .sm-shell aside .li.on > svg { color: var(--brand); }
 .sm-shell aside .li.chat-row { gap: 0; padding: 0 4px 0 0; }
 .sm-shell .open-chat {
@@ -136,22 +172,22 @@
 .sm-shell .open-activity:hover { border-color: var(--line-2); background: var(--panel-2); }
 .sm-shell .home-tools {
   display: flex; align-items: center; justify-content: space-between; flex: none;
-  height: 68px; padding: 0 26px; font-weight: 550; font-size: 15px;
+  height: 70px; padding: 0 30px; font-weight: 600; font-size: 17px;
 }
 .sm-shell .home-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 24px 28px; }
-.sm-shell .work-home .composer-wrap { max-width: var(--reading-width); padding: 0; margin: clamp(12px,9vh,126px) auto 0; }
+.sm-shell .work-home .composer-wrap { max-width: var(--reading-width); padding: 0; margin: clamp(12px,calc(18vh - 110px),114px) auto 0; }
 .sm-shell .welcome {
   position: relative; isolation: isolate; padding: 14px 0 26px 3px;
   min-height: 124px; display: flex; flex-direction: column; justify-content: flex-end;
 }
 .sm-shell .welcome .daybreak { position: absolute; z-index: -1; right: 0; bottom: -1px; width: 60%; color: var(--brand); pointer-events: none; }
-.sm-shell .welcome h1 { margin: 8px 0 0; font: 610 clamp(28px,3.1vw,38px)/1.35 var(--font); letter-spacing: -.04em; }
+.sm-shell .welcome h1 { margin: 8px 0 0; font: 650 clamp(28px,3.1vw,38px)/1.35 var(--font); letter-spacing: -.025em; }
 .sm-shell .welcome .today { color: var(--fg-3); font-size: 14px; letter-spacing: .01em; }
 .sm-shell .welcome p { color: var(--fg-2); font-size: 13px; margin: 4px 0 0; max-width: 50%; }
-.sm-shell .work-home .work-actions { justify-content: flex-start; gap: 10px; margin: 15px 0 0; }
+.sm-shell .work-home .work-actions { justify-content: flex-start; gap: 9px; margin: 15px 0 0; max-width: none; }
 .sm-shell .work-actions button {
-  align-items: center; font-size: 13px; font-weight: 500; padding: 7px 12px; border-radius: 10px;
-  border-color: var(--line); color: var(--fg-2); box-shadow: 0 1px 2px #14143605;
+  align-items: center; font-size: 13px; font-weight: 500; padding: 8px 13px; border-radius: 10px;
+  background: var(--panel-2); border-color: transparent; color: var(--fg-2);
 }
 .sm-shell .work-actions svg { color: var(--brand); }
 .sm-shell .work-actions button:nth-child(2) svg { color: #d56431; }
@@ -160,8 +196,9 @@
 .sm-shell .work-home .work-team { margin: 34px auto 0; max-width: none; }
 .sm-shell .work-home .work-team h2 { font-size: 14px; font-weight: 550; color: var(--fg-2); }
 .sm-shell .work-team h2 span { color: var(--fg-3); font: 12px var(--mono); margin-left: 4px; }
-.sm-shell .work-home .work-team > div { display: flex; flex-wrap: wrap; gap: 10px 16px; }
-.sm-shell .work-home .work-team a { border: 0; padding: 6px; margin-left: -4px; min-width: min(132px,100%); max-width: 100%; gap: 10px; border-radius: 12px; }
+.sm-shell .work-home .work-team > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px,100%),1fr)); gap: 10px; }
+.sm-shell .work-home .work-team a { border: 1px solid var(--line); padding: 11px 13px; gap: 11px; border-radius: 12px; text-decoration: none; }
+.sm-shell .work-home .work-team a:hover { background: var(--panel-2); border-color: var(--line-2); }
 .sm-shell .work-team .av { position: relative; }
 .sm-shell .task-interrupted { padding: 15px; background: var(--panel-2); border-radius: 12px; }
 .sm-shell .task-interrupted p { color: var(--fg-2); margin: 4px 0 10px; }
@@ -204,7 +241,7 @@
 }
 .sm-shell .composer textarea::placeholder { opacity: 1; color: var(--fg-3); }
 .sm-shell .composer.big textarea { min-height: 86px; font-size: 16px; }
-.sm-shell .composer .send { background: var(--ink); color: var(--on-ink); width: 36px; height: 36px; border-radius: 50%; }
+.sm-shell .composer .send { background: var(--accent); color: var(--panel); width: 36px; height: 36px; border-radius: 50%; }
 .sm-shell .composer .send:disabled { cursor: default; opacity: 1; color: var(--muted-ink); background: var(--hover); }
 .sm-shell .chat-composer .compose-tool { color: var(--fg-3); }
 .sm-shell .chat-composer .compose-tool span { display: none; }
@@ -298,6 +335,7 @@
 }
 
 .sm-shell aside .nav-indicator { color: var(--accent); font-size: 11px; white-space: nowrap; }
+.sm-shell aside .nav-indicator.waiting { color: var(--warn); font-size: 12px; font-weight: 500; }
 .sm-shell aside .nav-indicator.interrupted { color: var(--fg-3); }
 .sm-shell .task-event { font-size: 12px; }
 .sm-shell .task-event summary { cursor: pointer; }
@@ -309,3 +347,4 @@
 .sm-shell .report-detail h3 { margin: 18px 0 6px; font-size: 15px; }
 .sm-shell .report-detail .shell-answer { font-size: 14px; }
 .sm-shell aside .li.on > .tiny { color: inherit; }
+.sm-shell .nav-list .employee-role { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

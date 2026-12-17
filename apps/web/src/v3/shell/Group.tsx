@@ -3,7 +3,9 @@ import { AcceptDelivery } from '../work/ManualAcceptance';
 import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions';
+import { canApproveGate, focusGate, GateDecision, gateScope, pendingGate } from './GateDecision';
 import './group-questions.css';
+import './task-room.css';
 import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
 import { AnalysisDetails } from './AnalysisDetails';
@@ -14,12 +16,14 @@ import { api, openSessionStream } from '../api';
 import type { TeamTaskView, V3Employee, V3Session } from '../types';
 import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
-import { Av, EmpAv, meColor, Ring, Typing } from './parts';
+import { EmpAv, Ring, Typing } from './parts';
 import { Profile } from './Profile';
 import { excerpt, deliveryLabel, testSummary, proofOf, currentReport, versionOf } from './evidence';
 import { useGroupMentions } from './GroupMentions';
 import { Voice } from './Voice';
 import { currentProgress, WorkTerminal } from './WorkTerminal';
+import { userStateLabelOf } from '../status';
+import './task-overview.css';
 
 /**
  * 任务群：主区是群时间线（需求、补充、计划、闸门、交付、评审、交接），右侧是任务进度与下钻。
@@ -138,7 +142,9 @@ function DesignSummary({ report }: { report: { conclusion: string; recommendatio
     <dd>{text.split(/(`[^`\n]+`)/u).map((part,n)=>n%2 ? <code key={n}>{part.slice(1,-1)}</code> : part)}</dd></Fragment>)}</dl>;
 }
 
-export function GroupMain({ group, employees, meName, speech }: { speech: boolean; group: Group; employees: V3Employee[]; meName: string }) {
+export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
+  speech: boolean; group: Group; employees: V3Employee[]; meName: string; onGateDecided?: () => void;
+}) {
   const { session, items, refresh } = group;
   const { thread } = group;
   const [busy, setBusy] = useState(false);
@@ -150,7 +156,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   const comment = feedback === undefined ? '' : reworkComment(composer.text, participants.map(e => e.name));
   const canSubmitFeedback = !!comment && comment.length <= 2000 && !busy;
   const [answerNote, setAnswerNote] = useState('');
-  const [rejection, setRejection] = useState<{ gateId: string; note: string }>();
+  const [submittedGate, setSubmittedGate] = useState<string>();
   const questionKey = session?.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length
     ? JSON.stringify([session.task.id, session.task.version, session.questions, canAnswerQuestions(session)]) : '';
   useEffect(() => { if (!answerNote) return; const timer=setTimeout(()=>setAnswerNote(''),4000); return ()=>clearTimeout(timer); }, [answerNote]);
@@ -158,20 +164,50 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
   useEffect(() => {
     if (questionKey && thread.current) thread.current.querySelector('.task-questions')?.scrollIntoView({block:'start'});
   }, [questionKey,thread]);
+  useEffect(() => {
+    const locate = () => focusGate(thread.current);
+    const fromRoute = () => {
+      if (new URLSearchParams(location.hash.split('?')[1]).get('focus') === 'gate') locate();
+    };
+    fromRoute();
+    window.addEventListener('hashchange', fromRoute);
+    window.addEventListener('sm-locate-gate', locate);
+    return () => {
+      window.removeEventListener('hashchange', fromRoute);
+      window.removeEventListener('sm-locate-gate', locate);
+    };
+  }, [session?.task.id, thread]);
   if (!session) return <main className="pane mainpane"><div className="thread"><div className="thread-inner"><div className="sys">{group.error ?? '正在读取任务群…'}</div></div></div></main>;
   const owner = employeeOf(employees, session.task.employeeId);
-  const gate = session.session.gates.find((item) => item.state === 'pending');
+  const gate = pendingGate(session);
+  const last = items.at(-1);
+  const followsPlan = !answerNote && owner && last?.kind === 'plan' && last.taskId === session.task.id
+    && last.actor.kind === 'employee' && last.actor.id === owner.id;
   const review = session.task.state === 'review' ? versionOf(session) : undefined;
   const design = session.session.taskCard?.stage === 'design' ? session.session.taskCard : null;
-  const canDecide = session.p1Features?.canDecideDelivery !== false;
-  const canApprove = gate && (session.p1Features?.approvableGateIds?.includes(gate.id) ?? true);
+  const readOnlyPreview = session.p1Features?.readOnlyPreview;
+  const canDecide = !readOnlyPreview && session.p1Features?.canDecideDelivery !== false;
   const failure = session.failure ?? session.task.failure;
   const report = versionOf(session)?.report;
   const showDelivery = () => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }));
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setActionError(''); try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); } };
+  const decideGate = (decision: 'approve' | 'reject', note?: string) => {
+    if (!gate || !canApproveGate(session, gate) || busy || submittedGate === gate.id) return;
+    void act(async () => {
+      try {
+        await api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision, ...(note ? { note } : {}) });
+      } catch (error) {
+        if (error instanceof RdApiError && [401, 403, 404, 409].includes(error.status)) refresh();
+        throw error;
+      }
+      setSubmittedGate(gate.id);
+      setAnswerNote(decision === 'approve' ? '已批准本次变更' : '已拒绝本次变更');
+      onGateDecided?.();
+    });
+  };
   const send = () => {
     const text = composer.text.trim();
-    if (!text || busy) return;
+    if (readOnlyPreview || !text || busy) return;
     if (feedback !== undefined) {
       if (!canSubmitFeedback) return;
       if (!review || feedback !== review.version || !canDecide) {
@@ -183,37 +219,42 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
     void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); composer.reset(); });
   };
   return (
-    <main className="pane mainpane">
-      <div className="main-head"><span className="grp"><WorkspaceIcon name="task"/></span><div className="title"><h1><b>{session.task.title}</b></h1>
-        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{session.task.projectName} · {members.length+1} 位成员 · 共享任务上下文</div></div>
-        {!session.p1Features?.readOnlyPreview && <WatchTask task={session.task} className="story-link"/>}
-        <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><WorkspaceIcon name="history"/> 工作回放</a>
-        <div className="members"><Av name={meName} color={meColor} />{members.map((id) => { const e = employeeOf(employees, id); return e ? <EmpAv key={id} employee={e} /> : null; })}</div></div>
+    <main className="pane mainpane task-room">
+      <div className="main-head">
+        <div className="title">
+          <div className="task-path">
+            {session.task.projectName && <><span title={session.task.projectName}>{session.task.projectName}</span><i>/</i></>}
+            任务群 <i>/</i> {session.task.publicNumber}
+          </div>
+          <h1><b title={session.task.title}>{session.task.title}</b></h1>
+        </div>
+        <div className="task-tools">
+          <span className="task-members" title={[meName, ...participants.map(e => e.name)].join('、')}>
+            <WorkspaceIcon name="people"/> {members.length + 1} 位成员<span>共享任务上下文</span>
+          </span>
+          {!readOnlyPreview && <WatchTask task={session.task} className="story-link"/>}
+          <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><WorkspaceIcon name="history"/> 工作回放</a>
+        </div>
+      </div>
       <div className="thread" ref={thread} role="region" aria-label="任务时间线" tabIndex={0}><div className="thread-inner">
         {session.task.analysisMode === 'code_only' && <div className="sys">未登记监控或日志系统 · 本次只基于代码分析</div>}
         {group.earlier && <button className="btn sm" onClick={() => void group.loadEarlier()}>加载更早</button>}
         {group.timelineError && <div role="alert" className="tiny">消息读取失败 <button className="btn sm" onClick={refresh}>重试</button></div>}
-        {items.map((item) => <Item key={item.id} item={item} employees={employees} submittedAt={review?.submittedAt} />)}
-        {answerNote && <div className="sys" role="status">{answerNote}</div>}
+        {items.map((item,index) => <Fragment key={item.id}>
+          <TimelineDay at={item.at} previous={items[index-1]?.at} />
+          <Item item={item} employees={employees} submittedAt={review?.submittedAt} />
+        </Fragment>)}
+        {answerNote && <div className="task-receipt" role="status"><WorkspaceIcon name="task"/>{answerNote}</div>}
         {questionKey && <section className="task-questions" aria-label="任务澄清">
           <div className="task-questions-head">{owner && <EmpAv employee={owner}/>}
             <h2>{owner?.name ?? '员工'}需要确认 {session.questions.length} 个问题</h2>
           </div>
           <BlockingQuestions key={questionKey} session={session} refresh={refresh} notify={setAnswerNote}/>
         </section>}
-        {gate && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
-          <div>{`${gate.summary.what}，需要你确认：`}</div>
-          <div className="card attn"><h2>需要你确认</h2><div style={{ fontSize: 13 }}>{gate.summary.why}{gate.summary.scope.length ? ` · 范围：${gate.summary.scope.join('、')}` : ''}</div>
-            {canApprove && <div className="acts"><button type="button" className="btn ink" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'approve' }))}>批准</button>
-              <button type="button" className="btn" disabled={busy} onClick={() => setRejection({ gateId: gate.id, note: '' })}>先别执行</button></div>}
-            {canApprove && rejection?.gateId === gate.id && <div className="composer">
-              <textarea autoFocus aria-label="拒绝理由" placeholder="说明需要调整的内容" maxLength={2000} value={rejection.note}
-                onChange={event => setRejection({ gateId: gate.id, note: event.currentTarget.value })} />
-              <div className="acts"><button type="button" className="btn ink" disabled={busy || !rejection.note.trim()}
-                onClick={() => void act(async () => {
-                  await api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'reject', note: rejection.note.trim() });
-                  setRejection(undefined);
-                })}>确认拒绝</button><button className="btn" disabled={busy} onClick={() => setRejection(undefined)}>取消</button></div></div>}</div></div></div>}
+        {gate && <div className={followsPlan ? 'm gate-message follows-plan' : 'm gate-message'}>{owner && <EmpAv employee={owner} lg />}<div className="body">
+          {!followsPlan && <div className="who">{owner?.name ?? session.task.employeeName ?? '任务审批'}<small>{owner?.skillLabel}</small></div>}
+          <GateDecision key={gate.id} gate={gate} session={session} busy={busy} submitted={submittedGate === gate.id} decide={decideGate} />
+        </div></div>}
         {design && report && 'notRuledOut' in report && <div className="m">{owner && <EmpAv employee={owner} lg />}<div className="body">
           <div className="who">{owner?.name}<small>{owner?.skillLabel || '方案设计'}</small></div>
           {review && canDecide && <div>{'方案 v' + review.version + ' 写好了，' + (meName === '我' ? '请你' : '@' + meName) + ' 看一下：'}</div>}
@@ -250,6 +291,7 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
               {canDecide && <><AcceptDelivery session={session} className="btn" disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>
               <button type="button" className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>要改…</button></>}</div></div></div></div>}
       </div></div>
+      {readOnlyPreview ? <div className="task-preview">只读预览 · 无法发送消息或提交决定</div> :
       <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback} 提意见
         <button type="button" className="btn sm" disabled={busy} onClick={() => { setFeedback(undefined); setActionError(''); composer.reset(); }}>取消</button></div>}
         {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
@@ -263,14 +305,27 @@ export function GroupMain({ group, employees, meName, speech }: { speech: boolea
           {feedback !== undefined
             ? <button type="button" className="btn ink" disabled={!canSubmitFeedback} onClick={send}>提交退回意见</button>
             : <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy || !composer.text.trim()} onClick={send}><WorkspaceIcon name="send" size={19}/></button>}
-        </div></div></div>
+        </div></div></div>}
     </main>
   );
 }
 
+const messageTime = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit',minute:'2-digit',hour12:false});
+const messageDate = new Intl.DateTimeFormat('zh-CN', {year:'numeric',month:'long',day:'numeric'});
+
+function TimelineDay({at, previous}: {at:string; previous:string | undefined}) {
+  const time = new Date(at);
+  if (!Number.isFinite(time.getTime()) || (previous && time.toDateString() === new Date(previous).toDateString())) return null;
+  return <time className="task-day" dateTime={at}>{messageDate.format(time)}</time>;
+}
+
 function Item({ item, employees, submittedAt }: { item: TeamTimelineItem; employees: V3Employee[]; submittedAt: string | null | undefined }) {
   const anchor = { 'data-task-id': item.taskId, tabIndex: -1 };
-  if (item.actor.kind === 'user') return <div className="m me" {...anchor}><div className="bubble">{item.text}</div></div>;
+  const time = Number.isFinite(Date.parse(item.at)) && <time dateTime={item.at}>{messageTime.format(new Date(item.at))}</time>;
+  if (item.actor.kind === 'user') return <div className="m me" {...anchor}>
+    <div className="task-byline">{item.kind === 'request' ? '任务需求' : null}{time}</div>
+    <div className="bubble">{item.text}</div>
+  </div>;
   if (item.actor.kind === 'platform') return <div className="sys" {...anchor}>
     {item.kind==='failure' ? <details className="task-event"><summary>一次执行未成功 · 查看原因</summary>{item.text}</details>
       : item.kind==='status' && submittedAt && Date.parse(item.at) < Date.parse(submittedAt)
@@ -279,7 +334,13 @@ function Item({ item, employees, submittedAt }: { item: TeamTimelineItem; employ
   </div>;
   const actor = item.actor;
   const employee = employeeOf(employees, actor.id) ?? { id: actor.id, name: actor.name, color: null };
-  return <div className="m" {...anchor}><EmpAv employee={employee} lg /><div className="body"><div className="who">{employee.name}<small>{'skillLabel' in employee ? employee.skillLabel ?? '' : ''}</small></div><Markdown text={item.text} className="shell-answer" headingTag="h2" /></div></div>;
+  return <div className="m" {...anchor}><EmpAv employee={employee} lg /><div className="body">
+    <div className="who">{employee.name}{'skillLabel' in employee && employee.skillLabel && <small>{employee.skillLabel}</small>}{time}</div>
+    <div className={item.kind === 'plan' ? 'task-plan' : undefined}>
+      {item.kind === 'plan' && <WorkspaceIcon name="note" size={16}/>}
+      <Markdown text={item.text} className="shell-answer" headingTag="h2" />
+    </div>
+  </div></div>;
 }
 
 function changeSummary(session: V3Session, version: number): string {
@@ -305,27 +366,47 @@ function memberIds(session: V3Session, employees: V3Employee[]): string[] {
 
 /* ===== 右侧：任务进度 ===== */
 
-type StageKey = 'design' | 'plan' | 'dev' | 'check' | 'pr';
-type StageState = 'pending' | 'run' | 'wait' | 'done';
+const stageOrder = ['design', 'plan', 'dev', 'check', 'pr'] as const;
+type StageKey = typeof stageOrder[number];
+const stageStatus = { pending: '未开始', run: '进行中', wait: '等待中', done: '已完成', partial: '部分完成', failed: '失败', stopped: '已停止', unknown: '无记录' };
+type StageState = keyof typeof stageStatus;
 
-
-/** 把现有工作项状态映射到五段：理解中=方案，计划公示=计划，执行=开发，验证=检查，待审/完成=实际交付物。 */
+/** 阶段跟随当前任务，避免用旧版验证记录点亮返工中的步骤。 */
 function stagesOf(session: V3Session): Record<StageKey, StageState> {
   const { state, waitReason } = session.task;
-  if (session.session.taskCard?.stage === 'design') return { design: state === 'done' ? 'done' : state === 'review' ? 'wait' : 'run',
-    plan: 'pending', dev: 'pending', check: 'pending', pr: 'pending' };
-  const order: StageKey[] = ['design', 'plan', 'dev', 'check', 'pr'];
-  const at: StageKey = state === 'understanding' || state === 'queued' ? 'design' : !session.plan ? 'design'
-    : state === 'running' ? 'dev' : state === 'verifying' ? 'check' : state === 'review' || state === 'done' ? 'pr'
-    : waitReason === 'gate' ? 'dev' : 'plan';
-  const index = order.indexOf(at);
-  const result = {} as Record<StageKey, StageState>;
-  order.forEach((key, i) => {
-    result[key] = state === 'done' ? 'done' : i < index ? 'done' : i > index ? 'pending'
-      : state === 'waiting' || state === 'review' ? 'wait' : 'run';
-  });
-  if (session.plan && result.plan === 'pending') result.plan = 'done';
+  const result: Record<StageKey, StageState> = { design: 'pending', plan: 'pending', dev: 'pending', check: 'pending', pr: 'pending' };
+  const current: StageState = state === 'waiting' || state === 'review' || state === 'queued' ? 'wait'
+    : state === 'cancelled' ? 'stopped'
+    : state === 'understanding' || state === 'running' || state === 'verifying' ? 'run' : state;
+  if (session.session.taskCard?.stage === 'design') return { ...result, design: current };
+  const checkFailed = state === 'failed' && (session.failure ?? session.task.failure)?.code === 'verification_failed';
+  const at: StageKey = waitReason === 'gate' ? 'dev'
+    : state === 'done' || state === 'partial' || state === 'review' || waitReason === 'publish' ? 'pr'
+    : state === 'verifying' || checkFailed ? 'check' : waitReason === 'plan' ? 'plan'
+    : state === 'running' || (session.plan && state !== 'understanding') ? 'dev' : 'design';
+  for (const key of stageOrder) {
+    if (key === at) { result[key] = current; break; }
+    result[key] = 'done';
+  }
+  if (result.plan === 'done' && !session.plan) result.plan = 'unknown';
+  if (result.check === 'done') {
+    const proof = proofOf(session);
+    result.check = !proof ? 'unknown' : proof.passed ? 'done' : 'failed';
+  }
   return result;
+}
+
+function StageMark({ state }: { state: StageState }) {
+  return <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+    <circle cx="10" cy="10" r="7.25" />
+    {state === 'done' && <path d="m6.8 10 2.1 2.1 4.3-4.3" />}
+    {state === 'partial' && <path d="M10 5a5 5 0 0 0 0 10Z" fill="currentColor" stroke="none" />}
+    {state === 'run' && <circle cx="10" cy="10" r="2.75" fill="currentColor" />}
+    {state === 'wait' && <path d="M8.5 8v4m3-4v4" />}
+    {state === 'failed' && <path d="m8 8 4 4m0-4-4 4" />}
+    {state === 'stopped' && <path d="M8 8h4v4H8z" fill="currentColor" />}
+    {state === 'unknown' && <path d="M8 10h4" />}
+  </svg>;
 }
 
 type Focus = { kind: 'overview' } | { kind: 'lane'; id: string } | { kind: 'diff' } | { kind: 'person'; id: string } | { kind: 'ctx'; id: 'plan' | 'request' };
@@ -343,28 +424,31 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     return () => window.removeEventListener('sm-focus', onFocus);
   });
   if (!session) return <section aria-label="任务详情" className={collapsed ? 'pane collapsed' : 'pane'}><div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button></div><div className="ph"><h2>任务</h2></div></section>;
+  const gate = pendingGate(session);
   const stages = stagesOf(session);
   const readOnly = session.task.workKind === 'analysis' || session.task.workKind === 'review';
-  const stageLabel = { design: session.session.taskCard?.stage === 'design' ? '方案' : '理解',
-    plan: '计划', dev: readOnly ? '分析' : '开发', check: '检查', pr: deliveryLabel(session) };
-  const order: StageKey[] = ['design', 'plan', 'dev', 'check', 'pr'];
-  const pct = order.filter(key => stages[key] === 'done').length / order.length;
+  const designStage = session.session.taskCard?.stage === 'design';
+  const delivery = deliveryLabel(session);
+  const stageLabel = { design: designStage ? '方案设计' : '理解需求', plan: '制定计划',
+    dev: session.task.workKind === 'review' ? '代码评审' : readOnly ? '只读分析' : '开发',
+    check: readOnly ? '报告校验' : '独立验证', pr: delivery === '交付' ? '交付验收' : delivery };
+  const pct = stageOrder.filter(key => stages[key] === 'done').length / stageOrder.length;
   const owner = employeeOf(employees, session.task.employeeId);
   const members = memberIds(session, employees).map((id) => employeeOf(employees, id)!).filter(Boolean);
-  const gate = session.session.gates.find((item) => item.state === 'pending');
   const review = session.task.state === 'review' ? versionOf(session) : undefined;
-  const canDecide = session.p1Features?.canDecideDelivery !== false;
-  const canApprove = gate && (session.p1Features?.approvableGateIds?.includes(gate.id) ?? true);
-  const designStage = session.session.taskCard?.stage === 'design';
+  const canDecide = !session.p1Features?.readOnlyPreview && session.p1Features?.canDecideDelivery !== false;
+  const canApprove = gate && canApproveGate(session, gate);
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true); setActionError('');
     try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); }
   };
-  const working = ['understanding', 'running', 'verifying'].includes(session.task.state);
-  const need = gate ? { title: gate.summary.what, desc: [gate.summary.why, ...gate.summary.scope].join(' · '),
-    acts: <>{canApprove && <button type="button" className="btn ink sm" disabled={busy} onClick={() => void act(() => api.decideGate(session.task.id, gate.id, { expectedVersion: session.task.version, decision: 'approve' }))}>批准</button>}
-      <button type="button" className="btn sm" onClick={() => go({ kind: 'lane', id: session.task.id })}>看上下文</button></> }
-    : review ? { title: designStage ? '设计方案 v' + review.version + ' 等你审阅' : (session.mr ? 'PR #' + session.mr.iid : '成果 v' + review.version) + ' 等你审阅',
+  const need = gate ? { title: gate.summary.what, desc: gateScope(gate).join(' · '),
+    acts: <button type="button" className="btn sm gate-locate" onClick={() => {
+      if (matchMedia('(max-width: 900px)').matches) onToggle();
+      if (conversation !== group) location.hash = shellLink('/g/' + encodeURIComponent(session.task.id) + '?focus=gate');
+      else focusGate(group.thread.current);
+    }}>定位审批</button> }
+    : review ? { title: (designStage ? '设计方案 v' + review.version : session.mr ? 'PR #' + session.mr.iid : '成果 v' + review.version) + (canDecide ? ' 等你审阅' : ' 待审阅'),
       desc: designStage && review.report && 'conclusion' in review.report ? review.report.conclusion : changeSummary(session, review.version),
       acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>{review?.report ? '查看报告' : '看改动'}</button>}
         {canDecide && <AcceptDelivery session={session} className={designStage ? 'btn ink sm' : 'btn sm'} label={designStage ? '确认方案' : '通过'} disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>}</> }
@@ -401,58 +485,129 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     activeOwners.delete(owner?.id);
     activeOwners.add(reviewerId);
   }
+  const { state, waitReason } = session.task;
+  const myAction = gate ? canApprove : review ? canDecide : !!need && canAnswerQuestions(session);
   const status = split?.state === 'conflict' ? '合并冲突，等待处理' : split?.state === 'paused' ? '并行开发已暂停'
-    : designStage && session.task.state === 'done' ? (session.session.taskCard?.handoff?.state === 'paused' ? '转交开发已暂停' : '方案已确认')
-    : session.task.state === 'done' ? '全部完成' : need ? '等待审阅或确认' : working ? '进行中' : session.task.state === 'failed' ? '执行失败' : '等待中';
-  const title = focus.kind === 'overview' ? <h2>任务</h2> : <><button type="button" className="back" onClick={() => { setFocus(hist.at(-1) ?? { kind: 'overview' }); setHist((h) => h.slice(0, -1)); }}>{`‹ ${hist.length && hist.at(-1)!.kind !== 'overview' ? '返回' : '任务'}`}</button><h2 style={{ textAlign: 'right' }}>{focusLabel(focus, employees, lanes)}</h2></>;
+    : designStage && state === 'done' ? (session.session.taskCard?.handoff?.state === 'paused' ? '转交开发已暂停' : '方案已确认')
+    : gate ? (canApprove ? '等你审批' : '等待审批') : state === 'cancelled' ? '已取消'
+    : state === 'waiting' && waitReason !== 'publish' ? (waitReason === 'resource' ? '等待资源' : '等待确认')
+    : userStateLabelOf(state, waitReason);
+  const hasLanes = !!split?.lanes.length || children.length > 0;
+  const openStage = (key: StageKey) => {
+    if (key === 'pr' || (key === 'check' && proofOf(session))) go({ kind: 'diff' });
+    else if (key === 'plan' && session.plan) go({ kind: 'ctx', id: 'plan' });
+    else if (key === 'design' || key === 'plan') go({ kind: 'ctx', id: 'request' });
+    else go({ kind: 'lane', id: lanes[0]?.id ?? session.task.id });
+  };
+  const title = focus.kind === 'overview' ? <h2>任务概览</h2> : <>
+    <button type="button" className="back" onClick={() => {
+      setFocus(hist.at(-1) ?? { kind: 'overview' });
+      setHist((h) => h.slice(0, -1));
+    }}>{hist.length && hist.at(-1)!.kind !== 'overview' ? '‹ 返回' : '‹ 任务'}</button>
+    <h2>{focusLabel(focus, employees, lanes)}</h2>
+  </>;
   return (
-    <section aria-label="任务详情" className={collapsed ? 'pane collapsed' : 'pane'}>
-      <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button>
-        <div className="rail-ring"><Ring pct={pct} size={30} /></div>{need && <span className="rail-badge" title="有事等你">1</span>}
+    <section aria-label="任务详情" className={'pane task-pane' + (collapsed ? ' collapsed' : '')}>
+      <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}><WorkspaceIcon name="panel"/></button>
+        <div className="rail-ring" title={status}><Ring pct={pct} size={30} /></div>
+        {need && <span className="rail-badge" title={myAction ? '有事等你' : status}>1</span>}
         <div className="rail-stack">{members.map((employee) => <span key={employee.id} className={activeOwners.has(employee.id) ? 'pulse' : ''}><EmpAv employee={employee} /></span>)}</div></div>
-      <div className="ph">{title}<button type="button" className="icon" title="收起" onClick={onToggle}>⟩</button></div>
+      <div className="ph">{title}<button type="button" className="icon" title="收起" onClick={onToggle}><WorkspaceIcon name="panel"/></button></div>
       <div className="pb" role="region" aria-label={focusLabel(focus, employees, lanes) + '正文'} tabIndex={0}>
         {actionError && <div role="alert" className="tiny">{actionError}</div>}
         {focus.kind === 'overview' && <>
-          <div className="sum"><Ring pct={Math.min(1, pct)} /><div className="grow"><div className="sum-t">{session.task.title}</div>
-            <div className="sum-s">{status}</div></div>
-            <div className="stack">{members.filter(e => activeOwners.has(e.id)).map(e => <span key={e.id} className="pulse"><EmpAv employee={e} /></span>)}</div></div>
-          <div className="stepper">{order.map((key, i) => <span key={key} style={{ display: 'contents' }}>{i > 0 && <i className="sep" />}
-            <button type="button" className={'step ' + stages[key]} title={stageLabel[key]} onClick={() => key === 'pr' || (key === 'check' && proofOf(session)) ? go({ kind: 'diff' }) : key === 'plan' ? go({ kind: 'ctx', id: 'plan' }) : go({ kind: 'lane', id: lanes[0]!.id })}>{stages[key] === 'done' ? '✓' : ''}{stageLabel[key]}</button></span>)}</div>
-          {need && <><div className="grp-t">需要你</div><div className="need"><div className="need-h">{owner && <EmpAv employee={owner} />}<b>{need.title}</b></div><div className="need-d">{need.desc}</div>{need.acts && <div className="acts" style={{ marginTop: 8 }}>{need.acts}</div>}</div></>}
-          {split && <div className="tip">{split.state === 'conflict' ? '合并冲突，已退回牵头员工处理' : split.state === 'paused' ? '并行开发已暂停' : `预计占用 ${split.lanes.length + 1} 个沙箱`}</div>}
-          {live.length > 0 && <><div className="grp-t">正在进行 <span>{live.length}</span></div>{live.map((lane) => (
-            <div key={lane.id} className={'live' + (lane.waitReason === 'gate' ? ' blocked' : '')} onClick={() => go({ kind: 'lane', id: lane.id })}>
-              <div className="live-h" role="button" tabIndex={0} aria-label={lane.label + ' ' + lane.title + '，查看实况'}>{lane.employee && <EmpAv employee={lane.employee} />}<b className="mono">{lane.label}</b><span className="grow muted">{lane.title}</span>{lane.waitReason === 'gate' ? <span className="chip warn">等你</span> : lane.state === 'queued' ? <span className="chip">排队中</span> : lane.state === 'waiting' ? <span className="chip">等待中</span> : <Typing />}</div>
-              <div className="live-now">{lane.step ?? (split ? lane.state === 'queued' ? '排队中' : '' : latest)}</div>
-              {lane.progress && lane.progress.total > 0 && <>
-                <div className="bar" role="progressbar" aria-label="分路进度" aria-valuenow={lane.progress.done} aria-valuemax={lane.progress.total}
-                  aria-valuetext={lane.progress.done + '/' + lane.progress.total + ' 个计划阶段（员工报告）'}>
-                  <i style={{ width: Math.round(lane.progress.done / lane.progress.total * 100) + '%' }} /></div>
-                <div className="live-f"><span title="计划阶段进度来自员工报告，验证结果以平台复跑为准。">{lane.progress.done + '/' + lane.progress.total + ' 步'}</span>
-                  <a role="button" tabIndex={0} aria-label={lane.label + ' 在群里看'} onClick={e => { e.stopPropagation(); showMessage(lane.id); }}>在群里看</a></div>
-              </>}</div>))}</>}
-          {group.tasks.length > 0 && <details className="done-g"><summary className="grp-t">团队任务 <span>{group.tasks.length}</span></summary>
-            {group.tasks.map(task => {
-              const employee = employees.find(row => row.id === task.ownerEmployeeId);
-              return <div className="done-i" key={task.id}><b className="mono">{task.key}</b>{employee && <EmpAv employee={employee} />}
-                <span className="grow">{task.subject}</span><span className="chip">{({ todo: '待开始', doing: '进行中', done: '已完成' })[task.state]}</span></div>;
-            })}</details>}
-          {done.length > 0 && <details className="done-g" open={!live.length}><summary className="grp-t">已完成 <span>{done.length}</span></summary>{done.map((lane) => (
-            <div key={lane.id} className="done-i" role="button" tabIndex={0} onClick={() => go({ kind: 'lane', id: lane.id })}>{lane.employee && <EmpAv employee={lane.employee} />}<span className="grow">{lane.title}</span><span className="go">›</span></div>))}</details>}
-          {session.session.taskCard?.stage === 'design' && <><div className="grp-t">接下来</div>
-            {[[session.session.taskCard.buildEmployeeId, '开发'], [session.session.taskCard.reviewEmployeeId, '交叉检查']].map(([id, label]) => {
-              const employee = id ? employeeOf(employees, id) : undefined;
-              return employee && <div className="next-i" key={label}><EmpAv employee={employee} /><span>{employee.name + ' ' + label}</span></div>;
-            })}</>}
-          <div className="grp-t" style={{ marginTop: 22 }}>团队</div>
-          <div className="team">{members.map((employee) => <button key={employee.id} type="button" className="mem" onClick={() => go({ kind: 'person', id: employee.id })}>
-            <span className={activeOwners.has(employee.id) ? 'pulse' : ''}><EmpAv employee={employee} lg /></span><span className="mem-n">{employee.name}</span>
-            <span className={'mem-s' + (activeOwners.has(employee.id) ? ' on' : '')}>{activeOwners.has(employee.id) ? '工作中' : '待命'}</span></button>)}</div>
-          <div className="grp-t" style={{ marginTop: 16 }}>共享上下文 <span>{session.plan ? 2 : 1}</span></div>
-          <div className="ctx-chips"><button type="button" className="cchip" onClick={() => go({ kind: 'ctx', id: 'request' })}>需求<small>{`${items.filter((item) => item.actor.kind === 'user').length} 条`}</small></button>
-            {session.plan && <button type="button" className="cchip" onClick={() => go({ kind: 'ctx', id: 'plan' })}>计划<small>v{session.plan.version}</small></button>}</div>
-          <div className="tip">群里的成员都能读到这些；每个人的记忆和知识是独立的，点头像查看。</div>
+          <section className="task-block">
+            {conversation !== group && <p className="task-ref">{session.task.publicNumber} · {session.task.title}</p>}
+            <h3>执行进度 <small role="status">{status}</small></h3>
+            <ol className="task-progress">
+              {stageOrder.map(key => {
+                const stage = stages[key];
+                const locate = gate && key === (designStage ? 'design' : 'dev');
+                return <li key={key} data-stage={stage} aria-current={stage === 'run' || stage === 'wait' ? 'step' : undefined}>
+                  <button type="button" className="stage-link" aria-label={stageLabel[key] + '，' + stageStatus[stage]} onClick={() => openStage(key)}>
+                    <StageMark state={stage}/>{stageLabel[key]}
+                  </button>
+                  {locate && need && <span title={[need.title, need.desc].filter(Boolean).join(' · ')}>{need.acts}</span>}
+                  {stage === 'unknown' && <small>无记录</small>}
+                </li>;
+              })}
+            </ol>
+            {need && !gate && <div className="task-decision">
+              <b>{need.title}</b>
+              {need.desc && <p>{need.desc}</p>}
+              <div className="acts">{need.acts}</div>
+            </div>}
+          </section>
+          <section className="task-block">
+            <h3>本次工作</h3>
+            <button type="button" className="task-row" onClick={() => go({ kind: 'ctx', id: 'request' })}>
+              <WorkspaceIcon name="note"/>需求说明 <small>{items.filter(item => item.actor.kind === 'user').length} 条</small>
+            </button>
+            {session.plan && <button type="button" className="task-row" onClick={() => go({ kind: 'ctx', id: 'plan' })}>
+              <WorkspaceIcon name="task"/>{readOnly ? '工作计划' : '开发计划'} <small>v{session.plan.version}</small>
+            </button>}
+            <button type="button" className="task-row" aria-label={hasLanes ? '主任务沙箱记录' : '沙箱记录，查看实况'}
+              onClick={() => go({ kind: 'lane', id: session.task.id })}>
+              <WorkspaceIcon name="terminal"/>{hasLanes ? '主任务沙箱记录' : '沙箱记录'}
+            </button>
+            {!hasLanes && live.length > 0 && latest && (state === 'waiting'
+              ? <details className="task-recent"><summary>上次进展</summary><div className="live-now">{latest}</div></details>
+              : <div className="live-now">{latest}</div>)}
+            {group.tasks.length > 0 && <details className="task-list">
+              <summary className="task-row"><WorkspaceIcon name="activity"/>团队任务 <small>{group.tasks.length}</small></summary>
+              {group.tasks.map(task => {
+                const employee = employees.find(row => row.id === task.ownerEmployeeId);
+                return <div className="done-i" key={task.id}><b className="mono">{task.key}</b>{employee && <EmpAv employee={employee} />}
+                  <span className="grow" title={task.subject}>{task.subject}</span><span className="chip">{({ todo: '待开始', doing: '进行中', done: '已完成' })[task.state]}</span></div>;
+              })}
+            </details>}
+          </section>
+          {(hasLanes || split) && <section className="task-block">
+            <h3>任务分工</h3>
+            {split && <div className="tip">{split.state === 'conflict' ? '合并冲突，已退回牵头员工处理' : split.state === 'paused' ? '并行开发已暂停' : `预计占用 ${split.lanes.length + 1} 个沙箱`}</div>}
+            {hasLanes && lanes.filter(lane => lane.state !== 'done').map(lane => (
+              <div key={lane.id ?? lane.label} className="live">
+                <button type="button" className="lane-overview" disabled={!lane.id} onClick={() => go({ kind: 'lane', id: lane.id })}
+                  aria-label={lane.label + ' ' + lane.title + (lane.id ? '，查看实况' : '')}>
+                  <span className="live-h">{lane.employee && <EmpAv employee={lane.employee} />}<b className="mono">{lane.label}</b>
+                    <span className="grow muted" title={lane.title}>{lane.title}</span>
+                    {lane.waitReason === 'gate' ? <span className="chip warn">待审批</span>
+                      : lane.state === 'waiting' ? <span className="chip">等待中</span>
+                      : lane.state === 'running' ? <Typing /> : <span className="chip">{userStateLabelOf(lane.state, lane.waitReason)}</span>}
+                  </span>
+                  {(lane.step || (!split && latest)) && <span className="live-now">{lane.step ?? latest}</span>}
+                </button>
+                {lane.progress && lane.progress.total > 0 && <>
+                  <div className="bar" role="progressbar" aria-label="分路进度" aria-valuenow={lane.progress.done} aria-valuemax={lane.progress.total}
+                    aria-valuetext={lane.progress.done + '/' + lane.progress.total + ' 个计划阶段（员工报告）'}>
+                    <i style={{ width: Math.round(lane.progress.done / lane.progress.total * 100) + '%' }} /></div>
+                  <div className="live-f"><span title="计划阶段进度来自员工报告，验证结果以平台复跑为准。">{lane.progress.done + '/' + lane.progress.total + ' 步'}</span>
+                    {lane.id && <button type="button" aria-label={lane.label + ' 在群里看'} onClick={() => showMessage(lane.id)}>在群里看</button>}</div>
+                </>}
+              </div>))}
+            {hasLanes && done.length > 0 && <details className="done-g" open={!live.length}><summary className="grp-t">已完成 <span>{done.length}</span></summary>{done.map(lane => (
+              <button key={lane.id ?? lane.label} className="task-row" type="button" disabled={!lane.id} onClick={() => go({ kind: 'lane', id: lane.id })}>
+                {lane.employee && <EmpAv employee={lane.employee} />}{lane.title}
+              </button>))}
+            </details>}
+          </section>}
+          {members.length > 0 && <section className="task-block">
+            <h3>协作员工 <small>{members.length}</small></h3>
+            {members.map(employee => {
+              const active = activeOwners.has(employee.id);
+              return <button key={employee.id} type="button" className="task-person" onClick={() => go({ kind: 'person', id: employee.id })}>
+                <EmpAv employee={employee}/><span>{employee.name}</span>
+                <small className={active ? 'is-working' : undefined}>{active ? '工作中' : '待命'}</small>
+              </button>;
+            })}
+            {designStage && <>
+              {[[session.session.taskCard?.buildEmployeeId, '开发'], [session.session.taskCard?.reviewEmployeeId, '交叉检查']].map(([id, label]) => {
+                const employee = id ? employeeOf(employees, id) : undefined;
+                return employee && <div className="next-i" key={label}>接下来由{employee.name}负责{label}</div>;
+              })}
+            </>}
+            <div className="tip">群成员共享任务上下文。点头像查看员工各自的记忆和知识。</div>
+          </section>}
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}
         {focus.kind === 'diff' && <DiffDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session} onAccept={review && canDecide && !busy && !designStage ? manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) })) : undefined} />}
