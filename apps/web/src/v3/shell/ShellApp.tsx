@@ -17,6 +17,7 @@ import { AssistantMark, Av, EmpAv, meColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { callToAction, myInbox, taskLink, WorkdayBriefing } from './WorkdayBriefing';
+import { ExplorationNav, ExplorationPage } from '../exploration/ExplorationPage';
 import { AssistantNav, AssistantScope, AssistantSurface } from '../assistant/Entry';
 import { Daybreak, StarMark } from './Brand';
 import { Activity, Today, Team } from './Workday';
@@ -207,7 +208,7 @@ export function ShellApp() {
     ? (chatContext?.id === route.id ? chatContext : chats.find(chat => chat.id === route.id)) : undefined;
   // Explicit project pages own the current scope, including on reload and back/forward.
   // Never fall back to a different project's meetings while the route is inaccessible.
-  const routeProjectId = route.name === 'meetings' || (route.name === 'admin' && route.section === 'project')
+  const routeProjectId = route.name === 'meetings' || route.name === 'explore' || (route.name === 'admin' && route.section === 'project')
     ? route.id : activeChat?.projectId;
   const project = routeProjectId ? projects.find(p => p.id === routeProjectId)
     : projects.find(p => p.id === projectId) ?? projects[0];
@@ -275,6 +276,7 @@ export function ShellApp() {
   const teamAccess = { projects: features?.groups ? groupProjects : [], refresh: refreshGroups };
 
   const conversations = route.name === 'home' || route.name === 'chat';
+  const exploreProjects = scopeReady && !overview?.preview ? projects.filter(p => overview?.explorationProjectIds?.includes(p.id)) : [];
   const discussion = route.name==='discussion';
   const reading = !narrow && (conversations && !activityOpen || discussion && !membersOpen);
   const inbox = useMemo(() => scopeReady && briefingReady && overview ? myInbox(overview) : [], [scopeReady, briefingReady, overview]);
@@ -292,10 +294,12 @@ export function ShellApp() {
         }
       }}>
         {narrow && <header className="mobile-head"><button ref={navToggle} type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><WorkspaceIcon name="menu" size={20}/></button>
-          <b><StarMark/>星伴</b>{route.name === 'brief' || route.name === 'assistant' ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
+          <b><StarMark/>星伴</b>{route.name === 'brief' || route.name === 'assistant' || route.name === 'explore' ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane go={go} onRemove={onRemove} collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projects={projects} projectId={project?.id} meName={meName} inbox={inbox} closeSheet={() => show(undefined)}
+          exploration={exploreProjects.length > 0 && <ExplorationNav go={go} active={route.name === 'explore'}
+            projects={exploreProjects} current={project?.id} />}
           projectEntry={registration.available && <button type="button" className="entry-project"
             aria-label={registration.allowed ? '接入项目' : '项目接入说明'} aria-haspopup="dialog"
             onClick={() => { show(undefined); if (registration.allowed) registration.show(); else setEntryHelp(true); }}>
@@ -303,7 +307,9 @@ export function ShellApp() {
           </button>}
           manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && groupProject ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={scopeReady && !overview?.preview && (!oidcMode || identity?.features?.employeeRoles) ? () => openWizard() : undefined} />
-        {route.name === 'assistant' ? <main className="pane mainpane assistant-pane">
+        {route.name === 'explore' ? <ExplorationPage key={JSON.stringify([identity?.userId,route.id,scopeKey])}
+          projectId={route.id} projects={exploreProjects} ready={scopeReady} onDraft={refreshChats} /> :
+        route.name === 'assistant' ? <main className="pane mainpane assistant-pane">
           <AssistantSurface key={userId} route={route} overview={overview}/>
         </main> : route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
@@ -358,7 +364,8 @@ export function ShellApp() {
   );
 }
 
-function NavPane({ go, onRemove, projectEntry, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, inbox, closeSheet, employees, projects, projectId, meName, onNewEmployee }: {
+function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, inbox, closeSheet, employees, projects, projectId, meName, onNewEmployee }: {
+  exploration: ReactNode;
   inbox: V3SessionCard[]; closeSheet: () => void;
   go: (path: string) => void; onRemove: ((chat: ChatSummary) => void) | undefined;
   projectEntry: ReactNode; manual: GroupSummary[]; createGroup: (() => void) | undefined; meetings: boolean;
@@ -409,6 +416,7 @@ function NavPane({ go, onRemove, projectEntry, manual, createGroup, meetings, co
       </div>}
       <div className="entry-actions">
         <AssistantNav shell go={go} active={route.name === 'assistant'} />
+        {exploration}
         {inbox.length > 0 && <button ref={inboxButton} type="button" className="work-story" aria-expanded={inboxOpen}
           onClick={() => {setSearch(undefined); setShowInbox(!inboxOpen);}}>
           <WorkspaceIcon name="inbox"/>等你处理 <span className="inbox-count">{inbox.length}</span>

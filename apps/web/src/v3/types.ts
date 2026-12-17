@@ -197,6 +197,7 @@ export interface Overview extends PersonalAvailability {
   handoffInbox?: HandoffInboxItem[];
   dispatchableProjectIds?: string[];
   manageableProjectIds?: string[];
+  explorationProjectIds?: string[];
   projectRegistration?: { allowed: boolean; issuer: string; selfService?: PersonalRepositoryPolicy };
   preview?: PreviewWorkbenchInfo;
   inbox: V3SessionCard[] | null; active: V3SessionCard[] | null; recent: V3SessionCard[] | null;

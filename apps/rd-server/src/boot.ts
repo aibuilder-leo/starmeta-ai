@@ -6,6 +6,8 @@ import { TaskCards } from './chat/task-cards';
 import { DshChatRuntime } from './chat/runtime';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
 import { PersonalAgent } from './personal/agent';
+import { ProjectExplorations } from './exploration/agent';
+import { explorationFeeds } from './exploration/feeds';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -246,6 +248,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let cards: TaskCards | undefined;
   let discussion: ReadOnlyRounds | undefined;
   let personal: PersonalAgent | undefined;
+  let explorations: ProjectExplorations | undefined;
   // Conversations are private account data and live outside the project preview snapshot.
   // 私聊只使用员工身份和职责。项目群仅检索来源可核对的本项目经验。
   const persona = (employeeId: string, projectId?: string): string | undefined => {
@@ -271,6 +274,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       const personalIdentity = p1 ? !p1.preview : !opts.trustProxyUser && opts.loopbackOnly !== false;
       if (discussion && personalIdentity && process.env.STARMATE_PERSONAL_AGENT !== '0')
         personal = new PersonalAgent(chatDb, store, discussion, p1?.access);
+      if (discussion && personalIdentity && runtime.id === 'dsh' && chatRuntime instanceof DshChatRuntime) {
+        const feeds = explorationFeeds(process.env.STARMATE_EXPLORATION_FEEDS);
+        if (feeds.size) explorations = new ProjectExplorations(chatDb, cp, discussion, dataDir, feeds, p1?.access);
+      }
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
       cards.recover();
     }
@@ -289,6 +296,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     scheduler = new Scheduler(cp, opts.questionTimeoutMs, [...channels, ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
     if (cards) scheduler.registerRecovery('taskCards', () => cards!.recover());
     if (personal) scheduler.registerRecovery('personalAgent', now => personal!.tick(now.getTime()));
+    if (explorations) scheduler.registerRecovery('projectExploration', now => explorations!.tick(now.getTime()));
     if (bridge) scheduler.registerRecovery('wps-notify', () => bridge!.notifications.poll());
     scheduler.registerRecovery('designHandoffs', () => cp.designHandoffs.recover());
   } catch (error) {
@@ -304,6 +312,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(chatRuntime instanceof DshChatRuntime ? { modelProbe: chatRuntime } : {}),
     ...(discussion ? { discussion } : {}),
     ...(personal ? { personal } : {}),
+    ...(explorations ? { explorations } : {}),
     ...(cards ? { cards } : {}),
     ...(repositories ? { repositories } : {}),
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
@@ -413,6 +422,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       const wpsStopped = bridge?.stop();
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       await scheduler.stop();
+      await explorations?.close();
       await operationRecovery;
       await discussion?.close();
       await cards?.close();

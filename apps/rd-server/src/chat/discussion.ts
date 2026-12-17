@@ -35,14 +35,14 @@ export class ReadOnlyRounds {
     await Promise.allSettled([...this.pending]);
   }
 
-  run(purpose: 'group' | 'meeting' | 'cross_review', system: string, text: string, active: () => boolean, simulated: () => string, research?: { id: string; query: string; cite?: (urls: string[]) => void }, actor?: { employeeId: string; modelTaskId?: string }) {
+  run(purpose: 'group' | 'meeting' | 'cross_review' | 'exploration', system: string, text: string, active: () => boolean, simulated: () => string, research?: { id: string; query: string; cite?: (urls: string[]) => void }, actor?: { employeeId: string; modelTaskId?: string }) {
     const allowed = () => !this.closed.signal.aborted && this.store.getSetting('kill_switch') !== true && active();
     const work = measureCall(this.store.database, purpose, async () => {
       if (!allowed()) throw new RdError(ErrorCodes.forbidden, '当前不可生成内容');
 
       const controller = new AbortController();
       const check = setInterval(() => { if (!allowed()) controller.abort(); }, 1000);
-      const signal = AbortSignal.any([this.closed.signal, controller.signal, AbortSignal.timeout(90000)]);
+      const signal = AbortSignal.any([this.closed.signal, controller.signal, AbortSignal.timeout(purpose === 'exploration' ? 170000 : 90000)]);
       const chatId = randomUUID();
       let output = '';
       try {
