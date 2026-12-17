@@ -195,7 +195,7 @@ type Identity = { caller: CallerContext; session: AuthSession };
 export function sendP1Error(error: unknown, reply: FastifyReply, auth?: AuthService): boolean {
   if (error instanceof AuthError) {
     if (error.clearTransactionCookie) reply.header('Set-Cookie', auth?.cookies.clearLogin ?? clearAuthCookie(AUTH_LOGIN_COOKIE));
-    if (error.code === 'auth_required') reply.header('Link', '</rd-api/api/auth/login>; rel="login"');
+    if (error.code === 'auth_required') reply.header('Link', '<' + (auth?.basePath ?? '') + '/rd-api/api/auth/login>; rel="login"');
     const statuses = { auth_required: 401, auth_unavailable: 503, forbidden: 403, validation: 400 };
     reply.header('Cache-Control', 'no-store').code(statuses[error.code]).send({ error: { code: error.code, message: error.message } });
     return true;
@@ -589,7 +589,7 @@ export class P1Http {
       reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');
       const { returnTo } = loginQuery.parse(req.query);
       if (this.options.wpsWeb?.matches(req)) {
-        const target = new URL('/rd-api/api/auth/login', this.options.redirectUri);
+        const target = new URL('login', this.options.redirectUri);
         if (returnTo) target.searchParams.set('returnTo', returnTo);
         return reply.header('Location', target.href).code(303).send();
       }

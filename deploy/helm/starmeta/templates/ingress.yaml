@@ -1,0 +1,38 @@
+{{- $ingress := .Values.ingress -}}
+{{- if not (kindIs "bool" $ingress.enabled) -}}
+{{- fail "ingress.enabled must be a boolean" -}}
+{{- end -}}
+{{- if $ingress.enabled -}}
+{{- $path := required "a shared Ingress requires a non-root basePath" .Values.basePath -}}
+{{- $host := required "ingress.host must be the exact shared hostname" $ingress.host -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9.-]*[a-z0-9]$" $host) -}}
+{{- fail "ingress.host must be an exact DNS hostname without scheme, port or path" -}}
+{{- end -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: {{ not .Values.allowHttp | quote }}
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+spec:
+  ingressClassName: {{ required "ingress.className is required" $ingress.className | quote }}
+  {{- if not .Values.allowHttp }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: {{ required "ingress.tlsSecret is required for HTTPS" $ingress.tlsSecret | quote }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: {{ $path | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name | quote }}
+                port:
+                  name: http
+{{- end }}

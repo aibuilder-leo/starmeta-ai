@@ -15,6 +15,19 @@ const valid = {
 const writable = Object.fromEntries(Object.entries(valid).map(([name, value]) => [name.replace('P1_PREVIEW_', 'P1_'), value]));
 
 describe('previewAuthConfigFromEnv', () => {
+  it('builds the shared-host callback from a trusted origin and a separate path', () => {
+    const env = { ...writable, STARMATE_P1_PUBLIC_ORIGIN: 'http://office.example.test',
+      STARMATE_P1_STAGING_ALLOW_HTTP: '1', STARMATE_P1_BASE_PATH: '/starmeta' };
+    const config = p1AuthConfigFromEnv(env, 'writable');
+    expect(config.redirectUri.href).toBe('http://office.example.test/starmeta/rd-api/api/auth/callback');
+    expect(previewAuthConfigFromEnv({ ...valid, STARMATE_P1_BASE_PATH: '/starmeta' }).redirectUri.href)
+      .toBe('https://preview.example.test:8443/starmeta/rd-api/api/auth/callback');
+    expect(() => p1AuthConfigFromEnv({ ...env, STARMATE_P1_STAGING_ALLOW_HTTP: '0' }, 'writable')).toThrow('PUBLIC_ORIGIN');
+    for (const path of ['/', '//other.test', '/a/..', '/%2f', '/starmeta/', '/x?y', '/a#x', '/bad;', '/a"b', '/healthz', '/readyz']) {
+      expect(() => p1AuthConfigFromEnv({ ...env, STARMATE_P1_BASE_PATH: path }, 'writable')).toThrow('STARMATE_P1_BASE_PATH');
+    }
+  });
+
   it('constructs the fixed same-origin callback and auth service locally', () => {
     const outbound = vi.spyOn(globalThis, 'fetch');
     const db = new Db(new DatabaseSync(':memory:'));

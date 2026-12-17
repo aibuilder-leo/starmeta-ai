@@ -5,19 +5,19 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect, type Browser, type Page } from '@playwright/test';
 import { CreateTriggerBody } from '@starmeta-ai/contracts/rd';
-import react from '@vitejs/plugin-react';
 import { build } from 'vite';
-import { dshClientBundle } from '../dsh-client-bundle';
 import { createAuthService } from '../../rd-server/src/auth';
 import { openServer, type OpenedServer } from '../../rd-server/src/boot';
 import { createWritableP1 } from '../../rd-server/src/p1/writable';
 import { removeTestDir } from '../../rd-server/test/helpers';
 
 const hostname = 'rd.example.invalid';
-const port = 5297;
+const basePath = process.argv.includes('--shared') ? '/starmeta' : '';
+const port = basePath ? 5298 : 5297;
 const origin = `http://${hostname}:${port}`;
 const issuer = 'https://identity.example.invalid';
-const redirectUri = new URL('/rd-api/api/auth/callback', origin);
+const entry = origin + basePath;
+const redirectUri = new URL(basePath + '/rd-api/api/auth/callback', origin);
 const dir = mkdtempSync(join(tmpdir(), 'starmate-p1-browser-'));
 const staticDir = join(dir, 'dist');
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -36,7 +36,7 @@ let nextSubject = 'owner';
 const pending = new Map<string, { state: string; nonce: string; codeChallenge: string; subject: string }>();
 
 async function login(page: Page) {
-  await page.goto(origin);
+  await page.goto(entry);
   await expect(page.getByRole('heading', { name: '登录星伴', exact: true })).toBeVisible();
   await page.getByRole('link', { name: '使用公司账号登录' }).click();
   await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible();
@@ -46,8 +46,7 @@ async function login(page: Page) {
 
 try {
   await build({
-    root: webRoot, configFile: false, envDir: false, plugins: [dshClientBundle(), react()], logLevel: 'error',
-    resolve: { dedupe: ['react', 'react-dom', '@deepseek-ai/cordis'] },
+    root: webRoot, configFile: join(webRoot, 'vite.config.ts'), envDir: false, logLevel: 'error',
     define: { 'import.meta.env.VITE_RD_AUTH_MODE': JSON.stringify('oidc') },
     build: { outDir: staticDir },
   });
@@ -55,7 +54,7 @@ try {
     redirectUri,
     existingProjectOwners: [{ projectId: project, issuer, sub: 'owner' }],
     auth: (repository) => createAuthService({
-      repository, publicOrigin: origin, allowHttpStaging: true,
+      repository, publicOrigin: origin, basePath, allowHttpStaging: true,
       challengeKeys: { activeId: 'challenge', keys: { challenge: randomBytes(32) } },
       csrfKeys: { activeId: 'csrf', keys: { csrf: randomBytes(32) } },
       oidc: {
@@ -80,7 +79,7 @@ try {
   opened = openServer(dir, {
     knowledgeClient: { id: 'agentkit-http', configured: true, async search() { return { ok: true, hits: [] }; } },
     staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true,
-    repositories: { origin, local: false },
+    repositories: { origin, basePath, local: false },
   });
   await opened.ready;
   await opened.cp.createTrigger(CreateTriggerBody.parse({ requestId: 'project-duty', name: dutyName,
@@ -93,12 +92,47 @@ try {
   browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ${hostname} 127.0.0.1`, '--no-proxy-server'] });
   const owner = await browser.newPage();
   owner.on('pageerror', (error) => pageErrors.push(error.message));
+  if (basePath) {
+    const { app } = opened;
+    const canonical = await app.inject(basePath + '?shell=3');
+    expect(canonical.statusCode).toBe(308);
+    expect(canonical.headers.location).toBe(basePath + '/?shell=3');
+    expect((await app.inject('/healthz')).statusCode).toBe(200);
+    for (const outside of ['/', '/rd-api/api/auth/me', basePath + '-other/', '/other/']) {
+      expect((await app.inject(outside)).statusCode).toBe(404);
+    }
+    const me = await app.inject({ url: basePath + '/rd-api/api/auth/me', headers: { 'x-forwarded-prefix': '/other' } });
+    expect(me.statusCode).toBe(401);
+    expect(me.headers.link).toBe('<' + basePath + '/rd-api/api/auth/login>; rel="login"');
+    owner.on('request', request => {
+      const url = new URL(request.url());
+      if (url.origin === origin && url.pathname !== basePath && !url.pathname.startsWith(basePath + '/')) {
+        failedRequests.push('Unexpected root request ' + url.pathname);
+      }
+    });
+  }
   await login(owner);
   expect(await owner.evaluate(() => ({ secure: isSecureContext, uuid: typeof crypto.randomUUID }))).toEqual({ secure: false, uuid: 'undefined' });
-  expect((await owner.context().cookies(origin)).find((cookie) => cookie.name === 'rd-staging-session')).toMatchObject({ httpOnly: true, secure: false });
+  const session = async () => (await owner.context().cookies(entry + '/rd-api/api/auth/me')).find(c => c.name.endsWith('-session'));
+  expect(await session()).toMatchObject({ httpOnly: true, secure: false, path: basePath || '/' });
+  if (basePath) {
+    await expect(owner.locator('link[rel="icon"]')).toHaveAttribute('href', /^(data:image\/|\.\/assets\/|\/starmeta\/)/);
+    expect(await owner.context().cookies(origin + '/other/')).toEqual([]);
+    await owner.getByTestId('nav-work').click();
+    await expect(owner.getByTestId('work-list-empty')).toBeVisible();
+    const deepLink = owner.url();
+    await owner.getByTestId('account-logout').click();
+    const loginLink = owner.getByRole('link', { name: '使用公司账号登录' });
+    await expect(loginLink).toBeVisible();
+    expect(await session()).toBeUndefined();
+    await loginLink.click();
+    await expect(owner).toHaveURL(deepLink);
+    await expect(owner.getByTestId('work-list-empty')).toBeVisible();
+    expect(await session()).toMatchObject({ path: basePath });
+  }
   owner.on('response', (response) => {
     const { pathname } = new URL(response.url());
-    if (pathname.startsWith('/rd-api/api/') && response.status() >= 400) {
+    if (pathname.startsWith(basePath + '/rd-api/api/') && response.status() >= 400) {
       failedRequests.push(`${response.request().method()} ${pathname} ${response.status()}`);
     }
   });
@@ -183,12 +217,12 @@ try {
   colleague.on('pageerror', error => pageErrors.push(error.message));
   await login(colleague);
   const colleagueId = await colleague.evaluate(async () => {
-    const me = await fetch('/rd-api/api/auth/me');
+    const me = await fetch('./rd-api/api/auth/me');
     return (await me.json() as { userId: string }).userId;
   });
   const memberStatus = await owner.evaluate(async ({ project, colleagueId }) => {
-    const members = '/rd-api/api/projects/' + encodeURIComponent(project) + '/members';
-    const [me, roster] = await Promise.all([fetch('/rd-api/api/auth/me'), fetch(members)]);
+    const members = './rd-api/api/projects/' + encodeURIComponent(project) + '/members';
+    const [me, roster] = await Promise.all([fetch('./rd-api/api/auth/me'), fetch(members)]);
     if (!me.ok || !roster.ok) throw new Error('Fixture request failed');
     const { csrfToken } = await me.json() as { csrfToken: string };
     const { version } = await roster.json() as { version: number };
@@ -233,7 +267,7 @@ try {
   await expect(visitor.getByTestId('ask-box').getByRole('textbox')).toBeDisabled();
   const foreign = await visitor.evaluate(async ({ project, employee }) => {
     const paths = [`/projects/${project}/systems`, `/projects/${project}/deploy-targets`, `/employees/${employee}/connections`];
-    return Promise.all(paths.map(async (path) => (await fetch('/rd-api/api' + path)).status));
+    return Promise.all(paths.map(async (path) => (await fetch('./rd-api/api' + path)).status));
   }, { project, employee });
   expect(foreign).toEqual([404, 404, 404]);
   await visitor.getByTestId('nav-duties').click();
@@ -241,13 +275,13 @@ try {
   await expect(visitor.getByText(dutyName, { exact: true })).toHaveCount(0);
 
   // Use the real writable routes and the already authorized, disposable project. No chat history is shared.
-  await owner.goto(origin + '/#/v3/dm/' + employee + '?shell=3');
+  await owner.goto(entry + '/#/v3/dm/' + employee + '?shell=3');
   const privateInput = owner.getByRole('textbox', { name: '私聊输入' });
   await expect(owner.getByRole('button', { name: '自动组队' })).toBeVisible();
   await privateInput.fill('请自动组队：补充演示项目的空输入测试');
   await owner.getByRole('checkbox', { name: '仅交付代码差异' }).check();
   const [auto] = await Promise.all([
-    owner.waitForResponse(r => r.url() === origin + '/rd-api/api/groups/auto'),
+    owner.waitForResponse(r => r.url() === entry + '/rd-api/api/groups/auto'),
     privateInput.press('Enter'),
   ]);
   expect(auto.status(), await auto.text()).toBe(201);
@@ -277,6 +311,7 @@ try {
   expect(followup.groupId).not.toBe(started.groupId);
   await expect(team.getByRole('link')).toHaveAttribute('href', '#/v3/g/' + followup.taskId);
   await expect(team.getByRole('link', { name: '查看交付' })).toBeVisible({ timeout: 35_000 });
+  expect(failedRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
   process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff, foreign project access, automatic and manual team delivery passed.\n');
 } finally {

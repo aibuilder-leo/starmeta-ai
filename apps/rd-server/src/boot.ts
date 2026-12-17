@@ -276,12 +276,12 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     }
     if (opts.wpsPilot) {
       if (!p1?.start || p1.preview || !p1.integrations || !chatDb || !chat || !cards || opts.wpsClient) throw new Error('wps_pilot_requires_writable');
-      const origin = p1.redirectUri.origin;
+      const origin = p1.redirectUri.origin + p1.auth.basePath;
       const conversation = new WpsConversation({ chatDb, chat, cards, store, access: p1.access, start: p1.start, publicOrigin: origin });
       bridge = new WpsPilotBridge({ ...opts.wpsPilot, chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
       if (opts.wpsPilot.web) {
-        if (opts.wpsPilot.web.origin === origin) throw new Error('wps_web_requires_separate_origin');
+        if (opts.wpsPilot.web.origin === p1.redirectUri.origin) throw new Error('wps_web_requires_separate_origin');
         p1.wpsWeb = new WpsWebAuth(opts.wpsPilot.web, bridge);
       }
     }

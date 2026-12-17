@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { ErrorCodes, PublishObservation, RdError, assertTaskBranch, type DeliveryKind } from '@starmeta-ai/contracts/rd';
 import { gitEnv } from './git';
+import { workbenchPath } from './workbench-path';
 
 export interface PublishRequest {
   taskId: string;
@@ -439,11 +440,12 @@ export class GithubPublisher implements Publisher {
         repository.toLowerCase() !== this.options.repo.toLowerCase()) throw new Error('reply_disabled');
     const origin = new URL(process.env.STARMATE_P1_PUBLIC_ORIGIN ?? '');
     if (origin.protocol !== 'https:' || origin.username || origin.password) throw new Error('reply_origin_invalid');
+    const workbench = origin.origin + workbenchPath(process.env.STARMATE_P1_BASE_PATH);
     const token = await this.accessToken();
     guard();
     const response = await this.fetchImpl(this.repoUrl + '/issues/' + iid + '/comments', { method: 'POST', redirect: 'error',
       headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json', 'content-type': 'application/json' },
-      body: JSON.stringify({ body: '已受理 · [查看任务](' + origin.origin + '/#/v3/g/' + encodeURIComponent(taskId) + ')' }),
+      body: JSON.stringify({ body: '已受理 · [查看任务](' + workbench + '/#/v3/g/' + encodeURIComponent(taskId) + ')' }),
       signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error('reply_unconfirmed');
   }

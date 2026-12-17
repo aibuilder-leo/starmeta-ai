@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createAuthService, createOidcClient, type AuthKeys, type AuthRepository, type AuthService } from '../auth';
+import { workbenchPath } from '../workbench-path';
 
 function invalid(setting: string): Error {
   const scope = setting.startsWith('STARMATE_P1_PREVIEW_') ? 'p1_preview' : 'p1';
@@ -59,13 +60,14 @@ export function p1AuthConfigFromEnv(env: NodeJS.ProcessEnv, mode: 'preview' | 'w
   const csrfKey = readKey(env, settings.csrfKey);
   if (challengeKey.equals(csrfKey)) throw invalid(settings.csrfKey);
 
-  const redirectUri = new URL('/rd-api/api/auth/callback', publicOrigin);
+  const basePath = workbenchPath(env.STARMATE_P1_BASE_PATH);
+  const redirectUri = new URL(basePath + '/rd-api/api/auth/callback', publicOrigin);
   const oidc = createOidcClient({ issuer, clientId, clientSecret, redirectUri: redirectUri.href, allowHttpRedirect });
   const challengeKeys = keyring(challengeKey);
   const csrfKeys = keyring(csrfKey);
   return {
     redirectUri,
-    auth: (repository) => createAuthService({ repository, oidc, publicOrigin, challengeKeys, csrfKeys, allowHttpPreview, allowHttpStaging }),
+    auth: (repository) => createAuthService({ repository, oidc, publicOrigin, basePath, challengeKeys, csrfKeys, allowHttpPreview, allowHttpStaging }),
   };
 }
 

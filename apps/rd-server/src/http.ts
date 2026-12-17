@@ -156,15 +156,27 @@ export interface HttpOptions {
 
 export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOptions = {}): FastifyInstance {
   const p1 = options.p1 ? new P1Http(options.p1, options.chat) : undefined;
+  const basePath = options.p1?.auth.basePath ?? '';
   const staticRoot = options.staticDir && existsSync(options.staticDir) ? resolve(options.staticDir) : null;
   const app = Fastify({
     logger: false,
     rewriteUrl(req) {
-      const url = req.url ?? '/';
+      const raw = req.url ?? '/';
+      const url = basePath && raw.startsWith(basePath + '/') ? raw.slice(basePath.length) : raw;
       return url.startsWith('/rd-api/') ? url.slice('/rd-api'.length) : url;
     },
   });
   app.addHook('onRequest', async (req, reply) => {
+    // Ingress forwards the original path. Only kubelet probes stay at the host root.
+    if (basePath) {
+      const path = req.originalUrl.split('?', 1)[0];
+      if (path === basePath && (req.method === 'GET' || req.method === 'HEAD')) {
+        return reply.redirect(basePath + '/' + req.originalUrl.slice(basePath.length), 308);
+      }
+      if (path !== '/healthz' && path !== '/readyz' && !path?.startsWith(basePath + '/')) {
+        return reply.code(404).send({ error: { code: 'not_found', message: '未找到路由' } });
+      }
+    }
     reply.header('X-Starmate-API', '1');
     if (p1) reply.header('Cache-Control', 'private, no-store');
     if (!p1 && corsOriginAllowed(req.headers.origin, options.allowedOrigins ?? [])) {
@@ -896,8 +908,9 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       if (target === join(staticRoot, 'index.html')) {
         const choice = process.env.STARMATE_SHELL_DEFAULT;
         const mode = choice === 'on' || choice === 'off' ? choice : 'opt-in';
+        const base = basePath ? '<base href="' + basePath + '/">' : '';
         return reply.header('Cache-Control', 'no-store').type(mime).send(readFileSync(target, 'utf8')
-          .replace('<head>', '<head><meta name="starmate-shell" content="' + mode + '">'));
+          .replace('<head>', '<head>' + base + '<meta name="starmate-shell" content="' + mode + '">'));
       }
       return reply.type(mime).send(readFileSync(target));
     });

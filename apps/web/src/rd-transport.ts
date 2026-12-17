@@ -1,6 +1,8 @@
 export const oidcMode = import.meta.env.VITE_RD_AUTH_MODE === 'oidc';
+export const workbenchRoot = document.querySelector('base')?.getAttribute('href') ?? '/';
+export const enterpriseApi = workbenchRoot + 'rd-api';
 const localBase = import.meta.env.VITE_RD_API ?? '/rd-api';
-const apiBase = oidcMode ? '/rd-api' : localBase;
+const apiBase = oidcMode ? enterpriseApi : localBase;
 const localToken = import.meta.env.VITE_RD_AUTH_MODE === 'oidc'
   ? undefined : (import.meta.env.VITE_STARMATE_DEV_SESSION ?? 'dev-session');
 
@@ -33,12 +35,12 @@ export function onRdLoginRequired(listener: () => void): () => void {
 }
 
 export function rdLoginHref(): string {
-  const returnTo = window.location.pathname + window.location.hash;
-  return '/rd-api/api/auth/login?' + new URLSearchParams({ returnTo }).toString();
+  const returnTo = workbenchRoot + window.location.hash;
+  return enterpriseApi + '/api/auth/login?' + new URLSearchParams({ returnTo }).toString();
 }
 
 async function readIdentity(): Promise<RdIdentity | undefined> {
-  const response = await fetch('/rd-api/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
+  const response = await fetch(enterpriseApi + '/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
   if (response.status === 401) {
     loginRequired();
     return undefined;

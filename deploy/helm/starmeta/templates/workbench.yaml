@@ -5,6 +5,12 @@
 {{- if not (kindIs "bool" .Values.allowHttp) -}}
 {{- fail "allowHttp must be a boolean" -}}
 {{- end -}}
+{{- if not (kindIs "string" .Values.basePath) -}}
+{{- fail "basePath must be a string" -}}
+{{- end -}}
+{{- if and .Values.basePath (or (not (regexMatch "^/[a-z0-9][a-z0-9_-]{0,62}$" .Values.basePath)) (has .Values.basePath (list "/healthz" "/readyz"))) -}}
+{{- fail "basePath must be empty or a single segment such as /starmeta" -}}
+{{- end -}}
 {{- $mode := .Values.mode | default "preview" -}}
 {{- if not (has $mode (list "preview" "writable")) -}}
 {{- fail "mode must be preview or writable" -}}
@@ -90,6 +96,10 @@ spec:
               value: "0.0.0.0"
             - name: STARMATE_PORT
               value: "4010"
+            {{- if .Values.basePath }}
+            - name: STARMATE_P1_BASE_PATH
+              value: {{ .Values.basePath | quote }}
+            {{- end }}
             {{- if $writable }}
             - name: STARMATE_DATA_DIR
               value: "/data"

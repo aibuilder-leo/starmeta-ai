@@ -13,6 +13,17 @@ snapshotClaim: ""
 # Opt in only for an internal workbench with a registered HTTP callback.
 allowHttp: false
 
+# Serve the same image below a single path segment, e.g. /starmeta.
+# Leave empty to keep serving the root. The gateway must preserve this path.
+basePath: ""
+
+# Optional shared-host Ingress. Leave disabled for an externally managed route.
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  tlsSecret: ""
+
 # Writable mode.
 writable:
   # Existing Secret loaded as environment variables: the public origin, OIDC

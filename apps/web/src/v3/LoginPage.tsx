@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { rdLoginHref } from '../rd-transport';
+import { rdLoginHref, workbenchRoot } from '../rd-transport';
 import { Daybreak, StarMark } from './shell/Brand';
 import './login.css';
 
@@ -21,7 +21,7 @@ export function WpsLoginPage() {
     // The first StrictMode effect is cleaned up before this import resolves.
     void import('../wps-login').then(({ loginWithWps }) => loginWithWps(controller.signal))
       .then(() => {
-        if (!controller.signal.aborted) location.replace('/#/v3');
+        if (!controller.signal.aborted) location.replace(workbenchRoot + '#/v3');
       }).catch(() => {
         if (!controller.signal.aborted) setFailed(true);
       }).finally(() => clearTimeout(timer));
