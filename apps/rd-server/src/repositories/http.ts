@@ -57,14 +57,14 @@ export function registerRepositoryRoutes(app: FastifyInstance, cp: ControlPlane,
       const pending = connections.personalCallback(state);
       if (pending && finishPersonal) {
         const project = await finishPersonal(req, pending, state, code ?? '');
-        return reply.redirect('/#/v3/p/' + encodeURIComponent(project.id) + '/run', 303);
+        return reply.redirect(connections.basePath + '/#/v3/p/' + encodeURIComponent(project.id) + '/run', 303);
       }
       const who = actor(req);
       const project = await connections.finishGithub(who.actor, state, code ?? '', who.register, who.guard);
-      return reply.redirect('/#/v3/p/' + encodeURIComponent(project.id) + '/run', 303);
+      return reply.redirect(connections.basePath + '/#/v3/p/' + encodeURIComponent(project.id) + '/run', 303);
     } catch (error) {
       const result = error instanceof RdError && error.code === ErrorCodes.unauthorized_action ? 'denied' : 'failed';
-      return reply.redirect('/?repository-connection=' + result + '#/v3', 303);
+      return reply.redirect(connections.basePath + '/?repository-connection=' + result + '#/v3', 303);
     }
   });
   app.get(projectConnection, async (req) => {

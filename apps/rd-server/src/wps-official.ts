@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { P1IntegrationId, WpsGatewayRpc } from '@starmeta-ai/contracts/rd';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
+import { workbenchPath } from './workbench-path';
 
 /**
  * WPS 开放平台官方客户端（移植自旧 starmeta 仓库 packages/wps 的 OfficialWpsTextClient）。
@@ -269,5 +270,7 @@ export function officialWpsClientFromEnv(env: NodeJS.ProcessEnv): OfficialWpsCli
   if (!appId || !appSecret || !companyId) throw new OfficialWpsConfigError('STARMATE_WPS_APP_ID、STARMATE_WPS_APP_SECRET、STARMATE_WPS_COMPANY_ID 需要同时配置');
   return new OfficialWpsClient({ appId, appSecret, companyId,
     ...(env.STARMATE_WPS_API_BASE_URL ? { baseUrl: env.STARMATE_WPS_API_BASE_URL } : {}),
-    ...(env.STARMATE_P1_PUBLIC_ORIGIN ? { publicOrigin: env.STARMATE_P1_PUBLIC_ORIGIN } : {}) });
+    ...(env.STARMATE_P1_PUBLIC_ORIGIN ? {
+      publicOrigin: env.STARMATE_P1_PUBLIC_ORIGIN.replace(/\/$/, '') + workbenchPath(env.STARMATE_P1_BASE_PATH),
+    } : {}) });
 }

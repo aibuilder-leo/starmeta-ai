@@ -9,6 +9,7 @@ import { CreateProjectBody, ErrorCodes, RdError, RepositoryTokenConnection, requ
   type PersonalRepositoryPolicy, type RepositoryConnectionOptions } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { git, gitEnv } from '../git';
+import { workbenchPath } from '../workbench-path';
 import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
 import { GithubPublisher } from '../publisher';
 import { brokeredGithubPublisher, readGithubDeliveryBinding, type GithubDeliveryBinding } from './github-delivery';
@@ -55,6 +56,7 @@ interface ConnectionContext {
 
 export interface RepositoryOptions {
   origin: string;
+  basePath?: string;
   local: boolean;
   personalEnrollment?: boolean;
   key?: Buffer;
@@ -119,7 +121,8 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
   }
   const connector = githubConnectorFromEnv(env);
   const delivery = !local && env.STARMATE_GITHUB_DELIVERY_FILE?.trim();
-  return { origin, local, ...(!local && env.STARMATE_P1_SELF_ENROLLMENT === '1' ? { personalEnrollment: true } : {}),
+  return { origin, local, basePath: local ? '' : workbenchPath(env.STARMATE_P1_BASE_PATH),
+    ...(!local && env.STARMATE_P1_SELF_ENROLLMENT === '1' ? { personalEnrollment: true } : {}),
     ...(delivery ? { delivery: readGithubDeliveryBinding(delivery) } : {}),
     ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin } : {}), ...(ezoneEnrollment ? { ezoneEnrollment } : {}),
     ...(authorization ? { authorization } : {}), ...(connector ? { connector } : {}) };
@@ -200,6 +203,7 @@ export class RepositoryConnections {
   }
 
   get origin() { return this.options.origin; }
+  get basePath() { return this.options.basePath ?? ''; }
   get local() { return this.options.local; }
 
   capabilities(origin = this.origin): RepositoryConnectionOptions {
@@ -589,7 +593,7 @@ export class RepositoryConnections {
     }
   }
 
-  private callback(origin: string) { return origin + '/rd-api/api/repository-connections/github/callback'; }
+  private callback(origin: string) { return origin + this.basePath + '/rd-api/api/repository-connections/github/callback'; }
 
   private requireApp(input: GithubAppConnection, origin: string): GithubAuthorization {
     const configuration = this.options.authorization;

@@ -85,6 +85,7 @@ test('allows the deployment templates and blocks deployed values and Secret mani
   repo.write('deploy/README.md', '# Deployment\n');
   repo.write('deploy/helm/starmeta/Chart.yaml', 'apiVersion: v2\nname: starmeta\n');
   repo.write('deploy/helm/starmeta/values.yaml', 'oidcSecret: ""\n');
+  repo.write('deploy/helm/starmeta/templates/ingress.yaml', 'apiVersion: networking.k8s.io/v1\nkind: Ingress\n');
   const template = 'deploy/helm/starmeta/templates/workbench.yaml';
   repo.write(template, 'apiVersion: v1\nkind: Service\n');
   const approved = repo.commit('Add public deployment templates');

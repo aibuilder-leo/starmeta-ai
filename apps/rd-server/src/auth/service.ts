@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 import type { AuthRepository, LoginChallenge } from './repository';
 import type { OidcClient } from './oidc';
 import { loginReturnTo } from './return-to';
+import { workbenchPath } from '../workbench-path';
 
 export const AUTH_SESSION_COOKIE = '__Host-rd-session';
 export const AUTH_LOGIN_COOKIE = '__Host-rd-login-tx';
@@ -39,8 +40,8 @@ export function readAuthCookie(header: string | undefined, name: string): string
   return token;
 }
 
-function authCookie(name: string, value: string, maxAge: number, secure: boolean): string {
-  return `${name}=${value}; Path=/; ${secure ? 'Secure; ' : ''}HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+function authCookie(name: string, value: string, maxAge: number, secure: boolean, path = '/'): string {
+  return `${name}=${value}; Path=${path}; ${secure ? 'Secure; ' : ''}HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
 
 export function clearAuthCookie(name: typeof AUTH_SESSION_COOKIE | typeof AUTH_LOGIN_COOKIE): string {
@@ -79,6 +80,7 @@ export interface AuthRedirect {
 }
 
 export interface AuthService {
+  readonly basePath: string;
   readonly cookies: { readonly session: string; readonly login: string; readonly clearLogin: string };
   login(input: { returnTo?: string; transactionToken?: string }): Promise<AuthRedirect>;
   callback(input: { url: URL; transactionToken?: string; sessionToken?: string }): Promise<AuthRedirect>;
@@ -92,6 +94,7 @@ export interface AuthServiceOptions {
   repository: AuthRepository;
   oidc: OidcClient;
   publicOrigin: string;
+  basePath?: string;
   challengeKeys: AuthKeys;
   csrfKeys: AuthKeys;
   allowHttpPreview?: boolean;
@@ -134,11 +137,17 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
     throw new Error('auth_public_origin_invalid');
   }
   const httpScope = options.allowHttpStaging ? 'staging' : 'preview';
-  const loginCookie = secure ? AUTH_LOGIN_COOKIE : `rd-${httpScope}-login-tx`;
-  const sessionCookie = secure ? AUTH_SESSION_COOKIE : `rd-${httpScope}-session`;
-  const clearLoginCookie = authCookie(loginCookie, '', 0, secure);
-  // Keep each HTTP mode's credentials separate from each other and from HTTPS credentials.
-  const credentialHash = secure ? hash : (value: string) => hash(`rd.auth.${httpScope}-http.v1\0${value}`);
+  const basePath = workbenchPath(options.basePath);
+  // __Host- requires Path=/. A shared host needs a separate name and a scoped path.
+  const scope = secure ? (basePath ? '__Secure-rd' : '__Host-rd') : 'rd-' + httpScope;
+  const prefix = basePath ? scope + '-' + basePath.slice(1) : scope;
+  const loginCookie = prefix + '-login-tx';
+  const sessionCookie = prefix + '-session';
+  const cookie = (name: string, value: string, seconds: number) => authCookie(name, value, seconds, secure, basePath || '/');
+  const clearLoginCookie = cookie(loginCookie, '', 0);
+  // Keep existing root sessions valid. Reject credentials copied from other mounts or modes.
+  const namespace = (secure ? '' : `rd.auth.${httpScope}-http.v1\0`) + (basePath ? basePath + '\0' : '');
+  const credentialHash = (value: string) => hash(namespace + value);
   const tokenHash = (token: string | undefined) => token && COOKIE_TOKEN.test(token) ? credentialHash(token) : undefined;
   const challengeKeys = keyring(options.challengeKeys);
   const csrfKeys = keyring(options.csrfKeys);
@@ -161,9 +170,10 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
   }
 
   return {
+    basePath,
     cookies: { session: sessionCookie, login: loginCookie, clearLogin: clearLoginCookie },
     async login({ returnTo, transactionToken }) {
-      const target = loginReturnTo(returnTo);
+      const target = loginReturnTo(returnTo, basePath);
       if (target === undefined) throw new AuthError('validation');
       const state = createToken();
       const nonce = createToken();
@@ -178,7 +188,7 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
       repository.beginChallenge({ ...hashes, nonceHash: hash(nonce),
         verifierCiphertext: sealChallenge(challengeKeys.key, random(12), hashes, verifier, nonce),
         keyId: challengeKeys.activeId, returnTo: target, expiresAt: iso(started + LOGIN_SECONDS * 1000) }, tokenHash(transactionToken), iso(started));
-      return { location, cookies: [authCookie(loginCookie, transaction, LOGIN_SECONDS, secure)] };
+      return { location, cookies: [cookie(loginCookie, transaction, LOGIN_SECONDS)] };
     },
 
     async callback({ url, transactionToken, sessionToken }) {
@@ -193,7 +203,7 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
       if (!key) throw new AuthError('auth_required', true);
       try {
         const { nonce, verifier } = unsealChallenge(key, challenge);
-        const location = loginReturnTo(challenge.returnTo);
+        const location = loginReturnTo(challenge.returnTo, basePath);
         if (location === undefined) throw new Error('auth_challenge_invalid');
         const identity = await oidc.exchange({ url, state, nonce, codeVerifier: verifier });
         const issued = now();
@@ -204,7 +214,7 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
           tokenHash: credentialHash(token), csrfKeyId: csrfKeys.activeId, expiresAt: iso(expiresAt),
         }, tokenHash(sessionToken), iso(issued));
         return { location, cookies: [clearLoginCookie,
-          authCookie(sessionCookie, token, Math.floor((expiresAt - issued) / 1000), secure)] };
+          cookie(sessionCookie, token, Math.floor((expiresAt - issued) / 1000))] };
       } catch {
         // Never forward issuer errors, callback parameters, tokens or even an exception cause to the HTTP layer.
         throw new AuthError('auth_required', true);
@@ -232,7 +242,7 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
 
     logout(session) {
       repository.revokeSession(session.tokenHash, iso(now()));
-      return authCookie(sessionCookie, '', 0, secure);
+      return cookie(sessionCookie, '', 0);
     },
   };
 }

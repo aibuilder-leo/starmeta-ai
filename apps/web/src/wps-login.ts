@@ -1,4 +1,5 @@
 import { WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd/browser';
+import { enterpriseApi } from './rd-transport';
 
 type Sdk = {
   ready(callback: () => void): void;
@@ -37,7 +38,7 @@ async function loadSdk(signal: AbortSignal) {
 
 // These calls establish the session. Using rdFetch here would first look up the old user.
 async function post(action: 'start' | 'login', body: object, signal: AbortSignal) {
-  const response = await fetch('/rd-api/api/auth/wps/' + action, {
+  const response = await fetch(enterpriseApi + '/api/auth/wps/' + action, {
     method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store',
     redirect: 'error', referrerPolicy: 'strict-origin', signal,
     headers: { 'Content-Type': 'application/json', 'X-Starmate-Wps': '1' },

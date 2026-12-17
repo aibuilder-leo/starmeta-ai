@@ -3,21 +3,27 @@ const STATIC_ROUTES = new Set([
   'studio', 'studio/employees', 'studio/teams', 'studio/projects', 'studio/settings',
   'v2', 'v2/sessions', 'v2/employees', 'v2/projects', 'v2/auto', 'v2/knowledge', 'v2/knowledge/wiki', 'v2/settings',
   'v2/settings/engineers', 'v2/settings/runners', 'v2/settings/connections', 'v2/settings/gates', 'v2/settings/safety',
-  'v3', 'v3/desk', 'v3/w', 'v3/duties', 'v3/proposals', 'v3/settings',
+  'v3', 'v3/desk', 'v3/w', 'v3/duties', 'v3/proposals', 'v3/settings', 'v3/assistant',
   'v3/brief', 'v3/releases', 'v3/team', 'v3/admin/settings',
   ...['account', 'notify', 'runtime', 'budget', 'stop', 'audit'].map(tab => 'v3/admin/settings/' + tab),
 ]);
 const RESOURCE_ROUTES = new Set([
   's', 'studio/tasks', 'studio/employees', 'v2/s', 'v2/e', 'v3/w', 'v3/e', 'v3/p', 'v3/releases', 'v3/team',
-  'v3/brief', 'v3/chat', 'v3/dm', 'v3/g', 'v3/groups', 'v3/meetings', 'v3/admin/project',
+  'v3/brief', 'v3/chat', 'v3/dm', 'v3/g', 'v3/groups', 'v3/meetings', 'v3/admin/project', 'v3/assistant',
 ]);
 const PROJECT_TABS = new Set([
   'overview', 'members', 'links', 'run', 'knowledge', 'duties', 'releases', 'integrations', 'conventions',
 ]);
 
 /** The transport decodes the returnTo parameter. Preserve the registered hash route and its query verbatim. */
-export function loginReturnTo(input: string | undefined): string | undefined {
-  if (input === undefined) return '/#/';
+export function loginReturnTo(input: string | undefined, basePath = ''): string | undefined {
+  if (input === undefined) return basePath + '/#/';
+  if (!input.startsWith(basePath + '/')) return undefined;
+  const route = allowedRoute(input.slice(basePath.length));
+  return route === undefined ? undefined : basePath + route;
+}
+
+function allowedRoute(input: string): string | undefined {
   if (input === '/') return input;
   if (!input.startsWith('/#/') || input.length > 2048 || /[^!-~]/.test(input)) return undefined;
   try {

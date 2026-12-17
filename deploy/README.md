@@ -120,6 +120,29 @@ helm upgrade --install starmeta deploy/helm/starmeta \
 
 平台管理员可以在“设置 → 紧急停用”中停止全部工作项。员工所属全部项目的负责人或平台管理员可以暂停员工。两种操作都会以操作人身份写入项目审计。
 
+### 在共享域名下使用 /starmeta
+
+OIDC 只读版和可写版都支持按路径接入。同一个 Web 镜像可用于根路径和子路径。默认部署在根路径，Chart 不创建 Ingress。
+
+以办公网 HTTP 入口为例，将可写版认证 Secret 中的 `STARMATE_P1_PUBLIC_ORIGIN` 设为 `http://office.example.test`，只填协议、主机和可选端口。保留原客户端回调，在身份提供方另加 `http://office.example.test/starmeta/rd-api/api/auth/callback`。入口页 `http://office.example.test/starmeta/#/v3` 不能填到回调栏。
+
+在已有安装参数上增加以下值。域名、Ingress 类和部署实例由环境提供。
+
+```yaml
+basePath: /starmeta
+allowHttp: true
+ingress:
+  enabled: true
+  host: office.example.test
+  className: nginx
+```
+
+入口按精确域名和 `Prefix /starmeta` 转发到本服务的 4010 端口，保留 Host、路径和查询参数。已有网关管理路由时，保持 `ingress.enabled=false` 并在网关做相同配置。不要去掉前缀或占用根路径的 `/assets`、`/rd-api`。直接运行容器时设置 `STARMATE_P1_BASE_PATH=/starmeta`，可写 HTTP 入口还需显式设置 `STARMATE_P1_STAGING_ALLOW_HTTP=1`。探针仍直接访问容器的 `/healthz` 和 `/readyz`。
+
+HTTP 入口会明文传输授权码和会话 Cookie，身份提供方和服务端换取令牌仍用 HTTPS。Cookie 仅发送到星伴路径，同源应用之间仍须互信。HTTP 下禁止在页面输入仓库凭证。使用 HTTPS 时关闭 `allowHttp`，更新 origin 和回调，使用 Chart 管理路由时指定 `ingress.tlsSecret`。
+
+验证时从无尾斜杠的 `/starmeta` 进入，确认跳转到 `/starmeta/`。打开工作项链接，退出再登录，确认返回同一工作项，旁边应用的入口和 Cookie 保持不变。回退时恢复原网关路由、原 origin 及回调配置，清空 `basePath` 并关闭新增的 Ingress。切换路径后需要重新登录。
+
 ## 探针、日志与备份
 
 - `/healthz` 只表示进程存活。`/readyz` 检查数据库可读、启动完成和调度器近期成功运行，失败时返回 503。可写模式的就绪探针使用 `/readyz`。

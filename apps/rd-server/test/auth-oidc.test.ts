@@ -111,6 +111,48 @@ function cookieName(result: AuthRedirect, name: string): string {
 }
 
 describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
+  it.each(['http:', 'https:'])('confines shared-host %s login, deep links and logout to the configured mount', async protocol => {
+    const db = database();
+    try {
+      const basePath = '/starmeta';
+      const callback = new URL(basePath + '/rd-api/api/auth/callback', appOrigin);
+      callback.protocol = protocol;
+      const http = protocol === 'http:';
+      const settings = { publicOrigin: callback.origin, allowHttpStaging: http,
+        oidc: createOidcClient({ ...issuer.config, redirectUri: callback.href, allowHttpRedirect: http }) };
+      const auth = setup(db, { ...settings, basePath });
+      const root = setup(db, settings);
+      const sibling = setup(db, { ...settings, basePath: '/other' });
+      for (const returnTo of ['/#/v3', '/other/#/v3', '//other.test/', '/starmeta-2/#/v3', '/starmeta//elsewhere',
+        '/starmeta/../#/v3', '/starmeta/#/v3/w/%2e%2e', '/starmeta/#/v3/chat/a%5cb']) {
+        await expect(auth.login({ returnTo })).rejects.toMatchObject({ code: 'validation' });
+      }
+      const returnTo = '/starmeta/#/v3/assistant/new?project=p1&task=w2';
+      const login = await auth.login({ returnTo });
+      expect(login.cookies[0]).toContain('; Path=/starmeta; ');
+      const transactionToken = cookieName(login, auth.cookies.login);
+      const url = issuer.callback(login.location, {}, false, callback.href);
+      await expect(root.callback({ url, transactionToken })).rejects.toMatchObject({ code: 'auth_required' });
+      const granted = await auth.callback({ url, transactionToken });
+      expect(granted.location).toBe(returnTo);
+      const token = cookieName(granted, auth.cookies.session);
+      const session = auth.authenticate(token)!;
+      expect(root.authenticate(token)).toBeUndefined();
+      expect(sibling.authenticate(token)).toBeUndefined();
+      expect(() => auth.requireCsrf(session, session.csrfToken, callback.origin)).not.toThrow();
+      expect(() => auth.requireCsrf(session, session.csrfToken, callback.origin + basePath)).toThrow();
+      const cleared = auth.logout(session);
+      for (const header of [...granted.cookies, cleared]) {
+        expect(header).toContain('; Path=/starmeta; ');
+        expect(header).toContain('HttpOnly; SameSite=Lax');
+        expect(header.includes('; Secure;')).toBe(!http);
+        expect(header.startsWith('__Host-')).toBe(false);
+      }
+      expect(cleared).toContain('Max-Age=0');
+      expect(auth.authenticate(token)).toBeUndefined();
+    } finally { db.raw.close(); }
+  });
+
   it('only indexes a verified email from a signed identity and removes it when verification is absent', async () => {
     const db = database();
     try {
