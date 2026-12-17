@@ -57,7 +57,7 @@ function Config({ view, busy, command, cancel }: {
       </select></label>
     </div>
     <p className="xp-note">{cadence !== 'once' && '立即检查一次。之后按频率复查，并每 15 分钟查看基线是否有新提交，可随时暂停。'}
-      仅读取授权分支的提交和代码片段。公开资料由服务端单独获取。分析会使用员工的模型额度，不会自动改代码、派活或发布。</p>
+      仅读取授权分支的提交和代码片段。{view.fromSnapshot ? '公开资料来自已采集的快照，报告会标明采集时间。' : '公开资料由服务端单独获取。'}分析会使用员工的模型额度，不会自动改代码、派活或发布。</p>
     <details><summary>已配置的公开资料 · {view.feeds.length}</summary>
       <ul className="xp-links">{view.feeds.map(f => <li key={f.url}><span>{signalName[f.kind]}</span>
         <a href={f.url} target="_blank" rel="noreferrer">{f.title} ↗</a></li>)}</ul>

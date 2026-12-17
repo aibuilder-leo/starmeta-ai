@@ -31,8 +31,11 @@ export const SignalLink = z.strictObject({
     return !(url.username || url.password || url.port || url.hash || url.search);
   }),
 });
-export const ExplorationSignal = SignalLink.extend({
-  id: key, excerpt: line(1200), fetchedAt: time, digest: sha, relevance: line(500),
+export const ExplorationSource = SignalLink.extend({
+  id: key, excerpt: line(1200), fetchedAt: time, digest: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export const ExplorationSignal = ExplorationSource.extend({
+  relevance: line(500), fromSnapshot: z.literal(true).optional(),
 });
 export type ExplorationSignal = z.infer<typeof ExplorationSignal>;
 export const ExplorationCase = z.strictObject({ input: line(400), expected: line(480) });
@@ -90,7 +93,7 @@ export const ExplorationState = z.strictObject({
 export type ExplorationState = z.infer<typeof ExplorationState>;
 export const ExplorationView = ExplorationState.extend({
   projectId: key, employees: z.array(z.strictObject({ id: key, name: line(100) })),
-  feeds: z.array(SignalLink).max(6), unavailable: line(240).nullable(),
+  feeds: z.array(SignalLink).max(6), fromSnapshot: z.boolean(), unavailable: line(240).nullable(),
 });
 export type ExplorationView = z.infer<typeof ExplorationView>;
 export function explorationBusy(phase: ExplorationPhase) {

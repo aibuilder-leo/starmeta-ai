@@ -10,13 +10,13 @@ import { MinuteLimit } from '../limits';
 import type { P1HttpOptions } from '../p1/http';
 import { assertPersonalTextSafe } from '../personal/discovery';
 import { analyze } from './analyst';
-import { collectSources, ExplorationFailure, type Feed } from './feeds';
+import { collectSources, ExplorationFailure, snapshotSources, type Feed } from './feeds';
 import { ProjectReader, projectOutcomes } from './project';
 
 type Owner = { user: string; issuer: string; projectId: string };
 export type Explorer = Owner & { active: () => boolean };
-type Row = Owner & { data: string; scope: string; version: number; failures: number; probe: number };
-type Job = { owner: Owner; state: ExplorationState; scope: string; failures: number; probe: number };
+type Row = Owner & { id: string; data: string; scope: string; version: number; failures: number; probe: number };
+type Job = { id: string; owner: Owner; state: ExplorationState; scope: string; failures: number; probe: number };
 const key = ({ user,issuer,projectId }: Owner) => requestHash([projectId,issuer,user]);
 const denied = (): never => { throw new RdError(ErrorCodes.forbidden,'请核对项目负责人、员工和仓库的授权。'); };
 const conflict = (): never => { throw new RdError(ErrorCodes.version_conflict,'探索记录有变化，请刷新后再试。'); };
@@ -41,7 +41,7 @@ export class ProjectExplorations {
   private pending?: Promise<void>;
   private closing = false;
   constructor(private db: Db, private cp: ControlPlane, private rounds: ReadOnlyRounds, private home: string,
-    private feeds: Map<string, Feed[]>, private access?: P1HttpOptions['access']) {
+    private feeds: Map<string, Feed[]>, private access?: P1HttpOptions['access'], private snapshotFile?: string) {
     db.exec('CREATE TABLE IF NOT EXISTS project_explorations (' +
       'id TEXT PRIMARY KEY, projectId TEXT NOT NULL, issuer TEXT NOT NULL, user TEXT NOT NULL, scope TEXT NOT NULL,' +
       'data TEXT NOT NULL, version INTEGER NOT NULL, failures INTEGER NOT NULL, probe INTEGER NOT NULL, due INTEGER);' +
@@ -96,12 +96,18 @@ export class ProjectExplorations {
   }
 
   private unpack(row: Row): Job {
-    const { projectId, user, issuer, scope, failures, probe } = row;
-    return { owner: { projectId, user, issuer }, state: ExplorationState.parse(JSON.parse(row.data)), scope, failures, probe };
+    const { id, projectId, user, issuer, scope, failures, probe } = row;
+    return { id, owner: { projectId, user, issuer }, state: ExplorationState.parse(JSON.parse(row.data)), scope, failures, probe };
   }
   private load(owner: Owner): Job {
-    const row = this.db.get<Row>('SELECT * FROM project_explorations WHERE id=?',key(owner));
-    return row ? this.unpack(row) : { owner, state: empty(), scope: '', failures: 0, probe: 0 };
+    // Re-granting project ownership must not restore a revoked mandate or its private reports.
+    const stamp = this.grant(owner);
+    const id = this.access ? requestHash([key(owner),stamp]) : key(owner);
+    const row = this.db.get<Row>('SELECT * FROM project_explorations WHERE id=?',id);
+    return row ? this.unpack(row) : { id, owner, state: empty(), scope: '', failures: 0, probe: 0 };
+  }
+  private current(job: Job) {
+    return this.db.get<{version:number}>('SELECT version FROM project_explorations WHERE id=?',job.id)?.version === job.state.version;
   }
   private save(job: Job) {
     const { owner, state, scope, failures, probe } = job;
@@ -111,15 +117,14 @@ export class ProjectExplorations {
     const data = JSON.stringify(ExplorationState.parse(state));
     const saved = old === 0
       ? this.db.run('INSERT OR IGNORE INTO project_explorations(id,projectId,issuer,user,scope,data,version,failures,probe,due) VALUES(?,?,?,?,?,?,?,?,?,?)',
-        key(owner),owner.projectId,owner.issuer,owner.user,scope,data,state.version,failures,probe,due)
+        job.id,owner.projectId,owner.issuer,owner.user,scope,data,state.version,failures,probe,due)
       : this.db.run('UPDATE project_explorations SET scope=?,data=?,version=?,failures=?,probe=?,due=? WHERE id=? AND version=?',
-        scope,data,state.version,failures,probe,due,key(owner),old);
+        scope,data,state.version,failures,probe,due,job.id,old);
     if (!saved.changes) conflict();
   }
 
   view(viewer: Explorer): ExplorationView {
     if (!viewer.active()) return denied();
-    this.grant(viewer);
     const job = this.load(viewer);
     const projectId = viewer.projectId;
     const employees = this.cp.store.listEmployees([projectId]).flatMap(e => {
@@ -128,12 +133,11 @@ export class ProjectExplorations {
     const feeds = this.feeds.get(projectId)!.map(({ title, kind, url }) => SignalLink.parse({ title,kind,url }));
     const unavailable = this.cp.store.getSetting('kill_switch') === true ? '平台已紧急停用' :
       !employees.length ? '请先为项目分配已就绪、能读取代码并提交报告的员工。' : null;
-    return ExplorationView.parse({ ...job.state, projectId, employees, feeds, unavailable });
+    return ExplorationView.parse({ ...job.state, projectId, employees, feeds, unavailable, fromSnapshot: Boolean(this.snapshotFile) });
   }
 
   command(viewer: Explorer, command: ExplorationCommand): ExplorationView {
     if (!viewer.active()) return denied();
-    this.grant(viewer);
     const job = this.load(viewer);
     const {state} = job;
     if (state.version !== command.expectedVersion) return conflict();
@@ -142,7 +146,7 @@ export class ProjectExplorations {
       state.phase = 'paused';
       state.nextCheckAt = null;
       state.issue = null;
-      this.abort.get(key(viewer))?.abort();
+      this.abort.get(job.id)?.abort();
     } else {
       if (explorationBusy(state.phase) || this.cp.store.getSetting('kill_switch') === true) return conflict();
       if (command.action === 'decide') {
@@ -178,7 +182,7 @@ export class ProjectExplorations {
       for (const row of rows) {
         if (this.closing) break;
         const job = this.unpack(row);
-        if (this.load(job.owner).state.version !== row.version) continue;
+        if (!this.current(job)) continue;
         await this.check(job,now);
       }
     };
@@ -198,7 +202,7 @@ export class ProjectExplorations {
     const settings = state.settings;
     if (!settings) return;
     const controller = new AbortController();
-    const id = key(owner);
+    const id = job.id;
     this.abort.set(id,controller);
     const { projectId } = owner;
     const active = () => {
@@ -229,7 +233,10 @@ export class ProjectExplorations {
         return;
       }
       update('collecting');
-      const sources = await collectSources(this.feeds.get(projectId)!, controller.signal);
+      const feeds = this.feeds.get(projectId)!;
+      const sources = this.snapshotFile
+        ? await snapshotSources(this.snapshotFile,projectId,feeds,controller.signal)
+        : await collectSources(feeds,controller.signal);
       if (!active()) throw Error('revoked');
       const work = projectOutcomes(store,projectId);
       const digest = requestHash({ scope:job.scope, goal:settings.goal, base, work, sources:sources.map(s => s.digest) }).slice(7);
@@ -250,7 +257,7 @@ export class ProjectExplorations {
       update(state.phase);
       store.audit('exploration.' + state.phase, digest, { employeeId: settings.employeeId });
     } catch (e) {
-      if (this.load(owner).state.version !== state.version) return;
+      if (!this.current(job)) return;
       const phase = state.phase;
       job.failures++;
       const allowed = active();

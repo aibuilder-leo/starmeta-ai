@@ -15,7 +15,7 @@ const triggers = { user:'主动委托',schedule:'定期复查',revision:'基线�
 function Source({ source }: {source: ExplorationSignal}) {
   return <article className="xp-source">
     <div className="xp-meta"><span className="xp-label">{signalName[source.kind]}</span><a href={source.url} target="_blank"
-      rel="noreferrer">{source.title} ↗</a><span>{time(source.fetchedAt)}</span></div>
+      rel="noreferrer">{source.title} ↗</a><span>{source.fromSnapshot ? '快照采集于 ' : '读取于 '}{time(source.fetchedAt)}</span></div>
     <p>{source.relevance}</p>
     <details><summary>查看原文摘录</summary>
       <blockquote lang="en">{source.excerpt}</blockquote><small>摘录 SHA-256 · {source.digest}</small>

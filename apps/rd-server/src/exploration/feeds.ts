@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { SignalLink, type ExplorationSignal } from '@starmeta-ai/contracts/rd';
+import { ExplorationSource, SignalLink, type ExplorationSignal } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
 import { sanitizeEvidenceText } from '../evidence-text';
 
@@ -9,6 +10,7 @@ export class ExplorationFailure extends Error {}
 const Feed = SignalLink.extend({ anchor: z.string().trim().min(2).max(140).optional() });
 export type Feed = z.infer<typeof Feed>;
 export type Source = Omit<ExplorationSignal, 'relevance'>;
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
 // Only deployment-owned public subscriptions. No URL, search term, request header or redirect from the project or model.
 export function explorationFeeds(raw: string | undefined) {
@@ -73,7 +75,7 @@ async function collect(feed: Feed, index: number, signal: AbortSignal): Promise<
     const value = excerpt(Buffer.concat(parts).toString('utf8'), anchor);
     if (value.length < 30) throw Error();
     return { ...link, id: 'S' + (index + 1), fetchedAt: new Date().toISOString(), excerpt: value,
-      digest: createHash('sha256').update(value).digest('hex') };
+      digest: digest(value) };
   } catch {
     throw new ExplorationFailure('未取得有效资料「' + link.title + '」，请检查连接和摘录位置后重试。');
   }
@@ -84,4 +86,25 @@ export async function collectSources(feeds: Feed[], signal: AbortSignal) {
   try {
     return await Promise.all(feeds.map((feed,i) => collect(feed,i,AbortSignal.any([signal,cancel.signal]))));
   } finally { cancel.abort(); }
+}
+
+// Read only the operator-mounted bundle. An absent or invalid capture must never trigger network access.
+export async function snapshotSources(path: string, projectId: string, feeds: Feed[], signal: AbortSignal): Promise<Source[]> {
+  try {
+    const info = await stat(path);
+    if (!info.isFile() || info.size > 1024 * 1024) throw Error();
+    const file = JSON.parse(await readFile(path, { encoding:'utf8', signal })) as unknown;
+    const sources = z.record(z.string(), z.array(ExplorationSource).min(3).max(6)).parse(file)[projectId];
+    if (!sources || sources.length !== feeds.length) throw Error();
+    return feeds.map((feed,i) => {
+      const source = sources[i]!;
+      if (source.id !== 'S' + (i+1) || source.url !== feed.url || source.kind !== feed.kind || source.title !== feed.title ||
+        source.digest !== digest(source.excerpt) || Date.parse(source.fetchedAt) > Date.now() ||
+        source.excerpt.length < 30 || cleanText(source.excerpt,880) !== source.excerpt ||
+        (feed.anchor && !source.excerpt.startsWith(feed.anchor))) throw Error();
+      return { ...source, fromSnapshot: true };
+    });
+  } catch {
+    throw new ExplorationFailure('公开资料快照不可用或与项目来源不一致，请重新采集并核对挂载。');
+  }
 }

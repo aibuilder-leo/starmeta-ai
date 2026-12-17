@@ -17,7 +17,7 @@ export function downloadReport(report: ExplorationReport) {
       ...idea.proof.map(p => '    ' + p.path + ':' + p.line + '  ' + p.text),
       '依据 · ' + [...idea.commits,...idea.signals].join(' · '),
       ...(idea.decision ? ['决定 · ' + idea.decision.choice + ' · ' + idea.decision.reason] : []),
-    ]), '## 公开资料', ...report.signals.map(s => [s.id,s.title,s.url,s.fetchedAt,s.relevance].join(' · ')),
+    ]), '## 公开资料', ...report.signals.map(s => [s.id,s.title,s.url,s.fromSnapshot ? '资料快照' : '直接获取',s.fetchedAt,s.digest,s.relevance].join(' · ')),
     '## 反例复核',...(report.review ?? []).flatMap(v => [(v.keep ? '保留 · ' : '排除 · ') + v.title, v.reason,
       ...v.context.map(p => '    ' + p.path + ':' + p.line + '  ' + p.text)]),
     '## 核对过的文件',...report.inspected,'## 迭代记录',...report.history.map(h => h.sha + ' · ' + h.subject)];

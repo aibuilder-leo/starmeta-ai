@@ -276,7 +276,8 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
         personal = new PersonalAgent(chatDb, store, discussion, p1?.access);
       if (discussion && personalIdentity && runtime.id === 'dsh' && chatRuntime instanceof DshChatRuntime) {
         const feeds = explorationFeeds(process.env.STARMATE_EXPLORATION_FEEDS);
-        if (feeds.size) explorations = new ProjectExplorations(chatDb, cp, discussion, dataDir, feeds, p1?.access);
+        if (feeds.size) explorations = new ProjectExplorations(chatDb, cp, discussion, dataDir, feeds, p1?.access,
+          process.env.STARMATE_EXPLORATION_SNAPSHOT_FILE?.trim());
       }
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
       cards.recover();

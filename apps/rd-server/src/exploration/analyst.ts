@@ -35,7 +35,7 @@ const rules = [
 ].join('\n');
 
 const choose = [
-  '结合用户长期目标 goal、项目说明和最近迭代，独立选取 3 至 6 个最值得只读核对的实现文件。从核心入口选择一条能验证的操作路径，优先选取包含该入口和分流逻辑的页面与相应的服务端实现。区分主工作流和辅助功能，不要混用不同入口。',
+  '结合用户长期目标 goal、项目说明和最近迭代，独立选取 3 至 6 个最值得只读核对的实现文件，不足 3 个时选全部可用文件。从核心入口选择一条能验证的操作路径，优先选取包含该入口和分流逻辑的页面与相应的服务端实现。区分主工作流和辅助功能，不要混用不同入口。',
   '只从 files 选择编号。为每个文件推测 2 到 5 个可能出现在源码中的短关键词，便于定位相关实现。不要重复文件。',
   '结构 {"selections":[{"file":"F1","terms":["具体函数名","界面短语"]}]}',
 ].join('\n');
@@ -91,7 +91,7 @@ export async function analyze(input: AnalysisInput, projectId: string, reader: P
     goal: settings.goal, introduction:await reader.introduction(inventory.files),
     history: inventory.history.map((h,i) => ['H' + (i+1), h.date.slice(0,10), h.subject]),
     work: inventory.work, previousDecisions: feedback,
-    sources: input.sources.map(({ id, kind, title, excerpt }) => ({ id, kind, title, excerpt })),
+    sources: input.sources.map(({ id, kind, title, excerpt, fetchedAt, fromSnapshot }) => ({ id, kind, title, excerpt, fetchedAt, fromSnapshot })),
   };
   async function ask<T>(prompt: string, data: unknown, validate: (json: unknown) => T) {
     let correction = '';
