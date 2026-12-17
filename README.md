@@ -61,7 +61,9 @@ pnpm dev
 
 在员工档案的「设置」中选择模型，也可以从「设置与管理」的运行环境选中一名员工。员工创建人或有可见权限的平台管理员可以测试连接和保存。历史共管员工仍允许负责其全部项目的人管理。测试只发送固定短句，使用独立会话并在结束时清除，消耗一次模型调用。输出上限按单次请求计算，不代表费用额度。
 
-服务端默认使用 `STARMATE_MODEL_NAME`。可在 `STARMATE_EMPLOYEE_MODELS` 中用 JSON 字符串数组登记同一网关和凭证可调用的其他模型，默认模型会自动加入。只将确实接受 `reasoning_effort` 的名称加入 `STARMATE_REASONING_MODELS` 数组。其他模型不沿用默认模型的单价。没有额外模型时界面显示实际情况，不提供虚构选项。
+服务端默认使用 `STARMATE_MODEL_NAME`。可在 `STARMATE_EMPLOYEE_MODELS` 中用 JSON 字符串数组登记其他模型，默认模型会自动加入。可选模型通常共用默认网关和凭据。只将确实接受 `reasoning_effort` 的名称加入 `STARMATE_REASONING_MODELS` 数组。其他模型不沿用默认模型的单价。
+
+切换默认模型和网关时，把原模型留在可选列表，同时设置 `STARMATE_PREVIOUS_MODEL_NAME`、`STARMATE_PREVIOUS_MODEL_BASE_URL` 和 `STARMATE_PREVIOUS_MODEL_API_KEY`。原网关需使用 HTTPS。明确选择原模型的员工、已固定原模型的任务和缺少模型快照的早期任务继续走原网关。新对话和跟随默认设置的员工使用新模型。某个网关失败时会直接报错，避免把请求转给另一个网关。下线前先确认没有待续跑的旧任务或仍选用旧模型的员工。
 
 填写 `STARMATE_MODEL_CONTEXT_WINDOW`（默认模型的上下文窗口，token）后，长任务接近上限时 DSH 会先截短过大的工具输出，再摘要较早的对话；提供方报告超窗时整理后重试一次。其他模型的窗口写在 `STARMATE_MODEL_CONTEXT_WINDOWS`，格式为 `{"模型名": token数}`。`STARMATE_MODEL_COMPACTION_HEADROOM` 可调整摘要前保留的余量，默认取窗口的 20%，最多 65536。没有登记窗口的模型不整理上下文。已确认的计划、允许路径、验收和回答放在系统提示里，整理后保持原文。整理和每次尝试的模型用量会记入过程记录。提供方不接受 `stream_options` 时设置 `STARMATE_MODEL_USAGE=off`。
 
