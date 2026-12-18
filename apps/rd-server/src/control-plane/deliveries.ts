@@ -28,6 +28,7 @@ import { designView } from './design-stage';
 import { invalidAnalysisReference } from '../analysis-references';
 import { contentHash } from '../runtime-files';
 import { exportBundle } from '../runners/bundle';
+import { retainAcceptedBaseline } from './delivery-baseline';
 import { p1RunAuthority } from '../p1/run-authority';
 import * as sandboxes from './sandboxes';
 import * as overview from './overview';
@@ -107,6 +108,7 @@ export async function decide(deps: ControlPlaneDeps, ref: string, deliveryVersio
     });
     deps.store.resolveHuman(task.id, 'review');
     if (body.decision === 'accept') {
+      retainAcceptedBaseline(deps.workspace, task, evidence);
       const next = transitionTask(task.state, task.wait_reason, 'accept', task.autonomy_policy);
       shared.endRun(deps, task.id, 'succeeded', 'accept');
       deps.store.patchTask(task.id, task.version, { state: next.state, wait_reason: next.waitReason });
@@ -159,6 +161,7 @@ async function decideP1(deps: ControlPlaneDeps, ref: string, deliveryVersion: nu
       const evidence = deps.store.listEvidence(task.id).find(row => row.id === evidenceId);
       if (evidenceId && !evidence) throw new RdError(ErrorCodes.conflict, '当前交付证据缺失');
       requireConfirmation(body, evidence, deliveryVersion);
+      retainAcceptedBaseline(deps.workspace, task, evidence);
     }
     if (body.decision === 'partial') {
       const evidence = deps.store.latestEvidence(task.id);

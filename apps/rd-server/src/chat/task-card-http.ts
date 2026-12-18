@@ -22,7 +22,14 @@ export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: Co
   };
   const cardId = (req: FastifyRequest) => (req.params as { cardId: string }).cardId;
   app.get(collection, async (req, reply) => reply.header('Cache-Control', 'private, no-store').send(await cards.latest(context(req))));
-  app.post(collection, async (req, reply) => reply.code(202).send(await cards.generate(context(req), TaskCardGenerate.parse(req.body))));
+  app.post(collection, async (req, reply) => {
+    const body = TaskCardGenerate.parse(req.body);
+    return reply.code(202).send(await cards.generate(context(req), body, (projectId, baseline) => {
+      p1?.cardDispatcher(req, projectId);
+      p1?.requireTaskRead(req, baseline.taskId);
+      return cp.deliveryBaseline(projectId, baseline);
+    }));
+  });
   app.post(cardPaths.review, async req => {
     const command = ReviewCommand.parse(req.body);
     return cards.review(context(req), command, async (projectId, requestId) => {
@@ -39,6 +46,9 @@ export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: Co
     const actor = (project: string): CardActor => p1 ? p1.cardDispatcher(req, project) : { kind: 'local' };
     return cards.start(context(req), cardId(req), TaskCardStart.parse(req.body), card => startFromCard(card, actor(card.projectId),
       async (body, source) => p1 ? p1.start(req, body, source) : (await cp.createSession(body, body.requestId, source)).body),
-    card => actor(card.projectId));
+    card => {
+      actor(card.projectId);
+      if (card.baseline) p1?.requireTaskRead(req, card.baseline.taskId);
+    });
   });
 }

@@ -1,3 +1,5 @@
+import { CardSource } from '../chat/task-start';
+import { deliveryBaselineRepo } from './delivery-baseline';
 import { laneInputRepository } from './lane-inputs';
 import { bindWorkOutput } from './work-output';
 import { hasRoom, withWorkSlot } from './sandbox-budget';
@@ -85,7 +87,7 @@ export async function acquireSessionSandbox(deps: ControlPlaneDeps, body: shared
   if (!hasRoom(deps, prepared.project.id)) return undefined;
   const taskId = shared.storeId();
   const sandboxId = await provisionSandbox(deps, { taskId, employeeId: prepared.employee.id, project: prepared.project,
-    baseSha: prepared.baseSha, epoch: 1 });
+    baseSha: prepared.baseSha, epoch: 1, ...(prepared.baselineRepo ? { sourceRepo: prepared.baselineRepo } : {}) });
   return { taskId, sandboxId, provider };
 }
 
@@ -127,6 +129,10 @@ function exportBaselineBundle(deps: ControlPlaneDeps, repoPath: string, baseSha:
 
 /** 工作项是否显式绑定沙箱后端；缺失即本机后端（v2/v2-lite 旧行不受影响）。 */
 export function childInputRepository(deps: ControlPlaneDeps, task: TaskRow, project: ProjectRow): string {
+  if (task.source_kind === 'task_card') {
+    const source = CardSource.parse(JSON.parse(task.source_ref_json));
+    if (source.baseline) return deliveryBaselineRepo(deps.workspace, source.baseline, task.base_sha);
+  }
   if (deps.state.p1Active) return (task.parent_task_id ? p1ChildSource(deps.store.database, task) : undefined) ?? project.repo_path;
   return laneInputRepository(deps, task) ?? project.repo_path;
 }

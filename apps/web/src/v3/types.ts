@@ -3,6 +3,7 @@ import type {
   EmployeeAccess, SessionWorkOutput,
   CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
+import type { DeliveryBaseline } from '@starmeta-ai/contracts/rd/browser';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
 
 export type { EmployeeView, Project, SessionCard, TriggerView, EmployeeSkill, SandboxView, WorkKind, WorkTarget, SessionAttention };
@@ -27,6 +28,7 @@ export interface GateView {
 
 export interface DeliveryView {
   manualConfirmation?: ManualConfirmation;
+  continuationEvidenceId?: string;
   version: number;
   kind: PreviewRecentResult['kind'];
   status: PreviewRecentResult['status'];
@@ -79,6 +81,7 @@ export interface V3Session {
   task: {
     id: string; publicNumber: string; title: string; kind?: TaskKind; workKind?: WorkKind; analysisMode?: AnalysisMode; target?: WorkTarget | null;
     employeeId?: string; employeeName?: string; projectId?: string; projectName?: string; branch: string; createdAt?: string; goal?: string; baseSha?: string;
+    baseline?: DeliveryBaseline;
     state: TaskState; waitReason: WaitReason | null; version: number; deliveryVersion: number; runId?: string | null;
     failure?: { code: string; message: string; retryable: boolean; recoveryAction: string } | null;
   };

@@ -1,3 +1,4 @@
+import { gitOk } from '../src/git';
 import { markIndependentWorkspace } from '../src/repositories/independent-workspace';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TaskCard, type TaskCard as Card } from '@starmeta-ai/contracts/rd';
@@ -214,6 +215,47 @@ describe('project chat task cards', () => {
     expect(cp.store.database.all('SELECT * FROM external_ops WHERE task_id=?', task.id)).toEqual([]);
     expect(cp.teamTimeline(task.id).items.find(i => i.kind === 'request')?.text).toContain('仅交付代码差异');
     expect((await post(url + '/adjust', { expectedVersion: start.json().card.version, diffOnly: false })).statusCode).toBe(409);
+  }, 120_000);
+
+  it('starts a new isolated development task at the exact accepted delivery after its workspace is removed', async () => {
+    const { cp, path, post } = await fixture();
+    await cp.createEmployee({ requestId: 'baseline-dev', name: '开发', templateId: 'fullstack-engineer',
+      responsibility: '开发', skills: ['code'], projectIds: ['prj_demo'] }, 'baseline-dev');
+    const proposed = TaskCard.parse((await post(path, { requestId: 'first', text: '修改第一个模块' })).json());
+    const first = TaskCard.parse((await post(path + '/' + proposed.id + '/adjust', {
+      expectedVersion: proposed.version, diffOnly: true,
+    })).json());
+    const response = await post(path + '/' + first.id + '/start', { expectedVersion: first.version, requestId: 'run-first' });
+    expect(response.statusCode, response.body).toBe(200);
+    const source = cp.store.mustTask(response.json().taskId);
+    const evidence = cp.store.latestEvidence(source.id)!;
+    expect(source.state, source.failure_json ?? undefined).toBe('review');
+    expect(evidence.passed).toBe(1);
+    expect(evidence.commit_sha).not.toBe(source.base_sha);
+    const baseline = { taskId: source.id, deliveryVersion: source.delivery_version, evidenceId: evidence.id };
+    const chat = (await post('/api/chats', { projectId: source.project_id })).json();
+    const nextPath = '/api/chats/' + chat.id + '/task-card';
+    const next = { requestId: 'next-module', text: '在第一个模块的基础上修改第二个模块', baseline };
+    expect((await post(nextPath, next)).statusCode).toBe(409);
+    const checks = (JSON.parse(evidence.checks_json) as {result: string}[])
+      .flatMap((check, index) => check.result === 'unverified' ? [index] : []);
+    await cp.decide(source.id, source.delivery_version, { expectedVersion: source.version, decision: 'accept',
+      ...(checks.length ? { manualConfirmation: { evidenceId: evidence.id, checkIndexes: checks } } : {}) }, 'accept-first');
+    removeTestDir(source.workspace_path!);
+    expect((await post(nextPath, { ...next, baseline: { ...baseline, evidenceId: 'other-evidence' } })).statusCode).toBe(409);
+    const draftResponse = await post(nextPath, next);
+    expect(draftResponse.statusCode, draftResponse.body).toBe(202);
+    const draft = TaskCard.parse(draftResponse.json());
+    expect(draft).toMatchObject({ diffOnlyRequired: true, baseline: { ...baseline, commitSha: evidence.commit_sha } });
+    const launch = await post(nextPath + '/' + draft.id + '/start', { expectedVersion: draft.version, requestId: 'run-next' });
+    expect(launch.statusCode, launch.body).toBe(200);
+    const task = cp.store.mustTask(launch.json().taskId);
+    expect(task.base_sha).toBe(evidence.commit_sha);
+    expect(task.workspace_path).not.toBe(source.workspace_path);
+    expect(gitOk(task.workspace_path!, ['merge-base', '--is-ancestor', evidence.commit_sha, 'HEAD'], task.home_path!)).toBe('');
+    const result = cp.store.latestEvidence(task.id);
+    expect(result).toMatchObject({ base_sha: evidence.commit_sha, passed: 1 });
+    expect(gitOk(cp.store.mustProject(source.project_id).repo_path, ['rev-parse', 'HEAD'], task.home_path!)).toBe(source.base_sha);
   }, 120_000);
 
   it('starts a direct build with its reviewer exactly once and requires a valid assignment', async () => {

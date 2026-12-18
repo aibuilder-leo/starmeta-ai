@@ -45,6 +45,7 @@ import { FakeRemoteClient } from '../runners/fake-remote';
 import { SANDBOX_LIMITS } from '../providers/sandbox';
 import { bindCardTeam, CardSource, groupRequirementOf, groupTeamOf, isDiffOnlyCard, isOnboardingCard } from '../chat/task-start';
 import { acceptedDesignInput } from './design-stage';
+import { resolveDeliveryBaseline } from './delivery-baseline';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
 import { contentHash, localWorkspaceBackend } from '../runtime-files';
 import { buildRepoMap } from '../repo-map';
@@ -640,12 +641,19 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
       if (body.taskKind === 'review' || source.task_kind !== 'review' || source.project_id !== project.id || !deps.store.artifacts(source.id).some((item) => item.kind === 'report' && item.delivery_version === body.sourceDeliveryVersion)) throw new RdError(ErrorCodes.validation, '关联报告不存在或项目不匹配');
     }
     // v3 评审：创建时由 CodeHost 回读 MR 并冻结头提交，工作沙箱只读检出该提交。
-    const baseSha = body.workKind === 'review'
+    const selectedBaseline = session?.cardSource?.baseline;
+    if (selectedBaseline && (workKind !== 'code' || body.taskKind !== 'coding' || !session?.cardSource?.diffOnly))
+      throw new RdError(ErrorCodes.validation, '所选交付基线只用于仅交付差异的开发任务');
+    const inherited = selectedBaseline ? resolveDeliveryBaseline(deps.store, deps.workspace, project.id, selectedBaseline) : undefined;
+    if (inherited && inherited.baseline.commitSha !== selectedBaseline?.commitSha)
+      throw new RdError(ErrorCodes.version_conflict, '所选交付版本已变化，请重新打开任务卡');
+    const baseSha = inherited?.baseline.commitSha ?? (body.workKind === 'review'
       ? await freezeReviewHead(deps, project, shared.parseReviewTarget(body.mergeRequestIid ? { iid: body.mergeRequestIid } : body.target))
-      : deps.workspace.resolveBaseline(project.repo_path, project.base_branch);
+      : deps.workspace.resolveBaseline(project.repo_path, project.base_branch));
     // K1 只读知识：绑定与快照在创建时冻结，之后的绑定变化只影响新会话。
     const knowledge = await memory.knowledgeForSession(deps, project, body, session);
-    return { employee, project, environment, configuration, baseSha, knowledge, analysisMode };
+    return { employee, project, environment, configuration, baseSha, knowledge, analysisMode,
+      ...(inherited ? { baselineRepo: inherited.repo } : {}) };
 }
 
 /**

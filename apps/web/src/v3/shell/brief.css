@@ -191,3 +191,8 @@
   .sm-shell .brief-events time { display: none; }
   .sm-shell .brief-person .av { width: 20px; height: 20px; }
 }
+.brief-continuation { margin: .75rem 0; }
+.brief-continuation form { display: grid; gap: .6rem; }
+.brief-continuation form p { margin: 0; }
+.brief-continuation label { display: grid; gap: .35rem; }
+.brief-continuation textarea { width: 100%; resize: vertical; font: inherit; }

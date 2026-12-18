@@ -31,6 +31,8 @@ import type { EvidenceRow, PlanRow, RunRow, Store, TaskRow } from './store';
 import type { TriggerRow } from './automation-store';
 import type { InboundOptions, InboundResult } from './inbound';
 import type { Workspace } from './workspace';
+import { resolveDeliveryBaseline } from './control-plane/delivery-baseline';
+import type { DeliveryBaselineRef } from '@starmeta-ai/contracts/rd';
 import type { LocalRunner } from './runners/local';
 import type { RemoteRunner } from './runners/remote';
 import { FakeWorkstationProvider, type WorkstationProvider } from './providers/workstation';
@@ -413,6 +415,10 @@ export class ControlPlane {
 
   async createTask(body: { goal: string; employeeId: string; projectId: string; requestId: string; taskKind?: TaskKind; sourceTaskId?: string; sourceDeliveryVersion?: number }, key: string | undefined) {
     return sessions.createTask(this.deps, body, key);
+  }
+
+  deliveryBaseline(projectId: string, input: DeliveryBaselineRef) {
+    return resolveDeliveryBaseline(this.store, this.workspace, projectId, input);
   }
 
   async createSession(body: CreateSessionBody, key: string | undefined, cardSource?: CardSource) {

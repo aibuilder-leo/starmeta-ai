@@ -1005,8 +1005,8 @@ export class Store {
     return id;
   }
 
-  reviews(taskId: string): Array<{ id: string; delivery_version: number; decision: string; comment: string; decided_at: string }> {
-    return this.db.all('SELECT id,delivery_version,decision,comment,decided_at FROM reviews WHERE task_id = ? ORDER BY rowid DESC', taskId);
+  reviews(taskId: string): Array<{ id: string; delivery_version: number; evidence_id: string | null; decision: string; comment: string; decided_at: string }> {
+    return this.db.all('SELECT id,delivery_version,evidence_id,decision,comment,decided_at FROM reviews WHERE task_id = ? ORDER BY rowid DESC', taskId);
   }
 
   employeeByRequest(requestId: string): EmployeeRow | undefined {

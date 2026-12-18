@@ -21,6 +21,19 @@ export const TaskCardModelOutput = z.strictObject({
   assignments: choices,
 });
 
+export const DeliveryBaselineRef = z.strictObject({
+  taskId: z.string().min(1).max(200),
+  deliveryVersion: z.number().int().positive(),
+  evidenceId: z.string().min(1).max(200),
+});
+export type DeliveryBaselineRef = z.infer<typeof DeliveryBaselineRef>;
+
+export const DeliveryBaseline = DeliveryBaselineRef.extend({
+  taskNumber: z.string().min(1),
+  commitSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+});
+export type DeliveryBaseline = z.infer<typeof DeliveryBaseline>;
+
 /** 返回给界面的任务卡。 */
 export const TaskCard = z.strictObject({
   id: z.string().min(1),                       // 'tcard_' + uuid
@@ -33,6 +46,7 @@ export const TaskCard = z.strictObject({
   diffOnly: z.boolean().optional(),
   /** 由服务端根据独立工作区设置，客户端不能解除。 */
   diffOnlyRequired: z.literal(true).optional(),
+  baseline: DeliveryBaseline.optional(),
   workType: TaskCardWorkType, signals: z.array(z.string()),
   needsDesign: z.boolean(), reasons: z.array(z.string()),
   /** 读取未启动草稿时按当前项目和员工修订计算。刷新候选不改写已选分工或版本。 */
@@ -53,7 +67,8 @@ export const TaskCard = z.strictObject({
   requestText: z.string().max(4000).nullable(),
   simulated: z.boolean(),                       // 模拟运行时生成的卡为 true，界面不显示差异，仅用于测试与记录
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
-}).refine(c => !c.diffOnlyRequired || (c.diffOnly && c.workType !== 'analysis'));
+}).refine(c => !c.diffOnlyRequired || (c.diffOnly && c.workType !== 'analysis'))
+  .refine(c => !c.baseline || (c.diffOnlyRequired && !c.needsDesign && c.workType !== 'analysis'));
 
 export const TaskCardAdjust = z.strictObject({
   expectedVersion: z.number().int().positive(),
@@ -64,11 +79,13 @@ export const TaskCardAdjust = z.strictObject({
 });
 /** 仓库分析快捷入口原样使用用户的短问题作标题，不允许混入开发选项。 */
 export const TaskCardGenerate = z.strictObject({
+  baseline: DeliveryBaselineRef.optional(),
   repositoryAnalysis: z.literal(true).optional(),
   designFirst: z.literal(true).optional(),
   requestId: z.string().min(1).max(120),
   text: z.string().trim().min(1).max(4000).optional(),
-}).refine(body => !body.repositoryAnalysis || (!body.designFirst && TaskCardModelOutput.shape.title.safeParse(body.text).success));
+}).refine(body => !body.repositoryAnalysis || (!body.designFirst && TaskCardModelOutput.shape.title.safeParse(body.text).success))
+  .refine(body => !body.baseline || (body.text && !body.repositoryAnalysis && !body.designFirst));
 export const TaskCardStart = z.strictObject({ expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(120) });
 
 export type TaskCardStage = z.infer<typeof TaskCardStage>;
