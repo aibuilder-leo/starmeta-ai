@@ -101,6 +101,7 @@ export interface PreparedSession {
   employee: EmployeeRow; project: ReviewProjectSnapshot; environment: EnvironmentDefinition;
   configuration: CompiledEmployeeConfiguration; baseSha: string; knowledge: KnowledgeSnapshot;
   analysisMode?: AnalysisMode;
+  baselineRepo?: string;
 }
 
 export class IntegrationConflict extends Error {

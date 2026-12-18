@@ -18,6 +18,7 @@ import { oidcMode } from '../../rd-transport';
 import { MemoryReview } from './MemoryReview';
 import { AnalysisDetails } from './AnalysisDetails';
 import { WatchTask } from '../assistant/Entry';
+import { ContinueDevelopment } from './ContinueDevelopment';
 import './brief.css';
 
 const phases = ['任务简报','自主执行','独立验证','交付成果','经验沉淀'];
@@ -326,7 +327,7 @@ function Verification({v}:Details){
       {v.session.sandboxes?.map(s=><div className="brief-item" key={s.id}>
         <b>{s.purpose==='verify'?'独立验证沙箱':'工作沙箱'}</b><p>{s.label} · {sandboxState(s.state)}</p></div>)}
       {!v.session.sandboxes?.length&&<Empty>暂无沙箱记录</Empty>}
-      {v.task.baseSha && <div className="brief-item"><b>项目基线</b><code>{v.task.baseSha}</code></div>}
+      {v.task.baseSha && <div className="brief-item"><b>开发基线</b>{v.task.baseline && <span>{v.task.baseline.taskNumber} · v{v.task.baseline.deliveryVersion} </span>}<code>{v.task.baseSha}</code></div>}
       {proof?.commitSha && <div className="brief-item"><b>候选提交</b><code>{proof.commitSha}</code></div>}
     </Panel>
   </div>;
@@ -412,9 +413,14 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
         ? <p className="brief-muted">无法下载补丁。{download.reason}</p>
         : <details className="brief-log brief-apply" key={'apply-' + record?.key}>
           <summary>如何在本地应用补丁</summary>
+          {v.task.baseline && delivery?.baseSha === v.task.baseline.commitSha &&
+            <p className="brief-muted">此补丁接在 {v.task.baseline.taskNumber} · v{v.task.baseline.deliveryVersion} 上。请先让本地代码包含该版改动。</p>}
           <p className="brief-muted">将补丁放到仓库根目录，核对基线提交 <code>{delivery?.baseSha.slice(0,12)}</code>。先运行第一条命令，检查通过后再运行第二条。</p>
           <pre><code>{`git apply --check ${download.filename}\ngit apply ${download.filename}`}</code></pre>
         </details>)}
+      {canDispatch && v.task.projectId && delivery?.continuationEvidenceId && <ContinueDevelopment
+        key={delivery.continuationEvidenceId} projectId={v.task.projectId} taskId={v.task.id} taskNumber={v.task.publicNumber}
+        deliveryVersion={delivery.version} evidenceId={delivery.continuationEvidenceId}/>}
       {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
       {record?.latest && delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}

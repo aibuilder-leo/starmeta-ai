@@ -1,4 +1,5 @@
 import type { EmployeeAccess, ManualConfirmation } from '@starmeta-ai/contracts/rd';
+import { CardSource } from '../chat/task-start';
 import { readEmployeeAccess } from '../employee-access';
 import { CandidateReview, projectRules } from '@starmeta-ai/contracts/rd';
 import { planReplySummary } from './review-clarifications';
@@ -635,6 +636,8 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
     && history.some(event => event.type === 'question.asked') ? planReplySummary(deps.store, plan) : undefined;
   const employee = deps.store.mustEmployee(task.employee_id);
   const project = deps.store.mustProject(task.project_id);
+  const source = task.source_kind === 'task_card' ? CardSource.safeParse(JSON.parse(task.source_ref_json)) : undefined;
+  const baseline = source?.success ? source.data.baseline : undefined;
   return {
     ...(task.autonomy_policy === 'v2_publish' ? { allowedActions: sessionActions(deps, task) } : {}),
     ...(task.autonomy_policy === 'v2_publish' ? { publishReconcile: publishReconcileView(deps, task) } : {}),
@@ -643,6 +646,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
       publicNumber: task.public_number,
       title: task.title,
       kind: task.task_kind, baseSha: task.base_sha,
+      ...(baseline ? { baseline } : {}),
       // v3 只读字段：工作项类型与目标；v2 会话的 target 为 null。
       workKind: task.work_kind,
       ...(task.work_kind === 'analysis' ? { analysisMode: task.analysis_mode ?? 'with_systems' as const } : {}),
@@ -705,6 +709,9 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
         reworkComment: rework?.comment?.trim() ? rework.comment : null,
         report: item.kind === 'report' ? JSON.parse(item.data_json) as ReviewReport : null,
         ...(item.kind === 'report' ? {} : frozenCodingDelivery(item.data_json, item.base_sha, item.sha256, item.delivery_version, item.evidence_id)),
+        ...(item.kind === 'coding_delivery' && !task.parent_task_id && item.evidence_id && review?.decision === 'accept' &&
+          review.evidence_id === item.evidence_id && evidenceById.get(item.evidence_id)?.passed === 1
+          ? { continuationEvidenceId: item.evidence_id } : {}),
         ...(checked && checked.evidenceId === item.evidence_id ? { manualConfirmation: checked } : {}),
       };
     }),

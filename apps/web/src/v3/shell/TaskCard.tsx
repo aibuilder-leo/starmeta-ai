@@ -1,7 +1,7 @@
 import { readyForProject, projectStatus } from '../employee/assignments';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { CardAcceptance } from './CardAcceptance';
-import type { TaskCard, TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
+import type { DeliveryBaselineRef, TaskCard, TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 import { adminLink, shellLink } from './route';
 import { AssistantMark, EmpAv, employeeRole } from './parts';
@@ -13,6 +13,7 @@ export const cardApi = {
   review: (id: string, text: string) => post<{ taskId: string }>('/api/chats/' + encodeURIComponent(id) + '/review', { text }, true),
   latest: (id: string, signal: AbortSignal) => rd<TaskCard>(path(id), { signal }),
   generate: (id: string, text?: string, design = false, repositoryAnalysis = false) => post<TaskCard>(path(id), { ...(text ? { text } : {}), ...(design ? { designFirst: true } : {}), ...(repositoryAnalysis ? { repositoryAnalysis: true } : {}) }, true),
+  continueFrom: (chatId: string, text: string, baseline: DeliveryBaselineRef) => post<TaskCard>(path(chatId), { text, baseline }, true),
   adjust: (card: TaskCard, needsDesign: boolean, assignments: Array<{ stage: TaskCardStage; employeeId: string }>) =>
     post<TaskCard>(action(card, 'adjust'), { expectedVersion: card.version, needsDesign, assignments }),
   updateAcceptance: (card: TaskCard, acceptance: string[], diffOnly?: boolean) =>
@@ -91,7 +92,8 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
     <div className="m"><AssistantMark/><div className="body"><div className="who">星伴<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
         <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，员工会查看项目代码并提交分析报告。' : '任务卡已整理好，请核对验收条件和分工。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : card.title}</h2>
-          <dl>{analysis ? <><dt>范围</dt><dd>{projectName} · <b>只读分析，不修改代码</b></dd></> : <><dt>判断</dt><dd>{card.signals.length ? <>{workLabels[card.workType] + ' · 涉及'}<b>{card.signals[0]}</b>{card.signals.slice(1).map(s => '和' + s).join('') + ' → '}</> : workLabels[card.workType] + ' → '}<b>{card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>{card.needsDesign ? '，再制定开发计划' : ''}</dd></>}
+          <dl>{card.baseline && <><dt>开发基线</dt><dd>{card.baseline.taskNumber} · v{card.baseline.deliveryVersion} · <code>{card.baseline.commitSha.slice(0,12)}</code></dd></>}
+            {analysis ? <><dt>范围</dt><dd>{projectName} · <b>只读分析，不修改代码</b></dd></> : <><dt>判断</dt><dd>{card.signals.length ? <>{workLabels[card.workType] + ' · 涉及'}<b>{card.signals[0]}</b>{card.signals.slice(1).map(s => '和' + s).join('') + ' → '}</> : workLabels[card.workType] + ' → '}<b>{card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>{card.needsDesign ? '，再制定开发计划' : ''}</dd></>}
             {!editingCriteria && <><dt>验收</dt><dd><ol className="criteria-list">{card.acceptance.map((t, i) => <li key={i}>{t}</li>)}</ol></dd>
               {!analysis && <><dt>交付</dt><dd>{card.diffOnly ? <span className="scope-note">仅交付代码差异</span> :
                 '按项目权限和执行计划，可能推送分支或创建合并请求。'}</dd></>}</>}</dl>
@@ -120,7 +122,7 @@ export function TaskCardMessage({ card, projectName, employees, repeated, canAss
           })}</div>}
           {editing && !analysis && !employees.some(e => valid(e,'review')) &&
             <p className="tiny" role="status">暂无其他在线员工可交叉检查。添加本项目的评审员工后，点击「刷新名单」。</p>}
-          {editing && !analysis && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
+          {editing && !analysis && !card.baseline && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
           {card.state === 'proposed' && !noAnalyst && <div className="task-disclosure">{'开始后会自动建一个任务群，' + team + '都在群里。群内可见任务和项目上下文，私聊仍仅本人可见。'}</div>}
           <div className="acts">{card.state === 'started' && card.startedTaskId ? <a className="btn" href={shellLink('/g/' + card.startedTaskId)}>进入任务群</a>
             : !canAssign ? <span>你可以查看草稿，发起任务需要项目派活权限。</span>

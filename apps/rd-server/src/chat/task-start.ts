@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorCodes, GroupTeam, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
+import { DeliveryBaseline, ErrorCodes, GroupTeam, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { sanitizeEvidenceText } from '../evidence-text';
 import { parseEmployeeSkills } from '../control-plane/shared';
@@ -10,7 +10,7 @@ const actor = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('lo
 export const CardSource = z.strictObject({
   cardId: z.string().min(1), stage: z.enum(['design','build','analysis']), buildEmployeeId: z.string().nullable(), designEmployeeId: z.string().nullable(),
   reviewEmployeeId: z.string().nullable(), startedBy: actor, title: z.string().max(80), acceptance: z.array(z.string().max(200)).max(6),
-  designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(), groupTeam: GroupTeam.optional(),
+  baseline: DeliveryBaseline.optional(), designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(), groupTeam: GroupTeam.optional(),
 });
 export type CardSource = z.infer<typeof CardSource>;
 
@@ -68,8 +68,8 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
   if (!build || (card.needsDesign && !design) || build === review) throw new RdError(ErrorCodes.assignment_invalid, '开发、方案或评审分工无效');
   const stage = card.needsDesign ? 'design' : 'build';
   const source: CardSource = { cardId: card.id, stage, buildEmployeeId: build, designEmployeeId: design, reviewEmployeeId: review,
-    startedBy, title: card.title, acceptance: card.acceptance, ...(card.diffOnly ? { diffOnly: true as const } : {}) };
-  const goal = (card.needsDesign ? '方案设计：' + card.title + '\n请只读阅读代码与项目约定，给出数据与接口变更、影响范围、迁移与回滚、风险及验收建议。在报告结论与建议中按实际涉及的内容分行标注数据、接口、前端、迁移、回滚、验收，标注后用中文冒号，代码用反引号。方案通过后交由开发员工实施。' : card.title) +
+    startedBy, title: card.title, acceptance: card.acceptance, ...(card.baseline ? { baseline: card.baseline } : {}), ...(card.diffOnly ? { diffOnly: true as const } : {}) };
+  const goal = (card.needsDesign ? '方案设计：' + card.title + '\n请只读阅读代码与项目约定，给出数据与接口变更、影响范围、迁移与回滚、风险及验收建议。在报告结论与建议中按实际涉及的内容分行标注数据、接口、前端、迁移、回滚、验收，标注后用中文冒号，代码用反引号。方案通过后交由开发员工实施。' : card.baseline ? card.requestText ?? card.title : card.title) +
     '\n\n验收：\n' + card.acceptance.map(text => '- ' + text).join('\n');
   const members = [...new Set([...(card.needsDesign ? [build] : []), ...(review ? [review] : [])])];
   const result = await dispatch({ requestId: 'card:' + card.id + ':' + stage, goal, projectId: card.projectId,

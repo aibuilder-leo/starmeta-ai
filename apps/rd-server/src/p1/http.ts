@@ -301,6 +301,10 @@ export class P1Http {
       ...(this.options.growth ? { growth: this.options.growth.growth } : {}) };
   }
 
+  requireTaskRead(req: FastifyRequest, ref: string) {
+    return this.authorizeTask(this.identity(req).caller, ref);
+  }
+
   cardDispatcher(req: FastifyRequest, projectId: string) {
     const { caller, session } = this.identity(req);
     if (!this.options.start || this.options.preview || caller.kind !== 'user' || !this.sessionActive(session)) throw new ProjectAccessError('forbidden');
@@ -314,6 +318,7 @@ export class P1Http {
     const { caller, session } = this.identity(req);
     return this.options.start.start(caller, { ...body, projectId: body.projectId, ...(cardSource ? { cardSource } : {}), ...(commandReview ? { commandReview: true as const } : {}) }, cardSource || commandReview ? body.requestId : requestKey(req), () => {
       if (!this.sessionActive(session)) throw new AuthError('auth_required');
+      if (cardSource?.baseline) this.authorizeTask(caller, cardSource.baseline.taskId);
     });
   }
 

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import type { DeliveryBaseline } from '@starmeta-ai/contracts/rd/browser';
 import { checkWorkspaceAccess } from './shell-accessibility';
 
 const baseSha = 'a'.repeat(40);
@@ -25,7 +26,7 @@ function candidate(version: number, passed: number, accepted = false) {
 }
 
 type Version = ReturnType<typeof candidate>;
-type PlaybackOptions = { replies?:unknown; reports?:boolean; show?:boolean; learning?:boolean; reworking?:boolean; unavailable?:boolean };
+type PlaybackOptions = { replies?:unknown; reports?:boolean; show?:boolean; learning?:boolean; reworking?:boolean; unavailable?:boolean; baseline?:DeliveryBaseline };
 async function playback(page:Page, deliveries:Version[], options:PlaybackOptions = {}) {
   const writes: string[] = [];
   await page.route('**/rd-api/api/**', route => {
@@ -51,7 +52,7 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
     }});
     if (path === 'tsk_story') return route.fulfill({json:{
       task:{id:'tsk_story',publicNumber:'T-10',projectId:'p1',projectName:'清分服务',title:'核准部分退款的归属',employeeId:'e1',
-        workKind:'code',state:options.reworking?'running':'done',deliveryVersion:3,createdAt:'2026-01-01T00:00:00Z'},
+        workKind:'code',state:options.reworking?'running':'done',deliveryVersion:3,baseline:options.baseline,createdAt:'2026-01-01T00:00:00Z'},
       plan:{ id:'plan-3',replySummary:options.replies, stages:[{name:'核对订单来源'},{name:'验证退款归属'}], acceptance:['保留原有行为','金额无误'], allowedPaths:[], forbidden:[] },
       mr:{iid:99, sha:'1'.repeat(40), simulated:false, url:'https://example.invalid/pull/99'},
       session:{sandboxes:[],gates:[], ...options.learning && {
@@ -119,6 +120,40 @@ test('不导出截断、脱敏、二进制或错版的差异，无改动时隐�
   }
   await page.getByRole('button',{name:'v7 · 已退回'}).click();
   await expect(button).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('从选中的已验收交付生成任务卡，明确传入交付证据', async ({page}) => {
+  const baseline = { taskId:'tsk_prev', taskNumber:'T-9', deliveryVersion:1, evidenceId:'proof-first', commitSha:'b'.repeat(40) };
+  const prior = { ...candidate(2, 1, true), continuationEvidenceId: 'proof-2' };
+  prior.baseSha = prior.evidence.baseSha = prior.codingArtifacts.baseSha = baseline.commitSha;
+  const writes = await playback(page, [candidate(3, 1), prior], { baseline });
+  let sent: unknown;
+  await page.route('**/rd-api/api/chats', route => route.request().method() === 'POST'
+    ? route.fulfill({json:{id:'ch_next',projectId:'p1'}}) : route.fallback());
+  await page.route('**/rd-api/api/chats/ch_next/task-card', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent = route.request().postDataJSON();
+    return route.fulfill({status:202,json:{}});
+  });
+  const button = page.getByRole('button',{name:'基于此版本继续开发'});
+  await expect(button).toHaveCount(0);
+  await page.getByRole('button',{name:/^v2 · /}).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button',{name:'下载补丁'}).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('T-10-v2.patch');
+  expect(await readFile(await file.path(),'utf8')).toBe(prior.codingArtifacts.patch.text);
+  await page.getByText('如何在本地应用补丁').click();
+  await expect(page.getByText('此补丁接在 T-9 · v1 上。请先让本地代码包含该版改动。')).toBeVisible();
+  await expect(page.getByText(baseline.commitSha.slice(0,12), {exact:true})).toBeVisible();
+  await button.click();
+  await expect(page.getByText('开发基线 · T-10 · v2')).toBeVisible();
+  await page.getByLabel('下一步要开发什么').fill('保留原有结算逻辑，添加第二个模块');
+  await page.getByRole('button',{name:'生成任务卡'}).click();
+  await expect(page).toHaveURL(/chat\/ch_next/);
+  expect(sent).toMatchObject({text:'保留原有结算逻辑，添加第二个模块',
+    baseline:{taskId:'tsk_story',deliveryVersion:2,evidenceId:'proof-2'}});
   expect(writes).toEqual([]);
 });
 
