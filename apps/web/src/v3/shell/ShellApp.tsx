@@ -17,6 +17,7 @@ import { AssistantMark, Av, EmpAv, meColor, useFadeIn } from './parts';
 import { GroupMain, TaskRight, useGroup } from './Group';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { callToAction, myInbox, taskLink, WorkdayBriefing } from './WorkdayBriefing';
+import { ScenarioBoard } from './ScenarioBoard';
 import { ExplorationNav, ExplorationPage } from '../exploration/ExplorationPage';
 import { AssistantNav, AssistantScope, AssistantSurface } from '../assistant/Entry';
 import { Daybreak, StarMark } from './Brand';
@@ -331,8 +332,11 @@ export function ShellApp() {
                 openActivity={reading ? () => setActivityOpen(true) : undefined}
                 overview={overview} onHire={openWizard} refreshEmployees={refreshOverview}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
-                briefing={route.name==='home' && briefingReady && project && overview &&
-                  <WorkdayBriefing key={project.id} projectId={project.id} overview={overview}/>}
+                briefing={route.name==='home' && briefingReady && project && overview && <>
+                  <WorkdayBriefing key={project.id} projectId={project.id} overview={overview}/>
+                  <ScenarioBoard key={'scenarios:' + project.id} overview={overview} projectId={project.id} meetings={Boolean(features?.meetings)}
+                    canManage={!overview.preview && (!oidcMode || Boolean(overview.manageableProjectIds?.includes(project.id)))}/>
+                </>}
                 onProjectChange={setProjectId} onChatContext={setChatContext}
                 onChatsChanged={refreshChats} />}
             <RightPane items={activity} projectName={activityProject?.name} collapsed={!conversations && !narrow && collapsed.c3}

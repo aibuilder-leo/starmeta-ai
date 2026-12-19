@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DeliveryKind, inferWorkKind, isDeliveryAllowed, isDeliveryAllowedFor, REQUIRED_SKILL, requiredSkillOf,
-  SessionSource, sourceCategory, SourceCategory, taskKindOf, WorkKind, WorkTarget,
+  SessionSource, sourceCategory, SourceCategory, taskKindOf, WorkKind, workScenario, WorkScenario, WorkTarget,
 } from '../src/rd';
 import type { SourceKind } from '../src/rd';
 
@@ -112,5 +112,19 @@ describe('v3 work item kinds', () => {
     expect(isDeliveryAllowed('review', 'diff')).toBe(false);
     expect(isDeliveryAllowed('coding', 'report')).toBe(false);
     expect(isDeliveryAllowed('coding', 'merge_request')).toBe(true);
+  });
+});
+
+describe('work scenarios', () => {
+  it('classifies work by platform source and target only', () => {
+    expect(WorkScenario.options).toEqual(['incident', 'chat', 'request', 'routine']);
+    const alert = { type: 'alert' as const, systemId: 'grafana', externalId: 'A-1' };
+    expect(workScenario({ sourceKind: 'api', target: alert })).toBe('incident');
+    // An alert target wins over every entry point, including a WPS group message.
+    expect(workScenario({ sourceKind: 'im_wps', target: alert })).toBe('incident');
+    expect(workScenario({ sourceKind: 'im_wps' })).toBe('chat');
+    expect(workScenario({ sourceKind: 'im_wps', target: { type: 'none' } })).toBe('chat');
+    for (const kind of ['schedule', 'gitlab_event', 'api', 'proposal'] as const) expect(workScenario({ sourceKind: kind })).toBe('routine');
+    for (const kind of ['web', 'task_card', 'parent', 'derived', 'inbound'] as const) expect(workScenario({ sourceKind: kind, target: null })).toBe('request');
   });
 });

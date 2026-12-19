@@ -1,4 +1,5 @@
 import { readyForProject } from '../employee/assignments';
+import { OriginTag } from './ScenarioBoard';
 import { AcceptDelivery } from '../work/ManualAcceptance';
 import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
@@ -225,6 +226,7 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
           <div className="task-path">
             {session.task.projectName && <><span title={session.task.projectName}>{session.task.projectName}</span><i>/</i></>}
             任务群 <i>/</i> {session.task.publicNumber}
+            <OriginTag sourceKind={session.session.sourceKind} triggerName={session.session.triggerName} target={session.task.target} />
           </div>
           <h1><b title={session.task.title}>{session.task.title}</b></h1>
         </div>

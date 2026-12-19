@@ -1,7 +1,7 @@
 import type { ManualConfirmation, PersonalAvailability } from '@starmeta-ai/contracts/rd/browser';
 import type {
   EmployeeAccess, SessionWorkOutput,
-  CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
+  CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, SourceKind, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
 import type { DeliveryBaseline } from '@starmeta-ai/contracts/rd/browser';
 import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } from './session-types';
@@ -98,6 +98,8 @@ export interface V3Session {
   session: {
     /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
     autonomyPolicy?: 'v1_confirm' | 'v2_publish';
+    /** 工作从哪里来（WPS 群、定时、事件、提议…），场景标签用。 */
+    sourceKind?: SourceKind; triggerName?: string | null;
     parallel?: ParallelView | null;
     taskCard?: { continuedIn?: { taskId: string; publicNumber: string } | null; stage: 'design' | 'build' | 'analysis'; designTaskId: string | null; buildTaskId: string | null; buildEmployeeId: string | null;
       reviewEmployeeId: string | null; designEmployeeId: string | null; handoff: { state: 'pending' | 'done' | 'paused'; pausedReason: string | null } | null } | null;
