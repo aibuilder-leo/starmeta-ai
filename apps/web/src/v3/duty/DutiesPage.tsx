@@ -10,8 +10,11 @@ import { ActionButton, Button, Dialog } from '../ui';
 
 export function changeDutyState(duty: DutyView) {
   const event = duty.state === 'enabled' ? 'pause' : duty.state === 'paused' || duty.state === 'auto_paused' ? 'resume' : 'enable';
+  // 自动改代码和发布职责在启用或恢复时都要确认：改过配置后服务端会要求重新确认，恢复也一样。
+  const work = effectiveWorkKind(duty);
+  const needsAck = (duty.mode === 'act' && work === 'code') || work === 'release';
   return api.setTriggerState(duty.id, { expectedVersion: duty.version, event,
-    ...(event === 'enable' && ((duty.mode === 'act' && duty.workKind === 'code') || duty.workKind === 'release') ? { acknowledgeCodingAutonomy: true as const } : {}) });
+    ...(event !== 'pause' && needsAck ? { acknowledgeCodingAutonomy: true as const } : {}) });
 }
 
 /** 值守页（S2，FR-7.5）：职责总表、新建/编辑与启停；连续失败自动暂停由平台写原因。 */

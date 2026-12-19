@@ -362,3 +362,31 @@ test('没有工作类型的旧编码职责按编码显示；签发令牌在途�
   await expect(page.getByTestId('duty-dialog')).toHaveCount(0);
   expect(writes.filter(path => path.endsWith('/config'))).toEqual([]);
 });
+
+test('改过配置而暂停的自动改代码职责，在工作台恢复时带上确认', async ({ page }) => {
+  const states: Array<Record<string, unknown>> = [];
+  const coding = { id: 'trg_code', name: '自动修复', kind: 'api', hasInboundToken: true, taskKind: 'coding', spec: { kind: 'api' }, goalTemplate: '修复：{{text}}', workKind: 'code', mode: 'act',
+    duty: true, state: 'paused', stateReason: 'needs_reconfirm', employeeId: 'e1', employeeName: staff.name, projectId: 'prj_demo', projectName: '费用中心',
+    dailyLimit: 10, maxConcurrency: 2, consecutiveFailureLimit: 3, consecutiveFailures: 0, todayCount: 0, nextRunAt: null, lastRun: null, version: 4 };
+  const review = { ...coding, id: 'trg_review', name: '自动评审', taskKind: 'review', workKind: 'review' };
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.endsWith('/state')) {
+      states.push({ path, ...(request.postDataJSON() as Record<string, unknown>) });
+      return route.fulfill({ json: { trigger: { ...coding, state: 'enabled', version: 5 } } });
+    }
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [{ ...staff, projectIds: ['prj_demo'] }],
+      manageableProjectIds: ['prj_demo'], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [coding, review] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/duties?shell=0');
+  await page.getByTestId('duty-toggle-trg_code').click();
+  await expect.poll(() => states.length).toBe(1);
+  expect(states[0]).toMatchObject({ path: '/rd-api/api/triggers/trg_code/state', event: 'resume', expectedVersion: 4, acknowledgeCodingAutonomy: true });
+  await page.getByTestId('duty-toggle-trg_review').click();
+  await expect.poll(() => states.length).toBe(2);
+  expect(states[1]).toMatchObject({ event: 'resume' });
+  expect(states[1]).not.toHaveProperty('acknowledgeCodingAutonomy');
+});
