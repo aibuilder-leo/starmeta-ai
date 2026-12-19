@@ -193,6 +193,7 @@ export async function createTrigger(deps: ControlPlaneDeps, body: CreateTriggerB
     if (!deps.store.readyEmployeeProjects(employee.id).includes(body.projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
     const alertProblem = alertRuleProblem(body);
     if (alertProblem) throw new RdError(ErrorCodes.validation, alertProblem);
+    if (body.spec.kind === 'alert') await assertAlertAnalyst(deps, employee.id, body.projectId);
     const token = isInboundTriggerKind(body.spec.kind) ? randomBytes(32).toString('base64url') : undefined;
     const created = deps.store.atomic(() => {
       const trigger = deps.store.automation.insertTrigger(body, body.requestId, requestHash(body), token ? sha256(token) : null);
@@ -211,7 +212,7 @@ export async function updateTrigger(deps: ControlPlaneDeps, id: string, body: Up
     if (current.state === 'disabled') throw new RdError(ErrorCodes.illegal_transition, '已停用的规则不能修改');
     if (body.spec && body.spec.kind !== current.kind) throw new RdError(ErrorCodes.validation, '改变规则类型需要新建规则');
     const alertProblem = alertRuleProblem({ spec: { kind: current.kind }, taskKind: current.task_kind,
-      workKind: body.workKind ?? current.work_kind ?? undefined });
+      workKind: body.workKind ?? current.work_kind ?? undefined, mode: body.mode ?? current.mode });
     if (alertProblem) throw new RdError(ErrorCodes.validation, alertProblem);
     const patch: Record<string, string | number | null> = {};
     if (body.name !== undefined) patch.name = body.name;
@@ -255,6 +256,8 @@ export async function setTriggerState(deps: ControlPlaneDeps, id: string, body: 
     }
     const next = transitionTrigger(current.state, body.event);
     const enabling = next === 'enabled';
+    // 启用前复查：创建后项目可能新登记了监控或日志，员工也可能换了岗位。
+    if (enabling && current.kind === 'alert') await assertAlertAnalyst(deps, current.employee_id, current.project_id);
     // 首次启用需要人确认：只有“直接做且会改代码”的职责或发布职责（技术方案 3.7）。
     // 只提议（mode='propose'）不写代码、不发布，因此不需要这次确认。
     const needsApproval = requiresFirstEnableApproval({
@@ -322,6 +325,21 @@ export async function fireTrigger(deps: ControlPlaneDeps, triggerId: string, bod
     refs: { ...body.refs, ...(body.targetRef !== undefined ? { targetRef: body.targetRef } : {}), ...alert }, triggerId,
   });
   return ingestEnvelope(deps, envelope, triggerId);
+}
+
+/**
+ * 告警排查需要的能力：项目登记了监控或日志时要能读取这些系统，否则至少能读代码并提交报告。
+ * 与派发分析工作项时的检查一致，避免规则能启用、告警来了却建不出任务。
+ */
+async function assertAlertAnalyst(deps: ControlPlaneDeps, employeeId: string, projectId: string) {
+  const employee = deps.store.mustEmployee(employeeId);
+  const withSystems = deps.store.v3.systemsForProject(projectId).some((system) => system.kind === 'monitor' || system.kind === 'log');
+  const required = withSystems ? ['read_code', 'submit_report', 'observe_systems'] as const : ['read_code', 'submit_report'] as const;
+  const environment = shared.environment(deps);
+  const ceiling = (await shared.configuration(deps, employee))?.template.capabilityCeiling ?? [];
+  if (!required.every((capability) => environment.capabilities.includes(capability) && ceiling.includes(capability))) {
+    throw new RdError(ErrorCodes.not_ready, withSystems ? '负责员工不能读取项目登记的监控和日志，无法排查告警' : '负责员工不能提交只读分析报告，无法排查告警');
+  }
 }
 
 /**

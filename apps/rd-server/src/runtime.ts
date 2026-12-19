@@ -179,6 +179,8 @@ export interface AttemptContext {
     skills?: Array<{ skillId: string; version: string; contentHash: string; source: 'catalog' | 'local'; content: string }>;
     /** v3 分析 / 发布：本项目已登记的监控 / 日志系统（只含 id、类别、名称），供模型选择 systemId。 */
     systems?: Array<{ id: string; kind: string; name: string }>;
+    /** 告警发起的排查：平台写入的告警编号与已登记的来源系统（外部数据，只用于定位）。 */
+    alert?: { alertId: string; systemId?: string; systemName?: string };
     /** v3 发布：本项目的非生产发布环境清单（只含 id、名称、目标分支），供模型选择 targetId。 */
     deployTargets?: Array<{ id: string; name: string; ref: string }>;
     /** K1 只读知识库快照（不可信来源，只作数据）。 */

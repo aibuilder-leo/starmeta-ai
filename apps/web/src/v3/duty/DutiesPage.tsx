@@ -97,7 +97,8 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
     return { kind };
   };
 
-  const eligible = employees.filter(employee => readyForProject(employee, projectId));
+  // 告警排查要能读取监控和日志：只列出有问题分析能力的员工（服务端创建和启用时还会复查）。
+  const eligible = employees.filter(employee => readyForProject(employee, projectId) && (!alert || !employee.skills || employee.skills.includes('observe')));
   const assignee = eligible.find(employee => employee.id === employeeId) ?? eligible[0];
   const submit = async () => {
     if (!name.trim() || !goalTemplate.trim() || (!initial && !assignee)) return;
@@ -151,7 +152,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
         {!initial && (
           <>
             <label>负责员工<select value={assignee?.id ?? ''} onChange={(e) => setEmployeeId(e.target.value)}>
-              {!assignee && <option value="">暂无就绪员工</option>}
+              {!assignee && <option value="">{alert ? '暂无具备问题分析能力的员工' : '暂无就绪员工'}</option>}
               {eligible.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
             </select></label>
             <label>所属项目<select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
@@ -177,8 +178,8 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
             {event === 'issue_labeled' && <label>标签名<input value={label} onChange={(e) => setLabel(e.target.value)} /></label>}
           </>
         )}
-        <label>执行模式<select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
-          <option value="propose">只提议（等人确认后才开工）</option><option value="act">直接执行</option>
+        <label>执行模式<select value={mode} disabled={alert} onChange={(e) => setMode(e.target.value as typeof mode)}>
+          {!alert && <option value="propose">只提议（等人确认后才开工）</option>}<option value="act">{alert ? '直接排查（只读）' : '直接执行'}</option>
         </select></label>
         <label>工作类型<select value={workKind} disabled={alert} onChange={(e) => setWorkKind(e.target.value as typeof workKind)}>
           <option value="review">代码评审</option><option value="analysis">运行分析</option>

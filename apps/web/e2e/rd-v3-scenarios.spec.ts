@@ -135,13 +135,14 @@ test('告警排查的回放给出相关变更，并能复制只整理报告内�
 test('新建告警职责只能做只读排查，保存后只显示一次入站地址和令牌', async ({ page }) => {
   const created: Array<Record<string, unknown>> = [];
   const analyst = { ...staff, id: 'e2', name: '阿观', skills: ['observe'], projectIds: ['prj_demo'] };
+  const coder = { ...staff, id: 'e3', name: '阿程', skills: ['code', 'review'], projectIds: ['prj_demo'] };
   await page.route('**/rd-api/api/**', route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (path.endsWith('/triggers') && request.method() === 'POST') {
       created.push(request.postDataJSON() as Record<string, unknown>);
       return route.fulfill({ status: 201, json: { trigger: { id: 'trg_alert', name: '支付告警', kind: 'alert', version: 1 }, apiToken: 'tok-once' } });
     }
-    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [analyst], manageableProjectIds: ['prj_demo'],
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [coder, analyst], manageableProjectIds: ['prj_demo'],
       sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
     if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [] } });
     if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
@@ -156,6 +157,10 @@ test('新建告警职责只能做只读排查，保存后只显示一次入站�
   await expect(dialog.getByLabel('工作类型')).toHaveValue('analysis');
   await expect(dialog.getByLabel('工作类型').locator('option[value="code"]')).toHaveCount(0);
   await expect(dialog).toContainText('修复需要另行确认');
+  // 告警必须直接排查，只能交给能读取监控的员工。
+  await expect(dialog.getByLabel('执行模式')).toBeDisabled();
+  await expect(dialog.getByLabel('执行模式').locator('option[value="propose"]')).toHaveCount(0);
+  await expect(dialog.getByLabel('负责员工').locator('option')).toHaveText(['阿观']);
   await dialog.getByTestId('duty-dialog-submit').click();
   const issued = page.getByTestId('duty-issued');
   await expect(issued.getByLabel('入站地址')).toHaveValue(/\/rd-api\/api\/v1\/inbound\/trg_alert$/);

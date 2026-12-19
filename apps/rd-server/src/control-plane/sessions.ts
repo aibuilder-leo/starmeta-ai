@@ -4,6 +4,7 @@ import {
   bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, rebindP1ChildParent,
 } from '../p1/child-execution';
 import type { CallerContext, EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
+import { WorkTarget } from '@starmeta-ai/contracts/rd';
 import type { WorkRequest } from '../p1/start-requests';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -1453,6 +1454,15 @@ function meterModelCost(deps: ControlPlaneDeps, taskId: string, modelCostMilli: 
   }
 }
 
+/** 告警排查的定位信息：编号来自入站，系统只取本项目登记过的，名称随登记记录给出。 */
+function alertInput(deps: ControlPlaneDeps, task: TaskRow): { alert?: { alertId: string; systemId?: string; systemName?: string } } {
+  const target = task.target_json ? WorkTarget.safeParse(JSON.parse(task.target_json)) : undefined;
+  if (!target?.success || target.data.type !== 'alert') return {};
+  const { externalId, systemId } = target.data;
+  const system = systemId ? deps.store.v3.systemsForProject(task.project_id).find((item) => item.id === systemId) : undefined;
+  return { alert: { alertId: externalId, ...(system ? { systemId: system.id, systemName: system.name } : {}) } };
+}
+
 function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow): AttemptContext['snapshot'] {
   const project = shared.projectSnapshot(deps, task);
   const environment = (project as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
@@ -1493,6 +1503,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       systems: task.analysis_mode === 'code_only' ? [] : deps.store.v3.systemsForProject(task.project_id)
         .filter((system) => system.kind === 'monitor' || system.kind === 'log')
         .map((system) => ({ id: system.id, kind: system.kind, name: system.name })),
+      ...alertInput(deps, task),
     } : {}),
     // v3 发布：非生产发布环境清单（只含 id、名称、目标分支）；生产目标不出现。
     ...(task.work_kind === 'release' ? {

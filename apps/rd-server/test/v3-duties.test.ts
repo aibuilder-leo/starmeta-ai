@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CreateEmployeeV3Body, CreateTriggerBody, FireTriggerBody, type TriggerSpec } from '@starmeta-ai/contracts/rd';
 import type { FakeCodeHost } from '../src/codehost';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
+import { FakeRuntime, type AttemptContext } from '../src/runtime';
+import { buildDshTaskPrompt } from '../src/dsh-coding';
 
 type Opened = ReturnType<typeof tempServer>;
 const budget = { maxWallMs: 120000, maxModelCostMilli: 0, maxRetries: 3 };
@@ -328,6 +330,63 @@ describe('告警入站：只读排查', () => {
         headers: { authorization: `Bearer ${created.body.apiToken}` }, payload: { externalId: 'A-3', text: 'CPU 打满' } });
       expect(accepted.statusCode).toBe(200);
       expect(accepted.json()).toMatchObject({ outcome: 'created' });
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+});
+
+describe('告警排查读取的近期变更', () => {
+  it('只返回基线分支上真实进入的提交，不再返回合成记录', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const opened = tempServer();
+    acknowledgeCloud(opened);
+    try {
+      const analyst = await employee(opened, '阿变', ['observe']);
+      const project = opened.cp.store.mustProject('prj_demo');
+      const run = (...args: string[]) => execFileSync('git', args, { cwd: project.repo_path, encoding: 'utf8',
+        env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test' } });
+      run('checkout', '-q', project.base_branch);
+      run('commit', '-q', '--allow-empty', '-m', '修复导出重试签名');
+      const head = run('rev-parse', 'HEAD').trim();
+      const created = await opened.cp.createTrigger(buildRule(analyst.id, 'changes-rule', { kind: 'alert' },
+        { taskKind: 'review', workKind: 'analysis' }), 'create-changes-rule');
+      await enable(opened, created.body.trigger.id, false);
+      const fired = await opened.cp.fireTrigger(created.body.trigger.id, FireTriggerBody.parse({ externalId: 'A-9', text: '导出失败' }));
+      const changes = await opened.cp.observeRuntime(opened.cp.store.mustTask(fired.sessionId!)).changesRecent({ hours: 24 });
+      expect(changes.some((change) => change.ref === 'MR!1')).toBe(false);
+      expect(changes[0]).toMatchObject({ sha: head, ref: head.slice(0, 12), title: '修复导出重试签名' });
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+});
+
+describe('告警排查的运行输入', () => {
+  it('把告警编号和登记的来源系统交给排查员工，正文为空也能定位；告警规则不能只提议，员工要能读取监控', async () => {
+    const runtime = new FakeRuntime();
+    const seen: AttemptContext[] = [];
+    const original = runtime.run.bind(runtime);
+    vi.spyOn(runtime, 'run').mockImplementation(async (ctx) => { seen.push(ctx); return original(ctx); });
+    const opened = tempServer({ runtime });
+    acknowledgeCloud(opened);
+    try {
+      const analyst = await employee(opened, '阿警', ['observe']);
+      const reviewer = await employee(opened, '阿读', ['review']);
+      const system = opened.cp.store.v3.insertSystem({ projectId: 'prj_demo', kind: 'monitor', name: '支付监控', url: 'https://pay-monitor.example.test',
+        environment: 'prod', accountLabel: '只读账号', howTo: '看错误率', readOnlyConfirmed: true });
+      const alertRule = (id: string, employeeId: string, extra: Record<string, unknown> = {}) =>
+        buildRule(employeeId, id, { kind: 'alert' }, { taskKind: 'review', workKind: 'analysis', ...extra });
+      // 只提议会跳过排查：创建和修改都拒绝。
+      await expect(opened.cp.createTrigger(alertRule('alert-propose', analyst.id, { mode: 'propose' }), 'c-propose')).rejects.toThrow(/不能只提议/);
+      // 登记了监控的项目不能交给读不了监控的员工。
+      await expect(opened.cp.createTrigger(alertRule('alert-reviewer', reviewer.id), 'c-reviewer')).rejects.toThrow(/监控和日志/);
+      const created = await opened.cp.createTrigger(alertRule('alert-input', analyst.id), 'c-input');
+      const rule = created.body.trigger;
+      await expect(opened.cp.updateTrigger(rule.id, { expectedVersion: rule.version, mode: 'propose' }, 'u-propose')).rejects.toThrow(/不能只提议/);
+      await enable(opened, rule.id, false);
+      const fired = await opened.cp.fireTrigger(rule.id, FireTriggerBody.parse({ externalId: 'A-7', systemId: system.id }));
+      expect(fired.outcome).toBe('created');
+      await vi.waitFor(() => expect(seen.some((ctx) => ctx.snapshot.publicNumber === fired.publicNumber)).toBe(true), { timeout: 10_000 });
+      const ctx = seen.find((item) => item.snapshot.publicNumber === fired.publicNumber)!;
+      expect(ctx.snapshot.alert).toEqual({ alertId: 'A-7', systemId: system.id, systemName: '支付监控' });
+      expect(buildDshTaskPrompt(ctx)).toContain('"alertId": "A-7"');
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 });

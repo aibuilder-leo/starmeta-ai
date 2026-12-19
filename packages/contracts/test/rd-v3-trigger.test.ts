@@ -88,5 +88,7 @@ describe('alert rules', () => {
     expect(alertRuleProblem({ ...alert })).toMatch(/只读排查/);
     expect(alertRuleProblem({ spec: { kind: 'alert' }, taskKind: 'coding', workKind: 'code' })).toMatch(/只读排查/);
     expect(alertRuleProblem({ spec: { kind: 'api' }, taskKind: 'coding', workKind: 'code' })).toBeNull();
+    expect(alertRuleProblem({ ...alert, workKind: 'analysis', mode: 'propose' })).toMatch(/不能只提议/);
+    expect(alertRuleProblem({ ...alert, workKind: 'analysis', mode: 'act' })).toBeNull();
   });
 });

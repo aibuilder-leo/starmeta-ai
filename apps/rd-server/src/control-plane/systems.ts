@@ -1,3 +1,6 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { git } from '../git';
 import {
   ErrorCodes, RdError, sameOrigin, ProjectSystem, type SystemKind, type SystemLoginState,
 } from '@starmeta-ai/contracts/rd';
@@ -229,10 +232,20 @@ export function observeRuntime(deps: ControlPlaneDeps, task: TaskRow): ObserveRu
   };
 }
 
-/** 模拟代码托管的近期变更：确定性合成数据，只读，不含凭证与真实地址。 */
+/**
+ * 近期变更：读取项目基线分支上最近 N 小时进入的提交（只读、第一父链）。不再返回合成记录，
+ * 这样分析报告和复盘只会引用真实存在的变更；读不到时返回空列表。
+ */
 function recentChangesFor(deps: ControlPlaneDeps, task: TaskRow, hours: number): Array<{ ref: string; title: string; mergedAt: string; sha: string }> {
   const project = deps.store.mustProject(task.project_id);
-  const baseSha = deps.workspace.resolveBaseline(project.repo_path, project.base_branch);
-  const mergedAt = new Date(Date.now() - Math.max(1, Math.min(hours, 1)) * 60 * 60 * 1000).toISOString();
-  return [{ ref: 'MR!1', title: '合成变更：上游超时修复', mergedAt, sha: baseSha }];
+  const home = join(deps.workspace.dataDir, 'platform-home');
+  mkdirSync(home, { recursive: true });
+  const window = Math.max(1, Math.min(Math.trunc(hours) || 24, 168));
+  const result = git(project.repo_path, ['log', '--first-parent', '-n', '20', `--since=${window} hours ago`,
+    '--format=%H%x1f%cI%x1f%s', '--end-of-options', `${project.base_branch}^{commit}`], home);
+  if (result.status !== 0) return [];
+  return result.stdout.split('\n').filter(Boolean).flatMap((line) => {
+    const [sha, mergedAt, title] = line.split('\x1f');
+    return sha && /^[a-f0-9]{40,64}$/.test(sha) && mergedAt ? [{ ref: sha.slice(0, 12), title: (title ?? '').slice(0, 200), mergedAt, sha }] : [];
+  });
 }

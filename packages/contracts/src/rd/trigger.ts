@@ -133,9 +133,11 @@ export type FireTriggerBody = z.infer<typeof FireTriggerBody>;
  * 告警只触发只读排查：工作项类型必须是分析，修复另行由人确认后安排。
  * 返回问题说明，满足要求时返回 null。
  */
-export function alertRuleProblem(def: { spec: { kind: TriggerKind }; taskKind: TaskKind; workKind?: WorkKind | undefined }): string | null {
+export function alertRuleProblem(def: { spec: { kind: TriggerKind }; taskKind: TaskKind; workKind?: WorkKind | undefined; mode?: 'act' | 'propose' | undefined }): string | null {
   if (def.spec.kind !== 'alert') return null;
-  return def.taskKind === 'review' && def.workKind === 'analysis' ? null : '告警规则只能发起只读排查（分析）';
+  if (def.taskKind !== 'review' || def.workKind !== 'analysis') return '告警规则只能发起只读排查（分析）';
+  // 只提议会跳过排查，同意后还会按提案目标开工，所以告警必须直接排查。
+  return def.mode === 'propose' ? '告警规则必须直接排查，不能只提议' : null;
 }
 /** 首次启用需要人确认：直接执行写代码，或任何发布（v2 的 coding 规则由此保持）。 */
 export function requiresFirstEnableApproval(def: TriggerDefinition): boolean {
