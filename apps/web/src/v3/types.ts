@@ -159,6 +159,8 @@ export interface TeamView {
 /** 值守职责（S2）：S2 接通后由服务端返回；读取失败不显示旧数据。 */
 export interface DutyView {
   id: string; name: string; kind: 'schedule' | 'gitlab_event' | 'api' | 'alert';
+  /** API / 告警规则是否已有入站令牌；旧服务端没有此字段。 */
+  hasInboundToken?: boolean;
   spec: { kind: string; cron?: string; timeZone?: string; event?: string; provider?: 'gitlab' | 'github'; label?: string; commentPrefix?: string };
   goalTemplate?: string;
   workKind: 'code' | 'review' | 'analysis' | 'release' | 'proposal' | null;

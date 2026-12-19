@@ -263,3 +263,31 @@ test('打开只提议的旧告警职责时改为直接排查，保存时提交�
   await expect.poll(() => updates.length).toBe(1);
   expect(updates[0]).toMatchObject({ name: '支付超时告警', mode: 'act', workKind: 'analysis', expectedVersion: 3 });
 });
+
+test('没有令牌的旧告警职责可以在编辑时签发令牌，签发后只显示一次', async ({ page }) => {
+  const rotations: Array<Record<string, unknown>> = [];
+  const legacy = { id: 'trg_old', name: '支付告警', kind: 'alert', hasInboundToken: false, spec: { kind: 'alert' }, goalTemplate: '排查：{{text}}', workKind: 'analysis', mode: 'act',
+    duty: true, state: 'paused', stateReason: null, employeeId: 'e1', employeeName: staff.name, projectId: 'prj_demo', projectName: '费用中心',
+    dailyLimit: 10, maxConcurrency: 2, consecutiveFailureLimit: 3, consecutiveFailures: 0, todayCount: 0, nextRunAt: null, lastRun: null, version: 5 };
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.endsWith('/triggers/trg_old/token')) {
+      rotations.push(request.postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ json: { trigger: { ...legacy, hasInboundToken: true, version: 6 }, apiToken: 'tok-new' } });
+    }
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [{ ...staff, projectIds: ['prj_demo'] }],
+      manageableProjectIds: ['prj_demo'], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [legacy] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/duties?shell=0');
+  await page.getByTestId('duty-edit-trg_old').click();
+  const token = page.getByTestId('duty-token');
+  await expect(token).toContainText('还没有入站令牌');
+  await token.getByTestId('duty-token-issue').click();
+  const issued = page.getByTestId('duty-issued');
+  await expect(issued.getByLabel(/令牌/)).toHaveValue('tok-new');
+  await expect(issued.getByLabel('入站地址')).toHaveValue(/\/api\/v1\/inbound\/trg_old$/);
+  expect(rotations).toEqual([{ expectedVersion: 5 }]);
+});

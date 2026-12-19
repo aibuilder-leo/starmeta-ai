@@ -113,6 +113,11 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
       .catch(() => { if (current) setWithSystems(true); });
     return () => { current = false; };
   }, [open, alert, projectId]);
+  const issueToken = async () => {
+    if (!initial) return;
+    const rotated = await api.rotateTriggerToken(initial.id, initial.version);
+    if (rotated.apiToken) setIssued({ url: rdApiUrl('/api/v1/inbound/' + encodeURIComponent(initial.id)), token: rotated.apiToken, alert: initial.kind === 'alert' });
+  };
   const eligible = employees.filter(employee => readyForProject(employee, projectId) && (!alert || !employee.skills || canAnalyseAlerts(employee.skills, withSystems)));
   const assignee = eligible.find(employee => employee.id === employeeId) ?? eligible[0];
   const submit = async () => {
@@ -201,6 +206,12 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
           {!alert && <><option value="code">编码修复</option><option value="release">非生产发布</option></>}
         </select></label>
         {legacyAlertMode && <p className="v3-tiny" role="status">告警职责不再支持只提议，保存后改为直接排查（只读）。</p>}
+        {initial && (initial.kind === 'api' || initial.kind === 'alert') && <div className="v3-form-note" data-testid="duty-token">
+          <p className="v3-tiny">{initial.hasInboundToken === false
+            ? '这条职责还没有入站令牌，签发后外部系统才能投递。'
+            : '入站令牌只在签发时显示一次；遗失或泄露时重新签发，旧令牌立即失效。'}</p>
+          <ActionButton action={issueToken} fallback="签发令牌失败" testId="duty-token-issue">{initial.hasInboundToken === false ? '签发令牌' : '重新签发令牌'}</ActionButton>
+        </div>}
         {alert && <p className="v3-tiny">告警只发起只读排查：员工读取已登记的监控和日志、关联最近变更，给出根因和证据；修复需要另行确认。</p>}
         <label>每日触发上限<input type="number" min={1} max={50} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} /></label>
         <label>目标模板（支持 &#123;&#123;text&#125;&#125;）<textarea rows={2} value={goalTemplate} onChange={(e) => setGoalTemplate(e.target.value)} /></label>

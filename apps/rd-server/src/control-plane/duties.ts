@@ -7,7 +7,7 @@ import {
   renderGoalTemplate, resolveAssignee, canonicalJson, sha256, RdError, requestHash, transitionTask,
   transitionTrigger, requiresFirstEnableApproval, alertAnalysisCapabilities, alertRuleProblem, isInboundTriggerKind, type TriggerDefinition, WpsSettings, type WorkTarget,
   WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction, type SessionBudget, type CreateTriggerBody,
-  type FireTriggerBody, type TriggerStateBody, type TriggerSpec, type UpdateTriggerBody,
+  type FireTriggerBody, type RotateTriggerTokenBody, type TriggerStateBody, type TriggerSpec, type UpdateTriggerBody,
   ProposalReport, type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
 import type { TaskRow } from '../store';
@@ -238,6 +238,27 @@ export async function updateTrigger(deps: ControlPlaneDeps, id: string, body: Up
   });
 }
 
+/**
+ * 重新签发入站令牌：没有令牌的旧告警职责、或令牌泄露时使用。旧令牌立即失效；新令牌只在这次响应里出现，
+ * 幂等重放不会再返回它。
+ */
+export async function rotateTriggerToken(deps: ControlPlaneDeps, id: string, body: RotateTriggerTokenBody, key: string | undefined) {
+  return shared.idempotent(deps, key, { op: 'rotate_trigger_token', id, ...body }, async () => {
+    const current = deps.store.automation.mustTrigger(id);
+    if (!isInboundTriggerKind(current.kind)) throw new RdError(ErrorCodes.validation, '只有 API 和告警规则有入站令牌');
+    if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '规则已变化，请刷新后重试');
+    if (current.state === 'disabled') throw new RdError(ErrorCodes.illegal_transition, '已停用的规则不能签发令牌');
+    const token = randomBytes(32).toString('base64url');
+    const updated = deps.store.atomic(() => {
+      const rule = deps.store.automation.patchTrigger(id, current.version, { api_token_hash: sha256(token) });
+      deps.store.automation.triggerEvent(id, 'trigger.token_rotated', { version: rule.version });
+      deps.store.audit('trigger.token_rotate', `重新签发入站令牌 ${rule.name}`, { employeeId: rule.employee_id });
+      return rule;
+    });
+    return { status: 200, body: { trigger: overview.triggerJson(deps, updated, true), apiToken: token as string | undefined } };
+  }, ({ trigger }) => ({ trigger }));
+}
+
 export async function setTriggerState(deps: ControlPlaneDeps, id: string, body: TriggerStateBody, key: string | undefined) {
   return shared.idempotent<{ trigger: ReturnType<typeof overview.triggerJson>; trial?: InboundResult }>(deps, key, { op: 'trigger_state', id, ...body }, async () => {
     const current = deps.store.automation.mustTrigger(id);
@@ -394,7 +415,7 @@ export function listDuties(deps: ControlPlaneDeps, projectIds?: readonly string[
       const project = deps.store.getProject(trigger.project_id);
       const runs = deps.store.automation.runs(trigger.id, projectIds === undefined ? undefined : trigger.project_id);
       return {
-        id: trigger.id, name: trigger.name, kind: trigger.kind, spec: JSON.parse(trigger.spec_json) as TriggerSpec,
+        id: trigger.id, name: trigger.name, kind: trigger.kind, spec: JSON.parse(trigger.spec_json) as TriggerSpec, hasInboundToken: Boolean(trigger.api_token_hash),
         goalTemplate: trigger.goal_template,
         workKind: trigger.work_kind, mode: trigger.mode, duty: trigger.duty === 1, state: trigger.state,
         stateReason: trigger.state_reason,

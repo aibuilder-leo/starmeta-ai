@@ -403,3 +403,89 @@ describe('告警排查的运行输入', () => {
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 });
+
+describe('近期变更的来源与基线写法', () => {
+  it('合并托管的合并记录和直接推送，按提交去重；完整引用和只有首笔提交的新仓库也能读到', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { mkdtempSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { FakeCodeHost } = await import('../src/codehost');
+    const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test' };
+    const host = new FakeCodeHost({});
+    const opened = tempServer({ codeHost: host });
+    acknowledgeCloud(opened);
+    try {
+      const analyst = await employee(opened, '阿源', ['observe']);
+      const project = opened.cp.store.mustProject('prj_demo');
+      const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env });
+      run(project.repo_path, 'checkout', '-q', project.base_branch);
+      const mergedSha = run(project.repo_path, 'rev-parse', 'HEAD').trim();
+      run(project.repo_path, 'commit', '-q', '--allow-empty', '-m', '紧急修复直接推送');
+      const pushed = run(project.repo_path, 'rev-parse', 'HEAD').trim();
+      const created = await opened.cp.createTrigger(buildRule(analyst.id, 'source-rule', { kind: 'alert' }, { taskKind: 'review', workKind: 'analysis' }), 'c-source');
+      await enable(opened, created.body.trigger.id, false);
+      const fired = await opened.cp.fireTrigger(created.body.trigger.id, FireTriggerBody.parse({ externalId: 'A-11', text: '错误率升高' }));
+      const changes = async () => opened.cp.observeRuntime(opened.cp.store.mustTask(fired.sessionId!)).changesRecent({ hours: 24 });
+      // 托管返回一条合并记录（另一分支的记录被忽略）；直接推送只在本地分支上。
+      const mergedAt = new Date(Date.now() - 600_000).toISOString();
+      Object.assign(host, { mode: 'gitlab' });
+      vi.spyOn(host, 'recentChanges').mockResolvedValue([
+        { ref: project.base_branch, title: '合并：导出签名修复', mergedAt, sha: mergedSha },
+        { ref: 'feature', title: '其他分支', mergedAt, sha: 'f'.repeat(40) },
+      ]);
+      const both = await changes();
+      expect(both.find((change) => change.sha === pushed)).toMatchObject({ title: '紧急修复直接推送', timeBasis: 'merged' });
+      expect(both.filter((change) => change.sha === mergedSha)).toEqual([{ ref: mergedSha.slice(0, 12), title: '合并：导出签名修复', sha: mergedSha, mergedAt, timeBasis: 'merged' }]);
+      expect(both.some((change) => change.title === '其他分支')).toBe(false);
+      Object.assign(host, { mode: 'fake' });
+      // 基线登记成完整引用。
+      opened.cp.store.database.run('UPDATE projects SET base_branch=? WHERE id=?', `refs/heads/${project.base_branch}`, project.id);
+      expect((await changes()).some((change) => change.sha === pushed)).toBe(true);
+      // 只有一笔提交的新仓库。
+      const fresh = mkdtempSync(join(tmpdir(), 'starmate-fresh-'));
+      run(fresh, 'init', '-q', '-b', 'main');
+      run(fresh, 'commit', '-q', '--allow-empty', '-m', '首笔提交');
+      const first = run(fresh, 'rev-parse', 'HEAD').trim();
+      opened.cp.store.database.run('UPDATE projects SET repo_path=?, base_branch=? WHERE id=?', fresh, 'main', project.id);
+      expect(await changes()).toEqual([expect.objectContaining({ sha: first, title: '首笔提交', timeBasis: 'merged' })]);
+      removeTestDir(fresh);
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+});
+
+describe('重新签发入站令牌', () => {
+  it('没有令牌的旧告警职责签发后能接收告警，旧令牌失效，重放不再返回令牌', async () => {
+    const opened = tempServer();
+    acknowledgeCloud(opened);
+    try {
+      const analyst = await employee(opened, '阿令', ['observe']);
+      const created = await opened.cp.createTrigger(buildRule(analyst.id, 'legacy-alert', { kind: 'alert' }, { taskKind: 'review', workKind: 'analysis' }), 'c-legacy');
+      const id = created.body.trigger.id;
+      // 模拟本次改动之前创建、没有令牌的旧告警职责。
+      opened.cp.store.database.run('UPDATE triggers SET api_token_hash=NULL WHERE id=?', id);
+      await enable(opened, id, false);
+      const post = (token: string, externalId: string) => opened.app.inject({ method: 'POST', url: `/api/v1/inbound/${id}`,
+        headers: { authorization: `Bearer ${token}` }, payload: { externalId, text: '错误率升高' } });
+      expect((await post('anything', 'L-1')).statusCode).toBe(401);
+      expect(opened.cp.getTrigger(id).trigger).toMatchObject({ hasInboundToken: false });
+      const rule = opened.cp.getTrigger(id).trigger;
+      const rotated = await opened.app.inject({ method: 'POST', url: `/api/triggers/${id}/token`, headers: headers('rotate-1'), payload: { expectedVersion: rule.version } });
+      expect(rotated.statusCode).toBe(200);
+      const first = rotated.json() as { apiToken: string; trigger: { version: number; hasInboundToken: boolean } };
+      expect(first.apiToken).toEqual(expect.any(String));
+      expect(first.trigger.hasInboundToken).toBe(true);
+      expect((await post(first.apiToken, 'L-2')).json()).toMatchObject({ outcome: 'created' });
+      // 同一请求重放不再返回令牌。
+      const replay = await opened.app.inject({ method: 'POST', url: `/api/triggers/${id}/token`, headers: headers('rotate-1'), payload: { expectedVersion: rule.version } });
+      expect(replay.json()).not.toHaveProperty('apiToken');
+      const again = await opened.cp.rotateTriggerToken(id, { expectedVersion: first.trigger.version }, 'rotate-2');
+      expect((await post(first.apiToken, 'L-3')).statusCode).toBe(401);
+      expect((await post(again.body.apiToken!, 'L-4')).json()).toMatchObject({ outcome: 'created' });
+      // 定时规则没有入站令牌。
+      const schedule = await opened.cp.createTrigger(buildRule(analyst.id, 'daily-rule', { kind: 'schedule', cron: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' },
+        { taskKind: 'review', workKind: 'analysis' }), 'c-daily');
+      await expect(opened.cp.rotateTriggerToken(schedule.body.trigger.id, { expectedVersion: schedule.body.trigger.version }, 'rotate-3')).rejects.toThrow(/入站令牌/);
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+});

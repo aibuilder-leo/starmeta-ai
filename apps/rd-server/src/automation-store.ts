@@ -33,7 +33,7 @@ const id = (prefix: string) => `${prefix}_${randomUUID()}`;
 const triggerColumns = new Set([
   'name', 'spec_json', 'goal_template', 'runner_pref', 'budget_json', 'daily_limit', 'max_concurrency',
   'consecutive_failure_limit', 'state', 'state_reason', 'next_run_at', 'consecutive_failures', 'approved_version',
-  'work_kind', 'mode', 'duty',
+  'work_kind', 'mode', 'duty', 'api_token_hash',
 ]);
 const outboxColumns = new Set(['state', 'attempts', 'next_attempt_at', 'last_error', 'external_ref']);
 

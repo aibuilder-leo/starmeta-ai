@@ -118,6 +118,9 @@ export const UpdateTriggerBody = z.object({
 }).strict();
 export type UpdateTriggerBody = z.infer<typeof UpdateTriggerBody>;
 const TriggerSample = z.object({ text: z.string().max(8000).default(''), refs: z.record(z.string(), z.string().max(500)).default({}) }).strict();
+/** 重新签发 API / 告警规则的入站令牌：旧令牌立即失效，新令牌只返回这一次。 */
+export const RotateTriggerTokenBody = z.object({ expectedVersion: z.number().int().positive() }).strict();
+export type RotateTriggerTokenBody = z.infer<typeof RotateTriggerTokenBody>;
 export const TriggerStateBody = z.object({
   expectedVersion: z.number().int().positive(), event: z.enum(TriggerEvents),
   acknowledgeCodingAutonomy: z.literal(true).optional(), sample: TriggerSample.optional(),
