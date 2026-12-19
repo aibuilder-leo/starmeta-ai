@@ -39,6 +39,16 @@ export function DutiesPage({ overview, notify }: { overview?: Overview | null; n
   );
 }
 
+/** 表单提交的触发配置；也用来判断编辑时触发配置是否改变。 */
+function buildSpecFrom({ kind, spec }: { kind: DutyView['kind']; spec: DutyView['spec'] }) {
+  if (kind === 'schedule') return { kind: 'schedule', cron: (spec.cron ?? '0 9 * * 1-5').trim(), timeZone: 'Asia/Shanghai' };
+  if (kind === 'gitlab_event') {
+    const event = spec.event ?? 'mr_opened';
+    return { kind: 'gitlab_event', provider: spec.provider ?? 'gitlab', event, ...(event === 'issue_labeled' ? { label: (spec.label ?? '').trim() || 'starmate' } : {}) };
+  }
+  return { kind };
+}
+
 export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }: {
   open: boolean; initial: DutyView | null; overview: Overview | null; onClose: () => void; onSaved: () => void; notify: (message: string) => void;
 }) {
@@ -100,13 +110,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
     }
   }, [open, initial]);
 
-  const buildSpec = () => {
-    if (kind === 'schedule') return { kind: 'schedule', cron: cron.trim(), timeZone: 'Asia/Shanghai' };
-    if (kind === 'gitlab_event') {
-      return { kind: 'gitlab_event', provider, event, ...(event === 'issue_labeled' ? { label: label.trim() || 'starmate' } : {}) };
-    }
-    return { kind };
-  };
+  const buildSpec = () => buildSpecFrom({ kind, spec: { kind, cron, event, provider, label } });
 
   // 告警排查要能读取监控和日志：只列出有问题分析能力的员工（服务端创建和启用时还会复查）。
   useEffect(() => {
@@ -129,6 +133,14 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
     if (!name.trim() || !goalTemplate.trim() || (!initial && !assignee)) return;
     const spec = buildSpec();
     if (initial) {
+      // 没有实际修改时不提交：配置更新会暂停已启用的自动改代码职责并要求重新确认。
+      const savedWorkKind = initial.workKind && initial.workKind !== 'proposal' ? initial.workKind : 'review';
+      const sameSpec = JSON.stringify(spec) === JSON.stringify(buildSpecFrom(initial));
+      if (name.trim() === initial.name && sameSpec && workKind === savedWorkKind && mode === initial.mode
+        && goalTemplate.trim() === (initial.goalTemplate ?? '').trim() && (Number(dailyLimit) || 10) === initial.dailyLimit) {
+        onSaved();
+        return;
+      }
       await api.updateTrigger(initial.id, {
         expectedVersion: reissued?.version ?? initial.version,
         name: name.trim(),

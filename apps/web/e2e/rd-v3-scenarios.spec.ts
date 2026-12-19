@@ -302,3 +302,29 @@ test('没有令牌的旧告警职责可以在编辑时签发令牌，令牌就�
   await expect.poll(() => updates.length).toBe(1);
   expect(updates[0]).toMatchObject({ name: '支付超时告警', expectedVersion: 6 });
 });
+
+test('换发令牌后不改任何配置直接保存，不提交配置更新，已启用的自动改代码职责不会被暂停', async ({ page }) => {
+  const writes: string[] = [];
+  const coding = { id: 'trg_fix', name: '自动修复', kind: 'api', hasInboundToken: true, spec: { kind: 'api' }, goalTemplate: '修复：{{text}}', workKind: 'code', mode: 'act',
+    duty: true, state: 'enabled', stateReason: null, employeeId: 'e1', employeeName: staff.name, projectId: 'prj_demo', projectName: '费用中心',
+    dailyLimit: 10, maxConcurrency: 2, consecutiveFailureLimit: 3, consecutiveFailures: 0, todayCount: 0, nextRunAt: null, lastRun: null, version: 8 };
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET') writes.push(path);
+    if (path.endsWith('/triggers/trg_fix/token')) return route.fulfill({ json: { trigger: { ...coding, version: 9 }, apiToken: 'tok-rotated' } });
+    if (path.endsWith('/triggers/trg_fix/config')) return route.fulfill({ json: { trigger: { ...coding, state: 'paused', version: 10 } } });
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [{ ...staff, projectIds: ['prj_demo'] }],
+      manageableProjectIds: ['prj_demo'], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [coding] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/duties?shell=0');
+  await page.getByTestId('duty-edit-trg_fix').click();
+  await page.getByTestId('duty-token').getByTestId('duty-token-issue').click();
+  await expect(page.getByTestId('duty-token').getByLabel('新令牌')).toHaveValue('tok-rotated');
+  await page.getByTestId('duty-dialog').getByTestId('duty-dialog-submit').click();
+  await expect(page.getByTestId('duty-dialog')).toHaveCount(0);
+  expect(writes.filter(path => path.endsWith('/config'))).toEqual([]);
+  expect(writes.filter(path => path.endsWith('/token'))).toHaveLength(1);
+});
