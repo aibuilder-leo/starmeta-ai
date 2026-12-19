@@ -429,15 +429,21 @@ describe('近期变更的来源与基线写法', () => {
       const changes = async () => opened.cp.observeRuntime(opened.cp.store.mustTask(fired.sessionId!)).changesRecent({ hours: 24 });
       // 托管返回一条合并记录（另一分支的记录被忽略）；直接推送只在本地分支上。
       const mergedAt = new Date(Date.now() - 600_000).toISOString();
+      // 托管时间可能带时区偏移：归一成 UTC，并按实际时间排序。
+      const shifted = new Date(Date.now() - 300_000 + 8 * 3_600_000).toISOString().replace('Z', '+08:00');
       Object.assign(host, { mode: 'gitlab' });
       vi.spyOn(host, 'recentChanges').mockResolvedValue([
         { ref: project.base_branch, title: '合并：导出签名修复', mergedAt, sha: mergedSha },
+        { ref: project.base_branch, title: '带时区的合并', mergedAt: shifted, sha: 'e'.repeat(40) },
         { ref: 'feature', title: '其他分支', mergedAt, sha: 'f'.repeat(40) },
       ]);
       const both = await changes();
       expect(both.find((change) => change.sha === pushed)).toMatchObject({ title: '紧急修复直接推送', timeBasis: 'merged' });
       expect(both.filter((change) => change.sha === mergedSha)).toEqual([{ ref: mergedSha.slice(0, 12), title: '合并：导出签名修复', sha: mergedSha, mergedAt, timeBasis: 'merged' }]);
       expect(both.some((change) => change.title === '其他分支')).toBe(false);
+      const zoned = both.find((change) => change.title === '带时区的合并')!;
+      expect(zoned.mergedAt).toBe(new Date(shifted).toISOString());
+      expect(both.indexOf(zoned)).toBeLessThan(both.findIndex((change) => change.sha === mergedSha));
       Object.assign(host, { mode: 'fake' });
       // 基线登记成完整引用。
       opened.cp.store.database.run('UPDATE projects SET base_branch=? WHERE id=?', `refs/heads/${project.base_branch}`, project.id);
@@ -482,6 +488,16 @@ describe('重新签发入站令牌', () => {
       const again = await opened.cp.rotateTriggerToken(id, { expectedVersion: first.trigger.version }, 'rotate-2');
       expect((await post(first.apiToken, 'L-3')).statusCode).toBe(401);
       expect((await post(again.body.apiToken!, 'L-4')).json()).toMatchObject({ outcome: 'created' });
+      // 换令牌不撤销已有批准：已批准的自动改代码规则暂停后仍能直接恢复。
+      const coding = await opened.cp.createTrigger(buildRule(analyst.id, 'coding-api', { kind: 'api' }), 'c-coding');
+      await enable(opened, coding.body.trigger.id, true);
+      const enabled = opened.cp.getTrigger(coding.body.trigger.id).trigger;
+      await opened.cp.setTriggerState(enabled.id, { event: 'pause', expectedVersion: enabled.version }, 'pause-coding');
+      const paused = opened.cp.getTrigger(enabled.id).trigger;
+      await opened.cp.rotateTriggerToken(enabled.id, { expectedVersion: paused.version }, 'rotate-coding');
+      const rotatedRule = opened.cp.getTrigger(enabled.id).trigger;
+      await opened.cp.setTriggerState(enabled.id, { event: 'resume', expectedVersion: rotatedRule.version }, 'resume-coding');
+      expect(opened.cp.getTrigger(enabled.id).trigger.state).toBe('enabled');
       // 定时规则没有入站令牌。
       const schedule = await opened.cp.createTrigger(buildRule(analyst.id, 'daily-rule', { kind: 'schedule', cron: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' },
         { taskKind: 'review', workKind: 'analysis' }), 'c-daily');

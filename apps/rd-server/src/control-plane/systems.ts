@@ -255,12 +255,16 @@ async function recentChangesFor(deps: ControlPlaneDeps, task: TaskRow, hours: nu
       const branch = project.base_branch.replace(/^refs\/heads\//, '');
       // 有确切合并时间的托管记录覆盖本地推算的时间。
       for (const change of merged) if (change.ref === branch && Date.parse(change.mergedAt) >= since) {
-        bySha.set(change.sha, { ref: change.sha.slice(0, 12), title: change.title.slice(0, 200), sha: change.sha, mergedAt: change.mergedAt, timeBasis: 'merged' });
+        bySha.set(change.sha, { ref: change.sha.slice(0, 12), title: change.title.slice(0, 200), sha: change.sha, mergedAt: new Date(change.mergedAt).toISOString(), timeBasis: 'merged' });
       }
     } catch { /* 代码托管暂时不可用时只用本地分支记录。 */ }
   }
-  return [...bySha.values()].sort((a, b) => b.mergedAt.localeCompare(a.mergedAt)).slice(0, 20);
+  // 按实际时间排序后再截取：本地与托管的时间可能带不同时区偏移。
+  return [...bySha.values()].sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt)).slice(0, 20);
 }
+
+/** 本地候选先多取一些，与托管记录合并、按时间排序后再截到 20 条。 */
+const LOCAL_CANDIDATES = 100;
 
 function localRecentChanges(deps: ControlPlaneDeps, repo: string, base: string, window: number, since: number): RecentChange[] {
   const home = join(deps.workspace.dataDir, 'platform-home');
@@ -293,14 +297,14 @@ function localRecentChanges(deps: ControlPlaneDeps, repo: string, base: string, 
       if (move.at < since) return;
       const previous = moves[index + 1]?.sha;
       if (!previous && !move.subject.startsWith('commit (initial)')) return;
-      for (const commit of previous ? commits(20, [`${previous}..${move.sha}`]) : commits(1, [move.sha])) {
-        if (seen.has(commit.sha) || recent.length >= 20) continue;
+      for (const commit of previous ? commits(LOCAL_CANDIDATES, [`${previous}..${move.sha}`]) : commits(1, [move.sha])) {
+        if (seen.has(commit.sha) || recent.length >= LOCAL_CANDIDATES) continue;
         seen.add(commit.sha);
         recent.push({ ref: commit.sha.slice(0, 12), title: commit.title, sha: commit.sha, mergedAt: new Date(move.at).toISOString(), timeBasis: 'merged' });
       }
     });
     return recent;
   }
-  return commits(20, [`${base}^{commit}`], [`--since=${window} hours ago`]).map((commit) => ({
-    ref: commit.sha.slice(0, 12), title: commit.title, sha: commit.sha, mergedAt: commit.committedAt, timeBasis: 'committed' as const }));
+  return commits(LOCAL_CANDIDATES, [`${base}^{commit}`], [`--since=${window} hours ago`]).map((commit) => ({
+    ref: commit.sha.slice(0, 12), title: commit.title, sha: commit.sha, mergedAt: new Date(commit.committedAt).toISOString(), timeBasis: 'committed' as const }));
 }

@@ -250,7 +250,9 @@ export async function rotateTriggerToken(deps: ControlPlaneDeps, id: string, bod
     if (current.state === 'disabled') throw new RdError(ErrorCodes.illegal_transition, '已停用的规则不能签发令牌');
     const token = randomBytes(32).toString('base64url');
     const updated = deps.store.atomic(() => {
-      const rule = deps.store.automation.patchTrigger(id, current.version, { api_token_hash: sha256(token) });
+      // 换令牌不是配置变更：已批准的版本随之顺延，暂停后仍能直接恢复。
+      const rule = deps.store.automation.patchTrigger(id, current.version, { api_token_hash: sha256(token),
+        ...(current.approved_version === current.version ? { approved_version: current.version + 1 } : {}) });
       deps.store.automation.triggerEvent(id, 'trigger.token_rotated', { version: rule.version });
       deps.store.audit('trigger.token_rotate', `重新签发入站令牌 ${rule.name}`, { employeeId: rule.employee_id });
       return rule;

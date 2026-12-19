@@ -59,6 +59,8 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   const [issued, setIssued] = useState<{ url: string; token: string; alert: boolean }>();
   // 只提议的旧告警职责：打开后改为直接排查，保存时提示。
   const [legacyAlertMode, setLegacyAlertMode] = useState(false);
+  // 编辑中签发令牌：令牌就地显示、表单修改保留；规则版本随之更新，保存时用新版本。
+  const [reissued, setReissued] = useState<{ url: string; token: string; version: number }>();
   // 项目是否登记了监控或日志，决定告警排查员工要具备的能力；读不到时按需要读取系统处理。
   const [withSystems, setWithSystems] = useState(true);
   const alert = kind === 'alert';
@@ -69,6 +71,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   useEffect(() => {
     if (!open) return;
     setIssued(undefined);
+    setReissued(undefined);
     setLegacyAlertMode(false);
     if (initial) {
       setName(initial.name);
@@ -115,9 +118,11 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   }, [open, alert, projectId]);
   const issueToken = async () => {
     if (!initial) return;
-    const rotated = await api.rotateTriggerToken(initial.id, initial.version);
-    if (rotated.apiToken) setIssued({ url: rdApiUrl('/api/v1/inbound/' + encodeURIComponent(initial.id)), token: rotated.apiToken, alert: initial.kind === 'alert' });
+    const rotated = await api.rotateTriggerToken(initial.id, reissued?.version ?? initial.version);
+    if (rotated.apiToken) setReissued({ url: rdApiUrl('/api/v1/inbound/' + encodeURIComponent(initial.id)), token: rotated.apiToken, version: rotated.trigger.version });
   };
+  // 签发过令牌后规则版本已变，关闭时也刷新列表。
+  const close = reissued ? onSaved : onClose;
   const eligible = employees.filter(employee => readyForProject(employee, projectId) && (!alert || !employee.skills || canAnalyseAlerts(employee.skills, withSystems)));
   const assignee = eligible.find(employee => employee.id === employeeId) ?? eligible[0];
   const submit = async () => {
@@ -125,7 +130,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
     const spec = buildSpec();
     if (initial) {
       await api.updateTrigger(initial.id, {
-        expectedVersion: initial.version,
+        expectedVersion: reissued?.version ?? initial.version,
         name: name.trim(),
         spec,
         workKind,
@@ -160,7 +165,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   };
 
   return (
-    <Dialog open={open} title={issued ? '入站地址与令牌' : initial ? '编辑值守职责' : '新建值守职责'} size="md" onClose={issued ? onSaved : onClose} testId="duty-dialog">
+    <Dialog open={open} title={issued ? '入站地址与令牌' : initial ? '编辑值守职责' : '新建值守职责'} size="md" onClose={issued ? onSaved : close} testId="duty-dialog">
       {issued ? <div className="v3-form" data-testid="duty-issued">
         <p>{issued.alert ? '把告警系统的回调指向下面的地址' : '外部系统用下面的地址调用'}，请求头带上 <code>Authorization: Bearer 令牌</code>，正文写 <code>externalId</code>（同一编号只处理一次）{issued.alert ? '、可选的 systemId（已登记系统）' : ''}和 <code>text</code>。</p>
         <label>入站地址<input readOnly value={issued.url} onFocus={(e) => e.currentTarget.select()} /></label>
@@ -207,16 +212,22 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
         </select></label>
         {legacyAlertMode && <p className="v3-tiny" role="status">告警职责不再支持只提议，保存后改为直接排查（只读）。</p>}
         {initial && (initial.kind === 'api' || initial.kind === 'alert') && <div className="v3-form-note" data-testid="duty-token">
-          <p className="v3-tiny">{initial.hasInboundToken === false
-            ? '这条职责还没有入站令牌，签发后外部系统才能投递。'
-            : '入站令牌只在签发时显示一次；遗失或泄露时重新签发，旧令牌立即失效。'}</p>
-          <ActionButton action={issueToken} fallback="签发令牌失败" testId="duty-token-issue">{initial.hasInboundToken === false ? '签发令牌' : '重新签发令牌'}</ActionButton>
+          {reissued ? <>
+            <p className="v3-tiny" role="status">新令牌已生效，旧令牌已失效。只显示这一次，请立即保存；表单里未保存的修改仍需点“保存”。</p>
+            <label>入站地址<input readOnly value={reissued.url} onFocus={(e) => e.currentTarget.select()} /></label>
+            <label>新令牌<input readOnly value={reissued.token} onFocus={(e) => e.currentTarget.select()} /></label>
+          </> : <>
+            <p className="v3-tiny">{initial.hasInboundToken === false
+              ? '这条职责还没有入站令牌，签发后外部系统才能投递。'
+              : '入站令牌只在签发时显示一次；遗失或泄露时重新签发，旧令牌立即失效。'}</p>
+            <ActionButton action={issueToken} fallback="签发令牌失败" testId="duty-token-issue">{initial.hasInboundToken === false ? '签发令牌' : '重新签发令牌'}</ActionButton>
+          </>}
         </div>}
         {alert && <p className="v3-tiny">告警只发起只读排查：员工读取已登记的监控和日志、关联最近变更，给出根因和证据；修复需要另行确认。</p>}
         <label>每日触发上限<input type="number" min={1} max={50} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} /></label>
         <label>目标模板（支持 &#123;&#123;text&#125;&#125;）<textarea rows={2} value={goalTemplate} onChange={(e) => setGoalTemplate(e.target.value)} /></label>
         <div className="v3-dialog-actions">
-          <Button onClick={onClose}>取消</Button>
+          <Button onClick={close}>{reissued ? '关闭' : '取消'}</Button>
           <ActionButton kind="primary" disabled={!name.trim() || !goalTemplate.trim() || (!initial && !assignee)} action={submit} fallback="保存职责失败" testId="duty-dialog-submit">保存</ActionButton>
         </div>
       </div>}
