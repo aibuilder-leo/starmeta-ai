@@ -1,4 +1,4 @@
-import { employeeTaskOutcome, ErrorCodes, ONBOARDING_GOAL, RdError, type EmployeeTaskOutcome, type TaskState } from '@starmeta-ai/contracts/rd';
+import { employeeTaskOutcome, ErrorCodes, ONBOARDING_GOAL, RdError, workScenario, WorkScenario, type EmployeeTaskOutcome, type SourceKind, type TaskState, type WorkTarget } from '@starmeta-ai/contracts/rd';
 import type { ControlPlaneDeps } from './deps';
 
 /**
@@ -21,6 +21,8 @@ export interface EmployeeStats {
   /** 上岗体检：最近一次体检任务的状态与报告结论。 */
   onboarding: { taskId: string; publicNumber: string; state: string; conclusion: string | null; confidence: string | null; gaps: string[] } | null;
   queue: Array<{ taskId: string; publicNumber: string; title: string }>;
+  /** 窗口内主任务按研发场景的数量（子任务随主任务计）。 */
+  scenarios: Record<WorkScenario, { total: number; completed: number }>;
   /** 自进化动态：员工范围新增的记忆（学到）与被退回的交付（被纠正）。 */
   evolution: Array<{ type: 'learn' | 'fix' | 'noted' | 'conflict'; text: string; source: string; at: string;
     /** T5 任务级学习：类别、对未来的帮助与证据；冲突时附带新旧两条记忆，供人选择。 */
@@ -37,14 +39,20 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
   const since = new Date(now.getTime() - windowDays * 86_400_000).toISOString();
   const db = deps.store.database;
   const scope = projectIds === undefined ? '' : `AND t.project_id IN (${projectIds.map(() => '?').join(',') || "''"})`;
-  const rows = db.all<{ id: string; public_number: string; title: string; state: TaskState; failure_json: string | null; created_at: string; updated_at: string; rejects: number; first_pass: string | null; parallel: number; parent_task_id: string | null }>(`
-    SELECT t.id, t.public_number, t.title, t.state, t.failure_json, t.created_at, t.updated_at, t.parent_task_id,
+  const rows = db.all<{ id: string; public_number: string; title: string; state: TaskState; failure_json: string | null; created_at: string; updated_at: string; rejects: number; first_pass: string | null; parallel: number; parent_task_id: string | null; source_kind: SourceKind | null; target_json: string | null }>(`
+    SELECT t.id, t.public_number, t.title, t.state, t.failure_json, t.created_at, t.updated_at, t.parent_task_id, t.source_kind, t.target_json,
       EXISTS(SELECT 1 FROM parallel_plans p WHERE p.root_id=t.id) AS parallel,
       (SELECT COUNT(*) FROM reviews r WHERE r.task_id = t.id AND r.decision = 'reject') AS rejects,
       (SELECT MIN(e.created_at) FROM evidence e WHERE e.task_id = t.id AND e.passed = 1) AS first_pass
     FROM tasks t WHERE t.employee_id = ? AND t.created_at >= ? AND COALESCE(t.trial, 0) = 0 ${scope}
     ORDER BY t.created_at DESC`, employeeId, since, ...(projectIds ?? []));
   const rootTasks = rows.filter(row => !row.parent_task_id);
+  const scenarios = Object.fromEntries(WorkScenario.options.map((key) => [key, { total: 0, completed: 0 }])) as EmployeeStats['scenarios'];
+  for (const row of rootTasks) {
+    const bucket = scenarios[workScenario({ sourceKind: row.source_kind ?? 'web', target: row.target_json ? JSON.parse(row.target_json) as WorkTarget : null })];
+    bucket.total += 1;
+    if (row.state === 'done') bucket.completed += 1;
+  }
   const terminal = rows.filter((row) => ['done', 'failed', 'cancelled'].includes(row.state));
   const completed = rows.filter((row) => row.state === 'done');
   const leads = completed.filter((row) => row.first_pass).map((row) => Date.parse(row.first_pass!) - Date.parse(row.created_at)).filter((ms) => ms >= 0).sort((a, b) => a - b);
@@ -134,7 +142,7 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
     gaps: Array.isArray(parsed?.notRuledOut) ? (parsed.notRuledOut as unknown[]).filter((item): item is string => typeof item === 'string').slice(0, 8) : [],
   } : null;
   return {
-    daily, queue, evolution, trial, evaluations, onboarding,
+    daily, queue, evolution, trial, evaluations, onboarding, scenarios,
     parallelShare: rootTasks.length ? rootTasks.filter(row => row.parallel).length / rootTasks.length : null,
     windowDays, total: terminal.length, completed: completed.length,
     completionRate: terminal.length ? completed.length / terminal.length : null, leadTimeMedianMs: median,

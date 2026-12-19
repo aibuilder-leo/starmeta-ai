@@ -135,7 +135,7 @@ export const api = {
   watchRelease: (id: string, body: { observationIds: string[]; note?: string }) =>
     post<{ release: ReleaseView; outcome: 'ok' | 'anomaly'; missingSystemIds: string[] }>(`/api/releases/${encodeURIComponent(id)}/watch`, body),
   triggers: () => rd<{ triggers: TriggerView[] }>('/api/triggers'),
-  createTrigger: (body: Record<string, unknown>) => post<{ trigger: TriggerView }>('/api/triggers', body, true),
+  createTrigger: (body: Record<string, unknown>) => post<{ trigger: TriggerView; apiToken?: string }>('/api/triggers', body, true),
   updateTrigger: (id: string, body: Record<string, unknown>) => post<{ trigger: TriggerView }>(`/api/triggers/${encodeURIComponent(id)}/config`, body),
   /** 团队任务板（S5）：成员（含各自沙箱）、共享任务、交接记录与成员闸门。 */
   team: (id: string) => rd<TeamView>(`/api/sessions/${encodeURIComponent(id)}/team`),

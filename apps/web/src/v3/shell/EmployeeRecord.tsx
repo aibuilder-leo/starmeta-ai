@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { evaluationLabel, type EmployeeTaskOutcome } from '@starmeta-ai/contracts/rd/browser';
 import { shellApi, type EmployeeStats } from './api';
+import { SCENARIO_ORDER, SCENARIOS } from './ScenarioBoard';
 import { shellLink } from './route';
 import './employee-record.css';
 
@@ -45,8 +46,16 @@ export function EmployeeRecord({ stats }: { stats: EmployeeStats }) {
   const recent = stats.recent.slice(0, 3);
   // Only show the actual scores and their sources. Independent assessments can use different rubrics.
   const evaluations = stats.evaluations?.items.slice(0, 3).reverse() ?? [];
-  if (!recent.length && !evaluations.length) return null;
+  const scenarios = SCENARIO_ORDER.filter(key => (stats.scenarios?.[key]?.total ?? 0) > 0);
+  if (!recent.length && !evaluations.length && !scenarios.length) return null;
   return <section className="employee-record" aria-label="员工工作记录">
+    {scenarios.length > 0 && <>
+      <div className="record-heading"><h2>按场景</h2><span>近 {stats.windowDays} 天 · 完成 / 接手</span></div>
+      <ul className="record-scenarios" aria-label="按场景的工作量">{scenarios.map(key => {
+        const value = stats.scenarios![key];
+        return <li key={key} data-scenario={key}><span>{SCENARIOS[key].title}</span><b>{value.completed} / {value.total}</b></li>;
+      })}</ul>
+    </>}
     {recent.length > 0 && <>
       <div className="record-heading">
         <h2>最近的工作</h2>

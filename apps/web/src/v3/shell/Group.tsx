@@ -9,7 +9,7 @@ import './group-questions.css';
 import './task-room.css';
 import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
-import { AnalysisDetails } from './AnalysisDetails';
+import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
 import { WatchTask } from '../assistant/Entry';
 import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
@@ -657,7 +657,7 @@ function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: ((co
   const report = currentReport(session);
   const artifacts = delivery?.codingArtifacts;
   if (report) return <div className="report-detail">
-    {'conclusion' in report ? <AnalysisDetails report={report} /> : <>
+    {'conclusion' in report ? <AnalysisDetails report={report} incident={incidentMetaOf(session)} /> : <>
       <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
       {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {item.title}</h3><p>{item.description}</p></section>)}
       {!!report.limitations.length && <><h3>评审限制</h3><p>{report.limitations.join('、')}</p></>}

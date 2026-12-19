@@ -1,6 +1,6 @@
 import { readyForProject } from '../employee/assignments';
-import { useEffect, useState } from 'react';
-import { oidcMode } from '../../rd-transport';
+import { useEffect, useRef, useState } from 'react';
+import { oidcMode, rdApiUrl } from '../../rd-transport';
 import { api } from '../api';
 import { dutyEventLabels } from '../copy';
 import { DutyTable } from './DutyTable';
@@ -55,9 +55,15 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   const [mode, setMode] = useState<'act' | 'propose'>('propose');
   const [goalTemplate, setGoalTemplate] = useState('处理值守事件：{{text}}');
   const [dailyLimit, setDailyLimit] = useState(10);
+  const [issued, setIssued] = useState<{ url: string; token: string; alert: boolean }>();
+  const alert = kind === 'alert';
+  // 工作台定时刷新会重建项目列表；只在打开或切换编辑对象时重置表单，免得填写中的内容被清掉。
+  const firstProject = useRef(projects[0]?.id ?? '');
+  firstProject.current = projects[0]?.id ?? '';
 
   useEffect(() => {
     if (!open) return;
+    setIssued(undefined);
     if (initial) {
       setName(initial.name);
       setEmployeeId(initial.employeeId);
@@ -74,14 +80,14 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
     } else {
       setName('');
       setEmployeeId('');
-      setProjectId(projects[0]?.id ?? '');
+      setProjectId(firstProject.current);
       setKind('schedule');
       setMode('propose');
       setWorkKind('review');
       setGoalTemplate('巡检并处理：{{text}}');
       setDailyLimit(10);
     }
-  }, [open, initial, employees, projects]);
+  }, [open, initial]);
 
   const buildSpec = () => {
     if (kind === 'schedule') return { kind: 'schedule', cron: cron.trim(), timeZone: 'Asia/Shanghai' };
@@ -108,7 +114,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
       });
       notify('职责已更新');
     } else {
-      await api.createTrigger({
+      const created = await api.createTrigger({
         name: name.trim(),
         spec,
         taskKind: workKind === 'code' ? 'coding' : 'review',
@@ -124,13 +130,23 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
         consecutiveFailureLimit: 3,
       });
       notify('已新建值守职责');
+      if (created.apiToken) {
+        setIssued({ url: rdApiUrl('/api/v1/inbound/' + encodeURIComponent(created.trigger.id)), token: created.apiToken, alert: kind === 'alert' });
+        return;
+      }
     }
     onSaved();
   };
 
   return (
-    <Dialog open={open} title={initial ? '编辑值守职责' : '新建值守职责'} size="md" onClose={onClose} testId="duty-dialog">
-      <div className="v3-form">
+    <Dialog open={open} title={issued ? '入站地址与令牌' : initial ? '编辑值守职责' : '新建值守职责'} size="md" onClose={issued ? onSaved : onClose} testId="duty-dialog">
+      {issued ? <div className="v3-form" data-testid="duty-issued">
+        <p>{issued.alert ? '把告警系统的回调指向下面的地址' : '外部系统用下面的地址调用'}，请求头带上 <code>Authorization: Bearer 令牌</code>，正文写 <code>externalId</code>（同一编号只处理一次）{issued.alert ? '、可选的 systemId（已登记系统）' : ''}和 <code>text</code>。</p>
+        <label>入站地址<input readOnly value={issued.url} onFocus={(e) => e.currentTarget.select()} /></label>
+        <label>令牌（只显示这一次，请立即保存）<input readOnly value={issued.token} onFocus={(e) => e.currentTarget.select()} /></label>
+        <p className="v3-tiny">职责保存为草稿，试运行或启用后才会处理请求。</p>
+        <div className="v3-dialog-actions"><Button kind="primary" onClick={onSaved}>我已保存</Button></div>
+      </div> : <div className="v3-form">
         <label>职责名称<input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
         {!initial && (
           <>
@@ -143,7 +159,12 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
             </select></label>
           </>
         )}
-        <label>触发类型<select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+        <label>触发类型<select value={kind} disabled={Boolean(initial)} onChange={(e) => {
+          const next = e.target.value as typeof kind;
+          setKind(next);
+          // 告警只发起只读排查：直接执行分析，修复另行由人确认。
+          if (next === 'alert') { setWorkKind('analysis'); setMode('act'); setGoalTemplate('排查告警并给出根因、证据、相关变更和建议：{{text}}'); }
+        }}>
           <option value="schedule">定时（Cron）</option><option value="gitlab_event">代码托管事件（GitLab / GitHub）</option><option value="alert">告警入站</option><option value="api">API 入站</option>
         </select></label>
         {kind === 'schedule' && <label>Cron 表达式（上海时间）<input value={cron} placeholder="0 9 * * 1-5" onChange={(e) => setCron(e.target.value)} /></label>}
@@ -159,16 +180,18 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
         <label>执行模式<select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
           <option value="propose">只提议（等人确认后才开工）</option><option value="act">直接执行</option>
         </select></label>
-        <label>工作类型<select value={workKind} onChange={(e) => setWorkKind(e.target.value as typeof workKind)}>
-          <option value="review">代码评审</option><option value="analysis">运行分析</option><option value="code">编码修复</option><option value="release">非生产发布</option>
+        <label>工作类型<select value={workKind} disabled={alert} onChange={(e) => setWorkKind(e.target.value as typeof workKind)}>
+          <option value="review">代码评审</option><option value="analysis">运行分析</option>
+          {!alert && <><option value="code">编码修复</option><option value="release">非生产发布</option></>}
         </select></label>
+        {alert && <p className="v3-tiny">告警只发起只读排查：员工读取已登记的监控和日志、关联最近变更，给出根因和证据；修复需要另行确认。</p>}
         <label>每日触发上限<input type="number" min={1} max={50} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} /></label>
         <label>目标模板（支持 &#123;&#123;text&#125;&#125;）<textarea rows={2} value={goalTemplate} onChange={(e) => setGoalTemplate(e.target.value)} /></label>
         <div className="v3-dialog-actions">
           <Button onClick={onClose}>取消</Button>
           <ActionButton kind="primary" disabled={!name.trim() || !goalTemplate.trim() || (!initial && !assignee)} action={submit} fallback="保存职责失败" testId="duty-dialog-submit">保存</ActionButton>
         </div>
-      </div>
+      </div>}
     </Dialog>
   );
 }

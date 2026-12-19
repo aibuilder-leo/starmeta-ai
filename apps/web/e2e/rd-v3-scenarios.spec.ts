@@ -98,3 +98,116 @@ test('任务群页头标出来自 WPS 群的任务', async ({ page }) => {
   await page.goto('/#/v3/g/tsk_1');
   await expect(page.locator('.task-path')).toContainText('群里的请求 · WPS 群');
 });
+
+test('告警排查的回放给出相关变更，并能复制只整理报告内容的复盘草稿', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const sha = 'a'.repeat(40);
+  await page.route('**/rd-api/api/**', route => {
+    const path = new URL(route.request().url()).pathname.split('/').at(-1);
+    if (path === 'overview') return route.fulfill({ json: { projects: [project], employees: [staff], active: [], recent: [], inbox: [], triggers: [] } });
+    if (path === 'chats') return route.fulfill({ json: { chats: [] } });
+    if (path === 'tsk_alert') return route.fulfill({ json: {
+      task: { id: 'tsk_alert', publicNumber: 'T-2054', projectId: project.id, projectName: project.name, title: '排查：发票导出重试没反应',
+        employeeName: staff.name, workKind: 'analysis', state: 'done', deliveryVersion: 1, target: { type: 'alert', externalId: 'A-1', systemId: 'grafana' } },
+      deliveries: [{ kind: 'report', version: 1, status: 'accepted', reportHash: 'r1', report: {
+        conclusion: '重试复用原任务但没有刷新下载签名', recommendation: '重试时重新签发签名', confidence: 'medium', unreadSystems: [], notRuledOut: ['队列积压'],
+        claims: [
+          { status: 'confirmed', text: '签名 15 分钟后过期', evidence: [{ type: 'change', ref: '!42' }, { type: 'code', path: 'src/retry.ts', startLine: 3, endLine: 3, sha }] },
+          { status: 'unconfirmed', text: '影响约 30% 的失败任务', evidence: [] },
+        ] } }],
+      session: { sandboxes: [], gates: [], sourceKind: 'api' }, timeline: [],
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/brief/tsk_alert?shell=3');
+  await page.getByRole('navigation', { name: '工作阶段' }).getByRole('button', { name: '交付成果' }).click();
+  await expect(page.getByText('排查结论')).toBeVisible();
+  await expect(page.locator('.analysis-incident')).toContainText('告警 A-1 · 系统 grafana');
+  await expect(page.getByRole('list', { name: '相关变更' })).toContainText('!42');
+  await page.getByRole('button', { name: '复制复盘草稿' }).click();
+  await expect(page.getByText('已复制，发布前请负责人核对')).toBeVisible();
+  const draft = await page.evaluate(() => navigator.clipboard.readText());
+  expect(draft).toContain('# 复盘草稿：排查：发票导出重试没反应');
+  expect(draft).toContain('- 签名 15 分钟后过期（证据：变更 !42；src/retry.ts:3@aaaaaaaa）');
+  expect(draft.slice(draft.indexOf('## 待核实'))).toContain('影响约 30%');
+});
+
+test('新建告警职责只能做只读排查，保存后只显示一次入站地址和令牌', async ({ page }) => {
+  const created: Array<Record<string, unknown>> = [];
+  const analyst = { ...staff, id: 'e2', name: '阿观', skills: ['observe'], projectIds: ['prj_demo'] };
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.endsWith('/triggers') && request.method() === 'POST') {
+      created.push(request.postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ status: 201, json: { trigger: { id: 'trg_alert', name: '支付告警', kind: 'alert', version: 1 }, apiToken: 'tok-once' } });
+    }
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [analyst], manageableProjectIds: ['prj_demo'],
+      sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/duties?shell=0');
+  await page.getByTestId('duty-new-open').click();
+  const dialog = page.getByTestId('duty-dialog');
+  await dialog.getByLabel('职责名称').fill('支付告警');
+  await dialog.getByLabel('触发类型').selectOption('alert');
+  await expect(dialog.getByLabel('工作类型')).toBeDisabled();
+  await expect(dialog.getByLabel('工作类型')).toHaveValue('analysis');
+  await expect(dialog.getByLabel('工作类型').locator('option[value="code"]')).toHaveCount(0);
+  await expect(dialog).toContainText('修复需要另行确认');
+  await dialog.getByTestId('duty-dialog-submit').click();
+  const issued = page.getByTestId('duty-issued');
+  await expect(issued.getByLabel('入站地址')).toHaveValue(/\/rd-api\/api\/v1\/inbound\/trg_alert$/);
+  await expect(issued.getByLabel(/令牌/)).toHaveValue('tok-once');
+  expect(created[0]).toMatchObject({ spec: { kind: 'alert' }, taskKind: 'review', workKind: 'analysis', mode: 'act' });
+  await issued.getByRole('button', { name: '我已保存' }).click();
+  await expect(page.getByTestId('duty-issued')).toHaveCount(0);
+});
+
+test('员工工作记录按场景列出完成和接手的数量，没有工作的场景不显示', async ({ page }) => {
+  await page.route('**/rd-api/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [project], employees: [{ ...staff, canChat: true }],
+      sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/employees/e1/stats')) return route.fulfill({ json: {
+      windowDays: 30, total: 4, completed: 3, completionRate: 0.75, leadTimeMedianMs: null, failureReasons: [], daily: [0, 0, 0, 0, 0, 0, 0],
+      parallelShare: null, queue: [], evolution: [], onboarding: null, evaluations: { average: null, items: [] },
+      trial: { required: 5, finished: 5, state: 'ready', firstPassRate: 1, averageReworkRounds: 0, verificationPassRate: 1, outOfScopeCount: 0, rejectReasons: [] },
+      recent: [{ taskId: 't1', publicNumber: 'T-1', title: '十万行账单异步导出', outcome: 'accepted', at: ago(30) }],
+      scenarios: { incident: { total: 2, completed: 2 }, chat: { total: 0, completed: 0 }, request: { total: 2, completed: 1 }, routine: { total: 0, completed: 0 } },
+    } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/dm/e1?shell=3');
+  const row = page.getByRole('list', { name: '按场景的工作量' }).first();
+  await expect(row).toContainText('线上问题2 / 2');
+  await expect(row).toContainText('日常需求1 / 2');
+  await expect(row).not.toContainText('群里的请求');
+  await expect(row).not.toContainText('值守与提议');
+});
+
+test('工作台定时刷新时，正在填写的值守表单不会被清空', async ({ page }) => {
+  let overviews = 0;
+  await page.route('**/rd-api/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/overview')) {
+      overviews += 1;
+      return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [{ ...staff, projectIds: ['prj_demo'] }],
+        manageableProjectIds: ['prj_demo'], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    }
+    if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/admin/project/prj_demo/duties?shell=3');
+  await page.getByRole('button', { name: '新建值守' }).click();
+  const dialog = page.getByTestId('duty-dialog');
+  await dialog.getByLabel('职责名称').fill('支付告警排查');
+  await dialog.getByLabel('触发类型').selectOption('alert');
+  const before = overviews;
+  await expect.poll(() => overviews, { timeout: 20_000 }).toBeGreaterThan(before);
+  await expect(dialog.getByLabel('职责名称')).toHaveValue('支付告警排查');
+  await expect(dialog.getByLabel('触发类型')).toHaveValue('alert');
+});

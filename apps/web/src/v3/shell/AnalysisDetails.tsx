@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
-import type { AnalysisEvidenceRef, AnalysisReport } from '@starmeta-ai/contracts/rd';
+import { useState, type ReactNode } from 'react';
+import { incidentChanges, incidentPostmortem, type AnalysisEvidenceRef, type AnalysisReport, type IncidentMeta } from '@starmeta-ai/contracts/rd/browser';
+import type { V3Session } from '../types';
 import { Markdown } from '../Markdown';
 import './analysis-details.css';
 
@@ -15,11 +16,33 @@ function Reference({ reference }: { reference: AnalysisEvidenceRef }) {
   </>;
 }
 
-export function AnalysisDetails({ report, children }: { report: AnalysisReport; children?: ReactNode }) {
+/** 告警发起的排查才算线上问题：复盘草稿和相关变更只在这时出现。 */
+export function incidentMetaOf(session: Pick<V3Session, 'task'>): IncidentMeta | undefined {
+  const { task } = session;
+  if (task.target?.type !== 'alert') return undefined;
+  return { title: task.title, publicNumber: task.publicNumber, alertId: task.target.externalId, systemId: task.target.systemId,
+    employeeName: task.employeeName };
+}
+
+function Postmortem({ report, incident }: { report: AnalysisReport; incident: IncidentMeta }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(incidentPostmortem(report, incident)); setState('copied'); }
+    catch { setState('failed'); }
+  };
+  return <div className="analysis-postmortem">
+    <button type="button" className="btn sm" onClick={() => void copy()}>复制复盘草稿</button>
+    <span role="status">{state === 'copied' ? '已复制，发布前请负责人核对' : state === 'failed' ? '无法写入剪贴板，请检查浏览器权限' : '按报告整理，已确认与待核实分开'}</span>
+  </div>;
+}
+
+export function AnalysisDetails({ report, incident, children }: { report: AnalysisReport; incident?: IncidentMeta | undefined; children?: ReactNode }) {
   const unread = report.unreadSystems?.map(name => name === 'monitor' ? '监控' : name === 'log' ? '日志' : name);
+  const changes = incident && report.claims ? incidentChanges(report) : [];
   return <div className="analysis-details">
+    {incident && <p className="analysis-incident">线上问题 · 告警 <code>{incident.alertId}</code>{incident.systemId && <> · 系统 <code>{incident.systemId}</code></>}</p>}
     <div className="analysis-heading">
-      <h3>分析结论</h3>
+      <h3>{incident ? '排查结论' : '分析结论'}</h3>
       {report.confidence && <span>可信度{confidence[report.confidence]}</span>}
       {!!unread?.length && <span>未读取{unread.join('、')}</span>}
     </div>
@@ -49,5 +72,10 @@ export function AnalysisDetails({ report, children }: { report: AnalysisReport; 
       <h3>尚未排除</h3>
       <ul className="analysis-limits">{report.notRuledOut.map((item, i) => <li key={i}>{item}</li>)}</ul>
     </>}
+    {changes.length > 0 && <>
+      <h3>相关变更</h3>
+      <ul className="analysis-limits" aria-label="相关变更">{changes.map(ref => <li key={ref}><code>{ref}</code></li>)}</ul>
+    </>}
+    {incident && <Postmortem report={report} incident={incident} />}
   </div>;
 }

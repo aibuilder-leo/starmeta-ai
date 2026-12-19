@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  WpsGatewayRpc, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
+  WpsGatewayRpc, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
 } from '../src/rd';
 
 it('keeps WPS web login identity, tokens and redirect targets off the browser protocol', () => {
@@ -44,4 +44,12 @@ it('keeps caller identity and destination out of external text and replies', () 
   expect(WpsTurn.safeParse({ ...body, requestId: 'm', projectId: 'p', bindingKey: 'k' }).success).toBe(true);
   expect(WpsReply.safeParse({ target: 'user', text: '提醒', userId: 'other' }).success).toBe(false);
   expect(WpsNotification.safeParse({ projectId: 'p', taskId: 't', userId: 'a', since: new Date().toISOString(), kind: 'gate' }).success).toBe(true);
+});
+
+it('answers only clear questions in a group and treats everything else as a draft request', () => {
+  for (const text of ['为什么导出会超时？', '订单表的索引是什么', '这个接口支持分页吗', '请问发布窗口在周几', '缓存多久过期?'])
+    expect(wpsMentionIntent(text), text).toBe('question');
+  // A request phrased as a question, or anything unclear, still becomes a draft that needs confirmation.
+  for (const text of ['能不能帮我加个导出按钮？', '修复订单显示', '发布到 staging 吗？', '导出要支持按日期筛选', '为什么不直接修复这个问题？', '', '  '])
+    expect(wpsMentionIntent(text), text).toBe('request');
 });

@@ -16,7 +16,7 @@ import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
 import { MemoryReview } from './MemoryReview';
-import { AnalysisDetails } from './AnalysisDetails';
+import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
 import { WatchTask } from '../assistant/Entry';
 import { ContinueDevelopment } from './ContinueDevelopment';
 import './brief.css';
@@ -424,7 +424,7 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
       {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
       {record?.latest && delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}
-      {report && <div className="brief-pre">{'conclusion' in report?<AnalysisDetails report={report}>
+      {report && <div className="brief-pre">{'conclusion' in report?<AnalysisDetails report={report} incident={incidentMetaOf(v)}>
         {canDispatch && v.task.state==='done' && current && !!report.recommendation &&
           <button className="btn ink brief-next" disabled={busy} onClick={()=>void go()}>{busy?'正在整理…':'从建议生成任务草稿'}<Icon name="next"/></button>}
         {problem && <p role="alert">{problem}</p>}</AnalysisDetails>:<><p>{report.summary}</p>

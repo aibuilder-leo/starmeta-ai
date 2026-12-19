@@ -287,3 +287,47 @@ describe('V9 事件、值守与提议（S2–S3）', () => {
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 });
+
+describe('告警入站：只读排查', () => {
+  it('告警规则只能发起分析，签发入站令牌，告警编号和已登记系统写入工作项目标', async () => {
+    const opened = tempServer();
+    acknowledgeCloud(opened);
+    try {
+      const analyst = await employee(opened, '阿观', ['observe']);
+      await expect(opened.cp.createTrigger(buildRule(analyst.id, 'alert-code', { kind: 'alert' }), 'create-alert-code'))
+        .rejects.toThrow(/只读排查/);
+      const created = await opened.cp.createTrigger(buildRule(analyst.id, 'alert-rule', { kind: 'alert' },
+        { taskKind: 'review', workKind: 'analysis', goalTemplate: '排查告警：{{text}}', maxConcurrency: 5 }), 'create-alert-rule');
+      const rule = created.body.trigger;
+      expect(created.body.apiToken).toEqual(expect.any(String));
+      // 改成写代码同样被拒绝。
+      await expect(opened.cp.updateTrigger(rule.id, { expectedVersion: rule.version, workKind: 'code' }, 'update-alert-code'))
+        .rejects.toThrow(/只读排查/);
+      await enable(opened, rule.id, false);
+      expect(opened.cp.verifyTriggerToken(rule.id, created.body.apiToken!, 'dev-session')).toBe(true);
+      expect(opened.cp.verifyTriggerToken(rule.id, 'wrong-token', 'dev-session')).toBe(false);
+      const system = opened.cp.store.v3.insertSystem({ projectId: 'prj_demo', kind: 'monitor', name: '监控', url: 'https://monitor.example.test',
+        environment: 'prod', accountLabel: '只读账号', howTo: '看错误率', readOnlyConfirmed: true });
+      const first = await opened.cp.fireTrigger(rule.id, FireTriggerBody.parse({ externalId: 'A-1', systemId: system.id, text: '5xx 升高',
+        refs: { alertId: '正文伪造的编号' } }));
+      expect(first.outcome).toBe('created');
+      const task = opened.cp.store.mustTask(first.sessionId!);
+      expect(task).toMatchObject({ work_kind: 'analysis', task_kind: 'review', source_kind: 'api' });
+      expect(JSON.parse(task.target_json!)).toEqual({ type: 'alert', externalId: 'A-1', systemId: system.id });
+      // 未登记的系统不会写入目标。
+      const second = await opened.cp.fireTrigger(rule.id, FireTriggerBody.parse({ externalId: 'A-2', systemId: 'sys_unknown', text: '延迟升高' }));
+      expect(JSON.parse(opened.cp.store.mustTask(second.sessionId!).target_json!)).toEqual({ type: 'alert', externalId: 'A-2' });
+      // 同一告警重复投递只建一个工作项。
+      const repeated = await opened.cp.fireTrigger(rule.id, FireTriggerBody.parse({ externalId: 'A-1', text: '5xx 升高' }));
+      expect(repeated.sessionId).toBe(first.sessionId);
+      // HTTP 入站地址用同一令牌认证。
+      const denied = await opened.app.inject({ method: 'POST', url: `/api/v1/inbound/${rule.id}`, headers: { authorization: 'Bearer nope' },
+        payload: { externalId: 'A-3' } });
+      expect(denied.statusCode).toBe(401);
+      const accepted = await opened.app.inject({ method: 'POST', url: `/api/v1/inbound/${rule.id}`,
+        headers: { authorization: `Bearer ${created.body.apiToken}` }, payload: { externalId: 'A-3', text: 'CPU 打满' } });
+      expect(accepted.statusCode).toBe(200);
+      expect(accepted.json()).toMatchObject({ outcome: 'created' });
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+});

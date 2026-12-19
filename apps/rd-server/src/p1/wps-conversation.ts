@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn,
+import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsMentionIntent,
   type CallerContext, type ChatTurn, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from '../chat/service';
 import type { TaskCards } from '../chat/task-cards';
@@ -20,6 +20,7 @@ type Scope = { account: string; origin: string; owner: string };
 type Proposal = { chat_id: string; card_id: string; version: number; expires_at: number };
 
 const groupReply = '请在与星伴的私聊中查看处理结果。';
+const groupAnswer = '已在私聊中回复你的问题。';
 const expired = '确认码无效、已过期或任务卡已更新。请在星伴查看任务卡或重新派活。';
 const command = /^(?:\/do|派活|安排开发)(?:[\s:：]+|$)/iu;
 const decision = /^(确认|取消|撤销)\s*([a-f0-9]{8})$/iu;
@@ -64,13 +65,15 @@ export class WpsConversation {
     const scope = { account, origin, owner: caller.issuer + '\u0000' + caller.subjectId };
     const match = decision.exec(input.text);
     let text: string;
+    // 群里明显的提问直接回答（只需读权限），不生成任务草稿；回答仍只发给提问人。
+    const question = input.chatType === 'group' && !match && !command.test(input.text) && wpsMentionIntent(input.text) === 'question';
     if (match) text = await this.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
     else if (/^(?:确认|取消|撤销)(?:\s|$)/u.test(input.text)) text = '请按任务草稿中的格式回复「确认 八位确认码」或「取消 八位确认码」。';
-    else if (input.chatType === 'group' || command.test(input.text)) text = await this.propose(input, scope);
+    else if (!question && (input.chatType === 'group' || command.test(input.text))) text = await this.propose(input, scope);
     else text = await this.discuss(input, scope);
     this.authorize(input, 'read');
     const replies = [WpsReply.parse({ target: 'user', text })];
-    if (input.chatType === 'group') replies.push({ target: 'chat', text: groupReply });
+    if (input.chatType === 'group') replies.push({ target: 'chat', text: question ? groupAnswer : groupReply });
     return replies;
   }
 

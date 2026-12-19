@@ -5,7 +5,7 @@ import { sanitizeEvidenceText } from '../evidence-text';
 import {
   ErrorCodes, GateAction, inferTaskKind, taskKindOf, InboundEnvelope, parseMention,
   renderGoalTemplate, resolveAssignee, canonicalJson, sha256, RdError, requestHash, transitionTask,
-  transitionTrigger, requiresFirstEnableApproval, type TriggerDefinition, WpsSettings,
+  transitionTrigger, requiresFirstEnableApproval, alertRuleProblem, isInboundTriggerKind, type TriggerDefinition, WpsSettings, type WorkTarget,
   WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction, type SessionBudget, type CreateTriggerBody,
   type FireTriggerBody, type TriggerStateBody, type TriggerSpec, type UpdateTriggerBody,
   ProposalReport, type ProposalDecisionBody,
@@ -191,7 +191,9 @@ export async function createTrigger(deps: ControlPlaneDeps, body: CreateTriggerB
     const employee = deps.store.mustEmployee(body.employeeId);
     deps.store.mustProject(body.projectId);
     if (!deps.store.readyEmployeeProjects(employee.id).includes(body.projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
-    const token = body.spec.kind === 'api' ? randomBytes(32).toString('base64url') : undefined;
+    const alertProblem = alertRuleProblem(body);
+    if (alertProblem) throw new RdError(ErrorCodes.validation, alertProblem);
+    const token = isInboundTriggerKind(body.spec.kind) ? randomBytes(32).toString('base64url') : undefined;
     const created = deps.store.atomic(() => {
       const trigger = deps.store.automation.insertTrigger(body, body.requestId, requestHash(body), token ? sha256(token) : null);
       deps.store.automation.triggerEvent(trigger.id, 'trigger.created', { state: 'draft' });
@@ -208,6 +210,9 @@ export async function updateTrigger(deps: ControlPlaneDeps, id: string, body: Up
     if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '规则已变化，请刷新后重试');
     if (current.state === 'disabled') throw new RdError(ErrorCodes.illegal_transition, '已停用的规则不能修改');
     if (body.spec && body.spec.kind !== current.kind) throw new RdError(ErrorCodes.validation, '改变规则类型需要新建规则');
+    const alertProblem = alertRuleProblem({ spec: { kind: current.kind }, taskKind: current.task_kind,
+      workKind: body.workKind ?? current.work_kind ?? undefined });
+    if (alertProblem) throw new RdError(ErrorCodes.validation, alertProblem);
     const patch: Record<string, string | number | null> = {};
     if (body.name !== undefined) patch.name = body.name;
     if (body.spec !== undefined) { patch.spec_json = JSON.stringify(body.spec); patch.next_run_at = null; }
@@ -241,7 +246,7 @@ export async function setTriggerState(deps: ControlPlaneDeps, id: string, body: 
       const spec = JSON.parse(current.spec_json) as TriggerSpec;
       const now = new Date();
       const envelope = InboundEnvelope.parse({
-        source: spec.kind, dedupeKey: `trial:${id}:${current.version + 1}`, occurredAt: now.toISOString(),
+        source: spec.kind === 'alert' ? 'api' : spec.kind, dedupeKey: `trial:${id}:${current.version + 1}`, occurredAt: now.toISOString(),
         actor: { kind: 'local_user', externalId: 'owner' },
         text: spec.kind === 'schedule' ? '' : body.sample?.text ?? '', refs: body.sample?.refs ?? {}, triggerId: id,
       });
@@ -301,20 +306,32 @@ export async function setTriggerState(deps: ControlPlaneDeps, id: string, body: 
 
 export function verifyTriggerToken(deps: ControlPlaneDeps, triggerId: string, token: string, localToken: string): boolean {
   const trigger = deps.store.automation.getTrigger(triggerId);
-  if (!token || token === localToken || trigger?.kind !== 'api' || !trigger.api_token_hash) return false;
+  if (!token || token === localToken || !trigger || !isInboundTriggerKind(trigger.kind) || !trigger.api_token_hash) return false;
   const actual = Buffer.from(sha256(token)); const expected = Buffer.from(trigger.api_token_hash);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 export async function fireTrigger(deps: ControlPlaneDeps, triggerId: string, body: FireTriggerBody) {
   const trigger = deps.store.automation.mustTrigger(triggerId);
-  if (trigger.kind !== 'api') throw new RdError(ErrorCodes.validation, '该规则不是 API 规则');
+  if (!isInboundTriggerKind(trigger.kind)) throw new RdError(ErrorCodes.validation, '该规则不是 API 或告警规则');
+  // 告警编号与系统由平台写入引用，覆盖正文里的同名字段。
+  const alert = trigger.kind === 'alert' ? { alertId: body.externalId, ...(body.systemId ? { systemId: body.systemId } : {}) } : {};
   const envelope = InboundEnvelope.parse({
     source: 'api', dedupeKey: `api:${triggerId}:${body.externalId}`, occurredAt: new Date().toISOString(),
     actor: { kind: 'api_client', externalId: triggerId }, text: body.text,
-    refs: { ...body.refs, ...(body.targetRef !== undefined ? { targetRef: body.targetRef } : {}) }, triggerId,
+    refs: { ...body.refs, ...(body.targetRef !== undefined ? { targetRef: body.targetRef } : {}), ...alert }, triggerId,
   });
   return ingestEnvelope(deps, envelope, triggerId);
+}
+
+/**
+ * 告警工作项的目标：告警编号取平台写入的引用；系统只认本项目登记过的，
+ * 这样分析阶段会把它列为必需读取的系统，未登记的不会被当成证据来源。
+ */
+function alertTarget(deps: ControlPlaneDeps, projectId: string, event: InboundEnvelope): WorkTarget {
+  const systemId = event.refs.systemId;
+  const registered = systemId && deps.store.v3.systemsForProject(projectId).some((system) => system.id === systemId);
+  return { type: 'alert', externalId: (event.refs.alertId || event.dedupeKey).slice(0, 200), ...(registered ? { systemId } : {}) };
 }
 
 export async function ingestEnvelope(deps: ControlPlaneDeps, envelope: InboundEnvelope, triggerId: string, options: InboundOptions = {}) {
@@ -330,7 +347,8 @@ export async function ingestEnvelope(deps: ControlPlaneDeps, envelope: InboundEn
         // 只提议的职责把提案本身作为工作项（只读类型）；直接做则用规则配置的工作项类型。
         taskKind: trigger.mode === 'propose' ? taskKindOf('proposal') : trigger.task_kind, requestId: `inbound:${event.dedupeKey}`,
         ...(trigger.mode === 'propose' ? { workKind: 'proposal' as const } : trigger.work_kind ? { workKind: trigger.work_kind } : {}),
-        ...(mergeRequestIid && Number.isInteger(mergeRequestIid) && mergeRequestIid > 0 ? { mergeRequestIid } : {}) };
+        ...(mergeRequestIid && Number.isInteger(mergeRequestIid) && mergeRequestIid > 0 ? { mergeRequestIid } : {}),
+        ...(trigger.kind === 'alert' && trigger.mode !== 'propose' ? { target: alertTarget(deps, trigger.project_id, event) } : {}) };
       return { body, prepared: await deps.lifecycle.prepareSession(body) };
     },
     insert: (trigger, event, prepared, inboundId, trial) => {

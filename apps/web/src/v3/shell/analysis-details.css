@@ -44,3 +44,7 @@
 .sm-shell .analysis-claims code + code { margin-left: 6px; }
 .sm-shell .analysis-limits { padding-left: 1.25em; margin: 4px 0; }
 .sm-shell .analysis-limits li + li { margin-top: 4px; }
+
+.sm-shell .analysis-incident { margin:0 0 8px; font-size:12.5px; color:var(--err); }
+.sm-shell .analysis-postmortem { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+.sm-shell .analysis-postmortem span { font-size:12.5px; color:var(--fg-3); }

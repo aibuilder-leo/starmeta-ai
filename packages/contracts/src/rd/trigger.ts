@@ -6,6 +6,10 @@ import { WorkKind } from './workitem';
 
 export const TriggerKind = z.enum(['schedule', 'gitlab_event', 'api', 'alert']);
 export type TriggerKind = z.infer<typeof TriggerKind>;
+/** 带令牌入站地址的规则：API 与告警。告警只是单独成类，入站方式相同。 */
+export function isInboundTriggerKind(kind: TriggerKind): kind is 'api' | 'alert' {
+  return kind === 'api' || kind === 'alert';
+}
 export const TriggerStates = ['draft', 'trial', 'enabled', 'paused', 'auto_paused', 'disabled'] as const;
 export type TriggerState = (typeof TriggerStates)[number];
 export const TriggerEvents = ['start_trial', 'enable', 'pause', 'resume', 'auto_pause', 'disable'] as const;
@@ -121,8 +125,18 @@ export const TriggerStateBody = z.object({
 export type TriggerStateBody = z.infer<typeof TriggerStateBody>;
 export const FireTriggerBody = TriggerSample.extend({
   externalId: z.string().min(1).max(200), targetRef: z.string().max(300).optional(),
+  /** 告警来源的已登记系统 id；未在项目登记的系统会被忽略。 */
+  systemId: z.string().min(1).max(100).optional(),
 }).strict();
 export type FireTriggerBody = z.infer<typeof FireTriggerBody>;
+/**
+ * 告警只触发只读排查：工作项类型必须是分析，修复另行由人确认后安排。
+ * 返回问题说明，满足要求时返回 null。
+ */
+export function alertRuleProblem(def: { spec: { kind: TriggerKind }; taskKind: TaskKind; workKind?: WorkKind | undefined }): string | null {
+  if (def.spec.kind !== 'alert') return null;
+  return def.taskKind === 'review' && def.workKind === 'analysis' ? null : '告警规则只能发起只读排查（分析）';
+}
 /** 首次启用需要人确认：直接执行写代码，或任何发布（v2 的 coding 规则由此保持）。 */
 export function requiresFirstEnableApproval(def: TriggerDefinition): boolean {
   const workKind = def.workKind ?? (def.taskKind === 'coding' ? 'code' : 'review');
