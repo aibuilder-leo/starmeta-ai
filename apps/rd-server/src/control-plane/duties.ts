@@ -224,10 +224,16 @@ export async function updateTrigger(deps: ControlPlaneDeps, id: string, body: Up
     if (body.maxConcurrency !== undefined) patch.max_concurrency = body.maxConcurrency;
     if (body.consecutiveFailureLimit !== undefined) patch.consecutive_failure_limit = body.consecutiveFailureLimit;
     // v3 值守字段：类型、处理方式（直接做 / 只提议）与是否算值守职责。
-    if (body.workKind !== undefined) patch.work_kind = body.workKind;
+    // 工作类型决定权限模式：两者同步更新，否则改成评审的旧编码规则仍会按编码执行。
+    if (body.workKind !== undefined) { patch.work_kind = body.workKind; patch.task_kind = taskKindOf(body.workKind); }
     if (body.mode !== undefined) patch.mode = body.mode;
     if (body.duty !== undefined) patch.duty = body.duty ? 1 : 0;
-    if (current.state === 'enabled' && current.task_kind === 'coding') { patch.state = 'paused'; patch.state_reason = 'needs_reconfirm'; }
+    // 已启用的规则改配置后，原来或修改后需要首次确认（自动改代码、发布）的都先暂停，等人重新确认。
+    const next = { workKind: (body.workKind ?? current.work_kind ?? undefined), taskKind: (patch.task_kind as TaskRow['task_kind'] | undefined) ?? current.task_kind,
+      mode: body.mode ?? current.mode } as TriggerDefinition;
+    if (current.state === 'enabled' && (current.task_kind === 'coding' || requiresFirstEnableApproval(next))) {
+      patch.state = 'paused'; patch.state_reason = 'needs_reconfirm';
+    }
     const updated = deps.store.atomic(() => {
       const rule = deps.store.automation.patchTrigger(id, current.version, patch);
       deps.store.automation.triggerEvent(id, 'trigger.config_updated', { version: rule.version, state: rule.state });

@@ -507,3 +507,33 @@ describe('重新签发入站令牌', () => {
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 });
+
+describe('修改工作类型同步权限模式', () => {
+  it('旧编码规则改为评审后按评审执行；已启用的评审规则改为编码会先暂停等人确认', async () => {
+    const opened = tempServer();
+    acknowledgeCloud(opened);
+    try {
+      const both = await employee(opened, '阿全', ['code', 'review']);
+      // 升级前的旧编码规则：有权限模式、没有显式工作类型。
+      const legacy = await createRule(opened, both.id, 'legacy-coding');
+      opened.cp.store.database.run('UPDATE triggers SET work_kind=NULL WHERE id=?', legacy.id);
+      await enable(opened, legacy.id, true);
+      const before = opened.cp.getTrigger(legacy.id).trigger;
+      await opened.cp.updateTrigger(legacy.id, { expectedVersion: before.version, workKind: 'review' }, 'legacy-to-review');
+      const row = opened.cp.store.automation.mustTrigger(legacy.id);
+      expect(row).toMatchObject({ work_kind: 'review', task_kind: 'review', state: 'paused' });
+      // 改成评审后恢复不需要自动改代码的确认，之后的工作项按评审（只读）权限创建。
+      const paused = opened.cp.getTrigger(legacy.id).trigger;
+      await opened.cp.setTriggerState(legacy.id, { event: 'resume', expectedVersion: paused.version }, 'legacy-resume');
+      expect(opened.cp.store.automation.mustTrigger(legacy.id)).toMatchObject({ state: 'enabled', task_kind: 'review' });
+      // 已启用的评审规则改成编码：先暂停，启用时需要确认自动改代码。
+      const review = await createRule(opened, both.id, 'review-rule', { kind: 'api' }, { taskKind: 'review', workKind: 'review' });
+      await enable(opened, review.id, false);
+      const enabled = opened.cp.getTrigger(review.id).trigger;
+      await opened.cp.updateTrigger(review.id, { expectedVersion: enabled.version, workKind: 'code' }, 'review-to-code');
+      expect(opened.cp.store.automation.mustTrigger(review.id)).toMatchObject({ task_kind: 'coding', state: 'paused', state_reason: 'needs_reconfirm' });
+      const toResume = opened.cp.getTrigger(review.id).trigger;
+      await expect(opened.cp.setTriggerState(review.id, { event: 'resume', expectedVersion: toResume.version }, 'code-resume')).rejects.toThrow(/确认自主执行/);
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
+});
