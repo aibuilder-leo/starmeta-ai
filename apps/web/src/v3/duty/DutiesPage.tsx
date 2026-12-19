@@ -39,6 +39,12 @@ export function DutiesPage({ overview, notify }: { overview?: Overview | null; n
   );
 }
 
+/** 职责实际生效的工作类型：没有显式类型的旧规则按权限模式推断，编码规则不能被显示成评审。 */
+function effectiveWorkKind(duty: Pick<DutyView, 'workKind' | 'taskKind'>): 'code' | 'review' | 'analysis' | 'release' {
+  if (duty.workKind && duty.workKind !== 'proposal') return duty.workKind;
+  return duty.taskKind === 'coding' ? 'code' : 'review';
+}
+
 /** 表单提交的触发配置；也用来判断编辑时触发配置是否改变。 */
 function buildSpecFrom({ kind, spec }: { kind: DutyView['kind']; spec: DutyView['spec'] }) {
   if (kind === 'schedule') return { kind: 'schedule', cron: (spec.cron ?? '0 9 * * 1-5').trim(), timeZone: 'Asia/Shanghai' };
@@ -71,6 +77,8 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   const [legacyAlertMode, setLegacyAlertMode] = useState(false);
   // 编辑中签发令牌：令牌就地显示、表单修改保留；规则版本随之更新，保存时用新版本。
   const [reissued, setReissued] = useState<{ url: string; token: string; version: number }>();
+  // 签发请求在途时不能保存或关闭：服务端已换令牌，弹窗关掉后新令牌就再也拿不到了。
+  const [issuing, setIssuing] = useState(false);
   // 项目是否登记了监控或日志，决定告警排查员工要具备的能力；读不到时按需要读取系统处理。
   const [withSystems, setWithSystems] = useState(true);
   const alert = kind === 'alert';
@@ -93,7 +101,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
       setProvider(initial.spec.provider ?? 'gitlab');
       setLabel(initial.spec.label ?? 'starmate');
       const alertRule = initial.kind === 'alert';
-      setWorkKind(alertRule ? 'analysis' : (initial.workKind && initial.workKind !== 'proposal' ? initial.workKind : 'review'));
+      setWorkKind(alertRule ? 'analysis' : effectiveWorkKind(initial));
       setMode(alertRule ? 'act' : initial.mode);
       setLegacyAlertMode(alertRule && initial.mode === 'propose');
       setGoalTemplate(initial.goalTemplate ?? '处理值守事件：{{text}}');
@@ -122,11 +130,14 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   }, [open, alert, projectId]);
   const issueToken = async () => {
     if (!initial) return;
-    const rotated = await api.rotateTriggerToken(initial.id, reissued?.version ?? initial.version);
-    if (rotated.apiToken) setReissued({ url: rdApiUrl('/api/v1/inbound/' + encodeURIComponent(initial.id)), token: rotated.apiToken, version: rotated.trigger.version });
+    setIssuing(true);
+    try {
+      const rotated = await api.rotateTriggerToken(initial.id, reissued?.version ?? initial.version);
+      if (rotated.apiToken) setReissued({ url: rdApiUrl('/api/v1/inbound/' + encodeURIComponent(initial.id)), token: rotated.apiToken, version: rotated.trigger.version });
+    } finally { setIssuing(false); }
   };
   // 签发过令牌后规则版本已变，关闭时也刷新列表。
-  const close = reissued ? onSaved : onClose;
+  const close = issuing ? () => undefined : reissued ? onSaved : onClose;
   const eligible = employees.filter(employee => readyForProject(employee, projectId) && (!alert || !employee.skills || canAnalyseAlerts(employee.skills, withSystems)));
   const assignee = eligible.find(employee => employee.id === employeeId) ?? eligible[0];
   const submit = async () => {
@@ -134,7 +145,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
     const spec = buildSpec();
     if (initial) {
       // 没有实际修改时不提交：配置更新会暂停已启用的自动改代码职责并要求重新确认。
-      const savedWorkKind = initial.workKind && initial.workKind !== 'proposal' ? initial.workKind : 'review';
+      const savedWorkKind = effectiveWorkKind(initial);
       const sameSpec = JSON.stringify(spec) === JSON.stringify(buildSpecFrom(initial));
       if (name.trim() === initial.name && sameSpec && workKind === savedWorkKind && mode === initial.mode
         && goalTemplate.trim() === (initial.goalTemplate ?? '').trim() && (Number(dailyLimit) || 10) === initial.dailyLimit) {
@@ -239,8 +250,8 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
         <label>每日触发上限<input type="number" min={1} max={50} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} /></label>
         <label>目标模板（支持 &#123;&#123;text&#125;&#125;）<textarea rows={2} value={goalTemplate} onChange={(e) => setGoalTemplate(e.target.value)} /></label>
         <div className="v3-dialog-actions">
-          <Button onClick={close}>{reissued ? '关闭' : '取消'}</Button>
-          <ActionButton kind="primary" disabled={!name.trim() || !goalTemplate.trim() || (!initial && !assignee)} action={submit} fallback="保存职责失败" testId="duty-dialog-submit">保存</ActionButton>
+          <Button disabled={issuing} onClick={close}>{reissued ? '关闭' : '取消'}</Button>
+          <ActionButton kind="primary" disabled={issuing || !name.trim() || !goalTemplate.trim() || (!initial && !assignee)} action={submit} fallback="保存职责失败" testId="duty-dialog-submit">保存</ActionButton>
         </div>
       </div>}
     </Dialog>

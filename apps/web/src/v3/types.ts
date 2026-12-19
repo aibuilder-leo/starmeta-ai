@@ -161,6 +161,8 @@ export interface DutyView {
   id: string; name: string; kind: 'schedule' | 'gitlab_event' | 'api' | 'alert';
   /** API / 告警规则是否已有入站令牌；旧服务端没有此字段。 */
   hasInboundToken?: boolean;
+  /** 规则的权限模式；没有工作类型的旧规则据此推断（coding 即编码）。 */
+  taskKind?: 'coding' | 'review';
   spec: { kind: string; cron?: string; timeZone?: string; event?: string; provider?: 'gitlab' | 'github'; label?: string; commentPrefix?: string };
   goalTemplate?: string;
   workKind: 'code' | 'review' | 'analysis' | 'release' | 'proposal' | null;

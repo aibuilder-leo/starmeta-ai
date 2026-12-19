@@ -328,3 +328,37 @@ test('换发令牌后不改任何配置直接保存，不提交配置更新，�
   expect(writes.filter(path => path.endsWith('/config'))).toEqual([]);
   expect(writes.filter(path => path.endsWith('/token'))).toHaveLength(1);
 });
+
+test('没有工作类型的旧编码职责按编码显示；签发令牌在途时不能保存或关闭', async ({ page }) => {
+  const writes: string[] = [];
+  let release: (() => void) | undefined;
+  const legacy = { id: 'trg_legacy', name: '旧自动修复', kind: 'api', hasInboundToken: true, taskKind: 'coding', spec: { kind: 'api' }, goalTemplate: '修复：{{text}}', workKind: null, mode: 'act',
+    duty: true, state: 'enabled', stateReason: null, employeeId: 'e1', employeeName: staff.name, projectId: 'prj_demo', projectName: '费用中心',
+    dailyLimit: 10, maxConcurrency: 2, consecutiveFailureLimit: 3, consecutiveFailures: 0, todayCount: 0, nextRunAt: null, lastRun: null, version: 2 };
+  await page.route('**/rd-api/api/**', async route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET') writes.push(path);
+    if (path.endsWith('/triggers/trg_legacy/token')) {
+      await new Promise<void>(resolve => { release = resolve; });
+      return route.fulfill({ json: { trigger: { ...legacy, version: 3 }, apiToken: 'tok-slow' } });
+    }
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [{ ...staff, projectIds: ['prj_demo'] }],
+      manageableProjectIds: ['prj_demo'], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [legacy] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/duties?shell=0');
+  await page.getByTestId('duty-edit-trg_legacy').click();
+  const dialog = page.getByTestId('duty-dialog');
+  await expect(dialog.getByLabel('工作类型')).toHaveValue('code');
+  await page.getByTestId('duty-token').getByTestId('duty-token-issue').click();
+  await expect.poll(() => writes.filter(path => path.endsWith('/token')).length).toBe(1);
+  await expect(dialog.getByTestId('duty-dialog-submit')).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: '取消' })).toBeDisabled();
+  release?.();
+  await expect(page.getByTestId('duty-token').getByLabel('新令牌')).toHaveValue('tok-slow');
+  await dialog.getByTestId('duty-dialog-submit').click();
+  await expect(page.getByTestId('duty-dialog')).toHaveCount(0);
+  expect(writes.filter(path => path.endsWith('/config'))).toEqual([]);
+});

@@ -475,6 +475,8 @@ describe('重新签发入站令牌', () => {
         headers: { authorization: `Bearer ${token}` }, payload: { externalId, text: '错误率升高' } });
       expect((await post('anything', 'L-1')).statusCode).toBe(401);
       expect(opened.cp.getTrigger(id).trigger).toMatchObject({ hasInboundToken: false });
+      const listed = (await opened.app.inject({ method: 'GET', url: '/api/duties', headers: headers('list-duties') })).json() as { duties: Array<{ id: string }> };
+      expect(listed.duties.find((duty) => duty.id === id)).toMatchObject({ hasInboundToken: false, taskKind: 'review' });
       const rule = opened.cp.getTrigger(id).trigger;
       const rotated = await opened.app.inject({ method: 'POST', url: `/api/triggers/${id}/token`, headers: headers('rotate-1'), payload: { expectedVersion: rule.version } });
       expect(rotated.statusCode).toBe(200);

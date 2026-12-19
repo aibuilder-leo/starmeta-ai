@@ -418,6 +418,7 @@ export function listDuties(deps: ControlPlaneDeps, projectIds?: readonly string[
       const runs = deps.store.automation.runs(trigger.id, projectIds === undefined ? undefined : trigger.project_id);
       return {
         id: trigger.id, name: trigger.name, kind: trigger.kind, spec: JSON.parse(trigger.spec_json) as TriggerSpec, hasInboundToken: Boolean(trigger.api_token_hash),
+        taskKind: trigger.task_kind,
         goalTemplate: trigger.goal_template,
         workKind: trigger.work_kind, mode: trigger.mode, duty: trigger.duty === 1, state: trigger.state,
         stateReason: trigger.state_reason,
