@@ -5,7 +5,7 @@ import { sanitizeEvidenceText } from '../evidence-text';
 import {
   ErrorCodes, GateAction, inferTaskKind, taskKindOf, InboundEnvelope, parseMention,
   renderGoalTemplate, resolveAssignee, canonicalJson, sha256, RdError, requestHash, transitionTask,
-  transitionTrigger, requiresFirstEnableApproval, alertRuleProblem, isInboundTriggerKind, type TriggerDefinition, WpsSettings, type WorkTarget,
+  transitionTrigger, requiresFirstEnableApproval, alertAnalysisCapabilities, alertRuleProblem, isInboundTriggerKind, type TriggerDefinition, WpsSettings, type WorkTarget,
   WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction, type SessionBudget, type CreateTriggerBody,
   type FireTriggerBody, type TriggerStateBody, type TriggerSpec, type UpdateTriggerBody,
   ProposalReport, type ProposalDecisionBody,
@@ -334,7 +334,7 @@ export async function fireTrigger(deps: ControlPlaneDeps, triggerId: string, bod
 async function assertAlertAnalyst(deps: ControlPlaneDeps, employeeId: string, projectId: string) {
   const employee = deps.store.mustEmployee(employeeId);
   const withSystems = deps.store.v3.systemsForProject(projectId).some((system) => system.kind === 'monitor' || system.kind === 'log');
-  const required = withSystems ? ['read_code', 'submit_report', 'observe_systems'] as const : ['read_code', 'submit_report'] as const;
+  const required = alertAnalysisCapabilities(withSystems);
   const environment = shared.environment(deps);
   const ceiling = (await shared.configuration(deps, employee))?.template.capabilityCeiling ?? [];
   if (!required.every((capability) => environment.capabilities.includes(capability) && ceiling.includes(capability))) {

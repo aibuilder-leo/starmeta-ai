@@ -139,6 +139,16 @@ export function alertRuleProblem(def: { spec: { kind: TriggerKind }; taskKind: T
   // 只提议会跳过排查，同意后还会按提案目标开工，所以告警必须直接排查。
   return def.mode === 'propose' ? '告警规则必须直接排查，不能只提议' : null;
 }
+/** 告警排查需要的能力：项目登记了监控或日志时要能读取这些系统，否则能读代码并提交报告即可。 */
+export function alertAnalysisCapabilities(withSystems: boolean): readonly ('read_code' | 'submit_report' | 'observe_systems')[] {
+  return withSystems ? ['read_code', 'submit_report', 'observe_systems'] : ['read_code', 'submit_report'];
+}
+/** 员工技能对应的能力（只用于表单筛选；服务端仍按岗位和环境复核）。 */
+export function canAnalyseAlerts(skills: readonly string[], withSystems: boolean): boolean {
+  const granted = new Set(['read_code', ...(skills.includes('review') || skills.includes('observe') ? ['submit_report'] : []),
+    ...(skills.includes('observe') ? ['observe_systems'] : [])]);
+  return alertAnalysisCapabilities(withSystems).every((capability) => granted.has(capability));
+}
 /** 首次启用需要人确认：直接执行写代码，或任何发布（v2 的 coding 规则由此保持）。 */
 export function requiresFirstEnableApproval(def: TriggerDefinition): boolean {
   const workKind = def.workKind ?? (def.taskKind === 'coding' ? 'code' : 'review');

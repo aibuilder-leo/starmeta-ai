@@ -192,7 +192,8 @@ export interface ObserveRuntime {
   act(input: { pageId: string; action: BrowserAction }): Promise<{ url: string }>;
   capture(input: { pageId: string }): Promise<{ observationId: string; url: string; modelText: string; textBytes: number; truncated: boolean }>;
   /** 近 N 小时合并的变更；平台同时记录这些引用，供分析报告校验。 */
-  changesRecent(input: { hours: number }): Promise<Array<{ ref: string; title: string; mergedAt: string; sha: string }>>;
+  /** `timeBasis` 说明 `mergedAt` 的口径：merged 是进入基线分支的时间；committed 是读不到分支记录时退回的提交时间。 */
+  changesRecent(input: { hours: number }): Promise<Array<{ ref: string; title: string; mergedAt: string; sha: string; timeBasis: 'merged' | 'committed' }>>;
 }
 
 /** 分析报告的平台渲染（Markdown）；只含平台校验后的结论与引用，不含页面原文。 */

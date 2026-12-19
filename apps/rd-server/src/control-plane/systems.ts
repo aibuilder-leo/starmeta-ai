@@ -1,3 +1,5 @@
+import * as authority from './authority';
+import { codeHostProjectRef } from '../review-target';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from '../git';
@@ -224,7 +226,7 @@ export function observeRuntime(deps: ControlPlaneDeps, task: TaskRow): ObserveRu
       return { observationId: stored.row.id, url: captured.url, modelText: stored.modelText, textBytes: stored.textBytes, truncated: stored.truncated };
     },
     changesRecent: async ({ hours }) => {
-      const recent = recentChangesFor(deps, task, hours);
+      const recent = await recentChangesFor(deps, task, hours);
       // 平台记录“模型实际看到过的变更”，分析报告只能引用这些 ref。
       for (const change of recent) { changes.add(change.ref); changes.add(change.sha); }
       return recent;
@@ -232,20 +234,59 @@ export function observeRuntime(deps: ControlPlaneDeps, task: TaskRow): ObserveRu
   };
 }
 
+type RecentChange = { ref: string; title: string; mergedAt: string; sha: string; timeBasis: 'merged' | 'committed' };
+
 /**
- * 近期变更：读取项目基线分支上最近 N 小时进入的提交（只读、第一父链）。不再返回合成记录，
- * 这样分析报告和复盘只会引用真实存在的变更；读不到时返回空列表。
+ * 近期变更：项目基线分支最近 N 小时进入的变更（只读）。依次使用：真实代码托管的合并记录（合并时间）、
+ * 本地分支记录（reflog，指针移动时间，快进合入的旧提交也按合入时间算）、最后退回提交时间并标明口径。
+ * 不返回合成记录，读不到时为空。
  */
-function recentChangesFor(deps: ControlPlaneDeps, task: TaskRow, hours: number): Array<{ ref: string; title: string; mergedAt: string; sha: string }> {
+async function recentChangesFor(deps: ControlPlaneDeps, task: TaskRow, hours: number): Promise<RecentChange[]> {
   const project = deps.store.mustProject(task.project_id);
+  const window = Math.max(1, Math.min(Math.trunc(hours) || 24, 168));
+  const since = Date.now() - window * 3_600_000;
+  const host = authority.codeHostForProject(deps, project.id);
+  if (host && host.mode !== 'fake') {
+    try {
+      const merged = await host.recentChanges(codeHostProjectRef(project), new Date(since).toISOString());
+      return merged.filter((change) => change.ref === project.base_branch && Date.parse(change.mergedAt) >= since)
+        .sort((a, b) => b.mergedAt.localeCompare(a.mergedAt)).slice(0, 20)
+        .map((change) => ({ ref: change.sha.slice(0, 12), title: change.title.slice(0, 200), sha: change.sha, mergedAt: change.mergedAt, timeBasis: 'merged' as const }));
+    } catch { /* 代码托管暂时不可用时改读本地分支记录。 */ }
+  }
   const home = join(deps.workspace.dataDir, 'platform-home');
   mkdirSync(home, { recursive: true });
-  const window = Math.max(1, Math.min(Math.trunc(hours) || 24, 168));
-  const result = git(project.repo_path, ['log', '--first-parent', '-n', '20', `--since=${window} hours ago`,
-    '--format=%H%x1f%cI%x1f%s', '--end-of-options', `${project.base_branch}^{commit}`], home);
-  if (result.status !== 0) return [];
-  return result.stdout.split('\n').filter(Boolean).flatMap((line) => {
-    const [sha, mergedAt, title] = line.split('\x1f');
-    return sha && /^[a-f0-9]{40,64}$/.test(sha) && mergedAt ? [{ ref: sha.slice(0, 12), title: (title ?? '').slice(0, 200), mergedAt, sha }] : [];
-  });
+  const repo = project.repo_path;
+  const branch = `refs/heads/${project.base_branch}`;
+  const commits = (range: string[]) => {
+    const result = git(repo, ['log', '--first-parent', '-n', '20', '--format=%H%x1f%cI%x1f%s', '--end-of-options', ...range], home);
+    if (result.status !== 0) return [];
+    return result.stdout.split('\n').filter(Boolean).flatMap((line) => {
+      const [sha, committedAt, title] = line.split('\x1f');
+      return sha && /^[a-f0-9]{40,64}$/.test(sha) && committedAt ? [{ sha, committedAt, title: (title ?? '').slice(0, 200) }] : [];
+    });
+  };
+  const reflog = git(repo, ['reflog', 'show', '--date=unix', '--format=%H%x1f%gd', '--end-of-options', branch], home);
+  const moves = reflog.status === 0 ? reflog.stdout.split('\n').filter(Boolean).flatMap((line) => {
+    const [sha, selector] = line.split('\x1f');
+    const at = Number(/@\{(\d+)\}$/.exec(selector ?? '')?.[1]);
+    return sha && Number.isFinite(at) ? [{ sha, at: at * 1000 }] : [];
+  }) : [];
+  if (moves.length) {
+    const seen = new Set<string>();
+    const recent: RecentChange[] = [];
+    // 分支记录从新到旧：每次移动带来的提交是“上一位置..本次位置”的第一父链。
+    moves.forEach((move, index) => {
+      if (move.at < since) return;
+      const previous = moves[index + 1]?.sha;
+      for (const commit of commits(previous ? [`${previous}..${move.sha}`] : ['-n', '1', move.sha])) {
+        if (seen.has(commit.sha) || recent.length >= 20) continue;
+        seen.add(commit.sha);
+        recent.push({ ref: commit.sha.slice(0, 12), title: commit.title, sha: commit.sha, mergedAt: new Date(move.at).toISOString(), timeBasis: 'merged' });
+      }
+    });
+    return recent;
+  }
+  return commits([`--since=${window} hours ago`, `${branch}^{commit}`]).map((commit) => ({
+    ref: commit.sha.slice(0, 12), title: commit.title, sha: commit.sha, mergedAt: commit.committedAt, timeBasis: 'committed' as const }));
 }

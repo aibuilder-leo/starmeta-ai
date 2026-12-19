@@ -1,6 +1,7 @@
 import { readyForProject } from '../employee/assignments';
 import { useEffect, useRef, useState } from 'react';
 import { oidcMode, rdApiUrl } from '../../rd-transport';
+import { canAnalyseAlerts } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
 import { dutyEventLabels } from '../copy';
 import { DutyTable } from './DutyTable';
@@ -56,6 +57,10 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   const [goalTemplate, setGoalTemplate] = useState('处理值守事件：{{text}}');
   const [dailyLimit, setDailyLimit] = useState(10);
   const [issued, setIssued] = useState<{ url: string; token: string; alert: boolean }>();
+  // 只提议的旧告警职责：打开后改为直接排查，保存时提示。
+  const [legacyAlertMode, setLegacyAlertMode] = useState(false);
+  // 项目是否登记了监控或日志，决定告警排查员工要具备的能力；读不到时按需要读取系统处理。
+  const [withSystems, setWithSystems] = useState(true);
   const alert = kind === 'alert';
   // 工作台定时刷新会重建项目列表；只在打开或切换编辑对象时重置表单，免得填写中的内容被清掉。
   const firstProject = useRef(projects[0]?.id ?? '');
@@ -64,6 +69,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   useEffect(() => {
     if (!open) return;
     setIssued(undefined);
+    setLegacyAlertMode(false);
     if (initial) {
       setName(initial.name);
       setEmployeeId(initial.employeeId);
@@ -73,8 +79,10 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
       setEvent((initial.spec.event as typeof event) ?? 'mr_opened');
       setProvider(initial.spec.provider ?? 'gitlab');
       setLabel(initial.spec.label ?? 'starmate');
-      setWorkKind((initial.workKind && initial.workKind !== 'proposal' ? initial.workKind : 'review'));
-      setMode(initial.mode);
+      const alertRule = initial.kind === 'alert';
+      setWorkKind(alertRule ? 'analysis' : (initial.workKind && initial.workKind !== 'proposal' ? initial.workKind : 'review'));
+      setMode(alertRule ? 'act' : initial.mode);
+      setLegacyAlertMode(alertRule && initial.mode === 'propose');
       setGoalTemplate(initial.goalTemplate ?? '处理值守事件：{{text}}');
       setDailyLimit(initial.dailyLimit);
     } else {
@@ -98,7 +106,14 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
   };
 
   // 告警排查要能读取监控和日志：只列出有问题分析能力的员工（服务端创建和启用时还会复查）。
-  const eligible = employees.filter(employee => readyForProject(employee, projectId) && (!alert || !employee.skills || employee.skills.includes('observe')));
+  useEffect(() => {
+    if (!open || !alert || !projectId) return;
+    let current = true;
+    void api.systems(projectId).then(value => { if (current) setWithSystems(value.systems.some(system => system.kind === 'monitor' || system.kind === 'log')); })
+      .catch(() => { if (current) setWithSystems(true); });
+    return () => { current = false; };
+  }, [open, alert, projectId]);
+  const eligible = employees.filter(employee => readyForProject(employee, projectId) && (!alert || !employee.skills || canAnalyseAlerts(employee.skills, withSystems)));
   const assignee = eligible.find(employee => employee.id === employeeId) ?? eligible[0];
   const submit = async () => {
     if (!name.trim() || !goalTemplate.trim() || (!initial && !assignee)) return;
@@ -185,6 +200,7 @@ export function DutyDialog({ open, initial, overview, onClose, onSaved, notify }
           <option value="review">代码评审</option><option value="analysis">运行分析</option>
           {!alert && <><option value="code">编码修复</option><option value="release">非生产发布</option></>}
         </select></label>
+        {legacyAlertMode && <p className="v3-tiny" role="status">告警职责不再支持只提议，保存后改为直接排查（只读）。</p>}
         {alert && <p className="v3-tiny">告警只发起只读排查：员工读取已登记的监控和日志、关联最近变更，给出根因和证据；修复需要另行确认。</p>}
         <label>每日触发上限<input type="number" min={1} max={50} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} /></label>
         <label>目标模板（支持 &#123;&#123;text&#125;&#125;）<textarea rows={2} value={goalTemplate} onChange={(e) => setGoalTemplate(e.target.value)} /></label>

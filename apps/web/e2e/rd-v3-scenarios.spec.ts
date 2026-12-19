@@ -216,3 +216,50 @@ test('工作台定时刷新时，正在填写的值守表单不会被清空', as
   await expect(dialog.getByLabel('职责名称')).toHaveValue('支付告警排查');
   await expect(dialog.getByLabel('触发类型')).toHaveValue('alert');
 });
+
+test('没有登记监控和日志的项目，告警职责也可以交给能交只读报告的评审员工', async ({ page }) => {
+  const reviewer = { ...staff, id: 'e4', name: '阿审', skills: ['review'], projectIds: ['prj_demo'] };
+  const coder = { ...staff, id: 'e5', name: '阿码', skills: ['code'], projectIds: ['prj_demo'] };
+  await page.route('**/rd-api/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/projects/prj_demo/systems')) return route.fulfill({ json: { systems: [] } });
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [coder, reviewer], manageableProjectIds: ['prj_demo'],
+      sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/duties?shell=0');
+  await page.getByTestId('duty-new-open').click();
+  const dialog = page.getByTestId('duty-dialog');
+  await dialog.getByLabel('触发类型').selectOption('alert');
+  await expect(dialog.getByLabel('负责员工').locator('option')).toHaveText(['阿审']);
+});
+
+test('打开只提议的旧告警职责时改为直接排查，保存时提交直接排查', async ({ page }) => {
+  const updates: Array<Record<string, unknown>> = [];
+  const legacy = { id: 'trg_old', name: '支付告警', kind: 'alert', spec: { kind: 'alert' }, goalTemplate: '排查：{{text}}', workKind: 'analysis', mode: 'propose',
+    duty: true, state: 'paused', stateReason: null, employeeId: 'e1', employeeName: staff.name, projectId: 'prj_demo', projectName: '费用中心',
+    dailyLimit: 10, maxConcurrency: 2, consecutiveFailureLimit: 3, consecutiveFailures: 0, todayCount: 0, nextRunAt: null, lastRun: null, version: 3 };
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.endsWith('/triggers/trg_old/config')) {
+      updates.push(request.postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ json: { trigger: { ...legacy, mode: 'act', version: 4 } } });
+    }
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [{ ...staff, projectIds: ['prj_demo'] }],
+      manageableProjectIds: ['prj_demo'], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/duties')) return route.fulfill({ json: { duties: [legacy] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/duties?shell=0');
+  await page.getByTestId('duty-edit-trg_old').click();
+  const dialog = page.getByTestId('duty-dialog');
+  await expect(dialog.getByLabel('执行模式')).toHaveValue('act');
+  await expect(dialog).toContainText('告警职责不再支持只提议，保存后改为直接排查');
+  await dialog.getByLabel('职责名称').fill('支付超时告警');
+  await dialog.getByTestId('duty-dialog-submit').click();
+  await expect.poll(() => updates.length).toBe(1);
+  expect(updates[0]).toMatchObject({ name: '支付超时告警', mode: 'act', workKind: 'analysis', expectedVersion: 3 });
+});

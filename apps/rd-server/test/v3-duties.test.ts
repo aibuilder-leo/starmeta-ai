@@ -353,7 +353,20 @@ describe('告警排查读取的近期变更', () => {
       const fired = await opened.cp.fireTrigger(created.body.trigger.id, FireTriggerBody.parse({ externalId: 'A-9', text: '导出失败' }));
       const changes = await opened.cp.observeRuntime(opened.cp.store.mustTask(fired.sessionId!)).changesRecent({ hours: 24 });
       expect(changes.some((change) => change.ref === 'MR!1')).toBe(false);
-      expect(changes[0]).toMatchObject({ sha: head, ref: head.slice(0, 12), title: '修复导出重试签名' });
+      expect(changes[0]).toMatchObject({ sha: head, ref: head.slice(0, 12), title: '修复导出重试签名', timeBasis: 'merged' });
+      // 三天前写好的提交今天才快进合入基线：按进入分支的时间计入窗口。
+      const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+      run('checkout', '-q', '-b', 'old-fix');
+      execFileSync('git', ['commit', '-q', '--allow-empty', '-m', '三天前的修复'], { cwd: project.repo_path,
+        env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test',
+          GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old } });
+      const late = run('rev-parse', 'HEAD').trim();
+      run('checkout', '-q', project.base_branch);
+      run('merge', '-q', '--ff-only', 'old-fix');
+      const after = await opened.cp.observeRuntime(opened.cp.store.mustTask(fired.sessionId!)).changesRecent({ hours: 24 });
+      const merged = after.find((change) => change.sha === late);
+      expect(merged).toMatchObject({ title: '三天前的修复', timeBasis: 'merged' });
+      expect(Date.now() - Date.parse(merged!.mergedAt)).toBeLessThan(3_600_000);
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 });
