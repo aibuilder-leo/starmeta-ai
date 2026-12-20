@@ -763,7 +763,8 @@ function DmMain({ teamAccess, speech, employee, chats, onChatsChanged, record, o
   const hasTurns = Boolean(view?.turns.length);
   const running = view?.turns.find(t => t.state === 'running');
   const showMessages = hasTurns && !showRecord;
-  const scroll = useChatScroll(existing?.id, showMessages);
+  // 切到经验或成长会卸载对话区；切回时重新绑定滚动跟随。
+  const scroll = useChatScroll(existing?.id, showMessages && section === 'chat');
   const team = useAutoTeam(teamAccess, draft, scope, sending, setSending, { lead: employee }, !!running || connection === 'unavailable');
   if (!employee) return <main className="pane mainpane employee-conversation"><div className="thread"><div className="thread-inner"><div className="sys">员工不存在或你没有权限查看。</div></div></div></main>;
   const send = async () => {

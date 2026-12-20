@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { rd } from '../http';
+import { post, rd } from '../http';
+import { Markdown } from '../Markdown';
 import { api } from '../api';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { shellLink } from './route';
@@ -133,7 +134,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
     {view ? <main ref={region} className="brief-main">
       <div className="brief-body">
         <Hero v={view} overview={overview} jump={setStep} />
-        <NeedBar v={view} overview={overview} jump={setStep} />
+        <NeedBar v={view} overview={overview} jump={setStep} reload={()=>bump(n=>n+1)} />
         <nav ref={nav} aria-label="工作阶段" className="brief-phases seg2">{phases.map((name,i)=>
           <button type="button" key={name} className={step===i?'on':''} aria-current={step===i?'step':undefined} onClick={()=>setStep(i)}>
             <Icon name={phaseIcons[i]!} size={16}/><span>{name}</span>
@@ -196,8 +197,26 @@ function Hero({v,overview,jump}:Details & Roster & Jump){
 const LIVE = new Set(['queued','understanding','running','verifying']);
 
 /** 回放顶部的“需要你”条：现在要不要你出手、谁能处理、去哪里处理。决定仍在任务群里做。 */
-function NeedBar({v,overview,jump}:Details & Roster & Jump){
+function NeedBar({v,overview,jump,reload}:Details & Roster & Jump & {reload:()=>void}){
   const {state,waitReason}=v.task;
+  const [accepting,setAccepting]=useState(false);
+  const [problem,setProblem]=useState('');
+  // 交接独立于执行状态：有等本人确认的交接时优先提示，不能被“正在进行”盖住。
+  const handoff=v.workHandoffs?.handoffs.find(h=>h.state==='pending' && h.canAccept);
+  if (handoff && !overview?.preview) {
+    const accept=async()=>{
+      setAccepting(true); setProblem('');
+      try { await post<void>('/api/sessions/'+encodeURIComponent(v.task.id)+'/handoffs/'+encodeURIComponent(handoff.id)+'/decision',{decision:'accept'}); reload(); }
+      catch { setProblem('未能确认接手，请刷新后核对交接状态。'); }
+      finally { setAccepting(false); }
+    };
+    return <section className="brief-need ask" aria-label="需要你">
+      <div><b>需要你确认接手</b><span>{handoff.sender.displayName} 把这项工作交给你。确认后你成为负责人。</span>
+        <details className="brief-log"><summary>交接说明</summary><Markdown text={handoff.markdown} className="shell-answer" headingTag="h3"/></details>
+        {problem && <small role="alert">{problem}</small>}</div>
+      <button type="button" className="btn ink" disabled={accepting} onClick={()=>void accept()}>{accepting?'正在确认…':'确认接手'}</button>
+    </section>;
+  }
   const handling=v.handling;
   const mine=!overview?.preview && (handling?.actionableByMe ?? !oidcMode);
   const room=(focus?:string)=>group(v.task.id)+(focus?'?focus='+focus:'');

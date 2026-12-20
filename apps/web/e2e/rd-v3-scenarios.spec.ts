@@ -476,3 +476,93 @@ test('员工页主区可以切到经验库和成长，经验标出带入次数�
   await tabs.getByRole('tab', { name: '对话' }).click();
   await expect(page.getByPlaceholder(/单独聊/)).toBeVisible();
 });
+
+test('有等本人确认的交接时，回放先提示确认接手，确认后刷新', async ({ page }) => {
+  const decisions: Array<Record<string, unknown>> = [];
+  let accepted = false;
+  const handoff = (canAccept: boolean) => ({ responsible: { userId: 'u1', displayName: '林岚' }, canDraft: false, candidates: [], handoffs: [{
+    id: '11111111-1111-4111-8111-111111111111', sender: { userId: 'u1', displayName: '林岚' }, recipient: { userId: 'u2', displayName: '沈工' },
+    state: accepted ? 'accepted' : 'pending', markdown: '## 交接\n导出队列还差压测', createdAt: ago(10), decidedAt: null, canAccept: canAccept && !accepted, canWithdraw: false }] });
+  let recipient = true;
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.endsWith('/decision')) { decisions.push(request.postDataJSON() as Record<string, unknown>); accepted = true; return route.fulfill({ status: 204, body: '' }); }
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [project], employees: [staff], active: [], recent: [], inbox: [], triggers: [] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    if (path.endsWith('/sessions/tsk_hand')) return route.fulfill({ json: {
+      task: { id: 'tsk_hand', publicNumber: 'T-2060', projectId: project.id, projectName: project.name, title: '导出队列压测', employeeId: staff.id,
+        employeeName: staff.name, workKind: 'code', state: 'running', deliveryVersion: 0, waitReason: null },
+      workHandoffs: handoff(recipient), plan: null, questions: [], deliveries: [], evidence: null, report: null, mr: null,
+      timeline: [{ eventId: 1, type: 'timeline.step', summary: '正在压测', at: ago(1) }], session: { sandboxes: [], gates: [] },
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/brief/tsk_hand?shell=3');
+  const need = page.getByRole('region', { name: '需要你' });
+  await expect(need).toContainText('需要你确认接手');
+  await expect(need).toContainText('林岚 把这项工作交给你');
+  await need.getByRole('button', { name: '确认接手' }).click();
+  await expect.poll(() => decisions).toEqual([{ decision: 'accept' }]);
+  await expect(need).toContainText('正在进行，没有需要你的事');
+  // 不是接收人：按执行状态提示，不出现确认接手。
+  accepted = false; recipient = false;
+  await page.reload();
+  await expect(need).toContainText('正在进行，没有需要你的事');
+  await expect(need.getByRole('button', { name: '确认接手' })).toHaveCount(0);
+});
+
+test('在员工成长页采纳改进后，配置版本和回退立即更新', async ({ page }) => {
+  let review = { version: 3, revision: 2, canRollback: false, proposals: [{ id: 'sp1', title: '大文件导出', rationale: '同类导出三次成功', evidence: 'tsk_src',
+    skillDraft: { entrypoint: '先查异步阈值，再查二次鉴权' } }] };
+  const posts: Array<Record<string, unknown>> = [];
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname;
+    if (path.endsWith('/skill-proposals') && request.method() === 'POST') {
+      posts.push(request.postDataJSON() as Record<string, unknown>);
+      review = { version: 4, revision: 3, canRollback: true, proposals: [] };
+      return route.fulfill({ json: review });
+    }
+    if (path.endsWith('/skill-proposals')) return route.fulfill({ json: review });
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [project], employees: [{ ...staff, canChat: true }],
+      sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/employees/e1/stats')) return route.fulfill({ json: statsBody });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/dm/e1?shell=3');
+  await page.getByRole('tablist', { name: '员工页' }).getByRole('tab', { name: '成长' }).click();
+  const growth = page.getByRole('region', { name: '成长' });
+  await expect(growth).toContainText('员工配置 · 第 2 版');
+  await growth.getByRole('button', { name: '采纳' }).click();
+  await expect(growth).toContainText('员工配置 · 第 3 版');
+  await expect(growth.getByRole('button', { name: '回退上次采纳' })).toBeVisible();
+  expect(posts).toEqual([{ expectedVersion: 3, action: 'adopt', proposalId: 'sp1' }]);
+});
+
+test('从经验切回对话后，长私聊仍停在最新消息并继续跟随', async ({ page }) => {
+  const chatId = '22222222-2222-4222-8222-222222222222';
+  const at = new Date(Date.now() - 3_600_000).toISOString();
+  const chat = { id: chatId, title: '和小研聊导出', employeeId: 'e1', projectId: null, createdAt: at, updatedAt: at };
+  const turns = Array.from({ length: 40 }, (_, i) => ({ id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, text: `问题 ${i}`,
+    reply: `第 ${i} 条回答，内容较长以便撑开对话区域。`.repeat(3), state: 'completed', createdAt: at }));
+  await page.route('**/rd-api/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/stream')) return route.fulfill({ contentType: 'text/event-stream', body: 'event: snapshot\ndata: ' + JSON.stringify({ chat, turns }) + '\n\n' });
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [project], employees: [{ ...staff, canChat: true }],
+      sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [chat] } });
+    if (path.endsWith('/employees/e1/stats')) return route.fulfill({ json: statsBody });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.setViewportSize({ width: 1440, height: 700 });
+  await page.goto('/#/v3/dm/e1?shell=3');
+  const thread = page.getByRole('region', { name: '私聊记录' });
+  await expect(thread).toContainText('问题 39');
+  const atBottom = () => thread.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+  await expect.poll(atBottom).toBe(true);
+  const tabs = page.getByRole('tablist', { name: '员工页' });
+  await tabs.getByRole('tab', { name: '经验' }).click();
+  await tabs.getByRole('tab', { name: '对话' }).click();
+  await expect(thread).toContainText('问题 39');
+  await expect.poll(atBottom).toBe(true);
+});

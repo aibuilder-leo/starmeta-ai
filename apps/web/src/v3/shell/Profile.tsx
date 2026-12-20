@@ -155,9 +155,9 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
           <div className="kpi"><b>{duration(stats?.leadTimeMedianMs)}</b><span>派活到首次验证通过</span><small>中位数</small></div>
         </div>
         <div className="grp-t">待你决定的改进</div></>}
-      <PrivateSkills id={employee.id} settings={false} onVersion={version => setEmployee({ ...employee, version })}
+      {/* 主区成长页用同一份数据展示提议和配置版本：采纳后版本与回退立即更新。 */}
+      <PrivateSkills id={employee.id} settings={section ? 'both' : false} onVersion={version => setEmployee({ ...employee, version })}
         {...(section ? { emptyHint: '暂时没有待你决定的改进。员工复盘出可复用的做法后会在这里提议，采纳后生成新的配置版本，可以回退。' } : {})} />
-      {section && <PrivateSkills id={employee.id} settings onVersion={version => setEmployee({ ...employee, version })} />}
       {stats && <><div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
       <div className="tiny" style={{ margin: '6px 0 2px' }}>
         {stage === 3 ? '已达到资深阶段' : `下一阶段「${STAGES[stage + 1]}」 · 近 ${stats.windowDays} 天完成 ${stats.completed}/${target} 件`}
@@ -236,7 +236,8 @@ function TrialBlock({ stats }: { stats: EmployeeStats | undefined }) {
   </>;
 }
 
-function PrivateSkills({ id, settings, onVersion, emptyHint }: { id: string; settings: boolean; onVersion?: (version: number) => void; emptyHint?: string }) {
+function PrivateSkills({ id, settings, onVersion, emptyHint }: { id: string; settings: boolean | 'both'; onVersion?: (version: number) => void; emptyHint?: string }) {
+  const showVersion = settings !== false, showProposals = settings !== true;
   const path = '/api/employees/' + encodeURIComponent(id) + '/skill-proposals';
   const [data, set] = useState<SkillReview>();
   const [error, fail] = useState('');
@@ -258,10 +259,10 @@ function PrivateSkills({ id, settings, onVersion, emptyHint }: { id: string; set
     } catch (e) { fail(e instanceof Error ? e.message : '保存失败'); } finally { saving(false); }
   };
   return <>
-    {settings && <div className="set-r"><span className="grow">员工配置 · 第 {data.revision} 版</span>
+    {showVersion && <div className="set-r"><span className="grow">员工配置 · 第 {data.revision} 版</span>
       {data.canRollback && <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('rollback')}>回退上次采纳</button>}</div>}
-    {!settings && !data.proposals.length && emptyHint && <div className="tiny">{emptyHint}</div>}
-    {!settings && data.proposals.map(item => <div className="mi" key={item.id}>
+    {showProposals && !data.proposals.length && emptyHint && <div className="tiny">{emptyHint}</div>}
+    {showProposals && data.proposals.map(item => <div className="mi" key={item.id}>
       <b>技能提议 · {item.title}</b><p>{item.skillDraft.entrypoint}</p><div className="tiny">{item.rationale}</div>
       <div className="acts"><a className="btn sm" href={'#/v3/g/' + encodeURIComponent(item.evidence)}>查看来源</a>
         <button type="button" className="btn sm ink" disabled={busy} onClick={() => void decide('adopt',item.id)}>采纳</button>
