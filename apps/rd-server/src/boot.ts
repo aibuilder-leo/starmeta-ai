@@ -38,6 +38,7 @@ import type { WpsPilotOptions } from './wps-gateway-client';
 import { WpsPilotBridge } from './p1/wps-pilot';
 import { WpsWebAuth } from './p1/wps-web';
 import { WpsConversation } from './p1/wps-conversation';
+import { WpsGroupBridge } from './p1/wps-groups';
 import { FakeSandboxProvider } from './providers/fake-sandbox';
 import { podSandboxFromEnv } from './providers/pod-sandbox';
 import { e2bSandboxFromEnv } from './providers/e2b-sandbox';
@@ -215,6 +216,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   if (!p1) store.automation.recoverOutbox();
   const wpsClient = opts.wpsClient ?? new FakeWpsClient();
   let bridge: WpsPilotBridge | undefined;
+  let wpsGroups: WpsGroupBridge | undefined;
   let scheduler: Scheduler;
 
   let started = false;
@@ -285,7 +287,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     if (opts.wpsPilot) {
       if (!p1?.start || p1.preview || !p1.integrations || !chatDb || !chat || !cards || opts.wpsClient) throw new Error('wps_pilot_requires_writable');
       const origin = p1.redirectUri.origin + p1.auth.basePath;
-      const conversation = new WpsConversation({ chatDb, chat, cards, store, access: p1.access, start: p1.start, publicOrigin: origin });
+      if (discussion) wpsGroups = new WpsGroupBridge({ db, chatDb, store, rounds: discussion, access: p1.access,
+        start: p1.start, pilot: opts.wpsPilot.pilot, companyId: opts.wpsPilot.companyId, publicOrigin: origin });
+      const conversation = new WpsConversation({ chatDb, chat, cards, store, access: p1.access, start: p1.start,
+        publicOrigin: origin, ...(wpsGroups ? { groups: wpsGroups } : {}) });
       bridge = new WpsPilotBridge({ ...opts.wpsPilot, chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
       if (opts.wpsPilot.web) {

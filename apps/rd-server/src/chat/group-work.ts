@@ -5,6 +5,7 @@ import {
   RdError, requestHash, type GroupSummary,
 } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
+import type { Store } from '../store';
 import type { P1Http } from '../p1/http';
 import { MinuteLimit } from '../limits';
 import { isIndependentWorkspace } from '../repositories/independent-workspace';
@@ -15,6 +16,26 @@ import { groupWorks, workById, workByKey, workCommand, workView } from './group-
 const works = '/api/groups/:id/works';
 function available(check: () => unknown) {
   try { return Boolean(check()); } catch { return false; }
+}
+
+/** Shared persistence boundary for browser-created and WPS-created group work. */
+export function saveGroupWork(store: Store, group: GroupSummary, userId: string,
+  body: { text: string; requestId: string; diffOnly?: boolean }, hash: string,
+  draft: Awaited<ReturnType<typeof propose>>, create?: () => void) {
+  const db = store.database;
+  const diffOnly = body.diffOnly || isIndependentWorkspace(store, group.projectId);
+  const id = randomUUID(), message = randomUUID(), at = new Date().toISOString();
+  db.tx(() => {
+    create?.();
+    db.run(`INSERT INTO chat_group_messages(id,group_id,author_kind,author_id,text,state,request_id,created_at)
+      VALUES(?,?,'user',?,?,'posted',?,?)`, message, group.id, userId, body.text, 'work:' + id, at);
+    db.run(`INSERT INTO group_works(id,group_id,group_version,lead_id,author_id,request_id,input_hash,message_id,plan_json,revisions_json,diff_only)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, group.id, group.version, group.team!.leadEmployeeId, userId, body.requestId,
+    hash, message, JSON.stringify(draft.plan), JSON.stringify(draft.revisions), Number(diffOnly));
+    db.run('UPDATE chat_groups SET updated_at=? WHERE id=?', at, group.id);
+    store.audit('group.work.proposed', id, {});
+  });
+  return workById(store, group.id, id);
 }
 
 export function registerGroupWork(app: FastifyInstance, cp: ControlPlane, rounds: ReadOnlyRounds, p1: P1Http | undefined,
@@ -72,18 +93,7 @@ export function registerGroupWork(app: FastifyInstance, cp: ControlPlane, rounds
 
   function save(group: GroupSummary, userId: string, body: { text: string; requestId: string; diffOnly?: boolean },
     hash: string, { plan, revisions }: Awaited<ReturnType<typeof propose>>, create?: () => void) {
-    const diffOnly = body.diffOnly || isIndependentWorkspace(store, group.projectId);
-    const id = randomUUID(), message = randomUUID(), at = new Date().toISOString();
-    db.tx(() => {
-      create?.();
-      db.run(`INSERT INTO chat_group_messages(id,group_id,author_kind,author_id,text,state,request_id,created_at)
-        VALUES(?,?,'user',?,?,'posted',?,?)`, message, group.id, userId, body.text, 'work:' + id, at);
-      db.run(`INSERT INTO group_works(id,group_id,group_version,lead_id,author_id,request_id,input_hash,message_id,plan_json,revisions_json,diff_only)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, group.id, group.version, group.team!.leadEmployeeId, userId, body.requestId,
-      hash, message, JSON.stringify(plan), JSON.stringify(revisions), Number(diffOnly));
-      db.run('UPDATE chat_groups SET updated_at=? WHERE id=?', at, group.id);
-      store.audit('group.work.proposed', id, {});
-    });
+    const id = saveGroupWork(store, group, userId, body, hash, { plan, revisions }, create).id;
     notify(group.id);
     return workById(store, group.id, id);
   }

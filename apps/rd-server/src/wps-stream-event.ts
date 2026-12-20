@@ -16,6 +16,7 @@ const payload = z.object({
   sender: identity, chat: z.object({ id: z.string(), type: z.enum(['p2p', 'single', 'direct', 'group']) }),
   message: z.object({
     id: z.string(), type: z.enum(['text', 'rich_text']), mentions: z.array(mention).max(100).nullish(),
+    quote_msg_id: z.string().optional(),
     content: z.object({
       text: z.union([z.string(), z.object({ content: z.string() })]).optional(),
       rich_text: z.object({ elements: z.array(z.unknown()) }).optional(),
@@ -87,6 +88,7 @@ function normalize(input: unknown, app: Installation): WpsRobotMessage | undefin
   return WpsRobotMessage.safeParse({
     companyId: data.company_id, chatId: chat.id, chatType: chat.type === 'group' ? 'group' : 'p2p',
     senderId: sender.id, messageId: message.id, text,
+    ...(message.quote_msg_id ? { quoteMsgId: message.quote_msg_id } : {}),
     sendTime: data.send_time >= 1e12 ? Math.floor(data.send_time / 1000) : data.send_time,
   }).data;
 }
@@ -105,6 +107,7 @@ export function normalizeWpsPrivateMessage(item: unknown, companyId: string, use
   const message = WpsRobotMessage.safeParse({
     companyId, senderId: userId, chatId, chatType: 'p2p', messageId: row.id,
     sendTime: Math.floor(at / 1000), text: extractText(row, { companyId, appId: '' }).text,
+    ...(row.quote_msg_id ? { quoteMsgId: row.quote_msg_id } : {}),
   }).data;
   return message && { at, message };
 }

@@ -293,7 +293,8 @@ it('routes a group draft only to the requester, starts once on private confirmat
   await configure();
   const draft = await deliver('修复敏感页面【依赖】', group);
   expect(draft[0]).toMatchObject({ id: 'wps-bob', target: 'user', text: expect.stringContaining('验收条件') });
-  expect(draft[1]).toEqual({ id: 'team', target: 'chat', text: '请在与星伴的私聊中查看处理结果。' });
+  expect(draft[1]).toMatchObject({ id: 'team', target: 'chat', text: '请在与星伴的私聊中查看处理结果。' });
+  expect(draft[1]?.replyTo).toBeTypeOf('string');
   const text = '确认 ' + confirmationCode(draft);
   expect((await deliver(text, { senderId: 'wps-alice', chatId: 'other' }))[0]?.text).toContain('确认码无效');
   expect(tasks()).toHaveLength(0);
