@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AlertSpec, CreateTriggerBody, GitlabEventSpec, requiresFirstEnableApproval, TriggerDefinition, TriggerKind, TriggerSpec, UpdateTriggerBody,
+  AlertSpec, alertAnalysisCapabilities, alertRuleProblem, canAnalyseAlerts, CreateTriggerBody, FireTriggerBody, GitlabEventSpec, isInboundTriggerKind, requiresFirstEnableApproval, TriggerDefinition, TriggerKind, TriggerSpec, UpdateTriggerBody,
 } from '../src/rd';
 import type { TriggerDefinition as TriggerDefinitionType } from '../src/rd';
 
@@ -71,5 +71,35 @@ describe('v3 triggers', () => {
     expect(body).toMatchObject({ requestId: 'r', mode: 'act', duty: true, maxConcurrency: 2, dailyLimit: 10 });
     expect(body.spec).toEqual({ kind: 'alert' });
     expect(CreateTriggerBody.safeParse({ ...definition, requestId: 'r', workKind: 'release' }).success).toBe(true);
+  });
+});
+
+describe('alert rules', () => {
+  it('fire through the same token inbound as API rules', () => {
+    expect(TriggerKind.options.filter(isInboundTriggerKind)).toEqual(['api', 'alert']);
+    expect(FireTriggerBody.parse({ externalId: 'A-1', systemId: 'grafana', text: '5xx 升高' })).toMatchObject({ systemId: 'grafana', refs: {} });
+    expect(FireTriggerBody.safeParse({ externalId: 'A-1', systemId: '' }).success).toBe(false);
+  });
+
+  it('only start read-only analysis', () => {
+    const alert = { spec: { kind: 'alert' as const }, taskKind: 'review' as const };
+    expect(alertRuleProblem({ ...alert, workKind: 'analysis' })).toBeNull();
+    expect(alertRuleProblem({ ...alert, workKind: 'review' })).toMatch(/只读排查/);
+    expect(alertRuleProblem({ ...alert })).toMatch(/只读排查/);
+    expect(alertRuleProblem({ spec: { kind: 'alert' }, taskKind: 'coding', workKind: 'code' })).toMatch(/只读排查/);
+    expect(alertRuleProblem({ spec: { kind: 'api' }, taskKind: 'coding', workKind: 'code' })).toBeNull();
+    expect(alertRuleProblem({ ...alert, workKind: 'analysis', mode: 'propose' })).toMatch(/不能只提议/);
+    expect(alertRuleProblem({ ...alert, workKind: 'analysis', mode: 'act' })).toBeNull();
+  });
+});
+
+describe('alert analysts', () => {
+  it('need system access only when the project registers monitors or logs', () => {
+    expect(alertAnalysisCapabilities(true)).toEqual(['read_code', 'submit_report', 'observe_systems']);
+    expect(alertAnalysisCapabilities(false)).toEqual(['read_code', 'submit_report']);
+    expect(canAnalyseAlerts(['observe'], true)).toBe(true);
+    expect(canAnalyseAlerts(['review'], true)).toBe(false);
+    expect(canAnalyseAlerts(['review'], false)).toBe(true);
+    expect(canAnalyseAlerts(['code'], false)).toBe(false);
   });
 });

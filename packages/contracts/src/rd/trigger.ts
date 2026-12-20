@@ -6,6 +6,10 @@ import { WorkKind } from './workitem';
 
 export const TriggerKind = z.enum(['schedule', 'gitlab_event', 'api', 'alert']);
 export type TriggerKind = z.infer<typeof TriggerKind>;
+/** 带令牌入站地址的规则：API 与告警。告警只是单独成类，入站方式相同。 */
+export function isInboundTriggerKind(kind: TriggerKind): kind is 'api' | 'alert' {
+  return kind === 'api' || kind === 'alert';
+}
 export const TriggerStates = ['draft', 'trial', 'enabled', 'paused', 'auto_paused', 'disabled'] as const;
 export type TriggerState = (typeof TriggerStates)[number];
 export const TriggerEvents = ['start_trial', 'enable', 'pause', 'resume', 'auto_pause', 'disable'] as const;
@@ -114,6 +118,9 @@ export const UpdateTriggerBody = z.object({
 }).strict();
 export type UpdateTriggerBody = z.infer<typeof UpdateTriggerBody>;
 const TriggerSample = z.object({ text: z.string().max(8000).default(''), refs: z.record(z.string(), z.string().max(500)).default({}) }).strict();
+/** 重新签发 API / 告警规则的入站令牌：旧令牌立即失效，新令牌只返回这一次。 */
+export const RotateTriggerTokenBody = z.object({ expectedVersion: z.number().int().positive() }).strict();
+export type RotateTriggerTokenBody = z.infer<typeof RotateTriggerTokenBody>;
 export const TriggerStateBody = z.object({
   expectedVersion: z.number().int().positive(), event: z.enum(TriggerEvents),
   acknowledgeCodingAutonomy: z.literal(true).optional(), sample: TriggerSample.optional(),
@@ -121,8 +128,30 @@ export const TriggerStateBody = z.object({
 export type TriggerStateBody = z.infer<typeof TriggerStateBody>;
 export const FireTriggerBody = TriggerSample.extend({
   externalId: z.string().min(1).max(200), targetRef: z.string().max(300).optional(),
+  /** 告警来源的已登记系统 id；未在项目登记的系统会被忽略。 */
+  systemId: z.string().min(1).max(100).optional(),
 }).strict();
 export type FireTriggerBody = z.infer<typeof FireTriggerBody>;
+/**
+ * 告警只触发只读排查：工作项类型必须是分析，修复另行由人确认后安排。
+ * 返回问题说明，满足要求时返回 null。
+ */
+export function alertRuleProblem(def: { spec: { kind: TriggerKind }; taskKind: TaskKind; workKind?: WorkKind | undefined; mode?: 'act' | 'propose' | undefined }): string | null {
+  if (def.spec.kind !== 'alert') return null;
+  if (def.taskKind !== 'review' || def.workKind !== 'analysis') return '告警规则只能发起只读排查（分析）';
+  // 只提议会跳过排查，同意后还会按提案目标开工，所以告警必须直接排查。
+  return def.mode === 'propose' ? '告警规则必须直接排查，不能只提议' : null;
+}
+/** 告警排查需要的能力：项目登记了监控或日志时要能读取这些系统，否则能读代码并提交报告即可。 */
+export function alertAnalysisCapabilities(withSystems: boolean): readonly ('read_code' | 'submit_report' | 'observe_systems')[] {
+  return withSystems ? ['read_code', 'submit_report', 'observe_systems'] : ['read_code', 'submit_report'];
+}
+/** 员工技能对应的能力（只用于表单筛选；服务端仍按岗位和环境复核）。 */
+export function canAnalyseAlerts(skills: readonly string[], withSystems: boolean): boolean {
+  const granted = new Set(['read_code', ...(skills.includes('review') || skills.includes('observe') ? ['submit_report'] : []),
+    ...(skills.includes('observe') ? ['observe_systems'] : [])]);
+  return alertAnalysisCapabilities(withSystems).every((capability) => granted.has(capability));
+}
 /** 首次启用需要人确认：直接执行写代码，或任何发布（v2 的 coding 规则由此保持）。 */
 export function requiresFirstEnableApproval(def: TriggerDefinition): boolean {
   const workKind = def.workKind ?? (def.taskKind === 'coding' ? 'code' : 'review');

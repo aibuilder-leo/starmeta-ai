@@ -5,9 +5,9 @@ import { sanitizeEvidenceText } from '../evidence-text';
 import {
   ErrorCodes, GateAction, inferTaskKind, taskKindOf, InboundEnvelope, parseMention,
   renderGoalTemplate, resolveAssignee, canonicalJson, sha256, RdError, requestHash, transitionTask,
-  transitionTrigger, requiresFirstEnableApproval, type TriggerDefinition, WpsSettings,
+  transitionTrigger, requiresFirstEnableApproval, alertAnalysisCapabilities, alertRuleProblem, isInboundTriggerKind, type TriggerDefinition, WpsSettings, type WorkTarget,
   WPS_CONTEXT_HEADING, type WpsMessage, type WpsAction, type SessionBudget, type CreateTriggerBody,
-  type FireTriggerBody, type TriggerStateBody, type TriggerSpec, type UpdateTriggerBody,
+  type FireTriggerBody, type RotateTriggerTokenBody, type TriggerStateBody, type TriggerSpec, type UpdateTriggerBody,
   ProposalReport, type ProposalDecisionBody,
 } from '@starmeta-ai/contracts/rd';
 import type { TaskRow } from '../store';
@@ -191,7 +191,10 @@ export async function createTrigger(deps: ControlPlaneDeps, body: CreateTriggerB
     const employee = deps.store.mustEmployee(body.employeeId);
     deps.store.mustProject(body.projectId);
     if (!deps.store.readyEmployeeProjects(employee.id).includes(body.projectId)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
-    const token = body.spec.kind === 'api' ? randomBytes(32).toString('base64url') : undefined;
+    const alertProblem = alertRuleProblem(body);
+    if (alertProblem) throw new RdError(ErrorCodes.validation, alertProblem);
+    if (body.spec.kind === 'alert') await assertAlertAnalyst(deps, employee.id, body.projectId);
+    const token = isInboundTriggerKind(body.spec.kind) ? randomBytes(32).toString('base64url') : undefined;
     const created = deps.store.atomic(() => {
       const trigger = deps.store.automation.insertTrigger(body, body.requestId, requestHash(body), token ? sha256(token) : null);
       deps.store.automation.triggerEvent(trigger.id, 'trigger.created', { state: 'draft' });
@@ -208,6 +211,9 @@ export async function updateTrigger(deps: ControlPlaneDeps, id: string, body: Up
     if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '规则已变化，请刷新后重试');
     if (current.state === 'disabled') throw new RdError(ErrorCodes.illegal_transition, '已停用的规则不能修改');
     if (body.spec && body.spec.kind !== current.kind) throw new RdError(ErrorCodes.validation, '改变规则类型需要新建规则');
+    const alertProblem = alertRuleProblem({ spec: { kind: current.kind }, taskKind: current.task_kind,
+      workKind: body.workKind ?? current.work_kind ?? undefined, mode: body.mode ?? current.mode });
+    if (alertProblem) throw new RdError(ErrorCodes.validation, alertProblem);
     const patch: Record<string, string | number | null> = {};
     if (body.name !== undefined) patch.name = body.name;
     if (body.spec !== undefined) { patch.spec_json = JSON.stringify(body.spec); patch.next_run_at = null; }
@@ -218,10 +224,16 @@ export async function updateTrigger(deps: ControlPlaneDeps, id: string, body: Up
     if (body.maxConcurrency !== undefined) patch.max_concurrency = body.maxConcurrency;
     if (body.consecutiveFailureLimit !== undefined) patch.consecutive_failure_limit = body.consecutiveFailureLimit;
     // v3 值守字段：类型、处理方式（直接做 / 只提议）与是否算值守职责。
-    if (body.workKind !== undefined) patch.work_kind = body.workKind;
+    // 工作类型决定权限模式：两者同步更新，否则改成评审的旧编码规则仍会按编码执行。
+    if (body.workKind !== undefined) { patch.work_kind = body.workKind; patch.task_kind = taskKindOf(body.workKind); }
     if (body.mode !== undefined) patch.mode = body.mode;
     if (body.duty !== undefined) patch.duty = body.duty ? 1 : 0;
-    if (current.state === 'enabled' && current.task_kind === 'coding') { patch.state = 'paused'; patch.state_reason = 'needs_reconfirm'; }
+    // 已启用的规则改配置后，原来或修改后需要首次确认（自动改代码、发布）的都先暂停，等人重新确认。
+    const next = { workKind: (body.workKind ?? current.work_kind ?? undefined), taskKind: (patch.task_kind as TaskRow['task_kind'] | undefined) ?? current.task_kind,
+      mode: body.mode ?? current.mode } as TriggerDefinition;
+    if (current.state === 'enabled' && (current.task_kind === 'coding' || requiresFirstEnableApproval(next))) {
+      patch.state = 'paused'; patch.state_reason = 'needs_reconfirm';
+    }
     const updated = deps.store.atomic(() => {
       const rule = deps.store.automation.patchTrigger(id, current.version, patch);
       deps.store.automation.triggerEvent(id, 'trigger.config_updated', { version: rule.version, state: rule.state });
@@ -230,6 +242,29 @@ export async function updateTrigger(deps: ControlPlaneDeps, id: string, body: Up
     });
     return { status: 200, body: { trigger: overview.triggerJson(deps, updated, true) } };
   });
+}
+
+/**
+ * 重新签发入站令牌：没有令牌的旧告警职责、或令牌泄露时使用。旧令牌立即失效；新令牌只在这次响应里出现，
+ * 幂等重放不会再返回它。
+ */
+export async function rotateTriggerToken(deps: ControlPlaneDeps, id: string, body: RotateTriggerTokenBody, key: string | undefined) {
+  return shared.idempotent(deps, key, { op: 'rotate_trigger_token', id, ...body }, async () => {
+    const current = deps.store.automation.mustTrigger(id);
+    if (!isInboundTriggerKind(current.kind)) throw new RdError(ErrorCodes.validation, '只有 API 和告警规则有入站令牌');
+    if (current.version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '规则已变化，请刷新后重试');
+    if (current.state === 'disabled') throw new RdError(ErrorCodes.illegal_transition, '已停用的规则不能签发令牌');
+    const token = randomBytes(32).toString('base64url');
+    const updated = deps.store.atomic(() => {
+      // 换令牌不是配置变更：已批准的版本随之顺延，暂停后仍能直接恢复。
+      const rule = deps.store.automation.patchTrigger(id, current.version, { api_token_hash: sha256(token),
+        ...(current.approved_version === current.version ? { approved_version: current.version + 1 } : {}) });
+      deps.store.automation.triggerEvent(id, 'trigger.token_rotated', { version: rule.version });
+      deps.store.audit('trigger.token_rotate', `重新签发入站令牌 ${rule.name}`, { employeeId: rule.employee_id });
+      return rule;
+    });
+    return { status: 200, body: { trigger: overview.triggerJson(deps, updated, true), apiToken: token as string | undefined } };
+  }, ({ trigger }) => ({ trigger }));
 }
 
 export async function setTriggerState(deps: ControlPlaneDeps, id: string, body: TriggerStateBody, key: string | undefined) {
@@ -241,7 +276,7 @@ export async function setTriggerState(deps: ControlPlaneDeps, id: string, body: 
       const spec = JSON.parse(current.spec_json) as TriggerSpec;
       const now = new Date();
       const envelope = InboundEnvelope.parse({
-        source: spec.kind, dedupeKey: `trial:${id}:${current.version + 1}`, occurredAt: now.toISOString(),
+        source: spec.kind === 'alert' ? 'api' : spec.kind, dedupeKey: `trial:${id}:${current.version + 1}`, occurredAt: now.toISOString(),
         actor: { kind: 'local_user', externalId: 'owner' },
         text: spec.kind === 'schedule' ? '' : body.sample?.text ?? '', refs: body.sample?.refs ?? {}, triggerId: id,
       });
@@ -250,6 +285,8 @@ export async function setTriggerState(deps: ControlPlaneDeps, id: string, body: 
     }
     const next = transitionTrigger(current.state, body.event);
     const enabling = next === 'enabled';
+    // 启用前复查：创建后项目可能新登记了监控或日志，员工也可能换了岗位。
+    if (enabling && current.kind === 'alert') await assertAlertAnalyst(deps, current.employee_id, current.project_id);
     // 首次启用需要人确认：只有“直接做且会改代码”的职责或发布职责（技术方案 3.7）。
     // 只提议（mode='propose'）不写代码、不发布，因此不需要这次确认。
     const needsApproval = requiresFirstEnableApproval({
@@ -301,20 +338,47 @@ export async function setTriggerState(deps: ControlPlaneDeps, id: string, body: 
 
 export function verifyTriggerToken(deps: ControlPlaneDeps, triggerId: string, token: string, localToken: string): boolean {
   const trigger = deps.store.automation.getTrigger(triggerId);
-  if (!token || token === localToken || trigger?.kind !== 'api' || !trigger.api_token_hash) return false;
+  if (!token || token === localToken || !trigger || !isInboundTriggerKind(trigger.kind) || !trigger.api_token_hash) return false;
   const actual = Buffer.from(sha256(token)); const expected = Buffer.from(trigger.api_token_hash);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 export async function fireTrigger(deps: ControlPlaneDeps, triggerId: string, body: FireTriggerBody) {
   const trigger = deps.store.automation.mustTrigger(triggerId);
-  if (trigger.kind !== 'api') throw new RdError(ErrorCodes.validation, '该规则不是 API 规则');
+  if (!isInboundTriggerKind(trigger.kind)) throw new RdError(ErrorCodes.validation, '该规则不是 API 或告警规则');
+  // 告警编号与系统由平台写入引用，覆盖正文里的同名字段。
+  const alert = trigger.kind === 'alert' ? { alertId: body.externalId, ...(body.systemId ? { systemId: body.systemId } : {}) } : {};
   const envelope = InboundEnvelope.parse({
     source: 'api', dedupeKey: `api:${triggerId}:${body.externalId}`, occurredAt: new Date().toISOString(),
     actor: { kind: 'api_client', externalId: triggerId }, text: body.text,
-    refs: { ...body.refs, ...(body.targetRef !== undefined ? { targetRef: body.targetRef } : {}) }, triggerId,
+    refs: { ...body.refs, ...(body.targetRef !== undefined ? { targetRef: body.targetRef } : {}), ...alert }, triggerId,
   });
   return ingestEnvelope(deps, envelope, triggerId);
+}
+
+/**
+ * 告警排查需要的能力：项目登记了监控或日志时要能读取这些系统，否则至少能读代码并提交报告。
+ * 与派发分析工作项时的检查一致，避免规则能启用、告警来了却建不出任务。
+ */
+async function assertAlertAnalyst(deps: ControlPlaneDeps, employeeId: string, projectId: string) {
+  const employee = deps.store.mustEmployee(employeeId);
+  const withSystems = deps.store.v3.systemsForProject(projectId).some((system) => system.kind === 'monitor' || system.kind === 'log');
+  const required = alertAnalysisCapabilities(withSystems);
+  const environment = shared.environment(deps);
+  const ceiling = (await shared.configuration(deps, employee))?.template.capabilityCeiling ?? [];
+  if (!required.every((capability) => environment.capabilities.includes(capability) && ceiling.includes(capability))) {
+    throw new RdError(ErrorCodes.not_ready, withSystems ? '负责员工不能读取项目登记的监控和日志，无法排查告警' : '负责员工不能提交只读分析报告，无法排查告警');
+  }
+}
+
+/**
+ * 告警工作项的目标：告警编号取平台写入的引用；系统只认本项目登记过的，
+ * 这样分析阶段会把它列为必需读取的系统，未登记的不会被当成证据来源。
+ */
+function alertTarget(deps: ControlPlaneDeps, projectId: string, event: InboundEnvelope): WorkTarget {
+  const systemId = event.refs.systemId;
+  const registered = systemId && deps.store.v3.systemsForProject(projectId).some((system) => system.id === systemId);
+  return { type: 'alert', externalId: (event.refs.alertId || event.dedupeKey).slice(0, 200), ...(registered ? { systemId } : {}) };
 }
 
 export async function ingestEnvelope(deps: ControlPlaneDeps, envelope: InboundEnvelope, triggerId: string, options: InboundOptions = {}) {
@@ -330,7 +394,8 @@ export async function ingestEnvelope(deps: ControlPlaneDeps, envelope: InboundEn
         // 只提议的职责把提案本身作为工作项（只读类型）；直接做则用规则配置的工作项类型。
         taskKind: trigger.mode === 'propose' ? taskKindOf('proposal') : trigger.task_kind, requestId: `inbound:${event.dedupeKey}`,
         ...(trigger.mode === 'propose' ? { workKind: 'proposal' as const } : trigger.work_kind ? { workKind: trigger.work_kind } : {}),
-        ...(mergeRequestIid && Number.isInteger(mergeRequestIid) && mergeRequestIid > 0 ? { mergeRequestIid } : {}) };
+        ...(mergeRequestIid && Number.isInteger(mergeRequestIid) && mergeRequestIid > 0 ? { mergeRequestIid } : {}),
+        ...(trigger.kind === 'alert' && trigger.mode !== 'propose' ? { target: alertTarget(deps, trigger.project_id, event) } : {}) };
       return { body, prepared: await deps.lifecycle.prepareSession(body) };
     },
     insert: (trigger, event, prepared, inboundId, trial) => {
@@ -358,7 +423,8 @@ export function listDuties(deps: ControlPlaneDeps, projectIds?: readonly string[
       const project = deps.store.getProject(trigger.project_id);
       const runs = deps.store.automation.runs(trigger.id, projectIds === undefined ? undefined : trigger.project_id);
       return {
-        id: trigger.id, name: trigger.name, kind: trigger.kind, spec: JSON.parse(trigger.spec_json) as TriggerSpec,
+        id: trigger.id, name: trigger.name, kind: trigger.kind, spec: JSON.parse(trigger.spec_json) as TriggerSpec, hasInboundToken: Boolean(trigger.api_token_hash),
+        taskKind: trigger.task_kind,
         goalTemplate: trigger.goal_template,
         workKind: trigger.work_kind, mode: trigger.mode, duty: trigger.duty === 1, state: trigger.state,
         stateReason: trigger.state_reason,

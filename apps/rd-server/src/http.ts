@@ -51,7 +51,7 @@ import {
   ChangeWorkKindBody,
   StartBody,
   StopBody,
-  TriggerStateBody,
+  RotateTriggerTokenBody, TriggerStateBody,
   UpdateTriggerBody,
   EmployeeStateBody,
   ErrorCodes,
@@ -509,6 +509,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/triggers', async (req, reply) => send(reply, cp.createTrigger(parse(CreateTriggerBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/triggers/:id/config', async (req, reply) => send(reply, cp.updateTrigger((req.params as { id: string }).id, parse(UpdateTriggerBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/triggers/:id/state', async (req, reply) => send(reply, cp.setTriggerState((req.params as { id: string }).id, parse(TriggerStateBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/triggers/:id/token', async (req, reply) => send(reply, cp.rotateTriggerToken((req.params as { id: string }).id, parse(RotateTriggerTokenBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/v1/inbound/:triggerId', async (req, reply) => {
     const id = (req.params as { triggerId: string }).triggerId;
     const header = req.headers.authorization ?? '';

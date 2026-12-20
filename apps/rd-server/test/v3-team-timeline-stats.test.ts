@@ -181,3 +181,26 @@ it('does not reassign a read-only check when the newly hired employee cannot sub
     removeTestDir(server.dir);
   }
 });
+
+it('counts root work by scenario in employee stats', async () => {
+  const runtime = new FakeRuntime();
+  runtime.deferExecute = true;
+  const server = tempServer({ runtime, authToken: 'token' });
+  try {
+    const employee = await hire(server.cp);
+    const create = async (key: string) => (await server.cp.createSession({ requestId: key, goal: '同步订单价格 ' + key, employeeId: employee.id, runnerPref: 'auto' }, key)).body.task;
+    await create('scenario-request');
+    const chat = await create('scenario-chat');
+    const alert = await create('scenario-alert');
+    server.cp.store.systemPatch(chat.id, { source_kind: 'im_wps' });
+    server.cp.store.systemPatch(alert.id, { source_kind: 'api', target_json: JSON.stringify({ type: 'alert', externalId: 'A-1' }) });
+    const stats = (await server.app.inject({ url: '/api/employees/' + employee.id + '/stats', headers: { authorization: 'Bearer token' } })).json();
+    expect(stats.scenarios).toEqual({
+      incident: { total: 1, completed: 0 }, chat: { total: 1, completed: 0 },
+      request: { total: 1, completed: 0 }, routine: { total: 0, completed: 0 },
+    });
+  } finally {
+    await server.release();
+    removeTestDir(server.dir);
+  }
+});

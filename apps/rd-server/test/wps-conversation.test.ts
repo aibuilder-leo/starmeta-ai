@@ -143,3 +143,17 @@ it('checks the binding again after async preparation and starts only one native 
   await expect.poll(async () => (await view()).handling?.kind, { timeout: 45_000 }).toBe('gate');
   expect((await view()).p1Features.approvableGateIds).toEqual([]);
 }, 90_000);
+
+it('answers a clear group question privately without drafting a task, and keeps requests as drafts', async () => {
+  const { conversation, input, options, tasks } = await fixture();
+  const question = await conversation.handle(input('为什么导出会超时？', group));
+  expect(question).toEqual([{ target: 'user', text: '回复 为什么导出会超时？' }, { target: 'chat', text: '已在私聊中回复你的问题。' }]);
+  expect(options.chatDb.all('SELECT id FROM chat_task_cards')).toHaveLength(0);
+  // Each group question gets its own empty thread, like a group draft.
+  await conversation.handle(input('订单表的索引是什么', group));
+  expect(options.chatDb.all('SELECT chat_id FROM wps_threads')).toHaveLength(2);
+  const request = await conversation.handle(input('能不能帮我加个导出按钮？', group));
+  expect(request[0]!.text).toContain('任务草稿（未启动）');
+  expect(request[1]).toEqual({ target: 'chat', text: '请在与星伴的私聊中查看处理结果。' });
+  expect(tasks()).toHaveLength(0);
+});

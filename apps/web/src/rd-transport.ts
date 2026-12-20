@@ -3,6 +3,8 @@ export const workbenchRoot = document.querySelector('base')?.getAttribute('href'
 export const enterpriseApi = workbenchRoot + 'rd-api';
 const localBase = import.meta.env.VITE_RD_API ?? '/rd-api';
 const apiBase = oidcMode ? enterpriseApi : localBase;
+/** 服务接口的完整地址，例如告警系统要调用的入站地址。 */
+export function rdApiUrl(path: string): string { return new URL(apiBase + path, location.origin).href; }
 const localToken = import.meta.env.VITE_RD_AUTH_MODE === 'oidc'
   ? undefined : (import.meta.env.VITE_STARMATE_DEV_SESSION ?? 'dev-session');
 

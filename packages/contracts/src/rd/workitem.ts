@@ -88,3 +88,23 @@ export const WorkTarget = z.discriminatedUnion('type', [
   z.object({ type: z.literal('alert'), systemId: z.string().min(1).optional(), externalId: z.string().max(200) }).strict(),
 ]);
 export type WorkTarget = z.infer<typeof WorkTarget>;
+
+/**
+ * 研发日常场景（场景工作台）。只按平台字段判断，不读目标文字：告警目标算线上问题；
+ * WPS 群消息进来的算群里的请求；定时、事件、提议算值守与提议；其余都是日常需求。
+ * 会议纪要来自纪要接口，不在工作项上标记。
+ */
+export const WorkScenario = z.enum(['incident', 'chat', 'request', 'routine']);
+export type WorkScenario = z.infer<typeof WorkScenario>;
+
+export function workScenario(work: { sourceKind: SessionSource['kind']; target?: WorkTarget | null }): WorkScenario {
+  if (work.target?.type === 'alert') return 'incident';
+  switch (work.sourceKind) {
+    case 'im_wps': return 'chat';
+    case 'schedule':
+    case 'gitlab_event':
+    case 'api':
+    case 'proposal': return 'routine';
+    default: return 'request';
+  }
+}

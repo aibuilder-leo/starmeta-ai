@@ -17,7 +17,7 @@ import {
   type WpsAction, type TaskKind, type ProjectCommand, type AcceptanceCheck, type DeliveryKind,
   type TaskListView, type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
   type UpdateEmployeeSkillsBody, type GateDecisionBody, type CreateTriggerBody,
-  type FireTriggerBody, type TriggerStateBody, type UpdateTriggerBody, type UpdateProjectCloudBody,
+  type FireTriggerBody, type RotateTriggerTokenBody, type TriggerStateBody, type UpdateTriggerBody, type UpdateProjectCloudBody,
   type UpdateProjectRetrospectiveBody,
   type UpdateProjectKnowledgeBody, type SetSessionRunnerBody, type ReconcilePublishBody,
   type SystemKind, type SetTeamBody, type TeamTask, type DeployTarget, type ProposalDecisionBody,
@@ -469,6 +469,10 @@ export class ControlPlane {
 
   async updateTrigger(id: string, body: UpdateTriggerBody, key: string | undefined) {
     return duties.updateTrigger(this.deps, id, body, key);
+  }
+
+  async rotateTriggerToken(id: string, body: RotateTriggerTokenBody, key: string | undefined) {
+    return duties.rotateTriggerToken(this.deps, id, body, key);
   }
 
   async setTriggerState(id: string, body: TriggerStateBody, key: string | undefined) {

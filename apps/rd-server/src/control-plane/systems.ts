@@ -1,3 +1,8 @@
+import * as authority from './authority';
+import { codeHostProjectRef } from '../review-target';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { git } from '../git';
 import {
   ErrorCodes, RdError, sameOrigin, ProjectSystem, type SystemKind, type SystemLoginState,
 } from '@starmeta-ai/contracts/rd';
@@ -221,7 +226,7 @@ export function observeRuntime(deps: ControlPlaneDeps, task: TaskRow): ObserveRu
       return { observationId: stored.row.id, url: captured.url, modelText: stored.modelText, textBytes: stored.textBytes, truncated: stored.truncated };
     },
     changesRecent: async ({ hours }) => {
-      const recent = recentChangesFor(deps, task, hours);
+      const recent = await recentChangesFor(deps, task, hours);
       // 平台记录“模型实际看到过的变更”，分析报告只能引用这些 ref。
       for (const change of recent) { changes.add(change.ref); changes.add(change.sha); }
       return recent;
@@ -229,10 +234,77 @@ export function observeRuntime(deps: ControlPlaneDeps, task: TaskRow): ObserveRu
   };
 }
 
-/** 模拟代码托管的近期变更：确定性合成数据，只读，不含凭证与真实地址。 */
-function recentChangesFor(deps: ControlPlaneDeps, task: TaskRow, hours: number): Array<{ ref: string; title: string; mergedAt: string; sha: string }> {
+type RecentChange = { ref: string; title: string; mergedAt: string; sha: string; timeBasis: 'merged' | 'committed' };
+
+/**
+ * 近期变更：项目基线分支最近 N 小时进入的变更（只读），合并两种来源并按提交去重：
+ * 真实代码托管的合并记录（合并时间）与本地基线分支的提交（直接推送也在内）。本地优先按分支记录
+ * （reflog）里指针移动的时间计算，快进合入的旧提交也按合入时间算；没有分支记录时退回提交时间并标明口径。
+ * 不返回合成记录，读不到时为空。
+ */
+async function recentChangesFor(deps: ControlPlaneDeps, task: TaskRow, hours: number): Promise<RecentChange[]> {
   const project = deps.store.mustProject(task.project_id);
-  const baseSha = deps.workspace.resolveBaseline(project.repo_path, project.base_branch);
-  const mergedAt = new Date(Date.now() - Math.max(1, Math.min(hours, 1)) * 60 * 60 * 1000).toISOString();
-  return [{ ref: 'MR!1', title: '合成变更：上游超时修复', mergedAt, sha: baseSha }];
+  const window = Math.max(1, Math.min(Math.trunc(hours) || 24, 168));
+  const since = Date.now() - window * 3_600_000;
+  const bySha = new Map<string, RecentChange>();
+  for (const change of localRecentChanges(deps, project.repo_path, project.base_branch, window, since)) bySha.set(change.sha, change);
+  const host = authority.codeHostForProject(deps, project.id);
+  if (host && host.mode !== 'fake') {
+    try {
+      const merged = await host.recentChanges(codeHostProjectRef(project), new Date(since).toISOString());
+      const branch = project.base_branch.replace(/^refs\/heads\//, '');
+      // 有确切合并时间的托管记录覆盖本地推算的时间。
+      for (const change of merged) if (change.ref === branch && Date.parse(change.mergedAt) >= since) {
+        bySha.set(change.sha, { ref: change.sha.slice(0, 12), title: change.title.slice(0, 200), sha: change.sha, mergedAt: new Date(change.mergedAt).toISOString(), timeBasis: 'merged' });
+      }
+    } catch { /* 代码托管暂时不可用时只用本地分支记录。 */ }
+  }
+  // 按实际时间排序后再截取：本地与托管的时间可能带不同时区偏移。
+  return [...bySha.values()].sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt)).slice(0, 20);
+}
+
+/** 本地候选先多取一些，与托管记录合并、按时间排序后再截到 20 条。 */
+const LOCAL_CANDIDATES = 100;
+
+function localRecentChanges(deps: ControlPlaneDeps, repo: string, base: string, window: number, since: number): RecentChange[] {
+  const home = join(deps.workspace.dataDir, 'platform-home');
+  mkdirSync(home, { recursive: true });
+  // 选项必须在 --end-of-options 之前，之后的参数只当作版本范围。
+  const commits = (limit: number, range: string[], options: string[] = []) => {
+    const result = git(repo, ['log', '--first-parent', '-n', String(limit), ...options, '--format=%H%x1f%cI%x1f%s', '--end-of-options', ...range], home);
+    if (result.status !== 0) return [];
+    return result.stdout.split('\n').filter(Boolean).flatMap((line) => {
+      const [sha, committedAt, title] = line.split('\x1f');
+      return sha && /^[a-f0-9]{40,64}$/.test(sha) && committedAt ? [{ sha, committedAt, title: (title ?? '').slice(0, 200) }] : [];
+    });
+  };
+  // 基线可以登记成短分支名或完整引用；分支记录要用解析出的完整引用读取。
+  // rev-parse 在部分 Git 版本里会把 --end-of-options 原样输出，这里改为拒绝以 - 开头的基线。
+  const resolved = base.startsWith('-') ? undefined : git(repo, ['rev-parse', '--symbolic-full-name', base], home);
+  const fullRef = resolved?.status === 0 ? resolved.stdout.trim() : '';
+  const reflog = fullRef.startsWith('refs/') ? git(repo, ['reflog', 'show', '--date=unix', '--format=%H%x1f%gd%x1f%gs', '--end-of-options', fullRef], home) : undefined;
+  const moves = reflog?.status === 0 ? reflog.stdout.split('\n').filter(Boolean).flatMap((line) => {
+    const [sha, selector, subject] = line.split('\x1f');
+    const at = Number(/@\{(\d+)\}$/.exec(selector ?? '')?.[1]);
+    return sha && Number.isFinite(at) ? [{ sha, at: at * 1000, subject: subject ?? '' }] : [];
+  }) : [];
+  if (moves.length) {
+    const seen = new Set<string>();
+    const recent: RecentChange[] = [];
+    // 分支记录从新到旧：每次移动带来的提交是“上一位置..本次位置”的第一父链。最早一条记录只有是
+    // 仓库的首笔提交时才算进入分支；克隆、建分支或日志过期留下的记录不代表合入时间。
+    moves.forEach((move, index) => {
+      if (move.at < since) return;
+      const previous = moves[index + 1]?.sha;
+      if (!previous && !move.subject.startsWith('commit (initial)')) return;
+      for (const commit of previous ? commits(LOCAL_CANDIDATES, [`${previous}..${move.sha}`]) : commits(1, [move.sha])) {
+        if (seen.has(commit.sha) || recent.length >= LOCAL_CANDIDATES) continue;
+        seen.add(commit.sha);
+        recent.push({ ref: commit.sha.slice(0, 12), title: commit.title, sha: commit.sha, mergedAt: new Date(move.at).toISOString(), timeBasis: 'merged' });
+      }
+    });
+    return recent;
+  }
+  return commits(LOCAL_CANDIDATES, [`${base}^{commit}`], [`--since=${window} hours ago`]).map((commit) => ({
+    ref: commit.sha.slice(0, 12), title: commit.title, sha: commit.sha, mergedAt: new Date(commit.committedAt).toISOString(), timeBasis: 'committed' as const }));
 }

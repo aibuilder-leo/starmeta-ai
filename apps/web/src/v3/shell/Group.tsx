@@ -1,4 +1,5 @@
 import { readyForProject } from '../employee/assignments';
+import { OriginTag } from './ScenarioBoard';
 import { AcceptDelivery } from '../work/ManualAcceptance';
 import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
@@ -8,7 +9,7 @@ import './group-questions.css';
 import './task-room.css';
 import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
-import { AnalysisDetails } from './AnalysisDetails';
+import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
 import { WatchTask } from '../assistant/Entry';
 import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
@@ -225,6 +226,7 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
           <div className="task-path">
             {session.task.projectName && <><span title={session.task.projectName}>{session.task.projectName}</span><i>/</i></>}
             任务群 <i>/</i> {session.task.publicNumber}
+            <OriginTag sourceKind={session.session.sourceKind} triggerName={session.session.triggerName} target={session.task.target} />
           </div>
           <h1><b title={session.task.title}>{session.task.title}</b></h1>
         </div>
@@ -655,7 +657,7 @@ function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: ((co
   const report = currentReport(session);
   const artifacts = delivery?.codingArtifacts;
   if (report) return <div className="report-detail">
-    {'conclusion' in report ? <AnalysisDetails report={report} /> : <>
+    {'conclusion' in report ? <AnalysisDetails report={report} incident={incidentMetaOf(session)} /> : <>
       <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
       {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {item.title}</h3><p>{item.description}</p></section>)}
       {!!report.limitations.length && <><h3>评审限制</h3><p>{report.limitations.join('、')}</p></>}

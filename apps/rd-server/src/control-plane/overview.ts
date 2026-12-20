@@ -213,7 +213,7 @@ export function triggerJson(deps: ControlPlaneDeps, trigger: TriggerRow, detail 
   const runs = deps.store.automation.runs(trigger.id);
   const spec = JSON.parse(trigger.spec_json) as TriggerSpec;
   return {
-    id: trigger.id, name: trigger.name, kind: trigger.kind, spec, taskKind: trigger.task_kind,
+    id: trigger.id, name: trigger.name, kind: trigger.kind, spec, taskKind: trigger.task_kind, hasInboundToken: Boolean(trigger.api_token_hash),
     employeeId: trigger.employee_id, employee: employee ? { id: employee.id, name: employee.name, color: employee.color } : null,
     projectId: trigger.project_id, project: project ? { id: project.id, name: project.name } : null,
     goalTemplate: trigger.goal_template, runnerPref: trigger.runner_pref, budget: JSON.parse(trigger.budget_json) as SessionBudget,

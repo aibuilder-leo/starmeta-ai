@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AnalysisClaim, AnalysisEvidenceRef, AnalysisReport, analysisReportIssues, confidenceCeiling, Observation,
+  AnalysisClaim, AnalysisEvidenceRef, AnalysisReport, analysisReportIssues, confidenceCeiling, incidentChanges, incidentPostmortem, Observation,
   ProjectSystem, SystemKind, SystemLoginState, sameOrigin,
 } from '../src/rd/observation';
 import type { AnalysisClaim as Claim, AnalysisReport as Report } from '../src/rd/observation';
@@ -190,5 +190,45 @@ describe('analysisReportIssues', () => {
   });
   it('treats unconfirmed claims without evidence as valid', () => {
     expect(analysisReportIssues(report([claim(), claim({ evidence: [observationRef('obs-1')] })]), ctx)).toEqual([]);
+  });
+});
+
+describe('incident postmortem draft', () => {
+  const incident: Report = {
+    conclusion: '重试复用原任务但没有刷新下载签名', confidence: 'medium',
+    claims: [
+      claim({ text: '签名 15 分钟后过期', status: 'confirmed', evidence: [observationRef('obs_1'), changeRef('!42')] }),
+      claim({ text: '影响约 30% 的失败任务', evidence: [] }),
+      claim({ text: '重试入口复用任务', status: 'confirmed', evidence: [codeRef({ path: 'src/retry.ts', startLine: 10, endLine: 10 }), changeRef('!42')] }),
+    ],
+    notRuledOut: ['队列积压'], recommendation: '重试时重新签发签名', unreadSystems: ['log'],
+  };
+
+  it('lists each referenced change once', () => {
+    expect(incidentChanges(incident)).toEqual(['!42']);
+    expect(incidentChanges(report([claim()]))).toEqual([]);
+  });
+
+  it('keeps confirmed facts apart from unverified claims and adds no new conclusions', () => {
+    const draft = incidentPostmortem(incident, { title: '发票导出重试失败', publicNumber: 'T-2054', systemId: 'grafana', alertId: 'A-1', employeeName: '小研' });
+    expect(draft).toContain('# 复盘草稿：发票导出重试失败');
+    expect(draft).toContain('- 来源：告警 A-1（系统 grafana）');
+    expect(draft).toContain('可信度中');
+    expect(draft).toContain('- 签名 15 分钟后过期（证据：观察记录 obs_1；变更 !42）');
+    expect(draft).toContain('- 重试入口复用任务（证据：src/retry.ts:10@aaaaaaaa；变更 !42）');
+    const facts = draft.slice(draft.indexOf('## 已确认的事实'), draft.indexOf('## 待核实'));
+    expect(facts).not.toContain('影响约 30%');
+    expect(draft.slice(draft.indexOf('## 待核实'))).toContain('- 影响约 30% 的失败任务');
+    expect(draft).toContain('## 相关变更\n- !42');
+    expect(draft).toContain('## 尚未排除\n- 队列积压');
+    expect(draft).toContain('## 未读取的系统\n- log');
+    expect(draft).toContain('- [ ] 负责人确认根因');
+  });
+
+  it('says plainly when nothing is confirmed and omits empty sections', () => {
+    const draft = incidentPostmortem(report([claim({ text: '可能是缓存' })]), { title: 'x', publicNumber: 'T-1' });
+    expect(draft).toContain('## 已确认的事实\n- 暂无已确认的事实');
+    expect(draft).not.toContain('## 相关变更');
+    expect(draft).not.toContain('来源：');
   });
 });

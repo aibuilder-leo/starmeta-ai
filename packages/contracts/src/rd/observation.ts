@@ -151,3 +151,48 @@ export function analysisReportIssues(
   }
   return [...ANALYSIS_ISSUE_CODES].filter((code) => found.has(code));
 }
+
+const confidenceText = { high: '高', medium: '中', low: '低' } as const;
+function evidenceText(ref: AnalysisEvidenceRef): string {
+  if (ref.type === 'observation') return '观察记录 ' + ref.observationId;
+  if (ref.type === 'change') return '变更 ' + ref.ref;
+  return `${ref.path}:${ref.startLine}${ref.endLine !== ref.startLine ? '-' + ref.endLine : ''}@${ref.sha.slice(0, 8)}`;
+}
+
+/** 排查报告里引用过的变更（MR 或提交），去重后按出现顺序返回。 */
+export function incidentChanges(report: Pick<AnalysisReport, 'claims'>): string[] {
+  const refs = report.claims.flatMap((claim) => claim.evidence.flatMap((ref) => ref.type === 'change' ? [ref.ref] : []));
+  return [...new Set(refs)];
+}
+
+export interface IncidentMeta {
+  title: string; publicNumber: string; systemId?: string | undefined; alertId?: string | undefined;
+  employeeName?: string | undefined; finishedAt?: string | undefined;
+}
+
+/**
+ * 线上问题的复盘草稿（Markdown）。只整理排查报告里已有的内容：已确认与待核实分开，
+ * 不补写报告没有的结论；后续行动留给负责人勾选。
+ */
+export function incidentPostmortem(report: AnalysisReport, meta: IncidentMeta): string {
+  const confirmed = report.claims.filter((claim) => claim.status === 'confirmed');
+  const pending = report.claims.filter((claim) => claim.status === 'unconfirmed');
+  const changes = incidentChanges(report);
+  const line = (claim: AnalysisClaim) => '- ' + claim.text + (claim.evidence.length ? '（证据：' + claim.evidence.map(evidenceText).join('；') + '）' : '');
+  const alert = meta.alertId ? `告警 ${meta.alertId}${meta.systemId ? `（系统 ${meta.systemId}）` : ''}` : meta.systemId ? `系统 ${meta.systemId}` : null;
+  const sections = [
+    `# 复盘草稿：${meta.title}`,
+    `> 根据排查任务 ${meta.publicNumber} 的报告生成，发布前请负责人核对。`,
+    ['## 概要', ...(alert ? [`- 来源：${alert}`] : []), `- 排查：${meta.employeeName ?? '数字员工'}，可信度${confidenceText[report.confidence]}`,
+      ...(meta.finishedAt ? [`- 报告时间：${meta.finishedAt}`] : [])].join('\n'),
+    '## 结论\n' + report.conclusion,
+    confirmed.length ? '## 已确认的事实\n' + confirmed.map(line).join('\n') : '## 已确认的事实\n- 暂无已确认的事实',
+    ...(pending.length ? ['## 待核实\n' + pending.map(line).join('\n')] : []),
+    ...(changes.length ? ['## 相关变更\n' + changes.map((ref) => '- ' + ref).join('\n')] : []),
+    ...(report.notRuledOut.length ? ['## 尚未排除\n' + report.notRuledOut.map((item) => '- ' + item).join('\n')] : []),
+    ...(report.unreadSystems.length ? ['## 未读取的系统\n' + report.unreadSystems.map((item) => '- ' + item).join('\n')] : []),
+    '## 建议与后续行动\n' + (report.recommendation ? report.recommendation + '\n' : '') +
+      '- [ ] 负责人确认根因\n- [ ] 安排修复并补回归测试\n- [ ] 评估是否需要调整监控或告警',
+  ];
+  return sections.join('\n\n') + '\n';
+}

@@ -60,3 +60,17 @@ export const WpsGatewayRpc = {
     output: z.strictObject({ email: z.email().nullable(), active: z.boolean(), externalIdHash: z.string().regex(/^[0-9a-f]{64}$/).optional() }),
   },
 };
+
+const QUESTION_START = /^(?:请问|咨询一下|为什么|为啥|怎么|如何|怎样|是否|能否|有没有|是不是|哪|什么|谁|多少|几)/u;
+const QUESTION_END = /(?:[?？]|吗|呢|么)[。！!\s]*$/u;
+const REQUEST_WORDS = /帮我|帮忙|麻烦|派活|安排|需要|实现|新增|增加|添加|加个|加一|修复|修一|修改|改成|改为|改一|重构|开发|上线到|发布到|部署到|删除|优化|补测试|补一/u;
+
+/**
+ * 群里 @ 员工的消息是提问还是派活。只认明显的提问：以疑问词开头或以问号、疑问语气结尾，
+ * 且不含派活类词语；拿不准时按派活处理，仍要本人确认后才会开工。
+ */
+export function wpsMentionIntent(text: string): 'question' | 'request' {
+  const value = text.trim();
+  if (!value || REQUEST_WORDS.test(value)) return 'request';
+  return QUESTION_START.test(value) || QUESTION_END.test(value) ? 'question' : 'request';
+}
