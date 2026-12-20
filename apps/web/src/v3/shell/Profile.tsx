@@ -68,14 +68,17 @@ function duration(ms: number | null | undefined) {
   return `${Number((ms / 3_600_000).toFixed(1))} 小时`;
 }
 
-export function Profile({ employee: initial, drill, canManage = false, record, overview, refresh }: {
+export function Profile({ employee: initial, drill, canManage = false, record, overview, refresh, section }: {
   overview?: Overview | null; refresh?: () => void;
   employee: V3Employee; drill?: boolean; canManage?: boolean; record?: EmployeeRecordData;
+  /** 在员工页主区单独展示“成长”或“经验（记忆）”，不显示档案头和标签栏。 */
+  section?: 'growth' | 'memory';
 }) {
   const [employee, setEmployee] = useState(initial);
   const [skillError, setSkillError] = useState<string>();
   useEffect(() => setEmployee(initial), [initial]);
-  const [tab, setTab] = useState<'overview' | 'work' | 'growth' | 'memory' | 'settings'>('overview');
+  const [chosen, setTab] = useState<'overview' | 'work' | 'growth' | 'memory' | 'settings'>('overview');
+  const tab = section ?? chosen;
   const separate = useEmployeeStats(record ? undefined : initial.id, initial.state);
   const { stats, failed, setStats } = record ?? separate;
   const [metrics, setMetrics] = useState<MetricsView>();
@@ -110,10 +113,10 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
   const tabs = { overview: '概览', work: '工作', growth: '成长', memory: '记忆', settings: '设置' } as const;
   const reasonsTotal = (stats?.failureReasons ?? []).reduce((n, item) => n + item.count, 0);
   return <>
-    <div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.positionName ? employee.positionName + ' · ' : ''}{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''}{stats && ' · ' + STAGES[stage]}</div></div>
+    {!section && <><div className="pro"><EmpAv employee={employee} lg /><div className="grow"><b>{employee.name}</b><div className="tiny">{employee.positionName ? employee.positionName + ' · ' : ''}{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''}{stats && ' · ' + STAGES[stage]}</div></div>
       <span className={'chip' + (working ? ' run' : '')}>{status}</span></div>
     {drill && employee.canChat !== false && <div className="acts" style={{ margin: '0 0 4px' }}><a className="btn sm" href={`#/v3/dm/${encodeURIComponent(employee.id)}`}>单独聊</a></div>}
-    <div className="seg2 five">{(Object.keys(tabs) as Array<keyof typeof tabs>).map((id) => <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{tabs[id]}{id === 'memory' && stats?.evolution?.some((item) => item.type === 'conflict') ? <i className="dotb" /> : null}</button>)}</div>
+    <div className="seg2 five">{(Object.keys(tabs) as Array<keyof typeof tabs>).map((id) => <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{tabs[id]}{id === 'memory' && stats?.evolution?.some((item) => item.type === 'conflict') ? <i className="dotb" /> : null}</button>)}</div></>}
     {failed && <div className="tip" role="status">工作记录暂时无法读取。</div>}
     {tab === 'overview' && <>
       {canManage && refresh && employee.state === 'needs_setup' && <EmployeeAvailability shell employee={employee} refresh={refresh} />}
@@ -144,7 +147,17 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       <div className="tip">原因来自平台记录（验证失败、超出计划范围、退回意见），不是员工自述。</div>
     </>}
     {tab === 'growth' && <>
-      <PrivateSkills id={employee.id} settings={false} onVersion={version => setEmployee({ ...employee, version })} />
+      {section && <><div className="grp-t">能力画像 <span>{metricWindow}</span></div>
+        <div className="kpis four">
+          <div className="kpi"><b>{pct(metrics?.firstPassRate)}</b><span>一次通过率</span><small>{ratioNote(metrics?.sampleSize?.reviewed, '首次审阅')}</small></div>
+          <div className="kpi"><b>{metrics?.averageReworkRounds == null ? '—' : metrics.averageReworkRounds.toFixed(1)}</b><span>平均返工轮次</span></div>
+          <div className="kpi"><b>{pct(metrics?.noInterventionRate)}</b><span>无需提问或审批</span><small>{ratioNote(metrics?.sampleSize?.accepted, '审阅前')}</small></div>
+          <div className="kpi"><b>{duration(stats?.leadTimeMedianMs)}</b><span>派活到首次验证通过</span><small>中位数</small></div>
+        </div>
+        <div className="grp-t">待你决定的改进</div></>}
+      <PrivateSkills id={employee.id} settings={false} onVersion={version => setEmployee({ ...employee, version })}
+        {...(section ? { emptyHint: '暂时没有待你决定的改进。员工复盘出可复用的做法后会在这里提议，采纳后生成新的配置版本，可以回退。' } : {})} />
+      {section && <PrivateSkills id={employee.id} settings onVersion={version => setEmployee({ ...employee, version })} />}
       {stats && <><div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
       <div className="tiny" style={{ margin: '6px 0 2px' }}>
         {stage === 3 ? '已达到资深阶段' : `下一阶段「${STAGES[stage + 1]}」 · 近 ${stats.windowDays} 天完成 ${stats.completed}/${target} 件`}
@@ -165,6 +178,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       }) : <div className="empty">完成任务后，可以在这里查看复盘建议和返工记录。</div>}</div></>}
     </>}
     {tab === 'memory' && <>
+      {section && <div className="tip">经验只记稳定的项目约定、做法和协作偏好；一次性的答案和私聊不会记。待确认的建议经你确认后才会带入新任务，引用次数来自实际任务记录。</div>}
       {(stats?.evolution ?? []).filter((item) => item.type === 'conflict' && item.memory && item.conflict && item.projectId).map((item, i) => (
         <div key={i} className="need" style={{ marginBottom: 10 }}><div className="need-h"><b>记忆冲突，需要你确认</b></div>
           <div className="need-d">{`新：${item.text}`}<br />{`原来：${item.conflict!.text}`}</div>
@@ -222,7 +236,7 @@ function TrialBlock({ stats }: { stats: EmployeeStats | undefined }) {
   </>;
 }
 
-function PrivateSkills({ id, settings, onVersion }: { id: string; settings: boolean; onVersion?: (version: number) => void }) {
+function PrivateSkills({ id, settings, onVersion, emptyHint }: { id: string; settings: boolean; onVersion?: (version: number) => void; emptyHint?: string }) {
   const path = '/api/employees/' + encodeURIComponent(id) + '/skill-proposals';
   const [data, set] = useState<SkillReview>();
   const [error, fail] = useState('');
@@ -246,6 +260,7 @@ function PrivateSkills({ id, settings, onVersion }: { id: string; settings: bool
   return <>
     {settings && <div className="set-r"><span className="grow">员工配置 · 第 {data.revision} 版</span>
       {data.canRollback && <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('rollback')}>回退上次采纳</button>}</div>}
+    {!settings && !data.proposals.length && emptyHint && <div className="tiny">{emptyHint}</div>}
     {!settings && data.proposals.map(item => <div className="mi" key={item.id}>
       <b>技能提议 · {item.title}</b><p>{item.skillDraft.entrypoint}</p><div className="tiny">{item.rationale}</div>
       <div className="acts"><a className="btn sm" href={'#/v3/g/' + encodeURIComponent(item.evidence)}>查看来源</a>

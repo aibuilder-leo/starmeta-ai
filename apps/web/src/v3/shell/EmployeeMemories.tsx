@@ -4,6 +4,7 @@ import type { GrowthTimelineItem } from '@starmeta-ai/contracts/rd/browser';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
+import { rd } from '../http';
 import { readGrowth, type ProjectHistory } from '../employee/growth-history';
 import type { V3Employee } from '../types';
 import { replayLink } from './EmployeeRecord';
@@ -81,21 +82,53 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
   </>;
 }
 
+type LocalGroup = { title: string; memories: MemoryRecord[] };
+
+function lastUsed(at: string | null) {
+  const minutes = at ? Math.floor((Date.now() - Date.parse(at)) / 60_000) : NaN;
+  if (!Number.isFinite(minutes)) return '';
+  return minutes < 60 ? '最近 1 小时内使用' : minutes < 1440 ? `最近 ${Math.floor(minutes / 60)} 小时前使用` : `最近 ${Math.floor(minutes / 1440)} 天前使用`;
+}
+
+/** 本机模式的经验库：负责项目的项目约定 + 员工个人记忆，标出带入次数、最近使用和来源任务。 */
 function LocalMemories({ employee }: { employee: V3Employee }) {
-  const [memories, setMemories] = useState<MemoryRecord[] | 'error'>();
+  const [groups, setGroups] = useState<LocalGroup[] | 'error'>();
+  const projects = employee.projectIds ?? (employee.projectId ? [employee.projectId] : []);
+  const key = projects.join(',');
   useEffect(() => {
     let current = true;
-    void api.employeeMemories(employee.id).then(value => {
-      if (current) setMemories(value.memories.filter(item => !item.purgePending && (item.state === 'active' || item.state === 'proposed')));
-    }).catch(() => { if (current) setMemories('error'); });
+    const visible = (items: MemoryRecord[]) => items.filter(item => !item.purgePending && (item.state === 'active' || item.state === 'proposed'))
+      .sort((a, b) => (a.state === 'proposed' ? 0 : 1) - (b.state === 'proposed' ? 0 : 1) || b.useCount - a.useCount);
+    // 某个来源读不到时仍展示其余来源；全部失败才报错。
+    void Promise.allSettled([
+      ...key.split(',').filter(Boolean).map(projectId => rd<{ memories: MemoryRecord[] }>('/api/memories?' + new URLSearchParams({ scope: 'project', scopeRef: projectId }))
+        .then(value => ({ title: '项目约定', memories: visible(value.memories.filter(item => item.scope === 'project' && item.scopeRef === projectId)) }))),
+      api.employeeMemories(employee.id).then(value => ({ title: `${employee.name}的个人记忆`, memories: visible(value.memories) })),
+    ]).then(results => {
+      if (!current) return;
+      const loaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      setGroups(loaded.length ? loaded : 'error');
+    });
     return () => { current = false; };
-  }, [employee.id]);
-  if (!memories) return <div className="tip" role="status">正在读取员工记忆…</div>;
-  if (memories === 'error') return <div className="tip" role="status">员工记忆暂时无法读取。</div>;
-  return <>
-    <div className="mem-list">{memories.length ? memories.map(memory => <div key={memory.id} className="mi">
-      <span>{memory.text}</span>{memory.state === 'proposed' && <span className="chip warn">待确认</span>}
-    </div>) : <div className="empty">还没有记忆。</div>}</div>
-    <div className="tip">这里只列出{employee.name}的个人记忆。遇到冲突时由你决定保留哪一条。</div>
-  </>;
+  }, [employee.id, employee.name, key]);
+  if (!groups) return <div className="tip" role="status">正在读取经验…</div>;
+  if (groups === 'error') return <div className="tip" role="status">经验暂时无法读取。</div>;
+  const total = groups.reduce((n, group) => n + group.memories.length, 0);
+  return <section aria-label="经验库" className="profile-memory">
+    {groups.map((group, index) => group.memories.length > 0 && <div key={index}>
+      <div className="grp-t">{group.title} <span>{group.memories.length}</span></div>
+      <div className="feed2">{group.memories.map(memory => <article key={memory.id} className={memory.useCount ? 'fi memory-used' : 'fi'}>
+        <div className="fi-h">{memory.state === 'active' ? <span className="chip ok">已生效</span> : <span className="chip warn">待确认</span>}
+          <span className="t">{memory.useCount ? `已带入 ${memory.useCount} 次` : '尚未带入任务'}</span></div>
+        <div className="fi-b">{memory.text}</div>
+        <div className="fi-s">
+          <span>版本 {memory.revision}</span>
+          {memory.lastUsedAt && <span>{lastUsed(memory.lastUsedAt)}</span>}
+          {memory.source.sessionId && <a href={replayLink(memory.source.sessionId)}>查看来源任务</a>}
+        </div>
+      </article>)}</div>
+    </div>)}
+    {!total && <div className="empty">还没有经验。验收任务后，员工会提出可以记下的约定，经你确认后生效。</div>}
+    <div className="tip">待确认的建议不会带入新任务。带入次数来自实际任务记录。遇到冲突时由你决定保留哪一条。</div>
+  </section>;
 }

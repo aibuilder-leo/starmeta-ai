@@ -82,3 +82,12 @@
 .sm-shell .profile-memory .fi-h { justify-content: space-between; flex-wrap: wrap; }
 .sm-shell .profile-memory .btn { margin-top: 10px; }
 .sm-shell .mem-list .chip { flex: none; align-self: start; }
+
+.sm-shell .employee-pages { flex:none; display:flex; gap:2px; margin:0 0 0 auto; min-width:184px; padding:3px; border-radius:10px; background:var(--panel-2); }
+.sm-shell .employee-pages button { flex:1; border:0; background:transparent; border-radius:8px; padding:5px 10px; font-size:12.5px; color:var(--fg-3); }
+.sm-shell .employee-pages button.on { background:var(--panel); color:var(--fg); box-shadow:var(--shadow); font-weight:500; }
+.sm-shell .employee-section { max-width:820px; padding-top:8px; }
+.sm-shell .employee-section .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.sm-shell .employee-section .kpis.four { grid-template-columns:repeat(4,minmax(0,1fr)); }
+@container (width < 620px) { .sm-shell .employee-section .kpis.four { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:760px) { .sm-shell .employee-section .kpis.four { grid-template-columns:repeat(2,minmax(0,1fr)); } .sm-shell .employee-pages { min-width:0; } }

@@ -19,6 +19,9 @@ import { MemoryReview } from './MemoryReview';
 import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
 import { WatchTask } from '../assistant/Entry';
 import { ContinueDevelopment } from './ContinueDevelopment';
+import { OriginTag } from './ScenarioBoard';
+import { WorkTerminal, currentProgress } from './WorkTerminal';
+import { attentionReasonText } from '../copy';
 import './brief.css';
 
 const phases = ['任务简报','自主执行','独立验证','交付成果','经验沉淀'];
@@ -130,6 +133,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
     {view ? <main ref={region} className="brief-main">
       <div className="brief-body">
         <Hero v={view} overview={overview} jump={setStep} />
+        <NeedBar v={view} overview={overview} jump={setStep} />
         <nav ref={nav} aria-label="工作阶段" className="brief-phases seg2">{phases.map((name,i)=>
           <button type="button" key={name} className={step===i?'on':''} aria-current={step===i?'step':undefined} onClick={()=>setStep(i)}>
             <Icon name={phaseIcons[i]!} size={16}/><span>{name}</span>
@@ -171,6 +175,7 @@ function Hero({v,overview,jump}:Details & Roster & Jump){
     <div className="brief-meta">
       <span className={'brief-badge '+(issue?'warn':v.task.state!=='done'?'waiting':'')}>{statusOf(v)}</span>
       <span>{v.task.projectName}</span>
+      <OriginTag sourceKind={v.session.sourceKind} triggerName={v.session.triggerName} target={v.task.target} />
       <div className="brief-gap"/>
       {!overview?.preview && <WatchTask task={v.task} className="pa-brief-link"/>}
       <span className="brief-env">{simulated ? '模拟运行' : simulated===false && overview?.runtime?.id==='dsh' ? 'DSH' : '运行信息未提供'}{!!hasPod && ' · Pod 沙箱'}</span>
@@ -185,6 +190,54 @@ function Hero({v,overview,jump}:Details & Roster & Jump){
         <Person id={card.buildEmployeeId??undefined} role={'接手开发 · '+card.continuedIn.publicNumber} overview={overview}/></a></>}
       {v.session.parent && <a className="brief-text" href={brief(v.session.parent.id)}>返回主任务 {v.session.parent.publicNumber} <Icon name="link" size={14}/></a>}
     </div>
+  </section>;
+}
+
+const LIVE = new Set(['queued','understanding','running','verifying']);
+
+/** 回放顶部的“需要你”条：现在要不要你出手、谁能处理、去哪里处理。决定仍在任务群里做。 */
+function NeedBar({v,overview,jump}:Details & Roster & Jump){
+  const {state,waitReason}=v.task;
+  const handling=v.handling;
+  const mine=!overview?.preview && (handling?.actionableByMe ?? !oidcMode);
+  const room=(focus?:string)=>group(v.task.id)+(focus?'?focus='+focus:'');
+  const others=!mine && handling?.handlers.length ? '由 '+handling.handlers.map(h=>h.displayName).join('、')+' 处理' : '';
+  const why=!mine && handling?.reason ? attentionReasonText[handling.reason] : '';
+  const who=[others,why].filter(Boolean).join(' · ');
+  let tone:'ask'|'ok'|'warn'='ok', title:string, detail:string, action:{label:string;href:string}|undefined, side:ReactNode=null;
+  if (state==='waiting' && waitReason==='gate') {
+    tone='ask'; title=mine?'需要你审批一项操作':'等待审批';
+    detail=v.session.gates.find(g=>g.state==='pending')?.summary.what ?? '有一项操作需要人工确认';
+    if (mine) action={label:'去审批',href:room('gate')};
+  } else if (state==='waiting' && waitReason==='question') {
+    tone='ask'; title=mine?'需要你回答问题':'等待回答';
+    detail=v.questions[0]?.prompt ?? '员工在开工前需要澄清';
+    if (mine) action={label:'去回答',href:room()};
+  } else if (state==='waiting') {
+    tone='ask'; title=mine?'需要你确认':'等待确认'; detail='员工在等人处理后继续';
+    if (mine) action={label:'去处理',href:room()};
+  } else if (state==='review') {
+    tone='ask'; title=mine?'需要你验收第 '+v.task.deliveryVersion+' 版':'等待验收';
+    detail='结论和证据在「交付成果」；在任务群里通过或退回。';
+    if (mine) action={label:'去验收',href:room()};
+    side=<button type="button" className="brief-text" onClick={()=>jump(3)}>看交付成果 <Icon name="next" size={14}/></button>;
+  } else if (state==='failed') {
+    tone='warn'; title='执行失败'; detail=v.failure?.message ?? v.task.failure?.message ?? '可以在任务群里查看原因和重试';
+    action={label:'查看原因',href:room()};
+  } else if (LIVE.has(state)) {
+    title='正在进行，没有需要你的事';
+    detail=currentProgress(v).at(-1)?.summary ?? statusOf(v);
+    side=<button type="button" className="brief-text" onClick={()=>jump(1)}>看实时进展 <Icon name="next" size={14}/></button>;
+  } else if (state==='done') {
+    // 状态已在顶部徽标里，这里不重复同一个词。
+    title='已经结束，没有需要你的事'; detail=versionOf(v) ? '第 '+versionOf(v)!.version+' 版 · 证据和改动都保留在下面' : '工作已结束';
+  } else {
+    title='没有需要你的事'; detail=statusOf(v)+' · 可以在任务群里继续或重新安排';
+  }
+  return <section className={'brief-need '+tone} aria-label="需要你">
+    <div><b>{title}</b><span>{detail}</span>{who && <small>{who}</small>}</div>
+    {side}
+    {action && <a className="btn ink" href={action.href}>{action.label}</a>}
   </section>;
 }
 
@@ -271,6 +324,14 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
       <Person id={checker.reviewerId} name={checker.reviewerName} role="交叉检查" overview={overview}/>
       <span>{checker.summary}</span><Icon name="next" size={16}/>
     </button>}
+    {used>0 && <Panel title="开工带上的经验" aside={<button className="brief-text" onClick={()=>jump(4)}>全部 {used} 条 <Icon name="link" size={14}/></button>}>
+      {(v.session.memories??[]).slice(0,3).map(m=>{
+        const origin=v.session.memoryTrails?.find(t=>t.memoryId===m.id && t.revision===m.revision)?.source;
+        return <div className="brief-item brief-used" key={m.id}><p>{m.text}</p>
+          <small>{m.scope==='project'?'项目约定':m.scope==='global'?'通用经验':'员工记忆'} · 版本 {m.revision}
+            {origin && origin.taskId!==v.task.id && <> · 来自 <a href={brief(origin.taskId)}>{origin.publicNumber}</a></>}</small></div>;
+      })}
+    </Panel>}
     <details className="brief-original"><summary>原始需求</summary><p className="brief-pre">{v.task.goal ?? v.task.title}</p></details>
   </div>;
 }
@@ -285,6 +346,9 @@ function Execution({v,overview}:Details & Roster){
         <time>{stamp(e.at)}</time><i className={e.activity?.failed?'issue':''}/><span>{e.summary}</span></li>)}</ol>:<Empty>尚无操作记录</Empty>}
     </Panel>
     <div className="brief-stack">
+      {LIVE.has(v.task.state) && <Panel title="实时进展" aside={<span className="brief-live"><i aria-hidden="true"/>实时</span>}>
+        <div className="brief-terminal"><WorkTerminal session={v}/></div>
+      </Panel>}
       {v.session.parallel && <Panel title="团队分工"><p>{v.session.parallel.reason}</p><Lanes v={v} overview={overview}/></Panel>}
       {replies && <Panel title="计划前的澄清" aside={<code>{replies.count} 项答复</code>}>
         <ol className="brief-activity" aria-label="计划公示前的澄清">

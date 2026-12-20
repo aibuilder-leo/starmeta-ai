@@ -739,6 +739,8 @@ function DmMain({ teamAccess, speech, employee, chats, onChatsChanged, record, o
   const scope = 'dm:' + employee?.id;
   const draft = useChatDraft(scope, removed);
   const [showRecord, setShowRecord] = useState(false);
+  // 员工页主区：对话之外可以查看经验库和成长，不必挤在右侧窄栏里。
+  const [section, setSection] = useState<'chat' | 'memory' | 'growth'>('chat');
   const [sendError, setSendError] = useState(false);
   const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
   const [view, setView] = useState<ChatView>();
@@ -781,13 +783,21 @@ function DmMain({ teamAccess, speech, employee, chats, onChatsChanged, record, o
   return (
     <main className="pane mainpane employee-conversation">
       <div className="main-head"><EmpAv employee={employee} lg /><div className="title"><h1><b>{employee.name}</b></h1>
-        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''} · 私聊 · 只读讨论</div></div>
-        {hasTurns && record.stats && (record.stats.recent.length > 0 || !!record.stats.evaluations?.items.length) &&
+        <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{employee.skillLabel ?? ''}{employee.responsibility ? ` · ${employee.responsibility}` : ''}{section === 'chat' ? ' · 私聊 · 只读讨论' : ''}</div></div>
+        <div className="employee-pages" role="tablist" aria-label="员工页">
+          {([['chat', '对话'], ['memory', '经验'], ['growth', '成长']] as const).map(([id, label]) =>
+            <button key={id} type="button" role="tab" aria-selected={section === id} className={section === id ? 'on' : ''} onClick={() => setSection(id)}>{label}</button>)}
+        </div>
+        {section === 'chat' && hasTurns && record.stats && (record.stats.recent.length > 0 || !!record.stats.evaluations?.items.length) &&
           <button type="button" className="btn sm" aria-pressed={showRecord} onClick={() => setShowRecord(value => !value)}>{showRecord ? '回到对话' : '工作记录'}</button>}
-        {onRemove && existing && !showRecord && <button type="button" className="icon remove-chat" aria-haspopup="dialog"
+        {section === 'chat' && onRemove && existing && !showRecord && <button type="button" className="icon remove-chat" aria-haspopup="dialog"
           title="删除私聊记录" aria-label="删除私聊记录" onClick={() => onRemove(existing)}><TrashIcon size={17}/></button>}
       </div>
-      <div className="thread" ref={scroll.ref} role="region" aria-label="私聊记录" tabIndex={0}><div className="thread-inner">
+      {section !== 'chat' ? <div className="thread" role="region" aria-label={section === 'memory' ? '经验库' : '成长'} tabIndex={0}>
+        <div className="thread-inner employee-section">
+          <Profile key={employee.id + section} employee={employee} record={record} section={section} />
+        </div>
+      </div> : <><div className="thread" ref={scroll.ref} role="region" aria-label="私聊记录" tabIndex={0}><div className="thread-inner">
         {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
         {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
         {!showMessages && (!existing || view) && <>
@@ -810,7 +820,7 @@ function DmMain({ teamAccess, speech, employee, chats, onChatsChanged, record, o
           <ChatComposer team={team} draft={draft} placeholder={`和${employee.name}单独聊…`} privateChat speech={speech}
             busy={sending} send={() => void send()} chatId={existing?.id} running={running} unavailable={connection === 'unavailable'} />
         </>}
-      </div>
+      </div></>}
     </main>
   );
 }

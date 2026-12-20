@@ -196,3 +196,22 @@
 .brief-continuation form p { margin: 0; }
 .brief-continuation label { display: grid; gap: .35rem; }
 .brief-continuation textarea { width: 100%; resize: vertical; font: inherit; }
+
+.sm-shell .brief-need { display:flex; align-items:center; gap:14px; margin:0 0 16px; padding:13px 16px; border-radius:12px;
+  border:1px solid var(--line-2); background:var(--panel-2); }
+.sm-shell .brief-need>div { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.sm-shell .brief-need b { font-size:14.5px; font-weight:600; }
+.sm-shell .brief-need span { font-size:13px; color:var(--fg-2); overflow-wrap:anywhere; }
+.sm-shell .brief-need small { font-size:12px; color:var(--fg-3); }
+.sm-shell .brief-need.ask { border-color:color-mix(in srgb,var(--warn) 45%,var(--line)); background:var(--warn-bg); }
+.sm-shell .brief-need.ok { border-color:color-mix(in srgb,var(--ok) 35%,var(--line)); background:var(--ok-bg); }
+.sm-shell .brief-need.warn { border-color:color-mix(in srgb,var(--err) 40%,var(--line)); background:var(--err-bg); }
+.sm-shell .brief-need .btn { flex:none; white-space:nowrap; }
+.sm-shell .brief-live { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ok); }
+.sm-shell .brief-live i { width:7px; height:7px; border-radius:50%; background:var(--ok); animation:brief-pulse 1.4s ease-in-out infinite; }
+@keyframes brief-pulse { 50% { opacity:.35; } }
+@media (prefers-reduced-motion: reduce) { .sm-shell .brief-live i { animation:none; } }
+.sm-shell .brief-terminal .term { max-height:320px; }
+.sm-shell .brief-used p { margin:0; }
+.sm-shell .brief-used small { color:var(--fg-3); font-size:12px; }
+@media (max-width:640px) { .sm-shell .brief-need { flex-wrap:wrap; } }

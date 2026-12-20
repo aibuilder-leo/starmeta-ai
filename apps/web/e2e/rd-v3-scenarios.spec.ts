@@ -385,8 +385,94 @@ test('改过配置而暂停的自动改代码职责，在工作台恢复时带�
   await page.getByTestId('duty-toggle-trg_code').click();
   await expect.poll(() => states.length).toBe(1);
   expect(states[0]).toMatchObject({ path: '/rd-api/api/triggers/trg_code/state', event: 'resume', expectedVersion: 4, acknowledgeCodingAutonomy: true });
+  // 等第一次操作后的列表刷新完成，再操作第二条。
+  await expect(page.getByTestId('duty-toggle-trg_review')).toBeEnabled();
+  await page.waitForLoadState('networkidle');
   await page.getByTestId('duty-toggle-trg_review').click();
   await expect.poll(() => states.length).toBe(2);
   expect(states[1]).toMatchObject({ event: 'resume' });
   expect(states[1]).not.toHaveProperty('acknowledgeCodingAutonomy');
+});
+
+const statsBody = { windowDays: 30, total: 0, completed: 0, completionRate: null, leadTimeMedianMs: null, failureReasons: [], daily: [0, 0, 0, 0, 0, 0, 0], recent: [],
+  parallelShare: null, queue: [], evolution: [], onboarding: null, evaluations: { average: null, items: [] },
+  trial: { required: 5, finished: 0, state: 'collecting', firstPassRate: null, averageReworkRounds: null, verificationPassRate: null, outOfScopeCount: 0, rejectReasons: [] } };
+
+test('回放顶部的“需要你”条说明现在要不要你出手，并给出开工带上的经验', async ({ page }) => {
+  let state: Record<string, unknown> = { state: 'review', deliveryVersion: 2 };
+  let handling: Record<string, unknown> | undefined;
+  await page.route('**/rd-api/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [project], employees: [staff], active: [], recent: [], inbox: [], triggers: [] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    if (path.endsWith('/sessions/tsk_need')) return route.fulfill({ json: {
+      task: { id: 'tsk_need', publicNumber: 'T-2048', projectId: project.id, projectName: project.name, title: '十万行账单异步导出', employeeId: staff.id,
+        employeeName: staff.name, workKind: 'code', state: 'review', deliveryVersion: 2, waitReason: null, ...state },
+      ...(handling ? { handling } : {}), plan: null, questions: [], deliveries: [], evidence: null, report: null, mr: null,
+      timeline: [{ eventId: 1, type: 'timeline.step', summary: '正在补齐测试', at: ago(1) }],
+      session: { sandboxes: [], gates: [{ id: 'g1', ruleId: 'dependency_change', state: 'pending', action: { kind: 'write_paths', paths: ['package.json'] },
+        summary: { ruleIds: ['dependency_change'], what: '升级 xlsx 依赖', why: '匹配规则', scope: ['package.json'], consequence: '未批准前不会执行' } }],
+        sourceKind: 'task_card', memories: [{ id: 'm1', revision: 2, scope: 'project', text: '导出类任务要有幂等键' }],
+        memoryTrails: [{ memoryId: 'm1', revision: 2, source: { taskId: 'tsk_old', publicNumber: 'T-2019', title: '导出幂等' }, recent: [] }] },
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/brief/tsk_need?shell=3');
+  const need = page.getByRole('region', { name: '需要你' });
+  await expect(need).toContainText('需要你验收第 2 版');
+  await expect(need.getByRole('link', { name: '去验收' })).toHaveAttribute('href', '#/v3/g/tsk_need');
+  const used = page.locator('.brief-panel', { hasText: '开工带上的经验' });
+  await expect(used).toContainText('导出类任务要有幂等键');
+  await expect(used.getByRole('link', { name: 'T-2019' })).toHaveAttribute('href', '#/v3/brief/tsk_old');
+  expect((await new AxeBuilder({ page }).include('.brief-need').analyze()).violations).toEqual([]);
+  // 别人才能处理的审批：说明由谁处理，不给自己一个处理入口。
+  state = { state: 'waiting', waitReason: 'gate' };
+  handling = { kind: 'gate', since: ago(30), actionableByMe: false, handlers: [{ userId: 'u2', displayName: '沈工', role: 'approver' }], reason: 'initiator_cannot_approve' };
+  await page.reload();
+  await expect(need).toContainText('等待审批');
+  await expect(need).toContainText('升级 xlsx 依赖');
+  await expect(need).toContainText('由 沈工 处理 · 发起人不能批准自己的高风险操作');
+  await expect(need.getByRole('link')).toHaveCount(0);
+  // 进行中：没有需要你的事，可以去看实时进展。
+  state = { state: 'running' }; handling = undefined;
+  await page.reload();
+  await expect(need).toContainText('正在进行，没有需要你的事');
+  await expect(need).toContainText('正在补齐测试');
+  await need.getByRole('button', { name: '看实时进展' }).click();
+  await expect(page.locator('.brief-panel', { hasText: '实时进展' })).toBeVisible();
+});
+
+test('员工页主区可以切到经验库和成长，经验标出带入次数和来源任务', async ({ page }) => {
+  const memory = (id: string, text: string, extra: Record<string, unknown>) => ({ id, text, state: 'active', revision: 1, version: 1,
+    source: { kind: 'session_summary', sessionId: 'tsk_src' }, createdAt: ago(600), updatedAt: ago(600), useCount: 0, lastUsedAt: null, ...extra });
+  await page.route('**/rd-api/api/**', route => {
+    const url = new URL(route.request().url()), path = url.pathname;
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [project], employees: [{ ...staff, canChat: true }],
+      sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/employees/e1/stats')) return route.fulfill({ json: statsBody });
+    if (path.endsWith('/memories') && url.searchParams.get('scope') === 'employee') return route.fulfill({ json: { memories: [memory('p1', '交付说明先写结论', { scope: 'employee', scopeRef: 'e1' })] } });
+    if (path.endsWith('/memories') && url.searchParams.get('scope') === 'project') return route.fulfill({ json: { memories: [
+      memory('c1', '导出类任务要有幂等键', { scope: 'project', scopeRef: project.id, useCount: 6, lastUsedAt: ago(120) }),
+      memory('c2', '金额一律用整数分', { scope: 'project', scopeRef: project.id, state: 'proposed' }),
+    ] } });
+    if (path.endsWith('/skill-proposals')) return route.fulfill({ json: { version: 3, revision: 2, proposals: [], canRollback: false } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/dm/e1?shell=3');
+  const tabs = page.getByRole('tablist', { name: '员工页' });
+  await tabs.getByRole('tab', { name: '经验' }).click();
+  const library = page.getByRole('region', { name: '经验库' }).last();
+  await expect(library).toContainText('项目约定');
+  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('已带入 6 次');
+  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('最近 2 小时前使用');
+  await expect(library.locator('article', { hasText: '金额一律用整数分' })).toContainText('待确认');
+  await expect(library.locator('article', { hasText: '交付说明先写结论' }).getByRole('link', { name: '查看来源任务' })).toHaveAttribute('href', '#/v3/brief/tsk_src');
+  await expect(page.getByPlaceholder(/单独聊/)).toHaveCount(0);
+  await tabs.getByRole('tab', { name: '成长' }).click();
+  await expect(page.getByText('能力画像')).toBeVisible();
+  await expect(page.getByText('暂时没有待你决定的改进')).toBeVisible();
+  await expect(page.getByText('员工配置 · 第 2 版')).toBeVisible();
+  await tabs.getByRole('tab', { name: '对话' }).click();
+  await expect(page.getByPlaceholder(/单独聊/)).toBeVisible();
 });
