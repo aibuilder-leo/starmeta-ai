@@ -15,6 +15,8 @@ try {
     appId: required('APP_ID'), companyId: required('COMPANY_ID'),
     syncPrivate: process.env.STARMATE_WPS_PRIVATE_SYNC === '1',
     webOrigin: process.env.STARMATE_WPS_WEB_ORIGIN,
+    httpProxy: process.env.STARMATE_WPS_HTTP_PROXY?.trim(),
+    proxyServerName: process.env.STARMATE_WPS_PROXY_SERVER_NAME?.trim(),
     appSecret: readFileSync(required('APP_SECRET_FILE'), 'utf8').trimEnd(),
   });
   const stop = () => { void gateway.close(); };

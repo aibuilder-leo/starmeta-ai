@@ -8,6 +8,13 @@ export interface AutoTeamMembershipPolicy {
   projectIds: readonly string[];
   groups: readonly string[];
   departments: readonly string[];
+  directory?: readonly TeamDirectoryMember[];
+}
+
+export interface TeamDirectoryMember {
+  id: string;
+  displayName: string;
+  login: string;
 }
 
 function list(env: NodeJS.ProcessEnv, key: string): string[] {
@@ -21,11 +28,48 @@ export function autoTeamMembershipFromEnv(env: NodeJS.ProcessEnv): AutoTeamMembe
   if (!projectIds.length || (!groups.length && !departments.length)) return undefined;
   const issuer = env.STARMATE_P1_OIDC_ISSUER?.trim();
   if (!issuer) throw new Error('p1_auto_member_issuer_missing');
-  return { issuer, projectIds, groups, departments };
+  let directory: TeamDirectoryMember[] | undefined;
+  const rawDirectory = env.STARMATE_P1_TEAM_DIRECTORY?.trim();
+  if (rawDirectory) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(rawDirectory); } catch { throw new Error('p1_team_directory_invalid_json'); }
+    if (!Array.isArray(parsed)) throw new Error('p1_team_directory_invalid_shape');
+    directory = parsed.map((item, index) => {
+      if (!item || typeof item !== 'object') throw new Error(`p1_team_directory_invalid_item_${index}`);
+      const record = item as Record<string, unknown>;
+      const id = typeof record.id === 'string' ? record.id.trim() : '';
+      const displayName = typeof record.displayName === 'string' ? record.displayName.trim() : '';
+      const login = typeof record.login === 'string' ? record.login.trim() : '';
+      if (!id || !displayName || !login) throw new Error(`p1_team_directory_invalid_item_${index}`);
+      return { id, displayName, login };
+    });
+  }
+  return { issuer, projectIds, groups, departments, ...(directory ? { directory } : {}) };
 }
 
 export class AutoTeamMembership {
-  constructor(private readonly db: Db, private readonly policy: AutoTeamMembershipPolicy) {}
+  constructor(private readonly db: Db, private readonly policy: AutoTeamMembershipPolicy) {
+    this.seedDirectory();
+  }
+
+  private seedDirectory(): void {
+    if (!this.policy.directory?.length) return;
+    this.db.tx(() => {
+      for (const member of this.policy.directory!) {
+        const placeholderSub = `directory:${member.login}`;
+        const realUser = this.db.get(
+          `SELECT id FROM auth_users
+             WHERE issuer=? AND sub NOT LIKE 'directory:%'
+               AND (sub IN (?,?) OR display_name=?)`,
+          this.policy.issuer, member.login, `${member.login}@kingsoft.com`, member.displayName,
+        );
+        if (realUser) continue;
+        this.db.run(`INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)
+          ON CONFLICT(issuer,sub) DO UPDATE SET display_name=excluded.display_name`,
+        `directory_${member.id}`, this.policy.issuer, placeholderSub, member.displayName);
+      }
+    });
+  }
 
   apply(identity: AuthIdentity, userId: string): void {
     if (identity.issuer !== this.policy.issuer) return;

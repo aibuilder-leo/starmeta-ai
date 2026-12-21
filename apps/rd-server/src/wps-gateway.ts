@@ -23,6 +23,8 @@ export interface WpsGatewayOptions {
   pilot: WpsPilot;
   syncPrivate?: boolean;
   webOrigin?: string;
+  httpProxy?: string;
+  proxyServerName?: string;
 }
 
 const maxBytes = 32 * 1024;
@@ -89,7 +91,14 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
   const groups = new Set(pilot.groups);
   const permitted = (m: WpsRobotMessage) => m.companyId === companyId && users.has(m.senderId) &&
     (m.chatType === 'p2p' || groups.has(m.chatId));
-  const client = new OfficialWpsClient({ appId, appSecret, companyId, webOrigin: opts.webOrigin });
+  const proxy = opts.httpProxy ? {
+    url: opts.httpProxy,
+    ca: readFileSync(join(tlsDir, 'ca.crt')),
+    cert: readFileSync(join(tlsDir, 'tls.crt')),
+    key: readFileSync(join(tlsDir, 'tls.key')),
+    servername: opts.proxyServerName || new URL(opts.httpProxy).hostname,
+  } : undefined;
+  const client = new OfficialWpsClient({ appId, appSecret, companyId, webOrigin: opts.webOrigin, ...(proxy ? { proxy } : {}) });
   // 只有免登依赖两端声明同一应用和 HTTPS 入口，分批升级不影响既有消息。
   const loginScope = client.webOrigin ? requestHash([companyId, pilot, client.webOrigin, appId]) : undefined;
   let stream: ReturnType<typeof startWpsStream> | undefined;
@@ -109,6 +118,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
       clearInterval(cleanup);
       privateSync?.stop();
       stream?.stop();
+      client.close();
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       try { db?.close(); } finally { release(); }
     })();
@@ -183,7 +193,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     await once(server, 'listening');
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('wps.gateway_listen_failed');
-    stream = startWpsStream({ appId, appSecret, companyId, async onMessage(message) {
+    stream = startWpsStream({ appId, appSecret, companyId, ...(proxy ? { proxy } : {}), async onMessage(message) {
       if (!permitted(message)) return;
       if (message.chatType === 'group' && !await client.chatRestrictedTo(message.chatId, users)) return;
       if (closing) throw new Error('wps.gateway_closing');

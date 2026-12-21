@@ -45,7 +45,7 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [candidateId, setCandidateId] = useState('');
+  const [inputMode, setInputMode] = useState<'directory' | 'custom'>('custom');
   const [generation, setGeneration] = useState(0);
   const requestKeys = useRef(new Map<string, string>());
   const path = `/api/projects/${encodeURIComponent(project.id)}/members`;
@@ -62,7 +62,11 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
       api.projectMemberCandidates(project.id, controller.signal).catch(() => ({ candidates: [] as MemberCandidate[] })),
     ]).then(([roster, directory]) => {
       if (!Array.isArray(roster.members) || !Number.isSafeInteger(roster.version) || !Array.isArray(directory.candidates)) throw new Error('Invalid membership roster');
-      if (!controller.signal.aborted) { setRead({ status: 'ready', roster }); setCandidates(directory.candidates); }
+      if (!controller.signal.aborted) {
+        setRead({ status: 'ready', roster });
+        setCandidates(directory.candidates);
+        if (directory.candidates.length) setInputMode('directory');
+      }
     }).catch((error) => {
       if (!controller.signal.aborted) setRead(readFailure(error));
     });
@@ -72,7 +76,7 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
   function open(next: Draft) {
     setNotice(null);
     setDraft(next);
-    setCandidateId(next.kind === 'add' ? next.userId : '');
+    setInputMode(next.kind === 'add' && candidates.length ? 'directory' : 'custom');
     requestKeys.current.clear();
   }
 
@@ -167,20 +171,25 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
       onClose={() => { if (!pending) setDraft(null); }}>
       {draft && <form className="v3-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         {draft.kind === 'add' ? <>
-          <label>团队成员
-            <select value={candidateId} disabled={pending} onChange={(event) => {
-              const value = event.target.value; setCandidateId(value); setDraft({ ...draft, userId: value });
+          <fieldset className="v3-member-source" aria-label="添加方式">
+            <legend>添加方式</legend>
+            <label><input type="radio" name="member-source" checked={inputMode === 'directory'} disabled={pending || candidates.length === 0}
+              onChange={() => { setInputMode('directory'); setDraft({ ...draft, userId: '' }); }} />选择团队成员</label>
+            <label><input type="radio" name="member-source" checked={inputMode === 'custom'} disabled={pending}
+              onChange={() => { setInputMode('custom'); setDraft({ ...draft, userId: '' }); }} />输入自定义用户 ID</label>
+          </fieldset>
+          {inputMode === 'directory' ? <label>团队成员
+            <select aria-label="选择团队成员" value={draft.userId} disabled={pending || candidates.length === 0} onChange={(event) => {
+              setDraft({ ...draft, userId: event.target.value });
             }}>
-              <option value="">从已登录团队成员中选择</option>
-              {candidates.filter(candidate => !candidate.alreadyMember).map(candidate => <option value={candidate.userId} key={candidate.userId}>{candidate.displayName} · {candidate.userId}</option>)}
+              <option value="">选择团队成员</option>
+              {candidates.filter(candidate => !candidate.alreadyMember).map(candidate => <option value={candidate.userId} key={candidate.userId}>{candidate.displayName}</option>)}
             </select>
-          </label>
-          <label>用户 ID
+          </label> : <label>用户 ID
             <input value={draft.userId} maxLength={160} autoComplete="off" spellCheck={false} disabled={pending}
-              onChange={(event) => { setCandidateId(''); setDraft({ ...draft, userId: event.target.value }); }} />
-          </label>
-          <p className="v3-tiny">可直接输入自定义用户 ID，也可以从上方已登录团队成员中选择。</p>
-          {candidates.length === 0 && <p className="v3-tiny">当前目录还没有已登录的团队账号。团队成员完成一次登录后会出现在下拉列表中，已有 13 人的组织账号会按登录自动加入项目。</p>}
+              onChange={(event) => setDraft({ ...draft, userId: event.target.value })} />
+          </label>}
+          {candidates.length === 0 && <p className="v3-tiny">团队目录暂未返回成员。你仍可切换到自定义用户 ID，或等待团队目录完成同步。</p>}
         </> : <p className="v3-wrap">{currentTarget?.displayName ?? draft.displayName} <span className="v3-mono v3-tiny">{draft.userId}</span></p>}
         {draft.kind === 'edit' && currentTarget && <p className="v3-tiny">当前角色 {roleLabels[currentTarget.role]}</p>}
         {draft.kind === 'remove' ? <>
