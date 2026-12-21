@@ -9,8 +9,9 @@ const event = z.object({
 });
 const identity = z.object({
   type: z.string(), id: z.string(), app_id: z.string().optional(), company_id: z.string().optional(),
-});
+}).passthrough();
 const mention = z.object({ id: z.string(), type: z.string(), identity: identity.nullish() });
+const textContent = z.object({ content: z.string(), type: z.string().optional() }).passthrough();
 const payload = z.object({
   company_id: z.string(), app_id: z.string().optional(), send_time: z.int().positive(),
   sender: identity, chat: z.object({ id: z.string(), type: z.enum(['p2p', 'single', 'direct', 'group']) }),
@@ -18,9 +19,9 @@ const payload = z.object({
     id: z.string(), type: z.enum(['text', 'rich_text']), mentions: z.array(mention).max(100).nullish(),
     quote_msg_id: z.string().optional(),
     content: z.object({
-      text: z.union([z.string(), z.object({ content: z.string() })]).optional(),
+      text: z.union([z.string(), textContent]).optional(),
       rich_text: z.object({ elements: z.array(z.unknown()) }).optional(),
-    }),
+    }).passthrough(),
   }),
 });
 
@@ -35,45 +36,62 @@ function isBot(id: Identity | null | undefined, app: Installation) {
 }
 
 const richElement = z.object({
-  type: z.enum(['text', 'style_text', 'mention', 'nl', 'ol', 'ul']),
+  // WPS may add emoji, image, doc and other element types without changing the
+  // event contract. Unknown non-text nodes are ignored while text siblings are
+  // retained, so one attachment cannot erase the command body.
+  type: z.string(),
   elements: z.array(z.unknown()).optional(),
-  text_content: z.object({ content: z.string() }).optional(),
-  style_text_content: z.object({ text: z.string() }).optional(),
-  mention_content: z.object({ identity: identity.nullish(), text: z.string() }).optional(),
-});
+  text_content: z.object({ content: z.string() }).passthrough().optional(),
+  style_text_content: z.object({ text: z.string() }).passthrough().optional(),
+  mention_content: z.object({ identity: identity.nullish(), text: z.string().optional(), alt_text: z.string().optional() }).passthrough().optional(),
+  alt_text: z.string().optional(),
+}).passthrough();
 
-// 协作客户端有时把 @ 和正文编码成 rich_text。只还原文本，含附件等非文本内容时整条忽略。
+const atTag = /<at\b[^>]*\bid\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>[\s\S]*?<\/at>/giu;
+
+function stripBotTags(value: string, slots: ReadonlySet<string>) {
+  return value.replace(atTag, (tag, doubleQuoted: string | undefined, singleQuoted: string | undefined, bare: string | undefined) =>
+    slots.has(doubleQuoted ?? singleQuoted ?? bare ?? '') ? ' ' : tag);
+}
+
+// 协作客户端有时把 @ 和正文编码成 rich_text。只还原文本，忽略附件等非文本节点，保留同一消息中的正文。
 function extractText(message: Message, app: Installation) {
   const slots = new Set(message.mentions?.filter(m => m.type === 'user' && isBot(m.identity, app)).map(m => m.id));
-  if (message.type === 'text') {
-    const value = message.content.text;
-    const text = (typeof value === 'string' ? value : value?.content)?.replace(
-      /<at\s+id=["'](\d+)["']>[^<>]*<\/at>/gu, (tag, slot: string) => slots.has(slot) ? ' ' : tag,
-    );
-    return { text, addressed: slots.size > 0 };
-  }
   let addressed = slots.size > 0;
+
+  const value = message.content.text;
+  const plain = typeof value === 'string' ? value : value?.content;
+  const textBody = plain === undefined ? undefined : stripBotTags(plain, slots);
+
   const parts: string[] = [];
   function walk(elements: unknown[], depth: number): boolean {
     if (depth > 8) return false;
     for (const entry of elements) {
       const el = richElement.safeParse(entry).data;
-      if (!el) return false;
+      if (!el) continue;
       if (el.type === 'mention') {
-        if (!el.mention_content) return false;
+        if (!el.mention_content) continue;
         if (isBot(el.mention_content.identity, app)) {
           addressed = true;
           parts.push(' ');
-        } else parts.push(el.mention_content.text);
+        } else if (el.mention_content.text || el.mention_content.alt_text) {
+          parts.push(el.mention_content.text ?? el.mention_content.alt_text ?? '');
+        }
       } else {
         if (el.type === 'nl' || el.type === 'ol' || el.type === 'ul') parts.push('\n');
-        parts.push(el.text_content?.content ?? el.style_text_content?.text ?? '');
+        parts.push(el.text_content?.content ?? el.style_text_content?.text ??
+          (el.type === 'emoji' ? el.alt_text ?? '' : ''));
       }
-      if (el.elements && !walk(el.elements, depth + 1)) return false;
+      if (el.elements) walk(el.elements, depth + 1);
     }
     return true;
   }
-  const text = walk(message.content.rich_text?.elements ?? [], 0) ? parts.join('') : undefined;
+  walk(message.content.rich_text?.elements ?? [], 0);
+  // Some WPS clients label a mixed @ message as text while also supplying a
+  // rich_text tree. Prefer the richer tree when it contains body text, and
+  // fall back to the text payload for the documented text format.
+  const richBody = parts.join('');
+  const text = richBody.trim() ? richBody : textBody;
   return { text, addressed };
 }
 
