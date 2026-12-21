@@ -166,7 +166,7 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
         [{ email: 'unverified@example.test' }, null],
       ] as const) {
         const login = await auth.login({});
-        expect(new URL(login.location).searchParams.getAll('scope')).toEqual(['openid profile email']);
+        expect(new URL(login.location).searchParams.getAll('scope')).toEqual(['openid profile email groups departments']);
         const callback = await auth.callback({ url: issuer.callback(login.location, claims), transactionToken: cookieName(login, AUTH_LOGIN_COOKIE) });
         expect(auth.authenticate(cookieName(callback, AUTH_SESSION_COOKIE))).not.toHaveProperty('verifiedEmail');
         expect(db.get<{ email: string }>('SELECT email FROM auth_directory_emails')?.email ?? null).toBe(expected);
@@ -206,6 +206,24 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
       expect(auth.authenticate(sessionToken)).toBeUndefined();
       expect(auth.sessionActive(session)).toBe(false);
       expect(db.get('SELECT COUNT(*) AS count FROM auth_users')).toEqual({ count: 1 });
+    } finally { db.raw.close(); }
+  });
+
+  it('passes the persisted user id to post-login hooks when the identity logs in again', async () => {
+    const db = database();
+    try {
+      const seen: string[] = [];
+      const auth = setup(db, { onIdentity: (_identity, userId) => seen.push(userId) });
+      const first = await auth.login({});
+      const firstCallback = await auth.callback({ url: issuer.callback(first.location), transactionToken: cookieName(first, AUTH_LOGIN_COOKIE) });
+      const firstSession = auth.authenticate(cookieName(firstCallback, AUTH_SESSION_COOKIE))!;
+      const second = await auth.login({});
+      const secondCallback = await auth.callback({ url: issuer.callback(second.location, { name: '再次登录' }),
+        transactionToken: cookieName(second, AUTH_LOGIN_COOKIE), sessionToken: cookieName(firstCallback, AUTH_SESSION_COOKIE) });
+      const secondSession = auth.authenticate(cookieName(secondCallback, AUTH_SESSION_COOKIE))!;
+      expect(seen).toEqual([firstSession.userId, secondSession.userId]);
+      expect(secondSession.userId).toBe(firstSession.userId);
+      expect(db.get<{ count: number }>('SELECT COUNT(*) AS count FROM auth_users')).toEqual({ count: 1 });
     } finally { db.raw.close(); }
   });
 

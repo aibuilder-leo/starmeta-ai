@@ -29,9 +29,11 @@ import { WpsIntegrationPort } from './wps-integration-port';
 import type { DshModelConfig } from '../dsh-coding';
 import { DshChatRuntime } from '../chat/runtime';
 import { ChatRetrospectiveRuntime, P1Retrospectives, type RetrospectiveRuntime } from './retrospective';
+import { AutoTeamMembership, type AutoTeamMembershipPolicy } from './auto-team-membership';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
   Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean; wps?: ConstructorParameters<typeof WpsIntegrationPort>[1];
+    autoTeamMembership?: AutoTeamMembershipPolicy;
     /** F4：配置了模型时用于复盘回合；测试可注入 FakeRetrospectiveRuntime。 */
     modelConfig?: DshModelConfig; retrospectiveRuntime?: RetrospectiveRuntime }): NonNullable<OpenOptions['p1']> {
   const backup = (db: Db, label: string) => {
@@ -62,13 +64,16 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       const access = new SqliteProjectAccess(db);
       const memberships = new ProjectMemberships(db, access);
       if (options.existingProjectOwners?.length) memberships.claimExistingProjects(options.existingProjectOwners);
+      const autoTeamMembership = options.autoTeamMembership ? new AutoTeamMembership(db, options.autoTeamMembership) : undefined;
       const port = createReworkExecution(db, cp);
       const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access, undefined, agentkitMemoryFromEnv());
       const retrospectiveRuntime = options.retrospectiveRuntime
         ?? (options.modelConfig ? new ChatRetrospectiveRuntime(new DshChatRuntime(dataDir, options.modelConfig)) : undefined);
       const retrospectives = new P1Retrospectives(db, retrospectiveRuntime, { emitEvent: (event) => cp.store.event(event) });
       return {
-        auth: options.auth(new SqliteAuthRepository(db, { indexVerifiedEmail: true })), redirectUri: options.redirectUri, access,
+        auth: options.auth(new SqliteAuthRepository(db, { indexVerifiedEmail: true }), autoTeamMembership ? {
+          onIdentity: (identity, userId) => autoTeamMembership.apply(identity, userId),
+        } : undefined), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
         onMemberChange: (projectId, userId) => cp.stopSuspendedAssignments(projectId, userId),
         ...(growth ? { growth: { growth } } : {}),

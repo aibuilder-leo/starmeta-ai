@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createAuthService, createOidcClient, type AuthKeys, type AuthRepository, type AuthService } from '../auth';
+import type { AuthIdentity } from '../auth';
 import { workbenchPath } from '../workbench-path';
 
 function invalid(setting: string): Error {
@@ -41,7 +42,7 @@ function keyring(key: Buffer): AuthKeys {
 
 export function p1AuthConfigFromEnv(env: NodeJS.ProcessEnv, mode: 'preview' | 'writable'): {
   redirectUri: URL;
-  auth(repository: AuthRepository): AuthService;
+  auth(repository: AuthRepository, hooks?: { onIdentity?: (identity: AuthIdentity, userId: string) => void }): AuthService;
 } {
   const prefix = mode === 'preview' ? 'STARMATE_P1_PREVIEW_' : 'STARMATE_P1_';
   const settings = {
@@ -67,7 +68,7 @@ export function p1AuthConfigFromEnv(env: NodeJS.ProcessEnv, mode: 'preview' | 'w
   const csrfKeys = keyring(csrfKey);
   return {
     redirectUri,
-    auth: (repository) => createAuthService({ repository, oidc, publicOrigin, basePath, challengeKeys, csrfKeys, allowHttpPreview, allowHttpStaging }),
+    auth: (repository, hooks) => createAuthService({ repository, oidc, publicOrigin, basePath, challengeKeys, csrfKeys, allowHttpPreview, allowHttpStaging, ...hooks }),
   };
 }
 

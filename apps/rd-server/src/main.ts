@@ -12,6 +12,7 @@ import { allowedOriginsFromEnv, isLoopbackHost, serviceTokenFromEnv } from './st
 import { repositoryOptionsFromEnv } from './repositories/connections';
 import { officialWpsClientFromEnv } from './wps-official';
 import { wpsGatewayFromEnv } from './wps-gateway-client';
+import { autoTeamMembershipFromEnv } from './p1/auto-team-membership';
 
 const env = process.env;
 const dataDir = resolve(env.STARMATE_DATA_DIR || '.local/rd-data');
@@ -59,6 +60,7 @@ const existingProjectOwners = p1Auth ? existingProjectOwnersFromEnv(env) : [];
 const p1 = env.STARMATE_P1_MODE === 'writable'
   ? createWritableP1(dataDir, { ...p1Auth!, platformAdmins: projectAdminsFromEnv(env),
     existingProjectOwners, growthEnabled: env.STARMATE_P1_DISABLE_GROWTH !== '1', wps: wpsPilot ?? wpsClient,
+    autoTeamMembership: autoTeamMembershipFromEnv(env),
     ...(modelConfig ? { modelConfig } : {}) })
   : undefined;
 const repositories = repositoryOptionsFromEnv(env, dataDir, p1Auth?.redirectUri.origin ?? `http://127.0.0.1:${port}`, !p1 && isLoopbackHost(host));

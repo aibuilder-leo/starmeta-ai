@@ -15,6 +15,8 @@ export interface AuthIdentity {
   sub: string;
   displayName: string;
   verifiedEmail?: string;
+  groups?: string[];
+  departments?: string[];
 }
 
 interface SessionRecord {
@@ -30,7 +32,7 @@ export interface StoredAuthSession extends AuthIdentity, SessionRecord {
 export interface AuthRepository {
   beginChallenge(challenge: LoginChallenge, previousTransactionHash: string | undefined, now: string): void;
   claimChallenge(stateHash: string, transactionHash: string, now: string): LoginChallenge | undefined;
-  issueSession(identity: AuthIdentity, newUserId: string, session: SessionRecord, previousTokenHash: string | undefined, now: string): void;
+  issueSession(identity: AuthIdentity, newUserId: string, session: SessionRecord, previousTokenHash: string | undefined, now: string): string;
   findSession(tokenHash: string, now: string): StoredAuthSession | undefined;
   revokeSession(tokenHash: string, now: string): void;
 }
@@ -113,8 +115,8 @@ export class SqliteAuthRepository implements AuthRepository {
     });
   }
 
-  issueSession(identity: AuthIdentity, newUserId: string, session: SessionRecord, previousTokenHash: string | undefined, now: string): void {
-    this.db.tx(() => {
+  issueSession(identity: AuthIdentity, newUserId: string, session: SessionRecord, previousTokenHash: string | undefined, now: string): string {
+    return this.db.tx(() => {
       const user = this.db.get<{ id: string }>(`INSERT INTO auth_users (id, issuer, sub, display_name) VALUES (?, ?, ?, ?)
         ON CONFLICT(issuer, sub) DO UPDATE SET display_name = excluded.display_name RETURNING id`,
       newUserId, identity.issuer, identity.sub, identity.displayName);
@@ -130,6 +132,7 @@ export class SqliteAuthRepository implements AuthRepository {
       if (previousTokenHash) this.revokeSession(previousTokenHash, now);
       this.db.run(`INSERT INTO auth_sessions (token_hash, user_id, csrf_key_id, expires_at) VALUES (?, ?, ?, ?)`,
         session.tokenHash, user.id, session.csrfKeyId, session.expiresAt);
+      return user.id;
     });
   }
 
