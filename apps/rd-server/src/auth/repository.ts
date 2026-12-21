@@ -135,6 +135,10 @@ export class SqliteAuthRepository implements AuthRepository {
         newUserId, identity.issuer, identity.sub, identity.displayName);
       }
       if (!user) throw new Error('auth_user_not_saved');
+      // Directory placeholders may already have been created before the user
+      // completed OIDC login. Keep the display name fresh for both the merge
+      // path and an existing real account path.
+      this.db.run('UPDATE auth_users SET display_name=? WHERE id=?', identity.displayName, user.id);
       if (this.options.indexVerifiedEmail) {
         if (identity.verifiedEmail) {
           this.db.run(`INSERT INTO auth_directory_emails(user_id,email) VALUES (?,?)

@@ -176,7 +176,7 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
             <label><input type="radio" name="member-source" checked={inputMode === 'directory'} disabled={pending || candidates.length === 0}
               onChange={() => { setInputMode('directory'); setDraft({ ...draft, userId: '' }); }} />选择团队成员</label>
             <label><input type="radio" name="member-source" checked={inputMode === 'custom'} disabled={pending}
-              onChange={() => { setInputMode('custom'); setDraft({ ...draft, userId: '' }); }} />输入自定义用户 ID</label>
+              onChange={() => { setInputMode('custom'); setDraft({ ...draft, userId: '' }); }} />输入自定义 ID</label>
           </fieldset>
           {inputMode === 'directory' ? <label>团队成员
             <select aria-label="选择团队成员" value={draft.userId} disabled={pending || candidates.length === 0} onChange={(event) => {

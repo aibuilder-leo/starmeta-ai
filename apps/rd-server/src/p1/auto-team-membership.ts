@@ -57,16 +57,26 @@ export class AutoTeamMembership {
     this.db.tx(() => {
       for (const member of this.policy.directory!) {
         const placeholderSub = `directory:${member.login}`;
-        const realUser = this.db.get(
+        const realUser = this.db.get<{ id: string }>(
           `SELECT id FROM auth_users
              WHERE issuer=? AND sub NOT LIKE 'directory:%'
                AND (sub IN (?,?) OR display_name=?)`,
           this.policy.issuer, member.login, `${member.login}@kingsoft.com`, member.displayName,
         );
-        if (realUser) continue;
-        this.db.run(`INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)
+        const userId = realUser?.id ?? `directory_${member.id}`;
+        if (!realUser) this.db.run(`INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)
           ON CONFLICT(issuer,sub) DO UPDATE SET display_name=excluded.display_name`,
-        `directory_${member.id}`, this.policy.issuer, placeholderSub, member.displayName);
+        userId, this.policy.issuer, placeholderSub, member.displayName);
+        for (const projectId of this.policy.projectIds) {
+          const project = this.db.get<{ membership_version: number }>('SELECT membership_version FROM projects WHERE id=?', projectId);
+          if (!project || this.db.get('SELECT 1 FROM p1_project_members WHERE project_id=? AND user_id=?', projectId, userId)) continue;
+          const version = project.membership_version + 1;
+          this.db.run('UPDATE projects SET membership_version=? WHERE id=? AND membership_version=?', version, projectId, project.membership_version);
+          this.db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES (?,?,'member')", projectId, userId);
+          recordP1Audit(this.db, { kind: 'user', issuer: this.policy.issuer, subjectId: userId, traceId: randomUUID() }, {
+            projectId, targetType: 'member', targetId: userId, action: 'member.directory_seed', version, summary: '按团队目录预置项目成员',
+          }, new Date().toISOString());
+        }
       }
     });
   }
