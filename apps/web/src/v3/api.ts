@@ -76,6 +76,11 @@ export const api = {
   createEmployee: (body: Record<string, unknown>) => post<{ employee: V3Employee }>('/api/employees', body, true),
   changeEmployeeProject: (id: string, projectId: string, method: 'PUT' | 'DELETE', body: EmployeeProjectChange) =>
     writeRequest<{ ok: true }>(`/api/employees/${encodeURIComponent(id)}/projects/${encodeURIComponent(projectId)}`, method, body),
+  employeeProjectPermissions: (employeeId: string, signal?: AbortSignal) => rd<{ employeeId: string; version: number; permissions: Array<{ projectId: string; projectName: string; read: boolean; write: boolean; test: boolean; publish: boolean; updatedAt: string }> }>(
+    `/api/employees/${encodeURIComponent(employeeId)}/project-permissions`, { signal }),
+  updateEmployeeProjectPermissions: (employeeId: string, projectId: string, body: { expectedVersion: number; read: boolean; write: boolean; test: boolean; publish: boolean }) =>
+    rd<{ employeeId: string; projectId: string; permissions: { read: boolean; write: boolean; test: boolean; publish: boolean }; version: number }>(
+      `/api/employees/${encodeURIComponent(employeeId)}/project-permissions/${encodeURIComponent(projectId)}`, { method: 'PUT', body, idempotencyKey: browserRequestId() }),
   employeeModel: (id: string) => rd<unknown>(`/api/employees/${encodeURIComponent(id)}/model`).then(value => EmployeeModelStatus.parse(value)),
   setEmployeeModel: (id: string, expectedVersion: number, choice: EmployeeModelChoice) =>
     post<unknown>(`/api/employees/${encodeURIComponent(id)}/model`, { expectedVersion, choice }).then(value => EmployeeModelView.parse(value)),
@@ -95,6 +100,8 @@ export const api = {
     `/api/sessions/${encodeURIComponent(taskId)}/attention/remind`, {}),
   projectMembers: (projectId: string) => rd<{ version: number; members: Array<{ userId: string; displayName: string; role: 'owner' | 'approver' | 'member' | 'viewer'; version: number }> }>(
     `/api/projects/${encodeURIComponent(projectId)}/members`),
+  projectMemberCandidates: (projectId: string, signal?: AbortSignal) => rd<{ candidates: Array<{ userId: string; displayName: string; alreadyMember: boolean }> }>(
+    `/api/projects/${encodeURIComponent(projectId)}/member-candidates`, { signal }),
   projectOwnerDirectory: async (query: string, signal: AbortSignal) =>
     DirectoryAccounts.parse(await rd<unknown>('/api/users?' + new URLSearchParams({ query }), { signal })).users,
   createProject: (body: {

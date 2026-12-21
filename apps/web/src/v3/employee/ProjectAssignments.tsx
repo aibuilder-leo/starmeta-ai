@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
 import { useAction } from '../ui';
@@ -13,6 +13,46 @@ type Assignment = { employee: V3Employee; project: Project };
 function canAssign(employee: V3Employee) {
   return employee.state !== 'disabled' && employee.state !== 'creating' &&
     (employee.ownership === 'mine' || (employee.ownership === 'legacy' && employee.canManage));
+}
+
+function ProjectPermissionEditor({ employee, project, editable, shell, refresh }: { employee: V3Employee; project: Project; editable: boolean; shell?: boolean; refresh: () => void }) {
+  const [version, setVersion] = useState<number | null>(null);
+  const [value, setValue] = useState({ read: true, write: true, test: true, publish: true });
+  const [saved, setSaved] = useState(value);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    api.employeeProjectPermissions(employee.id, controller.signal).then(result => {
+      const item = result.permissions.find(entry => entry.projectId === project.id);
+      if (item && !controller.signal.aborted) {
+        const next = { read: item.read, write: item.write, test: item.test, publish: item.publish };
+        setVersion(result.version); setValue(next); setSaved(next);
+      }
+    }).catch(problem => { if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : '权限读取失败'); });
+    return () => controller.abort();
+  }, [employee.id, project.id]);
+  const dirty = JSON.stringify(value) !== JSON.stringify(saved);
+  const save = async () => {
+    if (!editable || version === null || !dirty || busy) return;
+    setBusy(true); setError('');
+    try {
+      const result = await api.updateEmployeeProjectPermissions(employee.id, project.id, { expectedVersion: version, ...value });
+      setVersion(result.version); setSaved(value); refresh();
+    } catch (problem) { setError(problem instanceof Error ? problem.message : '权限保存失败'); }
+    finally { setBusy(false); }
+  };
+  const label = shell ? 'tiny' : 'v3-tiny';
+  return <div className="assignment-permissions" aria-label={`${employee.name} 对 ${project.name} 的仓库权限`}>
+    <span className={label}>仓库权限</span>
+    {(['read', 'write', 'test', 'publish'] as const).map(key => <label className={label} key={key}>
+      <input type="checkbox" checked={value[key]} disabled={!editable || version === null || busy}
+        onChange={event => setValue(current => ({ ...current, [key]: event.target.checked }))} />
+      {{ read: '读', write: '写', test: '测试', publish: '发布' }[key]}
+    </label>)}
+    {editable && <button type="button" className={shell ? 'btn sm' : 'v3-btn v3-btn-default'} disabled={!dirty || busy || version === null} onClick={() => void save()}>{busy ? '保存中…' : '保存权限'}</button>}
+    {error && <span className="v3-error" role="alert">{error}</span>}
+  </div>;
 }
 
 export function EmployeeAvailability({ employee, refresh, shell }: Pick<Props, 'refresh' | 'shell'> & { employee: V3Employee }) {
@@ -34,7 +74,7 @@ export function EmployeeProjects({ employee, ...props }: Props & { employee: V3E
   const projects = props.overview.projects ?? [];
   const ids = employeeProjectIds(employee);
   const assigned = projects.filter(project => ids.includes(project.id)).map(project => ({ project, employee }));
-  const available = projects.filter(project => !ids.includes(project.id) && canAssign(employee) && ids.length < 10);
+  const available = projects.filter(project => !ids.includes(project.id) && canAssign(employee) && ids.length < 100);
   return <Assignments {...props} assigned={assigned} choices={available.map(project => ({ project, employee }))} />;
 }
 
@@ -42,7 +82,7 @@ export function ProjectEmployees({ project, onHire, ...props }: Props & { projec
   const employees = props.overview.employees ?? [];
   const assigned = employees.filter(employee => employeeProjectIds(employee).includes(project.id)).map(employee => ({ project, employee }));
   const available = employees.filter(employee => canAssign(employee) &&
-    !employeeProjectIds(employee).includes(project.id) && employeeProjectIds(employee).length < 10);
+    !employeeProjectIds(employee).includes(project.id) && employeeProjectIds(employee).length < 100);
   return <Assignments {...props} project={project} onHire={onHire} assigned={assigned} choices={available.map(employee => ({ project, employee }))} />;
 }
 
@@ -95,6 +135,7 @@ function Assignments({ overview, refresh, shell, assigned, choices, project, onH
           {editable && removing !== id && <button type="button" className={button} disabled={busy} onClick={() => { confirm(id); setError(''); }}>移出</button>}
         </div>
         {!ready && state?.message && state.status !== 'ready' && <div className={note}>{state.message}</div>}
+        {project && <ProjectPermissionEditor employee={employee} project={target} editable={editable} shell={shell} refresh={refresh} />}
         {editable && removing === id && <>
           <div className={note}>将「{employee.name}」移出「{target.name}」？员工会退出该项目的群组，相关值守将停用，历史记录保留。</div>
           <div className="assignment-line">

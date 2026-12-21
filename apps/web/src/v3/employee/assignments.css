@@ -28,3 +28,5 @@
   padding: 6px 8px;
 }
 .employee-assignments [role="alert"] { color: var(--err, #b33124); }
+.assignment-permissions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:6px; }
+.assignment-permissions label { display:inline-flex; align-items:center; gap:3px; }

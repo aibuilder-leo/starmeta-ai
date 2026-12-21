@@ -144,3 +144,33 @@ it('blocks withdrawal while delivery awaits approval and leaves authorization in
     expect(pair.server.cp.store.readyEmployeeProjects(employee.id)).toContain(projectId);
   } finally { await pair.server.release(); removeTestDir(pair.dir); }
 }, 60_000);
+
+it('exposes project permission matrix and a real member directory for project management', async () => {
+  const { server, signIn, dir } = openPair();
+  try {
+    await server.ready;
+    const alice = await signIn('alice');
+    const bob = await signIn('bob');
+    const registered = await alice.write('POST', '/projects', { requestId: 'p0-matrix-repo', name: '矩阵项目',
+      repoPath: server.cp.store.mustProject('prj_demo').repo_path, codeHostKind: 'fake', firstOwner: { issuer, sub: 'alice' } }, 'p0-matrix-register');
+    expect(registered.statusCode, registered.body).toBe(201);
+    const projectId = registered.json().project.id as string;
+    const candidates = await alice.read('/projects/' + projectId + '/member-candidates');
+    expect(candidates.statusCode, candidates.body).toBe(200);
+    expect(candidates.json().candidates.map((item: { displayName: string }) => item.displayName)).toContain('alice');
+    const hired = await alice.write('POST', '/employees', { name: '矩阵员工', requestId: 'p0-matrix-employee',
+      responsibility: '矩阵验证', skills: ['code'], projectIds: [projectId], templateId: 'fullstack-engineer' }, 'p0-matrix-hire');
+    expect(hired.statusCode, hired.body).toBe(201);
+    const employeeId = hired.json().employee.id as string;
+    const before = await alice.read('/employees/' + employeeId + '/project-permissions');
+    expect(before.statusCode, before.body).toBe(200);
+    expect(before.json().permissions).toMatchObject([{ projectId, read: true, write: true, test: true, publish: true }]);
+    const updated = await alice.write('PUT', '/employees/' + employeeId + '/project-permissions/' + projectId, {
+      expectedVersion: before.json().version, read: true, write: false, test: false, publish: false,
+    }, 'p0-matrix-permission');
+    expect(updated.statusCode, updated.body).toBe(200);
+    expect(updated.json().permissions).toEqual({ read: true, write: false, test: false, publish: false });
+    expect(server.cp.store.database.get('SELECT can_write FROM employee_project_permissions WHERE employee_id=? AND project_id=?', employeeId, projectId)).toEqual({ can_write: 0 });
+    expect(bob.userId).toBeTruthy();
+  } finally { await server.release(); removeTestDir(dir); }
+});
