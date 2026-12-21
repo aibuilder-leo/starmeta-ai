@@ -1202,7 +1202,14 @@ export async function autoRetryFailedP1(deps: ControlPlaneDeps, now = new Date()
     if (!canRetryP1(deps, task) || failure?.retryable !== true || (budget.humanRetries ?? 0) >= 3 ||
         now.getTime() - Date.parse(task.updated_at) < 15_000) continue;
     try {
-      await deps.lifecycle.recover(task.id, { expectedVersion: task.version }, 'auto-retry:' + task.id + ':' + task.version);
+      // recoverSession preserves the checkpoint but deliberately does not charge a
+      // manual retry. Charge automatic recovery here so the scheduler has a hard
+      // three-attempt bound even when recovery is repeatedly fenced downstream.
+      const current = deps.store.mustTask(task.id);
+      const budget = shared.budgetOf(current);
+      budget.humanRetries = (budget.humanRetries ?? 0) + 1;
+      const bumped = deps.store.systemPatch(current.id, { budget_json: JSON.stringify(budget) });
+      await deps.lifecycle.recover(current.id, { expectedVersion: bumped.version }, 'auto-retry:' + current.id + ':' + bumped.version);
       retried += 1;
     } catch (error) {
       if (!(error instanceof RdError)) throw error;
