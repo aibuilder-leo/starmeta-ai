@@ -117,10 +117,28 @@ export class SqliteAuthRepository implements AuthRepository {
 
   issueSession(identity: AuthIdentity, newUserId: string, session: SessionRecord, previousTokenHash: string | undefined, now: string): string {
     return this.db.tx(() => {
-      const user = this.db.get<{ id: string }>(`INSERT INTO auth_users (id, issuer, sub, display_name) VALUES (?, ?, ?, ?)
-        ON CONFLICT(issuer, sub) DO UPDATE SET display_name = excluded.display_name RETURNING id`,
-      newUserId, identity.issuer, identity.sub, identity.displayName);
+      let user = this.db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', identity.issuer, identity.sub);
+      if (!user) {
+        const aliases = [identity.sub.split('@')[0], identity.verifiedEmail?.split('@')[0]].filter((item): item is string => Boolean(item));
+        const placeholders = aliases.map(alias => `directory:${alias}`);
+        for (const placeholder of placeholders) {
+          user = this.db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', identity.issuer, placeholder);
+          if (user) {
+            this.db.run('UPDATE auth_users SET sub=?, display_name=? WHERE id=?', identity.sub, identity.displayName, user.id);
+            break;
+          }
+        }
+      }
+      if (!user) {
+        user = this.db.get<{ id: string }>(`INSERT INTO auth_users (id, issuer, sub, display_name) VALUES (?, ?, ?, ?)
+          ON CONFLICT(issuer, sub) DO UPDATE SET display_name = excluded.display_name RETURNING id`,
+        newUserId, identity.issuer, identity.sub, identity.displayName);
+      }
       if (!user) throw new Error('auth_user_not_saved');
+      // Directory placeholders may already have been created before the user
+      // completed OIDC login. Keep the display name fresh for both the merge
+      // path and an existing real account path.
+      this.db.run('UPDATE auth_users SET display_name=? WHERE id=?', identity.displayName, user.id);
       if (this.options.indexVerifiedEmail) {
         if (identity.verifiedEmail) {
           this.db.run(`INSERT INTO auth_directory_emails(user_id,email) VALUES (?,?)

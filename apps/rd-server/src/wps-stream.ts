@@ -1,4 +1,5 @@
 import WebSocket from 'ws';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import { P1IntegrationId, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import { kso1Headers, OfficialWpsConfigError } from './wps-official';
 import { readWpsStreamEvent } from './wps-stream-event';
@@ -14,6 +15,7 @@ export interface WpsStreamOptions {
   companyId: string;
   /** 接收成功后返回，抛出异常会请求重投。业务方仍需按消息 ID 持久化去重。 */
   onMessage: (message: WpsRobotMessage) => void | Promise<void>;
+  proxy?: { url: string; ca: Buffer; cert: Buffer; key: Buffer; servername: string };
 }
 
 function acknowledge(ws: WebSocket, nonce: string, code: 200 | 500) {
@@ -68,13 +70,17 @@ export function startWpsStream(options: WpsStreamOptions) {
   function connect() {
     if (stopped) return;
     const signed = kso1Headers({ appId, appSecret, method: 'GET', uri: path, contentType: '', date: new Date().toUTCString() });
+    const agent = options.proxy ? new HttpsProxyAgent(options.proxy.url, {
+      ca: options.proxy.ca, cert: options.proxy.cert, key: options.proxy.key,
+      servername: options.proxy.servername, rejectUnauthorized: true,
+    }) : undefined;
     const ws = new WebSocket(endpoint, {
       headers: {
         'x-kso-date': signed['x-kso-date'], 'x-kso-authorization': signed['x-kso-authorization'],
         'x-ack-mode': 'required',
       },
       handshakeTimeout: 10_000, maxPayload: 256 * 1024, perMessageDeflate: false,
-      followRedirects: false, rejectUnauthorized: true,
+      followRedirects: false, rejectUnauthorized: true, ...(agent ? { agent } : {}),
     });
     socket = ws;
     let heartbeat: NodeJS.Timeout | undefined;

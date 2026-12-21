@@ -2,12 +2,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { Db } from '../src/db';
 import { AutoTeamMembership } from '../src/p1/auto-team-membership';
+import { SqliteAuthRepository } from '../src/auth/repository';
 
 function database() {
   const db = new Db(new DatabaseSync(':memory:'));
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(`
-    CREATE TABLE auth_users(id TEXT PRIMARY KEY, issuer TEXT NOT NULL, sub TEXT NOT NULL, display_name TEXT NOT NULL);
+    CREATE TABLE auth_users(id TEXT PRIMARY KEY, issuer TEXT NOT NULL, sub TEXT NOT NULL, display_name TEXT NOT NULL, UNIQUE(issuer, sub));
+    CREATE TABLE auth_sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, csrf_key_id TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT);
     CREATE TABLE projects(id TEXT PRIMARY KEY, membership_version INTEGER NOT NULL);
     CREATE TABLE p1_project_members(project_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(project_id,user_id));
     CREATE TABLE audit_log(at TEXT, action TEXT, task_id TEXT, employee_id TEXT, summary TEXT, project_id TEXT, actor_kind TEXT,
@@ -31,6 +33,32 @@ describe('OIDC team auto-membership', () => {
       expect(db.get('SELECT membership_version FROM projects WHERE id=?', 'prj_demo')).toEqual({ membership_version: 2 });
       sync.apply({ issuer: 'https://issuer.test', sub: 'sub-2', displayName: 'Other', departments: ['Other'] }, 'usr-2');
       expect(db.get('SELECT COUNT(*) AS count FROM p1_project_members WHERE project_id=?', 'prj_demo')).toEqual({ count: 2 });
+    } finally { db.raw.close(); }
+  });
+
+  it('shows directory members and reconciles the placeholder on first OIDC login', () => {
+    const db = database();
+    try {
+      db.run('INSERT INTO auth_users VALUES (?,?,?,?)', 'usr-real', 'https://issuer.test', 'xiayu@kingsoft.com', '夏雨');
+      db.run('INSERT INTO projects VALUES (?,?)', 'prj_demo', 1);
+      new AutoTeamMembership(db, {
+        issuer: 'https://issuer.test', projectIds: ['prj_demo'], groups: [], departments: ['Agentkit研发部'],
+        directory: [
+          { id: '36734', displayName: '夏雨', login: 'xiayu' },
+          { id: '37356', displayName: '刘彬', login: 'liubin9' },
+        ],
+      });
+      expect(db.get('SELECT COUNT(*) AS count FROM auth_users WHERE issuer=?', 'https://issuer.test')).toEqual({ count: 2 });
+      expect(db.get('SELECT COUNT(*) AS count FROM p1_project_members WHERE project_id=?', 'prj_demo')).toEqual({ count: 2 });
+      expect(db.get('SELECT id, sub, display_name AS displayName FROM auth_users WHERE id=?', 'directory_37356')).toEqual({
+        id: 'directory_37356', sub: 'directory:liubin9', displayName: '刘彬',
+      });
+      const repository = new SqliteAuthRepository(db);
+      const userId = repository.issueSession({ issuer: 'https://issuer.test', sub: 'liubin9@kingsoft.com', displayName: '刘彬' }, 'unused', {
+        tokenHash: 'token', csrfKeyId: 'csrf', expiresAt: '2099-01-01T00:00:00.000Z',
+      }, undefined, '2026-12-21T00:00:00.000Z');
+      expect(userId).toBe('directory_37356');
+      expect(db.get('SELECT sub FROM auth_users WHERE id=?', userId)).toEqual({ sub: 'liubin9@kingsoft.com' });
     } finally { db.raw.close(); }
   });
 });

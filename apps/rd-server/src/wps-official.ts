@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { P1IntegrationId, WpsGatewayRpc } from '@starmeta-ai/contracts/rd';
+import { ProxyAgent } from 'undici';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
 import { workbenchPath } from './workbench-path';
@@ -15,6 +16,7 @@ export interface OfficialWpsOptions {
   /** 仅供独立网关兑换网页登录授权码，和工作项链接配置分开。 */
   webOrigin?: string;
   timeoutMs?: number; fetch?: typeof globalThis.fetch; now?: () => Date;
+  proxy?: { url: string; ca: Buffer; cert: Buffer; key: Buffer; servername: string };
 }
 
 const MAX_BYTES = 65_536;
@@ -36,6 +38,7 @@ export class OfficialWpsClient implements WpsClient {
   readonly webOrigin?: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private readonly dispatcher?: ProxyAgent;
   private cached?: { token: string; expiresAt: number };
   private preparing?: Promise<string>;
 
@@ -50,6 +53,16 @@ export class OfficialWpsClient implements WpsClient {
     }
     this.baseUrl = url.origin;
     this.timeoutMs = opts.timeoutMs ?? 8000;
+    if (opts.proxy) {
+      const proxy = new URL(opts.proxy.url);
+      if (proxy.protocol !== 'https:' || proxy.username || proxy.password || proxy.pathname !== '/' || proxy.search || proxy.hash) {
+        throw new OfficialWpsConfigError('wps.proxy_configuration_invalid');
+      }
+      this.dispatcher = new ProxyAgent({ uri: proxy.toString(), proxyTls: {
+        ca: opts.proxy.ca, cert: opts.proxy.cert, key: opts.proxy.key, servername: opts.proxy.servername,
+        rejectUnauthorized: true,
+      } });
+    }
     const origin = opts.webOrigin;
     if (origin?.startsWith('https://') && URL.canParse(origin) && new URL(origin).origin === origin &&
         P1IntegrationId.safeParse(opts.appId).success) this.webOrigin = origin;
@@ -61,7 +74,10 @@ export class OfficialWpsClient implements WpsClient {
     const fail = () => mode === 'send' ? new OutboxUnknownError('wps_delivery_unknown') : new OutboxRetryableError('wps_unavailable');
     const limit = mode === 'history' ? MAX_PAGE_BYTES : MAX_BYTES;
     try {
-      const response = await (this.opts.fetch ?? globalThis.fetch)(`${this.baseUrl}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs) });
+      const response = await (this.opts.fetch ?? globalThis.fetch)(`${this.baseUrl}${path}`, {
+        ...init, redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs),
+        ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
+      } as RequestInit);
       if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
       const chunks: Uint8Array[] = [];
       let size = 0;
@@ -273,6 +289,8 @@ export class OfficialWpsClient implements WpsClient {
 
   /** 开放平台没有按去重键查询消息的接口；返回 null 让发件箱按结果不明处理。 */
   async findCardByDedupeKey(): Promise<{ messageId: string } | null> { return null; }
+
+  close(): void { void this.dispatcher?.close(); }
 }
 
 /** 四项都配置时才启用真实发送；只配了一部分视为配置错误。 */
