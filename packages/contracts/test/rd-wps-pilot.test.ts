@@ -26,14 +26,15 @@ it('limits gateway operations to typed inputs and results', () => {
   expect(WpsGatewayRpc.ack.input.safeParse({ messageId: 'msg' }).success).toBe(false);
 });
 
-it('scopes a pilot to two distinct accounts and named groups', () => {
+it('scopes a pilot to two distinct accounts and a configurable unique group list', () => {
   const a = { userId: 'a', wpsUserId: 'one' }, b = { userId: 'b', wpsUserId: 'two' };
-  const pilot = { projectId: 'test', users: [a, b], groups: ['group'] };
+  const pilot = { projectId: 'test', users: [a, b], groups: ['group-a', 'group-b', 'group-c'] };
   expect(WpsPilot.parse(pilot)).toEqual(pilot);
   for (const users of [[a], [a, a], [a, b, a], [a, { ...b, userId: 'a' }], [a, { ...b, wpsUserId: 'one' }]]) {
     expect(WpsPilot.safeParse({ ...pilot, users }).success).toBe(false);
   }
   expect(WpsPilot.safeParse({ ...pilot, groups: ['*'] }).success).toBe(false);
+  expect(WpsPilot.safeParse({ ...pilot, groups: ['group-a', 'group-a'] }).success).toBe(false);
 });
 
 it('keeps caller identity and destination out of external text and replies', () => {

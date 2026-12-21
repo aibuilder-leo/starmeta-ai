@@ -210,7 +210,7 @@ HTTP 入口会明文传输授权码和会话 Cookie，身份提供方和服务�
 
 仅在一个独立可写项目启用。用现有企业应用的机器人能力订阅长连接事件 `kso.app_chat.message.create`。确认应用可见范围、项目成员、群成员为同两人且群中只有这个机器人。需要应用授权读取用户和群成员、收发消息。停用其他同应用的长连接消费者，避免连接互相替换。
 
-1. 两端分别挂载专用 CA 签发的双向 TLS 证书目录 `STARMATE_WPS_TLS_DIR`，文件为 `ca.crt`、`tls.crt`、`tls.key`。两端配置相同的 `STARMATE_WPS_COMPANY_ID` 和 `STARMATE_WPS_PILOT`。后者是 JSON 对象，包含 `projectId`、两条 `{userId, wpsUserId}` 组成的 `users` 和群内部 ID 数组 `groups`。空数组只启用私聊。真实值通过服务端密钥配置，双方核对配置摘要。
+1. 两端分别挂载专用 CA 签发的双向 TLS 证书目录 `STARMATE_WPS_TLS_DIR`，文件为 `ca.crt`、`tls.crt`、`tls.key`。两端配置相同的 `STARMATE_WPS_COMPANY_ID` 和 `STARMATE_WPS_PILOT`。后者是 JSON 对象，包含 `projectId`、两条 `{userId, wpsUserId}` 组成的 `users` 和最多 10 个、互不重复的群内部 ID 数组 `groups`，例如 `"groups":["group-a","group-b"]`。空数组只启用私聊。真实值通过服务端密钥配置，双方核对配置摘要。
 2. 在可访问 WPS 的隔离区以单实例运行 `node --import tsx apps/rd-server/src/wps-gateway-main.ts`。设置 `STARMATE_WPS_APP_ID`、`STARMATE_WPS_APP_SECRET_FILE` 和独立可写的 `STARMATE_WPS_DATA_DIR`。监听地址与端口由 `STARMATE_WPS_GATEWAY_HOST` 和 `STARMATE_WPS_GATEWAY_PORT` 控制，默认回环地址和 8443。只允许控制面访问。收件确认后立即清除正文，未确认正文保留约十分钟。需在 Pod 重建后保留未确认消息时挂载持久卷。
 3. 控制面配置 `STARMATE_P1_MODE=writable` 和 `STARMATE_WPS_GATEWAY_URL`（内网 HTTPS 源），不挂载 WPS 应用密钥。首次登记要求项目尚未配置 WPS，两位成员的有效账号均能通过企业目录邮箱核验。仅当企业管理的 WPS 外部用户 ID 确实等于已验证邮箱用户名时，可在试点 JSON 中显式指定 `externalIdEmailDomain` 以核验缺少邮箱的成员。已有邮箱冲突时拒绝绑定。停用的连接不会自动重开。
 4. 两位成员分别私聊机器人，或在指定群用客户端选择机器人并发送「@星伴 派活 为加法函数补一个测试」。任务草稿发给本人，群里只有查看私聊的提示。私聊回复「确认 八位确认码」或「取消 八位确认码」。有效期 30 分钟，卡片修改、成员关系或绑定变更后重新生成。风险审批和验收仍在工作台完成。任务进入待处理或结束状态时，只向有相应权限的成员私发编号、状态和链接，不补发启用前的历史通知。

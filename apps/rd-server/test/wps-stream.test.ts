@@ -80,6 +80,45 @@ it('requires a structured mention of this app and strips its indexed tag only', 
   expect(parse({ ...groupText, content: { text: '<at id="0">星伴</at>' } })).toBeUndefined();
 });
 
+it('keeps the body when WPS sends structured at text with non-numeric slots and extra identity fields', () => {
+  const parse = (message: unknown) => read({ ...group, message });
+  const addressed = parse({
+    ...text,
+    content: { text: { content: '<at id="bot-slot">星伴</at> 派活 修复结构化 @ 正文', type: 'markdown' } },
+    mentions: [{ id: 'bot-slot', type: 'user', identity: { ...bot, name: '星伴', avatar: 'https://example.test/avatar' } }],
+  });
+  expect(addressed?.text).toBe('派活 修复结构化 @ 正文');
+});
+
+it('keeps text siblings in a mixed rich_text message instead of dropping the whole event', () => {
+  const parse = (elements: unknown[]) => read({ ...group, message: {
+    id: text.id, type: 'rich_text', mentions: [mention],
+    content: { rich_text: { elements } },
+  } });
+  const at = { type: 'mention', mention_content: { identity: bot, text: '@星伴' } };
+  expect(parse([
+    at,
+    { type: 'text', text_content: { content: '派活 ' } },
+    { type: 'image', alt_text: '[图片]' },
+    { type: 'style_text', style_text_content: { text: '修复正文丢失' } },
+    { type: 'doc', elements: [{ type: 'text', text_content: { content: '并保留嵌套文本' } }] },
+  ])?.text).toBe('派活 修复正文丢失并保留嵌套文本');
+});
+
+it('falls back to the rich_text body when a client labels a mixed message as text', () => {
+  const parsed = read({ ...group, message: {
+    id: text.id, type: 'text', mentions: [mention],
+    content: {
+      text: { content: '<at id="0">星伴</at>', type: 'markdown' },
+      rich_text: { elements: [
+        { type: 'mention', mention_content: { identity: bot, text: '@星伴' } },
+        { type: 'text', text_content: { content: '派活 正文来自 rich_text' } },
+      ] },
+    },
+  } });
+  expect(parsed?.text).toBe('派活 正文来自 rich_text');
+});
+
 it('recognizes text-only WPS rich mentions without extracting a command from mixed media', () => {
   const parse = (elements: unknown[]) => read({ ...group, message: {
     id: text.id, type: 'rich_text', content: { rich_text: { elements: [{ type: 'nl', elements }] } },
@@ -88,7 +127,7 @@ it('recognizes text-only WPS rich mentions without extracting a command from mix
   const content = { type: 'text', text_content: { content: '安排开发 修复布局' } };
   expect(parse([at, content])?.text).toBe('安排开发 修复布局');
   expect(parse([content])).toBeUndefined();
-  expect(parse([at, content, { type: 'image' }])).toBeUndefined();
+  expect(parse([at, content, { type: 'image' }])?.text).toBe('安排开发 修复布局');
 });
 
 let server: WebSocketServer | undefined;

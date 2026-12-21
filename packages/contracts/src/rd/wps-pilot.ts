@@ -33,7 +33,14 @@ export const WpsPilot = z.strictObject({
   groups: z.array(id).max(10),
   // Only enable for a tenant whose managed WPS external IDs are its corporate email usernames.
   externalIdEmailDomain: z.hostname().optional(),
-}).refine(({ users: [a, b] }) => !!a && !!b && a.userId !== b.userId && a.wpsUserId !== b.wpsUserId);
+}).superRefine(({ users: [a, b], groups }, ctx) => {
+  if (!a || !b || a.userId === b.userId || a.wpsUserId === b.wpsUserId) {
+    ctx.addIssue({ code: 'custom', path: ['users'], message: 'WPS pilot users must be distinct' });
+  }
+  if (new Set(groups).size !== groups.length) {
+    ctx.addIssue({ code: 'custom', path: ['groups'], message: 'WPS pilot groups must be unique' });
+  }
+});
 export type WpsPilot = z.infer<typeof WpsPilot>;
 
 // The webview never asserts a user, tenant, return URL or OAuth client.
