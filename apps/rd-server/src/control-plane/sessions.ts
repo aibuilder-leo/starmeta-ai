@@ -67,6 +67,7 @@ import * as release from './release';
 import * as deliveries from './deliveries';
 import { crossCheck } from './candidate-review';
 import * as shared from './shared';
+import { employeeProjectPermission, ensureEmployeeProjectPermissions } from '../p1/employee-project-permissions';
 import * as authority from './authority';
 import { capacityReason, hasRoom, projectSandboxLimit, verifyInProject } from './sandbox-budget';
 import type { ControlPlaneDeps } from './deps';
@@ -218,28 +219,40 @@ export function stageP1Restart(deps: ControlPlaneDeps): void {
         AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.run_id=e.run_id AND a.rowid>json_extract(e.payload_json,'$.lastAttempt'))`,
     task.id, run.id, task.lease_epoch, task.version);
     if (gateResume) continue;
-    deps.store.atomic(() => {
-      deps.store.markLostAttempts(run.id);
-      deps.store.executions.settleLocalAfterRestart(run.id);
-      const evidence = deps.store.latestEvidence(task.id);
-      if (task.state === 'verifying' && evidence?.passed && evidence.delivery_version === (task.delivery_version || 1) &&
-        db.get("SELECT 1 FROM run_events WHERE run_id=? AND type='verify.finished' AND json_extract(payload_json,'$.evidenceId')=?", run.id, evidence.id)) {
-        const key = `push:${task.branch}:${evidence.commit_sha}`;
-        const op = deps.store.getOp(key);
-        if (op && ['pending', 'unknown', 'done'].includes(op.state)) {
-          // A done remote write can precede the local delivery transaction. Re-read it, never replay the model.
-          deps.store.updateOp(key, 'unknown', { operation: 'interrupted' });
-          deliveries.enterPublishWait(deps, task.id, 'interrupted');
-          return;
-        }
-      }
-      deps.store.stopAttempts(task.id, 'server_restart', run.id);
-      deps.store.patchRun(run.id, { status: 'waiting' });
-      deps.store.systemPatch(task.id, { state: 'waiting', wait_reason: 'resource', stopping: 1 });
-      deps.store.event({ taskId: task.id, runId: run.id, type: 'p1.restart.interrupted', payload: { epoch: task.lease_epoch } });
-      deps.store.openHuman(task.id, 'resource', { title: '执行中断，正在核对工作沙箱' });
-    });
+    deps.store.atomic(() => stageP1RestartTask(deps, task, run.id));
   }
+}
+
+/**
+ * Preserve an in-flight writable task when this process is shutting down.
+ *
+ * A rolling deployment aborts the drive controller before the process exits. If
+ * the abort falls through to the normal runtime-failure path, the task is
+ * incorrectly recorded as an execution timeout. Staging the same restart state
+ * used during the next boot keeps the run recoverable and lets the scheduler
+ * reconcile the sandbox instead of losing the task.
+ */
+function stageP1RestartTask(deps: ControlPlaneDeps, task: TaskRow, runId: string): void {
+  const db = deps.store.database;
+  deps.store.markLostAttempts(runId);
+  deps.store.executions.settleLocalAfterRestart(runId);
+  const evidence = deps.store.latestEvidence(task.id);
+  if (task.state === 'verifying' && evidence?.passed && evidence.delivery_version === (task.delivery_version || 1) &&
+    db.get("SELECT 1 FROM run_events WHERE run_id=? AND type='verify.finished' AND json_extract(payload_json,'$.evidenceId')=?", runId, evidence.id)) {
+    const key = `push:${task.branch}:${evidence.commit_sha}`;
+    const op = deps.store.getOp(key);
+    if (op && ['pending', 'unknown', 'done'].includes(op.state)) {
+      // A done remote write can precede the local delivery transaction. Re-read it, never replay the model.
+      deps.store.updateOp(key, 'unknown', { operation: 'interrupted' });
+      deliveries.enterPublishWait(deps, task.id, 'interrupted');
+      return;
+    }
+  }
+  deps.store.stopAttempts(task.id, 'server_restart', runId);
+  deps.store.patchRun(runId, { status: 'waiting' });
+  deps.store.systemPatch(task.id, { state: 'waiting', wait_reason: 'resource', stopping: 1 });
+  deps.store.event({ taskId: task.id, runId, type: 'p1.restart.interrupted', payload: { epoch: task.lease_epoch } });
+  deps.store.openHuman(task.id, 'resource', { title: '服务重启，执行已暂停', message: '部署或服务重启中断了当前执行，服务恢复后会继续核对并提供恢复入口。' });
 }
 
 export async function recoverP1InterruptedWork(deps: ControlPlaneDeps): Promise<void> {
@@ -621,6 +634,15 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     const environment = shared.environment(deps);
     // v3 分析类工作项需要观察系统的能力；评审只读，编码需要写入与测试能力；发布需要触发流水线。
     const workKind = body.workKind ?? (body.taskKind === 'review' ? 'review' : 'code');
+    ensureEmployeeProjectPermissions(deps.store.database);
+    const projectPermission = employeeProjectPermission(deps.store.database, employee.id, project.id);
+    if (!projectPermission.read) throw new RdError(ErrorCodes.unauthorized_action, '员工没有该仓库的读取权限');
+    if ((workKind === 'code' && !projectPermission.write) || (workKind === 'release' && !projectPermission.publish) ||
+        (workKind === 'code' && !projectPermission.test)) {
+      throw new RdError(ErrorCodes.unauthorized_action, workKind === 'code'
+        ? (projectPermission.write ? '员工没有该仓库的测试权限' : '员工没有该仓库的写入权限')
+        : '员工没有该仓库的发布权限');
+    }
     const analysisMode = workKind === 'analysis' ? analysisModeFor(deps, project.id, session?.cardSource) : undefined;
     const analysisCapabilities: AgentCapability[] = analysisMode === 'code_only' ? ['read_code', 'submit_report'] : ['read_code', 'submit_report', 'observe_systems'];
     const required: AgentCapability[] = workKind === 'analysis' ? analysisCapabilities
@@ -1169,6 +1191,26 @@ export async function retireP1TaskAction(deps: ControlPlaneDeps, taskId: string,
   if (stopped) await recoverP1Task(deps, stopped);
 }
 
+export async function autoRetryFailedP1(deps: ControlPlaneDeps, now = new Date()): Promise<number> {
+  let retried = 0;
+  for (const task of deps.store.tasksIn(['failed'])) {
+    const failure = task.failure_json ? JSON.parse(task.failure_json) as { retryable?: boolean } : undefined;
+    const budget = shared.budgetOf(task);
+    // Retry transient execution failures automatically. Policy fences, budget exhaustion,
+    // publish conflicts and a disabled employee remain human decisions. Three attempts is
+    // the upper bound per task, including manual retries, so the scheduler cannot loop.
+    if (!canRetryP1(deps, task) || failure?.retryable !== true || (budget.humanRetries ?? 0) >= 3 ||
+        now.getTime() - Date.parse(task.updated_at) < 15_000) continue;
+    try {
+      await deps.lifecycle.recover(task.id, { expectedVersion: task.version }, 'auto-retry:' + task.id + ':' + task.version);
+      retried += 1;
+    } catch (error) {
+      if (!(error instanceof RdError)) throw error;
+    }
+  }
+  return retried;
+}
+
 export async function recoverSession(deps: ControlPlaneDeps, ref: string, body: { expectedVersion: number; runner?: 'local' | 'cloud' }, key: string | undefined) {
   return shared.idempotent(deps, key, { op: 'session.recover', ref, ...body }, async () => {
     if (shared.killSwitch(deps)) throw new RdError(ErrorCodes.unauthorized_action, '紧急停用中，不能恢复');
@@ -1341,6 +1383,13 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
   } catch (error) {
     let task = deps.store.mustTask(taskId);
     if (task.lease_epoch !== epoch || !['understanding', 'running', 'verifying'].includes(task.state)) return;
+    if (deps.state.shuttingDown && deps.state.p1Active) {
+      const run = shared.boundP1Run(deps, task);
+      if (run) {
+        deps.store.atomic(() => stageP1RestartTask(deps, task, run.id));
+        return;
+      }
+    }
     if (deps.state.shuttingDown && deps.store.executions.forSession(taskId).some((handle) => handle.runner_kind === 'cloud' && !canStartReplacementExecution(handle.state))) return;
     if (error instanceof RemoteOutcomeUnknown) {
       deps.store.event({ taskId, runId: null, type: 'runner.connection_lost',
@@ -1396,12 +1445,17 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     const keepForRework = activeParallel || deps.store.artifacts(taskId).some((item) => item.kind === 'candidate_rejected');
     if (!keepForRework) void sandboxes.scheduleSandboxRelease(deps, taskId).catch(() => undefined);
     const next = transitionTask(task.state, task.wait_reason, 'runtime_fail', task.autonomy_policy);
-    const code = budgetExhausted ? 'budget_exhausted' : controller.signal.aborted ? 'execution_timeout' : error instanceof shared.IntegrationConflict ? 'integration_conflict' : error instanceof RdError || error instanceof ReviewReportError || error instanceof RuntimeFailure ? error.code : 'execution_failed';
+    // Only the wall-clock/model budget timer is a platform execution timeout. A controller can
+    // also be aborted by a rolling deployment, an explicit pause, or an authorization fence.
+    // Those paths must keep their own recovery state and must never be shown as
+    // "执行超过剩余预算".
+    const budgetAbort = Boolean(budgetDimension);
+    const code = budgetExhausted ? 'budget_exhausted' : budgetAbort ? 'execution_timeout' : error instanceof shared.IntegrationConflict ? 'integration_conflict' : error instanceof RdError || error instanceof ReviewReportError || error instanceof RuntimeFailure ? error.code : 'execution_failed';
     log.warn('attempt_failed', { taskId, code, error: errorSummary(error) });
     // Y1-10: a task binding to older platform rules cannot be retried in place, because the
     // retried attempt would run under different platform rules than the frozen plan.
     const needsNewSession = code === 'runtime_task_configuration_changed';
-    const failure = { code, message: budgetExhausted ? '预算已耗尽，需要新会话授权' : controller.signal.aborted ? '执行超过剩余预算，已停止' : error instanceof shared.IntegrationConflict ? '子会话集成存在冲突' : error instanceof ReviewReportError || error instanceof RuntimeFailure || error instanceof ObservationFailure || error instanceof AnalysisReportFailure ? error.message : '执行失败；已保留上下文，可修复配置后重试', retryable: budgetExhausted || needsNewSession ? false : !controller.signal.aborted, recoveryAction: budgetExhausted || needsNewSession ? 'new_session' : 'retry', checkpoint: task.checkpoint,
+    const failure = { code, message: budgetExhausted ? '预算已耗尽，需要新会话授权' : budgetAbort ? '执行超过剩余预算，已停止' : error instanceof shared.IntegrationConflict ? '子会话集成存在冲突' : error instanceof ReviewReportError || error instanceof RuntimeFailure || error instanceof ObservationFailure || error instanceof AnalysisReportFailure ? error.message : '执行失败；已保留上下文，可修复配置后重试', retryable: budgetExhausted || needsNewSession ? false : !budgetAbort, recoveryAction: budgetExhausted || needsNewSession ? 'new_session' : 'retry', checkpoint: task.checkpoint,
       ...(error instanceof shared.IntegrationConflict ? { paths: error.paths } : {}) };
     if (parallel.isModelPause(code) && parallel.canSplit(deps.store, task)) {
       log.warn('parallel.paused', { rootTaskId: taskId, reason: 'model_unavailable', lanes: deps.store.children(taskId).length });

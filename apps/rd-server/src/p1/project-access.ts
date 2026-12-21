@@ -277,6 +277,17 @@ export class ProjectMemberships {
     });
   }
 
+  candidates(caller: CallerContext, projectId: string) {
+    this.access.require(caller, 'manage_members', { projectId, kind: 'project' });
+    const issuer = caller.kind === 'user' ? caller.issuer : null;
+    if (!issuer) return { candidates: [] };
+    return { candidates: this.db.all<{ userId: string; displayName: string; alreadyMember: number }>(
+      `SELECT u.id AS userId,u.display_name AS displayName,EXISTS(
+        SELECT 1 FROM p1_project_members m WHERE m.project_id=? AND m.user_id=u.id) AS alreadyMember
+       FROM auth_users u WHERE u.issuer=? ORDER BY u.display_name COLLATE NOCASE,u.id`, projectId, issuer,
+    ).map(item => ({ ...item, alreadyMember: item.alreadyMember === 1 })) };
+  }
+
   list(caller: CallerContext, projectId: string) {
     this.access.require(caller, 'manage_members', { projectId, kind: 'project' });
     return {

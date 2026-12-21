@@ -60,7 +60,7 @@ const uniqueProjectIds = (projectIds: readonly string[]): boolean => new Set(pro
 export const CreateEmployeeV2Body = z.object({
   requestId: z.string().min(1), name: z.string().trim().min(1).max(40).refine((name) => !name.includes('@')),
   templateId: z.string().min(1), templateVersion: z.string().min(1).optional(),
-  projectIds: z.array(z.string().min(1)).min(1).max(10),
+  projectIds: z.array(z.string().min(1)).min(1).max(100),
   environmentId: z.string().min(1).optional(), defaultRunner: RunnerPreference.default('auto'),
   color: EmployeeColor.optional(), bio: z.string().max(200).optional(),
 }).strict().refine((value) => new Set(value.projectIds).size === value.projectIds.length, { path: ['projectIds'], message: 'Project IDs must be unique' });
@@ -74,7 +74,7 @@ export const CreateEmployeeV3Body = z.object({
   name: z.string().trim().min(1).max(40).refine((name) => !name.includes('@')),
   responsibility: z.string().trim().max(200).default(''),
   skills: z.array(EmployeeSkill).min(1).refine(uniqueSkills, { path: ['skills'], message: 'Skills must be unique' }),
-  projectIds: z.array(z.string().min(1)).max(10).refine(uniqueProjectIds, { path: ['projectIds'], message: 'Project IDs must be unique' }).default([]),
+  projectIds: z.array(z.string().min(1)).max(100).refine(uniqueProjectIds, { path: ['projectIds'], message: 'Project IDs must be unique' }).default([]),
 }).strict();
 export type CreateEmployeeV3Body = z.infer<typeof CreateEmployeeV3Body>;
 

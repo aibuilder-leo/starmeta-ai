@@ -160,6 +160,7 @@ export class ControlPlane {
         insertPreparedSession: (body, request, prepared, session, sandbox) => sessions.insertPreparedSession(this.deps, body, request, prepared, session, sandbox),
         createSession: (body, key) => this.createSession(body, key),
         answer: (ref, input, key) => this.answer(ref, input, key),
+        recover: (ref, body, key) => this.recoverSession(ref, body, key),
         decideGate: (ref, gateId, body, key, via) => this.decideGate(ref, gateId, body, key, via),
         interrupt: (taskId, runId) => sessions.interrupt(this.deps, taskId, runId),
         reworkFromInbound: (task, text) => deliveries.reworkFromInbound(this.deps, task, text),
@@ -824,6 +825,11 @@ export class ControlPlane {
 
   canRetryP1(task: TaskRow): boolean {
     return sessions.canRetryP1(this.deps, task);
+  }
+
+
+  async autoRetryFailedP1(now = new Date()): Promise<number> {
+    return sessions.autoRetryFailedP1(this.deps, now);
   }
 
   /** Called inside the same transaction as the retry operation. Workspace and sandbox IO happens after commit. */

@@ -55,6 +55,7 @@ interface LifecycleActions {
   insertPreparedSession(body: InsertSessionBody, request: unknown, prepared: PreparedSession, session?: SessionInsertOptions, sandbox?: AcquiredSandbox): TaskRow;
   createSession(body: CreateSessionBody, key: string | undefined): Promise<{ body: { task: { id: string; publicNumber: string } } }>;
   answer(ref: string, input: AnswersBody, key: string | undefined): Promise<unknown>;
+  recover(ref: string, body: { expectedVersion: number; runner?: 'local' | 'cloud' }, key: string | undefined): Promise<unknown>;
   decideGate(ref: string, gateId: string, body: GateDecisionBody, key: string | undefined, via?: 'web' | 'im_wps'): Promise<unknown>;
   interrupt(taskId: string, runId?: string): Promise<void>;
   reworkFromInbound(task: TaskRow, text: string): TaskRow;

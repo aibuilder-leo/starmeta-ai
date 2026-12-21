@@ -30,6 +30,7 @@ import type { DshModelConfig } from '../dsh-coding';
 import { DshChatRuntime } from '../chat/runtime';
 import { ChatRetrospectiveRuntime, P1Retrospectives, type RetrospectiveRuntime } from './retrospective';
 import { AutoTeamMembership, type AutoTeamMembershipPolicy } from './auto-team-membership';
+import { ensureEmployeeProjectPermissions } from './employee-project-permissions';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
   Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean; wps?: ConstructorParameters<typeof WpsIntegrationPort>[1];
@@ -62,6 +63,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
     http(db, cp) {
       upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));
       const access = new SqliteProjectAccess(db);
+      ensureEmployeeProjectPermissions(db);
       const memberships = new ProjectMemberships(db, access);
       if (options.existingProjectOwners?.length) memberships.claimExistingProjects(options.existingProjectOwners);
       const autoTeamMembership = options.autoTeamMembership ? new AutoTeamMembership(db, options.autoTeamMembership) : undefined;
@@ -71,6 +73,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         ?? (options.modelConfig ? new ChatRetrospectiveRuntime(new DshChatRuntime(dataDir, options.modelConfig)) : undefined);
       const retrospectives = new P1Retrospectives(db, retrospectiveRuntime, { emitEvent: (event) => cp.store.event(event) });
       return {
+        controlPlane: cp,
         auth: options.auth(new SqliteAuthRepository(db, { indexVerifiedEmail: true }), autoTeamMembership ? {
           onIdentity: (identity, userId) => autoTeamMembership.apply(identity, userId),
         } : undefined), redirectUri: options.redirectUri, access,

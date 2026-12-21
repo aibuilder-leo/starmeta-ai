@@ -16,11 +16,13 @@ import { p1GrowthReadRoutes, p1GrowthWriteRoutes, registerP1GrowthRoutes, type P
 import { p1IntegrationReadRoutes, p1IntegrationWriteRoutes, registerP1IntegrationRoutes, type P1IntegrationsHttpOptions } from './integrations-http';
 import type { P1WorkbenchObservations } from './workbench-observations';
 import type { ControlPlane } from '../control-plane';
+import { readEmployeeAccess } from '../employee-access';
 import type { P1StartRequests } from './start-requests';
 import type { P1TaskActions } from './task-actions';
 import type { P1GateDecisions } from './gate-decisions';
 import type { P1PreviewWorkbench } from './preview-workbench';
 import { ProjectAccessError, type ProjectMemberships, type SqliteProjectAccess } from './project-access';
+import { ensureEmployeeProjectPermissions, listEmployeeProjectPermissions, updateEmployeeProjectPermission } from './employee-project-permissions';
 import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type PlatformAdmin } from './project-admin';
 import type { P1Operations, P1OperationsPort } from './operations';
 import { MAX_ATTENTION_ITEMS, type P1Attention } from './attention';
@@ -38,6 +40,7 @@ export interface P1EmployeeRoleDirectory {
 }
 
 export interface P1HttpOptions {
+  controlPlane?: ControlPlane;
   platformAdmins?: readonly PlatformAdmin[];
   auth: AuthService;
   wpsWeb?: WpsWebAuth;
@@ -105,6 +108,7 @@ const protectedReadRoutes = new Set([
   '/api/employees/:id/model',
   '/api/employees/:id/stats',
   '/api/employees/:id/connections',
+  '/api/employees/:id/project-permissions',
   '/api/employee-templates',
   '/api/duties',
   ...p1GrowthReadRoutes,
@@ -113,6 +117,7 @@ const protectedReadRoutes = new Set([
   '/api/sessions',
   '/api/sessions/stream',
   '/api/projects/:id/members',
+  '/api/projects/:id/member-candidates',
   '/api/me/notification-prefs',
   ...taskReadRoutes,
   '/api/sessions/:id/deliveries/compare',
@@ -139,6 +144,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/employees',
   'PUT /api/employees/:id/projects/:projectId',
   'DELETE /api/employees/:id/projects/:projectId',
+  'PUT /api/employees/:id/project-permissions/:projectId',
   'POST /api/employees/:id/evaluations',
   'POST /api/sessions',
   'POST /api/tasks',
@@ -191,6 +197,7 @@ const deliveryRef = (req: FastifyRequest) => {
   return { taskId: params.id, deliveryVersion: deliveryVersion.parse(params.deliveryVersion) };
 };
 const assignment = z.object({ userId, expectedVersion: expectedVersion.positive() }).strict();
+const projectPermission = z.object({ expectedVersion: expectedVersion.positive(), read: z.boolean(), write: z.boolean(), test: z.boolean(), publish: z.boolean() }).strict();
 
 type Identity = { caller: CallerContext; session: AuthSession };
 
@@ -439,6 +446,37 @@ export class P1Http {
     return { userId: session.userId, isAdmin: this.options.operations?.isPlatformAdmin(caller) ?? false };
   }
 
+  employeeProjectPermissions(req: FastifyRequest, cp: ControlPlane, employeeId: string) {
+    const viewer = this.employeeViewer(req);
+    if (!viewer) throw new ProjectAccessError('not_found');
+    const employee = cp.store.getEmployee(employeeId);
+    if (!employee) throw new ProjectAccessError('not_found');
+    const access = readEmployeeAccess(cp.store, employeeId, viewer.userId, this.projectScope(req), viewer.isAdmin);
+    if (!access) throw new ProjectAccessError('forbidden');
+    const caller = this.identity(req).caller;
+    ensureEmployeeProjectPermissions(cp.store.database);
+    const permissions = listEmployeeProjectPermissions(cp.store.database, employeeId).filter(item =>
+      this.options.access.allows(caller, 'manage_project', { projectId: item.projectId, kind: 'project' }));
+    return { employeeId, version: employee.version, permissions };
+  }
+
+  updateEmployeeProjectPermissions(req: FastifyRequest, cp: ControlPlane, employeeId: string, projectId: string) {
+    const viewer = this.employeeViewer(req);
+    if (!viewer) throw new ProjectAccessError('not_found');
+    const access = readEmployeeAccess(cp.store, employeeId, viewer.userId, this.projectScope(req), viewer.isAdmin);
+    if (!access) throw new ProjectAccessError('forbidden');
+    this.projectOwner(req, projectId);
+    const body = projectPermission.parse(req.body);
+    try {
+      ensureEmployeeProjectPermissions(cp.store.database);
+      return updateEmployeeProjectPermission(cp.store.database, employeeId, projectId, body);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'employee_project_not_assigned') throw new ProjectAccessError('not_found');
+      if (error instanceof Error && error.message === 'employee_version_conflict') throw new ProjectAccessError('version_conflict');
+      throw error;
+    }
+  }
+
   async overview(req: FastifyRequest, cp: ControlPlane, selfService?: PersonalRepositoryPolicy) {
     const before = this.streamScope(req);
     if (!before) throw new AuthError('auth_required');
@@ -627,6 +665,16 @@ export class P1Http {
     });
     app.get('/api/projects/:id/members', async (req) => {
       return this.options.memberships.list(this.identity(req).caller, (req.params as { id: string }).id);
+    });
+    app.get('/api/projects/:id/member-candidates', async (req) => {
+      return this.options.memberships.candidates(this.identity(req).caller, (req.params as { id: string }).id);
+    });
+    app.get('/api/employees/:id/project-permissions', async (req) => {
+      return this.employeeProjectPermissions(req, this.options.controlPlane!, (req.params as { id: string }).id);
+    });
+    app.put('/api/employees/:id/project-permissions/:projectId', async (req) => {
+      const params = req.params as { id: string; projectId: string };
+      return this.updateEmployeeProjectPermissions(req, this.options.controlPlane!, params.id, params.projectId);
     });
     app.put('/api/projects/:id/members/:userId', async (req) => {
       const { id, userId: target } = req.params as { id: string; userId: string };

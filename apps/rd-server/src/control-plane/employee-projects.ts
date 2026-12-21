@@ -9,6 +9,7 @@ import type { ControlPlaneDeps } from './deps';
 import { prepareCleanEmployeeRevision } from './private-skills';
 import { recordP1Audit } from '../p1/project-access';
 import * as shared from './shared';
+import { ensureEmployeeProjectPermissions, removeEmployeeProjectPermission } from '../p1/employee-project-permissions';
 
 type Inspection = EmployeeAccess['projectReadiness'][number];
 export type ProjectChange = { id: string; projectId: string; actor: string; add: boolean; expectedVersion: number };
@@ -107,6 +108,7 @@ export async function changeEmployeeProject(deps: ControlPlaneDeps, input: Proje
   const { id, projectId, actor, add, expectedVersion } = input;
   const { store } = deps;
   const db = store.database;
+  ensureEmployeeProjectPermissions(db);
   const validate = () => {
     guard();
     const employee = store.mustEmployee(id);
@@ -116,7 +118,7 @@ export async function changeEmployeeProject(deps: ControlPlaneDeps, input: Proje
     const projects = store.employeeProjects(id);
     if (add) {
       if (shared.killSwitch(deps) || employee.state === 'disabled') throw new RdError(ErrorCodes.forbidden, '已停用，不能分配员工');
-      if (!projects.includes(projectId) && projects.length >= 10) throw new RdError(ErrorCodes.conflict, '最多可以分配 10 个项目');
+      if (!projects.includes(projectId) && projects.length >= 100) throw new RdError(ErrorCodes.conflict, '最多可以分配 100 个项目');
     } else {
       if (!projects.includes(projectId)) throw new RdError(ErrorCodes.not_found, '未分配此项目');
       if (!employee.owner_user_id && projects.length === 1) throw new RdError(ErrorCodes.conflict, '原有共管员工必须保留至少一个项目');
@@ -142,10 +144,12 @@ export async function changeEmployeeProject(deps: ControlPlaneDeps, input: Proje
       validate();
       if (inspection) {
         store.bindEmployeeProject(id, projectId);
+        ensureEmployeeProjectPermissions(db);
         db.run('UPDATE employee_projects SET status=?,message=? WHERE employee_id=? AND project_id=?',
           inspection.status, inspection.message, id, projectId);
       } else {
         dropEmployeeProjectAccess(db, id, projectId);
+        removeEmployeeProjectPermission(db, id, projectId);
         db.run('DELETE FROM employee_projects WHERE employee_id=? AND project_id=?', id, projectId);
       }
       const ready = store.readyEmployeeProjects(id);

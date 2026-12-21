@@ -75,7 +75,7 @@ export class Scheduler {
     if (this.maintenanceOnly) {
       for (const maintain of [
         () => this.cp.reconcileSandboxes(now, true), () => this.cp.reclaimOrphanSandboxes(true),
-        () => this.cp.recoverP1InterruptedWork(), () => this.cp.finalizeMemoryPurges(),
+        () => this.cp.recoverP1InterruptedWork(), () => this.cp.autoRetryFailedP1(now), () => this.cp.finalizeMemoryPurges(),
         () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true), () => this.outbox.tick(now),
       ]) {
         try { await maintain(); } catch (error) { failures.push(error); }
@@ -96,6 +96,7 @@ export class Scheduler {
     // v3 登录状态巡检：每 10 分钟对在用的系统读取一次登录状态并写 `system_logins`（技术方案 9.2）。
     try { await this.cp.patrolSystemLogins(now); } catch (error) { failures.push(error); }
     try { await this.cp.finalizeMemoryPurges(); } catch (error) { failures.push(error); }
+    try { await this.cp.autoRetryFailedP1(now); } catch (error) { failures.push(error); }
     // v3 值守：连续失败达到上限的职责自动暂停，由人恢复（FR-7.6）。
     try { await this.cp.patrolTriggerFailures(); } catch (error) { failures.push(error); }
     // 每日备份（技术方案 9.1）：一致快照 + 完整性校验 + 保留 7 份。
