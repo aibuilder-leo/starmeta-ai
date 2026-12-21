@@ -40,6 +40,7 @@ describe('OIDC team auto-membership', () => {
     const db = database();
     try {
       db.run('INSERT INTO auth_users VALUES (?,?,?,?)', 'usr-real', 'https://issuer.test', 'xiayu@kingsoft.com', '夏雨');
+      db.run('INSERT INTO projects VALUES (?,?)', 'prj_demo', 1);
       new AutoTeamMembership(db, {
         issuer: 'https://issuer.test', projectIds: ['prj_demo'], groups: [], departments: ['Agentkit研发部'],
         directory: [
@@ -48,6 +49,7 @@ describe('OIDC team auto-membership', () => {
         ],
       });
       expect(db.get('SELECT COUNT(*) AS count FROM auth_users WHERE issuer=?', 'https://issuer.test')).toEqual({ count: 2 });
+      expect(db.get('SELECT COUNT(*) AS count FROM p1_project_members WHERE project_id=?', 'prj_demo')).toEqual({ count: 2 });
       expect(db.get('SELECT id, sub, display_name AS displayName FROM auth_users WHERE id=?', 'directory_37356')).toEqual({
         id: 'directory_37356', sub: 'directory:liubin9', displayName: '刘彬',
       });
