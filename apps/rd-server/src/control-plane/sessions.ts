@@ -1381,6 +1381,10 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     }
     await driveSteps(deps, taskId, epoch);
   } catch (error) {
+    // Capture the timer marker before cloud-stop reconciliation can clear it. A
+    // stalled remote cancellation may otherwise surface as `fenced` even though
+    // the wall-clock budget timer was the original cause.
+    const budgetAbortRequested = deps.budgetAborts.has(taskId);
     let task = deps.store.mustTask(taskId);
     if (task.lease_epoch !== epoch || !['understanding', 'running', 'verifying'].includes(task.state)) return;
     if (deps.state.shuttingDown && deps.state.p1Active) {
@@ -1449,7 +1453,7 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     // also be aborted by a rolling deployment, an explicit pause, or an authorization fence.
     // Those paths must keep their own recovery state and must never be shown as
     // "执行超过剩余预算".
-    const budgetAbort = Boolean(budgetDimension);
+    const budgetAbort = Boolean(budgetDimension) || budgetAbortRequested;
     const code = budgetExhausted ? 'budget_exhausted' : budgetAbort ? 'execution_timeout' : error instanceof shared.IntegrationConflict ? 'integration_conflict' : error instanceof RdError || error instanceof ReviewReportError || error instanceof RuntimeFailure ? error.code : 'execution_failed';
     log.warn('attempt_failed', { taskId, code, error: errorSummary(error) });
     // Y1-10: a task binding to older platform rules cannot be retried in place, because the
