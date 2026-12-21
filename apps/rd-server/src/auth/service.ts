@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { AuthRepository, LoginChallenge } from './repository';
+import type { AuthIdentity, AuthRepository, LoginChallenge } from './repository';
 import type { OidcClient } from './oidc';
 import { loginReturnTo } from './return-to';
 import { workbenchPath } from '../workbench-path';
@@ -101,6 +101,7 @@ export interface AuthServiceOptions {
   allowHttpStaging?: boolean;
   now?: () => number;
   randomBytes?: (size: number) => Uint8Array;
+  onIdentity?: (identity: AuthIdentity, userId: string) => void;
 }
 
 function challengeAad(stateHash: string, transactionHash: string): string {
@@ -210,9 +211,14 @@ export function createAuthService(options: AuthServiceOptions): AuthService {
         if (!Number.isFinite(identity.expiresAt) || identity.expiresAt <= issued) throw new Error('auth_identity_expired');
         const expiresAt = Math.min(issued + SESSION_SECONDS * 1000, identity.expiresAt);
         const token = createToken();
-        repository.issueSession(identity, 'usr_' + createToken(), {
+        const userId = repository.issueSession(identity, 'usr_' + createToken(), {
           tokenHash: credentialHash(token), csrfKeyId: csrfKeys.activeId, expiresAt: iso(expiresAt),
         }, tokenHash(sessionToken), iso(issued));
+        try {
+          options.onIdentity?.(identity, userId);
+        } catch {
+          // A valid OIDC login must remain usable if an optional post-login policy cannot be applied.
+        }
         return { location, cookies: [clearLoginCookie,
           cookie(sessionCookie, token, Math.floor((expiresAt - issued) / 1000))] };
       } catch {

@@ -74,7 +74,7 @@ export function createOidcClient(options: OidcConfig): OidcClient {
   return {
     async authorize({ state, nonce, codeChallenge }) {
       const client = await getConfiguration();
-      return buildAuthorizationUrl(client, { redirect_uri: redirect.href, response_type: 'code', response_mode: 'query', scope: 'openid profile email',
+      return buildAuthorizationUrl(client, { redirect_uri: redirect.href, response_type: 'code', response_mode: 'query', scope: 'openid profile email groups departments',
         state, nonce, code_challenge: codeChallenge, code_challenge_method: 'S256' }).href;
     },
 
@@ -90,8 +90,11 @@ export function createOidcClient(options: OidcConfig): OidcClient {
       }
       const tokenExpiresAt = tokens.expires_in === undefined ? Infinity : Date.now() + tokens.expires_in * 1000;
       const email = claims.email_verified === true ? directoryEmail.safeParse(claims.email) : undefined;
+      const groups = Array.isArray(claims.groups) ? claims.groups.filter((value): value is string => typeof value === 'string') : [];
+      const departments = Array.isArray(claims.departments) ? claims.departments.filter((value): value is string => typeof value === 'string') : [];
       return { issuer: claims.iss, sub: claims.sub, displayName: displayName(claims.name, claims.preferred_username),
         ...(email?.success ? { verifiedEmail: email.data } : {}),
+        ...(groups.length ? { groups } : {}), ...(departments.length ? { departments } : {}),
         expiresAt: Math.min(claims.exp * 1000, tokenExpiresAt) };
     },
   };
