@@ -64,9 +64,13 @@ export class AutoTeamMembership {
           this.policy.issuer, member.login, `${member.login}@kingsoft.com`, member.displayName,
         );
         const userId = realUser?.id ?? `directory_${member.id}`;
-        if (!realUser) this.db.run(`INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)
-          ON CONFLICT(issuer,sub) DO UPDATE SET display_name=excluded.display_name`,
-        userId, this.policy.issuer, placeholderSub, member.displayName);
+        if (realUser) {
+          this.db.run('UPDATE auth_users SET display_name=? WHERE id=?', member.displayName, realUser.id);
+        } else {
+          this.db.run(`INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)
+            ON CONFLICT(issuer,sub) DO UPDATE SET display_name=excluded.display_name`,
+          userId, this.policy.issuer, placeholderSub, member.displayName);
+        }
         for (const projectId of this.policy.projectIds) {
           const project = this.db.get<{ membership_version: number }>('SELECT membership_version FROM projects WHERE id=?', projectId);
           if (!project || this.db.get('SELECT 1 FROM p1_project_members WHERE project_id=? AND user_id=?', projectId, userId)) continue;

@@ -183,7 +183,9 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
               setDraft({ ...draft, userId: event.target.value });
             }}>
               <option value="">选择团队成员</option>
-              {candidates.filter(candidate => !candidate.alreadyMember).map(candidate => <option value={candidate.userId} key={candidate.userId}>{candidate.displayName}</option>)}
+              {candidates.map(candidate => <option value={candidate.userId} key={candidate.userId} disabled={candidate.alreadyMember}>
+                {candidate.displayName}{candidate.alreadyMember ? '（已是项目成员）' : ''}
+              </option>)}
             </select>
           </label> : <label>用户 ID
             <input value={draft.userId} maxLength={160} autoComplete="off" spellCheck={false} disabled={pending}
