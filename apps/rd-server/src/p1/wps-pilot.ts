@@ -153,15 +153,19 @@ export class WpsPilotBridge {
     let status = 'completed';
     try {
       const replies = await conversation.handle({ projectId: pilot.projectId, caller, bindingKey, active, chatType: m.chatType,
-        chatId: m.chatId, text: m.text, requestId: id }).catch(() => {
+        chatId: m.chatId, text: m.text, requestId: id, sourceMessageId: m.messageId,
+        ...(m.quoteMsgId ? { quoteMsgId: m.quoteMsgId } : {}) }).catch(() => {
         status = 'rejected';
         return [{ target: 'user' as const, text: '此次请求未能完成，请到星伴核对项目权限和任务状态。' }];
       });
       for (const reply of replies) {
-        const { target, text } = WpsReply.parse(reply);
-        if (target === 'chat' && m.chatType !== 'group') throw new Error('wps_target_invalid');
+        const parsed = WpsReply.parse(reply);
+        const { target, text, targetId: requestedTarget, replyTo: requestedReply } = parsed;
+        const targetId = requestedTarget ?? (target === 'chat' ? m.chatId : m.senderId);
+        if (target === 'chat' && !pilot.groups.includes(targetId)) throw new Error('wps_target_invalid');
+        const replyTo = requestedReply ?? (target === 'chat' && m.chatType === 'group' ? m.messageId : undefined);
         if (!await this.check(pair, bindingKey)) { status = 'revoked'; break; }
-        await gateway.send({ target, id: target === 'chat' ? m.chatId : m.senderId, text });
+        await gateway.send({ target, id: targetId, text, ...(replyTo ? { replyTo } : {}) });
       }
     } catch {
       status = 'delivery_unconfirmed';

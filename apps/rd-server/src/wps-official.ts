@@ -236,6 +236,18 @@ export class OfficialWpsClient implements WpsClient {
 
   sendCard(chatId: string, card: WpsCard) { return this.send('chat', chatId, card); }
 
+  /** Reply to the authenticated source message so group follow-ups stay attached to the original request. */
+  async replyCard(chatId: string, messageId: string, card: WpsCard): Promise<{ messageId: string }> {
+    if (!safeChatId(chatId) || !boundedId(messageId) || !card.summary?.trim()) throw new OutboxRetryableError('wps_request_invalid');
+    const body = JSON.stringify({ type: 'text', content: { text: { content: this.text(card) } } });
+    const token = await this.credentials();
+    const path = `/v7/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/reply`;
+    const response = await this.request(path, { method: 'POST', headers: this.headers(token, 'POST', path, body), body }, 'send');
+    const id = object(response.data)?.message_id;
+    if (typeof id !== 'string' || !/^[a-z0-9_.:@-]{1,160}$/iu.test(id)) throw new OutboxUnknownError('wps_delivery_unknown');
+    return { messageId: id };
+  }
+
   async sendUserCard(tenantId: string, wpsUserId: string, card: WpsCard) {
     if (tenantId !== this.opts.companyId) throw new OutboxRetryableError('wps_tenant_mismatch');
     if (card.approval) {

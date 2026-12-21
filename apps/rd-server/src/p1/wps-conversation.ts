@@ -10,10 +10,11 @@ import type { Store } from '../store';
 import type { ProjectAccess } from './ports';
 import { ProjectAccessError } from './project-access';
 import type { P1StartRequests } from './start-requests';
+import type { WpsGroupBridge, WpsGroupResult } from './wps-groups';
 
 type Options = {
   chatDb: Db; chat: ChatService; cards: TaskCards; store: Store; access: ProjectAccess;
-  start: Pick<P1StartRequests, 'start'>; publicOrigin?: string;
+  start: Pick<P1StartRequests, 'start'>; publicOrigin?: string; groups?: WpsGroupBridge;
 };
 type Input = WpsTurn & { caller: CallerContext; active: () => boolean };
 type Scope = { account: string; origin: string; owner: string };
@@ -65,15 +66,28 @@ export class WpsConversation {
     const scope = { account, origin, owner: caller.issuer + '\u0000' + caller.subjectId };
     const match = decision.exec(input.text);
     let text: string;
+    let groupResult: WpsGroupResult | undefined;
     // 群里明显的提问直接回答（只需读权限），不生成任务草稿；回答仍只发给提问人。
     const question = input.chatType === 'group' && !match && !command.test(input.text) && wpsMentionIntent(input.text) === 'question';
-    if (match) text = await this.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
+    if (match) {
+      groupResult = await this.options.groups?.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
+      text = groupResult?.privateText ?? await this.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
+    }
     else if (/^(?:确认|取消|撤销)(?:\s|$)/u.test(input.text)) text = '请按任务草稿中的格式回复「确认 八位确认码」或「取消 八位确认码」。';
+    else if (!question && input.chatType === 'group' && this.options.groups) {
+      const body = input.text.replace(command, '').trim();
+      if (!body) text = '请发送「派活 需求与验收条件」生成群协作任务草稿。';
+      else {
+        groupResult = await this.options.groups.propose({ ...input, text: body }, scope);
+        text = groupResult.privateText;
+      }
+    }
     else if (!question && (input.chatType === 'group' || command.test(input.text))) text = await this.propose(input, scope);
     else text = await this.discuss(input, scope);
     this.authorize(input, 'read');
     const replies = [WpsReply.parse({ target: 'user', text })];
-    if (input.chatType === 'group') replies.push({ target: 'chat', text: question ? groupAnswer : groupReply });
+    if (input.chatType === 'group') replies.push({ target: 'chat', text: question ? groupAnswer : groupResult?.groupText ?? groupReply });
+    else if (groupResult?.groupText && groupResult.groupId) replies.push({ target: 'chat', targetId: groupResult.groupId, text: groupResult.groupText });
     return replies;
   }
 

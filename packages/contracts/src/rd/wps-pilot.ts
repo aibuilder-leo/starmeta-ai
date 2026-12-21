@@ -7,15 +7,18 @@ export const WpsRobotMessage = z.strictObject({
   companyId: id, senderId: id, messageId: id, chatId: id,
   chatType: z.enum(['p2p', 'group']),
   sendTime: z.number().int().positive(),
+  quoteMsgId: id.optional(),
   text: z.string().trim().min(1).max(5000),
 });
 export type WpsRobotMessage = z.infer<typeof WpsRobotMessage>;
 
-export const WpsTurn = WpsRobotMessage.pick({ chatId: true, chatType: true, text: true }).extend({
-  projectId: id, requestId: id, bindingKey: id,
+export const WpsTurn = WpsRobotMessage.pick({ chatId: true, chatType: true, text: true, quoteMsgId: true }).extend({
+  projectId: id, requestId: id, bindingKey: id, sourceMessageId: id.optional(),
 });
 export type WpsTurn = z.infer<typeof WpsTurn>;
-export const WpsReply = z.strictObject({ target: z.enum(['user', 'chat']), text: z.string().trim().min(1).max(5000) });
+export const WpsReply = z.strictObject({ target: z.enum(['user', 'chat']), text: z.string().trim().min(1).max(5000),
+  /** A private confirmation can publish a safe status summary back to its originating WPS group. */
+  targetId: id.optional(), replyTo: id.optional() });
 export type WpsReply = z.infer<typeof WpsReply>;
 
 export const WpsNotification = z.strictObject({
