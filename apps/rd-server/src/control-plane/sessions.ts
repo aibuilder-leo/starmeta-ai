@@ -1110,6 +1110,67 @@ export async function retry(deps: ControlPlaneDeps, ref: string, body: { expecte
   });
 }
 
+const LIFECYCLE_TERMINAL_STATES = new Set(['failed', 'done', 'partial', 'cancelled']);
+
+function lifecycleActor(actor: string | undefined): string {
+  return actor?.trim() || 'local';
+}
+
+/** 归档保留任务、运行记录和审计，只从默认工作列表移除。 */
+export async function archive(deps: ControlPlaneDeps, ref: string, body: { expectedVersion: number }, key: string | undefined, actor?: string) {
+  return shared.idempotent(deps, key, { op: 'archive', ref, ...body }, async () => {
+    const task = deps.store.mustTaskByRef(ref);
+    shared.assertVersion(task, body.expectedVersion);
+    if (task.deleted_at) return { status: 200, body: overview.project(deps, task.id) };
+    if (task.archived_at) return { status: 200, body: overview.project(deps, task.id) };
+    if (!LIFECYCLE_TERMINAL_STATES.has(task.state)) throw new RdError(ErrorCodes.conflict, '只有已结束的任务才能归档');
+    const at = new Date().toISOString(), by = lifecycleActor(actor);
+    deps.store.atomic(() => {
+      const current = deps.store.mustTask(task.id);
+      shared.assertVersion(current, body.expectedVersion);
+      deps.store.patchTask(task.id, current.version, { archived_at: at, archived_by: by });
+      deps.store.audit('task.archived', `归档任务 ${task.public_number}`, { taskId: task.id });
+    });
+    return { status: 200, body: overview.project(deps, task.id) };
+  });
+}
+
+/** 删除采用软删除，审计与工作回放仍然可回读，避免破坏可追溯性。 */
+export async function remove(deps: ControlPlaneDeps, ref: string, body: { expectedVersion: number; confirm: true }, key: string | undefined, actor?: string) {
+  return shared.idempotent(deps, key, { op: 'delete', ref, ...body }, async () => {
+    if (body.confirm !== true) throw new RdError(ErrorCodes.validation, '删除任务需要明确确认');
+    const task = deps.store.mustTaskByRef(ref);
+    shared.assertVersion(task, body.expectedVersion);
+    if (task.deleted_at) return { status: 200, body: overview.project(deps, task.id) };
+    if (!LIFECYCLE_TERMINAL_STATES.has(task.state)) throw new RdError(ErrorCodes.conflict, '只有已结束的任务才能删除');
+    const at = new Date().toISOString(), by = lifecycleActor(actor);
+    deps.store.atomic(() => {
+      const current = deps.store.mustTask(task.id);
+      shared.assertVersion(current, body.expectedVersion);
+      deps.store.patchTask(task.id, current.version, { archived_at: at, archived_by: by, deleted_at: at, deleted_by: by });
+      deps.store.audit('task.deleted', `删除任务 ${task.public_number}（保留审计与工作记录）`, { taskId: task.id });
+    });
+    return { status: 200, body: overview.project(deps, task.id) };
+  });
+}
+
+/** 解散任务群只关闭群交互，任务和群时间线继续保留。 */
+export async function dissolveGroup(deps: ControlPlaneDeps, ref: string, body: { expectedVersion: number }, key: string | undefined, actor?: string) {
+  return shared.idempotent(deps, key, { op: 'dissolve_group', ref, ...body }, async () => {
+    const task = deps.store.mustTaskByRef(ref);
+    shared.assertVersion(task, body.expectedVersion);
+    if (task.group_dissolved_at) return { status: 200, body: overview.project(deps, task.id) };
+    const at = new Date().toISOString(), by = lifecycleActor(actor);
+    deps.store.atomic(() => {
+      const current = deps.store.mustTask(task.id);
+      shared.assertVersion(current, body.expectedVersion);
+      deps.store.patchTask(task.id, current.version, { group_dissolved_at: at, group_dissolved_by: by });
+      deps.store.audit('group.dissolved', `解散任务群 ${task.public_number}`, { taskId: task.id });
+    });
+    return { status: 200, body: overview.project(deps, task.id) };
+  });
+}
+
 export async function setSessionRunner(deps: ControlPlaneDeps, ref: string, body: SetSessionRunnerBody, key: string | undefined) {
   return recoverSession(deps, ref, { expectedVersion: body.expectedVersion, runner: body.runner }, key);
 }

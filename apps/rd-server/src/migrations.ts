@@ -411,6 +411,20 @@ export function migrateMetrics(db: Db): void {
   });
 }
 
+/** 任务与任务群生命周期。归档/删除只写生命周期字段，保留任务、运行记录和审计链。 */
+export function migrateTaskLifecycle(db: Db): void {
+  const columns = new Set(db.all<{ name: string }>("PRAGMA table_info('tasks')").map((row) => row.name));
+  db.tx(() => {
+    if (!columns.has('archived_at')) db.exec('ALTER TABLE tasks ADD COLUMN archived_at TEXT');
+    if (!columns.has('archived_by')) db.exec('ALTER TABLE tasks ADD COLUMN archived_by TEXT');
+    if (!columns.has('deleted_at')) db.exec('ALTER TABLE tasks ADD COLUMN deleted_at TEXT');
+    if (!columns.has('deleted_by')) db.exec('ALTER TABLE tasks ADD COLUMN deleted_by TEXT');
+    if (!columns.has('group_dissolved_at')) db.exec('ALTER TABLE tasks ADD COLUMN group_dissolved_at TEXT');
+    if (!columns.has('group_dissolved_by')) db.exec('ALTER TABLE tasks ADD COLUMN group_dissolved_by TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS tasks_lifecycle ON tasks(archived_at, deleted_at, updated_at DESC)');
+  });
+}
+
 /** Additive to the shared schema, including databases with enterprise migrations 11–13.
  * Existing option answers have no corresponding text row. */
 export function migrateQuestionAnswers(db: Db): void {

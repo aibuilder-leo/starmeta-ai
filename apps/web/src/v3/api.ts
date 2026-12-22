@@ -67,6 +67,9 @@ export const api = {
     recurringMemoryRevisionIds?: Array<{ memoryId: string; revision: number }> }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/deliveries/${version}/decision`, body),
   retry: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/retry`, body),
+  archive: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/archive`, body),
+  remove: (id: string, body: { expectedVersion: number; confirm: true }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/delete`, body),
+  dissolveGroup: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/dissolve`, body),
   reconcilePublish: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/publish/reconcile`, body),
   sandboxDiff: (id: string, sandboxId: string) =>
     rd<SandboxDiffView>(`/api/sessions/${encodeURIComponent(id)}/sandboxes/${encodeURIComponent(sandboxId)}/diff`),

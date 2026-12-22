@@ -16,6 +16,7 @@ import { PersonalMeetingLink } from '../assistant/Entry';
 import { Av, EmpAv, employeeRole, meColor } from './parts';
 import { useGroupMentions } from './GroupMentions';
 import { transcribe, Voice } from './Voice';
+import { browserRequestId } from '../../browser-request-id';
 
 const message = (e: unknown) => e instanceof Error ? e.message : '请求失败，请稍后重试';
 const groupPath = (id: string) => '/api/groups/' + encodeURIComponent(id);
@@ -174,7 +175,14 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
     {group && side.reveal && <button type="button" className="open-activity" onClick={side.reveal} aria-label="群组成员">
       <span className="members">{members.slice(0,3).map(e=><EmpAv employee={e} key={e.id}/>)}</span>
       群成员</button>}
-    {group && managedProject && <button className="btn sm" onClick={() => edit(group)}>管理群组</button>}</div>
+    {group && managedProject && <><button className="btn sm" onClick={() => edit(group)}>管理群组</button>
+      <button className="btn sm" onClick={() => {
+        if (!window.confirm(`解散“${group.name}”？群消息和审计记录会保留，群将不再接受新消息。`)) return;
+        setBusy(true); setSendError('');
+        void rd(groupPath(group.id), { method: 'PATCH', body: { expectedVersion: group.version, archived: true }, idempotencyKey: browserRequestId() })
+          .then(() => { location.hash = shellLink('/'); side.refreshChats(); })
+          .catch(e => setSendError(message(e))).finally(() => setBusy(false));
+      }}>解散群组</button></>}</div>
     <div className="thread" ref={thread} role="region" aria-label="群聊记录" tabIndex={0}><div className="thread-inner">
       {!items.length && (canDispatch && lead ? <div className="group-welcome">
         <EmpAv employee={lead} lg />

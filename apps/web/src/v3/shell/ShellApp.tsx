@@ -356,6 +356,11 @@ export function ShellApp() {
       {groupDialog && groupProject && <GroupDialog key={identity?.userId} userId={identity?.userId ?? 'local'} research={Boolean(features?.research)} projects={groupProjects} employees={employees} projectId={groupProject.id} group={groupDialog === 'new' ? undefined : groupDialog}
         close={closeModal} saved={(value, text) => {
           closeModal();
+          if (value.archived) {
+            refreshGroups();
+            location.hash = shellLink('/');
+            return;
+          }
           if (text) setSuggestion({ userId, id: value.id, text });
           refreshGroups();
           location.hash = shellLink('/groups/' + encodeURIComponent(value.id));

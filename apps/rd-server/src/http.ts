@@ -117,6 +117,8 @@ const ProjectSystemBody = z.object({
 }).strict();
 const ProjectSystemUpdateBody = ProjectSystemBody.partial().extend({ expectedVersion: z.number().int().positive() }).strict();
 const VersionBody = z.object({ expectedVersion: z.number().int().positive() }).strict();
+const ArchiveBody = VersionBody;
+const DeleteTaskBody = VersionBody.extend({ confirm: z.literal(true) }).strict();
 /** 分析报告转开发：目标文本缺省由平台模板生成（结论 + 建议）。 */
 const DeriveSessionBody = z.object({
   requestId: z.string().min(1),
@@ -644,6 +646,21 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/sessions/:id/runner', async (req, reply) => send(reply, cp.setSessionRunner((req.params as { id: string }).id, parse(SetSessionRunnerBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/recover', async (req, reply) => send(reply, cp.recoverSession((req.params as { id: string }).id, parse(RecoverSessionBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/retry', retryTask);
+  app.post('/api/sessions/:id/archive', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    p1?.requireTaskRead(req, id);
+    return send(reply, cp.archive(id, parse(ArchiveBody, req.body), idem(req.headers['idempotency-key']), p1?.collaborationIdentity(req).userId));
+  });
+  app.post('/api/sessions/:id/delete', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    p1?.requireTaskRead(req, id);
+    return send(reply, cp.remove(id, parse(DeleteTaskBody, req.body), idem(req.headers['idempotency-key']), p1?.collaborationIdentity(req).userId));
+  });
+  app.post('/api/sessions/:id/dissolve', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    p1?.requireTaskRead(req, id);
+    return send(reply, cp.dissolveGroup(id, parse(ArchiveBody, req.body), idem(req.headers['idempotency-key']), p1?.collaborationIdentity(req).userId));
+  });
   app.post('/api/sessions/:id/publish/reconcile', async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = parse(ReconcilePublishBody, req.body);
@@ -660,6 +677,21 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.post('/api/tasks/:id/stop', async (req, reply) => send(reply, cp.stop((req.params as { id: string }).id, parse(StopBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/tasks/:id/resume', async (req, reply) => send(reply, cp.resume((req.params as { id: string }).id, parse(ResumeBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/tasks/:id/retry', retryTask);
+  app.post('/api/tasks/:id/archive', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    p1?.requireTaskRead(req, id);
+    return send(reply, cp.archive(id, parse(ArchiveBody, req.body), idem(req.headers['idempotency-key']), p1?.collaborationIdentity(req).userId));
+  });
+  app.post('/api/tasks/:id/delete', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    p1?.requireTaskRead(req, id);
+    return send(reply, cp.remove(id, parse(DeleteTaskBody, req.body), idem(req.headers['idempotency-key']), p1?.collaborationIdentity(req).userId));
+  });
+  app.post('/api/tasks/:id/dissolve', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    p1?.requireTaskRead(req, id);
+    return send(reply, cp.dissolveGroup(id, parse(ArchiveBody, req.body), idem(req.headers['idempotency-key']), p1?.collaborationIdentity(req).userId));
+  });
   app.post('/api/tasks/:id/deliveries/:deliveryVersion/decision', async (req, reply) => {
     const params = req.params as { id: string; deliveryVersion: string };
     return send(reply, cp.decide(params.id, Number(params.deliveryVersion), parse(DecisionBody, req.body), idem(req.headers['idempotency-key']), p1?.decision(req)));

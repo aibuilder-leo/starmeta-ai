@@ -87,6 +87,16 @@ export default function GroupDialog({ projects, employees, projectId, group, clo
       if (mounted.current) saved(value, smart ? request.trim() : undefined);
     } catch (e) { setError(failure(e)); } finally { setBusy(false); }
   };
+  const dissolve = async () => {
+    if (!group || busy || !window.confirm(`解散“${group.name}”？群消息和审计记录会保留，群将不再接受新消息。`)) return;
+    setBusy(true); setError('');
+    try {
+      await rd('/api/groups/' + encodeURIComponent(group.id), {
+        method: 'PATCH', body: { expectedVersion: group.version, archived: true }, idempotencyKey: browserRequestId(),
+      });
+      if (mounted.current) saved({ ...group, archived: true });
+    } catch (e) { setError(failure(e)); } finally { setBusy(false); }
+  };
   return <div className="modal-bg" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}>
     <div className="modal group-dialog" role="dialog" aria-modal="true" aria-label={group ? '管理群组' : '新建群组'}>
       <div className="group-intro">
@@ -152,7 +162,8 @@ export default function GroupDialog({ projects, employees, projectId, group, clo
       </div>
       {error && <div className="group-note" role="alert">{error}</div>}
       {busy && <div className="group-note" role="status">正在处理，请稍候…</div>}
-      <div className="group-actions"><button className="btn" onClick={close}>取消</button>
+      <div className="group-actions">{group && <button className="btn" type="button" disabled={busy} onClick={() => void dissolve()}>解散群组</button>}
+        <button className="btn" onClick={close}>取消</button>
         <button className="btn ink" aria-label={group ? '保存' : '创建群组'} disabled={!canSave} onClick={() => void save()}>{group ? '保存' : '创建群组'}</button></div>
     </div></div>;
 }

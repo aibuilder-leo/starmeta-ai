@@ -904,6 +904,18 @@ export class ControlPlane {
     return sessions.changeWorkKind(this.deps, ref, body, key);
   }
 
+  archive(ref: string, body: { expectedVersion: number }, key: string | undefined, actor?: string) {
+    return sessions.archive(this.deps, ref, body, key, actor);
+  }
+
+  remove(ref: string, body: { expectedVersion: number; confirm: true }, key: string | undefined, actor?: string) {
+    return sessions.remove(this.deps, ref, body, key, actor);
+  }
+
+  dissolveGroup(ref: string, body: { expectedVersion: number }, key: string | undefined, actor?: string) {
+    return sessions.dissolveGroup(this.deps, ref, body, key, actor);
+  }
+
   connections() {
     return overview.connections(this.deps);
   }

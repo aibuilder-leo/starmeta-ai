@@ -83,6 +83,7 @@ export interface V3Session {
     employeeId?: string; employeeName?: string; projectId?: string; projectName?: string; branch: string; createdAt?: string; goal?: string; baseSha?: string;
     baseline?: DeliveryBaseline;
     state: TaskState; waitReason: WaitReason | null; version: number; deliveryVersion: number; runId?: string | null;
+    archivedAt?: string | null; deletedAt?: string | null; groupDissolvedAt?: string | null;
     failure?: { code: string; message: string; retryable: boolean; recoveryAction: string } | null;
   };
   /** 服务端把失败放在顶层（与 task 并列）。 */

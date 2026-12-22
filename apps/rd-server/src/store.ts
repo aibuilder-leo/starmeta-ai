@@ -125,6 +125,12 @@ export interface TaskRow {
   stopping: number;
   created_at: string;
   updated_at: string;
+  archived_at?: string | null;
+  archived_by?: string | null;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  group_dissolved_at?: string | null;
+  group_dissolved_by?: string | null;
 }
 
 export interface PlanRow {
@@ -246,6 +252,7 @@ const TASK_FIELDS = new Set([
   'queue_reason', 'selected_runner', 'resume_node',
   'memory_set_json', 'memory_set_hash', 'skill_set_json', 'skill_set_hash',
   'work_kind', 'analysis_mode', 'target_json', 'derived_from',
+  'archived_at', 'archived_by', 'deleted_at', 'deleted_by', 'group_dissolved_at', 'group_dissolved_by',
 ]);
 
 export class Store {
@@ -469,7 +476,7 @@ export class Store {
   listTasks(states: readonly TaskState[], { employeeId, before, limit, projectIds }: Omit<SessionListQuery, 'view'> & { projectIds?: readonly string[] | undefined } = {}): TaskRow[] {
     if (states.length === 0) return [];
     const marks = states.map(() => '?').join(', ');
-    const clauses = [`state IN (${marks})`];
+    const clauses = [`state IN (${marks})`, 'archived_at IS NULL', 'deleted_at IS NULL'];
     const params: Array<string | number> = [...states];
     if (projectIds !== undefined) {
       clauses.push('project_id IN (SELECT value FROM json_each(?))');

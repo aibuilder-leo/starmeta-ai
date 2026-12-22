@@ -38,7 +38,7 @@ export const GroupPost = z.strictObject({
   mentionIds: z.array(id).max(GROUP_MENTION_LIMIT).optional(),
 });
 export const GroupSummary = z.strictObject({
-  ...groupFields, team: groupTeamSettings, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string(),
+  ...groupFields, team: groupTeamSettings, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string(), archived: z.boolean().optional(),
   people: z.array(GroupPerson).max(GROUP_USER_LIMIT).optional(),
 }).refine(g => !g.people || g.people.every(p => g.userIds.includes(p.userId)));
 
