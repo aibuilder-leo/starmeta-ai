@@ -50,7 +50,7 @@ async function anonymousCheckout(home: string, dir: string, head: PublicHead, co
   }
   await exec('git', ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'protocol.allow=never',
     '-c', 'protocol.' + new URL(remote).protocol.slice(0, -1) + '.allow=always', 'clone',
-    '--quiet', '--bare', '--no-tags', '--single-branch', '--branch=' + head.branch,
+    '--quiet', '--bare', '--depth=1', '--no-tags', '--single-branch', '--branch=' + head.branch,
     '--', remote, dir], { env, timeout: connector ? githubCheckoutTimeoutMs : 60000, maxBuffer: 128000 });
 }
 
