@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { CreateProjectBody, ErrorCodes, RdError, personalRepositoryAddress, type PersonalProjectInput } from '@starmeta-ai/contracts/rd';
 import { gitEnv, gitOk } from '../git';
-import type { GithubConnector } from './github-connector';
+import { githubCheckoutTimeoutMs, type GithubConnector } from './github-connector';
 import type { RegisterRepository } from './connections';
 
 const exec = promisify(execFile);
@@ -51,7 +51,7 @@ async function anonymousCheckout(home: string, dir: string, head: PublicHead, co
   await exec('git', ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'protocol.allow=never',
     '-c', 'protocol.' + new URL(remote).protocol.slice(0, -1) + '.allow=always', 'clone',
     '--quiet', '--bare', '--no-tags', '--single-branch', '--branch=' + head.branch,
-    '--', remote, dir], { env, timeout: 60000, maxBuffer: 128000 });
+    '--', remote, dir], { env, timeout: connector ? githubCheckoutTimeoutMs : 60000, maxBuffer: 128000 });
 }
 
 function initialize(home: string, dir: string, name: string) {
