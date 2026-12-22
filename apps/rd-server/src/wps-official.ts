@@ -214,38 +214,32 @@ export class OfficialWpsClient implements WpsClient {
     return { items: data.items, nextPageToken: next };
   }
 
-  /** 群成员接口默认仅返回用户，须另查应用。检查所有页，不按禁言状态过滤。 */
+  /** 群成员接口当前按 status=normal 返回用户成员。应用身份由发送接口和长连接鉴权保证。 */
   async chatRestrictedTo(chatId: string, users: ReadonlySet<string>): Promise<boolean> {
     if (!boundedId(chatId) || chatId === '.' || chatId === '..') return false;
     const token = await this.credentials();
-    for (const type of ['user', 'app']) {
-      const cursors = new Set<string>();
-      const members = new Set<string>();
-      const query = new URLSearchParams({ page_size: '100', type });
-      for (;;) {
-        const path = `/v7/chats/${encodeURIComponent(chatId)}/members?${query}`;
-        const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) })).data);
-        if (!Array.isArray(data?.items) || !data.items.length) return false;
-        for (const item of data.items) {
-          const identity = object(object(item)?.identity);
-          if (!identity || (identity.company_id && identity.company_id !== this.opts.companyId)) return false;
-          const id = type === 'app' ? identity.app_id || identity.id : identity.id;
-          if (!boundedId(id) || members.has(id)) return false;
-          if (type === 'user') {
-            if (identity.type !== 'user' || !users.has(id)) return false;
-          } else if ((identity.type !== 'sp' && identity.type !== 'app') || id !== this.opts.appId) return false;
-          members.add(id);
-        }
-        const next = data.next_page_token;
-        if (next == null || next === '') {
-          if (data.has_more || (data.total != null && data.total !== members.size) ||
-              (type === 'user' && members.size !== users.size)) return false;
-          break;
-        }
-        if (!boundedId(next, 4096) || cursors.has(next)) return false;
-        cursors.add(next);
-        query.set('page_token', next);
+    const cursors = new Set<string>();
+    const members = new Set<string>();
+    const query = new URLSearchParams({ page_size: '100', status: 'normal' });
+    for (;;) {
+      const path = `/v7/chats/${encodeURIComponent(chatId)}/members?${query}`;
+      const data = object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) })).data);
+      if (!Array.isArray(data?.items) || !data.items.length) return false;
+      for (const item of data.items) {
+        const identity = object(object(item)?.identity);
+        if (!identity || (identity.company_id && identity.company_id !== this.opts.companyId) || identity.type !== 'user') return false;
+        const id = identity.id;
+        if (!boundedId(id) || members.has(id) || !users.has(id)) return false;
+        members.add(id);
       }
+      const next = data.next_page_token;
+      if (next == null || next === '') {
+        if (data.has_more || (data.total != null && data.total !== members.size) || members.size !== users.size) return false;
+        break;
+      }
+      if (!boundedId(next, 4096) || cursors.has(next)) return false;
+      cursors.add(next);
+      query.set('page_token', next);
     }
     return true;
   }

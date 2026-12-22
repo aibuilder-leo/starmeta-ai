@@ -35,6 +35,25 @@ it('signs requests with KSO-1, checks the tenant and sends platform text to a us
   expect(headers.authorization).toBe('Bearer token-1');
 });
 
+it('checks the current WPS chat member contract before sending to a group', async () => {
+  const api = fakeApi();
+  const original = api.fetch;
+  api.fetch = (async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === '/v7/chats/chat-1/members') {
+      expect(new URL(url).search).toBe('?page_size=100&status=normal');
+      return new Response(JSON.stringify({ code: 0, data: { items: [
+        { identity: { id: 'wps-a', type: 'user', company_id: 'company-1' } },
+        { identity: { id: 'wps-b', type: 'user', company_id: 'company-1' } },
+      ], next_page_token: '' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return original(url, init);
+  }) as typeof api.fetch;
+  const client = new OfficialWpsClient({ ...opts, baseUrl: 'http://127.0.0.1:9', fetch: api.fetch });
+  await expect(client.chatRestrictedTo('chat-1', new Set(['wps-a', 'wps-b']))).resolves.toBe(true);
+  await expect(client.chatRestrictedTo('chat-1', new Set(['wps-a']))).resolves.toBe(false);
+});
+
 it('refuses another tenant, maps unknown delivery and validates configuration', async () => {
   await expect(new OfficialWpsClient({ ...opts, baseUrl: 'http://127.0.0.1:9', fetch: fakeApi('other').fetch })
     .sendUserCard('company-1', 'wps-bob', { kind: 'x', summary: 's', dedupeKey: 'k' })).rejects.toBeInstanceOf(OutboxRetryableError);
