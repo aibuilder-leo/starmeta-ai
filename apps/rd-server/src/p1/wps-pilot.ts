@@ -82,25 +82,40 @@ export class WpsPilotBridge {
     return { caller, bindingKey: requestHash([projectId, companyId, pair, project.version, member.view.version, account]) };
   }
 
-  // Provision the configured pair together on first use. Never overwrite a disabled or changed binding.
+  // Provision the configured members on first use and add newly configured members to
+  // an existing project binding. Never overwrite a disabled or changed project binding.
   private async enroll() {
     const { db, port, pilot: { projectId, users }, companyId } = this.opts;
     const target = { kind: 'wps' as const, projectId };
-    if (port.readBinding(db, target)) return;
+    const existing = port.readBinding(db, target);
+    if (existing && (existing.view.state !== 'ready' || !('tenantId' in existing.view) ||
+        existing.view.tenantId !== companyId || existing.view.connectionRef !== 'wps-official')) return;
     const proofs = await Promise.all(users.map(p => verifyPilotUser(db, this.opts, p.userId, p.wpsUserId)));
     if (this.stopped || this.opts.paused() || proofs.some((proof, i) => !proof || proof.email !== this.account(users[i]!)?.email)) return;
     db.tx(() => {
-      if (port.readBinding(db, target)) return;
+      const currentProject = port.readBinding(db, target);
+      if (currentProject && (currentProject.view.state !== 'ready' || !('tenantId' in currentProject.view) ||
+          currentProject.view.tenantId !== companyId || currentProject.view.connectionRef !== 'wps-official')) return;
       const checkedAt = new Date().toISOString();
-      const base = { version: 1, checkedAt, tenantId: companyId };
-      if (port.writeBinding(db, { target, view: { ...base, state: 'ready', connectionRef: 'wps-official' } }, 0) !== 'applied')
-        throw new Error('wps_connection_conflict');
+      const projectVersion = currentProject?.view.version ?? 1;
+      if (!currentProject && port.writeBinding(db, { target, view: { version: projectVersion, checkedAt, tenantId: companyId,
+        state: 'ready', connectionRef: 'wps-official' } }, 0) !== 'applied') throw new Error('wps_connection_conflict');
+      let enrolled = 0;
       for (const pair of users) {
+        const memberTarget = { kind: 'wps_member' as const, projectId, userId: pair.userId };
+        const currentMember = port.readBinding(db, memberTarget);
+        if (currentMember?.view.state === 'verified' && currentMember.wpsBindingVersion === projectVersion &&
+            'wpsUserId' in currentMember.view && currentMember.view.wpsUserId === pair.wpsUserId &&
+            currentMember.view.tenantId === companyId) continue;
+        const memberVersion = currentMember?.view.version ?? 0;
         if (port.writeBinding(db, { target: { kind: 'wps_member', projectId, userId: pair.userId },
-          view: { ...base, ...pair, state: 'verified' }, wpsBindingVersion: 1 }, 0) !== 'applied') throw new Error('wps_pair_conflict');
+          view: { version: memberVersion + 1, checkedAt, tenantId: companyId, ...pair, state: 'verified' },
+          wpsBindingVersion: projectVersion }, memberVersion) !== 'applied') throw new Error('wps_pair_conflict');
+        enrolled++;
       }
-      recordP1Audit(db, { kind: 'service', issuer: 'starmate', subjectId: 'wps-pilot', traceId: randomUUID() },
-        { action: 'wps.pilot.enrolled', targetType: 'project', projectId, targetId: projectId, summary: '已核验并绑定两名 WPS 试点成员' }, checkedAt);
+      if (enrolled || !currentProject) recordP1Audit(db, { kind: 'service', issuer: 'starmate', subjectId: 'wps-pilot', traceId: randomUUID() },
+        { action: currentProject ? 'wps.pilot.members_enrolled' : 'wps.pilot.enrolled', targetType: 'project', projectId, targetId: projectId,
+          summary: currentProject ? `已为现有 WPS 项目连接补充 ${enrolled} 名试点成员` : `已核验并绑定 ${users.length} 名 WPS 试点成员` }, checkedAt);
     });
   }
 

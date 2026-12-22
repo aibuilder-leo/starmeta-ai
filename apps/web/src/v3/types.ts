@@ -217,6 +217,11 @@ export interface Overview extends PersonalAvailability {
   sessions?: { inbox: V3SessionCard[]; active: V3SessionCard[]; recent: V3SessionCard[] };
   runtime?: { id: 'fake' | 'dsh'; simulated: boolean } | null;
   sandbox?: { id: string; version?: string; isolation: string; network: string } | null;
+  capabilities?: {
+    knowledge: { provider: string; configured: boolean; bindingCount?: number };
+    memory: { provider: string; configured: boolean; bindingCount?: number };
+    sandbox: { configured: boolean; provider: string; namespace?: string; projectLimit?: number };
+  };
   model?: { name?: string | null; baseConfigured?: boolean };
   publisher?: PublisherMode;
   killSwitch?: boolean;

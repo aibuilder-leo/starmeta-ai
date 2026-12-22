@@ -29,12 +29,17 @@ export type WpsNotification = z.infer<typeof WpsNotification>;
 
 // Each installation is scoped to one project. Empty groups means private messages only.
 export const WpsPilot = z.strictObject({
-  projectId: id, users: z.array(z.strictObject({ userId: id, wpsUserId: id })).length(2),
-  groups: z.array(id).max(10),
+  // The original pilot was deliberately limited to two users and ten groups.
+  // Production projects can have a larger team. Keep a generous safety bound
+  // for malformed deployment configuration while allowing the configured team
+  // and group set to grow without a code change.
+  projectId: id, users: z.array(z.strictObject({ userId: id, wpsUserId: id })).min(1).max(100),
+  groups: z.array(id).max(100),
   // Only enable for a tenant whose managed WPS external IDs are its corporate email usernames.
   externalIdEmailDomain: z.hostname().optional(),
-}).superRefine(({ users: [a, b], groups }, ctx) => {
-  if (!a || !b || a.userId === b.userId || a.wpsUserId === b.wpsUserId) {
+}).superRefine(({ users, groups }, ctx) => {
+  if (new Set(users.map(user => user.userId)).size !== users.length ||
+      new Set(users.map(user => user.wpsUserId)).size !== users.length) {
     ctx.addIssue({ code: 'custom', path: ['users'], message: 'WPS pilot users must be distinct' });
   }
   if (new Set(groups).size !== groups.length) {

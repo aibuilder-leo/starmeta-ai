@@ -11,6 +11,7 @@ import { auditSummaryText } from '../../settings/auditLabels';
 import type { Overview } from '../../types';
 import { useAction } from '../../ui';
 import { Av, meColor } from '../parts';
+import { adminLink } from '../route';
 import { Confirm, Row, Toggle } from './parts';
 
 export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: string; overview: Overview | null;
@@ -66,6 +67,7 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
       {oidcMode && identity && <div className="acts"><button className="btn" disabled={action.busy} onClick={() => void action.run(logoutAccount)}>退出登录</button></div>}</>}
     {tab === 'notify' && <Row label="有事等我时浏览器通知"><Toggle label="浏览器通知" description="当前浏览器需要允许本站发送通知。" checked={prefs.enabled} onClick={changeNotify} disabled={!loaded || readOnly || action.busy || !notificationSupported()} /></Row>}
     {['runtime','budget'].includes(tab) && values.map(([label,value]) => <Row key={label} label={label!}><span className={'chip' + (label === '模型连接' && value === '已配置' ? ' ok' : '')}>{value}</span></Row>)}
+    {tab === 'runtime' && <RuntimeCapabilityEntries overview={overview} />}
     {tab === 'runtime' && !readOnly && !!overview?.employees?.length && <>
       <Row label="按员工配置模型">
         <select className="btn sm emp-model-picker" aria-label="选择员工配置模型" value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
@@ -90,5 +92,45 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
         const page = await api.audit({before: cursor}); setItems(old => [...old,...page.items]); setCursor(page.nextBefore);
       })}>加载更多</button>}</>}
     {(action.error || error) && <p role="alert">{action.error || error}</p>}
+  </>;
+}
+
+function capabilityLabel(configured: boolean, detail: string): { label: string; className: string } {
+  return configured ? { label: detail, className: 'chip ok' } : { label: '未配置', className: 'chip' };
+}
+
+function RuntimeCapabilityEntries({ overview }: { overview: Overview | null }) {
+  const capabilities = overview?.capabilities;
+  const projects = overview?.projects?.filter(project => overview.manageableProjectIds?.includes(project.id)) ?? [];
+  const employees = overview?.employees?.filter(employee => projects.some(project => employee.projectIds?.includes(project.id))) ?? [];
+  const knowledge = capabilityLabel(Boolean(capabilities?.knowledge.configured), capabilities?.knowledge.provider ?? '知识库');
+  const memory = capabilityLabel(Boolean(capabilities?.memory.configured), capabilities?.memory.provider ?? '记忆库');
+  const sandbox = capabilityLabel(Boolean(capabilities?.sandbox.configured), capabilities?.sandbox.provider ?? '沙箱');
+  return <>
+    <div className="grp-t">知识库、记忆库和沙箱</div>
+    <div className="need">
+      <div className="task-i"><span className="grow"><b>知识库</b><span className="tiny"> {capabilities?.knowledge.bindingCount ?? 0} 个部署绑定</span></span>
+        <span className={knowledge.className}>{knowledge.label}</span></div>
+      <div className="tiny">项目负责人在项目的「约定与知识」中接入知识库。服务端凭证只在部署配置中保存，页面不会显示。</div>
+      {projects.map(project => <div className="task-i" key={'knowledge-' + project.id}><span className="grow">{project.name}</span>
+        <a className="btn sm" href={adminLink('project', 'knowledge', project.id)}>配置知识库</a></div>)}
+      {projects.length === 0 && <div className="tiny">当前账号没有可管理的项目。</div>}
+    </div>
+    <div className="need">
+      <div className="task-i"><span className="grow"><b>记忆库</b><span className="tiny"> {capabilities?.memory.bindingCount ?? 0} 个项目绑定</span></span>
+        <span className={memory.className}>{memory.label}</span></div>
+      <div className="tiny">员工确认后的经验会进入项目记忆。可以从员工档案的「记忆」页查看、确认或遗忘，远端同步凭证不会下发到浏览器。</div>
+      {employees.slice(0, 20).map(employee => <div className="task-i" key={'memory-' + employee.id}><span className="grow">{employee.name}</span>
+        <a className="btn sm" href={'#/v3/e/' + encodeURIComponent(employee.id)}>管理记忆</a></div>)}
+      {employees.length === 0 && <div className="tiny">当前账号没有可管理的员工档案。</div>}
+    </div>
+    <div className="need">
+      <div className="task-i"><span className="grow"><b>沙箱</b><span className="tiny"> {capabilities?.sandbox.namespace ? '命名空间 ' + capabilities.sandbox.namespace : ''}</span></span>
+        <span className={sandbox.className}>{sandbox.label}</span></div>
+      <div className="tiny">平台沙箱由部署管理员配置。项目负责人仍需在项目概览或运行页确认允许检出到云端沙箱。</div>
+      {projects.map(project => <div className="task-i" key={'sandbox-' + project.id}><span className="grow">{project.name}</span>
+        <a className="btn sm" href={adminLink('project', 'run', project.id)}>配置沙箱授权</a></div>)}
+      {capabilities?.sandbox.projectLimit && <div className="tiny">单项目沙箱上限 {capabilities.sandbox.projectLimit} 个。</div>}
+    </div>
   </>;
 }

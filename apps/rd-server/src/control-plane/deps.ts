@@ -31,7 +31,7 @@ export interface ServerConfigView {
   runtime: 'fake' | 'dsh';
   publisher: 'fake' | 'gitlab' | 'github';
   model?: { name: string | null; baseConfigured: boolean; apiKeyPresent: boolean };
-  knowledge?: { configured: boolean };
+  knowledge?: { provider?: string; configured: boolean };
 }
 
 interface ControlPlaneState {
