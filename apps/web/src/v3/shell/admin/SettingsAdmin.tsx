@@ -8,7 +8,7 @@ import { formatHours } from '../../MetricsPanel';
 import { publisherLabel, runtimeText } from '../../copy';
 import { loadNotificationPrefs, notificationSupported, readNotificationPrefs, saveNotificationPrefs } from '../../notifications';
 import { auditSummaryText } from '../../settings/auditLabels';
-import type { Overview } from '../../types';
+import type { Overview, RuntimeIntegrationsView } from '../../types';
 import { useAction } from '../../ui';
 import { Av, meColor } from '../parts';
 import { adminLink } from '../route';
@@ -68,6 +68,7 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
     {tab === 'notify' && <Row label="有事等我时浏览器通知"><Toggle label="浏览器通知" description="当前浏览器需要允许本站发送通知。" checked={prefs.enabled} onClick={changeNotify} disabled={!loaded || readOnly || action.busy || !notificationSupported()} /></Row>}
     {['runtime','budget'].includes(tab) && values.map(([label,value]) => <Row key={label} label={label!}><span className={'chip' + (label === '模型连接' && value === '已配置' ? ' ok' : '')}>{value}</span></Row>)}
     {tab === 'runtime' && <RuntimeCapabilityEntries overview={overview} />}
+    {tab === 'integrations' && identity?.platformAdmin && <RuntimeIntegrationsAdmin overview={overview} />}
     {tab === 'runtime' && !readOnly && !!overview?.employees?.length && <>
       <Row label="按员工配置模型">
         <select className="btn sm emp-model-picker" aria-label="选择员工配置模型" value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
@@ -133,4 +134,71 @@ function RuntimeCapabilityEntries({ overview }: { overview: Overview | null }) {
       {capabilities?.sandbox.projectLimit && <div className="tiny">单项目沙箱上限 {capabilities.sandbox.projectLimit} 个。</div>}
     </div>
   </>;
+}
+
+function RuntimeIntegrationsAdmin({ overview }: { overview: Overview | null }) {
+  const [value, setValue] = useState<RuntimeIntegrationsView>();
+  const [knowledgeBindings, setKnowledgeBindings] = useState<Record<string, string>>({});
+  const [memoryBindings, setMemoryBindings] = useState<Record<string, { collectionId: string; namespace: string; sendConfirmed: true; sendTaskGoals: true }>>({});
+  const [memoryProvider, setMemoryProvider] = useState<'local' | 'mem0' | 'ksmem'>('local');
+  const [timeoutMs, setTimeoutMs] = useState(3000);
+  const [sandbox, setSandbox] = useState({ namespace: '', image: '', serviceAccount: '', nodeSelector: '', projectLimit: 6 });
+  const [loaded, setLoaded] = useState(false);
+  const action = useAction('保存接入配置失败');
+  const projects = overview?.projects ?? [];
+  useEffect(() => {
+    void api.runtimeIntegrations().then(next => {
+      setValue(next); setKnowledgeBindings(next.knowledge.bindings); setMemoryBindings(next.memory.bindings); setMemoryProvider(next.memory.provider);
+      setTimeoutMs(next.knowledge.timeoutMs);
+      const desired = next.sandbox.desired ?? next.sandbox.current;
+      if (desired) setSandbox({ namespace: desired.namespace, image: desired.image, serviceAccount: desired.serviceAccount,
+        nodeSelector: Object.entries(desired.nodeSelector).map(([key, item]) => `${key}=${item}`).join(', '), projectLimit: desired.projectLimit });
+      setLoaded(true);
+    }).catch(() => setLoaded(true));
+  }, []);
+  const save = () => void action.run(async () => {
+    const bindings = Object.fromEntries(Object.entries(knowledgeBindings).filter(([, item]) => item.trim()));
+    const memories = memoryProvider === 'local' ? {} : Object.fromEntries(Object.entries(memoryBindings).filter(([, item]) => item.collectionId.trim()).map(([id, item]) => [id, item]));
+    const nodeSelector = Object.fromEntries(sandbox.nodeSelector.split(',').map(item => item.trim()).filter(Boolean).map(item => {
+      const index = item.indexOf('='); return index > 0 ? [item.slice(0, index).trim(), item.slice(index + 1).trim()] : [item, ''];
+    }).filter(([, item]) => item));
+    const next = await api.saveRuntimeIntegrations({ knowledge: { bindings, timeoutMs: Number(timeoutMs) },
+      memory: { provider: memoryProvider, bindings: memories }, sandbox: { ...sandbox, nodeSelector } });
+    setValue(next); setKnowledgeBindings(next.knowledge.bindings); setMemoryBindings(next.memory.bindings); setLoaded(true);
+  });
+  const setMemory = (projectId: string, field: 'collectionId' | 'namespace', item: string) => {
+    setMemoryBindings(old => ({ ...old, [projectId]: { collectionId: old[projectId]?.collectionId ?? '', namespace: old[projectId]?.namespace ?? 'prod', sendConfirmed: true, sendTaskGoals: true, [field]: item } }));
+  };
+  if (!loaded) return <p role="status">正在读取平台接入配置…</p>;
+  return <div className="integration-admin">
+    <div className="need"><div className="task-i"><b>平台接入配置</b><span className="grow" /><span className="chip">{value?.source ?? '部署环境'}</span></div>
+      <div className="tiny">这里保存的是服务选择器、项目绑定和沙箱参数。API Key、令牌、签名密钥和 Kubernetes Token 仍由部署 Secret 提供，页面不会接收或显示。</div>
+      {value?.restartRequired && <p className="tiny" role="status">沙箱参数已保存，命名空间、镜像或服务账号将在下一次滚动重启后生效。项目的云端检出开关即时生效。</p>}
+    </div>
+    <div className="need"><div className="task-i"><b>知识库</b><span className="grow" /><span className={'chip' + (value?.knowledge.credentialsPresent ? ' ok' : '')}>{value?.knowledge.credentialsPresent ? '服务端凭证已就绪' : '等待部署 Secret'}</span></div>
+      <div className="tiny">当前服务 {value?.knowledge.provider ?? 'unknown'}，检索超时（毫秒）</div>
+      <input className="text-input" type="number" min={100} max={30000} value={timeoutMs} onChange={event => setTimeoutMs(Number(event.target.value))} aria-label="知识库检索超时" />
+      {projects.map(project => <div className="task-i" key={'kb-config-' + project.id}><span className="grow">{project.name}<span className="tiny"> · {project.id}</span></span>
+        <input className="text-input integration-id" value={knowledgeBindings[project.id] ?? ''} onChange={event => setKnowledgeBindings(old => ({ ...old, [project.id]: event.target.value }))} placeholder="知识库 ID" aria-label={`${project.name} 知识库 ID`} /></div>)}
+    </div>
+    <div className="need"><div className="task-i"><b>记忆库</b><span className="grow" /><span className={'chip' + (value?.memory.credentialsPresent ? ' ok' : '')}>{value?.memory.credentialsPresent ? '服务端凭证已就绪' : '等待部署 Secret'}</span></div>
+      <div className="tiny">确认后的经验才会同步。选择本地记忆时不会调用远端服务。</div>
+      <select className="btn sm" value={memoryProvider} onChange={event => setMemoryProvider(event.target.value as typeof memoryProvider)} aria-label="记忆库提供方">
+        <option value="local">本地记忆</option><option value="mem0">mem0</option><option value="ksmem">金山云记忆库</option>
+      </select>
+      {memoryProvider !== 'local' && projects.map(project => <div className="task-i" key={'memory-config-' + project.id}><span className="grow">{project.name}<span className="tiny"> · collection UUID / namespace</span></span>
+        <input className="text-input integration-id" value={memoryBindings[project.id]?.collectionId ?? ''} onChange={event => setMemory(project.id, 'collectionId', event.target.value)} placeholder="collection UUID" aria-label={`${project.name} 记忆 collection`} />
+        <input className="text-input integration-ns" value={memoryBindings[project.id]?.namespace ?? 'prod'} onChange={event => setMemory(project.id, 'namespace', event.target.value)} placeholder="namespace" aria-label={`${project.name} 记忆 namespace`} /></div>)}
+    </div>
+    <div className="need"><div className="task-i"><b>沙箱</b><span className="grow" /><span className={'chip' + (value?.sandbox.configured ? ' ok' : '')}>{value?.sandbox.configured ? value.sandbox.provider : '未连接'}</span></div>
+      <div className="tiny">镜像必须固定到 sha256 摘要。节点选择器使用 key=value，以逗号分隔。Token、CA 和 RBAC 仍由部署配置提供。</div>
+      <label className="integration-field">命名空间<input className="text-input" value={sandbox.namespace} onChange={event => setSandbox(old => ({ ...old, namespace: event.target.value }))} /></label>
+      <label className="integration-field">镜像<input className="text-input" value={sandbox.image} onChange={event => setSandbox(old => ({ ...old, image: event.target.value }))} /></label>
+      <label className="integration-field">服务账号<input className="text-input" value={sandbox.serviceAccount} onChange={event => setSandbox(old => ({ ...old, serviceAccount: event.target.value }))} /></label>
+      <label className="integration-field">节点选择器<input className="text-input" value={sandbox.nodeSelector} onChange={event => setSandbox(old => ({ ...old, nodeSelector: event.target.value }))} placeholder="kubernetes.io/arch=amd64" /></label>
+      <label className="integration-field">单项目沙箱上限<input className="text-input" type="number" min={1} max={100} value={sandbox.projectLimit} onChange={event => setSandbox(old => ({ ...old, projectLimit: Number(event.target.value) }))} /></label>
+    </div>
+    <div className="acts"><button className="btn ink" disabled={action.busy} onClick={save}>保存接入配置</button></div>
+    {action.error && <p role="alert">{action.error}</p>}
+  </div>;
 }

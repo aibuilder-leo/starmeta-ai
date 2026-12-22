@@ -31,6 +31,7 @@ import { DshChatRuntime } from '../chat/runtime';
 import { ChatRetrospectiveRuntime, P1Retrospectives, type RetrospectiveRuntime } from './retrospective';
 import { AutoTeamMembership, type AutoTeamMembershipPolicy } from './auto-team-membership';
 import { ensureEmployeeProjectPermissions } from './employee-project-permissions';
+import { RUNTIME_INTEGRATIONS_KEY, RuntimeIntegrations } from './runtime-integrations';
 
 export function createWritableP1(dataDir: string, options: ReturnType<typeof p1AuthConfigFromEnv> &
   Pick<P1HttpOptions, 'platformAdmins'> & { existingProjectOwners?: readonly ProjectOwnerClaim[]; growthEnabled?: boolean; wps?: ConstructorParameters<typeof WpsIntegrationPort>[1];
@@ -68,7 +69,20 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       if (options.existingProjectOwners?.length) memberships.claimExistingProjects(options.existingProjectOwners);
       const autoTeamMembership = options.autoTeamMembership ? new AutoTeamMembership(db, options.autoTeamMembership) : undefined;
       const port = createReworkExecution(db, cp);
-      const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access, undefined, agentkitMemoryFromEnv());
+      const initialMemory = agentkitMemoryFromEnv();
+      const memoryForCurrentConfig = () => {
+        const row = db.get<{ value_json: string }>('SELECT value_json FROM settings WHERE key=?', RUNTIME_INTEGRATIONS_KEY);
+        if (!row) return initialMemory;
+        try {
+          const config = RuntimeIntegrations.parse(JSON.parse(row.value_json));
+          if (config.memory.provider === 'local' || !Object.keys(config.memory.bindings).length) return undefined;
+          return agentkitMemoryFromEnv({ ...process.env, STARMATE_KSYUN_MEMORY_PROVIDER: config.memory.provider,
+            STARMATE_KSYUN_MEMORY_BINDINGS: JSON.stringify(config.memory.bindings) });
+        } catch {
+          return undefined;
+        }
+      };
+      const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access, undefined, memoryForCurrentConfig);
       const retrospectiveRuntime = options.retrospectiveRuntime
         ?? (options.modelConfig ? new ChatRetrospectiveRuntime(new DshChatRuntime(dataDir, options.modelConfig)) : undefined);
       const retrospectives = new P1Retrospectives(db, retrospectiveRuntime, { emitEvent: (event) => cp.store.event(event) });

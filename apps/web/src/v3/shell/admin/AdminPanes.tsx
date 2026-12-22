@@ -18,7 +18,8 @@ export function AdminPanes({ section, tab, projectId, overview, identity, onHire
   const [notice, setNotice] = useState('');
   const project = overview?.projects?.find(p => p.id === projectId);
   const canManage = Boolean(project && !overview?.preview && (!oidcMode || overview?.manageableProjectIds?.includes(project.id)));
-  const tabs = Object.entries(section === 'project' ? projectTabs : settingsTabs).filter(([key]) => key !== 'members' || identity?.features?.projectMembers);
+  const tabs = Object.entries(section === 'project' ? projectTabs : settingsTabs).filter(([key]) =>
+    (key !== 'members' || identity?.features?.projectMembers) && (key !== 'integrations' || identity?.platformAdmin));
   const selected = tab === 'members' && !identity?.features?.projectMembers ? 'overview' : tab;
   return <><main className="pane mainpane"><div className="main-head">
     {section === 'project' ? <span className="grp">⌂</span> : <Av name={identity?.displayName ?? '本机'} color={meColor} lg />}

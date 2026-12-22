@@ -3,7 +3,9 @@ import { ProjectKnowledgeBindings } from '@starmeta-ai/contracts/rd';
 let cached: { raw: string; targets: ReadonlyMap<string, string> } | undefined;
 
 /** Re-check deployment policy on each use, including previously persisted project bindings. */
-export function allowedKnowledgeBase(projectId: string): string | null {
+export function allowedKnowledgeBase(projectId: string, override?: unknown): string | null {
+  const configured = ProjectKnowledgeBindings.safeParse(override);
+  if (configured.success) return configured.data[projectId] ?? null;
   const raw = process.env.STARMATE_KNOWLEDGE_BINDINGS ?? '';
   if (!cached || cached.raw !== raw) {
     let value: unknown;

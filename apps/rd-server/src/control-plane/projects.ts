@@ -10,6 +10,7 @@ import {
 } from '@starmeta-ai/contracts/rd';
 import { contentHash } from '../runtime-files';
 import { allowedKnowledgeBase } from '../knowledge/bindings';
+import { configuredKnowledgeBindings } from '../p1/runtime-integrations';
 import type { ProjectKnowledgeAccess } from '@starmeta-ai/contracts/rd';
 import * as sandboxes from './sandboxes';
 import * as overview from './overview';
@@ -83,7 +84,7 @@ export function recordLocalProject(deps: ControlPlaneDeps, id: string, name: str
 }
 
 export function projectKnowledgeAccess(deps: ControlPlaneDeps, id: string): ProjectKnowledgeAccess {
-  const knowledgeBaseId = allowedKnowledgeBase(id);
+  const knowledgeBaseId = allowedKnowledgeBase(id, configuredKnowledgeBindings(deps.store));
   const previous = shared.projectKnowledge(deps.store.mustProject(id).settings_json);
   return { knowledgeBaseId, configured: deps.knowledge.configured, revoked: !!previous && previous.knowledgeBaseId !== knowledgeBaseId };
 }
@@ -91,7 +92,7 @@ export function projectKnowledgeAccess(deps: ControlPlaneDeps, id: string): Proj
 export async function updateProjectKnowledge(deps: ControlPlaneDeps, id: string, body: UpdateProjectKnowledgeBody, key?: string, caller?: CallerContext) {
   if (deps.state.p1Active && !caller) throw new RdError(ErrorCodes.forbidden, '需要项目负责人');
   if (caller && body.knowledgeBaseId !== null) {
-    if (body.knowledgeBaseId !== allowedKnowledgeBase(id)) throw new RdError(ErrorCodes.forbidden, '项目未获准接入该知识库');
+    if (body.knowledgeBaseId !== allowedKnowledgeBase(id, configuredKnowledgeBindings(deps.store))) throw new RdError(ErrorCodes.forbidden, '项目未获准接入该知识库');
     if (body.enabled && !deps.knowledge.configured) throw new RdError(ErrorCodes.conflict, '知识库服务尚未配置');
     if (body.enabled && !body.acknowledgeExternalContent) throw new RdError(ErrorCodes.unauthorized_action, '启用知识库前需要确认内容会发送到外部服务');
   }
