@@ -343,11 +343,36 @@ export async function overview(deps: ControlPlaneDeps, projectIds?: readonly str
 export function runtimeStatus(deps: ControlPlaneDeps) {
   const sandbox = deps.sandboxProvider?.describe();
   const model = deps.runtime.id === 'dsh' ? deps.view.model : undefined;
+  const configuredMemoryBindings = (() => {
+    const raw = process.env.STARMATE_KSYUN_MEMORY_BINDINGS?.trim();
+    if (!raw) return 0;
+    try {
+      const value = JSON.parse(raw);
+      return value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value).length : 0;
+    } catch { return 0; }
+  })();
+  const memoryProvider = process.env.STARMATE_KSYUN_MEMORY_PROVIDER?.trim() ||
+    (process.env.STARMATE_MEMORY_API_URL && process.env.STARMATE_MEMORY_TOKEN ? 'agentkit-mem0' : 'local');
+  const knowledgeBindings = (() => {
+    const raw = process.env.STARMATE_KNOWLEDGE_BINDINGS?.trim();
+    if (!raw) return 0;
+    try {
+      const value = JSON.parse(raw);
+      return value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value).length : 0;
+    } catch { return 0; }
+  })();
+  const projectSandboxLimit = Number.parseInt(process.env.STARMATE_MAX_PROJECT_SANDBOXES ?? '', 10);
   return {
     runtime: { id: deps.runtime.id, simulated: deps.runtime.id === 'fake' },
     sandbox: sandbox ? { id: sandbox.id, version: sandbox.version, isolation: sandbox.isolation, network: sandbox.network } : null,
     ...(model ? { model: { name: model.name, baseConfigured: model.baseConfigured } } : {}),
     publisher: deps.view.publisher,
+    capabilities: {
+      knowledge: { provider: deps.view.knowledge?.provider ?? 'unknown', configured: deps.view.knowledge?.configured === true, bindingCount: knowledgeBindings },
+      memory: { provider: memoryProvider, configured: configuredMemoryBindings > 0, bindingCount: configuredMemoryBindings },
+      sandbox: { configured: Boolean(sandbox), provider: sandbox?.id ?? 'none', ...(process.env.STARMATE_K8S_SANDBOX_NAMESPACE ? { namespace: process.env.STARMATE_K8S_SANDBOX_NAMESPACE } : {}),
+        ...(Number.isSafeInteger(projectSandboxLimit) && projectSandboxLimit > 0 ? { projectLimit: projectSandboxLimit } : {}) },
+    },
   };
 }
 

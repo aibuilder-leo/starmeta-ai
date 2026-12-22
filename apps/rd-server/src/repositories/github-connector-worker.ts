@@ -1,7 +1,5 @@
 import { personalRepositoryAddress } from '@starmeta-ai/contracts/rd';
 import { verifyPublic } from './personal-project';
-import { Readable } from 'node:stream';
-import type { ReadableStream } from 'node:stream/web';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { secretMatches } from '../gitlab-inbound';
 import { connectorIssueQuery, githubCheckoutTimeoutMs, githubItems, githubRepository } from './github-connector';
@@ -70,19 +68,37 @@ export function buildGithubConnectorWorker(access: GithubConnectorAccess, secret
     if (!advertise) headers['content-type'] = uploadPackRequest;
     if (req.headers['git-protocol'] === 'version=2') headers['git-protocol'] = 'version=2';
     const abort = new AbortController();
-    reply.raw.once('close', () => { if (!reply.raw.writableEnded) abort.abort(); });
-    const response = await upstream(remote + (advertise ? '/info/refs?service=git-upload-pack' : '/git-upload-pack'), {
-      method: advertise ? 'GET' : 'POST', headers,
-      ...(advertise ? {} : { body: new Uint8Array(req.body as Buffer) }),
-      redirect: 'error',
-      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(githubCheckoutTimeoutMs)]),
-    });
+    req.raw.once('aborted', () => abort.abort());
     const contentType = advertise ? uploadPackAdvertisement : uploadPackResult;
-    if (!response.ok || !response.body || response.headers.get('content-type')?.split(';')[0] !== contentType) {
-      throw new Error('GitHub checkout request failed');
+    const url = remote + (advertise ? '/info/refs?service=git-upload-pack' : '/git-upload-pack');
+    let body: Buffer | undefined;
+    let lastError: unknown;
+    // A large Git pack can be interrupted by the dedicated NAT path. Buffer each
+    // upstream response before replying so an incomplete body is retried from a
+    // clean upload-pack request instead of being forwarded as a partial clone.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const response = await upstream(url, {
+          method: advertise ? 'GET' : 'POST', headers,
+          ...(advertise ? {} : { body: new Uint8Array(req.body as Buffer) }),
+          redirect: 'error',
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(githubCheckoutTimeoutMs)]),
+        });
+        if (!response.ok || !response.body || response.headers.get('content-type')?.split(';')[0] !== contentType) {
+          throw new Error('GitHub checkout request failed');
+        }
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length > 128 * 1024 * 1024) throw new Error('GitHub checkout response too large');
+        body = bytes;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (abort.signal.aborted || attempt === 3) throw error;
+        await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+      }
     }
-    return reply.type(contentType).header('Cache-Control', 'no-store')
-      .send(Readable.fromWeb(response.body as ReadableStream<Uint8Array>));
+    if (!body) throw lastError ?? new Error('GitHub checkout request failed');
+    return reply.type(contentType).header('Cache-Control', 'no-store').send(body);
   };
 
   app.get('/github/git/info/refs', (req, reply) => {

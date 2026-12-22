@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { P1IntegrationId, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, WpsGatewayRpc } from '@starmeta-ai/contracts/rd';
 import { ProxyAgent } from 'undici';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
@@ -214,51 +214,8 @@ export class OfficialWpsClient implements WpsClient {
     return { items: data.items, nextPageToken: next };
   }
 
-  /** 近一天内该用户参加的会议 ID。应用授权能查全企业，这里必须按参会用户过滤。 */
-  async meetingIds(userId: string): Promise<string[]> {
-    if (!P1IntegrationId.safeParse(userId).success) return [];
-    const until = Math.floor(this.now() / 1000);
-    const data = await this.get(`/v7/meetings?${new URLSearchParams({ user_id: userId, start_time: String(until - 86400), end_time: String(until), page_size: '50' })}`);
-    if (!Array.isArray(data?.items)) throw new OutboxRetryableError('wps_meetings_invalid');
-    return data.items.flatMap(item => WpsResourceId.safeParse(object(item)?.id).data ?? []);
-  }
-
-  /** 只返回由指定用户主持、已经结束的会议。时间兼容数字与数字字符串。 */
-  async endedMeeting(meetingId: string, hosts: ReadonlySet<string>): Promise<Omit<WpsMeeting, 'resource'> | undefined> {
-    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}`);
-    const host = object(data?.host_user), endedAt = Number(data?.end_time);
-    if (data?.id !== meetingId || data.status !== 'ended' || host?.type !== 'user' || typeof host.user_id !== 'string' || !hosts.has(host.user_id)) return;
-    const subject = typeof data.subject === 'string' ? data.subject.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 100) : '';
-    return WpsMeeting.omit({ resource: true }).safeParse({ meetingId, subject: subject || 'WPS 会议', hostId: host.user_id, endedAt }).data;
-  }
-
-  /** 优先普通纪要，没有再用录制。列表只含已处理完成的会后资源。 */
-  async meetingResource(meetingId: string): Promise<WpsMeeting['resource'] | undefined> {
-    for (const kind of ['minutes', 'recordings'] as const) {
-      const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`);
-      const id = Array.isArray(data?.items) ? WpsResourceId.safeParse(object(data.items[0])?.id).data : undefined;
-      if (id) return { kind, id };
-    }
-  }
-
-  /** 转写可能晚于会后资源就绪，没有内容时返回 null。官方字段名为 sentenses。 */
-  async meetingTranscript(meetingId: string, resource: WpsMeeting['resource']): Promise<{ text: string | null; truncated: boolean }> {
-    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`);
-    const lines = (Array.isArray(data?.paragraphs) ? data.paragraphs : []).flatMap(item => {
-      const paragraph = object(item), name = object(paragraph?.speaker)?.name;
-      const text = (Array.isArray(paragraph?.sentenses) ? paragraph.sentenses : []).map(sentence => object(sentence)?.text).filter(value => typeof value === 'string').join('').trim();
-      return text ? [(typeof name === 'string' && name.trim() ? name.trim() + '：' : '') + text] : [];
-    });
-    const text = lines.join('\n').trim();
-    return { text: text.slice(0, WPS_MINUTES_CHARS).trim() || null, truncated: text.length > WPS_MINUTES_CHARS };
-  }
-
-  private async get(path: string) {
-    const token = await this.credentials();
-    return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, 'history')).data);
-  }
-
-  /** 群成员接口当前按 status=normal 返回用户成员。应用身份由发送接口和长连接鉴权保证。 */
+  /** 群成员接口当前按 status=normal 返回用户成员。应用身份由发送接口和长连接鉴权保证。
+   * 群可以包含项目外的同事，只要配置的 WPS 成员全部在群里即可。 */
   async chatRestrictedTo(chatId: string, users: ReadonlySet<string>): Promise<boolean> {
     if (!boundedId(chatId) || chatId === '.' || chatId === '..') return false;
     const token = await this.credentials();
@@ -273,12 +230,13 @@ export class OfficialWpsClient implements WpsClient {
         const identity = object(object(item)?.identity);
         if (!identity || (identity.company_id && identity.company_id !== this.opts.companyId) || identity.type !== 'user') return false;
         const id = identity.id;
-        if (!boundedId(id) || members.has(id) || !users.has(id)) return false;
+        if (!boundedId(id) || members.has(id)) return false;
         members.add(id);
       }
       const next = data.next_page_token;
       if (next == null || next === '') {
-        if (data.has_more || (data.total != null && data.total !== members.size) || members.size !== users.size) return false;
+        if (data.has_more || (data.total != null && data.total !== members.size) ||
+            [...users].some(userId => !members.has(userId))) return false;
         break;
       }
       if (!boundedId(next, 4096) || cursors.has(next)) return false;

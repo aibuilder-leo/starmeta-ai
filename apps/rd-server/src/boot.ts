@@ -178,7 +178,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     runtime: opts.view?.runtime ?? runtime.id,
     publisher: opts.view?.publisher ?? publisher.mode,
     model: opts.view?.model,
-    knowledge: opts.view?.knowledge ?? { configured: knowledgeClient.configured },
+    knowledge: opts.view?.knowledge ?? { provider: knowledgeClient.id, configured: knowledgeClient.configured },
   };
   const cloud = opts.remoteClient ?? ((opts.fakeCloud ?? process.env.STARMATE_FAKE_CLOUD === '1')
     ? new FakeRemoteClient(dataDir, opts.fakeCloudCapacity) : new AgentKitClient());
