@@ -566,3 +566,64 @@ test('从经验切回对话后，长私聊仍停在最新消息并继续跟随',
   await expect(thread).toContainText('问题 39');
   await expect.poll(atBottom).toBe(true);
 });
+
+test('会议行动项跟踪到完成：显示负责人、逾期和关联任务，可以改状态并带来源转成任务', async ({ page }) => {
+  const day = (offset: number) => { const d = new Date(Date.now() + offset * 86400_000);
+    return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
+  const base = { kind: 'todo', owner: null as string | null, due: null as string | null, state: 'open', version: 1, task: null as object | null };
+  const actions = [{ ...base, id: 'a1', text: '更新值班表', owner: '王磊', due: day(-2) }, { ...base, id: 'a2', text: '新增导出测试', kind: 'development' },
+    { ...base, id: 'a3', text: '修复导出超时', kind: 'development', state: 'doing', task: { id: 'tsk_9', publicNumber: 'T-9', state: 'running' } }];
+  const note = { id: 'n1', projectId: project.id, title: '导出评审', text: '原文', createdAt: ago(30), simulated: false, source: 'wps_meeting', actions,
+    summary: { discussion: ['导出超时'], decisions: ['先做异步导出'], todos: ['更新值班表'], candidates: ['新增导出测试', '修复导出超时'] } };
+  const patches: Array<Record<string, unknown>> = [], drafts: Array<Record<string, unknown>> = [];
+  let canEdit = true;
+  await openHome(page, { sessions: [], meetings: true, notes: [note] });
+  const chatId = '33333333-3333-4333-8333-333333333333';
+  await page.route('**/api/meetings**', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { notes: [note], canEdit } });
+    const patch = route.request().postDataJSON() as Record<string, unknown>;
+    patches.push(patch);
+    const { expectedVersion: _version, ...change } = patch;
+    Object.assign(actions[0]!, change, { version: actions[0]!.version + 1 });
+    return route.fulfill({ json: actions[0] });
+  });
+  await page.route('**/api/chats', route => route.request().method() === 'POST'
+    ? route.fulfill({ status: 201, json: { id: chatId, title: '新对话', projectId: project.id, createdAt: ago(1), updatedAt: ago(1) } }) : route.fallback());
+  await page.route('**/task-card', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    drafts.push(route.request().postDataJSON() as Record<string, unknown>);
+    return route.fulfill({ status: 409, json: { error: { code: 'conflict', message: '这条行动项已有任务 T-10' } } });
+  });
+  await page.reload();
+  await expect(page.locator('.scenario-board').getByRole('region', { name: '会议' })).toContainText('0 / 3 已完成 · 1 逾期');
+  await page.goto('/#/v3/meetings/north?shell=3');
+  await page.getByRole('button', { name: /导出评审/ }).click();
+  const list = page.getByRole('region', { name: '行动项' });
+  await expect(page.getByText('来自 WPS 会议')).toBeVisible();
+  const duty = list.getByRole('listitem').filter({ hasText: '更新值班表' });
+  await expect(duty).toContainText('负责人 王磊');
+  await expect(duty).toContainText('已逾期 · ' + day(-2));
+  await expect(duty.getByRole('button', { name: '整理成任务' })).toHaveCount(0);
+  const linked = list.getByRole('listitem').filter({ hasText: '修复导出超时' });
+  await expect(linked.getByRole('link', { name: /T-9/ })).toHaveAttribute('href', '#/v3/g/tsk_9');
+  await expect(linked.getByRole('button', { name: '标为完成' })).toHaveCount(0);
+  await duty.getByRole('button', { name: '负责人与期限' }).click();
+  await duty.getByLabel('负责人').fill('林岚');
+  await duty.getByLabel('截止日期').fill(day(3));
+  await duty.getByRole('button', { name: '保存' }).click();
+  await expect(duty).toContainText('负责人 林岚');
+  await duty.getByRole('button', { name: '标为完成' }).click();
+  await expect(duty).toContainText('已完成');
+  await expect(list).toContainText('1/3 已完成');
+  expect(patches).toMatchObject([{ owner: '林岚', due: day(3), expectedVersion: 1 }, { state: 'done', expectedVersion: 2 }]);
+  expect((await new AxeBuilder({ page }).include('.meeting-actions').analyze()).violations).toEqual([]);
+  await list.getByRole('listitem').filter({ hasText: '新增导出测试' }).getByRole('button', { name: '整理成任务' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: '这条行动项已有任务 T-10' })).toBeVisible();
+  expect(drafts).toMatchObject([{ text: '新增导出测试', meetingActionId: 'a2' }]);
+  // 只读成员可以看，不能改。
+  canEdit = false;
+  await page.reload();
+  await page.getByRole('button', { name: /导出评审/ }).click();
+  await expect(duty).toContainText('已完成');
+  await expect(list.getByRole('button')).toHaveCount(0);
+});

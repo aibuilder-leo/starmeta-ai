@@ -17,6 +17,7 @@ import { Av, EmpAv, employeeRole, meColor } from './parts';
 import { useGroupMentions } from './GroupMentions';
 import { transcribe, Voice } from './Voice';
 import { browserRequestId } from '../../browser-request-id';
+import { MeetingActions } from './MeetingActions';
 
 const message = (e: unknown) => e instanceof Error ? e.message : '请求失败，请稍后重试';
 const groupPath = (id: string) => '/api/groups/' + encodeURIComponent(id);
@@ -32,12 +33,12 @@ function SidePanel({ title, children, collapsed, onToggle }: Side & { title: str
 
 function useDraft(refresh: () => void) {
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const create = async (project: string, text: string, design = false) => {
+  const create = async (project: string, text: string, design = false, meetingActionId?: string) => {
     if (busy) return;
     setBusy(true); setError('');
     try {
       const chat = await chatApi.create(project);
-      const card = await cardApi.generate(chat.id, text, design);
+      const card = await cardApi.generate(chat.id, text, design, false, meetingActionId);
       if (card.state !== 'proposed' && card.state !== 'paused') throw Error('未生成任务卡');
       refresh();
       location.hash = shellLink('/chat/' + encodeURIComponent(chat.id));
@@ -260,6 +261,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
 const labels = { discussion: '讨论要点', decisions: '决定', todos: '待办', candidates: '需求候选' };
 export function Meetings({ project, fromGroup, onBack, ...side }: Side & { project: Project; fromGroup?: GroupMinutes; onBack?: ()=>void }) {
   const [notes, setNotes] = useState<MeetingNote[]>([]);
+  const [canEdit, setCanEdit] = useState(true);
   const [title, setTitle] = useState(fromGroup?.title ?? ''), [text, setText] = useState(fromGroup?.text ?? '');
   const [selected, setSelected] = useState<MeetingNote>();
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -267,8 +269,8 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
   const controller = useRef<AbortController | undefined>(undefined);
   const load = useCallback(() => {
     const signal = controller.current?.signal;
-    void rd<{ notes: MeetingNote[] }>('/api/meetings?projectId=' + encodeURIComponent(project.id), { signal })
-      .then(v => { setNotes(v.notes); setError(''); }).catch(e => { if (!signal?.aborted) setError(message(e)); });
+    void rd<{ notes: MeetingNote[]; canEdit?: boolean }>('/api/meetings?projectId=' + encodeURIComponent(project.id), { signal })
+      .then(v => { setNotes(v.notes); setCanEdit(v.canEdit !== false); setSelected(current => current && (v.notes.find(n => n.id === current.id) ?? current)); setError(''); }).catch(e => { if (!signal?.aborted) setError(message(e)); });
   }, [project.id]);
   useEffect(() => { controller.current = new AbortController(); load(); return () => controller.current?.abort(); }, [load]);
   const organize = async () => {
@@ -305,8 +307,10 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
       {text.length > 32000 && <p role="alert">原文超过 32000 字，请精简后再整理。</p>}
       {!fromGroup && <div className="tip">正文和整理结果对本项目成员可见。录音只用于转写，请确认文字后再提交。</div>}</div> :
       <>{!fromGroup && <button className="back" onClick={() => setSelected(undefined)}>‹ 新纪要</button>}
-      <h2>{selected.title}</h2>{selected.simulated && <div className="tiny">本地模拟整理</div>}
-      {(Object.keys(labels) as (keyof typeof labels)[]).map(key => <div key={key} className="card"><h3>{labels[key]}</h3>
+      <h2>{selected.title}</h2>{selected.source && selected.source !== 'manual' && <span className="chip">{selected.source === 'wps_group' ? '来自 WPS 群讨论' : '来自 WPS 会议'}</span>}{selected.simulated && <div className="tiny">本地模拟整理</div>}
+      {selected.actions && <MeetingActions key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={load}
+        onTask={(action, design) => void draft.create(project.id, action.text, design, action.id)} />}
+      {(Object.keys(labels) as (keyof typeof labels)[]).filter(key => !selected.actions || key === 'discussion' || key === 'decisions').map(key => <div key={key} className="card"><h3>{labels[key]}</h3>
         {key === 'candidates' && selected.summary[key].length > 0 && <p className="tip">只整理所选条目。请在任务卡核对验收条件和交付范围，确认后再开始。</p>}
         {!selected.summary[key].length && <div className="empty">未提及</div>}
         {selected.summary[key].map((row, i) => <div className="fi" key={i}><div className="fi-b">{row}</div>

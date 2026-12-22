@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ChatId } from './chat';
+import { MeetingActionRef } from './collaboration';
 
 export const TaskCardStage = z.enum(['design', 'build', 'review']);
 export const TaskCardWorkType = z.enum(['feature', 'bugfix', 'refactor', 'test', 'analysis']);
@@ -47,6 +48,8 @@ export const TaskCard = z.strictObject({
   /** 由服务端根据独立工作区设置，客户端不能解除。 */
   diffOnlyRequired: z.literal(true).optional(),
   baseline: DeliveryBaseline.optional(),
+  /** 从会议行动项整理出的任务卡，启动后写入任务来源。 */
+  meetingAction: MeetingActionRef.optional(),
   workType: TaskCardWorkType, signals: z.array(z.string()),
   needsDesign: z.boolean(), reasons: z.array(z.string()),
   /** 读取未启动草稿时按当前项目和员工修订计算。刷新候选不改写已选分工或版本。 */
@@ -82,6 +85,7 @@ export const TaskCardGenerate = z.strictObject({
   baseline: DeliveryBaselineRef.optional(),
   repositoryAnalysis: z.literal(true).optional(),
   designFirst: z.literal(true).optional(),
+  meetingActionId: z.string().min(1).max(160).optional(),
   requestId: z.string().min(1).max(120),
   text: z.string().trim().min(1).max(4000).optional(),
 }).refine(body => !body.repositoryAnalysis || (!body.designFirst && TaskCardModelOutput.shape.title.safeParse(body.text).success))

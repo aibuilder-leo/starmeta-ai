@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS meeting_notes (
   request_id TEXT NOT NULL, input_hash TEXT NOT NULL, UNIQUE(created_by,request_id)
 );
 CREATE INDEX IF NOT EXISTS meetings_by_project ON meeting_notes(project_id,created_at);
+CREATE TABLE IF NOT EXISTS meeting_actions (
+  id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES meeting_notes(id) ON DELETE CASCADE, project_id TEXT NOT NULL REFERENCES projects(id),
+  position INTEGER NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT, due TEXT,
+  state TEXT NOT NULL DEFAULT 'open', version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, UNIQUE(note_id,position)
+);
+CREATE TABLE IF NOT EXISTS meeting_note_sources (
+  note_id TEXT PRIMARY KEY REFERENCES meeting_notes(id) ON DELETE CASCADE, kind TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY

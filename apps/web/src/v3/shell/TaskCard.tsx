@@ -12,7 +12,7 @@ const action = (card: TaskCard, verb: string) => path(card.chatId) + '/' + encod
 export const cardApi = {
   review: (id: string, text: string) => post<{ taskId: string }>('/api/chats/' + encodeURIComponent(id) + '/review', { text }, true),
   latest: (id: string, signal: AbortSignal) => rd<TaskCard>(path(id), { signal }),
-  generate: (id: string, text?: string, design = false, repositoryAnalysis = false) => post<TaskCard>(path(id), { ...(text ? { text } : {}), ...(design ? { designFirst: true } : {}), ...(repositoryAnalysis ? { repositoryAnalysis: true } : {}) }, true),
+  generate: (id: string, text?: string, design = false, repositoryAnalysis = false, meetingActionId?: string) => post<TaskCard>(path(id), { ...(text ? { text } : {}), ...(meetingActionId ? { meetingActionId } : {}), ...(design ? { designFirst: true } : {}), ...(repositoryAnalysis ? { repositoryAnalysis: true } : {}) }, true),
   continueFrom: (chatId: string, text: string, baseline: DeliveryBaselineRef) => post<TaskCard>(path(chatId), { text, baseline }, true),
   adjust: (card: TaskCard, needsDesign: boolean, assignments: Array<{ stage: TaskCardStage; employeeId: string }>) =>
     post<TaskCard>(action(card, 'adjust'), { expectedVersion: card.version, needsDesign, assignments }),

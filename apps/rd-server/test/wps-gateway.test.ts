@@ -78,6 +78,7 @@ const sent: unknown[] = [];
 const lookup: string[] = [];
 const groupChecks: string[] = [];
 let nextUser = 'u2';
+let upstream: ((url: URL) => object | undefined) | undefined;
 let service: Awaited<ReturnType<typeof launchWpsGateway>> | undefined;
 let dataDir: string;
 beforeEach(() => {
@@ -87,6 +88,7 @@ beforeEach(() => {
   lookup.length = 0;
   groupChecks.length = 0;
   nextUser = 'u2';
+  upstream = undefined;
   stop.mockClear();
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname } = new URL(url);
@@ -122,6 +124,8 @@ beforeEach(() => {
       sent.push(JSON.parse(String(init.body)));
       return Response.json({ data: { message_id: 'sent-1' } });
     }
+    const extra = upstream?.(new URL(url));
+    if (extra) return Response.json({ code: 0, data: extra });
     throw new Error('unexpected call');
   });
 });
@@ -132,8 +136,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function start(groups = pilot.groups, origin?: string) {
-  service = await launchWpsGateway({ ...app, dataDir, pilot: { ...pilot, groups }, webOrigin: origin });
+async function start(groups = pilot.groups, origin?: string, meetings = false) {
+  service = await launchWpsGateway({ ...app, dataDir, pilot: { ...pilot, groups }, webOrigin: origin, meetings });
   return wpsGatewayFromEnv({
     STARMATE_P1_MODE: 'writable', STARMATE_WPS_COMPANY_ID: app.companyId, STARMATE_WPS_PILOT: JSON.stringify({ ...pilot, groups }),
     STARMATE_WPS_TLS_DIR: clientDir, STARMATE_WPS_GATEWAY_URL: 'https://127.0.0.1:' + service.port,
@@ -287,4 +291,56 @@ it('expires undelivered content and drops acknowledged text from the SQLite file
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
   expect((await client.pull({})).message).toBeNull();
   expect(stored()).toBe(false);
+});
+
+it('returns recent human text only from a pilot group that still has exactly the pilot members', async () => {
+  const client = await start();
+  const now = Math.floor(Date.now() / 1000), range = { since: now - 3600, until: now };
+  const item = (id: string, sender: object, content: object, extra = {}) => ({ id, chat_id: 'g1', ctime: (now - 60 + Number(id)) * 1000, type: 'text',
+    sender: { type: 'user', company_id: 'tenant', ...sender }, content, ...extra });
+  const paths: string[] = [];
+  upstream = url => {
+    paths.push(url.pathname);
+    if (url.pathname === '/v7/chats/g1/messages') return { items: [
+      item('3', { id: 'u2' }, { text: { content: '需要补测试' } }), item('1', { id: 'u1' }, { text: '先做<at id="0">王磊</at>说的异步导出' }),
+      item('4', { id: 'app-1', type: 'sp', app_id: 'app-1' }, { text: '机器人回复' }), item('5', { id: 'outsider' }, { text: '外部消息' }),
+      item('6', { id: 'u1' }, { text: '<at id="1">星伴</at> 整理纪要' }, { mentions: [{ id: '1', type: 'user', identity: { type: 'sp', id: 'app-1', app_id: 'app-1', company_id: 'tenant' } }] }),
+    ] };
+    return undefined;
+  };
+  expect(await client.history({ chatId: 'g1', ...range })).toEqual({ messages: [
+    { senderId: 'u1', at: now - 59, text: '先做@王磊说的异步导出' }, { senderId: 'u2', at: now - 57, text: '需要补测试' }] });
+  nextUser = 'outsider';
+  await expect(client.history({ chatId: 'g1', ...range })).rejects.toThrow();
+  await expect(client.history({ chatId: 'g2', ...range })).rejects.toThrow();
+  expect(paths).toEqual(['/v7/chats/g1/messages']);
+});
+
+it('keeps meetings off by default and exposes only finished meetings hosted by a pilot member', async () => {
+  let client = await start();
+  await expect(client.meetings({ known: [] })).rejects.toThrow();
+  await expect(client.transcript({ meetingId: 'hosted', resource: { kind: 'minutes', id: 'x' } })).rejects.toThrow();
+  await service!.close();
+  client = await start(pilot.groups, undefined, true);
+  const calls: string[] = [];
+  upstream = url => {
+    calls.push(url.pathname);
+    const ended = (id: string, host: string, status = 'ended') => ({ id, subject: '导出评审', status, end_time: '1793840400', host_user: { type: 'user', user_id: host } });
+    switch (url.pathname) {
+      case '/v7/meetings': return { items: url.searchParams.get('user_id') === 'u1' ? ['hosted', 'guest', 'live', 'known'].map(id => ({ id })) : [{ id: 'hosted' }] };
+      case '/v7/meetings/hosted': return ended('hosted', 'u1');
+      case '/v7/meetings/guest': return ended('guest', 'someone');
+      case '/v7/meetings/live': return ended('live', 'u1', 'ongoing');
+      case '/v7/meetings/hosted/minutes': return { items: [] };
+      case '/v7/meetings/hosted/recordings': return { items: [{ id: 'rec' }] };
+      case '/v7/meetings/hosted/recordings/rec/transcript': return { paragraphs: [{ speaker: { name: '林岚' }, sentenses: [{ text: '先做' }, { text: '异步导出' }] }, { sentenses: [] }] };
+      default: return undefined;
+    }
+  };
+  expect(await client.meetings({ known: ['known'] })).toEqual({ meetings: [
+    { meetingId: 'hosted', subject: '导出评审', hostId: 'u1', endedAt: 1793840400, resource: { kind: 'recordings', id: 'rec' } }] });
+  expect(calls.some(path => path.endsWith('/transcript') || path.includes('known') || path.startsWith('/v7/meetings/guest/'))).toBe(false);
+  expect(await client.transcript({ meetingId: 'hosted', resource: { kind: 'recordings', id: 'rec' } })).toEqual({ text: '林岚：先做异步导出', truncated: false });
+  await expect(client.transcript({ meetingId: 'guest', resource: { kind: 'recordings', id: 'rec' } })).rejects.toThrow();
+  expect(calls).not.toContain('/v7/meetings/guest/recordings/rec/transcript');
 });

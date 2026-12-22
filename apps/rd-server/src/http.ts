@@ -7,6 +7,7 @@ import { registerPersonalAgent } from './personal/http';
 import type { ProjectExplorations } from './exploration/agent';
 import { registerExplorations, explorationAvailability } from './exploration/http';
 import type { ReadOnlyRounds } from './chat/discussion';
+import type { MeetingNotes } from './chat/meeting-notes';
 import { onboardingSession } from './chat/task-start';
 import { registerChat } from './chat/http';
 import { MinuteLimit, RateLimited } from './limits';
@@ -153,6 +154,7 @@ export interface HttpOptions {
   chat?: ChatService;
   modelProbe?: Pick<DshChatRuntime, 'probeModel'>;
   discussion?: ReadOnlyRounds;
+  meetingNotes?: MeetingNotes;
   personal?: PersonalAgent;
   explorations?: ProjectExplorations;
   cards?: TaskCards;
@@ -260,7 +262,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.discussion && !options.p1?.preview) {
     registerGroups(app, cp, options.discussion, p1);
-    registerMeetings(app, cp.store, options.discussion, p1);
+    if (options.meetingNotes) registerMeetings(app, cp.store, options.discussion, options.meetingNotes, p1);
   }
   const employeeAccess = (req: FastifyRequest, id: string) => {
     const viewer = p1?.employeeViewer(req);
