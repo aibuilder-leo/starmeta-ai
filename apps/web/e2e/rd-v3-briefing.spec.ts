@@ -36,6 +36,7 @@ async function openHome(page:Page, records:State){
       projects:records.revoke?[second]:[project,second],employees:records.revoke?[]:[staff],
       sessions:{inbox:records.inbox,active:records.active,recent:records.recent},
       ...(records.preview ? {preview:{readOnly:true}} : {}),
+      explorationProjectIds: [project.id],
       inbox:[{...review,title:'被替换的历史待办'}], active:[],recent:[],triggers:[],
     }});
     if(path.endsWith('/chats'))return r.fulfill({json:{chats:[]}});
@@ -82,11 +83,17 @@ test('侧栏只汇总可见项目内本人能处理的事项，查看审批定�
   const target = '#/v3/g/tsk_1?focus=gate';
   await expect(box.getByRole('link', { name: /查看审批/ })).toHaveAttribute('href', target);
   const button = page.getByRole('button', { name: '等你处理 2', exact: true });
+  const exploration = page.getByRole('button', { name: '主动探索', exact: true });
+  const idleBackground = await exploration.evaluate(element => getComputedStyle(element).backgroundColor);
   await expect(page.getByRole('complementary', { name: '工作台导航' })).not.toContainText(revoked.title);
   await button.click();
   const inbox = page.getByRole('region', { name: '我的待办' });
   await expect(button).toHaveAttribute('aria-expanded', 'true');
   await expect(inbox).toBeFocused();
+  const activeBackground = await button.evaluate(element => getComputedStyle(element).backgroundColor);
+  expect(activeBackground).not.toBe(idleBackground);
+  await expect(exploration).not.toHaveAttribute('aria-current', 'page');
+  await expect(exploration).toHaveCSS('background-color', idleBackground);
   await expect(inbox.getByRole('link')).toHaveCount(2);
   await expect(inbox).toContainText(southern.title);
   await expect(inbox).not.toContainText(decision.title);

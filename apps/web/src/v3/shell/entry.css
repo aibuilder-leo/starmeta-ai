@@ -5,8 +5,6 @@
 @media(max-width:650px){.sm-shell .main-head:has(.story-link) .members{display:none}.sm-shell .story-link{padding:7px 8px;font-size:12px;margin-left:auto}}
 .sm-shell .brand b{display:inline-flex;align-items:center;gap:7px;font-size:17px}
 .sm-shell .work-team small{color:var(--fg-3)}
-.sm-shell .work-story{color:var(--accent);background:var(--accent-bg);border-color:transparent}
-.sm-shell .work-story:hover{background:var(--accent-bg);border-color:var(--accent)}
 .sm-shell .work-actions{display:flex;gap:8px;flex-wrap:wrap;max-width:760px;margin:15px auto 25px}
 .sm-shell .work-actions button{border:1px solid var(--line);border-radius:10px;padding:6px 11px;background:var(--panel);display:inline-flex;gap:8px;align-items:center;font-size:13px;color:var(--fg-2)}
 .sm-shell .work-actions button:hover,.sm-shell .work-team a:hover{border-color:var(--line-2);background:var(--panel-2)}
