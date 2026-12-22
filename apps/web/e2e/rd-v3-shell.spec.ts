@@ -1155,7 +1155,8 @@ test('群聊转项目纪要先核对可见范围，提交只发送确认过的�
 test('会议候选转方案先生成可重试草稿，不直接启动工作项', async({page})=>{
   await mock(page);
   await page.route('**/api/collaboration',route=>route.fulfill({json:{meetings:true}}));
-  const note={id:'n',createdAt:now,title:'订单评审会',projectId:'p1',summary:{discussion:['订单列表'],decisions:[],todos:[],candidates:['新增渠道筛选']}};
+  const actions=[{id:'a1',text:'新增渠道筛选',kind:'development',owner:null,due:null,state:'open',version:1,task:null}];
+  const note={id:'n',createdAt:now,title:'订单评审会',projectId:'p1',actions,summary:{discussion:['订单列表'],decisions:[],todos:[],candidates:['新增渠道筛选']}};
   await page.route('**/api/meetings**',route=>route.fulfill({json:{notes:[note]}}));
   await page.route('**/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({
     chat:{id:chatId,title:'订单评审会',projectId:'p1',createdAt:now,updatedAt:now},turns:[],
@@ -1164,7 +1165,8 @@ test('会议候选转方案先生成可重试草稿，不直接启动工作项',
   await page.route('**/api/chats/*/task-card**',route=>{
     if(route.request().method()==='POST')drafts.push(route.request().postDataJSON());
     if(route.request().url().endsWith('/start'))starts.push(route.request().postDataJSON());
-    return route.fulfill({json:{id:'card',chatId,projectId:'p1',state:'paused',paused:{reason:'runtime_failed',designFirst:true},requestText:'新增渠道筛选',version:1,assignments:[],needsDesign:true}});
+    return route.fulfill({json:{id:'card',chatId,projectId:'p1',state:'paused',paused:{reason:'runtime_failed',designFirst:true},requestText:'新增渠道筛选',version:1,assignments:[],needsDesign:true,
+      meetingAction:{id:'a1',noteId:'n',noteTitle:'订单评审会'}}});
   });
   await page.goto('/#/v3/meetings/p1?shell=3');
   await page.getByRole('button',{name:/订单评审会/}).click();
@@ -1174,7 +1176,8 @@ test('会议候选转方案先生成可重试草稿，不直接启动工作项',
   expect(drafts[0]).toMatchObject({text:'新增渠道筛选',designFirst:true});
   await page.locator('.thread').getByRole('button',{name:'重新整理'}).click();
   await expect.poll(()=>drafts).toHaveLength(2);
-  expect(drafts[1]).toMatchObject({text:'新增渠道筛选',designFirst:true});
+  // 重试仍关联原来的行动项。
+  expect(drafts[1]).toMatchObject({text:'新增渠道筛选',designFirst:true,meetingActionId:'a1'});
   expect(starts).toHaveLength(0);
 });
 

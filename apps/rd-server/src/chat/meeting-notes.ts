@@ -42,13 +42,15 @@ function detailsOf(value: unknown, original: string) {
   return details;
 }
 
-/** 只统计仍然有效的任务：已取消或已删除的任务不占用行动项。先出方案再开发时取最新阶段。 */
+/** 以最新的任务为准：它被取消或删除后行动项重新可派，不会退回到更早的方案任务。 */
 function linkedTasks(db: Db, projectId: string) {
-  const rows = db.all<LinkedTask>(`SELECT id,public_number,state,json_extract(source_ref_json,'$.meetingAction.id') AS action_id,
-      json_extract(source_ref_json,'$.stage') AS stage FROM tasks
-    WHERE project_id=? AND source_kind='task_card' AND json_extract(source_ref_json,'$.meetingAction.id') IS NOT NULL
-      AND state<>'cancelled' AND deleted_at IS NULL ORDER BY created_at,rowid`, projectId);
-  return new Map(rows.map(row => [row.action_id, row]));
+  const rows = db.all<LinkedTask & { gone: number }>(`SELECT id,public_number,state,json_extract(source_ref_json,'$.meetingAction.id') AS action_id,
+      json_extract(source_ref_json,'$.stage') AS stage,
+      (state='cancelled' OR deleted_at IS NOT NULL) AS gone FROM tasks
+    WHERE project_id=? AND source_kind='task_card' AND json_extract(source_ref_json,'$.meetingAction.id') IS NOT NULL ORDER BY created_at,rowid`, projectId);
+  const latest = new Map(rows.map(row => [row.action_id, row]));
+  for (const [id, row] of latest) if (row.gone) latest.delete(id);
+  return latest;
 }
 
 function view(row: ActionRow, task: LinkedTask | undefined): MeetingAction {
@@ -104,8 +106,13 @@ export class MeetingNotes {
       actions: this.db.all<ActionRow>('SELECT * FROM meeting_actions WHERE note_id=? ORDER BY position', row.id).map(action => view(action, tasks.get(action.id))) }));
   }
 
+  /** 最近 30 份，加上更早但还有未完成行动项的纪要，避免旧待办没有入口。 */
   list(projectId: string) {
-    return this.present(this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? ORDER BY n.created_at DESC LIMIT 30`, projectId));
+    const recent = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? ORDER BY n.created_at DESC,n.rowid DESC LIMIT 30`, projectId);
+    if (recent.length < 30) return this.present(recent);
+    const older = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.id NOT IN (SELECT id FROM meeting_notes WHERE project_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30)
+      AND EXISTS(SELECT 1 FROM meeting_actions a WHERE a.note_id=n.id AND a.state='open') ORDER BY n.created_at DESC,n.rowid DESC`, projectId, projectId);
+    return [...this.present(recent), ...this.present(older).filter(note => note.actions?.some(action => action.state === 'open' || action.state === 'doing'))];
   }
 
   /** admit 只在真正需要整理时扣减额度；active 在模型返回后、写入前再核对一次。 */

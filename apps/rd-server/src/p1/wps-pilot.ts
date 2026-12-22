@@ -195,6 +195,7 @@ export class WpsPilotBridge {
 
   async poll() {
     const { gateway, chatDb, companyId } = this.opts;
+    this.opts.minutes?.expire();
     const { message, connected, companyId: tenant } = await gateway.pull({});
     if (tenant !== companyId) throw new Error('wps_tenant_mismatch');
     if (!this.opts.paused() && Date.now() >= this.nextEnrollment) {

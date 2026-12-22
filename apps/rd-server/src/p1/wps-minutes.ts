@@ -40,8 +40,8 @@ export class WpsMinutes {
     this.options.access.require(input.caller, 'dispatch', { projectId: input.projectId, kind: 'project' });
   }
 
-  /** 过期草稿立即清除正文；会议记录保留编号，避免重复提醒。 */
-  private expire() {
+  /** 清除过期草稿的正文；会议记录保留编号，避免重复提醒。轮询定期调用，不依赖用户操作。 */
+  expire() {
     this.db.run("UPDATE wps_minutes SET state='expired',body=NULL,preview='' WHERE state='proposed' AND expires_at<=?", Date.now());
     this.db.run('DELETE FROM wps_minutes WHERE expires_at<?', Date.now() - 7 * 86400_000);
   }
@@ -90,7 +90,9 @@ export class WpsMinutes {
       preview, at: last, expires_at: Date.now() + 30 * 60_000 }, account, requestId) };
   }
 
+  /** 每次查询会议前调用。首次调用记下启用时间，之前结束的会议不提醒。 */
   knownMeetings() {
+    this.db.run('INSERT OR IGNORE INTO wps_minutes_since VALUES(1,?)', Date.now());
     this.expire();
     return this.db.all<{ id: string }>("SELECT substr(request_id,9) AS id FROM wps_minutes WHERE kind='meeting' ORDER BY rowid DESC LIMIT 200").map(row => row.id);
   }
@@ -98,9 +100,8 @@ export class WpsMinutes {
   /** 登记一次会议并返回给主持人的私信；启用前结束的会议、已提醒过的会议和没有派活权限的主持人不提醒。 */
   announce(raw: WpsMeeting, caller: CallerContext, account: string): string | undefined {
     const meeting = WpsMeeting.parse(raw), projectId = this.options.pilot.projectId;
-    this.db.run('INSERT OR IGNORE INTO wps_minutes_since VALUES(1,?)', Date.now());
-    const since = this.db.get<{ at: number }>('SELECT at FROM wps_minutes_since')!.at;
-    if (meeting.endedAt * 1000 < since) return;
+    const since = this.db.get<{ at: number }>('SELECT at FROM wps_minutes_since')?.at;
+    if (since === undefined || meeting.endedAt * 1000 < since) return;
     try { this.authorize({ projectId, caller, active: () => true }); } catch { return; }
     const requestId = 'meeting:' + meeting.meetingId;
     if (this.db.get('SELECT 1 FROM wps_minutes WHERE request_id=?', requestId)) return;

@@ -71,9 +71,12 @@ it('drops cancelled or expired drafts, and saves nothing when history is unavail
 });
 
 it('reads a meeting transcript only after its host confirms, retries a late transcript and never announces twice', async () => {
-  const { conversation, minutes, input, actor, alice, bob, projectId, transcript, saved, now } = await fixture();
-  const meeting: WpsMeeting = { meetingId: 'meeting-1', subject: '导出评审', hostId: 'wps-bob', endedAt: now + 5, resource: { kind: 'recordings', id: 'r1' } };
+  const { conversation, minutes, input, actor, alice, bob, projectId, transcript, saved, now, chatDb } = await fixture();
+  const meeting: WpsMeeting = { meetingId: 'meeting-1', subject: '导出评审', hostId: 'wps-bob', endedAt: now - 300, resource: { kind: 'recordings', id: 'r1' } };
   const caller = actor(bob.userId), account = wpsAccountKey(caller, projectId, 'v1');
+  // 启用后先查到空列表，之后结束的会议才提醒，即使发现时已经过了一会儿。
+  expect(minutes.knownMeetings()).toEqual([]);
+  chatDb.run('UPDATE wps_minutes_since SET at=at-600000');
   expect(minutes.announce({ ...meeting, meetingId: 'old', endedAt: now - 3600 }, caller, account)).toBeUndefined();
   const text = minutes.announce(meeting, caller, account)!;
   expect(text).toContain('还没有读取会议内容');

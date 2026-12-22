@@ -77,6 +77,28 @@ it('links a started task to its action, follows the task state and allows only o
   // 任务取消后行动项重新可派。
   state('cancelled'); expect(await current()).toMatchObject({ state: 'open', task: null });
   expect((await draft(action.id, action.text)).statusCode).toBe(202);
+  // 方案已交接到开发后，开发任务被删除也不会退回到旧方案。
+  state('done');
+  const { id: _id, ...copy } = store.database.get<Record<string, string | number | null>>('SELECT * FROM tasks WHERE id=?', taskId)!;
+  const build = { ...copy, id: 'tsk_build', public_number: 'T-BUILD', request_id: 'build-request', branch: 'starmate/T-BUILD', state: 'failed', created_at: new Date(Date.now() + 1000).toISOString(),
+    source_ref_json: JSON.stringify({ ...JSON.parse(String(copy.source_ref_json)), stage: 'build', designTaskId: taskId }) };
+  const columns = Object.keys(build);
+  store.database.run(`INSERT INTO tasks(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, ...Object.values(build));
+  expect(await current()).toMatchObject({ state: 'doing', task: { id: 'tsk_build' } });
+  store.database.run('UPDATE tasks SET deleted_at=? WHERE id=?', new Date().toISOString(), 'tsk_build');
+  expect(await current()).toMatchObject({ state: 'open', task: null });
+  expect((await draft(action.id, action.text)).statusCode).toBe(202);
+});
+
+it('keeps older notes reachable while they still have unfinished items', async () => {
+  const { server, post, notes, meet } = await open();
+  const first = await meet('需要更新值班表'), { database } = server.cp.store;
+  database.run("UPDATE meeting_notes SET created_at='2026-01-01T00:00:00.000Z' WHERE id=?", first.id);
+  for (let i = 0; i < 30; i++) database.run(`INSERT INTO meeting_notes(id,project_id,title,text,summary_json,created_by,created_at,simulated,request_id,input_hash)
+    SELECT ?,project_id,title,text,summary_json,created_by,?,simulated,?,input_hash FROM meeting_notes WHERE id=?`, 'n' + i, new Date().toISOString(), 'r' + i, first.id);
+  expect((await notes()).at(-1)!.id).toBe(first.id);
+  await post('/api/meetings/actions/' + first.actions![0]!.id, { expectedVersion: 1, state: 'done' });
+  expect((await notes()).some(note => note.id === first.id)).toBe(false);
 });
 
 it('backfills action items for notes saved before this version', async () => {

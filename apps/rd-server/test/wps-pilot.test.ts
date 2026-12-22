@@ -343,6 +343,10 @@ it('privately tells only the verified host about a finished meeting, and only wh
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   expect(send).toHaveBeenCalledWith({ target: 'user', id: 'wps-bob', text: expect.stringContaining('你主持的会议「导出评审」') });
   expect(minutes.knownMeetings()).toEqual(['m1']);
-  await enabled.poll();
+  // 没有人再操作时，轮询也会清除过期草稿，网关不可用时同样清除。
+  chatDb.run('UPDATE wps_minutes SET expires_at=?', Date.now() - 1000);
+  vi.mocked(gateway.pull).mockRejectedValueOnce(new Error('offline'));
+  await expect(enabled.poll()).rejects.toThrow('offline');
+  expect(chatDb.get('SELECT body,preview,state FROM wps_minutes')).toEqual({ body: null, preview: '', state: 'expired' });
   expect(meetings).toHaveBeenCalledTimes(1);
 });

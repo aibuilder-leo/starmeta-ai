@@ -584,14 +584,14 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const taskMode = !shortcut && canAssign && choice==='task';
   const last = activeView?.turns.at(-1);
   const followUp = last?.state==='completed' && !last.reviewTaskId && canAssign && !visibleCard && repositoryQuestion(last.text);
-  const generate = async (text?: string, designFirst = false, fromComposer?: string, repositoryAnalysis = false) => {
+  const generate = async (text?: string, designFirst = false, fromComposer?: string, repositoryAnalysis = false, meetingActionId?: string) => {
     if (sending || running || connection === 'unavailable') return;
     if (!boundProject) { setCardError('先选择项目'); return; }
     if (!text && !view?.turns.some(turn => turn.state === 'completed')) { setCardError('先说说要做什么，或者写成 /do <需求描述>'); return; }
     setSending(true); setCardError('');
     try {
       const id = chatId ?? (await chatApi.create(boundProject)).id;
-      const next = await cardApi.generate(id, text, designFirst, repositoryAnalysis);
+      const next = await cardApi.generate(id, text, designFirst, repositoryAnalysis, meetingActionId);
       if (currentChat.current !== chatId) return;
       setCard(next);
       if (fromComposer) { draft.clearSent(fromComposer); choose('auto'); }
@@ -688,7 +688,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
           {(activeView?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} draft={draft} />)}
           {connection !== 'unavailable' && visibleCard && <TaskCardMessage projectName={boundName} canAssign={canAssign} refreshEmployees={refreshEmployees}
             repeated={last?.text === visibleCard.requestText} onHire={canManage ? () => onHire(visibleCard.projectId) : undefined} key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
-            onRetry={() => void generate(visibleCard.requestText ?? undefined, visibleCard.paused?.designFirst)} />}
+            onRetry={() => void generate(visibleCard.requestText ?? undefined, visibleCard.paused?.designFirst, undefined, false, visibleCard.meetingAction?.id)} />}
           {connection !== 'unavailable' && !visibleCard && canAssign && last?.state === 'completed' && !last.reviewTaskId &&
             <div className="quick followup"><button type="button" disabled={sending}
               onClick={() => void (followUp ? generate(last.text, false, undefined, true) : generate())}>
