@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path';
 
 const scannerVersion = '8.30.1';
 const leakExitCode = 23;
-const maxOutput = 64 * 1024 * 1024;
+// The repository history is already larger than 64 MiB of blob output. Keep a
+// bounded buffer while leaving headroom for normal incremental growth.
+const maxOutput = 128 * 1024 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const internalText = [
   /(?:[a-z][a-z\d+.-]*:\/\/|@)(?:[a-z\d-]+\.)+(?:corp|internal|intranet|lan|local)(?![\w.-])/i,
