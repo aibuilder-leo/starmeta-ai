@@ -774,6 +774,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.get('/api/tasks/:id/stream', stream);
   app.get('/api/sessions/:id/stream', stream);
   app.get('/api/settings/gate-policy', async () => cp.getGatePolicy());
+  app.get('/api/settings/integrations', async (req) => {
+    if (!p1) throw new RdError(ErrorCodes.not_found, '未找到路由');
+    return p1.runtimeIntegrations(req, cp);
+  });
   app.get('/api/settings/inbound', async () => cp.inboundSettings());
   app.put('/api/settings/inbound/wps', async (req) => cp.updateWpsSettings(parse(WpsSettings, req.body)));
   app.get('/api/sessions/:id/source', async (req) => cp.getWpsSource((req.params as { id: string }).id));
@@ -916,6 +920,10 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     trackStream(reply, timer);
   });
   app.put('/api/settings/gate-policy', async (req, reply) => send(reply, cp.updateGatePolicy(parse(GatePolicy, req.body), idem(req.headers['idempotency-key']))));
+  app.put('/api/settings/integrations', async (req) => {
+    if (!p1) throw new RdError(ErrorCodes.not_found, '未找到路由');
+    return p1.updateRuntimeIntegrations(req, cp);
+  });
   app.get('/api/settings/connections', async () => cp.connections());
   app.post('/api/settings/connections/gitlab', async (req) => {
     parse(GitlabConnectionBody, req.body ?? {});

@@ -30,6 +30,7 @@ import { P1AttentionRemind } from './attention-remind';
 import { repositoryReadRoutes, repositoryWriteRoutes } from '../repositories/http';
 import type { RegisterRepository } from '../repositories/connections';
 import type { PersonalRepositoryPolicy } from '@starmeta-ai/contracts/rd';
+import { RuntimeIntegrations } from './runtime-integrations';
 
 const employeeTemplate = z.object({ id: z.string().min(1).max(120), name: z.string().min(1).max(120), revision: z.string().min(1).max(120),
   position: z.enum(['engineer','test','review']).optional(), skills: z.array(EmployeeSkill).min(1).max(4) }).strict();
@@ -119,6 +120,7 @@ const protectedReadRoutes = new Set([
   '/api/projects/:id/members',
   '/api/projects/:id/member-candidates',
   '/api/me/notification-prefs',
+  '/api/settings/integrations',
   ...taskReadRoutes,
   '/api/sessions/:id/deliveries/compare',
   '/api/sessions/:id/deliveries/:deliveryVersion/comments',
@@ -153,6 +155,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/projects/:id/retrospective',
   'POST /api/projects/:id/config',
   'POST /api/settings/kill-switch',
+  'PUT /api/settings/integrations',
   'POST /api/employees/:id/model', 'POST /api/employees/:id/model/test',
   'POST /api/employees/:id/state',
   'POST /api/employees/:id/skills',
@@ -598,6 +601,17 @@ export class P1Http {
 
   platformMetrics(req: FastifyRequest): boolean {
     return !this.options.preview && Boolean(this.options.operations?.isPlatformAdmin(this.identity(req).caller));
+  }
+
+  runtimeIntegrations(req: FastifyRequest, cp: ControlPlane) {
+    if (!this.platformMetrics(req)) throw new ProjectAccessError('forbidden');
+    return cp.runtimeIntegrations();
+  }
+
+  updateRuntimeIntegrations(req: FastifyRequest, cp: ControlPlane) {
+    if (!this.platformMetrics(req)) throw new ProjectAccessError('forbidden');
+    const value = RuntimeIntegrations.parse(req.body);
+    return cp.saveRuntimeIntegrations(value);
   }
 
   metricsScope(req: FastifyRequest, projectId?: string): { authorizedProjectIds: readonly string[]; includeFalsePass: boolean } {

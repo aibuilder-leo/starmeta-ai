@@ -12,7 +12,7 @@ import { AuditPage, type CreateSessionBody, SandboxOutputChunk } from '@starmeta
 import type { NotificationPrefs } from './notifications';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
-  SessionCard, SystemLoginView, TeamView, TriggerView, V3Employee, V3Session,
+  SessionCard, SystemLoginView, TeamView, TriggerView, V3Employee, V3Session, RuntimeIntegrationsView,
 } from './types';
 
 export { rd, post, openOverviewStream, openSessionStream };
@@ -176,6 +176,10 @@ export const api = {
     post<{ trigger: TriggerView }>(`/api/triggers/${encodeURIComponent(id)}/state`, body),
   pending: () => rd<{ items: Array<{ id: string; taskId: string; publicNumber: string; type: string; title: string; waitMinutes: number }>; count: number }>('/api/pending'),
   connectionsSettings: () => rd<Connections>('/api/settings/connections'),
+  runtimeIntegrations: () => rd<RuntimeIntegrationsView>('/api/settings/integrations'),
+  saveRuntimeIntegrations: (body: unknown) => rd<RuntimeIntegrationsView>('/api/settings/integrations', {
+    method: 'PUT', body, idempotencyKey: browserRequestId(),
+  }),
   gatePolicy: () => rd<{ version: string; rules: Array<{ id: string; level: string; params: Record<string, unknown> }> }>('/api/settings/gate-policy'),
   killSwitch: () => rd<{ enabled: boolean }>('/api/settings/kill-switch/status').catch(() => ({ enabled: false })),
   setKillSwitch: (enabled: boolean) => post<unknown>('/api/settings/kill-switch', { enabled }),
