@@ -308,7 +308,11 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
       {!fromGroup && <div className="tip">正文和整理结果对本项目成员可见。录音只用于转写，请确认文字后再提交。</div>}</div> :
       <>{!fromGroup && <button className="back" onClick={() => setSelected(undefined)}>‹ 新纪要</button>}
       <h2>{selected.title}</h2>{selected.source && selected.source !== 'manual' && <span className="chip">{selected.source === 'wps_group' ? '来自 WPS 群讨论' : '来自 WPS 会议'}</span>}{selected.simulated && <div className="tiny">本地模拟整理</div>}
-      {selected.actions && <MeetingActions key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={load}
+      {selected.actions && <MeetingActions key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={saved => {
+        // 旧纪要全部完成后不再出现在列表里，详情直接用保存结果更新。
+        if (saved) setSelected(note => note && { ...note, actions: note.actions?.map(item => item.id === saved.id ? saved : item) });
+        load();
+      }}
         onTask={(action, design) => void draft.create(project.id, action.text, design, action.id)} />}
       {(Object.keys(labels) as (keyof typeof labels)[]).filter(key => !selected.actions || key === 'discussion' || key === 'decisions').map(key => <div key={key} className="card"><h3>{labels[key]}</h3>
         {key === 'candidates' && selected.summary[key].length > 0 && <p className="tip">只整理所选条目。请在任务卡核对验收条件和交付范围，确认后再开始。</p>}

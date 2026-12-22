@@ -576,11 +576,11 @@ test('会议行动项跟踪到完成：显示负责人、逾期和关联任务�
   const note = { id: 'n1', projectId: project.id, title: '导出评审', text: '原文', createdAt: ago(30), simulated: false, source: 'wps_meeting', actions,
     summary: { discussion: ['导出超时'], decisions: ['先做异步导出'], todos: ['更新值班表'], candidates: ['新增导出测试', '修复导出超时'] } };
   const patches: Array<Record<string, unknown>> = [], drafts: Array<Record<string, unknown>> = [];
-  let canEdit = true;
+  let canEdit = true, listed = true;
   await openHome(page, { sessions: [], meetings: true, notes: [note] });
   const chatId = '33333333-3333-4333-8333-333333333333';
   await page.route('**/api/meetings**', route => {
-    if (route.request().method() === 'GET') return route.fulfill({ json: { notes: [note], canEdit } });
+    if (route.request().method() === 'GET') return route.fulfill({ json: { notes: listed ? [note] : [], canEdit } });
     const patch = route.request().postDataJSON() as Record<string, unknown>;
     patches.push(patch);
     const { expectedVersion: _version, ...change } = patch;
@@ -620,6 +620,14 @@ test('会议行动项跟踪到完成：显示负责人、逾期和关联任务�
   await list.getByRole('listitem').filter({ hasText: '新增导出测试' }).getByRole('button', { name: '整理成任务' }).click();
   await expect(page.getByRole('alert').filter({ hasText: '这条行动项已有任务 T-10' })).toBeVisible();
   expect(drafts).toMatchObject([{ text: '新增导出测试', meetingActionId: 'a2' }]);
+  // 列表不再返回这份纪要时，详情仍显示保存后的状态和版本。
+  listed = false;
+  await duty.getByRole('button', { name: '重新打开' }).click();
+  await expect(duty).toContainText('待处理');
+  await duty.getByRole('button', { name: '标为完成' }).click();
+  await expect(duty).toContainText('已完成');
+  expect(patches.map(patch => patch.expectedVersion)).toEqual([1, 2, 3, 4]);
+  listed = true;
   // 只读成员可以看，不能改。
   canEdit = false;
   await page.reload();

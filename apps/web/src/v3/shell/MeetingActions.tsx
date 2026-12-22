@@ -12,7 +12,7 @@ export function localDate(now = new Date()) {
 }
 
 function Item({ action, canEdit, drafting, onChanged, onTask }: {
-  action: MeetingAction; canEdit: boolean; drafting: boolean; onChanged: () => void; onTask: (action: MeetingAction, design: boolean) => void;
+  action: MeetingAction; canEdit: boolean; drafting: boolean; onChanged: (action?: MeetingAction) => void; onTask: (action: MeetingAction, design: boolean) => void;
 }) {
   const [editing, setEditing] = useState<{ owner: string; due: string }>();
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -20,9 +20,10 @@ function Item({ action, canEdit, drafting, onChanged, onTask }: {
     if (busy) return;
     setBusy(true); setError('');
     try {
-      await post<MeetingAction>('/api/meetings/actions/' + encodeURIComponent(action.id), { ...patch, expectedVersion: action.version });
+      const saved = await post<MeetingAction>('/api/meetings/actions/' + encodeURIComponent(action.id), { ...patch, expectedVersion: action.version });
       setEditing(undefined);
-    } catch (e) { setError(e instanceof Error ? e.message : '保存失败，请重试'); } finally { setBusy(false); onChanged(); }
+      onChanged(saved);
+    } catch (e) { setError(e instanceof Error ? e.message : '保存失败，请重试'); onChanged(); } finally { setBusy(false); }
   };
   const [label, tone] = stateLabels[action.state];
   const overdue = action.due !== null && action.due < localDate() && (action.state === 'open' || action.state === 'doing');
@@ -54,7 +55,7 @@ function Item({ action, canEdit, drafting, onChanged, onTask }: {
 
 /** 纪要里的行动项：跟踪到完成。转成任务后状态随任务更新。 */
 export function MeetingActions({ actions, canEdit, drafting, onChanged, onTask }: {
-  actions: MeetingAction[]; canEdit: boolean; drafting: boolean; onChanged: () => void; onTask: (action: MeetingAction, design: boolean) => void;
+  actions: MeetingAction[]; canEdit: boolean; drafting: boolean; onChanged: (action?: MeetingAction) => void; onTask: (action: MeetingAction, design: boolean) => void;
 }) {
   const { done, total, overdue } = meetingProgress(actions, localDate());
   return <section className="card" aria-label="行动项"><h3>行动项 {total > 0 && <small>{done}/{total} 已完成{overdue > 0 && ` · ${overdue} 逾期`}</small>}</h3>
