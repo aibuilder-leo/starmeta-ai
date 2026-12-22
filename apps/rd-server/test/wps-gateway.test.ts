@@ -77,7 +77,7 @@ const grants: string[] = [];
 const sent: unknown[] = [];
 const lookup: string[] = [];
 const groupChecks: string[] = [];
-let nextUser = 'u2', nextApp = app.appId;
+let nextUser = 'u2';
 let service: Awaited<ReturnType<typeof launchWpsGateway>> | undefined;
 let dataDir: string;
 beforeEach(() => {
@@ -87,7 +87,6 @@ beforeEach(() => {
   lookup.length = 0;
   groupChecks.length = 0;
   nextUser = 'u2';
-  nextApp = app.appId;
   stop.mockClear();
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname } = new URL(url);
@@ -106,12 +105,10 @@ beforeEach(() => {
     if (pathname === '/v7/chats/g1/members') {
       const query = new URL(url).searchParams;
       const page = query.get('page_token');
-      const type = query.get('type');
-      groupChecks.push(type + ':' + (page ?? ''));
-      if (type === 'app') {
-        const identity = { type: 'sp', id: 'bot-service', app_id: nextApp };
-        return Response.json({ data: { items: [{ identity }] } });
-      }
+      const status = query.get('status');
+      groupChecks.push(status + ':' + (page ?? ''));
+      expect(query.get('page_size')).toBe('100');
+      expect(status).toBe('normal');
       const identity = { type: 'user', id: page === 'page+2' ? nextUser : 'u1', company_id: 'tenant' };
       return Response.json({ data: { items: [{ identity }], next_page_token: page ? '' : 'page+2' } });
     }
@@ -254,23 +251,22 @@ it('limits user queries and sends to pilot targets and hides disabled or ungrant
   expect(sent).toHaveLength(0);
   expect(await client.send({ target: 'user', id: 'u1', text: '一条通知' })).toEqual({ messageId: 'sent-1' });
   expect(await client.send({ target: 'chat', id: 'g1', text: '一条提示' })).toEqual({ messageId: 'sent-1' });
-  expect(groupChecks).toEqual(['user:', 'user:page+2', 'app:']);
+  expect(groupChecks).toEqual(['normal:', 'normal:page+2']);
   expect(sent).toEqual([
     { type: 'text', receiver: { type: 'user', receiver_id: 'u1' }, content: { text: { content: '一条通知' } } },
     { type: 'text', receiver: { type: 'chat', receiver_id: 'g1' }, content: { text: { content: '一条提示' } } },
   ]);
 });
 
-it('rechecks all member pages and rejects an outsider or another application before sending to a listed group', async () => {
+it('rechecks all member pages and rejects an outsider before sending to a listed group', async () => {
   const client = await start();
   const post = { target: 'chat' as const, id: 'g1', text: '一条提示' };
   nextUser = 'outside';
   await expect(client.send(post)).rejects.toThrow();
   nextUser = 'u2';
-  nextApp = 'other';
-  await expect(client.send(post)).rejects.toThrow();
-  expect(groupChecks).toEqual(['user:', 'user:page+2', 'user:', 'user:page+2', 'app:']);
-  expect(sent).toHaveLength(0);
+  await expect(client.send(post)).resolves.toEqual({ messageId: 'sent-1' });
+  expect(groupChecks).toEqual(['normal:', 'normal:page+2', 'normal:', 'normal:page+2']);
+  expect(sent).toHaveLength(1);
 });
 
 it('checks the tenant before starting the stream and takes a single-instance data lock', async () => {
