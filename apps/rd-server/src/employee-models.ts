@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  EmployeeModelChoice, EmployeeModelId, type EmployeeModelUpdate, EmployeeModelView, ErrorCodes, RdError, requestHash,
+  EmployeeModelChoice, EmployeeModelId, MAX_EMPLOYEE_OUTPUT_TOKENS, type EmployeeModelUpdate, EmployeeModelView, ErrorCodes, RdError, requestHash,
 } from '@starmeta-ai/contracts/rd';
 import type { DshModelConfig } from './dsh-coding';
 import type { Store } from './store';
@@ -54,7 +54,7 @@ export class EmployeeModels {
   constructor(private readonly store: Store, private readonly base: DshModelConfig) {
     this.models = [...new Set([base.model, ...(base.catalog?.models ?? [])])];
     this.reasoningModels = base.catalog?.reasoningModels ?? [];
-    this.ceiling = Math.min(base.maxTokens ?? 32768, 32768);
+    this.ceiling = Math.min(base.maxTokens ?? MAX_EMPLOYEE_OUTPUT_TOKENS, MAX_EMPLOYEE_OUTPUT_TOKENS);
   }
 
   private current(id: string) {

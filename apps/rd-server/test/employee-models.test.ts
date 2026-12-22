@@ -162,7 +162,10 @@ it('rejects endpoint, credential, excessive output and unsupported reasoning con
   for (const model of ['https://host.invalid','sk-test','x?y','a b','secret@url']) {
     expect(EmployeeModelUpdate.safeParse({ expectedVersion: 1, choice: { model, reasoning: 'default', maxTokens: 4096 } }).success).toBe(false);
   }
-  expect(EmployeeModelUpdate.safeParse({ expectedVersion: 1, choice: { model: null, reasoning: 'default', maxTokens: 32769 } }).success).toBe(false);
+  expect(EmployeeModelUpdate.safeParse({
+    expectedVersion: 1, choice: { model: null, reasoning: 'default', maxTokens: 131072 },
+  }).success).toBe(true);
+  expect(EmployeeModelUpdate.safeParse({ expectedVersion: 1, choice: { model: null, reasoning: 'default', maxTokens: 131073 } }).success).toBe(false);
   expect(() => modelConfigFromEnv({ STARMATE_MODEL_BASE_URL: 'https://gateway.invalid', STARMATE_MODEL_NAME: 'primary',
     STARMATE_REASONING_MODELS: '["unlisted"]' })).toThrow();
 });

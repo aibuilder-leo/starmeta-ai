@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { EmployeeModelChoice, EmployeeModelView } from '@starmeta-ai/contracts/rd/browser';
+import { MAX_EMPLOYEE_OUTPUT_TOKENS, type EmployeeModelChoice, type EmployeeModelView } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
 import './employee-model.css';
 
@@ -73,7 +73,7 @@ export function EmployeeModelSettings({ id, onSave }: { id: string; onSave: (ver
           <select disabled={!!busy || !view.editable} value={form.maxTokens ?? ''}
             onChange={e => update({ maxTokens: Number(e.target.value) || null })}>
             <option value="">平台默认</option>
-            {[...new Set([1024, 2048, 4096, 8192, 16384, 32768, ...(form.maxTokens ? [form.maxTokens] : [])])]
+            {[...new Set([1024, 2048, 4096, 8192, 16384, 32768, 65536, MAX_EMPLOYEE_OUTPUT_TOKENS, ...(form.maxTokens ? [form.maxTokens] : [])])]
               .filter(n => n <= view.ceiling || n === form.maxTokens).sort((a,b) => a-b)
               .map(n => <option key={n} value={n}>{n} token</option>)}
           </select>

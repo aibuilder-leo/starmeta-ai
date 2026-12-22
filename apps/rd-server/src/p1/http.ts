@@ -347,6 +347,11 @@ export class P1Http {
     if (!this.sessionActive(session)) throw new AuthError('auth_required');
     const task = this.options.access.requireTaskOperator(caller, ref);
     const key = requestKey(req);
+    if (body.answers === undefined && this.options.controlPlane && !actions.isBound(task.id) &&
+        this.options.controlPlane.getSession(task.id).allowedActions?.includes('retry')) {
+      const recovered = await this.options.controlPlane.retry(task.id, body, key);
+      return recovered.body;
+    }
     const receipt = body.answers === undefined
       ? actions.retry(caller, task.id, body, key)
       : actions.answer(caller, task.id, { expectedVersion: body.expectedVersion, answers: body.answers }, key);
@@ -379,7 +384,11 @@ export class P1Http {
     }));
     const waiting = value.task.state === 'waiting' && value.task.waitReason;
     const canAnswer = Boolean(canOperate && waiting === 'question' && actions?.hasCurrentAuthority(taskId));
-    const canRetry = Boolean(canOperate && value.task.state === 'failed' && actions?.canRetry(taskId));
+    // Tasks created before P1 task bindings still expose the control-plane retry action.
+    // Keep them actionable in the P1 workbench and let taskAction route the retry through
+    // the existing session recovery path.
+    const legacyRetry = Boolean(this.options.controlPlane && actions && !actions.isBound(taskId) && value.allowedActions?.includes('retry'));
+    const canRetry = Boolean(canOperate && value.task.state === 'failed' && (actions?.canRetry(taskId) || legacyRetry));
     const canReconcilePublish = Boolean(canOperate && waiting === 'publish' && actions?.hasCurrentAuthority(taskId));
     const canDecideDelivery = !this.options.preview && this.options.access.allows(caller, 'decide_delivery', {
       projectId: task.project_id, kind: 'task', taskId,
