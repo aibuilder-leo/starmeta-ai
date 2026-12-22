@@ -396,7 +396,7 @@ describe('v2 runner placement and lifecycle', () => {
       const epoch = opened.cp.store.mustTask(id).lease_epoch;
       await vi.advanceTimersByTimeAsync(wallBudgetMs);
       await vi.waitFor(() => expect(opened.cp.store.mustTask(id)).toMatchObject({ state: 'failed', stopping: 1 }));
-      expect(opened.cp.getSession(id).failure?.code).toBe('execution_timeout');
+      expect(opened.cp.getSession(id).failure).toMatchObject({ code: 'execution_timeout', retryable: true, recoveryAction: 'retry' });
       expect(opened.cp.store.mustTask(id).lease_epoch).toBeGreaterThan(epoch);
       expect(opened.cp.store.executions.last(id)?.state).toBe('stop_unconfirmed');
       expect(opened.cp.store.mustProject('prj_demo').write_lock_holder_task_id).toBe(id);

@@ -585,6 +585,10 @@ function taskCard(deps: ControlPlaneDeps, task: TaskRow) {
   return full.task;
 }
 
+function retryableFailure(failure: { code?: string; retryable?: boolean; recoveryAction?: string } | null): boolean {
+  return failure?.retryable !== false || (failure?.code === 'execution_timeout' && failure.recoveryAction === 'retry');
+}
+
 function sessionActions(deps: ControlPlaneDeps, task: TaskRow): string[] {
   // R2: waiting/publish 只允许取消或手动核对（不能 pause/message）。
   if (task.state === 'waiting' && task.wait_reason === 'publish') return ['cancel', 'reconcile_publish'];
@@ -597,8 +601,8 @@ function sessionActions(deps: ControlPlaneDeps, task: TaskRow): string[] {
   if (['queued', 'understanding', 'running', 'verifying'].includes(task.state)) actions.push('pause');
   if (task.state === 'stopped' || (task.state === 'waiting' && task.wait_reason === 'resource')) actions.push('resume');
   if (task.state === 'failed') {
-    const failure = task.failure_json ? JSON.parse(task.failure_json) as { retryable?: boolean } : null;
-    if (failure?.retryable !== false) actions.push('retry');
+    const failure = task.failure_json ? JSON.parse(task.failure_json) as { code?: string; retryable?: boolean; recoveryAction?: string } : null;
+    if (retryableFailure(failure)) actions.push('retry');
   }
   if (task.state === 'waiting' && task.wait_reason === 'question') actions.push('answer');
   if (task.state === 'waiting' && task.wait_reason === 'gate') actions.push('decide_gate');
@@ -638,6 +642,9 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
   const project = deps.store.mustProject(task.project_id);
   const source = task.source_kind === 'task_card' ? CardSource.safeParse(JSON.parse(task.source_ref_json)) : undefined;
   const baseline = source?.success ? source.data.baseline : undefined;
+  const parsedFailure = task.failure_json ? JSON.parse(task.failure_json) as { code: string; message: string; retryable: boolean; recoveryAction: string } : null;
+  const failure = parsedFailure && retryableFailure(parsedFailure) && parsedFailure.retryable === false
+    ? { ...parsedFailure, retryable: true } : parsedFailure;
   return {
     ...(task.autonomy_policy === 'v2_publish' ? { allowedActions: sessionActions(deps, task) } : {}),
     ...(task.autonomy_policy === 'v2_publish' ? { publishReconcile: publishReconcileView(deps, task) } : {}),
@@ -694,7 +701,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
       delivery: plan.delivery,
     } : null,
     notes: deps.store.inputs(task.id).map((item) => ({ ...item, createdAt: item.at })),
-    failure: task.failure_json ? JSON.parse(task.failure_json) as { code: string; message: string; retryable: boolean; recoveryAction: string } : null,
+    failure,
     runtimeReceipt: receipt,
     report: reportArtifact ? JSON.parse(reportArtifact.data_json) as ReviewReport : null,
     deliveries: artifacts.filter((item) => ['report', 'coding_delivery'].includes(item.kind)).map((item) => {

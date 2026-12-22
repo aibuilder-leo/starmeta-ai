@@ -1175,10 +1175,16 @@ export async function setSessionRunner(deps: ControlPlaneDeps, ref: string, body
   return recoverSession(deps, ref, { expectedVersion: body.expectedVersion, runner: body.runner }, key);
 }
 
+function retryableFailure(failure: { code?: string; retryable?: boolean; recoveryAction?: string } | undefined): boolean {
+  // Older timeout records were persisted with retryable=false even though their
+  // recoveryAction was retry. Keep those records actionable after deployment.
+  return failure?.retryable === true || (failure?.code === 'execution_timeout' && failure.recoveryAction === 'retry');
+}
+
 export function canRetryP1(deps: ControlPlaneDeps, task: TaskRow): boolean {
-  const failure = task.failure_json ? JSON.parse(task.failure_json) as { code?: string; retryable?: boolean } : undefined;
+  const failure = task.failure_json ? JSON.parse(task.failure_json) as { code?: string; retryable?: boolean; recoveryAction?: string } : undefined;
   return task.autonomy_policy === 'v2_publish' && task.state === 'failed' && !task.stopping &&
-    failure?.retryable === true && failure.code !== 'publish_conflict' && failure.code !== 'budget_exhausted' &&
+    retryableFailure(failure) && failure?.code !== 'publish_conflict' && failure?.code !== 'budget_exhausted' &&
     !shared.killSwitch(deps) && deps.store.mustEmployee(task.employee_id).state === 'ready' &&
     !budgetExceeded(shared.budgetOf(task)).length && !sandboxes.replacementBlocked(deps, task);
 }
@@ -1260,7 +1266,7 @@ export async function autoRetryFailedP1(deps: ControlPlaneDeps, now = new Date()
     // Retry transient execution failures automatically. Policy fences, budget exhaustion,
     // publish conflicts and a disabled employee remain human decisions. Three attempts is
     // the upper bound per task, including manual retries, so the scheduler cannot loop.
-    if (!canRetryP1(deps, task) || failure?.retryable !== true || (budget.humanRetries ?? 0) >= 3 ||
+    if (!canRetryP1(deps, task) || !retryableFailure(failure) || (budget.humanRetries ?? 0) >= 3 ||
         now.getTime() - Date.parse(task.updated_at) < 15_000) continue;
     try {
       // recoverSession preserves the checkpoint but deliberately does not charge a
@@ -1527,7 +1533,7 @@ export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: numbe
     // Y1-10: a task binding to older platform rules cannot be retried in place, because the
     // retried attempt would run under different platform rules than the frozen plan.
     const needsNewSession = code === 'runtime_task_configuration_changed';
-    const failure = { code, message: budgetExhausted ? '预算已耗尽，需要新会话授权' : budgetAbort ? '执行超过剩余预算，已停止' : error instanceof shared.IntegrationConflict ? '子会话集成存在冲突' : error instanceof ReviewReportError || error instanceof RuntimeFailure || error instanceof ObservationFailure || error instanceof AnalysisReportFailure ? error.message : '执行失败；已保留上下文，可修复配置后重试', retryable: budgetExhausted || needsNewSession ? false : !budgetAbort, recoveryAction: budgetExhausted || needsNewSession ? 'new_session' : 'retry', checkpoint: task.checkpoint,
+    const failure = { code, message: budgetExhausted ? '预算已耗尽，需要新会话授权' : budgetAbort ? '执行超过剩余预算，已停止' : error instanceof shared.IntegrationConflict ? '子会话集成存在冲突' : error instanceof ReviewReportError || error instanceof RuntimeFailure || error instanceof ObservationFailure || error instanceof AnalysisReportFailure ? error.message : '执行失败；已保留上下文，可修复配置后重试', retryable: budgetExhausted || needsNewSession ? false : true, recoveryAction: budgetExhausted || needsNewSession ? 'new_session' : 'retry', checkpoint: task.checkpoint,
       ...(error instanceof shared.IntegrationConflict ? { paths: error.paths } : {}) };
     if (parallel.isModelPause(code) && parallel.canSplit(deps.store, task)) {
       log.warn('parallel.paused', { rootTaskId: taskId, reason: 'model_unavailable', lanes: deps.store.children(taskId).length });
