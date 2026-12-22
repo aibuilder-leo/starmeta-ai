@@ -36,6 +36,23 @@ it('pins the selected lead through both model rounds and rolls back an invalid a
   } finally { await server.release(); removeTestDir(server.dir); }
 });
 
+it('dissolves a manual group without deleting its messages or audit entry', async () => {
+  const server = tempServer();
+  try {
+    await server.ready;
+    const employee = (await server.cp.createEmployee({ name: '群员工', responsibility: '讨论', skills: ['code'], projectIds: ['prj_demo'], requestId: 'dissolve-employee' }, 'dissolve-employee')).body.employee.id;
+    const created = await server.app.inject({ method: 'POST', url: '/api/groups', headers: { authorization: 'Bearer dev-session' },
+      payload: { projectId: 'prj_demo', requestId: 'dissolve-group', name: '待解散群', employeeIds: [employee], userIds: [] } });
+    expect(created.statusCode).toBe(201);
+    const group = created.json() as { id: string; version: number };
+    const dissolved = await server.app.inject({ method: 'PATCH', url: `/api/groups/${group.id}`, headers: { authorization: 'Bearer dev-session' },
+      payload: { expectedVersion: group.version, archived: true } });
+    expect(dissolved.statusCode).toBe(200);
+    expect(server.cp.store.listAudit().some((row) => row.action === 'group.dissolved' && row.task_id === null)).toBe(true);
+    expect(server.cp.store.database.get('SELECT archived FROM chat_groups WHERE id=?', group.id)).toMatchObject({ archived: 1 });
+  } finally { await server.release(); removeTestDir(server.dir); }
+});
+
 it('recommends project employees, plans as the lead, and refuses stale, forged and duplicate requests', async () => {
   const calls: ChatRun[] = [];
   let forge = false;

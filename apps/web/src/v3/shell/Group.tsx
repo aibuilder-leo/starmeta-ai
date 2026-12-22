@@ -151,7 +151,7 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
   const [busy, setBusy] = useState(false);
   const members = session ? memberIds(session, employees) : [];
   const participants = employees.filter(e => members.includes(e.id));
-  const composer = useGroupMentions(participants.filter(e => !e.projectReadiness || readyForProject(e, session?.task.projectId)), 'task', busy || !session);
+  const composer = useGroupMentions(participants.filter(e => !e.projectReadiness || readyForProject(e, session?.task.projectId)), 'task', busy || !session || Boolean(session?.task.groupDissolvedAt));
   const [actionError, setActionError] = useState('');
   const [feedback, setFeedback] = useState<number>();
   const comment = feedback === undefined ? '' : reworkComment(composer.text, participants.map(e => e.name));
@@ -192,6 +192,19 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
   const report = versionOf(session)?.report;
   const showDelivery = () => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }));
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setActionError(''); try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); } };
+  const terminal = ['failed', 'done', 'partial', 'cancelled'].includes(session.task.state);
+  const archiveTask = () => {
+    if (!terminal || busy || !window.confirm('归档这个任务？任务记录和审计会保留，默认工作列表将不再显示。')) return;
+    void act(() => api.archive(session.task.id, { expectedVersion: session.task.version }));
+  };
+  const deleteTask = () => {
+    if (!terminal || busy || !window.confirm('删除这个任务？删除采用可审计软删除，工作记录和审计仍可回看。')) return;
+    void act(async () => { await api.remove(session.task.id, { expectedVersion: session.task.version, confirm: true }); location.hash = shellLink('/'); });
+  };
+  const dissolve = () => {
+    if (busy || session.task.groupDissolvedAt || !window.confirm('解散这个任务群？群时间线和审计会保留，之后不能再发送群消息。')) return;
+    void act(() => api.dissolveGroup(session.task.id, { expectedVersion: session.task.version }));
+  };
   const decideGate = (decision: 'approve' | 'reject', note?: string) => {
     if (!gate || !canApproveGate(session, gate) || busy || submittedGate === gate.id) return;
     void act(async () => {
@@ -208,7 +221,7 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
   };
   const send = () => {
     const text = composer.text.trim();
-    if (readOnlyPreview || !text || busy) return;
+    if (readOnlyPreview || session.task.groupDissolvedAt || !text || busy) return;
     if (feedback !== undefined) {
       if (!canSubmitFeedback) return;
       if (!review || feedback !== review.version || !canDecide) {
@@ -236,6 +249,9 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
           </span>
           {!readOnlyPreview && <WatchTask task={session.task} className="story-link"/>}
           <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><WorkspaceIcon name="history"/> 工作回放</a>
+          <button type="button" className="btn sm" disabled={busy || Boolean(session.task.groupDissolvedAt)} onClick={dissolve}>{session.task.groupDissolvedAt ? '群已解散' : '解散群组'}</button>
+          {terminal && <><button type="button" className="btn sm" disabled={busy || Boolean(session.task.archivedAt)} onClick={archiveTask}>{session.task.archivedAt ? '已归档' : '归档任务'}</button>
+            <button type="button" className="btn sm" disabled={busy || Boolean(session.task.deletedAt)} onClick={deleteTask}>{session.task.deletedAt ? '已删除' : '删除任务'}</button></>}
         </div>
       </div>
       <div className="thread" ref={thread} role="region" aria-label="任务时间线" tabIndex={0}><div className="thread-inner">
@@ -268,6 +284,7 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
         {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
           {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
         {design?.buildTaskId && <div className="sys"><a className="btn" href={shellLink('/g/' + design.buildTaskId)}>{design.continuedIn ? '已转交开发，进入 ' + design.continuedIn.publicNumber : '查看开发工作项'}</a></div>}
+        {session.task.groupDissolvedAt && <div className="task-interrupted" role="status"><strong>任务群已解散</strong><p>群消息、工作记录和审计仍保留。若任务已结束，可继续归档或删除任务。</p></div>}
         {session.task.state==='failed' && <div className="task-interrupted" role="status">
           <strong>任务未完成</strong>
           {failure && <p>{failure.message}</p>}

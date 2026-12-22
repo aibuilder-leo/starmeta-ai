@@ -998,4 +998,24 @@ describe('X4 fixes: plan mapping and report evidence admission', () => {
       expect(retried.statusCode).toBe(200);
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
+
+  it('archives, soft-deletes and dissolves a terminal task group while retaining audit history', async () => {
+    const opened = tempServer();
+    try {
+      const employee = await hire(opened.cp);
+      const created = await opened.cp.createSession({ requestId: 'lifecycle', goal: '生命周期验收任务', projectId: 'prj_demo', employeeId: employee.id, runnerPref: 'auto' }, 'lifecycle');
+      const id = created.body.task.id;
+      opened.cp.store.systemPatch(id, { state: 'failed', wait_reason: null, failure_json: JSON.stringify({ code: 'synthetic', message: 'synthetic', retryable: false, recoveryAction: 'human' }) });
+      const failed = opened.cp.store.mustTask(id);
+      const archived = await opened.cp.archive(id, { expectedVersion: failed.version }, 'lifecycle-archive');
+      expect(archived.body.task.archivedAt).toBeTruthy();
+      expect(opened.cp.listSessions('recent').tasks.some((task) => task.id === id)).toBe(false);
+      const dissolved = await opened.cp.dissolveGroup(id, { expectedVersion: archived.body.task.version }, 'lifecycle-dissolve');
+      expect(dissolved.body.task.groupDissolvedAt).toBeTruthy();
+      const deleted = await opened.cp.remove(id, { expectedVersion: dissolved.body.task.version, confirm: true }, 'lifecycle-delete');
+      expect(deleted.body.task.deletedAt).toBeTruthy();
+      const audit = opened.cp.audit(id).items.map((row) => row.action);
+      expect(audit).toEqual(expect.arrayContaining(['task.archived', 'group.dissolved', 'task.deleted']));
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
 });

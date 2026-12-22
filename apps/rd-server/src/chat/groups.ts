@@ -41,7 +41,7 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
     const ids = (kind: string) => members.filter(m => m.member_kind === kind).map(m => m.member_id);
     const employeeIds = ids('employee').filter(e => store.activeEmployeeProjects(e).includes(row.project_id));
     const team = db.get<{ leadEmployeeId: string }>('SELECT mode,lead_id AS leadEmployeeId FROM group_teams WHERE group_id=?', id);
-    return GroupSummary.parse({ id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at, version: row.version,
+    return GroupSummary.parse({ id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at, version: row.version, archived: false,
       team: team && employeeIds.includes(team.leadEmployeeId) ? team : null, canManage: row.created_by === who.userId, employeeIds, userIds: ids('user') });
   }
   registerGroupWork(app, cp, rounds, p1, (req, id = groupId(req)) => read(id, person(req)), notify,
@@ -171,7 +171,7 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
       if (!db.run('UPDATE chat_groups SET name=?,archived=?,updated_at=?,version=version+1 WHERE id=? AND version=?',
         body.name ?? group.name, body.archived ? 1 : 0, new Date().toISOString(), group.id, body.expectedVersion).changes)
         throw new RdError(ErrorCodes.version_conflict, '群组已更新');
-      store.audit('group.changed', group.id, {});
+      store.audit(body.archived ? 'group.dissolved' : 'group.changed', body.archived ? `解散群组 ${group.name}` : group.id, {});
     });
     notify(group.id);
     return body.archived ? { archived: true } : read(group.id, who);
