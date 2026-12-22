@@ -5,12 +5,13 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
-import { P1IntegrationId, requestHash, WpsGatewayRpc, WpsPilot, WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, requestHash, WpsGatewayRpc, WpsPilot, WpsRobotMessage, type WpsMeeting } from '@starmeta-ai/contracts/rd';
 import { acquireDataDirLock } from './lock';
 import { OutboxRetryableError } from './outbox';
 import { OfficialWpsClient } from './wps-official';
 import { WpsPrivateSync } from './wps-private';
 import { startWpsStream } from './wps-stream';
+import { normalizeWpsGroupMessage } from './wps-stream-event';
 
 export interface WpsGatewayOptions {
   host: string;
@@ -22,6 +23,8 @@ export interface WpsGatewayOptions {
   companyId: string;
   pilot: WpsPilot;
   syncPrivate?: boolean;
+  /** 读取两名试点成员主持的会议。需要另外申请会议权限，默认关闭。 */
+  meetings?: boolean;
   webOrigin?: string;
   httpProxy?: string;
   proxyServerName?: string;
@@ -182,6 +185,47 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           const sent = target === 'user' ? await client.sendUserCard(companyId, destination, card) :
             (replyTo ? await client.replyCard(destination, replyTo, card) : await client.sendCard(destination, card));
           return respond(res, 200, WpsGatewayRpc.send.output.parse(sent));
+        }
+        case '/history': {
+          const input = WpsGatewayRpc.history.input.safeParse(raw).data;
+          if (!input) return respond(res, 400);
+          if (!groups.has(input.chatId) || !await client.chatRestrictedTo(input.chatId, users)) return respond(res, 403);
+          const messages = new Map<string, NonNullable<ReturnType<typeof normalizeWpsGroupMessage>>>();
+          let page: string | undefined;
+          for (let count = 0; count < 4; count++) {
+            const result = await client.privateMessages(input.chatId, input.since, input.until, page);
+            for (const item of result.items) {
+              const message = normalizeWpsGroupMessage(item, { companyId, appId }, input.chatId);
+              if (message && users.has(message.senderId)) messages.set(String((item as { id?: unknown }).id), message);
+            }
+            page = result.nextPageToken;
+            if (!page) break;
+          }
+          // 从最新往前取，控制总长度，再按时间顺序返回。
+          let size = 0;
+          const recent = [...messages.values()].sort((a, b) => b.at - a.at).slice(0, 50).filter(message => (size += message.text.length + 40) <= 30_000).reverse();
+          return respond(res, 200, WpsGatewayRpc.history.output.parse({ messages: recent }));
+        }
+        case '/meetings': {
+          const input = WpsGatewayRpc.meetings.input.safeParse(raw).data;
+          if (!opts.meetings) return respond(res, 404);
+          if (!input) return respond(res, 400);
+          const known = new Set(input.known), found: WpsMeeting[] = [];
+          const ids = new Set((await Promise.all([...users].map(user => client.meetingIds(user)))).flat());
+          for (const id of [...ids].filter(id => !known.has(id)).slice(0, 20)) {
+            const meeting = await client.endedMeeting(id, users);
+            const resource = meeting && await client.meetingResource(id);
+            if (meeting && resource) found.push({ ...meeting, resource });
+          }
+          return respond(res, 200, WpsGatewayRpc.meetings.output.parse({ meetings: found }));
+        }
+        case '/transcript': {
+          const input = WpsGatewayRpc.transcript.input.safeParse(raw).data;
+          if (!opts.meetings) return respond(res, 404);
+          if (!input) return respond(res, 400);
+          // 不信任请求里的归属，读取正文前重新核对主持人。
+          if (!await client.endedMeeting(input.meetingId, users)) return respond(res, 403);
+          return respond(res, 200, WpsGatewayRpc.transcript.output.parse(await client.meetingTranscript(input.meetingId, input.resource)));
         }
         default: return respond(res, 404);
       }

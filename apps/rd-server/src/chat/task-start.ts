@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { DeliveryBaseline, ErrorCodes, GroupTeam, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
+import { DeliveryBaseline, ErrorCodes, GroupTeam, MeetingActionRef, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { sanitizeEvidenceText } from '../evidence-text';
 import { parseEmployeeSkills } from '../control-plane/shared';
 import { assertGroupDispatch } from './group-dispatch';
+import { availableAction } from './meeting-notes';
 
 const actor = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('local') }),
   z.strictObject({ kind: z.literal('user'), issuer: z.string().min(1), subjectId: z.string().min(1) })]);
@@ -11,6 +12,7 @@ export const CardSource = z.strictObject({
   cardId: z.string().min(1), stage: z.enum(['design','build','analysis']), buildEmployeeId: z.string().nullable(), designEmployeeId: z.string().nullable(),
   reviewEmployeeId: z.string().nullable(), startedBy: actor, title: z.string().max(80), acceptance: z.array(z.string().max(200)).max(6),
   baseline: DeliveryBaseline.optional(), designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(), groupTeam: GroupTeam.optional(),
+  meetingAction: MeetingActionRef.optional(),
 });
 export type CardSource = z.infer<typeof CardSource>;
 
@@ -60,7 +62,7 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
   if (card.workType === 'analysis') {
     if (!design || card.needsDesign || build || review) throw new RdError(ErrorCodes.assignment_invalid, '请重新选择只读分析员工');
     const source: CardSource = { cardId: card.id, stage: 'analysis', buildEmployeeId: null, designEmployeeId: design,
-      reviewEmployeeId: null, startedBy, title: card.title, acceptance: card.acceptance };
+      reviewEmployeeId: null, startedBy, title: card.title, acceptance: card.acceptance, ...(card.meetingAction ? { meetingAction: card.meetingAction } : {}) };
     const result = await dispatch({ requestId: 'card:' + card.id + ':analysis', goal: card.title + '\n\n验收：\n' + card.acceptance.join('\n'),
       projectId: card.projectId, workKind: 'analysis', employeeId: design, memberEmployeeIds: [], runnerPref: 'auto' }, source);
     return { startedTaskId: result.task.id, startedPlan: { mode: 'analysis' as const, designTaskId: null, buildTaskId: null, pending: null } };
@@ -68,7 +70,7 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
   if (!build || (card.needsDesign && !design) || build === review) throw new RdError(ErrorCodes.assignment_invalid, '开发、方案或评审分工无效');
   const stage = card.needsDesign ? 'design' : 'build';
   const source: CardSource = { cardId: card.id, stage, buildEmployeeId: build, designEmployeeId: design, reviewEmployeeId: review,
-    startedBy, title: card.title, acceptance: card.acceptance, ...(card.baseline ? { baseline: card.baseline } : {}), ...(card.diffOnly ? { diffOnly: true as const } : {}) };
+    startedBy, title: card.title, acceptance: card.acceptance, ...(card.meetingAction ? { meetingAction: card.meetingAction } : {}), ...(card.baseline ? { baseline: card.baseline } : {}), ...(card.diffOnly ? { diffOnly: true as const } : {}) };
   const goal = (card.needsDesign ? '方案设计：' + card.title + '\n请只读阅读代码与项目约定，给出数据与接口变更、影响范围、迁移与回滚、风险及验收建议。在报告结论与建议中按实际涉及的内容分行标注数据、接口、前端、迁移、回滚、验收，标注后用中文冒号，代码用反引号。方案通过后交由开发员工实施。' : card.baseline ? card.requestText ?? card.title : card.title) +
     '\n\n验收：\n' + card.acceptance.map(text => '- ' + text).join('\n');
   const members = [...new Set([...(card.needsDesign ? [build] : []), ...(review ? [review] : [])])];
@@ -82,6 +84,8 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
 /** Called inside the same transaction that freezes the work item, before a run is dispatched. */
 export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
   const delegates = source.groupTeam?.delegates ?? [];
+  // 同一行动项可能有多张任务卡，在建任务的事务里保证只启动一个。方案转开发沿用同一条。
+  if (source.meetingAction && !source.designTaskId) availableAction(store.database, task.project_id, source.meetingAction.id);
   if (source.groupTeam) {
     if (source.stage !== 'build' || task.work_kind !== 'code' || task.employee_id !== source.buildEmployeeId ||
         source.designEmployeeId || source.designTaskId ||

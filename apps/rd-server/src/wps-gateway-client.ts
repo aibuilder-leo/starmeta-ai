@@ -14,6 +14,8 @@ export interface WpsPilotOptions {
   companyId: string;
   pilot: WpsPilot;
   web?: { origin: string; appId: string };
+  /** 会后提醒主持人把会议整理成项目纪要。网关侧也要开启。 */
+  meetings?: boolean;
 }
 
 /** Dedicated CA and client identity. Never forward browser cookies or use system trust. */
@@ -43,8 +45,11 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       const failed = () => reject(new Error('wps_gateway_unavailable'));
       const routeScope = route === 'login' ? loginScope : scope;
       if (!routeScope) return failed();
+      // 群消息和会议转写体积较大，且网关要向 WPS 查询多次。
+      const bulk = route === 'history' || route === 'meetings' || route === 'transcript';
+      const limit = bulk ? 256 * 1024 : 65536;
       const req = request(new URL('/' + route, origin), {
-        ...tls, method: 'POST', signal: AbortSignal.timeout(10_000),
+        ...tls, method: 'POST', signal: AbortSignal.timeout(bulk ? 60_000 : 10_000),
         headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-starmeta-wps-scope': routeScope },
       }, res => {
         let size = 0;
@@ -52,21 +57,24 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
         res.on('error', failed);
         res.on('data', (chunk: Buffer) => {
           size += chunk.length;
-          if (size > 65536) res.destroy(new Error('oversize'));
+          if (size > limit) res.destroy(new Error('oversize'));
           else chunks.push(chunk);
         });
         res.on('end', () => {
-          if (res.statusCode !== 200 || !res.complete || size > 65536) return failed();
+          if (res.statusCode !== 200 || !res.complete || size > limit) return failed();
           try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { failed(); }
         });
       });
       req.on('error', failed);
       req.end(body);
     });
-    return { companyId, pilot, ...(web ? { web } : {}), gateway: {
+    return { companyId, pilot, ...(web ? { web } : {}), ...(env.STARMATE_WPS_MEETINGS === '1' ? { meetings: true } : {}), gateway: {
       login: async input => WpsGatewayRpc.login.output.parse(await post('login', input)),
       pull: async input => WpsGatewayRpc.pull.output.parse(await post('pull', input)),
       ack: async input => WpsGatewayRpc.ack.output.parse(await post('ack', input)),
+      history: async input => WpsGatewayRpc.history.output.parse(await post('history', input)),
+      meetings: async input => WpsGatewayRpc.meetings.output.parse(await post('meetings', input)),
+      transcript: async input => WpsGatewayRpc.transcript.output.parse(await post('transcript', input)),
       user: async input => WpsGatewayRpc.user.output.parse(await post('user', input)),
       send: async input => {
         try { return WpsGatewayRpc.send.output.parse(await post('send', input)); }

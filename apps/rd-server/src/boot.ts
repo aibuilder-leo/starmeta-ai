@@ -39,6 +39,8 @@ import { WpsPilotBridge } from './p1/wps-pilot';
 import { WpsWebAuth } from './p1/wps-web';
 import { WpsConversation } from './p1/wps-conversation';
 import { WpsGroupBridge } from './p1/wps-groups';
+import { WpsMinutes } from './p1/wps-minutes';
+import { MeetingNotes } from './chat/meeting-notes';
 import { FakeSandboxProvider } from './providers/fake-sandbox';
 import { podSandboxFromEnv } from './providers/pod-sandbox';
 import { e2bSandboxFromEnv } from './providers/e2b-sandbox';
@@ -249,6 +251,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let chat: ChatService | undefined;
   let cards: TaskCards | undefined;
   let discussion: ReadOnlyRounds | undefined;
+  let meetingNotes: MeetingNotes | undefined;
   let personal: PersonalAgent | undefined;
   let explorations: ProjectExplorations | undefined;
   // Conversations are private account data and live outside the project preview snapshot.
@@ -272,6 +275,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       // Opt in explicitly before the real runtime is allowed to process a shared conversation.
       if (runtime.id === 'fake' || process.env.STARMATE_COLLABORATION === '1')
         discussion = new ReadOnlyRounds(store, chatRuntime, chatRuntime instanceof FakeChatRuntime, persona);
+      if (discussion && !p1?.preview) meetingNotes = new MeetingNotes(store, discussion);
       if (runtime.id === 'dsh' && discussion) cp.enableTeamReview(discussion);
       const personalIdentity = p1 ? !p1.preview : !opts.trustProxyUser && opts.loopbackOnly !== false;
       if (discussion && personalIdentity && process.env.STARMATE_PERSONAL_AGENT !== '0')
@@ -289,9 +293,11 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       const origin = p1.redirectUri.origin + p1.auth.basePath;
       if (discussion) wpsGroups = new WpsGroupBridge({ db, chatDb, store, rounds: discussion, access: p1.access,
         start: p1.start, pilot: opts.wpsPilot.pilot, companyId: opts.wpsPilot.companyId, publicOrigin: origin });
+      const minutes = meetingNotes && new WpsMinutes({ chatDb, store, notes: meetingNotes, access: p1.access,
+        gateway: opts.wpsPilot.gateway, pilot: opts.wpsPilot.pilot, publicOrigin: origin });
       const conversation = new WpsConversation({ chatDb, chat, cards, store, access: p1.access, start: p1.start,
-        publicOrigin: origin, ...(wpsGroups ? { groups: wpsGroups } : {}) });
-      bridge = new WpsPilotBridge({ ...opts.wpsPilot, chatDb, db, port: p1.integrations.port, conversation, origin,
+        publicOrigin: origin, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}) });
+      bridge = new WpsPilotBridge({ ...opts.wpsPilot, ...(minutes ? { minutes } : {}), chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
       if (opts.wpsPilot.web) {
         if (opts.wpsPilot.web.origin === p1.redirectUri.origin) throw new Error('wps_web_requires_separate_origin');
@@ -317,6 +323,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(chat ? { chat } : {}),
     ...(chatRuntime instanceof DshChatRuntime ? { modelProbe: chatRuntime } : {}),
     ...(discussion ? { discussion } : {}),
+    ...(meetingNotes ? { meetingNotes } : {}),
     ...(personal ? { personal } : {}),
     ...(explorations ? { explorations } : {}),
     ...(cards ? { cards } : {}),

@@ -14,6 +14,7 @@ try {
     tlsDir: required('TLS_DIR'), dataDir: required('DATA_DIR'), pilot: JSON.parse(required('PILOT')),
     appId: required('APP_ID'), companyId: required('COMPANY_ID'),
     syncPrivate: process.env.STARMATE_WPS_PRIVATE_SYNC === '1',
+    meetings: process.env.STARMATE_WPS_MEETINGS === '1',
     webOrigin: process.env.STARMATE_WPS_WEB_ORIGIN,
     httpProxy: process.env.STARMATE_WPS_HTTP_PROXY?.trim(),
     proxyServerName: process.env.STARMATE_WPS_PROXY_SERVER_NAME?.trim(),

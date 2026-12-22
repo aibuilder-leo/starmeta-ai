@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { workScenario, type MeetingNote, type WorkScenario } from '@starmeta-ai/contracts/rd/browser';
+import { meetingProgress, workScenario, type MeetingNote, type WorkScenario } from '@starmeta-ai/contracts/rd/browser';
 import { rd } from '../http';
+import { localDate } from './MeetingActions';
 import { userStateLabelOf } from '../status';
 import type { Overview, V3SessionCard } from '../types';
 import { adminLink, shellLink } from './route';
@@ -99,6 +100,11 @@ function Section({ scenario, live, done, projectId, canManage }: { scenario: Wor
   </section>;
 }
 
+function noteProgress(note: MeetingNote) {
+  const { done, total, overdue } = meetingProgress(note.actions ?? [], localDate());
+  return `决定 ${note.summary.decisions.length} · 行动项 ${done}/${total} 已完成${overdue ? ` · ${overdue} 逾期` : ''}`;
+}
+
 function Meetings({ projectId }: { projectId: string }) {
   const [notes, setNotes] = useState<MeetingNote[] | 'failed'>();
   useEffect(() => {
@@ -110,19 +116,22 @@ function Meetings({ projectId }: { projectId: string }) {
     return () => controller.abort();
   }, [projectId]);
   const latest = Array.isArray(notes) ? [...notes].sort((a, b) => time(b.createdAt) - time(a.createdAt)).slice(0, 2) : [];
+  const actions = Array.isArray(notes) ? notes.flatMap(note => note.actions ?? []) : [];
+  const progress = meetingProgress(actions, localDate());
   const todos = latest.reduce((sum, note) => sum + note.summary.todos.length, 0);
   return <section className="scenario" aria-label="会议" data-scenario="meeting">
     <header>
       <span className="scenario-icon"><WorkspaceIcon name="note" size={18} /></span>
-      <div><h3>会议</h3><p>会后粘贴纪要，决定和待办自动整理；研发类待办可以直接变成任务</p></div>
-      {latest.length > 0 && <span className="scenario-count"><b>{todos}</b> 项待办</span>}
+      <div><h3>会议</h3><p>会议和群讨论整理成纪要，行动项跟踪到完成；研发类可以直接变成任务</p></div>
+      {actions.length > 0 ? <span className="scenario-count"><b>{progress.done}</b> / {progress.total} 已完成{progress.overdue > 0 && ` · ${progress.overdue} 逾期`}</span>
+        : latest.length > 0 && <span className="scenario-count"><b>{todos}</b> 项待办</span>}
     </header>
     {notes === undefined ? <div className="scenario-empty" role="status">正在读取纪要…</div>
       : notes === 'failed' ? <div className="scenario-empty">暂时无法读取会议纪要。</div>
       : latest.length ? <ul>{latest.map(note => <li key={note.id} className="scenario-row" data-state="done">
         <span className="scenario-dot" aria-hidden="true" />
         <div className="scenario-info"><a href={shellLink('/meetings/' + encodeURIComponent(projectId))}>{note.title}</a>
-          <small>{`决定 ${note.summary.decisions.length} · 待办 ${note.summary.todos.length} · 可转任务 ${note.summary.candidates.length}`}</small></div>
+          <small>{note.actions ? noteProgress(note) : `决定 ${note.summary.decisions.length} · 待办 ${note.summary.todos.length} · 可转任务 ${note.summary.candidates.length}`}</small></div>
       </li>)}</ul>
       : <div className="scenario-empty"><span>还没有纪要。会后把纪要粘贴进来，员工会整理出决定、待办和可以交给它的任务。</span>
         <a href={shellLink('/meetings/' + encodeURIComponent(projectId))}>整理纪要</a></div>}

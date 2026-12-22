@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsMentionIntent,
+import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsMentionIntent, wpsMinutesCommand,
   type CallerContext, type ChatTurn, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from '../chat/service';
 import type { TaskCards } from '../chat/task-cards';
@@ -11,10 +11,11 @@ import type { ProjectAccess } from './ports';
 import { ProjectAccessError } from './project-access';
 import type { P1StartRequests } from './start-requests';
 import type { WpsGroupBridge, WpsGroupResult } from './wps-groups';
+import type { WpsMinutes } from './wps-minutes';
 
 type Options = {
   chatDb: Db; chat: ChatService; cards: TaskCards; store: Store; access: ProjectAccess;
-  start: Pick<P1StartRequests, 'start'>; publicOrigin?: string; groups?: WpsGroupBridge;
+  start: Pick<P1StartRequests, 'start'>; publicOrigin?: string; groups?: WpsGroupBridge; minutes?: WpsMinutes;
 };
 type Input = WpsTurn & { caller: CallerContext; active: () => boolean };
 type Scope = { account: string; origin: string; owner: string };
@@ -31,6 +32,11 @@ const oneline = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
 function turnId(origin: string, requestId: string) {
   const hex = requestHash([origin, requestId]).slice(-32);
   return [hex.slice(0, 8), hex.slice(8, 12), '8' + hex.slice(13, 16), 'a' + hex.slice(17, 20), hex.slice(20)].join('-');
+}
+
+/** 绑定、项目或身份变化后，旧确认码随之失效。 */
+export function wpsAccountKey(caller: CallerContext, projectId: string, bindingKey: string) {
+  return requestHash([caller.issuer, caller.subjectId, projectId, bindingKey]);
 }
 
 /** Only normalized, authenticated mentions or private messages reach this boundary. */
@@ -61,19 +67,26 @@ export class WpsConversation {
     const { caller, active, ...message } = raw;
     const input = { ...WpsTurn.parse(message), caller, active };
     this.authorize(input, 'read');
-    const account = requestHash([caller.issuer, caller.subjectId, input.projectId, input.bindingKey]);
+    const account = wpsAccountKey(caller, input.projectId, input.bindingKey);
     const origin = requestHash([account, input.chatType, input.chatId]);
     const scope = { account, origin, owner: caller.issuer + '\u0000' + caller.subjectId };
     const match = decision.exec(input.text);
     let text: string;
     let groupResult: WpsGroupResult | undefined;
     // 群里明显的提问直接回答（只需读权限），不生成任务草稿；回答仍只发给提问人。
+    const { minutes } = this.options;
+    const summarize = minutes && !match ? wpsMinutesCommand(input.text) : null;
     const question = input.chatType === 'group' && !match && !command.test(input.text) && wpsMentionIntent(input.text) === 'question';
     if (match) {
-      groupResult = await this.options.groups?.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
+      groupResult = await minutes?.decide(input, account, match[2]!.toUpperCase(), match[1] === '确认')
+        ?? await this.options.groups?.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
       text = groupResult?.privateText ?? await this.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
     }
     else if (/^(?:确认|取消|撤销)(?:\s|$)/u.test(input.text)) text = '请按任务草稿中的格式回复「确认 八位确认码」或「取消 八位确认码」。';
+    else if (minutes && summarize) {
+      groupResult = await minutes.propose(input, account, summarize.hours);
+      text = groupResult.privateText;
+    }
     else if (!question && input.chatType === 'group' && this.options.groups) {
       const body = input.text.replace(command, '').trim();
       if (!body) text = '请发送「派活 需求与验收条件」生成群协作任务草稿。';
