@@ -65,6 +65,8 @@ export interface OpenOptions {
   chatRuntime?: ChatRuntime;
   repositories?: RepositoryOptions;
   githubConnectorOwner?: ProjectOwnerClaim;
+  /** Public-only connectors serve anonymous GitHub intake and do not auto-provision a managed project. */
+  githubConnectorAutoEnroll?: boolean;
   ezoneEnrollmentOwner?: ProjectOwnerClaim;
   publisher?: Publisher;
   projectRepo?: string | null;
@@ -129,7 +131,9 @@ export interface OpenedServer {
 }
 
 export function openServer(dataDirInput: string, opts: OpenOptions = {}): OpenedServer {
-  if (Boolean(opts.repositories?.connector) !== Boolean(opts.githubConnectorOwner) || (opts.githubConnectorOwner && !opts.p1)) {
+  const enrollGithubConnector = opts.githubConnectorAutoEnroll !== false;
+  if ((enrollGithubConnector && Boolean(opts.repositories?.connector) !== Boolean(opts.githubConnectorOwner)) ||
+      (opts.githubConnectorOwner && !opts.p1)) {
     throw new Error('A managed GitHub repository requires a writable P1 owner');
   }
   if (Boolean(opts.repositories?.ezoneEnrollment) !== Boolean(opts.ezoneEnrollmentOwner) || (opts.ezoneEnrollmentOwner && !opts.p1)) {
