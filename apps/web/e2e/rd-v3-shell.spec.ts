@@ -391,7 +391,7 @@ test('员工档案的能力开关可以修改，至少保留一项', async ({ pa
     if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
     if (path === '/api/employees/e1/model') return route.fulfill({ json: {
       editable: true, version: employee.version, models: ['primary'], reasoningModels: [], defaultModel: 'primary',
-      ceiling: 32768, choice: { model: null, reasoning: 'default', maxTokens: null },
+      ceiling: 131072, choice: { model: null, reasoning: 'default', maxTokens: null },
     } });
     if (path === '/api/employees/e1/skills') { const body = request.postDataJSON(); updates.push(body); return route.fulfill({ json: { employee: { ...employee, skills: body.skills, version: 5 } } }); }
     if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 0, completed: 0, completionRate: null, leadTimeMedianMs: null, recent: [], failureReasons: [], daily: [0, 0, 0, 0, 0, 0, 0], queue: [], evolution: [] } });

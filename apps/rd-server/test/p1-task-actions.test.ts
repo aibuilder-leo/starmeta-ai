@@ -41,7 +41,7 @@ async function fixture(runtime = new FakeRuntime()) {
   acknowledgeCloud(server);
   const employee = await hire(server.cp);
   return {
-    caller, publisher, sandboxProvider, get server() { return server; }, get actions() { return options.taskActions!; },
+    caller, publisher, sandboxProvider, employee, get server() { return server; }, get actions() { return options.taskActions!; },
     start: async (goal: string) => (await options.start!.start(caller,
       { requestId: goal, projectId: 'prj_demo', employeeId: employee.id, goal, workKind: 'code', runnerPref: 'auto' }, goal)).task.id,
     drive: () => options.start!.drain(),
@@ -107,6 +107,36 @@ it('answers all current questions once, keeps the run and recovers the committed
     expect(f.server.cp.getSession(id).task.state).toBe('review');
     expect(f.server.cp.store.listRuns(id)).toHaveLength(1);
     expect(f.publisher.size).toBe(1);
+  } finally { await f.close(); }
+}, 120_000);
+it('keeps a legacy failed v2 task retryable through the P1 workbench', async () => {
+  const f = await fixture();
+  try {
+    const created = await f.server.cp.createSession({ requestId: 'legacy-retry', goal: '历史任务重试', projectId: 'prj_demo',
+      employeeId: f.employee.id, workKind: 'code', runnerPref: 'local' }, 'legacy-retry');
+    const id = created.body.task.id;
+    const db = f.server.cp.store.database;
+    const run = f.server.cp.store.listRuns(id).at(-1)!;
+    const endedAt = new Date().toISOString();
+    db.run('UPDATE runs SET status=\'failed\', ended_at=?, end_reason=? WHERE id=?', endedAt, 'runtime_model_upstream', run.id);
+    f.server.cp.store.systemPatch(id, { state: 'failed', wait_reason: null, stopping: 0,
+      failure_json: JSON.stringify({ code: 'runtime_model_upstream', message: '模型服务调用失败；请检查模型连接与授权配置', retryable: true, recoveryAction: 'retry', checkpoint: 'understand' }) });
+    const token = randomBytes(32).toString('base64url');
+    new SqliteAuthRepository(db).issueSession({ issuer: f.caller.issuer, sub: 'owner', displayName: 'Owner' }, f.caller.subjectId, {
+      tokenHash: createHash('sha256').update(token).digest('hex'), csrfKeyId: 's', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    }, undefined, new Date().toISOString());
+    const cookie = AUTH_SESSION_COOKIE + '=' + token;
+    const url = '/rd-api/api/sessions/' + id;
+    const before = await f.server.app.inject({ url, headers: { cookie } });
+    expect(before.statusCode).toBe(200);
+    expect(before.json()).toMatchObject({ allowedActions: expect.arrayContaining(['retry']), p1Features: { canRetry: true } });
+    const me = await f.server.app.inject({ url: '/rd-api/api/auth/me', headers: { cookie } });
+    const retried = await f.server.app.inject({ method: 'POST', url: url + '/retry', headers: {
+      cookie, origin: 'https://rd.example.test', 'x-csrf-token': me.json().csrfToken, 'idempotency-key': 'legacy-retry-action',
+    }, payload: { expectedVersion: before.json().task.version } });
+    expect(retried.statusCode, retried.body).toBe(200);
+    expect(retried.json().timeline.some((event: { type: string }) => event.type === 'session.recovered')).toBe(true);
+    expect(f.server.cp.store.listRuns(id)).toHaveLength(2);
   } finally { await f.close(); }
 }, 120_000);
 
