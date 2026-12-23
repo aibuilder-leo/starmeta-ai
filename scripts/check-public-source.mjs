@@ -27,7 +27,7 @@ const publicFiles = new Set([
   '.dockerignore', '.env.example', '.github/workflows/ci.yml', '.gitignore', '.nvmrc',
   'AGENTS.md', 'LICENSE', 'README.md', 'eslint.config.js', 'package.json', 'pnpm-lock.yaml',
   'pnpm-workspace.yaml', 'tsconfig.base.json', 'vitest.config.ts', 'vitest.redlines.config.ts',
-  'deploy/Dockerfile', 'deploy/README.md', 'deploy/entrypoint.sh', 'deploy/env.example',
+  'deploy/Dockerfile', 'deploy/README.md', 'deploy/entrypoint.sh', 'deploy/env.example', 'deploy/github-public-connector.mjs',
   'deploy/helm/starmeta/Chart.yaml', 'deploy/helm/starmeta/values.yaml',
   'deploy/helm/starmeta/templates/workbench.yaml', 'deploy/helm/starmeta/templates/github-connector.yaml',
   'deploy/helm/starmeta/templates/ingress.yaml',

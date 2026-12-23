@@ -6,7 +6,13 @@ export { MemoryStates, type MemoryState } from './states';
 
 /** Deployment approval is project-specific. No conversation history is sent. */
 export const AgentkitMemoryBindings = z.record(z.string().min(1).max(200), z.strictObject({
-  collectionId: z.uuid(),
+  // AgentEngine returns KSmem instance identifiers with a stable `mem-` prefix.
+  // Keep accepting bare UUID collection IDs for older bindings while allowing
+  // the identifier emitted by ListMemoryInstances to be persisted verbatim.
+  collectionId: z.union([
+    z.uuid(),
+    z.string().regex(/^mem-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
+  ]),
   namespace: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
   sendConfirmed: z.literal(true),
   sendTaskGoals: z.literal(true),
