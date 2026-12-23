@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { P1IntegrationId, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
-import { ProxyAgent } from 'undici';
+import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
 import { workbenchPath } from './workbench-path';
@@ -76,10 +76,16 @@ export class OfficialWpsClient implements WpsClient {
     const fail = () => mode === 'send' ? new OutboxUnknownError('wps_delivery_unknown') : new OutboxRetryableError('wps_unavailable');
     const limit = mode === 'history' ? MAX_PAGE_BYTES : MAX_BYTES;
     try {
-      const response = await (this.opts.fetch ?? globalThis.fetch)(`${this.baseUrl}${path}`, {
+      // Keep fetch and ProxyAgent on the same undici implementation. Node's
+      // global fetch can reject a dispatcher created by the workspace's
+      // explicit undici dependency with `invalid onRequestStart method`.
+      const fetchImpl = this.dispatcher
+        ? undiciFetch
+        : (this.opts.fetch ? this.opts.fetch as unknown as typeof undiciFetch : globalThis.fetch as unknown as typeof undiciFetch);
+      const response = await fetchImpl(`${this.baseUrl}${path}`, {
         ...init, redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs),
         ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
-      } as RequestInit);
+      } as Parameters<typeof undiciFetch>[1]);
       if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
       const chunks: Uint8Array[] = [];
       let size = 0;
