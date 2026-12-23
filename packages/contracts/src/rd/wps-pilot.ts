@@ -27,13 +27,13 @@ export const WpsNotification = z.strictObject({
 });
 export type WpsNotification = z.infer<typeof WpsNotification>;
 
-const pilotSize = { min: 2, max: 6 };
+const groupSize = { min: 2, max: 6 };
 // Each installation is scoped to one project. Empty groups means private messages only.
 export const WpsPilot = z.strictObject({
-  projectId: id, users: z.array(z.strictObject({ userId: id, wpsUserId: id })).min(pilotSize.min).max(pilotSize.max),
-  groups: z.array(id).max(10),
+  projectId: id, users: z.array(z.strictObject({ userId: id, wpsUserId: id })).min(1).max(100),
+  groups: z.array(id).max(100),
   // Pin smaller groups to an exact subset of project users. Omitted groups require the full roster.
-  groupMembers: z.record(id, z.array(id).min(pilotSize.min).max(pilotSize.max)).optional(),
+  groupMembers: z.record(id, z.array(id).min(groupSize.min).max(groupSize.max)).optional(),
   // Only enable for a tenant whose managed WPS external IDs are its corporate email usernames.
   externalIdEmailDomain: z.hostname().optional(),
 }).superRefine(({ users, groups, groupMembers }, ctx) => {
@@ -43,6 +43,10 @@ export const WpsPilot = z.strictObject({
   }
   if (new Set(groups).size !== groups.length) {
     ctx.addIssue({ code: 'custom', path: ['groups'], message: 'WPS pilot groups must be unique' });
+  }
+  if ((users.length < groupSize.min || users.length > groupSize.max) &&
+      groups.some(chatId => !groupMembers || !Object.hasOwn(groupMembers, chatId))) {
+    ctx.addIssue({ code: 'custom', path: ['groups'], message: 'Each WPS group requires 2 to 6 pilot users' });
   }
   for (const [chatId, members] of Object.entries(groupMembers ?? {})) {
     if (!groups.includes(chatId) || new Set(members).size !== members.length || !members.every(id => ids.has(id))) {

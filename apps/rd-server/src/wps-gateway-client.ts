@@ -81,5 +81,5 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
         catch { throw new OutboxUnknownError('wps_delivery_unknown'); }
       },
     } };
-  } catch { throw new Error('WPS 试点需要可写工作台、应用所属企业、2 至 6 名成员、有效的群成员配置、网关 HTTPS 地址和双向证书'); }
+  } catch { throw new Error('WPS 试点需要可写工作台、应用所属企业、有效的试点名单（每群 2 至 6 人）、网关 HTTPS 地址和双向证书'); }
 }

@@ -15,6 +15,8 @@ export interface TeamDirectoryMember {
   id: string;
   displayName: string;
   login: string;
+  /** 可选的企业目录邮箱。配置后用于 WPS/GitHub 等外部身份核验。 */
+  email?: string;
 }
 
 function list(env: NodeJS.ProcessEnv, key: string): string[] {
@@ -40,8 +42,10 @@ export function autoTeamMembershipFromEnv(env: NodeJS.ProcessEnv): AutoTeamMembe
       const id = typeof record.id === 'string' ? record.id.trim() : '';
       const displayName = typeof record.displayName === 'string' ? record.displayName.trim() : '';
       const login = typeof record.login === 'string' ? record.login.trim() : '';
+      const email = typeof record.email === 'string' ? record.email.trim().toLowerCase() : undefined;
       if (!id || !displayName || !login) throw new Error(`p1_team_directory_invalid_item_${index}`);
-      return { id, displayName, login };
+      if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(email)) throw new Error(`p1_team_directory_invalid_email_${index}`);
+      return { id, displayName, login, ...(email ? { email } : {}) };
     });
   }
   return { issuer, projectIds, groups, departments, ...(directory ? { directory } : {}) };
@@ -63,13 +67,24 @@ export class AutoTeamMembership {
                AND (sub IN (?,?) OR display_name=?)`,
           this.policy.issuer, member.login, `${member.login}@kingsoft.com`, member.displayName,
         );
-        const userId = realUser?.id ?? `directory_${member.id}`;
+        const directoryUserId = `directory_${member.id}`;
+        // 目录种子可能来自旧版本或前一次启动。先按稳定 ID 查找，避免
+        // 已有同 ID 但 issuer/sub 不同的记录触发主键冲突并阻断服务启动。
+        const existingDirectoryUser = this.db.get<{ id: string }>(
+          'SELECT id FROM auth_users WHERE id=?', directoryUserId,
+        );
+        const userId = realUser?.id ?? existingDirectoryUser?.id ?? directoryUserId;
         if (realUser) {
           this.db.run('UPDATE auth_users SET display_name=? WHERE id=?', member.displayName, realUser.id);
+        } else if (existingDirectoryUser) {
+          this.db.run('UPDATE auth_users SET display_name=? WHERE id=?', member.displayName, existingDirectoryUser.id);
         } else {
-          this.db.run(`INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)
-            ON CONFLICT(issuer,sub) DO UPDATE SET display_name=excluded.display_name`,
-          userId, this.policy.issuer, placeholderSub, member.displayName);
+          this.db.run('INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)',
+            userId, this.policy.issuer, placeholderSub, member.displayName);
+        }
+        if (member.email && this.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_directory_emails'")) {
+          this.db.run(`INSERT INTO auth_directory_emails(user_id,email) VALUES (?,?)
+            ON CONFLICT(user_id) DO UPDATE SET email=excluded.email`, userId, member.email);
         }
         for (const projectId of this.policy.projectIds) {
           const project = this.db.get<{ membership_version: number }>('SELECT membership_version FROM projects WHERE id=?', projectId);

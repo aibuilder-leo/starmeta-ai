@@ -77,8 +77,12 @@ export function verifyDecisionEvent(db: Db, eventId: string): { event: DeliveryE
 export class P1Growth {
   private readonly knowledge: KnowledgeStore;
   constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly now = () => new Date().toISOString(),
-    private readonly cloud?: AgentkitMemory) {
+    private readonly cloud?: AgentkitMemory | (() => AgentkitMemory | undefined)) {
     this.knowledge = new KnowledgeStore(db, now);
+  }
+
+  private cloudClient(): AgentkitMemory | undefined {
+    return typeof this.cloud === 'function' ? this.cloud() : this.cloud;
   }
 
   private review(reviewId: string): ReviewRow {
@@ -217,8 +221,9 @@ export class P1Growth {
     const effects: CommitEffect[] = [];
     const receipt = this.decideMemory(caller, input, key, effects);
     const effect = effects[0];
-    if (!effect || !this.cloud) return receipt;
-    const agentkit = await this.cloud.synchronize(input.projectId, effect.previous, effect.updated, () => {
+    const cloud = this.cloudClient();
+    if (!effect || !cloud) return receipt;
+    const agentkit = await cloud.synchronize(input.projectId, effect.previous, effect.updated, () => {
       projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
       const row = growthMemory(this.db, input.projectId, input.memoryId);
       return row.version === receipt.version && row.state === receipt.state && !row.purge_pending;
@@ -248,7 +253,8 @@ export class P1Growth {
       }
       const updated = this.changeMemory(caller, input);
       const response: GrowthDecisionReceipt = { id: updated.id, revision: updated.revision, state: updated.state, version: updated.version! };
-      if (effects && this.cloud?.enabled(input.projectId) && (row.state === 'active' || updated.state === 'active') &&
+      const cloud = this.cloudClient();
+      if (effects && cloud?.enabled(input.projectId) && (row.state === 'active' || updated.state === 'active') &&
           this.db.get('SELECT 1 FROM memories m WHERE m.id=? AND ' + TRUSTED_MEMORY_SOURCE, updated.id)) {
         response.agentkit = 'pending';
         effects.push({ key: scopedKey, previous: this.knowledge.memoryJson(row), updated });
@@ -331,8 +337,9 @@ export class P1Growth {
   }
 
   prepareMemoryHints(projectId: string, goal: string, employeeId?: string) {
-    if (!this.cloud?.enabled(projectId)) return;
-    return this.cloud.recall({ projectId, employeeId }, goal);
+    const cloud = this.cloudClient();
+    if (!cloud?.enabled(projectId)) return;
+    return cloud.recall({ projectId, employeeId }, goal);
   }
 
   freezeTaskContext(taskId: string, hints?: MemoryHints) {

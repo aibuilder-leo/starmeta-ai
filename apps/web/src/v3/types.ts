@@ -8,6 +8,19 @@ import type { EmployeeView, Project, SessionCard, SessionView, TriggerView } fro
 
 export type { EmployeeView, Project, SessionCard, TriggerView, EmployeeSkill, SandboxView, WorkKind, WorkTarget, SessionAttention };
 
+export interface RuntimeIntegrationsView {
+  source: string;
+  restartRequired: boolean;
+  knowledge: { provider: string; configured: boolean; credentialsPresent: boolean; bindings: Record<string, string>; timeoutMs: number };
+  memory: { provider: 'local' | 'mem0' | 'ksmem'; configured: boolean; credentialsPresent: boolean;
+    bindings: Record<string, { collectionId: string; namespace: string; sendConfirmed: true; sendTaskGoals: true }> };
+  sandbox: { provider: string; configured: boolean; current: {
+    namespace: string; image: string; serviceAccount: string; nodeSelector: Record<string, string>; projectLimit: number;
+  } | undefined; desired: {
+    namespace: string; image: string; serviceAccount: string; nodeSelector: Record<string, string>; projectLimit: number;
+  } | null };
+}
+
 /** v3 只读视图增量：工作项类型 / 目标 / 沙箱 / 员工能力范围（服务端 V3–V4 已返回）。 */
 export type V3SessionCard = SessionCard & {
   handling?: AttentionHandling;
@@ -217,6 +230,11 @@ export interface Overview extends PersonalAvailability {
   sessions?: { inbox: V3SessionCard[]; active: V3SessionCard[]; recent: V3SessionCard[] };
   runtime?: { id: 'fake' | 'dsh'; simulated: boolean } | null;
   sandbox?: { id: string; version?: string; isolation: string; network: string } | null;
+  capabilities?: {
+    knowledge: { provider: string; configured: boolean; bindingCount?: number };
+    memory: { provider: string; configured: boolean; bindingCount?: number };
+    sandbox: { configured: boolean; provider: string; namespace?: string; projectLimit?: number };
+  };
   model?: { name?: string | null; baseConfigured?: boolean };
   publisher?: PublisherMode;
   killSwitch?: boolean;

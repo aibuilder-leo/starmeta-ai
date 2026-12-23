@@ -68,6 +68,7 @@ import * as release from './control-plane/release';
 import * as deliveries from './control-plane/deliveries';
 import { configuration, environment, type PublishReconcileOutcome } from './control-plane/shared';
 import type { ServerConfigView, ControlPlaneDeps } from './control-plane/deps';
+import { readRuntimeIntegrations, saveRuntimeIntegrations, type RuntimeIntegrationsValue } from './p1/runtime-integrations';
 
 export type { ServerConfigView } from './control-plane/deps';
 export { failureAttentionText, FAILURE_ATTENTION_TEXT, GENERIC_FAILURE_ATTENTION_TEXT } from './control-plane/overview';
@@ -889,6 +890,15 @@ export class ControlPlane {
 
   runtimeStatus() {
     return overview.runtimeStatus(this.deps);
+  }
+
+  runtimeIntegrations() {
+    return readRuntimeIntegrations({ store: this.store, knowledge: this.knowledge, sandboxProvider: this.sandboxProvider });
+  }
+
+  saveRuntimeIntegrations(value: RuntimeIntegrationsValue) {
+    saveRuntimeIntegrations(this.store, value);
+    return this.runtimeIntegrations();
   }
 
   /** 分析工作项的页面观察留存（复核 F10）：文字只作数据返回，截图给 artifact 引用。 */

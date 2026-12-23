@@ -258,7 +258,7 @@ export class OfficialWpsClient implements WpsClient {
     return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, 'history')).data);
   }
 
-  /** 群成员接口当前按 status=normal 返回用户成员。应用身份由发送接口和长连接鉴权保证。 */
+  /** 按 status=normal 核对全部真人成员，人数相同但名单不符时也拒绝。 */
   async chatRestrictedTo(chatId: string, users: ReadonlySet<string>): Promise<boolean> {
     if (!boundedId(chatId) || chatId === '.' || chatId === '..') return false;
     const token = await this.credentials();

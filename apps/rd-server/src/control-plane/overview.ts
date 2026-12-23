@@ -27,6 +27,7 @@ import { gateRuleLabels } from '../gates';
 import * as shared from './shared';
 import { publisherForProject } from './authority';
 import type { ControlPlaneDeps } from './deps';
+import { readRuntimeIntegrations } from '../p1/runtime-integrations';
 
 export const shortShaOf = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : null);
 
@@ -343,11 +344,19 @@ export async function overview(deps: ControlPlaneDeps, projectIds?: readonly str
 export function runtimeStatus(deps: ControlPlaneDeps) {
   const sandbox = deps.sandboxProvider?.describe();
   const model = deps.runtime.id === 'dsh' ? deps.view.model : undefined;
+  const integrations = readRuntimeIntegrations({ store: deps.store, knowledge: deps.knowledge, sandboxProvider: deps.sandboxProvider });
   return {
     runtime: { id: deps.runtime.id, simulated: deps.runtime.id === 'fake' },
     sandbox: sandbox ? { id: sandbox.id, version: sandbox.version, isolation: sandbox.isolation, network: sandbox.network } : null,
     ...(model ? { model: { name: model.name, baseConfigured: model.baseConfigured } } : {}),
     publisher: deps.view.publisher,
+    capabilities: {
+      knowledge: { provider: integrations.knowledge.provider, configured: integrations.knowledge.configured, bindingCount: Object.keys(integrations.knowledge.bindings).length },
+      memory: { provider: integrations.memory.provider, configured: integrations.memory.configured, bindingCount: Object.keys(integrations.memory.bindings).length },
+      sandbox: { configured: integrations.sandbox.configured, provider: sandbox?.id ?? integrations.sandbox.provider,
+        ...(integrations.sandbox.desired?.namespace ? { namespace: integrations.sandbox.desired.namespace } : {}),
+        ...(integrations.sandbox.desired?.projectLimit ? { projectLimit: integrations.sandbox.desired.projectLimit } : {}) },
+    },
   };
 }
 

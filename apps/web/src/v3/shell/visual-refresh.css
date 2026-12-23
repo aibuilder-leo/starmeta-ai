@@ -1,0 +1,385 @@
+/* 星伴工作台视觉刷新。业务组件继续复用原有类名，管理页增加独立的阅读宽度和信息层级。 */
+.sm-shell {
+  --bg: #f4f6fb;
+  --panel: #ffffff;
+  --panel-2: #f7f8fc;
+  --line: #e4e8f0;
+  --line-2: #d4dae6;
+  --fg: #182033;
+  --fg-2: #465168;
+  --fg-3: #667085;
+  --fg-4: #98a2b3;
+  --accent: #3455d9;
+  --accent-bg: #edf1ff;
+  --ink: #1c2538;
+  --shadow: 0 1px 2px rgba(28, 37, 56, .04), 0 12px 32px rgba(28, 37, 56, .06);
+  --r: 18px;
+}
+
+.sm-shell .shell {
+  gap: 12px;
+  padding: 12px;
+  background: var(--bg);
+}
+.sm-shell .shell > .pane {
+  border-radius: var(--r);
+  box-shadow: var(--shadow);
+}
+.sm-shell .shell > aside.pane,
+.sm-shell .shell > section.pane {
+  background: var(--panel);
+}
+.sm-shell .brand { padding: 18px 16px 8px; }
+.sm-shell .brand b { font-size: 18px; }
+.sm-shell .newchat { min-height: 38px; margin: 8px 12px 12px; border-radius: 11px; background: var(--panel); }
+.sm-shell .li { min-height: 34px; border-radius: 10px; }
+.sm-shell .li.on { background: var(--accent-bg); color: var(--accent); }
+.sm-shell .sect { margin-top: 18px; }
+.sm-shell .main-head { border-bottom: 1px solid var(--line); }
+
+/* 管理页有自己的阅读节奏，不再沿用聊天页 760px 窄列。 */
+.sm-shell .admin-mainpane { background: var(--panel); }
+.sm-shell .admin-main-head {
+  min-height: 82px;
+  padding: 18px 28px 14px;
+  align-items: flex-start;
+  background: linear-gradient(180deg, #fff 0%, #fbfcff 100%);
+}
+.sm-shell .admin-main-head .title b { font-size: 18px; letter-spacing: -.02em; }
+.sm-shell .admin-main-head .sub { margin-top: 3px; font-size: 12.5px !important; color: var(--fg-3) !important; }
+.sm-shell .admin-thread { padding: 26px 0 52px; background: linear-gradient(180deg, #fbfcff 0%, #f7f8fc 100%); }
+.sm-shell .admin-thread-inner {
+  width: min(1120px, calc(100% - 64px));
+  max-width: none;
+  gap: 18px;
+}
+.sm-shell .admin-tabs {
+  width: 100%;
+  margin: 0;
+  padding: 4px;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgba(28, 37, 56, .035);
+}
+.sm-shell .admin-tabs button {
+  min-height: 34px;
+  padding: 7px 13px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.sm-shell .admin-tabs button.on {
+  color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+.sm-shell .admin-settings { display: flex; flex-direction: column; gap: 16px; }
+.sm-shell .admin-card,
+.sm-shell .admin-capability-card {
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 3px 14px rgba(28, 37, 56, .035);
+}
+.sm-shell .admin-card .set-r { padding: 0 0 14px; border-bottom: 0; }
+.sm-shell .admin-card-note { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.sm-shell .admin-summary-card { padding: 12px; }
+.sm-shell .admin-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.sm-shell .admin-summary-item { display: flex; min-width: 0; flex-direction: column; gap: 5px; padding: 12px 13px; border-radius: 12px; background: var(--panel-2); }
+.sm-shell .admin-summary-item span { color: var(--fg-3); font-size: 12px; }
+.sm-shell .admin-summary-item strong { overflow-wrap: anywhere; font-size: 14px; font-weight: 600; color: var(--fg); }
+.sm-shell .admin-summary-item strong.is-ok { color: var(--ok); }
+.sm-shell .admin-card-heading, .sm-shell .admin-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.sm-shell .admin-card-heading > div, .sm-shell .admin-section-heading > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.sm-shell .admin-card-heading strong, .sm-shell .admin-section-heading strong { font-size: 15px; }
+.sm-shell .admin-card-heading .tiny, .sm-shell .admin-section-heading span:not(.tiny) { color: var(--fg-3); font-size: 12px; }
+.sm-shell .admin-employee-model .emp-model { max-width: none; margin: 16px 0 0; border-color: var(--line); background: var(--panel-2); }
+.sm-shell .admin-employee-model .emp-model select { background: var(--panel); }
+.sm-shell .admin-actions { margin-top: -6px; }
+.sm-shell .admin-budget-card .grp-t { margin-top: 14px; }
+.sm-shell .admin-stop-card > .need { margin: 0; border: 1px solid color-mix(in srgb, var(--warn) 22%, var(--line)); background: var(--warn-bg); }
+.sm-shell .admin-stop-status { margin-top: 12px; padding-top: 2px; }
+.sm-shell .admin-audit-card { padding-top: 8px; }
+.sm-shell .admin-audit-card .task-i { padding: 11px 2px; }
+.sm-shell .admin-error { margin: 0; padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--err) 24%, var(--line)); border-radius: 10px; background: var(--err-bg); color: var(--err); }
+
+/* 能力卡片只在状态芯片上使用强调色，避免整块橙色造成警报疲劳。 */
+.sm-shell .admin-capabilities { display: flex; flex-direction: column; gap: 10px; }
+.sm-shell .admin-section-heading { padding: 3px 2px 2px; }
+.sm-shell .admin-capability-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.sm-shell .admin-capability-card { display: flex; flex-direction: column; gap: 10px; padding: 15px; }
+.sm-shell .admin-capability-card.need { margin: 0; background: var(--panel); }
+.sm-shell .admin-capability-card .task-i { margin: 0; padding: 0 0 10px; border-bottom: 1px solid var(--line); }
+.sm-shell .admin-capability-card .task-i:not(:first-child) { padding: 9px 0; }
+.sm-shell .admin-capability-card .task-i:last-of-type { border-bottom: 0; }
+.sm-shell .admin-capability-card .btn { align-self: flex-start; border-radius: 8px; }
+.sm-shell .admin-capability-card > .tiny { line-height: 1.55; }
+
+/* 接入配置是编辑表单，使用中性容器区分“状态”与“风险”。 */
+.sm-shell .integration-admin { display: flex; flex-direction: column; gap: 16px; }
+.sm-shell .integration-admin > .need {
+  margin: 0;
+  padding: 17px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 3px 14px rgba(28, 37, 56, .035);
+}
+.sm-shell .integration-admin > .need > .task-i {
+  margin: 0 0 10px;
+  padding: 0 0 10px;
+  border-bottom: 1px solid var(--line);
+}
+.sm-shell .integration-admin > .need > .tiny { line-height: 1.55; }
+.sm-shell .integration-admin .text-input {
+  min-height: 34px;
+  border-color: var(--line-2);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.sm-shell .integration-admin .integration-field { gap: 6px; color: var(--fg-2); }
+.sm-shell .integration-admin .acts { margin-top: 0; }
+
+/* 项目页沿用相同的信息层级。每个设置块先给结论，再展开细节。 */
+.sm-shell .admin-mainpane[data-admin-section="project"] .admin-thread-inner {
+  width: min(1120px, calc(100% - 64px));
+  max-width: none;
+}
+.sm-shell .admin-project-content { display: flex; flex-direction: column; gap: 16px; }
+.sm-shell .admin-project-content > .card,
+.sm-shell .admin-project-content > section.card {
+  margin: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 3px 14px rgba(28, 37, 56, .035);
+}
+.sm-shell .admin-project-content > .card h2,
+.sm-shell .admin-project-content > section.card h2 { margin: 0 0 14px; font-size: 15px; }
+.sm-shell .admin-project-content > .card dl { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 10px 16px; margin: 0; }
+.sm-shell .admin-project-content > .card dt { color: var(--fg-3); font-size: 12px; }
+.sm-shell .admin-project-content > .card dd { min-width: 0; margin: 0; color: var(--fg-2); overflow-wrap: anywhere; }
+.sm-shell .admin-project-content > .set-r,
+.sm-shell .admin-project-content > .task-i {
+  min-height: 48px;
+  margin: 0;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.sm-shell .admin-project-content > .grp-t {
+  margin: 4px 2px -5px;
+  padding: 4px 2px 7px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.sm-shell .admin-project-content .project-start {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcff 100%);
+}
+.sm-shell .admin-project-content .project-start h2 { margin-bottom: 2px; }
+.sm-shell .admin-project-content .project-start > p {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-bg);
+  border-radius: 10px;
+  background: var(--accent-bg);
+  color: var(--fg-2);
+  line-height: 1.55;
+}
+.sm-shell .admin-project-content .employee-assignments,
+.sm-shell .admin-project-content .assignment { display: flex; flex-direction: column; gap: 8px; }
+.sm-shell .admin-project-content .assignment {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.sm-shell .admin-project-content .assignment:first-child { border-top: 0; }
+.sm-shell .admin-project-content .assignment-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sm-shell .admin-project-content .assignment-name { flex: 1; min-width: 180px; }
+.sm-shell .admin-project-content .assignment-permissions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 9px 10px; border-radius: 10px; background: var(--panel-2);
+}
+.sm-shell .admin-project-content .assignment-permissions input { accent-color: var(--accent); }
+.sm-shell .admin-project-content .fl {
+  display: grid; gap: 7px; margin: 0; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+  color: var(--fg-2); font-size: 12px;
+}
+.sm-shell .admin-project-content .fl input,
+.sm-shell .admin-project-content .fl select,
+.sm-shell .admin-project-content .fl textarea {
+  min-height: 34px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--panel); color: var(--fg); padding: 7px 10px; font: inherit;
+}
+.sm-shell .admin-project-content > .acts { margin: -6px 0 0; }
+
+/* 私聊和员工页共享一个明确的阅读表面，输入区固定在底部。 */
+.sm-shell .shell[data-route="chat"] .mainpane,
+.sm-shell .shell[data-route="dm"] .employee-conversation { background: var(--panel); }
+.sm-shell .shell[data-route="chat"] .chat-heading,
+.sm-shell .shell[data-route="dm"] .employee-conversation .main-head {
+  min-height: 74px;
+  padding: 15px 24px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcff 100%);
+}
+.sm-shell .shell[data-route="chat"] .thread,
+.sm-shell .shell[data-route="dm"] .employee-conversation .thread {
+  background: linear-gradient(180deg, #fbfcff 0%, #f7f8fc 100%);
+}
+.sm-shell .shell[data-route="chat"] .thread-inner,
+.sm-shell .shell[data-route="dm"] .employee-conversation .thread-inner {
+  width: min(900px, calc(100% - 64px));
+  max-width: none;
+  gap: 20px;
+  padding-block: 8px 28px;
+}
+.sm-shell .shell[data-route="chat"] .thread-inner > .sys,
+.sm-shell .shell[data-route="dm"] .employee-conversation .thread-inner > .sys {
+  margin: 0 auto;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--fg-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sm-shell .shell[data-route="chat"] .m,
+.sm-shell .shell[data-route="dm"] .employee-conversation .m { padding-inline: 4px; }
+.sm-shell .shell[data-route="chat"] .m.me .bubble,
+.sm-shell .shell[data-route="dm"] .employee-conversation .m.me .bubble {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 3px 14px rgba(28, 37, 56, .035);
+}
+.sm-shell .shell[data-route="chat"] .chat-footer,
+.sm-shell .shell[data-route="dm"] .employee-conversation .chat-footer {
+  padding: 0 24px 20px;
+  background: linear-gradient(180deg, #f7f8fc 0%, #fbfcff 100%);
+}
+.sm-shell .shell[data-route="dm"] .employee-conversation .employee-pages {
+  min-width: 210px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgba(28, 37, 56, .035);
+}
+.sm-shell .shell[data-route="dm"] .employee-conversation .employee-pages button.on {
+  color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+.sm-shell .shell[data-route="dm"] .employee-conversation .employee-record {
+  max-width: 820px;
+  margin-top: 20px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 3px 14px rgba(28, 37, 56, .035);
+}
+
+.sm-shell .admin-help-pane { background: #f8f9fd !important; }
+.sm-shell .admin-help-head { min-height: 76px; padding: 18px 20px 14px; border-bottom: 1px solid var(--line); align-items: flex-start; }
+.sm-shell .admin-help-head h2 { margin: 1px 0 0; font-size: 16px; }
+.sm-shell .admin-eyebrow { color: var(--accent); font-size: 11px; font-weight: 600; letter-spacing: .04em; }
+.sm-shell .admin-help-body { padding: 20px; }
+.sm-shell .admin-help-intro { margin-bottom: 14px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--fg-2); font-size: 12.5px; line-height: 1.55; }
+.sm-shell .admin-help-list { gap: 10px; }
+.sm-shell .admin-help-item { display: grid; grid-template-columns: 23px minmax(0, 1fr); gap: 9px; align-items: start; padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.sm-shell .admin-help-item .fi-b { margin: 0; font-size: 12.5px; line-height: 1.55; }
+.sm-shell .admin-help-index { display: inline-grid; width: 22px; height: 22px; place-items: center; border-radius: 7px; background: var(--accent-bg); color: var(--accent); font-size: 11px; font-weight: 700; }
+.sm-shell .admin-help-tip { margin-top: 14px; padding: 0 2px; line-height: 1.55; }
+
+/* 深色主题使用语义背景，避免浅色阅读面压低文字对比度。 */
+:root[data-theme='dark'] .sm-shell .admin-help-pane { background: var(--panel-2) !important; }
+:root[data-theme='dark'] .sm-shell .admin-main-head,
+:root[data-theme='dark'] .sm-shell .shell[data-route='chat'] .chat-heading,
+:root[data-theme='dark'] .sm-shell .shell[data-route='dm'] .employee-conversation .main-head {
+  background: var(--panel);
+}
+:root[data-theme='dark'] .sm-shell .admin-thread,
+:root[data-theme='dark'] .sm-shell .shell[data-route='chat'] .thread,
+:root[data-theme='dark'] .sm-shell .shell[data-route='dm'] .employee-conversation .thread,
+:root[data-theme='dark'] .sm-shell .shell[data-route='chat'] .chat-footer,
+:root[data-theme='dark'] .sm-shell .shell[data-route='dm'] .employee-conversation .chat-footer {
+  background: var(--bg);
+}
+:root[data-theme='dark'] .sm-shell .admin-project-content .project-start { background: var(--panel); }
+
+/* 全局下拉框基线。原生 select 继续保留键盘和系统辅助功能，关闭态在各页面保持一致。 */
+:is(.sm-shell, .v3-app) select {
+  min-height: 36px;
+  padding: 8px 34px 8px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background-color: var(--panel);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--fg-3) 50%),
+    linear-gradient(135deg, var(--fg-3) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-repeat: no-repeat;
+  background-size: 5px 5px, 5px 5px;
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.25;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
+}
+:is(.sm-shell, .v3-app) select:hover:not(:disabled) { border-color: var(--accent); }
+:is(.sm-shell, .v3-app) select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+:is(.sm-shell, .v3-app) select:disabled {
+  cursor: not-allowed;
+  opacity: .62;
+  background-color: var(--panel-2);
+}
+:is(.sm-shell, .v3-app) select option { background: var(--panel); color: var(--fg); }
+:is(.sm-shell, .v3-app) .v3-select { min-height: 36px; padding-inline: 12px 34px; }
+:is(.sm-shell, .v3-app) .btn.sm:is(select, .emp-model-picker) { min-height: 34px; padding-block: 7px; }
+:is(.sm-shell, .v3-app) .pick-project select.project-choice {
+  min-height: 34px;
+  background-color: var(--panel-2);
+  background-image: none;
+}
+:is(.sm-shell, .v3-app) .brief-picker select,
+:is(.sm-shell, .v3-app) .compare-pair select,
+:is(.sm-shell, .v3-app) .version-comparison select {
+  background-color: var(--panel);
+}
+
+:root[data-theme='dark'] :is(.sm-shell, .v3-app) select { color-scheme: dark; }
+
+@media (max-width: 1200px) {
+  .sm-shell .admin-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sm-shell .admin-capability-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) {
+  .sm-shell .shell { gap: 0; padding: 0; background: var(--panel); }
+  .sm-shell .shell > .pane { border-radius: 0; box-shadow: none; }
+  .sm-shell .admin-main-head { min-height: 64px; padding: 12px 16px; }
+  .sm-shell .admin-thread { padding: 16px 0 36px; }
+  .sm-shell .admin-thread-inner { width: auto; padding-inline: 16px; }
+  .sm-shell .admin-tabs { overflow-x: auto; flex-wrap: nowrap !important; }
+  .sm-shell .admin-tabs button { flex: 0 0 auto; }
+  .sm-shell .admin-card { padding: 15px; border-radius: 14px; }
+  .sm-shell .admin-summary-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 520px) {
+  .sm-shell .admin-summary-grid { grid-template-columns: 1fr; }
+  .sm-shell .admin-card-heading { align-items: stretch; flex-direction: column; }
+  .sm-shell .admin-card-heading .emp-model-picker { max-width: none; width: 100%; }
+}

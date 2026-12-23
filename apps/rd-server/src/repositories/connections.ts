@@ -176,7 +176,7 @@ async function cloneRepository(input: { home: string; destination: string; remot
     GIT_CONFIG_KEY_4: 'http.followRedirects', GIT_CONFIG_VALUE_4: 'false',
   };
   try {
-    await exec('git', ['clone', '--quiet', '--bare', '--single-branch', ...(input.branch ? ['--branch=' + input.branch] : []),
+    await exec('git', ['-c', 'protocol.version=0', 'clone', '--quiet', '--bare', '--single-branch', ...(input.branch ? ['--branch=' + input.branch] : []),
       '--', input.remote, input.destination], { env, timeout: options.timeout ?? 60_000, signal: options.signal, maxBuffer: 128_000 });
   } catch {
     throw new RdError(ErrorCodes.not_ready, '仓库检出失败，请核对连接权限和基线分支');
