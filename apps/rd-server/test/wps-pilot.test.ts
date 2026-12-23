@@ -64,7 +64,7 @@ async function fixture() {
 }
 
 async function webFixture(withMeetings = false) {
-  const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId, meetings, send } = await fixture();
+  const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId, meetings, send, pull } = await fixture();
   const headers = { host: 'wps.example.test', 'x-forwarded-proto': 'https', 'x-starmate-wps': '1',
     origin: 'https://wps.example.test', 'content-type': 'application/json' };
   const prefix = '/rd-api/api/auth';
@@ -116,7 +116,7 @@ async function webFixture(withMeetings = false) {
   };
   const me = (cookie: string, override = {}) => app.inject({ url: prefix + '/me', headers: { ...headers, cookie, ...override } });
   return { service, app, headers, auth, start, prefix, post, me, begin, redeem, signIn, login, bob, alice, profiles, projectId,
-    meeting, meetings, hostTranscript, send };
+    meeting, meetings, hostTranscript, send, pull };
 }
 
 it('issues a separate secure session only for the signed-in member and invalidates it on switch or revocation', async () => {
@@ -178,7 +178,7 @@ it('issues a separate secure session only for the signed-in member and invalidat
 }, 60_000);
 
 it('grants one host-only transcript after a private reminder, then indexes a single searchable project note', async () => {
-  const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, hostTranscript } = await webFixture(true);
+  const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, pull, hostTranscript } = await webFixture(true);
   const db = service.cp.store.database;
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(meetings).toHaveBeenCalledWith({ known: [], sinceMs: expect.any(Number) });
@@ -239,6 +239,15 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
     documentId: notes[0].id, title: meeting.subject, text: '林岚：需要修复导出超时',
   });
   expect(searchMeetingKnowledge(db, 'other', '导出超时')).toEqual([]);
+  pull.mockResolvedValueOnce({ companyId, connected: true, message: {
+    ...group, companyId, senderId: 'wps-alice', messageId: randomUUID(), sendTime: Math.floor(Date.now() / 1000), text: '导出超时怎么解决？',
+  } });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3), { timeout: 10_000 });
+  const [answer] = send.mock.calls[1]!;
+  expect(answer).toMatchObject({ target: 'user', id: 'wps-alice', text: expect.stringContaining('[纪要1] 导出评审') });
+  expect(answer.text).toContain('noteId=' + notes[0].id);
+  expect(answer.text).not.toContain(retry.code);
+  expect(send.mock.calls[2]![0]).toMatchObject({ target: 'chat', id: group.chatId, text: '已在私聊中回复你的问题。' });
 }, 60_000);
 
 it('opens the existing writable databases with pilot workers and does not reply again after process restart', async () => {
