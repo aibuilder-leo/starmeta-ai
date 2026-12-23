@@ -347,10 +347,16 @@ it('routes a group draft only to the requester, starts once on private confirmat
   expect(draft[0]).toMatchObject({ id: 'wps-bob', target: 'user', text: expect.stringContaining('验收条件') });
   expect(draft[1]).toMatchObject({ id: 'team', target: 'chat', text: '请在与星伴的私聊中查看处理结果。' });
   expect(draft[1]?.replyTo).toBeTypeOf('string');
+  const firstCardSend = send.mock.calls.find(call => call[0]?.card?.kind === 'approval');
+  expect(firstCardSend).toBeDefined();
+  const firstCardIndex = send.mock.calls.indexOf(firstCardSend!);
+  const firstCardResult = await send.mock.results[firstCardIndex]!.value as { messageId: string };
   const text = '确认 ' + confirmationCode(draft);
   expect((await deliver(text, { senderId: 'wps-alice', chatId: 'other' }))[0]?.text).toContain('确认码无效');
   expect(tasks()).toHaveLength(0);
   expect((await deliver(text, { messageId: 'start' }))[0]?.text).toContain('已创建');
+  const update = send.mock.calls.find(call => call[0]?.card?.updateMessageId === firstCardResult.messageId);
+  expect(update?.[0]?.card?.native.i18n_items[0]?.value).toMatchObject({ header: { template: 'green' } });
   expect(await deliver(text, { messageId: 'start' })).toEqual([]);
   expect(tasks()).toHaveLength(1);
   const id = tasks()[0]!.id;

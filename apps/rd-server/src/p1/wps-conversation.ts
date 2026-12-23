@@ -56,7 +56,19 @@ export class WpsConversation {
         card_id TEXT PRIMARY KEY REFERENCES chat_task_cards(id) ON DELETE CASCADE, version INTEGER NOT NULL,
         account_key TEXT NOT NULL, origin TEXT NOT NULL, chat_type TEXT NOT NULL, code TEXT NOT NULL,
         expires_at INTEGER NOT NULL, UNIQUE(account_key,code)
+      );
+      CREATE TABLE IF NOT EXISTS wps_approval_messages (
+        account_key TEXT NOT NULL, card_id TEXT NOT NULL, message_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+        PRIMARY KEY(account_key, card_id)
       );`);
+  }
+
+  /** Remember the WPS message ID returned for a native approval card. */
+  recordApprovalCard(cardId: string, accountKey: string, messageId: string) {
+    this.options.chatDb.run(
+      'INSERT OR REPLACE INTO wps_approval_messages(account_key,card_id,message_id,created_at) VALUES(?,?,?,?)',
+      accountKey, cardId, messageId, Date.now(),
+    );
   }
 
   private authorize(input: Input, action: 'read' | 'dispatch', projectId = input.projectId) {
@@ -110,9 +122,12 @@ export class WpsConversation {
     this.authorize(input, 'read');
     const code = match?.[2]?.toUpperCase() ?? /「(?:确认|取消)\s+([A-F0-9]{8})」/u.exec(text)?.[1];
     const cardSource = input.sourceMessageId ? cardMessage.exec(input.sourceMessageId)?.[1] : undefined;
-    if (code && cardSource) {
+    const deliveredCard = code && !cardSource ? this.options.chatDb.get<{ message_id: string }>(
+      'SELECT message_id FROM wps_approval_messages WHERE account_key=? AND card_id=?', scope.account, code,
+    )?.message_id : undefined;
+    if (code && (cardSource || deliveredCard)) {
       const state = /已创建/u.test(text) ? 'confirmed' : /已取消/u.test(text) ? 'cancelled' : /无效|过期/u.test(text) ? 'expired' : 'pending';
-      card = approvalCard(text, code, state, cardSource);
+      card = approvalCard(text, code, state, cardSource ?? deliveredCard);
     } else if (code && /任务草稿|群协作任务草稿/u.test(text) && /「确认\s+[A-F0-9]{8}」/u.test(text)) {
       card = approvalCard(text, code, 'pending');
     }

@@ -14,7 +14,7 @@ import { WpsNotifications } from './wps-notify';
 
 type Options = WpsPilotOptions & Pick<P1IntegrationsHttpOptions, 'db' | 'port'> & {
   chatDb: Db;
-  conversation: Pick<WpsConversation, 'handle'>;
+  conversation: Pick<WpsConversation, 'handle' | 'recordApprovalCard'>;
   minutes?: WpsMinutes;
   origin: string;
   paused: () => boolean;
@@ -187,7 +187,10 @@ export class WpsPilotBridge {
         const targetId = requestedTarget ?? (target === 'chat' ? m.chatId : m.senderId);
         const replyTo = requestedReply ?? (target === 'chat' && m.chatType === 'group' ? m.messageId : undefined);
         if (!await this.check(pair, bindingKey) || !active() || (target === 'chat' && !groupActive(targetId))) { status = 'revoked'; break; }
-        await gateway.send({ target, id: targetId, text, ...(card ? { card } : {}), ...(replyTo ? { replyTo } : {}) });
+        const sent = await gateway.send({ target, id: targetId, text, ...(card ? { card } : {}), ...(replyTo ? { replyTo } : {}) });
+        if (card?.kind === 'approval') this.opts.conversation.recordApprovalCard(
+          card.cardId, wpsAccountKey(caller, pilot.projectId, bindingKey), sent.messageId,
+        );
       }
     } catch {
       status = 'delivery_unconfirmed';
