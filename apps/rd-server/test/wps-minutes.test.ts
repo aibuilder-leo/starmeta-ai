@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { WpsMeeting, WpsPilot } from '@starmeta-ai/contracts/rd';
+import type { WpsMeeting, WpsMeetingGrant, WpsPilot } from '@starmeta-ai/contracts/rd';
 import { searchMeetingKnowledge } from '../src/knowledge/meetings';
 import { ReadOnlyRounds } from '../src/chat/discussion';
 import { MeetingNotes } from '../src/chat/meeting-notes';
@@ -16,13 +16,29 @@ async function fixture() {
   const history = vi.fn<WpsTransport['history']>(async () => ({ messages: [
     { senderId: 'wps-alice', at: now - 60, text: '决定先做异步导出' }, { senderId: 'wps-bob', at: now - 30, text: '需要补充导出测试' }] }));
   const transcript = vi.fn<WpsTransport['transcript']>(async () => ({ text: '林岚：需要修复导出超时', truncated: false }));
+  const hostTranscript = vi.fn<NonNullable<WpsTransport['hostTranscript']>>(async () => ({
+    status: 'ready', text: '林岚：需要修复导出超时', truncated: false,
+  }));
   const notes = new MeetingNotes(store, new ReadOnlyRounds(store, { run: pair.run }, true, () => undefined));
-  const minutes = new WpsMinutes({ chatDb, store, notes, access: options.access, gateway: { history, transcript }, pilot, publicOrigin: 'https://rd.example.test' });
+  const minutes = new WpsMinutes({ chatDb, store, notes, access: options.access, gateway: { history, transcript, hostTranscript }, pilot, publicOrigin: 'https://rd.example.test' });
   const conversation = new WpsConversation({ ...options, minutes });
   const saved = () => notes.list(projectId);
-  return { ...pair, pilot, conversation, minutes, history, transcript, saved, store, chatDb, now };
+  return { ...pair, pilot, conversation, minutes, history, transcript, hostTranscript, saved, store, chatDb, now };
 }
 const group = { chatId: 'team', chatType: 'group' as const };
+
+async function hostOffer() {
+  const pair = await fixture();
+  const { minutes, projectId, input, chatDb, now } = pair;
+  const request = input(''), account = wpsAccountKey(request.caller, projectId, 'v1');
+  const meeting = { meetingId: 'host-only', subject: '导出评审', hostId: 'wps-bob', endedAt: now - 5, resource: null };
+  minutes.knownMeetings();
+  chatDb.run('UPDATE wps_minutes_since SET at=at-60000');
+  const text = minutes.announce(meeting, request.caller, account)!;
+  const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(text)![1]!;
+  const form: WpsMeetingGrant = { projectId, confirmation, code: 'one-time-wps-code', kind: 'minutes' };
+  return { ...pair, request, account, meeting, text, form };
+}
 
 it('previews a group discussion privately and shares it with the project only after the requester confirms', async () => {
   const { conversation, input, actor, alice, history, saved, chatDb, now, tasks } = await fixture();
@@ -135,6 +151,104 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   expect(saved()).toHaveLength(1);
   expect(transcript).toHaveBeenCalledTimes(3);
   expect(minutes.knownMeetings()).toEqual(['meeting-1']);
+});
+
+it('requires a private host grant for a restricted offer and indexes and cites the selected transcript only once', async () => {
+  const { minutes, projectId, input, conversation, store, saved, chatDb, hostTranscript, transcript, request, account, meeting, text, form } = await hostOffer();
+  expect(text).toContain('还没有读取会议内容');
+  expect(text).toContain('项目知识库');
+  expect(text).not.toContain('已有会后资料');
+  expect(await conversation.handle(input('待确认会议'))).toEqual([{ target: 'user', text }]);
+  expect((await conversation.handle(input('确认 ' + form.confirmation)))[0]!.text).toContain('个人授权');
+  expect(minutes.pendingGrants(account, request.caller)).toBe(1);
+  expect(minutes.announce(meeting, request.caller, account)).toBeUndefined();
+  expect(transcript).not.toHaveBeenCalled();
+  expect(hostTranscript).not.toHaveBeenCalled();
+  expect(saved()).toEqual([]);
+  const first = minutes.grant(request, account, form);
+  expect(await minutes.grant(request, account, { ...form, code: 'concurrent' })).toMatchObject({
+    saved: false, message: expect.stringContaining('正在处理'),
+  });
+  const done = await first;
+  expect(done).toEqual({ saved: true, message: expect.stringContaining('已收录到项目知识库') });
+  expect(done.message).not.toContain(form.code);
+  expect(await minutes.grant(request, account, { ...form, code: 'after-save' })).toMatchObject({ saved: false });
+  expect(hostTranscript).toHaveBeenCalledOnce();
+  expect(hostTranscript).toHaveBeenCalledWith({ meetingId: meeting.meetingId, endedAt: meeting.endedAt, hostId: meeting.hostId, kind: 'minutes', code: form.code });
+  expect(minutes.pendingGrants(account, request.caller)).toBe(0);
+  expect(chatDb.get('SELECT state,body,preview FROM wps_minutes')).toEqual({ state: 'confirmed', body: null, preview: '' });
+  expect(saved()).toMatchObject([{ title: meeting.subject, source: 'wps_meeting', knowledgeIndexed: true }]);
+  const noteId = saved()[0]!.id;
+  expect(searchMeetingKnowledge(store.database, projectId, '导出超时')).toMatchObject([{ documentId: noteId }]);
+  const [answer] = await conversation.handle(input('导出超时怎么解决？', group));
+  expect(answer!.text).toContain('[纪要1] 导出评审');
+  expect(answer!.text).toContain('noteId=' + noteId);
+});
+
+it('retries host access failures with the same confirmation, fresh WPS codes and a different source', async () => {
+  const { minutes, saved, chatDb, hostTranscript, request, account, form } = await hostOffer();
+  for (const [status, hint] of [['identity', '主持人本人'], ['forbidden', '访问权限'], ['pending', '还在生成'],
+    ['empty', '普通纪要还是云录制'], ['unavailable', '暂时无法读取']] as const) {
+    hostTranscript.mockResolvedValueOnce({ status });
+    const code = 'one-time-' + status;
+    const result = await minutes.grant(request, account, { ...form, code });
+    expect(result).toEqual({ saved: false, message: expect.stringContaining(hint) });
+    expect(result.message).not.toContain(code);
+    expect(JSON.stringify(chatDb.get('SELECT * FROM wps_minutes'))).not.toContain(code);
+    expect(minutes.pendingGrants(account, request.caller)).toBe(1);
+    expect(saved()).toEqual([]);
+  }
+  expect(await minutes.grant(request, account, { ...form, kind: 'recordings' })).toMatchObject({ saved: true });
+  expect(hostTranscript).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'recordings', code: form.code }));
+  expect(saved()).toHaveLength(1);
+});
+
+it('honors a private cancellation during a host read and never reopens the same meeting', async () => {
+  const { minutes, conversation, input, saved, chatDb, hostTranscript, request, account, meeting, form } = await hostOffer();
+  const cancel = input('取消 ' + form.confirmation);
+  hostTranscript.mockImplementationOnce(async () => {
+    await conversation.handle(cancel);
+    return { status: 'ready', text: '林岚：需要修复导出超时', truncated: false };
+  });
+  expect(await minutes.grant(request, account, form)).toMatchObject({ saved: false });
+  expect(chatDb.get('SELECT state,body,preview FROM wps_minutes')).toEqual({ state: 'cancelled', body: null, preview: '' });
+  expect(minutes.pendingGrants(account, request.caller)).toBe(0);
+  expect(minutes.announce(meeting, request.caller, account)).toBeUndefined();
+  expect(await minutes.grant(request, account, { ...form, code: 'after-cancel' })).toMatchObject({ saved: false });
+  expect(hostTranscript).toHaveBeenCalledOnce();
+  expect(saved()).toEqual([]);
+});
+
+it('checks host, account binding, project, private channel and current dispatch rights before saving a grant', async () => {
+  const { minutes, input, alice, actor, saved, hostTranscript, setRole, projectId, request, account, form } = await hostOffer();
+  const other = actor(alice.userId), otherAccount = wpsAccountKey(other, projectId, 'v1');
+  expect(minutes.pendingGrants(otherAccount, other)).toBe(0);
+  expect(await minutes.grant({ ...request, caller: other }, otherAccount, form)).toMatchObject({ saved: false });
+  expect(await minutes.grant(request, wpsAccountKey(request.caller, projectId, 'v2'), form)).toMatchObject({ saved: false });
+  expect(await minutes.grant(request, account, { ...form, projectId: 'another' })).toMatchObject({ saved: false });
+  expect(await minutes.grant(input('', group), account, form)).toMatchObject({ saved: false });
+  await expect(minutes.grant({ ...request, active: () => false }, account, form)).rejects.toMatchObject({ code: 'forbidden' });
+  expect(hostTranscript).not.toHaveBeenCalled();
+  hostTranscript.mockImplementationOnce(async () => {
+    await setRole('viewer');
+    return { status: 'ready', text: '林岚：需要修复导出超时', truncated: false };
+  });
+  await expect(minutes.grant(request, account, form)).rejects.toMatchObject({ code: 'forbidden' });
+  expect(() => minutes.pendingGrants(account, request.caller)).toThrow();
+  expect(saved()).toEqual([]);
+});
+
+it('does not add indexing to a host grant when it was disabled at notification time', async () => {
+  vi.stubEnv('STARMATE_MEETING_KNOWLEDGE', '0');
+  try {
+    const { minutes, request, account, form, text, store, saved, projectId } = await hostOffer();
+    expect(text).not.toContain('项目知识库');
+    vi.stubEnv('STARMATE_MEETING_KNOWLEDGE', '1');
+    expect(await minutes.grant(request, account, form)).toMatchObject({ saved: true });
+    expect(saved()).toHaveLength(1);
+    expect(saved()[0]!.knowledgeIndexed).toBeUndefined();
+    expect(searchMeetingKnowledge(store.database, projectId, '导出超时')).toEqual([]);
+  } finally { vi.unstubAllEnvs(); }
 });
 
 it('rolls back a failed index with the note and retries the same offer without duplicate actions', async () => {

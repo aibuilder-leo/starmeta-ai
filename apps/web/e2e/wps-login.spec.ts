@@ -144,3 +144,112 @@ test('HTTP blocks WPS and a hash parameter alone keeps ordinary OIDC login', asy
   expect(paths()).toEqual(['/rd-api/api/auth/me']);
   expect(scripts).toEqual([]);
 });
+
+async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', pending: number) {
+  const { scripts } = await fixture(page, baseURL);
+  const grants: Request[] = [];
+  const posts: Request[] = [];
+  let saved = false;
+  await page.route('**/rd-api/api/**', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/rd-api', '');
+    if (path === '/api/auth/me') return route.fulfill({ json: {
+      userId: 'presenter', displayName: '测试主持人', csrfToken: 'test-csrf', provider,
+    } });
+    if (path === '/api/overview') return route.fulfill({ json: {
+      projects: [{ id: 'p1', name: '订单项目' }], employees: [], employeesFailed: false,
+      inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] },
+      connections: null, triggers: [], errors: [],
+    } });
+    if (path === '/api/collaboration') return route.fulfill({ json: { groups: true, meetings: true } });
+    if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
+    if (path === '/api/meetings') return route.fulfill({ json: { canEdit: true, notes: saved ? [
+      { id: 'saved', projectId: 'p1', title: '本周交付会议', createdAt: '2026-12-10T08:00:00.000Z' },
+    ] : [] } });
+    if (path === '/api/wps/meeting-grant') {
+      grants.push(request);
+      if (request.method() === 'GET') return route.fulfill({ json: { appId: 'app-1', pending: saved ? 0 : pending } });
+      posts.push(request);
+      saved = posts.length > 1;
+      return route.fulfill({ json: { saved, message: saved ? '已收录到项目知识库' : '暂未找到转写，请使用原确认码重试' } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto(portal + '/#/v3/meetings/p1?shell=3');
+  await expect(page.getByRole('heading', { name: '整理这次讨论' })).toBeVisible();
+  return { scripts, grants, posts };
+}
+
+test('ordinary OIDC skips the meeting grant lookup', async ({ page, baseURL }) => {
+  const ordinary = await meetings(page, baseURL!, 'oidc', 1);
+  await expect(page.getByRole('heading', { name: /待确认的 WPS 会议/ })).toHaveCount(0);
+  expect(ordinary.grants).toEqual([]);
+  expect(ordinary.scripts).toEqual([]);
+});
+
+test('WPS hides the action when the project has no pending meetings', async ({ page, baseURL }) => {
+  const empty = await meetings(page, baseURL!, 'wps', 0);
+  await expect.poll(() => empty.grants.length).toBeGreaterThan(0);
+  await expect(page.getByRole('heading', { name: /待确认的 WPS 会议/ })).toHaveCount(0);
+  expect(empty.scripts).toEqual([]);
+});
+
+test('refusing WPS meeting access does not submit a code or expose SDK diagnostics', async ({ page, baseURL }) => {
+  const { posts } = await meetings(page, baseURL!, 'wps', 1);
+  const panel = page.getByRole('region', { name: 'WPS 会议授权' });
+  const input = panel.getByLabel('星伴私信确认码');
+  await input.fill('DAD00E00');
+  await panel.getByRole('button', { name: '确认并授权整理' }).click();
+  await page.waitForFunction(() => window.testWpsAccess?.length === 1);
+  await page.evaluate(() => window.testWpsAccess[0]!.onError('private-diagnostic'));
+  await expect(panel.getByRole('alert')).toContainText('原确认码重试');
+  await expect(panel).not.toContainText('private-diagnostic');
+  await expect(input).toHaveValue('DAD00E00');
+  await expect(input).toBeEnabled();
+  expect(posts).toEqual([]);
+});
+
+test('a host chooses one source per click, retries the same confirmation and refreshes project notes', async ({ page, baseURL }) => {
+  const { scripts, grants, posts } = await meetings(page, baseURL!, 'wps', 1);
+  const panel = page.getByRole('region', { name: 'WPS 会议授权' });
+  await expect(panel).toContainText('原文与纪要对「订单项目」项目全员可见');
+  await expect(panel).toContainText('不保存个人令牌');
+  expect(grants[0]!.url()).toBe(portal + '/rd-api/api/wps/meeting-grant?projectId=p1');
+  await expect(panel.getByRole('radio', { name: '普通纪要' })).toBeChecked();
+  const input = panel.getByLabel('星伴私信确认码');
+  const submit = panel.getByRole('button', { name: '确认并授权整理' });
+  await input.fill('ABCDEFGH');
+  await expect(submit).toBeDisabled();
+  await input.fill('a1b2c3d4');
+  expect(scripts).toEqual([]);
+  await submit.click();
+  await page.waitForFunction(() => window.testWpsAccess?.length === 1);
+  await expect(input).toBeDisabled();
+  expect(posts).toEqual([]);
+  expect(await page.evaluate(() => window.testWpsAccess[0]!.params)).toEqual({
+    app_id: 'app-1', scope_list: ['kso.user_base.read', 'kso.meeting_minutes.read', 'kso.meeting_minutes_content.read'],
+  });
+  await page.evaluate(() => window.testWpsAccess[0]!.onSuccess({ code: 'synthetic-first' }));
+  await expect(panel.getByRole('alert')).toHaveText('暂未找到转写，请使用原确认码重试');
+  await expect(input).toHaveValue('A1B2C3D4');
+  await panel.getByRole('radio', { name: '云录制' }).check();
+  await submit.click();
+  await page.waitForFunction(() => window.testWpsAccess.length === 2);
+  expect(await page.evaluate(() => window.testWpsAccess[1]!.params)).toEqual({
+    app_id: 'app-1', scope_list: ['kso.user_base.read', 'kso.meeting_recording.read', 'kso.meeting_recording_content.read'],
+  });
+  await page.evaluate(() => window.testWpsAccess[1]!.onSuccess({ code: 'synthetic-second' }));
+  await expect(page.getByText('已收录到项目知识库')).toBeVisible();
+  await expect(input).toHaveCount(0);
+  await expect(page.getByText('本周交付会议')).toBeVisible();
+  expect(posts.map(p => p.postDataJSON())).toEqual([
+    { code: 'synthetic-first', confirmation: 'A1B2C3D4', projectId: 'p1', kind: 'minutes' },
+    { code: 'synthetic-second', confirmation: 'A1B2C3D4', projectId: 'p1', kind: 'recordings' },
+  ]);
+  for (const request of posts) {
+    expect(request.method()).toBe('POST');
+    expect(request.url()).toBe(portal + '/rd-api/api/wps/meeting-grant');
+    expect(await request.allHeaders()).toMatchObject({ 'x-csrf-token': 'test-csrf', 'content-type': 'application/json' });
+  }
+  expect(await page.evaluate(() => JSON.stringify([location.href, localStorage, sessionStorage]))).not.toMatch(/synthetic-|A1B2C3D4/);
+});

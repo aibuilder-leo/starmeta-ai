@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import type { WpsPilot, WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import { openServer } from '../src/boot';
+import { searchMeetingKnowledge } from '../src/knowledge/meetings';
 import { OutboxWorker } from '../src/outbox';
 import { P1Attention } from '../src/p1/attention';
 import { P1AttentionRemind } from '../src/p1/attention-remind';
@@ -62,8 +63,8 @@ async function fixture() {
   return { ...pair, pilot, db, profiles, deliver, binding, send, restart, pull, ack, gateway, login, meetings, port, control, get bridge() { return bridge; } };
 }
 
-it('issues a separate secure session only for the signed-in member and invalidates it on switch or revocation', async () => {
-  const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId } = await fixture();
+async function webFixture(withMeetings = false) {
+  const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId, meetings, send } = await fixture();
   const headers = { host: 'wps.example.test', 'x-forwarded-proto': 'https', 'x-starmate-wps': '1',
     origin: 'https://wps.example.test', 'content-type': 'application/json' };
   const prefix = '/rd-api/api/auth';
@@ -78,8 +79,16 @@ it('issues a separate secure session only for the signed-in member and invalidat
     STARMATE_P1_OIDC_CLIENT_ID: 'test', STARMATE_P1_OIDC_CLIENT_SECRET: randomUUID(),
     STARMATE_P1_CHALLENGE_KEY: randomBytes(32).toString('base64url'), STARMATE_P1_CSRF_KEY: randomBytes(32).toString('base64url'),
   }, 'writable');
-  const wps = { companyId, pilot, gateway, web };
-  const service = openServer(server.dataDir, { p1: createWritableP1(server.dataDir, { ...auth, wps }), wpsPilot: wps });
+  const meeting = { meetingId: 'm1', subject: '导出评审', hostId: 'wps-bob', endedAt: Math.floor(Date.now() / 1000) + 5, resource: null };
+  const hostTranscript = vi.fn<NonNullable<WpsTransport['hostTranscript']>>(async () =>
+    ({ status: 'ready', text: '林岚：需要修复导出超时', truncated: false }));
+  if (withMeetings) {
+    gateway.hostTranscript = hostTranscript;
+    meetings.mockResolvedValue({ meetings: [meeting] });
+  }
+  const wps = { companyId, pilot, gateway, web, meetings: withMeetings };
+  const service = openServer(server.dataDir, { backgroundTasks: withMeetings,
+    p1: createWritableP1(server.dataDir, { ...auth, wps }), wpsPilot: wps });
   cleanup.push(() => service.release());
   await service.ready;
   const { app } = service;
@@ -106,6 +115,12 @@ it('issues a separate secure session only for the signed-in member and invalidat
     return { tx, code, cookie: issued.name + '=' + issued.value };
   };
   const me = (cookie: string, override = {}) => app.inject({ url: prefix + '/me', headers: { ...headers, cookie, ...override } });
+  return { service, app, headers, auth, start, prefix, post, me, begin, redeem, signIn, login, bob, alice, profiles, projectId,
+    meeting, meetings, hostTranscript, send };
+}
+
+it('issues a separate secure session only for the signed-in member and invalidates it on switch or revocation', async () => {
+  const { service, auth, start, prefix, post, me, begin, redeem, signIn, login, bob, alice, profiles, projectId } = await webFixture();
   const invalidHeaders: Record<string, string>[] = [{ origin: 'https://other.example.test' }, { host: 'other.example.test' },
     { 'x-forwarded-proto': 'http' }, { 'x-starmate-wps': '' }];
   for (const invalid of invalidHeaders) {
@@ -117,7 +132,7 @@ it('issues a separate secure session only for the signed-in member and invalidat
   expect(login).not.toHaveBeenCalled();
   const { tx, code, cookie } = await signIn();
   const user = (await me(cookie)).json();
-  expect(user).toMatchObject({ userId: bob.userId, displayName: 'bob' });
+  expect(user).toMatchObject({ userId: bob.userId, displayName: 'bob', provider: 'wps' });
   expect((await me(cookie, { 'x-forwarded-proto': 'http' })).statusCode).toBe(401);
   expect((await redeem(tx, code)).statusCode).toBe(401);
   expect((await redeem(await begin(), code)).statusCode).toBe(401);
@@ -160,6 +175,70 @@ it('issues a separate secure session only for the signed-in member and invalidat
   db.run('UPDATE p1_project_members SET version=version+1 WHERE project_id=? AND user_id=?', projectId, bob.userId);
   expect((await me(third.cookie)).statusCode).toBe(401);
   expect(db.all('SELECT * FROM auth_users')).toHaveLength(2);
+}, 60_000);
+
+it('grants one host-only transcript after a private reminder, then indexes a single searchable project note', async () => {
+  const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, hostTranscript } = await webFixture(true);
+  const db = service.cp.store.database;
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  expect(meetings).toHaveBeenCalledWith({ known: [], sinceMs: expect.any(Number) });
+  const [notice] = send.mock.calls[0]!;
+  expect(notice).toMatchObject({ target: 'user', id: meeting.hostId, text: expect.stringContaining('你主持的会议「导出评审」') });
+  expect(notice.text).toContain('项目知识库');
+  const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(notice.text)?.[1];
+  expect(confirmation).toBeDefined();
+  const grant = '/rd-api/api/wps/meeting-grant';
+  const read = (cookie: string, project = projectId) => app.inject({ url: grant + '?projectId=' + project,
+    headers: { host: headers.host, 'x-forwarded-proto': 'https', cookie } });
+  const { cookie, code: loginCode } = await signIn();
+  const csrf = (await me(cookie)).json().csrfToken as string;
+  const write = (payload: object, overrides: Record<string, string> = {}) => app.inject({ method: 'POST', url: grant, payload,
+    headers: { host: headers.host, origin: headers.origin, 'x-forwarded-proto': 'https', cookie, 'x-csrf-token': csrf, ...overrides } });
+  const form = { projectId, confirmation, kind: 'minutes', code: randomUUID() };
+  expect((await read('')).statusCode).toBe(401);
+  const pending = await read(cookie);
+  expect(pending.json()).toEqual({ appId: 'app', pending: 1 });
+  expect(pending.headers['cache-control']).toContain('no-store');
+  expect((await read(cookie, 'other')).json()).toEqual({ appId: 'app', pending: 0 });
+  expect((await write(form, { cookie: '' })).statusCode).toBe(401);
+  expect((await write(form, { 'x-csrf-token': '' })).statusCode).toBe(403);
+  expect((await write(form, { origin: 'https://rd.example.test' })).statusCode).toBe(403);
+  expect((await write({ ...form, meetingId: 'other' })).statusCode).toBe(400);
+  expect((await write({ ...form, projectId: 'other', code: randomUUID() })).statusCode).toBe(403);
+  expect((await write({ ...form, code: loginCode })).statusCode).toBe(401);
+  login.mockResolvedValueOnce({ companyId, wpsUserId: 'wps-alice', expiresIn: 600 });
+  const other = await signIn();
+  expect((await read(other.cookie)).json()).toEqual({ appId: 'app', pending: 0 });
+  const otherCsrf = (await me(other.cookie)).json().csrfToken as string;
+  expect((await write({ ...form, code: randomUUID() }, { cookie: other.cookie, 'x-csrf-token': otherCsrf })).json()).toMatchObject({ saved: false });
+  expect(hostTranscript).not.toHaveBeenCalled();
+  expect(searchMeetingKnowledge(db, projectId, '导出超时')).toEqual([]);
+
+  hostTranscript.mockResolvedValueOnce({ status: 'pending' });
+  const first = await write(form);
+  expect(first.json()).toMatchObject({ saved: false, message: expect.stringContaining('同一确认码') });
+  expect(first.body).not.toContain(form.code);
+  expect((await write(form)).statusCode).toBe(401);
+  expect(hostTranscript).toHaveBeenCalledTimes(1);
+  expect((await read(cookie)).json().pending).toBe(1);
+  const retry = { ...form, kind: 'recordings', code: randomUUID() };
+  const done = await write(retry);
+  expect(done.json()).toMatchObject({ saved: true, message: expect.stringContaining('已收录到项目知识库') });
+  expect(done.headers['cache-control']).toContain('no-store');
+  expect(done.body).not.toContain(retry.code);
+  expect(hostTranscript).toHaveBeenLastCalledWith({ meetingId: meeting.meetingId, hostId: meeting.hostId,
+    endedAt: meeting.endedAt, code: retry.code, kind: 'recordings' });
+  expect((await read(cookie)).json().pending).toBe(0);
+  expect((await write({ ...form, code: randomUUID() })).json()).toMatchObject({ saved: false });
+  expect(hostTranscript).toHaveBeenCalledTimes(2);
+  const list = await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie: other.cookie } });
+  const { notes } = list.json();
+  expect(notes).toMatchObject([{ projectId, title: meeting.subject, source: 'wps_meeting', knowledgeIndexed: true }]);
+  expect(list.body).not.toContain(retry.code);
+  expect(searchMeetingKnowledge(db, projectId, '导出超时怎么解决？')[0]).toMatchObject({
+    documentId: notes[0].id, title: meeting.subject, text: '林岚：需要修复导出超时',
+  });
+  expect(searchMeetingKnowledge(db, 'other', '导出超时')).toEqual([]);
 }, 60_000);
 
 it('opens the existing writable databases with pilot workers and does not reply again after process restart', async () => {
