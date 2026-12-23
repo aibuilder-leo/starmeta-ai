@@ -1,6 +1,6 @@
 import type { ManualConfirmation, PersonalAvailability } from '@starmeta-ai/contracts/rd/browser';
 import type {
-  EmployeeAccess, SessionWorkOutput,
+  EmployeeAccess, SessionWorkOutput, FailureRetrospectiveView,
   CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, SourceKind, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
 } from '@starmeta-ai/contracts/rd';
 import type { DeliveryBaseline } from '@starmeta-ai/contracts/rd/browser';
@@ -122,6 +122,7 @@ export interface V3Session {
     knowledge?: SessionView['session']['knowledge'];
     gates: GateView[];
     memoryTrails?: ProjectMemoryTrail[];
+    failureRetrospectives?: FailureRetrospectiveView[];
     memories?: Array<{ id: string; revision: number; scope: string; text: string }>;
     proposedMemories?: Array<{ id: string; text: string; version: number; scope: string }>;
     sandboxes: SandboxView[];

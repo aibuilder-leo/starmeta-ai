@@ -53,6 +53,7 @@ import { buildRepoMap } from '../repo-map';
 import { deployTargetOf } from '../release';
 import { exportBundle, importCandidate } from '../runners/bundle';
 import { p1RunAuthority } from '../p1/run-authority';
+import { recordFailureRetrospectiveEvent } from '../p1/failure-retrospective';
 import { p1ActionReadyToResume } from '../p1/task-action-binding';
 import * as team from './team';
 import * as parallel from './parallel';
@@ -2371,6 +2372,14 @@ function enterWait(deps: ControlPlaneDeps, taskId: string, event: 'ask' | 'draft
 
 export function onSessionSettled(deps: ControlPlaneDeps, taskId: string): void {
   const task = deps.store.mustTask(taskId);
+  if (deps.state.p1Active && task.state === 'failed') {
+    try {
+      recordFailureRetrospectiveEvent(deps.store.database, task, deps.store.listRuns(taskId).at(-1));
+    } catch {
+      // Learning is best-effort and must never change the execution result or block recovery.
+      log.warn('failure_retrospective.snapshot_failed', { taskId });
+    }
+  }
   // 终态（完成 / 部分完成 / 取消）回收沙箱；失败与停止保留沙箱供返工。
   if (['done', 'partial', 'cancelled'].includes(task.state)) void sandboxes.scheduleSandboxRelease(deps, taskId);
   if (task.parent_task_id) {

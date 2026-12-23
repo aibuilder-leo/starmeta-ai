@@ -23,7 +23,7 @@ it('upgrades a v15 account store without discarding either database and prevents
     const existing = new ChatService(chats, new FakeChatRuntime(), () => false).create('tester');
     chats.raw.close();
     const upgraded = openDatabase(file, { p1: plan });
-    expect(upgraded.get('SELECT MAX(version) AS n FROM schema_migrations')).toEqual({ n: 17 });
+    expect(upgraded.get('SELECT MAX(version) AS n FROM schema_migrations')).toEqual({ n: 18 });
     expect(upgraded.get('SELECT item FROM preserved')).toEqual({ item: '1' });
     expect(upgraded.all('SELECT * FROM p1_task_learnings')).toEqual([]);
     upgraded.raw.close();
@@ -32,6 +32,7 @@ it('upgrades a v15 account store without discarding either database and prevents
     migrated.raw.close();
     expect(readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v16-'))).toHaveLength(3);
     expect(readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v17-'))).toHaveLength(3);
+    expect(readdirSync(join(dir, 'backups')).filter(name => name.startsWith('pre-p1-v18-'))).toHaveLength(3);
     expect(() => openDatabase(file, { p1: old })).toThrow('newer');
     const preview = new DatabaseSync(join(dir, 'preview.sqlite'));
     preview.exec('CREATE TABLE p1_preview_snapshot(singleton INTEGER)');

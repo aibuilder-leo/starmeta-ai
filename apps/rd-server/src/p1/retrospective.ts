@@ -1,16 +1,17 @@
 import { log } from '../log';
 import { measureCall } from '../operations-metrics';
 import { createHash, randomUUID } from 'node:crypto';
-import { DeliveryEventV1, ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
+import { DeliveryEventV1, ErrorCodes, FailureRetrospectiveAnalysis, RdError } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
 import type { ChatRuntime } from '../chat/service';
 import type { Db } from '../db';
 import { KnowledgeStore } from '../knowledge-store';
 import { verifyDecisionEvent } from './growth';
 import { growthText, recordGrowthActivity } from './growth-support';
+import { failureEvidenceEligible } from './failure-retrospective';
 import {
   buildRetrospectivePrompt, RETROSPECTIVE_PROMPT_VERSION, RETROSPECTIVE_SYSTEM_PROMPT,
-  type RetrospectiveInput,
+  buildFailureRetrospectivePrompt, FAILURE_RETROSPECTIVE_PROMPT_VERSION, type FailureRetrospectiveInput, type RetrospectiveInput,
 } from './retrospective-prompt';
 
 /** 运行一次复盘回合：输入提示词，输出模型原文。零工具、只允许一次模型调用。 */
@@ -67,10 +68,20 @@ const RetrospectiveOutput = z.strictObject({
   })).max(3),
 });
 
-export type RetrospectiveLesson = z.infer<typeof RetrospectiveOutput>['lessons'][number];
+const FailureRetrospectiveOutput = z.strictObject({
+  analysis: FailureRetrospectiveAnalysis,
+  lessons: z.array(z.strictObject({ text: z.string().min(1).max(500), scope: z.enum(['project','employee']),
+    category: z.enum(['rule','coding','description','execution']), confidence: z.number().min(0).max(1),
+    basis: z.enum(['observed_ineffective','supported_prevention']), evidence: z.array(z.string().min(1).max(40)).min(1).max(10),
+    futureValue: z.strictObject({ score: z.number().min(0).max(1), why: z.string().min(1).max(200) }),
+    conflictsWith: z.number().int().positive().nullable(), })).max(3),
+});
+type FailureOutput = z.infer<typeof FailureRetrospectiveOutput>;
+export type RetrospectiveLesson = z.infer<typeof RetrospectiveOutput>['lessons'][number] | FailureOutput['lessons'][number];
 
 /** 帮助评分达到这个值才生成记忆（决定：0.6）；低于它的经验只记录在成长动态里。 */
 export const LEARNING_REMEMBER_THRESHOLD = 0.6;
+const FAILURE_CONFIDENCE_THRESHOLD = 0.7;
 
 /** 证据只能引用本轮提示里真实存在的部分。 */
 function evidenceExists(ref: string, input: RetrospectiveInput | undefined): boolean {
@@ -80,6 +91,24 @@ function evidenceExists(ref: string, input: RetrospectiveInput | undefined): boo
   if (ref === 'files') return input.changedFiles !== null && input.changedFiles.length > 0;
   const comment = /^comment:(\d+)$/.exec(ref);
   return comment ? Number(comment[1]) >= 1 && Number(comment[1]) <= input.comments.length : false;
+}
+
+export function parseFailureRetrospectiveOutput(raw: string, input: FailureRetrospectiveInput): FailureOutput {
+  const start = raw.indexOf('{'), end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error('invalid_output');
+  const output = FailureRetrospectiveOutput.parse(JSON.parse(raw.slice(start, end + 1)));
+  const references = (refs: string[]) => refs.filter(ref => input.facts.some(fact => fact.ref === ref));
+  const hasFailure = (refs: string[]) => refs.some(ref => input.facts.some(fact => fact.ref === ref && fact.failed));
+  const analysis = { ...output.analysis, symptom: growthText(output.analysis.symptom) || '未能确认错误现象', possibleCause: growthText(output.analysis.possibleCause) || '未能确认原因',
+    hypothesis: output.analysis.hypothesis ? growthText(output.analysis.hypothesis) : null, evidence: references(output.analysis.evidence) };
+  if (!hasFailure(analysis.evidence) || analysis.evidence.length !== output.analysis.evidence.length) {
+    analysis.category = 'unknown'; analysis.confidence = 0;
+    analysis.possibleCause = '证据不足，暂不能确定失败原因'; analysis.hypothesis = null;
+  }
+  const lessons = analysis.confidence >= FAILURE_CONFIDENCE_THRESHOLD && !['infrastructure','unknown'].includes(analysis.category)
+    ? output.lessons.filter(lesson => lesson.confidence >= FAILURE_CONFIDENCE_THRESHOLD && lesson.evidence.every(ref => references([ref]).length)
+      && hasFailure(lesson.evidence)).map(lesson => ({ ...lesson, futureValue: { ...lesson.futureValue, why: growthText(lesson.futureValue.why) || '待确认' } })) : [];
+  return { analysis, lessons };
 }
 
 /** 解析模型输出：取第一个 { 到最后一个 } 之间的内容再严格校验。 */
@@ -100,9 +129,10 @@ interface RetrospectiveRow {
   event_id: string;
   project_id: string;
   task_id: string;
-  delivery_version: number;
-  review_id: string;
-  decision: 'accept' | 'reject';
+  delivery_version: number | null;
+  review_id: string | null;
+  decision: 'accept' | 'reject' | 'failure';
+  run_id?: string | null;
   state: RetrospectiveState;
   reason_code: string | null;
   attempts: number;
@@ -159,13 +189,29 @@ export class P1Retrospectives {
       const events = this.db.all<{ event_id: string; project_id: string; task_id: string; kind: string; envelope_json: string }>(`
         SELECT e.event_id,e.project_id,e.task_id,e.kind,e.envelope_json FROM p1_domain_events e
         LEFT JOIN p1_retrospectives r ON r.event_id=e.event_id
-        WHERE e.kind IN ('delivery.accepted','delivery.rejected') AND r.event_id IS NULL
+        WHERE (e.kind IN ('delivery.accepted','delivery.rejected') OR (e.kind='task.failed' AND json_valid(e.envelope_json)
+          AND json_extract(e.envelope_json,'$.payload.failure.runId') IS NOT NULL)) AND r.event_id IS NULL
         ORDER BY e.cursor LIMIT ?`, limit);
       let queued = 0;
       let skipped = 0;
       for (const record of events) {
         let event: DeliveryEventV1;
         try { event = DeliveryEventV1.parse(JSON.parse(record.envelope_json)); } catch { skipped += 1; continue; }
+        if (event.kind === 'task.failed') {
+          const snapshot = event.payload.failure;
+          if (!snapshot) continue;
+          const task = this.db.get<TaskRow & { project_id: string }>('SELECT * FROM tasks WHERE id=?', event.taskId);
+          const run = this.db.get<{ id: string }>("SELECT id FROM runs WHERE id=? AND task_id=? AND status='failed' AND ended_at=?", snapshot.runId, event.taskId, event.occurredAt);
+          if (!task || !run || task.project_id !== event.projectId) { skipped += 1; continue; }
+          const settings = this.projectSettings(event.projectId);
+          const reason = !settings.enabled || !settings.enabledAt || event.occurredAt < settings.enabledAt ? 'disabled'
+            : !failureEvidenceEligible(event) ? 'insufficient_failure_evidence' : !this.runtime ? 'runtime_unavailable' : null;
+          const inserted = this.db.run(`INSERT OR IGNORE INTO p1_retrospectives(event_id,project_id,task_id,delivery_version,review_id,decision,state,
+            reason_code,attempts,next_attempt_at,created_at,updated_at,run_id) VALUES (?,?,?,NULL,NULL,'failure',?,?,0,?,?,?,?)`,
+            event.eventId, event.projectId, event.taskId, reason ? 'skipped' : 'queued', reason, reason ? null : at, at, at, snapshot.runId);
+          if (inserted.changes) { if (reason) skipped += 1; else queued += 1; }
+          continue;
+        }
         // 表上有 reviews 外键；没有审阅记录的事件无法落 skipped 行，只计数（下一轮仍会看到，代价很小）。
         const decisionId = (event.payload as { decisionId?: string }).decisionId;
         if (!decisionId) { skipped += 1; continue; }
@@ -206,14 +252,35 @@ export class P1Retrospectives {
     return { enabled: raw.retrospective?.enabled === true, enabledAt: raw.retrospective?.enabledAt ?? null };
   }
 
+  private failureStillEnabled(row: RetrospectiveRow): boolean {
+    const setting = this.projectSettings(row.project_id);
+    if (!setting.enabled || !setting.enabledAt || !row.run_id) return false;
+    const source = this.db.get<{ ended_at: string | null }>('SELECT ended_at FROM runs WHERE id=? AND task_id=?', row.run_id, row.task_id);
+    return Boolean(source?.ended_at && source.ended_at >= setting.enabledAt);
+  }
+
   /** 一次最多处理一条：认领（带租约）→ 组装输入 → 一次模型调用 → 解析 → 短事务写入。 */
   async drain(): Promise<{ processed: number }> {
     if (!this.runtime) return { processed: 0 };
     const claimed = this.claim();
     if (!claimed) return { processed: 0 };
-    const input = this.collect(claimed.row);
-    this.inputs.set(claimed.row.event_id, input);
-    const prompt = buildRetrospectivePrompt(input);
+    if (claimed.row.decision === 'failure' && !this.failureStillEnabled(claimed.row)) {
+      this.db.run(`UPDATE p1_retrospectives SET state='skipped', reason_code='disabled', lease_until=NULL, updated_at=?
+        WHERE event_id=? AND state='running' AND attempts=?`, this.now(), claimed.row.event_id, claimed.attempts);
+      return { processed: 1 };
+    }
+    let prompt: string;
+    let failureInput: FailureRetrospectiveInput | undefined;
+    try {
+      if (claimed.row.decision === 'failure') {
+        const built = buildFailureRetrospectivePrompt(this.collectFailure(claimed.row));
+        prompt = built.prompt; failureInput = built.input;
+      } else {
+        const input = this.collect(claimed.row);
+        this.inputs.set(claimed.row.event_id, input);
+        prompt = buildRetrospectivePrompt(input);
+      }
+    } catch { return this.fail(claimed, 'invalid_input'); }
     const inputHash = 'sha256:' + createHash('sha256').update(prompt).digest('hex');
     this.db.run('UPDATE p1_retrospectives SET input_hash=?, updated_at=? WHERE event_id=? AND state=?',
       inputHash, this.now(), claimed.row.event_id, 'running');
@@ -225,8 +292,12 @@ export class P1Retrospectives {
       return this.fail(claimed, timeout ? 'runtime_timeout' : 'runtime_failed');
     }
     let lessons: RetrospectiveLesson[];
-    try { lessons = parseRetrospectiveOutput(output); } catch { return this.fail(claimed, 'invalid_output'); }
-    return this.finish(claimed, lessons);
+    let failure: FailureOutput | undefined;
+    try {
+      if (failureInput) { failure = parseFailureRetrospectiveOutput(output, failureInput); lessons = failure.lessons; }
+      else lessons = parseRetrospectiveOutput(output);
+    } catch { return this.fail(claimed, 'invalid_output'); }
+    return this.finish(claimed, lessons, failure);
   }
 
   private claim(): { row: RetrospectiveRow; attempts: number } | undefined {
@@ -251,10 +322,26 @@ export class P1Retrospectives {
   private readonly existingIds = new Map<string, string[]>();
   private readonly inputs = new Map<string, RetrospectiveInput>();
 
+  private collectFailure(row: RetrospectiveRow): FailureRetrospectiveInput {
+    const envelope = this.db.get<{ envelope_json: string }>('SELECT envelope_json FROM p1_domain_events WHERE event_id=?', row.event_id);
+    const event = DeliveryEventV1.parse(JSON.parse(envelope?.envelope_json ?? '{}'));
+    if (event.kind !== 'task.failed' || !event.payload.failure || event.payload.failure.runId !== row.run_id ||
+        !failureEvidenceEligible(event) || event.taskId !== row.task_id || event.projectId !== row.project_id) throw new Error('invalid_failure_source');
+    const snapshot = event.payload.failure;
+    const task = this.db.get<TaskRow>('SELECT goal,employee_id,task_kind,work_kind FROM tasks WHERE id=? AND project_id=?', row.task_id, row.project_id);
+    if (!task || task.employee_id !== snapshot.employeeId) throw new Error('failure_employee_changed');
+    const existing = this.db.all<{ id: string; text: string }>(`SELECT id,text FROM memories WHERE origin_project_id=?
+      AND state IN ('active','proposed') AND purge_pending=0 AND (scope='project' OR (scope='employee' AND scope_ref=?))
+      ORDER BY updated_at DESC,id DESC LIMIT 20`, row.project_id, snapshot.employeeId);
+    this.existingIds.set(row.event_id, existing.map(item => item.id));
+    return { goal: snapshot.goal, checkpoint: snapshot.checkpoint, reasonCode: event.payload.reasonCode, facts: snapshot.facts,
+      existingLessons: existing.map(item => item.text) };
+  }
+
   private collect(row: RetrospectiveRow): RetrospectiveInput {
     const task = this.db.get<TaskRow>('SELECT goal,employee_id,task_kind,work_kind FROM tasks WHERE id=?', row.task_id);
     const review = this.db.get<ReviewRow>('SELECT * FROM reviews WHERE id=?', row.review_id);
-    if (!task || !review) throw new RdError(ErrorCodes.conflict, '复盘输入缺失');
+    if (!task || !review || row.decision === 'failure') throw new RdError(ErrorCodes.conflict, '复盘输入缺失');
     const evidence = review.evidence_id
       ? this.db.get<{ plan_version_id: string | null }>('SELECT plan_version_id FROM evidence WHERE id=?', review.evidence_id)
       : undefined;
@@ -306,13 +393,13 @@ export class P1Retrospectives {
     } catch { return null; }
   }
 
-  private finish(claimed: { row: RetrospectiveRow; attempts: number }, lessons: RetrospectiveLesson[]): { processed: number } {
+  private finish(claimed: { row: RetrospectiveRow; attempts: number }, lessons: RetrospectiveLesson[], failure?: FailureOutput): { processed: number } {
     return this.db.tx(() => {
       const row = this.db.get<RetrospectiveRow>('SELECT * FROM p1_retrospectives WHERE event_id=?', claimed.row.event_id);
       if (!row || row.state !== 'running' || row.attempts !== claimed.attempts) return { processed: 0 };
       const at = this.now();
       const settings = this.projectSettings(row.project_id);
-      if (!settings.enabled) {
+      if (!settings.enabled || (row.decision === 'failure' && !this.failureStillEnabled(row))) {
         this.db.run(`UPDATE p1_retrospectives SET state='skipped', reason_code='disabled', lease_until=NULL, updated_at=? WHERE event_id=?`, at, row.event_id);
         return { processed: 1 };
       }
@@ -328,6 +415,14 @@ export class P1Retrospectives {
       const existingIds = this.existingIds.get(row.event_id) ?? [];
       this.inputs.delete(row.event_id);
       this.existingIds.delete(row.event_id);
+      if (failure) {
+        const event = DeliveryEventV1.parse(JSON.parse(this.db.get<{ envelope_json: string }>('SELECT envelope_json FROM p1_domain_events WHERE event_id=?', row.event_id)!.envelope_json));
+        if (event.kind !== 'task.failed' || event.payload.failure?.employeeId !== task.employee_id) {
+          this.db.run("UPDATE p1_retrospectives SET state='skipped', reason_code='employee_changed',lease_until=NULL,updated_at=? WHERE event_id=?", at, row.event_id);
+          return { processed: 1 };
+        }
+        this.db.run('UPDATE p1_retrospectives SET analysis_json=? WHERE event_id=?', JSON.stringify(failure.analysis), row.event_id);
+      }
       for (const lesson of lessons) {
         const text = growthText(lesson.text);
         if (!text) continue;
@@ -336,7 +431,8 @@ export class P1Retrospectives {
         seen.add(key);
         const learning = lesson.category && lesson.futureValue ? {
           category: lesson.category, future: lesson.futureValue,
-          evidence: (lesson.evidence ?? []).filter((ref) => evidenceExists(ref, input)),
+          confidence: 'confidence' in lesson ? lesson.confidence : undefined, basis: 'basis' in lesson ? lesson.basis : undefined,
+          evidence: failure ? (lesson.evidence ?? []) : (lesson.evidence ?? []).filter((ref) => evidenceExists(ref, input)),
           conflict: lesson.conflictsWith ? existingIds[lesson.conflictsWith - 1] ?? null : null,
         } : null;
         // 新格式：没有可查证据的经验直接丢弃；帮助评分低于阈值的只记录、不生成记忆。
@@ -363,7 +459,8 @@ export class P1Retrospectives {
       this.db.run(`UPDATE p1_retrospectives SET state='succeeded', memory_ids_json=?, lease_until=NULL, updated_at=? WHERE event_id=?`,
         JSON.stringify(ids), at, row.event_id);
       this.options.emitEvent?.({ taskId: row.task_id, runId: null, type: 'retrospective.proposed', payload: {
-        count: ids.length, promptVersion: RETROSPECTIVE_PROMPT_VERSION,
+        count: ids.length, promptVersion: failure ? FAILURE_RETROSPECTIVE_PROMPT_VERSION : RETROSPECTIVE_PROMPT_VERSION,
+        ...(failure ? { source: 'failure', runId: row.run_id, analysis: failure.analysis } : {}),
         summary: ids.length ? `员工复盘提出 ${ids.length} 条待确认经验` : '员工复盘未提出新经验',
       } });
       return { processed: 1 };
@@ -371,11 +468,14 @@ export class P1Retrospectives {
   }
 
   private recordLearning(row: RetrospectiveRow, employeeId: string, text: string,
-    learning: { category: string; future: { score: number; why: string }; evidence: string[]; conflict: string | null },
+    learning: { category: string; future: { score: number; why: string }; evidence: string[]; conflict: string | null;
+      confidence?: number; basis?: 'observed_ineffective' | 'supported_prevention' },
     state: 'noted' | 'remembered' | 'pending_conflict', memoryId: string | null, at: string): void {
+    const id = 'lrn_' + randomUUID();
     this.db.run(`INSERT INTO p1_task_learnings(id,event_id,project_id,task_id,employee_id,category,text,evidence_json,future_score,future_why,state,memory_id,conflict_memory_id,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'lrn_' + randomUUID(), row.event_id, row.project_id, row.task_id, employeeId, learning.category, text,
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, row.event_id, row.project_id, row.task_id, employeeId, learning.category, text,
       JSON.stringify(learning.evidence), learning.future.score, learning.future.why, state, memoryId, learning.conflict, at);
+    if (row.decision === 'failure') this.db.run('UPDATE p1_task_learnings SET confidence=?,basis=? WHERE id=?', learning.confidence ?? null, learning.basis ?? null, id);
   }
 
   private knownLessonTexts(row: RetrospectiveRow): Set<string> {

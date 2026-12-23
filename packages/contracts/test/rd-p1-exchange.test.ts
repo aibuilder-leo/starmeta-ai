@@ -76,6 +76,11 @@ describe('P1 exchange v1 shared contracts', () => {
     const { event } = fixture;
     expect(DeliveryEventV1.safeParse({ ...event, kind: 'gate.opened', deliveryVersion: null, payload: { gateId: 'gate_1', gateVersion: 1 } }).success).toBe(true);
     expect(DeliveryEventV1.safeParse({ ...event, kind: 'task.failed', responsibleUserId: null, deliveryVersion: null, payload: { reasonCode: 'verification_failed' } }).success).toBe(true);
+    const failed = { ...event, kind: 'task.failed', responsibleUserId: null, deliveryVersion: null, payload: { reasonCode: 'verification_failed',
+      failure: { runId: 'run_1', employeeId: 'emp_1', goal: 'fix bounds', checkpoint: 'verify',
+        facts: [{ ref: 'test:1:0', text: 'exitCode=1', failed: true }] } } };
+    expect(DeliveryEventV1.safeParse(failed).success).toBe(true);
+    expect(DeliveryEventV1.safeParse({ ...failed, payload: { ...failed.payload, failure: { ...failed.payload.failure, runId: undefined } } }).success).toBe(false);
     expect(DeliveryEventV1.safeParse({ ...event, kind: 'delivery.ready', payload: { deliveryId: 'delivery_1' } }).success).toBe(true);
     expect(DeliveryEventV1.safeParse({ ...event, actor: fixture.callers.member }).success).toBe(false);
     expect(DeliveryEventV1.safeParse({ ...event, deliveryVersion: 0 }).success).toBe(false);

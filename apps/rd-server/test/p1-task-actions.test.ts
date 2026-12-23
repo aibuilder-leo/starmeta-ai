@@ -7,6 +7,7 @@ import { AUTH_SESSION_COOKIE, createAuthService, SqliteAuthRepository } from '..
 import { openServer } from '../src/boot';
 import { buildDshTaskPrompt } from '../src/dsh-coding';
 import { createWritableP1 } from '../src/p1/writable';
+import type { RetrospectiveRuntime } from '../src/p1/retrospective';
 import type { P1HttpOptions } from '../src/p1/http';
 import { p1RunAuthority } from '../src/p1/run-authority';
 import { p1ActionReadyToResume, p1RetryBinding } from '../src/p1/task-action-binding';
@@ -15,13 +16,14 @@ import { FakeSandboxProvider } from '../src/providers/fake-sandbox';
 import { FakeRuntime, type AttemptContext, type RuntimeResult } from '../src/runtime';
 import { acknowledgeCloud, hire, removeTestDir } from './helpers';
 
-async function fixture(runtime = new FakeRuntime()) {
+async function fixture(runtime = new FakeRuntime(), retrospectiveRuntime?: RetrospectiveRuntime) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-p1-task-actions-'));
   const issuer = 'https://id.example.test';
   const origin = 'https://rd.example.test';
   const publisher = new FakePublisher();
   const sandboxProvider = new FakeSandboxProvider({ dataDir: dir });
   const writable = createWritableP1(dir, {
+    retrospectiveRuntime,
     redirectUri: new URL('/rd-api/api/auth/callback', origin),
     existingProjectOwners: [{ projectId: 'prj_demo', issuer, sub: 'owner' }],
     auth: repository => createAuthService({ repository, publicOrigin: origin,
@@ -41,7 +43,7 @@ async function fixture(runtime = new FakeRuntime()) {
   acknowledgeCloud(server);
   const employee = await hire(server.cp);
   return {
-    caller, publisher, sandboxProvider, employee, get server() { return server; }, get actions() { return options.taskActions!; },
+    caller, publisher, sandboxProvider, employee, get server() { return server; }, get actions() { return options.taskActions!; }, get retrospectives() { return options.retrospectives!; },
     start: async (goal: string) => (await options.start!.start(caller,
       { requestId: goal, projectId: 'prj_demo', employeeId: employee.id, goal, workKind: 'code', runnerPref: 'auto' }, goal)).task.id,
     drive: () => options.start!.drain(),
@@ -53,6 +55,42 @@ async function fixture(runtime = new FakeRuntime()) {
     async close() { await server.release(); removeTestDir(dir); },
   };
 }
+
+it('learns once after real terminal verification failure, not per auto retry, and preserves the failed review after manual recovery', async () => {
+  const prompts: string[] = [];
+  const f = await fixture(new FakeRuntime(), { async run({ prompt }) {
+    prompts.push(prompt);
+    const data = JSON.parse(prompt.split('\n')[1]!) as { facts: Array<{ref:string; failed:boolean}> };
+    const ref = data.facts.find(item=>item.failed)!.ref;
+    return JSON.stringify({ analysis: { category:'verification', symptom:'必需测试未通过',possibleCause:'应核对断言与实现',confidence:0.85,evidence:[ref],hypothesis:null },
+      lessons:[{ text:'必需测试失败时先检查实际断言与预期',scope:'project',category:'execution',confidence:0.85,basis:'supported_prevention',evidence:[ref],futureValue:{score:0.9,why:'通用回归策略'},conflictsWith:null }] });
+  } });
+  try {
+    const db = f.server.cp.store.database;
+    db.run("UPDATE projects SET settings_json=json_set(settings_json,'$.retrospective',json(?)) WHERE id='prj_demo'", JSON.stringify({enabled:true,enabledAt:'2020-01-01T00:00:00.000Z'}));
+    const id = await f.start('失败复盘集成测试');
+    db.run("UPDATE tasks SET budget_json=json_set(budget_json,'$.maxVerifyFails',2) WHERE id=?", id);
+    f.sandboxProvider.setReplay({ 'node test/check.mjs': { exitCode: 1, stdout: ['STARMATE_RESULT passed=0 failed=1'] } });
+    await f.drive();
+    const failed = f.server.cp.store.mustTask(id);
+    expect(failed.state).toBe('failed');
+    expect(db.get<{n:number}>("SELECT COUNT(*) AS n FROM run_events WHERE task_id=? AND type='verify.finished'",id)?.n).toBeGreaterThanOrEqual(2);
+    expect(db.all("SELECT event_id FROM p1_domain_events WHERE task_id=? AND kind='task.failed'",id)).toHaveLength(1);
+    expect(db.get('SELECT COUNT(*) AS n FROM reviews WHERE task_id=?',id)).toEqual({n:0});
+    await expect.poll(async()=>{
+      f.retrospectives.enqueue(); await f.retrospectives.drain();
+      return f.server.cp.getSession(id).session.failureRetrospectives[0]?.state;
+    },{timeout:10_000}).toBe('succeeded');
+    expect(prompts).toHaveLength(1);
+    expect(f.server.cp.getSession(id).session.failureRetrospectives[0]).toMatchObject({proposedCount:1});
+    expect(db.get('SELECT state FROM memories WHERE source_session_id=?',id)).toEqual({state:'proposed'});
+    f.sandboxProvider.setReplay({});
+    const retry = f.actions.retry(f.caller,id,{expectedVersion:failed.version},'failure-retry');
+    await f.actions.drain(retry.operationId);
+    expect(f.server.cp.getSession(id).task.state).toBe('review');
+    expect(f.server.cp.getSession(id).session.failureRetrospectives).toHaveLength(1);
+  } finally { await f.close(); }
+},120_000);
 
 class ClarifyingRuntime extends FakeRuntime {
   continuationPrompt: string | undefined;
