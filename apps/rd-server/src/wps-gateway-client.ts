@@ -6,9 +6,10 @@ import type { z } from 'zod';
 import { OutboxUnknownError } from './outbox';
 
 type Rpc = typeof WpsGatewayRpc;
-export type WpsTransport = {
+type GatewayMethods = {
   [K in keyof Rpc]: (input: z.infer<Rpc[K]['input']>) => Promise<z.infer<Rpc[K]['output']>>;
 };
+export type WpsTransport = Omit<GatewayMethods, 'hostTranscript'> & Partial<Pick<GatewayMethods, 'hostTranscript'>>;
 export interface WpsPilotOptions {
   gateway: WpsTransport;
   companyId: string;
@@ -43,10 +44,10 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
     const post = (route: keyof Rpc, value: unknown) => new Promise<unknown>((resolve, reject) => {
       const body = JSON.stringify(WpsGatewayRpc[route].input.parse(value));
       const failed = () => reject(new Error('wps_gateway_unavailable'));
-      const routeScope = route === 'login' ? loginScope : scope;
+      const routeScope = route === 'login' || route === 'hostTranscript' ? loginScope : scope;
       if (!routeScope) return failed();
       // 群消息和会议转写体积较大，且网关要向 WPS 查询多次。
-      const bulk = route === 'history' || route === 'meetings' || route === 'transcript';
+      const bulk = route === 'history' || route === 'meetings' || route === 'transcript' || route === 'hostTranscript';
       const limit = bulk ? 256 * 1024 : 65536;
       const req = request(new URL('/' + route, origin), {
         ...tls, method: 'POST', signal: AbortSignal.timeout(bulk ? 60_000 : 10_000),
@@ -74,6 +75,7 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       ack: async input => WpsGatewayRpc.ack.output.parse(await post('ack', input)),
       history: async input => WpsGatewayRpc.history.output.parse(await post('history', input)),
       meetings: async input => WpsGatewayRpc.meetings.output.parse(await post('meetings', input)),
+      hostTranscript: async input => WpsGatewayRpc.hostTranscript.output.parse(await post('hostTranscript', input)),
       transcript: async input => WpsGatewayRpc.transcript.output.parse(await post('transcript', input)),
       user: async input => WpsGatewayRpc.user.output.parse(await post('user', input)),
       send: async input => {

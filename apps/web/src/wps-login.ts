@@ -1,5 +1,5 @@
-import { WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd/browser';
-import { enterpriseApi } from './rd-transport';
+import { WpsMeetingGrant, WpsMeetingGrantResult, WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd/browser';
+import { enterpriseApi, rdFetch } from './rd-transport';
 
 type Sdk = {
   ready(callback: () => void): void;
@@ -48,22 +48,44 @@ async function post(action: 'start' | 'login', body: object, signal: AbortSignal
   return response.json();
 }
 
-export async function loginWithWps(signal: AbortSignal) {
-  signal.throwIfAborted();
-  const { appId, challenge } = WpsWebStart.parse(await post('start', {}, signal));
+async function requestCode(appId: string, scopes: string[], signal: AbortSignal) {
   signal.throwIfAborted();
   const sdk = await loadSdk(signal);
-  await new Promise<void>(resolve => sdk.ready(resolve));
+  await new Promise<void>((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(), { once: true });
+    sdk.ready(resolve);
+  });
   signal.throwIfAborted();
   const code = await new Promise<unknown>((resolve, reject) => {
     signal.addEventListener('abort', () => reject(), { once: true });
     sdk.requestAccess({
-      params: { app_id: appId, scope_list: ['kso.user_base.read'] },
+      params: { app_id: appId, scope_list: scopes },
       onSuccess: result => resolve(result?.code),
       onError: () => reject(),
     });
   });
   signal.throwIfAborted();
+  return code;
+}
+
+export async function loginWithWps(signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { appId, challenge } = WpsWebStart.parse(await post('start', {}, signal));
+  const code = await requestCode(appId, ['kso.user_base.read'], signal);
   const body = WpsWebLogin.parse({ challenge, code });
   WpsWebSession.parse(await post('login', body, signal));
+}
+
+export async function grantWpsMeeting(appId: string, input: Omit<WpsMeetingGrant, 'code'>, signal: AbortSignal) {
+  const scopes = input.kind === 'minutes'
+    ? ['kso.meeting_minutes.read', 'kso.meeting_minutes_content.read']
+    : ['kso.meeting_recording.read', 'kso.meeting_recording_content.read'];
+  const code = await requestCode(appId, ['kso.user_base.read', ...scopes], signal);
+  const body = WpsMeetingGrant.parse({ ...input, code });
+  const response = await rdFetch('/api/wps/meeting-grant', {
+    method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'strict-origin', signal,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error();
+  return WpsMeetingGrantResult.parse(await response.json());
 }

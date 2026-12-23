@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeeting, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { MeetingNotes } from '../chat/meeting-notes';
 import { meetingKnowledgeEnabled } from '../knowledge/meetings';
 import { knowledgeRedactor } from '../knowledge/redaction';
@@ -15,6 +15,14 @@ type Input = { projectId: string; chatId: string; chatType: 'p2p' | 'group'; req
 type Row = { id: string; kind: 'group' | 'meeting'; title: string; chat_id: string | null; body: string | null; preview: string; code: string; at: number; expires_at: number };
 
 const expired = '确认码无效、已过期或纪要草稿已处理。请重新整理。';
+const grantPath = '在电脑端 WPS 协作的工作台打开「星伴」，进入对应项目的「会议纪要」，输入本场确认码，选择普通纪要或云录制，确认并授权整理';
+const grantErrors = {
+  identity: '请使用主持人本人的 WPS 账号重新授权。',
+  forbidden: 'WPS 拒绝了本次访问。请核对会议归属、所选资料的访问权限和企业导出策略。',
+  pending: '转写还在生成，请稍后用同一确认码重新授权。',
+  empty: '没有找到已就绪的这类资料。请核对是普通纪要还是云录制，或稍后用同一确认码重试。',
+  unavailable: '暂时无法读取 WPS 会后资料，请稍后用同一确认码重试。',
+};
 const redact = knowledgeRedactor();
 const oneline = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
 const clock = (at: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(at);
@@ -25,10 +33,12 @@ const clock = (at: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia
  */
 export class WpsMinutes {
   private readonly db: Db;
+  private readonly grantLimit = new MinuteLimit(6);
+  private readonly processing = new Set<string>();
   private readonly limit = new MinuteLimit(6);
 
   constructor(private readonly options: { chatDb: Db; store: Store; notes: MeetingNotes; access: ProjectAccess;
-    gateway: Pick<WpsTransport, 'history' | 'transcript'>; pilot: WpsPilot; publicOrigin?: string }) {
+    gateway: Pick<WpsTransport, 'history' | 'transcript' | 'hostTranscript'>; pilot: WpsPilot; publicOrigin?: string }) {
     this.db = options.chatDb;
     this.db.exec(`CREATE TABLE IF NOT EXISTS wps_minutes (
       id TEXT PRIMARY KEY, account_key TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, title TEXT NOT NULL, chat_id TEXT,
@@ -56,10 +66,12 @@ export class WpsMinutes {
     return this.prompt({ ...row, code });
   }
 
-  private prompt(row: Pick<Row, 'kind' | 'preview' | 'code'> & { expires_at?: number }) {
+  private prompt(row: Pick<Row, 'kind' | 'preview' | 'code' | 'body'> & { expires_at?: number }) {
     const project = oneline(this.options.store.mustProject(this.options.pilot.projectId).name);
     const deadline = row.kind === 'group' ? ' 30 分钟内' : row.expires_at ? ' ' + clock(row.expires_at) + '（北京时间）前' : ' 24 小时内';
-    return `${row.preview}\n确认后整理为项目纪要，「${project}」的所有成员都能看到原文和纪要。\n请在${deadline}私聊回复「确认 ${row.code}」，或回复「取消 ${row.code}」放弃。`;
+    const next = row.kind === 'meeting' && row.body && JSON.parse(row.body).resource === null
+      ? `${grantPath}。确认码为 ${row.code}` : `私聊回复「确认 ${row.code}」`;
+    return `${row.preview}\n确认后整理为项目纪要，「${project}」的所有成员都能看到原文和纪要。\n请在${deadline}${next}，或私聊回复「取消 ${row.code}」放弃。`;
   }
 
   /** Recover a missed private notification without redelivery, new codes or extended consent. */
@@ -136,11 +148,21 @@ export class WpsMinutes {
     return this.db.all<{ id: string }>("SELECT substr(request_id,9) AS id FROM wps_minutes WHERE kind='meeting' ORDER BY rowid DESC LIMIT 200").map(row => row.id);
   }
 
+  sinceMs() {
+    return this.db.get<{ at: number }>('SELECT at FROM wps_minutes_since WHERE only_row=1')?.at;
+  }
+
+  pendingGrants(account: string, caller: CallerContext) {
+    this.authorize({ projectId: this.options.pilot.projectId, caller, active: () => true });
+    return this.db.get<{ n: number }>(`SELECT count(*) AS n FROM wps_minutes WHERE account_key=? AND kind='meeting'
+      AND state='proposed' AND expires_at>? AND json_type(body,'$.resource')='null'`, account, Date.now())!.n;
+  }
+
   /** 登记一次会议并返回给主持人的私信；启用前结束的会议、已提醒过的会议和没有派活权限的主持人不提醒。 */
-  announce(raw: WpsMeeting, caller: CallerContext, account: string): string | undefined {
-    const meeting = WpsMeeting.parse(raw), projectId = this.options.pilot.projectId;
+  announce(raw: WpsMeetingOffer, caller: CallerContext, account: string): string | undefined {
+    const meeting = WpsMeetingOffer.parse(raw), projectId = this.options.pilot.projectId;
     meeting.subject = oneline(redact(meeting.subject)).slice(0, 100) || 'WPS 会议';
-    const since = this.db.get<{ at: number }>('SELECT at FROM wps_minutes_since')?.at;
+    const since = this.sinceMs();
     if (since === undefined || meeting.endedAt * 1000 < since ||
       !this.options.pilot.users.some(u => u.wpsUserId === meeting.hostId && u.userId === caller.subjectId)) return;
     try { this.authorize({ projectId, caller, active: () => true }); } catch { return; }
@@ -148,32 +170,55 @@ export class WpsMinutes {
     if (this.db.get('SELECT 1 FROM wps_minutes WHERE request_id=?', requestId)) return;
     const includeInKnowledge = meetingKnowledgeEnabled();
     return this.save({ kind: 'meeting', title: meeting.subject, chat_id: null, body: JSON.stringify({ ...meeting, includeInKnowledge }), at: meeting.endedAt * 1000,
-      preview: `你主持的会议「${meeting.subject}」已有会后资料，要整理成项目纪要吗？\n结束时间 · ${clock(meeting.endedAt * 1000)}\n还没有读取会议内容。确认后读取已就绪的${meeting.resource.kind === 'minutes' ? '纪要' : '录制'}转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。` +
+      preview: (!meeting.resource
+        ? `你主持的会议「${meeting.subject}」已于 ${clock(meeting.endedAt * 1000)} 结束。星伴应用无权查看会后资料，还没有读取会议内容。如果已生成转写，可授权星伴以你的身份仅整理本场所选资料，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`
+        : `你主持的会议「${meeting.subject}」已有会后资料，要整理成项目纪要吗？\n结束时间 · ${clock(meeting.endedAt * 1000)}\n还没有读取会议内容。确认后读取已就绪的${meeting.resource.kind === 'minutes' ? '纪要' : '录制'}转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`) +
         (includeInKnowledge ? '整理出的讨论要点、决定、待办和候选需求将收录到项目知识库，供本项目数字员工检索和引用。' : ''),
       expires_at: Date.now() + 86400_000 }, account, requestId);
   }
 
-  async decide(input: Input, account: string, code: string, confirm: boolean): Promise<WpsGroupResult | undefined> {
+  async grant(input: Input, account: string, form: WpsMeetingGrant) {
+    this.grantLimit.take(account);
+    const result = await this.decide(input, account, form.confirmation, true, form);
+    return { saved: result?.saved === true, message: result?.privateText ?? expired };
+  }
+
+  async decide(input: Input, account: string, code: string, confirm: boolean, grant?: WpsMeetingGrant): Promise<(WpsGroupResult & { saved?: boolean }) | undefined> {
     this.expire();
     const row = this.db.get<Row & { request_id: string }>("SELECT * FROM wps_minutes WHERE account_key=? AND code=? AND state='proposed'", account, code);
-    if (!row?.body) return;
+    if (!row?.body || (grant && (row.kind !== 'meeting' || input.projectId !== grant.projectId || !confirm))) return;
     this.authorize(input);
     if (input.chatType !== 'p2p') return { privateText: '请在与星伴的私聊中确认或取消纪要。' };
+    if (!confirm) {
+      this.db.run("UPDATE wps_minutes SET state='cancelled',body=NULL,preview='' WHERE id=?", row.id);
+      return { privateText: '已取消，未生成项目纪要。' };
+    }
+    if (this.processing.has(row.id)) return { privateText: '正在处理这场会议，请稍后查看项目纪要。' };
+    this.processing.add(row.id);
+    try { return await this.process(input, row, code, grant); }
+    finally { this.processing.delete(row.id); }
+  }
+
+  private async process(input: Input, row: Row & { request_id: string }, code: string, grant?: WpsMeetingGrant) {
     const finish = (state: string) => this.db.run("UPDATE wps_minutes SET state=?,body=NULL,preview='' WHERE id=?", state, row.id);
-    if (!confirm) { finish('cancelled'); return { privateText: '已取消，未生成项目纪要。' }; }
     if (row.kind === 'group') {
       const scope = row.chat_id && this.groupScope(row.chat_id, input.caller);
       if (!scope || !row.request_id.startsWith(scope.prefix)) { finish('expired'); return { privateText: expired }; }
     }
-    let text = row.body, truncated = false, includeInKnowledge = false;
+    let text = row.body!, truncated = false, includeInKnowledge = false;
     if (row.kind === 'meeting') {
       // Older offers did not mention indexing. Never infer permission from a later configuration change.
-      const { includeInKnowledge: offered, ...raw } = JSON.parse(row.body);
-      const { meetingId, hostId, resource } = WpsMeeting.parse(raw);
+      const { includeInKnowledge: offered, ...raw } = JSON.parse(row.body!);
+      const { meetingId, hostId, endedAt, resource } = WpsMeetingOffer.parse(raw);
       if (!this.options.pilot.users.some(u => u.wpsUserId === hostId && u.userId === input.caller.subjectId)) return { privateText: expired };
       includeInKnowledge = offered === true;
-      const result = await this.options.gateway.transcript({ meetingId, hostId, resource }).catch(() => undefined);
+      if (resource && grant) return;
+      if (!resource && !grant) return { privateText: `星伴需要你的个人授权。请${grantPath}。本场确认码为 ${code}。` };
+      const result = resource
+        ? await this.options.gateway.transcript({ meetingId, hostId, resource }).catch(() => undefined)
+        : await this.options.gateway.hostTranscript?.({ meetingId, hostId, endedAt, code: grant!.code, kind: grant!.kind }).catch(() => undefined);
       if (!result) return { privateText: '暂时读不到会议转写，请稍后用同一个确认码重试。如果一直失败，请管理员核对会议内容读取权限和企业导出策略。' };
+      if (!('text' in result)) return { privateText: grantErrors[result.status] };
       if (!result.text) return { privateText: '会议转写还在生成，请稍后用同一个确认码重试。' };
       const safe = redact(result.text);
       text = safe.slice(0, WPS_MINUTES_CHARS).replace(/[\uD800-\uDBFF]$/, '').trim();
@@ -187,6 +232,7 @@ export class WpsMinutes {
       } catch { return false; }
     };
     this.authorize(input, row.chat_id ?? undefined);
+    if (!allowed()) return { privateText: expired };
     let note: MeetingNote;
     try {
       ({ note } = await this.options.notes.create({ projectId: input.projectId, title: redact(row.title).slice(0, 100).trim() || 'WPS 会议', text, userId: input.caller.subjectId,
@@ -203,7 +249,7 @@ export class WpsMinutes {
     const actions = note.actions ?? [], count = `决定 ${note.summary.decisions.length} 项，行动项 ${actions.length} 项`;
     const link = this.options.publicOrigin ? `\n${this.options.publicOrigin.replace(/\/$/u, '')}/#/v3/meetings/${encodeURIComponent(note.projectId)}?shell=3&noteId=${note.id}` : '';
     const list = actions.slice(0, 10).map((action, index) => `${index + 1}. ${oneline(action.text).slice(0, 120)}${action.owner ? ' · ' + action.owner : ''}${action.due ? ' · ' + action.due : ''}`);
-    return { privateText: [`已生成项目纪要「${oneline(note.title)}」：${count}。`, ...list, ...(actions.length > 10 ? ['其余请在星伴查看。'] : []),
+    return { ...(grant ? { saved: true } : {}), privateText: [`已生成项目纪要「${oneline(note.title)}」：${count}。`, ...list, ...(actions.length > 10 ? ['其余请在星伴查看。'] : []),
       ...(includeInKnowledge ? [note.knowledgeIndexed ? '已收录到项目知识库，可在项目群里询问数字员工。' : '未收录到项目知识库，请核对纪要内容或收录设置。'] : []),
       ...(truncated ? [`转写超过 8 段或 ${WPS_MINUTES_CHARS} 字，仅整理了部分内容。`] : [])].join('\n') + link,
       ...(row.chat_id ? { groupText: `群讨论已整理为项目纪要：${count}。` + link, groupId: row.chat_id } : {}) };

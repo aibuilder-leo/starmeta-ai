@@ -81,6 +81,16 @@ export const WpsMeetingResource = z.strictObject({ kind: z.enum(['minutes', 'rec
 export const WpsMeeting = z.strictObject({ meetingId: WpsResourceId, subject: z.string().trim().min(1).max(100), hostId: id,
   endedAt: z.number().int().positive(), resource: WpsMeetingResource });
 export type WpsMeeting = z.infer<typeof WpsMeeting>;
+// A denied resource list says nothing about whether a transcript exists.
+export const WpsMeetingOffer = WpsMeeting.extend({ resource: WpsMeetingResource.nullable() });
+export type WpsMeetingOffer = z.infer<typeof WpsMeetingOffer>;
+export const WpsMeetingGrantInfo = z.strictObject({ appId: id, pending: z.number().int().nonnegative() });
+export const WpsMeetingGrant = WpsWebCode.extend({
+  projectId: id, confirmation: z.string().trim().toUpperCase().regex(/^[0-9A-F]{8}$/),
+  kind: WpsMeetingResource.shape.kind,
+});
+export type WpsMeetingGrant = z.infer<typeof WpsMeetingGrant>;
+export const WpsMeetingGrantResult = z.strictObject({ saved: z.boolean(), message: z.string().min(1).max(6000) });
 export const WPS_MINUTES_CHARS = 32000;
 const WpsTranscript = z.string().trim().min(1).max(WPS_MINUTES_CHARS);
 
@@ -106,8 +116,17 @@ export const WpsGatewayRpc = {
     output: z.strictObject({ messages: z.array(z.strictObject({ senderId: id, at: z.number().int().positive(), text: z.string().trim().min(1).max(5000) })).max(50) }),
   },
   meetings: {
-    input: z.strictObject({ known: z.array(WpsResourceId).max(200) }),
-    output: z.strictObject({ meetings: z.array(WpsMeeting).max(20) }),
+    input: z.strictObject({ known: z.array(WpsResourceId).max(200), sinceMs: z.number().int().positive().optional() }),
+    output: z.strictObject({ meetings: z.array(WpsMeetingOffer).max(20) }),
+  },
+  hostTranscript: {
+    input: WpsMeeting.pick({ meetingId: true, hostId: true, endedAt: true }).extend({
+      code: WpsWebCode.shape.code, kind: WpsMeetingResource.shape.kind,
+    }),
+    output: z.discriminatedUnion('status', [
+      z.strictObject({ status: z.literal('ready'), text: WpsTranscript, truncated: z.boolean() }),
+      z.strictObject({ status: z.enum(['identity', 'forbidden', 'pending', 'empty', 'unavailable']) }),
+    ]),
   },
   transcript: {
     input: z.strictObject({ meetingId: WpsResourceId, hostId: id, resource: WpsMeetingResource }),

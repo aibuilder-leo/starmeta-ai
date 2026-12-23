@@ -38,6 +38,11 @@
 .sm-shell .minutes-body{margin-top:14px;border-radius:14px;box-shadow:none}
 .sm-shell .minutes-body textarea{font-size:14px;line-height:1.7;max-height:40vh}
 .sm-shell .minutes-body .cbar{flex-wrap:wrap;gap:6px}
+.sm-shell .wps-grant p { font-size: 13px; line-height: 1.65; color: var(--fg-2); margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sm-shell .wps-grant p[role] { color: var(--fg); margin-top: 10px; }
+.sm-shell .wps-grant .acts, .sm-shell .wps-grant label { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.sm-shell .wps-grant input[type="radio"] { accent-color: var(--accent); margin: 0; }
+.sm-shell .wps-grant .minutes-title input { width: 142px; letter-spacing: .07em; padding: 6px 10px; }
 .sm-shell .conversation-title{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
 
 /* A three-pane desktop also has to fit between the 900px sheet breakpoint and the full 1056px grid. */

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { requestHash, wpsGroupUsers, WpsReply, type CallerContext, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+import { requestHash, wpsGroupUsers, WpsReply, type CallerContext, type WpsMeetingGrant, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import { OutboxCancelledError, OutboxRetryableError, type OutboxChannel } from '../outbox';
@@ -139,9 +139,20 @@ export class WpsPilotBridge {
     if (!bound || !await this.check(pair, bound.bindingKey)) return;
     const profile = db.get<{ displayName: string }>('SELECT display_name AS displayName FROM auth_users WHERE id=?', pair.userId);
     if (!profile) return;
+    const active = () => this.current(pair)?.bindingKey === bound.bindingKey;
+    const account = wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey);
+    const minutes = this.opts.minutes;
+    const grants = minutes && this.opts.meetings && gateway.hostTranscript ? {
+      pending: (projectId: string) => projectId === pilot.projectId && active() ? minutes.pendingGrants(account, bound.caller) : 0,
+      submit: async (form: WpsMeetingGrant, valid: () => boolean) => {
+        if (form.projectId !== pilot.projectId || !valid() || !await this.check(pair, bound.bindingKey) || !valid()) return;
+        return minutes.grant({ projectId: pilot.projectId, caller: bound.caller, chatType: 'p2p',
+          chatId: pair.wpsUserId, requestId: randomUUID(), active: () => valid() && active() }, account, form);
+      },
+    } : undefined;
     return {
       userId: pair.userId, issuer: bound.caller.issuer, displayName: profile.displayName, expiresIn: proof.expiresIn,
-      active: () => this.current(pair)?.bindingKey === bound.bindingKey,
+      active, grants,
       recheck: () => this.check(pair, bound.bindingKey),
     };
   }
@@ -201,9 +212,12 @@ export class WpsPilotBridge {
   private async announceMeetings() {
     const { gateway, minutes, pilot, meetings } = this.opts;
     if (!minutes || !meetings) return;
-    const result = await gateway.meetings({ known: minutes.knownMeetings() });
+    const known = minutes.knownMeetings();
+    const sinceMs = this.opts.web && gateway.hostTranscript ? minutes.sinceMs() : undefined;
+    const result = await gateway.meetings({ known, ...(sinceMs ? { sinceMs } : {}) });
     if (this.stopped) return;
     for (const meeting of result.meetings) {
+      if (!meeting.resource && !sinceMs) continue;
       const pair = pilot.users.find(user => user.wpsUserId === meeting.hostId), bound = pair && this.current(pair);
       if (!pair || !bound || this.stopped || !await this.check(pair, bound.bindingKey)) continue;
       const text = minutes.announce(meeting, bound.caller, wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey));

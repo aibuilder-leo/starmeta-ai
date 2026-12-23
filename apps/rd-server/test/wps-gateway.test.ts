@@ -78,7 +78,7 @@ const sent: unknown[] = [];
 const lookup: string[] = [];
 const groupChecks: string[] = [];
 let nextUser = 'u2';
-let upstream: ((url: URL) => object | undefined) | undefined;
+let upstream: ((url: URL, init: RequestInit) => object | undefined) | undefined;
 let service: Awaited<ReturnType<typeof launchWpsGateway>> | undefined;
 let dataDir: string;
 beforeEach(() => {
@@ -124,7 +124,8 @@ beforeEach(() => {
       sent.push(JSON.parse(String(init.body)));
       return Response.json({ data: { message_id: 'sent-1' } });
     }
-    const extra = upstream?.(new URL(url));
+    const extra = upstream?.(new URL(url), init);
+    if (extra instanceof Response) return extra;
     if (extra) return Response.json({ code: 0, data: extra });
     throw new Error('unexpected call');
   });
@@ -185,7 +186,7 @@ it('disables login without interrupting the IM protocol when the web origin is i
   expect(grants).toHaveLength(0);
 });
 
-it('binds only login to the configured app and web origin, accepts only a code over mTLS and returns a pilot identity', async () => {
+it('binds login to the configured app and web origin, accepts only a code over mTLS and returns a pilot identity', async () => {
   const client = await start(pilot, webOrigin);
   nextUser = 'u1';
   expect((await client.pull({})).connected).toBe(true);
@@ -380,4 +381,99 @@ it('keeps meetings off by default and exposes only finished meetings hosted by a
   expect(await client.transcript({ meetingId: 'hosted', hostId: 'u1', resource: { kind: 'recordings', id: 'rec' } })).toEqual({ text: '林岚：先做异步导出\n再补测试', truncated: false });
   await expect(client.transcript({ meetingId: 'guest', hostId: 'u1', resource: { kind: 'recordings', id: 'rec' } })).rejects.toThrow();
   expect(calls).not.toContain('/v7/meetings/guest/recordings/rec/transcript');
+});
+
+const hostGrant = { meetingId: 'review', hostId: 'u1', endedAt: 1793840400, kind: 'minutes' as const, code: 'private-code' };
+const review = { id: 'review', subject: '评审', status: 'ended', end_time: hostGrant.endedAt, host_user: { type: 'user', user_id: 'u1' } };
+const sinceMs = hostGrant.endedAt * 1000;
+const noPermission = () => Response.json({ code: 403000001, msg: 'no permission' }, { status: 403 });
+
+it('filters pre-activation meetings before reading their resources and handles blocked minutes independently of recordings', async () => {
+  const client = await start(pilot, webOrigin, true);
+  const calls: string[] = [];
+  let minutes: () => object = noPermission, recordings: () => object = noPermission;
+  upstream = url => {
+    calls.push(url.pathname);
+    switch (url.pathname) {
+      case '/v7/meetings': return { items: [{ id: 'review' }] };
+      case '/v7/meetings/review': return review;
+      case '/v7/meetings/review/minutes': return minutes();
+      case '/v7/meetings/review/recordings': return recordings();
+    }
+  };
+  expect(await client.meetings({ known: [], sinceMs: sinceMs + 1 })).toEqual({ meetings: [] });
+  expect(calls).not.toContain('/v7/meetings/review/minutes');
+  expect(calls).not.toContain('/v7/meetings/review/recordings');
+  const query = { known: [], sinceMs };
+  const expected = { meetingId: 'review', subject: '评审', hostId: 'u1', endedAt: hostGrant.endedAt };
+  expect(await client.meetings(query)).toEqual({ meetings: [{ ...expected, resource: null }] });
+  // A legacy control plane or deployment with no configured WPS web origin must never receive null.
+  await expect(client.meetings({ known: [] })).rejects.toThrow();
+  recordings = () => ({ items: [{ id: 'allowed' }] });
+  expect(await client.meetings(query)).toEqual({ meetings: [{ ...expected, resource: { kind: 'recordings', id: 'allowed' } }] });
+  recordings = () => ({ items: [] });
+  expect(await client.meetings(query)).toEqual({ meetings: [{ ...expected, resource: null }] });
+  minutes = () => ({ items: [] });
+  expect(await client.meetings(query)).toEqual({ meetings: [] });
+  for (const [status, code] of [[403, 400000003], [503, 403000001], [403, 0], [200, 403000001]] as const) {
+    minutes = () => Response.json({ code, msg: 'no permission' }, { status });
+    await expect(client.meetings(query)).rejects.toThrow();
+  }
+  minutes = noPermission;
+  await service!.close();
+  const noWeb = await start(pilot, undefined, true);
+  await expect(noWeb.meetings(query)).rejects.toThrow();
+  expect(calls.some(path => path.endsWith('/transcript'))).toBe(false);
+  expect(grants).toHaveLength(0);
+});
+
+it('requires the web scope, pilot, meeting switch, original host and exact meeting ending before redeeming a code', async () => {
+  const body = JSON.stringify(hostGrant);
+  await start(pilot, webOrigin);
+  expect((await rawPost('/hostTranscript', body, true, loginScope)).status).toBe(404);
+  await service!.close();
+  await start(pilot, undefined, true);
+  expect((await rawPost('/hostTranscript', body, true, loginScope)).status).toBe(404);
+  await service!.close();
+  const client = await start(pilot, webOrigin, true);
+  await expect(rawPost('/hostTranscript', body, false, loginScope)).rejects.toThrow();
+  expect((await rawPost('/hostTranscript', body)).status).toBe(403);
+  for (const extra of [{ id: 'x' }, { token: 'x' }, { code: 'bad code' }, { kind: 'other' }, { meetingId: '..' }]) {
+    expect((await rawPost('/hostTranscript', JSON.stringify({ ...hostGrant, ...extra }), true, loginScope)).status).toBe(400);
+  }
+  const lookups: string[] = [];
+  upstream = url => { lookups.push(url.pathname); return review; };
+  await expect(client.hostTranscript!({ ...hostGrant, hostId: 'outside' })).rejects.toThrow();
+  expect(lookups).toHaveLength(0);
+  expect(await client.hostTranscript!({ ...hostGrant, endedAt: hostGrant.endedAt + 1 })).toEqual({ status: 'forbidden' });
+  expect(await client.hostTranscript!({ ...hostGrant, hostId: 'u2' })).toEqual({ status: 'forbidden' });
+  expect(grants).toHaveLength(0);
+  expect(await client.hostTranscript!(hostGrant)).toEqual({ status: 'identity' });
+  expect(lookups).toEqual(Array(3).fill('/v7/meetings/review'));
+  expect(grants).toEqual([hostGrant.code]);
+  expect(readFileSync(join(dataDir, 'wps-gateway.sqlite')).includes(Buffer.from(hostGrant.code))).toBe(false);
+});
+
+it('keeps the host token local to the requested resource and joins only that meeting’s selected segments', async () => {
+  const client = await start(pilot, webOrigin, true);
+  const calls: Array<[string, string]> = [];
+  nextUser = 'u1';
+  upstream = (url, init) => {
+    calls.push([url.pathname, new Headers(init.headers).get('authorization')!]);
+    switch (url.pathname) {
+      case '/v7/meetings/review': return review;
+      case '/v7/meetings/review/minutes': return { items: [{ id: 'two', start_time: 2 }, { id: 'one', start_time: 1 }, { id: 'one', start_time: 1 }] };
+      case '/v7/meetings/review/minutes/one/transcript': return { paragraphs: [{ sentenses: [{ text: '甲' }] }] };
+      case '/v7/meetings/review/minutes/two/transcript': return { paragraphs: [{ sentenses: [{ text: '乙'.repeat(31999) }] }] };
+      case '/v7/meetings/review/recordings': return { items: [] };
+    }
+  };
+  expect(await client.hostTranscript!(hostGrant)).toEqual({ status: 'ready', text: '甲\n' + '乙'.repeat(31998), truncated: true });
+  expect(await client.hostTranscript!({ ...hostGrant, code: 'another-code', kind: 'recordings' })).toEqual({ status: 'empty' });
+  expect(grants).toEqual([hostGrant.code, 'another-code']);
+  expect(calls).toEqual([
+    ['/v7/meetings/review', 'Bearer test-token'], ['/v7/meetings/review/minutes', 'Bearer user-token'],
+    ['/v7/meetings/review/minutes/one/transcript', 'Bearer user-token'], ['/v7/meetings/review/minutes/two/transcript', 'Bearer user-token'],
+    ['/v7/meetings/review', 'Bearer test-token'], ['/v7/meetings/review/recordings', 'Bearer user-token'],
+  ]);
 });

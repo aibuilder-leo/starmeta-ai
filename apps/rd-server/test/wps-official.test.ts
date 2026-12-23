@@ -142,3 +142,45 @@ it('does not include a failed exchange, user token or upstream diagnostics in er
     await expect(client.login('private-code')).rejects.toEqual(new OutboxRetryableError('wps_unavailable'));
   }
 });
+
+it('keeps approved meeting access specific to the authenticated tenant, host, recording and original meeting', async () => {
+  const grant = { meetingId: 'review', hostId: 'u1', endedAt: 1793840400, kind: 'recordings' as const, code: 'grant-test' };
+  const calls: string[] = [];
+  const status = async (identity: object, list: Response, speech?: Response) => {
+    calls.length = 0;
+    const client = new OfficialWpsClient({ ...opts, webOrigin, fetch: async (raw, init) => {
+      const path = new URL(String(raw)).pathname;
+      calls.push(path);
+      const json = (data: unknown) => Response.json({ code: 0, data });
+      if (path === '/oauth2/token') {
+        const form = new URLSearchParams(String(init?.body));
+        return Response.json(form.get('grant_type') === 'authorization_code'
+          ? { ...userToken, ...currentUser } : { access_token: 'app-token', expires_in: 3600 });
+      }
+      if (path === '/v7/developer/applications/current') return json({ company_id: opts.companyId });
+      if (path === '/v7/meetings/review') return json({ id: 'review', status: 'ended', end_time: grant.endedAt, host_user: { type: 'user', user_id: 'u1' } });
+      if (path === '/v7/users/current') return json(identity);
+      if (path === '/v7/meetings/review/recordings') return list;
+      if (speech && path === '/v7/meetings/review/recordings/rec/transcript') return speech;
+      throw new Error('sensitive diagnostic');
+    } });
+    return client.hostTranscript(grant);
+  };
+  const recordings = () => Response.json({ data: { items: [{ id: 'rec', meeting_id: 'review' }] } });
+  const denied = () => Response.json({ code: 403000001, msg: 'private upstream diagnostic' }, { status: 403 });
+  for (const identity of [{ ...currentUser, company_id: 'foreign' }, { ...currentUser, id: 'u2' }, { ...currentUser, status: 'disabled' }]) {
+    expect(await status(identity, recordings())).toEqual({ status: 'identity' });
+    expect(calls.at(-1)).toBe('/v7/users/current');
+  }
+  expect(await status(currentUser, denied())).toEqual({ status: 'forbidden' });
+  expect(calls.at(-1)).toBe('/v7/meetings/review/recordings');
+  for (const item of [{ id: 'rec', meeting_id: 'foreign' }, { id: '../other' }]) {
+    expect(await status(currentUser, Response.json({ data: { items: [item] } }))).toEqual({ status: 'unavailable' });
+    expect(calls.at(-1)).toBe('/v7/meetings/review/recordings');
+  }
+  expect(await status(currentUser, recordings(), denied())).toEqual({ status: 'forbidden' });
+  expect(await status(currentUser, recordings(), Response.json({ data: { paragraphs: [] } }))).toEqual({ status: 'pending' });
+  expect(await status(currentUser, recordings())).toEqual({ status: 'unavailable' });
+  expect(await status(currentUser, recordings(), Response.json({ data: { paragraphs: [{ sentenses: [{ text: '已确认' }] }] } })))
+    .toEqual({ status: 'ready', text: '已确认', truncated: false });
+});
