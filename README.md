@@ -71,6 +71,12 @@ pnpm dev
 
 ## OIDC 只读工作台
 
+### AgentEngine Resource Broker
+
+配置 `STARMATE_AGENTENGINE_RESOURCE_URL`、AgentId、runtime token、目标 VersionId、manifest hash、memory collection ID 和短期 resource permit 后，知识库请求会使用 `RetrieveKnowledge`，KSMEM 写入会使用 `CreateMemorySdk`。permit 和 runtime token 只从服务端 Secret 注入。项目记忆确认接口会返回 `sync.synced`、provider 和固定失败原因。
+
+`pnpm test:agentengine-e2e` 会用同一组资源身份检查知识库检索、KSMEM 查询和写入回读。设置 `STARMATE_AGENTENGINE_E2E_WRITE=1` 才会写入真实远端记忆。
+
 可使用 `deploy/Dockerfile`，传入构建参数 `STARMATE_P1_PREVIEW_BUILD=1`。部署方通过环境变量提供 OIDC issuer、client ID、client Secret、公开 HTTPS 地址及会话保护密钥。将公开 HTTPS 地址加上 `/rd-api/api/auth/callback` 后登记到身份提供方。项目访问由服务端按账号和项目权限校验。
 
 使用 Kubernetes 时，见[部署目录](deploy/README.md)中的通用 Helm Chart 和准备步骤。

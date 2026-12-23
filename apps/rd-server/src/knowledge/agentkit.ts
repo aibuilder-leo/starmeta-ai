@@ -6,6 +6,7 @@ import {
 import { readBoundedJson } from './bounded-json';
 import { KsyunError, ksyunClientFromEnv, type KsyunClient } from './ksyun';
 import { knowledgeRedactor } from './redaction';
+import { agentEngineBrokerFromEnv } from './agentengine-broker';
 
 const MAX_RAW_HITS = 20;
 const DEFAULT_TIMEOUT_MS = 3_000;
@@ -24,7 +25,7 @@ export interface KnowledgeSearchRequest {
 
 /** Server-only knowledge retrieval port. External failure is returned as a fixed reason, never text. */
 export interface KnowledgeSearchClient {
-  readonly id: 'null' | 'agentkit-http' | 'ksyun-aicp';
+  readonly id: 'null' | 'agentkit-http' | 'ksyun-aicp' | 'agentengine-broker';
   readonly configured: boolean;
   readonly maxQueryChars?: number;
   readonly redact?: (raw: string) => string;
@@ -211,6 +212,8 @@ function parseTimeout(raw: string | undefined): number {
 
 /** Empty configuration keeps K1 disabled; partial or malformed configuration fails startup closed. */
 export function knowledgeClientFromEnv(env: NodeJS.ProcessEnv, fetchImpl?: typeof fetch): KnowledgeSearchClient {
+  const broker = agentEngineBrokerFromEnv(env, fetchImpl);
+  if (broker) return broker;
   if (env.STARMATE_KSYUN_KNOWLEDGE === '1') {
     const client = ksyunClientFromEnv(env, fetchImpl);
     if (!client) throw new Error('金山云知识库需要配置 AICP 服务地址与签名凭证');

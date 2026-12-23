@@ -1,8 +1,9 @@
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
+import { agentEngineBrokerFromEnv } from './agentengine-broker';
 
 export interface RemoteMemorySyncResult {
   synced: boolean;
-  provider: 'none' | 'agentkit-mem0';
+  provider: 'none' | 'agentkit-mem0' | 'agentengine-ksmem';
   reason?: 'not_configured' | 'upstream_error' | 'not_guaranteed_delete';
 }
 
@@ -87,6 +88,8 @@ export class AgentkitMemoryHttpClient implements RemoteMemorySyncClient {
 }
 
 export function memorySyncClientFromEnv(env: NodeJS.ProcessEnv = process.env, fetchImpl?: typeof fetch): RemoteMemorySyncClient {
+  const broker = agentEngineBrokerFromEnv(env, fetchImpl);
+  if (broker) return broker;
   const apiUrl = env.STARMATE_MEMORY_API_URL?.trim();
   const token = env.STARMATE_MEMORY_TOKEN?.trim();
   if (!apiUrl || !token) return new NullMemorySyncClient();
