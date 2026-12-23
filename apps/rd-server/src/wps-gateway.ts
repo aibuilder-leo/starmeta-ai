@@ -28,6 +28,8 @@ export interface WpsGatewayOptions {
   webOrigin?: string;
   httpProxy?: string;
   proxyServerName?: string;
+  /** Client certificate directory for the HTTPS egress proxy. Defaults to the gateway TLS directory. */
+  proxyTlsDir?: string;
 }
 
 const maxBytes = 32 * 1024;
@@ -96,11 +98,12 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
   ]));
   const permitted = (m: WpsRobotMessage) => m.companyId === companyId &&
     (m.chatType === 'p2p' ? users : groupUsers.get(m.chatId))?.has(m.senderId);
+  const proxyDir = opts.proxyTlsDir ?? tlsDir;
   const proxy = opts.httpProxy ? {
     url: opts.httpProxy,
-    ca: readFileSync(join(tlsDir, 'ca.crt')),
-    cert: readFileSync(join(tlsDir, 'tls.crt')),
-    key: readFileSync(join(tlsDir, 'tls.key')),
+    ca: readFileSync(join(proxyDir, 'ca.crt')),
+    cert: readFileSync(join(proxyDir, 'tls.crt')),
+    key: readFileSync(join(proxyDir, 'tls.key')),
     servername: opts.proxyServerName || new URL(opts.httpProxy).hostname,
   } : undefined;
   const client = new OfficialWpsClient({ appId, appSecret, companyId, webOrigin: opts.webOrigin, ...(proxy ? { proxy } : {}) });

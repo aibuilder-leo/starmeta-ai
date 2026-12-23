@@ -18,6 +18,7 @@ try {
     webOrigin: process.env.STARMATE_WPS_WEB_ORIGIN,
     httpProxy: process.env.STARMATE_WPS_HTTP_PROXY?.trim(),
     proxyServerName: process.env.STARMATE_WPS_PROXY_SERVER_NAME?.trim(),
+    proxyTlsDir: process.env.STARMATE_WPS_PROXY_TLS_DIR?.trim(),
     appSecret: readFileSync(required('APP_SECRET_FILE'), 'utf8').trimEnd(),
   });
   const stop = () => { void gateway.close(); };
