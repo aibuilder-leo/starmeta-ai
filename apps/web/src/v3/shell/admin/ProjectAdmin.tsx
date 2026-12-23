@@ -110,7 +110,7 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
       {canManage && <button className="btn sm" onClick={() => { setConventions(project.conventionsText ?? ''); setDialog('conventions'); }}>编辑约定</button>}
       <div className="grp-t">接入的知识</div>
       <ProjectKnowledge key={project.id} project={project} canManage={canManage} onSaved={saved} shell />
-      {identity?.features?.growth && <Row label="交付后自动复盘"><Toggle label="交付后自动复盘" checked={Boolean(project.retrospective?.enabled)} disabled={!canManage || action.busy}
+      {identity?.features?.growth && <Row label="任务自动复盘"><Toggle label="任务自动复盘" checked={Boolean(project.retrospective?.enabled)} disabled={!canManage || action.busy}
         onClick={() => void action.run(async () => { await api.saveProjectRetrospective(project.id,{ expectedVersion: project.version, enabled: !project.retrospective?.enabled }); saved(); })} /></Row>}</>}
     {tab === 'duties' && <>{duties?.map(d => { const owner = scoped.employees.find(e => e.id === d.employeeId);
       return <div className="task-i" key={d.id}><span className="grow">{d.name}</span>{owner && <EmpAv employee={owner} />}
