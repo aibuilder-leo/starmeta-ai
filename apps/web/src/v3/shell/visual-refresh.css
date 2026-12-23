@@ -144,6 +144,150 @@
 .sm-shell .integration-admin .integration-field { gap: 6px; color: var(--fg-2); }
 .sm-shell .integration-admin .acts { margin-top: 0; }
 
+/* 项目页沿用相同的信息层级。每个设置块先给结论，再展开细节。 */
+.sm-shell .admin-mainpane[data-admin-section="project"] .admin-thread-inner {
+  width: min(1120px, calc(100% - 64px));
+  max-width: none;
+}
+.sm-shell .admin-project-content { display: flex; flex-direction: column; gap: 16px; }
+.sm-shell .admin-project-content > .card,
+.sm-shell .admin-project-content > section.card {
+  margin: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 3px 14px rgba(28, 37, 56, .035);
+}
+.sm-shell .admin-project-content > .card h2,
+.sm-shell .admin-project-content > section.card h2 { margin: 0 0 14px; font-size: 15px; }
+.sm-shell .admin-project-content > .card dl { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 10px 16px; margin: 0; }
+.sm-shell .admin-project-content > .card dt { color: var(--fg-3); font-size: 12px; }
+.sm-shell .admin-project-content > .card dd { min-width: 0; margin: 0; color: var(--fg-2); overflow-wrap: anywhere; }
+.sm-shell .admin-project-content > .set-r,
+.sm-shell .admin-project-content > .task-i {
+  min-height: 48px;
+  margin: 0;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.sm-shell .admin-project-content > .grp-t {
+  margin: 4px 2px -5px;
+  padding: 4px 2px 7px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.sm-shell .admin-project-content .project-start {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcff 100%);
+}
+.sm-shell .admin-project-content .project-start h2 { margin-bottom: 2px; }
+.sm-shell .admin-project-content .project-start > p {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-bg);
+  border-radius: 10px;
+  background: var(--accent-bg);
+  color: var(--fg-2);
+  line-height: 1.55;
+}
+.sm-shell .admin-project-content .employee-assignments,
+.sm-shell .admin-project-content .assignment { display: flex; flex-direction: column; gap: 8px; }
+.sm-shell .admin-project-content .assignment {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.sm-shell .admin-project-content .assignment:first-child { border-top: 0; }
+.sm-shell .admin-project-content .assignment-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sm-shell .admin-project-content .assignment-name { flex: 1; min-width: 180px; }
+.sm-shell .admin-project-content .assignment-permissions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 9px 10px; border-radius: 10px; background: var(--panel-2);
+}
+.sm-shell .admin-project-content .assignment-permissions input { accent-color: var(--accent); }
+.sm-shell .admin-project-content .fl {
+  display: grid; gap: 7px; margin: 0; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+  color: var(--fg-2); font-size: 12px;
+}
+.sm-shell .admin-project-content .fl input,
+.sm-shell .admin-project-content .fl select,
+.sm-shell .admin-project-content .fl textarea {
+  min-height: 34px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--panel); color: var(--fg); padding: 7px 10px; font: inherit;
+}
+.sm-shell .admin-project-content > .acts { margin: -6px 0 0; }
+
+/* 私聊和员工页共享一个明确的阅读表面，输入区固定在底部。 */
+.sm-shell .shell[data-route="chat"] .mainpane,
+.sm-shell .shell[data-route="dm"] .employee-conversation { background: var(--panel); }
+.sm-shell .shell[data-route="chat"] .chat-heading,
+.sm-shell .shell[data-route="dm"] .employee-conversation .main-head {
+  min-height: 74px;
+  padding: 15px 24px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcff 100%);
+}
+.sm-shell .shell[data-route="chat"] .thread,
+.sm-shell .shell[data-route="dm"] .employee-conversation .thread {
+  background: linear-gradient(180deg, #fbfcff 0%, #f7f8fc 100%);
+}
+.sm-shell .shell[data-route="chat"] .thread-inner,
+.sm-shell .shell[data-route="dm"] .employee-conversation .thread-inner {
+  width: min(900px, calc(100% - 64px));
+  max-width: none;
+  gap: 20px;
+  padding-block: 8px 28px;
+}
+.sm-shell .shell[data-route="chat"] .thread-inner > .sys,
+.sm-shell .shell[data-route="dm"] .employee-conversation .thread-inner > .sys {
+  margin: 0 auto;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--fg-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sm-shell .shell[data-route="chat"] .m,
+.sm-shell .shell[data-route="dm"] .employee-conversation .m { padding-inline: 4px; }
+.sm-shell .shell[data-route="chat"] .m.me .bubble,
+.sm-shell .shell[data-route="dm"] .employee-conversation .m.me .bubble {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 3px 14px rgba(28, 37, 56, .035);
+}
+.sm-shell .shell[data-route="chat"] .chat-footer,
+.sm-shell .shell[data-route="dm"] .employee-conversation .chat-footer {
+  padding: 0 24px 20px;
+  background: linear-gradient(180deg, #f7f8fc 0%, #fbfcff 100%);
+}
+.sm-shell .shell[data-route="dm"] .employee-conversation .employee-pages {
+  min-width: 210px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgba(28, 37, 56, .035);
+}
+.sm-shell .shell[data-route="dm"] .employee-conversation .employee-pages button.on {
+  color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+.sm-shell .shell[data-route="dm"] .employee-conversation .employee-record {
+  max-width: 820px;
+  margin-top: 20px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 3px 14px rgba(28, 37, 56, .035);
+}
+
 .sm-shell .admin-help-pane { background: #f8f9fd !important; }
 .sm-shell .admin-help-head { min-height: 76px; padding: 18px 20px 14px; border-bottom: 1px solid var(--line); align-items: flex-start; }
 .sm-shell .admin-help-head h2 { margin: 1px 0 0; font-size: 16px; }

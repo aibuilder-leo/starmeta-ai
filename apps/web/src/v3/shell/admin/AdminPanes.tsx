@@ -21,7 +21,7 @@ export function AdminPanes({ section, tab, projectId, overview, identity, onHire
   const tabs = Object.entries(section === 'project' ? projectTabs : settingsTabs).filter(([key]) =>
     (key !== 'members' || identity?.features?.projectMembers) && (key !== 'integrations' || identity?.platformAdmin));
   const selected = tab === 'members' && !identity?.features?.projectMembers ? 'overview' : tab;
-  return <><main className="pane mainpane admin-mainpane"><div className="main-head admin-main-head">
+  return <><main className="pane mainpane admin-mainpane" data-admin-section={section}><div className="main-head admin-main-head">
     {section === 'project' ? <span className="grp">⌂</span> : <Av name={identity?.displayName ?? '本机'} color={meColor} lg />}
     <div className="title"><h1><b>{section === 'project' ? project?.name ?? '项目管理' : '设置'}</b></h1><div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>
       {section === 'project' ? canManage ? '项目管理 · 你是负责人' : '项目管理 · 只读' : '账号、运行状态与平台管理'}</div></div></div>
@@ -33,7 +33,7 @@ export function AdminPanes({ section, tab, projectId, overview, identity, onHire
           select(value);
           if (collapsed) onToggle();
           window.dispatchEvent(new Event('sm-open-right'));
-        }} /> : <ProjectAdmin tab={selected} project={project} onHire={() => onHire(project.id)} overview={overview} canManage={canManage} identity={identity} refresh={onChanged} notify={setNotice} /> :
+        }} /> : <div className="admin-project-content"><ProjectAdmin tab={selected} project={project} onHire={() => onHire(project.id)} overview={overview} canManage={canManage} identity={identity} refresh={onChanged} notify={setNotice} /></div> :
         <SettingsAdmin tab={selected} overview={overview} identity={identity} refresh={onChanged} />}
       {notice && <p className="tiny" role="status">{notice}</p>}</div></div></main>
     <section aria-label={selectedRelease ? '发布详情' : '说明'} className={'pane admin-help-pane' + (collapsed ? ' collapsed' : '')}><div className="rail"><button className="icon" title="展开" onClick={onToggle}>◫</button></div>
