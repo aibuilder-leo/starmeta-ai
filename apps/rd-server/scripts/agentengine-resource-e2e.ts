@@ -38,7 +38,7 @@ async function main(env: NodeJS.ProcessEnv) {
   const checks: Record<string, Check> = { configuration: config };
   const knowledge = await broker.search({ knowledgeBaseId, query, topK: 6 });
   checks.knowledgeRetrieve = knowledge.ok
-    ? { ok: true, detail: `RetrieveKnowledge 返回 ${knowledge.hits.length} 条命中` }
+    ? { ok: knowledge.hits.length > 0, detail: `RetrieveKnowledge 返回 ${knowledge.hits.length} 条命中` }
     : { ok: false, detail: `RetrieveKnowledge 失败：${knowledge.reason}` };
 
   const memoryQuery = env.STARMATE_AGENTENGINE_E2E_MEMORY_QUERY?.trim() || query;

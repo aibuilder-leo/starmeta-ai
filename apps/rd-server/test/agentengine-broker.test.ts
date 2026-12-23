@@ -1,9 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo, Socket } from 'node:net';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { AgentEngineResourceBroker, agentEngineBrokerFromEnv } from '../src/knowledge/agentengine-broker';
+import type { P1Growth } from '../src/p1/growth';
+import { issuer, openPair } from './p1-pair';
+import { removeTestDir } from './helpers';
 
 async function brokerServer(handler: (request: IncomingMessage, response: ServerResponse, body: unknown) => void) {
   const sockets = new Set<Socket>();
@@ -34,6 +37,72 @@ function options(resourceUrl: string) {
 }
 
 describe('AgentEngine Resource Broker adapter', () => {
+  it('uses the signed-in decision route once, then verifies the same revision without returning remote text', async () => {
+    let stored = '';
+    let submits = 0;
+    let reads = 0;
+    const server = await brokerServer((request, response, body) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      if (request.url?.endsWith('/CreateMemorySdk')) {
+        submits++;
+        stored = JSON.stringify(body).match(/SMR[a-f0-9]{32}/)?.[0] ?? '';
+        response.end(JSON.stringify({ Data: { TaskId: 'extract-1' } }));
+      } else {
+        const matches = stored && ++reads > 1 && (body as { Query: string }).Query === stored;
+        response.end(JSON.stringify({ Data: [{ Memories: matches ? [{ MemoryId: 'index', Memory: 'remote-only:' + stored }] : [] }] }));
+      }
+    });
+    const collectionId = 'mem-155e8739-8e94-4db6-a20b-a4ad01d246e5';
+    let pair: ReturnType<typeof openPair> | undefined;
+    let growth: P1Growth | undefined;
+    try {
+      const config = options(server.url);
+      for (const [key, value] of Object.entries({
+        RESOURCE_URL: server.url, AGENT_ID: config.agentId, RUNTIME_TOKEN: config.runtimeToken,
+        VERSION_ID: config.versionId, MANIFEST_SHA256: config.manifestSha256, RESOURCE_PERMIT: config.resourcePermit,
+        MEMORY_COLLECTION_ID: collectionId, MEMORY_USER_ID: config.memoryUserId,
+      })) vi.stubEnv('STARMATE_AGENTENGINE_' + key, value);
+      pair = openPair(undefined, { configure(options) { growth = options.growth?.growth; } });
+      const alice = await pair.signIn('alice');
+      const outsider = await pair.signIn('mallory');
+      const created = await alice.write('POST', '/projects', { requestId: 'broker-project', name: '记忆验收',
+        repoPath: pair.server.cp.store.mustProject('prj_demo').repo_path, codeHostKind: 'fake',
+        firstOwner: { issuer, sub: 'alice' } }, 'broker-project');
+      const projectId = created.json().project.id as string;
+      vi.stubEnv('STARMATE_AGENTENGINE_MEMORY_PROJECT_ID', projectId);
+      const configured = await alice.write('PUT', '/settings/integrations', {
+        knowledge: { bindings: {}, timeoutMs: 5000 },
+        memory: { provider: 'ksmem', bindings: { [projectId]: { collectionId, namespace: 'ci', sendConfirmed: true, sendTaskGoals: true } } },
+        sandbox: { namespace: 'starmeta-sandbox', image: 'registry.example/runner@sha256:' + 'a'.repeat(64),
+          serviceAccount: 'rd-sandbox', nodeSelector: {}, projectLimit: 1 },
+      }, 'configure');
+      expect(configured.json().memory).toMatchObject({ configured: true, credentialsPresent: true });
+      const proposed = growth!.propose({ issuer, kind: 'user', subjectId: alice.userId, traceId: 'broker' },
+        { projectId, text: '变更后检查版本' });
+      const path = '/memories/' + proposed.id + '/growth';
+      const decision = { projectId, action: 'confirm', expectedVersion: 1 };
+      const receipt = await alice.write('POST', path + '/decision', decision, 'confirm');
+      expect(receipt.json()).toMatchObject({ state: 'active', agentkit: 'submitted', version: 2 });
+      expect((await alice.write('POST', path + '/decision', decision, 'confirm')).json()).toEqual(receipt.json());
+      const check = { projectId, expectedVersion: 2 };
+      expect((await outsider.write('POST', path + '/verify', check, 'foreign')).statusCode).toBe(404);
+      expect(reads).toBe(0);
+      expect((await alice.write('POST', path + '/verify', check, 'first')).json().result).toBe('not_found');
+      expect((await alice.write('POST', path + '/verify', check, 'second')).json().result).toBe('recalled');
+      const detail = await alice.read(path + '?projectId=' + projectId);
+      expect(detail.json().memory.cloudSync).toMatchObject({ status: 'recalled', canVerify: false });
+      expect(detail.body).not.toContain('remote-only');
+      expect(submits).toBe(1);
+      const forgotten = await alice.write('POST', path + '/decision', { ...check, action: 'forget' }, 'forget');
+      expect(forgotten.json()).toMatchObject({ state: 'forgotten', agentkit: 'unverified' });
+      expect((await alice.write('POST', path + '/verify', check, 'stale')).statusCode).toBe(409);
+    } finally {
+      vi.unstubAllEnvs();
+      if (pair) { await pair.server.release(); removeTestDir(pair.dir); }
+      await server.close();
+    }
+  }, 20_000);
+
   it('selects the broker configuration and sends resource-bound knowledge requests', async () => {
     const seen: { path: string; headers: Record<string, string | string[] | undefined>; body: unknown }[] = [];
     const server = await brokerServer((request, response, body) => {
@@ -112,7 +181,9 @@ describe('AgentEngine Resource Broker adapter', () => {
   it('unwraps the AICP memory envelope before parsing records', async () => {
     const server = await brokerServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ Code: 0, Data: [{ SearchPolicy: {}, Memories: [{
+      response.end(JSON.stringify({ Code: 0, Data: [{ SearchPolicy: {}, Memories: [] },
+        { AgentUserId: 'foreign', Memories: [{ MemoryId: 'other', Memory: 'other' }] },
+        { SearchPolicy: {}, Memories: [{
         MemoryId: 'remote-memory-nested', Memory: '真实远端记忆。', Revision: 2, Score: 0.87,
       }] }] }));
     });
@@ -124,6 +195,18 @@ describe('AgentEngine Resource Broker adapter', () => {
     } finally { await server.close(); }
   });
 
+  it('rejects a dataset mismatch and failed requests wrapped in HTTP 200', async () => {
+    const client = new AgentEngineResourceBroker({
+      ...options('https://broker.example.test'),
+      fetchImpl: async url => Response.json(String(url).endsWith('/RetrieveKnowledge') ? {
+        Code: 0, Data: { Records: [{ Segment: { DatasetId: 'other', DocumentId: 'doc', Content: 'private' } }] },
+      } : { Code: 403, Data: [] }),
+    });
+    expect(await client.search({ knowledgeBaseId: 'allowed', query: 'test', topK: 5 })).toEqual({ ok: false, reason: 'invalid_response' });
+    expect(await client.recall({ collectionId: 'mem-1', userId: 'local', query: 'test', topK: 5 }))
+      .toEqual({ ok: false, reason: 'invalid_response' });
+  });
+
   it('fails closed when KSMEM credentials lack the permit or memory partition', async () => {
     const server = await brokerServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify({ Code: 0, Data: { Memories: [] } }));
@@ -132,5 +215,17 @@ describe('AgentEngine Resource Broker adapter', () => {
       const client = new AgentEngineResourceBroker({ ...options(server.url), resourcePermit: undefined, memoryUserId: undefined });
       await expect(client.recall({ collectionId: 'mem-1', userId: 'local-user', query: 'q', topK: 1 })).resolves.toEqual({ ok: false, reason: 'unauthorized' });
     } finally { await server.close(); }
+  });
+
+  it('does not submit to a stale permit or leak credentials into a knowledge query', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const opts = options('https://broker.example.test');
+    const claims = { agent_id: opts.agentId, memory_id: 'mem-1', version_id: opts.versionId, expires_at: 1 };
+    const client = new AgentEngineResourceBroker({ ...opts, fetchImpl,
+      resourcePermit: 'drp1.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.test' });
+    const context = { collectionId: 'mem-1', userId: 'local' };
+    expect(await client.upsertMemory({ id: 'a', revision: 1, text: 'text' }, context)).toEqual({ ok: false, reason: 'unauthorized' });
+    expect(await client.search({ knowledgeBaseId: 'kb', query: opts.runtimeToken, topK: 1 })).toMatchObject({ ok: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

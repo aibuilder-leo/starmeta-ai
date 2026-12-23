@@ -292,6 +292,10 @@ KOP 开关开启时仅使用签名的 `RetrieveKnowledge`（版本 `2025-11-14`�
 
 只有明确允许外发已确认经验和工作项目标的项目才可启用。部署方需要先取得对应项目的授权。工作台不会回填旧经验、上传私聊或自动确认候选。云端匹配只影响排序，任务使用本地仍有效且来源可核验的修订正文。检索失败时继续用本地全文索引。
 
+企业工作台可为单个项目选择 AgentEngine Broker。先在服务端配置同一 Agent 的资源地址、运行时凭证、版本、清单摘要、记忆集合和短期资源许可。将 `STARMATE_AGENTENGINE_MEMORY_PROJECT_ID` 设为获批项目，并在下方 `ksmem` 绑定中把该项目的 `collectionId` 设为与 `STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID` 相同的值。许可必须由 Gateway 核验原身份后换发。更换身份会切换记忆分区。配置或授权不匹配时禁止改用另一条连接重试。该分区只用于项目约定，员工个人记忆保留在本地。未选择 Broker 的项目沿用已配置的直连服务。
+
+项目负责人或审批人在「管理记忆」中可查看当前版本的提交回执，点击「核验回读」只查询该版本的标记。确认请求成功后显示「已提交云端提取」，只有远端实际返回标记才显示「已从云端回读本版」。未命中可再次核验，无需重复写入。遗忘后本地立即停止使用。当前 Broker 没有删除接口，旧版本的远端移除无法确认。
+
 1. 将 `STARMATE_KSYUN_MEMORY_PROVIDER` 设为 `mem0` 或 `ksmem`，根据实际实例选择协议。两种实例的 ID 和凭证不能混用。
 2. mem0 使用专用服务端凭据 `STARMATE_MEM0_API_KEY`、实例 UUID `STARMATE_MEM0_MEMORY_ID` 和服务根地址 `STARMATE_MEM0_BASE_URL`。优先使用 HTTPS。仅当控制面在受控专网内且服务端只提供 HTTP 时，才启用对应选项。RFC 1918 私网使用 `STARMATE_MEM0_ALLOW_PRIVATE_HTTP=1`，受控 PubService 路由使用 `STARMATE_MEM0_ALLOW_PUBSERVICE_HTTP=1`（仅限 `198.18.0.0/15`）。两者独立，均只接受 IPv4 字面量。部署时核实目标服务、地址和出站限制，地址变化后重新核实并更新。ksmem 使用上文的 KOP 身份和服务地址，授权范围仅限指定集合的检索、写入、列举和删除。
 3. 配置 `STARMATE_KSYUN_MEMORY_BINDINGS` 为以下 JSON 映射。命名空间用于隔离不同部署，需保持稳定。mem0 的 `collectionId` 必须与实例 UUID 相同。服务端按项目和员工计算分区，凭证不下发给 DSH。

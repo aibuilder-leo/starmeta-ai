@@ -6,6 +6,7 @@ import {
 } from '@starmeta-ai/contracts/rd';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { sanitizeEvidenceText } from '../evidence-text';
+import { knowledgeRedactor } from './redaction';
 import type {
   KnowledgeSearchClient, KnowledgeSearchReason, KnowledgeSearchRequest, KnowledgeSearchResult,
 } from './agentkit';
@@ -111,9 +112,14 @@ function decodePermitClaims(permit: string | undefined): Record<string, unknown>
 }
 
 function derivedMemoryUserId(options: AgentEngineResourceBrokerOptions, collectionId: string): string | undefined {
+  const claims = decodePermitClaims(options.resourcePermit);
+  // A local preflight may only reject a request. The server remains the authority for the signature and scope.
+  if (claims && (claims.agent_id !== options.agentId || claims.memory_id !== collectionId ||
+      (claims.version_id !== undefined && claims.version_id !== options.versionId) ||
+      (claims.manifest_sha256 !== undefined && claims.manifest_sha256 !== options.manifestSha256) ||
+      (typeof claims.expires_at === 'number' && claims.expires_at <= Date.now() / 1000))) return;
   const configured = options.memoryUserId?.trim();
   if (configured) return MP1_PATTERN.test(configured) ? configured : undefined;
-  const claims = decodePermitClaims(options.resourcePermit);
   if (!claims || claims.memory_id !== collectionId || typeof claims.agent_id !== 'string') return undefined;
   const subjectDigest = typeof claims.subject_digest === 'string' ? claims.subject_digest : '';
   if (claims.format === 'agentengine.dsh-memory-permit/v1' && /^[a-f0-9]{64}$/.test(subjectDigest)) {
@@ -163,7 +169,10 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 }
 
 function parseKnowledgeHits(body: unknown, knowledgeBaseId: string): KnowledgeHit[] | undefined {
-  const items = resourceItems(brokerData(body));
+  const data = brokerData(body);
+  if (!data || typeof data !== 'object') return;
+  if ('DatasetId' in data && data.DatasetId !== knowledgeBaseId) return;
+  const items = resourceItems(data);
   if (!items.length) return [];
   const hits: KnowledgeHit[] = [];
   const unique = new Set<string>();
@@ -174,6 +183,7 @@ function parseKnowledgeHits(body: unknown, knowledgeBaseId: string): KnowledgeHi
     const item = raw as Record<string, unknown>;
     const segment = item.Segment && typeof item.Segment === 'object'
       ? item.Segment as Record<string, unknown> : item;
+    if (segment.DatasetId !== undefined && segment.DatasetId !== knowledgeBaseId) return;
     const document = segment.Document && typeof segment.Document === 'object'
       ? segment.Document as Record<string, unknown> : undefined;
     const documentId = cleanString(firstValue(segment, ['DocumentId', 'documentId', 'DocId', 'doc_id', 'Id', 'id'])
@@ -200,13 +210,20 @@ function parseKnowledgeHits(body: unknown, knowledgeBaseId: string): KnowledgeHi
   return hits;
 }
 
-function parseMemoryItems(body: unknown): RemoteMemoryRecord[] | undefined {
-  const items = resourceItems(brokerData(body));
+function parseMemoryItems(body: unknown, userId: string): RemoteMemoryRecord[] | undefined {
+  const data = brokerData(body);
+  if (!data || typeof data !== 'object') return;
+  // QueryMemorySdk returns one group per search policy. The first may be empty.
+  const items = Array.isArray(data) && data.some(group => Array.isArray(group?.Memories))
+    ? data.flatMap(group => Array.isArray(group?.Memories) &&
+      (group.AgentUserId === undefined || group.AgentUserId === userId) ? group.Memories as unknown[] : [])
+    : resourceItems(data);
   if (!items.length) return [];
   const records: RemoteMemoryRecord[] = [];
   for (const raw of items.slice(0, 20)) {
     if (!raw || typeof raw !== 'object') continue;
     const item = raw as Record<string, unknown>;
+    if (item.AgentUserId !== undefined && item.AgentUserId !== userId) continue;
     const remoteId = cleanString(firstValue(item, ['MemoryId', 'memoryId', 'memory_id', 'Id', 'id']), 500);
     const text = cleanString(firstValue(item, ['Memory', 'memory', 'Text', 'text', 'Content', 'content']), 500);
     if (!remoteId || !text) continue;
@@ -223,6 +240,8 @@ export class AgentEngineResourceBroker implements KnowledgeSearchClient, RemoteM
   readonly configured = true;
   readonly provider = 'agentengine-ksmem' as const;
   readonly memoryConfigured: boolean;
+  readonly memoryBindingHash: string;
+  readonly redact: (text: string) => string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly baseUrl: string;
@@ -247,6 +266,12 @@ export class AgentEngineResourceBroker implements KnowledgeSearchClient, RemoteM
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = timeoutMs;
     this.memoryConfigured = Boolean(options.resourcePermit);
+    // Keep receipts stable on renewal, but never carry them over to a new principal.
+    const claims = decodePermitClaims(options.resourcePermit);
+    this.memoryBindingHash = createHash('sha256').update(JSON.stringify([this.baseUrl, options.agentId,
+      options.memoryCollectionId, options.memorySceneId ?? DEFAULT_SCENE_ID, options.memoryUserId,
+      claims?.account_id, claims?.subject_ref ?? claims?.subject_digest])).digest('hex');
+    this.redact = knowledgeRedactor(options.runtimeToken, options.resourcePermit);
   }
 
   private async request(action: 'RetrieveKnowledge' | 'QueryMemorySdk' | 'CreateMemorySdk', payload: unknown): Promise<{ status: number; body?: unknown }> {
@@ -272,6 +297,7 @@ export class AgentEngineResourceBroker implements KnowledgeSearchClient, RemoteM
   }
 
   async search(request: KnowledgeSearchRequest): Promise<KnowledgeSearchResult> {
+    if (this.redact(request.query) !== request.query) return { ok: false, reason: 'invalid_response' };
     const retrievalModel = this.options.retrievalModel
       ? { ...this.options.retrievalModel }
       : {
@@ -285,6 +311,7 @@ export class AgentEngineResourceBroker implements KnowledgeSearchClient, RemoteM
     });
     if (response.status !== 200) return { ok: false, reason: knowledgeStatusReason(response.status) };
     const hits = parseKnowledgeHits(response.body, request.knowledgeBaseId);
+    if (hits?.some(hit => this.redact(JSON.stringify(hit)) !== JSON.stringify(hit))) return { ok: false, reason: 'invalid_response' };
     return hits ? { ok: true, hits } : { ok: false, reason: 'invalid_response' };
   }
 
@@ -300,11 +327,11 @@ export class AgentEngineResourceBroker implements KnowledgeSearchClient, RemoteM
       Limit: Math.max(1, Math.min(20, input.topK)), SceneId: this.options.memorySceneId ?? DEFAULT_SCENE_ID,
     });
     if (response.status !== 200) return { ok: false, reason: memoryStatusReason(response.status) };
-    const items = parseMemoryItems(response.body);
+    const items = parseMemoryItems(response.body, agentUserId);
     return items ? { ok: true, items } : { ok: false, reason: 'invalid_response' };
   }
 
-  async upsertMemory(memory: MemoryRecord, context: MemorySyncContext, remoteId?: string | null): Promise<RemoteMemoryMutationResult> {
+  async upsertMemory(memory: Pick<MemoryRecord, 'id' | 'text' | 'revision'>, context: MemorySyncContext, remoteId?: string | null): Promise<RemoteMemoryMutationResult> {
     if (remoteId) return { ok: false, reason: 'unsupported' };
     const agentUserId = this.memoryUserId(context.collectionId);
     if (!agentUserId) return { ok: false, reason: 'unauthorized' };
