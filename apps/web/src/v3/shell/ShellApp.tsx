@@ -35,6 +35,7 @@ import './shell.css';
 import './entry.css';
 import './conversation.css';
 import './workspace.css';
+import './visual-refresh.css';
 
 const ProjectEntry = lazy(() => import('./ProjectEntry'));
 const Brief = lazy(() => import('./Brief'));
@@ -288,7 +289,8 @@ export function ShellApp() {
     <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
       ? { user: identity.userId, projects, notify } : undefined}>
     <div className="sm-shell">
-      <div className="shell" style={style} data-reading={reading || undefined} data-sheet={sheet} onKeyDown={event => {
+      <div className="shell" style={style} data-route={route.name} data-admin={route.name === 'admin' ? 'true' : undefined}
+        data-reading={reading || undefined} data-sheet={sheet} onKeyDown={event => {
         const el = event.target as HTMLElement;
         if ((event.key === 'Enter' || event.key === ' ') && el.matches('[role="button"]:not(button),[role="checkbox"]:not(input)')) {
           event.preventDefault(); el.click();

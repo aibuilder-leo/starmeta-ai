@@ -21,12 +21,13 @@ export function AdminPanes({ section, tab, projectId, overview, identity, onHire
   const tabs = Object.entries(section === 'project' ? projectTabs : settingsTabs).filter(([key]) =>
     (key !== 'members' || identity?.features?.projectMembers) && (key !== 'integrations' || identity?.platformAdmin));
   const selected = tab === 'members' && !identity?.features?.projectMembers ? 'overview' : tab;
-  return <><main className="pane mainpane"><div className="main-head">
+  return <><main className="pane mainpane admin-mainpane"><div className="main-head admin-main-head">
     {section === 'project' ? <span className="grp">⌂</span> : <Av name={identity?.displayName ?? '本机'} color={meColor} lg />}
     <div className="title"><h1><b>{section === 'project' ? project?.name ?? '项目管理' : '设置'}</b></h1><div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>
       {section === 'project' ? canManage ? '项目管理 · 你是负责人' : '项目管理 · 只读' : '账号、运行状态与平台管理'}</div></div></div>
-    <div className="thread"><div className="thread-inner"><div className="seg2" role="tablist">{tabs.map(([id,label]) =>
-      <button key={id} role="tab" aria-selected={id === selected} className={id === selected ? 'on' : ''} onClick={() => { location.hash = adminLink(section, id, projectId); }}>{label}</button>)}</div>
+    <div className="thread admin-thread"><div className="thread-inner admin-thread-inner"><div className="seg2 admin-tabs" role="tablist" aria-label={section === 'project' ? '项目管理' : '平台设置'}>{tabs.map(([id,label]) =>
+      <button key={id} role="tab" aria-selected={id === selected} aria-current={id === selected ? 'page' : undefined}
+        className={id === selected ? 'on' : ''} onClick={() => { location.hash = adminLink(section, id, projectId); }}>{label}</button>)}</div>
       {section === 'project' ? !overview ? <p role="status">正在读取项目…</p> : !project ? <p role="status">项目不存在或当前账号不可见。</p> :
         selected === 'releases' ? <ProjectReleases projectId={project.id} select={value => {
           select(value);
@@ -35,8 +36,8 @@ export function AdminPanes({ section, tab, projectId, overview, identity, onHire
         }} /> : <ProjectAdmin tab={selected} project={project} onHire={() => onHire(project.id)} overview={overview} canManage={canManage} identity={identity} refresh={onChanged} notify={setNotice} /> :
         <SettingsAdmin tab={selected} overview={overview} identity={identity} refresh={onChanged} />}
       {notice && <p className="tiny" role="status">{notice}</p>}</div></div></main>
-    <section aria-label={selectedRelease ? '发布详情' : '说明'} className={'pane' + (collapsed ? ' collapsed' : '')}><div className="rail"><button className="icon" title="展开" onClick={onToggle}>◫</button></div>
+    <section aria-label={selectedRelease ? '发布详情' : '说明'} className={'pane admin-help-pane' + (collapsed ? ' collapsed' : '')}><div className="rail"><button className="icon" title="展开" onClick={onToggle}>◫</button></div>
       {selectedRelease ? <ReleaseDetail key={selectedRelease.id} release={selectedRelease} back={() => select(undefined)} /> :
-      <><div className="ph"><h2>说明</h2><button className="icon" title="收起" onClick={onToggle}>⟩</button></div><div className="pb"><div className="feed2">
-        {help[selected]?.map(line => <div key={line} className="fi"><div className="fi-b">{line}</div></div>)}</div><div className="tip">管理页是低频操作；日常派活、审阅不需要来这里。</div></div></>}</section></>;
+      <><div className="ph admin-help-head"><div><span className="admin-eyebrow">当前页面</span><h2>说明</h2></div><button className="icon" title="收起" onClick={onToggle}>⟩</button></div><div className="pb admin-help-body"><div className="admin-help-intro">{section === 'project' ? '项目级设置会影响这个项目的新工作项和交付流程。' : '平台级设置用于了解运行状态和管理低频配置。'}</div><div className="feed2 admin-help-list">
+        {help[selected]?.map((line, index) => <div key={line} className="fi admin-help-item"><span className="admin-help-index">{index + 1}</span><div className="fi-b">{line}</div></div>)}</div><div className="tip admin-help-tip">日常派活和审阅可以直接从工作台完成。</div></div></>}</section></>;
 }
