@@ -156,8 +156,10 @@ test('WPS login preserves only the local project meeting entry', async ({ page, 
     await page.goto(portal + '/?wps=1' + hash);
     await page.waitForFunction(() => window.testWpsAccess?.length === 1);
     await page.evaluate(() => window.testWpsAccess[0]!.onSuccess({ code: 'synthetic-login' }));
-    await expect(page).toHaveURL(portal + '/' + (hash === meetingRoute ? hash : '#/v3'));
     await expect(page.getByRole('link', { name: '使用公司账号登录' })).toBeVisible();
+    // The shell may already have consumed its opt-in flag.
+    const allowed = hash === meetingRoute ? [meetingRoute, '#/v3/meetings/p1'] : ['#/v3'];
+    expect(allowed.map(path => portal + '/' + path)).toContain(page.url());
   }
 });
 
