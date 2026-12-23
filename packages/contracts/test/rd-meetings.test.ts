@@ -1,5 +1,22 @@
 import { expect, it } from 'vitest';
+import { WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
 import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings, WpsResourceId } from '../src/rd';
+
+it('binds host authorization to an existing private confirmation, never a browser-selected resource', () => {
+  const form = { projectId: 'project', confirmation: 'ff518Cd2', kind: 'minutes', code: 'temporary' };
+  expect(WpsMeetingGrant.parse(form).confirmation).toBe('FF518CD2');
+  for (const diff of [{ confirmation: '' }, { meetingId: 'other' }, { hostId: 'other' }, { resource: {} }, { kind: 'other' }])
+    expect(WpsMeetingGrant.safeParse({ ...form, ...diff }).success).toBe(false);
+  const info = { meetingId: 'm', hostId: 'u', endedAt: 123 };
+  expect(WpsMeetingOffer.parse({ ...info, subject: 'test', resource: null }).resource).toBeNull();
+  expect(WpsGatewayRpc.transcript.input.safeParse({ meetingId: 'm', hostId: 'u', resource: null }).success).toBe(false);
+  const input = { ...info, kind: 'minutes', code: 'single-use' };
+  expect(WpsGatewayRpc.hostTranscript.input.parse(input)).toEqual(input);
+  expect(WpsGatewayRpc.hostTranscript.input.safeParse({ ...input, endedAt: 0 }).success).toBe(false);
+  expect(WpsGatewayRpc.hostTranscript.output.safeParse({ status: 'forbidden', text: 'no' }).success).toBe(false);
+  expect(WpsGatewayRpc.hostTranscript.output.safeParse({ status: 'ready', text: 'text', truncated: false, token: 'x' }).success).toBe(false);
+  expect(WpsGatewayRpc.meetings.input.safeParse({ known: [], sinceMs: -1 }).success).toBe(false);
+});
 
 it('accepts only internal note references and never accepts knowledge consent from a pasted note', () => {
   const noteId = 'cabdb5ce-fb73-4be6-ad1b-908e5b111680';

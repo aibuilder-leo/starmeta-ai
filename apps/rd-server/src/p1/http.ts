@@ -90,6 +90,7 @@ const handoffDecision = handoffCollection + '/:handoffId/decision';
 const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 
 const protectedReadRoutes = new Set([
+  '/api/wps/meeting-grant',
   '/api/personal-agent', '/api/personal-agent/unread', '/api/personal-agent/tasks',
   '/api/projects/:id/exploration',
   '/api/groups/candidates', '/api/groups/:id/works',
@@ -131,6 +132,7 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
+  'POST /api/wps/meeting-grant',
   'POST /api/personal-agent', 'POST /api/personal-agent/:id', 'DELETE /api/personal-agent/:id',
   'POST /api/projects/:id/exploration',
   'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
@@ -680,9 +682,9 @@ export class P1Http {
     });
     app.get('/api/auth/me', async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
-      const { caller, session: { userId, displayName, csrfToken } } = this.identity(req);
+      const { caller, session: { userId, displayName, csrfToken, provider } } = this.identity(req);
       const platformAdmin = Boolean(this.options.operations?.isPlatformAdmin(caller)) && !this.options.preview;
-      return { userId, displayName, csrfToken, platformAdmin, features: this.features() };
+      return { userId, displayName, csrfToken, platformAdmin, features: this.features(), ...(provider === 'wps' ? { provider } : {}) };
     });
     app.post('/api/auth/logout', async (req, reply) => {
       const { session } = this.identity(req);

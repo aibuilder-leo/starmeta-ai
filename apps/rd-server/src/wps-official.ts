@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { P1IntegrationId, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
 import { fetch as undiciFetch, ProxyAgent } from 'undici';
+import type { z } from 'zod';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
 import { workbenchPath } from './workbench-path';
@@ -33,6 +34,7 @@ export function kso1Headers(input: { appId: string; appSecret: string; method: s
 }
 
 export class OfficialWpsConfigError extends Error {}
+class MeetingPermissionError extends OutboxRetryableError {}
 
 export class OfficialWpsClient implements WpsClient {
   readonly webOrigin?: string;
@@ -72,9 +74,8 @@ export class OfficialWpsClient implements WpsClient {
 
   private now(): number { return (this.opts.now?.() ?? new Date()).getTime(); }
 
-  private async request(path: string, init: RequestInit, mode: 'read' | 'send' | 'history' = 'read'): Promise<Record<string, unknown>> {
+  private async request(path: string, init: RequestInit, mode: 'read' | 'send' | 'history' | 'resource' = 'read'): Promise<Record<string, unknown>> {
     const fail = () => mode === 'send' ? new OutboxUnknownError('wps_delivery_unknown') : new OutboxRetryableError('wps_unavailable');
-    const limit = mode === 'history' ? MAX_PAGE_BYTES : MAX_BYTES;
     try {
       // Keep fetch and ProxyAgent on the same undici implementation. Node's
       // global fetch can reject a dispatcher created by the workspace's
@@ -86,7 +87,9 @@ export class OfficialWpsClient implements WpsClient {
         ...init, redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs),
         ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
       } as Parameters<typeof undiciFetch>[1]);
-      if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
+      const denied = mode === 'resource' && response.status === 403;
+      const limit = !denied && (mode === 'history' || mode === 'resource') ? MAX_PAGE_BYTES : MAX_BYTES;
+      if ((!response.ok && !denied) || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
       const chunks: Uint8Array[] = [];
       let size = 0;
       for await (const chunk of response.body) {
@@ -95,9 +98,14 @@ export class OfficialWpsClient implements WpsClient {
         chunks.push(chunk);
       }
       const data = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      if (!data || (data.code !== undefined && data.code !== 0)) throw fail();
+      // Only a specific WPS resource denial can prompt a host for authorization.
+      if (denied && data?.code === 403000001) throw new MeetingPermissionError('wps_meeting_forbidden');
+      if (!response.ok || !data || (data.code !== undefined && data.code !== 0)) throw fail();
       return data;
-    } catch { throw fail(); }
+    } catch (error) {
+      if (error instanceof MeetingPermissionError) throw error;
+      throw fail();
+    }
   }
 
   private headers(token: string, method: string, path: string, body?: string) {
@@ -149,6 +157,10 @@ export class OfficialWpsClient implements WpsClient {
 
   /** 用户令牌只在本次查询中使用，不写入机器人凭证缓存。 */
   async login(code: string) {
+    return (await this.exchangeUserCode(code))?.account;
+  }
+
+  private async exchangeUserCode(code: string) {
     if (!this.webOrigin || !WpsGatewayRpc.login.input.safeParse({ code }).success) return;
     const started = this.now();
     const token = await this.request('/oauth2/token', {
@@ -164,9 +176,10 @@ export class OfficialWpsClient implements WpsClient {
     const user = object(current.data);
     if (user?.company_id !== this.opts.companyId) return;
     const elapsed = Math.max(0, Math.ceil((this.now() - started) / 1000));
-    return WpsGatewayRpc.login.output.safeParse({
+    const account = WpsGatewayRpc.login.output.safeParse({
       companyId: user.company_id, wpsUserId: user.id, expiresIn: Math.min(7200, token.expires_in) - elapsed,
     }).data;
+    if (account) return { account, accessToken: token.access_token, active: user.status === undefined || user.status === 'active' };
   }
 
   /** 邮箱另需字段授权。缺少邮箱不代表成员已停用，非活跃账号不披露邮箱。 */
@@ -242,19 +255,48 @@ export class OfficialWpsClient implements WpsClient {
     return WpsMeeting.omit({ resource: true }).safeParse({ meetingId, subject: subject || 'WPS 会议', hostId: host.user_id, endedAt }).data;
   }
 
-  private async meetingParts(meetingId: string, kind: WpsMeeting['resource']['kind']) {
-    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`);
+  private async meetingParts(meetingId: string, kind: WpsMeeting['resource']['kind'], userToken?: string) {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`, userToken, 'resource');
     if (!Array.isArray(data?.items)) throw new OutboxRetryableError('wps_meeting_parts_invalid');
-    const parts = data.items.map(item => ({ id: WpsResourceId.parse(object(item)?.id), at: Number(object(item)?.start_time) }));
+    const parts = data.items.map(item => {
+      const part = object(item);
+      if (part?.meeting_id !== undefined && part.meeting_id !== meetingId) throw new OutboxRetryableError('wps_meeting_resource_changed');
+      return { id: WpsResourceId.parse(part?.id), at: Number(part?.start_time) };
+    });
     if (parts.every(part => Number.isFinite(part.at))) parts.sort((a, b) => a.at - b.at);
     return [...new Set(parts.map(part => part.id))];
   }
 
-  /** 优先普通纪要，没有再用录制。列表只含已处理完成的会后资源。 */
-  async meetingResource(meetingId: string): Promise<WpsMeeting['resource'] | undefined> {
+  /** 先查纪要，再独立检查录制。无资料返回 undefined，需要本人授权返回 null。 */
+  async meetingResource(meetingId: string): Promise<WpsMeeting['resource'] | null | undefined> {
+    let denied = false, unavailable = false;
     for (const kind of ['minutes', 'recordings'] as const) {
-      const [id] = await this.meetingParts(meetingId, kind);
-      if (id) return { kind, id };
+      try {
+        const [id] = await this.meetingParts(meetingId, kind);
+        if (id) return { kind, id };
+      } catch (error) {
+        if (error instanceof MeetingPermissionError) denied = true;
+        else unavailable = true;
+      }
+    }
+    if (unavailable) throw new OutboxRetryableError('wps_meeting_parts_unavailable');
+    if (denied) return null;
+  }
+
+  /** Only the verified host can authorize this meeting and one kind of material. */
+  async hostTranscript(input: z.infer<typeof WpsGatewayRpc.hostTranscript.input>): Promise<z.infer<typeof WpsGatewayRpc.hostTranscript.output>> {
+    const { meetingId, hostId, endedAt, kind, code } = input;
+    try {
+      const meeting = await this.endedMeeting(meetingId, new Set([hostId]));
+      if (!meeting || meeting.endedAt !== endedAt) return { status: 'forbidden' };
+      const user = await this.exchangeUserCode(code);
+      if (!user?.active || user.account.wpsUserId !== hostId) return { status: 'identity' };
+      const ids = await this.meetingParts(meetingId, kind, user.accessToken);
+      if (!ids.length) return { status: 'empty' };
+      const { text, truncated } = await this.joinTranscript(meetingId, kind, ids, user.accessToken);
+      return text ? { status: 'ready', text, truncated } : { status: 'pending' };
+    } catch (error) {
+      return { status: error instanceof MeetingPermissionError ? 'forbidden' : 'unavailable' };
     }
   }
 
@@ -262,9 +304,13 @@ export class OfficialWpsClient implements WpsClient {
   async meetingTranscript(meetingId: string, resource: WpsMeeting['resource']): Promise<{ text: string | null; truncated: boolean }> {
     const ids = await this.meetingParts(meetingId, resource.kind);
     if (!ids.includes(resource.id)) throw new OutboxRetryableError('wps_meeting_resource_changed');
+    return this.joinTranscript(meetingId, resource.kind, ids);
+  }
+
+  private async joinTranscript(meetingId: string, kind: WpsMeeting['resource']['kind'], ids: string[], userToken?: string) {
     let text = '';
     for (const id of ids.slice(0, 8)) {
-      const part = await this.transcriptPart(meetingId, { kind: resource.kind, id });
+      const part = await this.transcriptPart(meetingId, { kind, id }, userToken);
       if (!part) return { text: null, truncated: false };
       text += (text ? '\n' : '') + part;
       if (text.length > WPS_MINUTES_CHARS) break;
@@ -273,8 +319,8 @@ export class OfficialWpsClient implements WpsClient {
   }
 
   /** 转写可能晚于会后资源就绪。官方字段名为 sentenses。 */
-  private async transcriptPart(meetingId: string, resource: WpsMeeting['resource']) {
-    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`);
+  private async transcriptPart(meetingId: string, resource: WpsMeeting['resource'], userToken?: string) {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`, userToken, 'resource');
     const lines = (Array.isArray(data?.paragraphs) ? data.paragraphs : []).flatMap(item => {
       const paragraph = object(item), name = object(paragraph?.speaker)?.name;
       const text = (Array.isArray(paragraph?.sentenses) ? paragraph.sentenses : []).map(sentence => object(sentence)?.text).filter(value => typeof value === 'string').join('').trim();
@@ -283,9 +329,9 @@ export class OfficialWpsClient implements WpsClient {
     return lines.join('\n').trim();
   }
 
-  private async get(path: string) {
-    const token = await this.credentials();
-    return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, 'history')).data);
+  private async get(path: string, userToken?: string, mode: 'history' | 'resource' = 'history') {
+    const token = userToken ?? await this.credentials();
+    return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, mode)).data);
   }
 
   /** 按 status=normal 核对全部真人成员，人数相同但名单不符时也拒绝。 */

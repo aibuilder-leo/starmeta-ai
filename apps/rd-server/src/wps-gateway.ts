@@ -5,7 +5,7 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
-import { P1IntegrationId, requestHash, WpsGatewayRpc, wpsGroupUsers, WpsPilot, WpsRobotMessage, type WpsMeeting } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, requestHash, WpsGatewayRpc, wpsGroupUsers, WpsPilot, WpsRobotMessage, type WpsMeetingOffer } from '@starmeta-ai/contracts/rd';
 import { acquireDataDirLock } from './lock';
 import { OutboxRetryableError } from './outbox';
 import { OfficialWpsClient } from './wps-official';
@@ -113,7 +113,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     const members = groupUsers.get(chatId);
     if (members?.size && await client.chatRestrictedTo(chatId, members)) return members;
   }
-  // 只有免登依赖两端声明同一应用和 HTTPS 入口，分批升级不影响既有消息。
+  // 免登和单次会议授权必须绑定同一应用和 HTTPS 入口。
   const loginScope = client.webOrigin ? requestHash([companyId, pilot, client.webOrigin, appId]) : undefined;
   let stream: ReturnType<typeof startWpsStream> | undefined;
   let privateSync: WpsPrivateSync | undefined;
@@ -148,7 +148,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     }, 60_000).unref();
     async function handle(req: IncomingMessage, res: ServerResponse) {
       if (!(req.socket instanceof TLSSocket) || !req.socket.authorized) return respond(res, 403);
-      const expectedScope = req.url === '/login' ? loginScope : scope;
+      const expectedScope = req.url === '/login' || req.url === '/hostTranscript' ? loginScope : scope;
       if (!expectedScope) return respond(res, 404);
       if (req.headers['x-starmeta-wps-scope'] !== expectedScope) return respond(res, 403);
       if (req.method !== 'POST') return respond(res, 405);
@@ -232,7 +232,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           const input = WpsGatewayRpc.meetings.input.safeParse(raw).data;
           if (!opts.meetings) return respond(res, 404);
           if (!input) return respond(res, 400);
-          const known = new Set(input.known), found: WpsMeeting[] = [];
+          const known = new Set(input.known), found: WpsMeetingOffer[] = [];
           const lists = await Promise.allSettled([...users].map(user => client.meetingIds(user)));
           if (lists.every(list => list.status === 'rejected')) return respond(res, 503);
           const ids = [...new Set(lists.flatMap(list => list.status === 'fulfilled' ? list.value : []))].filter(id => !known.has(id));
@@ -244,12 +244,23 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           for (const id of page) {
             try {
               const meeting = await client.endedMeeting(id, users);
-              const resource = meeting && await client.meetingResource(id);
-              if (meeting && resource) found.push({ ...meeting, resource });
+              if (!meeting || (input.sinceMs !== undefined && meeting.endedAt * 1000 < input.sinceMs)) continue;
+              const resource = await client.meetingResource(id);
+              if (resource === undefined) continue;
+              // 缺少本人授权时，只有支持此流程的新控制面才能接收无资源的提醒。
+              if (resource === null && (!loginScope || input.sinceMs === undefined)) { failures++; continue; }
+              found.push({ ...meeting, resource });
             } catch { failures++; }
           }
           if (failures && !found.length) return respond(res, 503);
           return respond(res, 200, WpsGatewayRpc.meetings.output.parse({ meetings: found }));
+        }
+        case '/hostTranscript': {
+          if (!opts.meetings) return respond(res, 404);
+          const input = WpsGatewayRpc.hostTranscript.input.safeParse(raw).data;
+          if (!input) return respond(res, 400);
+          if (!users.has(input.hostId)) return respond(res, 403);
+          return respond(res, 200, WpsGatewayRpc.hostTranscript.output.parse(await client.hostTranscript(input)));
         }
         case '/transcript': {
           const input = WpsGatewayRpc.transcript.input.safeParse(raw).data;

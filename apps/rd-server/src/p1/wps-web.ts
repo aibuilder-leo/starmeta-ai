@@ -1,11 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd';
+import { WpsMeetingGrant, WpsMeetingGrantInfo, WpsMeetingGrantResult, WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { AuthError, readAuthCookie, type AuthSession } from '../auth';
 import type { WpsPilotBridge } from './wps-pilot';
 
 const startPath = '/api/auth/wps/start';
 const loginPath = '/api/auth/wps/login';
+const grantPath = '/api/wps/meeting-grant';
+const grantQuery = WpsMeetingGrant.pick({ projectId: true });
 const sessionName = '__Host-rd-wps';
 const transactionName = '__Host-rd-wps-tx';
 const token = () => randomBytes(32).toString('base64url');
@@ -50,6 +52,20 @@ export class WpsWebAuth {
     for (const { session } of this.sessions.values()) this.sessionActive(session);
   }
 
+  private claim(code: string) {
+    const key = digest(code);
+    if (this.redeemed.has(key) || this.redeemed.size >= 256) throw new AuthError('auth_required');
+    const issued = Date.now();
+    this.redeemed.set(key, issued + 600_000);
+    return issued;
+  }
+
+  private meetingSession(req: FastifyRequest) {
+    const session = this.matches(req) && this.authenticate(req);
+    if (!session || session.provider !== 'wps') throw new AuthError('forbidden');
+    return { session, grants: this.sessions.get(session.tokenHash)?.proof.grants };
+  }
+
   register(app: FastifyInstance) {
     let checking: Promise<void> | undefined;
     const timer = setInterval(() => {
@@ -82,10 +98,7 @@ export class WpsWebAuth {
       const pending = this.pending.get(transaction);
       if (!pending || pending.claimed || pending.challenge !== digest(input.challenge)) throw new AuthError('auth_required');
       pending.claimed = true;
-      const key = digest(input.code);
-      if (this.redeemed.has(key) || this.redeemed.size >= 256) throw new AuthError('auth_required');
-      const issued = Date.now();
-      this.redeemed.set(key, issued + 600_000);
+      const issued = this.claim(input.code);
       const proof = await this.bridge.webLogin(input.code).catch(() => undefined);
       // A newer launch in the same webview may have switched accounts while we awaited WPS.
       if (!this.pending.delete(transaction) || pending.expires <= Date.now()) throw new AuthError('auth_required');
@@ -99,6 +112,26 @@ export class WpsWebAuth {
       this.sessions.set(session.tokenHash, { session, proof, expires, validUntil: Date.now() + 60_000 });
       reply.header('Set-Cookie', [cookie(transactionName), cookie(sessionName, value, remaining)]);
       return WpsWebSession.parse({ ok: true });
+    });
+    // These are normal authenticated routes, outside the login handshake exception.
+    app.get(grantPath, async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const { grants } = this.meetingSession(req);
+      const query = grantQuery.safeParse(req.query).data;
+      if (!query) throw new AuthError('validation');
+      return WpsMeetingGrantInfo.parse({ appId: this.web.appId, pending: grants?.pending(query.projectId) ?? 0 });
+    });
+    app.post(grantPath, { bodyLimit: 8192 }, async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const { grants, session } = this.meetingSession(req);
+      if (!grants) throw new AuthError('forbidden');
+      const input = WpsMeetingGrant.safeParse(req.body).data;
+      if (!input || req.url.includes('?') || req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw new AuthError('validation');
+      this.prune();
+      this.claim(input.code);
+      const result = await grants.submit(input, () => this.sessionActive(session));
+      if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
+      return WpsMeetingGrantResult.parse(result);
     });
   }
 
