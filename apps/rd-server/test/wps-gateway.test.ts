@@ -5,7 +5,7 @@ import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { requestHash, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+import { requestHash, type WpsPilot, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import { launchWpsGateway } from '../src/wps-gateway';
 import { wpsGatewayFromEnv } from '../src/wps-gateway-client';
 import type { WpsStreamOptions } from '../src/wps-stream';
@@ -136,10 +136,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function start(groups = pilot.groups, origin?: string, meetings = false) {
-  service = await launchWpsGateway({ ...app, dataDir, pilot: { ...pilot, groups }, webOrigin: origin, meetings });
+async function start(installation: WpsPilot = pilot, origin?: string, meetings = false) {
+  service = await launchWpsGateway({ ...app, dataDir, pilot: installation, webOrigin: origin, meetings });
   return wpsGatewayFromEnv({
-    STARMATE_P1_MODE: 'writable', STARMATE_WPS_COMPANY_ID: app.companyId, STARMATE_WPS_PILOT: JSON.stringify({ ...pilot, groups }),
+    STARMATE_P1_MODE: 'writable', STARMATE_WPS_COMPANY_ID: app.companyId, STARMATE_WPS_PILOT: JSON.stringify(installation),
     STARMATE_WPS_TLS_DIR: clientDir, STARMATE_WPS_GATEWAY_URL: 'https://127.0.0.1:' + service.port,
     STARMATE_WPS_WEB_ORIGIN: origin, STARMATE_WPS_WEB_APP_ID: origin && app.appId,
   })!.gateway;
@@ -179,14 +179,14 @@ it('requires the client certificate and exposes only the private JSON protocol',
 });
 
 it('disables login without interrupting the IM protocol when the web origin is invalid', async () => {
-  const client = await start(pilot.groups, 'http://wps.example.test');
+  const client = await start(pilot, 'http://wps.example.test');
   expect((await rawPost('/login', '{"code":"x"}', true, loginScope)).status).toBe(404);
   expect((await client.pull({})).connected).toBe(true);
   expect(grants).toHaveLength(0);
 });
 
 it('binds only login to the configured app and web origin, accepts only a code over mTLS and returns a pilot identity', async () => {
-  const client = await start(pilot.groups, webOrigin);
+  const client = await start(pilot, webOrigin);
   nextUser = 'u1';
   expect((await client.pull({})).connected).toBe(true);
   const body = JSON.stringify({ code: 'temporary' });
@@ -237,7 +237,7 @@ it('keeps only listed inbound messages, redelivers after restart and clears on m
   await receive(group);
   expect((await client.pull({})).message).toEqual(group);
   await service!.close();
-  client = await start([]);
+  client = await start({ ...pilot, groups: [] });
   expect((await client.pull({})).message).toBeNull();
 });
 
@@ -271,6 +271,38 @@ it('rechecks all member pages and rejects an outsider before sending to a listed
   await expect(client.send(post)).resolves.toEqual({ messageId: 'sent-1' });
   expect(groupChecks).toEqual(['normal:', 'normal:page+2', 'normal:', 'normal:page+2']);
   expect(sent).toHaveLength(1);
+});
+
+it('keeps a two-person group isolated alongside a six-person group in the same pilot', async () => {
+  const users = [...pilot.users, ...[3, 4, 5, 6].map(n => ({ userId: 'user' + n, wpsUserId: 'u' + n }))];
+  const groups = ['g1', 'g6'];
+  const client = await start({ ...pilot, groups, users, groupMembers: { g1: ['alice', 'bob'] } });
+  const range = { since: 100, until: 200 };
+  upstream = url => {
+    if (url.pathname === '/v7/chats/g6/members') return {
+      items: users.map(user => ({ identity: { type: 'user', id: user.wpsUserId, company_id: 'tenant' } })),
+    };
+    const chatId = url.pathname.split('/')[3];
+    if (url.pathname.endsWith('/messages')) return {
+      items: ['u1', 'u6'].map((id, index) => ({ id, chat_id: chatId, ctime: 150 + index, type: 'text',
+        sender: { type: 'user', id, company_id: 'tenant' }, content: { text: id } })),
+    };
+  };
+  const fromSix = { ...message, senderId: 'u6', chatId: 'g6', chatType: 'group' as const };
+  await receive({ ...fromSix, chatId: 'g1' });
+  expect((await client.pull({})).message).toBeNull();
+  await receive(fromSix);
+  expect((await client.pull({})).message).toEqual(fromSix);
+  for (const chatId of groups) {
+    await expect(client.send({ target: 'chat', id: chatId, text: '提示' })).resolves.toEqual({ messageId: 'sent-1' });
+    const { messages } = await client.history({ chatId, ...range });
+    expect(messages.map(m => m.senderId)).toEqual(chatId === 'g1' ? ['u1'] : ['u1', 'u6']);
+  }
+  // 替换成另一名已授权试点用户也必须拒绝。
+  nextUser = 'u6';
+  await expect(client.send({ target: 'chat', id: 'g1', text: '拒绝' })).rejects.toThrow();
+  await expect(client.history({ chatId: 'g1', ...range })).rejects.toThrow();
+  expect(sent).toHaveLength(2);
 });
 
 it('checks the tenant before starting the stream and takes a single-instance data lock', async () => {
@@ -321,7 +353,7 @@ it('keeps meetings off by default and exposes only finished meetings hosted by a
   await expect(client.meetings({ known: [] })).rejects.toThrow();
   await expect(client.transcript({ meetingId: 'hosted', resource: { kind: 'minutes', id: 'x' } })).rejects.toThrow();
   await service!.close();
-  client = await start(pilot.groups, undefined, true);
+  client = await start(pilot, undefined, true);
   const calls: string[] = [];
   upstream = url => {
     calls.push(url.pathname);

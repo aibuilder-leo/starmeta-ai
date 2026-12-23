@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, GroupSummary, RdError, requestHash, type CallerContext, type GroupRecommendation, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GroupSummary, RdError, requestHash, wpsGroupUsers, type CallerContext, type GroupRecommendation, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import type { Store } from '../store';
 import type { ReadOnlyRounds } from '../chat/discussion';
@@ -11,7 +11,7 @@ import type { P1StartRequests } from './start-requests';
 
 type Input = {
   projectId: string; chatId: string; chatType: 'p2p' | 'group'; requestId: string; text: string;
-  caller: CallerContext; active: () => boolean; quoteMsgId?: string; sourceMessageId?: string;
+  caller: CallerContext; active: (originGroup?: string) => boolean; quoteMsgId?: string; sourceMessageId?: string;
 };
 type Scope = { account: string; origin: string };
 type Proposal = { work_id: string; group_id: string; chat_id: string; version: number; account_key: string;
@@ -57,18 +57,32 @@ export class WpsGroupBridge {
     this.options.access.require(input.caller, 'dispatch', { projectId: input.projectId, kind: 'project' });
   }
 
-  private readGroup(chatId: string): GroupSummary | undefined {
-    const row = this.db.get<{ id: string; project_id: string; name: string; version: number; created_by: string; updated_at: string }>(
-      'SELECT g.id,g.project_id,g.name,g.version,g.created_by,g.updated_at FROM wps_group_bindings b JOIN chat_groups g ON g.id=b.group_id WHERE b.chat_id=? AND g.archived=0', chatId);
+  private readGroup(input: Input, chatId = input.chatId): GroupSummary | undefined {
+    const users = wpsGroupUsers(this.options.pilot, chatId).map(user => user.userId);
+    if (!input.active(chatId) || !users.includes(input.caller.subjectId) || users.some(user =>
+      !this.db.get('SELECT 1 FROM p1_project_members WHERE project_id=? AND user_id=?', input.projectId, user)))
+      throw new RdError(ErrorCodes.forbidden, '请核对 WPS 群名单和项目成员');
+    const row = this.db.get<{ id: string; project_id: string; name: string; version: number; created_by: string; updated_at: string;
+      archived: number; company_id: string; bound_project: string; users_json: string }>(
+      `SELECT g.id,g.project_id,g.name,g.version,g.created_by,g.updated_at,g.archived,b.company_id,b.project_id AS bound_project,b.users_json
+        FROM wps_group_bindings b JOIN chat_groups g ON g.id=b.group_id WHERE b.chat_id=?`, chatId);
     if (!row) return;
     const members = this.db.all<{ member_kind: string; member_id: string }>(
       'SELECT member_kind,member_id FROM chat_group_members WHERE group_id=? ORDER BY rowid', row.id);
     const ids = (kind: string) => members.filter(item => item.member_kind === kind).map(item => item.member_id);
+    // Adding members to an existing group would also grant access to its history.
+    // Keep both the original binding and the current internal membership pinned.
+    const matches = (ids: unknown) => Array.isArray(ids) && ids.length === users.length && users.every(id => ids.includes(id));
+    let bound: unknown;
+    try { bound = JSON.parse(row.users_json); } catch { bound = null; }
+    if (row.archived || row.company_id !== this.options.companyId || row.bound_project !== input.projectId ||
+        row.project_id !== input.projectId || !matches(bound) || !matches(ids('user')))
+      throw new RdError(ErrorCodes.forbidden, 'WPS 群绑定已变化，请核对原群名单或使用新群');
     const employeeIds = ids('employee').filter(id => this.options.store.activeEmployeeProjects(id).includes(row.project_id));
     const team = this.db.get<{ mode: 'smart'|'manual'; leadEmployeeId: string }>(
       'SELECT mode,lead_id AS leadEmployeeId FROM group_teams WHERE group_id=?', row.id);
     return GroupSummary.parse({ id: row.id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at,
-      version: row.version, canManage: row.created_by === this.options.pilot.users[0]?.userId,
+      version: row.version, canManage: row.created_by === input.caller.subjectId,
       team: team && employeeIds.includes(team.leadEmployeeId) ? team : null,
       employeeIds, userIds: ids('user') });
   }
@@ -91,28 +105,26 @@ export class WpsGroupBridge {
   }
 
   private persistGroup(input: Input, existing: GroupSummary | undefined, team: GroupRecommendation | undefined): GroupSummary {
+    const current = this.readGroup(input);
+    if (current?.id !== existing?.id || current?.version !== existing?.version) throw new RdError(ErrorCodes.version_conflict, expired);
     if (existing && !team) return existing;
-    const users = this.options.pilot.users.map(item => item.userId);
     const employeeIds = team?.employeeIds ?? existing?.employeeIds ?? [];
     const lead = team?.leadEmployeeId ?? existing?.team?.leadEmployeeId;
     if (!lead || !employeeIds.includes(lead)) throw new RdError(ErrorCodes.assignment_invalid, '没有可用的主 Agent');
     const at = new Date().toISOString();
     if (!existing) {
       const id = randomUUID();
+      const users = wpsGroupUsers(this.options.pilot, input.chatId).map(user => user.userId);
       this.db.tx(() => {
         this.db.run('INSERT INTO chat_groups(id,project_id,name,created_by,created_at,updated_at,request_id,input_hash) VALUES(?,?,?,?,?,?,?,?)',
           id, input.projectId, 'WPS 群协作', input.caller.subjectId, at, at, 'wps:' + input.chatId, requestHash([this.options.companyId, input.chatId]));
-        for (const user of new Set(users)) {
-          if (!this.db.get('SELECT 1 FROM p1_project_members WHERE project_id=? AND user_id=?', input.projectId, user))
-            throw new RdError(ErrorCodes.forbidden, 'WPS 群成员不是当前项目成员');
-          this.db.run("INSERT INTO chat_group_members VALUES(?,'user',?)", id, user);
-        }
+        for (const user of users) this.db.run("INSERT INTO chat_group_members VALUES(?,'user',?)", id, user);
         for (const employee of new Set(employeeIds)) this.db.run("INSERT INTO chat_group_members VALUES(?,'employee',?)", id, employee);
         this.db.run('INSERT INTO group_teams(group_id,mode,lead_id) VALUES(?,?,?)', id, 'smart', lead);
         this.db.run('INSERT INTO wps_group_bindings(chat_id,company_id,project_id,group_id,users_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
           input.chatId, this.options.companyId, input.projectId, id, JSON.stringify(users), at, at);
       });
-      return this.readGroup(input.chatId)!;
+      return this.readGroup(input)!;
     }
     this.db.tx(() => {
       this.db.run('DELETE FROM group_teams WHERE group_id=?', existing.id);
@@ -121,7 +133,7 @@ export class WpsGroupBridge {
       this.db.run('UPDATE chat_groups SET version=version+1,updated_at=? WHERE id=?', at, existing.id);
       this.db.run('UPDATE wps_group_bindings SET updated_at=? WHERE chat_id=?', at, input.chatId);
     });
-    return this.readGroup(input.chatId)!;
+    return this.readGroup(input)!;
   }
 
   private preview(group: GroupSummary, text: string, work: ReturnType<typeof workById>) {
@@ -138,27 +150,25 @@ export class WpsGroupBridge {
 
   async propose(input: Input, scope: Scope): Promise<WpsGroupResult> {
     this.authorize(input);
+    if (input.chatType !== 'group') throw new RdError(ErrorCodes.forbidden, '请在已接入的 WPS 群中派活');
+    const existing = this.readGroup(input);
     if (input.quoteMsgId) {
       const mapped = this.db.get<{ work_id: string }>('SELECT work_id FROM wps_group_message_map WHERE message_id=? AND chat_id=?', input.quoteMsgId, input.chatId);
-      if (mapped) {
-        const group = this.readGroup(input.chatId);
-        if (group) {
-          const work = workById(this.options.store, group.id, mapped.work_id);
-          const task = work.task_id ? this.options.store.mustTask(work.task_id) : undefined;
-          const number = task?.public_number || task?.id;
-          const status = task ? `工作项 ${number} 当前状态：${task.state}。后续请在星伴查看详情。` : '该群协作草稿仍待发起人私聊确认，尚未启动工作项。';
-          return { privateText: status, groupText: status, groupId: input.chatId };
-        }
+      if (mapped && existing) {
+        const work = workById(this.options.store, existing.id, mapped.work_id);
+        const task = work.task_id ? this.options.store.mustTask(work.task_id) : undefined;
+        const number = task?.public_number || task?.id;
+        const status = task ? `工作项 ${number} 当前状态：${task.state}。后续请在星伴查看详情。` : '该群协作草稿仍待发起人私聊确认，尚未启动工作项。';
+        return { privateText: status, groupText: status, groupId: input.chatId };
       }
     }
     const hash = requestHash({ projectId: input.projectId, chatId: input.chatId, requestId: input.requestId, text: input.text });
     const prior = this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE account_key=? AND request_id=?', scope.account, input.requestId);
     if (prior) {
       if (prior.input_hash !== hash) throw new RdError(ErrorCodes.idempotency_conflict, 'WPS 消息编号已使用');
-      const group = this.readGroup(input.chatId); if (!group) throw new RdError(ErrorCodes.version_conflict, expired);
-      return { ...this.preview(group, input.text, workById(this.options.store, group.id, prior.work_id)), groupId: input.chatId };
+      if (!existing || existing.id !== prior.group_id || existing.version !== prior.version) throw new RdError(ErrorCodes.version_conflict, expired);
+      return { ...this.preview(existing, input.text, workById(this.options.store, existing.id, prior.work_id)), groupId: input.chatId };
     }
-    const existing = this.readGroup(input.chatId);
     const prepared = await this.teamFor(input, input.text, existing);
     this.authorize(input);
     const group = this.persistGroup(input, existing, prepared.team);
@@ -166,6 +176,8 @@ export class WpsGroupBridge {
     const active = () => input.active() && currentRoster(this.options.store, input.projectId, roster);
     const draft = await propose(this.options.store, this.options.rounds, group, roster, input.text, active);
     this.authorize(input);
+    const current = this.readGroup(input);
+    if (current?.id !== group.id || current.version !== group.version) throw new RdError(ErrorCodes.version_conflict, expired);
     const work = saveGroupWork(this.options.store, group, input.caller.subjectId,
       { text: input.text, requestId: 'wps:' + input.requestId }, hash, draft);
     if (input.sourceMessageId) this.db.run('INSERT OR REPLACE INTO wps_group_message_map(message_id,chat_id,work_id) VALUES(?,?,?)',
@@ -183,15 +195,21 @@ export class WpsGroupBridge {
     const row = this.chatDb.get<Proposal>(`SELECT * FROM wps_group_proposals WHERE account_key=? AND code=?
       AND (origin=? OR ?='p2p') AND state='proposed'`, scope.account, code, scope.origin, input.chatType);
     if (!row) return;
-    if (row.expires_at <= Date.now()) return { privateText: expired };
-    const group = this.readGroup(row.chat_id);
-    if (!group || group.version !== row.version) return { privateText: expired };
+    if (row.expires_at <= Date.now() || (input.chatType === 'group' && input.chatId !== row.chat_id)) return { privateText: expired };
+    const group = this.readGroup(input, row.chat_id);
+    if (!group || group.id !== row.group_id || group.version !== row.version) return { privateText: expired };
     const work = workById(this.options.store, group.id, row.work_id);
+    if (work.author_id !== input.caller.subjectId) return { privateText: expired };
     if (!confirm) {
       this.chatDb.run("UPDATE wps_group_proposals SET state='cancelled' WHERE work_id=? AND state='proposed'", row.work_id);
       return { privateText: '已取消群协作任务草稿，未启动工作项。' };
     }
-    const guard = () => { this.authorize(input); if (Date.now() >= row.expires_at) throw new RdError(ErrorCodes.forbidden, expired); };
+    const guard = () => {
+      this.authorize(input);
+      const current = this.readGroup(input, row.chat_id);
+      if (Date.now() >= row.expires_at || current?.id !== group.id || current.version !== row.version)
+        throw new RdError(ErrorCodes.forbidden, expired);
+    };
     if (!work.task_id) {
       const command = workCommand(group, work, { kind: 'user', issuer: input.caller.issuer, subjectId: input.caller.subjectId });
       await this.options.start.start(input.caller, { ...command.body, projectId: input.projectId, cardSource: command.source }, command.body.requestId, guard);

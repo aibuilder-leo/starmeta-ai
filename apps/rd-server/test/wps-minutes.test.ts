@@ -19,7 +19,7 @@ async function fixture() {
   const minutes = new WpsMinutes({ chatDb, store, notes, access: options.access, gateway: { history, transcript }, pilot, publicOrigin: 'https://rd.example.test' });
   const conversation = new WpsConversation({ ...options, minutes });
   const saved = () => notes.list(projectId);
-  return { ...pair, conversation, minutes, history, transcript, saved, store, chatDb, now };
+  return { ...pair, pilot, conversation, minutes, history, transcript, saved, store, chatDb, now };
 }
 const group = { chatId: 'team', chatType: 'group' as const };
 
@@ -50,6 +50,26 @@ it('previews a group discussion privately and shares it with the project only af
   expect(chatDb.get('SELECT body,state FROM wps_minutes')).toEqual({ body: null, state: 'confirmed' });
   expect((await conversation.handle(input(code)))[0]!.text).toContain('确认码无效');
   expect(tasks()).toHaveLength(0);
+});
+
+it('isolates group previews within a larger pilot and expires the draft on a roster change', async () => {
+  const { conversation, input, history, saved, pilot, alice, bob, now } = await fixture();
+  pilot.users.push({ userId: 'third', wpsUserId: 'wps-third' });
+  pilot.groupMembers = { team: [alice.userId, bob.userId] };
+  history.mockResolvedValueOnce({ messages: [
+    { senderId: 'wps-bob', at: now, text: '本群测试' }, { senderId: 'wps-third', at: now, text: '其他群内容' },
+  ] });
+  const replies = await conversation.handle(input('整理纪要', group));
+  expect(replies[0]!.text).toContain('本群测试');
+  expect(replies[0]!.text).not.toContain('其他群内容');
+  const confirmation = input('确认 ' + confirmationCode(replies));
+  await expect(conversation.handle({ ...confirmation, active: chatId => chatId !== group.chatId }))
+    .rejects.toMatchObject({ code: 'forbidden' });
+  expect(saved()).toHaveLength(0);
+  pilot.groupMembers.team = [bob.userId, 'third'];
+  const result = await conversation.handle(input('确认 ' + confirmationCode(replies)));
+  expect(result[0]!.text).toContain('确认码无效');
+  expect(saved()).toHaveLength(0);
 });
 
 it('drops cancelled or expired drafts, and saves nothing when history is unavailable or access was revoked', async () => {

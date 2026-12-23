@@ -227,6 +227,53 @@ it('enrolls the pair atomically only for verified, unique, matching corporate em
   expect(await deliver('未核验')).toEqual([]);
 });
 
+it('expands an existing pilot atomically to four then six without widening the original group', async () => {
+  const f = await fixture();
+  const { db, pilot, projectId, restart, deliver, profiles, port } = f;
+  await f.bridge.poll();
+  const original = db.all("SELECT * FROM p1_wps_bindings ORDER BY rowid");
+  expect(original).toHaveLength(3);
+  pilot.groupMembers = { team: pilot.users.map(user => user.userId) };
+  pilot.groups.push('expanded');
+  const add = (i: number) => {
+    const userId = 'member-' + i, wpsUserId = 'wps-' + i, email = userId + '@example.test';
+    db.run('INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)', userId, 'https://id.example.test', userId, userId);
+    db.run('INSERT INTO auth_directory_emails VALUES (?,?)', userId, email);
+    profiles.set(wpsUserId, { email, active: true });
+    pilot.users.push({ userId, wpsUserId });
+  };
+  const join = (i: number) => db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES (?,?,'member')", projectId, 'member-' + i);
+  for (const n of [4, 6]) {
+    add(n - 1); add(n); join(n - 1);
+    const event = { ...group, chatId: 'expanded', senderId: 'wps-' + n };
+    await restart();
+    expect(await deliver('可以导出吗？', event)).toEqual([]);
+    expect(db.all('SELECT * FROM p1_wps_bindings')).toHaveLength(n - 1);
+    expect(await deliver('原群仍可用吗？', group)).toHaveLength(2);
+    join(n);
+    vi.spyOn(f.gateway, 'user').mockRejectedValueOnce(new Error('unavailable'));
+    await restart();
+    expect(await deliver('原群仍可用吗？', group)).toHaveLength(2);
+    expect(db.all('SELECT * FROM p1_wps_bindings')).toHaveLength(n - 1);
+    profiles.get(event.senderId)!.active = false;
+    await restart();
+    expect(await deliver('可以导出吗？', event)).toEqual([]);
+    expect(db.all('SELECT * FROM p1_wps_bindings')).toHaveLength(n - 1);
+    profiles.get(event.senderId)!.active = true;
+    await restart();
+    expect(await deliver('可以导出吗？', event)).toHaveLength(2);
+    expect(await deliver('可以导出吗？', { ...group, senderId: event.senderId })).toEqual([]);
+    expect(db.all('SELECT * FROM p1_wps_bindings')).toHaveLength(n + 1);
+  }
+  expect(db.all('SELECT * FROM p1_wps_bindings ORDER BY rowid LIMIT 3')).toEqual(original);
+  const target = { kind: 'wps_member' as const, projectId, userId: 'member-5' };
+  expect(port.writeBinding(db, { target, view: { state: 'disabled', version: 2 } }, 1)).toBe('applied');
+  await restart();
+  expect(await deliver('可以导出吗？', { ...group, chatId: 'expanded' })).toEqual([]);
+  expect(port.readBinding(db, target)?.view.state).toBe('disabled');
+  expect(await deliver('原群仍可用吗？', group)).toHaveLength(2);
+});
+
 it('requires explicit matching domain and exact external ID when WPS has no email, never overriding a conflicting address', async () => {
   const { pilot, profiles, binding, deliver, restart } = await fixture();
   const profile = profiles.get('wps-bob')!;

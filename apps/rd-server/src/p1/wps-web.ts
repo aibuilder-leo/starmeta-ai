@@ -15,7 +15,7 @@ const cookie = (name: string, value = '', seconds = 0) =>
 type Proof = NonNullable<Awaited<ReturnType<WpsPilotBridge['webLogin']>>>;
 type Entry = { session: AuthSession; proof: Proof; validUntil: number; expires: number };
 
-/** This two-person pilot is single-instance. Forget all grants on restart or rollback. */
+/** This pilot is single-instance. Forget all grants on restart or rollback. */
 export class WpsWebAuth {
   private readonly pending = new Map<string, { challenge: string; expires: number; claimed: boolean }>();
   private readonly redeemed = new Map<string, number>();

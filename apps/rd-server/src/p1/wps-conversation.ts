@@ -17,7 +17,7 @@ type Options = {
   chatDb: Db; chat: ChatService; cards: TaskCards; store: Store; access: ProjectAccess;
   start: Pick<P1StartRequests, 'start'>; publicOrigin?: string; groups?: WpsGroupBridge; minutes?: WpsMinutes;
 };
-type Input = WpsTurn & { caller: CallerContext; active: () => boolean };
+type Input = WpsTurn & { caller: CallerContext; active: (originGroup?: string) => boolean };
 type Scope = { account: string; origin: string; owner: string };
 type Proposal = { chat_id: string; card_id: string; version: number; expires_at: number };
 
