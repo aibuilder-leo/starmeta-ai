@@ -300,6 +300,22 @@
 .sm-shell .admin-help-index { display: inline-grid; width: 22px; height: 22px; place-items: center; border-radius: 7px; background: var(--accent-bg); color: var(--accent); font-size: 11px; font-weight: 700; }
 .sm-shell .admin-help-tip { margin-top: 14px; padding: 0 2px; line-height: 1.55; }
 
+/* 深色主题使用语义背景，避免浅色阅读面压低文字对比度。 */
+:root[data-theme='dark'] .sm-shell .admin-help-pane { background: var(--panel-2) !important; }
+:root[data-theme='dark'] .sm-shell .admin-main-head,
+:root[data-theme='dark'] .sm-shell .shell[data-route='chat'] .chat-heading,
+:root[data-theme='dark'] .sm-shell .shell[data-route='dm'] .employee-conversation .main-head {
+  background: var(--panel);
+}
+:root[data-theme='dark'] .sm-shell .admin-thread,
+:root[data-theme='dark'] .sm-shell .shell[data-route='chat'] .thread,
+:root[data-theme='dark'] .sm-shell .shell[data-route='dm'] .employee-conversation .thread,
+:root[data-theme='dark'] .sm-shell .shell[data-route='chat'] .chat-footer,
+:root[data-theme='dark'] .sm-shell .shell[data-route='dm'] .employee-conversation .chat-footer {
+  background: var(--bg);
+}
+:root[data-theme='dark'] .sm-shell .admin-project-content .project-start { background: var(--panel); }
+
 /* 全局下拉框基线。原生 select 继续保留键盘和系统辅助功能，关闭态在各页面保持一致。 */
 :is(.sm-shell, .v3-app) select {
   min-height: 36px;
