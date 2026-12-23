@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, WpsResourceId } from '../src/rd';
+import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings, WpsResourceId } from '../src/rd';
 
 it('accepts only internal note references and never accepts knowledge consent from a pasted note', () => {
   const noteId = 'cabdb5ce-fb73-4be6-ad1b-908e5b111680';
@@ -18,6 +18,9 @@ it('counts closure without dropped items and treats only past due dates as overd
 });
 
 it('recognises only a whole minutes command, never a request about the minutes feature', () => {
+  expect(wpsPendingMeetings({ chatType: 'p2p', text: '待确认会议' })).toBe(true);
+  expect(wpsPendingMeetings({ chatType: 'group', text: '待确认会议' })).toBe(false);
+  expect(wpsPendingMeetings({ chatType: 'p2p', text: '待确认会议有哪些功能？' })).toBe(false);
   for (const [text, hours] of [['整理纪要', 2], ['帮我整理一下纪要', 2], ['生成会议纪要。', 2], ['整理最近4小时的讨论纪要', 4],
     ['整理纪要 最近 8 小时', 8], ['把群里的讨论整理成纪要', 2], ['整理纪要 最近 72 小时', 24]] as const)
     expect(wpsMinutesCommand(text), text).toEqual({ hours });

@@ -102,6 +102,9 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   const text = minutes.announce(meeting, caller, account)!;
   expect(text).toContain('还没有读取会议内容');
   expect(text).toContain('项目知识库');
+  const recovery = await conversation.handle(input('待确认会议'));
+  expect(recovery).toEqual([{ target: 'user', text }]);
+  expect((await conversation.handle({ ...input('待确认会议'), caller: actor(alice.userId) }))[0]!.text).toBe('目前没有待确认的会议。');
   expect(searchMeetingKnowledge(store.database, projectId, '导出')).toEqual([]);
   expect(minutes.announce(meeting, caller, account)).toBeUndefined();
   expect(minutes.knownMeetings()).toEqual(['meeting-1']);
@@ -118,6 +121,7 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   expect(transcript).toHaveBeenLastCalledWith({ meetingId: 'meeting-1', hostId: meeting.hostId, resource: meeting.resource });
   expect(saved()).toMatchObject([{ title: '导出评审', source: 'wps_meeting', knowledgeIndexed: true }]);
   expect(done[0]?.text).toContain('已收录到项目知识库');
+  expect((await conversation.handle(input('待确认会议')))[0]!.text).toBe('目前没有待确认的会议。');
   const [hit] = searchMeetingKnowledge(store.database, projectId, '导出超时怎么解决？');
   expect(hit).toMatchObject({ documentId: saved()[0]!.id, title: '导出评审', text: '林岚：需要修复导出超时' });
   expect(searchMeetingKnowledge(store.database, 'another', '导出')).toEqual([]);

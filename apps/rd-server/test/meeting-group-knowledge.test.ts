@@ -12,9 +12,11 @@ it('cites a host-confirmed WPS decision in its project group and keeps it out of
   const projectId = 'prj_demo', other = 'prj_other';
   const question = '雪松归档方案的验收编号是什么？';
   const decision = '雪松归档方案的验收编号为 LY3742。';
-  const transcript = vi.fn(async () => ({ text: '未收录的开场白。' + decision, truncated: false }));
+  const transcript = vi.fn(async () => ({ text: '未收录的开场白。' + decision + '\npassword=syntheticOnly', truncated: false }));
+  const requests: string[] = [];
   const prompts: ChatRun[] = [];
   const runtime = { async run(input: ChatRun) {
+    requests.push(input.text);
     if (input.text.includes('未收录的开场白')) {
       input.emit(JSON.stringify({ discussion: [], decisions: [decision], todos: [], candidates: [], details: [] }));
       return;
@@ -42,7 +44,8 @@ it('cites a host-confirmed WPS decision in its project group and keeps it out of
     chatDb.run('UPDATE wps_minutes_since SET at=at-60000');
     const meeting: WpsMeeting = { meetingId: 'test-meeting', subject: '雪松评审', hostId: 'wps-host',
       endedAt: Math.floor(Date.now() / 1000) - 10, resource: { kind: 'minutes', id: 'test-minutes' } };
-    const prompt = minutes.announce(meeting, caller, account)!;
+    const prompt = minutes.announce({ ...meeting, subject: meeting.subject + ' token=syntheticOnly' }, caller, account)!;
+    expect(prompt).not.toContain('syntheticOnly');
     expect(prompt).toContain('项目知识库');
     expect(transcript).not.toHaveBeenCalled();
     const code = /「确认 ([A-F0-9]{8})」/u.exec(prompt)![1]!;
@@ -50,6 +53,8 @@ it('cites a host-confirmed WPS decision in its project group and keeps it out of
     expect(transcript).toHaveBeenCalledOnce();
     const [note] = notes.list(projectId);
     expect(note).toMatchObject({ source: 'wps_meeting', knowledgeIndexed: true });
+    expect(requests[0]).toContain('[REDACTED]');
+    expect(JSON.stringify([note, requests])).not.toContain('syntheticOnly');
 
     const headers = { authorization: 'Bearer dev-session' };
     const post = (url: string, payload: object) => server.app.inject({ method: 'POST', url, headers, payload });
@@ -65,7 +70,7 @@ it('cites a host-confirmed WPS decision in its project group and keeps it out of
     };
     const reply = await askGroup(projectId);
     expect(reply).toMatchObject({ authorId: employeeId, text: 'LY3742 [纪要1]',
-      meetingSources: [{ noteId: note!.id, title: meeting.subject, locator: expect.stringContaining('决定') }] });
+      meetingSources: [{ noteId: note!.id, title: note!.title, locator: expect.stringContaining('决定') }] });
     expect(prompts[0]!.system).toContain('[纪要1]');
     expect(prompts[0]!.system).not.toContain('未收录的开场白');
     expect((await askGroup(other)).meetingSources).toBeUndefined();
