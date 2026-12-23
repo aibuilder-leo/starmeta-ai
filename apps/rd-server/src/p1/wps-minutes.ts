@@ -9,7 +9,7 @@ import type { WpsTransport } from '../wps-gateway-client';
 import type { ProjectAccess } from './ports';
 import type { WpsGroupResult } from './wps-groups';
 
-type Input = { projectId: string; chatId: string; chatType: 'p2p' | 'group'; requestId: string; caller: CallerContext; active: () => boolean };
+type Input = { projectId: string; chatId: string; chatType: 'p2p' | 'group'; requestId: string; caller: CallerContext; active: (originGroup?: string) => boolean };
 type Row = { id: string; kind: 'group' | 'meeting'; title: string; chat_id: string | null; body: string | null; preview: string; code: string; at: number; expires_at: number };
 
 const expired = '确认码无效、已过期或纪要草稿已处理。请重新整理。';
@@ -34,8 +34,8 @@ export class WpsMinutes {
     ); CREATE TABLE IF NOT EXISTS wps_minutes_since (only_row INTEGER PRIMARY KEY CHECK(only_row=1), at INTEGER NOT NULL);`);
   }
 
-  private authorize(input: Pick<Input, 'projectId' | 'caller' | 'active'>) {
-    if (input.caller.kind !== 'user' || input.projectId !== this.options.pilot.projectId || !input.active() || this.options.store.getSetting('kill_switch') === true)
+  private authorize(input: Pick<Input, 'projectId' | 'caller' | 'active'>, originGroup?: string) {
+    if (input.caller.kind !== 'user' || input.projectId !== this.options.pilot.projectId || !input.active(originGroup) || this.options.store.getSetting('kill_switch') === true)
       throw new RdError(ErrorCodes.forbidden, 'WPS 身份或项目权限已变化');
     this.options.access.require(input.caller, 'dispatch', { projectId: input.projectId, kind: 'project' });
   }
@@ -136,8 +136,8 @@ export class WpsMinutes {
       if (!result.text) return { privateText: '会议转写还在生成，请稍后用同一个确认码重试。' };
       ({ text, truncated } = { text: result.text, truncated: result.truncated });
     }
-    const allowed = () => { try { this.authorize(input); return true; } catch { return false; } };
-    this.authorize(input);
+    const allowed = () => { try { this.authorize(input, row.chat_id ?? undefined); return true; } catch { return false; } };
+    this.authorize(input, row.chat_id ?? undefined);
     let note: MeetingNote;
     try {
       ({ note } = await this.options.notes.create({ projectId: input.projectId, title: row.title.slice(0, 100), text, userId: input.caller.subjectId,
