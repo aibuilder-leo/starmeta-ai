@@ -1,6 +1,6 @@
 import { readyForProject } from '../employee/assignments';
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { GroupSummary, GroupMessage, MeetingNote } from '@starmeta-ai/contracts/rd/browser';
+import { MeetingListQuery, type GroupSummary, type GroupMessage, type MeetingNote } from '@starmeta-ai/contracts/rd/browser';
 import { Markdown } from '../Markdown';
 import { rdFetch } from '../../rd-transport';
 import type { Project, V3Employee } from '../types';
@@ -8,10 +8,10 @@ import { DiscussionActions } from './DiscussionActions';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { teamDelivery } from './AutoTeam';
 import { GroupWorkCard, GroupWorkList, useGroupWorks, workPath } from './GroupWork';
-import { post, rd } from '../http';
+import { post, rd, RdApiError } from '../http';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
-import { shellLink } from './route';
+import { meetingLink, shellLink } from './route';
 import { PersonalMeetingLink } from '../assistant/Entry';
 import { Av, EmpAv, employeeRole, meColor } from './parts';
 import { useGroupMentions } from './GroupMentions';
@@ -199,13 +199,18 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
       {items.map(row => {
         const employee = row.authorKind === 'employee' ? members.find(e => e.id === row.authorId) : undefined;
         const work = byMessage.get(row.id);
+        const citations = group && meetings && row.authorKind === 'employee' && row.state === 'posted'
+          ? row.meetingSources?.map(source => ({ href: meetingLink(group.projectId, source.noteId), title: source.title + ' · ' + source.locator }))
+          : undefined;
         return <Fragment key={row.id}>
           {row.authorKind === 'user' && row.authorId === userId ? <div className="m me"><div className="bubble">{row.text}</div></div>
           : <div className="m">{employee && <EmpAv employee={employee} lg />}<div className="body">
           <div className="who">{employee?.name || (row.authorKind === 'user' ? label(row.authorId) : '员工')}<small>{employee && employeeRole(employee) !== employee.name && employeeRole(employee)}</small></div>
           {row.state === 'running' ? '正在回复…' : row.state === 'failed' ? <>暂不可用 <button className="btn sm" onClick={() => void retry(row)}>重试</button></> :
-            row.authorKind === 'employee' ? <Markdown text={row.text} className="shell-answer" headingTag="h2" /> :
+            row.authorKind === 'employee' ? <Markdown text={row.text} className="shell-answer" headingTag="h2" meetingLinks={citations} /> :
             <div style={{ whiteSpace: 'pre-wrap' }}>{row.text}</div>}
+          {!!citations?.length && <div className="fi-s" role="group" aria-label="引用的会议纪要">{citations.map((link, i) =>
+            <div key={i} style={{ overflowWrap: 'anywhere' }}><a className="v3-md-link" href={link.href}>[纪要{i + 1}] {link.title}</a></div>)}</div>}
           {!!row.sources?.length && <div className="fi-s">来源{row.sources.map((url,i) =>
             <div key={url} style={{ overflowWrap: 'anywhere' }}>{'[' + (i+1) + '] '}<a href={url} target="_blank" rel="noreferrer noopener">{url}</a></div>)}</div>}</div></div>}
           {work && group && <GroupWorkCard work={work} group={group} employees={employees} canDispatch={canDispatch} refresh={refresh} />}
@@ -259,20 +264,51 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
 }
 
 const labels = { discussion: '讨论要点', decisions: '决定', todos: '待办', candidates: '需求候选' };
-export function Meetings({ project, fromGroup, onBack, ...side }: Side & { project: Project; fromGroup?: GroupMinutes; onBack?: ()=>void }) {
+const unavailable = '这份纪要不存在或你没有查看权限。';
+export function Meetings({ project, noteId, fromGroup, onBack, ...side }: Side & { project: Project; noteId?: string | undefined; fromGroup?: GroupMinutes; onBack?: ()=>void }) {
   const [notes, setNotes] = useState<MeetingNote[]>([]);
   const [canEdit, setCanEdit] = useState(true);
   const [title, setTitle] = useState(fromGroup?.title ?? ''), [text, setText] = useState(fromGroup?.text ?? '');
-  const [selected, setSelected] = useState<MeetingNote>();
+  const [selection, setSelected] = useState<MeetingNote>();
+  const selected = noteId === undefined || selection?.id === noteId ? selection : undefined;
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const draft = useDraft(side.refreshChats);
   const controller = useRef<AbortController | undefined>(undefined);
   const load = useCallback(() => {
     const signal = controller.current?.signal;
-    void rd<{ notes: MeetingNote[]; canEdit?: boolean }>('/api/meetings?projectId=' + encodeURIComponent(project.id), { signal })
-      .then(v => { setNotes(v.notes); setCanEdit(v.canEdit !== false); setSelected(current => current && (v.notes.find(n => n.id === current.id) ?? current)); setError(''); }).catch(e => { if (!signal?.aborted) setError(message(e)); });
-  }, [project.id]);
-  useEffect(() => { controller.current = new AbortController(); load(); return () => controller.current?.abort(); }, [load]);
+    const query = new URLSearchParams({ projectId: project.id });
+    if (noteId !== undefined) {
+      if (!MeetingListQuery.safeParse({ projectId: project.id, noteId }).success) { setError(unavailable); return; }
+      query.set('noteId', noteId);
+    }
+    void rd<{ notes: MeetingNote[]; canEdit?: boolean }>('/api/meetings?' + query, { signal })
+      .then(v => {
+        if (signal?.aborted) return;
+        const visible = v.notes.filter(n => n.projectId === project.id);
+        setNotes(visible); setCanEdit(v.canEdit !== false);
+        const target = visible.find(n => n.id === noteId);
+        if (noteId !== undefined) setSelected(target);
+        else setSelected(current => current && (visible.find(n => n.id === current.id) ?? current));
+        setError(noteId !== undefined && !target ? unavailable : '');
+      }).catch(e => {
+        if (signal?.aborted) return;
+        if (e instanceof RdApiError && [401, 403, 404].includes(e.status)) {
+          setNotes([]); setSelected(undefined); setCanEdit(false);
+          setError(noteId !== undefined ? unavailable : message(e));
+        } else setError(message(e));
+      });
+  }, [project.id, noteId]);
+  useEffect(() => {
+    const request = new AbortController();
+    controller.current = request;
+    setSelected(undefined); setError(''); load();
+    return () => request.abort();
+  }, [load]);
+  const select = (note?: MeetingNote) => {
+    if (fromGroup || (note && !MeetingListQuery.safeParse({ projectId: project.id, noteId: note.id }).success)) setSelected(note);
+    else if (noteId !== note?.id) location.hash = meetingLink(project.id, note?.id);
+    else setSelected(note);
+  };
   const organize = async () => {
     if (busy || !text.trim() || !title.trim() || text.length > 32000) return;
     setBusy(true); setError('');
@@ -294,7 +330,8 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
     <div className="title"><h1><b>会议纪要</b></h1></div>
     {side.reveal && <button className="open-activity" onClick={side.reveal}>历史纪要</button>}<span className="bind">⌂ {project.name}</span></div>
     <div className="thread" role="region" aria-label="会议内容" tabIndex={0}><div className="thread-inner">
-    {!selected ? <div className="card"><h2>整理这次讨论</h2>
+    {!selected && noteId !== undefined ? (error ? <a className="back" href={meetingLink(project.id)}>‹ 返回项目纪要</a>
+      : <div className="empty" role="status">正在读取纪要…</div>) : !selected ? <div className="card"><h2>整理这次讨论</h2>
       {!fromGroup && <PersonalMeetingLink/>}
       {fromGroup && <p className="group-minute-notice">已选取「{fromGroup.title}」最近 {fromGroup.count} 条完整消息。确认后，「{project.name}」项目的所有成员都能查看原文和纪要。请先删去无需共享的内容。</p>}
       <label className="fl minutes-title">会议主题<input type="text" maxLength={100} value={title} onChange={e => setTitle(e.target.value)} placeholder="例如，订单筛选方案讨论" /></label>
@@ -306,8 +343,9 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
         <button className="btn ink" disabled={busy || !title.trim() || !text.trim() || text.length > 32000} onClick={() => void organize()}>{busy ? '整理中…' : fromGroup ? '确认并整理为项目纪要' : '整理纪要'}</button></div></div>
       {text.length > 32000 && <p role="alert">原文超过 32000 字，请精简后再整理。</p>}
       {!fromGroup && <div className="tip">正文和整理结果对本项目成员可见。录音只用于转写，请确认文字后再提交。</div>}</div> :
-      <>{!fromGroup && <button className="back" onClick={() => setSelected(undefined)}>‹ 新纪要</button>}
+      <>{!fromGroup && <button className="back" onClick={() => select()}>‹ 新纪要</button>}
       <h2>{selected.title}</h2>{selected.source && selected.source !== 'manual' && <span className="chip">{selected.source === 'wps_group' ? '来自 WPS 群讨论' : '来自 WPS 会议'}</span>}{selected.simulated && <div className="tiny">本地模拟整理</div>}
+      {selected.knowledgeIndexed === true && <span className="chip ok">已收录到项目知识库</span>}
       {selected.actions && <MeetingActions key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={saved => {
         // 旧纪要全部完成后不再出现在列表里，详情直接用保存结果更新。
         if (saved) setSelected(note => note && { ...note, actions: note.actions?.map(item => item.id === saved.id ? saved : item) });
@@ -323,8 +361,8 @@ export function Meetings({ project, fromGroup, onBack, ...side }: Side & { proje
       <details className="done-g"><summary>会议原文</summary><p style={{ whiteSpace: 'pre-wrap' }}>{selected.text}</p></details></>}
       {(error || draft.error) && <p role="alert">{error || draft.error} <button className="btn sm" onClick={load}>重试</button></p>}
     </div></div></main>
-    <SidePanel {...side} title="项目纪要">{!fromGroup && <button className="btn sm" onClick={() => setSelected(undefined)}>＋ 新纪要</button>}
+    <SidePanel {...side} title="项目纪要">{!fromGroup && <button className="btn sm" onClick={() => select()}>＋ 新纪要</button>}
       {fromGroup && !selected && <div className="tip">核对共享内容后再整理，也可以直接返回群聊。</div>}
-      {!notes.length && !fromGroup && <div className="empty">暂无纪要</div>}{(!fromGroup || selected) && notes.map(n => <button className="task-i" key={n.id} onClick={() => { setSelected(n); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>
+      {!notes.length && !fromGroup && noteId === undefined && <div className="empty">暂无纪要</div>}{(!fromGroup || selected) && notes.map(n => <button className="task-i" key={n.id} onClick={() => { select(n); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>
         <span className="grow">{n.title}</span><time className="tiny">{new Date(n.createdAt).toLocaleDateString('zh-CN')}</time></button>)}</SidePanel></>;
 }

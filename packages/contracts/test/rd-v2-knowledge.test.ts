@@ -53,6 +53,14 @@ describe('knowledge bindings', () => {
 });
 
 describe('knowledge snapshots', () => {
+  it('freezes project meeting references separately and shares the budget with external hits', () => {
+    const local = makeKnowledgeHit({ ...hit, knowledgeBaseId: 'project-meetings', documentId: 'cabdb5ce-fb73-4be6-ad1b-908e5b111680' });
+    const meetings = { queryHash: knowledgeQueryHash(query), hits: [local] };
+    const frozen = makeKnowledgeSnapshot({ ...readySnapshot(), meetings });
+    expect(frozen.snapshotHash).not.toBe(readySnapshot().snapshotHash);
+    expect(KnowledgeSnapshot.safeParse({ ...frozen, meetings: { ...meetings, hits: [{ ...local, text: 'changed' }] } }).success).toBe(false);
+    expect(() => makeKnowledgeSnapshot({ ...frozen, hits: Array.from({ length: 6 }, (_, i) => ({ ...hit, chunkId: String(i) })) })).toThrow();
+  });
   it('hashes hit text on the server and produces a stable snapshot hash', () => {
     expect(hit.contentHash).toBe(knowledgeHitHash(hit.text));
     const first = readySnapshot();

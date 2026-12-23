@@ -1,7 +1,20 @@
-import { testCaseCounts } from '@starmeta-ai/contracts/rd/browser';
+import { MeetingListQuery, testCaseCounts } from '@starmeta-ai/contracts/rd/browser';
 import type { V3Session, DeliveryView } from '../types';
+import { meetingLink } from './route';
 
 type Check = NonNullable<NonNullable<V3Session['evidence']>['tests']>[number];
+
+/** The task owns the project scope. Never turn an external provider's sourceUri into a meeting link. */
+export function meetingEvidence(view: V3Session) {
+  const projectId = view.task.projectId;
+  if (!projectId) return [];
+  return (view.session.knowledge?.meetings?.hits ?? []).flatMap(hit => {
+    if (hit.knowledgeBaseId !== 'project-meetings' || !hit.documentId ||
+      !MeetingListQuery.safeParse({ projectId, noteId: hit.documentId }).success) return [];
+    return [{ id: hit.documentId + '/' + hit.chunkId, href: meetingLink(projectId, hit.documentId),
+      title: hit.locator ? hit.title + ' · ' + hit.locator : hit.title, text: hit.text }];
+  });
+}
 
 // Do not include logs, diffs, private links or memory bodies in the summary.
 export function excerpt(value: string, limit = 52) {

@@ -26,7 +26,7 @@ function candidate(version: number, passed: number, accepted = false) {
 }
 
 type Version = ReturnType<typeof candidate>;
-type PlaybackOptions = { replies?:unknown; reports?:boolean; show?:boolean; learning?:boolean; reworking?:boolean; unavailable?:boolean; baseline?:DeliveryBaseline };
+type PlaybackOptions = { replies?:unknown; reports?:boolean; show?:boolean; learning?:boolean; reworking?:boolean; unavailable?:boolean; baseline?:DeliveryBaseline; knowledge?:unknown };
 async function playback(page:Page, deliveries:Version[], options:PlaybackOptions = {}) {
   const writes: string[] = [];
   await page.route('**/rd-api/api/**', route => {
@@ -55,7 +55,7 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
         workKind:'code',state:options.reworking?'running':'done',deliveryVersion:3,baseline:options.baseline,createdAt:'2026-01-01T00:00:00Z'},
       plan:{ id:'plan-3',replySummary:options.replies, stages:[{name:'核对订单来源'},{name:'验证退款归属'}], acceptance:['保留原有行为','金额无误'], allowedPaths:[], forbidden:[] },
       mr:{iid:99, sha:'1'.repeat(40), simulated:false, url:'https://example.invalid/pull/99'},
-      session:{sandboxes:[],gates:[], ...options.learning && {
+      session:{sandboxes:[],gates:[],knowledge:options.knowledge, ...options.learning && {
         memories:[{id:'known',scope:'project',revision:1,text:'请勿显示项目记忆正文'}],
         proposedMemories:[{id:'suggestion',scope:'employee',text:'请勿显示待确认建议',version:1}],
         memoryTrails:[
@@ -72,6 +72,26 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
   await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'交付成果'}).click();
   return writes;
 }
+
+test('外部知识库未配置时，任务详情和工作回放仍展示本项目纪要片段并安全回链', async ({ page }) => {
+  const noteId = '255a6e02-a7b5-4628-91b5-1d68d737e441';
+  const hit = { knowledgeBaseId: 'project-meetings', documentId: noteId, chunkId: 'decisions-0', title: '清分评审会',
+    locator: '决定 1', text: '部分退款按订单号分摊', sourceUri: 'https://example.invalid/other' };
+  const knowledge = { status: 'not_configured', provider: null, hits: [],
+    meetings: { queryHash: 'a'.repeat(64), hits: [hit, { ...hit, documentId: 'bad&noteId=other', title: '无效的来源' }] } };
+  const writes = await playback(page, [candidate(3, 1, true)], { knowledge });
+  const href = '#/v3/meetings/p1?shell=3&noteId=' + noteId;
+  await page.getByRole('navigation', { name: '工作阶段' }).getByRole('button', { name: '任务简报' }).click();
+  await expect(page.getByText(hit.text)).toBeVisible();
+  await expect(page.getByRole('link', { name: '清分评审会 · 决定 1' })).toHaveAttribute('href', href);
+  await expect(page.getByText('无效的来源', { exact: false })).toHaveCount(0);
+  await page.goto('/#/v3/g/tsk_story?shell=3');
+  const detail = page.getByRole('region', { name: '任务详情' });
+  await detail.getByText('开工时检索到的项目纪要', { exact: false }).click();
+  await expect(detail.getByText(hit.text)).toBeVisible();
+  await expect(detail.getByRole('link', { name: '清分评审会 · 决定 1' })).toHaveAttribute('href', href);
+  expect(writes).toEqual([]);
+});
 
 test('下载选中版本的原始补丁，保留中文、缩进和末尾换行', async ({page}) => {
   const latest = candidate(3,1,true), prior = candidate(2,1);

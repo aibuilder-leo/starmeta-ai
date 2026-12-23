@@ -227,7 +227,7 @@ export class OfficialWpsClient implements WpsClient {
     return data.items.flatMap(item => WpsResourceId.safeParse(object(item)?.id).data ?? []);
   }
 
-  /** 只返回由指定用户主持、已经结束的会议。 */
+  /** 只返回由指定用户主持、已经结束的会议。时间兼容数字与数字字符串。 */
   async endedMeeting(meetingId: string, hosts: ReadonlySet<string>): Promise<Omit<WpsMeeting, 'resource'> | undefined> {
     const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}`);
     const host = object(data?.host_user), endedAt = Number(data?.end_time);
@@ -236,23 +236,45 @@ export class OfficialWpsClient implements WpsClient {
     return WpsMeeting.omit({ resource: true }).safeParse({ meetingId, subject: subject || 'WPS 会议', hostId: host.user_id, endedAt }).data;
   }
 
+  private async meetingParts(meetingId: string, kind: WpsMeeting['resource']['kind']) {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`);
+    if (!Array.isArray(data?.items)) throw new OutboxRetryableError('wps_meeting_parts_invalid');
+    const parts = data.items.map(item => ({ id: WpsResourceId.parse(object(item)?.id), at: Number(object(item)?.start_time) }));
+    if (parts.every(part => Number.isFinite(part.at))) parts.sort((a, b) => a.at - b.at);
+    return [...new Set(parts.map(part => part.id))];
+  }
+
+  /** 优先普通纪要，没有再用录制。列表只含已处理完成的会后资源。 */
   async meetingResource(meetingId: string): Promise<WpsMeeting['resource'] | undefined> {
     for (const kind of ['minutes', 'recordings'] as const) {
-      const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`);
-      const id = Array.isArray(data?.items) ? WpsResourceId.safeParse(object(data.items[0])?.id).data : undefined;
+      const [id] = await this.meetingParts(meetingId, kind);
       if (id) return { kind, id };
     }
   }
 
+  /** Confirm the original resource still belongs to this meeting, then join segments of the same kind. */
   async meetingTranscript(meetingId: string, resource: WpsMeeting['resource']): Promise<{ text: string | null; truncated: boolean }> {
+    const ids = await this.meetingParts(meetingId, resource.kind);
+    if (!ids.includes(resource.id)) throw new OutboxRetryableError('wps_meeting_resource_changed');
+    let text = '';
+    for (const id of ids.slice(0, 8)) {
+      const part = await this.transcriptPart(meetingId, { kind: resource.kind, id });
+      if (!part) return { text: null, truncated: false };
+      text += (text ? '\n' : '') + part;
+      if (text.length > WPS_MINUTES_CHARS) break;
+    }
+    return { text: text.slice(0, WPS_MINUTES_CHARS).trim() || null, truncated: ids.length > 8 || text.length > WPS_MINUTES_CHARS };
+  }
+
+  /** 转写可能晚于会后资源就绪。官方字段名为 sentenses。 */
+  private async transcriptPart(meetingId: string, resource: WpsMeeting['resource']) {
     const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`);
     const lines = (Array.isArray(data?.paragraphs) ? data.paragraphs : []).flatMap(item => {
       const paragraph = object(item), name = object(paragraph?.speaker)?.name;
       const text = (Array.isArray(paragraph?.sentenses) ? paragraph.sentenses : []).map(sentence => object(sentence)?.text).filter(value => typeof value === 'string').join('').trim();
       return text ? [(typeof name === 'string' && name.trim() ? name.trim() + '：' : '') + text] : [];
     });
-    const text = lines.join('\n').trim();
-    return { text: text.slice(0, WPS_MINUTES_CHARS).trim() || null, truncated: text.length > WPS_MINUTES_CHARS };
+    return lines.join('\n').trim();
   }
 
   private async get(path: string) {
@@ -328,7 +350,7 @@ export class OfficialWpsClient implements WpsClient {
   /** Native cards use the official update endpoint. Text fallback remains append-only. */
   async updateCard(chatId: string, messageId: string, card: WpsCard): Promise<void> {
     if (!card.nativeCard) { await this.send('chat', chatId, card); return; }
-    if (!boundedId(messageId)) throw new OutboxRetryableError('wps_request_invalid');
+    if (!safeChatId(chatId) || !boundedId(messageId)) throw new OutboxRetryableError('wps_request_invalid');
     const body = JSON.stringify({ type: 'card', content: { card: card.nativeCard } });
     const token = await this.credentials();
     const path = `/v7/messages/${encodeURIComponent(messageId)}/update`;

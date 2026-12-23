@@ -12,7 +12,7 @@ import { planReplies } from './plan-replies';
 import { TaskSummary } from './TaskSummary';
 import { VersionComparison } from './VersionComparison';
 import { patchDownload, savePatch } from './patch-download';
-import { manualStatus, deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest } from './evidence';
+import { manualStatus, deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest, meetingEvidence } from './evidence';
 import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { oidcMode } from '../../rd-transport';
@@ -294,6 +294,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   const checked = proof && v.timeline.filter(t=>t.type==='verify.finished' && t.deliveryVersion===v.task.deliveryVersion).at(-1);
   const manual = proof?.checks?.filter(c=>c.result==='unverified').length??0;
   const used = v.session.memories?.length??0;
+  const meetings = meetingEvidence(v);
   const learned = v.session.memoryTrails?.filter(m=>m.source.taskId===v.task.id) ?? [];
   const followups = new Set(learned.flatMap(m=>m.recent.map(t=>t.taskId))).size;
   const published = v.timeline.filter(e=>e.type==='review.published').at(-1);
@@ -343,6 +344,12 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
       <Person id={checker.reviewerId} name={checker.reviewerName} role="交叉检查" overview={overview}/>
       <span>{checker.summary}</span><Icon name="next" size={16}/>
     </button>}
+    {!!meetings.length && <Panel title="开工时检索到的项目纪要" aside={<code>{meetings.length} 段</code>}>
+      {meetings.map(hit => <div className="brief-item" key={hit.id}>
+        <a className="brief-text" href={hit.href}>{hit.title} <Icon name="link" size={14}/></a>
+        <p>{hit.text}</p>
+      </div>)}
+    </Panel>}
     {used>0 && <Panel title="开工带上的经验" aside={<button className="brief-text" onClick={()=>jump(4)}>全部 {used} 条 <Icon name="link" size={14}/></button>}>
       {(v.session.memories??[]).slice(0,3).map(m=>{
         const origin=v.session.memoryTrails?.find(t=>t.memoryId===m.id && t.revision===m.revision)?.source;

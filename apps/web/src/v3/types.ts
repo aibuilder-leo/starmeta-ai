@@ -119,6 +119,7 @@ export interface V3Session {
       reviewEmployeeId: string | null; designEmployeeId: string | null; handoff: { state: 'pending' | 'done' | 'paused'; pausedReason: string | null } | null } | null;
     children?: SessionView['session']['children'];
     parent?: SessionView['session']['parent'];
+    knowledge?: SessionView['session']['knowledge'];
     gates: GateView[];
     memoryTrails?: ProjectMemoryTrail[];
     memories?: Array<{ id: string; revision: number; scope: string; text: string }>;

@@ -74,6 +74,12 @@ export const KnowledgeHit = z.object({
 }).strict();
 export type KnowledgeHit = z.infer<typeof KnowledgeHit>;
 
+/** Independent of AgentKit availability. Never send project minutes to the external search service. */
+export const MeetingKnowledge = z.strictObject({
+  queryHash: ContentHash,
+  hits: z.array(KnowledgeHit.extend({ documentId: z.uuid(), knowledgeBaseId: z.string().regex(/^project-meetings$/) })).min(1).max(3),
+});
+
 /**
  * An immutable, session-scoped retrieval result. `snapshotHash` covers the query, status and every
  * hit field except timestamps, so evidence can be reproduced and tampering is detectable.
@@ -85,6 +91,7 @@ export const KnowledgeSnapshot = z.object({
   query: z.string().max(4_000),
   queryHash: ContentHash,
   hits: z.array(KnowledgeHit).max(KNOWLEDGE_MAX_HITS),
+  meetings: MeetingKnowledge.optional(),
   reason: KnowledgeUnavailableReason.optional(),
   snapshotHash: ContentHash,
   createdAt: z.string().datetime(),
@@ -108,10 +115,11 @@ export const KnowledgeSnapshot = z.object({
   if (value.status !== 'unavailable' && value.reason !== undefined) {
     context.addIssue({ code: 'custom', path: ['reason'], message: 'Only an unavailable snapshot carries a failure reason' });
   }
-  if (value.hits.reduce((total, hit) => total + hit.text.length, 0) > KNOWLEDGE_MAX_TOTAL_CHARS) {
+  const combined = [...value.hits, ...(value.meetings?.hits ?? [])];
+  if (combined.length > KNOWLEDGE_MAX_HITS || combined.reduce((total, hit) => total + hit.text.length, 0) > KNOWLEDGE_MAX_TOTAL_CHARS) {
     context.addIssue({ code: 'custom', path: ['hits'], message: 'Knowledge snapshot exceeds the total character budget' });
   }
-  if (new Set(value.hits.map((hit) => `${hit.knowledgeBaseId}\u0000${hit.documentId}\u0000${hit.chunkId}`)).size !== value.hits.length) {
+  if (new Set(combined.map((hit) => `${hit.knowledgeBaseId}\u0000${hit.documentId}\u0000${hit.chunkId}`)).size !== combined.length) {
     context.addIssue({ code: 'custom', path: ['hits'], message: 'Knowledge hits must be unique by source chunk' });
   }
   if (value.snapshotHash !== knowledgeSnapshotHash(value)) {
@@ -126,13 +134,14 @@ export function knowledgeQueryHash(query: string): string {
 
 /** Hash only immutable retrieval facts, not the observation timestamp. */
 export function knowledgeSnapshotHash(value: Pick<KnowledgeSnapshot,
-  'status' | 'provider' | 'knowledgeBaseId' | 'query' | 'hits' | 'reason'>): string {
+  'status' | 'provider' | 'knowledgeBaseId' | 'query' | 'hits' | 'reason' | 'meetings'>): string {
   return sha256(canonicalJson({
     status: value.status,
     provider: value.provider,
     knowledgeBaseId: value.knowledgeBaseId,
     query: value.query,
     hits: value.hits,
+    ...(value.meetings ? { meetings: value.meetings } : {}),
     reason: value.reason ?? null,
   }));
 }

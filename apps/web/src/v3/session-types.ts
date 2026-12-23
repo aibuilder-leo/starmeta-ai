@@ -1,7 +1,7 @@
 import type { TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
 import type { AuthorizationSnapshot, Checkpoint, ExecutionHandleState, GateAction, GateRuleId, GateState, PlanProgress, RunnerKind, RunnerPreference, RuntimeLoadReceipt, SessionAttention, SessionBudget, SourceKind, TaskKind, TaskState, TriggerSpec, TriggerState, WaitReason } from '@starmeta-ai/contracts/rd';
 import type { Connections, Employee, Plan, Project as StudioProject, TaskCard, TaskView, TemplateView } from './base-types';
-import type { KnowledgeBinding } from '@starmeta-ai/contracts/rd';
+import type { KnowledgeBinding, KnowledgeSnapshot } from '@starmeta-ai/contracts/rd';
 
 export type { Connections, TemplateView };
 export type Project = StudioProject & {
@@ -16,6 +16,7 @@ export interface KnowledgeHitView {
 export interface KnowledgeView {
   snapshotId: string; status: 'ready' | 'empty' | 'not_configured' | 'disabled' | 'unavailable';
   provider: 'agentkit' | null; knowledgeBaseId: string | null; queryHash: string; hits: KnowledgeHitView[];
+  meetings?: KnowledgeSnapshot['meetings'];
   reason?: 'timeout' | 'unauthorized' | 'not_found' | 'invalid_response' | 'upstream' | 'not_configured';
   snapshotHash: string; createdAt: string;
 }

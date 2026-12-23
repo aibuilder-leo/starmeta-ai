@@ -356,7 +356,7 @@ it('returns recent human text only from a pilot group that still has exactly the
 it('keeps meetings off by default and exposes only finished meetings hosted by a pilot member', async () => {
   let client = await start();
   await expect(client.meetings({ known: [] })).rejects.toThrow();
-  await expect(client.transcript({ meetingId: 'hosted', resource: { kind: 'minutes', id: 'x' } })).rejects.toThrow();
+  await expect(client.transcript({ meetingId: 'hosted', hostId: 'u1', resource: { kind: 'minutes', id: 'x' } })).rejects.toThrow();
   await service!.close();
   client = await start(pilot, undefined, true);
   const calls: string[] = [];
@@ -369,7 +369,8 @@ it('keeps meetings off by default and exposes only finished meetings hosted by a
       case '/v7/meetings/guest': return ended('guest', 'someone');
       case '/v7/meetings/live': return ended('live', 'u1', 'ongoing');
       case '/v7/meetings/hosted/minutes': return { items: [] };
-      case '/v7/meetings/hosted/recordings': return { items: [{ id: 'rec' }] };
+      case '/v7/meetings/hosted/recordings': return { items: [{ id: 'second', start_time: '12' }, { id: 'rec', start_time: '1' }, { id: 'rec', start_time: '1' }] };
+      case '/v7/meetings/hosted/recordings/second/transcript': return { paragraphs: [{ sentenses: [{ text: '再补测试' }] }] };
       case '/v7/meetings/hosted/recordings/rec/transcript': return { paragraphs: [{ speaker: { name: '林岚' }, sentenses: [{ text: '先做' }, { text: '异步导出' }] }, { sentenses: [] }] };
       default: return undefined;
     }
@@ -377,7 +378,11 @@ it('keeps meetings off by default and exposes only finished meetings hosted by a
   expect(await client.meetings({ known: ['known'] })).toEqual({ meetings: [
     { meetingId: 'hosted', subject: '导出评审', hostId: 'u1', endedAt: 1793840400, resource: { kind: 'recordings', id: 'rec' } }] });
   expect(calls.some(path => path.endsWith('/transcript') || path.includes('known') || path.startsWith('/v7/meetings/guest/'))).toBe(false);
-  expect(await client.transcript({ meetingId: 'hosted', resource: { kind: 'recordings', id: 'rec' } })).toEqual({ text: '林岚：先做异步导出', truncated: false });
-  await expect(client.transcript({ meetingId: 'guest', resource: { kind: 'recordings', id: 'rec' } })).rejects.toThrow();
+  await expect(client.transcript({ meetingId: 'hosted', hostId: 'u2', resource: { kind: 'recordings', id: 'rec' } })).rejects.toThrow();
+  expect(calls.some(path => path.endsWith('/transcript'))).toBe(false);
+  await expect(client.transcript({ meetingId: 'hosted', hostId: 'u1', resource: { kind: 'recordings', id: 'unrelated' } })).rejects.toThrow();
+  expect(calls.some(path => path.endsWith('/transcript'))).toBe(false);
+  expect(await client.transcript({ meetingId: 'hosted', hostId: 'u1', resource: { kind: 'recordings', id: 'rec' } })).toEqual({ text: '林岚：先做异步导出\n再补测试', truncated: false });
+  await expect(client.transcript({ meetingId: 'guest', hostId: 'u1', resource: { kind: 'recordings', id: 'rec' } })).rejects.toThrow();
   expect(calls).not.toContain('/v7/meetings/guest/recordings/rec/transcript');
 });

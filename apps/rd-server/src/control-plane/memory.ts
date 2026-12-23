@@ -17,6 +17,7 @@ import {
 import * as shared from './shared';
 import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
+import { meetingKnowledgeEnabled, searchMeetingKnowledge, withMeetingKnowledge } from '../knowledge/meetings';
 
 function currentBinding(deps: ControlPlaneDeps, projectId: string) {
   return shared.projectKnowledge(deps.store.mustProject(projectId).settings_json, deps.state.p1Active ? projectId : undefined);
@@ -38,7 +39,7 @@ export async function knowledgeForSession(deps: ControlPlaneDeps, project: Proje
     if (!knowledgeBindingAllowsSnapshot(result, currentBinding(deps, project.id))) {
       throw new RdError(ErrorCodes.conflict, '知识库绑定已变更，请新开会话');
     }
-    return result;
+    return withMeetingKnowledge(result, body.goal, searchMeetingKnowledge(deps.store.database, project.id, body.goal));
 }
 
 function memoryText(deps: ControlPlaneDeps, text: string, max = 500): string {
@@ -66,18 +67,19 @@ export function knowledgeView(deps: ControlPlaneDeps, taskId: string) {
   if (!stored) return null;
   if (deps.state.p1Active && (stored.projectId !== deps.store.mustTask(taskId).project_id ||
     !knowledgeBindingAllowsSnapshot(stored.snapshot, currentBinding(deps, stored.projectId)))) return null;
-  const { status, provider, knowledgeBaseId, queryHash, hits, reason, snapshotHash, createdAt } = stored.snapshot;
+  const { status, provider, knowledgeBaseId, queryHash, hits, meetings, reason, snapshotHash, createdAt } = stored.snapshot;
   return { snapshotId: stored.id, status, provider, knowledgeBaseId, queryHash, hits,
+    ...(meetings && meetingKnowledgeEnabled() ? { meetings } : {}),
     ...(reason ? { reason } : {}), snapshotHash, createdAt };
 }
 
 export function knowledgeHits(deps: ControlPlaneDeps, task: TaskRow): KnowledgeHit[] {
   const stored = deps.store.knowledgeSnapshots.forTask(task.id);
-  if (!stored || stored.snapshot.status !== 'ready') return [];
+  if (!stored) return [];
   if (stored.projectId !== task.project_id || !knowledgeBindingAllowsSnapshot(stored.snapshot, currentBinding(deps, task.project_id))) {
     throw new RdError(ErrorCodes.conflict, '知识库绑定已变更，请新开会话');
   }
-  return stored.snapshot.hits;
+  return [...(meetingKnowledgeEnabled() ? stored.snapshot.meetings?.hits ?? [] : []), ...stored.snapshot.hits];
 }
 
 export function getMemory(deps: ControlPlaneDeps, id: string) {

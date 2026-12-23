@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { WpsMeeting, WpsPilot } from '@starmeta-ai/contracts/rd';
+import { searchMeetingKnowledge } from '../src/knowledge/meetings';
 import { ReadOnlyRounds } from '../src/chat/discussion';
 import { MeetingNotes } from '../src/chat/meeting-notes';
 import { WpsConversation, wpsAccountKey } from '../src/p1/wps-conversation';
@@ -91,7 +92,7 @@ it('drops cancelled or expired drafts, and saves nothing when history is unavail
 });
 
 it('reads a meeting transcript only after its host confirms, retries a late transcript and never announces twice', async () => {
-  const { conversation, minutes, input, actor, alice, bob, projectId, transcript, saved, now, chatDb } = await fixture();
+  const { conversation, minutes, input, actor, alice, bob, projectId, transcript, saved, now, chatDb, store } = await fixture();
   const meeting: WpsMeeting = { meetingId: 'meeting-1', subject: '导出评审', hostId: 'wps-bob', endedAt: now - 300, resource: { kind: 'recordings', id: 'r1' } };
   const caller = actor(bob.userId), account = wpsAccountKey(caller, projectId, 'v1');
   // 启用后先查到空列表，之后结束的会议才提醒，即使发现时已经过了一会儿。
@@ -100,6 +101,11 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   expect(minutes.announce({ ...meeting, meetingId: 'old', endedAt: now - 3600 }, caller, account)).toBeUndefined();
   const text = minutes.announce(meeting, caller, account)!;
   expect(text).toContain('还没有读取会议内容');
+  expect(text).toContain('项目知识库');
+  const recovery = await conversation.handle(input('待确认会议'));
+  expect(recovery).toEqual([{ target: 'user', text }]);
+  expect((await conversation.handle({ ...input('待确认会议'), caller: actor(alice.userId) }))[0]!.text).toBe('目前没有待确认的会议。');
+  expect(searchMeetingKnowledge(store.database, projectId, '导出')).toEqual([]);
   expect(minutes.announce(meeting, caller, account)).toBeUndefined();
   expect(minutes.knownMeetings()).toEqual(['meeting-1']);
   expect(transcript).not.toHaveBeenCalled();
@@ -112,7 +118,39 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   expect(saved()).toHaveLength(0);
   const done = await conversation.handle(input(code));
   expect(done).toEqual([{ target: 'user', text: expect.stringContaining('需要修复导出超时') }]);
-  expect(transcript).toHaveBeenLastCalledWith({ meetingId: 'meeting-1', resource: meeting.resource });
-  expect(saved()).toMatchObject([{ title: '导出评审', source: 'wps_meeting' }]);
+  expect(transcript).toHaveBeenLastCalledWith({ meetingId: 'meeting-1', hostId: meeting.hostId, resource: meeting.resource });
+  expect(saved()).toMatchObject([{ title: '导出评审', source: 'wps_meeting', knowledgeIndexed: true }]);
+  expect(done[0]?.text).toContain('已收录到项目知识库');
+  expect((await conversation.handle(input('待确认会议')))[0]!.text).toBe('目前没有待确认的会议。');
+  const [hit] = searchMeetingKnowledge(store.database, projectId, '导出超时怎么解决？');
+  expect(hit).toMatchObject({ documentId: saved()[0]!.id, title: '导出评审', text: '林岚：需要修复导出超时' });
+  expect(searchMeetingKnowledge(store.database, 'another', '导出')).toEqual([]);
+  expect(searchMeetingKnowledge(store.database, projectId, '无关事项')).toEqual([]);
+  const answer = await conversation.handle(input('导出超时怎么解决？', group));
+  expect(answer[0]).toMatchObject({ target: 'user', text: expect.stringContaining('[纪要1] 导出评审') });
+  expect(answer[0]!.text).toContain('noteId=' + hit!.documentId);
+  expect(answer[1]).toEqual({ target: 'chat', text: '已在私聊中回复你的问题。' });
+  expect((await conversation.handle(input('导出超时怎么解决？')))[0]!.text).not.toContain('[纪要1]');
+  await conversation.handle(input(code));
+  expect(saved()).toHaveLength(1);
+  expect(transcript).toHaveBeenCalledTimes(3);
   expect(minutes.knownMeetings()).toEqual(['meeting-1']);
+});
+
+it('rolls back a failed index with the note and retries the same offer without duplicate actions', async () => {
+  const { minutes, actor, bob, projectId, now, chatDb, store, input, conversation, saved } = await fixture();
+  const caller = actor(bob.userId);
+  minutes.knownMeetings();
+  chatDb.run('UPDATE wps_minutes_since SET at=at-60000');
+  const meeting: WpsMeeting = { meetingId: 'retry', subject: '超时评审', hostId: 'wps-bob', endedAt: now - 5, resource: { kind: 'minutes', id: 'm' } };
+  const text = minutes.announce(meeting, caller, wpsAccountKey(caller, projectId, 'v1'))!;
+  const command = '确认 ' + confirmationCode([{ target: 'user', text }]);
+  const db = store.database;
+  db.exec("CREATE TEMP TRIGGER reject_terms BEFORE INSERT ON meeting_knowledge_terms BEGIN SELECT RAISE(ABORT, 'disk'); END;");
+  expect((await conversation.handle(input(command)))[0]!.text).toContain('同一个确认码重试');
+  expect(saved()).toEqual([]);
+  expect(db.get('SELECT 1 FROM meeting_knowledge')).toBeUndefined();
+  db.exec('DROP TRIGGER reject_terms');
+  expect((await conversation.handle(input(command)))[0]!.text).toContain('已收录');
+  expect(saved()).toMatchObject([{ knowledgeIndexed: true, actions: [{ text: '林岚：需要修复导出超时' }] }]);
 });

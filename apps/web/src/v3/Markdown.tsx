@@ -9,7 +9,8 @@ import './markdown.css';
 type Tree = ReturnType<typeof fromMarkdown>;
 type Node = Tree['children'][number];
 type Table = Extract<Node, { type: 'table' }>;
-type MarkdownProps = { text: string; className?: string; headingTag?: 'h2' | 'h3'; assistantReply?: boolean };
+type MarkdownProps = { text: string; className?: string; headingTag?: 'h2' | 'h3'; assistantReply?: boolean;
+  meetingLinks?: readonly { href: string; title: string }[] | undefined };
 const options = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] };
 
 function safeHref(raw: string | undefined) {
@@ -108,7 +109,7 @@ function DataTable({ node, render }: { node: Table; render: (values: Node[]) => 
   </div>;
 }
 
-function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headingTag'], assistantReply: boolean) {
+function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headingTag'], assistantReply: boolean, meetingLinks: MarkdownProps['meetingLinks']) {
   const definitions = new Map<string, string>();
   const literal = (node: Node) => source.slice(node.position?.start.offset, node.position?.end.offset);
   function collect(nodes: Node[], depth: number) {
@@ -119,11 +120,18 @@ function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headi
     }
   }
   collect(tree.children, 0);
-  function render(node: Node, depth: number): ReactNode {
+  function render(node: Node, depth: number, inLink = false): ReactNode {
     if (depth > 32) return literal(node);
-    const children = (values: Node[]) => values.map((child, i) => <Fragment key={i}>{render(child, depth + 1)}</Fragment>);
+    const children = (values: Node[]) => values.map((child, i) => <Fragment key={i}>{render(child, depth + 1, inLink || node.type === 'link' || node.type === 'linkReference')}</Fragment>);
     switch (node.type) {
-      case 'text': case 'html': return node.value;
+      case 'text':
+        if (inLink || !meetingLinks?.length) return node.value;
+        // Only trusted source metadata resolves a citation. Leave code and existing link labels alone.
+        return node.value.split(/(\[纪要[1-3]\])/u).map((part, i) => {
+          const link = i % 2 ? meetingLinks[Number(part[3]) - 1] : undefined;
+          return link ? <a key={i} className="v3-md-link" href={link.href} title={link.title}>{part}</a> : part;
+        });
+      case 'html': return node.value;
       case 'break': return <br />;
       case 'thematicBreak': return <hr />;
       case 'emphasis': return <em>{children(node.children)}</em>;
@@ -181,11 +189,11 @@ function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headi
 }
 
 /** Render only explicit React elements. Untrusted HTML is never passed to the browser as markup. */
-export const Markdown = memo(function Markdown({ text, className, headingTag, assistantReply = false }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, className, headingTag, assistantReply = false, meetingLinks }: MarkdownProps) {
   if (!text.trim()) return null;
   let children: ReactNode;
   try {
-    children = renderTree(fromMarkdown(text, options), text, headingTag, assistantReply);
+    children = renderTree(fromMarkdown(text, options), text, headingTag, assistantReply, meetingLinks);
   } catch {
     children = <p className="v3-md-p">{text}</p>;
   }

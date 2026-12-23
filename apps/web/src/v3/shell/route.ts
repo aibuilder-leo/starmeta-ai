@@ -10,7 +10,7 @@ export type ShellRoute =
   | { name: 'group'; id: string }
   | { name: 'dm'; id: string }
   | { name: 'discussion'; id: string }
-  | { name: 'meetings'; id: string }
+  | { name: 'meetings'; id: string; noteId?: string }
   | { name: 'admin'; section: 'project' | 'settings'; id?: string; tab: string }
   /** 管理类页面（项目、设置、值守、工作项列表、团队、发布）沿用现有页面。 */
   | { name: 'legacy' };
@@ -38,7 +38,10 @@ export function parseShellRoute(rawHash: string): ShellRoute {
     if (parts[0] === 'chat' && id) return { name: 'chat', id };
     if (parts[0] === 'g' && id) return { name: 'group', id };
     if (parts[0] === 'groups' && id) return { name: 'discussion', id };
-    if (parts[0] === 'meetings' && id) return { name: 'meetings', id };
+    if (parts[0] === 'meetings' && id) {
+      const noteId = new URLSearchParams(hash.slice(path.length)).get('noteId');
+      return { name: 'meetings', id, ...(noteId !== null ? { noteId } : {}) };
+    }
     if (parts[0] === 'dm' && id) return { name: 'dm', id };
     // 旧地址转发：工作项 → 任务群，员工 → 员工档案；管理类页面交给现有页面。
     if (parts[0] === 'w' && id) return { name: 'group', id };
@@ -62,6 +65,10 @@ export function adminLink(section: 'project' | 'settings', tab: string, id?: str
 
 export function shellLink(path: string): string {
   return '#/v3' + (path === '/' ? '' : path);
+}
+
+export function meetingLink(projectId: string, noteId?: string) {
+  return shellLink('/meetings/' + encodeURIComponent(projectId) + (noteId ? '?shell=3&noteId=' + encodeURIComponent(noteId) : ''));
 }
 
 const storageKey = 'starmate-shell';
