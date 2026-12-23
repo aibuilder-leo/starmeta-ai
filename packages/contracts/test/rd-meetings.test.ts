@@ -1,5 +1,12 @@
 import { expect, it } from 'vitest';
-import { MeetingActionPatch, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, WpsResourceId } from '../src/rd';
+import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, WpsResourceId } from '../src/rd';
+
+it('accepts only internal note references and never accepts knowledge consent from a pasted note', () => {
+  const noteId = 'cabdb5ce-fb73-4be6-ad1b-908e5b111680';
+  expect(MeetingListQuery.safeParse({ projectId: 'p', noteId }).success).toBe(true);
+  expect(MeetingCitation.safeParse({ noteId: 'https://example.org', title: 'demo', locator: '决定 1' }).success).toBe(false);
+  expect(MeetingInput.safeParse({ projectId: 'p', title: 'demo', text: 'x', requestId: 'r', includeInKnowledge: true }).success).toBe(false);
+});
 
 it('counts closure without dropped items and treats only past due dates as overdue', () => {
   const action = (state: 'open' | 'doing' | 'done' | 'dropped', due: string | null = null) => ({ state, due });
@@ -19,6 +26,9 @@ it('recognises only a whole minutes command, never a request about the minutes f
 });
 
 it('bounds the gateway history range and keeps resource IDs to a single path segment', () => {
+  const request = { meetingId: 'm', resource: { kind: 'minutes', id: 'minute' } };
+  expect(WpsGatewayRpc.transcript.input.safeParse(request).success).toBe(false);
+  expect(WpsGatewayRpc.transcript.input.safeParse({ ...request, hostId: 'host' }).success).toBe(true);
   const range = (since: number, until: number) => WpsGatewayRpc.history.input.safeParse({ chatId: 'g', since, until }).success;
   expect(range(1, 86401)).toBe(true);
   expect(range(1, 86402)).toBe(false);

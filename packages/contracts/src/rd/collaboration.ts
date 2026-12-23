@@ -72,12 +72,18 @@ export type GroupCandidate = z.infer<typeof GroupCandidate>;
 export type GroupRecommendation = z.infer<typeof GroupRecommendation>;
 export type GroupWork = z.infer<typeof GroupWork>;
 export type GroupWorkPlan = z.infer<typeof GroupWorkPlan>;
+export const MeetingCitation = z.strictObject({
+  noteId: z.uuid(), title: z.string().min(1).max(100), locator: z.string().min(1).max(100),
+});
+export type MeetingCitation = z.infer<typeof MeetingCitation>;
 export const GroupMessage = z.strictObject({
   id, seq: z.number().int().positive(), authorKind: z.enum(['employee', 'user']), authorId: id, text: z.string(),
   sources: z.array(z.string().max(400).url().startsWith('https://')).max(5).optional(),
+  meetingSources: z.array(MeetingCitation).max(3).optional(),
   replyTo: id.nullable(), state: z.enum(['posted','running','failed']), createdAt: z.string(),
 });
 export const MeetingInput = z.strictObject({ requestId: id, projectId: id, title: z.string().trim().min(1).max(100), text: z.string().trim().min(1).max(32000) });
+export const MeetingListQuery = z.strictObject({ projectId: id, noteId: z.uuid().optional() });
 const bullets = z.array(z.string().trim().min(1).max(500)).max(16);
 export const MeetingSummary = z.strictObject({ discussion: bullets, decisions: bullets, todos: bullets, candidates: bullets });
 /** 纪要原文的来源：人工提供、WPS 协作群讨论，或 WPS 会议转写。 */
@@ -97,6 +103,7 @@ export const MeetingActionPatch = z.strictObject({
 /** 任务卡和任务记录的来源行动项。 */
 export const MeetingActionRef = z.strictObject({ id, noteId: id, noteTitle: z.string().min(1).max(100) });
 export const MeetingNote = MeetingInput.omit({ requestId: true }).extend({ id, summary: MeetingSummary, createdAt: z.string(), simulated: z.boolean(),
+  knowledgeIndexed: z.boolean().optional(),
   source: MeetingSource.optional(), actions: z.array(MeetingAction).max(32).optional() });
 export type MeetingAction = z.infer<typeof MeetingAction>;
 export type MeetingActionPatch = z.infer<typeof MeetingActionPatch>;

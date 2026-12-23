@@ -5,18 +5,20 @@ import { z } from 'zod';
 import type { Db } from '../db';
 import type { Store } from '../store';
 import type { ReadOnlyRounds } from './discussion';
+import { groupMeetingContext, indexMeeting, meetingKnowledgeEnabled, searchMeetingKnowledge } from '../knowledge/meetings';
 
 type NoteRow = { id: string; title: string; text: string; project_id: string; summary_json: string; created_at: string; simulated: number;
-  input_hash: string; source: MeetingSource | null };
+  input_hash: string; source: MeetingSource | null; indexed: number };
 type ActionRow = { id: string; note_id: string; project_id: string; text: string; kind: MeetingAction['kind']; owner: string | null; due: string | null;
   state: 'open' | 'done' | 'dropped'; version: number };
 type LinkedTask = { id: string; public_number: string; state: string; action_id: string; stage: string };
 type Detail = { text: string; owner: string | null; due: string | null };
 export type NewNote = { projectId: string; title: string; text: string; userId: string; requestId: string; source?: MeetingSource;
   /** 会议发生的时间，用来换算“周五前”这类相对日期。 */
-  at?: Date };
+  at?: Date; includeInKnowledge?: boolean };
 
-const NOTES = `SELECT n.*,s.kind AS source FROM meeting_notes n LEFT JOIN meeting_note_sources s ON s.note_id=n.id`;
+const NOTES = `SELECT n.*,s.kind AS source,EXISTS(SELECT 1 FROM meeting_knowledge k WHERE k.note_id=n.id) AS indexed
+  FROM meeting_notes n LEFT JOIN meeting_note_sources s ON s.note_id=n.id`;
 const looseDetail = z.object({ text: z.string(), owner: z.string().nullish(), due: z.string().nullish() });
 const instructions = '整理会议。只输出 JSON 对象，discussion 讨论要点、decisions 已决定事项、todos 待办、candidates 研发需求候选。每项是至多16条、每条不超过500字的字符串数组。无依据时用空数组。' +
   '另加 details 数组，为有明确负责人或截止时间的 todos、candidates 条目给出 {text, owner, due}：text 与条目原文完全一致，owner 是原文出现的人名，due 是 YYYY-MM-DD（按 date 换算相对日期）。没有明说的填 null，不要推测。';
@@ -80,6 +82,17 @@ export class MeetingNotes {
     this.backfill();
   }
 
+  /** Use an isolated group turn, so WPS project evidence never enters a personal thread. */
+  async answer(projectId: string, question: string, active: () => boolean, admit: () => void) {
+    if (!active()) throw new RdError(ErrorCodes.forbidden, '无法查看项目资料');
+    const hits = searchMeetingKnowledge(this.db, projectId, question);
+    if (!hits.length) return;
+    admit();
+    const text = await this.rounds.run('group', '简短回答项目群中提出的问题。' + groupMeetingContext(hits),
+      question, active, () => '本地模拟 · ' + hits[0]!.text + ' [纪要1]');
+    return { text, hits };
+  }
+
   /** 升级前的纪要没有行动项，按已有的待办和需求候选补齐。 */
   private backfill() {
     const rows = this.db.all<NoteRow>(`${NOTES} WHERE NOT EXISTS(SELECT 1 FROM meeting_actions a WHERE a.note_id=n.id)`);
@@ -103,16 +116,22 @@ export class MeetingNotes {
     const tasks = linkedTasks(this.db, first.project_id);
     return rows.map(row => MeetingNote.parse({ id: row.id, title: row.title, text: row.text, projectId: row.project_id, summary: JSON.parse(row.summary_json),
       createdAt: row.created_at, simulated: Boolean(row.simulated), source: row.source ?? 'manual',
+      ...(row.indexed && meetingKnowledgeEnabled() ? { knowledgeIndexed: true } : {}),
       actions: this.db.all<ActionRow>('SELECT * FROM meeting_actions WHERE note_id=? ORDER BY position', row.id).map(action => view(action, tasks.get(action.id))) }));
   }
 
   /** 最近 30 份，加上更早但还有未完成行动项的纪要，避免旧待办没有入口。 */
-  list(projectId: string) {
+  list(projectId: string, noteId?: string) {
     const recent = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? ORDER BY n.created_at DESC,n.rowid DESC LIMIT 30`, projectId);
+    const extra = noteId && !recent.some(n => n.id === noteId);
+    const selected = extra ? this.db.get<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.id=?`, projectId, noteId) : undefined;
+    if (extra && !selected) throw new RdError(ErrorCodes.not_found, '纪要不存在或无权查看');
     if (recent.length < 30) return this.present(recent);
     const older = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.id NOT IN (SELECT id FROM meeting_notes WHERE project_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30)
       AND EXISTS(SELECT 1 FROM meeting_actions a WHERE a.note_id=n.id AND a.state='open') ORDER BY n.created_at DESC,n.rowid DESC`, projectId, projectId);
-    return [...this.present(recent), ...this.present(older).filter(note => note.actions?.some(action => action.state === 'open' || action.state === 'doing'))];
+    const listed = [...this.present(recent), ...this.present(older).filter(note => note.actions?.some(action => action.state === 'open' || action.state === 'doing'))];
+    if (selected && !listed.some(note => note.id === selected.id)) listed.push(...this.present([selected]));
+    return listed;
   }
 
   /** admit 只在真正需要整理时扣减额度；active 在模型返回后、写入前再核对一次。 */
@@ -145,6 +164,8 @@ export class MeetingNotes {
         id, projectId, title, text, JSON.stringify(summary), userId, at, Number(this.rounds.simulated), requestId, hash);
       if (input.source && input.source !== 'manual') this.db.run('INSERT INTO meeting_note_sources(note_id,kind) VALUES(?,?)', id, input.source);
       this.insertActions(id, projectId, summary, details, at);
+      if (input.source === 'wps_meeting' && input.includeInKnowledge && meetingKnowledgeEnabled())
+        indexMeeting(this.db, projectId, id, title, summary, input.at ?? new Date(at));
       this.store.audit('meeting.created', id, {});
     });
     return { note: known()!, created: true };

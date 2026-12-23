@@ -87,6 +87,9 @@ export class WpsConversation {
       groupResult = await minutes.propose(input, account, summarize.hours);
       text = groupResult.privateText;
     }
+    else if (minutes && question) {
+      text = await minutes.answer(input, input.text, () => this.messages.take(scope.owner)) ?? await this.discuss(input, scope);
+    }
     else if (!question && input.chatType === 'group' && this.options.groups) {
       const body = input.text.replace(command, '').trim();
       if (!body) text = '请发送「派活 需求与验收条件」生成群协作任务草稿。';

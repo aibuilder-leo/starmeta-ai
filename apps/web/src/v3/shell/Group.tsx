@@ -19,7 +19,7 @@ import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
 import { EmpAv, Ring, Typing } from './parts';
 import { Profile } from './Profile';
-import { excerpt, deliveryLabel, testSummary, proofOf, currentReport, versionOf } from './evidence';
+import { excerpt, deliveryLabel, testSummary, proofOf, currentReport, versionOf, meetingEvidence } from './evidence';
 import { useGroupMentions } from './GroupMentions';
 import { Voice } from './Voice';
 import { currentProgress, WorkTerminal } from './WorkTerminal';
@@ -445,6 +445,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   if (!session) return <section aria-label="任务详情" className={collapsed ? 'pane collapsed' : 'pane'}><div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button></div><div className="ph"><h2>任务</h2></div></section>;
   const gate = pendingGate(session);
   const stages = stagesOf(session);
+  const meetings = meetingEvidence(session);
   const readOnly = session.task.workKind === 'analysis' || session.task.workKind === 'review';
   const designStage = session.session.taskCard?.stage === 'design';
   const delivery = deliveryLabel(session);
@@ -565,6 +566,13 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
             {session.plan && <button type="button" className="task-row" onClick={() => go({ kind: 'ctx', id: 'plan' })}>
               <WorkspaceIcon name="task"/>{readOnly ? '工作计划' : '开发计划'} <small>v{session.plan.version}</small>
             </button>}
+            {!!meetings.length && <details className="task-list">
+              <summary className="task-row"><WorkspaceIcon name="note"/>开工时检索到的项目纪要 <small>{meetings.length} 段</small></summary>
+              {meetings.map(hit => <div className="task-ref" key={hit.id}>
+                <a className="v3-md-link" href={hit.href}>{hit.title}</a>
+                <p className="tip">{hit.text}</p>
+              </div>)}
+            </details>}
             <button type="button" className="task-row" aria-label={hasLanes ? '主任务沙箱记录' : '沙箱记录，查看实况'}
               onClick={() => go({ kind: 'lane', id: session.task.id })}>
               <WorkspaceIcon name="terminal"/>{hasLanes ? '主任务沙箱记录' : '沙箱记录'}

@@ -106,7 +106,7 @@ export const WpsGatewayRpc = {
     output: z.strictObject({ meetings: z.array(WpsMeeting).max(20) }),
   },
   transcript: {
-    input: z.strictObject({ meetingId: WpsResourceId, resource: WpsMeetingResource }),
+    input: z.strictObject({ meetingId: WpsResourceId, hostId: id, resource: WpsMeetingResource }),
     output: z.strictObject({ text: WpsTranscript.nullable(), truncated: z.boolean() }),
   },
   user: {
