@@ -38,7 +38,10 @@ export const WpsNotification = z.strictObject({
 });
 export type WpsNotification = z.infer<typeof WpsNotification>;
 
-const groupSize = { min: 2, max: 6 };
+// The production pilot group used for native-card acceptance currently has seven
+// active members. Keep the explicit per-group roster requirement for larger
+// installations while allowing that real group to be validated.
+const groupSize = { min: 2, max: 7 };
 // Each installation is scoped to one project. Empty groups means private messages only.
 export const WpsPilot = z.strictObject({
   projectId: id, users: z.array(z.strictObject({ userId: id, wpsUserId: id })).min(1).max(100),
@@ -57,7 +60,7 @@ export const WpsPilot = z.strictObject({
   }
   if ((users.length < groupSize.min || users.length > groupSize.max) &&
       groups.some(chatId => !groupMembers || !Object.hasOwn(groupMembers, chatId))) {
-    ctx.addIssue({ code: 'custom', path: ['groups'], message: 'Each WPS group requires 2 to 6 pilot users' });
+    ctx.addIssue({ code: 'custom', path: ['groups'], message: 'Each WPS group requires 2 to 7 pilot users' });
   }
   for (const [chatId, members] of Object.entries(groupMembers ?? {})) {
     if (!groups.includes(chatId) || new Set(members).size !== members.length || !members.every(id => ids.has(id))) {

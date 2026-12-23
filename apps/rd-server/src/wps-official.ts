@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
+import tls from 'node:tls';
 import { P1IntegrationId, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
-import { ProxyAgent } from 'undici';
+import { Agent } from 'undici';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
 import { workbenchPath } from './workbench-path';
@@ -38,7 +39,7 @@ export class OfficialWpsClient implements WpsClient {
   readonly webOrigin?: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
-  private readonly dispatcher?: ProxyAgent;
+  private readonly dispatcher?: Agent;
   private cached?: { token: string; expiresAt: number };
   private preparing?: Promise<string>;
 
@@ -58,9 +59,23 @@ export class OfficialWpsClient implements WpsClient {
       if (proxy.protocol !== 'https:' || proxy.username || proxy.password || proxy.pathname !== '/' || proxy.search || proxy.hash) {
         throw new OfficialWpsConfigError('wps.proxy_configuration_invalid');
       }
-      this.dispatcher = new ProxyAgent({ uri: proxy.toString(), proxyTls: {
-        ca: opts.proxy.ca, cert: opts.proxy.cert, key: opts.proxy.key, servername: opts.proxy.servername,
-        rejectUnauthorized: true,
+      // The managed WPS egress endpoint is a mutually-authenticated raw TLS
+      // tunnel. It forwards the HTTP bytes after the TLS handshake and does
+      // not implement HTTP CONNECT, so undici's ProxyAgent is incompatible.
+      // Open one client-authenticated TLS socket per undici connection instead.
+      this.dispatcher = new Agent({ connect: (_options, callback) => {
+        const socket = tls.connect({
+          host: proxy.hostname,
+          port: Number(proxy.port || 443),
+          servername: opts.proxy!.servername,
+          ca: opts.proxy!.ca,
+          cert: opts.proxy!.cert,
+          key: opts.proxy!.key,
+          rejectUnauthorized: true,
+        });
+        socket.once('secureConnect', () => callback(null, socket));
+        socket.once('error', error => callback(error, null));
+        return socket;
       } });
     }
     const origin = opts.webOrigin;
