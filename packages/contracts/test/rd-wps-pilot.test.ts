@@ -35,7 +35,10 @@ it('scopes each WPS group to 2–7 distinct accounts without limiting private-on
   expect(WpsPilot.parse({ ...pilot, users: [a], groups: [] }).users).toHaveLength(1);
   expect(WpsPilot.safeParse({ ...pilot, users: [], groups: [] }).success).toBe(false);
   for (const count of [2, 3, 4, 5, 6, 7, 8]) {
-    expect(WpsPilot.safeParse({ ...pilot, users: all.slice(0, count) }).success).toBe(count <= 7);
+    const users = all.slice(0, count);
+    expect(WpsPilot.safeParse({ ...pilot, users }).success).toBe(count <= 6);
+    expect(WpsPilot.safeParse({ ...pilot, users, groups: ['group-a'],
+      groupMembers: { 'group-a': users.map(user => user.userId) } }).success).toBe(count <= 7);
   }
   for (const last of [{ userId: 'u4', wpsUserId: 'w5' }, { userId: 'u5', wpsUserId: 'w3' }]) {
     expect(WpsPilot.safeParse({ ...pilot, users: [...all.slice(0, 5), last] }).success).toBe(false);
@@ -62,6 +65,17 @@ it('keeps a smaller group pinned when a pilot grows and rejects ambiguous or unk
   for (const groupMembers of [{ old: ['u0'] }, { old: ['u1', 'u1'] }, { old: ['u1', 'other'] }, { unknown: ['u0', 'u1'] }]) {
     expect(WpsPilot.safeParse({ ...pilot, groupMembers }).success).toBe(false);
   }
+});
+
+it('binds both approval actions to one draft and removes them from terminal updates', () => {
+  const approval = { kind: 'approval', cardId: 'ABCDEF01', native: { config: {}, i18n_items: [{ key: 'zh-CN', value: {} }] },
+    actions: [{ key: 'confirm:ABCDEF01', label: '确认启动' }, { key: 'cancel:ABCDEF01', label: '取消任务' }] };
+  const valid = (card: unknown) => WpsReply.safeParse({ target: 'user', text: '任务审批', card }).success;
+  expect(valid(approval)).toBe(true);
+  expect(valid({ ...approval, cardId: 'ABCDEF02' })).toBe(false);
+  expect(valid({ ...approval, actions: [] })).toBe(false);
+  expect(valid({ ...approval, updateMessageId: 'original' })).toBe(false);
+  expect(valid({ ...approval, actions: [], updateMessageId: 'original' })).toBe(true);
 });
 
 it('keeps caller identity and destination out of external text and replies', () => {

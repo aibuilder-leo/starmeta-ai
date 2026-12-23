@@ -36,7 +36,7 @@ const pickString = (...values: unknown[]) => values.find(value => typeof value =
 const actionKey = (value: unknown): string | undefined => {
   if (typeof value === 'string') return value.trim() || undefined;
   const item = record(value), nested = record(item.value);
-  return pickString(item.key, item.action_key, item.name, nested.key, nested.action_key);
+  return pickString(item.key, item.action_key, item.name, item.value, nested.key, nested.action_key);
 };
 function isCardActionEvent(topic: string, operation: string) {
   return ACTION_OPERATIONS.has(operation.toLowerCase()) || (topic.toLowerCase().includes('card') && operation.toLowerCase() !== 'create');
@@ -136,18 +136,19 @@ function normalizeCardAction(input: unknown, app: Installation): WpsRobotMessage
   const senderId = pickString(sender.id, value.sender_id, value.senderId, value.user_id, value.operator_id);
   const cardMessageId = pickString(message.id, value.message_id, value.messageId, value.card_message_id);
   const key = actionKey(value.action ?? value.action_content ?? value.interaction);
-  const companyId = pickString(value.company_id, value.companyId) ?? app.companyId;
+  const companyId = pickString(value.company_id, value.companyId);
   const appId = pickString(value.app_id, value.appId);
   const chatType = pickString(chat.type, value.chat_type, value.chatType);
   const sendTime = Number(value.send_time ?? value.sendTime ?? Math.floor(Date.now() / 1000));
   if (!chatId || !senderId || !cardMessageId || !key || companyId !== app.companyId || (appId && appId !== app.appId) ||
-      !['p2p', 'single', 'direct', 'group'].includes(chatType ?? '') || !Number.isSafeInteger(sendTime) || sendTime <= 0 ||
+      (sender.company_id && sender.company_id !== app.companyId) || !['p2p', 'single', 'direct'].includes(chatType ?? '') ||
+      !Number.isSafeInteger(sendTime) || sendTime <= 0 ||
       !/^[A-Za-z0-9._:@+=~/-]{1,140}$/.test(cardMessageId)) return;
   const match = /^(confirm|cancel):([a-f0-9]{8})$/i.exec(key);
   if (!match || !['user', 'operator'].includes(sender.type as string) || sender.app_id) return;
   const text = `${match[1]!.toLowerCase() === 'confirm' ? '确认' : '取消'} ${match[2]!.toUpperCase()}`;
   return WpsRobotMessage.safeParse({ companyId, senderId, messageId: `card:${cardMessageId}`,
-    chatId, chatType: chatType === 'group' ? 'group' : 'p2p', sendTime, text }).data;
+    chatId, chatType: 'p2p', sendTime: sendTime >= 1e12 ? Math.floor(sendTime / 1000) : sendTime, text }).data;
 }
 
 const privateItem = payload.shape.message.extend({

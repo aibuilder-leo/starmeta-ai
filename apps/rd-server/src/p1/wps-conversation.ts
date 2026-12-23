@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
+import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsDecision, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
   type CallerContext, type ChatTurn, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from '../chat/service';
 import type { TaskCards } from '../chat/task-cards';
@@ -12,7 +12,7 @@ import { ProjectAccessError } from './project-access';
 import type { P1StartRequests } from './start-requests';
 import type { WpsGroupBridge, WpsGroupResult } from './wps-groups';
 import type { WpsMinutes } from './wps-minutes';
-import { approvalCard } from './wps-native-card';
+import { approvalCard, type ApprovalResult } from './wps-native-card';
 
 type Options = {
   chatDb: Db; chat: ChatService; cards: TaskCards; store: Store; access: ProjectAccess;
@@ -20,13 +20,14 @@ type Options = {
 };
 type Input = WpsTurn & { caller: CallerContext; active: (originGroup?: string) => boolean };
 type Scope = { account: string; origin: string; owner: string };
-type Proposal = { chat_id: string; card_id: string; version: number; expires_at: number };
+type Proposal = { chat_id: string; card_id: string; version: number; expires_at: number; state: string; current_version: number };
+type Delivery = { account_key: string; card_id: string; message_id: string; outcome: ApprovalResult | null; pending_text: string | null };
 
 const groupReply = '请在与星伴的私聊中查看处理结果。';
 const groupAnswer = '已在私聊中回复你的问题。';
 const expired = '确认码无效、已过期或任务卡已更新。请在星伴查看任务卡或重新派活。';
 const command = /^(?:\/do|派活|安排开发)(?:[\s:：]+|$)/iu;
-const decision = /^(确认|取消|撤销)\s*([a-f0-9]{8})$/iu;
+const expiredDraft = '草稿已过期，未启动工作项。请重新派活。';
 const cardMessage = /^card:(.+)$/u;
 const oneline = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
 
@@ -61,14 +62,55 @@ export class WpsConversation {
         account_key TEXT NOT NULL, card_id TEXT NOT NULL, message_id TEXT NOT NULL, created_at INTEGER NOT NULL,
         PRIMARY KEY(account_key, card_id)
       );`);
+    // Older deployments recorded just the message id. Upgrade without invalidating in-flight cards.
+    if (!options.chatDb.get("SELECT 1 FROM pragma_table_info('wps_approval_messages') WHERE name='outcome'")) {
+      options.chatDb.tx(() => options.chatDb.exec(`
+        ALTER TABLE wps_approval_messages ADD COLUMN outcome TEXT;
+        ALTER TABLE wps_approval_messages ADD COLUMN pending_text TEXT;
+      `));
+    }
   }
 
   /** Remember the WPS message ID returned for a native approval card. */
   recordApprovalCard(cardId: string, accountKey: string, messageId: string) {
     this.options.chatDb.run(
-      'INSERT OR REPLACE INTO wps_approval_messages(account_key,card_id,message_id,created_at) VALUES(?,?,?,?)',
+      'INSERT OR IGNORE INTO wps_approval_messages(account_key,card_id,message_id,created_at) VALUES(?,?,?,?)',
       accountKey, cardId, messageId, Date.now(),
     );
+  }
+
+  ownsCode(account: string, code: string) {
+    const { chatDb, groups, minutes } = this.options;
+    return !!(chatDb.get('SELECT 1 FROM wps_proposals WHERE account_key=? AND code=?', account, code) ||
+      (groups && chatDb.get('SELECT 1 FROM wps_group_proposals WHERE account_key=? AND code=?', account, code)) ||
+      (minutes && chatDb.get('SELECT 1 FROM wps_minutes WHERE account_key=? AND code=?', account, code)));
+  }
+
+  updated(account: string, code: string, messageId: string) {
+    this.options.chatDb.run('UPDATE wps_approval_messages SET pending_text=NULL WHERE account_key=? AND card_id=? AND message_id=?',
+      account, code, messageId);
+  }
+
+  /** Retry only an idempotent update of the original private message. Never repeat the task command. */
+  pendingUpdates() {
+    const { chatDb, groups } = this.options;
+    const now = Date.now();
+    return chatDb.tx(() => {
+      chatDb.run('DELETE FROM wps_approval_messages WHERE created_at<?', now - 86400_000);
+      chatDb.run(`UPDATE wps_approval_messages AS m SET outcome='expired',pending_text=?
+        WHERE outcome IS NULL AND EXISTS (SELECT 1 FROM wps_proposals p JOIN chat_task_cards c ON c.id=p.card_id
+          WHERE p.account_key=m.account_key AND p.code=m.card_id AND p.expires_at<=? AND c.state='proposed' AND c.start_request_id IS NULL)`,
+        expiredDraft, now);
+      if (groups) {
+        chatDb.run("UPDATE wps_group_proposals SET state='expired' WHERE state='proposed' AND expires_at<=?", now);
+        chatDb.run(`UPDATE wps_approval_messages AS m SET outcome='expired',pending_text=?
+          WHERE outcome IS NULL AND EXISTS (SELECT 1 FROM wps_group_proposals p
+            WHERE p.account_key=m.account_key AND p.code=m.card_id AND p.state='expired')`, expiredDraft);
+      }
+      chatDb.run('DELETE FROM wps_proposals WHERE expires_at<?', now - 86400_000);
+      return chatDb.all<Delivery & { outcome: ApprovalResult; pending_text: string }>(
+        'SELECT * FROM wps_approval_messages WHERE pending_text IS NOT NULL ORDER BY created_at');
+    });
   }
 
   private authorize(input: Input, action: 'read' | 'dispatch', projectId = input.projectId) {
@@ -84,7 +126,16 @@ export class WpsConversation {
     const account = wpsAccountKey(caller, input.projectId, input.bindingKey);
     const origin = requestHash([account, input.chatType, input.chatId]);
     const scope = { account, origin, owner: caller.issuer + '\u0000' + caller.subjectId };
-    const match = decision.exec(input.text);
+    const match = wpsDecision.exec(input.text);
+    const code = match?.[2]?.toUpperCase();
+    const source = input.sourceMessageId && cardMessage.exec(input.sourceMessageId)?.[1];
+    const delivered = code && this.options.chatDb.get<Delivery>(
+      'SELECT * FROM wps_approval_messages WHERE account_key=? AND card_id=?', account, code);
+    if (source && (input.chatType !== 'p2p' || !delivered || source !== delivered.message_id)) return [];
+    if (delivered && delivered.outcome) {
+      const status = { confirmed: '该草稿已确认，不会重复启动工作项。', cancelled: '该草稿已取消，未启动工作项。', expired: expiredDraft };
+      return [{ target: 'user', text: status[delivered.outcome] }];
+    }
     let text: string;
     let card: WpsReply['card'];
     let groupResult: WpsGroupResult | undefined;
@@ -96,10 +147,17 @@ export class WpsConversation {
       this.messages.take(scope.owner);
       text = minutes.pending(input, account);
     }
-    else if (match) {
-      groupResult = await minutes?.decide(input, account, match[2]!.toUpperCase(), match[1] === '确认')
-        ?? await this.options.groups?.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
-      text = groupResult?.privateText ?? await this.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
+    else if (match && code) {
+      const confirm = match[1] === '确认';
+      groupResult = (delivered ? undefined : await minutes?.decide(input, account, code, confirm))
+        ?? await this.options.groups?.decide(input, scope, code, confirm)
+        ?? await this.decide(input, scope, code, confirm);
+      text = groupResult.privateText;
+      if (delivered && groupResult.outcome && this.options.chatDb.run(
+        'UPDATE wps_approval_messages SET outcome=?,pending_text=? WHERE account_key=? AND card_id=? AND outcome IS NULL',
+        groupResult.outcome, text, account, code).changes) {
+        card = approvalCard(text, code, groupResult.outcome, delivered.message_id);
+      }
     }
     else if (/^(?:确认|取消|撤销)(?:\s|$)/u.test(input.text)) text = '请按任务草稿中的格式回复「确认 八位确认码」或「取消 八位确认码」。';
     else if (minutes && summarize) {
@@ -117,20 +175,14 @@ export class WpsConversation {
         text = groupResult.privateText;
       }
     }
-    else if (!question && (input.chatType === 'group' || command.test(input.text))) text = await this.propose(input, scope);
+    else if (!question && (input.chatType === 'group' || command.test(input.text))) {
+      const result = await this.propose(input, scope);
+      groupResult = typeof result === 'string' ? { privateText: result } : result;
+      text = groupResult.privateText;
+    }
     else text = await this.discuss(input, scope);
     this.authorize(input, 'read');
-    const code = match?.[2]?.toUpperCase() ?? /「(?:确认|取消)\s+([A-F0-9]{8})」/u.exec(text)?.[1];
-    const cardSource = input.sourceMessageId ? cardMessage.exec(input.sourceMessageId)?.[1] : undefined;
-    const deliveredCard = code && !cardSource ? this.options.chatDb.get<{ message_id: string }>(
-      'SELECT message_id FROM wps_approval_messages WHERE account_key=? AND card_id=?', scope.account, code,
-    )?.message_id : undefined;
-    if (code && (cardSource || deliveredCard)) {
-      const state = /已创建/u.test(text) ? 'confirmed' : /已取消/u.test(text) ? 'cancelled' : /无效|过期/u.test(text) ? 'expired' : 'pending';
-      card = approvalCard(text, code, state, cardSource ?? deliveredCard);
-    } else if (code && /任务草稿|群协作任务草稿/u.test(text) && /「确认\s+[A-F0-9]{8}」/u.test(text)) {
-      card = approvalCard(text, code, 'pending');
-    }
+    if (groupResult?.approvalCode) card = approvalCard(text, groupResult.approvalCode);
     const replies = [WpsReply.parse({ target: 'user', text, ...(card ? { card } : {}) })];
     if (input.chatType === 'group') replies.push({ target: 'chat', text: question ? groupAnswer : groupResult?.groupText ?? groupReply });
     else if (groupResult?.groupText && groupResult.groupId) replies.push({ target: 'chat', targetId: groupResult.groupId, text: groupResult.groupText });
@@ -229,7 +281,6 @@ export class WpsConversation {
         (origin ? '\n' + origin + '/#/v3/chat/' + encodeURIComponent(card.chatId) + '?shell=3' : '');
     }
     const now = Date.now();
-    chatDb.run('DELETE FROM wps_proposals WHERE expires_at<=?', now);
     const deadline = Date.parse(card.updatedAt) + 30 * 60_000;
     if (deadline <= now) return expired;
     chatDb.run(`INSERT INTO wps_proposals(card_id,version,account_key,origin,chat_type,code,expires_at)
@@ -238,23 +289,27 @@ export class WpsConversation {
     const row = chatDb.get<{ code: string }>('SELECT code FROM wps_proposals WHERE card_id=? AND version=? AND origin=?',
       card.id, card.version, scope.origin);
     if (!row) return expired;
-    return preview + '\n请本人在 30 分钟内回复「确认 ' + row.code + '」启动，或回复「取消 ' + row.code + '」放弃。';
+    return { approvalCode: row.code, privateText: preview + '\n请本人在 30 分钟内回复「确认 ' + row.code + '」启动，或回复「取消 ' + row.code + '」放弃。' };
   }
 
-  private async decide(input: Input, scope: Scope, code: string, confirm: boolean) {
+  private async decide(input: Input, scope: Scope, code: string, confirm: boolean): Promise<WpsGroupResult> {
     this.authorize(input, 'dispatch');
     const { chatDb, cards, start, store, publicOrigin } = this.options;
     // A group draft can also be confirmed privately by its author. A private draft can never be confirmed in a group.
     const row = chatDb.get<Proposal>(`
-      SELECT c.chat_id,p.card_id,p.version,p.expires_at FROM wps_proposals p JOIN chat_task_cards c ON c.id=p.card_id
+      SELECT c.chat_id,p.card_id,p.version,p.expires_at,c.state,c.version AS current_version FROM wps_proposals p JOIN chat_task_cards c ON c.id=p.card_id
       WHERE p.account_key=? AND p.code=? AND (p.origin=? OR (p.chat_type='group' AND ?='p2p'))
-        AND c.state='proposed' AND c.version=p.version AND c.project_id=? AND c.owner=? AND p.expires_at>?`,
-      scope.account, code, scope.origin, input.chatType, input.projectId, scope.owner, Date.now());
-    if (!row) return expired;
+        AND c.project_id=? AND c.owner=?`,
+      scope.account, code, scope.origin, input.chatType, input.projectId, scope.owner);
+    if (!row) return { privateText: expired };
+    if (row.state === 'started') return { privateText: '该草稿已确认，不会重复启动工作项。', outcome: 'confirmed' };
+    if (row.state === 'dismissed') return { privateText: '该草稿已取消，未启动工作项。', outcome: 'cancelled' };
+    if (row.expires_at <= Date.now()) return { privateText: expiredDraft, outcome: 'expired' };
+    if (row.state !== 'proposed' || row.version !== row.current_version) return { privateText: expired, outcome: 'expired' };
     const ctx = this.context(input, scope, row.chat_id);
     if (!confirm) {
       await cards.dismiss(ctx, row.card_id, row.version);
-      return '已取消任务草稿，未启动工作项。';
+      return { privateText: '已取消任务草稿，未启动工作项。', outcome: 'cancelled' };
     }
     const guard = () => {
       this.authorize(input, 'dispatch');
@@ -267,7 +322,7 @@ export class WpsConversation {
     this.authorize(input, 'read');
     const task = store.mustTask(result.taskId);
     const number = task.public_number || task.id;
-    return '工作项 ' + number + ' 已创建，后续审批和验收请在星伴处理。' +
-      (publicOrigin ? '\n' + publicOrigin.replace(/\/$/u, '') + '/#/v3/w/' + encodeURIComponent(number) : '');
+    return { outcome: 'confirmed', privateText: '工作项 ' + number + ' 已创建，后续审批和验收请在星伴处理。' +
+      (publicOrigin ? '\n' + publicOrigin.replace(/\/$/u, '') + '/#/v3/w/' + encodeURIComponent(number) : '') };
   }
 }

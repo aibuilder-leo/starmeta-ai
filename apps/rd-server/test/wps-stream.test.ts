@@ -101,6 +101,12 @@ it('normalizes local-dsh-channel style card callbacks into the guarded confirmat
     message: { id: 'card-message-1' }, action: { key: 'confirm:12ab34cd' },
   });
   expect(readWpsStreamEvent(forged, app)?.message).toBeUndefined();
+  const at = now();
+  const click = { company_id: app.companyId, app_id: app.appId, send_time: at * 1000,
+    sender, chat: { id: 'chat-1', type: 'p2p' }, message: { id: 'original' }, action: { value: 'cancel:12ab34cd' } };
+  expect(readWpsStreamEvent(signedAction(click), app)?.message).toMatchObject({ sendTime: at, text: '取消 12AB34CD' });
+  expect(readWpsStreamEvent(signedAction({ ...click, chat: { id: 'chat-1', type: 'group' } }), app)?.message).toBeUndefined();
+  expect(readWpsStreamEvent(signedAction({ ...click, company_id: 'other' }), app)?.message).toBeUndefined();
 });
 
 it('keeps the body when WPS sends structured at text with non-numeric slots and extra identity fields', () => {

@@ -20,7 +20,7 @@ const companyId = 'pilot-company';
 const group = { chatId: 'team', chatType: 'group' as const };
 const hash = (name: string) => createHash('sha256').update(name).digest('hex');
 
-async function fixture() {
+async function fixture(sharedApp?: 'primary' | 'secondary') {
   const pair = await openWpsPair();
   // Drive the bridge and outbox explicitly. The ordinary P1 start worker still executes the real task flow.
   await pair.server.scheduler.stop();
@@ -45,7 +45,7 @@ async function fixture() {
     history: async () => ({ messages: [] }), transcript: async () => ({ text: null, truncated: false }) };
   const port = new WpsIntegrationPort(db, { companyId, pilot, gateway });
   const control = { paused: false };
-  const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation,
+  const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation, sharedApp,
     pilot, gateway, paused: () => control.paused, origin: 'https://rd.example.test' });
   let bridge = create();
   cleanup.push(() => bridge.stop());
@@ -426,6 +426,47 @@ it('invalidates the previous thread and draft after project removal and readmiss
   expect(port.writeBinding(db, { target: { kind: 'wps', projectId }, view: { state: 'disabled', version: 2 } }, 1)).toBe('applied');
   await restart();
   expect(await deliver('已停用')).toEqual([]);
+});
+
+it('routes shared-app DMs to the owning installation without a second invalid-code reply', async () => {
+  const primary = await fixture('primary');
+  const secondary = await fixture('secondary');
+  expect(await secondary.deliver('普通讨论')).toEqual([]);
+  expect(secondary.run).not.toHaveBeenCalled();
+  const code = confirmationCode(await primary.deliver('派活 修复按钮'));
+  expect(await secondary.deliver('确认 ' + code)).toEqual([]);
+  const other = confirmationCode(await secondary.deliver('修复审批卡', group));
+  expect(await primary.deliver('取消 ' + other)).toEqual([]);
+  expect((await secondary.deliver('取消 ' + other))[0]?.text).toContain('已取消');
+  expect((await primary.deliver('取消 ' + code))[0]?.text).toContain('已取消');
+  expect(primary.tasks()).toHaveLength(0);
+  expect(secondary.tasks()).toHaveLength(0);
+});
+
+it('expires without a click, retries only the same message after a failed update, and ignores a late decision', async () => {
+  const test = await fixture();
+  const code = confirmationCode(await test.deliver('派活 验收自然过期'));
+  const id = (await test.send.mock.results[0]!.value).messageId;
+  test.options.chatDb.run('UPDATE wps_proposals SET expires_at=0 WHERE code=?', code);
+  test.send.mockRejectedValueOnce(new Error('delivery temporarily unavailable'));
+  await test.restart();
+  await test.bridge.poll();
+  await test.restart();
+  await test.bridge.poll();
+  const updates = test.send.mock.calls.slice(1).map(([body]) => body);
+  expect(updates).toHaveLength(2);
+  for (const update of updates) {
+    expect(update.card).toMatchObject({ updateMessageId: id, actions: [] });
+    expect(update.text).toContain('已过期');
+    expect(JSON.stringify(update.card?.native)).not.toContain('button');
+  }
+  await test.restart();
+  await test.bridge.poll();
+  expect(test.send).toHaveBeenCalledTimes(3);
+  const late = await test.deliver('确认 ' + code);
+  expect(late[0]?.text).toContain('已过期');
+  expect(late[0]?.card).toBeUndefined();
+  expect(test.tasks()).toHaveLength(0);
 });
 
 it('routes a group draft only to the requester, starts once on private confirmation and notifies the other approver', async () => {

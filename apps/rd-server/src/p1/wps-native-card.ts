@@ -1,69 +1,67 @@
 import { WpsApprovalCard } from '@starmeta-ai/contracts/rd';
 
-const MAX_TEXT = 1024;
-const bounded = (value: unknown, limit = MAX_TEXT) => {
-  const text = String(value ?? '').replace(/\r\n/g, '\n').trim();
-  return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
-};
+export type ApprovalResult = 'confirmed' | 'cancelled' | 'expired';
+const labels = { pending: '待本人确认 · 30 分钟内有效', confirmed: '已确认启动', cancelled: '已取消', expired: '已过期' };
+const templates = { pending: 'blue', confirmed: 'green', cancelled: 'grey', expired: 'orange' };
 
-function textNode(content: string, type: 'markdown' | undefined = 'markdown') {
-  const value = bounded(content);
-  return value ? { tag: 'text', text: { content: value, ...(type ? { type } : {}) } } : null;
+function plain(content: string) {
+  return { tag: 'text', text: { type: 'plain', content } };
 }
 
-function divElement(content: string) {
-  const text = textNode(content);
-  return text ? { div: { tag: 'div', fields: [text] } } : null;
+function paragraph(content: string) {
+  // WPS div is a two-column component even when it contains only one field.
+  return { text: plain(content) };
 }
 
-function actionElement(code: string) {
-  return {
-    action: {
-      tag: 'action',
-      layout: 'exclusive_row',
-      actions: [
-        { button: { tag: 'button', text: { content: '确认启动' }, style: 'primary_filled', key: `confirm:${code}`, required: false } },
-        { button: { tag: 'button', text: { content: '取消任务' }, style: 'primary_filled', key: `cancel:${code}`, required: false } },
-      ],
-    },
-  };
-}
-
-function nativeCard(lines: string[], code: string, state: 'pending' | 'confirmed' | 'cancelled' | 'expired') {
-  const status = state === 'pending' ? '待本人确认' : state === 'confirmed' ? '已确认启动' : state === 'cancelled' ? '已取消' : '已过期';
-  const elements: unknown[] = lines.map(divElement).filter(Boolean);
-  elements.push(divElement(`状态 · ${status}`));
-  if (state === 'pending') {
-    elements.push(actionElement(code));
-    elements.push(divElement(`也可回复「确认 ${code}」或「取消 ${code}」`));
+function body(summary: string, code: string, pending: boolean) {
+  const footer = `\n请本人在 30 分钟内回复「确认 ${code}」启动，或回复「取消 ${code}」放弃。`;
+  let content = summary.trim();
+  if (pending && content.endsWith(footer)) content = content.slice(0, -footer.length);
+  const [heading = '', ...lines] = content.split('\n');
+  const draft = pending && /^(?:群协作)?任务草稿（未启动）$/u.test(heading);
+  const title = draft && heading.startsWith('群协作') ? '群协作任务审批' : '任务审批';
+  // Keep numbered criteria together. WPS restarts markdown lists in each field.
+  const text = draft ? lines.filter(line => line !== '协作 · 无').join('\n') : content;
+  const elements: unknown[] = [];
+  const url = !pending && lines.length === 1 && /^https?:\/\/[^\s()]+\/#\/v3\/w\/[^\s()]+$/u.test(lines[0]!) ? lines[0] : undefined;
+  for (const section of (url ? heading : text).split(/\n(?=验收条件\n)/u)) {
+    // The contract bounds the whole summary at 5,000 characters. Pack it into
+    // fields without clipping criteria or dropping the actions at item 20.
+    const chars = Array.from(section);
+    for (let i = 0; i < chars.length; i += 900) elements.push(paragraph(chars.slice(i, i + 900).join('')));
   }
-  return {
-    config: { width_mode: 'fill' },
-    i18n_items: [{
-      key: 'zh-CN',
-      value: {
-        header: {
-          title: { tag: 'text', text: { content: '任务审批' } },
-          subtitle: { tag: 'text', text: { content: status, text_size: 'small' } },
-          template: state === 'pending' ? 'blue' : state === 'confirmed' ? 'green' : state === 'expired' ? 'orange' : 'grey',
-        },
-        elements: elements.slice(0, 20),
-      },
-    }],
-  };
+  if (url) elements.push({ text: { tag: 'text', text: { type: 'markdown', content: `[在星伴查看工作项](${url})` } } });
+  return { title, elements };
 }
 
-/**
- * WPS card shape follows local-dsh-channel's verified message_card builder.
- * The text remains in the card as a fallback for clients that do not render
- * interactive buttons.
- */
-export function approvalCard(summary: string, code: string, state: 'pending' | 'confirmed' | 'cancelled' | 'expired' = 'pending', updateMessageId?: string) {
-  const normalized = code.toUpperCase();
-  const lines = summary.split('\n').map(line => bounded(line)).filter(Boolean);
+function buttonAction(key: string, cardId: string, privateChatId?: string) {
+  if (!privateChatId) return { key, required: false };
+  // Only the gateway may resolve this conversation from WPS. Never use a
+  // group ID, the source message, a model-supplied link or a display name.
+  const text = (key === 'confirm:' + cardId ? '确认 ' : '取消 ') + cardId;
+  const url = 'ksoxz://xz.wps.cn/sendMsg?chat_id=' + encodeURIComponent(privateChatId)
+    + '&msg_type=0&content=' + encodeURIComponent(JSON.stringify({ text }));
+  return { link: { url } };
+}
+
+export function approvalCard(summary: string, code: string, state: 'pending' | ApprovalResult = 'pending', updateMessageId?: string, privateChatId?: string) {
+  const cardId = code.toUpperCase();
+  const { title, elements } = body(summary, cardId, state === 'pending');
+  const actions = state === 'pending' ? [
+    { key: `confirm:${cardId}`, label: '确认启动' }, { key: `cancel:${cardId}`, label: '取消任务' },
+  ] : [];
+  if (actions.length) {
+    elements.push({ action: { tag: 'action', layout: 'flow', actions: actions.map(({ key, label }, i) => ({
+      // WPS Web accepts a missing type at send time but renders a blank button.
+      button: { tag: 'button', text: plain(label).text, style: i ? 'secondary' : 'primary_filled', width: '120px',
+        ...buttonAction(key, cardId, privateChatId) },
+    })) } });
+    elements.push({ text: { tag: 'text', text: { type: 'plain', text_size: 'small',
+      content: `也可回复「确认 ${cardId}」或「取消 ${cardId}」` } } });
+  }
+  const header = { title: plain(title), subtitle: plain(labels[state]), template: templates[state] };
   return WpsApprovalCard.parse({
-    kind: 'approval', cardId: normalized, native: nativeCard(lines, normalized, state),
-    actions: [{ key: `confirm:${normalized}`, label: '确认启动' }, { key: `cancel:${normalized}`, label: '取消任务' }],
+    kind: 'approval', cardId, actions, native: { config: {}, i18n_items: [{ key: 'zh-CN', value: { header, elements } }] },
     ...(updateMessageId ? { updateMessageId } : {}),
   });
 }

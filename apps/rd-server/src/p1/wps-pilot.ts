@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { requestHash, wpsGroupUsers, WpsReply, type CallerContext, type WpsMeetingGrant, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+import { requestHash, wpsDecision, wpsGroupUsers, wpsPendingMeetings, WpsReply,
+  type CallerContext, type WpsMeetingGrant, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import { OutboxCancelledError, OutboxRetryableError, type OutboxChannel } from '../outbox';
@@ -11,10 +12,11 @@ import { wpsAccountKey, type WpsConversation } from './wps-conversation';
 import type { WpsMinutes } from './wps-minutes';
 import { verifyPilotUser } from './wps-integration-port';
 import { WpsNotifications } from './wps-notify';
+import { approvalCard } from './wps-native-card';
 
 type Options = WpsPilotOptions & Pick<P1IntegrationsHttpOptions, 'db' | 'port'> & {
   chatDb: Db;
-  conversation: Pick<WpsConversation, 'handle' | 'recordApprovalCard'>;
+  conversation: Pick<WpsConversation, 'handle' | 'recordApprovalCard' | 'ownsCode' | 'pendingUpdates' | 'updated'>;
   minutes?: WpsMinutes;
   origin: string;
   paused: () => boolean;
@@ -30,6 +32,7 @@ export class WpsPilotBridge {
   private stopped = false;
   private nextEnrollment = 0;
   private nextMeetings = 0;
+  private nextUpdates = 0;
   private announcing = false;
   private healthy?: boolean;
 
@@ -179,8 +182,17 @@ export class WpsPilotBridge {
     const id = requestHash([companyId, m.chatId, m.messageId]);
     if (chatDb.get('SELECT 1 FROM wps_receipts WHERE id=?', id)) return;
     const bound = this.current(pair);
-    if (!bound || !await this.check(pair, bound.bindingKey)) return;
+    if (!bound) return;
     const { caller, bindingKey } = bound;
+    const account = wpsAccountKey(caller, pilot.projectId, bindingKey);
+    // One WPS app can deliver the same DM to multiple installations. Ignore a
+    // foreign code before dispatch, even when the user is a member of both.
+    if (this.opts.sharedApp && m.chatType === 'p2p') {
+      const code = wpsDecision.exec(m.text)?.[2];
+      if (code ? !conversation.ownsCode(account, code.toUpperCase()) :
+        wpsPendingMeetings(m) ? !this.opts.meetings : this.opts.sharedApp === 'secondary') return;
+    }
+    if (!await this.check(pair, bindingKey)) return;
     const active = (originGroup?: string) => this.current(pair)?.bindingKey === bindingKey &&
       (m.chatType !== 'group' || groupActive(m.chatId)) && (originGroup === undefined || groupActive(originGroup));
     if (!chatDb.run("INSERT OR IGNORE INTO wps_receipts VALUES(?,?,'processing')", id, Date.now()).changes) return;
@@ -198,10 +210,19 @@ export class WpsPilotBridge {
         const targetId = requestedTarget ?? (target === 'chat' ? m.chatId : m.senderId);
         const replyTo = requestedReply ?? (target === 'chat' && m.chatType === 'group' ? m.messageId : undefined);
         if (!await this.check(pair, bindingKey) || !active() || (target === 'chat' && !groupActive(targetId))) { status = 'revoked'; break; }
+        if (card?.updateMessageId) {
+          try {
+            await gateway.send({ target, id: targetId, text, card });
+            conversation.updated(account, card.cardId, card.updateMessageId);
+          } catch {
+            // The decision is committed. Only the same in-place update can be retried.
+            status = 'delivery_unconfirmed';
+            log.warn('wps_card_update_unconfirmed', {});
+          }
+          continue;
+        }
         const sent = await gateway.send({ target, id: targetId, text, ...(card ? { card } : {}), ...(replyTo ? { replyTo } : {}) });
-        if (card?.kind === 'approval') this.opts.conversation.recordApprovalCard(
-          card.cardId, wpsAccountKey(caller, pilot.projectId, bindingKey), sent.messageId,
-        );
+        if (card && !sent.textFallback) conversation.recordApprovalCard(card.cardId, account, sent.messageId);
       }
     } catch {
       status = 'delivery_unconfirmed';
@@ -228,6 +249,26 @@ export class WpsPilotBridge {
     }
   }
 
+  private async refreshApprovals() {
+    const { conversation, gateway, pilot } = this.opts;
+    const updates = conversation.pendingUpdates();
+    if (!updates.length) return;
+    const accounts = new Map<string, { pair: Pair; bindingKey: string }>();
+    for (const pair of pilot.users) {
+      const bound = this.current(pair);
+      if (bound) accounts.set(wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey), { pair, bindingKey: bound.bindingKey });
+    }
+    for (const row of updates) {
+      const recipient = accounts.get(row.account_key);
+      if (!recipient || !await this.check(recipient.pair, recipient.bindingKey)) continue;
+      const card = approvalCard(row.pending_text, row.card_id, row.outcome, row.message_id);
+      try {
+        await gateway.send({ target: 'user', id: recipient.pair.wpsUserId, text: row.pending_text, card });
+        conversation.updated(row.account_key, row.card_id, row.message_id);
+      } catch { log.warn('wps_card_update_unconfirmed', {}); }
+    }
+  }
+
   async poll() {
     const { gateway, chatDb, companyId } = this.opts;
     this.opts.minutes?.expire();
@@ -237,6 +278,10 @@ export class WpsPilotBridge {
       await this.enroll();
       this.nextEnrollment = Date.now() + 60_000;
       chatDb.run('DELETE FROM wps_receipts WHERE received_at<?', Date.now() - 86400_000);
+    }
+    if (!this.stopped && !this.opts.paused() && Date.now() >= this.nextUpdates) {
+      this.nextUpdates = Date.now() + 30_000;
+      await this.refreshApprovals().catch(() => { log.warn('wps_card_refresh_failed', {}); });
     }
     if (message && !this.stopped) {
       await this.receive(message);
