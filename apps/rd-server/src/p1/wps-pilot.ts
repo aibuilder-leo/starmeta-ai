@@ -97,7 +97,7 @@ export class WpsPilotBridge {
     const missing = users.filter(unbound);
     if (!missing.length) return;
     const existing = users.filter(p => !missing.includes(p));
-    if (project ? existing.length < 2 || existing.some(p => !this.current(p)) : existing.length > 0) return;
+    if (existing.some(p => !this.current(p))) return;
     // Keep an existing group available if an added account cannot be looked up.
     const proofs = await Promise.all(users.map(p => verifyPilotUser(db, this.opts, p.userId, p.wpsUserId))).catch(error => {
       if (!project) throw error;
@@ -117,7 +117,8 @@ export class WpsPilotBridge {
           view: { ...base, ...pair, state: 'verified' }, wpsBindingVersion: project?.version ?? 1 }, 0) !== 'applied') throw new Error('wps_pair_conflict');
       }
       recordP1Audit(db, { kind: 'service', issuer: 'starmate', subjectId: 'wps-pilot', traceId: randomUUID() },
-        { action: 'wps.pilot.enrolled', targetType: 'project', projectId, targetId: projectId, summary: `已核验并绑定 ${missing.length} 名 WPS 试点成员` }, checkedAt);
+        { action: project ? 'wps.pilot.members_enrolled' : 'wps.pilot.enrolled', targetType: 'project', projectId, targetId: projectId,
+          summary: `已核验并绑定 ${missing.length} 名 WPS 试点成员` }, checkedAt);
     });
   }
 
