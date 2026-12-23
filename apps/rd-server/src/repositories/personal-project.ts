@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { CreateProjectBody, ErrorCodes, RdError, personalRepositoryAddress, type PersonalProjectInput } from '@starmeta-ai/contracts/rd';
 import { gitEnv, gitOk } from '../git';
-import type { GithubConnector } from './github-connector';
+import { githubCheckoutTimeoutMs, type GithubConnector } from './github-connector';
 import type { RegisterRepository } from './connections';
 
 const exec = promisify(execFile);
@@ -48,10 +48,33 @@ async function anonymousCheckout(home: string, dir: string, head: PublicHead, co
     env.GIT_CONFIG_KEY_3 = 'http.extraHeader';
     env.GIT_CONFIG_VALUE_3 = 'Authorization: ' + connector.authorization;
   }
-  await exec('git', ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'protocol.allow=never',
-    '-c', 'protocol.' + new URL(remote).protocol.slice(0, -1) + '.allow=always', 'clone',
-    '--quiet', '--bare', '--no-tags', '--single-branch', '--branch=' + head.branch,
-    '--', remote, dir], { env, timeout: 60000, maxBuffer: 128000 });
+  const attempts = connector ? 3 : 1;
+  let lastFailure: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const staging = join(home, `.source-full-${attempt}`);
+    rmSync(staging, { recursive: true, force: true });
+    try {
+      await exec('git', ['-c', 'protocol.version=0', '-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'protocol.allow=never',
+        '-c', 'protocol.' + new URL(remote).protocol.slice(0, -1) + '.allow=always', 'clone',
+        // Public projects are later used for independent workspaces and verification.
+        // Keep the complete history of the selected default branch. A shallow clone
+        // looks successful while silently dropping history required by review and
+        // recovery, and it cannot be repaired after the origin is removed below.
+        '--quiet', '--bare', '--no-tags', '--single-branch', '--branch=' + head.branch,
+        '--', remote, staging], { env, timeout: connector ? githubCheckoutTimeoutMs : 60000, maxBuffer: 128000 });
+      if (gitOk(staging, ['rev-parse', '--is-shallow-repository'], home) === 'true') {
+        throw new RdError(ErrorCodes.not_ready, '公开仓库未完成完整检出，请稍后重试');
+      }
+      renameSync(staging, dir);
+      return;
+    } catch (error) {
+      lastFailure = error;
+      rmSync(staging, { recursive: true, force: true });
+      if (attempt < attempts) await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+    }
+  }
+  if (lastFailure instanceof RdError) throw lastFailure;
+  throw new RdError(ErrorCodes.not_ready, '公开仓库完整检出失败，请稍后重试');
 }
 
 function initialize(home: string, dir: string, name: string) {

@@ -184,6 +184,13 @@
 .sm-shell .need { border-radius: 14px; padding: 12px; background: var(--warn-bg); }
 .sm-shell .need-h { display: flex; gap: 8px; align-items: center; font-size: 13px; }
 .sm-shell .need-d { font-size: 12.5px; color: var(--fg-2); margin-top: 4px; }
+.sm-shell .integration-admin { display: grid; gap: 12px; }
+.sm-shell .integration-admin .task-i { gap: 8px; align-items: center; flex-wrap: wrap; }
+.sm-shell .integration-admin .text-input { min-width: 180px; max-width: 420px; min-height: 32px; padding: 6px 9px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); color: var(--fg); }
+.sm-shell .integration-admin .integration-id { width: 220px; }
+.sm-shell .integration-admin .integration-ns { width: 110px; min-width: 110px; }
+.sm-shell .integration-admin .integration-field { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--fg-2); }
+.sm-shell .integration-admin .integration-field .text-input { max-width: none; width: 100%; }
 .sm-shell .live { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; transition: border-color .2s, transform .2s, box-shadow .2s; }
 .sm-shell .appear { animation: rise .35s ease-out; }
 .sm-shell .live:hover { border-color: var(--line-2); transform: translateY(-1px); box-shadow: var(--shadow); }

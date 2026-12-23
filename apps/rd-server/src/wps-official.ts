@@ -258,7 +258,8 @@ export class OfficialWpsClient implements WpsClient {
     return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, 'history')).data);
   }
 
-  /** 群成员接口当前按 status=normal 返回用户成员。应用身份由发送接口和长连接鉴权保证。 */
+  /** 群成员接口当前按 status=normal 返回用户成员。应用身份由发送接口和长连接鉴权保证。
+   * 群可以包含项目外的同事，只要配置的 WPS 成员全部在群里即可。 */
   async chatRestrictedTo(chatId: string, users: ReadonlySet<string>): Promise<boolean> {
     if (!boundedId(chatId) || chatId === '.' || chatId === '..') return false;
     const token = await this.credentials();
@@ -273,12 +274,13 @@ export class OfficialWpsClient implements WpsClient {
         const identity = object(object(item)?.identity);
         if (!identity || (identity.company_id && identity.company_id !== this.opts.companyId) || identity.type !== 'user') return false;
         const id = identity.id;
-        if (!boundedId(id) || members.has(id) || !users.has(id)) return false;
+        if (!boundedId(id) || members.has(id)) return false;
         members.add(id);
       }
       const next = data.next_page_token;
       if (next == null || next === '') {
-        if (data.has_more || (data.total != null && data.total !== members.size) || members.size !== users.size) return false;
+        if (data.has_more || (data.total != null && data.total !== members.size) ||
+            [...users].some(userId => !members.has(userId))) return false;
         break;
       }
       if (!boundedId(next, 4096) || cursors.has(next)) return false;

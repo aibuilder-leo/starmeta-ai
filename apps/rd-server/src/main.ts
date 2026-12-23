@@ -66,7 +66,8 @@ const p1 = env.STARMATE_P1_MODE === 'writable'
 const repositories = repositoryOptionsFromEnv(env, dataDir, p1Auth?.redirectUri.origin ?? `http://127.0.0.1:${port}`, !p1 && isLoopbackHost(host));
 const ownerProject = env.STARMATE_GITHUB_CONNECTOR_OWNER_PROJECT?.trim();
 const githubConnectorOwner = existingProjectOwners.find(claim => claim.projectId === ownerProject);
-if ((repositories.connector || ownerProject) && (!repositories.connector || !githubConnectorOwner)) {
+const githubConnectorAutoEnroll = env.STARMATE_GITHUB_CONNECTOR_AUTO_ENROLL !== '0';
+if ((repositories.connector || ownerProject) && (!repositories.connector || (!githubConnectorOwner && githubConnectorAutoEnroll))) {
   throw new Error('GitHub 连接器需要配置预先登记的 OIDC 项目负责人');
 }
 const ezoneOwnerProject = env.STARMATE_EZONE_ENROLLMENT_OWNER_PROJECT?.trim();
@@ -86,7 +87,8 @@ const opened = openServer(dataDir, {
   runtime: modelConfig ? new DshCodingRuntime(modelConfig) : runtimeFromEnv(env),
   ...(modelConfig ? { chatRuntime: new DshChatRuntime(dataDir, modelConfig) } : {}),
   repositories,
-  ...(githubConnectorOwner ? { githubConnectorOwner } : {}),
+  ...(githubConnectorOwner && githubConnectorAutoEnroll ? { githubConnectorOwner } : {}),
+  ...(repositories.connector ? { githubConnectorAutoEnroll } : {}),
   ...(ezoneEnrollmentOwner ? { ezoneEnrollmentOwner } : {}),
   publisher: wired.publisher,
   knowledgeClient,

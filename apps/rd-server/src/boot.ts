@@ -55,6 +55,7 @@ import type { P1HttpOptions } from './p1/http';
 import type { P1MigrationPlan } from './p1/migration-plan';
 import { registerProvisionedRepository } from './p1/project-admin';
 import type { ProjectOwnerClaim } from './p1/project-access';
+import { RUNTIME_INTEGRATIONS_KEY, RuntimeIntegrations } from './p1/runtime-integrations';
 
 export interface OpenOptions {
   /** P1 is installed only by an integrated bootstrap that supplies both migration lines. */
@@ -65,6 +66,8 @@ export interface OpenOptions {
   chatRuntime?: ChatRuntime;
   repositories?: RepositoryOptions;
   githubConnectorOwner?: ProjectOwnerClaim;
+  /** Public-only connectors serve anonymous GitHub intake and do not auto-provision a managed project. */
+  githubConnectorAutoEnroll?: boolean;
   ezoneEnrollmentOwner?: ProjectOwnerClaim;
   publisher?: Publisher;
   projectRepo?: string | null;
@@ -129,13 +132,14 @@ export interface OpenedServer {
 }
 
 export function openServer(dataDirInput: string, opts: OpenOptions = {}): OpenedServer {
-  if (Boolean(opts.repositories?.connector) !== Boolean(opts.githubConnectorOwner) || (opts.githubConnectorOwner && !opts.p1)) {
+  const enrollGithubConnector = opts.githubConnectorAutoEnroll !== false;
+  if ((enrollGithubConnector && Boolean(opts.repositories?.connector) !== Boolean(opts.githubConnectorOwner)) ||
+      (opts.githubConnectorOwner && !opts.p1)) {
     throw new Error('A managed GitHub repository requires a writable P1 owner');
   }
   if (Boolean(opts.repositories?.ezoneEnrollment) !== Boolean(opts.ezoneEnrollmentOwner) || (opts.ezoneEnrollmentOwner && !opts.p1)) {
     throw new Error('A managed Ezone repository requires a writable P1 owner');
   }
-  projectSandboxLimit();
   const dataDir = resolve(dataDirInput);
   mkdirSync(dataDir, { recursive: true });
   const unlock = acquireDataDirLock(dataDir);
@@ -144,6 +148,21 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   try { db = openDatabase(join(dataDir, 'starmate.sqlite'), opts.p1 ? { p1: opts.p1.migrationPlan } : {}); }
   catch (error) { unlock(); throw error; }
   const store = new Store(db);
+  // A platform administrator may persist non-secret sandbox settings from the
+  // management page. Apply them before constructing the provider on restart.
+  // Credentials are intentionally excluded and continue to come from Secrets.
+  const savedIntegrations = (() => {
+    const row = store.getSetting(RUNTIME_INTEGRATIONS_KEY);
+    return RuntimeIntegrations.safeParse(row).success ? RuntimeIntegrations.parse(row) : undefined;
+  })();
+  if (savedIntegrations) {
+    process.env.STARMATE_K8S_SANDBOX_NAMESPACE = savedIntegrations.sandbox.namespace;
+    process.env.STARMATE_K8S_SANDBOX_IMAGE = savedIntegrations.sandbox.image;
+    process.env.STARMATE_K8S_SANDBOX_SERVICE_ACCOUNT = savedIntegrations.sandbox.serviceAccount;
+    process.env.STARMATE_K8S_SANDBOX_NODE_SELECTOR = Object.entries(savedIntegrations.sandbox.nodeSelector).map(([key, value]) => `${key}=${value}`).join(',');
+    process.env.STARMATE_MAX_PROJECT_SANDBOXES = String(savedIntegrations.sandbox.projectLimit);
+  }
+  projectSandboxLimit();
   const repositories = opts.repositories ? new RepositoryConnections(db, dataDir, opts.repositories) : undefined;
   const seed = opts.projectRepo ? null : ensureSeedRepo(join(dataDir, 'seed-repo'));
   const repoPath = opts.projectRepo ? resolve(opts.projectRepo) : seed!.path;
@@ -174,7 +193,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     runtime: opts.view?.runtime ?? runtime.id,
     publisher: opts.view?.publisher ?? publisher.mode,
     model: opts.view?.model,
-    knowledge: opts.view?.knowledge ?? { configured: knowledgeClient.configured },
+    knowledge: opts.view?.knowledge ?? { provider: knowledgeClient.id, configured: knowledgeClient.configured },
   };
   const cloud = opts.remoteClient ?? ((opts.fakeCloud ?? process.env.STARMATE_FAKE_CLOUD === '1')
     ? new FakeRemoteClient(dataDir, opts.fakeCloudCapacity) : new AgentKitClient());
