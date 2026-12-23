@@ -11,6 +11,9 @@ describe('memories', () => {
     const target = { collectionId: '155e8739-8e94-4db6-a20b-a4ad01d246e5', namespace: 'uat',
       sendConfirmed: true, sendTaskGoals: true };
     expect(AgentkitMemoryBindings.parse({ p: target })).toEqual({ p: target });
+    expect(AgentkitMemoryBindings.parse({ p: { ...target, collectionId: 'mem-4d89eb17-dddd-4fbf-98dd-a8a4233289ed' } })).toMatchObject({
+      p: { collectionId: 'mem-4d89eb17-dddd-4fbf-98dd-a8a4233289ed' },
+    });
     for (const bad of [{ sendConfirmed: false }, { sendTaskGoals: undefined }, { collectionId: '' }, { namespace: '' }, { extra: true }]) {
       expect(AgentkitMemoryBindings.safeParse({ p: { ...target, ...bad } }).success).toBe(false);
     }
