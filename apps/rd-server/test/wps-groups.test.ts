@@ -47,6 +47,9 @@ it('persists a real internal group work for an authenticated WPS group and keeps
   const next = await groups.propose(nextInput, scope);
   const nextCode = /确认 ([A-F0-9]{8})/u.exec(next.privateText)?.[1];
   expect(nextCode).toBeTruthy();
+  await expect(groups.decide({ ...nextInput, chatType: 'p2p', chatId: 'direct', active: id => id !== input.chatId }, scope, nextCode!, true))
+    .rejects.toMatchObject({ code: 'forbidden' });
+  expect(options.store.database.all('SELECT id FROM tasks WHERE project_id=?', projectId)).toHaveLength(0);
   const started = await groups.decide({ ...nextInput, chatType: 'p2p', chatId: 'direct', text: `确认 ${nextCode}` }, scope, nextCode!, true);
   expect(started?.privateText).toContain('工作项 ');
   expect(started?.groupId).toBe('wps-chat');

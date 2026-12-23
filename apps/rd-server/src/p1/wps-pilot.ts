@@ -170,7 +170,8 @@ export class WpsPilotBridge {
     const bound = this.current(pair);
     if (!bound || !await this.check(pair, bound.bindingKey)) return;
     const { caller, bindingKey } = bound;
-    const active = () => this.current(pair)?.bindingKey === bindingKey && (m.chatType !== 'group' || groupActive(m.chatId));
+    const active = (originGroup?: string) => this.current(pair)?.bindingKey === bindingKey &&
+      (m.chatType !== 'group' || groupActive(m.chatId)) && (originGroup === undefined || groupActive(originGroup));
     if (!chatDb.run("INSERT OR IGNORE INTO wps_receipts VALUES(?,?,'processing')", id, Date.now()).changes) return;
     let status = 'completed';
     try {

@@ -62,6 +62,10 @@ it('isolates group previews within a larger pilot and expires the draft on a ros
   const replies = await conversation.handle(input('整理纪要', group));
   expect(replies[0]!.text).toContain('本群测试');
   expect(replies[0]!.text).not.toContain('其他群内容');
+  const confirmation = input('确认 ' + confirmationCode(replies));
+  await expect(conversation.handle({ ...confirmation, active: chatId => chatId !== group.chatId }))
+    .rejects.toMatchObject({ code: 'forbidden' });
+  expect(saved()).toHaveLength(0);
   pilot.groupMembers.team = [bob.userId, 'third'];
   const result = await conversation.handle(input('确认 ' + confirmationCode(replies)));
   expect(result[0]!.text).toContain('确认码无效');

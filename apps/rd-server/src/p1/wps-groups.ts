@@ -11,7 +11,7 @@ import type { P1StartRequests } from './start-requests';
 
 type Input = {
   projectId: string; chatId: string; chatType: 'p2p' | 'group'; requestId: string; text: string;
-  caller: CallerContext; active: () => boolean; quoteMsgId?: string; sourceMessageId?: string;
+  caller: CallerContext; active: (originGroup?: string) => boolean; quoteMsgId?: string; sourceMessageId?: string;
 };
 type Scope = { account: string; origin: string };
 type Proposal = { work_id: string; group_id: string; chat_id: string; version: number; account_key: string;
@@ -59,7 +59,7 @@ export class WpsGroupBridge {
 
   private readGroup(input: Input, chatId = input.chatId): GroupSummary | undefined {
     const users = wpsGroupUsers(this.options.pilot, chatId).map(user => user.userId);
-    if (!users.includes(input.caller.subjectId) || users.some(user =>
+    if (!input.active(chatId) || !users.includes(input.caller.subjectId) || users.some(user =>
       !this.db.get('SELECT 1 FROM p1_project_members WHERE project_id=? AND user_id=?', input.projectId, user)))
       throw new RdError(ErrorCodes.forbidden, '请核对 WPS 群名单和项目成员');
     const row = this.db.get<{ id: string; project_id: string; name: string; version: number; created_by: string; updated_at: string;
