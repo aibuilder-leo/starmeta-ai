@@ -52,6 +52,8 @@ it('checks the current WPS chat member contract before sending to a group', asyn
   const client = new OfficialWpsClient({ ...opts, baseUrl: 'http://127.0.0.1:9', fetch: api.fetch });
   await expect(client.chatRestrictedTo('chat-1', new Set(['wps-a', 'wps-b']))).resolves.toBe(true);
   await expect(client.chatRestrictedTo('chat-1', new Set(['wps-a']))).resolves.toBe(false);
+  await expect(client.chatRestrictedTo('chat-1', new Set(['wps-a', 'wps-c']))).resolves.toBe(false);
+  await expect(client.chatRestrictedTo('chat-1', new Set(['wps-a', 'wps-b', 'wps-c', 'wps-d', 'wps-e', 'wps-f']))).resolves.toBe(false);
 });
 
 it('refuses another tenant, maps unknown delivery and validates configuration', async () => {

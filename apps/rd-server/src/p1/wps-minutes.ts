@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, WPS_MINUTES_CHARS, WpsMeeting, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeeting, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { MeetingNotes } from '../chat/meeting-notes';
 import type { Db } from '../db';
 import { MinuteLimit } from '../limits';
@@ -58,16 +58,20 @@ export class WpsMinutes {
     return `${row.preview}\n确认后整理为项目纪要，「${project}」的所有成员都能看到原文和纪要。\n请在${row.kind === 'group' ? ' 30 分钟' : ' 24 小时'}内私聊回复「确认 ${row.code}」，或回复「取消 ${row.code}」放弃。`;
   }
 
-  private names() {
-    return new Map(this.options.pilot.users.map(user => [user.wpsUserId, oneline(this.options.store.database.get<{ name: string }>(
-      'SELECT display_name AS name FROM auth_users WHERE id=?', user.userId)?.name ?? '') || '项目成员']));
+  private groupScope(chatId: string, caller: CallerContext) {
+    const members = wpsGroupUsers(this.options.pilot, chatId);
+    if (!members.some(user => user.userId === caller.subjectId)) return;
+    const prefix = 'group:' + requestHash([chatId, members.map(user => [user.userId, user.wpsUserId]).sort()]) + ':';
+    return { members, prefix };
   }
 
   async propose(input: Input, account: string, hours: number): Promise<WpsGroupResult> {
     this.authorize(input);
     this.expire();
     if (input.chatType !== 'group') return { privateText: '请在已接入的 WPS 协作群里 @我 发送「整理纪要」，或「整理纪要 最近 4 小时」。' };
-    const requestId = 'group:' + input.requestId;
+    const scope = this.groupScope(input.chatId, input.caller);
+    if (!scope) throw new RdError(ErrorCodes.forbidden, '未获准使用该 WPS 群');
+    const requestId = scope.prefix + input.requestId;
     const known = this.db.get<Row & { state: string }>('SELECT * FROM wps_minutes WHERE request_id=? AND account_key=?', requestId, account);
     if (known) return { privateText: known.state === 'proposed' ? this.prompt(known) : expired };
     this.limit.take(account);
@@ -79,8 +83,10 @@ export class WpsMinutes {
       return { privateText: '暂时读不到群消息，请稍后重试。如果一直失败，请管理员核对应用的会话消息读取权限。' };
     }
     this.authorize(input);
+    const names = new Map(scope.members.map(user => [user.wpsUserId, oneline(this.options.store.database.get<{ name: string }>(
+      'SELECT display_name AS name FROM auth_users WHERE id=?', user.userId)?.name ?? '') || '项目成员']));
+    messages = messages.filter(message => names.has(message.senderId));
     if (!messages.length) return { privateText: `最近 ${hours} 小时群里没有可以整理的文字消息。可以换个时间范围，例如「整理纪要 最近 8 小时」。` };
-    const names = this.names();
     const lines = messages.map(message => `${names.get(message.senderId) ?? '项目成员'}：${message.text}`);
     const first = messages[0]!.at * 1000, last = messages.at(-1)!.at * 1000;
     const shown = lines.slice(-8).map(line => '· ' + oneline(line).slice(0, 60));
@@ -112,12 +118,16 @@ export class WpsMinutes {
 
   async decide(input: Input, account: string, code: string, confirm: boolean): Promise<WpsGroupResult | undefined> {
     this.expire();
-    const row = this.db.get<Row>("SELECT * FROM wps_minutes WHERE account_key=? AND code=? AND state='proposed'", account, code);
+    const row = this.db.get<Row & { request_id: string }>("SELECT * FROM wps_minutes WHERE account_key=? AND code=? AND state='proposed'", account, code);
     if (!row?.body) return;
     this.authorize(input);
     if (input.chatType !== 'p2p') return { privateText: '请在与星伴的私聊中确认或取消纪要。' };
     const finish = (state: string) => this.db.run("UPDATE wps_minutes SET state=?,body=NULL,preview='' WHERE id=?", state, row.id);
     if (!confirm) { finish('cancelled'); return { privateText: '已取消，未生成项目纪要。' }; }
+    if (row.kind === 'group') {
+      const scope = row.chat_id && this.groupScope(row.chat_id, input.caller);
+      if (!scope || !row.request_id.startsWith(scope.prefix)) { finish('expired'); return { privateText: expired }; }
+    }
     let text = row.body, truncated = false;
     if (row.kind === 'meeting') {
       const { meetingId, resource } = WpsMeeting.parse(JSON.parse(row.body));

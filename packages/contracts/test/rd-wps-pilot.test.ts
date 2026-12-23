@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  WpsGatewayRpc, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
+  WpsGatewayRpc, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
 } from '../src/rd';
 
 it('keeps WPS web login identity, tokens and redirect targets off the browser protocol', () => {
@@ -26,15 +26,34 @@ it('limits gateway operations to typed inputs and results', () => {
   expect(WpsGatewayRpc.ack.input.safeParse({ messageId: 'msg' }).success).toBe(false);
 });
 
-it('scopes a pilot to two distinct accounts and a configurable unique group list', () => {
+it('scopes a pilot to 2–6 distinct accounts and a configurable unique group list', () => {
   const a = { userId: 'a', wpsUserId: 'one' }, b = { userId: 'b', wpsUserId: 'two' };
   const pilot = { projectId: 'test', users: [a, b], groups: ['group-a', 'group-b', 'group-c'] };
   expect(WpsPilot.parse(pilot)).toEqual(pilot);
+  const all = Array.from({ length: 7 }, (_, i) => ({ userId: 'u' + i, wpsUserId: 'w' + i }));
+  for (const count of [2, 3, 4, 5, 6, 7]) {
+    expect(WpsPilot.safeParse({ ...pilot, users: all.slice(0, count) }).success).toBe(count <= 6);
+  }
+  for (const last of [{ userId: 'u4', wpsUserId: 'w5' }, { userId: 'u5', wpsUserId: 'w3' }]) {
+    expect(WpsPilot.safeParse({ ...pilot, users: [...all.slice(0, 5), last] }).success).toBe(false);
+  }
   for (const users of [[a], [a, a], [a, b, a], [a, { ...b, userId: 'a' }], [a, { ...b, wpsUserId: 'one' }]]) {
     expect(WpsPilot.safeParse({ ...pilot, users }).success).toBe(false);
   }
   expect(WpsPilot.safeParse({ ...pilot, groups: ['*'] }).success).toBe(false);
   expect(WpsPilot.safeParse({ ...pilot, groups: ['group-a', 'group-a'] }).success).toBe(false);
+});
+
+it('keeps a smaller group pinned when a pilot grows and rejects ambiguous or unknown members', () => {
+  const users = Array.from({ length: 6 }, (_, i) => ({ userId: 'u' + i, wpsUserId: 'w' + i }));
+  const pilot = { projectId: 'test', users, groups: ['old', 'new'] };
+  const parsed = WpsPilot.parse({ ...pilot, groupMembers: { old: ['u0', 'u1'] } });
+  expect(wpsGroupUsers(parsed, 'old')).toEqual(users.slice(0, 2));
+  expect(wpsGroupUsers(parsed, 'new')).toEqual(users);
+  expect(wpsGroupUsers(parsed, 'unknown')).toEqual([]);
+  for (const groupMembers of [{ old: ['u0'] }, { old: ['u1', 'u1'] }, { old: ['u1', 'other'] }, { unknown: ['u0', 'u1'] }]) {
+    expect(WpsPilot.safeParse({ ...pilot, groupMembers }).success).toBe(false);
+  }
 });
 
 it('keeps caller identity and destination out of external text and replies', () => {
