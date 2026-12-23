@@ -13,6 +13,19 @@ export const GrowthDecisionReceipt = z.strictObject({
 });
 export type GrowthDecisionReceipt = z.infer<typeof GrowthDecisionReceipt>;
 
+// A read-back proves that the current revision marker was found at this time.
+// It does not attest to deletion of earlier revisions.
+export const GrowthCloudSync = z.strictObject({
+  status: GrowthDecisionReceipt.shape.agentkit.unwrap().or(z.literal('recalled')),
+  at: z.iso.datetime(),
+  canVerify: z.boolean(),
+});
+export type GrowthCloudSync = z.infer<typeof GrowthCloudSync>;
+export const GrowthCloudCheck = z.strictObject({
+  id: growthId, version: revisionNumber, revision: revisionNumber,
+  result: z.enum(['recalled', 'not_found', 'unavailable']),
+});
+
 export const GrowthMemoryQuery = z.strictObject({
   projectId: growthId, employeeId: growthId.optional(),
   revision: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(revisionNumber).optional(),
@@ -25,6 +38,7 @@ export const GrowthMemoryReview = z.object({
   text: z.string().nullable(), scope: z.enum(['employee', 'project']), purgePending: z.boolean(),
   sourceTaskId: growthId.nullable(), currentActorId: growthId,
   canConfirm: z.boolean(), canForget: z.boolean(), requiresConflictReview: z.boolean(),
+  cloudSync: GrowthCloudSync.optional(),
 });
 export type GrowthMemoryReview = z.infer<typeof GrowthMemoryReview>;
 

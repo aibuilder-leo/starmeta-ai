@@ -246,8 +246,26 @@ describe('P1 A6 memory growth v13', () => {
       expect(frozen.memories).toEqual([{ id: proposed.id, scope: 'project', text: proposed.text, revision: 1 }]);
       expect(JSON.stringify(frozen)).not.toContain('不可信文本');
       expect(knowledge.mustMemory(proposed.id).use_count).toBe(1);
+      const check = { projectId: alpha, memoryId: proposed.id, expectedVersion: receipt.version };
+      expect(growth.memoryDetails(owner, check).cloudSync).toMatchObject({ status: 'submitted', canVerify: true });
+      expect(growth.memoryDetails(member, check).cloudSync?.canVerify).toBe(false);
+      await expect(growth.verifyCloud(member, check)).rejects.toBeDefined();
+      expect(call).toHaveBeenCalledTimes(3);
+      expect((await growth.verifyCloud(owner, check)).result).toBe('recalled');
+      expect(call.mock.calls.at(-1)![1].Query).toMatch(/^SMR[0-9a-f]{32}$/);
+      const reloaded = new P1Growth(db, access, () => at, cloud);
+      expect(reloaded.memoryDetails(owner, check).cloudSync).toMatchObject({ status: 'recalled', canVerify: false });
+      const rebound = new P1Growth(db, access, () => at, new AgentkitMemory({ call }, { [alpha]: {
+        namespace: 'replacement', collectionId: '155e8739-8e94-4db6-a20b-a4ad01d246e5', sendConfirmed: true, sendTaskGoals: true,
+      } }));
+      expect(rebound.memoryDetails(owner, check).cloudSync).toBeUndefined();
+      await expect(rebound.verifyCloud(owner, check)).rejects.toBeDefined();
+      expect((await reloaded.verifyCloud(owner, check)).result).toBe('recalled');
+      expect(call).toHaveBeenCalledTimes(4);
       const forgotten = await growth.decideAndSync(owner, { ...confirm, action: 'forget', expectedVersion: 2 }, 'f');
       expect(forgotten).toMatchObject({ agentkit: 'unverified', state: 'forgotten' });
+      expect(growth.memoryDetails(owner, check).cloudSync).toMatchObject({ status: 'unverified', canVerify: false });
+      await expect(growth.verifyCloud(owner, check)).rejects.toBeDefined();
       addTask(db, 'new_work');
       db.run("UPDATE tasks SET state='queued',goal=? WHERE id='new_work'", '过载重试');
       expect(growth.freezeTaskContext('new_work', hints).memories).toEqual([]);

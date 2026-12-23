@@ -5,9 +5,11 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
-import { P1IntegrationId, requestHash, WpsGatewayRpc, wpsGroupUsers, WpsPilot, WpsRobotMessage, type WpsMeetingOffer } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, requestHash, wpsDecision, WpsGatewayRpc, wpsGroupUsers, wpsPendingMeetings, WpsPilot, WpsRobotMessage,
+  type WpsMeetingOffer, type WpsSharedApp } from '@starmeta-ai/contracts/rd';
 import { acquireDataDirLock } from './lock';
 import { OutboxRetryableError } from './outbox';
+import { approvalCard } from './p1/wps-native-card';
 import { OfficialWpsClient } from './wps-official';
 import { WpsPrivateSync } from './wps-private';
 import { startWpsStream } from './wps-stream';
@@ -22,12 +24,15 @@ export interface WpsGatewayOptions {
   appSecret: string;
   companyId: string;
   pilot: WpsPilot;
+  sharedApp?: WpsSharedApp;
   syncPrivate?: boolean;
   /** 读取试点成员主持的会议。需要另外申请会议权限，默认关闭。 */
   meetings?: boolean;
   webOrigin?: string;
   httpProxy?: string;
   proxyServerName?: string;
+  /** Client certificate directory for the HTTPS egress proxy. Defaults to the gateway TLS directory. */
+  proxyTlsDir?: string;
 }
 
 const maxBytes = 32 * 1024;
@@ -96,12 +101,14 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     chatId, new Set(wpsGroupUsers(pilot, chatId).map(user => user.wpsUserId)),
   ]));
   const permitted = (m: WpsRobotMessage) => m.companyId === companyId &&
+    (opts.sharedApp !== 'secondary' || m.chatType !== 'p2p' || wpsDecision.test(m.text) || wpsPendingMeetings(m)) &&
     (m.chatType === 'p2p' ? users : groupUsers.get(m.chatId))?.has(m.senderId);
+  const proxyDir = opts.proxyTlsDir ?? tlsDir;
   const proxy = opts.httpProxy ? {
     url: opts.httpProxy,
-    ca: readFileSync(join(tlsDir, 'ca.crt')),
-    cert: readFileSync(join(tlsDir, 'tls.crt')),
-    key: readFileSync(join(tlsDir, 'tls.key')),
+    ca: readFileSync(join(proxyDir, 'ca.crt')),
+    cert: readFileSync(join(proxyDir, 'tls.crt')),
+    key: readFileSync(join(proxyDir, 'tls.key')),
     servername: opts.proxyServerName || new URL(opts.httpProxy).hostname,
   } : undefined;
   const client = new OfficialWpsClient({ appId, appSecret, companyId, webOrigin: opts.webOrigin, ...(proxy ? { proxy } : {}) });
@@ -138,7 +145,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     // client.tenant 在获取令牌后比对 /v7/developer/applications/current 返回的企业 ID。
     await client.tenant();
     db = new DatabaseSync(join(dataDir, 'wps-gateway.sqlite'));
-    const queue = inbox(db, requestHash([companyId, appId, pilot]));
+    const queue = inbox(db, requestHash([companyId, appId, pilot, opts.sharedApp]));
     // 核心区断开、没有新消息时也定期清理过期内容。
     cleanup = setInterval(() => {
       try { queue.expire(); } catch { void close(); }
@@ -182,16 +189,31 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
         case '/send': {
           const input = WpsGatewayRpc.send.input.safeParse(raw).data;
           if (!input) return respond(res, 400);
-          const { id, target, text, targetId, replyTo } = input;
+          const { id, target, text, targetId, replyTo, card: approval } = input;
           const destination = targetId ?? id;
           if (replyTo && target !== 'chat') return respond(res, 400);
           if (target === 'user' && (!users.has(destination) || !(await client.activeUser(destination)).active)) return respond(res, 403);
           if (target === 'chat' && !await verifiedGroup(destination)) return respond(res, 403);
           if (closing || res.destroyed) return respond(res, 503);
-          const card = { kind: 'wps.text', summary: text, dedupeKey: requestHash([target, id, text]) };
-          const sent = target === 'user' ? await client.sendUserCard(companyId, destination, card) :
-            (replyTo ? await client.replyCard(destination, replyTo, card) : await client.sendCard(destination, card));
-          return respond(res, 200, WpsGatewayRpc.send.output.parse(sent));
+          const pending = approval && !approval.updateMessageId;
+          // A sendMsg button emits a normal authenticated DM, even on installations
+          // without a separate HTTP callback subscription. Resolve it before sending.
+          const direct = pending ? await client.privateChatId(destination).catch(() => undefined) : undefined;
+          const native = pending ? direct ? approvalCard(text, approval.cardId, 'pending', undefined, direct).native : undefined : approval?.native;
+          if (closing || res.destroyed) return respond(res, 503);
+          const card = { kind: native ? 'wps.approval' : 'wps.text', summary: text,
+            dedupeKey: requestHash([target, id, text, approval?.cardId ?? '']),
+            ...(native ? { nativeCard: native } : {}) };
+          let sent: { messageId: string };
+          if (approval?.updateMessageId) {
+            await client.updateCard(destination, approval.updateMessageId, card);
+            sent = { messageId: approval.updateMessageId };
+          } else if (target === 'user') {
+            sent = await client.sendUserCard(companyId, destination, card);
+          } else {
+            sent = replyTo ? await client.replyCard(destination, replyTo, card) : await client.sendCard(destination, card);
+          }
+          return respond(res, 200, WpsGatewayRpc.send.output.parse(pending && !direct ? { ...sent, textFallback: true } : sent));
         }
         case '/history': {
           const input = WpsGatewayRpc.history.input.safeParse(raw).data;

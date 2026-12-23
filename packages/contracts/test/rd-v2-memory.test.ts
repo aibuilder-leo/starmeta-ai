@@ -26,6 +26,11 @@ describe('memories', () => {
     const record = { id: 'm', revision: 2, version: 4, text: '当前约定', scope: 'project', state: 'proposed', purgePending: false,
       sourceTaskId: 'task', currentActorId: 'owner', canConfirm: true, canForget: true, requiresConflictReview: false };
     expect(GrowthMemoryReview.parse({ ...record, selectedRevision: { text: '旧约定' } })).toEqual(record);
+    const cloudSync = { status: 'recalled', at: '2026-01-01T00:00:00.000Z', canVerify: false };
+    expect(GrowthMemoryReview.parse({ ...record, cloudSync }).cloudSync).toEqual(cloudSync);
+    for (const extra of [{ status: 'deleted' }, { remoteId: 'private' }, { at: 'untrusted' }]) {
+      expect(GrowthMemoryReview.safeParse({ ...record, cloudSync: { ...cloudSync, ...extra } }).success).toBe(false);
+    }
     for (const key of ['version', 'currentActorId', 'canConfirm', 'canForget', 'requiresConflictReview']) {
       expect(GrowthMemoryReview.safeParse({ ...record, [key]: undefined }).success).toBe(false);
     }

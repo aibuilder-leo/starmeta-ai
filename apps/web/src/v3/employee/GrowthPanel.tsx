@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { decisionMessage, readGrowth, type ProjectHistory } from './growth-history';
+import { CloudSync } from './CloudSync';
+import type { GrowthCloudSync } from '@starmeta-ai/contracts/rd/browser';
 import type { GrowthDecisionReceipt, GrowthRevisionContent, GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../http';
 import { changeRequestTerm, v3Link, withTerm, type CodeHostKind } from '../copy';
@@ -7,6 +9,7 @@ import { Button, Chip, InlineError, ListShell, Section, useAction } from '../ui'
 
 export interface GrowthProject { id: string; name: string; codeHostKind?: CodeHostKind }
 interface MemoryDetail {
+  version: number; cloudSync?: GrowthCloudSync;
   id: string; text: string | null; state: GrowthItem['state']; revision: number;
   selectedRevision?: GrowthRevisionContent;
   scope: 'project' | 'employee'; purgePending: boolean; sourceTaskId: string | null; sourceDeliveryVersion: number | null;
@@ -200,6 +203,8 @@ function GrowthMemory({ item, project, employeeId, notify, onChanged }: { item: 
         {memory.sourceTaskId && <a href={taskLink(memory.sourceTaskId, memory.sourceDeliveryVersion)}>
           查看最初的{memory.sourceDeliveryVersion ? ` v${memory.sourceDeliveryVersion} 成果` : '工作项'}
         </a>}
+        {memory.cloudSync && displayed.revision === memory.revision && <CloudSync key={memory.id + ':' + memory.version}
+          sync={memory.cloudSync} projectId={projectId} memoryId={memory.id} version={memory.version} revision={memory.revision} />}
         <p>修订 v{revision} 的同类返工 {numerator}/{denominator}
           {rate === null ? ' · 少于 5 个已审阅工作项，暂不显示比例' : ` · ${new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(rate)}`}
         </p>

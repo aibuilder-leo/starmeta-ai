@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { GrowthDecisionReceipt, GrowthMemoryReview } from '@starmeta-ai/contracts/rd/browser';
 import { decisionMessage } from '../employee/growth-history';
+import { CloudSync } from '../employee/CloudSync';
 import { rd, RdApiError } from '../http';
 import { Dialog, useAction } from '../ui';
 import { shellApi } from './api';
@@ -98,6 +99,8 @@ function Review({ user, projectName, projectId, employeeId, memoryId, version, r
           : !detail ? <p role="status">正在读取原文…</p> : <>
             <div className="memory-context">{projectName} · {detail.scope === 'project' ? '项目约定' : '员工记忆'} · 版本 {detail.revision}</div>
             <div className="memory-text">{detail.text}</div>
+            {detail.cloudSync && <CloudSync sync={detail.cloudSync} projectId={projectId} memoryId={memoryId}
+              version={detail.version} revision={detail.revision} disabled={busy} />}
             {!detail.canConfirm && !detail.canForget ? <p>仅项目负责人和审批人可以处理这条记忆。</p>
               : detail.requiresConflictReview ? <p>这条建议与现有记忆冲突。请在员工档案的「记忆」页对照新旧内容，选择保留哪一条。</p> : <>
               <p>{pending ? '确认后，新任务可以使用这条记忆。' : '遗忘后，新任务将不再使用这条记忆。'}已启动的任务不受影响。</p>

@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import type { WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { ReadOnlyRounds } from '../src/chat/discussion';
 import { WpsGroupBridge } from '../src/p1/wps-groups';
+import { WpsConversation, wpsAccountKey } from '../src/p1/wps-conversation';
 import { openWpsPair } from './wps-fixture';
 
 async function openGroup() {
@@ -54,6 +55,25 @@ it('persists a real internal group work for an authenticated WPS group and keeps
   expect(started?.privateText).toContain('工作项 ');
   expect(started?.groupId).toBe('wps-chat');
   expect(options.store.database.all('SELECT id FROM tasks WHERE project_id=?', projectId)).toHaveLength(1);
+});
+
+it('closes an expired group draft in place and never starts it on a delayed private command', async () => {
+  const { options, bridge, input, db } = await openGroup();
+  const conversation = new WpsConversation({ ...options, groups: bridge() });
+  const request = { ...input, bindingKey: 'binding' };
+  const account = wpsAccountKey(request.caller, request.projectId, request.bindingKey);
+  const draft = await conversation.handle(request);
+  const code = draft[0]!.card!.cardId;
+  conversation.recordApprovalCard(code, account, 'private-message');
+  options.chatDb.run('UPDATE wps_group_proposals SET expires_at=0 WHERE code=?', code);
+  expect(conversation.pendingUpdates()).toMatchObject([{ outcome: 'expired', message_id: 'private-message' }]);
+  conversation.updated(account, code, 'private-message');
+  expect(conversation.pendingUpdates()).toEqual([]);
+  const late = await conversation.handle({ ...request, chatId: 'direct', chatType: 'p2p', text: '确认 ' + code });
+  expect(late).toEqual([{ target: 'user', text: expect.stringContaining('已过期') }]);
+  const quoted = await conversation.handle({ ...request, requestId: 'follow', quoteMsgId: input.sourceMessageId, text: '派活 进展' });
+  expect(quoted[0]!.text).toContain('已过期');
+  expect(db.all('SELECT id FROM tasks WHERE project_id=?', input.projectId)).toHaveLength(0);
 });
 
 it('keeps an existing pair private when enabling a separate six-person WPS group', async () => {

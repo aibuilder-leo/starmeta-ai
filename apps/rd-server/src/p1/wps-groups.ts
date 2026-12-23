@@ -8,6 +8,7 @@ import { saveGroupWork } from '../chat/group-work';
 import { workById, workCommand } from '../chat/group-dispatch';
 import type { ProjectAccess } from './ports';
 import type { P1StartRequests } from './start-requests';
+import type { ApprovalResult } from './wps-native-card';
 
 type Input = {
   projectId: string; chatId: string; chatType: 'p2p' | 'group'; requestId: string; text: string;
@@ -16,7 +17,7 @@ type Input = {
 type Scope = { account: string; origin: string };
 type Proposal = { work_id: string; group_id: string; chat_id: string; version: number; account_key: string;
   origin: string; request_id: string; input_hash: string; code: string; expires_at: number; state: string };
-export type WpsGroupResult = { privateText: string; groupText?: string; groupId?: string };
+export type WpsGroupResult = { privateText: string; groupText?: string; groupId?: string; approvalCode?: string; outcome?: ApprovalResult };
 
 const expired = '确认码无效、已过期或群组已更新。请重新派活。';
 const safe = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
@@ -158,7 +159,11 @@ export class WpsGroupBridge {
         const work = workById(this.options.store, existing.id, mapped.work_id);
         const task = work.task_id ? this.options.store.mustTask(work.task_id) : undefined;
         const number = task?.public_number || task?.id;
-        const status = task ? `工作项 ${number} 当前状态：${task.state}。后续请在星伴查看详情。` : '该群协作草稿仍待发起人私聊确认，尚未启动工作项。';
+        const proposal = this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE work_id=?', mapped.work_id);
+        const status = task ? `工作项 ${number} 当前状态：${task.state}。后续请在星伴查看详情。` :
+          proposal?.state === 'cancelled' ? '该群协作草稿已取消，未启动工作项。' :
+          !proposal || proposal.expires_at <= Date.now() ? '该群协作草稿已过期，未启动工作项。' :
+          '该群协作草稿仍待发起人私聊确认，尚未启动工作项。';
         return { privateText: status, groupText: status, groupId: input.chatId };
       }
     }
@@ -187,22 +192,29 @@ export class WpsGroupBridge {
     this.chatDb.run('INSERT INTO wps_group_proposals(work_id,group_id,chat_id,version,account_key,origin,request_id,input_hash,code,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
       work.id, group.id, input.chatId, group.version, scope.account, scope.origin, input.requestId, hash, code, expires);
     const preview = this.preview(group, input.text, work);
-    return { privateText: preview.privateText + `\n请本人在 30 分钟内回复「确认 ${code}」启动，或回复「取消 ${code}」放弃。`, groupText: preview.groupText, groupId: input.chatId };
+    return { privateText: preview.privateText + `\n请本人在 30 分钟内回复「确认 ${code}」启动，或回复「取消 ${code}」放弃。`,
+      approvalCode: code, groupText: preview.groupText, groupId: input.chatId };
   }
 
   async decide(input: Input, scope: Scope, code: string, confirm: boolean): Promise<WpsGroupResult | undefined> {
     this.authorize(input);
     const row = this.chatDb.get<Proposal>(`SELECT * FROM wps_group_proposals WHERE account_key=? AND code=?
-      AND (origin=? OR ?='p2p') AND state='proposed'`, scope.account, code, scope.origin, input.chatType);
+      AND (origin=? OR ?='p2p')`, scope.account, code, scope.origin, input.chatType);
     if (!row) return;
-    if (row.expires_at <= Date.now() || (input.chatType === 'group' && input.chatId !== row.chat_id)) return { privateText: expired };
+    if (input.chatType === 'group' && input.chatId !== row.chat_id) return { privateText: expired };
+    if (row.state === 'confirmed') return { privateText: '该草稿已确认，不会重复启动工作项。' };
+    if (row.state === 'cancelled') return { privateText: '该草稿已取消，未启动工作项。' };
+    if (row.expires_at <= Date.now() || row.state === 'expired') {
+      this.chatDb.run("UPDATE wps_group_proposals SET state='expired' WHERE work_id=? AND state='proposed'", row.work_id);
+      return { privateText: '该群协作草稿已过期，未启动工作项。请重新派活。', outcome: 'expired' };
+    }
     const group = this.readGroup(input, row.chat_id);
-    if (!group || group.id !== row.group_id || group.version !== row.version) return { privateText: expired };
+    if (!group || group.id !== row.group_id || group.version !== row.version) return { privateText: expired, outcome: 'expired' };
     const work = workById(this.options.store, group.id, row.work_id);
     if (work.author_id !== input.caller.subjectId) return { privateText: expired };
     if (!confirm) {
       this.chatDb.run("UPDATE wps_group_proposals SET state='cancelled' WHERE work_id=? AND state='proposed'", row.work_id);
-      return { privateText: '已取消群协作任务草稿，未启动工作项。' };
+      return { privateText: '已取消群协作任务草稿，未启动工作项。', outcome: 'cancelled' };
     }
     const guard = () => {
       this.authorize(input);
@@ -221,6 +233,6 @@ export class WpsGroupBridge {
     const number = task.public_number || task.id;
     return { privateText: `工作项 ${number} 已创建，后续审批、执行和验收请在星伴处理。` +
         (this.options.publicOrigin ? `\n${this.options.publicOrigin.replace(/\/$/u, '')}/#/v3/w/${encodeURIComponent(number)}` : ''),
-      groupText: `群协作工作项 ${number} 已启动，主责和专家团将按任务卡继续跟进。`, groupId: row.chat_id };
+      outcome: 'confirmed', groupText: `群协作工作项 ${number} 已启动，主责和专家团将按任务卡继续跟进。`, groupId: row.chat_id };
   }
 }

@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { P1IntegrationId, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
-import { ProxyAgent } from 'undici';
+import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import type { z } from 'zod';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
@@ -60,6 +60,8 @@ export class OfficialWpsClient implements WpsClient {
       if (proxy.protocol !== 'https:' || proxy.username || proxy.password || proxy.pathname !== '/' || proxy.search || proxy.hash) {
         throw new OfficialWpsConfigError('wps.proxy_configuration_invalid');
       }
+      // The managed WPS egress endpoint accepts HTTP CONNECT and preserves
+      // the end-to-end TLS connection to openapi.wps.cn.
       this.dispatcher = new ProxyAgent({ uri: proxy.toString(), proxyTls: {
         ca: opts.proxy.ca, cert: opts.proxy.cert, key: opts.proxy.key, servername: opts.proxy.servername,
         rejectUnauthorized: true,
@@ -75,10 +77,16 @@ export class OfficialWpsClient implements WpsClient {
   private async request(path: string, init: RequestInit, mode: 'read' | 'send' | 'history' | 'resource' = 'read'): Promise<Record<string, unknown>> {
     const fail = () => mode === 'send' ? new OutboxUnknownError('wps_delivery_unknown') : new OutboxRetryableError('wps_unavailable');
     try {
-      const response = await (this.opts.fetch ?? globalThis.fetch)(`${this.baseUrl}${path}`, {
+      // Keep fetch and ProxyAgent on the same undici implementation. Node's
+      // global fetch can reject a dispatcher created by the workspace's
+      // explicit undici dependency with `invalid onRequestStart method`.
+      const fetchImpl = this.dispatcher
+        ? undiciFetch
+        : (this.opts.fetch ? this.opts.fetch as unknown as typeof undiciFetch : globalThis.fetch as unknown as typeof undiciFetch);
+      const response = await fetchImpl(`${this.baseUrl}${path}`, {
         ...init, redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs),
         ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
-      } as RequestInit);
+      } as Parameters<typeof undiciFetch>[1]);
       const denied = mode === 'resource' && response.status === 403;
       const limit = !denied && (mode === 'history' || mode === 'resource') ? MAX_PAGE_BYTES : MAX_BYTES;
       if ((!response.ok && !denied) || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
@@ -133,7 +141,9 @@ export class OfficialWpsClient implements WpsClient {
 
   private async send(kind: 'chat' | 'user', id: string, card: WpsCard): Promise<{ messageId: string }> {
     if (!boundedId(id) || !card.summary?.trim()) throw new OutboxRetryableError('wps_request_invalid');
-    const body = JSON.stringify({ type: 'text', content: { text: { content: this.text(card) } }, receiver: { receiver_id: id, type: kind } });
+    const body = JSON.stringify(card.nativeCard
+      ? { type: 'card', receiver: { receiver_id: id, type: kind }, content: { card: card.nativeCard } }
+      : { type: 'text', content: { text: { content: this.text(card) } }, receiver: { receiver_id: id, type: kind } });
     const token = await this.credentials();
     const path = '/v7/messages/create';
     const response = await this.request(path, { method: 'POST', headers: this.headers(token, 'POST', path, body), body }, 'send');
@@ -359,6 +369,7 @@ export class OfficialWpsClient implements WpsClient {
   /** Reply to the authenticated source message so group follow-ups stay attached to the original request. */
   async replyCard(chatId: string, messageId: string, card: WpsCard): Promise<{ messageId: string }> {
     if (!safeChatId(chatId) || !boundedId(messageId) || !card.summary?.trim()) throw new OutboxRetryableError('wps_request_invalid');
+    if (card.nativeCard) return this.send('chat', chatId, card);
     const body = JSON.stringify({ type: 'text', content: { text: { content: this.text(card) } } });
     const token = await this.credentials();
     const path = `/v7/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/reply`;
@@ -388,8 +399,15 @@ export class OfficialWpsClient implements WpsClient {
     return this.send('user', wpsUserId, card);
   }
 
-  /** 官方文本消息不支持原地更新；更新类卡片改为补发一条新消息。 */
-  async updateCard(chatId: string, _messageId: string, card: WpsCard): Promise<void> { await this.send('chat', chatId, card); }
+  /** Native cards use the official update endpoint. Text fallback remains append-only. */
+  async updateCard(chatId: string, messageId: string, card: WpsCard): Promise<void> {
+    if (!card.nativeCard) { await this.send('chat', chatId, card); return; }
+    if (!safeChatId(chatId) || !boundedId(messageId)) throw new OutboxRetryableError('wps_request_invalid');
+    const body = JSON.stringify({ type: 'card', content: { card: card.nativeCard } });
+    const token = await this.credentials();
+    const path = `/v7/messages/${encodeURIComponent(messageId)}/update`;
+    await this.request(path, { method: 'POST', headers: this.headers(token, 'POST', path, body), body }, 'send');
+  }
 
   /** 开放平台没有按去重键查询消息的接口；返回 null 让发件箱按结果不明处理。 */
   async findCardByDedupeKey(): Promise<{ messageId: string } | null> { return null; }

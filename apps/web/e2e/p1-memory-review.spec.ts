@@ -94,6 +94,33 @@ test('档案先核对完整原文，按版本确认、刷新和遗忘，云端�
   expect(writes.at(-1)).toEqual({ projectId, expectedVersion: 5, action: 'forget' });
 });
 
+test('已提交的记录必须实际回读，未命中可重试且不重复提交', async ({ page }) => {
+  const { writes, detail } = await setup(page);
+  const dialog = await profile(page);
+  await dialog.getByRole('button', { name: '确认生效' }).click();
+  await expect(page.getByRole('button', { name: '管理记忆' })).toBeVisible();
+  const cloudSync = { status: 'submitted', canVerify: true, at: '2026-12-10T03:12:00.000Z' };
+  Object.assign(detail, { cloudSync });
+  let n = 0;
+  await page.route('**/rd-api/api/memories/m1/growth/verify', route => {
+    expect(route.request().postDataJSON()).toEqual({ projectId, expectedVersion: 5 });
+    if (++n === 2) Object.assign(cloudSync, { status: 'recalled', canVerify: false });
+    return route.fulfill({ json: { id: 'm1', version: 5, revision: 2, result: n < 2 ? 'not_found' : 'recalled' } });
+  });
+  await page.getByRole('button', { name: '管理记忆' }).click();
+  await expect(dialog).toContainText('已提交云端提取，尚未回读');
+  const verify = dialog.getByRole('button', { name: '核验回读' });
+  await verify.click();
+  await expect(dialog).toContainText('暂未查到本版');
+  await verify.click();
+  await expect(dialog).toContainText('已从云端回读本版');
+  await expect(verify).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '管理记忆' }).click();
+  await expect(dialog).toContainText('已从云端回读本版');
+  expect(writes.filter(w => Object.hasOwn(w as object, 'action'))).toHaveLength(1);
+});
+
 test('窄屏回放按任务核对来源，确认后刷新本次沉淀', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 720 });
   const { reads, writes } = await setup(page);

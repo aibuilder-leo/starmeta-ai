@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { join } from 'node:path';
-import { P1IntegrationId, requestHash, WpsGatewayRpc, WpsPilot } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, requestHash, WpsGatewayRpc, WpsPilot, WpsSharedApp } from '@starmeta-ai/contracts/rd';
 import type { z } from 'zod';
 import { OutboxUnknownError } from './outbox';
 
@@ -14,6 +14,7 @@ export interface WpsPilotOptions {
   gateway: WpsTransport;
   companyId: string;
   pilot: WpsPilot;
+  sharedApp?: WpsSharedApp;
   web?: { origin: string; appId: string };
   /** 会后提醒主持人把会议整理成项目纪要。网关侧也要开启。 */
   meetings?: boolean;
@@ -69,7 +70,8 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       req.on('error', failed);
       req.end(body);
     });
-    return { companyId, pilot, ...(web ? { web } : {}), ...(env.STARMATE_WPS_MEETINGS === '1' ? { meetings: true } : {}), gateway: {
+    const sharedApp = WpsSharedApp.optional().parse(env.STARMATE_WPS_SHARED_APP);
+    return { companyId, pilot, sharedApp, ...(web ? { web } : {}), ...(env.STARMATE_WPS_MEETINGS === '1' ? { meetings: true } : {}), gateway: {
       login: async input => WpsGatewayRpc.login.output.parse(await post('login', input)),
       pull: async input => WpsGatewayRpc.pull.output.parse(await post('pull', input)),
       ack: async input => WpsGatewayRpc.ack.output.parse(await post('ack', input)),
@@ -83,5 +85,5 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
         catch { throw new OutboxUnknownError('wps_delivery_unknown'); }
       },
     } };
-  } catch { throw new Error('WPS 试点需要可写工作台、应用所属企业、有效的试点名单（每群 2 至 6 人）、网关 HTTPS 地址和双向证书'); }
+  } catch { throw new Error('请核对 WPS 可写工作台、应用企业、共享模式、试点名单（每群 2 至 7 人，超过 6 名试点成员须逐群配置 groupMembers）、网关 HTTPS 地址和双向证书'); }
 }

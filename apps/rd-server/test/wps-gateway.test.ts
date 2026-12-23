@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { requestHash, type WpsPilot, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import { launchWpsGateway } from '../src/wps-gateway';
+import { approvalCard } from '../src/p1/wps-native-card';
 import { wpsGatewayFromEnv } from '../src/wps-gateway-client';
 import type { WpsStreamOptions } from '../src/wps-stream';
 
@@ -261,6 +262,40 @@ it('limits user queries and sends to pilot targets and hides disabled or ungrant
     { type: 'text', receiver: { type: 'user', receiver_id: 'u1' }, content: { text: { content: '一条通知' } } },
     { type: 'text', receiver: { type: 'chat', receiver_id: 'g1' }, content: { text: { content: '一条提示' } } },
   ]);
+});
+
+it('sends legible buttons to the verified private chat only, preserving all criteria and one fallback', async () => {
+  const client = await start();
+  const text = ['群协作任务草稿（未启动）', '需求 · 显示验收', '验收条件',
+    ...Array.from({ length: 25 }, (_, i) => `${i + 1}. 完整保留`),
+    '请本人在 30 分钟内回复「确认 12AB34CD」启动，或回复「取消 12AB34CD」放弃。'].join('\n');
+  const card = approvalCard(text, '12AB34CD');
+  await expect(client.send({ target: 'chat', id: 'g1', text, card })).rejects.toThrow();
+  await expect(client.send({ target: 'user', id: 'u1', targetId: 'u2', text, card })).rejects.toThrow();
+  upstream = url => url.pathname === '/v7/chats/get_p2p_chat' && url.searchParams.get('user_id') === 'u1'
+    ? { id: 'verified-private', type: 'p2p' } : undefined;
+  expect(await client.send({ target: 'user', id: 'u1', text, card })).toEqual({ messageId: 'sent-1' });
+  expect(sent).toMatchObject([{ type: 'card', receiver: { type: 'user', receiver_id: 'u1' } }]);
+  const { elements } = (sent[0] as { content: { card: { i18n_items: { value: {
+    elements: { action?: { actions: { button: { link: { url: string } } }[] } }[] } }[] } } }).content.card.i18n_items[0]!.value;
+  const actions = elements.find(row => row.action)?.action?.actions;
+  expect(actions).toMatchObject([
+    { button: { text: { type: 'plain', content: '确认启动' }, style: 'primary_filled' } },
+    { button: { text: { type: 'plain', content: '取消任务' }, style: 'secondary' } },
+  ]);
+  for (const [i, { button }] of actions!.entries()) {
+    expect(button).not.toHaveProperty('key');
+    const link = new URL(button.link.url);
+    expect([link.protocol, link.host, link.pathname]).toEqual(['ksoxz:', 'xz.wps.cn', '/sendMsg']);
+    expect(Object.fromEntries(link.searchParams)).toEqual({ chat_id: 'verified-private', msg_type: '0',
+      content: JSON.stringify({ text: (i ? '取消' : '确认') + ' 12AB34CD' }) });
+  }
+  expect(elements.length).toBeLessThanOrEqual(20);
+  expect(JSON.stringify(elements)).toContain('25. 完整保留');
+  expect(JSON.stringify(elements).match(/「确认 12AB34CD」/gu)).toHaveLength(1);
+  upstream = () => ({ id: 'g1', type: 'group' });
+  expect(await client.send({ target: 'user', id: 'u1', text, card })).toEqual({ messageId: 'sent-1', textFallback: true });
+  expect(sent[1]).toMatchObject({ type: 'text', receiver: { type: 'user', receiver_id: 'u1' } });
 });
 
 it('rechecks all member pages and rejects an outsider before sending to a listed group', async () => {

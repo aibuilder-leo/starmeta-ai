@@ -1,4 +1,4 @@
-import { ErrorCodes, GrowthMemoryQuery, GrowthTimelinePage, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GrowthCloudCheck, GrowthMemoryQuery, GrowthTimelinePage, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { sanitizeEvidenceText } from '../evidence-text';
@@ -12,7 +12,7 @@ const proposal = proposals + '/:proposalId';
 const preview = proposal + '/preview';
 
 export const p1GrowthReadRoutes = [growth, memory, proposals, proposal, preview] as const;
-export const p1GrowthWriteRoutes = ['POST ' + memory + '/decision', 'POST ' + proposals, 'POST ' + proposal + '/decision'] as const;
+export const p1GrowthWriteRoutes = ['POST ' + memory + '/decision', 'POST ' + memory + '/verify', 'POST ' + proposals, 'POST ' + proposal + '/decision'] as const;
 
 interface PreviewRequest { projectId: string; memoryId: string; proposalId: string; previewRef: string; patchDigest: string }
 export interface P1GrowthHttpOptions {
@@ -85,6 +85,11 @@ export function registerP1GrowthRoutes(
   app.post(memory + '/decision', async (req, reply) => {
     noStore(reply);
     return options.growth.decideAndSync(callerFor(req), { ...memoryDecision.parse(req.body), memoryId: memoryId(req) }, key(req));
+  });
+  app.post(memory + '/verify', async (req, reply) => {
+    noStore(reply);
+    return GrowthCloudCheck.parse(await options.growth.verifyCloud(callerFor(req),
+      { ...memoryDecisionFields.parse(req.body), memoryId: memoryId(req) }));
   });
 
   const writeback = options.writeback;

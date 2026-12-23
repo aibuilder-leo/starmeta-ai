@@ -190,9 +190,10 @@ export async function changeMemory(deps: ControlPlaneDeps, id: string, body: { e
     }
     deps.store.atomic(() => { deps.store.knowledge.changeMemory(row, event); deps.store.audit(`memory.${event}`, '更新记忆', {}); });
     const updated = deps.store.knowledge.mustMemory(id);
-    if (event === 'confirm' || event === 'restore') await deps.memorySync.saveConfirmed(deps.store.knowledge.memoryJson(updated));
-    if (event === 'forget') await deps.memorySync.deleteMemory(id, updated.scope, updated.scope_ref);
-    return { status: 200, body: getMemory(deps, id) };
+    const sync = event === 'confirm' || event === 'restore'
+      ? await deps.memorySync.saveConfirmed(deps.store.knowledge.memoryJson(updated))
+      : event === 'forget' ? await deps.memorySync.deleteMemory(id, updated.scope, updated.scope_ref) : undefined;
+    return { status: 200, body: { ...getMemory(deps, id), ...(sync ? { sync } : {}) } };
   });
 }
 
