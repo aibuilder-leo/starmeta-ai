@@ -1,7 +1,7 @@
 import type { WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import { expect, it, vi } from 'vitest';
 import type { OfficialWpsClient } from '../src/wps-official';
-import { WpsPrivateSync } from '../src/wps-private';
+import { WpsHistorySync } from '../src/wps-history';
 
 const since = Date.parse('2026-12-15T00:00:00.500Z');
 const now = since + 10_000;
@@ -21,7 +21,7 @@ function fixture() {
     privateMessages: vi.fn<OfficialWpsClient['privateMessages']>().mockResolvedValue({ items: [] }),
   };
   const received: WpsRobotMessage[] = [];
-  const sync = new WpsPrivateSync(client, tenant, ['a', 'b'], event => received.push(event), since);
+  const sync = new WpsHistorySync(client, tenant, ['a', 'b'], event => received.push(event), since);
   return { client, received, sync };
 }
 
@@ -87,4 +87,55 @@ it('continues the second private conversation when fetching the first one fails'
   });
   await sync.poll(now);
   expect(received.map(event => event.messageId)).toEqual(['msg-b-1']);
+});
+
+const bot = { id: 'sp-1', type: 'sp', company_id: tenant };
+const groupMessage = {
+  ...message('a', 1), chat_id: 'team', quote_msg_id: 'original',
+  mentions: [{ type: 'user', id: '1', identity: bot }],
+  content: { text: { content: '<at id="1">星伴</at> 派活 示例' } },
+};
+function groupFixture(items: unknown[]) {
+  const client = { privateChatId: vi.fn(), privateMessages: vi.fn<OfficialWpsClient['privateMessages']>().mockResolvedValue({ items }) };
+  const received: WpsRobotMessage[] = [];
+  const verifiedGroup = vi.fn<() => Promise<Set<string> | undefined>>().mockResolvedValue(new Set(['a', 'b']));
+  const sync = new WpsHistorySync(client, tenant, [], event => received.push(event), since,
+    { groups: ['team'], appId: 'app', botId: bot.id, verifiedGroup });
+  return { client, received, sync, verifiedGroup };
+}
+
+it('recovers only authenticated group mentions, using the pinned tenant principal when WPS omits app_id', async () => {
+  const { client, received, sync } = groupFixture([
+    { ...groupMessage, ctime: since - 1 }, { ...groupMessage, ctime: now + 1 },
+    { ...groupMessage, mentions: [] }, { ...groupMessage, chat_id: 'other' },
+    ...[{ id: 'outside' }, { company_id: 'other' }, { type: 'sp' }, { app_id: 'app' }].map(fields =>
+      ({ ...groupMessage, sender: { ...groupMessage.sender, ...fields } })),
+    ...[{ id: 'sp-2' }, { company_id: 'other' }, { type: 'user' }, { app_id: 'other' }].map(fields =>
+      ({ ...groupMessage, mentions: [{ ...groupMessage.mentions[0], identity: { ...bot, ...fields } }] })),
+    groupMessage,
+  ]);
+  await sync.poll(now);
+  expect(client.privateChatId).not.toHaveBeenCalled();
+  expect(received).toEqual([{ companyId: tenant, senderId: 'a', messageId: groupMessage.id, chatId: 'team', chatType: 'group',
+    sendTime: Math.floor(groupMessage.ctime / 1000), text: '派活 示例', quoteMsgId: 'original' }]);
+});
+
+it('does not read an unverified group or deliver commands across a roster change', async () => {
+  const { client, received, verifiedGroup, sync } = groupFixture([groupMessage]);
+  verifiedGroup.mockResolvedValueOnce(undefined);
+  await sync.poll(since + 100);
+  expect(client.privateMessages).not.toHaveBeenCalled();
+  verifiedGroup.mockResolvedValueOnce(new Set(['a', 'b'])).mockResolvedValueOnce(undefined);
+  await sync.poll(now);
+  await sync.poll(now + 3000);
+  expect(received).toEqual([]);
+});
+
+it('does not grant a partial history page when a later page fails', async () => {
+  const { client, received, sync } = groupFixture([groupMessage]);
+  client.privateMessages.mockResolvedValueOnce({ items: [groupMessage], nextPageToken: 'next' }).mockRejectedValueOnce(new Error('offline'));
+  await sync.poll(now);
+  expect(received).toEqual([]);
+  await sync.poll(now + 1000);
+  expect(received.map(m => m.messageId)).toEqual([groupMessage.id]);
 });

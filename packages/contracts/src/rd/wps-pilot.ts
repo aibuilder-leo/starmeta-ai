@@ -76,6 +76,16 @@ export const WpsPilot = z.strictObject({
 });
 export type WpsPilot = z.infer<typeof WpsPilot>;
 
+/** Only named pilot groups may recover missed mentions from WPS history. */
+export function wpsGroupSyncConfig(pilot: WpsPilot) {
+  return z.strictObject({
+    botId: id,
+    groups: z.array(id).min(1).max(10).refine(groups =>
+      new Set(groups).size === groups.length && groups.every(chat => pilot.groups.includes(chat))),
+  });
+}
+export type WpsGroupSyncConfig = z.infer<ReturnType<typeof wpsGroupSyncConfig>>;
+
 export function wpsGroupUsers(pilot: WpsPilot, chatId: string) {
   if (!pilot.groups.includes(chatId)) return [];
   const roster = pilot.groupMembers;

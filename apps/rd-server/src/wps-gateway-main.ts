@@ -15,6 +15,7 @@ try {
     tlsDir: required('TLS_DIR'), dataDir: required('DATA_DIR'), pilot: JSON.parse(required('PILOT')),
     appId: required('APP_ID'), companyId: required('COMPANY_ID'),
     syncPrivate: process.env.STARMATE_WPS_PRIVATE_SYNC === '1',
+    syncGroups: process.env.STARMATE_WPS_GROUP_SYNC ? JSON.parse(process.env.STARMATE_WPS_GROUP_SYNC) : undefined,
     sharedApp: WpsSharedApp.optional().parse(process.env.STARMATE_WPS_SHARED_APP),
     meetings: process.env.STARMATE_WPS_MEETINGS === '1',
     webOrigin: process.env.STARMATE_WPS_WEB_ORIGIN,

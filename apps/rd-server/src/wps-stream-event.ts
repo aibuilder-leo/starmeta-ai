@@ -25,7 +25,7 @@ const payload = z.object({
   }),
 });
 
-type Installation = { appId: string; companyId: string };
+type Installation = { appId: string; companyId: string; botId?: string };
 type Message = z.infer<typeof payload>['message'];
 type Identity = z.infer<typeof identity>;
 const ACTION_OPERATIONS = new Set(['action', 'card_action', 'click', 'card_click']);
@@ -44,8 +44,11 @@ function isCardActionEvent(topic: string, operation: string) {
 
 // mentions[].id 是 <at> 的序号。机器人身份只来自结构化 identity，不能靠显示名或手写标签触发。
 function isBot(id: Identity | null | undefined, app: Installation) {
-  return !!id && ['sp', 'app', 'service_principal'].includes(id.type) &&
-    (!id.company_id || id.company_id === app.companyId) && (id.app_id || id.id) === app.appId;
+  if (!id || !['sp', 'app', 'service_principal'].includes(id.type) ||
+      (id.company_id && id.company_id !== app.companyId)) return false;
+  // History can omit app_id and identify a mention by the tenant's service principal.
+  if (id.app_id !== undefined) return id.app_id === app.appId;
+  return id.id === app.appId || (id.type === 'sp' && id.company_id === app.companyId && id.id === app.botId);
 }
 
 const richElement = z.object({
@@ -151,14 +154,14 @@ function normalizeCardAction(input: unknown, app: Installation): WpsRobotMessage
     chatId, chatType: 'p2p', sendTime: sendTime >= 1e12 ? Math.floor(sendTime / 1000) : sendTime, text }).data;
 }
 
-const privateItem = payload.shape.message.extend({
+const historyItem = payload.shape.message.extend({
   chat_id: z.string(), ctime: z.int().positive(), sender: identity,
   content: payload.shape.message.shape.content.strict(),
 });
 
 /** Only for application-scoped history fetched by the gateway over authenticated HTTPS. */
 export function normalizeWpsPrivateMessage(item: unknown, companyId: string, userId: string, chatId: string) {
-  const row = privateItem.safeParse(item).data;
+  const row = historyItem.safeParse(item).data;
   if (!row || row.chat_id !== chatId || row.sender.id !== userId || row.sender.company_id !== companyId ||
       row.sender.type !== 'user' || row.sender.app_id) return;
   const at = row.ctime >= 1e12 ? row.ctime : row.ctime * 1000;
@@ -170,9 +173,18 @@ export function normalizeWpsPrivateMessage(item: unknown, companyId: string, use
   return message && { at, message };
 }
 
+/** Only the gateway may call this for freshly verified group history. */
+export function normalizeWpsGroupMention(item: unknown, app: Installation, chatId: string) {
+  const row = historyItem.safeParse(item).data;
+  if (!row || row.chat_id !== chatId || row.sender.company_id !== app.companyId) return;
+  const message = normalize({ company_id: app.companyId, send_time: row.ctime, sender: row.sender,
+    chat: { type: 'group', id: chatId }, message: row }, app);
+  if (message) return { at: row.ctime >= 1e12 ? row.ctime : row.ctime * 1000, message };
+}
+
 /** 已核验试点群的历史消息。忽略机器人、外部成员、非文本内容，以及发给机器人的指令。 */
 export function normalizeWpsGroupMessage(item: unknown, app: Installation, chatId: string) {
-  const row = privateItem.safeParse(item).data;
+  const row = historyItem.safeParse(item).data;
   if (!row || row.chat_id !== chatId || row.sender.type !== 'user' || row.sender.app_id ||
       (row.sender.company_id && row.sender.company_id !== app.companyId)) return;
   const { text, addressed } = extractText(row, app);
