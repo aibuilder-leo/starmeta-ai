@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
+import { WpsMeetingEntry, WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
 import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings, WpsResourceId } from '../src/rd';
 
 it('binds host authorization to an existing private confirmation, never a browser-selected resource', () => {
@@ -16,6 +16,17 @@ it('binds host authorization to an existing private confirmation, never a browse
   expect(WpsGatewayRpc.hostTranscript.output.safeParse({ status: 'forbidden', text: 'no' }).success).toBe(false);
   expect(WpsGatewayRpc.hostTranscript.output.safeParse({ status: 'ready', text: 'text', truncated: false, token: 'x' }).success).toBe(false);
   expect(WpsGatewayRpc.meetings.input.safeParse({ known: [], sinceMs: -1 }).success).toBe(false);
+});
+
+it('limits meeting launch to the WPS web app and a project-only HTTPS destination', () => {
+  const target = 'https://wps.example.test/?wps=1#/v3/meetings/prj_one?shell=3';
+  const link = (url: string) => 'ksoxz://xz.wps.cn/webapp?app_id=app&mode=window&url=' + encodeURIComponent(url);
+  expect(WpsMeetingEntry.parse({ launch: null }).launch).toBeNull();
+  expect(WpsMeetingEntry.parse({ launch: link(target) }).launch).toBe(link(target));
+  for (const launch of [target, link(target.replace('https:', 'http:')), link(target + '&code=x'),
+    link(target.replace('meetings', 'admin')), link(target).replace('xz.wps.cn', 'invalid.test'), link(target) + '&url=x']) {
+    expect(WpsMeetingEntry.safeParse({ launch }).success).toBe(false);
+  }
 });
 
 it('accepts only internal note references and never accepts knowledge consent from a pasted note', () => {

@@ -11,6 +11,9 @@ function onRouteChange(update: () => void) {
 export function WpsLoginPage() {
   const secure = window.isSecureContext && location.protocol === 'https:';
   const [failed, setFailed] = useState(false);
+  // Accept only the canonical local meeting entry captured before the SDK starts.
+  const [destination] = useState(() =>
+    /^#\/v3\/meetings\/(?!\.{1,2}\?)[\w.-]{1,160}\?shell=3$/.test(location.hash) ? location.hash : '#/v3');
   useEffect(() => {
     if (!secure || failed) return;
     const controller = new AbortController();
@@ -21,7 +24,7 @@ export function WpsLoginPage() {
     // The first StrictMode effect is cleaned up before this import resolves.
     void import('../wps-login').then(({ loginWithWps }) => loginWithWps(controller.signal))
       .then(() => {
-        if (!controller.signal.aborted) location.replace(workbenchRoot + '#/v3');
+        if (!controller.signal.aborted) location.replace(workbenchRoot + destination);
       }).catch(() => {
         if (!controller.signal.aborted) setFailed(true);
       }).finally(() => clearTimeout(timer));
@@ -29,7 +32,7 @@ export function WpsLoginPage() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [secure, failed]);
+  }, [secure, failed, destination]);
 
   return (
     <main className="rd-login" aria-labelledby="rd-login-heading">

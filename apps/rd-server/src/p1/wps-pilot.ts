@@ -128,6 +128,16 @@ export class WpsPilotBridge {
     return !!account && this.current(pair)?.bindingKey === key;
   }
 
+  /** Only disclose a pending launch to its bound enterprise account. No WPS exchange here. */
+  hasMeetingGrant(caller: CallerContext, projectId: string) {
+    const { pilot, minutes, gateway } = this.opts;
+    if (!minutes || !this.opts.meetings || !gateway.hostTranscript || projectId !== pilot.projectId) return false;
+    const pair = pilot.users.find(p => p.userId === caller.subjectId);
+    const bound = pair && this.current(pair);
+    if (!bound || bound.caller.issuer !== caller.issuer) return false;
+    return minutes.pendingGrants(wpsAccountKey(caller, projectId, bound.bindingKey), caller) > 0;
+  }
+
   /** A webview can prove control of a provisioned account, never create or rebind one. */
   async webLogin(code: string) {
     const { gateway, pilot, companyId, db } = this.opts;

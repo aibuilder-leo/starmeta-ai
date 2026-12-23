@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { WpsMeetingGrant, WpsMeetingGrantInfo, WpsMeetingGrantResult, WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd';
+import { type CallerContext, WpsMeetingGrant, WpsMeetingGrantInfo, WpsMeetingGrantResult, WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { AuthError, readAuthCookie, type AuthSession } from '../auth';
 import type { WpsPilotBridge } from './wps-pilot';
@@ -24,10 +24,17 @@ export class WpsWebAuth {
   private readonly sessions = new Map<string, Entry>();
   private readonly host: string;
 
-  constructor(private readonly web: { origin: string; appId: string }, private readonly bridge: Pick<WpsPilotBridge, 'webLogin'>) {
+  constructor(private readonly web: { origin: string; appId: string }, private readonly bridge: Pick<WpsPilotBridge, 'webLogin' | 'hasMeetingGrant'>) {
     const url = new URL(web.origin);
     if (url.protocol !== 'https:' || url.origin !== web.origin) throw new Error('wps_web_origin_invalid');
     this.host = url.host;
+  }
+
+  meetingEntry(caller: CallerContext, projectId: string) {
+    if (!/^[\w.-]+$/.test(projectId) || !this.bridge.hasMeetingGrant(caller, projectId)) return null;
+    const url = this.web.origin + '/?wps=1#/v3/meetings/' + projectId + '?shell=3';
+    const params = new URLSearchParams({ app_id: this.web.appId, mode: 'window', url });
+    return 'ksoxz://xz.wps.cn/webapp?' + params;
   }
 
   // Ingress terminates TLS, preserves Host and replaces X-Forwarded-Proto.

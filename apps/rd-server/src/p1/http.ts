@@ -6,6 +6,7 @@ import type { P1Handoffs } from './handoffs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { WpsMeetingEntry, WpsMeetingGrant } from '@starmeta-ai/contracts/rd';
 import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { WpsWebAuth } from './wps-web';
@@ -90,6 +91,7 @@ const handoffDecision = handoffCollection + '/:handoffId/decision';
 const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 
 const protectedReadRoutes = new Set([
+  '/api/wps/meeting-entry',
   '/api/wps/meeting-grant',
   '/api/personal-agent', '/api/personal-agent/unread', '/api/personal-agent/tasks',
   '/api/projects/:id/exploration',
@@ -679,6 +681,14 @@ export class P1Http {
       const sessionToken = readAuthCookie(req.headers.cookie, this.options.auth.cookies.session);
       const result = await this.options.auth.callback({ url, ...(transactionToken ? { transactionToken } : {}), ...(sessionToken ? { sessionToken } : {}) });
       return reply.header('Set-Cookie', result.cookies).header('Location', result.location).code(303).send();
+    });
+    app.get('/api/wps/meeting-entry', async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const { caller, session } = this.identity(req);
+      const query = WpsMeetingGrant.pick({ projectId: true }).safeParse(req.query).data;
+      if (!query) throw new AuthError('validation');
+      const launch = session.provider === 'wps' ? null : this.options.wpsWeb?.meetingEntry(caller, query.projectId) ?? null;
+      return WpsMeetingEntry.parse({ launch });
     });
     app.get('/api/auth/me', async (req, reply) => {
       reply.header('Cache-Control', 'no-store');

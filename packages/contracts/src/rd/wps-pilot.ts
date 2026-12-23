@@ -85,6 +85,20 @@ export type WpsMeeting = z.infer<typeof WpsMeeting>;
 export const WpsMeetingOffer = WpsMeeting.extend({ resource: WpsMeetingResource.nullable() });
 export type WpsMeetingOffer = z.infer<typeof WpsMeetingOffer>;
 export const WpsMeetingGrantInfo = z.strictObject({ appId: id, pending: z.number().int().nonnegative() });
+// The project overview may open the configured WPS app. No confirmation or OAuth code travels in the link.
+export const WpsMeetingEntry = z.strictObject({
+  launch: z.string().max(2048).refine(value => {
+    try {
+      const link = new URL(value);
+      const url = new URL(link.searchParams.get('url') ?? '');
+      return link.protocol === 'ksoxz:' && link.host === 'xz.wps.cn' && link.pathname === '/webapp' &&
+        !link.username && !link.password && !link.hash && link.searchParams.size === 3 &&
+        id.safeParse(link.searchParams.get('app_id')).success && link.searchParams.get('mode') === 'window' &&
+        url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/' && url.search === '?wps=1' &&
+        /^#\/v3\/meetings\/[\w.-]+\?shell=3$/.test(url.hash);
+    } catch { return false; }
+  }).nullable(),
+});
 export const WpsMeetingGrant = WpsWebCode.extend({
   projectId: id, confirmation: z.string().trim().toUpperCase().regex(/^[0-9A-F]{8}$/),
   kind: WpsMeetingResource.shape.kind,
