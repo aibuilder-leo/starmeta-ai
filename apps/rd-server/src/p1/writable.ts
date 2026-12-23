@@ -44,7 +44,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
     snapshotDatabases(db, dataDir, backups, `pre-p1-${label}-${randomUUID()}.sqlite`);
   };
   return {
-    migrationPlan: p1MigrationPlan(17, {
+    migrationPlan: p1MigrationPlan(18, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
       },
@@ -60,6 +60,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       15() { /* The A fragment owns the retrospective tables and trigger rebuild. */ },
       16() { /* The A fragment owns the task learning table. */ },
       17() { /* The A fragment owns employee assignments. */ },
+      18() { /* The A fragment extends retrospective lineage to failed runs. */ },
     }, (db, version) => backup(db, 'v' + version)),
     http(db, cp) {
       upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import type { DeliveryBaseline } from '@starmeta-ai/contracts/rd/browser';
+import type { FailureRetrospectiveView } from '@starmeta-ai/contracts/rd';
 import { checkWorkspaceAccess } from './shell-accessibility';
 
 const baseSha = 'a'.repeat(40);
@@ -26,7 +27,7 @@ function candidate(version: number, passed: number, accepted = false) {
 }
 
 type Version = ReturnType<typeof candidate>;
-type PlaybackOptions = { replies?:unknown; reports?:boolean; show?:boolean; learning?:boolean; reworking?:boolean; unavailable?:boolean; baseline?:DeliveryBaseline; knowledge?:unknown };
+type PlaybackOptions = { replies?:unknown; reports?:boolean; show?:boolean; learning?:boolean; reworking?:boolean; unavailable?:boolean; baseline?:DeliveryBaseline; knowledge?:unknown; failureRetrospectives?:FailureRetrospectiveView[] };
 async function playback(page:Page, deliveries:Version[], options:PlaybackOptions = {}) {
   const writes: string[] = [];
   await page.route('**/rd-api/api/**', route => {
@@ -52,10 +53,10 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
     }});
     if (path === 'tsk_story') return route.fulfill({json:{
       task:{id:'tsk_story',publicNumber:'T-10',projectId:'p1',projectName:'清分服务',title:'核准部分退款的归属',employeeId:'e1',
-        workKind:'code',state:options.reworking?'running':'done',deliveryVersion:3,baseline:options.baseline,createdAt:'2026-01-01T00:00:00Z'},
+        workKind:'code',state:options.failureRetrospectives?'failed':options.reworking?'running':'done',deliveryVersion:options.failureRetrospectives?0:3,baseline:options.baseline,createdAt:'2026-01-01T00:00:00Z'},
       plan:{ id:'plan-3',replySummary:options.replies, stages:[{name:'核对订单来源'},{name:'验证退款归属'}], acceptance:['保留原有行为','金额无误'], allowedPaths:[], forbidden:[] },
-      mr:{iid:99, sha:'1'.repeat(40), simulated:false, url:'https://example.invalid/pull/99'},
-      session:{sandboxes:[],gates:[],knowledge:options.knowledge, ...options.learning && {
+      mr:options.failureRetrospectives?null:{iid:99, sha:'1'.repeat(40), simulated:false, url:'https://example.invalid/pull/99'},
+      session:{sandboxes:[],gates:[],knowledge:options.knowledge, failureRetrospectives:options.failureRetrospectives, ...options.learning && {
         memories:[{id:'known',scope:'project',revision:1,text:'请勿显示项目记忆正文'}],
         proposedMemories:[{id:'suggestion',scope:'employee',text:'请勿显示待确认建议',version:1}],
         memoryTrails:[
@@ -72,6 +73,21 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
   await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'交付成果'}).click();
   return writes;
 }
+
+test('最终执行失败且没有交付时，展示失败复盘、证据与候选经验状态', async ({page})=>{
+  const review: FailureRetrospectiveView = { runId:'failed-run',occurredAt:'2026-01-01T01:00:00Z',reasonCode:'verification_failed',state:'succeeded',skipReason:null,
+    analysis:{category:'execution_strategy',symptom:'重复断言失败',possibleCause:'应先检查测试契约',confidence:0.85,evidence:['test:123:0'],hypothesis:'尚未验证的新实现'},
+    facts:[{ref:'test:123:0',text:'AssertionError: expected 1 actual 2',failed:true}],proposedCount:1 };
+  const writes=await playback(page,[],{failureRetrospectives:[review,{...review,runId:'timeout-run',state:'skipped',skipReason:'insufficient_failure_evidence',analysis:null,facts:[],proposedCount:0}]});
+  await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'经验沉淀'}).click();
+  await expect(page.getByRole('heading',{name:'失败复盘'})).toBeVisible();
+  await expect(page.getByText('已生成 1 条经验建议')).toBeVisible();
+  await expect(page.getByText('缺少可归因的研发失败证据，不生成经验')).toBeVisible();
+  await expect(page.getByText('待验证假设（不是已掌握的经验）：尚未验证的新实现')).toBeVisible();
+  await page.getByText('查看引用证据（1）').click();
+  await expect(page.getByText('AssertionError: expected 1 actual 2')).toBeVisible();
+  expect(writes).toEqual([]);
+});
 
 test('外部知识库未配置时，任务详情和工作回放仍展示本项目纪要片段并安全回链', async ({ page }) => {
   const noteId = '255a6e02-a7b5-4628-91b5-1d68d737e441';

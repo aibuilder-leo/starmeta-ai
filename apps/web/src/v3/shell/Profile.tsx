@@ -22,7 +22,7 @@ const reasonLabel: Record<string, string> = {
   environment_failed: '环境问题', sandbox_unavailable: '环境问题', runner_lost: '环境问题', setup_failed: '环境问题',
   execution_timeout: '执行超时', budget_exhausted: '预算用尽', integration_conflict: '合并冲突', publish_conflict: '发布冲突',
 };
-const categoryLabel = { rule: '规则', coding: '编码方式', description: '描述方式' } as const;
+const categoryLabel = { rule: '规则', coding: '编码方式', description: '描述方式', execution: '执行策略' } as const;
 type Evolution = NonNullable<EmployeeStats['evolution']>[number];
 function evolutionLabel(item: Evolution) {
   if (item.type === 'fix') return ['被纠正', 'warn'] as const;
@@ -171,8 +171,9 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       <div className="feed2">{feed.length ? feed.map((item, i) => {
         const [label, tone] = evolutionLabel(item);
         return <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + tone}>{label}</span>
-          {item.category && <span className="chip">{categoryLabel[item.category]}</span>}<span className="grow" /><span className="t">{ago(item.at)}</span></div>
+          {item.category && <span className="chip">{categoryLabel[item.category]}</span>}{item.failureRetrospective && <span className="chip">失败复盘</span>}<span className="grow" /><span className="t">{ago(item.at)}</span></div>
           <div className="fi-b">{item.text}</div>
+          {item.failureRetrospective && item.confidence != null && <div className="fi-s">经验可信度：{Math.round(item.confidence*100)}%</div>}
           {item.futureWhy && <div className="fi-s">{`对未来的帮助：${item.futureWhy}${item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}`}</div>}
           <div className="fi-s">{`来源：${item.source}${item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}`}</div></div>;
       }) : <div className="empty">完成任务后，可以在这里查看复盘建议和返工记录。</div>}</div></>}

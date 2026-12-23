@@ -148,7 +148,7 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft, onH
   const setRetrospective = async (enabled: boolean) => {
     if (!project) return;
     await api.saveProjectRetrospective(project.id, { expectedVersion: project.version, enabled });
-    notify(enabled ? '已开启交付后复盘' : '已关闭交付后复盘');
+    notify(enabled ? '已开启任务复盘' : '已关闭任务复盘');
     refresh();
   };
 
