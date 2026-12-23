@@ -75,6 +75,19 @@ CREATE TABLE IF NOT EXISTS meeting_actions (
 CREATE TABLE IF NOT EXISTS meeting_note_sources (
   note_id TEXT PRIMARY KEY REFERENCES meeting_notes(id) ON DELETE CASCADE, kind TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS meeting_knowledge (
+  note_id TEXT NOT NULL REFERENCES meeting_notes(id) ON DELETE CASCADE,
+  chunk TEXT NOT NULL, locator TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(note_id,chunk)
+);
+CREATE TABLE IF NOT EXISTS meeting_knowledge_terms (
+  project_id TEXT NOT NULL, term TEXT NOT NULL, note_id TEXT NOT NULL, chunk TEXT NOT NULL,
+  PRIMARY KEY(project_id,term,note_id,chunk),
+  FOREIGN KEY(note_id,chunk) REFERENCES meeting_knowledge(note_id,chunk) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS meeting_terms_by_note ON meeting_knowledge_terms(note_id,chunk);
+CREATE TABLE IF NOT EXISTS chat_group_meeting_sources (
+  message_id TEXT PRIMARY KEY REFERENCES chat_group_messages(id) ON DELETE CASCADE, citations_json TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY

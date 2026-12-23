@@ -1,6 +1,6 @@
 import { researchEndpoints } from './research';
 import type { FastifyInstance } from 'fastify';
-import { ErrorCodes, MeetingActionPatch, MeetingInput, RdError } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, MeetingActionPatch, MeetingInput, MeetingListQuery, RdError } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
 import type { Store } from '../store';
 import type { P1Http } from '../p1/http';
@@ -52,11 +52,12 @@ export function registerMeetings(app: FastifyInstance, store: Store, rounds: Rea
     } finally { log.info('speech.transcribe', { ms: Date.now() - start, ok }); }
   });
   app.get('/api/meetings', async req => {
-    const { projectId } = z.strictObject({ projectId: z.string().min(1) }).parse(req.query);
-    if (!memberContext(req, store, p1).canRead(projectId)) throw new RdError(ErrorCodes.not_found, '项目不存在');
+    const { projectId, noteId } = MeetingListQuery.parse(req.query);
+    const who = memberContext(req, store, p1);
+    if (!who.active() || !who.canRead(projectId)) throw new RdError(ErrorCodes.not_found, '项目不存在');
     let canEdit = true;
     try { p1?.cardDispatcher(req, projectId); } catch { canEdit = false; }
-    return { notes: notes.list(projectId), canEdit };
+    return { notes: notes.list(projectId, noteId), canEdit };
   });
   app.post('/api/meetings', async (req, reply) => {
     const who = memberContext(req, store, p1);

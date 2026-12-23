@@ -91,6 +91,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
   const pilot = WpsPilot.parse(opts.pilot);
   const scope = requestHash([companyId, pilot]);
   const users = new Set(pilot.users.map(user => user.wpsUserId));
+  let meetingCursor = 0;
   const groupUsers = new Map(pilot.groups.map(chatId => [
     chatId, new Set(wpsGroupUsers(pilot, chatId).map(user => user.wpsUserId)),
   ]));
@@ -218,12 +219,22 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           if (!opts.meetings) return respond(res, 404);
           if (!input) return respond(res, 400);
           const known = new Set(input.known), found: WpsMeeting[] = [];
-          const ids = new Set((await Promise.all([...users].map(user => client.meetingIds(user)))).flat());
-          for (const id of [...ids].filter(id => !known.has(id)).slice(0, 20)) {
-            const meeting = await client.endedMeeting(id, users);
-            const resource = meeting && await client.meetingResource(id);
-            if (meeting && resource) found.push({ ...meeting, resource });
+          const lists = await Promise.allSettled([...users].map(user => client.meetingIds(user)));
+          if (lists.every(list => list.status === 'rejected')) return respond(res, 503);
+          const ids = [...new Set(lists.flatMap(list => list.status === 'fulfilled' ? list.value : []))].filter(id => !known.has(id));
+          // Rotate the bounded probe so guest meetings and pending transcripts cannot starve later meetings.
+          const start = meetingCursor % (ids.length || 1);
+          const page = ids.slice(start).concat(ids.slice(0, start)).slice(0, 20);
+          meetingCursor = start + page.length;
+          let failures = 0;
+          for (const id of page) {
+            try {
+              const meeting = await client.endedMeeting(id, users);
+              const resource = meeting && await client.meetingResource(id);
+              if (meeting && resource) found.push({ ...meeting, resource });
+            } catch { failures++; }
           }
+          if (failures && !found.length) return respond(res, 503);
           return respond(res, 200, WpsGatewayRpc.meetings.output.parse({ meetings: found }));
         }
         case '/transcript': {
@@ -231,7 +242,8 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           if (!opts.meetings) return respond(res, 404);
           if (!input) return respond(res, 400);
           // 不信任请求里的归属，读取正文前重新核对主持人。
-          if (!await client.endedMeeting(input.meetingId, users)) return respond(res, 403);
+          const meeting = await client.endedMeeting(input.meetingId, users);
+          if (!meeting || meeting.hostId !== input.hostId) return respond(res, 403);
           return respond(res, 200, WpsGatewayRpc.transcript.output.parse(await client.meetingTranscript(input.meetingId, input.resource)));
         }
         default: return respond(res, 404);

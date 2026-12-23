@@ -322,7 +322,7 @@ export function ShellApp() {
           initialRequest={suggestion?.userId === userId && suggestion.id === route.id ? suggestion.text : ''} onPrepared={takeSuggestion}
           collapsed={false} onToggle={() => narrow ? show(undefined) : setMembersOpen(false)}
           reveal={reading ? () => setMembersOpen(true) : undefined} /> :
-          route.name === 'meetings' ? (meetingProject ? <Meetings key={meetingProject.id} project={meetingProject} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
+          route.name === 'meetings' ? (meetingProject ? <Meetings key={JSON.stringify([identity?.userId, meetingProject.id])} project={meetingProject} noteId={route.noteId} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} onHire={openWizard} overview={overview} identity={identity} onChanged={() => refreshOverview()}
           collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={JSON.stringify([identity?.userId, route.id])} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} onGateDecided={() => void refreshOverview()} />

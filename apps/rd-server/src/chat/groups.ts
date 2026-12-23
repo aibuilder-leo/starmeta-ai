@@ -9,6 +9,7 @@ import { candidates, requireLead } from './group-planning';
 import type { P1Http } from '../p1/http';
 import { MinuteLimit } from '../limits';
 import { mentions, recentMessages, type ReadOnlyRounds } from './discussion';
+import { groupMeetingContext, searchMeetingKnowledge } from '../knowledge/meetings';
 
 type GroupRow = { id: string; project_id: string; name: string; version: number; created_by: string; updated_at: string; input_hash: string };
 type Person = { userId: string; active: () => boolean; canRead: (projectId: string) => boolean };
@@ -87,18 +88,24 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
       } catch { return false; }
     };
     const persona = rounds.persona(employeeId, group.projectId);
+    if (!persona || !active()) {
+      db.run("UPDATE chat_group_messages SET state='failed' WHERE id=? AND state='running'", reply);
+      return notify(group.id);
+    }
     const recent = db.all<GroupMessage>('SELECT ' + columns + " FROM chat_group_messages WHERE group_id=? AND state='posted' AND seq<=(SELECT seq FROM chat_group_messages WHERE id=?) ORDER BY seq DESC LIMIT 30", group.id, source).reverse();
     let citations: string[] = [];
+    const hits = searchMeetingKnowledge(db, group.projectId, recent.at(-1)?.text ?? '');
     const finish = (text?: string) => {
       const success = text && active() && !store.getSetting('kill_switch');
       db.tx(() => {
         db.run("UPDATE chat_group_messages SET state=?,text=? WHERE id=? AND state='running'", success ? 'posted' : 'failed', success ? text : '', reply);
         if (success && citations.length) db.run('INSERT OR IGNORE INTO chat_group_sources VALUES(?,?)', reply, JSON.stringify(citations));
+        if (success && hits.length) db.run('INSERT INTO chat_group_meeting_sources VALUES(?,?)', reply,
+          JSON.stringify(hits.map(hit => ({ noteId: hit.documentId, title: hit.title, locator: hit.locator }))));
       });
       notify(group.id);
     };
-    if (!persona || !active()) return finish();
-    void rounds.run('group', persona + '\n在项目群里只讨论本条提问。需要实际操作时请建议用户整理成任务。', recentMessages(recent), active,
+    void rounds.run('group', persona + '\n在项目群里只讨论本条提问。需要实际操作时请建议用户整理成任务。' + groupMeetingContext(hits), recentMessages(recent), active,
       () => '本地模拟 · 我收到了这条讨论。可以先列出预期行为、影响范围和验收条件，再整理成任务。', { id: employeeId, query: recent.at(-1)?.text ?? '', cite: urls => { citations = urls; } })
       .then(finish, () => finish());
   }
@@ -186,6 +193,9 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
       const byId = new Map(messages.map(item => [item.id, item]));
       const sources = db.all<{message_id:string;urls_json:string}>('SELECT * FROM chat_group_sources WHERE message_id IN (' + messages.map(() => '?').join(',') + ')', ...byId.keys());
       for (const row of sources) byId.get(row.message_id)!.sources = JSON.parse(row.urls_json) as string[];
+      const meetings = db.all<{ message_id: string; citations_json: string }>(
+        'SELECT * FROM chat_group_meeting_sources WHERE message_id IN (' + messages.map(() => '?').join(',') + ')', ...byId.keys());
+      for (const row of meetings) byId.get(row.message_id)!.meetingSources = JSON.parse(row.citations_json);
     }
     return { messages };
   });

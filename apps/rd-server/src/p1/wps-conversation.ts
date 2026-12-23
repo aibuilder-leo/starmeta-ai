@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsMentionIntent, wpsMinutesCommand,
+import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
   type CallerContext, type ChatTurn, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from '../chat/service';
 import type { TaskCards } from '../chat/task-cards';
@@ -77,7 +77,11 @@ export class WpsConversation {
     const { minutes } = this.options;
     const summarize = minutes && !match ? wpsMinutesCommand(input.text) : null;
     const question = input.chatType === 'group' && !match && !command.test(input.text) && wpsMentionIntent(input.text) === 'question';
-    if (match) {
+    if (minutes && wpsPendingMeetings(input)) {
+      this.messages.take(scope.owner);
+      text = minutes.pending(input, account);
+    }
+    else if (match) {
       groupResult = await minutes?.decide(input, account, match[2]!.toUpperCase(), match[1] === '确认')
         ?? await this.options.groups?.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
       text = groupResult?.privateText ?? await this.decide(input, scope, match[2]!.toUpperCase(), match[1] === '确认');
@@ -86,6 +90,9 @@ export class WpsConversation {
     else if (minutes && summarize) {
       groupResult = await minutes.propose(input, account, summarize.hours);
       text = groupResult.privateText;
+    }
+    else if (minutes && question) {
+      text = await minutes.answer(input, input.text, () => this.messages.take(scope.owner)) ?? await this.discuss(input, scope);
     }
     else if (!question && input.chatType === 'group' && this.options.groups) {
       const body = input.text.replace(command, '').trim();

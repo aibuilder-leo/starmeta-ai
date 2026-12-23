@@ -1103,6 +1103,62 @@ test('手动群聊只显示成员，重试失败回复并保留服务端检索�
   expect(retried).toBe(true);
 });
 
+test('群聊引用按项目打开历史纪要，支持前进后退，失去访问权不展示旧内容', async ({ page }) => {
+  await mock(page);
+  const group = { id: 'g1', name: '支付小组', projectId: 'p1', employeeIds: ['e1'], userIds: ['local'], canManage: false, version: 1 };
+  const archived = { id: 'a52d7e96-2c87-410c-b106-74e540e94440', title: '退款评审会', projectId: group.projectId,
+    text: '历史会议原文', createdAt: now, source: 'wps_meeting', knowledgeIndexed: true,
+    summary: { discussion: [], decisions: ['按原路退回'], todos: [], candidates: [] } };
+  const recent = { ...archived, id: '058fd457-db10-4075-8c44-479300a5dae2', title: '本周需求会', knowledgeIndexed: false };
+  const meetingSources = [{ noteId: archived.id, title: archived.title, locator: '决定 1' }];
+  let revoked = false;
+  await page.route('**/api/collaboration', route => route.fulfill({ json: { groups: true, meetings: true } }));
+  await page.route('**/api/groups**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/groups')) return route.fulfill({ json: { groups: [group] } });
+    if (path.endsWith('/g1')) return route.fulfill({ json: group });
+    if (path.endsWith('/messages')) return route.fulfill({ json: { messages: [
+      { id: '1', seq: 1, authorKind: 'user', authorId: 'local', state: 'posted', text: '退款怎么办 [纪要1]', meetingSources },
+      { id: '2', seq: 2, authorKind: 'employee', authorId: 'e1', state: 'posted', text: '按原路退回 [纪要1]。未核实 [纪要2]。', meetingSources },
+    ] } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.route('**/api/meetings**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('projectId')).toBe(group.projectId);
+    if (revoked) return route.fulfill({ status: 404, json: {} });
+    const notes = query.get('noteId') === archived.id ? [recent, archived] : [recent];
+    return route.fulfill({ json: { notes, canEdit: false } });
+  });
+  await page.goto('/#/v3/groups/g1?shell=3');
+  const thread = page.getByRole('region', { name: '群聊记录' });
+  const inline = thread.getByRole('link', { name: '[纪要1]', exact: true });
+  const href = '#/v3/meetings/p1?shell=3&noteId=' + archived.id;
+  await expect(inline).toHaveAttribute('href', href);
+  await expect(thread.getByRole('link', { name: '[纪要1] 退款评审会 · 决定 1' })).toHaveAttribute('href', href);
+  await expect(thread.getByRole('link', { name: '[纪要2]' })).toHaveCount(0);
+  await inline.click();
+  const heading = page.getByRole('heading', { name: archived.title });
+  await expect(heading).toBeVisible();
+  await expect(page.getByText('已收录到项目知识库')).toBeVisible();
+  await page.getByRole('button', { name: /本周需求会/ }).click();
+  await expect(page.getByRole('heading', { name: recent.title })).toBeVisible();
+  await expect(page.getByText('已收录到项目知识库')).toHaveCount(0);
+  await page.goBack();
+  await expect(heading).toBeVisible();
+  await page.goBack();
+  await expect(inline).toBeVisible();
+  await page.goForward();
+  await expect(heading).toBeVisible();
+  revoked = true;
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('这份纪要不存在或你没有查看权限');
+  await expect(heading).toHaveCount(0);
+  await expect(page.getByText('历史会议原文')).toHaveCount(0);
+  await page.goto('/#/v3/meetings/other?shell=3&noteId=' + archived.id);
+  await expect(page.getByText('项目不可见')).toBeVisible();
+});
+
 test('群聊转项目纪要先核对可见范围，提交只发送确认过的内容并复查群权限', async({page})=>{
   await mock(page);
   const group={id:'g1',name:'支付小组',projectId:'p1',employeeIds:['e1'],userIds:['local'],canManage:true,version:1};

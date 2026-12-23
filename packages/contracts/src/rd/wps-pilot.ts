@@ -16,6 +16,10 @@ export const WpsTurn = WpsRobotMessage.pick({ chatId: true, chatType: true, text
   projectId: id, requestId: id, bindingKey: id, sourceMessageId: id.optional(),
 });
 export type WpsTurn = z.infer<typeof WpsTurn>;
+/** A private recovery command never reissues a code or reads a transcript. */
+export function wpsPendingMeetings(turn: Pick<WpsTurn, 'text' | 'chatType'>) {
+  return turn.chatType === 'p2p' && turn.text.trim() === '待确认会议';
+}
 export const WpsReply = z.strictObject({ target: z.enum(['user', 'chat']), text: z.string().trim().min(1).max(5000),
   /** A private confirmation can publish a safe status summary back to its originating WPS group. */
   targetId: id.optional(), replyTo: id.optional() });
@@ -106,7 +110,7 @@ export const WpsGatewayRpc = {
     output: z.strictObject({ meetings: z.array(WpsMeeting).max(20) }),
   },
   transcript: {
-    input: z.strictObject({ meetingId: WpsResourceId, resource: WpsMeetingResource }),
+    input: z.strictObject({ meetingId: WpsResourceId, hostId: id, resource: WpsMeetingResource }),
     output: z.strictObject({ text: WpsTranscript.nullable(), truncated: z.boolean() }),
   },
   user: {

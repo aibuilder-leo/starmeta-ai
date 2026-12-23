@@ -810,7 +810,8 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     if (session && !session.p1Start?.deferContextFreeze) deps.store.knowledge.freeze(task.id, { projectId: project.id, employeeId: employee.id,
       templateId: employee.template_id, rootId: session.rootTaskId });
     const knowledgeSnapshot = deps.store.knowledgeSnapshots.insert(task.id, project.id, prepared.knowledge);
-    deps.store.audit('knowledge.retrieved', `冻结本次会话知识快照（${knowledgeStatusText[knowledgeSnapshot.snapshot.status] ?? '状态未知'}，${knowledgeSnapshot.snapshot.hits.length} 段）`,
+    const { snapshot } = knowledgeSnapshot;
+    deps.store.audit('knowledge.retrieved', `冻结本次会话知识快照（外部库${knowledgeStatusText[snapshot.status] ?? '状态未知'}，${snapshot.hits.length} 段，项目纪要 ${snapshot.meetings?.hits.length ?? 0} 段）`,
       { taskId: task.id });
     if (body.sourceTaskId || session?.cardSource?.designTaskId) {
       const input = session?.cardSource?.designTaskId
