@@ -300,6 +300,53 @@
 .sm-shell .admin-help-index { display: inline-grid; width: 22px; height: 22px; place-items: center; border-radius: 7px; background: var(--accent-bg); color: var(--accent); font-size: 11px; font-weight: 700; }
 .sm-shell .admin-help-tip { margin-top: 14px; padding: 0 2px; line-height: 1.55; }
 
+/* 全局下拉框基线。原生 select 继续保留键盘和系统辅助功能，关闭态在各页面保持一致。 */
+.sm-shell select {
+  min-height: 36px;
+  padding: 8px 34px 8px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background-color: var(--panel);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--fg-3) 50%),
+    linear-gradient(135deg, var(--fg-3) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-repeat: no-repeat;
+  background-size: 5px 5px, 5px 5px;
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.25;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
+}
+.sm-shell select:hover:not(:disabled) { border-color: var(--accent); }
+.sm-shell select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.sm-shell select:disabled {
+  cursor: not-allowed;
+  opacity: .62;
+  background-color: var(--panel-2);
+}
+.sm-shell select option { background: var(--panel); color: var(--fg); }
+.sm-shell .v3-select { min-height: 36px; padding-inline: 12px 34px; }
+.sm-shell .btn.sm:is(select, .emp-model-picker) { min-height: 34px; padding-block: 7px; }
+.sm-shell .pick-project select.project-choice {
+  min-height: 34px;
+  background-color: var(--panel-2);
+  background-image: none;
+}
+.sm-shell .brief-picker select,
+.sm-shell .compare-pair select,
+.sm-shell .version-comparison select {
+  background-color: var(--panel);
+}
+
+:root[data-theme='dark'] .sm-shell select { color-scheme: dark; }
+
 @media (max-width: 1200px) {
   .sm-shell .admin-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sm-shell .admin-capability-grid { grid-template-columns: 1fr; }
