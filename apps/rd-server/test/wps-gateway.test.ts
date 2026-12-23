@@ -255,10 +255,15 @@ it('limits user queries and sends to pilot targets and hides disabled or ungrant
   expect(sent).toHaveLength(0);
   expect(await client.send({ target: 'user', id: 'u1', text: '一条通知' })).toEqual({ messageId: 'sent-1' });
   expect(await client.send({ target: 'chat', id: 'g1', text: '一条提示' })).toEqual({ messageId: 'sent-1' });
+  expect(await client.send({ target: 'user', id: 'u1', text: '任务审批', card: {
+    kind: 'approval', cardId: '12AB34CD', native: { config: { width_mode: 'fill' }, i18n_items: [{ key: 'zh-CN', value: { elements: [] } }] },
+    actions: [{ key: 'confirm:12AB34CD', label: '确认启动' }, { key: 'cancel:12AB34CD', label: '取消任务' }],
+  } })).toEqual({ messageId: 'sent-1' });
   expect(groupChecks).toEqual(['normal:', 'normal:page+2']);
   expect(sent).toEqual([
     { type: 'text', receiver: { type: 'user', receiver_id: 'u1' }, content: { text: { content: '一条通知' } } },
     { type: 'text', receiver: { type: 'chat', receiver_id: 'g1' }, content: { text: { content: '一条提示' } } },
+    { type: 'card', receiver: { type: 'user', receiver_id: 'u1' }, content: { card: { config: { width_mode: 'fill' }, i18n_items: [{ key: 'zh-CN', value: { elements: [] } }] } } },
   ]);
 });
 

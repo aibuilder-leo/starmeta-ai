@@ -181,15 +181,26 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
         case '/send': {
           const input = WpsGatewayRpc.send.input.safeParse(raw).data;
           if (!input) return respond(res, 400);
-          const { id, target, text, targetId, replyTo } = input;
+          const { id, target, text, targetId, replyTo, card: approval } = input;
           const destination = targetId ?? id;
           if (replyTo && target !== 'chat') return respond(res, 400);
           if (target === 'user' && (!users.has(destination) || !(await client.activeUser(destination)).active)) return respond(res, 403);
           if (target === 'chat' && !await verifiedGroup(destination)) return respond(res, 403);
           if (closing || res.destroyed) return respond(res, 503);
-          const card = { kind: 'wps.text', summary: text, dedupeKey: requestHash([target, id, text]) };
-          const sent = target === 'user' ? await client.sendUserCard(companyId, destination, card) :
-            (replyTo ? await client.replyCard(destination, replyTo, card) : await client.sendCard(destination, card));
+          const card = { kind: approval?.kind === 'approval' ? 'wps.approval' : 'wps.text', summary: text,
+            dedupeKey: requestHash([target, id, text, approval?.cardId ?? '']),
+            ...(approval ? { nativeCard: approval.native, approvalCard: approval } : {}) };
+          let sent: { messageId: string };
+          if (approval?.updateMessageId) {
+            await client.updateCard(destination, approval.updateMessageId, card);
+            sent = { messageId: approval.updateMessageId };
+          } else if (target === 'user') {
+            sent = await client.sendUserCard(companyId, destination, card);
+          } else {
+            // WPS rejects card payloads on the reply endpoint. Native cards are
+            // posted as a new message, while text replies stay threaded.
+            sent = replyTo && !approval ? await client.replyCard(destination, replyTo, card) : await client.sendCard(destination, card);
+          }
           return respond(res, 200, WpsGatewayRpc.send.output.parse(sent));
         }
         case '/history': {

@@ -12,6 +12,7 @@ import { ProjectAccessError } from './project-access';
 import type { P1StartRequests } from './start-requests';
 import type { WpsGroupBridge, WpsGroupResult } from './wps-groups';
 import type { WpsMinutes } from './wps-minutes';
+import { approvalCard } from './wps-native-card';
 
 type Options = {
   chatDb: Db; chat: ChatService; cards: TaskCards; store: Store; access: ProjectAccess;
@@ -26,6 +27,7 @@ const groupAnswer = '已在私聊中回复你的问题。';
 const expired = '确认码无效、已过期或任务卡已更新。请在星伴查看任务卡或重新派活。';
 const command = /^(?:\/do|派活|安排开发)(?:[\s:：]+|$)/iu;
 const decision = /^(确认|取消|撤销)\s*([a-f0-9]{8})$/iu;
+const cardMessage = /^card:(.+)$/u;
 const oneline = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
 
 // ChatSend uses UUIDs. Keep a deterministic UUIDv8 for a redelivery of the same WPS message.
@@ -72,6 +74,7 @@ export class WpsConversation {
     const scope = { account, origin, owner: caller.issuer + '\u0000' + caller.subjectId };
     const match = decision.exec(input.text);
     let text: string;
+    let card: WpsReply['card'];
     let groupResult: WpsGroupResult | undefined;
     // 群里明显的提问直接回答（只需读权限），不生成任务草稿；回答仍只发给提问人。
     const { minutes } = this.options;
@@ -98,7 +101,15 @@ export class WpsConversation {
     else if (!question && (input.chatType === 'group' || command.test(input.text))) text = await this.propose(input, scope);
     else text = await this.discuss(input, scope);
     this.authorize(input, 'read');
-    const replies = [WpsReply.parse({ target: 'user', text })];
+    const code = match?.[2]?.toUpperCase() ?? /「(?:确认|取消)\s+([A-F0-9]{8})」/u.exec(text)?.[1];
+    const cardSource = input.sourceMessageId ? cardMessage.exec(input.sourceMessageId)?.[1] : undefined;
+    if (code && cardSource) {
+      const state = /已创建/u.test(text) ? 'confirmed' : /已取消/u.test(text) ? 'cancelled' : /无效|过期/u.test(text) ? 'expired' : 'pending';
+      card = approvalCard(text, code, state, cardSource);
+    } else if (code && /任务草稿|群协作任务草稿/u.test(text) && /「确认\s+[A-F0-9]{8}」/u.test(text)) {
+      card = approvalCard(text, code, 'pending');
+    }
+    const replies = [WpsReply.parse({ target: 'user', text, ...(card ? { card } : {}) })];
     if (input.chatType === 'group') replies.push({ target: 'chat', text: question ? groupAnswer : groupResult?.groupText ?? groupReply });
     else if (groupResult?.groupText && groupResult.groupId) replies.push({ target: 'chat', targetId: groupResult.groupId, text: groupResult.groupText });
     return replies;

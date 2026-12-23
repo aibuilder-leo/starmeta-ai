@@ -28,6 +28,19 @@ const payload = z.object({
 type Installation = { appId: string; companyId: string };
 type Message = z.infer<typeof payload>['message'];
 type Identity = z.infer<typeof identity>;
+const ACTION_OPERATIONS = new Set(['action', 'card_action', 'click', 'card_click']);
+
+const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+  ? value as Record<string, unknown> : {};
+const pickString = (...values: unknown[]) => values.find(value => typeof value === 'string' && value.trim() !== '') as string | undefined;
+const actionKey = (value: unknown): string | undefined => {
+  if (typeof value === 'string') return value.trim() || undefined;
+  const item = record(value), nested = record(item.value);
+  return pickString(item.key, item.action_key, item.name, nested.key, nested.action_key);
+};
+function isCardActionEvent(topic: string, operation: string) {
+  return ACTION_OPERATIONS.has(operation.toLowerCase()) || (topic.toLowerCase().includes('card') && operation.toLowerCase() !== 'create');
+}
 
 // mentions[].id 是 <at> 的序号。机器人身份只来自结构化 identity，不能靠显示名或手写标签触发。
 function isBot(id: Identity | null | undefined, app: Installation) {
@@ -111,6 +124,32 @@ function normalize(input: unknown, app: Installation): WpsRobotMessage | undefin
   }).data;
 }
 
+/**
+ * WPS card callbacks have appeared under several event topics. We accept only
+ * the two command keys emitted by our approval card and turn the callback into
+ * the same authenticated command path as a typed confirmation.
+ */
+function normalizeCardAction(input: unknown, app: Installation): WpsRobotMessage | undefined {
+  const value = record(input);
+  const chat = record(value.chat), sender = record(value.sender ?? value.operator), message = record(value.message);
+  const chatId = pickString(chat.id, value.chat_id, value.chatId);
+  const senderId = pickString(sender.id, value.sender_id, value.senderId, value.user_id, value.operator_id);
+  const cardMessageId = pickString(message.id, value.message_id, value.messageId, value.card_message_id);
+  const key = actionKey(value.action ?? value.action_content ?? value.interaction);
+  const companyId = pickString(value.company_id, value.companyId) ?? app.companyId;
+  const appId = pickString(value.app_id, value.appId);
+  const chatType = pickString(chat.type, value.chat_type, value.chatType);
+  const sendTime = Number(value.send_time ?? value.sendTime ?? Math.floor(Date.now() / 1000));
+  if (!chatId || !senderId || !cardMessageId || !key || companyId !== app.companyId || (appId && appId !== app.appId) ||
+      !['p2p', 'single', 'direct', 'group'].includes(chatType ?? '') || !Number.isSafeInteger(sendTime) || sendTime <= 0 ||
+      !/^[A-Za-z0-9._:@+=~/-]{1,140}$/.test(cardMessageId)) return;
+  const match = /^(confirm|cancel):([a-f0-9]{8})$/i.exec(key);
+  if (!match || !['user', 'operator'].includes(sender.type as string) || sender.app_id) return;
+  const text = `${match[1]!.toLowerCase() === 'confirm' ? '确认' : '取消'} ${match[2]!.toUpperCase()}`;
+  return WpsRobotMessage.safeParse({ companyId, senderId, messageId: `card:${cardMessageId}`,
+    chatId, chatType: chatType === 'group' ? 'group' : 'p2p', sendTime, text }).data;
+}
+
 const privateItem = payload.shape.message.extend({
   chat_id: z.string(), ctime: z.int().positive(), sender: identity,
   content: payload.shape.message.shape.content.strict(),
@@ -149,14 +188,17 @@ export function readWpsStreamEvent(input: unknown, app: Installation & { appSecr
   const mac = createHmac('sha256', app.appSecret)
     .update([app.appId, topic, nonce, time, encrypted_data].join(':')).digest('base64url');
   if (!timingSafeEqual(Buffer.from(signature), Buffer.from(mac))) return;
-  if (topic !== 'kso.app_chat.message' || operation !== 'create') return { nonce, message: undefined };
+  const messageEvent = topic === 'kso.app_chat.message' && operation === 'create';
+  const cardActionEvent = isCardActionEvent(topic, operation);
+  if (!messageEvent && !cardActionEvent) return { nonce, message: undefined };
 
   try {
     // WPS 规定用 MD5 的 32 字节十六进制文本作为 AES 密钥，IV 取 nonce 前 16 字节。
     const key = createHash('md5').update(app.appSecret).digest('hex');
     const cipher = createDecipheriv('aes-256-cbc', key, nonce.slice(0, 16));
     const body = cipher.update(encrypted_data, 'base64', 'utf8') + cipher.final('utf8');
-    return { nonce, message: normalize(JSON.parse(body), app) };
+    const parsed = JSON.parse(body);
+    return { nonce, message: messageEvent ? normalize(parsed, app) : normalizeCardAction(parsed, app) };
   } catch {
     // 不记录上游载荷或解密异常。
     return;

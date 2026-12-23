@@ -16,9 +16,20 @@ export const WpsTurn = WpsRobotMessage.pick({ chatId: true, chatType: true, text
   projectId: id, requestId: id, bindingKey: id, sourceMessageId: id.optional(),
 });
 export type WpsTurn = z.infer<typeof WpsTurn>;
+const WpsCardActionKey = z.string().regex(/^(?:confirm|cancel):[a-f0-9]{8}$/i);
+const WpsNativeCard = z.strictObject({
+  config: z.record(z.string(), z.unknown()),
+  i18n_items: z.array(z.strictObject({ key: z.string().min(1).max(32), value: z.record(z.string(), z.unknown()) })).min(1).max(1),
+});
+export const WpsApprovalCard = z.strictObject({
+  kind: z.literal('approval'), cardId: id, native: WpsNativeCard,
+  actions: z.array(z.strictObject({ key: WpsCardActionKey, label: z.string().trim().min(1).max(64) })).length(2),
+  updateMessageId: id.optional(),
+});
+export type WpsApprovalCard = z.infer<typeof WpsApprovalCard>;
 export const WpsReply = z.strictObject({ target: z.enum(['user', 'chat']), text: z.string().trim().min(1).max(5000),
   /** A private confirmation can publish a safe status summary back to its originating WPS group. */
-  targetId: id.optional(), replyTo: id.optional() });
+  targetId: id.optional(), replyTo: id.optional(), card: WpsApprovalCard.optional() });
 export type WpsReply = z.infer<typeof WpsReply>;
 
 export const WpsNotification = z.strictObject({

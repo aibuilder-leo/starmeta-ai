@@ -182,11 +182,11 @@ export class WpsPilotBridge {
       });
       for (const reply of replies) {
         const parsed = WpsReply.parse(reply);
-        const { target, text, targetId: requestedTarget, replyTo: requestedReply } = parsed;
+        const { target, text, card, targetId: requestedTarget, replyTo: requestedReply } = parsed;
         const targetId = requestedTarget ?? (target === 'chat' ? m.chatId : m.senderId);
         const replyTo = requestedReply ?? (target === 'chat' && m.chatType === 'group' ? m.messageId : undefined);
         if (!await this.check(pair, bindingKey) || !active() || (target === 'chat' && !groupActive(targetId))) { status = 'revoked'; break; }
-        await gateway.send({ target, id: targetId, text, ...(replyTo ? { replyTo } : {}) });
+        await gateway.send({ target, id: targetId, text, ...(card ? { card } : {}), ...(replyTo ? { replyTo } : {}) });
       }
     } catch {
       status = 'delivery_unconfirmed';

@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { P1IntegrationId, WpsGatewayRpc } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
 import { ProxyAgent } from 'undici';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
 import type { WpsCard, WpsClient } from './wps-outbox';
@@ -125,7 +125,9 @@ export class OfficialWpsClient implements WpsClient {
 
   private async send(kind: 'chat' | 'user', id: string, card: WpsCard): Promise<{ messageId: string }> {
     if (!boundedId(id) || !card.summary?.trim()) throw new OutboxRetryableError('wps_request_invalid');
-    const body = JSON.stringify({ type: 'text', content: { text: { content: this.text(card) } }, receiver: { receiver_id: id, type: kind } });
+    const body = JSON.stringify(card.nativeCard
+      ? { type: 'card', receiver: { receiver_id: id, type: kind }, content: { card: card.nativeCard } }
+      : { type: 'text', content: { text: { content: this.text(card) } }, receiver: { receiver_id: id, type: kind } });
     const token = await this.credentials();
     const path = '/v7/messages/create';
     const response = await this.request(path, { method: 'POST', headers: this.headers(token, 'POST', path, body), body }, 'send');
@@ -214,8 +216,49 @@ export class OfficialWpsClient implements WpsClient {
     return { items: data.items, nextPageToken: next };
   }
 
-  /** 群成员接口当前按 status=normal 返回用户成员。应用身份由发送接口和长连接鉴权保证。
-   * 群可以包含项目外的同事，只要配置的 WPS 成员全部在群里即可。 */
+  /** 近一天内该用户参加的会议 ID。应用授权能查全企业，这里必须按参会用户过滤。 */
+  async meetingIds(userId: string): Promise<string[]> {
+    if (!P1IntegrationId.safeParse(userId).success) return [];
+    const until = Math.floor(this.now() / 1000);
+    const data = await this.get(`/v7/meetings?${new URLSearchParams({ user_id: userId, start_time: String(until - 86400), end_time: String(until), page_size: '50' })}`);
+    if (!Array.isArray(data?.items)) throw new OutboxRetryableError('wps_meetings_invalid');
+    return data.items.flatMap(item => WpsResourceId.safeParse(object(item)?.id).data ?? []);
+  }
+
+  /** 只返回由指定用户主持、已经结束的会议。 */
+  async endedMeeting(meetingId: string, hosts: ReadonlySet<string>): Promise<Omit<WpsMeeting, 'resource'> | undefined> {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}`);
+    const host = object(data?.host_user), endedAt = Number(data?.end_time);
+    if (data?.id !== meetingId || data.status !== 'ended' || host?.type !== 'user' || typeof host.user_id !== 'string' || !hosts.has(host.user_id)) return;
+    const subject = typeof data.subject === 'string' ? data.subject.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 100) : '';
+    return WpsMeeting.omit({ resource: true }).safeParse({ meetingId, subject: subject || 'WPS 会议', hostId: host.user_id, endedAt }).data;
+  }
+
+  async meetingResource(meetingId: string): Promise<WpsMeeting['resource'] | undefined> {
+    for (const kind of ['minutes', 'recordings'] as const) {
+      const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`);
+      const id = Array.isArray(data?.items) ? WpsResourceId.safeParse(object(data.items[0])?.id).data : undefined;
+      if (id) return { kind, id };
+    }
+  }
+
+  async meetingTranscript(meetingId: string, resource: WpsMeeting['resource']): Promise<{ text: string | null; truncated: boolean }> {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`);
+    const lines = (Array.isArray(data?.paragraphs) ? data.paragraphs : []).flatMap(item => {
+      const paragraph = object(item), name = object(paragraph?.speaker)?.name;
+      const text = (Array.isArray(paragraph?.sentenses) ? paragraph.sentenses : []).map(sentence => object(sentence)?.text).filter(value => typeof value === 'string').join('').trim();
+      return text ? [(typeof name === 'string' && name.trim() ? name.trim() + '：' : '') + text] : [];
+    });
+    const text = lines.join('\n').trim();
+    return { text: text.slice(0, WPS_MINUTES_CHARS).trim() || null, truncated: text.length > WPS_MINUTES_CHARS };
+  }
+
+  private async get(path: string) {
+    const token = await this.credentials();
+    return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, 'history')).data);
+  }
+
+  /** 按 status=normal 核对全部真人成员，人数相同但名单不符时也拒绝。 */
   async chatRestrictedTo(chatId: string, users: ReadonlySet<string>): Promise<boolean> {
     if (!boundedId(chatId) || chatId === '.' || chatId === '..') return false;
     const token = await this.credentials();
@@ -230,13 +273,12 @@ export class OfficialWpsClient implements WpsClient {
         const identity = object(object(item)?.identity);
         if (!identity || (identity.company_id && identity.company_id !== this.opts.companyId) || identity.type !== 'user') return false;
         const id = identity.id;
-        if (!boundedId(id) || members.has(id)) return false;
+        if (!boundedId(id) || members.has(id) || !users.has(id)) return false;
         members.add(id);
       }
       const next = data.next_page_token;
       if (next == null || next === '') {
-        if (data.has_more || (data.total != null && data.total !== members.size) ||
-            [...users].some(userId => !members.has(userId))) return false;
+        if (data.has_more || (data.total != null && data.total !== members.size) || members.size !== users.size) return false;
         break;
       }
       if (!boundedId(next, 4096) || cursors.has(next)) return false;
@@ -251,6 +293,7 @@ export class OfficialWpsClient implements WpsClient {
   /** Reply to the authenticated source message so group follow-ups stay attached to the original request. */
   async replyCard(chatId: string, messageId: string, card: WpsCard): Promise<{ messageId: string }> {
     if (!safeChatId(chatId) || !boundedId(messageId) || !card.summary?.trim()) throw new OutboxRetryableError('wps_request_invalid');
+    if (card.nativeCard) return this.send('chat', chatId, card);
     const body = JSON.stringify({ type: 'text', content: { text: { content: this.text(card) } } });
     const token = await this.credentials();
     const path = `/v7/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/reply`;
@@ -280,8 +323,15 @@ export class OfficialWpsClient implements WpsClient {
     return this.send('user', wpsUserId, card);
   }
 
-  /** 官方文本消息不支持原地更新；更新类卡片改为补发一条新消息。 */
-  async updateCard(chatId: string, _messageId: string, card: WpsCard): Promise<void> { await this.send('chat', chatId, card); }
+  /** Native cards use the official update endpoint. Text fallback remains append-only. */
+  async updateCard(chatId: string, messageId: string, card: WpsCard): Promise<void> {
+    if (!card.nativeCard) { await this.send('chat', chatId, card); return; }
+    if (!boundedId(messageId)) throw new OutboxRetryableError('wps_request_invalid');
+    const body = JSON.stringify({ type: 'card', content: { card: card.nativeCard } });
+    const token = await this.credentials();
+    const path = `/v7/messages/${encodeURIComponent(messageId)}/update`;
+    await this.request(path, { method: 'POST', headers: this.headers(token, 'POST', path, body), body }, 'send');
+  }
 
   /** 开放平台没有按去重键查询消息的接口；返回 null 让发件箱按结果不明处理。 */
   async findCardByDedupeKey(): Promise<{ messageId: string } | null> { return null; }

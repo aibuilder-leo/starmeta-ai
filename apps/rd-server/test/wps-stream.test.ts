@@ -43,6 +43,11 @@ function signed(payload: unknown, time = now(), topic = 'kso.app_chat.message') 
   return { topic, operation: 'create', time, nonce, encrypted_data, signature };
 }
 
+function signedAction(payload: unknown) {
+  const frame = signed(payload, now(), 'kso.app_chat.message_card');
+  return { ...frame, operation: 'action' };
+}
+
 const read = (payload: unknown) => readWpsStreamEvent(signed(payload), app)?.message;
 it('rejects forged, stale and misdirected events before passing text to the pilot', () => {
   const frame = signed(direct);
@@ -78,6 +83,24 @@ it('requires a structured mention of this app and strips its indexed tag only', 
   ]) expect(parse({ ...groupText, mentions })).toBeUndefined();
   expect(parse({ ...text, content: { text: '@星伴 派活 修复布局' } })).toBeUndefined();
   expect(parse({ ...groupText, content: { text: '<at id="0">星伴</at>' } })).toBeUndefined();
+});
+
+it('normalizes local-dsh-channel style card callbacks into the guarded confirmation path', () => {
+  const callback = signedAction({
+    company_id: app.companyId, app_id: app.appId, send_time: now(),
+    sender: { id: sender.id, type: 'user' }, chat: { id: 'chat-1', type: 'p2p' },
+    message: { id: 'card-message-1' }, action: { key: 'confirm:12ab34cd' },
+  });
+  expect(readWpsStreamEvent(callback, app)?.message).toEqual({
+    companyId: app.companyId, senderId: sender.id, messageId: 'card:card-message-1',
+    chatId: 'chat-1', chatType: 'p2p', sendTime: expect.any(Number), text: '确认 12AB34CD',
+  });
+  const forged = signedAction({
+    company_id: app.companyId, app_id: app.appId, send_time: now(),
+    sender: { id: sender.id, type: 'sp', app_id: app.appId }, chat: { id: 'chat-1', type: 'p2p' },
+    message: { id: 'card-message-1' }, action: { key: 'confirm:12ab34cd' },
+  });
+  expect(readWpsStreamEvent(forged, app)?.message).toBeUndefined();
 });
 
 it('keeps the body when WPS sends structured at text with non-numeric slots and extra identity fields', () => {
