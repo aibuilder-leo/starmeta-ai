@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { requestHash, WpsReply, type CallerContext, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+import { requestHash, wpsGroupUsers, WpsReply, type CallerContext, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import { OutboxCancelledError, OutboxRetryableError, type OutboxChannel } from '../outbox';
@@ -86,40 +86,38 @@ export class WpsPilotBridge {
     return { caller, bindingKey: requestHash([projectId, companyId, pair, project.version, member.view.version, account]) };
   }
 
-  // Provision the configured members on first use and add newly configured members to
-  // an existing project binding. Never overwrite a disabled or changed project binding.
+  // Only extend an intact pilot. Never create project memberships or overwrite a binding.
   private async enroll() {
     const { db, port, pilot: { projectId, users }, companyId } = this.opts;
     const target = { kind: 'wps' as const, projectId };
-    const existing = port.readBinding(db, target);
-    if (existing && (existing.view.state !== 'ready' || !('tenantId' in existing.view) ||
-        existing.view.tenantId !== companyId || existing.view.connectionRef !== 'wps-official')) return;
-    const proofs = await Promise.all(users.map(p => verifyPilotUser(db, this.opts, p.userId, p.wpsUserId)));
-    if (this.stopped || this.opts.paused() || proofs.some((proof, i) => !proof || proof.email !== this.account(users[i]!)?.email)) return;
+    const project = port.readBinding(db, target)?.view;
+    if (project && (project.state !== 'ready' || !('tenantId' in project) ||
+        project.tenantId !== companyId || project.connectionRef !== 'wps-official')) return;
+    const unbound = (p: Pair) => !port.readBinding(db, { kind: 'wps_member', projectId, userId: p.userId });
+    const missing = users.filter(unbound);
+    if (!missing.length) return;
+    const existing = users.filter(p => !missing.includes(p));
+    if (project ? existing.length < 2 || existing.some(p => !this.current(p)) : existing.length > 0) return;
+    // Keep an existing group available if an added account cannot be looked up.
+    const proofs = await Promise.all(users.map(p => verifyPilotUser(db, this.opts, p.userId, p.wpsUserId))).catch(error => {
+      if (!project) throw error;
+      log.warn('wps_pilot_enrollment_unavailable', {});
+    });
+    if (!proofs) return;
     db.tx(() => {
-      const currentProject = port.readBinding(db, target);
-      if (currentProject && (currentProject.view.state !== 'ready' || !('tenantId' in currentProject.view) ||
-          currentProject.view.tenantId !== companyId || currentProject.view.connectionRef !== 'wps-official')) return;
+      if (this.stopped || this.opts.paused() || port.readBinding(db, target)?.view.version !== project?.version ||
+          !missing.every(unbound) || existing.some(p => !this.current(p)) ||
+          proofs.some((proof, i) => !proof || proof.email !== this.account(users[i]!)?.email)) return;
       const checkedAt = new Date().toISOString();
-      const projectVersion = currentProject?.view.version ?? 1;
-      if (!currentProject && port.writeBinding(db, { target, view: { version: projectVersion, checkedAt, tenantId: companyId,
-        state: 'ready', connectionRef: 'wps-official' } }, 0) !== 'applied') throw new Error('wps_connection_conflict');
-      let enrolled = 0;
-      for (const pair of users) {
-        const memberTarget = { kind: 'wps_member' as const, projectId, userId: pair.userId };
-        const currentMember = port.readBinding(db, memberTarget);
-        if (currentMember?.view.state === 'verified' && currentMember.wpsBindingVersion === projectVersion &&
-            'wpsUserId' in currentMember.view && currentMember.view.wpsUserId === pair.wpsUserId &&
-            currentMember.view.tenantId === companyId) continue;
-        const memberVersion = currentMember?.view.version ?? 0;
+      const base = { version: 1, checkedAt, tenantId: companyId };
+      if (!project && port.writeBinding(db, { target, view: { ...base, state: 'ready', connectionRef: 'wps-official' } }, 0) !== 'applied')
+        throw new Error('wps_connection_conflict');
+      for (const pair of missing) {
         if (port.writeBinding(db, { target: { kind: 'wps_member', projectId, userId: pair.userId },
-          view: { version: memberVersion + 1, checkedAt, tenantId: companyId, ...pair, state: 'verified' },
-          wpsBindingVersion: projectVersion }, memberVersion) !== 'applied') throw new Error('wps_pair_conflict');
-        enrolled++;
+          view: { ...base, ...pair, state: 'verified' }, wpsBindingVersion: project?.version ?? 1 }, 0) !== 'applied') throw new Error('wps_pair_conflict');
       }
-      if (enrolled || !currentProject) recordP1Audit(db, { kind: 'service', issuer: 'starmate', subjectId: 'wps-pilot', traceId: randomUUID() },
-        { action: currentProject ? 'wps.pilot.members_enrolled' : 'wps.pilot.enrolled', targetType: 'project', projectId, targetId: projectId,
-          summary: currentProject ? `已为现有 WPS 项目连接补充 ${enrolled} 名试点成员` : `已核验并绑定 ${users.length} 名 WPS 试点成员` }, checkedAt);
+      recordP1Audit(db, { kind: 'service', issuer: 'starmate', subjectId: 'wps-pilot', traceId: randomUUID() },
+        { action: 'wps.pilot.enrolled', targetType: 'project', projectId, targetId: projectId, summary: `已核验并绑定 ${missing.length} 名 WPS 试点成员` }, checkedAt);
     });
   }
 
@@ -160,14 +158,18 @@ export class WpsPilotBridge {
     const { chatDb, gateway, companyId, pilot, conversation } = this.opts;
     const pair = pilot.users.find(p => p.wpsUserId === m.senderId);
     const age = Date.now() / 1000 - m.sendTime;
-    if (!pair || m.companyId !== companyId || age < -60 || age > 300 ||
-        (m.chatType === 'group' && !pilot.groups.includes(m.chatId))) return;
+    if (!pair || m.companyId !== companyId || age < -60 || age > 300) return;
+    const groupActive = (chatId: string) => {
+      const members = wpsGroupUsers(pilot, chatId);
+      return members.includes(pair) && members.every(p => !!this.current(p));
+    };
+    if (m.chatType === 'group' && !groupActive(m.chatId)) return;
     const id = requestHash([companyId, m.chatId, m.messageId]);
     if (chatDb.get('SELECT 1 FROM wps_receipts WHERE id=?', id)) return;
     const bound = this.current(pair);
     if (!bound || !await this.check(pair, bound.bindingKey)) return;
     const { caller, bindingKey } = bound;
-    const active = () => this.current(pair)?.bindingKey === bindingKey;
+    const active = () => this.current(pair)?.bindingKey === bindingKey && (m.chatType !== 'group' || groupActive(m.chatId));
     if (!chatDb.run("INSERT OR IGNORE INTO wps_receipts VALUES(?,?,'processing')", id, Date.now()).changes) return;
     let status = 'completed';
     try {
@@ -181,9 +183,8 @@ export class WpsPilotBridge {
         const parsed = WpsReply.parse(reply);
         const { target, text, targetId: requestedTarget, replyTo: requestedReply } = parsed;
         const targetId = requestedTarget ?? (target === 'chat' ? m.chatId : m.senderId);
-        if (target === 'chat' && !pilot.groups.includes(targetId)) throw new Error('wps_target_invalid');
         const replyTo = requestedReply ?? (target === 'chat' && m.chatType === 'group' ? m.messageId : undefined);
-        if (!await this.check(pair, bindingKey)) { status = 'revoked'; break; }
+        if (!await this.check(pair, bindingKey) || !active() || (target === 'chat' && !groupActive(targetId))) { status = 'revoked'; break; }
         await gateway.send({ target, id: targetId, text, ...(replyTo ? { replyTo } : {}) });
       }
     } catch {

@@ -5,7 +5,7 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
-import { P1IntegrationId, requestHash, WpsGatewayRpc, WpsPilot, WpsRobotMessage, type WpsMeeting } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, requestHash, WpsGatewayRpc, wpsGroupUsers, WpsPilot, WpsRobotMessage, type WpsMeeting } from '@starmeta-ai/contracts/rd';
 import { acquireDataDirLock } from './lock';
 import { OutboxRetryableError } from './outbox';
 import { OfficialWpsClient } from './wps-official';
@@ -23,7 +23,7 @@ export interface WpsGatewayOptions {
   companyId: string;
   pilot: WpsPilot;
   syncPrivate?: boolean;
-  /** 读取两名试点成员主持的会议。需要另外申请会议权限，默认关闭。 */
+  /** 读取试点成员主持的会议。需要另外申请会议权限，默认关闭。 */
   meetings?: boolean;
   webOrigin?: string;
   httpProxy?: string;
@@ -91,9 +91,11 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
   const pilot = WpsPilot.parse(opts.pilot);
   const scope = requestHash([companyId, pilot]);
   const users = new Set(pilot.users.map(user => user.wpsUserId));
-  const groups = new Set(pilot.groups);
-  const permitted = (m: WpsRobotMessage) => m.companyId === companyId && users.has(m.senderId) &&
-    (m.chatType === 'p2p' || groups.has(m.chatId));
+  const groupUsers = new Map(pilot.groups.map(chatId => [
+    chatId, new Set(wpsGroupUsers(pilot, chatId).map(user => user.wpsUserId)),
+  ]));
+  const permitted = (m: WpsRobotMessage) => m.companyId === companyId &&
+    (m.chatType === 'p2p' ? users : groupUsers.get(m.chatId))?.has(m.senderId);
   const proxy = opts.httpProxy ? {
     url: opts.httpProxy,
     ca: readFileSync(join(tlsDir, 'ca.crt')),
@@ -102,6 +104,11 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     servername: opts.proxyServerName || new URL(opts.httpProxy).hostname,
   } : undefined;
   const client = new OfficialWpsClient({ appId, appSecret, companyId, webOrigin: opts.webOrigin, ...(proxy ? { proxy } : {}) });
+  // 每次收发或读取历史都向 WPS 核对该群的完整成员名单。
+  async function verifiedGroup(chatId: string) {
+    const members = groupUsers.get(chatId);
+    if (members?.size && await client.chatRestrictedTo(chatId, members)) return members;
+  }
   // 只有免登依赖两端声明同一应用和 HTTPS 入口，分批升级不影响既有消息。
   const loginScope = client.webOrigin ? requestHash([companyId, pilot, client.webOrigin, appId]) : undefined;
   let stream: ReturnType<typeof startWpsStream> | undefined;
@@ -177,9 +184,8 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           const { id, target, text, targetId, replyTo } = input;
           const destination = targetId ?? id;
           if (replyTo && target !== 'chat') return respond(res, 400);
-          if (!(target === 'user' ? users : groups).has(destination)) return respond(res, 403);
-          if (target === 'user' && !(await client.activeUser(destination)).active) return respond(res, 403);
-          if (target === 'chat' && !await client.chatRestrictedTo(destination, users)) return respond(res, 403);
+          if (target === 'user' && (!users.has(destination) || !(await client.activeUser(destination)).active)) return respond(res, 403);
+          if (target === 'chat' && !await verifiedGroup(destination)) return respond(res, 403);
           if (closing || res.destroyed) return respond(res, 503);
           const card = { kind: 'wps.text', summary: text, dedupeKey: requestHash([target, id, text]) };
           const sent = target === 'user' ? await client.sendUserCard(companyId, destination, card) :
@@ -189,14 +195,15 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
         case '/history': {
           const input = WpsGatewayRpc.history.input.safeParse(raw).data;
           if (!input) return respond(res, 400);
-          if (!groups.has(input.chatId) || !await client.chatRestrictedTo(input.chatId, users)) return respond(res, 403);
+          const members = await verifiedGroup(input.chatId);
+          if (!members) return respond(res, 403);
           const messages = new Map<string, NonNullable<ReturnType<typeof normalizeWpsGroupMessage>>>();
           let page: string | undefined;
           for (let count = 0; count < 4; count++) {
             const result = await client.privateMessages(input.chatId, input.since, input.until, page);
             for (const item of result.items) {
               const message = normalizeWpsGroupMessage(item, { companyId, appId }, input.chatId);
-              if (message && users.has(message.senderId)) messages.set(String((item as { id?: unknown }).id), message);
+              if (message && members.has(message.senderId)) messages.set(String((item as { id?: unknown }).id), message);
             }
             page = result.nextPageToken;
             if (!page) break;
@@ -239,7 +246,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     if (!address || typeof address === 'string') throw new Error('wps.gateway_listen_failed');
     stream = startWpsStream({ appId, appSecret, companyId, ...(proxy ? { proxy } : {}), async onMessage(message) {
       if (!permitted(message)) return;
-      if (message.chatType === 'group' && !await client.chatRestrictedTo(message.chatId, users)) return;
+      if (message.chatType === 'group' && !await verifiedGroup(message.chatId)) return;
       if (closing) throw new Error('wps.gateway_closing');
       queue.put(message);
     } });

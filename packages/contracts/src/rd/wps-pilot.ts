@@ -27,26 +27,37 @@ export const WpsNotification = z.strictObject({
 });
 export type WpsNotification = z.infer<typeof WpsNotification>;
 
+const pilotSize = { min: 2, max: 6 };
 // Each installation is scoped to one project. Empty groups means private messages only.
 export const WpsPilot = z.strictObject({
-  // The original pilot was deliberately limited to two users and ten groups.
-  // Production projects can have a larger team. Keep a generous safety bound
-  // for malformed deployment configuration while allowing the configured team
-  // and group set to grow without a code change.
-  projectId: id, users: z.array(z.strictObject({ userId: id, wpsUserId: id })).min(1).max(100),
-  groups: z.array(id).max(100),
+  projectId: id, users: z.array(z.strictObject({ userId: id, wpsUserId: id })).min(pilotSize.min).max(pilotSize.max),
+  groups: z.array(id).max(10),
+  // Pin smaller groups to an exact subset of project users. Omitted groups require the full roster.
+  groupMembers: z.record(id, z.array(id).min(pilotSize.min).max(pilotSize.max)).optional(),
   // Only enable for a tenant whose managed WPS external IDs are its corporate email usernames.
   externalIdEmailDomain: z.hostname().optional(),
-}).superRefine(({ users, groups }, ctx) => {
-  if (new Set(users.map(user => user.userId)).size !== users.length ||
-      new Set(users.map(user => user.wpsUserId)).size !== users.length) {
+}).superRefine(({ users, groups, groupMembers }, ctx) => {
+  const ids = new Set(users.map(user => user.userId));
+  if (ids.size !== users.length || new Set(users.map(user => user.wpsUserId)).size !== users.length) {
     ctx.addIssue({ code: 'custom', path: ['users'], message: 'WPS pilot users must be distinct' });
   }
   if (new Set(groups).size !== groups.length) {
     ctx.addIssue({ code: 'custom', path: ['groups'], message: 'WPS pilot groups must be unique' });
   }
+  for (const [chatId, members] of Object.entries(groupMembers ?? {})) {
+    if (!groups.includes(chatId) || new Set(members).size !== members.length || !members.every(id => ids.has(id))) {
+      ctx.addIssue({ code: 'custom', path: ['groupMembers', chatId], message: 'Expected distinct pilot users in a configured group' });
+    }
+  }
 });
 export type WpsPilot = z.infer<typeof WpsPilot>;
+
+export function wpsGroupUsers(pilot: WpsPilot, chatId: string) {
+  if (!pilot.groups.includes(chatId)) return [];
+  const roster = pilot.groupMembers;
+  if (!roster || !Object.hasOwn(roster, chatId)) return pilot.users;
+  return pilot.users.filter(user => roster[chatId]!.includes(user.userId));
+}
 
 // The webview never asserts a user, tenant, return URL or OAuth client.
 export const WpsWebStart = z.strictObject({ appId: id, challenge: z.string().regex(/^[\w-]{43}$/) });
