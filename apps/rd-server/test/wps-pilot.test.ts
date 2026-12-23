@@ -9,6 +9,9 @@ import { p1AuthConfigFromEnv } from '../src/p1/preview-auth-config';
 import { createWritableP1 } from '../src/p1/writable';
 import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
 import { WpsPilotBridge } from '../src/p1/wps-pilot';
+import { WpsMinutes } from '../src/p1/wps-minutes';
+import { ReadOnlyRounds } from '../src/chat/discussion';
+import { MeetingNotes } from '../src/chat/meeting-notes';
 import type { WpsTransport } from '../src/wps-gateway-client';
 import { cleanup, confirmationCode, openWpsPair } from './wps-fixture';
 
@@ -36,7 +39,9 @@ async function fixture() {
   const ack = vi.fn<WpsTransport['ack']>(async () => ({ ok: true as const }));
   const pull = vi.fn<WpsTransport['pull']>(async () => ({ companyId, connected: true, message }));
   const login = vi.fn<WpsTransport['login']>(async () => ({ companyId, wpsUserId: 'wps-bob', expiresIn: 600 }));
-  const gateway: WpsTransport = { send, ack, pull, login, user: async ({ userId }) => profiles.get(userId)! };
+  const meetings = vi.fn<WpsTransport['meetings']>(async () => ({ meetings: [] }));
+  const gateway: WpsTransport = { send, ack, pull, login, meetings, user: async ({ userId }) => profiles.get(userId)!,
+    history: async () => ({ messages: [] }), transcript: async () => ({ text: null, truncated: false }) };
   const port = new WpsIntegrationPort(db, { companyId, pilot, gateway });
   const control = { paused: false };
   const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation,
@@ -54,7 +59,7 @@ async function fixture() {
     return send.mock.calls.slice(offset).map(([reply]) => reply);
   };
   const binding = () => port.readBinding(db, { kind: 'wps', projectId })?.view.state;
-  return { ...pair, pilot, db, port, profiles, deliver, binding, send, restart, pull, ack, gateway, login, control, get bridge() { return bridge; } };
+  return { ...pair, pilot, db, profiles, deliver, binding, send, restart, pull, ack, gateway, login, meetings, port, control, get bridge() { return bridge; } };
 }
 
 it('issues a separate secure session only for the signed-in member and invalidates it on switch or revocation', async () => {
@@ -320,3 +325,28 @@ it('routes a group draft only to the requester, starts once on private confirmat
   expect(send).toHaveBeenCalledTimes(1);
   expect(db.get("SELECT state FROM outbox WHERE kind='attention.remind'")).toMatchObject({ state: 'failed_final' });
 }, 90_000);
+
+it('privately tells only the verified host about a finished meeting, and only when meetings are enabled', async () => {
+  const { bridge, db, port, pilot, gateway, conversation, meetings, send, options: { chatDb, store, access }, profiles } = await fixture();
+  await bridge.poll();
+  await bridge.stop();
+  expect(meetings).not.toHaveBeenCalled();
+  const notes = new MeetingNotes(store, new ReadOnlyRounds(store, { run: async () => undefined }, true, () => undefined));
+  const minutes = new WpsMinutes({ chatDb, store, notes, access, gateway, pilot });
+  const base = { subject: '导出评审', endedAt: Math.floor(Date.now() / 1000) + 5, resource: { kind: 'minutes' as const, id: 'r' } };
+  meetings.mockResolvedValue({ meetings: [{ ...base, meetingId: 'm1', hostId: 'wps-bob' }, { ...base, meetingId: 'm2', hostId: 'wps-alice' }] });
+  profiles.set('wps-alice', { active: false, email: null });
+  const enabled = new WpsPilotBridge({ db, chatDb, companyId, port, conversation, pilot, gateway, minutes, meetings: true,
+    paused: () => false, origin: 'https://rd.example.test' });
+  cleanup.push(() => enabled.stop());
+  await enabled.poll();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send).toHaveBeenCalledWith({ target: 'user', id: 'wps-bob', text: expect.stringContaining('你主持的会议「导出评审」') });
+  expect(minutes.knownMeetings()).toEqual(['m1']);
+  // 没有人再操作时，轮询也会清除过期草稿，网关不可用时同样清除。
+  chatDb.run('UPDATE wps_minutes SET expires_at=?', Date.now() - 1000);
+  vi.mocked(gateway.pull).mockRejectedValueOnce(new Error('offline'));
+  await expect(enabled.poll()).rejects.toThrow('offline');
+  expect(chatDb.get('SELECT body,preview,state FROM wps_minutes')).toEqual({ body: null, preview: '', state: 'expired' });
+  expect(meetings).toHaveBeenCalledTimes(1);
+});

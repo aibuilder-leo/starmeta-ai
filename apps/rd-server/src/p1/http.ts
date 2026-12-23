@@ -133,7 +133,7 @@ const protectedReadRoutes = new Set([
 const protectedWriteRoutes = new Set([
   'POST /api/personal-agent', 'POST /api/personal-agent/:id', 'DELETE /api/personal-agent/:id',
   'POST /api/projects/:id/exploration',
-  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
+  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
   'POST /api/groups/:id/messages/:messageId/retry',
   'POST /api/groups/recommend', 'POST /api/groups/auto', 'POST /api/groups/:id/works', 'POST /api/groups/:id/works/:workId/start',
   ...repositoryWriteRoutes,

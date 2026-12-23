@@ -8,6 +8,7 @@ import type { Store } from '../store';
 import { measureCall } from '../operations-metrics';
 import { log } from '../log';
 import { CardSource } from './task-start';
+import { availableAction } from './meeting-notes';
 import { currentCard } from '../control-plane/design-stage';
 import { eligibleForStage, modelTaskCard, recentCardTurns, syntheticTaskCard, taskCardPrompt, TASK_CARD_PROMPT_VERSION, type CardInput } from './task-card-prompt';
 import { loadEmployeeConfiguration } from '../agent-config';
@@ -220,19 +221,21 @@ export class TaskCards {
       const requestText = body.text ?? null;
       const source = body.baseline && resolveBaseline?.(projectId, body.baseline);
       if (body.baseline && !source) throw new RdError(ErrorCodes.validation, '无法选择开发基线');
-      const digest = requestHash({ requestText, ...(source ? { baseline: source.baseline } : {}), ...(body.repositoryAnalysis ? { repositoryAnalysis: true } : {}), ...(body.designFirst ? { designFirst: true } : {}) });
+      const digest = requestHash({ requestText, ...(body.meetingActionId ? { meetingActionId: body.meetingActionId } : {}), ...(source ? { baseline: source.baseline } : {}), ...(body.repositoryAnalysis ? { repositoryAnalysis: true } : {}), ...(body.designFirst ? { designFirst: true } : {}) });
       const known = this.db.get<{ card_id: string; request_hash: string }>('SELECT card_id,request_hash FROM chat_card_requests WHERE chat_id=? AND request_id=?', ctx.chatId, body.requestId);
       if (known) {
         if (known.request_hash !== digest) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已用于另一需求');
         return this.read(ctx, known.card_id).card;
       }
       if (this.store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.forbidden, '紧急停用中');
+      const meetingAction = body.meetingActionId ? availableAction(this.store.database, projectId, body.meetingActionId) : undefined;
       const input = await this.input(projectId, ctx, requestText);
       this.project(ctx);
       if (!input.turns.length && !requestText) throw new RdError(ErrorCodes.text_required, '先说说要做什么，或者写成 /do <需求描述>');
       const seq = this.db.get<{ seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND state='completed'", ctx.chatId)!.seq;
       const prompt = taskCardPrompt(input);
-      const hash = requestHash(source ? [prompt, source.baseline] : body.repositoryAnalysis ? [prompt, 'repository_analysis'] : body.designFirst ? [prompt, 'design_first'] : prompt);
+      const inputHash = requestHash(source ? [prompt, source.baseline] : body.repositoryAnalysis ? [prompt, 'repository_analysis'] : body.designFirst ? [prompt, 'design_first'] : prompt);
+      const hash = meetingAction ? requestHash([inputHash, meetingAction.id]) : inputHash;
       const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND prompt_version=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, TASK_CARD_PROMPT_VERSION, new Date(Date.now() - 60_000).toISOString());
       if (cached) {
         const card = TaskCard.parse(JSON.parse(cached.card_json));
@@ -270,6 +273,7 @@ export class TaskCards {
       const at = new Date().toISOString();
       const card = TaskCard.parse({ title: '', acceptance: [], workType: 'feature', signals: [], needsDesign: false, reasons: [], ...output,
         ...(source && output ? { baseline: source.baseline } : {}),
+        ...(meetingAction ? { meetingAction } : {}),
         ...(output && output.workType !== 'analysis' && (source || isIndependentWorkspace(this.store, projectId))
           ? { diffOnly: true, diffOnlyRequired: true } : {}),
         assignments: output ? assignments(current, output.needsDesign, output.assignments, output.workType) : [],

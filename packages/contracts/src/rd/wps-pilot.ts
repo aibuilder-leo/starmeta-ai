@@ -55,6 +55,16 @@ export const WpsWebLogin = WpsWebCode.extend({ challenge: WpsWebStart.shape.chal
 export const WpsWebSession = z.strictObject({ ok: z.literal(true) });
 export type WpsWebLogin = z.infer<typeof WpsWebLogin>;
 
+/** WPS 会议与会后资源的 ID，只作为路径片段使用。 */
+export const WpsResourceId = z.string().regex(/^[\w.~:@=-]{1,256}$/).refine(value => value !== '.' && value !== '..');
+export const WpsMeetingResource = z.strictObject({ kind: z.enum(['minutes', 'recordings']), id: WpsResourceId });
+/** 已结束且有会后内容的会议。这里只有元数据，转写要等主持人确认后才读取。 */
+export const WpsMeeting = z.strictObject({ meetingId: WpsResourceId, subject: z.string().trim().min(1).max(100), hostId: id,
+  endedAt: z.number().int().positive(), resource: WpsMeetingResource });
+export type WpsMeeting = z.infer<typeof WpsMeeting>;
+export const WPS_MINUTES_CHARS = 32000;
+const WpsTranscript = z.string().trim().min(1).max(WPS_MINUTES_CHARS);
+
 // Private mutually authenticated gateway protocol. No arbitrary API forwarding.
 export const WpsGatewayRpc = {
   login: {
@@ -70,11 +80,35 @@ export const WpsGatewayRpc = {
     output: z.strictObject({ ok: z.literal(true) }),
   },
   send: { input: WpsReply.extend({ id }), output: z.strictObject({ messageId: id }) },
+  /** 试点群最近的文本消息，按时间升序。 */
+  history: {
+    input: z.strictObject({ chatId: id, since: z.number().int().positive(), until: z.number().int().positive() })
+      .refine(range => range.until > range.since && range.until - range.since <= 86400),
+    output: z.strictObject({ messages: z.array(z.strictObject({ senderId: id, at: z.number().int().positive(), text: z.string().trim().min(1).max(5000) })).max(50) }),
+  },
+  meetings: {
+    input: z.strictObject({ known: z.array(WpsResourceId).max(200) }),
+    output: z.strictObject({ meetings: z.array(WpsMeeting).max(20) }),
+  },
+  transcript: {
+    input: z.strictObject({ meetingId: WpsResourceId, resource: WpsMeetingResource }),
+    output: z.strictObject({ text: WpsTranscript.nullable(), truncated: z.boolean() }),
+  },
   user: {
     input: z.strictObject({ userId: id }),
     output: z.strictObject({ email: z.email().nullable(), active: z.boolean(), externalIdHash: z.string().regex(/^[0-9a-f]{64}$/).optional() }),
   },
 };
+
+const MINUTES = /^(?:请|帮我|麻烦)?(?:把)?(?:最近\s*(\d{1,2})\s*个?小时的?)?(?:本群|群聊|群里|群内)?(?:的)?(?:讨论|消息)?(?:整理|生成|总结)(?:一下|成|为)?(?:最近\s*(\d{1,2})\s*个?小时的?)?(?:本群|群聊|群里|群内)?(?:的)?(?:讨论|会议)?(?:的)?纪要[，,\s]*(?:最近\s*(\d{1,2})\s*个?小时)?[。.!！\s]*$/u;
+
+/** 群里 @ 员工整理讨论纪要。整句匹配，“纪要功能有问题，修一下”之类的需求不算。默认最近 2 小时，最长 24 小时。 */
+export function wpsMinutesCommand(text: string): { hours: number } | null {
+  const match = MINUTES.exec(text.trim());
+  if (!match) return null;
+  const hours = Number(match[1] ?? match[2] ?? match[3] ?? 2);
+  return { hours: Math.min(24, Math.max(1, hours)) };
+}
 
 const QUESTION_START = /^(?:请问|咨询一下|为什么|为啥|怎么|如何|怎样|是否|能否|有没有|是不是|哪|什么|谁|多少|几)/u;
 const QUESTION_END = /(?:[?？]|吗|呢|么)[。！!\s]*$/u;

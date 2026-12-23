@@ -130,6 +130,17 @@ export function normalizeWpsPrivateMessage(item: unknown, companyId: string, use
   return message && { at, message };
 }
 
+/** 已核验试点群的历史消息。忽略机器人、外部成员、非文本内容，以及发给机器人的指令。 */
+export function normalizeWpsGroupMessage(item: unknown, app: Installation, chatId: string) {
+  const row = privateItem.safeParse(item).data;
+  if (!row || row.chat_id !== chatId || row.sender.type !== 'user' || row.sender.app_id ||
+      (row.sender.company_id && row.sender.company_id !== app.companyId)) return;
+  const { text, addressed } = extractText(row, app);
+  const body = text?.replace(/<at\b[^>]*>([\s\S]*?)<\/at>/giu, '@$1').trim().slice(0, 5000);
+  if (addressed || !body) return;
+  return { senderId: row.sender.id, at: row.ctime >= 1e12 ? Math.floor(row.ctime / 1000) : row.ctime, text: body };
+}
+
 /** WPS v7 事件安全校验。验签失败不确认，签名有效但不处理的消息仅确认接收。 */
 export function readWpsStreamEvent(input: unknown, app: Installation & { appSecret: string }) {
   const frame = event.safeParse(input).data;

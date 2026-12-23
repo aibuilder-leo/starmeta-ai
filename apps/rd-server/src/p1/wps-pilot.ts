@@ -7,13 +7,15 @@ import type { WpsPilotOptions } from '../wps-gateway-client';
 import { P1Attention } from './attention';
 import type { P1IntegrationsHttpOptions } from './integrations-http';
 import { recordP1Audit, SqliteProjectAccess } from './project-access';
-import type { WpsConversation } from './wps-conversation';
+import { wpsAccountKey, type WpsConversation } from './wps-conversation';
+import type { WpsMinutes } from './wps-minutes';
 import { verifyPilotUser } from './wps-integration-port';
 import { WpsNotifications } from './wps-notify';
 
 type Options = WpsPilotOptions & Pick<P1IntegrationsHttpOptions, 'db' | 'port'> & {
   chatDb: Db;
   conversation: Pick<WpsConversation, 'handle'>;
+  minutes?: WpsMinutes;
   origin: string;
   paused: () => boolean;
 };
@@ -27,6 +29,8 @@ export class WpsPilotBridge {
   private polling?: Promise<void>;
   private stopped = false;
   private nextEnrollment = 0;
+  private nextMeetings = 0;
+  private announcing = false;
   private healthy?: boolean;
 
   constructor(private readonly opts: Options) {
@@ -190,8 +194,23 @@ export class WpsPilotBridge {
     }
   }
 
+  /** 会后私信主持人，确认前只有会议主题和时间，不读取转写。结果不明时不重发。 */
+  private async announceMeetings() {
+    const { gateway, minutes, pilot, meetings } = this.opts;
+    if (!minutes || !meetings) return;
+    const result = await gateway.meetings({ known: minutes.knownMeetings() });
+    if (this.stopped) return;
+    for (const meeting of result.meetings) {
+      const pair = pilot.users.find(user => user.wpsUserId === meeting.hostId), bound = pair && this.current(pair);
+      if (!pair || !bound || this.stopped || !await this.check(pair, bound.bindingKey)) continue;
+      const text = minutes.announce(meeting, bound.caller, wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey));
+      if (text) await gateway.send({ target: 'user', id: pair.wpsUserId, text }).catch(() => { log.warn('wps_meeting_notice_unconfirmed', {}); });
+    }
+  }
+
   async poll() {
     const { gateway, chatDb, companyId } = this.opts;
+    this.opts.minutes?.expire();
     const { message, connected, companyId: tenant } = await gateway.pull({});
     if (tenant !== companyId) throw new Error('wps_tenant_mismatch');
     if (!this.opts.paused() && Date.now() >= this.nextEnrollment) {
@@ -202,6 +221,12 @@ export class WpsPilotBridge {
     if (message && !this.stopped) {
       await this.receive(message);
       await gateway.ack({ chatId: message.chatId, messageId: message.messageId });
+    }
+    // 查询会议较慢，不阻塞消息收取。
+    if (!this.stopped && !this.opts.paused() && !this.announcing && Date.now() >= this.nextMeetings) {
+      this.nextMeetings = Date.now() + 5 * 60_000;
+      this.announcing = true;
+      void this.announceMeetings().catch(() => { log.warn('wps_meetings_unavailable', {}); }).finally(() => { this.announcing = false; });
     }
     this.health(connected && this.opts.pilot.users.every(p => !!this.current(p)));
     return !!message;
