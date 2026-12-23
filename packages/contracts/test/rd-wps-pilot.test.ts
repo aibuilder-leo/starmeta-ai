@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  WpsGatewayRpc, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
+  WpsGatewayRpc, wpsGroupSyncConfig, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
 } from '../src/rd';
 
 it('keeps WPS web login identity, tokens and redirect targets off the browser protocol', () => {
@@ -48,6 +48,19 @@ it('scopes each WPS group to 2–7 distinct accounts without limiting private-on
   }
   expect(WpsPilot.safeParse({ ...pilot, groups: ['*'] }).success).toBe(false);
   expect(WpsPilot.safeParse({ ...pilot, groups: ['group-a', 'group-a'] }).success).toBe(false);
+});
+
+it('requires an explicit bot identity and a distinct subset of pilot groups for history recovery', () => {
+  const pilot = WpsPilot.parse({ projectId: 'p', users: [{ userId: 'a', wpsUserId: 'x' }, { userId: 'b', wpsUserId: 'y' }],
+    groups: ['owned', 'other'] });
+  const sync = wpsGroupSyncConfig(pilot);
+  const scope = { botId: 'sp-1', groups: ['owned'] };
+  expect(sync.parse(scope)).toEqual(scope);
+  for (const groups of [[], ['*'], ['owned', 'owned'], ['unknown']]) {
+    expect(sync.safeParse({ ...scope, groups }).success).toBe(false);
+  }
+  expect(sync.safeParse({ groups: scope.groups }).success).toBe(false);
+  expect(sync.safeParse({ ...scope, botId: '*' }).success).toBe(false);
 });
 
 it('keeps a smaller group pinned when a pilot grows and rejects ambiguous or unknown members', () => {

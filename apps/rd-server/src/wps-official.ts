@@ -207,7 +207,7 @@ export class OfficialWpsClient implements WpsClient {
     if (data?.type === 'p2p' && safeChatId(data.id)) return data.id;
   }
 
-  /** 仅由网关用已核验的单聊 ID 读取一页。查询按秒，响应时间兼容秒和毫秒。 */
+  /** 仅由网关用已核验的单聊或试点群 ID 读取一页。查询按秒，响应时间兼容秒和毫秒。 */
   async privateMessages(chatId: string, startTime: number, endTime: number, pageToken?: string):
     Promise<{ items: unknown[]; nextPageToken?: string }> {
     if (!safeChatId(chatId) || !Number.isSafeInteger(startTime) || !Number.isSafeInteger(endTime) ||

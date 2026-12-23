@@ -138,8 +138,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function start(installation: WpsPilot = pilot, origin?: string, meetings = false) {
-  service = await launchWpsGateway({ ...app, dataDir, pilot: installation, webOrigin: origin, meetings });
+async function start(installation: WpsPilot = pilot, origin?: string, meetings = false, syncGroups?: { groups: string[]; botId: string }) {
+  service = await launchWpsGateway({ ...app, dataDir, pilot: installation, webOrigin: origin, meetings, syncGroups });
   return wpsGatewayFromEnv({
     STARMATE_P1_MODE: 'writable', STARMATE_WPS_COMPANY_ID: app.companyId, STARMATE_WPS_PILOT: JSON.stringify(installation),
     STARMATE_WPS_TLS_DIR: clientDir, STARMATE_WPS_GATEWAY_URL: 'https://127.0.0.1:' + service.port,
@@ -359,6 +359,23 @@ it('expires undelivered content and drops acknowledged text from the SQLite file
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
   expect((await client.pull({})).message).toBeNull();
   expect(stored()).toBe(false);
+});
+
+it('deduplicates a recovered mention against the stream and keeps the command out of group minutes', async () => {
+  const at = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(at);
+  const entry = { id: 'missed', chat_id: 'g1', ctime: at, type: 'text', sender: { id: 'u1', type: 'user', company_id: 'tenant' },
+    content: { text: { content: '<at id="1">星伴</at> 派活 示例' } },
+    mentions: [{ type: 'user', id: '1', identity: { type: 'sp', id: 'sp-1', company_id: 'tenant' } }] };
+  upstream = url => url.pathname === '/v7/chats/g1/messages' ? { items: [entry] } : undefined;
+  const client = await start(pilot, undefined, false, { groups: ['g1'], botId: 'sp-1' });
+  const expected = { ...message, chatId: 'g1', messageId: 'missed', chatType: 'group' as const,
+    sendTime: Math.floor(at / 1000), text: '派活 示例' };
+  await vi.waitFor(async () => expect((await client.pull({})).message).toEqual(expected));
+  await client.ack({ chatId: 'g1', messageId: 'missed' });
+  await receive(expected);
+  expect((await client.pull({})).message).toBeNull();
+  expect(await client.history({ chatId: 'g1', since: expected.sendTime - 60, until: expected.sendTime })).toEqual({ messages: [] });
 });
 
 it('returns recent human text only from a pilot group that still has exactly the pilot members', async () => {
