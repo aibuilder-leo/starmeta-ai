@@ -7,6 +7,7 @@ import { Dialog, useAction } from '../ui';
 import { cardApi } from './TaskCard';
 import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
+import { DraftProgress, useDrafts } from './DraftActivity';
 
 type Source = { employee: V3Employee; draft: string; previous?: string | undefined } |
   { taskNumber: string; recommendation: string };
@@ -45,6 +46,13 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
   const valid = !!project && !!text && text.length <= limit && (readOnly ? analyze : develop);
   const active = useRef<string | undefined>(undefined);
   const chat = useRef<{projectId:string; id:string} | null>(null);
+  const activity = useDrafts();
+  const preparing = activity.items.find(row => row.chatId === chat.current?.id && row.state === 'preparing');
+  const leave = () => {
+    if (busy && !preparing) return;
+    active.current = undefined;
+    close();
+  };
   useEffect(() => {
     active.current = project?.id;
     return () => { active.current = undefined; };
@@ -55,14 +63,15 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
       if (chat.current?.projectId !== project.id) chat.current = { projectId:project.id, id:(await chatApi.create(project.id)).id };
       if (active.current !== project.id) return;
       const id = chat.current.id;
-      await cardApi.generate(id, text, { repositoryAnalysis:readOnly, preferredEmployeeId:employee?.id });
-      if (active.current !== project.id) return;
+      await activity.track(id,project.id,() => cardApi.generate(id, text, { repositoryAnalysis:readOnly, preferredEmployeeId:employee?.id }),
+        () => active.current === project.id);
       refresh();
+      if (active.current !== project.id) return;
       location.hash = shellLink('/chat/' + encodeURIComponent(id));
     });
   };
   return <div className="project-draft" onKeyDown={event => event.stopPropagation()}>
-    <Dialog open title={employee ? '交给' + employee.name : '按报告安排修复'} onClose={() => { if (!busy) close(); }}>
+    <Dialog open title={employee ? '交给' + employee.name : '按报告安排修复'} onClose={leave}>
       <p>{employee ? '只把下方文字带入项目。私聊历史和员工回复不会附上。' : '已带入报告建议。请删去本次不需要的内容。'}确认任务卡后才会开工。</p>
       <label>目标项目
         <select value={project ? selected : ''} disabled={busy || (projects.length === 1 && !!project)}
@@ -81,9 +90,9 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
       </label>
       {text.length > limit && <p role="alert">超出 {text.length - limit} 字，请精简后再提交。</p>}
       {error && <p role="alert">{error}</p>}
-      {busy && <p role="status">正在整理验收条件和分工，尚未派活…</p>}
+      {preparing && <DraftProgress since={preparing.since}/>}
       <div className="acts">
-        <button type="button" className="btn" disabled={busy} onClick={close}>取消</button>
+        <button type="button" className="btn" disabled={busy && !preparing} onClick={leave}>{preparing ? '先做别的' : '取消'}</button>
         <button type="button" className="btn ink" disabled={!valid || busy} onClick={submit}>{busy ? '正在整理…' : '生成任务卡'}</button>
       </div>
     </Dialog>

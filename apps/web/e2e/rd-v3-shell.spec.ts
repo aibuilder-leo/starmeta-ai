@@ -1782,6 +1782,108 @@ test('已验收的只读报告可选择性带入建议，生成修复草稿前�
   expect(sent).toEqual([]);
 });
 
+test('任务卡等待只锁定原输入，切换项目仍能写，完成后手动返回确认', async ({page}) => {
+  const sent=await mock(page);
+  let resolve!:()=>void;
+  const wait=new Promise<void>(done=>{ resolve=done; });
+  const text='帮我修复导入，保持首次数据';
+  const posted:string[]=[];
+  const chat={id:chatId,title:'导入任务',projectId:'p1',createdAt:now,updatedAt:now};
+  await page.route('**/api/overview',route=>route.fulfill({json:{projects:[{id:'p1',name:'订单'},{id:'p2',name:'仓储'}],
+    employees:[{id:'e1',name:'阿程',state:'ready',skills:['code'],projectIds:['p1','p2']}],sessions:{inbox:[],active:[],recent:[]}}}));
+  await page.route('**/api/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',
+    body:'event: snapshot\ndata: '+JSON.stringify({chat,turns:[]})+'\n\n'}));
+  await page.route('**/api/chats/*/task-card',async route=>{
+    if (route.request().method()==='POST') {posted.push(route.request().postDataJSON().text);await wait;}
+    return route.fulfill({json:{id:'card',chatId,projectId:'p1',title:'修复导入',state:'proposed',workType:'bugfix',
+      requestText:text,acceptance:['重试新增 0 行'],assignments:[{stage:'build',employeeId:'e1'}],signals:[]}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const box=page.getByRole('textbox',{name:'输入消息'});
+  await box.fill(text);
+  await box.press('Enter');
+  await expect(page.getByRole('region',{name:'任务卡进度'})).toContainText('整理任务卡 · 订单');
+  await expect(box).not.toBeEditable();
+  await page.getByRole('combobox',{name:'新对话关联项目'}).selectOption('p2');
+  await box.fill('仓库盘点草稿');
+  resolve();
+  const link=page.getByRole('link',{name:'查看任务卡 · 订单'});
+  await expect(link).toBeVisible();
+  await expect(box).toHaveValue('仓库盘点草稿');
+  await expect(page).toHaveURL(/#\/v3$/);
+  await link.click();
+  await expect(page.getByRole('button',{name:'开始任务'})).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await page.getByRole('button',{name:'新对话',exact:true}).click();
+  await page.getByRole('combobox',{name:'新对话关联项目'}).selectOption('p2');
+  await expect(box).toHaveValue('仓库盘点草稿');
+  expect(posted).toEqual([text]);
+  expect(sent).toEqual([]);
+});
+
+test('从员工私聊发起后可收起整理窗口，晚到的结果不带走私聊草稿', async ({page}) => {
+  await mock(page);
+  let resolve!:()=>void;
+  const wait = new Promise<void>(finish=>{resolve=finish;});
+  const emp={id:'e1',name:'阿程',state:'ready',skills:['code'],projectIds:['p1']};
+  await page.route('**/api/overview',route=>route.fulfill({json:{projects:[{id:'p1',name:'订单'}],employees:[emp],sessions:{inbox:[],active:[],recent:[]}}}));
+  const writes:unknown[]=[];
+  await page.route('**/api/chats/*/task-card',async route=>{
+    writes.push(route.request().postDataJSON());
+    await wait;
+    return route.fulfill({json:{id:'draft',chatId,projectId:'p1',state:'paused',paused:{reason:'runtime_timeout'}}});
+  });
+  await page.goto('/#/v3/dm/e1?shell=3');
+  const input=page.getByRole('textbox',{name:'私聊输入'});
+  await input.fill('只在这里留存');
+  await page.getByRole('button',{name:'交给这位员工'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByRole('textbox').fill('修复导入');
+  await dialog.getByRole('button',{name:'生成任务卡'}).click();
+  await dialog.getByRole('button',{name:'先做别的'}).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(input).toHaveValue('只在这里留存');
+  await input.fill('第二条私聊草稿');
+  resolve();
+  await expect(page.getByRole('link',{name:'查看暂停原因 · 订单'})).toBeVisible();
+  await expect(page).toHaveURL(/#\/v3\/dm\/e1$/);
+  await expect(input).toHaveValue('第二条私聊草稿');
+  expect(writes).toEqual([expect.objectContaining({text:'修复导入',preferredEmployeeId:'e1'})]);
+  await page.getByRole('button',{name:'关闭任务卡提示 订单'}).click();
+  await expect(page.getByRole('region',{name:'任务卡进度'})).toHaveCount(0);
+});
+
+test('发起整理后项目被移除，晚到的任务卡不会出现在其他项目',async({page})=>{
+  await mock(page);
+  await page.clock.install();
+  let revoked=false, release!:()=>void;
+  const wait=new Promise<void>(resolve=>{release=resolve;});
+  const other={id:'p2',name:'仓储'};
+  await page.route('**/api/overview',route=>route.fulfill({json:{
+    projects:revoked?[other]:[{id:'p1',name:'订单'},other],employees:[],sessions:{inbox:[],active:[],recent:[]},
+  }}));
+  await page.route('**/api/chats/*/task-card',async route=>{
+    await wait;
+    return route.fulfill({json:{id:'late',chatId,projectId:'p1',title:'旧项目修复',state:'proposed'}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const box=page.getByRole('textbox',{name:'输入消息'});
+  await box.fill('帮我修复订单重复导入');
+  await box.press('Enter');
+  await expect(page.getByRole('region',{name:'任务卡进度'})).toBeVisible();
+  revoked=true;
+  await page.clock.fastForward(13000);
+  await expect(page.getByRole('combobox',{name:'新对话关联项目'})).toHaveValue('p2');
+  await box.fill('仓储草稿');
+  const received=page.waitForResponse(response=>response.url().endsWith('/task-card'));
+  release();
+  await received;
+  await expect(page.getByRole('region',{name:'任务卡进度'})).toHaveCount(0);
+  await expect(page.getByText('旧项目修复')).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/v3$/);
+  await expect(box).toHaveValue('仓储草稿');
+});
+
 test('交付详情定位文件、长行换行并把测试输出绑定到本版候选', async ({page}) => {
   await mock(page);
   let mismatched = false;

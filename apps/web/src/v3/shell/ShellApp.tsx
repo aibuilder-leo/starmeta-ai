@@ -1,6 +1,7 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GroupSummary, ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { ProjectDraft } from './ProjectDraft';
+import { DraftActivity, DraftProgress, DraftShelf, useDraftActivity, useDrafts } from './DraftActivity';
 import { DraftMode, suggestedMode, useDraftMode } from './DraftMode';
 import { ChatComposer, ChatReply, Question, useChatDraft } from './ChatComposer';
 import { useAutoTeam, type TeamAccess } from './AutoTeam';
@@ -260,6 +261,7 @@ export function ShellApp() {
   const employees = (overview?.employees ?? []).filter(employee => employee.state !== 'disabled' || employee.canManage);
   const profile = route.name === 'dm' ? employees.find(item => item.id === route.id) : undefined;
   const profileScope = JSON.stringify([scopeKey, profile?.id, profile?.projectIds, profile?.canChat, profile?.canManage]);
+  const drafts = useDraftActivity(JSON.stringify([userId,scopeKey]),route.name === 'chat' ? route.id : undefined,removed?.id,notify);
   const groups = useMemo(() => {
     const cards = [...(overview?.sessions?.inbox ?? overview?.inbox ?? []), ...(overview?.sessions?.active ?? overview?.active ?? [])];
     const visible = new Set(overview?.projects?.map(project => project.id));
@@ -316,6 +318,7 @@ export function ShellApp() {
     <AssistantScope enabled={scopeReady && !overview?.preview && Boolean(overview?.personalAgent)}>
     <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
       ? { user: identity.userId, projects, manageableProjectIds: overview?.manageableProjectIds ?? [], notify } : undefined}>
+    <DraftActivity.Provider value={drafts}>
     <div className="sm-shell">
       <div className="shell" style={style} data-route={route.name} data-admin={route.name === 'admin' ? 'true' : undefined}
         data-reading={reading || undefined} data-sheet={sheet} onKeyDown={event => {
@@ -406,6 +409,7 @@ export function ShellApp() {
       {wizard && (!hireFor || hireProjects.length > 0) && <Wizard projects={hireProjects} initialProjectId={hireFor} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>
+    </DraftActivity.Provider>
     </GrowthScope.Provider>
     </AssistantScope>
   );
@@ -509,6 +513,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
         })}
       </section>}
       <div className="pb nav-list" hidden={inboxOpen}>
+        {!query && <DraftShelf projects={projects}/>}
         {query && !history.length && !teams.length && !tasks.length && !people.length && !folders.length &&
           !(meetings && projectId && matches('会议纪要')) && <p className="empty" role="status">没有找到匹配的内容</p>}
         {history.length > 0 && <NavSection label={query ? '对话' : '最近对话'} count={history.length} searching={!!query}>
@@ -596,22 +601,28 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const [cardError, setCardError] = useState('');
   const scope = chatId ? 'chat:' + chatId : 'new:' + (projectId ?? '');
   const draft = useChatDraft(scope, removed);
+  const activity = useDrafts();
+  const preparing = activity.items.find(row => row.state === 'preparing' && (row.source === scope || row.chatId === chatId));
+  const pendingHere = !!chatId && !!preparing;
+  const [opening, setOpening] = useState<string>();
   const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
   const currentScope = useRef(scope);
   useEffect(() => {
     currentScope.current = scope;
+    setCardError('');
     return () => { currentScope.current = ''; };
   }, [scope]);
   useEffect(() => {
-    setCardError('');
     if (!chatId) { setCard(undefined); return; }
+    if (pendingHere) return;
     const controller = new AbortController();
     void cardApi.latest(chatId, controller.signal).then(value => { if (!controller.signal.aborted) setCard(value); })
       .catch((error: unknown) => { if (!controller.signal.aborted && !(error instanceof RdApiError && [404,422].includes(error.status))) setCardError('读取任务卡失败'); });
     return () => controller.abort();
-  }, [chatId]);
+  }, [chatId, pendingHere]);
   const [view, setView] = useState<ChatView>();
-  const [sending, setSending] = useState(false);
+  const [posting, setSending] = useState(false);
+  const sending = posting || opening === scope || !!preparing;
 
   useEffect(() => {
     setView(undefined); setConnection('ready');
@@ -640,7 +651,6 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const running = activeView?.turns.find(t => t.state === 'running');
   const showIntro = route.name === 'home' || (route.name === 'chat' && activeView?.turns.length === 0 && !visibleCard);
   const scroll = useChatScroll(chatId, route.name === 'chat' && !showIntro);
-  const [preparing, setPreparing] = useState(false);
   const {mode, choose} = useDraftMode(scope, draft.value, !visibleCard || visibleCard.state === 'started');
   const team = useAutoTeam(teamAccess, draft, scope, sending, setSending, { projectId: boundProject ?? undefined },
     !!running || connection === 'unavailable', () => choose('chat'));
@@ -656,17 +666,21 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
     if (sending || running || connection === 'unavailable') return;
     if (!boundProject) { setCardError('先选择项目'); return; }
     if (!text && !view?.turns.some(turn => turn.state === 'completed')) { setCardError('先说说要做什么，或者写成 /do <需求描述>'); return; }
-    setSending(true); setPreparing(true); setCardError('');
+    setOpening(scope); setCardError('');
     try {
       const id = chatId ?? (await chatApi.create(boundProject)).id;
-      const next = await cardApi.generate(id, text, options);
+      setOpening(current => current === scope ? undefined : current);
+      const next = await activity.track(id, boundProject, () => cardApi.generate(id, text, options), () => currentScope.current === scope, scope);
+      if (fromComposer) { draft.clearSent(fromComposer); choose(); }
       if (currentScope.current !== scope) { onChatsChanged(); return; }
       setCard(next);
-      if (fromComposer) { draft.clearSent(fromComposer); choose(); }
       scroll.latest();
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
       onChatsChanged();
-    } catch (error) { if (currentScope.current === scope) setCardError(error instanceof Error ? error.message : '整理失败'); } finally { setPreparing(false); setSending(false); }
+    } catch (error) {
+      setOpening(current => current === scope ? undefined : current);
+      if (currentScope.current === scope) setCardError(error instanceof Error ? error.message : '整理失败');
+    }
   };
   const send = async () => {
     const text = draft.value.trim();
@@ -693,7 +707,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const composer = (placeholder: string, big: boolean) => <>
     {team.panel}
     {question && !canAssign && <div className="hint" role="status">{boundProject ? '此项目下当前账号只能讨论，无法发起仓库分析。' : '此对话未关联项目。请在新对话中选择项目后再分析。'}</div>}
-    {preparing && <div className="draft-progress" role="status">正在整理验收条件和分工，尚未派活…</div>}
+    {preparing && <DraftProgress since={preparing.since}/>}
     {!big && canAssign && !shortcut && team.button && <div className="draft-purpose">{team.button}</div>}
     <ChatComposer team={team} mode={activeMode} key={chatId ?? 'new'} draft={draft} speech={speech} big={big}
       modeBar={showModes && <DraftMode mode={activeMode} busy={sending} select={next => {
@@ -707,7 +721,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
         activeMode === 'analysis' ? '想查哪段代码、哪个问题？员工会附上文件和行号…' : placeholder}
       busy={sending} send={() => void send()} chatId={chatId} running={running} unavailable={connection === 'unavailable'}>
       {!chatId && (projectId ? <label className="pick-project"><WorkspaceIcon name="folder" size={16}/><select className="bind project-choice" aria-label="新对话关联项目" title={projectName}
-        value={projectId} disabled={sending} onChange={event => { setCardError(''); onProjectChange(event.target.value); }}>
+        value={projectId} disabled={posting || opening === scope} onChange={event => { setCardError(''); onProjectChange(event.target.value); }}>
         {Object.entries(projectNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
       </select><WorkspaceIcon name="chevron" size={13}/></label> : <span className="bind">未绑定项目</span>)}
     </ChatComposer>
