@@ -32,6 +32,8 @@ writable:
   authSecret: ""
   # Optional Secret for model, code host and sandbox settings (see deploy/env.example).
   runtimeSecret: ""
+  # Optional existing Secret. Only the writable control plane reads its three KStaff keys.
+  kstaffSecret: ""
   # PVC for the SQLite database, WAL and local backups. Writable by UID/GID 10000.
   dataClaim: ""
   # One writer, one PVC and one backup boundary for both SQLite files.

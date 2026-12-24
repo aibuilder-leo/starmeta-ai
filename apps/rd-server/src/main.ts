@@ -13,8 +13,14 @@ import { repositoryOptionsFromEnv } from './repositories/connections';
 import { officialWpsClientFromEnv } from './wps-official';
 import { wpsGatewayFromEnv } from './wps-gateway-client';
 import { autoTeamMembershipFromEnv } from './p1/auto-team-membership';
+import { kstaffFromEnv } from './kstaff-client';
 
 const env = process.env;
+// Only the enterprise control plane uses the reporting credential. Never inherit it in a worker.
+const kstaff = env.STARMATE_P1_MODE === 'writable' && env.STARMATE_RUNTIME === 'dsh' ? kstaffFromEnv(env) : undefined;
+delete env.KSTAFF_REPORT_TOKEN;
+delete env.KSTAFF_BASE_URL;
+delete env.STARMATE_KSTAFF_BINDINGS;
 const dataDir = resolve(env.STARMATE_DATA_DIR || '.local/rd-data');
 const host = env.STARMATE_HOST || '127.0.0.1';
 const port = Number(env.STARMATE_PORT || env.PORT || 4010);
@@ -76,6 +82,7 @@ if ((repositories.ezoneEnrollment || ezoneOwnerProject) && (!repositories.ezoneE
   throw new Error('Ezone 后台接入需要配置预先登记的 OIDC 项目负责人');
 }
 const opened = openServer(dataDir, {
+  kstaff,
   ...(p1 ? { p1 } : {}),
   authToken,
   allowedOrigins,

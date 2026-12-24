@@ -231,7 +231,8 @@ export class WpsGroupBridge {
     };
     if (!work.task_id) {
       const command = workCommand(group, work, { kind: 'user', issuer: input.caller.issuer, subjectId: input.caller.subjectId });
-      await this.options.start.start(input.caller, { ...command.body, projectId: input.projectId, cardSource: command.source }, command.body.requestId, guard);
+      await this.options.start.start(input.caller, { ...command.body, projectId: input.projectId, cardSource: command.source },
+        command.body.requestId, guard, 'im_wps');
     }
     const current = workById(this.options.store, group.id, row.work_id);
     const task = current.task_id ? this.options.store.mustTask(current.task_id) : undefined;

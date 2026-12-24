@@ -1,4 +1,5 @@
 import { EmployeeModelSettings } from '../employee/EmployeeModelSettings';
+import { KstaffReports } from '../employee/KstaffReports';
 import { EmployeeAvailability, EmployeeProjects } from '../employee/ProjectAssignments';
 import { useEffect, useState } from 'react';
 import { hasReadyProject } from '../employee/assignments';
@@ -194,6 +195,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
     {tab === 'settings' && <>
       {canManage && refresh && <EmployeeAvailability key={employee.state} shell employee={employee} refresh={refresh} />}
       <EmployeeModelSettings key={employee.id} id={employee.id} onSave={version => setEmployee(prev => ({ ...prev, version }))} />
+      {canManage && <KstaffReports employee={employee} overview={overview} />}
       <PrivateSkills id={employee.id} settings onVersion={version => setEmployee({ ...employee, version })} />
       {employee.skills?.includes('research') ? <div className="tip">只读检索，仅在私聊与群内发言。</div> : skillLabel.map(([id, baseLabel]) => {
         const label = employee.position === 'test' && id === 'code' ? '编写测试 · 交付 diff' : baseLabel;
