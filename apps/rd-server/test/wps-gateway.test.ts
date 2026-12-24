@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { requestHash, type WpsPilot, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import { launchWpsGateway } from '../src/wps-gateway';
+import { WpsHistorySync } from '../src/wps-history';
 import { approvalCard } from '../src/p1/wps-native-card';
 import { wpsGatewayFromEnv } from '../src/wps-gateway-client';
 import type { WpsStreamOptions } from '../src/wps-stream';
@@ -376,6 +377,38 @@ it('deduplicates a recovered mention against the stream and keeps the command ou
   await receive(expected);
   expect((await client.pull({})).message).toBeNull();
   expect(await client.history({ chatId: 'g1', since: expected.sendTime - 60, until: expected.sendTime })).toEqual({ messages: [] });
+});
+
+it('fills in the missing reference from the same verified progress mention without blocking other messages', async () => {
+  const at = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+  let poll!: (now: number) => Promise<void>;
+  vi.spyOn(WpsHistorySync.prototype, 'start').mockImplementation(function (this: WpsHistorySync) {
+    poll = this.poll.bind(this);
+  });
+  const client = await start(pilot, undefined, false, { groups: ['g1'], botId: 'sp-1' });
+  const progress = { ...message, chatType: 'group' as const, chatId: 'g1', messageId: 'progress',
+    text: '派活 查看进度', sendTime: Math.floor(at / 1000) };
+  await receive(progress);
+  await receive(message);
+  expect((await client.pull({})).message).toEqual(message);
+  await client.ack({ chatId: message.chatId, messageId: message.messageId });
+  const entry = (sender: string, text: string) => ({ id: 'progress', chat_id: 'g1', ctime: at, type: 'text',
+    sender: { id: sender, type: 'user', company_id: 'tenant' }, quote_msg_id: 'original',
+    content: { text: { content: '<at id="1">星伴</at> ' + text } },
+    mentions: [{ type: 'user', id: '1', identity: { type: 'sp', id: 'sp-1', company_id: 'tenant' } }] });
+  let items = [entry('u2', progress.text), entry('u1', '派活 修复订单')];
+  upstream = url => url.pathname === '/v7/chats/g1/messages' ? { items } : undefined;
+  await poll(at);
+  expect((await client.pull({})).message).toBeNull();
+  items = [entry('u1', progress.text)];
+  await poll(at);
+  expect((await client.pull({})).message).toEqual({ ...progress, quoteMsgId: 'original' });
+  await client.ack({ chatId: 'g1', messageId: 'progress' });
+  await poll(at);
+  await receive({ ...progress, messageId: 'unquoted' });
+  clock.mockReturnValue(at + 20_000);
+  expect((await client.pull({})).message).toEqual({ ...progress, messageId: 'unquoted' });
 });
 
 it('returns recent human text only from a pilot group that still has exactly the pilot members', async () => {

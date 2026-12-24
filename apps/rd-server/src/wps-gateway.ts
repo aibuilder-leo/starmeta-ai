@@ -5,7 +5,7 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
-import { P1IntegrationId, requestHash, wpsDecision, WpsGatewayRpc, wpsGroupSyncConfig, wpsGroupUsers, wpsPendingMeetings, WpsPilot, WpsRobotMessage,
+import { P1IntegrationId, requestHash, wpsDecision, WpsGatewayRpc, wpsGroupProgress, wpsGroupSyncConfig, wpsGroupUsers, wpsPendingMeetings, WpsPilot, WpsRobotMessage,
   type WpsGroupSyncConfig, type WpsMeetingOffer, type WpsSharedApp } from '@starmeta-ai/contracts/rd';
 import { acquireDataDirLock } from './lock';
 import { log } from './log';
@@ -40,31 +40,51 @@ export interface WpsGatewayOptions {
 const maxBytes = 32 * 1024;
 const retentionMs = 10 * 60_000;
 
-function inbox(db: DatabaseSync, scope: string) {
+function inbox(db: DatabaseSync, scope: string, syncGroups?: WpsGroupSyncConfig) {
   db.exec('PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS inbox (' +
     'scope TEXT NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, received INTEGER NOT NULL, ' +
     'body TEXT, PRIMARY KEY (chat_id, message_id)) STRICT');
   const purge = db.prepare('DELETE FROM inbox WHERE scope<>? OR received<?');
   const expire = () => purge.run(scope, Date.now() - retentionMs);
   expire();
-  const exists = db.prepare('SELECT 1 FROM inbox WHERE chat_id=? AND message_id=?');
+  const existing = db.prepare('SELECT body FROM inbox WHERE chat_id=? AND message_id=?');
+  const complete = db.prepare('UPDATE inbox SET body=? WHERE chat_id=? AND message_id=? AND body IS NOT NULL');
+  const needsQuote = (m: WpsRobotMessage) => m.chatType === 'group' && !m.quoteMsgId &&
+    syncGroups?.groups.includes(m.chatId) && wpsGroupProgress(m.text);
   const count = db.prepare('SELECT count(*) AS n FROM inbox WHERE body IS NOT NULL');
   const put = db.prepare('INSERT INTO inbox (scope, chat_id, message_id, received, body) VALUES (?,?,?,?,?)');
-  const first = db.prepare('SELECT body FROM inbox WHERE body IS NOT NULL ORDER BY rowid LIMIT 1');
+  const pending = db.prepare('SELECT received,body FROM inbox WHERE body IS NOT NULL ORDER BY rowid');
   const ack = db.prepare('UPDATE inbox SET body=NULL WHERE chat_id=? AND message_id=?');
   return {
     expire,
-    put(message: WpsRobotMessage) {
+    put(message: WpsRobotMessage, fromHistory = false) {
       expire();
-      if (exists.get(message.chatId, message.messageId)) return false;
+      const prior = existing.get(message.chatId, message.messageId);
+      if (prior) {
+        // A signed mention may arrive without the reference present in authenticated history.
+        // Fill only the missing ID on the same pending message. Never resurrect an acknowledged row.
+        if (fromHistory && message.quoteMsgId && prior.body) {
+          const original = WpsRobotMessage.parse(JSON.parse(String(prior.body)));
+          if (needsQuote(original) && original.senderId === message.senderId && original.text === message.text &&
+              original.companyId === message.companyId && message.chatType === 'group') {
+            complete.run(JSON.stringify({ ...original, quoteMsgId: message.quoteMsgId }), message.chatId, message.messageId);
+          }
+        }
+        return false;
+      }
       if (Number(count.get()?.n) >= 200) throw new Error('wps.inbox_full');
       put.run(scope, message.chatId, message.messageId, Date.now(), JSON.stringify(message));
       return true;
     },
     first() {
       expire();
-      const row = first.get();
-      return row ? WpsRobotMessage.parse(JSON.parse(String(row.body))) : null;
+      for (const row of pending.iterate()) {
+        const message = WpsRobotMessage.parse(JSON.parse(String(row.body)));
+        // Leave room for two history polls without holding up approvals or other messages.
+        if (needsQuote(message) && Date.now() - Number(row.received) < 12_000) continue;
+        return message;
+      }
+      return null;
     },
     ack(chatId: string, messageId: string) {
       // 核心区确认后立即抹除正文。短期保留消息 ID，防止 WPS 重投时重新入队。
@@ -149,7 +169,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     // client.tenant 在获取令牌后比对 /v7/developer/applications/current 返回的企业 ID。
     await client.tenant();
     db = new DatabaseSync(join(dataDir, 'wps-gateway.sqlite'));
-    const queue = inbox(db, requestHash([companyId, appId, pilot, opts.sharedApp, ...(syncGroups ? [syncGroups] : [])]));
+    const queue = inbox(db, requestHash([companyId, appId, pilot, opts.sharedApp, ...(syncGroups ? [syncGroups] : [])]), syncGroups);
     // 核心区断开、没有新消息时也定期清理过期内容。
     cleanup = setInterval(() => {
       try { queue.expire(); } catch { void close(); }
@@ -302,7 +322,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     if (opts.syncPrivate || syncGroups) {
       historySync = new WpsHistorySync(client, companyId, opts.syncPrivate ? [...users] : [], message => {
         if (closing || !permitted(message)) return;
-        const added = queue.put(message);
+        const added = queue.put(message, true);
         if (added && message.chatType === 'group') log.info('wps_group_history_received');
       }, Date.now(), syncGroups && { ...syncGroups, appId, verifiedGroup });
       historySync.start();

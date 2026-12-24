@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, GroupSummary, GroupWorkPlan, RdError, requestHash, wpsGroupUsers, type CallerContext, type GroupRecommendation, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GroupSummary, GroupWorkPlan, RdError, requestHash, wpsGroupProgress, wpsGroupUsers, type CallerContext, type GroupRecommendation, type TaskState, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import type { Store } from '../store';
 import type { ReadOnlyRounds } from '../chat/discussion';
@@ -20,6 +20,10 @@ type Proposal = { work_id: string; group_id: string; chat_id: string; version: n
 export type WpsGroupResult = { privateText: string; groupText?: string; groupId?: string; approvalCode?: string; outcome?: ApprovalResult };
 
 const expired = '确认码无效、已过期或群组已更新。请重新派活。';
+const progressLabels: Record<TaskState, string> = {
+  queued: '正在排队', understanding: '正在分析需求', waiting: '等待处理', running: '正在执行', verifying: '正在验证',
+  review: '等待验收', done: '已完成', partial: '已部分验收', failed: '执行失败', stopped: '已暂停', cancelled: '已取消',
+};
 const safe = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
 
 /**
@@ -161,13 +165,15 @@ export class WpsGroupBridge {
         const task = work.task_id ? this.options.store.mustTask(work.task_id) : undefined;
         const number = task?.public_number || task?.id;
         const proposal = this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE work_id=?', mapped.work_id);
-        const status = task ? `工作项 ${number} 当前状态：${task.state}。后续请在星伴查看详情。` :
+        const version = task && task.delivery_version > 0 ? `，交付版本 v${task.delivery_version}` : '';
+        const status = task ? `工作项 ${number} ${progressLabels[task.state]}${version}。详情请在星伴工作台查看。` :
           proposal?.state === 'cancelled' ? '该群协作草稿已取消，未启动工作项。' :
           !proposal || proposal.expires_at <= Date.now() ? '该群协作草稿已过期，未启动工作项。' :
           '该群协作草稿仍待发起人私聊确认，尚未启动工作项。';
         return { privateText: status, groupText: status, groupId: input.chatId };
       }
     }
+    if (wpsGroupProgress(input.text)) return { privateText: '未找到对应的群任务。请回复原派活消息，发送「@星伴 查看进度」。' };
     const hash = requestHash({ projectId: input.projectId, chatId: input.chatId, requestId: input.requestId, text: input.text });
     const prior = this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE account_key=? AND request_id=?', scope.account, input.requestId);
     if (prior) {
