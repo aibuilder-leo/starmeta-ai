@@ -1,5 +1,5 @@
 /* 星伴工作台视觉刷新。业务组件继续复用原有类名，管理页增加独立的阅读宽度和信息层级。 */
-.sm-shell {
+.sm-shell, .team-room {
   --bg: #f4f6fb;
   --panel: #ffffff;
   --panel-2: #f7f8fc;

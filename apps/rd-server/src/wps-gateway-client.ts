@@ -9,7 +9,8 @@ type Rpc = typeof WpsGatewayRpc;
 type GatewayMethods = {
   [K in keyof Rpc]: (input: z.infer<Rpc[K]['input']>) => Promise<z.infer<Rpc[K]['output']>>;
 };
-export type WpsTransport = Omit<GatewayMethods, 'hostTranscript'> & Partial<Pick<GatewayMethods, 'hostTranscript'>>;
+type OptionalMethods = 'hostTranscript' | 'groupName';
+export type WpsTransport = Omit<GatewayMethods, OptionalMethods> & Partial<Pick<GatewayMethods, OptionalMethods>>;
 export interface WpsPilotOptions {
   gateway: WpsTransport;
   companyId: string;
@@ -75,6 +76,7 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       login: async input => WpsGatewayRpc.login.output.parse(await post('login', input)),
       pull: async input => WpsGatewayRpc.pull.output.parse(await post('pull', input)),
       ack: async input => WpsGatewayRpc.ack.output.parse(await post('ack', input)),
+      groupName: async input => WpsGatewayRpc.groupName.output.parse(await post('groupName', input)),
       history: async input => WpsGatewayRpc.history.output.parse(await post('history', input)),
       meetings: async input => WpsGatewayRpc.meetings.output.parse(await post('meetings', input)),
       hostTranscript: async input => WpsGatewayRpc.hostTranscript.output.parse(await post('hostTranscript', input)),

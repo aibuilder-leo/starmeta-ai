@@ -179,11 +179,15 @@ try {
     expect(await playbackPage.locator('main').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
   };
   await inspectPlayback('desktop');
-  const theme = page.getByTitle('深色',{exact:true});
+  const theme = page.getByRole('button', { name: '切换深浅模式' });
   await theme.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+  await page.reload();
+  await expect(phases).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
   await inspectPlayback('dark');
   await theme.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
   await page.keyboard.press('ArrowRight');
   const summary = phases.getByRole('button',{name:'任务简报'});
   await expect(summary).toHaveAttribute('aria-current','step');
@@ -225,7 +229,8 @@ try {
   expect(created.request().postDataJSON()).toMatchObject({ name: '小星', projectIds: [] });
   await expect(page).toHaveURL(/#\/v3\/dm\/[^/?]+$/);
   const employeeId = page.url().split('/dm/')[1]!;
-  await expect(page.getByText('我的员工', { exact: true })).toBeVisible();
+  await expect(nav.getByRole('button', { name: /^(我的)?员工$/ })).toHaveAttribute('aria-expanded', 'true');
+  await expect(nav.getByRole('button', { name: /小星/ })).toBeVisible();
   const assignments = page.getByTestId('employee-projects');
   await expect(assignments).toContainText('未分配项目');
   const dm = page.getByPlaceholder('和小星单独聊…');

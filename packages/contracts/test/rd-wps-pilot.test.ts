@@ -19,6 +19,17 @@ it('keeps WPS web login identity, tokens and redirect targets off the browser pr
   expect(WpsWebSession.safeParse({ ok: true, ...proof }).success).toBe(false);
 });
 
+it('projects only a single line group title through the private gateway', () => {
+  const { input, output } = WpsGatewayRpc.groupName;
+  expect(input.parse({ chatId: 'team-1' })).toEqual({ chatId: 'team-1' });
+  expect(input.safeParse({ chatId: 'team-1', url: '/v7/users' }).success).toBe(false);
+  expect(output.parse({ name: '  编辑器 & 联调 🧑‍💻  ' })).toEqual({ name: '编辑器 & 联调 🧑‍💻' });
+  for (const name of ['', '   ', '演示\n群', 'a\u202eb', '字'.repeat(61)]) {
+    expect(output.safeParse({ name }).success).toBe(false);
+  }
+  expect(output.safeParse({ name: '讨论组', members: [] }).success).toBe(false);
+});
+
 it('limits gateway operations to typed inputs and results', () => {
   expect(WpsGatewayRpc.pull.input.safeParse({ url: 'https://example.org' }).success).toBe(false);
   expect(WpsGatewayRpc.user.output.safeParse({ active: true, email: null }).success).toBe(true);

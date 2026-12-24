@@ -61,6 +61,28 @@ async function scene(page: Page, solo = false) {
     deny: () => { denied = true; return refresh(); } };
 }
 
+test('从任务页切换主题后，协作现场和事件详情沿用同一套背景和文字颜色', async ({page}) => {
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  const { room } = await scene(page);
+  const nav = page.getByRole('complementary', { name: '工作台导航' });
+  const panel = page.locator('main').first();
+  for (const theme of ['light', 'dark'] as const) {
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(room).toHaveCSS('color-scheme', theme);
+    await expect(room).toHaveCSS('color', await panel.evaluate(el => getComputedStyle(el).color));
+    await room.getByRole('button', { name: '详情', exact: true }).click();
+    const details = page.getByRole('dialog', { name: '事件详情' });
+    await expect(details).toHaveCSS('background-color', await panel.evaluate(el => getComputedStyle(el).backgroundColor));
+    await page.keyboard.press('Escape');
+    await checkWorkspaceAccess(page, '协作现场 · ' + theme);
+    await room.getByRole('button', { name: '关闭协作现场' }).click();
+    if (theme === 'light') {
+      await nav.getByRole('button', { name: '切换深浅模式' }).click();
+      await page.getByRole('button', { name: '协作现场', exact: true }).click();
+    }
+  }
+});
+
 test('协作现场按实际交接回放，增量到达后可回到实时，撤权即清空', async ({page}) => {
   const { room, advance, deny } = await scene(page);
   await expect(room.getByText('9 条事件')).toBeVisible();
@@ -112,5 +134,5 @@ test('窄屏独立任务只显示实际员工，解散的群不占用侧栏，�
   await room.getByRole('button', { name: '关闭协作现场' }).click();
   await page.setViewportSize({ width: 1400, height: 860 });
   await expect(page.getByRole('heading', { name: /修复 Agent/ })).toBeVisible();
-  await expect(page.getByText('任务群', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: '工作台导航' }).getByText(/修复 Agent/)).toHaveCount(0);
 });

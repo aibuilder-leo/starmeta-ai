@@ -9,6 +9,7 @@ import { P1Attention } from './attention';
 import type { P1IntegrationsHttpOptions } from './integrations-http';
 import { recordP1Audit, SqliteProjectAccess } from './project-access';
 import { wpsAccountKey, type WpsConversation } from './wps-conversation';
+import type { WpsGroupBridge } from './wps-groups';
 import type { WpsMinutes } from './wps-minutes';
 import { verifyPilotUser } from './wps-integration-port';
 import { WpsNotifications } from './wps-notify';
@@ -18,6 +19,7 @@ type Options = WpsPilotOptions & Pick<P1IntegrationsHttpOptions, 'db' | 'port'> 
   chatDb: Db;
   conversation: Pick<WpsConversation, 'handle' | 'recordApprovalCard' | 'ownsCode' | 'pendingUpdates' | 'updated'>;
   minutes?: WpsMinutes;
+  groups?: WpsGroupBridge;
   origin: string;
   paused: () => boolean;
 };
@@ -29,6 +31,7 @@ export class WpsPilotBridge {
   readonly reminders: OutboxChannel;
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
+  private naming: Promise<void> | undefined;
   private stopped = false;
   private nextEnrollment = 0;
   private nextMeetings = 0;
@@ -297,6 +300,12 @@ export class WpsPilotBridge {
       await this.receive(message);
       await gateway.ack({ chatId: message.chatId, messageId: message.messageId });
     }
+    const { groups, pilot } = this.opts;
+    if (groups && gateway.groupName && !this.stopped && !this.opts.paused() && !this.naming && Date.now() >= groups.nextNameSync) {
+      this.naming = groups.refreshNames(gateway.groupName, chatId => wpsGroupUsers(pilot, chatId).every(pair => !!this.current(pair)))
+        .catch(() => { log.warn('wps_group_name_unavailable'); })
+        .finally(() => { this.naming = undefined; });
+    }
     // 查询会议较慢，不阻塞消息收取。
     if (!this.stopped && !this.opts.paused() && !this.announcing && Date.now() >= this.nextMeetings) {
       this.nextMeetings = Date.now() + 5 * 60_000;
@@ -328,5 +337,6 @@ export class WpsPilotBridge {
     this.stopped = true;
     clearTimeout(this.timer);
     await this.polling;
+    await this.naming;
   }
 }

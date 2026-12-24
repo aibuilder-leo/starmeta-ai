@@ -1,6 +1,6 @@
 /* 基础组件与布局。工作台导航、首页及对话见 workspace.css。 */
 
-.sm-shell {
+.sm-shell, .team-room {
   --bg: #f7f8fb; --panel: #fff; --panel-2: #f5f6fa; --line: #e7eaf1; --line-2: #d9deea;
   --fg: #1c2231; --fg-2: #424b60; --fg-3: #616c81; --fg-4: var(--fg-3);
   --ink: #202538; --on-ink: #fff; --accent: #384dd0; --accent-bg: #edf0ff;
@@ -11,7 +11,7 @@
   --mono: ui-monospace, 'SF Mono', Menlo, monospace;
   --r: 16px;
 }
-:root[data-theme='dark'] .sm-shell {
+:root[data-theme='dark'] :is(.sm-shell, .team-room) {
   --bg: #141419; --panel: #1b1b21; --panel-2: #24242c; --line: #30303b; --line-2: #3f3f4a;
   --fg: #f5f5f8; --fg-2: #d2d2dd; --fg-3: #aaaab9; --fg-4: var(--fg-3);
   --ink: #fafaff; --on-ink: #17171f; --accent: #acb6ff; --accent-bg: #2d3152;

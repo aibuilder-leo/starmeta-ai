@@ -27,7 +27,8 @@ export function memberContext(req: FastifyRequest, store: Store, p1?: P1Http): P
     } };
 }
 
-export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: ReadOnlyRounds, p1?: P1Http) {
+export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: ReadOnlyRounds, p1?: P1Http,
+  wpsGroups?: { source(groupId: string): GroupSummary['wps'] }) {
   const store = cp.store;
   const db = store.database;
   const person = (req: FastifyRequest) => memberContext(req, store, p1);
@@ -42,7 +43,7 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
     const ids = (kind: string) => members.filter(m => m.member_kind === kind).map(m => m.member_id);
     const employeeIds = ids('employee').filter(e => store.activeEmployeeProjects(e).includes(row.project_id));
     const team = db.get<{ leadEmployeeId: string }>('SELECT mode,lead_id AS leadEmployeeId FROM group_teams WHERE group_id=?', id);
-    return GroupSummary.parse({ id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at, version: row.version, archived: false,
+    return GroupSummary.parse({ id, projectId: row.project_id, name: row.name, wps: wpsGroups?.source(id), updatedAt: row.updated_at, version: row.version, archived: false,
       team: team && employeeIds.includes(team.leadEmployeeId) ? team : null, canManage: row.created_by === who.userId, employeeIds, userIds: ids('user') });
   }
   registerGroupWork(app, cp, rounds, p1, (req, id = groupId(req)) => read(id, person(req)), notify,
@@ -166,6 +167,8 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
     const who = person(req), group = read(groupId(req), who), body = GroupPatch.parse(req.body);
     if (!group.canManage) throw new RdError(ErrorCodes.forbidden, '只有创建人可修改群组');
     p1?.cardDispatcher(req, group.projectId);
+    if (group.wps === 'linked' && body.name && body.name !== group.name)
+      throw new RdError(ErrorCodes.validation, '群名称与 WPS 协作同步，请在 WPS 中修改');
     const team = body.team === undefined ? group.team : body.team;
     if (!body.archived && team && (body.team || body.employeeIds)) {
       await checkLead(group.projectId, team, body.employeeIds ?? group.employeeIds);
@@ -174,9 +177,9 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
     }
     db.tx(() => {
       if (body.employeeIds || body.userIds) membership(group.id, group.projectId, who, body.userIds ?? group.userIds, body.employeeIds ?? group.employeeIds);
-      setLead(group.id, team);
-      if (!db.run('UPDATE chat_groups SET name=?,archived=?,updated_at=?,version=version+1 WHERE id=? AND version=?',
-        body.name ?? group.name, body.archived ? 1 : 0, new Date().toISOString(), group.id, body.expectedVersion).changes)
+      if (body.team !== undefined) setLead(group.id, team);
+      if (!db.run('UPDATE chat_groups SET name=coalesce(?,name),archived=?,updated_at=?,version=version+1 WHERE id=? AND version=?',
+        group.wps === 'linked' ? null : body.name ?? null, body.archived ? 1 : 0, new Date().toISOString(), group.id, body.expectedVersion).changes)
         throw new RdError(ErrorCodes.version_conflict, '群组已更新');
       store.audit(body.archived ? 'group.dissolved' : 'group.changed', body.archived ? `解散群组 ${group.name}` : group.id, {});
     });

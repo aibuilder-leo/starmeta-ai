@@ -17,6 +17,7 @@ import { openP1PreviewServer } from '../src/p1/preview-server';
 import { prepareP1PreviewSnapshot } from '../src/p1/preview-snapshot';
 import { createWritableP1 } from '../src/p1/writable';
 import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
+import { WpsGroupBridge } from '../src/p1/wps-groups';
 import { WpsPilotBridge } from '../src/p1/wps-pilot';
 import { WpsMinutes } from '../src/p1/wps-minutes';
 import { ReadOnlyRounds } from '../src/chat/discussion';
@@ -591,6 +592,36 @@ it('routes a group draft only to the requester, starts once on private confirmat
   expect(send).toHaveBeenCalledTimes(1);
   expect(db.get("SELECT state FROM outbox WHERE kind='attention.remind'")).toMatchObject({ state: 'failed_final' });
 }, 90_000);
+
+it('syncs an existing group on an idle poll and keeps polling while a single name lookup is in flight', async () => {
+  const { db, port, pilot, gateway, conversation, send, options, alice, projectId, control } = await fixture();
+  const rounds = new ReadOnlyRounds(options.store, { run: async () => undefined }, true, () => undefined);
+  const groups = new WpsGroupBridge({ ...options, db, rounds, pilot, companyId });
+  const at = new Date().toISOString(), users = pilot.users.map(u => u.userId);
+  db.run('INSERT INTO chat_groups(id,project_id,name,created_by,created_at,updated_at,request_id,input_hash) VALUES(?,?,?,?,?,?,?,?)',
+    'bound', projectId, '原群名', alice.userId, at, at, 'seed', hash('seed'));
+  for (const id of users) db.run("INSERT INTO chat_group_members VALUES('bound','user',?)", id);
+  db.run('INSERT INTO wps_group_bindings(chat_id,company_id,project_id,group_id,users_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+    group.chatId, companyId, projectId, 'bound', JSON.stringify(users), at, at);
+  let finish!: (title: { name: string }) => void;
+  const pending = new Promise<{ name: string }>(resolve => { finish = resolve; });
+  const groupName = vi.fn(() => pending);
+  const enabled = new WpsPilotBridge({ db, chatDb: options.chatDb, companyId, port, conversation, groups, pilot,
+    gateway: { ...gateway, groupName }, paused: () => control.paused, origin: 'https://rd.example.test' });
+  cleanup.push(() => enabled.stop());
+  control.paused = true;
+  await enabled.poll();
+  expect(groupName).not.toHaveBeenCalled();
+  control.paused = false;
+  await enabled.poll();
+  await enabled.poll();
+  expect(groupName).toHaveBeenCalledWith({ chatId: group.chatId });
+  finish({ name: '新版体验组' });
+  await vi.waitFor(() => expect(db.get('SELECT name FROM chat_groups')).toEqual({ name: '新版体验组' }));
+  await enabled.poll();
+  expect(groupName).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+});
 
 it('privately tells only the verified host about a finished meeting, and only when meetings are enabled', async () => {
   const { bridge, db, port, pilot, gateway, conversation, meetings, send, options: { chatDb, store, access }, profiles } = await fixture();

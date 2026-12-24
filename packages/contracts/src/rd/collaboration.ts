@@ -39,6 +39,7 @@ export const GroupPost = z.strictObject({
 });
 export const GroupSummary = z.strictObject({
   ...groupFields, team: groupTeamSettings, projectId: id, id, version: z.number().int(), canManage: z.boolean(), updatedAt: z.string(), archived: z.boolean().optional(),
+  wps: z.enum(['linked', 'history']).optional(),
   people: z.array(GroupPerson).max(GROUP_USER_LIMIT).optional(),
 }).refine(g => !g.people || g.people.every(p => g.userIds.includes(p.userId)));
 

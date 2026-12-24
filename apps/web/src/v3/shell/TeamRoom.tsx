@@ -10,7 +10,7 @@ import { actionName, activityFor, crewFor, when, workLabel, type Activity, type 
 import { TeamTracks } from './TeamTracks';
 import './collaboration.css';
 
-const colorOf = (member?: Person) => ({ '--hue': member?.tint ?? '#a7b6d1' }) as CSSProperties;
+const colorOf = (member?: Person) => ({ '--hue': member?.tint ?? 'var(--muted)' }) as CSSProperties;
 
 export function TeamRoom({ session, employees, refresh }: { session: V3Session; employees: V3Employee[]; refresh: () => void }) {
   const [open, setOpen] = useState(false);

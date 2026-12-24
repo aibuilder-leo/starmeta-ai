@@ -350,7 +350,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
         gateway: opts.wpsPilot.gateway, pilot: opts.wpsPilot.pilot, publicOrigin: origin });
       const conversation = new WpsConversation({ chatDb, chat, cards, store, access: p1.access, start: p1.start, intake,
         publicOrigin: origin, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}) });
-      bridge = new WpsPilotBridge({ ...opts.wpsPilot, ...(minutes ? { minutes } : {}), chatDb, db, port: p1.integrations.port, conversation, origin,
+      bridge = new WpsPilotBridge({ ...opts.wpsPilot, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}), chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
       if (opts.wpsPilot.web) {
         if (opts.wpsPilot.web.origin === p1.redirectUri.origin) throw new Error('wps_web_requires_separate_origin');
@@ -385,6 +385,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(chat ? { chat } : {}),
     ...(chatRuntime instanceof DshChatRuntime ? { modelProbe: chatRuntime } : {}),
     ...(discussion ? { discussion } : {}),
+    ...(wpsGroups ? { wpsGroups } : {}),
     ...(meetingNotes ? { meetingNotes } : {}),
     ...(personal ? { personal } : {}),
     ...(explorations ? { explorations } : {}),

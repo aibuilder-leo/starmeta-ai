@@ -411,6 +411,30 @@ it('fills in the missing reference from the same verified progress mention witho
   expect((await client.pull({})).message).toEqual({ ...progress, messageId: 'unquoted' });
 });
 
+it('reads an active group title only for the pinned chat and current complete roster', async () => {
+  const client = await start();
+  let data = { id: 'g1', name: '研发 & 验收', type: 'group', status: 'active', unrelated: 'not projected' };
+  let reads = 0;
+  upstream = (url, init) => {
+    if (url.pathname !== '/v7/chats/g1') return;
+    expect(init.method).toBe('GET');
+    reads++;
+    return data;
+  };
+  const read = () => client.groupName!({ chatId: 'g1' });
+  await expect(read()).resolves.toEqual({ name: data.name });
+  const original = data;
+  for (const change of [{ id: 'g2' }, { type: 'p2p' }, { status: 'deleted' }, { name: ' ' }]) {
+    data = { ...original, ...change };
+    await expect(read()).rejects.toThrow();
+  }
+  nextUser = 'other';
+  await expect(read()).rejects.toThrow();
+  await expect(client.groupName!({ chatId: 'g2' })).rejects.toThrow();
+  expect(reads).toBe(5);
+  expect(sent).toEqual([]);
+});
+
 it('returns recent human text only from a pilot group that still has exactly the pilot members', async () => {
   const client = await start();
   const now = Math.floor(Date.now() / 1000), range = { since: now - 3600, until: now };
