@@ -121,7 +121,7 @@ describe('V5 sandbox-verify：候选导入、逐条执行、解析与回收', ()
       expect(result.changedPaths).toEqual(['src/change.txt']);
       expect(result.rangeCheck).toBe('pass');
       expect(result.tests.map((test) => test.status)).toEqual(['pass', 'pass']);
-      expect(result.tests[0]).toMatchObject({ resultFormat: 'starmate', passed: 1, failed: 0 });
+      expect(result.tests[0]).toMatchObject({ simulated: true, resultFormat: 'starmate', passed: 1, failed: 0 });
       expect(result.tests[1]).toMatchObject({ resultFormat: 'exit_code', exitCode: 0 });
       expect(result.tests[0]!.log?.text).toContain('STARMATE_RESULT passed=1 failed=0');
       expect(result.checks.at(-1)).toMatchObject({ text: '固定提交源码保持不变', result: 'pass' });

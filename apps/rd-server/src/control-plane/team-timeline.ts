@@ -89,8 +89,9 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
     const source = item.source_kind === 'task_card' ? CardSource.safeParse(JSON.parse(item.source_ref_json)) : null;
     const card = source?.success ? source.data : undefined;
     const derived = card?.stage === 'build' && card.designTaskId && item.derived_from === card.designTaskId;
-    const text = card ? (derived ? '按已确认方案开发：' : '') + card.title +
-      (card.acceptance.length ? '\n验收：' + card.acceptance.join('、') : '') + (card.diffOnly ? '\n仅交付代码差异，不推送分支或创建合并请求。' : '') : item.goal;
+    const text = card ? (derived ? '按已确认方案开发：' : '') + (card.repositoryQuestion ?? card.title) +
+      (card.acceptance.length ? '\n验收：\n' + card.acceptance.map((text,index) => (index + 1) + '. ' + text).join('\n') : '') +
+      (card.diffOnly ? '\n仅交付代码差异，不推送分支或创建合并请求。' : '') : item.goal;
     items.push({ id: 'request:' + item.id, at: item.created_at, actor: { kind: derived ? 'platform' : 'user' }, kind: 'request', text, ...base(item) });
   }
   for (const task of tasks) {

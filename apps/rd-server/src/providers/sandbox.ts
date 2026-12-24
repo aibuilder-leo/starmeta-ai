@@ -95,6 +95,8 @@ export interface SandboxExecChunk {
 }
 
 export interface SandboxExecResult {
+  /** Set by replay providers. Do not infer execution from the selected model. */
+  simulated?: true;
   exitCode: number | null;
   status: SandboxExecStatus;
   durationMs: number;

@@ -104,6 +104,58 @@ describe('project chat task cards', () => {
     expect(cp.store.mustTask(started.json().taskId)).toMatchObject({ work_kind:'analysis', employee_id: employee.id });
   });
 
+  it('keeps the full repository question through editing, with a short title and no write stage', async () => {
+    const { cp, path, post } = await fixture();
+    const { body:{ employee } } = await cp.createEmployee({ requestId:'analyst', templateId:'architect', name:'分析员',
+      skills:['observe'], responsibility:'排查原因', projectIds:['prj_demo'] }, 'analyst');
+    const text = '订单导入'.repeat(20) + '问题\n同一文件重试为什么多两行？';
+    const card = TaskCard.parse((await post(path, { requestId:'read', preferredEmployeeId:employee.id, text, repositoryAnalysis:true })).json());
+    expect(card.title.length).toBeLessThanOrEqual(80);
+    expect(card).toMatchObject({state:'proposed', workType:'analysis', requestText:text, startedTaskId:null});
+    const url = path + '/' + card.id;
+    expect((await post(url+'/adjust',{expectedVersion:1,needsDesign:true})).statusCode).toBe(400);
+    const updated = TaskCard.parse((await post(url+'/adjust',{expectedVersion:1,acceptance:['给出文件和行号']})).json());
+    const start = await post(url+'/start', {requestId:'start', expectedVersion:updated.version});
+    expect(start.statusCode, start.body).toBe(200);
+    expect(cp.store.mustTask(start.json().taskId)).toMatchObject({ work_kind:'analysis', employee_id:employee.id,
+      goal: expect.stringContaining(text+'\n\n验收：\n给出文件和行号') });
+    expect(cp.teamTimeline(start.json().taskId).items).toContainEqual(expect.objectContaining({
+      kind:'request', text: text+'\n验收：\n1. 给出文件和行号' }));
+  });
+
+  it('binds the requested employee to generation, caching and retries without self review', async () => {
+    const {cp,path,post} = await fixture();
+    const ids:string[] = [];
+    for (const name of Array.from({length:21}, (_,i)=>'研发'+i)) {
+      const {body:{employee}} = await cp.createEmployee({requestId:name, name, skills:['code','review'],
+        responsibility:'修复问题', projectIds:['prj_demo']},name);
+      ids.push(employee.id);
+    }
+    ids.sort((a,b)=>b.localeCompare(a)); // The first choice lies beyond the default roster limit.
+    const first = {requestId:'a',text:'修复订单导入',preferredEmployeeId:ids[0]};
+    const card = TaskCard.parse((await post(path,first)).json());
+    expect(card.assignments.find(a=>a.stage==='build')?.employeeId).toBe(ids[0]);
+    expect(card.eligibleEmployeeIds?.build.length).toBeLessThanOrEqual(20);
+    expect((await post(path,{...first,preferredEmployeeId:ids[1]})).statusCode).toBe(409);
+    const second = TaskCard.parse((await post(path,{...first,requestId:'b',preferredEmployeeId:ids[1]})).json());
+    expect(card.id).not.toBe(second.id);
+    expect(second.assignments.find(a=>a.stage==='build')?.employeeId).toBe(ids[1]);
+    expect(second.assignments.find(a=>a.stage==='review')?.employeeId).not.toBe(ids[1]);
+    expect((await post(path,{...first,requestId:'missing',preferredEmployeeId:'unknown'})).statusCode).toBe(409);
+    expect((await post(path,{...first,requestId:'forbidden',repositoryAnalysis:true})).statusCode).toBe(409);
+  });
+
+  it('preselects patch-only delivery from an explicit restriction even before editing the criteria', async () => {
+    const {path,post} = await fixture();
+    for (const text of ['修复重复导入，只交付代码差异。','开发筛选，不推送分支','修改按钮文案，仅提供 diff']) {
+      const card = TaskCard.parse((await post(path,{requestId:text,text})).json());
+      expect(card.diffOnly).toBe(true);
+      expect(card.diffOnlyRequired).toBeUndefined();
+    }
+    const normal = TaskCard.parse((await post(path,{requestId:'normal',text:'修复重复导入并提交 PR'})).json());
+    expect(normal.diffOnly).toBeUndefined();
+  });
+
   it('keeps dispatch atomic with chat deletion and retains the started task after removal', async () => {
     const { cp, path, app, headers, post } = await fixture();
     await cp.createEmployee({ requestId:'staff', templateId:'architect', name:'项目分析员',
@@ -335,7 +387,7 @@ describe('project chat task cards', () => {
     expect(design.goal).toContain('请只读阅读代码');
     const requests = timeline.filter(item => item.kind === 'request');
     expect(requests.find(item => item.taskId === design.id)).toMatchObject({
-      actor: { kind: 'user' }, text: card.title + '\n验收：' + card.acceptance.join('、') + '\n仅交付代码差异，不推送分支或创建合并请求。',
+      actor: { kind: 'user' }, text: card.title + '\n验收：\n1. 兼容已有数据\n2. 验证回滚方案\n仅交付代码差异，不推送分支或创建合并请求。',
     });
     expect(requests.find(item => item.taskId === build.id)).toMatchObject({
       actor: { kind: 'platform' }, text: expect.stringContaining('按已确认方案开发：' + card.title),

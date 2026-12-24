@@ -12,11 +12,12 @@ export const cardPaths = { collection, review: '/api/chats/:id/review', adjust: 
 
 export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: ControlPlane, p1?: P1Http) {
   const limit = new MinuteLimit(6);
-  const context = (req: FastifyRequest) => {
+  const context = (req: FastifyRequest, requireDispatch = false) => {
     const { owner, active } = p1?.chatIdentity(req) ?? { owner: 'local', active: () => true };
     return { owner, admit: () => limit.take(owner), chatId: ChatId.parse((req.params as { id: string }).id), authorize(project: string) {
       if (!active()) throw new RdError(ErrorCodes.auth_required, '请重新登录');
       p1?.requireProjectRead(req, project);
+      if (requireDispatch) p1?.cardDispatcher(req, project);
       cp.store.mustProject(project);
     } };
   };
@@ -24,7 +25,7 @@ export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: Co
   app.get(collection, async (req, reply) => reply.header('Cache-Control', 'private, no-store').send(await cards.latest(context(req))));
   app.post(collection, async (req, reply) => {
     const body = TaskCardGenerate.parse(req.body);
-    return reply.code(202).send(await cards.generate(context(req), body, (projectId, baseline) => {
+    return reply.code(202).send(await cards.generate(context(req, !!body.preferredEmployeeId), body, (projectId, baseline) => {
       p1?.cardDispatcher(req, projectId);
       p1?.requireTaskRead(req, baseline.taskId);
       return cp.deliveryBaseline(projectId, baseline);

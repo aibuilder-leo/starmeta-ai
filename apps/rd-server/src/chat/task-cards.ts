@@ -1,6 +1,6 @@
 import { isIndependentWorkspace } from '../repositories/independent-workspace';
 import { randomUUID } from 'node:crypto';
-import { projectRules, ErrorCodes, RdError, TaskCard, requestHash, type TaskCardAdjust, type TaskCardGenerate,
+import { projectRules, ErrorCodes, RdError, TaskCard, requestHash, requestsDiffOnly, type TaskCardAdjust, type TaskCardGenerate,
   type ChatSummary, type DeliveryBaseline, type DeliveryBaselineRef, type TaskCardModelOutput, type TaskCardStage, type TaskCardStart } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime, ChatService } from './service';
 import type { Db } from '../db';
@@ -53,15 +53,16 @@ function eligibleIds(employees: CardInput['employees'], workType: TaskCard['work
   return { design: ids('design'), build: ids('build'), review: ids('review') };
 }
 
-// A short explicit codebase question is already a complete request. Prepare only a
-// proposal here. The normal start route still checks the actor, employee and project.
-function repositoryAnalysis(input: CardInput, title: string): TaskCardModelOutput {
+// Keep the read-only boundary independent of model classification. Only start may read code.
+function repositoryAnalysis(input: CardInput, question: string): TaskCardModelOutput {
   const candidates = input.employees.filter(e => eligibleForStage(e, 'design'));
   const analyst = candidates.find(e => e.templateId === 'architect') ?? candidates[0];
+  const line = question.split('\n')[0]!.trim();
+  const title = line.length <= 80 ? line : line.slice(0,79).replace(/[\uD800-\uDBFF]$/, '') + '…';
   return {
     title, workType: 'analysis', needsDesign: false, signals: [],
     reasons: ['只读查看当前项目的代码，交付分析报告'],
-    acceptance: ['说明项目入口、主要模块和一条核心调用路径', '给出关键文件和行号，注明未核实的部分'],
+    acceptance: ['回答原问题，说明相关入口、关键逻辑和调用路径', '给出关键文件和行号，注明未核实的部分'],
     assignments: analyst ? [{ stage: 'design', employeeId: analyst.id }] : [],
   };
 }
@@ -142,11 +143,12 @@ export class TaskCards {
     });
   }
 
-  private async roster(projectId: string): Promise<CardInput['employees']> {
+  private async roster(projectId: string, selected: (string | null)[] = []): Promise<CardInput['employees']> {
     const systems = this.store.v3.systemsForProject(projectId).some(s => s.kind === 'monitor' || s.kind === 'log');
     const eligible = (id: string) => this.store.readyEmployeeProjects(id).includes(projectId);
+    // The model sees at most 20 people. Reserve places for an explicit choice or an existing team.
     const roster = this.store.listEmployees([projectId]).filter(e => e.state === 'ready' && eligible(e.id))
-      .sort((a, b) => a.id.localeCompare(b.id)).slice(0, 20);
+      .sort((a, b) => Number(selected.includes(b.id)) - Number(selected.includes(a.id)) || a.id.localeCompare(b.id)).slice(0, 20);
     const candidates = await Promise.all(roster.map(async e => {
       const revision = e.active_revision_id && this.store.revision(e.active_revision_id);
       const config = revision && revision.bundle_path ? await loadEmployeeConfiguration(revision.bundle_path).catch(() => null) : null;
@@ -167,9 +169,9 @@ export class TaskCards {
     });
   }
 
-  private async input(projectId: string, ctx: CardContext, requestText: string | null): Promise<CardInput> {
+  private async input(projectId: string, ctx: CardContext, requestText: string | null, selected: (string | null)[]): Promise<CardInput> {
     const project = this.store.mustProject(projectId);
-    const employees = await this.roster(projectId);
+    const employees = await this.roster(projectId, selected);
     const recent = this.db.all<{ text: string; reply: string }>("SELECT text,reply FROM chat_turns WHERE chat_id=? AND state='completed' ORDER BY seq DESC LIMIT 20", ctx.chatId).reverse();
     const commands = JSON.parse(project.commands_json) as Array<{ kind: string }>;
     return { employees, project: project.name, designSignals: projectRules(project.settings_json).taskCard.designSignals, requestText, commandKinds: [...new Set(commands.map(cmd => cmd.kind))], turns: recentCardTurns(recent) };
@@ -188,7 +190,7 @@ export class TaskCards {
     if (card.state !== 'proposed') return currentCard(this.store, card);
     // Reload permissions and the latest card after reading the revision bundles. A read
     // must not overwrite edits in another tab or mutate an already dispatched team.
-    const employees = await this.roster(card.projectId);
+    const employees = await this.roster(card.projectId, card.assignments.map(a => a.employeeId));
     const current = this.read(ctx).card;
     if (current.state !== 'proposed' || current.projectId !== card.projectId) return currentCard(this.store, current);
     return { ...current, eligibleEmployeeIds: eligibleIds(employees, current.workType) };
@@ -219,9 +221,10 @@ export class TaskCards {
     return this.serial(ctx.chatId, async () => {
       const projectId = this.project(ctx);
       const requestText = body.text ?? null;
+      const preferred = body.preferredEmployeeId;
       const source = body.baseline && resolveBaseline?.(projectId, body.baseline);
       if (body.baseline && !source) throw new RdError(ErrorCodes.validation, '无法选择开发基线');
-      const digest = requestHash({ requestText, ...(body.meetingActionId ? { meetingActionId: body.meetingActionId } : {}), ...(source ? { baseline: source.baseline } : {}), ...(body.repositoryAnalysis ? { repositoryAnalysis: true } : {}), ...(body.designFirst ? { designFirst: true } : {}) });
+      const digest = requestHash({ requestText, ...(preferred ? { preferredEmployeeId: preferred } : {}), ...(body.meetingActionId ? { meetingActionId: body.meetingActionId } : {}), ...(source ? { baseline: source.baseline } : {}), ...(body.repositoryAnalysis ? { repositoryAnalysis: true } : {}), ...(body.designFirst ? { designFirst: true } : {}) });
       const known = this.db.get<{ card_id: string; request_hash: string }>('SELECT card_id,request_hash FROM chat_card_requests WHERE chat_id=? AND request_id=?', ctx.chatId, body.requestId);
       if (known) {
         if (known.request_hash !== digest) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已用于另一需求');
@@ -229,13 +232,17 @@ export class TaskCards {
       }
       if (this.store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.forbidden, '紧急停用中');
       const meetingAction = body.meetingActionId ? availableAction(this.store.database, projectId, body.meetingActionId) : undefined;
-      const input = await this.input(projectId, ctx, requestText);
+      const selected = preferred ? [preferred] : [];
+      const input = await this.input(projectId, ctx, requestText, selected);
       this.project(ctx);
+      if (preferred && !input.employees.some(e => e.id === preferred && (body.repositoryAnalysis
+        ? e.stages.includes('design') : e.stages.includes('build') || e.stages.includes('design'))))
+        throw new RdError(ErrorCodes.assignment_invalid, '这名员工暂时无法接手，请检查项目和岗位。');
       if (!input.turns.length && !requestText) throw new RdError(ErrorCodes.text_required, '先说说要做什么，或者写成 /do <需求描述>');
       const seq = this.db.get<{ seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND state='completed'", ctx.chatId)!.seq;
       const prompt = taskCardPrompt(input);
       const inputHash = requestHash(source ? [prompt, source.baseline] : body.repositoryAnalysis ? [prompt, 'repository_analysis'] : body.designFirst ? [prompt, 'design_first'] : prompt);
-      const hash = meetingAction ? requestHash([inputHash, meetingAction.id]) : inputHash;
+      const hash = preferred ? requestHash([inputHash, 'employee', preferred]) : meetingAction ? requestHash([inputHash, meetingAction.id]) : inputHash;
       const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND prompt_version=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, TASK_CARD_PROMPT_VERSION, new Date(Date.now() - 60_000).toISOString());
       if (cached) {
         const card = TaskCard.parse(JSON.parse(cached.card_json));
@@ -260,7 +267,15 @@ export class TaskCards {
         signal.throwIfAborted();
       } catch { output = null; reason = timeout.aborted ? 'runtime_timeout' : 'runtime_failed'; }
       if (output?.workType === 'analysis') output.needsDesign = false;
-      const current = output ? await this.input(projectId, ctx, requestText) : input;
+      const current = output ? await this.input(projectId, ctx, requestText, selected) : input;
+      if (output && preferred) {
+        const stage = output.workType === 'analysis' ? 'design' : 'build';
+        const employee = current.employees.find(e => e.id === preferred);
+        if (!employee || !eligible(employee, stage, output.workType))
+          throw new RdError(ErrorCodes.assignment_invalid, stage === 'build' ? '这名员工不能负责本次开发，请检查项目和岗位。' : '这名员工不能负责只读分析，请检查项目和岗位。');
+        output.assignments = output.assignments.filter(a => a.stage !== stage && !(a.stage === 'review' && a.employeeId === preferred));
+        output.assignments.push({ stage, employeeId: preferred });
+      }
       if (output && output.workType !== 'analysis' && body.designFirst) {
         output.needsDesign = true;
         const architect = current.employees.find(e => e.templateId === 'architect' && e.stages.includes('design'));
@@ -271,15 +286,17 @@ export class TaskCards {
       this.project(ctx);
       if (this.closeSignal.signal.aborted || this.store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.forbidden, '任务整理已停止');
       const at = new Date().toISOString();
+      const restrict = requestsDiffOnly(requestText ?? input.turns.at(-1)?.text ?? '');
       const card = TaskCard.parse({ title: '', acceptance: [], workType: 'feature', signals: [], needsDesign: false, reasons: [], ...output,
+        ...(body.repositoryAnalysis && output ? { repositoryAnalysis: true } : {}),
         ...(source && output ? { baseline: source.baseline } : {}),
         ...(meetingAction ? { meetingAction } : {}),
         ...(output && output.workType !== 'analysis' && (source || isIndependentWorkspace(this.store, projectId))
-          ? { diffOnly: true, diffOnlyRequired: true } : {}),
+          ? { diffOnly: true, diffOnlyRequired: true } : output && output.workType !== 'analysis' && restrict ? {diffOnly:true} : {}),
         assignments: output ? assignments(current, output.needsDesign, output.assignments, output.workType) : [],
         eligibleEmployeeIds: eligibleIds(current.employees, output?.workType ?? 'feature'),
         id: 'tcard_' + randomUUID(), chatId: ctx.chatId, projectId, state: output ? 'proposed' : 'paused', version: 1,
-        paused: output ? null : { reason, at, ...(body.designFirst ? { designFirst: true } : {}) }, startedTaskId: null, startedPlan: null, designHandoff: null,
+        paused: output ? null : { reason, at, ...(preferred ? { preferredEmployeeId: preferred } : {}), ...(body.designFirst ? { designFirst: true } : {}) }, startedTaskId: null, startedPlan: null, designHandoff: null,
         requestText, simulated: this.simulated, createdAt: at, updatedAt: at });
       this.db.tx(() => {
         this.db.run('INSERT INTO chat_task_cards(id,chat_id,owner,project_id,request_id,turn_seq,request_text,version,state,card_json,input_hash,prompt_version,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -316,7 +333,7 @@ export class TaskCards {
       if (card.baseline && body.needsDesign) throw new RdError(ErrorCodes.validation, '续做任务请直接安排开发');
       const needsDesign = body.needsDesign ?? card.needsDesign;
       const choices = body.assignments ?? card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);
-      const input = await this.input(card.projectId, ctx, card.requestText);
+      const input = await this.input(card.projectId, ctx, card.requestText, choices.map(a => a.employeeId));
       this.project(ctx);
       // Editing criteria must not silently drop an offline reviewer. Start revalidates the entire team.
       const reassign = body.assignments !== undefined || needsDesign !== card.needsDesign;
@@ -348,7 +365,7 @@ export class TaskCards {
       if (row.start_request_id && row.start_request_id !== body.requestId) throw new RdError(ErrorCodes.conflict, '任务卡已有启动请求');
       if (card.state === 'started') return { card, taskId: card.startedTaskId! };
       this.assertProposed(card, body.expectedVersion);
-      const input = await this.input(card.projectId, ctx, card.requestText);
+      const input = await this.input(card.projectId, ctx, card.requestText, card.assignments.map(a => a.employeeId));
       this.project(ctx);
       authorizeDispatch(card);
       const choices = card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);

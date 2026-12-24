@@ -59,7 +59,7 @@
   .sm-shell .task-room .m:not(.me) { gap: 8px; }
   .sm-shell .task-room .m .av.lg { width: 30px; height: 30px; }
 }
-@container room (max-width: 465px) {
+@container room (max-width: 540px) {
   .sm-shell .shell .task-room .main-head { flex-wrap: wrap; padding: 10px 15px; min-height: auto; }
   .sm-shell .task-room .main-head .title { flex-basis: 100%; }
   .sm-shell .task-room .task-tools { width: 100%; justify-content: flex-end; flex-wrap: wrap; }

@@ -4,7 +4,7 @@ import { captureCodingArtifacts } from '../coding-artifacts';
 import { sanitizeEvidenceText, unavailableEvidenceText } from '../evidence-text';
 import { changedRepositoryPaths, git } from '../git';
 import type { PodSandboxProvider } from '../providers/pod-sandbox';
-import { SANDBOX_LIMITS, type SandboxLimits, type SandboxProvider } from '../providers/sandbox';
+import { SANDBOX_LIMITS, type SandboxExecResult, type SandboxLimits, type SandboxProvider } from '../providers/sandbox';
 import { truncateTailUtf8 } from '../sandbox-output';
 import type { VerifyResult } from '../verify';
 import { commandCheck, matchGlob } from '../verify';
@@ -97,7 +97,7 @@ async function executeInSandbox(command: ProjectCommand, input: CommandRunnerInp
     truncated ||= kept.truncated;
     output = kept.text;
   };
-  let result: { exitCode: number | null; status: 'exited' | 'timeout' | 'cancelled' | 'killed'; durationMs: number };
+  let result: SandboxExecResult;
   try {
     result = await sandbox.provider.exec(sandbox.sandboxId, {
       shell: command.command, cwd: command.cwd, timeoutMs: command.timeoutMs, readOnly, signal: input.signal,
@@ -105,6 +105,7 @@ async function executeInSandbox(command: ProjectCommand, input: CommandRunnerInp
   } catch (error) {
     return { ...record, reason: `sandbox_exec_failed:${(error as Error).message.slice(0, 100)}` };
   }
+  if (result.simulated) record.simulated = true;
   record.exitCode = result.exitCode;
   record.durationMs = result.durationMs;
   record.notRun = 0;

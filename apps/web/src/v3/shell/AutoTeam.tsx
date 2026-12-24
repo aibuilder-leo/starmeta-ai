@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { GroupWork } from '@starmeta-ai/contracts/rd/browser';
+import { GroupWork, requestsDiffOnly } from '@starmeta-ai/contracts/rd/browser';
 import { readyForProject } from '../employee/assignments';
 import { post } from '../http';
 import type { Project, V3Employee } from '../types';
@@ -32,7 +32,7 @@ export function teamDelivery(project: Project | undefined, diffOnly: boolean) {
 }
 
 export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChatDraft>, scope: string,
-  sending: boolean, setSending: (value: boolean) => void, binding: { lead: V3Employee | undefined } | { projectId: string | undefined }, unavailable: boolean) {
+  sending: boolean, setSending: (value: boolean) => void, binding: { lead: V3Employee | undefined } | { projectId: string | undefined }, unavailable: boolean, onChat?: () => void) {
   const lead = 'lead' in binding ? binding.lead : undefined;
   const projects = access.projects.filter(project => 'projectId' in binding ? project.id === binding.projectId :
     lead && lead.canChat !== false && (!lead.position || lead.position === 'engineer') &&
@@ -40,7 +40,7 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
   const [chosen, setChosen] = useState('');
   // Match the composer's draft scope so switching projects cannot silently drop a diff-only choice.
   const [options, setOptions] = useState<Map<string, { enabled: boolean; diffOnly: boolean }>>(() => new Map());
-  const { enabled, diffOnly } = options.get(scope) ?? { enabled: false, diffOnly: false };
+  const { enabled, diffOnly: selectedDiff } = options.get(scope) ?? { enabled: false, diffOnly: false };
   const update = (next?: { enabled: boolean; diffOnly: boolean }) => setOptions(previous => {
     const copy = new Map(previous);
     if (next) copy.set(scope, next);
@@ -54,6 +54,8 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
   const command = teamRequest(raw);
   const active = command !== undefined || (enabled && !/^\/(do|review)(?:\s|$)/iu.test(raw));
   const text = command ?? raw;
+  const restricted = requestsDiffOnly(text);
+  const diffOnly = restricted || selectedDiff;
   const project = chosen ? projects.find(p => p.id === chosen) : projects.length === 1 ? projects[0] : undefined;
   const available = projects.length > 0;
   const blocked = !project || !text || unavailable;
@@ -86,7 +88,7 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
     } finally { pending.current = false; setSending(false); access.refresh(); }
   };
   const button = available && <button type="button" className="auto-team" disabled={sending || unavailable} onClick={() => {
-    update({ enabled: true, diffOnly }); draft.input.current?.focus();
+    update({ enabled: true, diffOnly: selectedDiff }); draft.input.current?.focus();
   }}><WorkspaceIcon name="tools"/>自动组队</button>;
   const panel = active && <div className="team-launch">
     <div className="draft-purpose" data-active>
@@ -97,14 +99,14 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
         {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select> : project && <span>{project.name}</span>}
       <button type="button" disabled={sending} onClick={() => {
-        update(); draft.insert(text);
+        update(); onChat?.(); draft.insert(text);
       }}>仅聊天</button>
     </div>
     <div role="status">{!available ? (lead ? '这名员工暂无你可派活的就绪开发项目。' : '请选择可派活且已启用群组的项目。')
       : sending ? '主 Agent 正在选人、建群和分工，启动后将打开开发群…'
       : <>发送后自动建群并开工。仅本条需求会带入群，项目成员可按权限查看任务。{teamDelivery(project, diffOnly)}</>}</div>
-    {available && <label className="group-diff"><input type="checkbox" disabled={sending} checked={diffOnly}
-      onChange={e => update({ enabled, diffOnly: e.target.checked })} />仅交付代码差异</label>}
+    {available && <label className="group-diff"><input type="checkbox" disabled={sending || restricted} checked={diffOnly}
+      onChange={e => update({ enabled, diffOnly: e.target.checked })} />仅交付代码差异{restricted && '（按本条要求）'}</label>}
     {error && <div role="alert">{error} <button type="button" className="btn sm" disabled={blocked || sending} onClick={() => void start()}>重试</button></div>}
   </div>;
   return { available, active, blocked, text, start, button, panel };

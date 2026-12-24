@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DeliveryBaseline, ErrorCodes, GroupTeam, MeetingActionRef, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
+import { DeliveryBaseline, ErrorCodes, GroupTeam, MeetingActionRef, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, TASK_CARD_QUESTION_LIMIT, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { sanitizeEvidenceText } from '../evidence-text';
 import { parseEmployeeSkills } from '../control-plane/shared';
@@ -14,6 +14,7 @@ export const CardSource = z.strictObject({
   reviewEmployeeId: z.string().nullable(), startedBy: actor, title: z.string().max(80), acceptance: z.array(z.string().max(200)).max(6),
   baseline: DeliveryBaseline.optional(), designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(), groupTeam: GroupTeam.optional(),
   meetingAction: MeetingActionRef.optional(), intakeRef: IntakeRef.optional(),
+  repositoryQuestion: z.string().min(1).max(TASK_CARD_QUESTION_LIMIT).optional(),
 });
 export type CardSource = z.infer<typeof CardSource>;
 
@@ -62,9 +63,11 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
   const build = selected('build'), design = selected('design'), review = selected('review');
   if (card.workType === 'analysis') {
     if (!design || card.needsDesign || build || review) throw new RdError(ErrorCodes.assignment_invalid, '请重新选择只读分析员工');
+    const question = card.repositoryAnalysis ? card.requestText! : card.title;
     const source: CardSource = { cardId: card.id, stage: 'analysis', buildEmployeeId: null, designEmployeeId: design,
+      ...(question !== card.title ? { repositoryQuestion: question } : {}),
       reviewEmployeeId: null, startedBy, title: card.title, acceptance: card.acceptance, ...(card.meetingAction ? { meetingAction: card.meetingAction } : {}) };
-    const result = await dispatch({ requestId: 'card:' + card.id + ':analysis', goal: card.title + '\n\n验收：\n' + card.acceptance.join('\n'),
+    const result = await dispatch({ requestId: 'card:' + card.id + ':analysis', goal: question + '\n\n验收：\n' + card.acceptance.join('\n'),
       projectId: card.projectId, workKind: 'analysis', employeeId: design, memberEmployeeIds: [], runnerPref: 'auto' }, source);
     return { startedTaskId: result.task.id, startedPlan: { mode: 'analysis' as const, designTaskId: null, buildTaskId: null, pending: null } };
   }

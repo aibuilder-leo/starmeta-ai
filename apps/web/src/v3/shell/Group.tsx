@@ -1,7 +1,8 @@
 import { readyForProject } from '../employee/assignments';
+import { ProjectDraft } from './ProjectDraft';
 import { OriginTag } from './ScenarioBoard';
 import { AcceptDelivery } from '../work/ManualAcceptance';
-import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
+import { reworkComment } from '@starmeta-ai/contracts/rd/browser';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions';
 import { canApproveGate, focusGate, GateDecision, gateScope, pendingGate } from './GateDecision';
@@ -9,18 +10,17 @@ import './group-questions.css';
 import './task-room.css';
 import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
-import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
+import { DeliveryDetail } from './DeliveryDetail';
 import { WatchTask } from '../assistant/Entry';
 import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { api, openSessionStream } from '../api';
-import type { V3Employee, V3Session } from '../types';
+import type { Project, V3Employee, V3Session } from '../types';
 import { TeamRoom } from './TeamRoom';
-import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
 import { EmpAv, Ring, Typing } from './parts';
 import { Profile } from './Profile';
-import { excerpt, deliveryLabel, testSummary, proofOf, currentReport, versionOf, meetingEvidence } from './evidence';
+import { excerpt, deliveryLabel, testSummary, deliveryProof, versionOf, meetingEvidence } from './evidence';
 import { useGroupMentions } from './GroupMentions';
 import { Voice } from './Voice';
 import { currentProgress, WorkTerminal } from './WorkTerminal';
@@ -142,7 +142,8 @@ function DesignSummary({ report }: { report: { conclusion: string; recommendatio
     <dd>{text.split(/(`[^`\n]+`)/u).map((part,n)=>n%2 ? <code key={n}>{part.slice(1,-1)}</code> : part)}</dd></Fragment>)}</dl>;
 }
 
-export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
+export function GroupMain({ projects, refreshChats, group, employees, meName, speech, onTaskChanged }: {
+  projects: Project[]; refreshChats: () => void;
   speech: boolean; group: Group; employees: V3Employee[]; meName: string; onTaskChanged?: () => void;
 }) {
   const { session, items, refresh } = group;
@@ -299,9 +300,13 @@ export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
         </div>}
         {actionError && <div role="alert" className="tiny">{actionError}</div>}
         {!design && session.task.state === 'done' && report && 'conclusion' in report &&
-          <div className="sys"><button type="button" className="btn sm" onClick={showDelivery}>
+          <div className="sys report-actions"><button type="button" className="btn sm" onClick={showDelivery}>
             <WorkspaceIcon name="note" size={15}/>查看分析报告
-          </button></div>}
+          </button>
+          {!readOnlyPreview && session.task.workKind === 'analysis' && report.recommendation && <ProjectDraft
+            projects={projects.filter(p => p.id === session.task.projectId)} refresh={refreshChats}
+            source={{taskNumber:session.task.publicNumber, recommendation:report.recommendation}}/>}
+          </div>}
         {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>已提交{review.report ? '报告' : '成果'}，请审阅。</div>
           <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+session.task.title}</h2>
@@ -370,10 +375,11 @@ function changeSummary(session: V3Session, version: number): string {
   if (delivery?.report) return 'conclusion' in delivery.report ? '已提交分析报告' : '已提交评审报告';
   const files = delivery?.codingArtifacts?.status === 'available' ? delivery.codingArtifacts.files : [];
   const add = files.reduce((n, file) => n + (file.additions ?? 0), 0), del = files.reduce((n, file) => n + (file.deletions ?? 0), 0);
-  const tests = proofOf(session)?.tests ?? [];
+  const proof = deliveryProof(session);
+  const tests = proof?.tests ?? [];
   const testResult = testSummary(tests);
   return [files.length ? `${files.length} 个文件 +${add} −${del}` : null, tests.length ? `${testResult.text}` : null,
-    proofOf(session)?.rangeCheck === 'pass' ? '改动都在方案范围内' : proofOf(session)?.rangeCheck ? '有计划外改动' : null].filter(Boolean).join(' · ');
+    proof?.rangeCheck === 'pass' ? '改动都在方案范围内' : proof?.rangeCheck ? '有计划外改动' : null].filter(Boolean).join(' · ');
 }
 
 function memberIds(session: V3Session, employees: V3Employee[]): string[] {
@@ -411,7 +417,7 @@ function stagesOf(session: V3Session): Record<StageKey, StageState> {
   }
   if (result.plan === 'done' && !session.plan) result.plan = 'unknown';
   if (result.check === 'done') {
-    const proof = proofOf(session);
+    const proof = deliveryProof(session);
     result.check = !proof ? 'unknown' : proof.passed ? 'done' : 'failed';
   }
   return result;
@@ -438,7 +444,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   const [hist, setHist] = useState<Focus[]>([]);
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
-  const go = (next: Focus) => { setHist((h) => [...h, focus].slice(-10)); setFocus(next); if (collapsed) onToggle(); };
+  const go = (next: Focus) => { if (next.kind !== 'diff' || focus.kind !== 'diff') setHist((h) => [...h, focus].slice(-10)); setFocus(next); if (collapsed) onToggle(); };
   useEffect(() => {
     const onFocus = (event: Event) => go((event as CustomEvent<Focus>).detail);
     window.addEventListener('sm-focus', onFocus);
@@ -516,7 +522,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     : userStateLabelOf(state, waitReason);
   const hasLanes = !!split?.lanes.length || children.length > 0;
   const openStage = (key: StageKey) => {
-    if (key === 'pr' || (key === 'check' && proofOf(session))) go({ kind: 'diff' });
+    if (key === 'pr' || (key === 'check' && deliveryProof(session))) go({ kind: 'diff' });
     else if (key === 'plan' && session.plan) go({ kind: 'ctx', id: 'plan' });
     else if (key === 'design' || key === 'plan') go({ kind: 'ctx', id: 'request' });
     else go({ kind: 'lane', id: lanes[0]?.id ?? session.task.id });
@@ -529,7 +535,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     <h2>{focusLabel(focus, employees, lanes)}</h2>
   </>;
   return (
-    <section aria-label="任务详情" className={'pane task-pane' + (collapsed ? ' collapsed' : '')}>
+    <section aria-label="任务详情" className={'pane task-pane' + (focus.kind === 'diff' ? ' delivery-open' : '') + (collapsed ? ' collapsed' : '')}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}><WorkspaceIcon name="panel"/></button>
         <div className="rail-ring" title={status}><Ring pct={pct} size={30} /></div>
         {need && <span className="rail-badge" title={myAction ? '有事等你' : status}>1</span>}
@@ -639,7 +645,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
           </section>}
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}
-        {focus.kind === 'diff' && <DiffDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session} onAccept={review && canDecide && !busy && !designStage ? manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) })) : undefined} />}
+        {focus.kind === 'diff' && <DeliveryDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session} onAccept={review && canDecide && !busy && !designStage ? manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) })) : undefined} />}
         {focus.kind === 'person' && employeeOf(employees, focus.id) && <Profile employee={employeeOf(employees, focus.id)!} drill />}
         {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
           {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}>{item}</li>)}</ul></>}</>
@@ -676,36 +682,4 @@ function LaneDetail({ session, laneId }: { session: V3Session; laneId: string })
   }, [laneId, session.task.id]);
   const current = laneId === session.task.id ? session : child?.task.id === laneId ? child : undefined;
   return current ? <WorkTerminal session={current} /> : <div className="muted">正在读取实况…</div>;
-}
-
-function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: ((confirmation?: ManualConfirmation) => void) | undefined }) {
-  const [seen, setSeen] = useState<Record<string, boolean>>({});
-  const delivery = versionOf(session);
-  const report = currentReport(session);
-  const artifacts = delivery?.codingArtifacts;
-  if (report) return <div className="report-detail">
-    {'conclusion' in report ? <AnalysisDetails report={report} incident={incidentMetaOf(session)} /> : <>
-      <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
-      {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {item.title}</h3><p>{item.description}</p></section>)}
-      {!!report.limitations.length && <><h3>评审限制</h3><p>{report.limitations.join('、')}</p></>}
-    </>}
-  </div>;
-  if (!artifacts || artifacts.status !== 'available') return <div className="empty">提交成果后可以在这里逐行审阅。</div>;
-  const patch = artifacts.patch.status === 'available' ? parsePatch(artifacts.patch.text) : [];
-  const tests = proofOf(session)?.tests ?? [];
-  const add = artifacts.files.reduce((n, file) => n + (file.additions ?? 0), 0), del = artifacts.files.reduce((n, file) => n + (file.deletions ?? 0), 0);
-  return <>
-    <div className="pr-sum">{tests.length > 0 && <span className={'chip ' + (testSummary(tests).ok ? 'ok' : 'warn')}>{testSummary(tests).text}</span>}
-      <span className="muted">{`${artifacts.files.length} 个文件 +${add} −${del}`}</span><span className="grow" /><span className="tiny">{`已看 ${Object.values(seen).filter(Boolean).length}/${patch.length}`}</span></div>
-    <div className="files">{patch.map((file) => <span key={file.path} className={'fchip' + (seen[file.path] ? ' seen' : '')}>{seen[file.path] ? '✓ ' : ''}{file.path.split('/').pop()} <small>{`+${file.additions}${file.deletions ? ` −${file.deletions}` : ''}`}</small></span>)}</div>
-    {patch.map((file) => (
-      <details key={file.path} className="dfile" open={!seen[file.path]}>
-        <summary className="fh"><span className="grow">{file.path}</span><small>{`+${file.additions}${file.deletions ? ` −${file.deletions}` : ''}`}</small>
-          <label className="seen-t" onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={!!seen[file.path]} onChange={(event) => setSeen((s) => ({ ...s, [file.path]: event.target.checked }))} /> 已看</label></summary>
-        {file.rows.filter((row) => row.kind !== 'hunk').map((row, i) => (
-          <div key={i} className={'dl' + (row.kind === 'add' ? ' add' : row.kind === 'del' ? ' del' : '')}>
-            <span className="n">{row.newLine ?? row.oldLine ?? ''}</span><span>{row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}</span><span>{row.text}</span></div>))}
-      </details>))}
-    {onAccept && <div className="acts"><AcceptDelivery session={session} className="btn ink sm" disabled={false} accept={onAccept}/></div>}
-  </>;
 }

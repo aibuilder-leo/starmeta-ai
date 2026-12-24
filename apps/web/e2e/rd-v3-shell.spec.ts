@@ -14,6 +14,9 @@ test('工作回放仅使用当前交付版本的验证，未知结果不算通�
   expect(testSummary([{...command,unknown:1}]).ok).toBe(false);
   expect(testSummary([{...command,status:'unknown'}]).ok).toBe(false);
   expect(testSummary([command]).text).toBe('3 项测试通过');
+  const replay = {...command, simulated:true};
+  expect(testSummary([replay])).toMatchObject({ok:false, text:'模拟测试，未实际执行'});
+  expect(testSummary([replay,command]).text).toContain('含模拟结果');
 });
 
 test('命令的退出码与测试用例分开统计，旧数据只有一条结果时不推测用例数', () => {
@@ -1642,4 +1645,179 @@ test('群内验收需逐项核对本版证据，取消和换入口不复用旧�
   await modal.getByRole('checkbox',{name:'不推送分支'}).check();
   await accept.click();
   await expect.poll(()=>decisions).toEqual([{expectedVersion:8,decision:'accept',manualConfirmation:{evidenceId:'ev_a',checkIndexes:[0,2]}}]);
+});
+
+test('明确的修复请求起草任务，讨论和否定句仍聊天，用户可切换且不丢字', async ({page}) => {
+  const sent = await mock(page);
+  const requests:unknown[] = [];
+  const text = '帮我修复重复导入，同一文件重试应新增 0 行。';
+  await page.route('**/api/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',
+    body:'event: snapshot\ndata: '+JSON.stringify({chat:{id:chatId,projectId:'p1',title:'项目对话',createdAt:now,updatedAt:now},turns:[]})+'\n\n'}));
+  await page.route('**/api/chats/*/task-card', route=>{
+    if (route.request().method()==='POST') requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:'draft',chatId,projectId:'p1',title:'修复重复导入',state:'proposed',workType:'bugfix',
+      requestText:text,acceptance:['重试新增 0 行'],assignments:[{stage:'build',employeeId:'e1'}],signals:[]}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const input=page.getByLabel('输入消息');
+  for (const message of ['帮我修复这个问题需要多久？','请修复的英文怎么说','不用修复线上问题','先讨论怎么处理订单','请开发票','帮我修复导入但不要创建任务','分析这个项目但不要读代码']) {
+    await input.fill(message);
+    await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
+  }
+  await input.fill(text);
+  const card=page.getByRole('button',{name:'生成任务卡'});
+  await expect(card).toBeEnabled();
+  await page.getByRole('button',{name:'仅聊天'}).click();
+  await expect(input).toHaveValue(text);
+  await expect(card).toHaveCount(0);
+  await page.getByRole('button',{name:'安排开发'}).click();
+  expect(requests).toEqual([]);
+  await input.press('Enter');
+  await expect(page.getByRole('button',{name:'开始任务'})).toBeEnabled();
+  expect(requests).toEqual([expect.objectContaining({text})]);
+  expect(sent).toEqual([]);
+});
+
+test('写完具体问题仍能选择只读分析，确认检出和启动是两个独立操作', async ({page}) => {
+  const sent = await mock(page);
+  let granted=false;
+  const writes:string[]=[];
+  const text='重复导入为什么会多出两行？'+ '补充排查线索。'.repeat(12);
+  const user={id:'e1',name:'阿程',state:'ready',skills:['code','observe'],projectIds:['p1']};
+  const chat={id:chatId,title:'查原因',projectId:'p1',createdAt:now,updatedAt:now};
+  await page.route('**/api/overview',route=>route.fulfill({json:{projects:[{id:'p1',name:'订单',version:4,cloudAllowed:granted}],
+    employees:[user],sessions:{inbox:[],active:[],recent:[]}}}));
+  await page.route('**/api/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',
+    body:'event: snapshot\ndata: '+JSON.stringify({chat,turns:[]})+'\n\n'}));
+  await page.route('**/api/chats/*/task-card',route=>{
+    if(route.request().method()==='POST'){
+      expect(route.request().postDataJSON()).toMatchObject({text,repositoryAnalysis:true});
+      writes.push('card');
+    }
+    return route.fulfill({json:{id:'draft',chatId,projectId:'p1',title:'导入',state:'proposed',workType:'analysis',
+      requestText:text,acceptance:['指出行号'],assignments:[{stage:'design',employeeId:'e1'}],signals:[]}});
+  });
+  await page.route('**/api/projects/p1/cloud',route=>{
+    expect(route.request().postDataJSON()).toMatchObject({allowed:true,acknowledgeUpload:true,expectedVersion:4});
+    writes.push('cloud');granted=true;
+    return route.fulfill({json:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const input=page.getByLabel('输入消息');
+  await input.fill(text);
+  await page.getByRole('button',{name:'分析代码库'}).click();
+  await expect(input).toHaveValue(text);
+  await input.press('End');
+  await input.press('Enter');
+  const start=page.getByRole('button',{name:'开始只读分析'});
+  await expect(start).toBeDisabled();
+  await page.getByRole('button',{name:'确认检出'}).click();
+  await page.getByRole('button',{name:'取消'}).click();
+  expect(writes).toEqual(['card']);
+  await page.getByRole('button',{name:'确认检出'}).click();
+  await page.getByRole('button',{name:'确认授权'}).click();
+  await expect(start).toBeEnabled();
+  expect(writes).toEqual(['card','cloud']);
+  expect(sent).toEqual([]);
+});
+
+test('私聊转交只提交确认的文字，指定项目和员工，取消不发请求',async({page})=>{
+  const sent=await mock(page);
+  const writes:unknown[]=[];
+  const emp={id:'e1',name:'阿程',state:'ready',skills:['code','observe'],projectIds:['p1','p2']};
+  const chat={id:chatId,title:'项目对话',projectId:'p2',createdAt:now,updatedAt:now};
+  await page.route('**/api/overview',route=>route.fulfill({json:{projects:[{id:'p1',name:'项目甲'},{id:'p2',name:'项目乙'}],
+    employees:[emp],sessions:{inbox:[],active:[],recent:[]}}}));
+  await page.route('**/api/chats',route=>{
+    if(route.request().method()==='GET')return route.fulfill({json:{chats:[]}});
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({json:chat});
+  });
+  await page.route('**/api/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',
+    body:'event: snapshot\ndata: '+JSON.stringify({chat:{id:chatId,projectId:'p2',title:'项目对话',createdAt:now,updatedAt:now},turns:[]})+'\n\n'}));
+  await page.route('**/api/chats/*/task-card',route=>{
+    if(route.request().method()==='POST')writes.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:'card',chatId,projectId:'p2',title:'修复导入',state:'proposed',workType:'bugfix',
+      requestText:'修复导入',acceptance:['重试新增 0 行'],assignments:[{stage:'build',employeeId:'e1'}],signals:[]}});
+  });
+  await page.goto('/#/v3/dm/e1?shell=3');
+  const draft=page.getByLabel('私聊输入');
+  await draft.fill('私人备注，仅供讨论');
+  const begin=page.getByRole('button',{name:'交给这位员工'});
+  await begin.click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await expect(draft).toHaveValue('私人备注，仅供讨论');
+  await begin.click();
+  const create=dialog.getByRole('button',{name:'生成任务卡'});
+  await expect(create).toBeDisabled();
+  await dialog.getByRole('combobox').selectOption('p2');
+  await dialog.getByRole('textbox').fill('修复导入');
+  expect(writes).toEqual([]);
+  await create.click();
+  await expect(page.getByRole('button',{name:'开始任务'})).toBeVisible();
+  expect(writes).toEqual([expect.objectContaining({projectId:'p2'}),expect.objectContaining({text:'修复导入',preferredEmployeeId:'e1'})]);
+  expect(JSON.stringify(writes)).not.toContain('私人备注');
+  expect(sent).toEqual([]);
+});
+
+test('已验收的只读报告可选择性带入建议，生成修复草稿前不写入项目', async ({page}) => {
+  const sent = await mock(page);
+  const report = {conclusion:'定位到重复写入', recommendation:'按渠道与订单号判断是否已存在', notRuledOut:[], unreadSystems:[]};
+  await page.route('**/api/sessions/job', route => route.fulfill({json:{
+    ...groupData,task:{...groupData.task,projectId:'p1',state:'done',workKind:'analysis'},
+    deliveries:[{version:1, kind:'report', status:'accepted', report}],
+  }}));
+  await page.route('**/api/sessions/job/team-timeline', route => route.fulfill({json:{items:[]}}));
+  await page.goto('/#/v3/g/job?shell=3');
+  await page.getByRole('button',{name:'按报告安排修复'}).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('combobox')).toHaveValue('p1');
+  const content = dialog.getByRole('textbox');
+  await expect(content).toHaveValue(/T-7.*只交付代码差异[\s\S]*按渠道与订单号/);
+  await content.fill('');
+  await expect(dialog.getByRole('button',{name:'生成任务卡'})).toBeDisabled();
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toEqual([]);
+});
+
+test('交付详情定位文件、长行换行并把测试输出绑定到本版候选', async ({page}) => {
+  await mock(page);
+  let mismatched = false;
+  const patch = ['src/import.mjs','test/check.mjs'].map(path =>
+    'diff --git a/'+path+' b/'+path+'\n--- a/'+path+'\n+++ b/'+path+'\n@@ -1 +1 @@\n-before\n+'+'order'.repeat(70)+'\n').join('');
+  const evidence={deliveryVersion:1,passed:true,commitSha:'b'.repeat(40),checks:[{text:'同一文件再次导入增加 0 行',result:'pass'}],
+    tests:[{commandId:'run',cmd:'node test/check.mjs',status:'pass',exitCode:0,resultFormat:'starmate',passed:8,failed:0,
+      log:{status:'available',text:'PASS 首次记录不变'}}]};
+  await page.route('**/api/sessions/job',route=>route.fulfill({json:{
+    ...groupData, task:{...groupData.task,workKind:'code'},evidence,
+    deliveries:[{version:1,kind:'coding',status:'submitted',commitSha:mismatched?'a'.repeat(40):evidence.commitSha,
+      codingArtifacts:{status:'available',files:[{path:'src/import.mjs'},{path:'test/check.mjs'}],
+        patch:{status:'available',text:patch+'+partial_line',truncated:true}}}],
+  }}));
+  await page.route('**/api/sessions/job/team-timeline', route=>route.fulfill({json:{items:[]}}));
+  await page.setViewportSize({width:1400,height:840});
+  await page.goto('/#/v3/g/job?shell=3');
+  const open=page.locator('.submitted-work').getByRole('button',{name:'看改动'});
+  await open.click();
+  const reader=page.getByRole('region',{name:'交付详情正文'});
+  await expect(reader).toContainText('8 项测试通过');
+  await expect(reader).toContainText('差异已截断');
+  await expect(reader).not.toContainText('partial_line');
+  await reader.getByText('本版验证记录',{exact:false}).click();
+  await reader.getByText('测试输出',{exact:true}).click();
+  await expect(reader.getByRole('region',{name:'node test/check.mjs 测试输出'})).toContainText('PASS 首次记录不变');
+  await reader.getByRole('checkbox',{name:'已看 test/check.mjs'}).check();
+  await reader.getByRole('button',{name:'定位到 test/check.mjs'}).click();
+  const summary=reader.locator('summary').filter({hasText:'test/check.mjs'}).last();
+  await expect(summary).toBeFocused();
+  await expect(reader).toContainText('已看 1/2');
+  await expect(reader.locator('details.dfile').last().locator('.dl').last()).toBeVisible();
+  expect(await reader.locator('details.dfile').evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth))).toBe(true);
+  mismatched=true;
+  await page.reload();
+  await open.click();
+  await expect(reader).toContainText('暂无与本版改动匹配的验证记录');
+  await expect(page.getByText(/8 项测试通过/)).toHaveCount(0);
 });

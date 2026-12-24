@@ -1,5 +1,7 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GroupSummary, ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
+import { ProjectDraft } from './ProjectDraft';
+import { DraftMode, suggestedMode, useDraftMode } from './DraftMode';
 import { ChatComposer, ChatReply, Question, useChatDraft } from './ChatComposer';
 import { useAutoTeam, type TeamAccess } from './AutoTeam';
 import { oidcMode, rdIdentity, type RdIdentity } from '../../rd-transport';
@@ -9,7 +11,7 @@ import { useToast } from '../ui';
 import { TrashIcon } from '../icons';
 import { DeleteChatDialog } from './DeleteChatDialog';
 import { chatApi, openChatStream } from '../chat/transport';
-import type { Overview, V3Employee, V3SessionCard } from '../types';
+import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { useChatScroll } from './useChatScroll';
 import { useShellLayout } from './useShellLayout';
 import { adminLink, parseShellRoute, shellLink, type ShellRoute } from './route';
@@ -353,11 +355,11 @@ export function ShellApp() {
             project={meetingProject} noteId={route.noteId} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} onHire={openWizard} overview={overview} identity={identity} meetings={Boolean(features?.meetings)} onChanged={() => refreshOverview()}
-          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes speech={Boolean(features?.speech)} key={JSON.stringify([identity?.userId, route.id])} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} onTaskChanged={() => void refreshOverview()} />
+          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes projects={groupProjects} refreshChats={refreshChats} speech={Boolean(features?.speech)} key={JSON.stringify([identity?.userId, route.id])} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} onTaskChanged={() => void refreshOverview()} />
           : <>
             {!scopeReady ? <main className="pane mainpane"><div className="empty" role="status">
               {scopeError ? <>暂时无法读取账号或项目。<button type="button" className="btn" onClick={() => location.reload()}>重新加载</button></> : '正在读取工作台…'}
-            </div></main> : route.name === 'dm' ? <DmMain teamAccess={teamAccess} onRemove={onRemove} removed={removed} key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
+            </div></main> : route.name === 'dm' ? <DmMain projects={groupProjects} teamAccess={teamAccess} onRemove={onRemove} removed={removed} key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane teamAccess={teamAccess} removed={removed} key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
                 openActivity={reading ? () => setActivityOpen(true) : undefined}
                 overview={overview} onHire={openWizard} refreshEmployees={refreshOverview}
@@ -574,12 +576,6 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
     </aside>
   );
 }
-// Only explicit, self-contained requests for the selected repository bypass text chat.
-// Suggestions never start an employee or read the repository.
-function repositoryQuestion(text: string) {
-  return text.trim().length<=80 && /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:只读)?(?:分析|梳理|看看|介绍|解读|看)(?:一下|下)?(?:当前|这个|该|本|咱们|我们|的)*(?:代码库|代码仓库|仓库|项目|项目代码|仓库代码)(?:的?(?:代码结构|结构|架构|入口|主要模块|目录结构))?[。！!？?吧]*$/u.test(text.replace(/\s+/gu,''));
-}
-
 function MainPane({ teamAccess, removed, speech, briefing, openActivity, overview, onHire, refreshEmployees, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
   teamAccess: TeamAccess;
   removed: Pick<ChatSummary, 'id' | 'employeeId'> | undefined;
@@ -594,8 +590,11 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const scope = chatId ? 'chat:' + chatId : 'new:' + (projectId ?? '');
   const draft = useChatDraft(scope, removed);
   const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
-  const currentChat = useRef(chatId);
-  currentChat.current = chatId;
+  const currentScope = useRef(scope);
+  useEffect(() => {
+    currentScope.current = scope;
+    return () => { currentScope.current = ''; };
+  }, [scope]);
   useEffect(() => {
     setCardError('');
     if (!chatId) { setCard(undefined); return; }
@@ -604,7 +603,6 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
       .catch((error: unknown) => { if (!controller.signal.aborted && !(error instanceof RdApiError && [404,422].includes(error.status))) setCardError('读取任务卡失败'); });
     return () => controller.abort();
   }, [chatId]);
-  const visibleCard = card && card.chatId === chatId && (!oidcMode || Object.hasOwn(projectNames,card.projectId)) ? card : undefined;
   const [view, setView] = useState<ChatView>();
   const [sending, setSending] = useState(false);
 
@@ -629,73 +627,77 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   }, [chatId, onChatContext]);
 
   const boundProject = chatId ? (view?.chat.id === chatId ? view.chat.projectId : chats.find(c => c.id === chatId)?.projectId) : projectId;
+  const visibleCard = card && card.chatId === chatId && (!boundProject || card.projectId === boundProject)
+    && (!oidcMode || Object.hasOwn(projectNames,card.projectId)) ? card : undefined;
   const activeView = view?.chat.id === chatId ? view : undefined;
   const running = activeView?.turns.find(t => t.state === 'running');
   const showIntro = route.name === 'home' || (route.name === 'chat' && activeView?.turns.length === 0 && !visibleCard);
   const scroll = useChatScroll(chatId, route.name === 'chat' && !showIntro);
-  const [choice, choose] = useState<'auto'|'chat'|'task'>('auto');
-  useEffect(() => { choose('auto'); }, [chatId, boundProject]);
-  const team = useAutoTeam(teamAccess, draft, scope, sending, setSending, { projectId: boundProject ?? undefined }, !!running || connection === 'unavailable');
+  const [preparing, setPreparing] = useState(false);
+  const {mode, choose} = useDraftMode(scope, draft.value, !visibleCard || visibleCard.state === 'started');
+  const team = useAutoTeam(teamAccess, draft, scope, sending, setSending, { projectId: boundProject ?? undefined },
+    !!running || connection === 'unavailable', () => choose('chat'));
   const canAssign = Boolean(boundProject && !overview?.preview && (!oidcMode || overview?.dispatchableProjectIds?.includes(boundProject)));
   const canManage = Boolean(boundProject && !overview?.preview && (!oidcMode || overview?.manageableProjectIds?.includes(boundProject)));
-  const question = repositoryQuestion(draft.value);
+  const question = suggestedMode(draft.value) === 'analysis';
   const shortcut = team.active || /^\/(do|review)(?:\s|$)/iu.test(draft.value.trim());
-  const analyze = question && choice==='auto' && canAssign && !visibleCard;
-  const taskMode = !shortcut && canAssign && choice==='task';
+  const showModes = canAssign && !shortcut && (!visibleCard || visibleCard.state === 'started');
+  const activeMode = showModes ? mode : 'chat';
   const last = activeView?.turns.at(-1);
-  const followUp = last?.state==='completed' && !last.reviewTaskId && canAssign && !visibleCard && repositoryQuestion(last.text);
-  const generate = async (text?: string, designFirst = false, fromComposer?: string, repositoryAnalysis = false, meetingActionId?: string) => {
+  const followUp = last?.state==='completed' && !last.reviewTaskId && canAssign && !visibleCard && suggestedMode(last.text) === 'analysis';
+  const generate = async (text?: string, options: Parameters<typeof cardApi.generate>[2] = {}, fromComposer?: string) => {
     if (sending || running || connection === 'unavailable') return;
     if (!boundProject) { setCardError('先选择项目'); return; }
     if (!text && !view?.turns.some(turn => turn.state === 'completed')) { setCardError('先说说要做什么，或者写成 /do <需求描述>'); return; }
-    setSending(true); setCardError('');
+    setSending(true); setPreparing(true); setCardError('');
     try {
       const id = chatId ?? (await chatApi.create(boundProject)).id;
-      const next = await cardApi.generate(id, text, designFirst, repositoryAnalysis, meetingActionId);
-      if (currentChat.current !== chatId) return;
+      const next = await cardApi.generate(id, text, options);
+      if (currentScope.current !== scope) { onChatsChanged(); return; }
       setCard(next);
-      if (fromComposer) { draft.clearSent(fromComposer); choose('auto'); }
+      if (fromComposer) { draft.clearSent(fromComposer); choose(); }
       scroll.latest();
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
       onChatsChanged();
-    } catch (error) { if (currentChat.current === chatId) setCardError(error instanceof Error ? error.message : '整理失败'); } finally { setSending(false); }
+    } catch (error) { if (currentScope.current === scope) setCardError(error instanceof Error ? error.message : '整理失败'); } finally { setPreparing(false); setSending(false); }
   };
   const send = async () => {
     const text = draft.value.trim();
     if (!text || sending || running || connection === 'unavailable') return;
     if (team.active) { await team.start(); return; }
-    if (analyze || taskMode) { await generate(text, false, text, analyze); return; }
-    if (/^\/do(?:\s|$)/iu.test(text)) { await generate(text.slice(3).trim() || undefined, false, text); return; }
+    if (activeMode !== 'chat') { await generate(text, {repositoryAnalysis:activeMode === 'analysis'}, text); return; }
+    if (/^\/do(?:\s|$)/iu.test(text)) { await generate(text.slice(3).trim() || undefined, {}, text); return; }
     setSending(true);
     try {
       const id = chatId ?? (await chatApi.create(projectId)).id;
       if (/^\/review(?:\s|$)/iu.test(text)) await cardApi.review(id, text);
       else await chatApi.send(id, text);
-      draft.clearSent(text); choose('auto');
+      draft.clearSent(text); choose();
       scroll.latest();
-      if (currentChat.current !== chatId) { onChatsChanged(); return; }
+      if (currentScope.current !== scope) { onChatsChanged(); return; }
       setCardError('');
       if (!chatId) location.hash = shellLink('/chat/' + encodeURIComponent(id));
       onChatsChanged();
-    } catch (problem) { if (currentChat.current === chatId) setCardError(problem instanceof Error ? problem.message : '发送失败，请重试'); } finally { setSending(false); }
+    } catch (problem) { if (currentScope.current === scope) setCardError(problem instanceof Error ? problem.message : '发送失败，请重试'); } finally { setSending(false); }
   };
   const boundName = boundProject ? projectNames[boundProject] ?? (!chatId ? projectName : undefined) : undefined;
   const activityButton = openActivity && <button type="button" className="open-activity" onClick={openActivity}>
     <WorkspaceIcon name="activity"/>工作动态</button>;
   const composer = (placeholder: string, big: boolean) => <>
     {team.panel}
-    {canAssign && !shortcut && <div className="draft-purpose" data-active={analyze || taskMode || undefined}>
-      {analyze || taskMode ? <>
-        <span role="status">{analyze ? '只读分析 · 确认后才会查看代码' : '起草任务 · 确认后员工才会开始'}</span>
-        <button type="button" disabled={sending} onClick={() => { choose('chat'); draft.input.current?.focus(); }}>仅聊天</button>
-      </> : !big && !visibleCard && <>
-        <span>对话只讨论文字</span>
-        <button type="button" disabled={sending} onClick={() => { choose('task'); draft.input.current?.focus(); }}>
-          <WorkspaceIcon name="task" size={15}/>交给员工</button></>}
-      {!big && !analyze && !taskMode && team.button}
-    </div>}
     {question && !canAssign && <div className="hint" role="status">{boundProject ? '此项目下当前账号只能讨论，无法发起仓库分析。' : '此对话未关联项目。请在新对话中选择项目后再分析。'}</div>}
-    <ChatComposer team={team} taskMode={taskMode || analyze} key={chatId ?? 'new'} draft={draft} placeholder={taskMode ? '描述希望员工完成的工作，发送后先核对任务…' : placeholder} speech={speech} big={big}
+    {preparing && <div className="draft-progress" role="status">正在整理验收条件和分工，尚未派活…</div>}
+    {!big && canAssign && !shortcut && team.button && <div className="draft-purpose">{team.button}</div>}
+    <ChatComposer team={team} mode={activeMode} key={chatId ?? 'new'} draft={draft} speech={speech} big={big}
+      modeBar={showModes && <DraftMode mode={activeMode} busy={sending} select={next => {
+        choose(next);
+        if (next === 'analysis' && !draft.value.trim()) {
+          const example = '分析一下当前这个代码库';
+          draft.insert(example, 0, example.length);
+        } else draft.input.current?.focus();
+      }}/>}
+      placeholder={activeMode === 'task' ? '描述希望员工完成的工作和验收条件…' :
+        activeMode === 'analysis' ? '想查哪段代码、哪个问题？员工会附上文件和行号…' : placeholder}
       busy={sending} send={() => void send()} chatId={chatId} running={running} unavailable={connection === 'unavailable'}>
       {!chatId && (projectId ? <label className="pick-project"><WorkspaceIcon name="folder" size={16}/><select className="bind project-choice" aria-label="新对话关联项目" title={projectName}
         value={projectId} disabled={sending} onChange={event => { setCardError(''); onProjectChange(event.target.value); }}>
@@ -717,17 +719,11 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
               <h1>今天要做什么？</h1>
               {!boundProject && <p>先聊想法，接入项目后就能请员工查看代码。</p>}
             </div>
-            {composer('直接提问，或描述想交给团队的工作…', true)}
-            {canAssign && !shortcut && !taskMode && !analyze && <div className="work-actions">
-              <button type="button" className="plan-development" disabled={sending} onClick={() => { choose('task'); draft.input.current?.focus(); }}>
-                <WorkspaceIcon name="terminal"/>安排开发</button>
+            {composer(canAssign ? '提个问题，或说“帮我修复…”起草任务' : '输入想讨论的问题…', true)}
+            {canAssign && !shortcut && activeMode !== 'analysis' && <div className="work-actions">
               {team.button}
-              {draft.value.trim() ? <span className="send-hint">直接发送仅聊天</span> : <>
-                <button type="button" disabled={sending} onClick={() => { choose('auto'); draft.insert('分析一下当前这个代码库'); }}>
-                  <WorkspaceIcon name="analyze"/>分析代码库</button>
-                <button type="button" disabled={sending} onClick={() => draft.command('/review ')}>
-                  <WorkspaceIcon name="review"/>评审 PR</button>
-              </>}
+              {activeMode === 'chat' && !draft.value.trim() && <button type="button" disabled={sending} onClick={() => draft.command('/review ')}>
+                <WorkspaceIcon name="review"/>评审 PR</button>}
             </div>}
             {briefing}
             <Team employees={employees} projectId={boundProject??undefined}/>
@@ -746,14 +742,15 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
           {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
           {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
           {(activeView?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} draft={draft} />)}
-          {connection !== 'unavailable' && visibleCard && <TaskCardMessage projectName={boundName} canAssign={canAssign} refreshEmployees={refreshEmployees}
+          {connection !== 'unavailable' && visibleCard && <TaskCardMessage project={overview?.projects?.find(p => p.id === visibleCard.projectId)} projectName={boundName} canAssign={canAssign} refreshEmployees={refreshEmployees}
             repeated={last?.text === visibleCard.requestText} onHire={canManage ? () => onHire(visibleCard.projectId) : undefined} key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
-            onRetry={() => void generate(visibleCard.requestText ?? undefined, visibleCard.paused?.designFirst, undefined, false, visibleCard.meetingAction?.id)} />}
+            onRetry={() => void generate(visibleCard.requestText ?? undefined, {designFirst:visibleCard.paused?.designFirst,
+              meetingActionId:visibleCard.meetingAction?.id, preferredEmployeeId:visibleCard.paused?.preferredEmployeeId})} />}
           {connection !== 'unavailable' && !visibleCard && canAssign && last?.state === 'completed' && !last.reviewTaskId &&
             <div className="quick followup"><button type="button" disabled={sending}
-              onClick={() => void (followUp ? generate(last.text, false, undefined, true) : generate())}>
+              onClick={() => void (followUp ? generate(last.text, {repositoryAnalysis:true}) : generate())}>
               <WorkspaceIcon name={followUp ? 'analyze' : 'task'}/>{followUp ? '用当前项目做只读分析' : '整理成任务'}</button></div>}
-          {sending && <div className="sys" role="status">正在处理…</div>}
+          {sending && !preparing && <div className="sys" role="status">正在处理…</div>}
         </div></div>
         <div className="composer-wrap chat-footer">
           {scroll.away && <button className="to-latest" type="button" onClick={scroll.latest}>↓ 回到最新</button>}
@@ -782,12 +779,12 @@ function FadePb({ fadeKey, children }: { fadeKey: string; children: ReactNode })
   return <div className={fade.className ? 'pb ' + fade.className : 'pb'} onAnimationEnd={(event) => { if (event.target === event.currentTarget) fade.onAnimationEnd(); }}>{children}</div>;
 }
 
-function GroupPanes({ id, employees, collapsed, onToggle, meName, speech, onTaskChanged }: { speech: boolean; id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; meName: string; onTaskChanged: () => void }) {
+function GroupPanes({ projects, refreshChats, id, employees, collapsed, onToggle, meName, speech, onTaskChanged }: { projects:Project[]; refreshChats:()=>void; speech: boolean; id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; meName: string; onTaskChanged: () => void }) {
   const group = useGroup(id);
   const card = group.session?.session.taskCard;
   const buildId = card?.stage === 'design' ? card.buildTaskId : null;
   const pane = { employees, collapsed, onToggle, conversation: group };
-  return <><GroupMain speech={speech} group={group} employees={employees} meName={meName} onTaskChanged={onTaskChanged} />{buildId
+  return <><GroupMain projects={projects} refreshChats={refreshChats} speech={speech} group={group} employees={employees} meName={meName} onTaskChanged={onTaskChanged} />{buildId
     ? <ContinuedTaskRight key={buildId} id={buildId} {...pane} /> : <TaskRight group={group} {...pane} />}</>;
 }
 
@@ -795,9 +792,9 @@ function ContinuedTaskRight({ id, ...pane }: { id: string; conversation: ReturnT
   return <TaskRight group={useGroup(id)} {...pane} />;
 }
 
-function DmMain({ teamAccess, speech, employee, chats, onChatsChanged, record, onRemove, removed }: {
+function DmMain({ projects, teamAccess, speech, employee, chats, onChatsChanged, record, onRemove, removed }: {
   teamAccess: TeamAccess;
-  record: EmployeeRecordData; speech:boolean; employee: V3Employee | undefined; chats: ChatSummary[]; onChatsChanged: () => void;
+  projects: Project[]; record: EmployeeRecordData; speech:boolean; employee: V3Employee | undefined; chats: ChatSummary[]; onChatsChanged: () => void;
   onRemove: ((chat: ChatSummary) => void) | undefined; removed: Pick<ChatSummary, 'id' | 'employeeId'> | undefined;
 }) {
   const existing = employee ? chats.find((chat) => chat.employeeId === employee.id) : undefined;
@@ -880,8 +877,11 @@ function DmMain({ teamAccess, speech, employee, chats, onChatsChanged, record, o
       <div className="composer-wrap chat-footer">
         {scroll.away && <button className="to-latest" type="button" onClick={scroll.latest}>↓ 回到最新</button>}
         {employee.canChat === false ? <div className="sys" role="status">这名员工当前不可私聊，请检查员工状态和项目权限。</div> : <>
-          {team.active ? team.panel : team.available && <div className="draft-purpose">
-            <span>由{employee.name}牵头开发</span>{team.button}
+          {team.active ? team.panel : <div className="draft-purpose dm-purpose">
+            <ProjectDraft key={existing?.id} projects={projects} refresh={onChatsChanged}
+              source={{employee, draft:draft.value, previous:view?.chat.id === existing?.id ? view?.turns.at(-1)?.text : undefined}}
+              disabled={sending || !!running || connection === 'unavailable'}/>
+            {team.button}
           </div>}
           <ChatComposer team={team} draft={draft} placeholder={`和${employee.name}单独聊…`} privateChat speech={speech}
             busy={sending} send={() => void send()} chatId={existing?.id} running={running} unavailable={connection === 'unavailable'} />

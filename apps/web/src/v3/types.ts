@@ -109,7 +109,7 @@ export interface V3Session {
   report: (ReviewReport | AnalysisReport) | null;
   mr: { iid: number; url: string | null; simulated: boolean; sha: string; changeRequest?: { state: 'open' | 'merged' | 'closed' | 'unknown'; checkedAt: string } } | null;
   evidence: { id?: string; passed: boolean; commitSha?: string; baseSha?: string; deliveryVersion?: number; checks: Array<{ text: string; result: string; basis?: string }>; rangeCheck?: string;
-    tests?: Array<Partial<CommandResultCounts> & { commandId: string; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; unknown?: number; notRun?: number; log?: {status:string; text?:string; truncated?:boolean} }> } | null;
+    tests?: Array<Partial<CommandResultCounts> & { commandId: string; simulated?: boolean; cmd?: string; exitCode: number | null; status?: string; durationMs?: number; unknown?: number; notRun?: number; log?: {status:string; text?:string; truncated?:boolean} }> } | null;
   session: {
     /** v1（旧 Studio）任务需要人工确认计划才开始；v2/v3 计划公示后受控执行。 */
     autonomyPolicy?: 'v1_confirm' | 'v2_publish';
