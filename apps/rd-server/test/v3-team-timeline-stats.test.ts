@@ -86,6 +86,14 @@ it('merges the request, plan, gate and delivery into one team timeline and count
     const tail = await call('GET', `/sessions/${id}/team-timeline?after=${encodeURIComponent(pivot)}`);
     expect(tail.items.map((item: Item) => item.id)).toEqual(list.slice(2).map((item) => item.id));
     expect((await call('GET', `/sessions/${id}/team-timeline?after=unknown`)).items).toHaveLength(list.length);
+    server.cp.store.event({ taskId: id, type: 'agent.action', runId: null,
+      payload: { tool: 'read', summary: '读取 src/report.ts', raw: 'not-for-browsers' } });
+    const cursor = encodeURIComponent(list.at(-1)!.id);
+    const url = `/sessions/${id}/team-timeline?after=${cursor}`;
+    const activity = await call('GET', url + '&view=work');
+    expect(activity.items).toMatchObject([{ kind: 'activity', actor: { kind: 'employee' }, text: '读取 src/report.ts' }]);
+    expect(JSON.stringify(activity)).not.toContain('not-for-browsers');
+    expect((await call('GET', url)).items).toEqual([]);
 
     const employeeId = (await call('GET', '/employees')).employees[0].id as string;
     const stats = await call('GET', `/employees/${employeeId}/stats?days=30`);
@@ -139,6 +147,7 @@ it('scopes the team timeline and employee stats to project members in enterprise
     const outsider = await signIn('mallory');
     expect((await alice.read(path + '/team-timeline')).statusCode).toBe(200);
     expect((await outsider.read(path + '/team-timeline')).statusCode).toBe(404);
+    expect((await outsider.read(path + '/team-timeline?view=work')).statusCode).toBe(404);
     const employeeId = (await alice.read('/employees')).json().employees.find((item: { name: string }) => item.name === '开发同事').id as string;
     const stats = await alice.read(`/employees/${employeeId}/stats`);
     expect(stats.statusCode, stats.body).toBe(200);

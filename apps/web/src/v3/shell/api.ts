@@ -1,13 +1,8 @@
-import type { EmployeeTaskOutcome, WorkScenario } from '@starmeta-ai/contracts/rd/browser';
+import type { EmployeeTaskOutcome, WorkScenario, TeamTimelineItem } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 
 /** 三栏外壳用到的两个只读接口。 */
-export type TeamTimelineActor = { kind: 'user' } | { kind: 'employee'; id: string; name: string } | { kind: 'platform' };
-export interface TeamTimelineItem {
-  id: string; at: string; actor: TeamTimelineActor;
-  kind: 'request' | 'message' | 'plan' | 'gate' | 'decision' | 'delivery' | 'review' | 'question' | 'handoff' | 'failure' | 'status';
-  text: string; taskId: string; publicNumber: string;
-}
+export type { TeamTimelineActor, TeamTimelineItem } from '@starmeta-ai/contracts/rd/browser';
 export interface EmployeeStats {
   parallelShare?: number | null;
   /** 窗口内主任务按研发场景的数量；旧服务端没有此字段。 */
@@ -27,9 +22,9 @@ export interface EmployeeStats {
 }
 
 export const shellApi = {
-  teamTimeline: (id: string, cursor?: { after: string } | { before: string }) =>
+  teamTimeline: (id: string, cursor?: { after: string } | { before: string }, view?: 'work') =>
     rd<{ rootTaskId: string; items: TeamTimelineItem[]; hasEarlier?: boolean; reset?: boolean }>(
-      '/api/sessions/' + encodeURIComponent(id) + '/team-timeline' + (cursor ? '?' + new URLSearchParams(cursor) : '')),
+      '/api/sessions/' + encodeURIComponent(id) + '/team-timeline' + (cursor || view ? '?' + new URLSearchParams({ ...cursor, ...(view ? { view } : {}) }) : '')),
   /** 复用现有成长接口处理记忆：确认（写入）或忘掉。 */
   memoryDecision: (memoryId: string, body: { projectId: string; expectedVersion: number; action: 'confirm' | 'forget' }) =>
     post<unknown>(`/api/memories/${encodeURIComponent(memoryId)}/growth/decision`, body),

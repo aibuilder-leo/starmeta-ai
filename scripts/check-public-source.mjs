@@ -38,7 +38,9 @@ const publicFiles = new Set([
   'deploy/helm/permit-renewer/templates/renewer.yaml',
   'deploy/sandbox/Dockerfile', 'deploy/sandbox/workspace-tool.mjs', 'deploy/github-public-connector.mjs',
   'scripts/dev.mjs', 'scripts/check-public-source.mjs', 'scripts/check-public-source.test.mjs',
+  // Retained for historical path checks before the DSH 0.3 upgrade.
   'patches/@deepseek-ai__dsh-app-boot@0.2.2-rc.5.patch',
+  'patches/@deepseek-ai__dsh-app-boot@0.3.0-rc.5.patch',
   'templates/skills-catalog/keys/dev-catalog.pub',
 ]);
 

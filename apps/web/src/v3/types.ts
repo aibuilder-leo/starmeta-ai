@@ -1,4 +1,4 @@
-import type { ManualConfirmation, PersonalAvailability } from '@starmeta-ai/contracts/rd/browser';
+import type { ManualConfirmation, PersonalAvailability, TeamTaskView } from '@starmeta-ai/contracts/rd/browser';
 import type {
   EmployeeAccess, SessionWorkOutput, FailureRetrospectiveView,
   CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, SourceKind, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
@@ -23,6 +23,7 @@ export interface RuntimeIntegrationsView {
 
 /** v3 只读视图增量：工作项类型 / 目标 / 沙箱 / 员工能力范围（服务端 V3–V4 已返回）。 */
 export type V3SessionCard = SessionCard & {
+  groupDissolvedAt?: string | null;
   handling?: AttentionHandling;
   taskKind?: TaskKind;
   workKind?: WorkKind;
@@ -115,6 +116,7 @@ export interface V3Session {
     /** 工作从哪里来（WPS 群、定时、事件、提议…），场景标签用。 */
     sourceKind?: SourceKind; triggerName?: string | null;
     parallel?: ParallelView | null;
+    team?: TeamView;
     taskCard?: { continuedIn?: { taskId: string; publicNumber: string } | null; stage: 'design' | 'build' | 'analysis'; designTaskId: string | null; buildTaskId: string | null; buildEmployeeId: string | null;
       reviewEmployeeId: string | null; designEmployeeId: string | null; handoff: { state: 'pending' | 'done' | 'paused'; pausedReason: string | null } | null } | null;
     children?: SessionView['session']['children'];
@@ -154,15 +156,12 @@ export interface SandboxDiffView {
 /** 团队任务板（S5）：平台担任团队权威；成员各自的沙箱互不可见。 */
 export interface TeamMemberView {
   employeeId: string; name: string; duty: string; role: 'lead' | 'member';
-  memberSessionId: string | null; state: 'invited' | 'working' | 'done' | 'left';
+  memberSessionId: string | null; state: 'invited' | 'working' | 'idle' | 'done' | 'left';
+  positionName?: string;
   sandboxes: SandboxView[];
 }
 
-export interface TeamTaskView {
-  id: string; key: string; subject: string; description: string; ownerEmployeeId: string | null;
-  state: 'todo' | 'doing' | 'done'; blockedBy: string[]; writeScopes: string[]; kind: 'build' | 'review' | 'test' | 'other';
-  revision: number;
-}
+export type { TeamTaskView };
 
 export interface TeamView {
   rootTaskId: string; workKind: WorkKind;

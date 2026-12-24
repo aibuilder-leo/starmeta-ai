@@ -1,4 +1,5 @@
 import { laneInputRepository } from './lane-inputs';
+import { agentTeam } from './agent-teams';
 import { groupTeamOf } from '../chat/task-start';
 import { log } from '../log';
 import { laneStageReporter } from './parallel';
@@ -81,6 +82,20 @@ function teamTaskJson(row: TeamTaskRow): TeamTask {
   };
 }
 
+function boardFor(deps: ControlPlaneDeps, rootId: string) {
+  const board = deps.store.v3.teamTasks(rootId).map(teamTaskJson);
+  // Fixed parallel assignments move through the child lifecycle independently of MCP updates.
+  if (board.length) {
+    const lanes = deps.store.database.all<{ id: string; state: string }>(
+      'SELECT l.team_task_id AS id,t.state FROM parallel_lanes l JOIN tasks t ON t.id=l.child_id WHERE l.root_id=?', rootId);
+    for (const task of board) {
+      const lane = lanes.find(l => l.id === task.id);
+      if (lane) task.state = lane.state === 'done' ? 'done' : lane.state === 'queued' ? 'todo' : 'doing';
+    }
+  }
+  return agentTeam(rootId, board);
+}
+
 /** 团队视图：成员（含各自沙箱）、共享任务板、交接记录与成员会话上待处理的闸门。 */
 export function teamView(deps: ControlPlaneDeps, ref: string) {
   const task = deps.store.mustTaskByRef(ref);
@@ -109,7 +124,7 @@ export function teamView(deps: ControlPlaneDeps, ref: string) {
     rootTaskId: root.id,
     workKind: root.work_kind,
     members,
-    tasks: deps.store.v3.teamTasks(root.id).map((row) => teamTaskJson(row)),
+    tasks: boardFor(deps, root.id).views(),
     handoffs: deps.store.v3.teamHandoffs(root.id).map((row): TeamHandoff => ({
       id: row.id, fromEmployeeId: row.from_employee_id, toEmployeeId: row.to_employee_id,
       text: row.text, ref: row.ref, at: row.at,
@@ -241,9 +256,12 @@ export async function updateTeamTask(deps: ControlPlaneDeps, ref: string, teamTa
     const draft: TeamTask = { ...merged, writeScopes, blockedBy: body.blockedBy ?? merged.blockedBy,
       kind: body.kind ?? merged.kind,
       ownerEmployeeId: body.ownerEmployeeId === undefined ? merged.ownerEmployeeId : body.ownerEmployeeId };
-    const issues = teamTaskIssues(deps.store.v3.teamTasks(root.id)
-      .map((row) => row.id === current.id ? draft : teamTaskJson(row)));
+    const board = deps.store.v3.teamTasks(root.id).map(row => row.id === current.id ? draft : teamTaskJson(row));
+    const issues = teamTaskIssues(board);
     if (issues.length) throw new RdError(ErrorCodes.validation, '团队任务板校验未通过', { issues });
+    if (draft.state !== 'todo' && !agentTeam(root.id, board).dependenciesDone(current.id)) {
+      throw new RdError(ErrorCodes.conflict, '前置任务尚未完成');
+    }
     const row = deps.store.v3.updateTeamTask(teamTaskId, body.expectedRevision, {
       ...(body.subject === undefined ? {} : { subject: body.subject }),
       ...(body.description === undefined ? {} : { description: body.description }),
@@ -292,6 +310,9 @@ export async function spawnTeammate(deps: ControlPlaneDeps, ref: string, body: {
     const teamTask = body.taskId ? deps.store.v3.mustTeamTask(body.taskId) : undefined;
     if (teamTask && teamTask.root_task_id !== root.id) throw new RdError(ErrorCodes.not_found, '团队任务不存在');
     await assertTeamTaskCapability(deps, root, teamTask?.kind ?? 'build', employee.id);
+    if (teamTask && !boardFor(deps, root.id).dependenciesDone(teamTask.id)) {
+      throw new RdError(ErrorCodes.conflict, '前置任务尚未完成');
+    }
     const plan = root.plan_version_id ? deps.store.getPlan(root.plan_version_id) : undefined;
     const planPaths = plan ? JSON.parse(plan.allowed_paths_json) as string[] : [];
     const taskScopes = teamTask ? JSON.parse(teamTask.write_scopes_json) as string[] : planPaths;
@@ -380,17 +401,31 @@ export function teamToolkitFor(deps: ControlPlaneDeps, task: TaskRow): TeamToolk
     },
     createTask: async (input) => createTeamTask(deps, ref, { subject: input.subject, description: input.description,
       kind: 'build', blockedBy: input.blockedBy, writeScopes: input.writeScopes }, `team-task-${randomUUID()}`),
-    listTasks: () => teamView(deps, ref).tasks,
+    listTasks: () => boardFor(deps, ref).views(),
     getTask: (teamTaskId) => {
-      const row = deps.store.v3.mustTeamTask(teamTaskId);
-      if (row.root_task_id !== root.id) throw new RdError(ErrorCodes.not_found, '团队任务不存在');
-      return teamTaskJson(row);
+      const view = boardFor(deps, ref).views().find(t => t.id === teamTaskId);
+      if (!view) throw new RdError(ErrorCodes.not_found, '团队任务不存在');
+      return view;
     },
     updateTask: async (input) => {
       const current = deps.store.v3.mustTeamTask(input.taskId);
+      if (current.root_task_id !== root.id) throw new RdError(ErrorCodes.not_found, '团队任务不存在');
+      if (task.id !== root.id && current.owner_employee_id !== task.employee_id && input.action !== 'claim') {
+        throw new RdError(ErrorCodes.unauthorized_action, '只有牵头人或当前负责人可以更新团队任务');
+      }
       const fields: Parameters<typeof updateTeamTask>[3] = { expectedRevision: input.expectedRevision };
-      if (input.action === 'claim') fields.ownerEmployeeId = task.employee_id;
-      else if (input.action === 'release') fields.ownerEmployeeId = null;
+      if (input.action === 'claim') {
+        const view = boardFor(deps, ref).views().find(t => t.id === input.taskId);
+        if (!view?.ready || (view.ownerEmployeeId && view.ownerEmployeeId !== task.employee_id)) {
+          throw new RdError(ErrorCodes.conflict, '任务已分配、已开始或前置任务尚未完成');
+        }
+        fields.ownerEmployeeId = task.employee_id;
+        fields.state = 'doing';
+      } else if (input.action === 'release') {
+        if (current.state !== 'doing') throw new RdError(ErrorCodes.conflict, '只能释放执行中的任务');
+        fields.ownerEmployeeId = null;
+        fields.state = 'todo';
+      }
       else if (input.action === 'complete') fields.state = 'done';
       else if (input.action === 'reopen') fields.state = 'todo';
       else if (input.action === 'reassign') fields.ownerEmployeeId = input.owner ? employeeIdOf(input.owner) : null;
@@ -398,8 +433,7 @@ export function teamToolkitFor(deps: ControlPlaneDeps, task: TaskRow): TeamToolk
         if (input.subject) fields.subject = input.subject;
         if (input.description) fields.description = input.description;
       } else if (input.action === 'set_dependencies') fields.blockedBy = input.blockedBy ?? [];
-      if (input.writeScopes) fields.writeScopes = input.writeScopes;
-      if (input.blockedBy && input.action !== 'set_dependencies') fields.blockedBy = input.blockedBy;
+      if (input.action === 'edit' && input.writeScopes) fields.writeScopes = input.writeScopes;
       return updateTeamTask(deps, ref, current.id, fields, `team-task-update-${randomUUID()}`);
     },
   };

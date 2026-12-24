@@ -93,6 +93,12 @@ describe('V10 组队（S5）：平台担任团队权威', () => {
       const second = await opened.cp.createTeamTask(root.id, { subject: '补用例', description: '补回归用例', kind: 'build',
         ownerEmployeeId: lead.id, writeScopes: ['test/review/**'], blockedBy: [first.body.task.id] }, 'task-two');
       expect(second.body.task.blockedBy).toEqual([first.body.task.id]);
+      const toolkit = opened.cp.teamToolkitFor(opened.cp.store.mustTask(root.id))!;
+      expect(toolkit.listTasks()).toMatchObject([{ ready: true }, { ready: false }]);
+      const claim = { taskId: second.body.task.id, expectedRevision: 1, action: 'claim' };
+      await expect(toolkit.updateTask({ ...claim, blockedBy: [] })).rejects.toMatchObject({ code: 'conflict' });
+      await expect(opened.cp.updateTeamTask(root.id, claim.taskId, { expectedRevision: 1, state: 'doing' }, 'blocked-start'))
+        .rejects.toMatchObject({ code: 'conflict' });
 
       // revision 乐观并发。
       const updated = await opened.cp.updateTeamTask(root.id, first.body.task.id,
@@ -100,6 +106,15 @@ describe('V10 组队（S5）：平台担任团队权威', () => {
       expect(updated.body.task).toMatchObject({ state: 'doing', revision: 2 });
       await expect(opened.cp.updateTeamTask(root.id, first.body.task.id, { expectedRevision: 1, state: 'done' }, 'task-stale'))
         .rejects.toMatchObject({ code: 'version_conflict' });
+      await toolkit.updateTask({ taskId: first.body.task.id, expectedRevision: 2, action: 'complete' });
+      expect(toolkit.getTask(claim.taskId)).toMatchObject({ ready: true, revision: 1 });
+      await toolkit.updateTask(claim);
+      expect(opened.cp.getSession(root.id).session.team.tasks).toMatchObject([
+        { ready: false, state: 'done' }, { ready: false, state: 'doing', ownerEmployeeId: lead.id, revision: 2 },
+      ]);
+      await expect(toolkit.updateTask({ ...claim, expectedRevision: 2 })).rejects.toMatchObject({ code: 'conflict' });
+      await toolkit.updateTask({ ...claim, expectedRevision: 2, action: 'release' });
+      expect(toolkit.getTask(claim.taskId)).toMatchObject({ ready: true, ownerEmployeeId: null });
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 
@@ -151,6 +166,10 @@ describe('V10 组队（S5）：平台担任团队权威', () => {
       expect(view.handoffs).toHaveLength(1);
       expect(view.handoffs[0]!.text).not.toContain('glpat-');
       expect(view.handoffs[0]!.text).toContain('[REDACTED]');
+      const work = opened.cp.teamTimeline(root.id, undefined, undefined, 'work');
+      expect(work.items.find(item => item.id === 'handoff:' + view.handoffs[0]!.id)).toMatchObject({
+        actor: { kind: 'employee', id: lead.id }, recipientEmployeeId: member.id, text: view.handoffs[0]!.text,
+      });
       await expect(opened.cp.teamHandoff(root.id, { fromEmployeeId: lead.id, toEmployeeId: 'emp_missing', text: 'x' }, 'team-msg-bad'))
         .rejects.toMatchObject({ code: 'validation' });
     } finally { await opened.release(); removeTestDir(opened.dir); }

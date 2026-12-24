@@ -3,7 +3,7 @@
   "templateId": "test-engineer",
   "templateVersion": "1.0.0",
   "displayName": "测试研发",
-  "engineCompatibility": "@deepseek-ai/dsh@0.2.2-rc.5",
+  "engineCompatibility": "@deepseek-ai/dsh@0.3.0-rc.5",
   "profileRequirement": "starmate-sdk-v1",
   "identityRef": "prompts/identity.md",
   "bibleRef": "prompts/bible.md",

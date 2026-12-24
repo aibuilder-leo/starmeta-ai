@@ -52,6 +52,13 @@ export const TeamTask = z.object({
 }).strict();
 export type TeamTask = z.infer<typeof TeamTask>;
 
+/** Only a pending task with all dependencies complete is ready. No execution permission is implied. */
+export const TeamTaskView = TeamTask.extend({
+  ready: z.boolean(),
+  writeScopeWarnings: z.array(z.string()),
+});
+export type TeamTaskView = z.infer<typeof TeamTaskView>;
+
 export const TeamHandoff = z.object({
   id: z.string().min(1),
   fromEmployeeId: z.string().min(1),
@@ -61,6 +68,21 @@ export const TeamHandoff = z.object({
   at: z.string().datetime(),
 }).strict();
 export type TeamHandoff = z.infer<typeof TeamHandoff>;
+
+export const TeamTimelineQuery = z.object({
+  after: z.string().max(200).optional(),
+  before: z.string().max(200).optional(),
+  view: z.enum(['conversation', 'work']).default('conversation'),
+}).refine(q => !(q.before && q.after));
+
+export type TeamTimelineActor = { kind: 'user' } | { kind: 'employee'; id: string; name: string } | { kind: 'platform' };
+export interface TeamTimelineItem {
+  id: string; at: string; actor: TeamTimelineActor;
+  kind: 'request' | 'message' | 'plan' | 'gate' | 'decision' | 'delivery' | 'review' | 'question' | 'handoff' | 'failure' | 'status' | 'activity';
+  text: string; taskId: string; publicNumber: string;
+  /** Only a recorded point-to-point handoff has a recipient. */
+  recipientEmployeeId?: string;
+}
 
 export const SetTeamBody = z.object({
   expectedVersion: z.number().int().positive(),

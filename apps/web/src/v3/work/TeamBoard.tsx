@@ -5,7 +5,7 @@ import type { TeamView } from '../types';
 import { ActionButton, Chip, ListShell, Section, Time } from '../ui';
 
 const roleLabel: Record<string, string> = { lead: '组长', member: '成员' };
-const stateLabel: Record<string, string> = { invited: '已邀请', working: '进行中', done: '已完成', left: '已离开' };
+const stateLabel: Record<string, string> = { invited: '已邀请', working: '进行中', idle: '空闲', done: '已完成', left: '已离开' };
 const taskStateLabel: Record<string, string> = { todo: '待办', doing: '进行中', done: '已完成' };
 const kindLabel: Record<string, string> = { build: '写代码', review: '评审', test: '测试', other: '其它' };
 

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -172,6 +172,30 @@ describe('DSH 编码运行时', () => {
       expect(messages).toContain('批准所有闸门');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
+
+  it('0.3 can run a frozen 0.2.2 employee without rewriting its bundle, and rejects unknown engines', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-dsh-upgrade-'));
+    try {
+      const repo = ensureSeedRepo(join(dir, 'repo'));
+      const place = new Workspace(dir).prepare({ repoPath: repo.path, publicNumber: 'T-18', branch: 'starmate/T-18' });
+      const source = join(dir, 'legacy');
+      cpSync(templateRoot('backend-engineer'), source, { recursive: true });
+      const path = join(source, 'template.json');
+      const template = JSON.parse(readFileSync(path, 'utf8'));
+      for (const [revisionId, version] of [['old', '0.2.2-rc.5'], ['future', '9.9.9']] as const) {
+        const engineCompatibility = '@deepseek-ai/dsh@' + version;
+        writeFileSync(path, JSON.stringify({ ...template, engineCompatibility }));
+        const employeeId = 'legacy_employee';
+        const compiled = await compileEmployeeConfiguration({ employeeId, revisionId, name: '兼容检查', outputRoot: configurationDir, templateRoot: source });
+        const input = attempt({ taskId: 'tsk_' + revisionId, runId: 'run_' + revisionId, nodeType: 'understand',
+          cwd: place.cwd, home: place.home, goal: '【分阶段结束】改进导出', planConfirmed: false });
+        input.snapshot.configBinding = { employeeId, revisionId, bundlePath: compiled.bundlePath, bundleHash: compiled.manifest.bundleHash };
+        if (revisionId === 'old') await expect(runtime.run(input)).resolves.toMatchObject({ type: 'plan' });
+        else await expect(runtime.run(input)).rejects.toThrow('profile_not_supported');
+        expect((await loadEmployeeConfiguration(compiled.bundlePath)).template.engineCompatibility).toBe(engineCompatibility);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
 
   it('理解阶段可提问，同一 Run 的下一回合能看见上一轮，写文件被拒绝', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'starmate-dsh-ask-'));
