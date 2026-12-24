@@ -1,0 +1,27 @@
+diff --git a/lib/index.js b/lib/index.js
+index c4e550d9f23f72ffb41c93c873821aae509d2db0..c3c4be6d2076fc15bb2f580891b6669c7e133273 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -3003,7 +3003,17 @@
+ function packageDirFromAnchor(anchor, packageName) {
+-	/* v8 ignore next */
+-	for (const searchPath of createRequire(anchor).resolve.paths(packageName) ?? []) {
+-		const candidate = join(searchPath, packageName);
+-		if (existsSync(join(candidate, "package.json"))) return candidate;
+-	}
++	/* v8 ignore next */
++	for (const searchPath of createRequire(anchor).resolve.paths(packageName) ?? []) {
++		const candidate = join(searchPath, packageName);
++		const manifest = join(candidate, "package.json");
++		if (!existsSync(manifest)) continue;
++		try {
++			// A sandbox can report existence while denying access to an ambient package.
++			realModuleDirectory(candidate);
++			readFileSync(manifest);
++		} catch (error) {
++			if (error.code === "EACCES" || error.code === "EPERM" || error.code === "ENOENT") continue;
++			throw error;
++		}
++		return candidate;
++	}
+ }

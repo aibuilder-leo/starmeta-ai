@@ -10,11 +10,14 @@ import { apply as installContextMenus } from '@deepseek-ai/dsh-client-ui-context
 import { apply as installConversation, type ConversationViewsProps } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import { apply as installFileDrag } from '@deepseek-ai/dsh-client-ui-file-drag/client';
 import { apply as installRenderer } from '@deepseek-ai/dsh-client-ui-renderer/client';
+import { createDocumentPortal } from '@deepseek-ai/dsh-client-ui-renderer/src/client/document-portal.tsx';
+import { bindDocumentViewport } from '@deepseek-ai/dsh-client-ui-renderer/src/client/document-viewport.ts';
+import Responsive from '@deepseek-ai/dsh-client-ui-responsive/client';
 import { apply as installSession } from '@deepseek-ai/dsh-client-ui-session/client';
 import { apply as installDocumentPreview } from '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client';
 import { apply as installRightbar } from '@deepseek-ai/dsh-client-ui-sidebar-right/client';
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client';
-import type { PropsRenderFactories, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots';
+import type { PropsRenderFactories, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ChatPrompt, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
@@ -47,6 +50,10 @@ function observable<T>(initial: T) {
 
 type NativeView = ReturnType<typeof createNativeView>;
 const idle = () => undefined;
+// Embedded conversations use the DSH defaults without a desktop settings host.
+function fixedSetting<const T>(value: T) {
+  return { get: () => value, getSnapshot: () => value, subscribe: () => idle };
+}
 const accepted = { ok: true, value: { accepted: true } } as const;
 const chatFrame = createContext<{
   panel?: ReactNode;
@@ -152,7 +159,8 @@ function createNativeView(chatId: string, actions: ChatActions, placeholder = '�
     scopeOf: () => sessionId,
     sessionOf: () => binding.session,
     retainInfo: () => retention,
-    list: observable({ phase: 'ready', ids: [sessionId], byId: { [sessionId]: { id: sessionId, retainedBy: { mainView: 1 } } } }),
+    list: observable({ phase: 'ready', ids: [sessionId], projectionsBySession: {},
+      byId: { [sessionId]: { id: sessionId, retainedBy: { mainView: 1 } } } }),
     fork: async () => { throw new Error('此对话不支持分支'); },
   } as unknown as ISessions;
   const settings = observable({ value: {} });
@@ -161,6 +169,7 @@ function createNativeView(chatId: string, actions: ChatActions, placeholder = '�
   provide('sessions', sessions);
   provide('configForms', {
     get: () => ({ ...settings, set: async () => undefined }),
+    whileServed: () => idle,
     developerTools: { enabled: observable(false) },
   });
   provide('remote', { $on: () => idle, workspaceFiles: files.workspaceFiles });
@@ -178,6 +187,7 @@ function createNativeView(chatId: string, actions: ChatActions, placeholder = '�
   });
 
   installRenderer(ctx);
+  ctx.plugin(Responsive);
   installResources(ctx);
   ctx.effect(() => ctx.resources.register(files.provider));
   const locale = new LocaleRuntime(ctx, undefined, { languages: ['zh-CN'], preference: 'zh-CN' });
@@ -185,19 +195,24 @@ function createNativeView(chatId: string, actions: ChatActions, placeholder = '�
   ctx.effect(() => locale.register('conversation', 'zh-CN', { 'placeholder.default': placeholder }));
   provide('locale', locale);
   ctx.slots.installLocale(locale);
+  const DocumentPortal = createDocumentPortal(document);
   ctx.slots.provideRoot({
-    hooks: { panelInfo, workspaces: observable({ phase: 'ready', items: [] }) },
+    props: { useDocumentPortal: () => DocumentPortal, useDocumentViewport: bindDocumentViewport(document) },
+    // This BFF has no native pending interactions or desktop read marks.
+    hooks: { panelInfo, workspaces: observable({ phase: 'ready', items: [] }), sessionStatus: fixedSetting(new Map()) },
   });
   installFileDrag(ctx);
   installSession(ctx);
-  installConversation(ctx);
+  installConversation(ctx, { busyEnter: fixedSetting('queue'), maxConcurrentFileUploads: fixedSetting(2) });
   installChat(ctx);
-  ctx.plugin(Shortcuts);
+  ctx.plugin(Shortcuts, { stopSequenceMs: fixedSetting(500) });
   ctx.inject(['shortcuts'], (scope) => {
-    installContextMenus(scope);
+    installContextMenus(scope, { resolutionTimeoutMs: fixedSetting(1000) });
     scope.inject(['contextMenus'], (sidebarScope) => {
       installRightbar(sidebarScope);
-      sidebarScope.inject(['sidebarRightTabs'], installDocumentPreview);
+      sidebarScope.inject(['sidebarRightTabs'], scope => installDocumentPreview(scope, {
+        office: fixedSetting(undefined), excel: fixedSetting(undefined), newFilePreview: fixedSetting(false),
+      }));
     });
   });
   ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
@@ -238,7 +253,11 @@ function createNativeView(chatId: string, actions: ChatActions, placeholder = '�
       <div className="v3-dsh-workspace" ref={frame} data-right-track={presentation.track ? '' : undefined}
         style={{ gridTemplateColumns: presentation.track ? `minmax(0, 1fr) ${width}px` : undefined }}>
         <div className="v3-chat-native">
-          {renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false }, { slots: conversationSlots })}
+          {renderFactorySlot('conversation.content', {
+            variant: 'embedded', phase: 'active', hero: false,
+            // StarMate binds this view to a single authorized session.
+            onWorkspaceSelected: async () => { throw new Error('此对话不支持切换工作区'); },
+          }, { slots: conversationSlots })}
         </div>
         <div className="v3-dsh-rightbar" data-fullscreen={presentation.fullscreen ? '' : undefined}>
           {renderSlot('rightbar', { width, viewportWidth: frameWidth, canShow: frameWidth >= 700 })}
@@ -281,7 +300,7 @@ function createNativeView(chatId: string, actions: ChatActions, placeholder = '�
       // Keep its native services available until that commit has finished.
       disposed = true;
       files.ready();
-      queueMicrotask(() => { void ctx.root.fiber.dispose(); });
+      queueMicrotask(() => { void ctx[Context.root].fiber.dispose(); });
     },
   };
 }

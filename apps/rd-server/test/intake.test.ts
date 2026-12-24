@@ -314,11 +314,14 @@ it('keeps an explicit unlimited grant after restart without replaying history or
 });
 
 it('charges the daily limit once, guards SHA and branch approval, reconciles a lost write response without reposting', async () => {
-  const {feed,configure,send,gateway,post,sha,branches,cp} = await fixture();
+  const {feed,configure,send,gateway,post,sha,branches,cp,server} = await fixture();
+  const provider=Object.assign(server.sandboxProvider,{supportsShallowImport:true});
+  const imports=vi.spyOn(provider,'importBundle');
   feed([{}, {issue:'17',priority:'P2'}]);
   const view = await configure();
   const accepted = view.items.find(i=>i.issue==='12')!;
   expect(accepted).toMatchObject({decision:'accepted',branchEligible:true});
+  expect(imports).toHaveBeenCalledWith(expect.any(String),expect.any(String),expect.any(String),sha,sha);
   expect(view.items.find(i=>i.issue==='17')?.decision).toBe('waiting');
   expect(cp.store.database.all('SELECT * FROM card_analysis_tasks')).toHaveLength(1);
   expect(gateway.create).not.toHaveBeenCalled();

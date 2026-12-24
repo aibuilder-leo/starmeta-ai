@@ -14,7 +14,8 @@ import { WatchTask } from '../assistant/Entry';
 import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { api, openSessionStream } from '../api';
-import type { TeamTaskView, V3Employee, V3Session } from '../types';
+import type { V3Employee, V3Session } from '../types';
+import { TeamRoom } from './TeamRoom';
 import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
 import { EmpAv, Ring, Typing } from './parts';
@@ -35,7 +36,6 @@ export function useGroup(id: string) {
   const [session, setSession] = useState<V3Session>();
   const [items, setItems] = useState<TeamTimelineItem[]>([]);
   const [error, setError] = useState<string>();
-  const [tasks, setTasks] = useState<TeamTaskView[]>([]);
   const [earlier, setEarlier] = useState(false);
   const [timelineError, setTimelineError] = useState(false);
   const last = useRef<string | undefined>(undefined);
@@ -66,7 +66,6 @@ export function useGroup(id: string) {
         lostAccess = true;
         setError(problem instanceof Error ? problem.message : '读取失败');
       }),
-      api.team(id).then(value => setTasks(value.tasks ?? [])).catch(() => setTasks([])),
       shellApi.teamTimeline(id, cursor ? { after: cursor } : undefined).then(value => {
         setTimelineError(false);
         if (!cursor || value.reset) {
@@ -88,7 +87,7 @@ export function useGroup(id: string) {
       }),
     ]).finally(() => {
       if (lostAccess) {
-        setItems([]); setTasks([]); setEarlier(false); last.current = undefined;
+        setItems([]); setEarlier(false); last.current = undefined;
       }
       active.current = false;
       if (dirty.current) { dirty.current = false; refresh(); }
@@ -122,7 +121,7 @@ export function useGroup(id: string) {
       window.removeEventListener('focus', whenVisible);
     };
   }, [id, refresh]);
-  return { session, items, tasks, error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
+  return { session, items, tasks: session?.session.team?.tasks ?? [], error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
 }
 
 type Group = ReturnType<typeof useGroup>;
@@ -143,8 +142,8 @@ function DesignSummary({ report }: { report: { conclusion: string; recommendatio
     <dd>{text.split(/(`[^`\n]+`)/u).map((part,n)=>n%2 ? <code key={n}>{part.slice(1,-1)}</code> : part)}</dd></Fragment>)}</dl>;
 }
 
-export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
-  speech: boolean; group: Group; employees: V3Employee[]; meName: string; onGateDecided?: () => void;
+export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
+  speech: boolean; group: Group; employees: V3Employee[]; meName: string; onTaskChanged?: () => void;
 }) {
   const { session, items, refresh } = group;
   const { thread } = group;
@@ -203,7 +202,10 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
   };
   const dissolve = () => {
     if (busy || session.task.groupDissolvedAt || !window.confirm('解散这个任务群？群时间线和审计会保留，之后不能再发送群消息。')) return;
-    void act(() => api.dissolveGroup(session.task.id, { expectedVersion: session.task.version }));
+    void act(async () => {
+      await api.dissolveGroup(session.task.id, { expectedVersion: session.task.version });
+      onTaskChanged?.();
+    });
   };
   const decideGate = (decision: 'approve' | 'reject', note?: string) => {
     if (!gate || !canApproveGate(session, gate) || busy || submittedGate === gate.id) return;
@@ -216,7 +218,7 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
       }
       setSubmittedGate(gate.id);
       setAnswerNote(decision === 'approve' ? '已批准本次变更' : '已拒绝本次变更');
-      onGateDecided?.();
+      onTaskChanged?.();
     });
   };
   const send = () => {
@@ -245,8 +247,9 @@ export function GroupMain({ group, employees, meName, speech, onGateDecided }: {
         </div>
         <div className="task-tools">
           <span className="task-members" title={[meName, ...participants.map(e => e.name)].join('、')}>
-            <WorkspaceIcon name="people"/> {members.length + 1} 位成员<span>共享任务上下文</span>
+            <WorkspaceIcon name="people"/> {members.length + 1} 位成员
           </span>
+          <TeamRoom session={session} employees={employees} refresh={refresh}/>
           {!readOnlyPreview && <WatchTask task={session.task} className="story-link"/>}
           <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><WorkspaceIcon name="history"/> 工作回放</a>
           <button type="button" className="btn sm" disabled={busy || Boolean(session.task.groupDissolvedAt)} onClick={dissolve}>{session.task.groupDissolvedAt ? '群已解散' : '解散群组'}</button>
@@ -378,8 +381,7 @@ function memberIds(session: V3Session, employees: V3Employee[]): string[] {
   if (session.task.employeeId) ids.add(session.task.employeeId);
   const card = session.session.taskCard;
   if (card) for (const id of [card.designEmployeeId, card.buildEmployeeId, card.reviewEmployeeId]) if (id) ids.add(id);
-  const team = (session.session as unknown as { team?: { members?: Array<{ employeeId: string }> } }).team;
-  for (const member of team?.members ?? []) ids.add(member.employeeId);
+  for (const member of session.session.team?.members ?? []) if (member.state !== 'left') ids.add(member.employeeId);
   return [...ids].filter((id) => employees.some((employee) => employee.id === id));
 }
 

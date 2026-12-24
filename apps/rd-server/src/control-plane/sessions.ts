@@ -747,7 +747,7 @@ async function insertSession(deps: ControlPlaneDeps, body: shared.InsertSessionB
       return { status: deps.inBackground() ? 202 : 201, body: overview.project(deps, raced.id) };
     }
     // v3 工作项：先拉取沙箱并导入基线，再落工作项；失败即失败，不回退本机后端。
-    const sandbox = await sandboxes.acquireSessionSandbox(deps, body, prepared);
+    const sandbox = await sandboxes.acquireSessionSandbox(deps, body, prepared, session?.cardSource?.intakeRef?.baseSha);
     let task: TaskRow;
     try {
       const needsSandbox = !sandbox && sandboxes.requestedSandbox(body) && body.workKind !== 'proposal';

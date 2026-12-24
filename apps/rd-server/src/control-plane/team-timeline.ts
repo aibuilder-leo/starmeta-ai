@@ -1,3 +1,4 @@
+import type { TeamTimelineActor, TeamTimelineItem } from '@starmeta-ai/contracts/rd';
 import { CardSource } from '../chat/task-start';
 import type { Store, TaskRow } from '../store';
 import type { ControlPlaneDeps } from './deps';
@@ -7,12 +8,7 @@ import { teamRootOf } from './team';
  * 任务群时间线（只读）：把根工作项及其子项的需求、补充说明、计划、闸门、交付、评审、成员交接合成一条，
  * 供三栏外壳的“任务群”展示。不改变任何状态；平台噪音事件（逐步进度、调度）不进入群时间线。
  */
-export type TeamTimelineActor = { kind: 'user' } | { kind: 'employee'; id: string; name: string } | { kind: 'platform' };
-export interface TeamTimelineItem {
-  id: string; at: string; actor: TeamTimelineActor;
-  kind: 'request' | 'message' | 'plan' | 'gate' | 'decision' | 'delivery' | 'review' | 'question' | 'handoff' | 'failure' | 'status';
-  text: string; taskId: string; publicNumber: string;
-}
+const workEvents = new Set(['agent.action', 'timeline.step', 'team.member_spawned', 'parallel.stage.reported', 'team.task_created', 'team.task_updated']);
 
 const eventKinds: Record<string, { kind: TeamTimelineItem['kind']; by: 'employee' | 'platform' }> = {
   'session.queued': { kind: 'status', by: 'platform' },
@@ -79,7 +75,7 @@ function collapsePlatform(items: TeamTimelineItem[]): TeamTimelineItem[] {
   return out;
 }
 
-export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string, before?: string): { rootTaskId: string; items: TeamTimelineItem[]; hasEarlier?: boolean; reset?: boolean } {
+export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string, before?: string, view: 'conversation' | 'work' = 'conversation'): { rootTaskId: string; items: TeamTimelineItem[]; hasEarlier?: boolean; reset?: boolean } {
   const root = teamRootOf(deps, deps.store.mustTaskByRef(ref));
   const related = root.source_kind === 'task_card' ? deps.store.database.all<TaskRow>(`SELECT * FROM tasks
     WHERE source_kind='task_card' AND project_id=? AND (id=? OR derived_from=?)`, root.project_id, root.derived_from, root.id) : [];
@@ -109,7 +105,9 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
         kind: decision ? 'decision' : 'message', text: decision ?? input.text, ...base(task) });
     }
     for (const event of deps.store.eventsAfter(task.id, 0)) {
-      const mapped = eventKinds[event.type];
+      const mapped = view === 'work' && workEvents.has(event.type)
+        ? { kind: 'activity', by: event.type.startsWith('team.') ? 'platform' : 'employee' } as const
+        : eventKinds[event.type];
       if (!mapped) continue;
       const summary = (JSON.parse(event.payload_json) as { summary?: unknown }).summary;
       if (typeof summary !== 'string' || !summary.trim()) continue;
@@ -118,7 +116,7 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
   }
   for (const handoff of deps.store.v3.teamHandoffs(root.id)) {
     items.push({ id: `handoff:${handoff.id}`, at: handoff.at, actor: { kind: 'employee', id: handoff.from_employee_id, name: deps.store.mustEmployee(handoff.from_employee_id).name },
-      kind: 'handoff', text: handoff.text, ...base(root) });
+      kind: 'handoff', ...(view === 'work' ? { recipientEmployeeId: handoff.to_employee_id } : {}), text: handoff.text, ...base(root) });
   }
   items.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   const merged = collapsePlatform(items);

@@ -371,6 +371,20 @@ try {
   await expect(team.getByRole('button', { name: '确认分工并开始' })).toHaveCount(0);
   await expect(team.getByRole('link', { name: '查看交付' })).toBeVisible({ timeout: 35_000 });
 
+  await team.getByRole('link', { name: '查看交付' }).click();
+  const [workFeed] = await Promise.all([
+    owner.waitForResponse(r => r.url().includes('/sessions/' + started.taskId + '/team-timeline?view=work')),
+    owner.getByRole('button', { name: '协作现场' }).click(),
+  ]);
+  expect(workFeed.status()).toBe(200);
+  const room = owner.getByRole('dialog', { name: '协作现场' });
+  await expect(room.getByRole('button', { name: /牵头/ }).first()).toBeVisible();
+  await expect(room.getByRole('button', { name: '播放事件' })).toBeEnabled();
+  await room.getByRole('button', { name: '上一条事件' }).click();
+  await expect(room.getByText('事件回放', { exact: true })).toBeVisible();
+  await owner.keyboard.press('Escape');
+  await expect(room).toHaveCount(0);
+
   await owner.getByRole('button', { name: '新建群组' }).click();
   const dialog = owner.getByRole('dialog', { name: '新建群组' });
   await dialog.getByRole('button', { name: '手动组队' }).click();

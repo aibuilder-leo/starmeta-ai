@@ -1,4 +1,4 @@
-import type { Context } from '@deepseek-ai/cordis';
+import { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm';
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol';
@@ -41,7 +41,7 @@ export function apply(ctx: Context, config: { port: number; token: string; home:
     if (method === 'shutdown') {
       setImmediate(() => { void (async () => {
         await sdk.shutdown();
-        await ctx.root.fiber.dispose();
+        await ctx[Context.root].fiber.dispose();
         process.exit(0);
       })().catch(() => process.exit(1)); });
       return {};

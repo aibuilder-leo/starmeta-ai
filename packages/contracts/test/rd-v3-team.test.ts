@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  SetTeamBody, TeamHandoff, TeamMember, TeamRole, TeamTask, teamTaskIssues,
+  SetTeamBody, TeamHandoff, TeamMember, TeamRole, TeamTask, TeamTaskView, TeamTimelineQuery, teamTaskIssues,
 } from '../src/rd/team';
 
 const task = (overrides: Partial<TeamTask> = {}): TeamTask => TeamTask.parse({
@@ -42,6 +42,20 @@ describe('team contract', () => {
     expect(TeamTask.safeParse({ ...task(), ownerEmployeeId: 'emp-1' }).success).toBe(true);
     expect(TeamTask.safeParse({ ...task(), extra: true }).success).toBe(false);
   });
+});
+
+it('explicitly opts into work activity and uses a single pagination direction', () => {
+  expect(TeamTimelineQuery.parse({}).view).toBe('conversation');
+  expect(TeamTimelineQuery.parse({ view: 'work', before: 'event:5' }).view).toBe('work');
+  expect(TeamTimelineQuery.safeParse({ after: 'a', before: 'b' }).success).toBe(false);
+  expect(TeamTimelineQuery.safeParse({ view: 'raw' }).success).toBe(false);
+});
+
+it('keeps derived team readiness out of stored or submitted task records', () => {
+  const view = { ...task(), ready: false, writeScopeWarnings: [] };
+  expect(TeamTaskView.parse(view)).toEqual(view);
+  expect(TeamTask.safeParse(view).success).toBe(false);
+  expect(TeamTaskView.safeParse({ ...view, ready: 'yes' }).success).toBe(false);
 });
 
 describe('teamTaskIssues', () => {

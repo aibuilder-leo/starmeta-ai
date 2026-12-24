@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Context } from '@deepseek-ai/cordis';
+import { Context } from '@deepseek-ai/cordis';
 import type { AgentHandle } from '@deepseek-ai/dsh-agent';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm';
@@ -98,7 +98,7 @@ export async function apply(ctx: Context, config: WorkerConfig): Promise<void> {
     if (method === 'shutdown') {
       setImmediate(() => { void (async () => {
         if (closing) return; closing = true;
-        await handle?.dispose(); await sdk.shutdown(); await ctx.root.fiber.dispose(); process.exit(0);
+        await handle?.dispose(); await sdk.shutdown(); await ctx[Context.root].fiber.dispose(); process.exit(0);
       })().catch(() => process.exit(1)); });
       return {};
     }
