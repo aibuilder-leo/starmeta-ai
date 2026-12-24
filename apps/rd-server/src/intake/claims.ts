@@ -41,6 +41,14 @@ export function ruleOf(binding: Binding) {
   return binding.rule_json ? IntakeRule.parse(JSON.parse(binding.rule_json)) : null;
 }
 
+// Stopping pickup must not invalidate the grant that protects already accepted work.
+// The latest switch event is durable across restarts and subsequent rule edits.
+export function autoSwitch(db: Db, binding: string) {
+  const last = db.get<{kind:string; event_key:string}>(
+    "SELECT kind,event_key FROM intake_events WHERE binding=? AND object_key='auto_switch' ORDER BY rowid DESC LIMIT 1",binding);
+  return { enabled:!last || last.kind==='auto.on', revision:last?.event_key ?? null };
+}
+
 export function activeRule(db: Db, binding: Binding) {
   const rule = ruleOf(binding);
   if (!binding.enabled || !rule || rule.mode === 'off' || Date.parse(rule.expiresAt) <= Date.now() ||
@@ -97,6 +105,7 @@ function current(db: Db, project: string, employee: string, source: CardSource, 
 // Called by bindCardTeam inside the task insertion transaction, after all asynchronous preparation.
 export function bindIntake(db: Db, task: TaskRow, source: CardSource, ref: Ref) {
   const { binding, item, rule } = current(db,task.project_id,task.employee_id,source,ref);
+  if (ref.delegated && !autoSwitch(db,binding.id).enabled) return denied();
   if (item.version !== ref.version || item.captured_at !== binding.captured_at || binding.problem ||
       (item.decision !== 'ready' && (ref.delegated || item.decision !== 'pending')) ||
       (rule.repairPaths ? task.work_kind !== 'code' || task.task_kind !== 'coding'

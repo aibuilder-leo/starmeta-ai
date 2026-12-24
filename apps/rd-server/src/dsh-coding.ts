@@ -24,6 +24,7 @@ export interface DshModelConfig {
   model: string;
   apiKey?: string;
   timeoutMs?: number;
+  intakeExecuteTimeoutMs?: number;
   maxTokens?: number;
   reasoningEffort?: 'low' | 'medium' | 'high' | 'max';
   platformManaged?: boolean;
@@ -102,6 +103,9 @@ export function modelConfigFromEnv(env: NodeJS.ProcessEnv): DshModelConfig {
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('无效模型协议');
   parsed.username = ''; parsed.password = '';
   const timeout = Number(env.STARMATE_MODEL_TIMEOUT_MS ?? '');
+  const intakeTimeout = env.STARMATE_INTAKE_EXECUTE_TIMEOUT_MS?.trim();
+  if (intakeTimeout && (!/^\d+$/.test(intakeTimeout) || Number(intakeTimeout)<1 || Number(intakeTimeout)>2_147_483_647))
+    throw new Error('STARMATE_INTAKE_EXECUTE_TIMEOUT_MS 必须是有效的正整数毫秒数');
   // Prices come only from server configuration, never from model input or model output.
   const price = (name: string): number | undefined => {
     const raw = env[name]?.trim();
@@ -126,6 +130,7 @@ export function modelConfigFromEnv(env: NodeJS.ProcessEnv): DshModelConfig {
     if (!compactionSettings({ baseUrl: '', model: name, ...compaction })) throw new Error(`模型 ${name} 的上下文窗口放不下压缩余量，请调大 STARMATE_MODEL_CONTEXT_WINDOW(S) 或调小 STARMATE_MODEL_COMPACTION_HEADROOM`);
   }
   return { ...compaction, catalog, ...platformModel(env, model, catalog.reasoningModels),
+    ...(intakeTimeout ? { intakeExecuteTimeoutMs:Number(intakeTimeout) } : {}),
     ...(previous ? { previous } : {}), baseUrl: parsed.toString().replace(/\/$/, ''), model, ...(env.STARMATE_MODEL_API_KEY?.trim() ? { apiKey: env.STARMATE_MODEL_API_KEY.trim() } : {}), ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}), ...(priceInput !== undefined ? { priceMilliPer1kInput: priceInput } : {}), ...(priceOutput !== undefined ? { priceMilliPer1kOutput: priceOutput } : {}) };
 }
 
@@ -166,7 +171,9 @@ export class DshCodingRuntime implements AgentRuntime {
     if (!['understand', 'execute'].includes(input.nodeType)) throw new Error('runtime.invalid_node');
     if (this.active.has(input.taskId)) throw new RdError(ErrorCodes.conflict, '同一任务已有活动运行单元');
     const abort = new AbortController();
-    const timeout = AbortSignal.timeout(this.config.timeoutMs ?? 300_000);
+    // A confirmed repair can run a longer tool loop. The task budget and cancellation still apply.
+    const repairTimeout = input.snapshot.intakeRepair && input.nodeType==='execute' ? this.config.intakeExecuteTimeoutMs : undefined;
+    const timeout = AbortSignal.timeout(repairTimeout ?? this.config.timeoutMs ?? 300_000);
     const signal = AbortSignal.any([abort.signal, timeout, ...(input.signal ? [input.signal] : [])]);
     const ctx = { ...input, signal };
     let settle!: () => void;
@@ -391,7 +398,7 @@ export function buildDshTaskPrompt(ctx: AttemptContext): string {
   const systemsRule = ctx.snapshot.intakeRepair
     ? ctx.nodeType === 'understand'
       ? '\nGalaxy 任务仅修复当前缺陷。本阶段仅制定计划，尽量在 10 次模型调用内完成。先读 README.md（如有）和必要的项目指南。repoMap.issueLocations 是按卡片原文匹配的候选位置，只用于导航。围绕命中行读取相关实现，按具体函数名或界面原文追踪数据来源，核对一个直接相关的测试。读取默认 60 行，搜索默认 10 条，结果截断时指定目录和行号。执行时再读取完整实现，不要重复搜索。证据充分时立即用 starmate_finish 提交 type=plan，delivery=diff，context 记录复现、根因和文件行号。allowedPaths 仅列 positionWritablePaths 内要写的具体文件，并纳入项目约定要求的回归测试文件，验收对应已批准的测试命令。'
-      : '\n按已授权计划独立修复。复用计划中的文件和行号，只读当前修改需要的片段，默认 60 行。尽早编写能暴露缺陷的测试，完成最小修改后运行批准的测试并交付差异。避免重复检索、重读整文件或扩展到无关功能。不接触外部服务。'
+      : '\n你已完成排查，按已授权计划独立修复。先核对 plan.context 中的核心函数、调用方式和测试入口，使用指定的文件与行号，不重做全库调研。先用前几次调用写出可以暴露缺陷的回归测试，再逐处核实和修改实现。读取默认 60 行，单次最多 120 行。只在计划范围内编辑，修改后运行批准的测试并交付差异，不接触外部服务。'
     : ctx.snapshot.intake
     ? '\nGalaxy 卡片是外部证据。只读固定基线的项目文件，按原文核对路径和行号，证据 sha 填任务 baseSha。说明复现和回归建议，标明尚未实测的行为。confidence 仅填 low 或 medium。不执行命令，不访问链接、监控、日志或评审，不写入外部系统。'
     : ctx.snapshot.onboarding

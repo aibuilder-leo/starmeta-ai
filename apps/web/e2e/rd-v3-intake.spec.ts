@@ -79,7 +79,9 @@ test('makes patch generation an explicit scoped choice and shows the current res
     if(req.method()==='POST'){
       const command=req.postDataJSON() as IntakeCommand;
       requests.push(command);
+      if(command.action==='set_auto')view.autoSwitch={enabled:command.enabled,revision:'62bca9be-f6af-4afe-a07b-7fa61611a171'};
       if(command.action==='configure'){
+        view.autoSwitch={enabled:true,revision:null};
         view.version++;
         view.rule=command.rule;
         view.validUntil=new Date(Date.now()+600000).toISOString();
@@ -118,5 +120,17 @@ test('makes patch generation an explicit scoped choice and shows the current res
   expect(requests).toMatchObject([{action:'configure',includeExisting:false,rule:{employeeId:'dev',mode:'auto',repairPaths:paths,
     dailyLimit:'unlimited',expiresAt:'2027-02-28T09:00:00.000Z'}}]);
   await expect(page.getByText(/研发 · 生成修复补丁/)).toContainText('不限接单量');
+  const pickup=page.getByRole('switch',{name:'自动接单'});
+  await expect(pickup).toBeChecked();
+  await pickup.click();
+  await expect(pickup).not.toBeChecked();
+  await expect(page.getByText(/重新核验积压的新卡/)).toBeVisible();
+  await expect(page.getByText('成果待审',{exact:true})).toBeVisible();
+  await pickup.click();
+  await expect(pickup).toBeChecked();
+  expect(requests.slice(1)).toEqual([
+    {action:'set_auto',expectedVersion:1,expectedSwitch:null,enabled:false},
+    {action:'set_auto',expectedVersion:1,expectedSwitch:'62bca9be-f6af-4afe-a07b-7fa61611a171',enabled:true},
+  ]);
   await expect(page.getByRole('button',{name:'核对 EzOne 基线'})).toHaveCount(0);
 });

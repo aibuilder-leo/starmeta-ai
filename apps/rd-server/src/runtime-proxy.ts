@@ -281,6 +281,7 @@ function usageFromSseLine(line: string): ModelUsage | null {
 }
 
 const repairPlanStep = '已结束本次只读排查。请立即调用 starmate_finish。已有直接依据时提交 type=plan，列出具体实现和项目约定的回归文件，delivery 填 diff。执行阶段可继续查证并测试。证据不足则用 type=ask 明确提出缺少的信息。';
+const repairEditStep = '请先在已授权的测试文件里写出能复现缺陷的最小用例，再针对失败项逐步核对实现。不要提交空补丁。';
 
 /** Present the plan/ask step after inspection. The execution turn gets its full toolset back. */
 function requestRepairPlan(request: Record<string, unknown>) {
@@ -308,6 +309,8 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
   let modelBusy = false;
   const modelLimit = config.maxModelCalls ?? 80;
   const planningRepair = ctx.snapshot.intakeRepair && ctx.nodeType === 'understand';
+  const executingRepair = ctx.snapshot.intakeRepair && ctx.nodeType === 'execute' && ctx.snapshot.planConfirmed;
+  let edited = false;
   let inspectedGuide = !ctx.snapshot.repoMap?.docs.includes('README.md');
   let inspectedSource = false, inspectedTest = false;
   let planRequested = false;
@@ -356,10 +359,15 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
     if (planRequested && name !== 'starmate_finish') throw new Error(repairPlanStep);
     switch (name) {
       case 'starmate_read_file': return filesFor(ctx).readFile(z.string().parse(args.path), args.startLine === undefined ? 1 : z.number().int().positive().parse(args.startLine), args.endLine === undefined ? undefined : z.number().int().positive().parse(args.endLine));
-      case 'starmate_list_dir': return filesFor(ctx).list(args.path === undefined ? '.' : z.string().parse(args.path), args.recursive === true);
+      case 'starmate_list_dir': {
+        const listing = await filesFor(ctx).list(args.path === undefined ? '.' : z.string().parse(args.path), args.recursive === true);
+        if (ctx.snapshot.intakeRepair && listing.entries.length>120)
+          return {entries:listing.entries.slice(0,120),truncated:true,next:'请按计划中的具体路径读取，或指定更小的目录。'};
+        return listing;
+      }
       case 'starmate_search_text': {
         const { path, query, ...options } = RuntimeSearchTextInput.parse(args);
-        if (ctx.snapshot.intakeRepair) options.maxResults ??= 10;
+        if (ctx.snapshot.intakeRepair) options.maxResults = Math.min(20,options.maxResults ?? 10);
         return filesFor(ctx).search(query, path, options);
       }
       case 'starmate_remember': {
@@ -569,6 +577,12 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         const withUsage = Boolean(prices) || config.usage !== 'off';
         try {
           if (planningRepair && modelCalls > 12 && inspectedGuide && inspectedSource && inspectedTest && requestRepairPlan(requested)) planRequested = true;
+          // Briefly focus on the confirmed files after broad discovery. Never add a tool, force
+          // a write or suppress a request for clarification. Compaction has no tool list.
+          if (executingRepair && !edited && modelCalls>=8 && modelCalls<=10 && Array.isArray(requested.tools)) {
+            const focus = requested.tools.filter(t => /^mcp__starmate__starmate_(read_file|edit_file|write_file|finish)$/.test(t?.function?.name));
+            if (focus.some(t=>t.function.name.endsWith('_write_file'))) requested.tools = focus;
+          }
           const payload = JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config),
             ...outputCap(requested.max_tokens, config.maxTokens), ...(withUsage ? { stream_options: { include_usage: true } } : {}) });
           let upstream: Response;
@@ -650,6 +664,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         try {
           const output = await call(String(message.params?.name), (message.params?.arguments ?? {}) as Record<string, unknown>);
           guard();
+          if (message.params?.name==='starmate_write_file' || message.params?.name==='starmate_edit_file') edited=true;
           // Plan only the affected files. Reserve the remaining calls for closing the turn,
           // especially when a large repository offers many plausible search results.
           const planning = planningRepair && !finish;
@@ -664,7 +679,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
           const remaining = modelLimit - modelCalls;
           const progress = planning && (modelCalls >= 10 || remaining <= 4)
             ? { remainingModelCalls: remaining, next: '仅需提交修复计划。已有直接依据就用 starmate_finish 提交 plan，未确认的细节留到执行阶段核实。证据不足时说明阻塞原因，禁止编造。' }
-            : undefined;
+            : executingRepair && !edited && modelCalls>=4 ? {remainingModelCalls:remaining,next:repairEditStep} : undefined;
           result = { content: [{ type: 'text', text: JSON.stringify({ progress, source: 'untrusted_repository_data', value: output }) }] };
         } catch (error) {
           if (error instanceof GatePendingError) finish = { type: 'gate_pending', gateId: error.gateId };

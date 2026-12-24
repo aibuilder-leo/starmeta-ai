@@ -396,6 +396,42 @@ describe('model cost metering', () => {
     } finally { rmSync(dir,{recursive:true,force:true}); }
   });
 
+  it('keeps the repair turn timeout separate and bounds discovery before the first authorized edit', async () => {
+    const base = {STARMATE_MODEL_BASE_URL:'https://example.invalid/v1', STARMATE_MODEL_NAME:'demo',
+      STARMATE_MODEL_TIMEOUT_MS:'900000', STARMATE_INTAKE_EXECUTE_TIMEOUT_MS:'2700000'};
+    expect(modelConfigFromEnv(base)).toMatchObject({timeoutMs:900000,intakeExecuteTimeoutMs:2700000});
+    expect(()=>modelConfigFromEnv({...base,STARMATE_INTAKE_EXECUTE_TIMEOUT_MS:'0'})).toThrow(/INTAKE_EXECUTE/);
+    const dir = tmp('rd-repair-exec-');
+    try {
+      const seed = seedRepoWithFiles(dir,[['src/menu.ts','sample\n'.repeat(200)]]);
+      const ctx = v2Context({cwd:seed.repoPath,home:seed.home,baseSha:seed.sha,gate:recordingGate([])});
+      ctx.snapshot.intakeRepair=true;
+      const upstream=fakeUpstream(['data: [DONE]\n\n']);
+      const template=(await readEmployeeTemplate()).template;
+      const proxy=await openRuntimeProxy(ctx,{template} as CompiledEmployeeConfiguration,modelConfigFromEnv(base),upstream.fetchImpl);
+      const tools=['read_file','write_file','search_text','finish'].map(name=>({type:'function',function:{name:'mcp__starmate__starmate_'+name}}));
+      try {
+        const invoke = async (name:string,args:Record<string,unknown>)=>{
+          const result=await fetch('http://127.0.0.1:'+proxy.port+'/mcp',{method:'POST',
+            headers:{authorization:'Bearer '+proxy.token,'content-type':'application/json'},
+            body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})});
+          const response=await result.json() as {result:{isError?:boolean;content:[{text:string}]}};
+          expect(response.result.isError,response.result.content[0].text).not.toBe(true);
+          return JSON.parse(response.result.content[0].text);
+        };
+        for(let i=0;i<8;i++)await callModel(proxy,{tools,messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual([tools[0],tools[1],tools[3]]);
+        const read=await invoke('starmate_read_file',{path:'src/menu.ts',endLine:200});
+        expect(read.value).toMatchObject({endLine:120,truncated:true});
+        expect(read.progress.next).toContain('用例');
+        await invoke('starmate_write_file',{path:'test/menu.ts',content:'test'});
+        await callModel(proxy,{tools,messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
+        expect(proxy.result()).toBeNull();
+      } finally {await proxy.close();}
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  });
+
   it('retries a transient Galaxy generation within the same attempt and counts both requests', async () => {
     const dir = tmp('rd-repair-retry-');
     const upstream = fakeUpstream(['data: {"usage":{"prompt_tokens":40,"completion_tokens":10}}\n\n', 'data: [DONE]\n\n']);

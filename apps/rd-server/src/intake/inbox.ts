@@ -1,12 +1,13 @@
 import { IntakeBranch, IntakeView, requestHash, type IntakeIssue, type IntakeRule } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
-import { actionable, activeRule, claimOf, recoveryOf, limitReason, ruleOf, withinLimit, type Binding, type Item } from './claims';
+import { actionable, activeRule, autoSwitch, claimOf, recoveryOf, limitReason, ruleOf, withinLimit, type Binding, type Item } from './claims';
 import { bindingId, galaxyLinks, type Detail, type IntakeProfile, type readGalaxy } from './galaxy';
 
 const time = () => new Date().toISOString();
 const terminal = (state?: string) => state === 'resolved' || state === 'closed';
 type Observation = Detail & { arrivalGrant?: number };
 type Choice = Pick<IntakeIssue, 'decision'|'reason'>;
+export const pickupPaused = '自动接单已关闭，开启后重新核验';
 function decide(detail: Detail, rule: IntakeRule, since: string | null, budget: boolean): Choice {
   if (terminal(detail.status)) return { decision:'context', reason:'已解决或已关闭，保留为上下文' };
   if (!detail.assigned) return { decision:'context', reason:'经办人不匹配' };
@@ -49,6 +50,7 @@ export class Inbox {
     if (current.captured_at && Date.parse(capturedAt) < Date.parse(current.captured_at)) throw new Error('galaxy_stale');
     this.db.tx(() => {
       const budget = withinLimit(this.db,this.id,rule);
+      const paused = rule.mode==='auto' && !autoSwitch(this.db,this.id).enabled;
       for (const detail of issues) {
         const { issue, updatedAt, seenAt, ...content } = detail;
         const digest = requestHash(content);
@@ -70,7 +72,7 @@ export class Inbox {
         const arrivalGrant = arrived || (actionable(detail) && prior?.arrivalGrant === current.version) ? current.version : undefined;
         const claim = claimOf(this.db,this.id,{ issue,round });
         const recovery = !claim && recoveryOf(this.db,this.id,{ issue,round });
-        const choice: Choice = claim
+        const eligible: Choice = claim
           ? { decision:'accepted', reason:claim.digest !== digest ? '接单后问题已变化，保留原任务，不再派发' : item!.reason }
           : recovery ? recovery.digest === digest && recovery.grant_version === current.version && actionable(detail) &&
               rule.mode === 'auto' && rule.repairPaths && budget
@@ -78,6 +80,8 @@ export class Inbox {
             : {decision:'transferred',reason:'原任务 '+recovery.public_number+' 的授权或卡片已变化，暂停接续'}
           : !reopened && (item?.decision === 'ignored' || item?.decision === 'transferred') ? item
           : decide(detail,rule,arrivalGrant ? null : since,budget);
+        const choice: Choice = paused && eligible.decision==='ready'
+          ? {decision:'waiting',reason:pickupPaused} : eligible;
         const revision = !item || changed || item.round !== round || choice.decision !== item.decision || choice.reason !== item.reason;
         this.db.run('INSERT INTO intake_items(binding,issue,round,version,detail_json,digest,captured_at,decision,reason,updated_at) ' +
           'VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(binding,issue) DO UPDATE SET round=excluded.round, version=excluded.version,' +
@@ -130,6 +134,7 @@ export class Inbox {
       this.id,'requirement:'+galaxy.requirement) ? [galaxy.requirement] : [];
     return IntakeView.parse({ projectId, watch:!!galaxy.watch, galaxyProject:galaxy.project, requirement:galaxy.requirement,
       source:galaxy.watch?.api ? 'api' : galaxy.watch ? 'browser' : 'detail',
+      ...(rule?.mode==='auto' ? {autoSwitch:autoSwitch(this.db,this.id)} : {}),
       repairPaths:this.profile.repairPaths,canRequestReview:!!ezone?.allowRepairReview,
       assignee:galaxy.assignee, capturedAt:binding.captured_at, validUntil:binding.valid_until, version:binding.version, rule, employees,
       repository:ezone?.repository ?? null, canCreateBranch:ezone?.allowCreateBranch ?? false, lastSync:binding.last_sync,

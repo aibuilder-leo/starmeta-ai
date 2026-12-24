@@ -314,6 +314,28 @@ it('charges the daily limit once, guards SHA and branch approval, reconciles a l
   expect(gateway.create).toHaveBeenCalledTimes(1);
 });
 
+it('stops a pending automatic pickup across restarts and rechecks the backlog once on resume',async () => {
+  const {post,read,send,configure,feed,gateway,sha,restart} = await fixture();
+  const stop = {action:'set_auto',enabled:false,expectedVersion:1,expectedSwitch:null};
+  gateway.head.mockImplementationOnce(async () => { await send(stop); return sha; });
+  const paused = await configure();
+  expect(paused.autoSwitch?.enabled).toBe(false);
+  expect(paused.items.find(i=>i.issue==='12')).toMatchObject({decision:'waiting',taskId:null});
+  const {cp}=await restart();
+  feed([{},{issue:'33'}]);
+  const waiting=await send({action:'sync'});
+  expect(waiting.items.find(i=>i.issue==='33')).toMatchObject({decision:'waiting',taskId:null});
+  expect((await post({...stop,enabled:true})).statusCode).not.toBe(200);
+  expect(cp.store.database.all('SELECT id FROM tasks')).toHaveLength(0);
+  const resumed=await send({...stop,enabled:true,expectedSwitch:paused.autoSwitch!.revision});
+  expect(resumed.autoSwitch?.enabled).toBe(true);
+  expect(resumed.version).toBe(paused.version);
+  expect(resumed.rule).toEqual(paused.rule);
+  await send({action:'sync'});
+  expect((await read()).items.filter(i=>i.decision==='accepted')).toHaveLength(1);
+  expect(cp.store.database.all('SELECT issue FROM intake_claims')).toHaveLength(1);
+});
+
 it('stops after a pause during a remote lookup and never accepts an expired snapshot',async () => {
   const {post,read,send,configure,feed,gateway,sha,cp} = await fixture();
   const item = (await configure('confirm')).items.find(i=>i.issue==='12')!;
@@ -565,6 +587,9 @@ it('freezes the owner-selected repair scope, consumes a single claim and revokes
   expect(()=>assertIntakeTask(db,{...task,source_ref_json:JSON.stringify(source)})).toThrow();
   await send({action:'sync'});
   expect(db.all('SELECT * FROM intake_claims')).toHaveLength(1);
+  expect(()=>assertIntakeTask(db,task)).not.toThrow();
+  const off=await send({action:'set_auto',expectedVersion:view.version,expectedSwitch:null,enabled:false});
+  expect(off.autoSwitch?.enabled).toBe(false);
   expect(()=>assertIntakeTask(db,task)).not.toThrow();
   await send({action:'pause',expectedVersion:view.version});
   expect(()=>assertIntakeTask(db,task)).toThrow();

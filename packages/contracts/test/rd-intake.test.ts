@@ -16,6 +16,13 @@ it('identifies the server-side issue source without exposing or accepting its cr
   expect(IntakeCommand.safeParse({action:'sync',source:'api'}).success).toBe(false);
 });
 
+it('keeps automatic pickup independent of the grant and requires a current switch snapshot', () => {
+  const cmd = {action:'set_auto',expectedVersion:1,enabled:false};
+  expect(IntakeCommand.safeParse(cmd).success).toBe(false);
+  expect(IntakeCommand.parse({...cmd,expectedSwitch:null})).toMatchObject(cmd);
+  expect(IntakeCommand.safeParse({...cmd,expectedSwitch:null,enabled:'off'}).success).toBe(false);
+  expect(IntakeCommand.safeParse({...cmd,expectedSwitch:null,includeExisting:true}).success).toBe(false);
+});
 it('limits intake to a versioned rule and explicit branch approval', () => {
   const rule = { mode: 'auto', employeeId: 'reader', dailyLimit: 1, expiresAt: '2030-02-01T02:03:04.000Z' };
   const configure = { action: 'configure', expectedVersion: 0, rule };

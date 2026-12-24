@@ -3,10 +3,10 @@ import type { IntakeCommand, IntakeIssue, IntakeRule, IntakeView } from '@starme
 import { post, rd, RdApiError } from '../../http';
 import { userStateLabelOf } from '../../status';
 import { shellLink } from '../route';
-import { Confirm } from './parts';
+import { Confirm, Toggle } from './parts';
 import './intake.css';
 
-const modeName = { off:'已暂停',observe:'仅观察',confirm:'逐条确认',auto:'自动接单' };
+const modeName = { off:'已撤销授权',observe:'仅观察',confirm:'逐条确认',auto:'自动接单' };
 const stateName = { new:'新建',reopened:'重新打开',resolved:'已解决',closed:'已关闭',unknown:'待核验' };
 const branchName = { preview:'待确认',pending:'正在核对',unknown:'结果未知',confirmed:'已回读确认',conflict:'基线不一致' };
 const date = (value: string) => new Date(value).toLocaleString('zh-CN',{ year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit' });
@@ -117,6 +117,7 @@ export function IntakePanel({ projectId,onHire,refresh }: {projectId:string;onHi
   const [view,setView] = useState<IntakeView>();
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
+  const [revoke,setRevoke] = useState<number>();
   const [text,setText] = useState('');
   useEffect(() => {
     if (busy) return;
@@ -151,23 +152,34 @@ export function IntakePanel({ projectId,onHire,refresh }: {projectId:string;onHi
   const { rule,items } = view;
   const expired = Boolean(rule && Date.parse(rule.expiresAt) <= Date.now());
   const active = Boolean(rule && rule.mode!=='off' && !expired);
+  const pickup = active && rule?.mode==='auto' ? view.autoSwitch : undefined;
   const handler = view.employees.find(e => e.id===rule?.employeeId);
   const stale = active && view.validUntil && Date.parse(view.validUntil) <= Date.now();
   const direct = view.source === 'api';
   return <section className="galaxy-intake" aria-label="Galaxy 主动接单" aria-busy={busy}>
     <div className="gi-bar"><h2>Galaxy 问题</h2>
       <div className="gi-actions">{active && <button className="btn sm" disabled={busy}
-        onClick={()=>void send({action:'pause',expectedVersion:view.version})}>暂停</button>}
+        onClick={()=>setRevoke(view.version)}>撤销授权</button>}
         <button className="btn sm" disabled={busy || !active} onClick={()=>void send({action:'sync'})}>{busy ? '处理中…' : '立即检查'}</button></div>
     </div>
+    {active && revoke===view.version && <Confirm title="撤销接单授权" busy={busy}
+      onClose={()=>setRevoke(undefined)} onConfirm={()=>{
+        setRevoke(undefined);
+        void send({action:'pause',expectedVersion:view.version});
+      }}>将停止同步，已接任务也不能继续使用此授权。{pickup && '只想停止接新单，请关闭自动接单开关。'}</Confirm>}
     <p>项目 #{view.galaxyProject} · 需求 #{view.requirement} · 经办人 {view.assignee}</p>
     <p>{direct ? '星伴直连 Galaxy，启用后每分钟检查一次。无需打开卡片或保持浏览器登录。读取失败时暂停接单，恢复后自动继续。'
       : view.watch ? '采集器在浏览器登录期间后台检查项目列表，无需打开卡片。星伴每分钟核对一次，数据过期后暂停接单。'
       : '每分钟核对已采集的问题。WPS 链接只登记线索，打开对应的 Galaxy 详情页后由已配置的采集器核验。'}</p>
     <div className="gi-rule">
-      <div className="gi-bar"><b>{!rule ? '未启用' : expired ? '授权已到期' : modeName[rule.mode]}</b>
+      <div className="gi-bar">{pickup ? <div className="gi-actions"><Toggle label="自动接单" checked={pickup.enabled}
+        disabled={busy} description="只控制新单，已接任务继续处理" onClick={()=>void send({action:'set_auto',
+          expectedVersion:view.version,expectedSwitch:pickup.revision,enabled:!pickup.enabled})}/>
+        <b>自动接单已{pickup.enabled ? '开启' : '关闭'}</b></div> :
+        <b>{!rule ? '未启用' : expired ? '授权已到期' : modeName[rule.mode]}</b>}
         {rule && active && <span>{handler?.name ?? '员工不可用'} · {rule.mode!=='observe' && (rule.repairTarget ? '修复并提交 EzOne 评审，不合并 · ' : rule.repairPaths ? '生成修复补丁 · ' : '只读分析 · ')}
           {rule.dailyLimit==='unlimited' ? '不限接单量' : '每 24 小时最多 '+rule.dailyLimit+' 单'} · {date(rule.expiresAt)} 到期</span>}</div>
+      {pickup && <p>{pickup.enabled ? '关闭后仍同步卡片，已接任务继续处理。' : '仍在同步卡片，已接任务继续处理。开启后会重新核验积压的新卡。'}</p>}
       {view.employees.length===0 ? <div className="gi-bar"><span>项目还没有能读代码并提交报告的员工。</span>
         <button className="btn sm" onClick={onHire}>添加员工</button></div> :
         <details key={view.version} open={!active}><summary>配置接单规则</summary>

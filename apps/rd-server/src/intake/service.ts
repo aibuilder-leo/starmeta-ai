@@ -6,13 +6,13 @@ import type { ControlPlane } from '../control-plane';
 import { parseEmployeeSkills } from '../control-plane/shared';
 import { git } from '../git';
 import type { P1HttpOptions } from '../p1/http';
-import { activeRule, assertIntakeTask, claimOf, conflict, denied, grantHash, recoveryOf, ruleOf, withinLimit, type Item } from './claims';
+import { activeRule, assertIntakeTask, autoSwitch, claimOf, conflict, denied, grantHash, recoveryOf, ruleOf, withinLimit, type Item } from './claims';
 import { EzoneBranches, type BranchGateway } from './ezone';
 import { EzoneReviewPublisher, reviewSubject } from './ezone-publisher';
 import type { PublishRequest } from '../publisher';
 import { readGalaxy, type Detail, type IntakeProfile } from './galaxy';
 import { GalaxyReadError, readGalaxyApi, type GalaxyCredential } from './galaxy-api';
-import { Inbox } from './inbox';
+import { Inbox, pickupPaused } from './inbox';
 import { IntakeTransfer, transferIntoEmptyBinding } from './transfer';
 
 type ProjectOptions = {
@@ -173,6 +173,21 @@ export class ProjectIntake extends Inbox {
     return context;
   }
 
+  private setAuto(viewer: Viewer, cmd: Extract<IntakeCommand,{action:'set_auto'}>) {
+    this.db.tx(() => {
+      const { rule,version } = this.mandate(viewer);
+      const previous = autoSwitch(this.db,this.id);
+      if (rule.mode !== 'auto' || version !== cmd.expectedVersion || previous.revision !== cmd.expectedSwitch)
+        return conflict();
+      if (previous.enabled === cmd.enabled) return;
+      this.audit(randomUUID(),'auto_switch',cmd.enabled ? 'auto.on' : 'auto.off');
+      // Invalidate in-flight lookups, even if pickup is turned back on immediately.
+      if (!cmd.enabled) this.db.run("UPDATE intake_items SET version=version+1,decision='waiting',reason=? " +
+        "WHERE binding=? AND decision='ready'",pickupPaused,this.id);
+    });
+    this.next = 0;
+  }
+
   private candidate(issue: string, version: number) {
     const item = this.item(issue);
     if (!item || item.version !== version) return conflict();
@@ -200,6 +215,7 @@ export class ProjectIntake extends Inbox {
     const { projectId,owner,galaxy } = profile;
     const check = () => {
       const current = this.mandate(viewer);
+      if (!viewer && !autoSwitch(db,id).enabled) return denied();
       const next = this.candidate(item.issue,item.version);
       if (current.version !== version || !next.detail_json || !next.digest || rule.mode === 'observe' ||
           (next.decision !== 'ready' && (!viewer || next.decision !== 'pending')) || !withinLimit(db,id,rule)) return denied();
@@ -250,16 +266,16 @@ export class ProjectIntake extends Inbox {
   }
   private async run(viewer?: Viewer) {
     const { rule,version } = await this.refresh(viewer);
-    if (rule.mode !== 'auto') return;
+    if (rule.mode !== 'auto' || !autoSwitch(this.db,this.id).enabled) return;
     const items = this.db.all<Item>("SELECT * FROM intake_items WHERE binding=? AND decision='ready' " +
       "ORDER BY json_extract(detail_json,'$.priority'),updated_at LIMIT 30",this.id);
     for (const item of items) {
-      if (this.closed || this.binding().version !== version) return;
+      if (this.closed || this.binding().version !== version || !autoSwitch(this.db,this.id).enabled) return;
       if (!withinLimit(this.db,this.id,rule)) break;
       try { await this.accept(item,version,rule); }
       catch {
         // A race may already have committed the same task. Do not replace it with an error.
-        if (claimOf(this.db,this.id,item)) continue;
+        if (claimOf(this.db,this.id,item) || this.item(item.issue)?.version !== item.version) continue;
         const reason = '接单前检查未通过，请核对仓库基线、员工和运行环境';
         this.db.run("UPDATE intake_items SET decision='blocked',reason=?,version=version+1 WHERE binding=? AND issue=? AND version=?",
           reason,this.id,item.issue,item.version);
@@ -395,6 +411,9 @@ export class ProjectIntake extends Inbox {
       if (this.configure(viewer,cmd)) {
         await this.syncNow(viewer).catch(() => undefined);
       }
+    } else if (cmd.action === 'set_auto') {
+      this.setAuto(viewer,cmd);
+      if (cmd.enabled) await this.syncNow(viewer).catch(() => undefined);
     } else if (cmd.action === 'links') {
       if (!this.hints(cmd.text, requestHash(['links',cmd.text]),'links'))
         throw new RdError(ErrorCodes.validation,'没有匹配当前绑定的 Galaxy 链接');

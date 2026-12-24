@@ -534,9 +534,9 @@ export class PodSandboxProvider implements SandboxProvider {
     await this.request(podPath, { method: 'DELETE' }).catch(() => undefined);
     // Kubernetes acknowledges DELETE before the Pod disappears. A rework must
     // wait for the previous workspace, never overlap it or drop its policy early.
-    const deadline = Date.now() + Math.min(this.timeoutMs, 12_000);
+    const deadline = Date.now() + Math.min(this.timeoutMs, 30_000);
     let readback = await this.request(podPath).catch(() => undefined);
-    for (let poll = 0; readback?.ok && poll < 24 && Date.now() < deadline; poll++) {
+    for (let poll = 0; readback?.ok && poll < 60 && Date.now() < deadline; poll++) {
       const pod = await readback.json().catch(() => null) as { metadata?: { deletionTimestamp?: unknown } } | null;
       if (typeof pod?.metadata?.deletionTimestamp !== 'string') break;
       await new Promise(resolve => setTimeout(resolve, Math.min(this.pollMs, Math.max(0, deadline - Date.now()))));
