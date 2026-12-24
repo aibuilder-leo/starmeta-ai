@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { IntakeView, requestHash, type IntakeBranch } from '@starmeta-ai/contracts/rd';
+import { IntakeView, KstaffPreview, requestHash, type IntakeBranch } from '@starmeta-ai/contracts/rd';
 import { openServer } from '../src/boot';
 import type { AgentRuntime } from '../src/runtime';
 import { assertIntakeTask } from '../src/intake/claims';
@@ -192,6 +192,29 @@ it('does not ingest history automatically, accepts once across racing approvals 
   expect(cp.store.database.all('SELECT * FROM tasks')).toHaveLength(1);
   await restart();
   expect((await send({action:'sync'})).items.find(i=>i.issue==='12')?.taskId).toBe(accepted.taskId);
+});
+
+it('counts only witnessed automatic Galaxy pickups in the product report, without leaking issue details', async ({ onTestFinished }) => {
+  const period = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  vi.useFakeTimers({ toFake:['Date'], now:new Date(period + 'T04:00:00Z') });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const { feed, send, employee, server } = await fixture();
+  feed([{}]);
+  const current = await send({ action:'configure', expectedVersion:0, includeExisting:false,
+    rule:{ employeeId:employee.id, mode:'auto', expiresAt:iso(3600000), dailyLimit:3 } });
+  const manual = current.items.find(i => i.issue === '12')!;
+  await send({ action:'accept', issue:'12', expectedVersion:manual.version });
+  vi.setSystemTime(Date.now() + 1000);
+  const now = iso();
+  feed([{}, { issue:'33', createdAt:now, updatedAt:now }]);
+  await send({ action:'sync' });
+  await send({ action:'sync' });
+  const view = await server.app.inject({ url:'/api/settings/kstaff?periodType=daily&period=' + period,
+    headers:{ authorization:'Bearer test-only' } });
+  const report = KstaffPreview.parse(view.json());
+  expect(report.summary.received).toBe(2);
+  expect(report.reports[0]!.sections[0]!.content).toContain('自动接手 Galaxy 问题 1 个');
+  for (const detail of [issue.title, issue.description, assignee, origin]) expect(view.body).not.toContain(detail);
 });
 
 it('requires an observed new assignment or reopening, not a recent comment on a historical issue', async () => {

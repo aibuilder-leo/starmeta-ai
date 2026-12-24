@@ -21,8 +21,9 @@ export function AdminPanes({ section, tab, projectId, overview, identity, meetin
   const canManage = Boolean(project && !overview?.preview && (!oidcMode || overview?.manageableProjectIds?.includes(project.id)));
   const tabs = Object.entries(section === 'project' ? projectTabs : settingsTabs).filter(([key]) =>
     (key !== 'intake' || (canManage && project && overview?.intakeProjectIds?.includes(project.id))) &&
-    (key !== 'members' || identity?.features?.projectMembers) && (key !== 'integrations' || identity?.platformAdmin));
-  const selected = section === 'project' && !tabs.some(([key]) => key === tab) ? 'overview' : tab;
+    (key !== 'members' || identity?.features?.projectMembers) && (key !== 'integrations' || identity?.platformAdmin) &&
+    (key !== 'kstaff' || (!overview?.preview && (!oidcMode || identity?.platformAdmin))));
+  const selected = tabs.some(([key]) => key === tab) ? tab : section === 'project' ? 'overview' : 'account';
   return <><main className="pane mainpane admin-mainpane" data-admin-section={section}><div className="main-head admin-main-head">
     {section === 'project' ? <span className="grp">⌂</span> : <Av name={identity?.displayName ?? '本机'} color={meColor} lg />}
     <div className="title"><h1><b>{section === 'project' ? project?.name ?? '项目管理' : '设置'}</b></h1><div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>

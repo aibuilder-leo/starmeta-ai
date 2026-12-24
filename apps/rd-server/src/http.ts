@@ -18,7 +18,7 @@ import type { ChatService } from './chat/service';
 import type { DshChatRuntime } from './chat/runtime';
 import { registerEmployeeModels } from './employee-model-http';
 import { registerKstaff } from './kstaff-http';
-import type { KstaffOptions } from './kstaff-client';
+import type { KstaffReporting } from './kstaff-schedule';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -157,7 +157,7 @@ export interface HttpOptions {
   p1?: P1HttpOptions;
   chat?: ChatService;
   modelProbe?: Pick<DshChatRuntime, 'probeModel'>;
-  kstaff?: KstaffOptions;
+  kstaff?: KstaffReporting;
   discussion?: ReadOnlyRounds;
   meetingNotes?: MeetingNotes;
   personal?: PersonalAgent;
@@ -276,7 +276,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     if (p1 && !viewer) return undefined;
     return readEmployeeAccess(cp.store, id, viewer?.userId ?? 'local', p1?.projectScope(req) ?? [], viewer?.isAdmin ?? false);
   };
-  if (!options.p1?.preview) registerKstaff(app, cp.store, p1, options.kstaff, employeeAccess);
+  if (!options.p1?.preview) registerKstaff(app, cp.store, p1, options.kstaff);
   const workScope = (req: FastifyRequest, id: string) => {
     if (!p1) return undefined;
     const access = employeeAccess(req, id);

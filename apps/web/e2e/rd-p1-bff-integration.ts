@@ -9,7 +9,6 @@ import { build } from 'vite';
 import { createAuthService } from '../../rd-server/src/auth';
 import { openServer, type OpenedServer } from '../../rd-server/src/boot';
 import { kstaffClient } from '../../rd-server/src/kstaff-client';
-import type { KstaffBinding } from '../../rd-server/src/kstaff-reports';
 import { createWritableP1 } from '../../rd-server/src/p1/writable';
 import { removeTestDir } from '../../rd-server/test/helpers';
 
@@ -55,6 +54,7 @@ try {
   const writable = createWritableP1(dir, {
     redirectUri,
     existingProjectOwners: [{ projectId: project, issuer, sub: 'owner' }],
+    platformAdmins: [{ issuer, sub: 'admin' }],
     auth: (repository) => createAuthService({
       repository, publicOrigin: origin, basePath, allowHttpStaging: true,
       challengeKeys: { activeId: 'challenge', keys: { challenge: randomBytes(32) } },
@@ -79,7 +79,6 @@ try {
   });
   process.env.STARMATE_KNOWLEDGE_BINDINGS = JSON.stringify({ [project]: knowledgeBaseId });
   const reportRequests: string[] = [];
-  const reportBindings: KstaffBinding[] = [];
   const client = kstaffClient({ KSTAFF_BASE_URL: 'https://reports.example.test', KSTAFF_REPORT_TOKEN: 'test-only' }, async url => {
     const path = new URL(String(url)).pathname;
     reportRequests.push(path);
@@ -87,7 +86,7 @@ try {
     return Response.json({ code: 200, data: { status: pending ? 'pending' : 'success', record_id: 42 } });
   });
   opened = openServer(dir, {
-    kstaff: { client, wait: async () => {}, bindings: reportBindings },
+    kstaff: { client, wait: async () => {}, product: { employeeCode: 'demo', metricIds: { reviewed: 4, accepted: 5, firstPassRate: 6 } } },
     knowledgeClient: { id: 'agentkit-http', configured: true, async search() { return { ok: true, hits: [] }; } },
     staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true,
     repositories: { origin, basePath, local: false },
@@ -202,15 +201,31 @@ try {
   await owner.getByRole('tab', { name: '连接与权限', exact: true }).click();
   await expect(owner.getByText('还没有登记任何系统。')).toBeVisible();
   await expect(owner.getByText('当前环境未连接真实模型。')).toBeVisible();
-  const reports = owner.getByRole('region', { name: 'KStaff 周期报告' });
-  await reports.getByRole('button', { name: '预览报告' }).click();
-  await reports.getByText('查看绑定信息').click();
-  await expect(reports.getByText(employee, { exact: true })).toBeVisible();
-  await expect(reports.getByText(project, { exact: true })).toBeVisible();
-  await expect(reports.getByRole('button', { name: '上报工作记录' })).toHaveCount(0);
-  reportBindings.push({ employeeId: employee, projectId: project, employeeCode: 'demo', metricIds: { reviewed: 4, accepted: 5, firstPassRate: 6 } });
-  await reports.getByRole('button', { name: '重新预览' }).click();
-  await expect(reports).toContainText('工号 demo');
+  await expect(owner.getByRole('region', { name: '星伴工作报告' })).toHaveCount(0);
+  await expect(owner.getByText('KStaff 周期报告')).toHaveCount(0);
+
+  // Reporting belongs to the platform, even when the administrator owns no projects or employees.
+  nextSubject = 'admin';
+  const admin = await browser.newPage();
+  await login(admin);
+  await admin.getByTestId('nav-settings').click();
+  await admin.getByRole('tab', { name: '星伴报告' }).click();
+  const reports = admin.getByRole('region', { name: '星伴工作报告' });
+  await expect(reports.getByRole('combobox')).toHaveCount(1);
+  await expect(reports.getByText('报送项目')).toHaveCount(0);
+  await expect(reports).toContainText('星伴工号 demo');
+  await expect(reports.getByRole('group', { name: '每日接单和验收' })).toContainText('暂无接单');
+  await reports.getByRole('button', { name: '自动上报 · 关闭' }).click();
+  const weekly = reports.getByRole('switch', { name: '自动上报周报' });
+  await expect(weekly).not.toBeChecked();
+  await weekly.click();
+  await reports.getByLabel('周报时间').fill('09:15');
+  await reports.getByRole('button', { name: '保存排期' }).click();
+  await expect(reports).toContainText('无需逐项确认');
+  await reports.getByRole('button', { name: '确认开启' }).click();
+  await expect(reports).toContainText('已保存排期');
+  await reports.getByRole('button', { name: '返回报告' }).click();
+  await expect(reports.getByRole('button', { name: '自动上报 · 已开启' })).toBeEnabled();
   await expect(reports).toContainText('只报两项计数');
   await expect(reports).toContainText('本期没有新确认且仍有效的经验');
   await expect(reports.getByRole('button', { name: '上报成长记录' })).toHaveCount(0);
@@ -232,6 +247,7 @@ try {
   await owner.getByTestId('new-employee-dialog').getByRole('button', { name: '取消' }).click();
 
   await owner.getByTestId('nav-settings').click();
+  await expect(owner.getByRole('tab', { name: '星伴报告' })).toHaveCount(0);
   await owner.getByRole('tab', { name: '运行', exact: true }).click();
   await expect(owner.getByText('模拟发布器', { exact: true })).toBeVisible();
   await owner.getByRole('tab', { name: '审计', exact: true }).click();
@@ -303,10 +319,11 @@ try {
   await expect(visitor.getByTestId('ask-box').getByRole('textbox')).toBeDisabled();
   const foreign = await visitor.evaluate(async ({ project, employee }) => {
     const paths = [`/projects/${project}/systems`, `/projects/${project}/deploy-targets`, `/employees/${employee}/connections`,
-      `/employees/${employee}/kstaff?projectId=${project}&periodType=weekly&period=2026-01-01`];
+      `/employees/${employee}/kstaff?projectId=${project}&periodType=weekly&period=2026-01-01`,
+      '/settings/kstaff?periodType=weekly&period=2026-01-01'];
     return Promise.all(paths.map(async (path) => (await fetch('./rd-api/api' + path)).status));
   }, { project, employee });
-  expect(foreign).toEqual([404, 404, 404, 404]);
+  expect(foreign).toEqual([404, 404, 404, 404, 403]);
   await visitor.getByTestId('nav-duties').click();
   await expect(visitor.getByTestId('duties-empty')).toBeVisible();
   await expect(visitor.getByText(dutyName, { exact: true })).toHaveCount(0);
@@ -316,12 +333,26 @@ try {
   const privateInput = owner.getByRole('textbox', { name: '私聊输入' });
   await expect(owner.getByRole('button', { name: '自动组队' })).toBeVisible();
   await owner.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '设置', exact: true }).click();
-  await reports.getByRole('button', { name: '预览报告' }).click();
+  await expect(owner.getByRole('region', { name: '星伴工作报告' })).toHaveCount(0);
+  await expect(owner.getByText('KStaff 周期报告')).toHaveCount(0);
+  await admin.goto(entry + '/#/v3/admin/settings/kstaff?shell=3');
+  await expect(admin.getByRole('tab', { name: '星伴报告' })).toHaveAttribute('aria-selected', 'true');
+  await expect(reports).toContainText('回执 42');
+  opened.cp.store.setSetting('kill_switch', true);
+  await admin.reload();
+  await reports.getByRole('button', { name: '自动上报 · 已暂停' }).click();
+  await expect(reports).toContainText('平台已紧急停用');
+  await expect(weekly).toBeChecked();
+  await expect(reports.getByLabel('周报时间')).toHaveValue('09:15');
+  await weekly.click();
+  await reports.getByRole('button', { name: '关闭自动上报' }).click();
+  await expect(reports).toContainText('已关闭自动上报');
+  opened.cp.store.setSetting('kill_switch', false);
+  await reports.getByRole('button', { name: '返回报告' }).click();
   await expect(reports).toContainText('回执 42');
   await expect(reports.getByRole('button', { name: '上报工作记录' })).toHaveCount(0);
   await reports.getByRole('combobox', { name: '周期', exact: true }).selectOption('daily');
   await expect(reports).not.toContainText('回执 42');
-  await reports.getByRole('button', { name: '预览报告' }).click();
   await expect(reports).toContainText('验证与验收');
   await expect(reports).not.toContainText('核心指标');
   expect(await reports.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
@@ -361,7 +392,7 @@ try {
   await expect(team.getByRole('link', { name: '查看交付' })).toBeVisible({ timeout: 35_000 });
   expect(failedRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
-  process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff, foreign project access, automatic and manual team delivery passed.\n');
+  process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff, StarMate-wide reporting, foreign project access, automatic and manual team delivery passed.\n');
 } finally {
   if (originalBindings === undefined) delete process.env.STARMATE_KNOWLEDGE_BINDINGS;
   else process.env.STARMATE_KNOWLEDGE_BINDINGS = originalBindings;

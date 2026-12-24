@@ -7,11 +7,12 @@ import { copy, publisherLabel, runtimeText } from '../copy';
 import type { Overview } from '../types';
 import { ActionButton, Button, DefinitionList, Dialog, Section, Switch, Tabs } from '../ui';
 import { AuditPanel } from './AuditPanel';
+import { KstaffReports } from './KstaffReports';
 import { NotificationSettings } from './NotificationSettings';
 
-type SettingsTab = 'account' | 'runtime' | 'budget' | 'stop' | 'audit';
+type SettingsTab = 'account' | 'runtime' | 'kstaff' | 'budget' | 'stop' | 'audit';
 const tabs: Array<{ id: SettingsTab; label: string }> = [
-  { id: 'account', label: '账号' }, { id: 'runtime', label: '运行' }, { id: 'budget', label: '预算' },
+  { id: 'account', label: '账号' }, { id: 'runtime', label: '运行' }, { id: 'kstaff', label: '星伴报告' }, { id: 'budget', label: '预算' },
   { id: 'stop', label: '紧急停用' }, { id: 'audit', label: '审计' },
 ];
 
@@ -26,6 +27,8 @@ export function SettingsPage({ overview, onChanged, notify }: {
   const [tab, setTab] = useState<SettingsTab>('account');
   const [account, setAccount] = useState('正在读取…');
   const [canStop, setCanStop] = useState(!oidcMode);
+  const [admin, setAdmin] = useState(!oidcMode);
+  const canReport = admin && !overview?.preview;
   const [requestedStop, setRequestedStop] = useState<boolean | null>(null);
   const model = overview?.model ?? overview?.connections?.model;
   const publisher = overview?.publisher ?? overview?.connections?.publisher;
@@ -37,6 +40,7 @@ export function SettingsPage({ overview, onChanged, notify }: {
     rdIdentity().then(identity => {
       if (cancelled) return;
       setAccount(identity?.displayName ?? '本机工作区');
+      setAdmin(!oidcMode || Boolean(identity?.platformAdmin));
       if (oidcMode) setCanStop(Boolean(identity?.platformAdmin && identity.features?.killSwitch));
     })
       .catch(() => { if (!cancelled) setAccount('账号信息暂不可用'); });
@@ -56,12 +60,13 @@ export function SettingsPage({ overview, onChanged, notify }: {
   return (
     <div className="v3-page">
       <header className="v3-page-head"><h1>设置</h1>{overview?.runtime?.simulated && <span className="v3-muted">{copy.simulated}</span>}</header>
-      <Tabs tabs={tabs} value={tab} onChange={setTab} />
+      <Tabs tabs={tabs.filter(option => option.id !== 'kstaff' || canReport)} value={tab} onChange={setTab} />
       <div className="v3-stack" role="tabpanel" aria-label={tabs.find(option => option.id === tab)?.label}>
         {tab === 'account' && <>
           <Section title="账号"><DefinitionList items={[{ label: '当前账号', value: account }]} /></Section>
           {!overview?.preview && <NotificationSettings />}
         </>}
+        {tab === 'kstaff' && canReport && <KstaffReports />}
         {tab === 'runtime' && <>
           <Section title="模型连接">
             <DefinitionList items={[

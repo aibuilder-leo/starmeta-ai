@@ -10,6 +10,11 @@ export type PlatformAdmin = z.infer<typeof OidcPrincipal>;
 const registration = CreateProjectBody.safeExtend({ firstOwner: FirstProjectOwner });
 const loggedIn = 'EXISTS (SELECT 1 FROM auth_sessions s WHERE s.user_id=u.id)';
 
+export function hasSignedInPlatformAdmin(db: Db, admins: readonly PlatformAdmin[]) {
+  return admins.some(({ issuer, sub }) => db.get(
+    `SELECT 1 FROM auth_users u WHERE u.issuer=? AND u.sub=? AND ${loggedIn}`, issuer, sub));
+}
+
 export function projectAdminsFromEnv(env: NodeJS.ProcessEnv): PlatformAdmin[] {
   const raw = env.STARMATE_P1_PLATFORM_ADMINS;
   if (raw === undefined) return [];

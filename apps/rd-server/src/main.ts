@@ -21,6 +21,7 @@ const kstaff = env.STARMATE_P1_MODE === 'writable' && env.STARMATE_RUNTIME === '
 delete env.KSTAFF_REPORT_TOKEN;
 delete env.KSTAFF_BASE_URL;
 delete env.STARMATE_KSTAFF_BINDINGS;
+delete env.STARMATE_KSTAFF_PRODUCT;
 const dataDir = resolve(env.STARMATE_DATA_DIR || '.local/rd-data');
 const host = env.STARMATE_HOST || '127.0.0.1';
 const port = Number(env.STARMATE_PORT || env.PORT || 4010);

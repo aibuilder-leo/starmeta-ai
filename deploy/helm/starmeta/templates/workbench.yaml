@@ -109,7 +109,7 @@ spec:
             - name: STARMATE_DATA_DIR
               value: "/data"
             {{- if $w.kstaffSecret }}
-            {{- range $key := list "KSTAFF_BASE_URL" "KSTAFF_REPORT_TOKEN" "STARMATE_KSTAFF_BINDINGS" }}
+            {{- range $key := list "KSTAFF_BASE_URL" "KSTAFF_REPORT_TOKEN" "STARMATE_KSTAFF_PRODUCT" }}
             - name: {{ $key }}
               valueFrom:
                 secretKeyRef:
