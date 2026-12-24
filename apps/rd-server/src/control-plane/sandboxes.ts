@@ -72,7 +72,7 @@ export function requestedSandbox(body: shared.InsertSessionBody): boolean {
  * 创建工作项前拉取沙箱并导入固定基线（技术方案 2.3 / 5.1）：提供方未装配或
  * `health().available=false` 时明确失败，绝不回退到本机无隔离执行。
  */
-export async function acquireSessionSandbox(deps: ControlPlaneDeps, body: shared.InsertSessionBody, prepared: shared.PreparedSession): Promise<shared.AcquiredSandbox | undefined> {
+export async function acquireSessionSandbox(deps: ControlPlaneDeps, body: shared.InsertSessionBody, prepared: shared.PreparedSession, intakeBase?: string): Promise<shared.AcquiredSandbox | undefined> {
   if (!requestedSandbox(body)) return undefined;
   // 提案只由平台起草、不跑模型回合，不需要沙箱，也不写仓库（FR-6.27）。
   if (body.workKind === 'proposal') return undefined;
@@ -87,12 +87,12 @@ export async function acquireSessionSandbox(deps: ControlPlaneDeps, body: shared
   if (!hasRoom(deps, prepared.project.id)) return undefined;
   const taskId = shared.storeId();
   const sandboxId = await provisionSandbox(deps, { taskId, employeeId: prepared.employee.id, project: prepared.project,
-    baseSha: prepared.baseSha, epoch: 1, ...(prepared.baselineRepo ? { sourceRepo: prepared.baselineRepo } : {}) });
+    baseSha: prepared.baseSha, intakeBase, epoch: 1, ...(prepared.baselineRepo ? { sourceRepo: prepared.baselineRepo } : {}) });
   return { taskId, sandboxId, provider };
 }
 
 /** 拉取沙箱 → 记 `acquiring` 行 → 导入固定基线 → `ready`；任何一步失败都不回退本机后端。 */
-export async function provisionSandbox(deps: ControlPlaneDeps, input: { taskId: string; employeeId: string; project: ProjectRow; baseSha: string; epoch: number; sourceRepo?: string }): Promise<string> {
+export async function provisionSandbox(deps: ControlPlaneDeps, input: { taskId: string; employeeId: string; project: ProjectRow; baseSha: string; epoch: number; sourceRepo?: string; intakeBase?: string }): Promise<string> {
   const provider = deps.sandboxProvider;
   if (!provider) throw new RdError(ErrorCodes.not_ready, '沙箱提供方不可用，未创建工作项', { reason: 'sandbox_provider_not_configured' });
   const health = provider.health();
@@ -109,8 +109,9 @@ export async function provisionSandbox(deps: ControlPlaneDeps, input: { taskId: 
     provider: provider.id, remoteRef: handle.remoteRef, state: 'acquiring', imageRef: provider.describe().id, baseSha: input.baseSha });
   recordReworkSandbox(deps, input.taskId, input.epoch, sandbox.id);
   try {
-    const boundary = provider.supportsShallowImport
-      ? authority.intakeForTask(deps.store.mustTask(input.taskId))?.baseSha : undefined;
+    // New sessions and teammates provision before their task row exists. Only the trusted
+    // card source (or its frozen copy on retry) supplies a shallow history boundary.
+    const boundary = provider.supportsShallowImport ? input.intakeBase : undefined;
     const bundle = exportBaselineBundle(deps, input.sourceRepo ?? input.project.repo_path, input.baseSha, handle.sandboxId, boundary);
     await provider.importBundle(handle.sandboxId, bundle.path, bundle.digest, input.baseSha, bundle.shallowBase);
     deps.store.v3.updateSandbox(handle.sandboxId, { state: 'ready' });
@@ -177,6 +178,7 @@ export async function attemptSandbox(deps: ControlPlaneDeps, task: TaskRow, seed
   const project = deps.store.mustProject(task.project_id);
   if (!task.base_sha) throw new RdError(ErrorCodes.conflict, '固定基线缺失，不能拉取沙箱');
   const sandboxId = await provisionSandbox(deps, { taskId: task.id, employeeId: task.employee_id, project,
+    intakeBase: authority.intakeForTask(task)?.baseSha,
     baseSha: seed?.sha ?? task.base_sha, epoch: task.lease_epoch, sourceRepo: seed?.repo ?? childInputRepository(deps, task, project) });
   deps.store.event({ taskId: task.id, runId: null, type: 'sandbox.acquired', payload: { sandboxId, summary: '已重新拉取工作沙箱' } });
   return { sandboxId, provider };

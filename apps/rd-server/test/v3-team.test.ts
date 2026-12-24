@@ -118,8 +118,9 @@ describe('V10 组队（S5）：平台担任团队权威', () => {
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 
-  it('成员子会话在自己的沙箱里执行，停止根工作项后全部沙箱回收确认', async () => {
+  it('支持浅导入的提供方能为新建主、子会话分别导入基线，停止后回收全部沙箱', async () => {
     const opened = tempServer();
+    Object.assign(opened.sandboxProvider, { supportsShallowImport: true });
     try {
       await confirmCloud(opened);
       const lead = await employee(opened, 'lead3', '阿程', ['code']);
