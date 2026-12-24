@@ -79,8 +79,9 @@ export class AgentkitMemory {
         const text = clean(current.text, 500);
         if (current.state !== 'active' || !text || this.redact(current.text) !== current.text || !stillAuthorized()) return 'unverified';
         const ref = this.brokerMarker(projectId, current);
+        // KSMEM can omit parenthetical metadata when extracting facts. Make the version part of the fact.
         const result = await this.broker.client.upsertMemory({
-          id: ref, revision: current.revision, text: '已确认的研发约定（保留编号 ' + ref + '） ' + text,
+          id: ref, revision: current.revision, text: `我用 ${ref} 作为这条已确认的项目研发约定的唯一版本编号，约定内容是「${text}」。`,
         }, { collectionId: this.broker.collectionId, userId: partition.AgentUserId });
         // There is no delete action in the Broker contract. A replacement does not prove removal.
         return result.ok && previous.state !== 'active' ? 'submitted' : 'unverified';
@@ -135,8 +136,8 @@ export class AgentkitMemory {
       if (!result.ok) return;
       return { ...scope, matches: entry => {
         if (entry.scope !== 'project' || entry.scopeRef !== scope.projectId || entry.state !== 'active' || entry.purgePending) return 0;
-        const ref = this.brokerMarker(scope.projectId, entry);
-        const index = result.items.findIndex(hit => hit.text.includes(ref));
+        const ref = new RegExp('\\b' + this.brokerMarker(scope.projectId, entry) + '\\b', 'u');
+        const index = result.items.findIndex(hit => ref.test(hit.text));
         return index < 0 ? 0 : 10 - index;
       } };
     }

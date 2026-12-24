@@ -38,17 +38,27 @@ function options(resourceUrl: string) {
 describe('AgentEngine Resource Broker adapter', () => {
   it('uses the signed-in decision route once, then verifies the same revision without returning remote text', async () => {
     let stored = '';
+    let submittedText = '';
     let submits = 0;
     let reads = 0;
     const server = await brokerServer((request, response, body) => {
       response.writeHead(200, { 'content-type': 'application/json' });
       if (request.url?.endsWith('/CreateMemorySdk')) {
         submits++;
-        stored = JSON.stringify(body).match(/SMR[a-f0-9]{32}/)?.[0] ?? '';
+        const message = (body as { Data: { Conversation: { MessageId: string; Content: { Text: string }[] }[] } }).Data.Conversation[0]!;
+        stored = message.MessageId;
+        submittedText = message.Content[0]!.Text;
         response.end(JSON.stringify({ Data: { TaskId: 'extract-1' } }));
       } else {
-        const matches = stored && ++reads > 1 && (body as { Query: string }).Query === stored;
-        response.end(JSON.stringify({ Data: [{ Memories: matches ? [{ MemoryId: 'index', Memory: 'remote-only:' + stored }] : [] }] }));
+        const query = (body as { Query: string }).Query;
+        // KSMEM echoes Query even when the extracted fact drops the parenthetical note.
+        const fact = submittedText.replace(/（[^）]*）/gu, '');
+        const memory = ++reads === 1 ? '当前用户要求变更后检查版本' : 'remote-only: ' + fact;
+        const memories = query === stored ? [
+          { MemoryId: 'other', Query: query, Memory: stored + 'a' },
+          { MemoryId: 'index', Query: query, Memory: memory },
+        ] : [];
+        response.end(JSON.stringify({ Data: [{ Memories: memories }] }));
       }
     });
     const collectionId = 'mem-155e8739-8e94-4db6-a20b-a4ad01d246e5';
@@ -93,11 +103,14 @@ describe('AgentEngine Resource Broker adapter', () => {
       const decision = { projectId, action: 'confirm', expectedVersion: 1 };
       const receipt = await alice.write('POST', path + '/decision', decision, 'confirm');
       expect(receipt.json()).toMatchObject({ state: 'active', agentkit: 'submitted', version: 2 });
+      expect(stored).toMatch(/^SMR[0-9a-f]{32}$/);
+      expect(submittedText).toContain(body.text);
       expect((await alice.write('POST', path + '/decision', decision, 'confirm')).json()).toEqual(receipt.json());
       const check = { projectId, expectedVersion: 2 };
       expect((await outsider.write('POST', path + '/verify', check, 'foreign')).statusCode).toBe(404);
       expect(reads).toBe(0);
       expect((await alice.write('POST', path + '/verify', check, 'first')).json().result).toBe('not_found');
+      expect((await alice.read(path + '?projectId=' + projectId)).json().memory.cloudSync).toMatchObject({ status: 'submitted', canVerify: true });
       expect((await alice.write('POST', path + '/verify', check, 'second')).json().result).toBe('recalled');
       const detail = await alice.read(path + '?projectId=' + projectId);
       expect(detail.json().memory.cloudSync).toMatchObject({ status: 'recalled', canVerify: false });
