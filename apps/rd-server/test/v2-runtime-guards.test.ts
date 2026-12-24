@@ -452,6 +452,28 @@ describe('model cost metering', () => {
     } finally { await proxy.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('recovers a Galaxy transport timeout before headers but never retries a broken stream', async () => {
+    const dir = tmp('rd-repair-transport-');
+    try {
+      for (const broken of [false,true]) {
+        let calls=0;
+        const proxy=await openProxy(dir,{intakeRepair:true},{maxModelCalls:3},(async()=>{
+          calls++;
+          const error=new TypeError('network',{cause:{code:'UND_ERR_HEADERS_TIMEOUT'}});
+          if (broken) return new Response(new ReadableStream({start(c){c.error(error);}}),{headers:{'content-type':'text/event-stream'}});
+          if (calls===1) throw error;
+          return new Response('data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+        }) as typeof fetch);
+        try {
+          if (broken) await expect(callModel(proxy)).rejects.toThrow();
+          else expect((await callModel(proxy)).status).toBe(200);
+          expect(calls).toBe(broken ? 1 : 2);
+          expect(proxy.usage().calls).toBe(calls);
+        } finally {await proxy.close();}
+      }
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  });
+
   it('respects denial, long Retry-After and budget revocation before retrying a Galaxy generation', async () => {
     const dir = tmp('rd-repair-rejected-');
     try {

@@ -53,7 +53,11 @@ it('locates literal labels within the repair scope and returns only bounded navi
     expect(hits).toEqual([{path:'src/menu.ts',line:2}, {path:'tests/menu.test.ts',line:1}]);
     expect(JSON.stringify(hits)).not.toContain('修改头像');
     expect((await files.readFile('src/menu.ts')).truncated).toBe(true);
-    expect((await files.readFile('src/menu.ts',1,160)).truncated).toBe(false);
+    const first = await files.readFile('src/menu.ts',1,160);
+    expect(first).toMatchObject({endLine:120,truncated:true,totalLines:152});
+    const rest = await files.readFile('src/menu.ts',first.endLine+1,160);
+    expect(rest).toMatchObject({startLine:121,endLine:152,truncated:false,sha256:first.sha256});
+    expect(rest.text).toContain('152: example');
     expect(await issueLocations(files, ['src/**'], '(.*)+')).toEqual([]);
     expect((await buildRepoMap(files, hits)).issueLocations).toEqual(hits);
   } finally { removeTestDir(root); }

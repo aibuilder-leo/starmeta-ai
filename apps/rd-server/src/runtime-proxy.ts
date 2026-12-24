@@ -220,10 +220,27 @@ function outputCap(requested: unknown, route: number | undefined): { max_tokens:
   return { max_tokens: call === undefined ? route : Math.min(call, route) };
 }
 
-// Only retry a rejected model request. Never replay an opened stream or a tool call.
-function intakeRetryWait(response: Response, retry: number) {
-  if (retry >= 2 || ![408, 429, 500, 502, 503, 504].includes(response.status)) return;
-  const after = response.headers.get('retry-after');
+// Retry only before opening a model stream. A slow *generation* must not be cut off by this timer.
+async function requestModel(fetchImpl: typeof fetch, url: string, init: RequestInit, signal: AbortSignal,
+  repair: boolean): Promise<Response | undefined> {
+  if (!repair) return fetchImpl(url,{...init,signal});
+  const headers = new AbortController();
+  // Leave room for two retries inside the SDK's five-minute wait for headers.
+  const timer = setTimeout(()=>headers.abort(), 80_000);
+  try {
+    return await fetchImpl(url,{...init,signal:AbortSignal.any([signal,headers.signal])});
+  } catch (error) {
+    signal.throwIfAborted();
+    const code = (error as {cause?:{code?:string}} | null)?.cause?.code;
+    if (headers.signal.aborted || (code && ['UND_ERR_HEADERS_TIMEOUT','UND_ERR_CONNECT_TIMEOUT',
+      'UND_ERR_SOCKET','ETIMEDOUT','EPIPE','ECONNRESET'].includes(code))) return;
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+
+function intakeRetryWait(response: Response | undefined, retry: number) {
+  if (retry >= 2 || (response && ![408, 429, 500, 502, 503, 504].includes(response.status))) return;
+  const after = response?.headers.get('retry-after') ?? null;
   const wait = after === null ? 0 : /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
   if (!Number.isFinite(wait) || wait > 15_000) return;
   return Math.max(wait, retry === 0 ? 1000 : 3000);
@@ -585,23 +602,28 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
           }
           const payload = JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config),
             ...outputCap(requested.max_tokens, config.maxTokens), ...(withUsage ? { stream_options: { include_usage: true } } : {}) });
-          let upstream: Response;
+          let upstream: Response | undefined;
           for (let retry = 0; ; retry++) {
             usageTotals.calls++;
-            upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal,
+            upstream = await requestModel(fetchImpl,`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error',
               headers: { 'content-type': 'application/json', accept: 'text/event-stream',
-                ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: payload });
+                ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: payload },signal,!!ctx.snapshot.intakeRepair);
             guard();
-            if (!ctx.snapshot.intakeRepair || upstream.ok) break;
+            if (!ctx.snapshot.intakeRepair || upstream?.ok) break;
             const wait = modelCalls < modelLimit ? intakeRetryWait(upstream, retry) : undefined;
-            log.warn('intake.model_response', { taskId: ctx.taskId, status: upstream.status, retry, wait });
+            log.warn('intake.model_response', { taskId: ctx.taskId, status: upstream?.status ?? 'before_headers', retry, wait });
             if (wait === undefined) break;
-            await upstream.body?.cancel().catch(() => undefined);
+            await upstream?.body?.cancel().catch(() => undefined);
             await delay(wait, undefined, { signal });
             guard();
             if (res.destroyed) return;
             if (ctx.modelBudgetBlocked?.()) { json(res, 409, { error: 'runtime_model_budget_blocked' }); return; }
             modelCalls++;
+          }
+          if (!upstream) {
+            modelFailure = 'runtime_model_upstream';
+            json(res, 502, {error:'model_transport_unavailable'});
+            return;
           }
           if (!upstream.ok && await isContextOverflow(upstream)) {
             // DSH compacts and retries once on CONTEXT_WINDOW_EXCEEDED; only an unrecovered turn
