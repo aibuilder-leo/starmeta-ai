@@ -18,6 +18,32 @@ const confirmation = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 export const KstaffAction = KstaffQuery.extend({
   kind: KstaffKind, action: z.enum(['submit', 'replace', 'receipt']), confirmation,
 }).refine(q => q.periodType !== 'daily' || q.kind === 'work-report');
+export type KstaffAction = z.infer<typeof KstaffAction>;
+
+// Only the time of day is configurable. All three cycles use completed Beijing calendar periods.
+const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+export const KstaffTimes = z.record(KstaffPeriod, clockTime.nullable());
+export type KstaffTimes = z.infer<typeof KstaffTimes>;
+export const KstaffScheduleUpdate = z.strictObject({ expectedVersion: confirmation, times: KstaffTimes });
+export type KstaffScheduleUpdate = z.infer<typeof KstaffScheduleUpdate>;
+const lastRun = z.strictObject({
+  at: z.iso.datetime(), period: KstaffDay, status: z.enum(['success', 'attention', 'skipped']), message: z.string(),
+});
+export const KstaffSchedule = z.strictObject({
+  version: confirmation, paused: z.string().nullable(), times: KstaffTimes,
+  next: z.record(KstaffPeriod, z.iso.datetime().nullable()),
+  last: z.record(KstaffPeriod, lastRun.nullable()),
+});
+export type KstaffSchedule = z.infer<typeof KstaffSchedule>;
+
+const count = z.int().nonnegative();
+export const KstaffSummary = z.strictObject({
+  projects: count, received: count, children: count, verified: count, reviewed: count, accepted: count,
+  firstPassRate: z.number().min(0).max(100).nullable(),
+  // A root contributes once at intake and once at its first acceptance in this period.
+  activity: z.array(z.strictObject({ date: KstaffDay, received: count, accepted: count })).max(31),
+});
+export type KstaffSummary = z.infer<typeof KstaffSummary>;
 
 const section = z.strictObject({ title: z.string().trim().min(1).max(50), content: z.string().trim().min(1).max(500) });
 const sections = z.array(section).min(1).max(20);
@@ -42,7 +68,7 @@ export const KstaffReceipt = z.strictObject({
 }).refine(r => r.status === 'failed' || (r.status === 'unknown' ? r.recordId === null : r.recordId !== null));
 export type KstaffReceipt = z.infer<typeof KstaffReceipt>;
 export const KstaffPreview = z.strictObject({
-  subject: z.literal('星伴'),
+  subject: z.literal('星伴'), summary: KstaffSummary, schedule: KstaffSchedule.nullable().default(null),
   start: KstaffDay, end: KstaffDay, dataStart: KstaffDay, employeeCode: KstaffEmployeeCode.nullable(), blocked: z.string().nullable(),
   reports: z.array(z.strictObject({
     kind: KstaffKind, sections: z.array(section), blocked: z.string().nullable(), receipt: KstaffReceipt.nullable(),

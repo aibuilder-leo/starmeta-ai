@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ErrorCodes, KstaffDay, KstaffEmployeeCode, METRICS_MIN_RATIO_SAMPLE, ONBOARDING_GOAL, RdError,
-  type KstaffKind, type KstaffQuery } from '@starmeta-ai/contracts/rd';
+  type KstaffKind, type KstaffQuery, type KstaffSummary } from '@starmeta-ai/contracts/rd';
 import { legacyOnboardingGoal, onboardingQuery } from './control-plane/employee-stats';
 import type { Db } from './db';
 import { measuredCost } from './metrics';
@@ -28,7 +28,8 @@ export function reportPeriod({ periodType, period }: KstaffQuery, now: Date) {
   const since = beijingMidnight(start);
   const until = new Date(next.getTime() - 8 * 3_600_000).toISOString();
   if (since > now.toISOString()) throw new RdError(ErrorCodes.validation, '请选择已开始的周期');
-  return { start, end, since, until };
+  const today = new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+  return { start, end, since, until, through: today < end ? today : end };
 }
 
 function beijingMidnight(date: string) {
@@ -49,20 +50,21 @@ const roots = `SELECT t.id, t.project_id, t.created_at, t.trigger_id, t.source_k
 const children = `FROM tasks child JOIN roots r ON r.id=COALESCE(child.root_task_id,child.parent_task_id)
   AND r.project_id=child.project_id WHERE child.parent_task_id IS NOT NULL AND child.trial=0`;
 const outcomes = `WITH roots AS (${roots}), reviewed AS (
-  SELECT t.id, MAX(r.decision='accept') AS accepted,
+  SELECT t.id, MIN(r.decided_at) FILTER (WHERE r.decision='accept') AS acceptedAt,
     (SELECT first.decision FROM reviews first WHERE first.task_id=t.id
       AND first.decision IN ('accept','reject','partial') ORDER BY first.decided_at, first.rowid LIMIT 1) AS initial
   FROM reviews r JOIN roots t ON t.id=r.task_id
   WHERE r.decision IN ('accept','reject','partial') AND r.decided_at>=? AND r.decided_at<? GROUP BY t.id
 )`;
 
-export function reportDrafts(db: Db, query: KstaffQuery, range: ReturnType<typeof reportPeriod>, product?: KstaffProduct): ReportDraft[] {
-  const since = product?.startDate && product.startDate > range.start ? beijingMidnight(product.startDate) : range.since;
+export function collectKstaff(db: Db, query: KstaffQuery, range: ReturnType<typeof reportPeriod>, product?: KstaffProduct) {
+  const dataStart = product?.startDate && product.startDate > range.start ? product.startDate : range.start;
+  const since = beijingMidnight(dataStart);
   const window = [since, range.until];
   const exclusions = [ONBOARDING_GOAL, legacyOnboardingGoal];
   // A reworked delivery counts once. The first decision may predate this period.
   const { reviewed, accepted, firstPassed } = db.get<{ reviewed: number; accepted: number; firstPassed: number }>(`
-    ${outcomes} SELECT COUNT(*) AS reviewed, COUNT(*) FILTER (WHERE accepted) AS accepted,
+    ${outcomes} SELECT COUNT(*) AS reviewed, COUNT(acceptedAt) AS accepted,
       COUNT(*) FILTER (WHERE initial='accept') AS firstPassed FROM reviewed`, ...exclusions, ...window)!;
   const work = db.get<{ received: number; projects: number; triggered: number; wps: number; github: number; children: number; verified: number }>(`
     WITH roots AS (${roots}) SELECT COUNT(*) AS received, COUNT(DISTINCT project_id) AS projects,
@@ -94,7 +96,7 @@ export function reportDrafts(db: Db, query: KstaffQuery, range: ReturnType<typeo
   if (accepted) {
     // Budgets are cumulative. Attribute each tree once, on first acceptance, never as period spend.
     const budgets = db.all<{ budget_json: string }>(`${outcomes}, completed AS (
-      SELECT id FROM reviewed WHERE accepted AND NOT EXISTS (
+      SELECT id FROM reviewed WHERE acceptedAt IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM reviews earlier WHERE earlier.task_id=reviewed.id AND earlier.decision='accept' AND earlier.decided_at<?)
     ) SELECT budget_json FROM roots WHERE id IN completed
       UNION ALL SELECT child.budget_json ${children} AND r.id IN completed`, ...exclusions, ...window, since);
@@ -106,10 +108,23 @@ export function reportDrafts(db: Db, query: KstaffQuery, range: ReturnType<typeo
     }
   }
   const reports: ReportDraft[] = [{ kind: 'work-report', sections, notice }];
-  if (query.periodType === 'daily') return reports;
+  const { projects, received, children: childCount, verified } = work;
+  const summary: KstaffSummary = { projects, received, children: childCount, verified, reviewed, accepted,
+    firstPassRate: null, activity: [] };
+  const result = { dataStart, reports, summary };
+  if (query.periodType === 'daily') return result;
 
+  // Intake and acceptance can occur in different periods. Plot each at its own event time.
+  const activity = db.all<KstaffSummary['activity'][number]>(`${outcomes}, events AS (
+    SELECT created_at AS at, 1 AS intake FROM roots WHERE created_at>=? AND created_at<?
+    UNION ALL SELECT acceptedAt, 0 FROM reviewed WHERE acceptedAt IS NOT NULL
+  ) SELECT date(at,'+8 hours') AS date, SUM(intake) AS received, COUNT(*)-SUM(intake) AS accepted
+    FROM events GROUP BY date ORDER BY date`, ...exclusions, ...window, ...window);
+  for (let day = dataStart; day <= range.through; day = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10))
+    summary.activity.push(activity.find(row => row.date === day) ?? { date: day, received: 0, accepted: 0 });
+  summary.firstPassRate = reviewed < METRICS_MIN_RATIO_SAMPLE ? null : Number((firstPassed * 100 / reviewed).toFixed(1));
   const values = { reviewed: String(reviewed), accepted: String(accepted),
-    firstPassRate: reviewed < METRICS_MIN_RATIO_SAMPLE ? null : (firstPassed * 100 / reviewed).toFixed(1) + '%' };
+    firstPassRate: summary.firstPassRate === null ? null : summary.firstPassRate.toFixed(1) + '%' };
   const keys = Object.keys(metricNames) as Array<keyof typeof metricNames>;
   const metrics = keys.flatMap(key => {
     const data = values[key];
@@ -141,5 +156,5 @@ export function reportDrafts(db: Db, query: KstaffQuery, range: ReturnType<typeo
     title: '知识拓宽｜新增经人工确认的项目经验',
     content: `以前：这些经验尚待人工确认。\n现在：本期确认了 ${lessons} 条经验，当前版本仍有效。\n预期：后续同类任务可参考这些经验，减少重复返工。`,
   }] } : { kind: 'growth', sections: [], blocked: hasGrowth ? '本期没有新确认且仍有效的经验，跳过成长记录。' : '当前环境没有可核验的成长记录。' });
-  return reports;
+  return result;
 }

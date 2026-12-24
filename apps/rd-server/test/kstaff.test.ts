@@ -6,7 +6,7 @@ import { KstaffPreview, ONBOARDING_GOAL, requestHash } from '@starmeta-ai/contra
 import { kstaffClient, kstaffFromEnv } from '../src/kstaff-client';
 import { checkKstaff, scopedOmissions } from '../src/kstaff-operator';
 import { prepareKstaff } from '../src/kstaff-preview';
-import { reportDrafts, reportPeriod, type KstaffProduct } from '../src/kstaff-reports';
+import { collectKstaff, reportPeriod, type KstaffProduct } from '../src/kstaff-reports';
 import { RateLimited } from '../src/limits';
 import { openDatabase } from '../src/db';
 import { Store } from '../src/store';
@@ -23,7 +23,7 @@ it('uses Beijing calendar boundaries and pools reviews across projects and agent
   try {
     const now = new Date('2025-01-06T00:00Z');
     const range = reportPeriod(weekly, now);
-    expect(range).toEqual({ start: '2024-12-30', end: '2025-01-05',
+    expect(range).toEqual({ start: '2024-12-30', end: '2025-01-05', through: '2025-01-05',
       since: '2024-12-29T16:00:00.000Z', until: '2025-01-05T16:00:00.000Z' });
     expect(reportPeriod({ ...weekly, periodType: 'monthly', period: '2024-02-10' }, now).end).toBe('2024-02-29');
     const decide = (id: string, action = 'accept', at = range.since) =>
@@ -39,13 +39,19 @@ it('uses Beijing calendar boundaries and pools reviews across projects and agent
     db.run("UPDATE tasks SET work_kind='analysis', source_kind='web',goal=? WHERE id='health'", ONBOARDING_GOAL);
     db.run("UPDATE tasks SET work_kind='analysis',source_kind='task_card',source_ref_json=? WHERE id='card-health'",
       JSON.stringify({ cardId: 'trial-onboard' }));
-    const reports = reportDrafts(db, weekly, range, product);
+    const { reports, summary } = collectKstaff(db, weekly, range, product);
+    expect(summary).toMatchObject({ received: 8, reviewed: 7, accepted: 6, children: 1, firstPassRate: 71.4 });
+    expect(summary.activity).toHaveLength(7);
+    expect(summary.activity[0]).toEqual({ date: range.start, received: 8, accepted: 6 });
+    expect(summary.activity[6]).toEqual({ date: range.end, received: 0, accepted: 0 });
+    const current = reportPeriod(weekly, new Date('2024-12-31T16:00:00.000Z'));
+    expect(collectKstaff(db, weekly, current).summary.activity.at(-1)?.date).toBe('2025-01-01');
     expect(reports[0]?.sections[0]?.content).toContain('星伴本期接到 2 个项目的 8 个主工作项');
     expect(reports[1]?.metrics).toEqual([{ metric_id: 1, data: '7' }, { metric_id: 2, data: '6' }, { metric_id: 3, data: '71.4%' }]);
     expect(reports[2]?.blocked).toBeTruthy();
     expect(JSON.stringify(reports)).not.toContain('private');
-    expect(reportDrafts(db, { ...weekly, periodType: 'daily' }, range)).toHaveLength(1);
-    const clipped = reportDrafts(db, weekly, range, { ...product, startDate: '2025-01-01' });
+    expect(collectKstaff(db, { ...weekly, periodType: 'daily' }, range).reports).toHaveLength(1);
+    const clipped = collectKstaff(db, weekly, range, { ...product, startDate: '2025-01-01' }).reports;
     expect(clipped[1]?.metrics).toEqual([{ metric_id: 1, data: '0' }, { metric_id: 2, data: '0' }]);
     expect(clipped[1]?.blocked).toBeUndefined();
     expect(clipped[1]?.notice).toContain('只报两项');
@@ -233,7 +239,7 @@ it('sums accepted task trees once, attributes work to the right period, omits un
         range_check,checks_json,replay_cmd,passed,created_at) VALUES (?,'root',?,'p','c','b','[]','pass','[]','cmd',1,?)`,
       'e' + version, version, range.since);
     }
-    const reports = reportDrafts(db, weekly, range, product);
+    const reports = collectKstaff(db, weekly, range, product).reports;
     expect(reports[0]?.sections[0]?.content).toContain('2 个主工作项，触发器发起 1 个，来自 WPS 协作 1 个');
     expect(reports[0]?.sections[0]?.content).toContain('2 个协作子任务');
     expect(reports[0]?.sections[1]?.content).toContain('1 个主工作项留下验证通过记录');
@@ -241,13 +247,13 @@ it('sums accepted task trees once, attributes work to the right period, omits un
     expect(reports[1]?.metrics).toEqual([{ metric_id: 1, data: '1' }, { metric_id: 2, data: '1' }]);
     expect(JSON.stringify(reports)).not.toMatch(/sensitive|private comment|peer/);
     db.run("UPDATE tasks SET budget_json='{}' WHERE id='nested'");
-    expect(reportDrafts(db, weekly, range)[0]?.notice).toContain('不汇总费用');
+    expect(collectKstaff(db, weekly, range).reports[0]?.notice).toContain('不汇总费用');
     db.run("UPDATE tasks SET source_kind='task_card' WHERE id='root'");
-    expect(reportDrafts(db, weekly, range)[0]?.sections[0]?.content).not.toContain('WPS');
+    expect(collectKstaff(db, weekly, range).reports[0]?.sections[0]?.content).not.toContain('WPS');
     db.run("UPDATE tasks SET channel='im_wps' WHERE id='root'");
     db.run("UPDATE tasks SET source_kind='inbound',trigger_id=NULL WHERE id='unreviewed'");
     db.run("INSERT INTO github_comments VALUES ('p','event','unreviewed','disabled')");
-    expect(reportDrafts(db, weekly, range)[0]?.sections[0]?.content).toContain('来自 WPS 协作 1 个，来自 GitHub 评论 1 个');
+    expect(collectKstaff(db, weekly, range).reports[0]?.sections[0]?.content).toContain('来自 WPS 协作 1 个，来自 GitHub 评论 1 个');
   } finally { db.raw.close(); }
 });
 
@@ -349,6 +355,7 @@ it('checks a writable database read-only, blocks pre-onboarding dates, and refle
     const metric = items[1]!;
     store.setSetting(metric.key, { scope: 'starmate', digest: metric.digest, receipt: { at: now.toISOString(), status: 'pending', recordId: '99' } });
     const snapshot = checkKstaff(configured, now);
+    expect(snapshot.schedule.times).toEqual({ daily: null, weekly: null, monthly: null });
     expect(snapshot.periods[1]?.reports[1]).toMatchObject({ kind: 'metric', receipt: 'pending', changed: false });
     expect(snapshot.periods[2]?.blocked).toContain('早于上岗日期');
     expect(JSON.stringify(snapshot)).not.toContain(env.KSTAFF_REPORT_TOKEN);
@@ -356,6 +363,9 @@ it('checks a writable database read-only, blocks pre-onboarding dates, and refle
     expect(() => checkKstaff({ ...configured, KSTAFF_REPORT_TOKEN: '' }, now)).toThrow('KSTAFF_REPORT_TOKEN');
     expect(snapshot.subject).toBe('星伴');
     expect(() => checkKstaff({ ...configured, STARMATE_P1_PLATFORM_ADMINS: '[]' }, now)).toThrow('平台管理员');
+    store.database.run("INSERT INTO auth_users(id,issuer,sub,display_name) VALUES ('placeholder',?,'new-owner','待登录的项目负责人')", issuer);
+    expect(() => checkKstaff({ ...configured,
+      STARMATE_P1_PLATFORM_ADMINS: JSON.stringify([{ issuer, sub: 'new-owner' }]) }, now)).toThrow('先登录');
   } finally { await pair.server.release(); removeTestDir(pair.dir); }
 });
 

@@ -1,9 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { kstaffNextAction, previousKstaffPeriod, type KstaffKind, type KstaffPeriod, type KstaffPreview } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
+import { StarMark } from '../shell/Brand';
+import { WorkspaceIcon } from '../shell/WorkspaceIcon';
+import { KstaffOverview } from './KstaffOverview';
+import { KstaffTiming } from './KstaffTiming';
 import './kstaff.css';
 
+const path = '/api/settings/kstaff';
 const names = { 'work-report': '工作记录', metric: '核心指标', growth: '成长记录' };
+const icons = { 'work-report': 'note', metric: 'activity', growth: 'tools' } as const;
 const statuses = { pending: '等待回执', failed: '上报失败', success: '已入库', unknown: '上次结果未知' };
 type Report = KstaffPreview['reports'][number];
 
@@ -11,84 +17,114 @@ export function KstaffReports() {
   const [periodType, setType] = useState<KstaffPeriod>('weekly');
   const [period, setDate] = useState(() => previousKstaffPeriod('weekly'));
   const [preview, setPreview] = useState<KstaffPreview>();
+  const [revision, refresh] = useState(0);
   const [busy, setBusy] = useState<'preview' | 'submit' | 'replace' | 'receipt'>();
   const [confirm, setConfirm] = useState<KstaffKind>();
   const [checked, setChecked] = useState(false);
+  const [timing, setTiming] = useState(false);
   const [error, setError] = useState('');
-  const reset = () => { setPreview(undefined); setConfirm(undefined); setError(''); };
-  const load = async (report?: Report) => {
-    const path = '/api/settings/kstaff';
-    const query = { periodType, period };
-    const action = report && preview ? kstaffNextAction(report, preview.blocked) : null;
-    if (report && (!action || (action === 'replace' && !checked))) return;
-    setBusy(action ?? 'preview'); setError(''); setConfirm(undefined);
+  const schedule = preview?.schedule;
+  const last = schedule?.last[periodType];
+  const enabled = schedule ? Object.values(schedule.times).filter(Boolean).length : 0;
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setPreview(undefined); setConfirm(undefined); setError('');
+    if (!period) { setBusy(undefined); return; }
+    setBusy('preview');
+    void rd<KstaffPreview>(path + '?' + new URLSearchParams({ periodType, period }), { signal })
+      .then(result => { if (!signal.aborted) setPreview(result); })
+      .catch(e => { if (!signal.aborted) setError(e instanceof Error ? e.message : '读取失败。'); })
+      .finally(() => { if (!signal.aborted) setBusy(undefined); });
+    return () => controller.abort();
+  }, [periodType, period, revision]);
+
+  const send = async (report: Report) => {
+    const action = preview && kstaffNextAction(report, preview.blocked);
+    if (!action || busy || (action === 'replace' && !checked)) return;
+    setBusy(action); setError(''); setConfirm(undefined);
     try {
-      setPreview(report
-        ? await post<KstaffPreview>(path, { ...query, action, kind: report.kind, confirmation: report.confirmation })
-        : await rd<KstaffPreview>(path + '?' + new URLSearchParams(query)));
+      setPreview(await post<KstaffPreview>(path, { periodType, period, action, kind: report.kind, confirmation: report.confirmation }));
     } catch (problem) {
       setPreview(undefined);
-      setError((problem instanceof Error ? problem.message : '读取失败。') + (report ? ' 请重新预览，核对回执后再操作。' : ''));
+      setError((problem instanceof Error ? problem.message : '请求失败。') + ' 请刷新预览，核对回执后再操作。');
     } finally { setBusy(undefined); }
   };
   return <section className="admin-card kstaff" aria-label="星伴工作报告">
     <div className="kstaff-head">
-      <div><h2>星伴工作报告</h2><p>汇总全部项目的工作，由星伴统一上报 KStaff。</p></div>
-      {preview && <span className="kstaff-badge">{preview.employeeCode ? '星伴工号 ' + preview.employeeCode : '仅预览'}</span>}
+      <div className="kr-title"><StarMark /><div><h2>星伴工作报告</h2>
+        <small>全部项目 · {preview?.employeeCode ? '星伴工号 ' + preview.employeeCode : preview ? '仅预览' : 'KStaff'}</small></div>
+      </div>
+      {!timing && <button type="button" className="kr-config" disabled={!preview || !!busy}
+        data-active={!!enabled && !schedule?.paused} onClick={() => { setConfirm(undefined); setTiming(true); }}>
+        <WorkspaceIcon name="history" />自动上报{preview && (schedule?.paused ? ' · 已暂停' : enabled ? ' · 已开启' : ' · 关闭')}
+      </button>}
     </div>
-    <div className="kstaff-period">
-      <label>周期<select value={periodType} disabled={!!busy} onChange={e => {
-        const next = e.target.value as KstaffPeriod;
-        reset(); setType(next); setDate(previousKstaffPeriod(next));
-      }}>
-        <option value="daily">日报</option><option value="weekly">周报</option><option value="monthly">月报</option>
-      </select></label>
-      <label>周期内任一天<input type="date" value={period} disabled={!!busy} onChange={e => { reset(); setDate(e.target.value); }} /></label>
-      <button className="kstaff-primary" type="button" disabled={!period || !!busy} onClick={() => void load()}>{preview ? '重新预览' : '预览报告'}</button>
-    </div>
-    <small>按北京时间统计，周一为每周第一天。预览不会向 KStaff 发送数据。</small>
-    {busy && <small role="status">{busy === 'preview' ? '正在汇总记录…' : busy === 'receipt' ? '正在核验回执…' : '正在上报并核验回执…'}</small>}
-    {error && <small role="alert">{error}</small>}
-    {preview && <div className="kstaff-preview" aria-live="polite">
-      <strong>{preview.start}{preview.start !== preview.end && ' 至 ' + preview.end}</strong>
-      {preview.dataStart > preview.start && preview.dataStart <= preview.end &&
-        <small className="kstaff-info">从上岗日 {preview.dataStart} 开始统计。</small>}
-      <small className="kstaff-info">{preview.blocked ?? '请核对报告内容和星伴工号，再逐项确认上报。'}</small>
-      {preview.reports.map(report => {
-        const { kind, receipt } = report;
-        const action = kstaffNextAction(report, preview.blocked);
-        return <div key={kind} className="kstaff-item">
-          <div className="kstaff-head"><b>{names[kind]}</b>
-            {receipt && <span className="kstaff-badge">{report.changed && '上版'}{statuses[receipt.status]}</span>}
-          </div>
-          {report.sections.length > 0 && <div className={kind === 'metric' ? 'kstaff-metrics' : 'kstaff-sections'}>
-            {report.sections.map(section => <div key={section.title}>
-              <small>{section.title}</small><p>{section.content}</p>
-            </div>)}
-          </div>}
-          {report.notice && <small className="kstaff-info">{report.notice}</small>}
-          {receipt?.recordId && <small>回执 {receipt.recordId}</small>}
-          {receipt?.status === 'failed' && <small role="alert">请核对工号、指标和报文，距离上次提交超过 30 秒后再试。</small>}
-          {report.blocked && <small className="kstaff-info">{report.blocked}</small>}
-          {receipt?.status === 'unknown' && <small role="alert">请先到 KStaff 核对是否已入库，再决定是否重报。</small>}
-          {action && (confirm === kind
-            ? <><p>确认用{preview.subject}工号 {preview.employeeCode} 上报{names[kind]}？平台会覆盖同周期已有记录。</p>
-              {report.requiresOverwrite && <label className="kstaff-check">
-                <input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
-                我已核对 KStaff 记录，确认需要覆盖
-              </label>}
-              <div className="kstaff-actions">
-                <button type="button" onClick={() => setConfirm(undefined)}>取消</button>
-                <button className="kstaff-primary" type="button" disabled={!!busy || (report.requiresOverwrite && !checked)} onClick={() => void load(report)}>
-                  {report.requiresOverwrite ? '确认覆盖' : '确认上报'}
-                </button>
-              </div></>
-            : <div className="kstaff-actions"><button disabled={!!busy} type="button"
-              onClick={() => { setChecked(false); if (action === 'receipt') void load(report); else setConfirm(kind); }}>
-              {action === 'receipt' ? '核验回执' : (report.requiresOverwrite ? '重新上报' : '上报') + names[kind]}
-            </button></div>)}
-        </div>;
-      })}
-    </div>}
+    {timing && preview ? <KstaffTiming schedule={preview.schedule} code={preview.employeeCode}
+      onSaved={next => setPreview({ ...preview, schedule: next })} onClose={() => { setTiming(false); refresh(n => n + 1); }} /> :
+    <>
+      <div className="kstaff-period">
+        <label>周期<select value={periodType} disabled={!!busy && busy !== 'preview'} onChange={e => {
+          const next = e.target.value as KstaffPeriod;
+          setType(next); setDate(previousKstaffPeriod(next));
+        }}>
+          <option value="daily">日报</option><option value="weekly">周报</option><option value="monthly">月报</option>
+        </select></label>
+        <label>周期内任一天<input type="date" value={period} disabled={!!busy && busy !== 'preview'} onChange={e => setDate(e.target.value)} /></label>
+        <button className="kstaff-primary" type="button" disabled={!period || !!busy} onClick={() => refresh(n => n + 1)}>刷新预览</button>
+      </div>
+      {busy && <small role="status">{busy === 'preview' ? '正在汇总记录…' : busy === 'receipt' ? '正在核验回执…' : '正在上报并核验回执…'}</small>}
+      {error && <small role="alert">{error}</small>}
+      {schedule?.paused && <small role="alert">{schedule.paused}</small>}
+      {!schedule?.paused && last?.status === 'attention' &&
+        <div className="kstaff-head"><small role="alert">上次自动上报 · {last.period} · {last.message}</small>
+          {last.period !== preview?.start && <button type="button" disabled={!!busy} onClick={() => setDate(last.period)}>查看该期</button>}</div>}
+      {preview && <div className="kstaff-preview">
+        <div className="kstaff-head">
+          <strong>{preview.start}{preview.start !== preview.end && ' 至 ' + preview.end}</strong>
+          <small>北京时间 · 预览不发送数据</small>
+        </div>
+        {preview.dataStart > preview.start && preview.dataStart <= preview.end &&
+          <small>从上岗日 {preview.dataStart} 开始统计。</small>}
+        <KstaffOverview data={preview.summary} daily={periodType === 'daily'} />
+        <small className="kr-info">{preview.blocked ?? (schedule?.times[periodType] && !schedule.paused
+          ? '已开启本类报告的自动上报。手动上报后，星伴会跳过同一笔记录。' : '请核对报告内容和星伴工号，再逐项确认上报。')}</small>
+        {preview.reports.map(report => {
+          const { kind, receipt } = report;
+          const action = kstaffNextAction(report, preview.blocked);
+          return <div key={kind} className="kstaff-item">
+            <div className="kstaff-head"><b><WorkspaceIcon name={icons[kind]} />{names[kind]}</b>
+              {receipt && <span className="kstaff-badge" data-status={receipt.status} role="status">{report.changed && '上版'}{statuses[receipt.status]}</span>}
+            </div>
+            {report.sections.length > 0 && <div className={kind === 'metric' ? 'kstaff-metrics' : 'kstaff-sections'}>
+              {report.sections.map(section => <div key={section.title}>
+                <small>{section.title}</small><p>{section.content}</p>
+              </div>)}
+            </div>}
+            {report.notice && <small>{report.notice}</small>}
+            {receipt?.recordId && <small>回执 {receipt.recordId}</small>}
+            {receipt?.status === 'failed' && <small role="alert">请核对工号、指标和报文，距离上次提交超过 30 秒后再试。</small>}
+            {report.blocked && <small>{report.blocked}</small>}
+            {receipt?.status === 'unknown' && <small role="alert">请先到 KStaff 核对是否已入库，再决定是否重报。</small>}
+            {action && (confirm === kind
+              ? <><p>确认使用{preview.subject}工号 {preview.employeeCode} 上报{names[kind]}？平台会覆盖同周期已有记录。</p>
+                {report.requiresOverwrite && <label className="kstaff-check">
+                  <input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
+                  我已核对 KStaff 记录，确认需要覆盖
+                </label>}
+                <div className="kstaff-actions">
+                  <button type="button" onClick={() => setConfirm(undefined)}>取消</button>
+                  <button className="kstaff-primary" type="button" disabled={!!busy || (report.requiresOverwrite && !checked)} onClick={() => void send(report)}>
+                    {report.requiresOverwrite ? '确认覆盖' : '确认上报'}
+                  </button>
+                </div></>
+              : <div className="kstaff-actions"><button disabled={!!busy} type="button"
+                onClick={() => { setChecked(false); if (action === 'receipt') void send(report); else setConfirm(kind); }}>
+                {action === 'receipt' ? '核验回执' : (report.requiresOverwrite ? '重新上报' : '上报') + names[kind]}
+              </button></div>)}
+          </div>;
+        })}
+      </div>}
+    </>}
   </section>;
 }

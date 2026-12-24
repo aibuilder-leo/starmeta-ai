@@ -20,6 +20,7 @@ import { ControlPlane, type ServerConfigView } from './control-plane';
 import { openDatabase } from './db';
 import { buildHttp, type Readiness } from './http';
 import type { KstaffOptions } from './kstaff-client';
+import { KstaffReporting } from './kstaff-schedule';
 import { errorSummary, log } from './log';
 import { acquireDataDirLock } from './lock';
 import { DshCodingRuntime, modelConfigFromEnv } from './dsh-coding';
@@ -241,6 +242,8 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let bridge: WpsPilotBridge | undefined;
   let wpsGroups: WpsGroupBridge | undefined;
   let scheduler: Scheduler;
+  const reporting = p1?.operations && !p1.preview && opts.kstaff
+    ? new KstaffReporting(store, opts.kstaff, caller => p1.operations!.isPlatformAdmin(caller)) : undefined;
 
   let started = false;
   const bootedAt = Date.now();
@@ -332,6 +335,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     if (explorations) scheduler.registerRecovery('projectExploration', now => explorations!.tick(now.getTime()));
     if (bridge) scheduler.registerRecovery('wps-notify', () => bridge!.notifications.poll());
     scheduler.registerRecovery('designHandoffs', () => cp.designHandoffs.recover());
+    if (reporting) scheduler.registerRecovery('kstaff', now => { void reporting.tick(now); });
   } catch (error) {
     chatDb?.raw.close();
     store.close();
@@ -340,7 +344,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   }
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
-    kstaff: opts.kstaff,
+    kstaff: reporting,
     operationsMetrics: days => operationsMetrics(db, chatDb, days),
     ...(chat ? { chat } : {}),
     ...(chatRuntime instanceof DshChatRuntime ? { modelProbe: chatRuntime } : {}),
@@ -457,6 +461,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       const wpsStopped = bridge?.stop();
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       await scheduler.stop();
+      await reporting?.stop();
       await explorations?.close();
       await operationRecovery;
       await discussion?.close();

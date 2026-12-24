@@ -154,6 +154,7 @@ const protectedWriteRoutes = new Set([
   'PUT /api/employees/:id/project-permissions/:projectId',
   'POST /api/employees/:id/evaluations',
   'POST /api/settings/kstaff',
+  'PUT /api/settings/kstaff/schedule',
   'POST /api/sessions',
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',

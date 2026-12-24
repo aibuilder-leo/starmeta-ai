@@ -16,7 +16,7 @@ import type { ChatService } from './chat/service';
 import type { DshChatRuntime } from './chat/runtime';
 import { registerEmployeeModels } from './employee-model-http';
 import { registerKstaff } from './kstaff-http';
-import type { KstaffOptions } from './kstaff-client';
+import type { KstaffReporting } from './kstaff-schedule';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -155,7 +155,7 @@ export interface HttpOptions {
   p1?: P1HttpOptions;
   chat?: ChatService;
   modelProbe?: Pick<DshChatRuntime, 'probeModel'>;
-  kstaff?: KstaffOptions;
+  kstaff?: KstaffReporting;
   discussion?: ReadOnlyRounds;
   meetingNotes?: MeetingNotes;
   personal?: PersonalAgent;

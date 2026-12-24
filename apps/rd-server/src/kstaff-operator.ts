@@ -6,7 +6,8 @@ import { Db } from './db';
 import { kstaffFromEnv, type KstaffOptions } from './kstaff-client';
 import { prepareKstaff } from './kstaff-preview';
 import { reportPeriod, type KstaffProduct } from './kstaff-reports';
-import { projectAdminsFromEnv } from './p1/project-admin';
+import { KstaffReporting } from './kstaff-schedule';
+import { canRegisterProject, hasSignedInPlatformAdmin, projectAdminsFromEnv } from './p1/project-admin';
 import { Store } from './store';
 
 const invalid = (message: string) => new RdError(ErrorCodes.validation, message);
@@ -33,7 +34,7 @@ export function checkKstaff(env: NodeJS.ProcessEnv, now = new Date()) {
     db.exec('BEGIN');
     const store = new Store(db);
     const admins = projectAdminsFromEnv(env);
-    if (!admins.some(({ issuer, sub }) => db.get('SELECT 1 FROM auth_users WHERE issuer=? AND sub=?', issuer, sub)))
+    if (!hasSignedInPlatformAdmin(db, admins))
       throw invalid('请配置星伴平台管理员，并先登录一次工作台。');
     const periods = KstaffPeriod.options.map(periodType => {
       const period = previousKstaffPeriod(periodType, now);
@@ -43,7 +44,8 @@ export function checkKstaff(env: NodeJS.ProcessEnv, now = new Date()) {
         requiresOverwrite: kstaffNextAction(report, preview.blocked) === 'replace',
       })) };
     });
-    return { subject: '星伴', periods };
+    const { times, next, last, paused } = new KstaffReporting(store, options, caller => canRegisterProject(db, caller, admins)).view();
+    return { subject: '星伴', schedule: { times, next, last, paused }, periods };
   } finally { db.raw.close(); }
 }
 

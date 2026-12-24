@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { KstaffAction, KstaffPreview, KstaffQuery, KstaffReceipt, KstaffUpload, kstaffNextAction, previousKstaffPeriod } from '../src/rd';
+import { KstaffAction, KstaffPreview, KstaffQuery, KstaffReceipt, KstaffScheduleUpdate, KstaffUpload, kstaffNextAction, previousKstaffPeriod } from '../src/rd';
 
 it('preselects closed periods across Beijing midnight, week and month boundaries', () => {
   const monday = new Date('2024-03-31T16:00:00Z');
@@ -40,9 +40,21 @@ it('only allows a StarMate-wide report with no project or child agent override',
     expect(KstaffQuery.safeParse({ ...query, ...override }).success).toBe(false);
     expect(KstaffAction.safeParse({ ...action, ...override }).success).toBe(false);
   }
-  const preview = { start: query.period, end: query.period, dataStart: query.period, employeeCode: null, blocked: null, reports: [] };
+  const summary = { projects: 0, received: 0, children: 0, verified: 0, reviewed: 0, accepted: 0, firstPassRate: null, activity: [] };
+  const preview = { start: query.period, end: query.period, dataStart: query.period, employeeCode: null, blocked: null, reports: [], summary };
   expect(KstaffPreview.safeParse({ ...preview, subject: '星伴' }).success).toBe(true);
   expect(KstaffPreview.safeParse({ ...preview, subject: '子员工' }).success).toBe(false);
+});
+
+it('accepts only explicit on/off times for all product cycles and never accepts routing or credential overrides', () => {
+  const times = { daily: '00:10', weekly: '09:00', monthly: null };
+  const update = { times, expectedVersion: 'sha256:' + '1'.repeat(64) };
+  expect(KstaffScheduleUpdate.parse(update)).toEqual(update);
+  for (const invalid of [{ daily: null }, { ...times, daily: '24:00' }, { ...times, weekly: '9:30' },
+    { ...times, daily: '12:60' }, { ...times, employeeId: 'emp' }])
+    expect(KstaffScheduleUpdate.safeParse({ ...update, times: invalid }).success).toBe(false);
+  for (const extra of [{ employeeCode: 'child' }, { projectId: 'p' }, { token: 'fake' }, { expectedVersion: '' }])
+    expect(KstaffScheduleUpdate.safeParse({ ...update, ...extra }).success).toBe(false);
 });
 
 it('does not conflate an unknown POST outcome with a verifiable receipt', () => {
