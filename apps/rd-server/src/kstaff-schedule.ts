@@ -17,6 +17,43 @@ type StoredPlan = z.infer<typeof storedPlan>;
 const periods = KstaffPeriod.options;
 const day = 86_400_000;
 const offset = 8 * 3_600_000;
+type IsAdmin = (caller: CallerContext) => boolean;
+const revoked = '原管理员已无权限，请由平台管理员重新授权并保存排期。';
+const actor = (): CallerContext => ({ kind: 'service', subjectId: 'kstaff-scheduler', issuer: 'starmate', traceId: randomUUID() });
+const scopeFor = (options: KstaffOptions) => requestHash([options.client.origin, options.product]);
+const load = (store: Store) => storedPlan.nullable().parse(store.getSetting(key));
+
+// A read-only preflight must not change the schedule, even if it runs with a different configuration.
+export function readKstaffSchedule(store: Store, options: KstaffOptions, isAdmin: IsAdmin): KstaffSchedule {
+  const scope = scopeFor(options);
+  const state = load(store);
+  if (state?.scope === scope) {
+    const { owner, plan } = state;
+    if (!plan.paused && periods.some(t => plan.times[t]) && !isAdmin(owner)) return { ...plan, paused: revoked };
+    return plan;
+  }
+  const empty = { daily: null, weekly: null, monthly: null };
+  return { version: scope, paused: null, times: { ...empty }, next: { ...empty }, last: { ...empty } };
+}
+
+export function pauseKstaffSchedule(store: Store, reason: string) {
+  const state = load(store);
+  if (!state || state.plan.paused || !periods.some(t => state.plan.times[t])) return;
+  state.plan.paused = reason;
+  state.plan.version = requestHash([state.scope, randomUUID()]);
+  store.atomic(() => {
+    store.setSetting(key, state);
+    recordP1Audit(store.database, actor(), { projectId: null, targetType: 'platform', targetId: 'kstaff',
+      action: 'kstaff.schedule.pause', summary: reason }, new Date().toISOString());
+  });
+}
+
+function scheduledAction(item: ReturnType<typeof prepareKstaff>['items'][number]) {
+  const { journal } = item;
+  if (journal?.receipt.status === 'pending' && journal.scheduledPolls !== undefined && journal.scheduledPolls < 4) return 'receipt';
+  if (item.payload && !item.view.blocked && (!journal || journal.retryAfterLimit)) return 'submit';
+  return null;
+}
 
 export function nextReportAt(type: KstaffPeriod, time: string, after: Date) {
   const local = new Date(after.getTime() + offset);
@@ -37,28 +74,21 @@ export class KstaffReporting {
   private stopping = false;
   private retryAfter = 0;
 
-  constructor(private readonly store: Store, readonly options: KstaffOptions, private readonly isAdmin: (caller: CallerContext) => boolean) {
+  constructor(private readonly store: Store, readonly options: KstaffOptions, private readonly isAdmin: IsAdmin) {
     this.delivery = new KstaffDelivery(store, options);
-    this.scope = requestHash([options.client.origin, options.product]);
+    this.scope = scopeFor(options);
+    const state = load(store);
+    if (state && state.scope !== this.scope) pauseKstaffSchedule(store, '星伴上报配置已变更，请核对后重新保存排期。');
+    else if (state && !isAdmin(state.owner)) pauseKstaffSchedule(store, revoked);
   }
 
   private read() {
-    const value = this.store.getSetting(key);
-    if (!value) return null;
-    const stored = storedPlan.parse(value);
-    return stored.scope === this.scope ? stored : null;
+    const stored = load(this.store);
+    return stored?.scope === this.scope ? stored : null;
   }
 
   view(): KstaffSchedule {
-    const state = this.read();
-    if (state) {
-      const { owner, plan } = state;
-      if (!plan.paused && periods.some(t => plan.times[t]) && !this.isAdmin(owner))
-        return { ...plan, paused: '原管理员已无权限，请由平台管理员重新确认排期。' };
-      return plan;
-    }
-    const empty = { daily: null, weekly: null, monthly: null };
-    return { version: this.scope, paused: null, times: { ...empty }, next: { ...empty }, last: { ...empty } };
+    return readKstaffSchedule(this.store, this.options, this.isAdmin);
   }
 
   save(input: KstaffScheduleUpdate, owner: CallerContext, now = new Date()) {
@@ -85,9 +115,11 @@ export class KstaffReporting {
 
   // Keep network latency out of the control-plane scheduler. Drain the one active run before closing SQLite.
   tick(now: Date) {
-    if (this.stopping || this.running || this.delivery.sending || now.getTime() < this.retryAfter) return;
+    if (this.stopping || this.running) return;
     const state = this.read();
-    if (!state || state.plan.paused || this.store.getSetting('kill_switch') === true) return;
+    if (!state || state.plan.paused || !periods.some(t => state.plan.times[t])) return;
+    if (!this.isAdmin(state.owner)) return pauseKstaffSchedule(this.store, revoked);
+    if (this.delivery.sending || now.getTime() < this.retryAfter || this.store.getSetting('kill_switch') === true) return;
     const type = periods.find(t => state.plan.next[t] && state.plan.next[t]! <= now.toISOString());
     if (!type) return;
     this.running = this.run(state, type, now)
@@ -103,19 +135,29 @@ export class KstaffReporting {
 
   private async run(state: StoredPlan, type: KstaffPeriod, now: Date) {
     const { owner, plan } = state;
-    const slot = new Date(plan.next[type]!);
+    const original = new Date(plan.next[type]!);
+    const overdue = now.getTime() - original.getTime() >= day;
+    const latest = overdue ? new Date(nextReportAt(type, plan.times[type]!, new Date(now.getTime() - day))) : original;
+    const slot = latest <= now ? latest : original;
     const query = { periodType: type, period: previousKstaffPeriod(type, slot) };
     const period = reportPeriod(query, now).start;
-    const actor: CallerContext = { kind: 'service', subjectId: 'kstaff-scheduler', issuer: 'starmate', traceId: randomUUID() };
+    const caller = actor();
     const current = () => !this.stopping && this.read()?.plan.version === plan.version && this.store.getSetting('kill_switch') !== true;
     const finish = (status: 'success' | 'attention' | 'skipped', message: string, pause = false) => {
       if (!current()) return;
-      if (pause) plan.paused = message;
+      if (pause) {
+        plan.paused = message;
+        plan.version = requestHash([this.scope, randomUUID()]);
+      }
+      if (overdue && latest <= now) {
+        status = 'attention';
+        message += '另有早前排期错过，请查漏后手动补报。';
+      }
       plan.last[type] = { at: now.toISOString(), period, status, message };
       plan.next[type] = nextReportAt(type, plan.times[type]!, now);
       this.store.atomic(() => {
         this.store.setSetting(key, state);
-        recordP1Audit(this.store.database, actor, { projectId: null, targetType: 'platform', targetId: 'kstaff',
+        recordP1Audit(this.store.database, caller, { projectId: null, targetType: 'platform', targetId: 'kstaff',
           action: 'kstaff.scheduled.' + status, summary: `星伴 ${type} ${period} ${message}` }, now.toISOString());
       });
     };
@@ -125,18 +167,18 @@ export class KstaffReporting {
     };
     try {
       authorize();
-      if (now.getTime() - slot.getTime() >= day) return finish('attention', '已错过排期，请查漏后手动补报。');
+      if (latest > now) return finish('attention', '已错过排期，请查漏后手动补报。');
       const prepared = prepareKstaff(this.store, query, this.options, now);
       if (prepared.preview.blocked) return finish('skipped', prepared.preview.blocked);
-      // One write per tick. A receipt, an uncertain response or a legacy submission always wins over the timer.
-      const item = prepared.items.find(i => i.payload && !i.view.blocked && (!i.journal || i.journal.retryAfterLimit));
+      // One report per tick. Resume the scheduler's own receipt without resubmitting its payload.
+      const item = prepared.items.find(scheduledAction);
       if (item) {
-        await this.delivery.send(prepared, { ...query, kind: item.view.kind, action: 'submit',
-          confirmation: item.view.confirmation }, actor, authorize);
+        await this.delivery.send(prepared, { ...query, kind: item.view.kind, action: scheduledAction(item)!,
+          confirmation: item.view.confirmation }, caller, authorize);
         authorize();
       }
       const items = item ? prepareKstaff(this.store, query, this.options, now).items : prepared.items;
-      if (items.some(i => i.payload && !i.view.blocked && !i.journal)) return;
+      if (items.some(scheduledAction)) return;
       const required = items.filter(i => i.view.kind !== 'growth' || i.legacy || i.payload || i.journal);
       const confirmed = required.filter(i => i.view.receipt?.status === 'success' && !i.view.changed && !i.view.blocked).length;
       if (confirmed !== required.length) return finish('attention', `${confirmed} 项已入库，其余记录请核对回执。`);

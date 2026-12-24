@@ -7,6 +7,7 @@ import type { Store } from './store';
 const attempt = z.strictObject({ digest: z.string(), receipt: KstaffReceipt, includesRate: z.boolean().optional() });
 const journalSchema = attempt.extend({
   scope: z.string().optional(), protected: z.boolean().optional(), retryAfterLimit: z.boolean().optional(),
+  scheduledPolls: z.int().min(0).max(4).optional(),
   // A rejected correction does not invalidate the preceding receipt. Keep at most one fallback.
   previous: attempt.optional(),
 });

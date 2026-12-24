@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { kstaffNextAction, previousKstaffPeriod, type KstaffKind, type KstaffPeriod, type KstaffPreview } from '@starmeta-ai/contracts/rd/browser';
+import { kstaffNextAction, previousKstaffPeriod, type KstaffKind, type KstaffPeriod, type KstaffPreview,
+  type KstaffScheduleInfo } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 import { StarMark } from '../shell/Brand';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
@@ -23,9 +24,20 @@ export function KstaffReports() {
   const [checked, setChecked] = useState(false);
   const [timing, setTiming] = useState(false);
   const [error, setError] = useState('');
-  const schedule = preview?.schedule;
+  const [controls, setControls] = useState<KstaffScheduleInfo>();
+  const [scheduleError, setScheduleError] = useState(false);
+  const schedule = controls?.schedule;
   const last = schedule?.last[periodType];
   const enabled = schedule ? Object.values(schedule.times).filter(Boolean).length : 0;
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setControls(undefined); setScheduleError(false);
+    void rd<KstaffScheduleInfo>(path + '/schedule', { signal })
+      .then(result => { if (!signal.aborted) setControls(result); })
+      .catch(() => { if (!signal.aborted) setScheduleError(true); });
+    return () => controller.abort();
+  }, [revision]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -53,15 +65,15 @@ export function KstaffReports() {
   return <section className="admin-card kstaff" aria-label="星伴工作报告">
     <div className="kstaff-head">
       <div className="kr-title"><StarMark /><div><h2>星伴工作报告</h2>
-        <small>全部项目 · {preview?.employeeCode ? '星伴工号 ' + preview.employeeCode : preview ? '仅预览' : 'KStaff'}</small></div>
+        <small>全部项目 · {controls?.employeeCode ? '星伴工号 ' + controls.employeeCode : controls ? '仅预览' : 'KStaff'}</small></div>
       </div>
-      {!timing && <button type="button" className="kr-config" disabled={!preview || !!busy}
-        data-active={!!enabled && !schedule?.paused} onClick={() => { setConfirm(undefined); setTiming(true); }}>
-        <WorkspaceIcon name="history" />自动上报{preview && (schedule?.paused ? ' · 已暂停' : enabled ? ' · 已开启' : ' · 关闭')}
+      {!timing && <button type="button" className="kr-config" disabled={!controls || !!busy}
+        data-active={!!enabled && !schedule?.paused && !controls?.stopped} onClick={() => { setConfirm(undefined); setTiming(true); }}>
+        <WorkspaceIcon name="history" />自动上报{controls && (schedule?.paused || (enabled && controls.stopped) ? ' · 已暂停' : enabled ? ' · 已开启' : ' · 关闭')}
       </button>}
     </div>
-    {timing && preview ? <KstaffTiming schedule={preview.schedule} code={preview.employeeCode}
-      onSaved={next => setPreview({ ...preview, schedule: next })} onClose={() => { setTiming(false); refresh(n => n + 1); }} /> :
+    {timing && controls ? <KstaffTiming {...controls}
+      onSaved={next => setControls({ ...controls, schedule: next })} onClose={() => { setTiming(false); refresh(n => n + 1); }} /> :
     <>
       <div className="kstaff-period">
         <label>周期<select value={periodType} disabled={!!busy && busy !== 'preview'} onChange={e => {
@@ -75,6 +87,7 @@ export function KstaffReports() {
       </div>
       {busy && <small role="status">{busy === 'preview' ? '正在汇总记录…' : busy === 'receipt' ? '正在核验回执…' : '正在上报并核验回执…'}</small>}
       {error && <small role="alert">{error}</small>}
+      {scheduleError && <small role="alert">排期读取失败，请刷新预览后重试。</small>}
       {schedule?.paused && <small role="alert">{schedule.paused}</small>}
       {!schedule?.paused && last?.status === 'attention' &&
         <div className="kstaff-head"><small role="alert">上次自动上报 · {last.period} · {last.message}</small>

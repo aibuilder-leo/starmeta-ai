@@ -338,12 +338,16 @@ try {
   await admin.goto(entry + '/#/v3/admin/settings/kstaff?shell=3');
   await expect(admin.getByRole('tab', { name: '星伴报告' })).toHaveAttribute('aria-selected', 'true');
   await expect(reports).toContainText('回执 42');
-  await reports.getByRole('button', { name: '自动上报 · 已开启' }).click();
+  opened.cp.store.setSetting('kill_switch', true);
+  await admin.reload();
+  await reports.getByRole('button', { name: '自动上报 · 已暂停' }).click();
+  await expect(reports).toContainText('平台已紧急停用');
   await expect(weekly).toBeChecked();
   await expect(reports.getByLabel('周报时间')).toHaveValue('09:15');
   await weekly.click();
   await reports.getByRole('button', { name: '关闭自动上报' }).click();
   await expect(reports).toContainText('已关闭自动上报');
+  opened.cp.store.setSetting('kill_switch', false);
   await reports.getByRole('button', { name: '返回报告' }).click();
   await expect(reports).toContainText('回执 42');
   await expect(reports.getByRole('button', { name: '上报工作记录' })).toHaveCount(0);

@@ -35,6 +35,11 @@ export const KstaffSchedule = z.strictObject({
   last: z.record(KstaffPeriod, lastRun.nullable()),
 });
 export type KstaffSchedule = z.infer<typeof KstaffSchedule>;
+export const KstaffEmployeeCode = z.string().regex(/^[\w.-]{1,100}$/);
+export const KstaffScheduleInfo = z.strictObject({
+  employeeCode: KstaffEmployeeCode.nullable(), stopped: z.boolean(), schedule: KstaffSchedule.nullable(),
+});
+export type KstaffScheduleInfo = z.infer<typeof KstaffScheduleInfo>;
 
 const count = z.int().nonnegative();
 export const KstaffSummary = z.strictObject({
@@ -48,7 +53,6 @@ export type KstaffSummary = z.infer<typeof KstaffSummary>;
 const section = z.strictObject({ title: z.string().trim().min(1).max(50), content: z.string().trim().min(1).max(500) });
 const sections = z.array(section).min(1).max(20);
 const metric = z.strictObject({ metric_id: z.int().positive(), data: z.string().trim().min(1).max(64) });
-export const KstaffEmployeeCode = z.string().regex(/^[\w.-]{1,100}$/);
 const common = { employee_code: KstaffEmployeeCode, period: KstaffDay };
 const longPeriod = KstaffPeriod.exclude(['daily']);
 export const KstaffUpload = z.discriminatedUnion('kind', [
@@ -68,7 +72,7 @@ export const KstaffReceipt = z.strictObject({
 }).refine(r => r.status === 'failed' || (r.status === 'unknown' ? r.recordId === null : r.recordId !== null));
 export type KstaffReceipt = z.infer<typeof KstaffReceipt>;
 export const KstaffPreview = z.strictObject({
-  subject: z.literal('星伴'), summary: KstaffSummary, schedule: KstaffSchedule.nullable().default(null),
+  subject: z.literal('星伴'), summary: KstaffSummary,
   start: KstaffDay, end: KstaffDay, dataStart: KstaffDay, employeeCode: KstaffEmployeeCode.nullable(), blocked: z.string().nullable(),
   reports: z.array(z.strictObject({
     kind: KstaffKind, sections: z.array(section), blocked: z.string().nullable(), receipt: KstaffReceipt.nullable(),

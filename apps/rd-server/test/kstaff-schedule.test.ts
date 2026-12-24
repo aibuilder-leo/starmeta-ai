@@ -1,7 +1,10 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { KstaffPreview, KstaffSchedule, type CallerContext } from '@starmeta-ai/contracts/rd';
+import { KstaffPreview, KstaffSchedule, KstaffScheduleInfo, type CallerContext } from '@starmeta-ai/contracts/rd';
 import { kstaffClient, type KstaffOptions } from '../src/kstaff-client';
-import { KstaffReporting, nextReportAt } from '../src/kstaff-schedule';
+import { KstaffReporting, nextReportAt, readKstaffSchedule } from '../src/kstaff-schedule';
 import { prepareKstaff } from '../src/kstaff-preview';
 import { openDatabase } from '../src/db';
 import { Store } from '../src/store';
@@ -19,8 +22,8 @@ const query = { periodType: 'daily', period: '2023-12-31' } as const;
 const queued = () => Response.json({ code: 200, data: { record_id: 11, status: 'pending' } });
 const success = () => Response.json({ code: 200, data: { status: 'success' } });
 
-function reportingStore() {
-  const db = openDatabase(':memory:');
+function reportingStore(path = ':memory:') {
+  const db = openDatabase(path);
   migrateProjectAccess(db);
   return new Store(db);
 }
@@ -55,7 +58,9 @@ it('uses the real admin route and scheduler once per due report, even when all c
     const path = '/settings/kstaff';
     const preview = async () => KstaffPreview.parse((await alice.read(path + '?' + new URLSearchParams(query))).json());
     const endpoint = path + '/schedule';
-    const initial = (await preview()).schedule!;
+    const settings = async () => KstaffScheduleInfo.parse((await alice.read(endpoint)).json());
+    expect((await bob.read(endpoint)).statusCode).toBe(403);
+    const initial = (await settings()).schedule!;
     expect(initial.times).toEqual(disabled);
     const payload = { times: { daily: '00:10', weekly: '00:10', monthly: '00:10' }, expectedVersion: initial.version };
     expect((await bob.write('PUT', endpoint, payload, 'forbidden')).statusCode).toBe(403);
@@ -76,11 +81,16 @@ it('uses the real admin route and scheduler once per due report, even when all c
       'star/monthly/2023-12-01/work-report', 'star/monthly/2023-12-01/metric',
     ]);
     const done = await preview();
-    expect(done.schedule!.last.monthly).toMatchObject({ status: 'success', message: expect.stringContaining('跳过成长记录') });
+    expect((await settings()).schedule!.last.monthly).toMatchObject({ status: 'success', message: expect.stringContaining('跳过成长记录') });
     expect(done.reports[0]?.receipt?.status).toBe('success');
     expect((await alice.write('POST', path, { ...query, kind: 'work-report', action: 'submit',
       confirmation: done.reports[0]!.confirmation }, 'manual')).statusCode).toBe(409);
+    pair.server.cp.store.setSetting('kill_switch', true);
+    expect((await alice.read(path + '?' + new URLSearchParams(query))).statusCode).not.toBe(200);
+    expect(await settings()).toMatchObject({ stopped: true, schedule: { times: payload.times } });
+    expect((await alice.write('PUT', endpoint, { expectedVersion: plan.version, times: daily }, 'active')).statusCode).not.toBe(200);
     expect((await alice.write('PUT', endpoint, { expectedVersion: plan.version, times: disabled }, 'off')).statusCode).toBe(200);
+    pair.server.cp.store.setSetting('kill_switch', false);
     await pair.server.scheduler.tick(new Date('2024-02-01T02:00:00Z'));
     expect(writes).toHaveLength(5);
     expect(pair.server.cp.store.database.get("SELECT actor_kind,project_id,employee_id FROM audit_log WHERE action='kstaff.submit'"))
@@ -120,28 +130,112 @@ it('retains the schedule on restart and never replaces a changed manual report o
   } finally { store.close(); }
 });
 
-it('pauses automatic delivery on revocation or provider denial and never silently backfills missed days', async () => {
+it('pauses on permission loss before the next run and on provider denial, without sending an expired week', async () => {
   const store = reportingStore();
   const send = vi.fn(async () => Response.json({ code: 403, message: 'private' }));
   let admin = true;
   const reports = new KstaffReporting(store, options(send), () => admin);
   try {
-    const enable = () => reports.save({ times: daily, expectedVersion: reports.view().version }, owner, before);
+    const enable = () => reports.save({ times: { ...disabled, weekly: '00:10' }, expectedVersion: reports.view().version }, owner, before);
     enable();
     admin = false;
+    await reports.tick(before);
+    admin = true;
     await reports.tick(slot);
     expect(reports.view().paused).toContain('授权');
     expect(send).not.toHaveBeenCalled();
-    admin = true;
     enable();
     await reports.tick(new Date('2024-01-02T00:10Z'));
-    expect(reports.view().last.daily?.message).toContain('手动补报');
+    expect(reports.view().last.weekly?.message).toContain('手动补报');
     expect(send).not.toHaveBeenCalled();
-    await reports.tick(new Date('2024-01-02T16:10Z'));
+    await reports.tick(new Date('2024-01-07T16:10Z'));
     expect(reports.view().paused).toContain('授权');
     expect(JSON.stringify(reports.view())).not.toContain('private');
-    await reports.tick(new Date('2024-01-03T16:10Z'));
+    await reports.tick(new Date('2024-01-14T16:10Z'));
     expect(send).toHaveBeenCalledTimes(1);
+  } finally { store.close(); }
+});
+
+it('requires fresh consent after switching identities and switching back, but preflight never changes authorization', async () => {
+  const store = reportingStore();
+  const send = vi.fn(async () => queued());
+  const config = options(send);
+  const changed = { ...config, product: { ...product, employeeCode: 'other' } };
+  const open = (settings = config) => new KstaffReporting(store, settings, () => true);
+  try {
+    const reports = open();
+    const initial = reports.save({ times: daily, expectedVersion: reports.view().version }, owner, before);
+    expect(readKstaffSchedule(store, changed, () => true).times).toEqual(disabled);
+    expect(reports.view()).toEqual(initial);
+    expect(open(changed).view().times).toEqual(disabled);
+    const restored = open();
+    await restored.tick(slot);
+    expect(send).not.toHaveBeenCalled();
+    expect(restored.view().paused).toContain('重新保存');
+    expect(() => restored.save({ times: daily, expectedVersion: initial.version }, owner)).toThrow('已变化');
+  } finally { store.close(); }
+});
+
+it('reports the newest due day after a long outage and flags older missed days for manual review', async () => {
+  const now = new Date('2024-01-01T16:11:00Z');
+  vi.useFakeTimers({ toFake: ['Date'], now });
+  const store = reportingStore();
+  const writes: string[] = [];
+  const reports = new KstaffReporting(store, options(async (_, init) => {
+    if (init?.method !== 'POST') return success();
+    writes.push(JSON.parse(String(init.body)).period);
+    return queued();
+  }), () => true);
+  try {
+    reports.save({ times: daily, expectedVersion: reports.view().version }, owner, before);
+    await reports.tick(now);
+    await reports.tick(now);
+    expect(writes).toEqual(['2024-01-01']);
+    expect(reports.view().last.daily).toMatchObject({ status: 'attention', message: expect.stringContaining('手动补报') });
+    expect(reports.view().next.daily).toBe('2024-01-02T16:10:00.000Z');
+  } finally { store.close(); }
+});
+
+it('resumes only the receipt after a 429 and a database restart, with no duplicate upload', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: slot });
+  const dir = mkdtempSync(join(tmpdir(), 'kstaff-receipt-'));
+  const file = join(dir, 'starmate.sqlite');
+  let store = reportingStore(file);
+  const calls: string[] = [];
+  const config = options(async (url, init) => {
+    calls.push(init!.method + ' ' + String(url).split('/').at(-1));
+    if (init?.method === 'POST') return queued();
+    return calls.length === 2 ? Response.json({ code: 429 }) : success();
+  });
+  try {
+    const reports = new KstaffReporting(store, config, () => true);
+    reports.save({ times: daily, expectedVersion: reports.view().version }, owner, before);
+    await reports.tick(slot);
+    await reports.stop();
+    store.close();
+    store = new Store(openDatabase(file));
+    const restarted = new KstaffReporting(store, config, () => true);
+    vi.setSystemTime(slot.getTime() + 15_000);
+    await restarted.tick(new Date());
+    expect(calls).toEqual(['POST work-report', 'GET 11']);
+    vi.setSystemTime(slot.getTime() + 60_000);
+    await restarted.tick(new Date());
+    expect(calls).toEqual(['POST work-report', 'GET 11', 'GET 11']);
+    expect(restarted.view().last.daily?.status).toBe('success');
+  } finally { if (store.database.raw.isOpen) store.close(); removeTestDir(dir); }
+});
+
+it('stops polling pending reports at four checks and leaves the outcome for an administrator', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: slot });
+  const store = reportingStore();
+  const send = vi.fn(async () => queued());
+  const reports = new KstaffReporting(store, options(send), () => true);
+  try {
+    reports.save({ times: daily, expectedVersion: reports.view().version }, owner, before);
+    await reports.tick(slot);
+    await reports.tick(new Date(slot.getTime() + 15_000));
+    expect(send).toHaveBeenCalledTimes(5);
+    expect(reports.view().last.daily?.status).toBe('attention');
   } finally { store.close(); }
 });
 

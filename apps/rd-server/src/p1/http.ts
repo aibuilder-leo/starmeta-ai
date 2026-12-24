@@ -111,6 +111,7 @@ const protectedReadRoutes = new Set([
   '/api/employees/:id',
   '/api/employees/:id/model',
   '/api/settings/kstaff',
+  '/api/settings/kstaff/schedule',
   '/api/employees/:id/stats',
   '/api/employees/:id/connections',
   '/api/employees/:id/project-permissions',

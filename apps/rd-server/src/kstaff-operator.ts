@@ -6,7 +6,7 @@ import { Db } from './db';
 import { kstaffFromEnv, type KstaffOptions } from './kstaff-client';
 import { prepareKstaff } from './kstaff-preview';
 import { reportPeriod, type KstaffProduct } from './kstaff-reports';
-import { KstaffReporting } from './kstaff-schedule';
+import { readKstaffSchedule } from './kstaff-schedule';
 import { canRegisterProject, hasSignedInPlatformAdmin, projectAdminsFromEnv } from './p1/project-admin';
 import { Store } from './store';
 
@@ -44,7 +44,7 @@ export function checkKstaff(env: NodeJS.ProcessEnv, now = new Date()) {
         requiresOverwrite: kstaffNextAction(report, preview.blocked) === 'replace',
       })) };
     });
-    const { times, next, last, paused } = new KstaffReporting(store, options, caller => canRegisterProject(db, caller, admins)).view();
+    const { times, next, last, paused } = readKstaffSchedule(store, options, caller => canRegisterProject(db, caller, admins));
     return { subject: '星伴', schedule: { times, next, last, paused }, periods };
   } finally { db.raw.close(); }
 }

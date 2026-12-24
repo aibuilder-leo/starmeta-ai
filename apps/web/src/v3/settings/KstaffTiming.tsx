@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { KstaffPeriod, type KstaffSchedule, type KstaffTimes } from '@starmeta-ai/contracts/rd/browser';
+import { KstaffPeriod, type KstaffSchedule, type KstaffScheduleInfo, type KstaffTimes } from '@starmeta-ai/contracts/rd/browser';
 import { writeRequest } from '../http';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 
@@ -11,8 +11,8 @@ const beijing = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
-export function KstaffTiming({ schedule, code, onSaved, onClose }: {
-  schedule: KstaffSchedule | null; code: string | null; onSaved: (value: KstaffSchedule) => void; onClose: () => void;
+export function KstaffTiming({ schedule, employeeCode: code, stopped, onSaved, onClose }: KstaffScheduleInfo & {
+  onSaved: (value: KstaffSchedule) => void; onClose: () => void;
 }) {
   const [times, setTimes] = useState<KstaffTimes>(() => schedule?.times ?? { daily: null, weekly: null, monthly: null });
   const [busy, setBusy] = useState(false);
@@ -40,15 +40,17 @@ export function KstaffTiming({ schedule, code, onSaved, onClose }: {
     <div><strong>自动上报</strong><p>按北京时间发送已结束周期的报告。日报只发工作记录，周报和月报还会发送核心指标及已确认的成长记录。</p></div>
     {!schedule && <p className="kr-info">星伴正式上岗后，配置工号、指标和专用凭证即可开启。下方为建议时间。</p>}
     {schedule?.paused && <p role="alert">{schedule.paused}</p>}
+    {stopped && <p role="status">平台已紧急停用。可关闭所有排期，恢复后再开启。</p>}
     {periods.map(type => {
       const time = times[type], next = schedule?.next[type], last = schedule?.last[type];
       return <div className="kr-job" key={type}>
         <div><b>{labels[type]}</b><small>{frequency[type]}</small></div>
-        <input type="time" aria-label={labels[type] + '时间'} value={time ?? suggestions[type]} disabled={busy || time === null || !schedule}
+        <input type="time" aria-label={labels[type] + '时间'} value={time ?? suggestions[type]} disabled={busy || time === null || !schedule || stopped}
           onChange={e => change(type, e.target.value)} />
         <button className="kr-toggle" role="switch" type="button" aria-label={'自动上报' + labels[type]}
-          aria-checked={time !== null} disabled={!schedule || busy} onClick={() => change(type, time === null ? suggestions[type] : null)} />
-        {next && !schedule?.paused && time === schedule?.times[type] &&
+          aria-checked={time !== null} disabled={!schedule || busy || (stopped && time === null)}
+          onClick={() => change(type, time === null ? suggestions[type] : null)} />
+        {next && !schedule?.paused && !stopped && time === schedule?.times[type] &&
           <small className="kr-next"><WorkspaceIcon name="history" size={14} />下次 {beijing.format(new Date(next))}</small>}
         {last && <small className="kr-job-result" data-status={last.status}>上次 · {last.period} {labels[type]} · {last.message}</small>}
       </div>;
@@ -59,7 +61,7 @@ export function KstaffTiming({ schedule, code, onSaved, onClose }: {
     {saved && <div className="kr-info" role="status">{enabled.length ? '已保存排期，可在上方查看下次上报时间。' : '已关闭自动上报。'}</div>}
     <div className="kstaff-actions">
       <button type="button" disabled={busy} onClick={() => confirm ? setConfirm(false) : onClose()}>{confirm ? '取消' : '返回报告'}</button>
-      {schedule && <button type="button" className="kstaff-primary" disabled={busy || !changed || enabled.some(k => !times[k])}
+      {schedule && <button type="button" className="kstaff-primary" disabled={busy || !changed || enabled.some(k => !times[k]) || (stopped && enabled.length > 0)}
         onClick={() => void save()}>{busy ? '保存中…' : confirm ? '确认开启' : changed && !enabled.length ? '关闭自动上报' : '保存排期'}</button>}
     </div>
   </div>;

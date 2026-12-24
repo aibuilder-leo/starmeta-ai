@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { KstaffAction, KstaffPreview, KstaffQuery, KstaffReceipt, KstaffScheduleUpdate, KstaffUpload, kstaffNextAction, previousKstaffPeriod } from '../src/rd';
+import { KstaffAction, KstaffPreview, KstaffQuery, KstaffReceipt, KstaffScheduleInfo, KstaffScheduleUpdate,
+  KstaffUpload, kstaffNextAction, previousKstaffPeriod } from '../src/rd';
 
 it('preselects closed periods across Beijing midnight, week and month boundaries', () => {
   const monday = new Date('2024-03-31T16:00:00Z');
@@ -55,6 +56,17 @@ it('accepts only explicit on/off times for all product cycles and never accepts 
     expect(KstaffScheduleUpdate.safeParse({ ...update, times: invalid }).success).toBe(false);
   for (const extra of [{ employeeCode: 'child' }, { projectId: 'p' }, { token: 'fake' }, { expectedVersion: '' }])
     expect(KstaffScheduleUpdate.safeParse({ ...update, ...extra }).success).toBe(false);
+});
+
+it('keeps schedule controls available without preview data and excludes administrator identity and credentials', () => {
+  const empty = { daily: null, weekly: null, monthly: null };
+  const schedule = { version: 'sha256:' + '1'.repeat(64), paused: null, times: { ...empty, daily: '00:10' },
+    next: { ...empty, daily: '2024-01-01T16:10:00Z' }, last: empty };
+  const stopped = { employeeCode: 'star', stopped: true, schedule };
+  expect(KstaffScheduleInfo.parse(stopped)).toEqual(stopped);
+  expect(KstaffScheduleInfo.safeParse({ employeeCode: null, stopped: false, schedule: null }).success).toBe(true);
+  expect(KstaffScheduleInfo.safeParse({ ...stopped, token: 'fake' }).success).toBe(false);
+  expect(KstaffScheduleInfo.safeParse({ ...stopped, schedule: { ...schedule, owner: 'private' } }).success).toBe(false);
 });
 
 it('does not conflate an unknown POST outcome with a verifiable receipt', () => {

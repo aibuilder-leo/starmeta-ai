@@ -51,6 +51,7 @@ export class KstaffDelivery {
         try {
           const recordId = await options.client.upload(payload, { store });
           current.receipt = { at, status: 'pending', recordId };
+          if (caller.kind === 'service') current.scheduledPolls = 0;
           save(current);
         } catch (error) {
           if (error instanceof RateLimited || (error instanceof RdError && error.code !== ErrorCodes.not_ready)) {
@@ -64,13 +65,22 @@ export class KstaffDelivery {
       if (!current?.receipt.recordId || current.receipt.status !== 'pending')
         throw new RdError(ErrorCodes.conflict, '本期没有待核验的回执。');
       const recordId = current.receipt.recordId;
-      for (let attempt = 0; attempt < (action !== 'receipt' ? 4 : 1); attempt++) {
-        if (action !== 'receipt') await options.wait();
+      // Only the scheduler resumes its own pending receipt after shutdown or a 429.
+      const scheduled = caller.kind === 'service';
+      const attempts = scheduled ? 4 - (current.scheduledPolls ?? 0) : action === 'receipt' ? 1 : 4;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (action !== 'receipt' || scheduled) await options.wait();
         const status = await options.client.receipt(employeeCode, recordId, { store, guard: () => {
           authorize();
           if (store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.not_ready, '平台已停用。');
         } });
-        if (status === 'pending') continue;
+        if (status === 'pending') {
+          if (scheduled) {
+            current.scheduledPolls = (current.scheduledPolls ?? 0) + 1;
+            store.setSetting(key, { ...current, scope });
+          }
+          continue;
+        }
         current.receipt.status = status;
         if (status === 'success') delete current.previous;
         save(current);
