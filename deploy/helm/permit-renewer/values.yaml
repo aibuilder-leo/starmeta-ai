@@ -1,0 +1,19 @@
+# Install this release in the trusted namespace that already hosts the two services.
+# All settings below are references or addresses. Supply them in a private values file.
+image: ""
+imagePullSecret: ""
+# Set this only after testing both permitted and denied connections on this cluster.
+networkPolicyVerified: false
+# Otherwise pin a trusted image with sh and iptables-nft-restore for IPv4 and IPv6.
+egressInitImage: ""
+bindingSecret: ""
+routeSecret: ""
+routeKey: ""
+targetNamespace: ""
+targetSecret: ""
+# Pin Service IPv4 addresses from the same cluster. No DNS egress.
+serverIP: ""
+gatewayIP: ""
+kubernetesIP: ""
+# IPv4 addresses of the endpoints behind the Kubernetes API Service on TCP 6443.
+apiEndpoints: []

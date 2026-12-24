@@ -3,6 +3,13 @@
 # 账号与口令不写进镜像：所有凭证只经运行时环境变量或挂载的 Secret 注入。
 # OS 隔离固定为 bubblewrap；镜像里没有 bwrap 时真实运行时**拒绝启动**，不退回无隔离执行。
 ARG NODE_IMAGE=node:24-bookworm-slim
+# Build only with --target permit-renewer. No workbench code or package installs.
+FROM ${NODE_IMAGE} AS permit-renewer
+WORKDIR /opt/renewer
+COPY apps/rd-server/scripts/permit-renewer.ts ./
+USER 10000:10000
+ENTRYPOINT ["node", "--permission", "--allow-fs-read=/opt/renewer", "--allow-fs-read=/run/renewer", "--allow-fs-read=/run/renewal-api", "--allow-fs-read=/run/health", "--allow-fs-write=/run/health", "permit-renewer.ts"]
+
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 # 只装构建所需；锁文件冻结版本。

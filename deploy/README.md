@@ -490,8 +490,39 @@ node --import tsx --input-type=module -e '
 ```
 
 1. 将摘要固定到 `STARMATE_AGENTENGINE_MEMORY_BINDING_SHA256`，与短期许可分开管理。清空静态许可和 `STARMATE_AGENTENGINE_MEMORY_USER_ID`。设置 `STARMATE_AGENTENGINE_RESOURCE_PERMIT_FILE` 为只读文件的绝对路径。文件只放许可原文，最多 4096 字节。首次切换配置需要重新部署。
-2. 在 Kubernetes 中将专用 Secret 以只读目录挂载给工作台，避免使用固定单个文件的 `subPath`。到期前由原授权方重新签发并验证，再更新该 Secret。星伴按请求读取，既不负责签发，也不需要集群写权限。
+2. 在 Kubernetes 中将专用 Secret 以只读目录挂载给工作台，避免使用固定单个文件的 `subPath`。到期前由原授权方重新签发并验证，再更新该 Secret。工作台按请求读取，无需集群写权限。
 3. 等新许可投射到容器，再用原项目核验回读。检查 Pod 未重启、原回执仍对应当前分区。文件不可读、过期或绑定不符时停止远端记忆请求，不回退到旧票或重试写入。知识检索仍需通过自身授权。回退可恢复同分区的有效许可，或改回静态配置并重新部署。
+
+### 星伴后台自动续签
+
+使用独立的 [permit-renewer](helm/permit-renewer/Chart.yaml) 发布单元，每份绑定运行一个副本。它调用现有 Gateway 和 Server，仅支持通过专用 Agent Key 核验的账号身份。要求上文的目录投射已生效、工作台已固定分区、原许可已验证可读。需要用户身份的库不能切换到账号身份续签。
+
+1. 平台管理员在已有 Gateway API 和 Server 的受信命名空间部署。共享路由键的原始权限可能覆盖其他 Agent。仅在已授权该组件使用它、集群网络可信、出站隔离已验证且已限制修改 Pod、进入容器、调试和创建其他工作负载的权限时启用。独立构建并核验镜像摘要。工作台、员工、任务沙箱都不需要路由键、Agent Key 或集群写权限。
+2. 工作台命名空间的目标 Secret 必须可更新，数据项只有 `permit`，元数据注解 `starmate.ai/permit-expires-utc` 填与原票一致的 UTC 到期时间。由受信操作员在受信命名空间单独预置不可变输入 Secret。键 `agent` 保存该 Agent 的 API Key，键 `binding.json` 保存下表字段。不要把凭证放入 Helm 参数、Git、构建上下文或终端输出。
+
+| 绑定字段 | 从已验证的原配置取值 |
+| --- | --- |
+| `namespace`、`secret`、`uid` | 目标 Secret 的命名空间、名称和 UID，前两项与 Chart 相同 |
+| `accountId`、`agentId`、`agentHost` | 资源所属账号、专用 Agent ID、该 Agent 的访问主机名 |
+| `versionId`、`manifestSha256`、`authorizationSha256` | 固定版本、清单摘要、完整运行时 Authorization 值（包含 Bearer 前缀和空格）的 SHA-256 小写十六进制摘要 |
+| `memoryId`、`sceneId`、`agentUserId` | 原许可的集合 ID、工作台场景、已验证的自动推导分区 |
+| `subjectDigest`、可选的 `subjectRef` | 原许可的 subject_digest，v2 另填 subject_ref |
+
+3. 在私有配置文件中按 [values.yaml](helm/permit-renewer/values.yaml) 填写镜像摘要、Secret 引用和服务 IP。路由键只引用原 Secret 的单个键。核对本集群内部两个 HTTP 服务和选择器、Kubernetes API 的地址和 HTTPS 端口。组件禁用外部 DNS，不提供入站接口。服务地址变化后重新核对配置。
+
+   先用无凭证探针实测允许的服务可达，范围外的服务和 DNS 不可达。只有集群实际执行 NetworkPolicy 时才可设置 `networkPolicyVerified: true`。其他集群需用 `egressInitImage` 指定经过审核、按摘要固定的镜像，提供 `/bin/sh` 和 `/usr/sbin/{ip6tables,iptables}-nft-restore`。该初始化容器仅在本 Pod 的独立网络命名空间用 UID 0 和 NET_ADMIN 装载规则，未挂载业务密钥和服务账号令牌。它退出后，换票主进程使用 UID 10000，丢弃全部 Linux capabilities。拒绝共享宿主机网络或自动注入其他容器。初始化失败时保留原票并检查集群限制。
+
+```bash
+docker build --target permit-renewer -f deploy/Dockerfile -t "$IMAGE" .
+# 推送并核验后，将带摘要的镜像引用写入私有配置。
+helm upgrade --install "$RELEASE" deploy/helm/permit-renewer \
+  -n "$TRUSTED_NAMESPACE" -f "$PRIVATE_VALUES" --atomic --wait
+```
+
+4. 最长每 5 分钟检查一次，到期前 15 分钟换票。新票通过身份、版本、清单、集合、分区、有效期和 Broker 只读查询校验后，才按 UID 和资源版本更新目标。发布结果不明确时先重新读取，不盲目重放。验收时记录两次连续的 `renewed`、新旧到期时间和工作台实际回读结果。核对原票到期后仍可读、分区不变且工作台未重启。
+5. 将 `renewal_failed` 连续错误、组件不可用和许可将到期接入已有告警。失败后间隔 15、30、60 秒重查，之后每分钟重查。错误日志只含阶段和计数。凭证撤销、版本更新或重建 Secret 时需要人工重新核对权限和绑定。回退时停止该发布单元，保留工作台当前有效许可并恢复人工换票。卸载会同时撤销本组件的 RoleBinding，已有 Secret 独立保留。
+
+### 直连项目记忆配置
 
 1. 将 `STARMATE_KSYUN_MEMORY_PROVIDER` 设为 `mem0` 或 `ksmem`，根据实际实例选择协议。两种实例的 ID 和凭证不能混用。
 2. mem0 使用专用服务端凭据 `STARMATE_MEM0_API_KEY`、实例 UUID `STARMATE_MEM0_MEMORY_ID` 和服务根地址 `STARMATE_MEM0_BASE_URL`。优先使用 HTTPS。仅当控制面在受控专网内且服务端只提供 HTTP 时，才启用对应选项。RFC 1918 私网使用 `STARMATE_MEM0_ALLOW_PRIVATE_HTTP=1`，受控 PubService 路由使用 `STARMATE_MEM0_ALLOW_PUBSERVICE_HTTP=1`（仅限 `198.18.0.0/15`）。两者独立，均只接受 IPv4 字面量。部署时核实目标服务、地址和出站限制，地址变化后重新核实并更新。ksmem 使用上文的 KOP 身份和服务地址，授权范围仅限指定集合的检索、写入、列举和删除。

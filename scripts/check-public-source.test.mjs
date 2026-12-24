@@ -88,6 +88,9 @@ test('allows the deployment templates and blocks deployed values and Secret mani
   repo.write('deploy/helm/starmeta/Chart.yaml', 'apiVersion: v2\nname: starmeta\n');
   repo.write('deploy/helm/starmeta/values.yaml', 'oidcSecret: ""\n');
   repo.write('deploy/helm/starmeta/templates/ingress.yaml', 'apiVersion: networking.k8s.io/v1\nkind: Ingress\n');
+  repo.write('deploy/helm/permit-renewer/Chart.yaml', 'apiVersion: v2\nname: permit-renewer\n');
+  repo.write('deploy/helm/permit-renewer/values.yaml', 'bindingSecret: ""\n');
+  repo.write('deploy/helm/permit-renewer/templates/renewer.yaml', 'apiVersion: apps/v1\nkind: Deployment\n');
   const template = 'deploy/helm/starmeta/templates/workbench.yaml';
   repo.write(template, 'apiVersion: v1\nkind: Service\n');
   const approved = repo.commit('Add public deployment templates');
@@ -98,10 +101,11 @@ test('allows the deployment templates and blocks deployed values and Secret mani
   for (const file of ['release.json', 'projects.json', 'galaxy.json', 'ezone.env']) {
     repo.write('deploy/galaxy/' + file, '{}\n');
   }
+  repo.write('deploy/helm/permit-renewer/private.yaml', 'routeSecret: example\n');
   repo.write(template, 'apiVersion: v1\nkind: Secret\n');
   const blocked = repo.scan(repo.commit('Add private deployment inputs'));
   assert.equal(blocked.status, 1, blocked.output);
-  assert.match(blocked.output, /5\s+Paths outside/);
+  assert.match(blocked.output, /6\s+Paths outside/);
   assert.match(blocked.output, /1\s+Internal addresses/);
 });
 
