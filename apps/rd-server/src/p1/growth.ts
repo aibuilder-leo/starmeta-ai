@@ -1,5 +1,5 @@
 import {
-  DeliveryEventV1, ErrorCodes, GROWTH_SUMMARY_LIMIT, RdError, memorySetHash, requestHash,
+  DeliveryEventV1, ErrorCodes, GROWTH_SUMMARY_LIMIT, GrowthCloudSync, RdError, memorySetHash, requestHash,
   type CallerContext, type GrowthDecisionReceipt, type GrowthRevisionContent, type GrowthTimelineItem, type MemoryRecord,
 } from '@starmeta-ai/contracts/rd';
 import { ZodError } from 'zod';
@@ -32,7 +32,7 @@ export interface GrowthCursor { at: string; id: string }
 export type MemoryChange = { projectId: string; memoryId: string; expectedVersion: number } &
   ({ action: 'confirm' | 'forget' } | { action: 'correct'; text: string });
 
-type CommitEffect = { key: string; previous: MemoryRecord; updated: MemoryRecord };
+type CommitEffect = { key: string; previous: MemoryRecord; updated: MemoryRecord; cloud: AgentkitMemory };
 export interface ReviewRow {
   id: string;
   task_id: string;
@@ -221,19 +221,20 @@ export class P1Growth {
     const effects: CommitEffect[] = [];
     const receipt = this.decideMemory(caller, input, key, effects);
     const effect = effects[0];
-    const cloud = this.cloudClient();
-    if (!effect || !cloud) return receipt;
+    if (!effect) return receipt;
+    const { cloud } = effect;
+    const binding = cloud.bindingHash(input.projectId);
     const agentkit = await cloud.synchronize(input.projectId, effect.previous, effect.updated, () => {
       projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
       const row = growthMemory(this.db, input.projectId, input.memoryId);
-      return row.version === receipt.version && row.state === receipt.state && !row.purge_pending;
+      return row.version === receipt.version && row.state === receipt.state && !row.purge_pending &&
+        this.cloudClient()?.bindingHash(input.projectId) === binding;
     });
     const completed = { ...receipt, agentkit };
     this.db.tx(() => {
       this.db.run('UPDATE idempotency_keys SET response_json=? WHERE key=? AND response_json=?',
         JSON.stringify(completed), effect.key, JSON.stringify(receipt));
-      this.db.run('INSERT INTO memory_events(memory_id,event,at) VALUES (?,?,?)',
-        receipt.id, 'agentkit.' + agentkit, this.now());
+      this.recordSync(receipt.id, receipt.version, binding, agentkit);
     });
     return completed;
   }
@@ -254,14 +255,61 @@ export class P1Growth {
       const updated = this.changeMemory(caller, input);
       const response: GrowthDecisionReceipt = { id: updated.id, revision: updated.revision, state: updated.state, version: updated.version! };
       const cloud = this.cloudClient();
-      if (effects && cloud?.enabled(input.projectId) && (row.state === 'active' || updated.state === 'active') &&
+      if (effects && cloud?.enabled(input.projectId, updated) && (row.state === 'active' || updated.state === 'active') &&
           this.db.get('SELECT 1 FROM memories m WHERE m.id=? AND ' + TRUSTED_MEMORY_SOURCE, updated.id)) {
         response.agentkit = 'pending';
-        effects.push({ key: scopedKey, previous: this.knowledge.memoryJson(row), updated });
+        this.recordSync(response.id, response.version, cloud.bindingHash(input.projectId), 'pending');
+        effects.push({ key: scopedKey, previous: this.knowledge.memoryJson(row), updated, cloud });
       }
       this.db.run('INSERT INTO idempotency_keys(key,request_hash,status,response_json,created_at) VALUES (?,?,200,?,?)',
         scopedKey, fingerprint, JSON.stringify(response), this.now());
       return response;
+    });
+  }
+
+  private recordSync(id: string, version: number, binding: string, status: GrowthCloudSync['status']) {
+    this.db.run('INSERT INTO memory_events(memory_id,event,at) VALUES (?,?,?)',
+      id, 'agentkit.v' + version + '.' + binding + '.' + status, this.now());
+  }
+
+  private syncStatus(projectId: string, row: GrowthMemoryRow, manager: boolean) {
+    // The revision can stay the same when a user forgets a memory. Bind receipts to its state version.
+    const cloud = this.cloudClient();
+    if (!cloud?.enabled(projectId, this.knowledge.memoryJson(row))) return;
+    const prefix = 'agentkit.v' + row.version + '.' + cloud.bindingHash(projectId) + '.';
+    const event = this.db.get<{ event: string; at: string }>(
+      'SELECT event,at FROM memory_events WHERE memory_id=? AND event GLOB ? ORDER BY (event=?) DESC,id DESC LIMIT 1',
+      row.id, prefix + '*', prefix + 'recalled');
+    if (!event) return;
+    const status = event.event.slice(prefix.length);
+    const canVerify = manager && row.state === 'active' && !row.purge_pending && status !== 'recalled';
+    return GrowthCloudSync.parse({ status, at: event.at, canVerify });
+  }
+
+  async verifyCloud(caller: CallerContext, input: { projectId: string; memoryId: string; expectedVersion: number }) {
+    const { projectId, memoryId, expectedVersion } = input;
+    const current = () => {
+      projectRole(this.access, caller, projectId, ['owner', 'approver']);
+      const row = growthMemory(this.db, projectId, memoryId);
+      if (row.version !== expectedVersion || row.state !== 'active' || row.purge_pending ||
+          !this.db.get('SELECT 1 FROM memories m WHERE m.id=? AND ' + TRUSTED_MEMORY_SOURCE, memoryId)) {
+        throw new RdError(ErrorCodes.version_conflict, '当前记忆已变化，请刷新后核对');
+      }
+      return row;
+    };
+    const row = current();
+    const status = this.syncStatus(projectId, row, true);
+    const identity = { id: row.id, revision: row.revision, version: row.version };
+    if (status?.status === 'recalled') return { ...identity, result: 'recalled' };
+    const cloud = this.cloudClient();
+    if (!status?.canVerify || !cloud) throw new RdError(ErrorCodes.not_ready, '当前版本没有可核验的云端提交');
+    const result = await cloud.verify(projectId, this.knowledge.memoryJson(row));
+    return this.db.tx(() => {
+      const latest = this.syncStatus(projectId, current(), true);
+      if (latest?.status === 'recalled') return { ...identity, result: 'recalled' };
+      if (!latest?.canVerify) throw new RdError(ErrorCodes.not_ready, '项目的记忆库配置已变化');
+      if (result === 'recalled') this.recordSync(row.id, row.version, cloud.bindingHash(projectId), result);
+      return { ...identity, result };
     });
   }
 
@@ -295,6 +343,7 @@ export class P1Growth {
         AND prior.state='active' AND prior.purge_pending=0 LIMIT 1`, row.id, input.projectId));
     return {
       requiresConflictReview,
+      ...(available && revision === row.revision ? { cloudSync: this.syncStatus(input.projectId, row, manager) } : {}),
       id: row.id, text: available ? row.text : null, state: row.state, version: row.version, revision: row.revision,
       selectedRevision: { revision: selectedRevision.revision, text: selectedRevision.text === null ? null : growthText(selectedRevision.text) },
       scope: row.scope, purgePending: Boolean(row.purge_pending), sourceTaskId, sourceDeliveryVersion: source?.delivery_version ?? null,

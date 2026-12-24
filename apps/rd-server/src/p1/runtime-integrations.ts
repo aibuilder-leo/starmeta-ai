@@ -1,6 +1,7 @@
 import { AgentkitMemoryBindings, ProjectKnowledgeBindings } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
 import type { KnowledgeSearchClient } from '../knowledge/agentkit';
+import { agentkitMemoryFromEnv } from '../knowledge/agentkit-memory';
 import type { SandboxProvider } from '../providers/sandbox';
 import type { Store } from '../store';
 
@@ -75,9 +76,16 @@ export function readRuntimeIntegrations(input: {
   const memoryBindings = stored?.memory.bindings ?? envBindings(env.STARMATE_KSYUN_MEMORY_BINDINGS, AgentkitMemoryBindings) ?? {};
   const memoryProvider = stored?.memory.provider ?? (env.STARMATE_KSYUN_MEMORY_PROVIDER === 'mem0' || env.STARMATE_KSYUN_MEMORY_PROVIDER === 'ksmem'
     ? env.STARMATE_KSYUN_MEMORY_PROVIDER : 'local');
-  const memoryCredentials = memoryProvider === 'local' || (memoryProvider === 'mem0'
+  let memoryCredentials = memoryProvider === 'local' || (memoryProvider === 'mem0'
     ? Boolean(env.STARMATE_MEM0_BASE_URL && env.STARMATE_MEM0_MEMORY_ID && env.STARMATE_MEM0_API_KEY)
     : Boolean(env.STARMATE_KSYUN_AICP_ENDPOINT && env.STARMATE_KSYUN_ACCESS_KEY_ID && env.STARMATE_KSYUN_SECRET_ACCESS_KEY));
+  const brokerProject = env.STARMATE_AGENTENGINE_MEMORY_PROJECT_ID?.trim();
+  if (memoryProvider !== 'local' && brokerProject && Object.hasOwn(memoryBindings, brokerProject)) {
+    try {
+      memoryCredentials = Boolean(agentkitMemoryFromEnv({ ...env, STARMATE_KSYUN_MEMORY_PROVIDER: memoryProvider,
+        STARMATE_KSYUN_MEMORY_BINDINGS: JSON.stringify(memoryBindings) })?.enabled(brokerProject));
+    } catch { memoryCredentials = false; }
+  }
   const desiredSandbox = stored?.sandbox ?? current;
   return {
     source: stored ? '管理页' : '部署环境',

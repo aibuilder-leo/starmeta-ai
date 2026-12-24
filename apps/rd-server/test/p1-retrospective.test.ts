@@ -6,9 +6,12 @@ import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
 import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
 import { migrateP1Growth, P1Growth } from '../src/p1/growth';
 import { migrateProjectAccess, SqliteProjectAccess } from '../src/p1/project-access';
-import { migrateP1Retrospective, migrateP1TaskLearnings } from '../src/p1/retrospective-schema';
+import { migrateP1FailureRetrospectives, migrateP1Retrospective, migrateP1TaskLearnings } from '../src/p1/retrospective-schema';
 import { FakeRetrospectiveRuntime, P1Retrospectives } from '../src/p1/retrospective';
+import { failureRetrospectiveViews, recordFailureRetrospectiveEvent } from '../src/p1/failure-retrospective';
 import { employeeStats } from '../src/control-plane/employee-stats';
+import { onSessionSettled } from '../src/control-plane/sessions';
+import type { ControlPlaneDeps } from '../src/control-plane/deps';
 import { Store } from '../src/store';
 import { KnowledgeStore } from '../src/knowledge-store';
 
@@ -305,6 +308,142 @@ describe('P1 retrospective (F4)', () => {
       expect(JSON.stringify(detail())).not.toContain(existing.text);
       db.run("UPDATE memories SET state='forgotten' WHERE id=?", existing.id);
       expect(detail().requiresConflictReview).toBe(false);
+    } finally { db.raw.close(); }
+  });
+});
+
+function failureFixture(reasonCode = 'verification_failed', enabled = true) {
+  const db = seed({ enabled });
+  db.tx(() => migrateP1FailureRetrospectives(db));
+  db.exec(`DELETE FROM p1_domain_events; DELETE FROM p1_delivery_comments; DELETE FROM p1_delivery_decision_requests;
+    DELETE FROM reviews; DELETE FROM artifacts; DELETE FROM evidence;
+    UPDATE tasks SET state='failed',delivery_version=0,plan_version_id='plan_1',checkpoint='verify' WHERE id='task_1';
+    INSERT INTO workflow_instances(id,task_id,definition_id,status,created_at) VALUES ('wf','task_1','fixture','failed','${at}');
+    INSERT INTO runs(id,task_id,workflow_instance_id,seq,trigger,status,end_reason,started_at,ended_at)
+      VALUES ('run_1','task_1','wf',1,'start','failed','verify','${at}','${at}');`);
+  db.run('UPDATE tasks SET failure_json=? WHERE id=?', JSON.stringify({ code: reasonCode, message: 'failed', retryable: true }), 'task_1');
+  const store = new Store(db, () => at);
+  const event = store.event({ taskId: 'task_1', runId: 'run_1', type: 'verify.finished', payload: { passed: false, rangeCheck: 'pass',
+    tests: [{ commandId: 'test-1', cmd: 'node --test', status: 'fail', exitCode: 1,
+      log: { status: 'available', text: 'AssertionError: boundary expected 1 actual 2\npassword=synthetic-secret', truncated: false, redacted: false } }] } });
+  const ref = `test:${event.id}:0`;
+  const snapshot = () => recordFailureRetrospectiveEvent(db, store.mustTask('task_1'), store.mustRun('run_1'));
+  return { db, store, ref, snapshot };
+}
+
+function failureOutput(ref: string, extra: Record<string, unknown> = {}, category = 'execution_strategy') {
+  return JSON.stringify({ analysis: { category, symptom: '边界断言失败', possibleCause: '可能缺少边界检查', confidence: 0.9,
+    evidence: [ref], hypothesis: '待验证的新算法' }, lessons: [{ text: '连续边界断言失败时先核对测试契约', scope: 'project', category: 'execution',
+    confidence: 0.9, basis: 'supported_prevention', evidence: [ref], futureValue: { score: 0.9, why: '可用于边界回归' }, conflictsWith: null, ...extra }] });
+}
+
+describe('terminal failure retrospective', () => {
+  it('records exactly one failure source from the session settlement hook', () => {
+    const { db, store } = failureFixture();
+    try {
+      const deps = { store, state: { p1Active: true } } as ControlPlaneDeps;
+      onSessionSettled(deps, 'task_1');
+      onSessionSettled(deps, 'task_1');
+      expect(db.all("SELECT event_id FROM p1_domain_events WHERE kind='task.failed'")).toEqual([{ event_id: 'failure-retrospective:run_1' }]);
+      expect(store.mustTask('task_1').state).toBe('failed');
+    } finally { db.raw.close(); }
+  });
+
+  it('freezes one run, redacts evidence, creates only proposals, and exposes source without a delivery or review', async () => {
+    const { db, store, ref, snapshot } = failureFixture();
+    try {
+      expect(snapshot()).toBe(true);
+      expect(snapshot()).toBe(false);
+      // A manual retry must not replace the failed run snapshot.
+      db.run("UPDATE tasks SET state='running',goal='changed goal',failure_json=NULL WHERE id='task_1'");
+      store.event({ taskId: 'task_1', runId: null, type: 'agent.action', payload: { summary: 'UNRELATED LATER ATTEMPT', tool: 'command', exitCode: 1 } });
+      const runtime = new FakeRetrospectiveRuntime([failureOutput(ref)]);
+      const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
+      expect(retrospectives.enqueue()).toEqual({ queued: 1, skipped: 0 });
+      expect(retrospectives.enqueue()).toEqual({ queued: 0, skipped: 0 });
+      await retrospectives.drain();
+      expect(runtime.inputs[0]).toContain('AssertionError');
+      expect(runtime.inputs[0]).not.toContain('synthetic-secret');
+      expect(runtime.inputs[0]).not.toContain('UNRELATED LATER ATTEMPT');
+      expect(runtime.inputs[0]).not.toContain('changed goal');
+      expect(db.get('SELECT decision,run_id,review_id,delivery_version,state FROM p1_retrospectives')).toEqual({ decision:'failure',run_id:'run_1',review_id:null,delivery_version:null,state:'succeeded' });
+      expect(db.get('SELECT review_id,delivery_version FROM p1_retrospective_sources')).toEqual({ review_id:null,delivery_version:null });
+      expect(db.get('SELECT confidence,basis FROM p1_task_learnings')).toEqual({confidence:0.9,basis:'supported_prevention'});
+      expect(db.get('SELECT COUNT(*) AS n FROM reviews')).toEqual({ n:0 });
+      expect(db.get('SELECT state FROM tasks')).toEqual({ state:'running' });
+      expect(failureRetrospectiveViews(db, store.mustTask('task_1'))[0]).toMatchObject({ state:'succeeded',proposedCount:1,analysis:{ category:'execution_strategy',hypothesis:'待验证的新算法' } });
+      const memory = db.get<{ id: string; state: string }>('SELECT id,state FROM memories')!;
+      expect(memory.state).toBe('proposed');
+      expect(db.get('SELECT COUNT(*) AS n FROM p1_memory_search')).toEqual({ n:0 });
+      store.bindEmployeeProject('emp_1','prj_1');
+      db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES ('prj_1','owner-id','owner')");
+      const growth = new P1Growth(db, new SqliteProjectAccess(db));
+      const caller = { kind:'user' as const, issuer:'https://id.example.test', subjectId:'owner-id', traceId:'confirm-failure' };
+      growth.updateMemory(caller,{ projectId:'prj_1',memoryId:memory.id, expectedVersion:1,action:'confirm' });
+      expect(db.get('SELECT memory_id FROM p1_memory_search WHERE memory_id=?', memory.id)).toEqual({ memory_id:memory.id });
+      db.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,created_at,updated_at,responsible_user_id)
+        VALUES ('task_next','T-2','边界测试','核对边界断言及测试契约','emp_1','prj_1','queued','branch-2','trace-2','{}',?,?,'owner-id')`, at, at);
+      expect(growth.freezeTaskContext('task_next').memories).toContainEqual(expect.objectContaining({ id:memory.id,text:'连续边界断言失败时先核对测试契约' }));
+      expect(employeeStats({store},'emp_1',30,['prj_1'],new Date(at)).evolution).toContainEqual(expect.objectContaining({failureRetrospective:true,confidence:0.9,category:'execution'}));
+      expect(db.all('PRAGMA foreign_key_check')).toEqual([]);
+    } finally { db.raw.close(); }
+  });
+
+  it('skips infrastructure, disabled projects and non-terminal runs; uncertain or invented evidence produces no memory', async () => {
+    for (const [reason, enabled, skipped] of [['execution_timeout',true,'insufficient_failure_evidence'],['verification_failed',false,'disabled']] as const) {
+      const { db, snapshot } = failureFixture(reason, enabled);
+      try {
+        snapshot();
+        const runtime = new FakeRetrospectiveRuntime([]);
+        const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
+        expect(retrospectives.enqueue()).toEqual({ queued:0, skipped:1 });
+        expect(db.get('SELECT reason_code FROM p1_retrospectives')).toEqual({ reason_code:skipped });
+        expect(await retrospectives.drain()).toEqual({ processed:0 });
+        expect(runtime.inputs).toHaveLength(0);
+      } finally { db.raw.close(); }
+    }
+    for (const [extra, category] of [[{ confidence:0.3 },'execution_strategy'],[{ evidence:['test:missing'] },'execution_strategy'],[{},'infrastructure']] as const) {
+      const { db, ref, snapshot } = failureFixture();
+      try {
+        db.run("UPDATE tasks SET state='running' WHERE id='task_1'"); expect(snapshot()).toBe(false);
+        db.run("UPDATE tasks SET state='failed' WHERE id='task_1'"); expect(snapshot()).toBe(true);
+        const retrospectives = new P1Retrospectives(db, new FakeRetrospectiveRuntime([failureOutput(ref, extra, category)]), { now: () => at });
+        retrospectives.enqueue(); await retrospectives.drain();
+        expect(db.get('SELECT state FROM p1_retrospectives')).toEqual({ state:'succeeded' });
+        expect(db.get('SELECT COUNT(*) AS n FROM memories')).toEqual({ n:0 });
+      } finally { db.raw.close(); }
+    }
+  });
+
+  it('does not send previously queued failure evidence after the project opts out or opts in again', async () => {
+    for (const settings of [{ enabled: false }, { enabled: true, enabledAt: '2099-01-01T00:00:00.000Z' }]) {
+      const { db, snapshot } = failureFixture();
+      try {
+        expect(snapshot()).toBe(true);
+        const runtime = new FakeRetrospectiveRuntime([]);
+        const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
+        expect(retrospectives.enqueue()).toEqual({ queued: 1, skipped: 0 });
+        db.run("UPDATE projects SET settings_json=json_set(settings_json,'$.retrospective',json(?)) WHERE id='prj_1'", JSON.stringify(settings));
+        expect(await retrospectives.drain()).toEqual({ processed: 1 });
+        expect(runtime.inputs).toHaveLength(0);
+        expect(db.get('SELECT state,reason_code FROM p1_retrospectives')).toEqual({ state: 'skipped', reason_code: 'disabled' });
+      } finally { db.raw.close(); }
+    }
+  });
+
+  it('migrates existing delivery retrospectives, proposal lineage and FTS triggers without data loss', async () => {
+    const { db, retrospectives } = harness([JSON.stringify({ lessons: [{ text:'旧经验保留', scope:'project',category:'rule',evidence:['decision'],futureValue:{score:0.9,why:'规则'},conflictsWith:null }] })]);
+    try {
+      retrospectives.enqueue(); await retrospectives.drain();
+      const before = ['p1_retrospectives','p1_retrospective_sources','p1_task_learnings'].map(table => db.all<Record<string, unknown>>(`SELECT * FROM ${table}`));
+      db.tx(() => migrateP1FailureRetrospectives(db));
+      expect(db.all('SELECT * FROM p1_retrospectives')).toEqual(before[0]!.map(row=>({...row,run_id:null,analysis_json:null})));
+      expect(db.all('SELECT * FROM p1_retrospective_sources')).toEqual(before[1]);
+      expect(db.all('SELECT * FROM p1_task_learnings')).toEqual(before[2]!.map(row=>({...row,confidence:null,basis:null})));
+      expect(db.all('PRAGMA foreign_key_check')).toEqual([]);
+      const id = db.get<{id:string}>('SELECT id FROM memories')!.id;
+      const store = new Store(db, () => at); store.knowledge.changeMemory(store.knowledge.mustMemory(id), 'confirm');
+      expect(db.get('SELECT memory_id FROM p1_memory_search WHERE memory_id=?', id)).toEqual({memory_id:id});
     } finally { db.raw.close(); }
   });
 });

@@ -166,11 +166,35 @@ export const DeliveryEventV1 = z.discriminatedUnion('kind', [
     deliveryVersion: Version,
     payload: z.strictObject({ deliveryId: Id }),
   }),
-  DeliveryEventHeader.extend({ kind: z.literal('task.failed'), payload: z.strictObject({ reasonCode: ReasonCode }) }),
+  DeliveryEventHeader.extend({ kind: z.literal('task.failed'), payload: z.strictObject({
+    reasonCode: ReasonCode,
+    // Legacy failed events remain valid. Only a run-bound snapshot can trigger learning.
+    failure: z.strictObject({
+      runId: Id,
+      employeeId: Id,
+      goal: z.string().max(2000),
+      checkpoint: z.string().max(100),
+      facts: z.array(z.strictObject({ ref: z.string().max(40), text: z.string().max(2000), failed: z.boolean() })).max(24),
+    }).optional(),
+  }) }),
   DecisionEvent.extend({ kind: z.literal('delivery.accepted') }),
   DecisionEvent.extend({ kind: z.literal('delivery.rejected') }),
 ]);
 export type DeliveryEventV1 = z.infer<typeof DeliveryEventV1>;
+
+export const FailureRetrospectiveAnalysis = z.strictObject({
+  category: z.enum(['coding','verification','execution_strategy','requirement','infrastructure','unknown']),
+  symptom: z.string().min(1).max(500), possibleCause: z.string().min(1).max(500), confidence: z.number().min(0).max(1),
+  evidence: z.array(z.string().min(1).max(40)).max(10), hypothesis: z.string().max(500).nullable(),
+});
+export type FailureRetrospectiveAnalysis = z.infer<typeof FailureRetrospectiveAnalysis>;
+export interface FailureRetrospectiveView {
+  runId: string; occurredAt: string; reasonCode: string;
+  state: 'queued' | 'running' | 'succeeded' | 'failed' | 'skipped';
+  skipReason: string | null; analysis: FailureRetrospectiveAnalysis | null;
+  facts: Array<{ ref: string; text: string; failed: boolean }>;
+  proposedCount: number;
+}
 
 const CompareVersions = { fromVersion: Version, toVersion: Version };
 function versionsInOrder(value: { fromVersion: number; toVersion: number }): boolean {

@@ -36,7 +36,7 @@ describe('P1 combined SQLite migrations', () => {
       for (let i = 0; i < 2; i++) {
         const upgraded = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(upgraded)).toBe(17);
+          expect(version(upgraded)).toBe(18);
           expect(upgraded.get("SELECT owner_user_id,project_id FROM employees WHERE id='employee'"))
             .toEqual({ owner_user_id: null, project_id: 'existing' });
           expect(upgraded.all("SELECT project_id,status,message FROM employee_projects WHERE employee_id='employee' ORDER BY rowid"))
@@ -73,7 +73,7 @@ describe('P1 combined SQLite migrations', () => {
       for (let launch = 0; launch < 2; launch++) {
         const upgraded = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(upgraded)).toBe(17);
+          expect(version(upgraded)).toBe(18);
           expect(tableExists(upgraded, 'p1_work_handoffs')).toBe(true);
           expect(tableExists(upgraded, 'p1_child_executions')).toBe(true);
           expect(tableExists(upgraded, 'p1_task_actions')).toBe(true);
@@ -115,7 +115,7 @@ describe('P1 combined SQLite migrations', () => {
       } finally { v14.raw.close(); }
       const upgraded = openDatabase(path, { p1: migrationPlan });
       try {
-        expect(version(upgraded)).toBe(17);
+        expect(version(upgraded)).toBe(18);
         expect(tableExists(upgraded, 'p1_retrospectives')).toBe(true);
         expect(tableExists(upgraded, 'p1_retrospective_sources')).toBe(true);
         expect(upgraded.get('SELECT COUNT(*) AS n FROM p1_memory_search')).toEqual({ n: 1 });

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { post, rd } from '../http';
 import { Markdown } from '../Markdown';
 import { api } from '../api';
-import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
+import type { FailureRetrospectiveView, MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { shellLink } from './route';
 import { EmpAv } from './parts';
 import { parsePatch, LARGE_FILE_ROWS } from '../work/diff';
@@ -556,6 +556,18 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
   </div>;
 }
 
+const failureCategory = { coding:'代码逻辑', verification:'验证问题', execution_strategy:'执行策略', requirement:'需求或限制', infrastructure:'基础设施', unknown:'原因未确定' } as const;
+function FailureReview({review}:{review:FailureRetrospectiveView}) {
+  const analysis=review.analysis;
+  const skipped=review.skipReason==='disabled'?'项目未启用复盘':review.skipReason==='runtime_unavailable'?'复盘模型不可用':review.skipReason==='insufficient_failure_evidence'?'缺少可归因的研发失败证据，不生成经验':'未满足复盘条件';
+  const status=review.state==='queued'?'等待复盘':review.state==='running'?'正在分析失败证据':review.state==='failed'?'复盘未完成':review.state==='skipped'?skipped:review.proposedCount?`已生成 ${review.proposedCount} 条经验建议`:'已完成复盘，未生成新的待确认经验';
+  return <div className="brief-item"><b>{status}</b><p>{review.reasonCode} · {stamp(review.occurredAt)}</p>
+    {analysis && <><b>{failureCategory[analysis.category]} · 归因可信度 {Math.round(analysis.confidence*100)}%</b><p>错误现象：{analysis.symptom}</p><p>可能原因：{analysis.possibleCause}</p>
+      {analysis.hypothesis && <p>待验证假设（不是已掌握的经验）：{analysis.hypothesis}</p>}
+      {!!review.facts.length && <details className="brief-log"><summary>查看引用证据（{review.facts.length}）</summary>{review.facts.map(fact=><div key={fact.ref} className="brief-item"><b>{fact.ref}</b><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{fact.text}</p></div>)}</details>}
+    </>}
+  </div>;
+}
 function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:boolean;reload:()=>void}){
   const prior=v.session.memories??[], pending=v.session.proposedMemories??[];
   const employee=v.task.employeeId, project=v.task.projectId;
@@ -597,6 +609,7 @@ function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:
       {reviewed.map(d=><div key={d.version} className="brief-item"><b>第 {d.version} 版审阅意见</b><p>{d.reworkComment}</p></div>)}
     </Panel>
     <div className="brief-stack">
+      {!!v.session.failureRetrospectives?.length && <Panel title="失败复盘">{v.session.failureRetrospectives.map(review=><FailureReview key={review.runId} review={review}/>)}</Panel>}
       {(!!created.length || !!proposals.length || !followups.length) && <Panel title="本次沉淀" aside={employee && <a className="brief-text" href={shellLink('/dm/'+encodeURIComponent(employee))}>员工档案 <Icon name="link" size={15}/></a>}>
         {created.map(m=>{
           const record=active.find(a=>a.id===m.memoryId && a.revision===m.revision);

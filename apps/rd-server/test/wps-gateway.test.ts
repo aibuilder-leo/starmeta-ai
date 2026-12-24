@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { requestHash, type WpsPilot, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import { launchWpsGateway } from '../src/wps-gateway';
+import { approvalCard } from '../src/p1/wps-native-card';
 import { wpsGatewayFromEnv } from '../src/wps-gateway-client';
 import type { WpsStreamOptions } from '../src/wps-stream';
 
@@ -137,8 +138,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function start(installation: WpsPilot = pilot, origin?: string, meetings = false) {
-  service = await launchWpsGateway({ ...app, dataDir, pilot: installation, webOrigin: origin, meetings });
+async function start(installation: WpsPilot = pilot, origin?: string, meetings = false, syncGroups?: { groups: string[]; botId: string }) {
+  service = await launchWpsGateway({ ...app, dataDir, pilot: installation, webOrigin: origin, meetings, syncGroups });
   return wpsGatewayFromEnv({
     STARMATE_P1_MODE: 'writable', STARMATE_WPS_COMPANY_ID: app.companyId, STARMATE_WPS_PILOT: JSON.stringify(installation),
     STARMATE_WPS_TLS_DIR: clientDir, STARMATE_WPS_GATEWAY_URL: 'https://127.0.0.1:' + service.port,
@@ -263,6 +264,40 @@ it('limits user queries and sends to pilot targets and hides disabled or ungrant
   ]);
 });
 
+it('sends legible buttons to the verified private chat only, preserving all criteria and one fallback', async () => {
+  const client = await start();
+  const text = ['群协作任务草稿（未启动）', '需求 · 显示验收', '验收条件',
+    ...Array.from({ length: 25 }, (_, i) => `${i + 1}. 完整保留`),
+    '请本人在 30 分钟内回复「确认 12AB34CD」启动，或回复「取消 12AB34CD」放弃。'].join('\n');
+  const card = approvalCard(text, '12AB34CD');
+  await expect(client.send({ target: 'chat', id: 'g1', text, card })).rejects.toThrow();
+  await expect(client.send({ target: 'user', id: 'u1', targetId: 'u2', text, card })).rejects.toThrow();
+  upstream = url => url.pathname === '/v7/chats/get_p2p_chat' && url.searchParams.get('user_id') === 'u1'
+    ? { id: 'verified-private', type: 'p2p' } : undefined;
+  expect(await client.send({ target: 'user', id: 'u1', text, card })).toEqual({ messageId: 'sent-1' });
+  expect(sent).toMatchObject([{ type: 'card', receiver: { type: 'user', receiver_id: 'u1' } }]);
+  const { elements } = (sent[0] as { content: { card: { i18n_items: { value: {
+    elements: { action?: { actions: { button: { link: { url: string } } }[] } }[] } }[] } } }).content.card.i18n_items[0]!.value;
+  const actions = elements.find(row => row.action)?.action?.actions;
+  expect(actions).toMatchObject([
+    { button: { text: { type: 'plain', content: '确认启动' }, style: 'primary_filled' } },
+    { button: { text: { type: 'plain', content: '取消任务' }, style: 'secondary' } },
+  ]);
+  for (const [i, { button }] of actions!.entries()) {
+    expect(button).not.toHaveProperty('key');
+    const link = new URL(button.link.url);
+    expect([link.protocol, link.host, link.pathname]).toEqual(['ksoxz:', 'xz.wps.cn', '/sendMsg']);
+    expect(Object.fromEntries(link.searchParams)).toEqual({ chat_id: 'verified-private', msg_type: '0',
+      content: JSON.stringify({ text: (i ? '取消' : '确认') + ' 12AB34CD' }) });
+  }
+  expect(elements.length).toBeLessThanOrEqual(20);
+  expect(JSON.stringify(elements)).toContain('25. 完整保留');
+  expect(JSON.stringify(elements).match(/「确认 12AB34CD」/gu)).toHaveLength(1);
+  upstream = () => ({ id: 'g1', type: 'group' });
+  expect(await client.send({ target: 'user', id: 'u1', text, card })).toEqual({ messageId: 'sent-1', textFallback: true });
+  expect(sent[1]).toMatchObject({ type: 'text', receiver: { type: 'user', receiver_id: 'u1' } });
+});
+
 it('rechecks all member pages and rejects an outsider before sending to a listed group', async () => {
   const client = await start();
   const post = { target: 'chat' as const, id: 'g1', text: '一条提示' };
@@ -324,6 +359,23 @@ it('expires undelivered content and drops acknowledged text from the SQLite file
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
   expect((await client.pull({})).message).toBeNull();
   expect(stored()).toBe(false);
+});
+
+it('deduplicates a recovered mention against the stream and keeps the command out of group minutes', async () => {
+  const at = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(at);
+  const entry = { id: 'missed', chat_id: 'g1', ctime: at, type: 'text', sender: { id: 'u1', type: 'user', company_id: 'tenant' },
+    content: { text: { content: '<at id="1">星伴</at> 派活 示例' } },
+    mentions: [{ type: 'user', id: '1', identity: { type: 'sp', id: 'sp-1', company_id: 'tenant' } }] };
+  upstream = url => url.pathname === '/v7/chats/g1/messages' ? { items: [entry] } : undefined;
+  const client = await start(pilot, undefined, false, { groups: ['g1'], botId: 'sp-1' });
+  const expected = { ...message, chatId: 'g1', messageId: 'missed', chatType: 'group' as const,
+    sendTime: Math.floor(at / 1000), text: '派活 示例' };
+  await vi.waitFor(async () => expect((await client.pull({})).message).toEqual(expected));
+  await client.ack({ chatId: 'g1', messageId: 'missed' });
+  await receive(expected);
+  expect((await client.pull({})).message).toBeNull();
+  expect(await client.history({ chatId: 'g1', since: expected.sendTime - 60, until: expected.sendTime })).toEqual({ messages: [] });
 });
 
 it('returns recent human text only from a pilot group that still has exactly the pilot members', async () => {

@@ -20,9 +20,24 @@ export type WpsTurn = z.infer<typeof WpsTurn>;
 export function wpsPendingMeetings(turn: Pick<WpsTurn, 'text' | 'chatType'>) {
   return turn.chatType === 'p2p' && turn.text.trim() === '待确认会议';
 }
+export const WpsSharedApp = z.enum(['primary', 'secondary']);
+export type WpsSharedApp = z.infer<typeof WpsSharedApp>;
+export const wpsDecision = /^(确认|取消|撤销)\s*([a-f0-9]{8})$/iu;
+const WpsCardActionKey = z.string().regex(/^(?:confirm|cancel):[A-F0-9]{8}$/);
+const WpsNativeCard = z.strictObject({
+  config: z.record(z.string(), z.unknown()),
+  i18n_items: z.array(z.strictObject({ key: z.string().min(1).max(32), value: z.record(z.string(), z.unknown()) })).min(1).max(1),
+});
+export const WpsApprovalCard = z.strictObject({
+  kind: z.literal('approval'), cardId: z.string().regex(/^[A-F0-9]{8}$/), native: WpsNativeCard,
+  actions: z.array(z.strictObject({ key: WpsCardActionKey, label: z.string().trim().min(1).max(64) })).max(2),
+  updateMessageId: id.optional(),
+}).refine(({ actions, cardId, updateMessageId }) => updateMessageId ? actions.length === 0 :
+  actions[0]?.key === `confirm:${cardId}` && actions[1]?.key === `cancel:${cardId}`, 'Expected a new approval or a read-only result');
+export type WpsApprovalCard = z.infer<typeof WpsApprovalCard>;
 export const WpsReply = z.strictObject({ target: z.enum(['user', 'chat']), text: z.string().trim().min(1).max(5000),
   /** A private confirmation can publish a safe status summary back to its originating WPS group. */
-  targetId: id.optional(), replyTo: id.optional() });
+  targetId: id.optional(), replyTo: id.optional(), card: WpsApprovalCard.optional() });
 export type WpsReply = z.infer<typeof WpsReply>;
 
 export const WpsNotification = z.strictObject({
@@ -31,7 +46,8 @@ export const WpsNotification = z.strictObject({
 });
 export type WpsNotification = z.infer<typeof WpsNotification>;
 
-const groupSize = { min: 2, max: 6 };
+// Seven-person groups must be opted into explicitly, never inferred from the installation.
+const groupSize = { min: 2, implicitMax: 6, max: 7 };
 // Each installation is scoped to one project. Empty groups means private messages only.
 export const WpsPilot = z.strictObject({
   projectId: id, users: z.array(z.strictObject({ userId: id, wpsUserId: id })).min(1).max(100),
@@ -48,9 +64,9 @@ export const WpsPilot = z.strictObject({
   if (new Set(groups).size !== groups.length) {
     ctx.addIssue({ code: 'custom', path: ['groups'], message: 'WPS pilot groups must be unique' });
   }
-  if ((users.length < groupSize.min || users.length > groupSize.max) &&
+  if ((users.length < groupSize.min || users.length > groupSize.implicitMax) &&
       groups.some(chatId => !groupMembers || !Object.hasOwn(groupMembers, chatId))) {
-    ctx.addIssue({ code: 'custom', path: ['groups'], message: 'Each WPS group requires 2 to 6 pilot users' });
+    ctx.addIssue({ code: 'custom', path: ['groups'], message: 'Specify 2 to 7 groupMembers for each group when the pilot exceeds 6 users' });
   }
   for (const [chatId, members] of Object.entries(groupMembers ?? {})) {
     if (!groups.includes(chatId) || new Set(members).size !== members.length || !members.every(id => ids.has(id))) {
@@ -59,6 +75,16 @@ export const WpsPilot = z.strictObject({
   }
 });
 export type WpsPilot = z.infer<typeof WpsPilot>;
+
+/** Only named pilot groups may recover missed mentions from WPS history. */
+export function wpsGroupSyncConfig(pilot: WpsPilot) {
+  return z.strictObject({
+    botId: id,
+    groups: z.array(id).min(1).max(10).refine(groups =>
+      new Set(groups).size === groups.length && groups.every(chat => pilot.groups.includes(chat))),
+  });
+}
+export type WpsGroupSyncConfig = z.infer<ReturnType<typeof wpsGroupSyncConfig>>;
 
 export function wpsGroupUsers(pilot: WpsPilot, chatId: string) {
   if (!pilot.groups.includes(chatId)) return [];
@@ -122,7 +148,9 @@ export const WpsGatewayRpc = {
     input: WpsRobotMessage.pick({ messageId: true, chatId: true }),
     output: z.strictObject({ ok: z.literal(true) }),
   },
-  send: { input: WpsReply.extend({ id }), output: z.strictObject({ messageId: id }) },
+  send: { input: WpsReply.extend({ id }).refine(m => !m.card || (m.target === 'user' && !m.replyTo && !m.targetId),
+    'Approval cards belong to the bound private recipient'),
+    output: z.strictObject({ messageId: id, textFallback: z.literal(true).optional() }) },
   /** 试点群最近的文本消息，按时间升序。 */
   history: {
     input: z.strictObject({ chatId: id, since: z.number().int().positive(), until: z.number().int().positive() })

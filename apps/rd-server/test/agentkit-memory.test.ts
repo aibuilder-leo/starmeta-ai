@@ -11,6 +11,61 @@ const changed = { ...item, revision: 2, text: '核对基线和验证结果' };
 const allowed = () => true;
 
 describe('AgentKit memory trust boundary', () => {
+  it('limits a Broker grant to one bound project and only trusts scoped revision markers from that partition', async () => {
+    const env = {
+      STARMATE_KSYUN_MEMORY_PROVIDER: 'ksmem', STARMATE_KSYUN_MEMORY_BINDINGS: JSON.stringify(bindings),
+      STARMATE_AGENTENGINE_RESOURCE_URL: 'https://broker.example.test', STARMATE_AGENTENGINE_AGENT_ID: 'agent-1',
+      STARMATE_AGENTENGINE_VERSION_ID: 'v1', STARMATE_AGENTENGINE_MANIFEST_SHA256: 'f'.repeat(64),
+      STARMATE_AGENTENGINE_RUNTIME_TOKEN: 'synthetic-token', STARMATE_AGENTENGINE_RESOURCE_PERMIT: 'synthetic-permit',
+      STARMATE_AGENTENGINE_MEMORY_USER_ID: 'mp1-' + 'a'.repeat(32), STARMATE_AGENTENGINE_MEMORY_PROJECT_ID: 'alpha',
+      STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID: binding.collectionId,
+    };
+    const calls: string[] = [];
+    let saved = '';
+    let variant = 'text';
+    const fetchImpl: typeof fetch = async (url, init) => {
+      const action = String(url).split('/').at(-1)!;
+      calls.push(action);
+      expect(new Headers(init?.headers).get('x-agentengine-resource-permit')).toBe('synthetic-permit');
+      const body = JSON.parse(String(init?.body));
+      expect(body.AgentUserId).toBe(env.STARMATE_AGENTENGINE_MEMORY_USER_ID);
+      expect(body.MemoryCollectionId).toBe(binding.collectionId);
+      if (action === 'CreateMemorySdk') {
+        saved = body.Data.Conversation[0].Content[0].Text;
+        return Response.json({ Data: { TaskId: 'queue-1' } });
+      }
+      if (variant === 'expired') return new Response(null, { status: 403 });
+      return Response.json({ Data: [{ Memories: [{ MemoryId: 'remote', Memory: variant === 'text' ? item.text : saved,
+        AgentUserId: variant === 'foreign' ? 'another-partition' : body.AgentUserId }] }] });
+    };
+    for (const field of ['STARMATE_AGENTENGINE_RESOURCE_PERMIT', 'STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID',
+      'STARMATE_AGENTENGINE_MEMORY_PROJECT_ID']) {
+      expect(() => agentkitMemoryFromEnv({ ...env, [field]: '' }, fetchImpl)).toThrow();
+    }
+    const cloud = agentkitMemoryFromEnv(env, fetchImpl)!;
+    const proposed = { ...item, state: 'proposed' as const };
+    expect(await cloud.synchronize('alpha', proposed, item, () => false)).toBe('unverified');
+    expect(await cloud.synchronize('alpha', proposed, { ...item, text: 'synthetic-permit' }, allowed)).toBe('unverified');
+    await cloud.recall({ projectId: 'beta' }, '其他项目');
+    const employee = { ...item, scope: 'employee' as const, scopeRef: 'emp_1' };
+    await cloud.synchronize('alpha', { ...employee, state: 'proposed' }, employee, allowed);
+    expect(calls).toEqual([]);
+    expect(await cloud.synchronize('alpha', proposed, item, allowed)).toBe('submitted');
+    expect(saved).toContain(item.text);
+    expect(await cloud.verify('alpha', item)).toBe('not_found');
+    variant = 'foreign';
+    expect(await cloud.verify('alpha', item)).toBe('not_found');
+    variant = 'expired';
+    expect(await cloud.verify('alpha', item)).toBe('unavailable');
+    variant = 'own';
+    expect(await cloud.verify('alpha', item)).toBe('recalled');
+    const hints = await cloud.recall({ projectId: 'alpha', employeeId: 'emp_1' }, '核对基线');
+    expect(hints?.matches(item)).toBeGreaterThan(0);
+    for (const other of [employee, changed, proposed, { ...item, scopeRef: 'beta' }]) expect(hints?.matches(other)).toBe(0);
+    expect(await cloud.synchronize('alpha', item, { ...item, state: 'forgotten' }, allowed)).toBe('unverified');
+    expect(calls.filter(x => x !== 'QueryMemorySdk')).toEqual(['CreateMemorySdk']);
+  });
+
   it('requires a valid provider, two explicit grants and the exact mem0 instance', () => {
     const env = { STARMATE_KSYUN_MEMORY_PROVIDER: 'mem0', STARMATE_KSYUN_MEMORY_BINDINGS: JSON.stringify(bindings),
       STARMATE_MEM0_BASE_URL: 'https://memory.example.test', STARMATE_MEM0_API_KEY: 'synthetic',

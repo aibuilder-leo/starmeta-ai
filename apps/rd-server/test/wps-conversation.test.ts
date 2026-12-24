@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { TaskCards } from '../src/chat/task-cards';
-import { WpsConversation } from '../src/p1/wps-conversation';
+import { wpsAccountKey, WpsConversation } from '../src/p1/wps-conversation';
 import { issuer } from './p1-pair';
-import { cleanup, confirmationCode as code, openWpsPair as fixture } from './wps-fixture';
+import { cleanup, confirmationCode, confirmationCode as code, openWpsPair as fixture } from './wps-fixture';
 const group = { chatType: 'group' as const, chatId: 'team' };
 
 it('continues a private chat by owner and current binding, including after restart, and honors deletion', async () => {
@@ -55,7 +55,7 @@ it('isolates each group mention, privately previews the draft and checks the sen
     input(action, { ...group, chatId: 'other' }), input(action, { bindingKey: 'rebound' })])
     expect((await conversation.handle(invalid))[0]!.text).toContain('确认码无效');
   expect((await conversation.handle(input('取消' + confirm)))[0]!.text).toContain('已取消');
-  expect((await conversation.handle(input(action, group)))[0]!.text).toContain('确认码无效');
+  expect((await conversation.handle(input(action, group)))[0]!.text).toContain('已取消');
   expect(tasks()).toHaveLength(0);
 });
 
@@ -80,6 +80,56 @@ it('prevents group confirmation of private cards and rejects changed, expired or
   await expect(conversation.handle(confirm)).rejects.toMatchObject({ code: 'forbidden' });
   await expect(conversation.handle(input('/do 改动页面'))).rejects.toMatchObject({ code: 'forbidden' });
   expect(tasks()).toHaveLength(0);
+});
+
+it('renders a native approval card and updates the same card for confirmation, cancellation and expiry', async () => {
+  const { conversation, input, options, tasks, configure } = await fixture();
+  await configure();
+  const draft = await conversation.handle(input('派活 修复审批卡'));
+  const code = confirmationCode(draft);
+  const { caller, projectId, bindingKey } = input('本人');
+  const account = wpsAccountKey(caller, projectId, bindingKey);
+  const card = draft[0]!.card;
+  expect(card).toMatchObject({ kind: 'approval', cardId: code, actions: [
+    { key: `confirm:${code}`, label: '确认启动' }, { key: `cancel:${code}`, label: '取消任务' },
+  ] });
+  expect(card?.native.i18n_items[0]?.value).toMatchObject({ header: { template: 'blue' } });
+
+  expect(await conversation.handle(input(`确认 ${code}`, { sourceMessageId: 'card:unknown' }))).toEqual([]);
+  conversation.recordApprovalCard(code, account, 'wps-card-confirm');
+  expect(await conversation.handle(input(`确认 ${code}`, { sourceMessageId: 'card:another-message' }))).toEqual([]);
+  expect(tasks()).toHaveLength(0);
+  const confirmed = await conversation.handle(input(`确认 ${code}`, { sourceMessageId: 'card:wps-card-confirm' }));
+  expect(confirmed[0]!.card?.updateMessageId).toBe('wps-card-confirm');
+  expect(confirmed[0]!.card?.native.i18n_items[0]?.value).toMatchObject({ header: { template: 'green' } });
+  expect(confirmed[0]!.card?.actions).toEqual([]);
+  expect(JSON.stringify(confirmed[0]!.card?.native)).not.toContain(code);
+  expect((await conversation.handle(input(`取消 ${code}`)))[0]).toEqual({ target: 'user', text: expect.stringContaining('已确认') });
+  expect(tasks()).toHaveLength(1);
+
+  const cancelledDraft = await conversation.handle(input('派活 取消卡片'));
+  const cancelledCode = confirmationCode(cancelledDraft);
+  conversation.recordApprovalCard(cancelledCode, account, 'wps-card-cancel');
+  const cancelled = await conversation.handle(input(`取消 ${cancelledCode}`, { sourceMessageId: 'card:wps-card-cancel' }));
+  expect(cancelled[0]!.card?.updateMessageId).toBe('wps-card-cancel');
+  expect(cancelled[0]!.card?.native.i18n_items[0]?.value).toMatchObject({ header: { template: 'grey' } });
+
+  const expiredDraft = await conversation.handle(input('派活 过期卡片'));
+  const expiredCode = confirmationCode(expiredDraft);
+  conversation.recordApprovalCard(expiredCode, account, 'wps-card-expired');
+  options.chatDb.run('UPDATE wps_proposals SET expires_at=0 WHERE code=?', expiredCode);
+  const expired = await conversation.handle(input(`确认 ${expiredCode}`, { sourceMessageId: 'card:wps-card-expired' }));
+  expect(expired[0]!.card?.updateMessageId).toBe('wps-card-expired');
+  expect(expired[0]!.card?.native.i18n_items[0]?.value).toMatchObject({ header: { template: 'orange' } });
+  expect(expired[0]!.card?.actions).toEqual([]);
+  expect(tasks()).toHaveLength(1);
+});
+
+it('does not turn chat output or example confirmation codes into an actionable card', async () => {
+  const { conversation, input } = await fixture();
+  const replies = await conversation.handle(input('示例：任务草稿「确认 ABCD1234」'));
+  expect(replies[0]!.text).toContain('ABCD1234');
+  expect(replies[0]!.card).toBeUndefined();
 });
 
 it('validates model output, previews the sole eligible developer and leaves ambiguous assignments for the sender', async () => {
@@ -135,7 +185,7 @@ it('checks the binding again after async preparation and starts only one native 
   expect(reply).toHaveLength(1);
   expect(reply[0]!.text).toContain('https://rd.example.test/#/v3/w/');
   expect(groupReply[1]).toEqual({ target: 'chat', text: '请在与星伴的私聊中查看处理结果。' });
-  expect((await resumed.handle(input('确认 ' + token)))[0]!.text).toContain('确认码无效');
+  expect((await resumed.handle(input('确认 ' + token)))[0]!.text).toContain('已确认');
   expect(tasks()).toHaveLength(1);
   const taskId = tasks()[0]!.id;
   expect(store.mustTask(taskId)).toMatchObject({ created_by_user_id: bob.userId, responsible_user_id: bob.userId, source_kind: 'task_card' });

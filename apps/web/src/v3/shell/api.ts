@@ -22,7 +22,7 @@ export interface EmployeeStats {
   onboarding?: { taskId: string; publicNumber: string; state: string; conclusion: string | null; confidence: string | null; gaps: string[] } | null;
   queue?: Array<{ taskId: string; publicNumber: string; title: string }>;
   evolution?: Array<{ type: 'learn' | 'fix' | 'noted' | 'conflict'; text: string; source: string; at: string;
-    category?: 'rule' | 'coding' | 'description'; futureScore?: number; futureWhy?: string; evidence?: string[];
+    category?: 'rule' | 'coding' | 'description' | 'execution'; failureRetrospective?: boolean; confidence?: number; futureScore?: number; futureWhy?: string; evidence?: string[];
     projectId?: string; memory?: { id: string; version: number; state: string }; conflict?: { id: string; version: number; text: string; state: string } }>;
 }
 

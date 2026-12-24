@@ -35,6 +35,26 @@ it('signs requests with KSO-1, checks the tenant and sends platform text to a us
   expect(headers.authorization).toBe('Bearer token-1');
 });
 
+it('creates and updates a native WPS card with the verified card payload shape', async () => {
+  const api = fakeApi();
+  const original = api.fetch;
+  api.fetch = (async (url: string, init: RequestInit) => {
+    if (new URL(url).pathname === '/v7/messages/msg_1/update') {
+      api.calls.push({ path: '/v7/messages/msg_1/update', init });
+      return Response.json({ code: 0 });
+    }
+    return original(url, init);
+  }) as typeof api.fetch;
+  const client = new OfficialWpsClient({ ...opts, baseUrl: 'http://127.0.0.1:9', fetch: api.fetch });
+  const nativeCard = { config: { width_mode: 'fill' }, i18n_items: [{ key: 'zh-CN', value: { elements: [] } }] };
+  const card = { kind: 'wps.approval', summary: '任务审批', dedupeKey: 'approval', nativeCard };
+  expect(await client.sendUserCard('company-1', 'wps-bob', card)).toEqual({ messageId: 'msg_1' });
+  await client.updateCard('wps-bob', 'msg_1', { ...card, nativeCard: { ...nativeCard, i18n_items: [{ key: 'zh-CN', value: { elements: [{ div: 'done' }] } }] } });
+  const creates = api.calls.filter(call => call.path === '/v7/messages/create');
+  expect(JSON.parse(String(creates[0]!.init.body))).toEqual({ type: 'card', receiver: { receiver_id: 'wps-bob', type: 'user' }, content: { card: nativeCard } });
+  expect(api.calls.some(call => call.path === '/v7/messages/msg_1/update')).toBe(true);
+});
+
 it('checks the current WPS chat member contract before sending to a group', async () => {
   const api = fakeApi();
   const original = api.fetch;
