@@ -19,6 +19,7 @@ import { githubConnectorActor } from './repositories/github-connector';
 import { ControlPlane, type ServerConfigView } from './control-plane';
 import { openDatabase } from './db';
 import { buildHttp, type Readiness } from './http';
+import type { KstaffOptions } from './kstaff-client';
 import { errorSummary, log } from './log';
 import { acquireDataDirLock } from './lock';
 import { DshCodingRuntime, modelConfigFromEnv } from './dsh-coding';
@@ -85,6 +86,7 @@ export interface OpenOptions {
   remoteClient?: RemoteExecutionClient;
   wpsClient?: WpsClient;
   wpsPilot?: WpsPilotOptions;
+  kstaff?: KstaffOptions;
   view?: Partial<ServerConfigView>;
   /** Server-only AgentKit knowledge retrieval; absent keeps K1 unconfigured. */
   knowledgeClient?: KnowledgeSearchClient;
@@ -338,6 +340,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   }
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     readiness,
+    kstaff: opts.kstaff,
     operationsMetrics: days => operationsMetrics(db, chatDb, days),
     ...(chat ? { chat } : {}),
     ...(chatRuntime instanceof DshChatRuntime ? { modelProbe: chatRuntime } : {}),

@@ -322,7 +322,7 @@ export class WpsConversation {
     const { caller } = input;
     const result = await cards.start(ctx, row.card_id, { requestId: 'wps:' + row.card_id, expectedVersion: row.version },
       card => startFromCard(card, { kind: 'user', issuer: caller.issuer, subjectId: caller.subjectId },
-        (body, source) => start.start(caller, { ...body, cardSource: source }, body.requestId, guard)), guard);
+        (body, source) => start.start(caller, { ...body, cardSource: source }, body.requestId, guard, 'im_wps')), guard);
     this.authorize(input, 'read');
     const task = store.mustTask(result.taskId);
     const number = task.public_number || task.id;

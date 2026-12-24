@@ -53,3 +53,4 @@ export * from './personal-repository';
 export * from './personal-agent';
 export * from './exploration';
 export * from './employee-model';
+export * from './kstaff';

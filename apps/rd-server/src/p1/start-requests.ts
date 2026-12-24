@@ -42,7 +42,8 @@ export class P1StartRequests {
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
-  async start(caller: CallerContext, body: WorkRequest, key: string, checkSession?: () => void): Promise<StartView> {
+  async start(caller: CallerContext, body: WorkRequest, key: string, checkSession?: () => void,
+    channel?: 'im_wps'): Promise<StartView> {
     const digest = requestHash(body);
     const check = () => {
       checkSession?.();
@@ -74,9 +75,10 @@ export class P1StartRequests {
       if (!queued || !/^[0-9a-f]{40,64}$/.test(queued.base_sha)) throw new ProjectAccessError('validation');
       this.access.require(caller, 'dispatch', { projectId: body.projectId, kind: 'employee', resourceId: queued.employee_id });
       this.access.assertTaskRelationships(taskId, body.projectId);
-      const changed = this.db.run(`UPDATE tasks SET created_by_user_id=?,responsible_user_id=?,initiator_user_id=?
+      // Only trusted adapters supply the channel. A task card can come from either WPS or the web.
+      const changed = this.db.run(`UPDATE tasks SET channel=COALESCE(?,channel),created_by_user_id=?,responsible_user_id=?,initiator_user_id=?
         WHERE id=? AND created_by_user_id IS NULL AND initiator_user_id IS NULL AND responsible_user_id IS NULL`,
-      caller.subjectId, caller.subjectId, caller.subjectId, taskId);
+      channel ?? null, caller.subjectId, caller.subjectId, caller.subjectId, taskId);
       if (changed.changes !== 1) throw new ProjectAccessError('version_conflict', queued.version);
       this.options.growth?.freezeTaskContext(taskId, hints);
       const at = this.now();

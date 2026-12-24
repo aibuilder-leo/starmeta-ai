@@ -7,14 +7,14 @@ import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService } from '../sr
 import type { RepositoryOptions } from '../src/repositories/connections';
 import type { KnowledgeSearchClient } from '../src/knowledge/agentkit';
 import type { P1HttpOptions } from '../src/p1/http';
-import { openServer } from '../src/boot';
+import { openServer, type OpenOptions } from '../src/boot';
 import type { ProjectIntegrationPort } from '../src/p1/ports';
 import { createWritableP1 } from '../src/p1/writable';
 import { FakePublisher } from '../src/publisher';
 
 export const issuer = 'https://id.example.test';
 
-export function openPair(integrations?: ProjectIntegrationPort, extra?: { repositories?: RepositoryOptions; knowledgeClient?: KnowledgeSearchClient; configure?: (options: P1HttpOptions) => void }) {
+export function openPair(integrations?: ProjectIntegrationPort, extra?: { kstaff?: OpenOptions['kstaff']; repositories?: RepositoryOptions; knowledgeClient?: KnowledgeSearchClient; configure?: (options: P1HttpOptions) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-pair-'));
   const origin = 'https://rd.example.test';
   const publisher = new FakePublisher();
@@ -34,7 +34,7 @@ export function openPair(integrations?: ProjectIntegrationPort, extra?: { reposi
       },
     }),
   });
-  const server = openServer(dir, { publisher, ...(extra?.repositories ? { repositories:extra.repositories } : {}),
+  const server = openServer(dir, { publisher, kstaff: extra?.kstaff, ...(extra?.repositories ? { repositories:extra.repositories } : {}),
     ...(extra?.knowledgeClient ? { knowledgeClient: extra.knowledgeClient } : {}), backgroundTasks: true, p1: {
     ...writable,
     http(db, cp) {

@@ -12,6 +12,8 @@
     "dev:server": "pnpm --filter @starmeta-ai/rd-server dev",
     "dev:web": "pnpm --filter @starmeta-ai/web dev",
     "start": "node --env-file-if-exists=.env --import tsx apps/rd-server/src/main.ts",
+    "kstaff:check": "node --import tsx apps/rd-server/scripts/kstaff-check.ts",
+    "kstaff:missing": "node --import tsx apps/rd-server/scripts/kstaff-missing.ts",
     "build": "pnpm --filter @starmeta-ai/web build",
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",

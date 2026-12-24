@@ -196,7 +196,7 @@ it('checks the binding again after async preparation and starts only one native 
   expect((await resumed.handle(input('确认 ' + token)))[0]!.text).toContain('已确认');
   expect(tasks()).toHaveLength(1);
   const taskId = tasks()[0]!.id;
-  expect(store.mustTask(taskId)).toMatchObject({ created_by_user_id: bob.userId, responsible_user_id: bob.userId, source_kind: 'task_card' });
+  expect(store.mustTask(taskId)).toMatchObject({ created_by_user_id: bob.userId, responsible_user_id: bob.userId, source_kind: 'task_card', channel: 'im_wps' });
   const view = async () => (await bob.read('/sessions/' + taskId)).json();
   await expect.poll(async () => (await view()).handling?.kind, { timeout: 45_000 }).toBe('gate');
   expect((await view()).p1Features.approvableGateIds).toEqual([]);
