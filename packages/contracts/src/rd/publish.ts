@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PublisherMode = z.enum(['fake', 'gitlab', 'github']);
+export const PublisherMode = z.enum(['fake', 'gitlab', 'github', 'ezone']);
 export type PublisherMode = z.infer<typeof PublisherMode>;
 
 export const CodeHostMode = z.enum(['fake', 'gitlab', 'github']);

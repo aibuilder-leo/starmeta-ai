@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
+    "galaxy:collector": "tsx apps/rd-server/scripts/galaxy-collector.ts",
     "dev:server": "pnpm --filter @starmeta-ai/rd-server dev",
     "dev:web": "pnpm --filter @starmeta-ai/web dev",
     "start": "node --env-file-if-exists=.env --import tsx apps/rd-server/src/main.ts",

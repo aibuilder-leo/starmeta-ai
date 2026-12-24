@@ -453,6 +453,35 @@ CREATE TABLE IF NOT EXISTS card_stage_tasks (
   project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
   PRIMARY KEY(card_id,stage)
 );
+-- Private Galaxy source, owner mandate and issue lifecycle. No credentials or WPS bodies.
+CREATE TABLE IF NOT EXISTS intake_bindings (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), profile_hash TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0, owner_json TEXT NOT NULL, rule_json TEXT, grant_hash TEXT,
+  armed_at TEXT, captured_at TEXT, valid_until TEXT, last_sync TEXT, problem TEXT, enabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS intake_events (
+  binding TEXT NOT NULL REFERENCES intake_bindings(id), event_key TEXT NOT NULL, object_key TEXT NOT NULL,
+  kind TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(binding,event_key,object_key)
+);
+CREATE TABLE IF NOT EXISTS intake_items (
+  binding TEXT NOT NULL REFERENCES intake_bindings(id), issue TEXT NOT NULL, round INTEGER NOT NULL,
+  version INTEGER NOT NULL, detail_json TEXT, digest TEXT, captured_at TEXT, decision TEXT NOT NULL, reason TEXT NOT NULL,
+  updated_at TEXT NOT NULL, PRIMARY KEY(binding,issue)
+);
+CREATE TABLE IF NOT EXISTS intake_claims (
+  binding TEXT NOT NULL, issue TEXT NOT NULL, round INTEGER NOT NULL, grant_version INTEGER NOT NULL, digest TEXT NOT NULL, card_id TEXT NOT NULL UNIQUE,
+  task_id TEXT UNIQUE NOT NULL REFERENCES tasks(id), accepted_at TEXT NOT NULL, branch_json TEXT,
+  PRIMARY KEY(binding,issue,round), FOREIGN KEY(binding,issue) REFERENCES intake_items(binding,issue)
+);
+CREATE INDEX IF NOT EXISTS intake_claim_budget ON intake_claims(binding,accepted_at);
+-- Only non-delivered, stopped source work may be resumed on the destination.
+CREATE TABLE IF NOT EXISTS intake_recoveries (
+  binding TEXT NOT NULL, issue TEXT NOT NULL, round INTEGER NOT NULL, digest TEXT NOT NULL,
+  task_id TEXT NOT NULL UNIQUE, card_id TEXT NOT NULL UNIQUE, accepted_at TEXT NOT NULL,
+  public_number TEXT NOT NULL, base_sha TEXT NOT NULL, grant_version INTEGER NOT NULL,
+  PRIMARY KEY(binding,issue,round), FOREIGN KEY(binding,issue) REFERENCES intake_items(binding,issue)
+);
+
 CREATE TABLE IF NOT EXISTS card_analysis_tasks (
   card_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
   task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id)

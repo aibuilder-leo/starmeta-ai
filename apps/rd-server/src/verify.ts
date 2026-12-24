@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { matchGlob } from '@starmeta-ai/contracts/rd';
 import type { AcceptanceCheck, CodingArtifacts, ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { executeProjectCommand, type TestRecord } from './commands';
@@ -20,6 +20,24 @@ export interface VerifyResult {
 }
 export { matchGlob } from '@starmeta-ai/contracts/rd';
 
+/** Seatbelt caps compiled policies at 65535 bytes. For large checkouts, lock
+ * whole tracked subtrees instead of relaxing any source-file protection. */
+function sourceProtection(checkout: string, trackedFiles: string[]) {
+  const locked = new Set<string>([checkout]);
+  for (const file of trackedFiles) {
+    let directory = dirname(file);
+    while (directory !== checkout) { locked.add(directory); directory = dirname(directory); }
+  }
+  const withinBudget = (paths: string[]) => paths.reduce((size, path) => size + Buffer.byteLength(path) + 32, 0) <= 48 * 1024;
+  const lockedDirectories = [...locked];
+  if (process.platform !== 'darwin' || withinBudget([...trackedFiles, ...lockedDirectories])) {
+    return { deniedWriteRoots: trackedFiles, lockedDirectories };
+  }
+  const roots = [...new Set(trackedFiles.map(file => join(checkout, relative(checkout, file).split(sep)[0]!)))];
+  // A flat repository may still exceed the limit. Only the isolated HOME remains writable.
+  return withinBudget(roots) ? { deniedWriteRoots: roots, lockedDirectories: [checkout] } : { writeRoots: [] };
+}
+
 /** Independent clean checkout of the exact submitted SHA; one preparation for all checks. */
 export async function verifyCandidate(input: {
   repoPath: string; worktree: string; home: string; baseSha: string;
@@ -36,7 +54,7 @@ export async function verifyCandidate(input: {
     input.allowedPaths.some((pattern) => matchGlob(path, pattern)) &&
     !(input.protectedPaths ?? []).some((pattern) => matchGlob(path, pattern))) ? 'pass' : 'fail';
   const commands = input.commands ?? input.testCommands.map((command, i) => ({ id: `test-${i + 1}`, kind: 'test' as const, command, required: true, cwd: '.', timeoutMs: 30000, resultFormat: 'starmate' as const }));
-  const dest = mkdtempSync(join(tmpdir(), 'starmate-verify-'));
+  const dest = realpathSync(mkdtempSync(join(tmpdir(), 'starmate-verify-')));
   const checkout = join(dest, 'repo');
   const home = join(dest, 'home');
   mkdirSync(home);
@@ -47,12 +65,9 @@ export async function verifyCandidate(input: {
     gitOk(dest, ['clone', '--no-hardlinks', '--no-checkout', '--', input.worktree, checkout], home);
     gitOk(checkout, ['config', 'core.hooksPath', '/dev/null'], home);
     gitOk(checkout, ['checkout', '--detach', commitSha], home);
-    const trackedFiles = gitOk(checkout, ['ls-files', '-z'], home).split('\0').filter(Boolean).map((path) => join(checkout, path));
-    const lockedDirectories = new Set<string>([checkout]);
-    for (const file of trackedFiles) {
-      let directory = dirname(file);
-      while (directory !== checkout) { lockedDirectories.add(directory); directory = dirname(directory); }
-    }
+    const tracked = git(checkout, ['ls-files', '-z'], home);
+    if (tracked.status !== 0) throw new Error('verify.tracked_files_unavailable');
+    const protection = sourceProtection(checkout, tracked.stdout.split('\0').filter(Boolean).map(path => join(checkout, path)));
     const cacheInput = input.cacheRoot ? { repoPath: checkout, cacheRoot: input.cacheRoot, commands, environmentVersion: input.environmentVersion, signal: input.signal } : undefined;
     if (cacheInput) dependencyCache = { restore: await restoreDependencyCache(cacheInput) };
     let preparationFailed = false;
@@ -66,7 +81,7 @@ export async function verifyCandidate(input: {
         tests.push({ commandId: command.id, resultFormat: command.resultFormat, cmd: sanitizeEvidenceText(command.command, { maxBytes: 16384, paths: [input.worktree, input.home] }).text, exitCode: null, passed: 0, failed: 0, notRun: 1, unknown: 1, status: input.signal?.aborted ? 'cancelled' : 'unknown', durationMs: 0, log: unavailableEvidenceText('not_started') });
         continue;
       }
-      const result = await executeProjectCommand(command, { cwd: checkout, home, signal: input.signal, deniedWriteRoots: trackedFiles, lockedDirectories: [...lockedDirectories] });
+      const result = await executeProjectCommand(command, { cwd: checkout, home, signal: input.signal, ...protection });
       tests.push(result);
       sourceIntegrity &&= git(checkout, ['diff', '--quiet', 'HEAD', '--'], home).status === 0;
       if (!sourceIntegrity) preparationFailed = true;

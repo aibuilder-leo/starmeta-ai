@@ -54,8 +54,10 @@ describe('RD completion contracts (projects, conventions, github modes, weekly b
     expect(UpdateProjectBody.safeParse({ expectedVersion: 2, conventionsText: 'x'.repeat(8001) }).success).toBe(false);
   });
 
-  it('supports github mode in PublisherMode, CodeHostMode and GitlabEventSpec provider', () => {
-    expect(PublisherMode.options).toEqual(['fake', 'gitlab', 'github']);
+  it('supports GitHub and limits EzOne to review publishing', () => {
+    expect(PublisherMode.parse('ezone')).toBe('ezone');
+    expect(PublisherMode.parse('github')).toBe('github');
+    expect(CodeHostMode.safeParse('ezone').success).toBe(false);
     expect(CodeHostMode.options).toEqual(['fake', 'gitlab', 'github']);
     expect(GitlabEventSpec.parse({ kind: 'gitlab_event', event: 'mr_opened' }))
       .toEqual({ kind: 'gitlab_event', event: 'mr_opened' });

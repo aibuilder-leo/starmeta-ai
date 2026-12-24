@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,37 @@ const run = (root: string, operation: string, args: string[], bytes?: Buffer) =>
   spawnSync(process.execPath, [entry, root, operation, ...args], { input: bytes?.toString('base64'), encoding: 'utf8' });
 
 describe('P0-D packaged Pod workspace helper', () => {
+  it('restores offline packages for matching manifests only, without adding them to the candidate', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-helper-offline-'));
+    try {
+      const seed = ensureSeedRepo(join(dir, 'seed'));
+      const tool = join(dir, 'workspace-tool.mjs'), work = join(dir, 'work');
+      copyFileSync(entry, tool);
+      mkdirSync(work);
+      const manifest = '{"name":"fixture","dependencies":{"example":"1.0.0"}}';
+      const lock = 'lockfileVersion: 9';
+      const key = [manifest,lock].map(data => hash(data).slice(7)).join('-');
+      const cached = join(dir, 'offline', key, 'example');
+      mkdirSync(cached, { recursive:true });
+      writeFileSync(join(cached,'index.js'),'module.exports = 123');
+      writeFileSync(join(seed.path,'package.json'),manifest);
+      writeFileSync(join(seed.path,'.gitignore'),'node_modules/\n');
+      for (const version of [lock, lock+'\n# changed']) {
+        writeFileSync(join(seed.path,'pnpm-lock.yaml'),version);
+        const git = (...args:string[]) => gitOk(seed.path,args,dir);
+        git('add','-A');
+        git('commit','-m','fixture');
+        const head = git('rev-parse','HEAD');
+        const bundle = exportBundle(seed.path,dir,dir,head,head);
+        const input = readFileSync(bundle.path).toString('base64');
+        const result = spawnSync(process.execPath,[tool,work,'import',head,bundle.digest,head,String(input.length)],{input,encoding:'utf8'});
+        expect(result.stdout).toBe(head);
+        expect(existsSync(join(work,'node_modules','example','index.js'))).toBe(version === lock);
+        expect(gitOk(work,['status','--porcelain'],dir)).toBe('');
+      }
+    } finally { rmSync(dir,{recursive:true,force:true}); }
+  });
+
   it('returns the command exit status and preserves both output channels', () => {
     const root = mkdtempSync(join(tmpdir(), 'starmate-helper-exec-'));
     try {
@@ -131,6 +162,42 @@ describe('P0-D packaged Pod workspace helper', () => {
       writeFileSync(configuration, '\n# local metadata change\n', { flag: 'a' });
       expect(recheck()).toBe('mismatch');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('omits history before a frozen repair base without truncating the checkout or losing verification ancestry', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-helper-shallow-'));
+    try {
+      const seed = ensureSeedRepo(join(dir, 'seed'));
+      const work = join(dir,'work'), verify = join(dir,'verify');
+      mkdirSync(work);
+      mkdirSync(verify);
+      const head = (repo:string) => gitOk(repo,['rev-parse','HEAD'],dir);
+      const count = (repo:string) => gitOk(repo,['rev-list','--count','HEAD'],dir);
+      const commit = (repo:string) => gitOk(repo,['commit','--allow-empty','-m','revision'],dir);
+      const load = (path:string, sha:string, base:string) => {
+        const bundle=exportBundle(seed.path,dir,dir,sha,base);
+        const bytes=readFileSync(bundle.path);
+        return run(path,'import',[sha,bundle.digest,base,String(bytes.toString('base64').length)],bytes);
+      };
+      commit(seed.path);
+      const base=head(seed.path);
+      expect(load(work,base,base).stdout).toBe(base);
+      // Counting commits alone would miss a bundle that still shipped the entire history.
+      expect(()=>gitOk(work,['cat-file','-e',seed.sha],dir)).toThrow();
+      expect(count(work)).toBe('1');
+      expect(count(seed.path)).toBe('2');
+      commit(work);
+      const sha=head(work);
+      const exported=run(work,'export',[base]);
+      const bytes=Buffer.from(exported.stdout.split('\n')[1]!,'base64');
+      const path=join(dir,'candidate.bundle');
+      writeFileSync(path,bytes);
+      expect(importCandidate({path,digest:hash(bytes),cwd:seed.path,home:dir,expectedCurrent:base})).toBe(sha);
+      expect(load(verify,sha,base).stdout).toBe(sha);
+      expect(count(verify)).toBe('2');
+      expect(count(seed.path)).toBe('3');
+      expect(()=>exportBundle(seed.path,dir,dir,base,sha)).toThrow('invalid_base');
+    } finally { rmSync(dir, { recursive:true,force:true }); }
   });
 
   it('round-trips a fixed baseline and candidate bundle through the platform ref format', () => {

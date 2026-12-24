@@ -14,7 +14,10 @@ import type { WpsGroupBridge, WpsGroupResult } from './wps-groups';
 import type { WpsMinutes } from './wps-minutes';
 import { approvalCard, type ApprovalResult } from './wps-native-card';
 
+import type { ProjectIntake } from '../intake/service';
+
 type Options = {
+  intake?: ReadonlyMap<string,ProjectIntake>;
   chatDb: Db; chat: ChatService; cards: TaskCards; store: Store; access: ProjectAccess;
   start: Pick<P1StartRequests, 'start'>; publicOrigin?: string; groups?: WpsGroupBridge; minutes?: WpsMinutes;
 };
@@ -135,6 +138,7 @@ export class WpsConversation {
       const status = { confirmed: '该草稿已确认，不会重复启动工作项。', cancelled: '该草稿已取消，未启动工作项。', expired: expiredDraft };
       return [{ target: 'user', text: status[delivered.outcome] }];
     }
+    const hints = !match && !(input.chatType === 'group' && wpsDiscussionOnly(input.text)) && this.options.intake?.get(input.projectId)?.wps(caller,turnId(origin,input.requestId),input.text,active);
     let text: string;
     let card: WpsReply['card'];
     let groupResult: WpsGroupResult | undefined;
@@ -166,6 +170,10 @@ export class WpsConversation {
     }
     else if (input.chatType === 'group' && wpsDiscussionOnly(input.text)) {
       text = '仅私聊答复，未创建工作项。\n' + await this.discuss(input, scope);
+    }
+    else if (hints && !command.test(input.text) && wpsMentionIntent(input.text) !== 'question') {
+      this.messages.take(scope.owner);
+      text = '已识别 ' + hints + ' 条 Galaxy 链接。仅登记线索，核验后按项目规则接单。';
     }
     else if (minutes && question) {
       text = await minutes.answer(input, input.text, () => this.messages.take(scope.owner)) ?? await this.discuss(input, scope);

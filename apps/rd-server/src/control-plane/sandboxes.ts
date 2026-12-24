@@ -109,8 +109,10 @@ export async function provisionSandbox(deps: ControlPlaneDeps, input: { taskId: 
     provider: provider.id, remoteRef: handle.remoteRef, state: 'acquiring', imageRef: provider.describe().id, baseSha: input.baseSha });
   recordReworkSandbox(deps, input.taskId, input.epoch, sandbox.id);
   try {
-    const bundle = exportBaselineBundle(deps, input.sourceRepo ?? input.project.repo_path, input.baseSha, handle.sandboxId);
-    await provider.importBundle(handle.sandboxId, bundle.path, bundle.digest, input.baseSha);
+    const boundary = provider.supportsShallowImport
+      ? authority.intakeForTask(deps.store.mustTask(input.taskId))?.baseSha : undefined;
+    const bundle = exportBaselineBundle(deps, input.sourceRepo ?? input.project.repo_path, input.baseSha, handle.sandboxId, boundary);
+    await provider.importBundle(handle.sandboxId, bundle.path, bundle.digest, input.baseSha, bundle.shallowBase);
     deps.store.v3.updateSandbox(handle.sandboxId, { state: 'ready' });
   } catch {
     await releaseSandboxWithProvider(deps, provider, sandbox);
@@ -121,10 +123,10 @@ export async function provisionSandbox(deps: ControlPlaneDeps, input: { taskId: 
 }
 
 /** 基线 bundle 由控制面导出并绑定摘要；沙箱只按摘要检出固定基线。 */
-function exportBaselineBundle(deps: ControlPlaneDeps, repoPath: string, baseSha: string, sandboxId: string): { path: string; digest: string } {
+function exportBaselineBundle(deps: ControlPlaneDeps, repoPath: string, baseSha: string, sandboxId: string, boundary?: string) {
   const home = join(deps.workspace.dataDir, 'sandbox-homes', `baseline-${sandboxId}`);
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  return exportBundle(repoPath, home, deps.workspace.dataDir, baseSha);
+  return exportBundle(repoPath, home, deps.workspace.dataDir, baseSha, boundary);
 }
 
 /** 工作项是否显式绑定沙箱后端；缺失即本机后端（v2/v2-lite 旧行不受影响）。 */

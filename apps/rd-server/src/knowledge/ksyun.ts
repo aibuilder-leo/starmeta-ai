@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import { z } from 'zod';
 import type { KnowledgeUnavailableReason } from '@starmeta-ai/contracts/rd';
-import { readBoundedJson } from './bounded-json';
+import { readBoundedJson } from '../bounded-json';
 
 // Only these server-selected operations are eligible for signing. The two APIs
 // use different versions, request methods and parameter encodings.

@@ -33,9 +33,16 @@ async function linkSdkDependencies(profileDir: string, dshManifest: string): Pro
   const dsh = createRequire(dshManifest);
   const sdkManifest = dsh.resolve('@deepseek-ai/dsh-sdk-minimal/package.json');
   const sdk = createRequire(sdkManifest);
-  const dependencies = Object.keys((sdk(sdkManifest) as { dependencies: Record<string, string> }).dependencies);
+  // The coding profile adds these plugins in cordis.patch.yml. They are not in sdk-minimal.
+  // Link them from this install too, so a data directory outside the checkout can load the profile.
+  const dependencies = new Set([
+    ...Object.keys((sdk(sdkManifest) as { dependencies: Record<string, string> }).dependencies),
+    '@deepseek-ai/dsh-agent-preset', '@deepseek-ai/dsh-agent-preset-registry', '@deepseek-ai/dsh-persona',
+    '@deepseek-ai/dsh-skill', '@deepseek-ai/dsh-skill-filesystem', '@deepseek-ai/dsh-tool-skill',
+    '@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-compaction-tool-result-pruner',
+  ]);
   const installed = join(repoRoot, 'node_modules');
-  await Promise.all(dependencies.map(async (name) => {
+  await Promise.all([...dependencies].map(async (name) => {
     const target = dirname(sdk.resolve(`${name}/package.json`));
     const offset = relative(installed, target);
     if (!offset || offset.startsWith('..') || isAbsolute(offset)) throw new Error('runtime.sdk_dependency_outside_installation');

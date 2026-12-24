@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -159,7 +159,7 @@ describe('V13a Pod 沙箱提供方（合成运行时）', () => {
   it.each(['v4', 'v5'])('frames Pod write and import on WebSocket %s and keeps bytes off the request URL', async (version) => {
     const checkout = 'a'.repeat(40);
     const content = 'synthetic file £\n'.repeat(3000);
-    const bundle = Buffer.from('synthetic bundle');
+    const bundle = Buffer.alloc(90_001, 0xfe);
     const digest = 'sha256:' + createHash('sha256').update(bundle).digest('hex');
     const protocol = `${version}.channel.k8s.io`;
     const calls: Array<{ url: URL; frames: Uint8Array[] }> = [];
@@ -211,6 +211,41 @@ describe('V13a Pod 沙箱提供方（合成运行时）', () => {
         expect(Buffer.concat(dataFrames.map((frame) => frame.subarray(1))).toString('ascii')).toBe(payload);
         expect(call.frames.filter((frame) => frame[0] !== 0)).toEqual(version === 'v5' ? [Uint8Array.of(255, 0)] : []);
       }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('rejects a bundle over 200 MiB before opening exec and checks fragmented candidate frames', async () => {
+    const sha = 'a'.repeat(40);
+    const bytes = Buffer.alloc(100_007, 0xab);
+    let response = sha + '\n' + bytes.toString('base64');
+    let calls = 0;
+    const sandbox = provider({ fetchImpl: fakeKubernetes().fetchImpl, execChannel: {
+      async exec(_name, _container, _command, opts) {
+        calls++;
+        for (let i = 0; i < response.length; i += 3051) opts.onStdout?.(response.slice(i, i + 3051));
+        return { exitCode: 0 };
+      },
+    } });
+    sandbox.setAdmission({ available: true });
+    const { sandboxId } = await sandbox.acquire({ taskId: 'tsk_1', employeeId: 'emp_1', purpose: 'work', epoch: 1, egress: [], limits });
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-pod-bounds-'));
+    try {
+      const oversized = join(dir, 'oversized.bundle');
+      writeFileSync(oversized, '');
+      truncateSync(oversized, 200 * 1024 * 1024 + 1);
+      await expect(sandbox.importBundle(sandboxId, oversized, 'unused', sha)).rejects.toThrow('200 MiB');
+      expect(calls).toBe(0);
+      const candidate = await sandbox.exportCandidate(sandboxId, sha);
+      expect(candidate.headSha).toBe(sha);
+      expect(candidate.digest).toBe('sha256:' + createHash('sha256').update(bytes).digest('hex'));
+      expect(readFileSync(candidate.bundlePath).equals(bytes)).toBe(true);
+      for (const invalid of ['bad-head\nYQ==', sha + '\nYQ', sha + '\nYQ==XXXX', sha + '\n####']) {
+        response = invalid;
+        await expect(sandbox.exportCandidate(sandboxId, sha)).rejects.toThrow();
+        expect(existsSync(candidate.bundlePath)).toBe(true);
+      }
+      await sandbox.release(sandboxId);
+      expect(existsSync(candidate.bundlePath)).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

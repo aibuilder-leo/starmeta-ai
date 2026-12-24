@@ -110,10 +110,11 @@ export interface SandboxProvider {
   readonly id: SandboxProviderId;
   /** A work-only backend may delegate verification to an independently admitted provider. */
   readonly verificationProvider?: SandboxProvider;
+  readonly supportsShallowImport?: boolean;
   health(purpose?: SandboxPurpose): SandboxHealth;
   describe(): SandboxDescription;
   acquire(req: SandboxAcquireRequest): Promise<SandboxHandle>;
-  importBundle(sandboxId: string, bundlePath: string, digest: string, checkout: string): Promise<void>;
+  importBundle(sandboxId: string, bundlePath: string, digest: string, checkout: string, shallowBase?: string): Promise<void>;
   readFile(sandboxId: string, path: string, opts?: { startLine?: number; endLine?: number }): Promise<SandboxReadResult>;
   writeFile(sandboxId: string, path: string, content: string, options?: SandboxWriteOptions): Promise<void>;
   list(sandboxId: string, path: string, recursive?: boolean, forMap?: boolean): Promise<SandboxEntry[]>;

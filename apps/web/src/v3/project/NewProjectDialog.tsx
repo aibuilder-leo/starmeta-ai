@@ -40,7 +40,8 @@ function AdminProjectDialog({ defaultPublisher, ownerIssuer, onClose, onCreated,
   const [firstOwner, setFirstOwner] = useState<FirstProjectOwner | null>(null);
   const [baseBranch, setBaseBranch] = useState('');
   const [selectedCodeHost, setSelectedCodeHost] = useState<Overview['publisher']>();
-  const codeHostKind = selectedCodeHost ?? defaultPublisher;
+  const host = selectedCodeHost ?? defaultPublisher;
+  const codeHostKind = host === 'ezone' ? undefined : host;
   const [repository, setRepository] = useState('');
   const [username, setUsername] = useState('');
   const [conventionsText, setConventionsText] = useState('');

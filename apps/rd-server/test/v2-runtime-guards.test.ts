@@ -344,6 +344,191 @@ describe('model cost metering', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 
+  it('offers plan or ask after scoped inspection, with no automatic approval or loss of max effort', async () => {
+    const dir = tmp('rd-repair-plan-');
+    const upstream = fakeUpstream(['data: [DONE]\n\n']);
+    const tools = ['starmate_read_file', 'starmate_finish'].map(name => ({
+      type:'function',function:{name:'mcp__starmate__' + name,parameters:{type:'object'}},
+    }));
+    try {
+      mkdirSync(join(dir, 'src')); mkdirSync(join(dir, 'tests'));
+      for (const path of ['README.md','src/menu.ts','tests/menu.test.ts']) writeFileSync(join(dir,path), 'sample');
+      const template = (await readEmployeeTemplate()).template;
+      const proxy = await openRuntimeProxy({
+        attemptId:'a',taskId:'t',runId:'r',epoch:1,nodeType:'understand',cwd:dir,home:dir,fence:()=>undefined,
+        snapshot:{goal:'排查',planHash:null,planConfirmed:false,allowedPaths:[],answers:[],
+          delivery:null,publicNumber:'T-1',taskKind:'coding',intakeRepair:true,positionWritablePaths:['src/**','tests/**'],
+          repoMap:{topLevel:[],tree:[],docs:['README.md'],scripts:[],languages:[],manifests:[],truncated:false}},
+      }, {template} as CompiledEmployeeConfiguration,
+      {baseUrl:'https://example.invalid/v1',model:'test',reasoningEffort:'max'},upstream.fetchImpl);
+      try {
+        const invoke = async (name: string, args: Record<string,unknown>) => {
+          const result = await fetch('http://127.0.0.1:'+proxy.port+'/mcp', { method:'POST',
+            headers:{authorization:'Bearer '+proxy.token,'content-type':'application/json'},
+            body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}}) });
+          return (await result.json() as {result:{isError?:boolean;content:[{text:string}]}}).result;
+        };
+        const read = async (path:string) => expect((await invoke('starmate_read_file',{path})).content[0].text).toContain('sample');
+        await read('src/menu.ts');
+        for (let i=0;i<14;i++) await callModel(proxy,{tools,messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
+        await read('tests/menu.test.ts');
+        await callModel(proxy,{tools,messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
+        await read('README.md');
+        await callModel(proxy,{tools,messages:[]});
+        const last = upstream.calls.at(-1)!.body;
+        expect(last.reasoning_effort).toBe('max');
+        expect(last.tools).toMatchObject([tools[1]]);
+        expect(JSON.stringify(last.tools)).toContain('ask');
+        expect(proxy.result()).toBeNull();
+        await callModel(proxy,{messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toBeUndefined();
+        const stale = await invoke('starmate_read_file', { path: 'src/menu.ts' });
+        expect(stale.isError).toBe(true);
+        expect(stale.content[0].text).toContain('starmate_finish');
+        expect(stale.content[0].text).not.toContain('sample');
+        expect(proxy.result()).toBeNull();
+        const ask = { type: 'ask', questions: [{ id: 'reason', prompt: '需要哪个页面的复现步骤？', options: [{ id: 'a', label: '菜单页' }] }] };
+        await invoke('starmate_finish',ask);
+        expect(proxy.result()).toEqual(ask);
+      } finally { await proxy.close(); }
+    } finally { rmSync(dir,{recursive:true,force:true}); }
+  });
+
+  it('keeps the repair turn timeout separate and bounds discovery before the first authorized edit', async () => {
+    const base = {STARMATE_MODEL_BASE_URL:'https://example.invalid/v1', STARMATE_MODEL_NAME:'demo',
+      STARMATE_MODEL_TIMEOUT_MS:'900000', STARMATE_INTAKE_EXECUTE_TIMEOUT_MS:'2700000'};
+    expect(modelConfigFromEnv(base)).toMatchObject({timeoutMs:900000,intakeExecuteTimeoutMs:2700000});
+    expect(()=>modelConfigFromEnv({...base,STARMATE_INTAKE_EXECUTE_TIMEOUT_MS:'0'})).toThrow(/INTAKE_EXECUTE/);
+    const dir = tmp('rd-repair-exec-');
+    try {
+      const seed = seedRepoWithFiles(dir,[['src/menu.ts','sample\n'.repeat(200)],['test/existing.ts','previous test']]);
+      const ctx = v2Context({cwd:seed.repoPath,home:seed.home,baseSha:seed.sha,gate:recordingGate([])});
+      ctx.snapshot.intakeRepair=true;
+      const upstream=fakeUpstream(['data: [DONE]\n\n']);
+      const template=(await readEmployeeTemplate()).template;
+      const proxy=await openRuntimeProxy(ctx,{template} as CompiledEmployeeConfiguration,modelConfigFromEnv(base),upstream.fetchImpl);
+      const tools=['read_file','write_file','search_text','finish'].map(name=>({type:'function',function:{name:'mcp__starmate__starmate_'+name}}));
+      try {
+        const invoke = async (name:string,args:Record<string,unknown>,blocked=false)=>{
+          const result=await fetch('http://127.0.0.1:'+proxy.port+'/mcp',{method:'POST',
+            headers:{authorization:'Bearer '+proxy.token,'content-type':'application/json'},
+            body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})});
+          const response=await result.json() as {result:{isError?:boolean;content:[{text:string}]}};
+          if (blocked) {
+            expect(response.result.isError).toBe(true);
+            expect(response.result.content[0].text).toContain('starmate_write_file');
+            return;
+          }
+          expect(response.result.isError,response.result.content[0].text).not.toBe(true);
+          return JSON.parse(response.result.content[0].text);
+        };
+        const search=()=>invoke('starmate_search_text',{path:'src',query:'sample'});
+        await search();
+        for(let i=0;i<8;i++)await callModel(proxy,{tools,messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual([tools[0],tools[1],tools[3]]);
+        // DSH may replay a search from the history despite its absence from the current tool list.
+        await invoke('starmate_search_text',{path:'src',query:'sample'},true);
+        const read=await invoke('starmate_read_file',{path:'src/menu.ts',endLine:200});
+        expect(read.value).toMatchObject({endLine:120,truncated:true});
+        expect(read.progress.next).toContain('用例');
+        await invoke('starmate_read_file',{path:'test/existing.ts'});
+        await callModel(proxy,{tools,messages:[]});
+        await invoke('starmate_read_file',{path:'src/menu.ts'},true);
+        // Replayed searches should not reopen the whole repository after a single request.
+        const messages=[{role:'system',content:'platform rules'}, {role:'user',content:'task data'}];
+        await callModel(proxy,{tools,messages});
+        expect(upstream.calls.at(-1)?.body.messages).toMatchObject([
+          { role:'system',content:expect.stringContaining('platform rules') },messages[1],
+        ]);
+        expect(JSON.stringify(upstream.calls.at(-1)?.body.messages)).toContain('回归');
+        await invoke('starmate_read_file',{path:'src/menu.ts'},true);
+        // A focused read remains possible without forcing a write, even beyond the initial window.
+        await callModel(proxy,{tools,messages});
+        await invoke('starmate_read_file',{path:'src/menu.ts',startLine:121});
+        await invoke('starmate_search_text',{path:'src',query:'sample'},true);
+        await callModel(proxy,{tools,messages});
+        await invoke('starmate_read_file',{path:'src/menu.ts'},true);
+        await invoke('starmate_write_file',{path:'test/menu.ts',content:'test'});
+        await search();
+        await callModel(proxy,{tools,messages});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
+        expect(upstream.calls.at(-1)?.body.messages).toEqual(messages);
+        // Writing a test or a runtime probe must not start another unbounded discovery loop.
+        for(let i=0;i<4;i++) await callModel(proxy,{tools,messages});
+        await invoke('starmate_search_text',{path:'src',query:'sample'},true);
+        expect(JSON.stringify(upstream.calls.at(-1)?.body.messages)).toContain('实现');
+        await invoke('starmate_write_file',{path:'src/menu.ts',content:'sample\n'.repeat(200)+'export const fixed = true;\n'});
+        await search();
+        await callModel(proxy,{tools,messages});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
+        expect(proxy.result()).toBeNull();
+      } finally {await proxy.close();}
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  });
+
+  it('retries a transient Galaxy generation within the same attempt and counts both requests', async () => {
+    const dir = tmp('rd-repair-retry-');
+    const upstream = fakeUpstream(['data: {"usage":{"prompt_tokens":40,"completion_tokens":10}}\n\n', 'data: [DONE]\n\n']);
+    const requests: string[] = [];
+    const proxy = await openProxy(dir, { intakeRepair: true }, { maxModelCalls: 2 }, (async (url, init) => {
+      requests.push(String(init?.body));
+      return requests.length === 1 ? new Response('private upstream failure', { status: 502 }) : upstream.fetchImpl(url, init);
+    }) as typeof fetch);
+    try {
+      const result = await callModel(proxy);
+      expect(result.status).toBe(200);
+      expect(result.text).not.toContain('private upstream failure');
+      expect(requests).toEqual([requests[0], requests[0]]);
+      expect(proxy.usage()).toMatchObject({ calls: 2, unknownUsageCalls: 1, promptTokensTotal: 40 });
+      expect(proxy.failure()).toBeUndefined();
+      expect((await callModel(proxy)).status).not.toBe(200);
+      expect(requests).toHaveLength(2);
+    } finally { await proxy.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('recovers a Galaxy transport timeout before headers but never retries a broken stream', async () => {
+    const dir = tmp('rd-repair-transport-');
+    try {
+      for (const broken of [false,true]) {
+        let calls=0;
+        const proxy=await openProxy(dir,{intakeRepair:true},{maxModelCalls:3},(async()=>{
+          calls++;
+          const error=new TypeError('network',{cause:{code:'UND_ERR_HEADERS_TIMEOUT'}});
+          if (broken) return new Response(new ReadableStream({start(c){c.error(error);}}),{headers:{'content-type':'text/event-stream'}});
+          if (calls===1) throw error;
+          return new Response('data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+        }) as typeof fetch);
+        try {
+          if (broken) await expect(callModel(proxy)).rejects.toThrow();
+          else expect((await callModel(proxy)).status).toBe(200);
+          expect(calls).toBe(broken ? 1 : 2);
+          expect(proxy.usage().calls).toBe(calls);
+        } finally {await proxy.close();}
+      }
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  });
+
+  it('respects denial, long Retry-After and budget revocation before retrying a Galaxy generation', async () => {
+    const dir = tmp('rd-repair-rejected-');
+    try {
+      for (const status of [403, 429, 503]) {
+        let calls = 0;
+        const proxy = await openProxy(dir, { intakeRepair: true, blocked: () => status === 503 && calls > 0 }, {}, (async () => {
+          calls++;
+          return new Response('private upstream failure', { status, headers: status === 429 ? { 'retry-after': '60' } : {} });
+        }) as typeof fetch);
+        try {
+          const result = await callModel(proxy);
+          expect(result.status).toBe(status === 503 ? 409 : 502);
+          expect(result.text).not.toContain('private upstream failure');
+          expect(calls).toBe(1);
+        } finally { await proxy.close(); }
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('does not meter when no price is configured, but still measures usage', async () => {
     const dir = tmp('rd-proxy-unpriced-');
     const meterCalls: Array<{ modelCostMilli: number }> = [];
@@ -485,8 +670,8 @@ function fakeUpstream(chunks: string[]): { fetchImpl: typeof fetch; calls: Upstr
 
 async function openProxy(
   dir: string,
-  hooks: { meter?: (value: { modelCostMilli: number }) => void; blocked?: () => boolean },
-  prices: { priceMilliPer1kInput?: number; priceMilliPer1kOutput?: number; usage?: 'on' | 'off'; maxTokens?: number },
+  hooks: { meter?: (value: { modelCostMilli: number }) => void; blocked?: () => boolean; intakeRepair?: true },
+  prices: { priceMilliPer1kInput?: number; priceMilliPer1kOutput?: number; usage?: 'on' | 'off'; maxTokens?: number; maxModelCalls?: number },
   fetchImpl: typeof fetch,
 ) {
   const template = (await readEmployeeTemplate()).template;
@@ -496,7 +681,7 @@ async function openProxy(
     ...(hooks.meter ? { meter: hooks.meter } : {}),
     ...(hooks.blocked ? { modelBudgetBlocked: hooks.blocked } : {}),
     snapshot: { goal: '合成模型代理', planHash: null, planConfirmed: false, allowedPaths: [], answers: [],
-      delivery: null, publicNumber: 'T-proxy', taskKind: 'coding' },
+      delivery: null, publicNumber: 'T-proxy', taskKind: 'coding', ...(hooks.intakeRepair ? { intakeRepair: true } : {}) },
   };
   return await openRuntimeProxy(ctx, { template } as CompiledEmployeeConfiguration,
     { baseUrl: 'http://127.0.0.1:9/v1', model: 'mock-model', apiKey: 'sk-synthetic', ...prices }, fetchImpl);
