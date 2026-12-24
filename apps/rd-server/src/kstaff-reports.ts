@@ -83,15 +83,16 @@ export function reportDrafts(db: Db, employeeId: string, query: KstaffQuery,
     work.wps && `来自 WPS 协作 ${work.wps} 个`,
     work.github && `来自 GitHub 评论 ${work.github} 个`,
   ].filter(Boolean);
-  const sections = [{
-    title: '任务与协作',
-    content: `本期新接到 ${work.received} 个主工作项${sources.length ? '，' + sources.join('，') : ''}。` +
-      `本期拆出 ${work.children} 个协作子任务，子任务不另计交付。`,
-  }, {
-    title: '验证与验收',
-    content: `本期有 ${work.verified} 个主工作项留下验证通过记录。${reviewed} 个主工作项收到人工审阅结果，` +
-      `其中 ${accepted} 个通过验收，${reviewed - accepted} 个本期未通过验收。`,
-  }];
+  const intake = work.received
+    ? `本期新接到 ${work.received} 个主工作项${sources.length ? '，' + sources.join('，') : ''}。`
+    : '本期没有新接的主工作项。';
+  const collaboration = work.children ? `本期拆出 ${work.children} 个协作子任务，子任务不另计交付。` : '';
+  const verification = work.verified ? `本期有 ${work.verified} 个主工作项留下验证通过记录。` : '';
+  const review = reviewed ? `${reviewed} 个主工作项收到人工审阅结果，其中 ${accepted} 个通过验收。` : '';
+  const sections = [
+    { title: '任务与协作', content: intake + collaboration },
+    { title: '验证与验收', content: verification + review || '本期没有新增的验证通过记录，也没有收到人工审阅结果。' },
+  ];
   let notice: string | undefined;
   if (accepted) {
     // Budgets are cumulative. Attribute each tree once, on first acceptance, never as period spend.

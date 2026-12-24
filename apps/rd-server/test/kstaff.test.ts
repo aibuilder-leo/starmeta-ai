@@ -90,6 +90,9 @@ it('requires the project owner, rechecks the preview and persists a pending rece
     };
     const unbound = await preview();
     expect(unbound.blocked).toBeTruthy();
+    expect(unbound.reports[0]!.sections.map(s => s.content)).toEqual([
+      '本期没有新接的主工作项。', '本期没有新增的验证通过记录，也没有收到人工审阅结果。',
+    ]);
     const { knowledge, database } = server.cp.store;
     const proposal = knowledge.createMemory({ scope: 'employee', scopeRef: employeeId, state: 'proposed', text: 'private note', sourceKind: 'manual' });
     database.run('UPDATE memories SET origin_project_id=? WHERE id=?', projectId, proposal.id);
