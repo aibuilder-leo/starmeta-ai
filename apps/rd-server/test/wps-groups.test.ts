@@ -89,9 +89,27 @@ it('freezes read-only group delivery at approval and completes the P1 report on 
   }, 'accept-report');
   expect(accepted.statusCode, accepted.body).toBe(200);
   expect(task().state).toBe('done');
+  const progress = await conversation.handle({ ...request, requestId: 'check', sourceMessageId: 'follow-up',
+    text: '现在进展如何？', quoteMsgId: request.sourceMessageId });
+  expect(progress.find(item => item.target === 'chat')?.text).toContain('工作项 ' + task().public_number + ' 已完成，交付版本 v1');
+  expect(progress[0]!.card).toBeUndefined();
   await conversation.handle({ ...decision, requestId: 'decide-2' });
+  expect(db.all('SELECT id FROM group_works')).toHaveLength(1);
   expect(db.all('SELECT id FROM tasks')).toHaveLength(1);
 }, 90_000);
+
+it('never plans work for a progress query with a missing or unmatched reference', async () => {
+  const { options, bridge, input, db } = await openGroup();
+  const conversation = new WpsConversation({ ...options, groups: bridge() });
+  for (const [i, query] of [{ text: '派活 查看进度' }, { text: '查看进度', quoteMsgId: 'unrelated' }].entries()) {
+    const replies = await conversation.handle({ ...input, bindingKey: 'binding', ...query, requestId: 'query-' + i });
+    expect(replies[0]!.text).toContain('回复原派活消息');
+    expect(replies[0]!.card).toBeUndefined();
+  }
+  expect(options.chatDb.all('SELECT work_id FROM wps_group_proposals')).toEqual([]);
+  expect(db.all('SELECT id FROM group_works')).toEqual([]);
+  expect(db.all('SELECT id FROM chat_groups')).toEqual([]);
+});
 
 it('refuses a read-only request instead of falling back to a development assignment', async () => {
   const { bridge, input, scope, db } = await openGroup();

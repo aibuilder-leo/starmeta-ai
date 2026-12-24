@@ -5,6 +5,14 @@ import { issuer } from './p1-pair';
 import { cleanup, confirmationCode, confirmationCode as code, openWpsPair as fixture } from './wps-fixture';
 const group = { chatType: 'group' as const, chatId: 'team' };
 
+it('keeps group progress read-only when no group bridge is installed', async () => {
+  const { conversation, input, run } = await fixture();
+  const replies = await conversation.handle(input('派活 查看进度', group));
+  expect(replies[0]!.text).toContain('工作台');
+  expect(replies[0]!.card).toBeUndefined();
+  expect(run).not.toHaveBeenCalled();
+});
+
 it('continues a private chat by owner and current binding, including after restart, and honors deletion', async () => {
   const { conversation, options, actor, input, alice, bob, run } = await fixture();
   const request = input('只讨论一下，暂不派活');

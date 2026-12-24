@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsDecision, wpsDiscussionOnly, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
+import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsDecision, wpsDiscussionOnly, wpsDispatchPrefix as command, wpsGroupProgress, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
   type CallerContext, type ChatTurn, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from '../chat/service';
 import type { TaskCards } from '../chat/task-cards';
@@ -26,7 +26,6 @@ type Delivery = { account_key: string; card_id: string; message_id: string; outc
 const groupReply = '请在与星伴的私聊中查看处理结果。';
 const groupAnswer = '已在私聊中回复你的问题。';
 const expired = '确认码无效、已过期或任务卡已更新。请在星伴查看任务卡或重新派活。';
-const command = /^(?:\/do|派活|安排开发)(?:[\s:：]+|$)/iu;
 const expiredDraft = '草稿已过期，未启动工作项。请重新派活。';
 const cardMessage = /^card:(.+)$/u;
 const oneline = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
@@ -142,7 +141,8 @@ export class WpsConversation {
     // 群里明显的提问直接回答（只需读权限），不生成任务草稿；回答仍只发给提问人。
     const { minutes } = this.options;
     const summarize = minutes && !match ? wpsMinutesCommand(input.text) : null;
-    const question = input.chatType === 'group' && !match && !command.test(input.text) && wpsMentionIntent(input.text) === 'question';
+    const progress = input.chatType === 'group' && wpsGroupProgress(input.text);
+    const question = input.chatType === 'group' && !match && !progress && !command.test(input.text) && wpsMentionIntent(input.text) === 'question';
     if (minutes && wpsPendingMeetings(input)) {
       this.messages.take(scope.owner);
       text = minutes.pending(input, account);
@@ -170,6 +170,7 @@ export class WpsConversation {
     else if (minutes && question) {
       text = await minutes.answer(input, input.text, () => this.messages.take(scope.owner)) ?? await this.discuss(input, scope);
     }
+    else if (progress && !this.options.groups) text = '请在星伴工作台查看任务进度。';
     else if (!question && input.chatType === 'group' && this.options.groups) {
       const body = input.text.replace(command, '').trim();
       if (!body) text = '请发送「派活 需求与验收条件」生成群协作任务草稿。';

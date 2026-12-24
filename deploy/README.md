@@ -232,6 +232,8 @@ HTTP 入口会明文传输授权码和会话 Cookie，身份提供方和服务�
 
 群成员在已接入的群里 @ 机器人发送「整理纪要」或「整理纪要 最近 4 小时」，网关读取该时间段（最长 24 小时、最近 50 条）的文字消息，预览只私信发起人。本人私聊确认后才保存为项目纪要，对项目全体成员可见。未确认的草稿 30 分钟后清除正文。需要应用授权 `kso.chat_message.read`（或已有的 `kso.chat_message.readwrite`）。
 
+在同一群回复原派活消息，发送「@星伴 查看进度」，可查看草稿状态或工作项编号、状态和交付版本。查进度不会创建草稿。已启用群同步时，若长连接缺少引用，网关最多等 12 秒，从同一发送人的同一条历史消息补全引用。其他消息照常处理。仍找不到原派活消息时，星伴在私聊中提示如何重试。
+
 ### WPS 会议转项目纪要
 
 默认关闭。启用后控制面每五分钟查询一次试点成员近一天参加的会议，只处理由试点成员主持、启用后结束的会议。先私信主持人会议主题和结束时间，主持人在 24 小时内确认后才读取转写并生成纪要。转写最多取前 32000 字。
@@ -301,6 +303,24 @@ KOP 开关开启时仅使用签名的 `RetrieveKnowledge`（版本 `2025-11-14`�
 企业工作台可为单个项目选择 AgentEngine Broker。先在服务端配置同一 Agent 的资源地址、运行时凭证、版本、清单摘要、记忆集合和短期资源许可。将 `STARMATE_AGENTENGINE_MEMORY_PROJECT_ID` 设为获批项目，并在下方 `ksmem` 绑定中把该项目的 `collectionId` 设为与 `STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID` 相同的值。旧项目若已绑定裸 UUID，可保留原绑定，仅在 Broker 的集合配置中按 AgentEngine 返回值补上 `mem-` 前缀。UUID 必须完全一致，调用与许可校验均使用完整实例 ID。许可必须由 Gateway 核验原身份后换发。更换身份会切换记忆分区。配置或授权不匹配时禁止改用另一条连接重试。该分区只用于项目约定，员工个人记忆保留在本地。未选择 Broker 的项目沿用已配置的直连服务。
 
 项目负责人或审批人在「管理记忆」中可查看当前版本的提交回执，点击「核验回读」只查询该版本的标记。确认请求成功后显示「已提交云端提取」，只有远端实际返回标记才显示「已从云端回读本版」。未命中可再次核验，无需重复写入。遗忘后本地立即停止使用。当前 Broker 没有删除接口，旧版本的远端移除无法确认。
+
+**在同一项目分区内免重启换发许可**
+
+静态部署可继续使用 `STARMATE_AGENTENGINE_RESOURCE_PERMIT`。若要在服务运行时换票，先用正常签发、已验证可读的许可核对项目、账号、集合和版本。原来手工指定分区的部署需先确认自动推导的分区一致。使用已加载该静态许可和完整 Broker 配置的受信环境，在仓库根目录运行以下命令，只输出绑定摘要。
+
+```bash
+node --import tsx --input-type=module -e '
+  import { agentEngineBrokerFromEnv } from "./apps/rd-server/src/knowledge/agentengine-broker.ts"
+  const broker = agentEngineBrokerFromEnv()
+  if (!broker?.memoryConfigured || !process.env.STARMATE_AGENTENGINE_RESOURCE_PERMIT ||
+      process.env.STARMATE_AGENTENGINE_MEMORY_USER_ID) process.exit(1)
+  console.log(broker.memoryBindingHash)
+'
+```
+
+1. 将摘要固定到 `STARMATE_AGENTENGINE_MEMORY_BINDING_SHA256`，与短期许可分开管理。清空静态许可和 `STARMATE_AGENTENGINE_MEMORY_USER_ID`。设置 `STARMATE_AGENTENGINE_RESOURCE_PERMIT_FILE` 为只读文件的绝对路径。文件只放许可原文，最多 4096 字节。首次切换配置需要重新部署。
+2. 在 Kubernetes 中将专用 Secret 以只读目录挂载给工作台，避免使用固定单个文件的 `subPath`。到期前由原授权方重新签发并验证，再更新该 Secret。星伴按请求读取，既不负责签发，也不需要集群写权限。
+3. 等新许可投射到容器，再用原项目核验回读。检查 Pod 未重启、原回执仍对应当前分区。文件不可读、过期或绑定不符时停止远端记忆请求，不回退到旧票或重试写入。知识检索仍需通过自身授权。回退可恢复同分区的有效许可，或改回静态配置并重新部署。
 
 1. 将 `STARMATE_KSYUN_MEMORY_PROVIDER` 设为 `mem0` 或 `ksmem`，根据实际实例选择协议。两种实例的 ID 和凭证不能混用。
 2. mem0 使用专用服务端凭据 `STARMATE_MEM0_API_KEY`、实例 UUID `STARMATE_MEM0_MEMORY_ID` 和服务根地址 `STARMATE_MEM0_BASE_URL`。优先使用 HTTPS。仅当控制面在受控专网内且服务端只提供 HTTP 时，才启用对应选项。RFC 1918 私网使用 `STARMATE_MEM0_ALLOW_PRIVATE_HTTP=1`，受控 PubService 路由使用 `STARMATE_MEM0_ALLOW_PUBSERVICE_HTTP=1`（仅限 `198.18.0.0/15`）。两者独立，均只接受 IPv4 字面量。部署时核实目标服务、地址和出站限制，地址变化后重新核实并更新。ksmem 使用上文的 KOP 身份和服务地址，授权范围仅限指定集合的检索、写入、列举和删除。

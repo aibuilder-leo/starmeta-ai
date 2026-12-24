@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import {
   KNOWLEDGE_MAX_HITS, KNOWLEDGE_MAX_HIT_CHARS, KNOWLEDGE_MAX_TOTAL_CHARS, makeKnowledgeHit,
@@ -37,6 +40,8 @@ export interface AgentEngineResourceBrokerOptions {
   versionId: string;
   manifestSha256: string;
   resourcePermit?: string;
+  resourcePermitFile?: string;
+  memoryBindingSha256?: string;
   memoryCollectionId?: string;
   memoryUserId?: string;
   memorySceneId?: string;
@@ -111,8 +116,28 @@ function decodePermitClaims(permit: string | undefined): Record<string, unknown>
   } catch { return undefined; }
 }
 
-function derivedMemoryUserId(options: AgentEngineResourceBrokerOptions, collectionId: string): string | undefined {
-  const claims = decodePermitClaims(options.resourcePermit);
+// Open the projected Secret for each operation. Never cache or retry with the last good permit.
+async function readPermit(path: string): Promise<string | undefined> {
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || !stat.size || stat.size > 4096) return;
+      const token = (await file.readFile('utf8')).trim();
+      if (/^drp1\.[\w-]+\.[a-f0-9]{64}$/.test(token)) return token;
+    } finally { await file.close(); }
+  } catch { return; }
+}
+
+function bindingHash(baseUrl: string, options: AgentEngineResourceBrokerOptions, claims: Record<string, unknown> | undefined) {
+  // Keep receipts stable on renewal, but never carry them over to a new principal.
+  return createHash('sha256').update(JSON.stringify([baseUrl, options.agentId,
+    options.memoryCollectionId, options.memorySceneId ?? DEFAULT_SCENE_ID, options.memoryUserId,
+    claims?.account_id, claims?.subject_ref ?? claims?.subject_digest])).digest('hex');
+}
+
+function derivedMemoryUserId(options: AgentEngineResourceBrokerOptions, collectionId: string,
+  claims: Record<string, unknown> | undefined): string | undefined {
   // A local preflight may only reject a request. The server remains the authority for the signature and scope.
   if (claims && (claims.agent_id !== options.agentId || claims.memory_id !== collectionId ||
       (claims.version_id !== undefined && claims.version_id !== options.versionId) ||
@@ -260,22 +285,38 @@ export class AgentEngineResourceBroker implements KnowledgeSearchClient, RemoteM
     }
     if (!options.runtimeToken.trim() || /[\r\n]/.test(options.runtimeToken)) throw new Error('AgentEngine Resource Broker runtime token 无效');
     if (options.resourcePermit && /[\r\n]/.test(options.resourcePermit)) throw new Error('AgentEngine Resource Broker resource permit 无效');
+    if (options.resourcePermitFile || options.memoryBindingSha256) {
+      if (!options.resourcePermitFile || !isAbsolute(options.resourcePermitFile) || !options.memoryCollectionId ||
+          !/^[a-f0-9]{64}$/.test(options.memoryBindingSha256 ?? '') || options.resourcePermit || options.memoryUserId) {
+        throw new Error('AgentEngine 文件许可需要绝对路径、记忆集合和固定的绑定摘要，不能同时指定静态许可或用户分区');
+      }
+    }
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 30_000) throw new Error('AgentEngine Resource Broker 超时配置无效');
     this.baseUrl = url.toString().replace(/\/$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = timeoutMs;
-    this.memoryConfigured = Boolean(options.resourcePermit);
-    // Keep receipts stable on renewal, but never carry them over to a new principal.
-    const claims = decodePermitClaims(options.resourcePermit);
-    this.memoryBindingHash = createHash('sha256').update(JSON.stringify([this.baseUrl, options.agentId,
-      options.memoryCollectionId, options.memorySceneId ?? DEFAULT_SCENE_ID, options.memoryUserId,
-      claims?.account_id, claims?.subject_ref ?? claims?.subject_digest])).digest('hex');
+    this.memoryConfigured = Boolean(options.resourcePermit || options.resourcePermitFile);
+    this.memoryBindingHash = options.memoryBindingSha256 || bindingHash(this.baseUrl, options, decodePermitClaims(options.resourcePermit));
     this.redact = knowledgeRedactor(options.runtimeToken, options.resourcePermit);
   }
 
-  private async request(action: 'RetrieveKnowledge' | 'QueryMemorySdk' | 'CreateMemorySdk', payload: unknown): Promise<{ status: number; body?: unknown }> {
-    if ((action === 'QueryMemorySdk' || action === 'CreateMemorySdk') && !this.options.resourcePermit) return { status: 403 };
+  private async credentials(collectionId = this.options.memoryCollectionId) {
+    const { resourcePermitFile, resourcePermit, versionId, manifestSha256 } = this.options;
+    const permit = resourcePermitFile ? await readPermit(resourcePermitFile) : resourcePermit;
+    if (!permit) return;
+    const claims = decodePermitClaims(permit);
+    const agentUserId = collectionId && derivedMemoryUserId(this.options, collectionId, claims);
+    if (resourcePermitFile && (!claims || !agentUserId || collectionId !== this.options.memoryCollectionId ||
+        typeof claims.account_id !== 'string' || !claims.account_id || !Number.isSafeInteger(claims.expires_at) ||
+        claims.version_id !== versionId || claims.manifest_sha256 !== manifestSha256 ||
+        bindingHash(this.baseUrl, this.options, claims) !== this.memoryBindingHash)) return;
+    return { permit, agentUserId };
+  }
+
+  private async request(action: 'RetrieveKnowledge' | 'QueryMemorySdk' | 'CreateMemorySdk', payload: unknown,
+    permit: string | undefined): Promise<{ status: number; body?: unknown }> {
+    if (action !== 'RetrieveKnowledge' && !permit) return { status: 403 };
     try {
       const response = await this.fetchImpl(`${this.baseUrl}/agents/${encodeURIComponent(this.options.agentId)}/resources/${action}`, {
         method: 'POST', redirect: 'error',
@@ -283,13 +324,15 @@ export class AgentEngineResourceBroker implements KnowledgeSearchClient, RemoteM
           authorization: `Bearer ${this.options.runtimeToken}`,
           'x-agentengine-target-version-id': this.options.versionId,
           'x-agentengine-manifest-sha256': this.options.manifestSha256,
-          ...(this.options.resourcePermit ? { 'x-agentengine-resource-permit': this.options.resourcePermit } : {}),
+          ...(permit ? { 'x-agentengine-resource-permit': permit } : {}),
           'content-type': 'application/json', accept: 'application/json',
         },
         body: JSON.stringify(payload), signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (!response.ok) return { status: response.status };
-      return { status: response.status, body: await readBoundedJson(response) };
+      const body = await readBoundedJson(response);
+      if (permit && JSON.stringify(body)?.includes(permit)) return { status: response.status };
+      return { status: response.status, body };
     } catch (error) {
       const name = error instanceof Error ? error.name : '';
       return { status: name === 'TimeoutError' || name === 'AbortError' ? 408 : 599 };
@@ -308,40 +351,38 @@ export class AgentEngineResourceBroker implements KnowledgeSearchClient, RemoteM
     const response = await this.request('RetrieveKnowledge', {
       DatasetId: request.knowledgeBaseId, Query: request.query,
       RetrievalModel: retrievalModel,
-    });
+    }, (await this.credentials())?.permit);
     if (response.status !== 200) return { ok: false, reason: knowledgeStatusReason(response.status) };
     const hits = parseKnowledgeHits(response.body, request.knowledgeBaseId);
     if (hits?.some(hit => this.redact(JSON.stringify(hit)) !== JSON.stringify(hit))) return { ok: false, reason: 'invalid_response' };
     return hits ? { ok: true, hits } : { ok: false, reason: 'invalid_response' };
   }
 
-  private memoryUserId(collectionId: string): string | undefined {
-    return derivedMemoryUserId(this.options, collectionId);
-  }
-
   async recall(input: MemorySyncContext & { query: string; topK: number }): Promise<RemoteMemoryRecallResult> {
-    const agentUserId = this.memoryUserId(input.collectionId);
-    if (!agentUserId) return { ok: false, reason: 'unauthorized' };
+    const auth = await this.credentials(input.collectionId);
+    if (!auth?.agentUserId) return { ok: false, reason: 'unauthorized' };
+    if (this.redact(input.query) !== input.query) return { ok: false, reason: 'invalid_response' };
     const response = await this.request('QueryMemorySdk', {
-      MemoryCollectionId: input.collectionId, AgentUserId: agentUserId, Query: input.query,
+      MemoryCollectionId: input.collectionId, AgentUserId: auth.agentUserId, Query: input.query,
       Limit: Math.max(1, Math.min(20, input.topK)), SceneId: this.options.memorySceneId ?? DEFAULT_SCENE_ID,
-    });
+    }, auth.permit);
     if (response.status !== 200) return { ok: false, reason: memoryStatusReason(response.status) };
-    const items = parseMemoryItems(response.body, agentUserId);
+    const items = parseMemoryItems(response.body, auth.agentUserId);
     return items ? { ok: true, items } : { ok: false, reason: 'invalid_response' };
   }
 
   async upsertMemory(memory: Pick<MemoryRecord, 'id' | 'text' | 'revision'>, context: MemorySyncContext, remoteId?: string | null): Promise<RemoteMemoryMutationResult> {
     if (remoteId) return { ok: false, reason: 'unsupported' };
-    const agentUserId = this.memoryUserId(context.collectionId);
-    if (!agentUserId) return { ok: false, reason: 'unauthorized' };
+    const auth = await this.credentials(context.collectionId);
+    if (!auth?.agentUserId) return { ok: false, reason: 'unauthorized' };
+    if (this.redact(memory.text) !== memory.text) return { ok: false, reason: 'invalid_response' };
     const response = await this.request('CreateMemorySdk', {
-      MemoryCollectionId: context.collectionId, AgentUserId: agentUserId,
+      MemoryCollectionId: context.collectionId, AgentUserId: auth.agentUserId,
       AgentId: this.options.agentId, SessionId: `starmate-${memory.id}-${memory.revision}`,
       SceneId: this.options.memorySceneId ?? DEFAULT_SCENE_ID, DataType: 'conversation', Flush: true,
       Data: { Conversation: [{ Role: 'user', CreatedAt: Date.now(), MessageId: memory.id,
         Content: [{ Type: 'input_text', Text: memory.text }] }] },
-    });
+    }, auth.permit);
     if (response.status !== 200) return { ok: false, reason: memoryStatusReason(response.status) };
     const data = brokerData(response.body);
     if (!data || typeof data !== 'object') return { ok: false, reason: 'invalid_response' };
@@ -416,6 +457,8 @@ export function agentEngineBrokerFromEnv(env: NodeJS.ProcessEnv = process.env, f
   const retrievalModel = parseRetrievalModel(env.STARMATE_AGENTENGINE_RETRIEVAL_MODEL);
   return new AgentEngineResourceBroker({ resourceUrl, ...fields,
     ...(env.STARMATE_AGENTENGINE_RESOURCE_PERMIT ? { resourcePermit: env.STARMATE_AGENTENGINE_RESOURCE_PERMIT.trim() } : {}),
+    ...(env.STARMATE_AGENTENGINE_RESOURCE_PERMIT_FILE ? { resourcePermitFile: env.STARMATE_AGENTENGINE_RESOURCE_PERMIT_FILE.trim() } : {}),
+    ...(env.STARMATE_AGENTENGINE_MEMORY_BINDING_SHA256 ? { memoryBindingSha256: env.STARMATE_AGENTENGINE_MEMORY_BINDING_SHA256.trim() } : {}),
     ...(env.STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID ? { memoryCollectionId: env.STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID.trim() } : {}),
     ...(env.STARMATE_AGENTENGINE_MEMORY_USER_ID ? { memoryUserId: env.STARMATE_AGENTENGINE_MEMORY_USER_ID.trim() } : {}),
     ...(env.STARMATE_AGENTENGINE_MEMORY_SCENE_ID ? { memorySceneId: env.STARMATE_AGENTENGINE_MEMORY_SCENE_ID.trim() } : {}),

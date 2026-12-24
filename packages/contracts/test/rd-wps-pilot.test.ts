@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  WpsGatewayRpc, wpsGroupSyncConfig, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
+  WpsGatewayRpc, wpsGroupProgress, wpsGroupSyncConfig, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
 } from '../src/rd';
 
 it('keeps WPS web login identity, tokens and redirect targets off the browser protocol', () => {
@@ -99,6 +99,13 @@ it('keeps caller identity and destination out of external text and replies', () 
   expect(WpsTurn.safeParse({ ...body, requestId: 'm', projectId: 'p', bindingKey: 'k' }).success).toBe(true);
   expect(WpsReply.safeParse({ target: 'user', text: '提醒', userId: 'other' }).success).toBe(false);
   expect(WpsNotification.safeParse({ projectId: 'p', taskId: 't', userId: 'a', since: new Date().toISOString(), kind: 'gate' }).success).toBe(true);
+});
+
+it('recognizes only whole progress queries, including older dispatch-prefixed replies', () => {
+  for (const text of ['查看进度', '派活 查看进度', ' /do 查询进展 ', '进度如何？', '现在进展怎么样?', '安排开发：进展'])
+    expect(wpsGroupProgress(text), text).toBe(true);
+  for (const text of ['派活 查看进度页面加个筛选', '进度条', '开发查看进度功能', '派活 修复订单', '整理纪要', ''])
+    expect(wpsGroupProgress(text), text).toBe(false);
 });
 
 it('answers only clear questions in a group and treats everything else as a draft request', () => {

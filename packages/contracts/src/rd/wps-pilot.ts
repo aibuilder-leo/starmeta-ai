@@ -23,6 +23,14 @@ export function wpsPendingMeetings(turn: Pick<WpsTurn, 'text' | 'chatType'>) {
 export const WpsSharedApp = z.enum(['primary', 'secondary']);
 export type WpsSharedApp = z.infer<typeof WpsSharedApp>;
 export const wpsDecision = /^(确认|取消|撤销)\s*([a-f0-9]{8})$/iu;
+export const wpsDispatchPrefix = /^(?:\/do|派活|安排开发)(?:[\s:：]+|$)/iu;
+
+/** 只识别整句查进度，避免把“开发查看进度页面”等真实需求拦成查询。 */
+export function wpsGroupProgress(text: string) {
+  const body = text.trim().replace(wpsDispatchPrefix, '');
+  return /^(?:查看|查询|现在)?(?:进度|进展)(?:如何|怎么样)?[。?？!！]*$/u.test(body);
+}
+
 const WpsCardActionKey = z.string().regex(/^(?:confirm|cancel):[A-F0-9]{8}$/);
 const WpsNativeCard = z.strictObject({
   config: z.record(z.string(), z.unknown()),
