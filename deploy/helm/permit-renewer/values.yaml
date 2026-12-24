@@ -2,6 +2,10 @@
 # All settings below are references or addresses. Supply them in a private values file.
 image: ""
 imagePullSecret: ""
+# Set this only after testing both permitted and denied connections on this cluster.
+networkPolicyVerified: false
+# Otherwise pin a trusted image with sh and iptables-nft-restore for IPv4 and IPv6.
+egressInitImage: ""
 bindingSecret: ""
 routeSecret: ""
 routeKey: ""

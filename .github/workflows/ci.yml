@@ -131,6 +131,7 @@ jobs:
           grep -Fq '"event":"renewal_failed","stage":"config"' <<< "$output"
           helm template isolated deploy/helm/permit-renewer -n trusted \
             --set "image=example.org/renewer@sha256:$(printf '%064d' 1)" \
+            --set "egressInitImage=example.org/firewall@sha256:$(printf '%064d' 2)" \
             --set bindingSecret=input,routeSecret=platform,routeKey=one,targetNamespace=workbench,targetSecret=permit \
             --set serverIP=192.0.2.1,gatewayIP=192.0.2.2,kubernetesIP=192.0.2.3,'apiEndpoints[0]=192.0.2.4' >/dev/null
       - name: Build the control plane image

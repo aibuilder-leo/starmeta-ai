@@ -374,7 +374,7 @@ node --import tsx --input-type=module -e '
 
 使用独立的 [permit-renewer](helm/permit-renewer/Chart.yaml) 发布单元，每份绑定运行一个副本。它调用现有 Gateway 和 Server，仅支持通过专用 Agent Key 核验的账号身份。要求上文的目录投射已生效、工作台已固定分区、原许可已验证可读。需要用户身份的库不能切换到账号身份续签。
 
-1. 平台管理员在已有 Gateway API 和 Server 的受信命名空间部署。共享路由键的原始权限可能覆盖其他 Agent。仅在已授权该组件使用它、集群网络可信、网络策略生效且已限制修改 Pod、进入容器、调试和创建其他工作负载的权限时启用。独立构建并核验镜像摘要。工作台、员工、任务沙箱都不需要路由键、Agent Key 或集群写权限。
+1. 平台管理员在已有 Gateway API 和 Server 的受信命名空间部署。共享路由键的原始权限可能覆盖其他 Agent。仅在已授权该组件使用它、集群网络可信、出站隔离已验证且已限制修改 Pod、进入容器、调试和创建其他工作负载的权限时启用。独立构建并核验镜像摘要。工作台、员工、任务沙箱都不需要路由键、Agent Key 或集群写权限。
 2. 工作台命名空间的目标 Secret 必须可更新，数据项只有 `permit`，元数据注解 `starmate.ai/permit-expires-utc` 填与原票一致的 UTC 到期时间。由受信操作员在受信命名空间单独预置不可变输入 Secret。键 `agent` 保存该 Agent 的 API Key，键 `binding.json` 保存下表字段。不要把凭证放入 Helm 参数、Git、构建上下文或终端输出。
 
 | 绑定字段 | 从已验证的原配置取值 |
@@ -386,6 +386,8 @@ node --import tsx --input-type=module -e '
 | `subjectDigest`、可选的 `subjectRef` | 原许可的 subject_digest，v2 另填 subject_ref |
 
 3. 在私有配置文件中按 [values.yaml](helm/permit-renewer/values.yaml) 填写镜像摘要、Secret 引用和服务 IP。路由键只引用原 Secret 的单个键。核对本集群内部两个 HTTP 服务和选择器、Kubernetes API 的地址和 HTTPS 端口。组件禁用外部 DNS，不提供入站接口。服务地址变化后重新核对配置。
+
+   先用无凭证探针实测允许的服务可达，范围外的服务和 DNS 不可达。只有集群实际执行 NetworkPolicy 时才可设置 `networkPolicyVerified: true`。其他集群需用 `egressInitImage` 指定经过审核、按摘要固定的镜像，提供 `/bin/sh` 和 `/usr/sbin/{ip6tables,iptables}-nft-restore`。该初始化容器仅在本 Pod 的独立网络命名空间用 UID 0 和 NET_ADMIN 装载规则，未挂载业务密钥和服务账号令牌。它退出后，换票主进程使用 UID 10000，丢弃全部 Linux capabilities。拒绝共享宿主机网络或自动注入其他容器。初始化失败时保留原票并检查集群限制。
 
 ```bash
 docker build --target permit-renewer -f deploy/Dockerfile -t "$IMAGE" .
