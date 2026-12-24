@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AttentionKind } from './p1';
+import { AttentionKind, isWorkbenchBasePath } from './p1';
 import { P1IntegrationId as id } from './p1-integrations';
 
 // Only the authenticated WPS transport supplies this normalized event.
@@ -116,12 +116,14 @@ export const WpsMeetingEntry = z.strictObject({
   launch: z.string().max(2048).refine(value => {
     try {
       const link = new URL(value);
-      const url = new URL(link.searchParams.get('url') ?? '');
+      const target = link.searchParams.get('url') ?? '';
+      const url = new URL(target);
       return link.protocol === 'ksoxz:' && link.host === 'xz.wps.cn' && link.pathname === '/webapp' &&
         !link.username && !link.password && !link.hash && link.searchParams.size === 3 &&
         id.safeParse(link.searchParams.get('app_id')).success && link.searchParams.get('mode') === 'window' &&
-        url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/' && url.search === '?wps=1' &&
-        /^#\/v3\/meetings\/[\w.-]+\?shell=3$/.test(url.hash);
+        url.protocol === 'https:' && url.href === target && !url.username && !url.password && url.search === '?wps=1' &&
+        url.pathname.endsWith('/') && isWorkbenchBasePath(url.pathname.slice(0, -1)) &&
+        /^#\/v3\/meetings\/(?!\.{1,2}\?)[\w.-]{1,160}\?shell=3$/.test(url.hash);
     } catch { return false; }
   }).nullable(),
 });

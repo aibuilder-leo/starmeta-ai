@@ -1,11 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { expect, it, vi } from 'vitest';
 import type { WpsPilot, WpsRobotMessage } from '@starmeta-ai/contracts/rd';
-import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService, type AuthRepository } from '../src/auth';
+import { createAuthService, type AuthRepository } from '../src/auth';
 import { openServer } from '../src/boot';
 import { openDatabase } from '../src/db';
 import { searchMeetingKnowledge } from '../src/knowledge/meetings';
@@ -74,10 +74,10 @@ async function fixture(sharedApp?: 'primary' | 'secondary') {
 }
 
 const entryPath = (projectId: string) => '/rd-api/api/wps/meeting-entry?projectId=' + encodeURIComponent(projectId);
-const enterprise = {
-  redirectUri: new URL('https://rd.example.test/rd-api/api/auth/callback'),
+const enterprise = (basePath = '') => ({
+  redirectUri: new URL('https://rd.example.test' + basePath + '/rd-api/api/auth/callback'),
   auth: (repository: AuthRepository) => createAuthService({
-    repository, publicOrigin: 'https://rd.example.test',
+    repository, basePath, publicOrigin: 'https://rd.example.test',
     challengeKeys: { activeId: 'test', keys: { test: randomBytes(32) } },
     csrfKeys: { activeId: 'test', keys: { test: randomBytes(32) } },
     oidc: {
@@ -89,19 +89,19 @@ const enterprise = {
       },
     },
   }),
-};
+});
 
-async function enterpriseSession(app: FastifyInstance, code: 'alice' | 'bob') {
-  const login = await app.inject('/rd-api/api/auth/login');
+async function enterpriseSession(app: FastifyInstance, code: 'alice' | 'bob', basePath = '') {
+  const login = await app.inject(basePath + '/rd-api/api/auth/login');
   expect(login.statusCode).toBe(303);
   const state = new URL(login.headers.location!).searchParams.get('state')!;
-  const callback = await app.inject({ url: enterprise.redirectUri.pathname + '?' + new URLSearchParams({ state, code }),
-    cookies: { [AUTH_LOGIN_COOKIE]: login.cookies.find(c => c.name === AUTH_LOGIN_COOKIE)!.value } });
+  const callback = await app.inject({ url: enterprise(basePath).redirectUri.pathname + '?' + new URLSearchParams({ state, code }),
+    cookies: Object.fromEntries(login.cookies.map(c => [c.name, c.value])) });
   expect(callback.statusCode).toBe(303);
-  return { [AUTH_SESSION_COOKIE]: callback.cookies.find(c => c.name === AUTH_SESSION_COOKIE)!.value };
+  return Object.fromEntries(callback.cookies.filter(c => c.value).map(c => [c.name, c.value]));
 }
 
-async function webFixture(withMeetings = false) {
+async function webFixture(withMeetings = false, basePath = '') {
   const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId, meetings, send, pull } = await fixture();
   const headers = { host: 'wps.example.test', 'x-forwarded-proto': 'https', 'x-starmate-wps': '1',
     origin: 'https://wps.example.test', 'content-type': 'application/json' };
@@ -112,7 +112,7 @@ async function webFixture(withMeetings = false) {
   await bridge.stop();
   await server.release();
   const web = { origin: headers.origin, appId: 'app' };
-  const auth = enterprise;
+  const auth = enterprise(basePath);
   const meeting = { meetingId: 'm1', subject: '导出评审', hostId: 'wps-bob', endedAt: Math.floor(Date.now() / 1000) + 5, resource: null };
   const hostTranscript = vi.fn<NonNullable<WpsTransport['hostTranscript']>>(async () =>
     ({ status: 'ready', text: '林岚：需要修复导出超时', truncated: false }));
@@ -154,7 +154,7 @@ async function webFixture(withMeetings = false) {
 }
 
 it('rejects the meeting entry in a read-only preview even with a signed-in enterprise account', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'wps-entry-preview-'));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'wps-entry-preview-'));
   cleanup.push(async () => { removeTestDir(dir); });
   const sourcePath = join(dir, 'source.sqlite'), shadowDir = join(dir, 'preview');
   const db = openDatabase(sourcePath);
@@ -162,7 +162,7 @@ it('rejects the meeting entry in a read-only preview even with a signed-in enter
   db.raw.close();
   mkdirSync(shadowDir);
   await prepareP1PreviewSnapshot({ sourcePath, shadowDir, viewers: [] });
-  const preview = openP1PreviewServer({ shadowDir, ...enterprise });
+  const preview = openP1PreviewServer({ shadowDir, ...enterprise() });
   cleanup.push(() => preview.release());
   const cookies = await enterpriseSession(preview.app, 'bob');
   const me = await preview.app.inject({ url: '/rd-api/api/auth/me', cookies });
@@ -229,6 +229,18 @@ it('issues a separate secure session only for the signed-in member and invalidat
   expect((await me(third.cookie)).statusCode).toBe(401);
   expect(db.all('SELECT * FROM auth_users')).toHaveLength(2);
 }, 60_000);
+
+it('keeps the deployed workbench prefix when the host opens a meeting from company login', async () => {
+  const base = '/starmeta';
+  const { app, send, projectId } = await webFixture(true, base);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  const cookies = await enterpriseSession(app, 'bob', base);
+  const result = await app.inject({ url: base + entryPath(projectId), cookies,
+    headers: { 'x-forwarded-prefix': '/untrusted' } });
+  expect(result.statusCode).toBe(200);
+  const destination = new URL(result.json().launch).searchParams.get('url');
+  expect(destination).toBe('https://wps.example.test/starmeta/?wps=1#/v3/meetings/' + projectId + '?shell=3');
+});
 
 it('grants one host-only transcript after a private reminder, then indexes a single searchable project note', async () => {
   const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, pull, hostTranscript } = await webFixture(true);

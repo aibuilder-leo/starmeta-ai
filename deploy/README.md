@@ -261,7 +261,7 @@ HTTP 入口会明文传输授权码和会话 Cookie，身份提供方和服务�
 此功能默认关闭，依赖上面的协作试点和企业版 Web。试点成员必须已有公司账号和有效的项目绑定。WPS 登录后按本人在星伴的已有权限访问工作台，包括个人对话和获准访问的其他项目。试点项目用于核对身份，登录不会增加任何项目权限。
 
 1. 准备独立于公司登录入口的 HTTPS 源，例如 `https://work.example.org`。所有试点终端都要能解析并信任其证书。仅允许受管反向代理访问后端，保留 Host，覆盖 X-Forwarded-Proto，关闭登录请求体和 Cookie 日志。保留原入口和 OIDC 回调。
-2. 网关和控制面设置相同的 `STARMATE_WPS_WEB_ORIGIN`，取上述 HTTPS 源，不加末尾斜杠。控制面另设公开应用标识 `STARMATE_WPS_WEB_APP_ID`，须与网关应用一致。应用密钥仅挂载在网关。以 `VITE_RD_AUTH_MODE=oidc` 构建 Web。先部署网关，后部署控制面，核对原有机器人和公司登录。
+2. 网关和控制面设置相同的 `STARMATE_WPS_WEB_ORIGIN`，取上述 HTTPS 源，不加末尾斜杠。会议授权入口自动附加工作台的 `STARMATE_P1_BASE_PATH`。例如设置为 `/starmeta` 时，WPS 网页应用也需要在同一前缀提供服务。控制面另设公开应用标识 `STARMATE_WPS_WEB_APP_ID`，须与网关应用一致。应用密钥仅挂载在网关。以 `VITE_RD_AUTH_MODE=oidc` 构建 Web。先部署网关，后部署控制面，核对原有机器人和公司登录。
 3. 在原应用中核对用户基础信息权限 `kso.user_base.read`，登记 H5 可信域名和换码用的固定回调 `https://work.example.org/`，保留其他回调。仅将桌面端主页改成 `https://work.example.org/?wps=1#/v3`，选客户端内标签页，核对试点成员范围再发布。客户端需支持 [requestAccess](https://open.wps.cn/documents/app-integration-dev/wps365/client/web-jsapi/business/login/requestAccess)，首次使用可能需要本人授权。
 4. 成员分别从 WPS 工作台进入，核对本人身份、私聊隔离和项目权限。检查换号、退出、取消授权和成员撤权。登录失败时可重试或回到原工作台。别把授权码放入地址、截图或工单。
 

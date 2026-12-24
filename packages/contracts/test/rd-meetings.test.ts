@@ -22,7 +22,13 @@ it('limits meeting launch to the WPS web app and a project-only HTTPS destinatio
   const target = 'https://wps.example.test/?wps=1#/v3/meetings/prj_one?shell=3';
   const link = (url: string) => 'ksoxz://xz.wps.cn/webapp?app_id=app&mode=window&url=' + encodeURIComponent(url);
   expect(WpsMeetingEntry.parse({ launch: null }).launch).toBeNull();
-  expect(WpsMeetingEntry.parse({ launch: link(target) }).launch).toBe(link(target));
+  for (const path of ['/', '/starmeta/']) {
+    const launch = link(target.replace('/?wps', path + '?wps'));
+    expect(WpsMeetingEntry.parse({ launch }).launch).toBe(launch);
+  }
+  for (const path of ['/a/b/', '/a/../', '/%2f/', '/readyz/', '/bad', '//']) {
+    expect(WpsMeetingEntry.safeParse({ launch: link(target.replace('/?wps', path + '?wps')) }).success).toBe(false);
+  }
   for (const launch of [target, link(target.replace('https:', 'http:')), link(target + '&code=x'),
     link(target.replace('meetings', 'admin')), link(target).replace('xz.wps.cn', 'invalid.test'), link(target) + '&url=x']) {
     expect(WpsMeetingEntry.safeParse({ launch }).success).toBe(false);

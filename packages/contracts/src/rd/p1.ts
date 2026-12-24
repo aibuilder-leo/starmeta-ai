@@ -2,6 +2,11 @@ import { z } from 'zod';
 import { CodingArtifacts, ContentHash, EvidenceText, GitCommitSha, RepositoryPath } from './evidence';
 import { InboundEnvelope } from './inbound';
 
+/** The workbench is served at the root or at a single deployment-owned prefix. */
+export function isWorkbenchBasePath(value: string): boolean {
+  return value === '' || (/^\/[a-z0-9][a-z0-9_-]{0,62}$/.test(value) && value !== '/healthz' && value !== '/readyz');
+}
+
 const Id = z.string().min(1).refine((value) => value.trim().length > 0, 'Expected a non-blank ID');
 const Version = z.number().int().positive();
 const UtcTime = z.iso.datetime();
