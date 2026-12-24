@@ -283,6 +283,7 @@ export function ShellApp() {
   const teamAccess = { projects: features?.groups ? groupProjects : [], refresh: refreshGroups };
 
   const conversations = route.name === 'home' || route.name === 'chat';
+  const intakeProject = scopeReady && !overview?.preview && project && overview?.intakeProjectIds?.includes(project.id) ? project : null;
   const exploreProjects = scopeReady && !overview?.preview ? projects.filter(p => overview?.explorationProjectIds?.includes(p.id)) : [];
   const discussion = route.name==='discussion';
   const reading = !narrow && (conversations && !activityOpen || discussion && !membersOpen);
@@ -306,8 +307,12 @@ export function ShellApp() {
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane go={go} onRemove={onRemove} collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projects={projects} projectId={project?.id} meName={meName} inbox={inbox} closeSheet={() => show(undefined)}
-          exploration={exploreProjects.length > 0 && <ExplorationNav go={go} active={route.name === 'explore'}
-            projects={exploreProjects} current={project?.id} />}
+          exploration={<>{intakeProject && <button type="button" className="work-story"
+            aria-current={route.name === 'admin' && route.tab === 'intake' ? 'page' : undefined}
+            onClick={() => go('/admin/project/' + encodeURIComponent(intakeProject.id) + '/intake')}>
+            <WorkspaceIcon name="inbox"/> 主动接单</button>}
+            {exploreProjects.length > 0 && <ExplorationNav go={go} active={route.name === 'explore'}
+              projects={exploreProjects} current={project?.id} />}</>}
           projectEntry={registration.available && <button type="button" className="entry-project"
             aria-label={registration.allowed ? '接入项目' : '项目接入说明'} aria-haspopup="dialog"
             onClick={() => { show(undefined); if (registration.allowed) registration.show(); else setEntryHelp(true); }}>

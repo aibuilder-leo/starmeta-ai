@@ -170,7 +170,7 @@ export interface SandboxVerificationRequest {
   baseSha: string;
   candidateSha: string;
   /** 控制面导出的候选 bundle（含摘要）；沙箱只按摘要检出。 */
-  bundle: { path: string; digest: string };
+  bundle: { path: string; digest: string; shallowBase?: string };
   commands: ProjectCommand[];
   acceptance: string[];
   acceptanceChecks?: AcceptanceCheck[];
@@ -251,7 +251,8 @@ export async function runSandboxVerification(request: SandboxVerificationRequest
   const id = sandboxId;
   let checkSource: () => Promise<SourceIntegrity> = () => sandboxSourceIntegrity(request, id);
   try {
-    await provider.importBundle(sandboxId, request.bundle.path, request.bundle.digest, request.candidateSha);
+    if (request.bundle.shallowBase && request.bundle.shallowBase !== request.baseSha) throw new Error('sandbox_base_mismatch');
+    await provider.importBundle(sandboxId, request.bundle.path, request.bundle.digest, request.candidateSha, request.bundle.shallowBase);
     if (supportsVerificationCheckpoint(provider)) {
       const checkpoint = await provider.captureVerificationCheckpoint(id, request.candidateSha, request.signal);
       checkSource = async () => {

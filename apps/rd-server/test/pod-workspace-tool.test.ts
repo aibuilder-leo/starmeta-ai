@@ -133,6 +133,42 @@ describe('P0-D packaged Pod workspace helper', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('omits history before a frozen repair base without truncating the checkout or losing verification ancestry', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-helper-shallow-'));
+    try {
+      const seed = ensureSeedRepo(join(dir, 'seed'));
+      const work = join(dir,'work'), verify = join(dir,'verify');
+      mkdirSync(work);
+      mkdirSync(verify);
+      const head = (repo:string) => gitOk(repo,['rev-parse','HEAD'],dir);
+      const count = (repo:string) => gitOk(repo,['rev-list','--count','HEAD'],dir);
+      const commit = (repo:string) => gitOk(repo,['commit','--allow-empty','-m','revision'],dir);
+      const load = (path:string, sha:string, base:string) => {
+        const bundle=exportBundle(seed.path,dir,dir,sha,base);
+        const bytes=readFileSync(bundle.path);
+        return run(path,'import',[sha,bundle.digest,base,String(bytes.toString('base64').length)],bytes);
+      };
+      commit(seed.path);
+      const base=head(seed.path);
+      expect(load(work,base,base).stdout).toBe(base);
+      // Counting commits alone would miss a bundle that still shipped the entire history.
+      expect(()=>gitOk(work,['cat-file','-e',seed.sha],dir)).toThrow();
+      expect(count(work)).toBe('1');
+      expect(count(seed.path)).toBe('2');
+      commit(work);
+      const sha=head(work);
+      const exported=run(work,'export',[base]);
+      const bytes=Buffer.from(exported.stdout.split('\n')[1]!,'base64');
+      const path=join(dir,'candidate.bundle');
+      writeFileSync(path,bytes);
+      expect(importCandidate({path,digest:hash(bytes),cwd:seed.path,home:dir,expectedCurrent:base})).toBe(sha);
+      expect(load(verify,sha,base).stdout).toBe(sha);
+      expect(count(verify)).toBe('2');
+      expect(count(seed.path)).toBe('3');
+      expect(()=>exportBundle(seed.path,dir,dir,base,sha)).toThrow('invalid_base');
+    } finally { rmSync(dir, { recursive:true,force:true }); }
+  });
+
   it('round-trips a fixed baseline and candidate bundle through the platform ref format', () => {
     const dir = mkdtempSync(join(tmpdir(), 'starmate-helper-bundle-'));
     try {

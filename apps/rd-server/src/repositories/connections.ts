@@ -11,7 +11,7 @@ import type { Db } from '../db';
 import { git, gitEnv } from '../git';
 import { workbenchPath } from '../workbench-path';
 import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
-import { GithubPublisher } from '../publisher';
+import { GithubPublisher, type Publisher } from '../publisher';
 import { brokeredGithubPublisher, readGithubDeliveryBinding, type GithubDeliveryBinding } from './github-delivery';
 import { GithubCodeHost } from '../codehost';
 import { githubCheckoutTimeoutMs, githubConnectorActor, githubConnectorFromEnv, githubItems, type GithubConnector } from './github-connector';
@@ -194,6 +194,7 @@ interface OAuthState {
 }
 
 export class RepositoryConnections {
+  private readonly intakePublishers = new Map<string, Publisher>();
   private readonly fetchImpl: typeof fetch;
   private readonly pending = new Map<string, OAuthState>();
   private readonly connecting = new Set<string>();
@@ -262,6 +263,17 @@ export class RepositoryConnections {
       throw new RdError(ErrorCodes.validation, '需要 GitHub 公开邮箱与登录邮箱一致');
     return { account: String(user.id), email: user.email.toLowerCase() };
   }
+
+  bindIntakePublisher(id: string, publisher: Publisher) {
+    const row = this.connection(id);
+    const project = this.db.get<{ gitlab_id: string }>('SELECT gitlab_id FROM projects WHERE id=?',id);
+    if (publisher.mode !== 'ezone' || row?.source !== 'ezone-token' || !project ||
+        !publisher.matchesRepository?.(project.gitlab_id,row.remote) || this.intakePublishers.has(id))
+      throw new RdError(ErrorCodes.unauthorized_action, 'EzOne 评审与接入仓库不匹配');
+    this.intakePublishers.set(id,publisher);
+  }
+
+  intakePublisher(id: string) { return this.intakePublishers.get(id); }
 
   githubPublisher(id: string): GithubPublisher | undefined {
     const row = this.connection(id);

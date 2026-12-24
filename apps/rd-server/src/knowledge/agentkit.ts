@@ -3,7 +3,7 @@ import {
   KNOWLEDGE_MAX_HITS, KNOWLEDGE_MAX_HIT_CHARS, KNOWLEDGE_MAX_TOTAL_CHARS, makeKnowledgeHit,
   type KnowledgeHit, type KnowledgeUnavailableReason,
 } from '@starmeta-ai/contracts/rd';
-import { readBoundedJson } from './bounded-json';
+import { readBoundedJson } from '../bounded-json';
 import { KsyunError, ksyunClientFromEnv, type KsyunClient } from './ksyun';
 import { knowledgeRedactor } from './redaction';
 import { agentEngineBrokerFromEnv } from './agentengine-broker';

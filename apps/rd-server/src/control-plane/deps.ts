@@ -29,7 +29,7 @@ export interface ServerConfigView {
   gitlab: { baseUrl: string; tokenPresent: boolean; projectId: string; httpRemoteConfigured: boolean };
   github?: { baseUrl: string; tokenPresent: boolean; repo: string; httpRemoteConfigured: boolean };
   runtime: 'fake' | 'dsh';
-  publisher: 'fake' | 'gitlab' | 'github';
+  publisher: 'fake' | 'gitlab' | 'github' | 'ezone';
   model?: { name: string | null; baseConfigured: boolean; apiKeyPresent: boolean };
   knowledge?: { provider?: string; configured: boolean };
 }

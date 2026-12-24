@@ -344,6 +344,58 @@ describe('model cost metering', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 
+  it('offers plan or ask after scoped inspection, with no automatic approval or loss of max effort', async () => {
+    const dir = tmp('rd-repair-plan-');
+    const upstream = fakeUpstream(['data: [DONE]\n\n']);
+    const tools = ['starmate_read_file', 'starmate_finish'].map(name => ({
+      type:'function',function:{name:'mcp__starmate__' + name,parameters:{type:'object'}},
+    }));
+    try {
+      mkdirSync(join(dir, 'src')); mkdirSync(join(dir, 'tests'));
+      for (const path of ['README.md','src/menu.ts','tests/menu.test.ts']) writeFileSync(join(dir,path), 'sample');
+      const template = (await readEmployeeTemplate()).template;
+      const proxy = await openRuntimeProxy({
+        attemptId:'a',taskId:'t',runId:'r',epoch:1,nodeType:'understand',cwd:dir,home:dir,fence:()=>undefined,
+        snapshot:{goal:'排查',planHash:null,planConfirmed:false,allowedPaths:[],answers:[],
+          delivery:null,publicNumber:'T-1',taskKind:'coding',intakeRepair:true,positionWritablePaths:['src/**','tests/**'],
+          repoMap:{topLevel:[],tree:[],docs:['README.md'],scripts:[],languages:[],manifests:[],truncated:false}},
+      }, {template} as CompiledEmployeeConfiguration,
+      {baseUrl:'https://example.invalid/v1',model:'test',reasoningEffort:'max'},upstream.fetchImpl);
+      try {
+        const invoke = async (name: string, args: Record<string,unknown>) => {
+          const result = await fetch('http://127.0.0.1:'+proxy.port+'/mcp', { method:'POST',
+            headers:{authorization:'Bearer '+proxy.token,'content-type':'application/json'},
+            body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}}) });
+          return (await result.json() as {result:{isError?:boolean;content:[{text:string}]}}).result;
+        };
+        const read = async (path:string) => expect((await invoke('starmate_read_file',{path})).content[0].text).toContain('sample');
+        await read('src/menu.ts');
+        for (let i=0;i<14;i++) await callModel(proxy,{tools,messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
+        await read('tests/menu.test.ts');
+        await callModel(proxy,{tools,messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
+        await read('README.md');
+        await callModel(proxy,{tools,messages:[]});
+        const last = upstream.calls.at(-1)!.body;
+        expect(last.reasoning_effort).toBe('max');
+        expect(last.tools).toMatchObject([tools[1]]);
+        expect(JSON.stringify(last.tools)).toContain('ask');
+        expect(proxy.result()).toBeNull();
+        await callModel(proxy,{messages:[]});
+        expect(upstream.calls.at(-1)?.body.tools).toBeUndefined();
+        const stale = await invoke('starmate_read_file', { path: 'src/menu.ts' });
+        expect(stale.isError).toBe(true);
+        expect(stale.content[0].text).toContain('starmate_finish');
+        expect(stale.content[0].text).not.toContain('sample');
+        expect(proxy.result()).toBeNull();
+        const ask = { type: 'ask', questions: [{ id: 'reason', prompt: '需要哪个页面的复现步骤？', options: [{ id: 'a', label: '菜单页' }] }] };
+        await invoke('starmate_finish',ask);
+        expect(proxy.result()).toEqual(ask);
+      } finally { await proxy.close(); }
+    } finally { rmSync(dir,{recursive:true,force:true}); }
+  });
+
   it('does not meter when no price is configured, but still measures usage', async () => {
     const dir = tmp('rd-proxy-unpriced-');
     const meterCalls: Array<{ modelCostMilli: number }> = [];

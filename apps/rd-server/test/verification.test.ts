@@ -39,6 +39,18 @@ describe('independent verification and controlled commands', () => {
       expect(gitOk(f.repo.path, ['status', '--porcelain'], f.home)).toBe('');
     } finally { f.cleanup(); }
   });
+  it.runIf(process.platform === 'darwin')('keeps large tracked trees immutable while allowing independent build output', async () => {
+    const f = fixture();
+    try {
+      for (let i = 0; i < 1800; i++) writeFileSync(join(f.repo.path, 'src', `tracked-fixture-${i}.txt`), 'value');
+      gitOk(f.repo.path, ['add', '.'], f.home); gitOk(f.repo.path, ['commit', '-m', 'large candidate'], f.home);
+      const check = `node -e 'const f=require("fs"),p="src/tracked-fixture-0.txt"; f.writeFileSync("generated.txt",f.readFileSync(p)); try{f.writeFileSync(p,"changed");process.exit(1)}catch{} try{f.renameSync("src","moved");process.exit(2)}catch{}'`;
+      const result = await verifyCandidate({ repoPath: f.repo.path, worktree: f.repo.path, home: f.home, baseSha: f.repo.sha,
+        allowedPaths: ['src/**'], acceptance: [], testCommands: [], commands: [command('test', check)] });
+      expect(result.tests[0]?.status).toBe('pass');
+      expect(result.passed).toBe(true);
+    } finally { f.cleanup(); }
+  }, 30000);
   it('preparation failure prevents test execution and unknown formats cannot pass', async () => {
     const f = fixture();
     try {

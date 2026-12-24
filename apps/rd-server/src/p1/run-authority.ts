@@ -1,5 +1,6 @@
 import { ExecutionCommand, RdError, ErrorCodes, requestHash, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
+import { intakeTaskAllowed } from '../intake/claims';
 import { p1ChildBinding } from './child-execution';
 import { reworkBinding, requireReworkAuthority } from './delivery-decisions';
 import { SqliteProjectAccess } from './project-access';
@@ -71,6 +72,7 @@ function inspectLineage(db: Db, taskId: string, runId: string, access?: SqlitePr
       if (!db.get(`SELECT 1 FROM tasks t JOIN employee_projects ep ON ep.project_id=t.project_id
         AND ep.employee_id=t.employee_id AND ep.status='ready' WHERE t.id=?`, taskId)) return false;
       if (current && (!run.latest || run.lease_epoch !== binding.epoch)) return false;
+      if (!intakeTaskAllowed(db, taskId)) return false;
       access.assertTaskRelationships(taskId, run.project_id);
       // The replacement is authorized by its present operator. Earlier retries supply provenance.
       if (binding.kind === 'retry' && current && !replacingFailedRun) access.requireTaskOperator(binding.actor, taskId);

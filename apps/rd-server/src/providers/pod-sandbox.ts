@@ -253,6 +253,7 @@ export interface PodAdmissionResult {
 }
 
 export class PodSandboxProvider implements SandboxProvider {
+  readonly supportsShallowImport = true;
   readonly id = 'agentkit-e2b' as const;
   private readonly fetchImpl: typeof fetch;
   private readonly namespace: string;
@@ -424,10 +425,11 @@ export class PodSandboxProvider implements SandboxProvider {
     throw new PodSandboxError('pod_sandbox_rejected', '无法核对候选检查点');
   }
 
-  async importBundle(sandboxId: string, bundlePath: string, digest: string, checkout: string): Promise<void> {
+  async importBundle(sandboxId: string, bundlePath: string, digest: string, checkout: string, shallowBase?: string): Promise<void> {
     const bundle = readFileSync(bundlePath);
     if (bundle.length > MAX_BUNDLE_BYTES || hashOf(bundle) !== digest) throw new PodSandboxError('pod_sandbox_rejected', '基线 bundle 超限或摘要校验失败');
-    const result = await this.query(sandboxId, 'import', [checkout, digest], { stdin: bundle.toString('base64'), timeoutMs: 120_000 });
+    const refs = shallowBase ? [checkout, digest, shallowBase] : [checkout, digest];
+    const result = await this.query(sandboxId, 'import', refs, { stdin: bundle.toString('base64'), timeoutMs: 120_000 });
     if (result.trim() !== checkout) throw new PodSandboxError('pod_sandbox_rejected', '沙箱基线提交与固定基线不一致');
   }
 

@@ -1,6 +1,7 @@
 import { assertIndependentWorkspace, isIndependentWorkspace } from '../repositories/independent-workspace';
 import { isModelPause } from './parallel';
-import { isDiffOnlyCard } from '../chat/task-start';
+import { assertIntakeTask } from '../intake/claims';
+import { CardSource, isDiffOnlyCard } from '../chat/task-start';
 import { git } from '../git';
 import type { EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
 import {
@@ -9,11 +10,17 @@ import {
 import type { EvidenceRow, PlanRow, ProjectRow, TaskRow } from '../store';
 import { currentGatePolicy } from '../gates';
 import { p1RunAuthority } from '../p1/run-authority';
+import { employeeProjectPermission } from '../p1/employee-project-permissions';
 import * as shared from './shared';
 import { taskPosition } from './positions';
 import type { ControlPlaneDeps } from './deps';
 
-export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: ProjectRow): void {
+export function intakeForTask(task: TaskRow) {
+  if (task.source_kind === 'task_card')
+    return CardSource.parse(JSON.parse(task.source_ref_json)).intakeRef;
+}
+
+export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: ProjectRow, intake?: CardSource['intakeRef']): void {
   if ((JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
     throw new RdError(ErrorCodes.conflict, '项目未确认代码会检出到云端沙箱', { reason: 'cloud_upload_not_confirmed' });
   }
@@ -26,16 +33,26 @@ export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: Projec
     assertIndependentWorkspace(deps.store, project, deps.workspace.dataDir);
     return;
   }
+  if (intake?.baseSha) {
+    const row = deps.repositoryConnections?.connection(project.id);
+    const origin = git(project.repo_path, ['remote','get-url','origin'], deps.workspace.dataDir);
+    if (deps.runtime.id !== 'dsh' || deps.sandboxProvider.id === 'fake' || row?.source !== 'ezone-token' ||
+        origin.status !== 0 || row.remote !== origin.stdout.trim() ||
+        (intake.repairTarget && !deps.repositoryConnections?.intakePublisher(project.id)?.matchesRepository?.(
+          project.gitlab_id ?? '', row.remote)))
+      throw new RdError(ErrorCodes.unauthorized_action, '自动接单需要匹配的 EzOne 检出和真实沙箱');
+    return;
+  }
   assertP1Repository(deps, project);
 }
 
 export function publisherForProject(deps: ControlPlaneDeps, projectId: string) {
   if (isIndependentWorkspace(deps.store, projectId))
     throw new RdError(ErrorCodes.unauthorized_action, '独立工作区没有发布连接');
-  const bound = deps.repositoryConnections?.githubPublisher(projectId);
+  const bound = deps.repositoryConnections?.intakePublisher(projectId) ?? deps.repositoryConnections?.githubPublisher(projectId);
   if (!bound) return deps.publisher;
   if (!deps.state.p1Active || deps.runtime.id !== 'dsh' || !deps.sandboxProvider || deps.sandboxProvider.id === 'fake') {
-    throw new RdError(ErrorCodes.not_ready, '真实 GitHub 交付需要企业工作台和已准入的真实沙箱');
+    throw new RdError(ErrorCodes.not_ready, '真实仓库交付需要企业工作台和已准入的真实沙箱');
   }
   return bound;
 }
@@ -45,7 +62,7 @@ export function codeHostForProject(deps: ControlPlaneDeps, projectId: string) {
   return deps.repositoryConnections?.githubCodeHost(projectId) ?? deps.codeHost;
 }
 
-export function assertP1Repository(deps: ControlPlaneDeps, project: ProjectRow): void {
+export function assertP1Repository(deps: ControlPlaneDeps, project: ProjectRow, task?: TaskRow): void {
   const settings = JSON.parse(project.settings_json) as { codeHostKind?: string; remoteProjectRef?: string };
   const publisher = publisherForProject(deps, project.id);
   if (publisher.mode === 'fake') {
@@ -55,8 +72,17 @@ export function assertP1Repository(deps: ControlPlaneDeps, project: ProjectRow):
     return;
   }
   const origin = git(project.repo_path, ['remote', 'get-url', 'origin'], deps.workspace.dataDir);
+  if (publisher.mode === 'ezone') {
+    const connection = deps.repositoryConnections?.connection(project.id);
+    if (!task || task.project_id !== project.id || task.parent_task_id ||
+        intakeForTask(task)?.repairTarget !== 'ezone-review' || !assertIntakeTask(deps.store.database,task) ||
+        !employeeProjectPermission(deps.store.database,task.employee_id,project.id).publish ||
+        connection?.source !== 'ezone-token' || connection.remote !== origin.stdout.trim() || settings.codeHostKind ||
+        deps.repositoryConnections?.intakePublisher(project.id) !== publisher)
+      throw new RdError(ErrorCodes.unauthorized_action, '只允许已授权的 Galaxy 修复提交 EzOne 评审');
+  }
   if (deps.runtime.id !== 'dsh' || !deps.sandboxProvider || deps.sandboxProvider.id === 'fake' ||
-    settings.codeHostKind !== publisher.mode || !project.gitlab_id || project.gitlab_id !== settings.remoteProjectRef ||
+    (publisher.mode !== 'ezone' && settings.codeHostKind !== publisher.mode) || !project.gitlab_id || project.gitlab_id !== settings.remoteProjectRef ||
     origin.status !== 0 || !publisher.matchesRepository?.(project.gitlab_id, origin.stdout.trim())) {
     throw new RdError(ErrorCodes.unauthorized_action, '项目仓库、真实运行环境与发布连接尚未匹配');
   }
@@ -109,7 +135,10 @@ export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: 
     (isIndependentWorkspace(deps.store, task.project_id) || isDiffOnlyCard(task) || (task.parent_task_id && isDiffOnlyCard(deps.store.mustTask(task.parent_task_id)))))
     throw new RdError(ErrorCodes.unauthorized_action, '任务卡限定仅交付代码差异');
   const role = taskPosition(deps.store, task);
-  if ((role?.position === 'test' && delivery !== 'diff') || (role?.position === 'review' && !['analysis_report','report'].includes(delivery)))
+  const repairReview = role?.position === 'repair' && delivery === 'merge_request' && deps.state.p1Active &&
+    !task.parent_task_id && intakeForTask(task)?.repairTarget === 'ezone-review' &&
+    deps.repositoryConnections?.intakePublisher(task.project_id)?.mode === 'ezone';
+  if (((role?.position === 'test' || role?.position === 'repair') && delivery !== 'diff' && !repairReview) || (role?.position === 'review' && !['analysis_report','report'].includes(delivery)))
     throw new RdError(ErrorCodes.unauthorized_action, '岗位不允许此交付方式');
   if ((task.trial || task.read_only_reason) && (delivery === 'push' || delivery === 'merge_request')) throw new RdError(ErrorCodes.unauthorized_action, '试运行或只读假设会话不能发布');
   // v3：分析类交付分析报告，发布类交付发布记录，评审类交付评审报告；都必须是只读类型。
@@ -122,6 +151,7 @@ export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: 
 }
 
 export function assertCurrentTaskAuthorization(deps: ControlPlaneDeps, task: TaskRow): void {
+  assertIntakeTask(deps.store.database, task);
   if (!deps.store.readyEmployeeProjects(task.employee_id).includes(task.project_id))
     throw new RdError(ErrorCodes.forbidden, '员工的项目授权已撤回或尚未就绪');
   if (task.parent_task_id && deps.store.database.get('SELECT 1 FROM parallel_lanes WHERE child_id=?', task.id)) {

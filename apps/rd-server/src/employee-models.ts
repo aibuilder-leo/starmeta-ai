@@ -25,6 +25,15 @@ export function employeeModelCatalog(env: NodeJS.ProcessEnv) {
   return { models, reasoningModels };
 }
 
+export function platformModel(env: NodeJS.ProcessEnv, model: string, reasoningModels: string[]) {
+  const value = env.STARMATE_MODEL_FIXED_EFFORT?.trim();
+  if (!value) return {};
+  const effort = EmployeeModelChoice.shape.reasoning.exclude(['default']).safeParse(value);
+  if (!effort.success || !reasoningModels.includes(model))
+    throw new Error('请核对 STARMATE_MODEL_FIXED_EFFORT 和默认模型的推理能力');
+  return { platformManaged: true, reasoningEffort: effort.data };
+}
+
 /** A previous default may be pinned to a different gateway. Never retry on another identity. */
 export function previousModelRoute(env: NodeJS.ProcessEnv, models: string[]) {
   const model = env.STARMATE_PREVIOUS_MODEL_NAME?.trim();
@@ -57,13 +66,16 @@ export class EmployeeModels {
     this.ceiling = Math.min(base.maxTokens ?? MAX_EMPLOYEE_OUTPUT_TOKENS, MAX_EMPLOYEE_OUTPUT_TOKENS);
   }
 
-  private current(id: string) {
-    return EmployeeModelChoice.parse(this.store.getSetting(setting(id)) ?? inherit);
+  private current(id: string): EmployeeModelChoice {
+    const choice = EmployeeModelChoice.parse(this.store.getSetting(setting(id)) ?? inherit);
+    if (!this.base.platformManaged) return choice;
+    return { ...choice, model: this.base.model, reasoning: this.base.reasoningEffort! };
   }
 
   view(id: string, editable: boolean) {
     if (!EmployeeModelId.safeParse(this.base.model).success) throw unavailable();
-    return EmployeeModelView.parse({ version: this.store.mustEmployee(id).version, editable,
+    return EmployeeModelView.parse({ version: this.store.mustEmployee(id).version, editable: editable && !this.base.platformManaged,
+      ...(this.base.platformManaged ? { platformManaged: true } : {}),
       defaultModel: this.base.model, models: this.models, reasoningModels: this.reasoningModels,
       ceiling: this.ceiling, choice: this.current(id) });
   }
@@ -74,6 +86,8 @@ export class EmployeeModels {
       || (choice.reasoning !== 'default' && !this.reasoningModels.includes(model))) throw unavailable();
     const { previous, ...defaults } = this.base;
     const route = { ...defaults, model };
+    // A task snapshot (including "default") stays authoritative across platform changes.
+    if (this.base.platformManaged || model !== this.base.model) delete route.reasoningEffort;
     if (previous?.model === model) {
       route.baseUrl = previous.baseUrl;
       route.apiKey = previous.apiKey;
@@ -108,6 +122,7 @@ export class EmployeeModels {
   }
 
   check(id: string, body: z.infer<typeof EmployeeModelUpdate>) {
+    if (this.base.platformManaged) throw new RdError(ErrorCodes.conflict, '模型与推理强度由平台统一设置');
     if (this.store.getSetting('kill_switch') === true) throw unavailable();
     if (this.store.mustEmployee(id).version !== body.expectedVersion)
       throw new RdError(ErrorCodes.version_conflict, '员工配置已变更，请刷新后重试');
@@ -115,6 +130,7 @@ export class EmployeeModels {
   }
 
   save(id: string, body: z.infer<typeof EmployeeModelUpdate>, key: string) {
+    if (this.base.platformManaged) throw new RdError(ErrorCodes.conflict, '模型与推理强度由平台统一设置');
     return this.store.atomic(() => {
       const hash = requestHash({ id, ...body });
       const old = this.store.getIdem(key);

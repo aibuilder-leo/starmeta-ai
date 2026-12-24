@@ -206,6 +206,15 @@ describe('V4 starmate_exec：授权快照与只读阶段', () => {
     const analysis = context(f, { nodeType: 'execute', taskKind: 'review', workKind: 'analysis', planConfirmed: true });
     attachSandbox(f, analysis);
     expect(runtimeTools(analysis, configuration).map((tool) => tool.name)).toContain('starmate_exec');
+    const intake = { ...analysis,snapshot:{ ...analysis.snapshot,analysisMode:'code_only' as const,intake:true as const } };
+    const tools = runtimeTools(intake,configuration);
+    const names = tools.map(tool=>tool.name);
+    expect(tools.find(t=>t.name==='starmate_finish')?.inputSchema).toMatchObject({
+      properties: { type:{ const:'analysis_report' } },
+    });
+    expect(names).toContain('starmate_read_file');
+    expect(names).toContain('starmate_finish');
+    expect(names).not.toContain('starmate_exec');
     const proxy = await openRuntimeProxy(analysis, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
     try {
       const result = await toolCall(proxy, 'starmate_exec', { command: 'cat package.json' });

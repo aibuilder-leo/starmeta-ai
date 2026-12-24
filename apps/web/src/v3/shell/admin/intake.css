@@ -1,0 +1,20 @@
+.sm-shell .galaxy-intake { display:grid; gap:14px; min-width:0; color:var(--fg); font-size:14px; }
+.sm-shell .galaxy-intake :is(h2,h3,p) { margin:0; overflow-wrap:anywhere; }
+.sm-shell .galaxy-intake h2 { font-size:19px; }
+.sm-shell .galaxy-intake h3 { font-size:15px; line-height:1.55; }
+.sm-shell .galaxy-intake :is(.gi-meta,p,.gi-bar > span) { color:var(--fg-2); font-size:13px; line-height:1.6; }
+.sm-shell .galaxy-intake [role="alert"] { color:var(--danger,#bd4b25); }
+.sm-shell .galaxy-intake :is(.gi-bar,.gi-meta,.gi-actions) { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; }
+.sm-shell .galaxy-intake .gi-bar { justify-content:space-between; }
+.sm-shell .galaxy-intake article { border-top:1px solid var(--line); padding:14px 0 4px; display:grid; gap:7px; min-width:0; }
+.sm-shell .galaxy-intake .gi-rule { border:1px solid var(--line-2); background:var(--panel); padding:16px; border-radius:14px; display:grid; gap:12px; }
+.sm-shell .galaxy-intake summary { color:var(--accent); cursor:pointer; font-size:13px; width:fit-content; }
+.sm-shell .galaxy-intake .gi-settings { padding-top:12px; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr)); gap:12px; }
+.sm-shell .galaxy-intake label { display:grid; gap:6px; align-items:center; font-size:13px; }
+.sm-shell .galaxy-intake :is(select,input[type="number"],textarea) { border-radius:8px; padding:9px; width:100%; min-width:0; background:var(--panel); color:inherit; border:1px solid var(--line-2); font:inherit; }
+.sm-shell .galaxy-intake .gi-existing { display:flex; grid-column:1/-1; }
+.sm-shell .galaxy-intake .gi-settings .gi-bar { grid-column:1/-1; }
+.sm-shell .galaxy-intake textarea { display:block; margin:10px 0; min-height:76px; resize:vertical; }
+.sm-shell .galaxy-intake .gi-branch { display:grid; justify-items:start; gap:7px; margin-top:4px; border-left:2px solid var(--line-2); padding-left:12px; font-size:13px; min-width:0; }
+.sm-shell .galaxy-intake code { overflow-wrap:anywhere; white-space:normal; font-size:12px; }
+.sm-shell .galaxy-intake .gi-meta a { color:var(--accent); font-weight:600; }

@@ -372,8 +372,12 @@ test('改过配置而暂停的自动改代码职责，在工作台恢复时带�
   await page.route('**/rd-api/api/**', route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (path.endsWith('/state')) {
+      const trigger = [coding, review].find(duty => path === '/rd-api/api/triggers/' + duty.id + '/state');
+      if (!trigger) return route.fulfill({ status: 404, json: {} });
       states.push({ path, ...(request.postDataJSON() as Record<string, unknown>) });
-      return route.fulfill({ json: { trigger: { ...coding, state: 'enabled', version: 5 } } });
+      trigger.state = 'enabled';
+      trigger.version++;
+      return route.fulfill({ json: { trigger } });
     }
     if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [{ id: 'prj_demo', name: '费用中心' }], employees: [{ ...staff, projectIds: ['prj_demo'] }],
       manageableProjectIds: ['prj_demo'], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
@@ -385,12 +389,12 @@ test('改过配置而暂停的自动改代码职责，在工作台恢复时带�
   await page.getByTestId('duty-toggle-trg_code').click();
   await expect.poll(() => states.length).toBe(1);
   expect(states[0]).toMatchObject({ path: '/rd-api/api/triggers/trg_code/state', event: 'resume', expectedVersion: 4, acknowledgeCodingAutonomy: true });
-  // 等第一次操作后的列表刷新完成，再操作第二条。
-  await expect(page.getByTestId('duty-toggle-trg_review')).toBeEnabled();
-  await page.waitForLoadState('networkidle');
+  // Request arrival can precede the list refresh that temporarily disables both buttons.
+  await expect(page.getByTestId('duty-toggle-trg_code')).toHaveText('暂停');
   await page.getByTestId('duty-toggle-trg_review').click();
-  await expect.poll(() => states.length).toBe(2);
-  expect(states[1]).toMatchObject({ event: 'resume' });
+  await expect(page.getByTestId('duty-toggle-trg_review')).toHaveText('暂停');
+  expect(states).toHaveLength(2);
+  expect(states[1]).toMatchObject({ path:'/rd-api/api/triggers/trg_review/state',event:'resume',expectedVersion:4 });
   expect(states[1]).not.toHaveProperty('acknowledgeCodingAutonomy');
 });
 

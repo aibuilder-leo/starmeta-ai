@@ -173,7 +173,8 @@ function presentWorkspaceText(ctx: AttemptContext, path: string, text: string, s
   // Git counts newline-terminated records. A final separator has no line of its own.
   if (lines.at(-1) === '') lines.pop();
   const start = Math.max(1, Math.trunc(startLine));
-  const end = Math.min(lines.length, endLine === undefined ? start + 199 : Math.max(start, Math.trunc(endLine)), start + 499);
+  const defaultLines = ctx.snapshot.intakeRepair ? 60 : 200;
+  const end = Math.min(lines.length, endLine === undefined ? start + defaultLines - 1 : Math.max(start, Math.trunc(endLine)), start + 499);
   ctx.fence(ctx.epoch);
   const numbered = lines.slice(start - 1, end).map((line, index) => `${start + index}: ${line}`).join('\n');
   return { path, baseSha: ctx.snapshot.baseSha, sha256: contentHash(text), startLine: start, endLine: end, totalLines: lines.length,

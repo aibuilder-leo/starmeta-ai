@@ -161,7 +161,10 @@ async function writeFile(relative, expected, encodedLength) {
   } finally { rmSync(stage, { force: true }); }
 }
 
-async function importBundle(checkout, digest, encodedLength) {
+async function importBundle(checkout, digest, ...framing) {
+  const encodedLength = framing.pop();
+  const shallowBase = framing[0];
+  if (framing.length > 1 || (framing.length && !shaPattern.test(shallowBase))) throw new Error('invalid_boundary');
   const bytes = await readStdin(MAX_BUNDLE_BYTES, encodedLength);
   if (!shaPattern.test(checkout) || hashOf(bytes) !== digest) throw new Error('invalid_bundle');
   const dir = mkdtempSync(join(tmpdir(), 'starmate-import-'));
@@ -173,7 +176,9 @@ async function importBundle(checkout, digest, encodedLength) {
     const heads = git(['bundle', 'list-heads', path]).split('\n');
     const head = /^(?:[0-9a-f]{40}|[0-9a-f]{64}) (refs\/starmate\/export\/[0-9a-f-]+)$/.exec(heads[0]);
     if (heads.length !== 1 || !head || !heads[0].startsWith(checkout + ' ')) throw new Error('invalid_bundle_head');
+    if (shallowBase) writeFileSync(join(root, '.git', 'shallow'), shallowBase + '\n', { flag: 'wx', mode: 0o600 });
     git(['fetch', '-q', '--no-tags', '--', path, head[1]]);
+    if (shallowBase) git(['merge-base', '--is-ancestor', shallowBase, checkout]);
     git(['checkout', '-q', '--detach', checkout]);
     process.stdout.write(git(['rev-parse', 'HEAD']));
   } finally { rmSync(dir, { recursive: true, force: true }); }

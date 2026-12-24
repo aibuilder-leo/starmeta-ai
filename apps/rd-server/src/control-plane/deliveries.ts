@@ -15,6 +15,7 @@ import {
   AnalysisReport, analysisReportIssues, confidenceCeiling, reworkComment,
 } from '@starmeta-ai/contracts/rd';
 import type { PublishRequest, PublishResult } from '../publisher';
+import { reviewSubject } from '../intake/ezone-publisher';
 import { codeHostProjectRef } from '../review-target';
 import type { EvidenceRow, NodeRow, PlanRow, RunRow, TaskRow } from '../store';
 import { verifyInProject } from './sandbox-budget';
@@ -567,6 +568,7 @@ export function buildPublishRequest(deps: ControlPlaneDeps, task: TaskRow, plan:
   if (!fresh.workspace_path) throw new RdError(ErrorCodes.conflict, '没有工作区，不能推送');
   const project = shared.projectSnapshot(deps, fresh);
   let previousReview: PublishRequest['previousReview'];
+  const intake = authority.intakeForTask(fresh);
   if (!readOnly && plan.delivery === 'merge_request' && evidence.delivery_version > 1 && deps.store.database.get(
     "SELECT 1 FROM run_events WHERE task_id=? AND run_id=? AND type='run.opened' AND json_extract(payload_json,'$.operationId') IS NOT NULL",
     fresh.id, deps.store.openRun(fresh.id).id,
@@ -588,7 +590,7 @@ export function buildPublishRequest(deps: ControlPlaneDeps, task: TaskRow, plan:
     sha: evidence.commit_sha,
     title: fresh.title,
     // 平台生成的验证记录（方案第 7 章）：只用证据字段，确定性，便于 R2 对账比较。
-    description: publishDescription({
+    description: intake?.repairTarget === 'ezone-review' ? reviewSubject(intake.issue,fresh.public_number) : publishDescription({
       publicNumber: fresh.public_number,
       planHash: plan.plan_hash,
       baseSha: evidence.base_sha,
@@ -616,8 +618,8 @@ function publishRequest(deps: ControlPlaneDeps, task: TaskRow, plan: PlanRow, ev
     if (deps.state.p1Active) authority.assertP1PublishActor(deps, current);
     if (deps.state.p1Active && publisher.mode !== 'fake') {
       if (sandboxes.sandboxBackendOf(current) !== 'sandbox') throw new RdError(ErrorCodes.unauthorized_action, '此交付未绑定独立工作沙箱');
-      authority.assertP1Repository(deps, shared.projectSnapshot(deps, current));
-      authority.assertP1Repository(deps, deps.store.mustProject(current.project_id));
+      authority.assertP1Repository(deps, shared.projectSnapshot(deps, current), current);
+      authority.assertP1Repository(deps, deps.store.mustProject(current.project_id), current);
     }
     if (!['verifying', 'review'].includes(current.state) || deps.store.mustEmployee(current.employee_id).state !== 'ready') throw new RdError(ErrorCodes.unauthorized_action, '当前任务不可发布');
     if (deps.store.latestEvidence(task.id)?.id !== evidence.id || (current.delivery_version || 1) !== evidence.delivery_version) throw new RdError(ErrorCodes.fenced, '交付已有新版本，旧证据不可发布');
@@ -638,7 +640,8 @@ export async function reconcilePublish(deps: ControlPlaneDeps, task: TaskRow, pl
     throw new RdError(ErrorCodes.unauthorized_action, '验证未通过，不能推送');
   }
   const tests = JSON.parse(evidence.tests_json) as Array<{ unknown: number; failed: number; exitCode: number | null }>;
-  if (tests.some((test) => test.unknown > 0 || test.failed > 0 || test.exitCode !== 0)) {
+  if ((!tests.length && authority.intakeForTask(task)?.repairTarget) ||
+      tests.some((test) => test.unknown > 0 || test.failed > 0 || test.exitCode !== 0)) {
     throw new RdError(ErrorCodes.unauthorized_action, '存在未执行或失败的检查，不能推送');
   }
   const fresh = deps.store.mustTask(task.id);
@@ -853,8 +856,8 @@ async function runPublishReconcile(deps: ControlPlaneDeps, task: TaskRow, reason
       const run = shared.boundP1Run(deps, fresh);
       if (!run) throw new RdError(ErrorCodes.fenced, '当前运行缺少企业授权记录');
       p1RunAuthority(deps.store.database, fresh.id, run.id);
-      authority.assertP1Repository(deps, shared.projectSnapshot(deps, fresh));
-      authority.assertP1Repository(deps, deps.store.mustProject(fresh.project_id));
+      authority.assertP1Repository(deps, shared.projectSnapshot(deps, fresh), fresh);
+      authority.assertP1Repository(deps, deps.store.mustProject(fresh.project_id), fresh);
       const current = deps.store.mustTask(fresh.id);
       if (current.lease_epoch !== fresh.lease_epoch || deps.store.latestEvidence(fresh.id)?.id !== evidence.id ||
         current.state !== fresh.state || current.wait_reason !== fresh.wait_reason) throw new RdError(ErrorCodes.fenced, '发布上下文已变化');

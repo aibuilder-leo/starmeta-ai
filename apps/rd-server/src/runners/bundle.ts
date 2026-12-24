@@ -1,19 +1,35 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { git, gitOk } from '../git';
 import { contentHash } from '../runtime-files';
 
-export function exportBundle(cwd: string, home: string, dataDir: string, sha: string): { path: string; digest: string } {
+export function exportBundle(cwd: string, home: string, dataDir: string, sha: string, shallowBase?: string) {
   const dir = join(dataDir, 'execution-bundles');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const key = randomUUID(); const ref = `refs/starmate/export/${key}`;
   const path = join(dir, `${key}.bundle`);
-  gitOk(cwd, ['update-ref', ref, sha], home);
+  const view = shallowBase ? join(dir, key + '.git') : cwd;
+  if (shallowBase && (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(shallowBase) ||
+      git(cwd, ['merge-base', '--is-ancestor', shallowBase, sha], home).status !== 0))
+    throw new Error('bundle.invalid_base');
   try {
-    gitOk(cwd, ['bundle', 'create', path, ref], home);
-    return { path, digest: contentHash(readFileSync(path)) };
-  } finally { gitOk(cwd, ['update-ref', '-d', ref, sha], home); }
+    if (shallowBase) {
+      // Git 2.39 does not pass --shallow-file to bundle's pack-objects subprocess.
+      // A private bare view gives both processes the same boundary without changing the source.
+      const objects = gitOk(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], home);
+      if (/[\r\n]/.test(objects)) throw new Error('bundle.invalid_objects');
+      gitOk(cwd, ['init','-q','--bare','--object-format='+(sha.length===64?'sha256':'sha1'),view],home);
+      writeFileSync(join(view,'objects','info','alternates'),objects+'\n',{ flag:'wx',mode:0o600 });
+      writeFileSync(join(view,'shallow'),shallowBase+'\n',{ flag:'wx',mode:0o600 });
+    }
+    gitOk(view, ['update-ref', ref, sha], home);
+    gitOk(view, ['bundle', 'create', path, ref], home);
+    return { path, digest: contentHash(readFileSync(path)), ...(shallowBase ? { shallowBase } : {}) };
+  } finally {
+    if (shallowBase) rmSync(view,{recursive:true,force:true});
+    else gitOk(cwd, ['update-ref', '-d', ref, sha], home);
+  }
 }
 
 export function importBundle(input: { path: string; expectedDigest: string; cwd: string; home: string; expectedHead?: string }): string {

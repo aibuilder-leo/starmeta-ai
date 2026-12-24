@@ -158,6 +158,8 @@ export interface AttemptContext {
     analysisMode?: AnalysisMode;
     /** Set by the server for a frozen onboarding card, never inferred from the user's goal. */
     onboarding?: true;
+    intake?: true;
+    intakeRepair?: true;
     baseSha?: string;
     configBinding?: RuntimeBinding;
     plan?: PlanDraft;

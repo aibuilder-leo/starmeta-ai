@@ -7,6 +7,7 @@ const DOCS = new Set(['AGENTS.md', 'README.md', 'CONTRIBUTING.md']);
 const EXCLUDED = new Set(['node_modules', '.git', 'dist', 'build', 'target', 'vendor']);
 
 export interface RepoMap {
+  issueLocations?: Array<{path: string; line: number}>;
   topLevel: string[];
   tree: string[];
   manifests: string[];
@@ -17,8 +18,9 @@ export interface RepoMap {
   truncated: boolean;
 }
 
-export async function buildRepoMap(backend: Pick<WorkspaceBackend, 'list' | 'readText'>): Promise<RepoMap> {
+export async function buildRepoMap(backend: Pick<WorkspaceBackend, 'list' | 'readText'>, locations?: RepoMap['issueLocations']): Promise<RepoMap> {
   const map: RepoMap = { topLevel: [], tree: [], manifests: [], scripts: [], docs: [], languages: [], truncated: false };
+  if (locations?.length) map.issueLocations = locations;
   const listing = await backend.list('.', true, true).catch(() => ({ entries: [], truncated: true }));
   map.truncated = listing.truncated;
   const cap = <Item>(items: Item[], limit: number) => {
@@ -53,7 +55,7 @@ export async function buildRepoMap(backend: Pick<WorkspaceBackend, 'list' | 'rea
   map.languages = cap([...counts].map(([extension, count]) => ({ extension, count }))
     .sort((a, b) => b.count - a.count || a.extension.localeCompare(b.extension)), 5);
 
-  for (const entries of [map.languages, map.docs, map.scripts, map.manifests, map.tree, map.topLevel]) {
+  for (const entries of [map.languages, map.docs, map.scripts, map.manifests, map.tree, map.topLevel, map.issueLocations ?? []]) {
     while (entries.length && Buffer.byteLength(JSON.stringify(map), 'utf8') > MAX_MAP_BYTES) {
       entries.pop();
       map.truncated = true;
