@@ -403,7 +403,7 @@ describe('model cost metering', () => {
     expect(()=>modelConfigFromEnv({...base,STARMATE_INTAKE_EXECUTE_TIMEOUT_MS:'0'})).toThrow(/INTAKE_EXECUTE/);
     const dir = tmp('rd-repair-exec-');
     try {
-      const seed = seedRepoWithFiles(dir,[['src/menu.ts','sample\n'.repeat(200)]]);
+      const seed = seedRepoWithFiles(dir,[['src/menu.ts','sample\n'.repeat(200)],['test/existing.ts','previous test']]);
       const ctx = v2Context({cwd:seed.repoPath,home:seed.home,baseSha:seed.sha,gate:recordingGate([])});
       ctx.snapshot.intakeRepair=true;
       const upstream=fakeUpstream(['data: [DONE]\n\n']);
@@ -411,20 +411,36 @@ describe('model cost metering', () => {
       const proxy=await openRuntimeProxy(ctx,{template} as CompiledEmployeeConfiguration,modelConfigFromEnv(base),upstream.fetchImpl);
       const tools=['read_file','write_file','search_text','finish'].map(name=>({type:'function',function:{name:'mcp__starmate__starmate_'+name}}));
       try {
-        const invoke = async (name:string,args:Record<string,unknown>)=>{
+        const invoke = async (name:string,args:Record<string,unknown>,blocked=false)=>{
           const result=await fetch('http://127.0.0.1:'+proxy.port+'/mcp',{method:'POST',
             headers:{authorization:'Bearer '+proxy.token,'content-type':'application/json'},
             body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})});
           const response=await result.json() as {result:{isError?:boolean;content:[{text:string}]}};
+          if (blocked) {
+            expect(response.result.isError).toBe(true);
+            expect(response.result.content[0].text).toContain('starmate_write_file');
+            return;
+          }
           expect(response.result.isError,response.result.content[0].text).not.toBe(true);
           return JSON.parse(response.result.content[0].text);
         };
+        const search=()=>invoke('starmate_search_text',{path:'src',query:'sample'});
+        await search();
         for(let i=0;i<8;i++)await callModel(proxy,{tools,messages:[]});
         expect(upstream.calls.at(-1)?.body.tools).toEqual([tools[0],tools[1],tools[3]]);
+        // DSH may replay a search from the history despite its absence from the current tool list.
+        await invoke('starmate_search_text',{path:'src',query:'sample'},true);
         const read=await invoke('starmate_read_file',{path:'src/menu.ts',endLine:200});
         expect(read.value).toMatchObject({endLine:120,truncated:true});
         expect(read.progress.next).toContain('用例');
+        await invoke('starmate_read_file',{path:'test/existing.ts'});
+        await callModel(proxy,{tools,messages:[]});
+        await invoke('starmate_read_file',{path:'src/menu.ts'},true);
+        // More evidence may still be needed. The next request can read again without a forced edit.
+        await callModel(proxy,{tools,messages:[]});
+        await invoke('starmate_read_file',{path:'src/menu.ts',startLine:121});
         await invoke('starmate_write_file',{path:'test/menu.ts',content:'test'});
+        await search();
         await callModel(proxy,{tools,messages:[]});
         expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
         expect(proxy.result()).toBeNull();

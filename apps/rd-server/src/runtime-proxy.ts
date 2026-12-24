@@ -298,7 +298,7 @@ function usageFromSseLine(line: string): ModelUsage | null {
 }
 
 const repairPlanStep = '已结束本次只读排查。请立即调用 starmate_finish。已有直接依据时提交 type=plan，列出具体实现和项目约定的回归文件，delivery 填 diff。执行阶段可继续查证并测试。证据不足则用 type=ask 明确提出缺少的信息。';
-const repairEditStep = '请先在已授权的测试文件里写出能复现缺陷的最小用例，再针对失败项逐步核对实现。不要提交空补丁。';
+const repairEditStep = '已确认修复计划。请用 starmate_write_file 新建计划中的回归用例，或用 starmate_edit_file 修改已读的授权文件。用 starmate_run_command 执行获准的测试，再针对失败项核实实现。不要提交空补丁。';
 
 /** Present the plan/ask step after inspection. The execution turn gets its full toolset back. */
 function requestRepairPlan(request: Record<string, unknown>) {
@@ -307,6 +307,19 @@ function requestRepairPlan(request: Record<string, unknown>) {
   if (!finish) return false; // No planning tools on a DSH compaction request.
   request.tools = [{ ...finish, function: { ...finish.function, description: repairPlanStep } }];
   return true;
+}
+
+/** Narrow only the current request. A DSH compaction request has no tools. */
+function requestRepairStep(request: Record<string, unknown>, suggestEdit: boolean): Set<string> | undefined {
+  if (!Array.isArray(request.tools)) return;
+  const prefix = 'mcp__starmate__';
+  const focus = request.tools.filter(t =>
+    /^mcp__starmate__starmate_(edit_file|write_file|run_command|finish)$/.test(t?.function?.name)
+    || (!suggestEdit && t?.function?.name === prefix + 'starmate_read_file'));
+  const names = new Set<string>(focus.map(t => t.function.name.slice(prefix.length)));
+  if (!names.has('starmate_write_file') || !names.has('starmate_finish')) return;
+  request.tools = focus;
+  return names;
 }
 
 /** Parent-owned model/MCP gateway. The child never receives provider credentials. */
@@ -331,6 +344,8 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
   let inspectedGuide = !ctx.snapshot.repoMap?.docs.includes('README.md');
   let inspectedSource = false, inspectedTest = false;
   let planRequested = false;
+  let focusTools: Set<string> | undefined;
+  let suggestedEdit = false;
   let modelCalls = 0;
   let rememberCalls = 0;
   let modelFailure: RuntimeFailureCode | undefined;
@@ -374,6 +389,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
     if (finish) throw new Error('回合已提交，不再接受工具副作用');
     // DSH can replay a tool from earlier messages even after it leaves the provider's tool list.
     if (planRequested && name !== 'starmate_finish') throw new Error(repairPlanStep);
+    if (focusTools && !focusTools.has(name)) throw new Error(repairEditStep);
     switch (name) {
       case 'starmate_read_file': return filesFor(ctx).readFile(z.string().parse(args.path), args.startLine === undefined ? 1 : z.number().int().positive().parse(args.startLine), args.endLine === undefined ? undefined : z.number().int().positive().parse(args.endLine));
       case 'starmate_list_dir': {
@@ -594,11 +610,13 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         const withUsage = Boolean(prices) || config.usage !== 'off';
         try {
           if (planningRepair && modelCalls > 12 && inspectedGuide && inspectedSource && inspectedTest && requestRepairPlan(requested)) planRequested = true;
-          // Briefly focus on the confirmed files after broad discovery. Never add a tool, force
-          // a write or suppress a request for clarification. Compaction has no tool list.
-          if (executingRepair && !edited && modelCalls>=8 && modelCalls<=10 && Array.isArray(requested.tools)) {
-            const focus = requested.tools.filter(t => /^mcp__starmate__starmate_(read_file|edit_file|write_file|finish)$/.test(t?.function?.name));
-            if (focus.some(t=>t.function.name.endsWith('_write_file'))) requested.tools = focus;
+          // After inspecting an implementation and a test, present one action step. Reads
+          // return on the next request even without an edit. Never force a tool choice.
+          focusTools = undefined;
+          const suggestEdit = inspectedSource && inspectedTest && !suggestedEdit;
+          if (executingRepair && !edited && modelCalls >= 8 && (modelCalls <= 10 || suggestEdit)) {
+            focusTools = requestRepairStep(requested, suggestEdit);
+            if (focusTools && suggestEdit) suggestedEdit = true;
           }
           const payload = JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config),
             ...outputCap(requested.max_tokens, config.maxTokens), ...(withUsage ? { stream_options: { include_usage: true } } : {}) });
@@ -680,23 +698,26 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
       if (message.id === undefined) { res.writeHead(202); res.end(); return; }
       let result: unknown;
       if (message.method === 'initialize') result = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'starmate-task-gateway', version: '1.0.0' } };
-      else if (message.method === 'tools/list') result = { tools: planRequested ? tools.filter(tool => tool.name === 'starmate_finish') : tools };
+      else if (message.method === 'tools/list') result = { tools: planRequested ? tools.filter(tool => tool.name === 'starmate_finish')
+        : focusTools ? tools.filter(tool => focusTools?.has(tool.name)) : tools };
       else if (message.method === 'ping') result = {};
       else if (message.method === 'tools/call') {
         try {
           const output = await call(String(message.params?.name), (message.params?.arguments ?? {}) as Record<string, unknown>);
           guard();
-          if (message.params?.name==='starmate_write_file' || message.params?.name==='starmate_edit_file') edited=true;
+          if (message.params?.name==='starmate_write_file' || message.params?.name==='starmate_edit_file') {
+            edited = true;
+            focusTools = undefined;
+          }
           // Plan only the affected files. Reserve the remaining calls for closing the turn,
           // especially when a large repository offers many plausible search results.
           const planning = planningRepair && !finish;
-          if (planning && message.params?.name === 'starmate_read_file') {
+          if ((planning || (executingRepair && !edited)) && message.params?.name === 'starmate_read_file') {
             const {path,text} = output as {path:string; text:string};
             if (text && path === 'README.md') inspectedGuide = true;
-            if (text && pathPatternWithin(path, ctx.snapshot.positionWritablePaths ?? [])) {
-              if (/(^|[/.])(?:__tests__|tests?|specs?)[/.]/i.test(path)) inspectedTest = true;
-              else if (!/\.mdx?$/i.test(path)) inspectedSource = true;
-            }
+            const withinScope = pathPatternWithin(path, planning ? ctx.snapshot.positionWritablePaths ?? [] : ctx.snapshot.allowedPaths);
+            if (text && (withinScope || executingRepair) && /(^|[/.])(?:__tests__|tests?|specs?)[/.]/i.test(path)) inspectedTest = true;
+            else if (text && withinScope && !/\.mdx?$/i.test(path)) inspectedSource = true;
           }
           const remaining = modelLimit - modelCalls;
           const progress = planning && (modelCalls >= 10 || remaining <= 4)
