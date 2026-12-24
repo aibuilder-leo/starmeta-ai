@@ -14,12 +14,14 @@ export function DeliveryDetail({ session, onAccept }: { session: V3Session; onAc
   const delivery = versionOf(session);
   const report = currentReport(session);
   const artifacts = delivery?.codingArtifacts;
+  const accept = onAccept && <div className="acts"><AcceptDelivery session={session} className="btn ink sm" disabled={false} accept={onAccept}/></div>;
   if (report) return <div className="report-detail">
     {'conclusion' in report ? <AnalysisDetails report={report} incident={incidentMetaOf(session)} /> : <>
       <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
       {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {item.title}</h3><p>{item.description}</p></section>)}
       {!!report.limitations.length && <><h3>评审限制</h3><p>{report.limitations.join('、')}</p></>}
     </>}
+    {accept}
   </div>;
   if (!artifacts || artifacts.status !== 'available') return <div className="empty">提交成果后可以在这里逐行审阅。</div>;
   const diff = artifacts.patch.status === 'available' ? artifacts.patch : undefined;
@@ -78,6 +80,6 @@ export function DeliveryDetail({ session, onAccept }: { session: V3Session; onAc
           <div key={i} className={'dl' + (row.kind === 'add' ? ' add' : row.kind === 'del' ? ' del' : '')}>
             <span className="n">{row.newLine ?? row.oldLine ?? ''}</span><span>{row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}</span><span>{row.text}</span></div>))}
       </details>))}
-    {onAccept && <div className="acts"><AcceptDelivery session={session} className="btn ink sm" disabled={false} accept={onAccept}/></div>}
+    {accept}
   </>;
 }

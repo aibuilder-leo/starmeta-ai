@@ -73,7 +73,8 @@ export function callToAction({task,kind}:Focus) {
 
 export function taskLink({task,kind}:Focus) {
   const id=encodeURIComponent(task.id);
-  const focus=kind==='mine' && task.state==='waiting' && task.waitReason==='gate' ? '?focus=gate' : '';
+  const focus=kind !== 'mine' ? '' : task.state === 'review' ? '?focus=diff'
+    : task.state==='waiting' && task.waitReason==='gate' ? '?focus=gate' : '';
   return shellLink((kind==='done' ? '/brief/' : '/g/') + id + focus);
 }
 

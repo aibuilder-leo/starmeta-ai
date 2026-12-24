@@ -79,6 +79,10 @@ export function ShellApp() {
   const [activityOpen, setActivityOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Collapsed>(readCollapsed);
+  // A review link reveals this delivery without changing the user's saved column layout.
+  const [foldedReview, setFoldedReview] = useState<ShellRoute>();
+  const reviewLink = route.name === 'group' && !!route.delivery;
+  const rightCollapsed = reviewLink ? foldedReview === route : collapsed.c3;
   const [overview, setOverview] = useState<Overview | null>(null);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [deleting, setDeleting] = useState<ChatSummary>();
@@ -306,7 +310,7 @@ export function ShellApp() {
   const discussion = route.name==='discussion';
   const reading = !narrow && (conversations && !activityOpen || discussion && !membersOpen);
   const inbox = useMemo(() => scopeReady && briefingReady && overview ? myInbox(overview) : [], [scopeReady, briefingReady, overview]);
-  const style = { '--c1': collapsed.c1 ? '48px' : 'clamp(202px, 21vw, 252px)', '--c3': reading ? '0px' : !conversations && !discussion && collapsed.c3 ? '44px' : 'clamp(272px, 27vw, 328px)' } as CSSProperties;
+  const style = { '--c1': collapsed.c1 ? '48px' : 'clamp(202px, 21vw, 252px)', '--c3': reading ? '0px' : !conversations && !discussion && rightCollapsed ? '44px' : 'clamp(272px, 27vw, 328px)' } as CSSProperties;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
     <AssistantScope enabled={scopeReady && !overview?.preview && Boolean(overview?.personalAgent)}>
@@ -355,7 +359,9 @@ export function ShellApp() {
             project={meetingProject} noteId={route.noteId} {...side} /> : <main className="pane mainpane"><div className="empty">{overview ? '项目不可见' : '正在读取…'}</div></main>) :
           route.name === 'admin' ? <AdminPanes key={[route.section,route.id ?? project?.id,route.tab,scopeKey].join('/')} section={route.section}
           tab={route.tab} projectId={route.id ?? project?.id} onHire={openWizard} overview={overview} identity={identity} meetings={Boolean(features?.meetings)} onChanged={() => refreshOverview()}
-          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes projects={groupProjects} refreshChats={refreshChats} speech={Boolean(features?.speech)} key={JSON.stringify([identity?.userId, route.id])} id={route.id} meName={identity?.displayName ?? '我'} employees={employees} collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} onTaskChanged={() => void refreshOverview()} />
+          collapsed={!narrow && collapsed.c3} onToggle={() => toggle('c3')} /> : route.name === 'group' ? <GroupPanes projects={groupProjects} refreshChats={refreshChats} speech={Boolean(features?.speech)} key={JSON.stringify([identity?.userId, route.id])} id={route.id} meName={identity?.displayName ?? '我'} employees={employees}
+          reviewLink={reviewLink} collapsed={!narrow && rightCollapsed}
+          onToggle={() => reviewLink && !narrow ? setFoldedReview(rightCollapsed ? undefined : route) : toggle('c3')} onTaskChanged={() => void refreshOverview()} />
           : <>
             {!scopeReady ? <main className="pane mainpane"><div className="empty" role="status">
               {scopeError ? <>暂时无法读取账号或项目。<button type="button" className="btn" onClick={() => location.reload()}>重新加载</button></> : '正在读取工作台…'}
@@ -495,6 +501,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
             setShowInbox(false);
             closeSheet();
             if (location.hash === taskLink(item) && task.waitReason === 'gate') window.dispatchEvent(new Event('sm-locate-gate'));
+            if (location.hash === taskLink(item) && task.state === 'review') window.dispatchEvent(new CustomEvent('sm-focus', {detail:{kind:'diff'}}));
           }}>
             <small>{projects.find(project => project.id === task.projectId)?.name} · {task.publicNumber}</small><b>{task.title}</b>
             <span>{callToAction(item)}<WorkspaceIcon name="chevron" size={13}/></span>
@@ -779,17 +786,17 @@ function FadePb({ fadeKey, children }: { fadeKey: string; children: ReactNode })
   return <div className={fade.className ? 'pb ' + fade.className : 'pb'} onAnimationEnd={(event) => { if (event.target === event.currentTarget) fade.onAnimationEnd(); }}>{children}</div>;
 }
 
-function GroupPanes({ projects, refreshChats, id, employees, collapsed, onToggle, meName, speech, onTaskChanged }: { projects:Project[]; refreshChats:()=>void; speech: boolean; id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; meName: string; onTaskChanged: () => void }) {
-  const group = useGroup(id);
+function GroupPanes({ projects, refreshChats, id, employees, collapsed, onToggle, meName, speech, onTaskChanged, reviewLink }: { projects:Project[]; refreshChats:()=>void; speech: boolean; id: string; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; meName: string; onTaskChanged: () => void; reviewLink: boolean }) {
+  const group = useGroup(id, onTaskChanged);
   const card = group.session?.session.taskCard;
   const buildId = card?.stage === 'design' ? card.buildTaskId : null;
-  const pane = { employees, collapsed, onToggle, conversation: group };
+  const pane = { employees, collapsed, onToggle, conversation: group, reviewLink };
   return <><GroupMain projects={projects} refreshChats={refreshChats} speech={speech} group={group} employees={employees} meName={meName} onTaskChanged={onTaskChanged} />{buildId
-    ? <ContinuedTaskRight key={buildId} id={buildId} {...pane} /> : <TaskRight group={group} {...pane} />}</>;
+    ? <ContinuedTaskRight key={buildId} id={buildId} onTaskChanged={onTaskChanged} {...pane} /> : <TaskRight group={group} {...pane} />}</>;
 }
 
-function ContinuedTaskRight({ id, ...pane }: { id: string; conversation: ReturnType<typeof useGroup>; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
-  return <TaskRight group={useGroup(id)} {...pane} />;
+function ContinuedTaskRight({ id, onTaskChanged, ...pane }: { id: string; onTaskChanged: () => void; conversation: ReturnType<typeof useGroup>; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; reviewLink: boolean }) {
+  return <TaskRight group={useGroup(id, onTaskChanged)} {...pane} />;
 }
 
 function DmMain({ projects, teamAccess, speech, employee, chats, onChatsChanged, record, onRemove, removed }: {

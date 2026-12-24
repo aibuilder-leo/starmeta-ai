@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
+import type { ShellRoute } from './route';
 
 const query = '(max-width: 900px)';
 type Sheet = 'nav' | 'detail';
 const focusable = 'button:not([disabled]), input:not([disabled]), textarea, select, [href], [tabindex="0"], summary';
 
-export function useShellLayout(route: object, modal: boolean, closeModal: () => void) {
+export function useShellLayout(route: ShellRoute, modal: boolean, closeModal: () => void) {
   const [narrow, setNarrow] = useState(() => matchMedia(query).matches);
   const [sheet, show] = useState<Sheet>();
   useEffect(() => {
@@ -29,8 +30,7 @@ export function useShellLayout(route: object, modal: boolean, closeModal: () => 
     };
   }, []);
   useEffect(() => {
-    const diff = new URLSearchParams(location.hash.split('?')[1]).get('focus') === 'diff';
-    show(narrow && diff ? 'detail' : undefined);
+    show(narrow && route.name === 'group' && route.delivery ? 'detail' : undefined);
   }, [route, narrow]);
   useEffect(() => {
     if (!sheet && !modal) return;
@@ -40,7 +40,7 @@ export function useShellLayout(route: object, modal: boolean, closeModal: () => 
     const focus = () => {
       const root = panel();
       if (!root) return;
-      const first = root.querySelector<HTMLElement>('input:not([disabled]),textarea') ??
+      const first = root.querySelector<HTMLElement>('.delivery-open > .ph button, input:not([disabled]),textarea') ??
         [...root.querySelectorAll<HTMLElement>(focusable)].find(el => el.getClientRects().length);
       first?.focus();
     };

@@ -2,7 +2,7 @@ import { readyForProject } from '../employee/assignments';
 import { ProjectDraft } from './ProjectDraft';
 import { OriginTag } from './ScenarioBoard';
 import { AcceptDelivery } from '../work/ManualAcceptance';
-import { reworkComment } from '@starmeta-ai/contracts/rd/browser';
+import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions';
 import { canApproveGate, focusGate, GateDecision, gateScope, pendingGate } from './GateDecision';
@@ -32,7 +32,7 @@ import './task-overview.css';
  * 群里的“批准 / 通过”直接调用现有闸门与交付决定接口，权限与两人规则不变。
  */
 
-export function useGroup(id: string) {
+export function useGroup(id: string, onTaskChanged: () => void) {
   const [session, setSession] = useState<V3Session>();
   const [items, setItems] = useState<TeamTimelineItem[]>([]);
   const [error, setError] = useState<string>();
@@ -121,7 +121,16 @@ export function useGroup(id: string) {
       window.removeEventListener('focus', whenVisible);
     };
   }, [id, refresh]);
-  return { session, items, tasks: session?.session.team?.tasks ?? [], error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
+  // Every entry point uses the displayed revision and invalidates the same inbox after success.
+  const decide = async (result: {decision:'accept'; manualConfirmation?:ManualConfirmation} | {decision:'reject'; comment:string}) => {
+    if (!session) return;
+    const {id:taskId, version, deliveryVersion} = session.task;
+    await api.decideDelivery(taskId, deliveryVersion, {expectedVersion:version, ...result});
+    onTaskChanged();
+  };
+  const accept = (manualConfirmation?: ManualConfirmation) => decide({ decision:'accept', ...(manualConfirmation ? {manualConfirmation} : {}) });
+  const reject = (comment:string) => decide({decision:'reject', comment});
+  return { session, items, accept, reject, tasks: session?.session.team?.tasks ?? [], error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
 }
 
 type Group = ReturnType<typeof useGroup>;
@@ -153,7 +162,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
   const participants = employees.filter(e => members.includes(e.id));
   const composer = useGroupMentions(participants.filter(e => !e.projectReadiness || readyForProject(e, session?.task.projectId)), 'task', busy || !session || Boolean(session?.task.groupDissolvedAt));
   const [actionError, setActionError] = useState('');
-  const [feedback, setFeedback] = useState<number>();
+  const [feedback, setFeedback] = useState<{version:number; draft:string}>();
   const comment = feedback === undefined ? '' : reworkComment(composer.text, participants.map(e => e.name));
   const canSubmitFeedback = !!comment && comment.length <= 2000 && !busy;
   const [answerNote, setAnswerNote] = useState('');
@@ -222,15 +231,25 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
       onTaskChanged?.();
     });
   };
+  const startFeedback = () => {
+    if (!review || feedback || busy) return;
+    setFeedback({version:review.version, draft:composer.text});
+    composer.reset(owner ? '@' + owner.name + ' ' : '', true);
+  };
+  const finishFeedback = () => {
+    setFeedback(undefined);
+    setActionError('');
+    composer.reset(feedback?.draft ?? '', true);
+  };
   const send = () => {
     const text = composer.text.trim();
     if (readOnlyPreview || session.task.groupDissolvedAt || !text || busy) return;
     if (feedback !== undefined) {
       if (!canSubmitFeedback) return;
-      if (!review || feedback !== review.version || !canDecide) {
+      if (!review || feedback.version !== review.version || !canDecide) {
         setActionError('交付版本或审阅权限已变更，请取消后重新选择操作'); return;
       }
-      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment }); setFeedback(undefined); composer.reset(); });
+      void act(async () => { await group.reject(comment); finishFeedback(); });
       return;
     }
     void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); composer.reset(); });
@@ -283,8 +302,8 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
           <div className={'card' + (review ? ' attn' : '')}><h2>{'设计方案 v' + session.task.deliveryVersion} {session.task.state === 'done' && <span className="chip ok">已确认</span>}</h2>
             <DesignSummary report={report} />
             {report.unreadSystems.length > 0 && <div className="fi-s">{'未读取：' + report.unreadSystems.map(s => s === 'monitor' ? '监控' : s === 'log' ? '日志' : s).join('、')}</div>}
-            {review && canDecide && <div className="acts"><AcceptDelivery session={session} className="btn ink" disabled={busy} label="确认方案" accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>
-              <button className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>提意见</button></div>}</div></div></div>}
+            {review && canDecide && <div className="acts"><AcceptDelivery session={session} className="btn ink" disabled={busy} label="确认方案" accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>
+              <button className="btn" disabled={busy || !!feedback} onClick={startFeedback}>提意见</button></div>}</div></div></div>}
         {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
           {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
         {design?.buildTaskId && <div className="sys"><a className="btn" href={shellLink('/g/' + design.buildTaskId)}>{design.continuedIn ? '已转交开发，进入 ' + design.continuedIn.publicNumber : '查看开发工作项'}</a></div>}
@@ -315,12 +334,12 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
             {review.report && 'unreadSystems' in review.report && review.report.unreadSystems.length > 0 &&
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
             <div className="acts"><button type="button" className="btn ink" onClick={showDelivery}>{review.report ? '查看报告' : '看改动'}</button>
-              {canDecide && <><AcceptDelivery session={session} className="btn" disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>
-              <button type="button" className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>要改…</button></>}</div></div></div></div>}
+              {canDecide && <><AcceptDelivery session={session} className="btn" disabled={busy} accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>
+              <button type="button" className="btn" disabled={busy || !!feedback} onClick={startFeedback}>要改…</button></>}</div></div></div></div>}
       </div></div>
       {readOnlyPreview ? <div className="task-preview">只读预览 · 无法发送消息或提交决定</div> :
-      <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback} 提意见
-        <button type="button" className="btn sm" disabled={busy} onClick={() => { setFeedback(undefined); setActionError(''); composer.reset(); }}>取消</button></div>}
+      <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback.version} 提意见
+        <button type="button" className="btn sm" disabled={busy} onClick={finishFeedback}>取消</button></div>}
         {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
         {feedback !== undefined ? <p className="mention-audience">
@@ -438,10 +457,14 @@ function StageMark({ state }: { state: StageState }) {
 
 type Focus = { kind: 'overview' } | { kind: 'lane'; id: string } | { kind: 'diff' } | { kind: 'person'; id: string } | { kind: 'ctx'; id: 'plan' | 'request' };
 
-export function TaskRight({ group, employees, collapsed, onToggle, conversation = group }: { group: Group; conversation?: Group; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
+export function TaskRight({ group, employees, collapsed, onToggle, conversation = group, reviewLink }: { group: Group; conversation?: Group; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; reviewLink: boolean }) {
   const { session, items, refresh } = group;
-  const [focus, setFocus] = useState<Focus>(() => new URLSearchParams(location.hash.split('?')[1]).get('focus') === 'diff' ? { kind: 'diff' } : { kind: 'overview' });
+  const [focus, setFocus] = useState<Focus>({ kind: reviewLink ? 'diff' : 'overview' });
   const [hist, setHist] = useState<Focus[]>([]);
+  useEffect(() => {
+    setFocus({kind:reviewLink ? 'diff' : 'overview'});
+    setHist([]);
+  },[reviewLink]);
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
   const go = (next: Focus) => { if (next.kind !== 'diff' || focus.kind !== 'diff') setHist((h) => [...h, focus].slice(-10)); setFocus(next); if (collapsed) onToggle(); };
@@ -479,7 +502,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     : review ? { title: (designStage ? '设计方案 v' + review.version : session.mr ? 'PR #' + session.mr.iid : '成果 v' + review.version) + (canDecide ? ' 等你审阅' : ' 待审阅'),
       desc: designStage && review.report && 'conclusion' in review.report ? review.report.conclusion : changeSummary(session, review.version),
       acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>{review?.report ? '查看报告' : '看改动'}</button>}
-        {canDecide && <AcceptDelivery session={session} className={designStage ? 'btn ink sm' : 'btn sm'} label={designStage ? '确认方案' : '通过'} disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>}</> }
+        {canDecide && <AcceptDelivery session={session} className={designStage ? 'btn ink sm' : 'btn sm'} label={designStage ? '确认方案' : '通过'} disabled={busy} accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>}</> }
     : session.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length ? { title: canAnswerQuestions(session) ? '有问题等你回答' : '等待负责人回答', desc: session.questions[0]?.prompt ?? '',
       acts: <button type="button" className="btn sm" onClick={()=>{
         if (conversation !== group) { location.hash=shellLink('/g/'+encodeURIComponent(session.task.id)); return; }
@@ -645,7 +668,14 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
           </section>}
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}
-        {focus.kind === 'diff' && <DeliveryDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session} onAccept={review && canDecide && !busy && !designStage ? manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) })) : undefined} />}
+        {focus.kind === 'diff' && <>
+          <DeliveryDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session}
+            onAccept={review && canDecide && !busy && !designStage ? manualConfirmation => void act(async () => {
+              await group.accept(manualConfirmation);
+              if (matchMedia('(max-width: 900px)').matches) onToggle();
+            }) : undefined}/>
+          <button type="button" className="btn sm detail-return" onClick={onToggle}>回到任务群</button>
+        </>}
         {focus.kind === 'person' && employeeOf(employees, focus.id) && <Profile employee={employeeOf(employees, focus.id)!} drill />}
         {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
           {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}>{item}</li>)}</ul></>}</>

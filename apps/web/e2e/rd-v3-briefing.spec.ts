@@ -57,7 +57,7 @@ test('首页先显示我能处理的最早待办，分清同事的权限，切�
   await expect(box.getByRole('link',{name:/去回答/})).toHaveAttribute('href','#/v3/g/12');
   await expect(box).not.toContainText(other.title);
   await expect(box).not.toContainText('被替换的历史待办');
-  await expect(box.getByRole('link',{name:/去审阅/})).toHaveAttribute('href','#/v3/g/13');
+  await expect(box.getByRole('link',{name:/去审阅/})).toHaveAttribute('href','#/v3/g/13?focus=diff');
   await box.getByRole('button',{name:'查看其余 1 项'}).click();
   await expect(box.getByText(answer.title,{exact:true})).toHaveCount(1);
   await expect(box).toContainText('沈工');
@@ -115,6 +115,47 @@ test('侧栏只汇总可见项目内本人能处理的事项，查看审批定�
   await button.click();
   await entry.click();
   await expect(card).toBeFocused();
+  expect(writes).toEqual([]);
+});
+
+test('去审阅直达报告，同一任务再次进入保留未发的群消息，打开不提交决定', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmate-shell-collapsed', JSON.stringify({c3:true})));
+  const mine = {...review, id:'tsk_1', workKind:'analysis'};
+  const {box,writes}=await openHome(page,{inbox:[mine],active:[],recent:[]});
+  const base=sessionView();
+  const report={conclusion:'重复订单未去重。',recommendation:'按渠道和订单号查重。',claims:[],unreadSystems:[],notRuledOut:[]};
+  await page.route('**/rd-api/api/sessions/tsk_1', route=>route.fulfill({json:{
+    ...base,task:{...base.task,...mine,deliveryVersion:1},session:{...base.session,gates:[]},
+    evidence:{...base.evidence,deliveryVersion:1},
+    deliveries:[{version:1,kind:'report',status:'submitted',report}],
+  }}));
+  await page.route('**/rd-api/api/sessions/tsk_1/team-timeline*', route=>route.fulfill({json:{items:[]}}));
+  await box.getByRole('link',{name:/去审阅/}).click();
+  const reportPane=page.getByRole('region',{name:'交付详情正文'});
+  await expect(reportPane).toContainText(report.conclusion);
+  await expect(reportPane.getByRole('button',{name:'通过',exact:true})).toBeVisible();
+  const message=page.getByRole('textbox',{name:'在群里说话'});
+  await message.fill('这段话还没有发出去');
+  await page.goto('/#/v3/g/tsk_1');
+  await expect(reportPane).toBeHidden();
+  const reopen=async()=>{
+    await page.getByRole('button',{name:'等你处理 1',exact:true}).click();
+    await page.getByRole('region',{name:'我的待办'}).getByRole('link',{name:/去审阅/}).click();
+    await expect(reportPane).toContainText(report.conclusion);
+    await expect(message).toHaveValue('这段话还没有发出去');
+  };
+  await reopen();
+  await page.getByRole('button',{name:'‹ 任务',exact:true}).click();
+  await expect(reportPane).toBeHidden();
+  await reopen();
+  await page.setViewportSize({width:390,height:844});
+  await reportPane.getByRole('button',{name:'回到任务群'}).click();
+  await expect(message).toBeVisible();
+  await page.locator('main').getByRole('button',{name:'要改…'}).click();
+  await expect(message).not.toHaveValue('这段话还没有发出去');
+  await message.fill('先补一条跨渠道测试');
+  await page.locator('main').getByRole('button',{name:'取消',exact:true}).click();
+  await expect(message).toHaveValue('这段话还没有发出去');
   expect(writes).toEqual([]);
 });
 

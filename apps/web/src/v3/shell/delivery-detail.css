@@ -5,6 +5,10 @@
   }
 }
 .sm-shell .delivery-open .pr-sum { flex-wrap: wrap; margin-bottom: 12px; }
+.sm-shell .delivery-open .detail-return { margin-top: 12px; }
+@media (min-width: 901px) {
+  .sm-shell .delivery-open .detail-return { display: none; }
+}
 .sm-shell .delivery-open .pr-sum .tiny { margin-left: auto; }
 .sm-shell .delivery-open .files { margin: 14px 0; }
 .sm-shell .delivery-open .fchip { max-width: 100%; overflow-wrap: anywhere; font-size: 12px; padding: 5px 9px; }
