@@ -24,7 +24,7 @@ export interface PublishRequest {
 
 export interface PublishResult { simulated: boolean; pushed: boolean; iid: number | null; url: string | null; sha: string }
 export interface Publisher {
-  readonly mode: 'fake' | 'gitlab' | 'github';
+  readonly mode: 'fake' | 'gitlab' | 'github' | 'ezone';
   /** Matches the project registration and checkout to the actual transport selected at startup. */
   matchesRepository?(externalRef: string, checkoutOrigin: string): boolean;
   publish(req: PublishRequest): Promise<PublishResult>;
@@ -41,7 +41,7 @@ function repositoryUrl(raw: string): URL | undefined {
   } catch { return undefined; }
 }
 
-function assertRequest(req: PublishRequest) {
+export function assertRequest(req: PublishRequest) {
   assertTaskBranch(req.branch);
   if (req.branch !== `starmate/${req.publicNumber}`) throw new RdError(ErrorCodes.unauthorized_action, '分支不属于当前任务');
   if (req.delivery !== 'push' && req.delivery !== 'merge_request') throw new RdError(ErrorCodes.unauthorized_action, '计划未授权代码发布');
@@ -164,7 +164,7 @@ function parseMr(value: unknown): GitlabMr {
   return mr as GitlabMr;
 }
 
-function unknownOutcome(operation: string): RdError {
+export function unknownOutcome(operation: string): RdError {
   return new RdError(ErrorCodes.conflict, '发布结果尚未确认，需要先核对远端状态', { outcome: 'unknown', operation });
 }
 
@@ -316,8 +316,9 @@ export class GitlabPublisher implements Publisher {
   }
 }
 
-async function pushWithAskpass(req: PublishRequest, options: { token: string; httpRemote: string; pushTimeoutMs?: number }, username = 'oauth2'): Promise<void> {
+export async function pushWithAskpass(req: PublishRequest, options: { token: string; httpRemote: string; pushTimeoutMs?: number }, username = 'oauth2'): Promise<void> {
   assertRequest(req);
+  if (!/^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,62}$/.test(username)) throw new RdError(ErrorCodes.validation,'Git 用户名无效');
   const home = mkdtempSync(join(tmpdir(), 'starmate-push-'));
   const askpass = join(home, 'askpass.sh');
   writeFileSync(askpass, `#!/bin/sh\ncase "$1" in\n*Username*) echo "${username}" ;;\n*) printf "%s" "$GITLAB_PUSH_TOKEN" ;;\nesac\n`, { mode: 0o700 });

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ExecutionCommand, ExecutionReceipt, ExecutionResults, requestHash, type CallerContext, type CreateSessionBody } from '@starmeta-ai/contracts/rd';
+import { intakeTaskAllowed, recoveredTaskId } from '../intake/claims';
 import type { CardSource } from '../chat/task-start';
 import type { Db } from '../db';
 import type { ExecutionPort } from './ports';
@@ -40,6 +41,19 @@ export class P1StartRequests {
 
   constructor(private readonly db: Db, private readonly access: SqliteProjectAccess, private readonly options: P1StartOptions) {
     this.now = options.now ?? (() => new Date().toISOString());
+  }
+
+  // The principal is the recorded owner of this grant. No login, bearer or web session is minted.
+  // bindIntake consumes the specific revision inside the same transaction as the start command.
+  startDelegated(body: WorkRequest, recheck: () => void): Promise<StartView> {
+    const source = body.cardSource;
+    const ref = source?.intakeRef;
+    if (!source || !ref?.delegated || source.startedBy.kind !== 'user' ||
+        (ref.repairPaths ? source.stage !== 'build' || Boolean(source.diffOnly) === Boolean(ref.repairTarget) || body.workKind !== 'code'
+          : source.stage !== 'analysis' || body.workKind !== 'analysis') || !this.db.get('SELECT 1 FROM intake_bindings WHERE id=? AND project_id=? AND ' +
+          'owner_json=? AND version=? AND enabled=1',ref.binding,body.projectId,JSON.stringify(source.startedBy),ref.grant))
+      throw new ProjectAccessError('forbidden');
+    return this.start({ ...source.startedBy, traceId: randomUUID() }, body, body.requestId, recheck);
   }
 
   async start(caller: CallerContext, body: WorkRequest, key: string, checkSession?: () => void,
@@ -91,7 +105,9 @@ export class P1StartRequests {
         VALUES (?,?,?,?,?,?,?,?,?,?,'queued',?)`, command.operationId, body.projectId, taskId, caller.issuer, caller.subjectId,
       body.requestId, key, digest, JSON.stringify(command), requestHash(command), at);
       recordP1Audit(this.db, caller, { projectId: body.projectId, taskId, employeeId: queued.employee_id,
-        targetType: 'task', targetId: taskId, action: 'task.create', version: queued.version, summary: '已派发工作项' }, at);
+        targetType: 'task', targetId: taskId, action: 'task.create', version: queued.version,
+        summary: recoveredTaskId(this.db,body.cardSource) ? '员工接续迁移前的任务'
+          : body.cardSource?.intakeRef?.delegated ? '员工依据项目授权自动接单' : '已派发工作项' }, at);
       return this.view(taskId, body.projectId, command.operationId);
     });
   }
@@ -149,6 +165,7 @@ export class P1StartRequests {
         try {
           this.access.require(caller, 'dispatch', { projectId: command.projectId, kind: 'task', taskId: command.taskId });
           this.access.assertTaskRelationships(command.taskId, command.projectId);
+          if (!intakeTaskAllowed(this.db, command.taskId)) throw new ProjectAccessError('forbidden');
         } catch (error) {
           if (!(error instanceof ProjectAccessError) || (error.code !== 'forbidden' && error.code !== 'not_found')) throw error;
           this.saveReceipt(row, command, { operationId: command.operationId, traceId: command.traceId, updatedAt: this.now(), state: 'failed',

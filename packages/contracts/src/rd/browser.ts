@@ -37,6 +37,7 @@ export * from './repository-connection';
 export * from './personal-repository';
 export * from './personal-agent';
 export * from './exploration';
+export * from './intake';
 export * from './employee-model';
 export * from './kstaff';
 export { ONBOARDING_SKILLS } from './employee';

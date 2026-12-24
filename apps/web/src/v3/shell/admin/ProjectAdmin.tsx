@@ -16,6 +16,7 @@ import { ProjectMembersPanel } from '../../settings/ProjectMembersPanel';
 import type { DutyView, Overview, Project, ProjectSystemView } from '../../types';
 import { Dialog, useAction } from '../../ui';
 import { EmpAv } from '../parts';
+import { IntakePanel } from './IntakePanel';
 import { Confirm, Row, Toggle } from './parts';
 
 export function ProjectAdmin({ tab, project, overview, canManage, identity, refresh, onHire, notify }: {
@@ -51,6 +52,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
   const hosts = { github: 'GitHub', gitlab: 'GitLab', fake: '模拟代码托管' };
   const host = connection ? connection.source === 'ezone-token' ? 'Ezone' : 'GitHub' : project.codeHostKind ? hosts[project.codeHostKind] : '未配置';
   return <>
+    {tab === 'intake' && canManage && overview.intakeProjectIds?.includes(project.id) &&
+      <IntakePanel key={project.id} projectId={project.id} onHire={onHire} refresh={refresh} />}
     {tab === 'overview' && <><div className="card"><h2>仓库</h2><dl><dt>地址</dt><dd className="mono">{project.displayHttpUrl ?? '未提供'}</dd>
       <dt>基线分支</dt><dd className="mono">{project.baseBranch}</dd><dt>代码托管</dt>
       <dd title={connection?.source === 'github-app' ? '仅指星伴为当前项目申请的 GitHub App 单仓令牌，不代表整个安装的权限范围。' : undefined}>

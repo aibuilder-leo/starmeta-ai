@@ -1,5 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { bundleChunks, bundleDigest } from '../runners/bundle';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { RUNTIME_FILE_WRITE_MAX_BYTES, SandboxEgressEntry } from '@starmeta-ai/contracts/rd';
@@ -52,7 +54,7 @@ export interface PodExecChannel {
   exec(podName: string, container: string, command: string[], opts: {
     timeoutMs: number;
     signal?: AbortSignal;
-    stdin?: string;
+    stdin?: string | { bundle: string; length: number };
     /** The fixed workspace helper has the byte count and does not need stdin EOF. */
     stdinLengthFramed?: boolean;
     onStdout?: (text: string) => void;
@@ -64,7 +66,8 @@ const WORKSPACE = '/workspace';
 const TMP = '/tmp';
 const HOME = '/home/starmate';
 const POD_TOOL = '/opt/starmate/workspace-tool.mjs';
-const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
+export const MAX_BUNDLE_BYTES = 200 * 1024 * 1024;
+const BUNDLE_TRANSFER_MS = 300_000;
 const NETWORK_API = '/apis/networking.k8s.io/v1';
 const CORE_API = '/api/v1';
 const sandboxResourceName = (sandboxId: string) => SANDBOX_POD_PREFIX + sandboxId.replaceAll('_', '-');
@@ -231,8 +234,13 @@ export function podToolCommand(workspace: string, operation: string, args: strin
   return ['/usr/bin/timeout', '--kill-after=2s', seconds, '/usr/local/bin/node', POD_TOOL, workspace, operation, ...args];
 }
 
-function hashOf(text: string | Buffer): string {
-  return `sha256:${createHash('sha256').update(text).digest('hex')}`;
+function* inputFrames(input: NonNullable<Parameters<PodExecChannel['exec']>[3]['stdin']>) {
+  if (typeof input !== 'string') {
+    for (const bytes of bundleChunks(input.bundle, MAX_BUNDLE_BYTES)) yield Buffer.from(bytes.toString('base64'), 'ascii');
+    return;
+  }
+  const bytes = Buffer.from(input);
+  for (let i = 0; i < bytes.length; i += 32768) yield bytes.subarray(i, i + 32768);
 }
 
 /** 提供方不可用：**不回退**到本机无隔离执行。 */
@@ -253,6 +261,7 @@ export interface PodAdmissionResult {
 }
 
 export class PodSandboxProvider implements SandboxProvider {
+  readonly supportsShallowImport = true;
   readonly id = 'agentkit-e2b' as const;
   private readonly fetchImpl: typeof fetch;
   private readonly namespace: string;
@@ -385,13 +394,13 @@ export class PodSandboxProvider implements SandboxProvider {
       { ...options, timeoutMs: timeoutMs + 5_000 });
   }
 
-  private async query(sandboxId: string, operation: string, args: string[], options: { stdin?: string; timeoutMs?: number; maxOutput?: number; container?: 'sandbox' | 'verify'; signal?: AbortSignal } = {}) {
+  private async query(sandboxId: string, operation: string, args: string[], options: { stdin?: string | { bundle: string; length: number }; timeoutMs?: number; maxOutput?: number; container?: 'sandbox' | 'verify'; signal?: AbortSignal } = {}) {
     let stdout = '';
     let overflow = false;
     const limit = options.maxOutput ?? 4 * 1024 * 1024;
     const stdin = options.stdin;
     const stdinLengthFramed = stdin !== undefined && (operation === 'import' || operation === 'write');
-    const toolArgs = stdinLengthFramed ? [...args, String(Buffer.byteLength(stdin))] : args;
+    const toolArgs = stdinLengthFramed ? [...args, String(typeof stdin === 'string' ? Buffer.byteLength(stdin) : stdin.length)] : args;
     const result = await this.runTool(sandboxId, options.container ?? 'sandbox', operation, toolArgs, options.timeoutMs ?? 60_000, {
       ...(stdin !== undefined ? { stdin, stdinLengthFramed } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
@@ -424,10 +433,14 @@ export class PodSandboxProvider implements SandboxProvider {
     throw new PodSandboxError('pod_sandbox_rejected', '无法核对候选检查点');
   }
 
-  async importBundle(sandboxId: string, bundlePath: string, digest: string, checkout: string): Promise<void> {
-    const bundle = readFileSync(bundlePath);
-    if (bundle.length > MAX_BUNDLE_BYTES || hashOf(bundle) !== digest) throw new PodSandboxError('pod_sandbox_rejected', '基线 bundle 超限或摘要校验失败');
-    const result = await this.query(sandboxId, 'import', [checkout, digest], { stdin: bundle.toString('base64'), timeoutMs: 120_000 });
+  async importBundle(sandboxId: string, bundlePath: string, digest: string, checkout: string, shallowBase?: string): Promise<void> {
+    const { size } = statSync(bundlePath);
+    if (!size || size > MAX_BUNDLE_BYTES || bundleDigest(bundlePath) !== digest)
+      throw new PodSandboxError('pod_sandbox_rejected', '基线 bundle 超过 200 MiB、为空或摘要校验失败');
+    const refs = shallowBase ? [checkout, digest, shallowBase] : [checkout, digest];
+    const result = await this.query(sandboxId, 'import', refs, {
+      stdin: { bundle: bundlePath, length: Math.ceil(size / 3) * 4 }, timeoutMs: BUNDLE_TRANSFER_MS,
+    });
     if (result.trim() !== checkout) throw new PodSandboxError('pod_sandbox_rejected', '沙箱基线提交与固定基线不一致');
   }
 
@@ -476,18 +489,41 @@ export class PodSandboxProvider implements SandboxProvider {
   }
 
   async exportCandidate(sandboxId: string, baseSha: string): Promise<SandboxCandidate> {
-    const result = await this.query(sandboxId, 'export', [baseSha], { timeoutMs: 120_000, maxOutput: Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + 200 });
-    const [headSha, encoded] = result.trim().split('\n');
-    if (!headSha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha) || !encoded) throw new PodSandboxError('pod_sandbox_rejected', '导出候选失败');
-    const bundle = Buffer.from(encoded, 'base64');
-    if (bundle.length === 0 || bundle.length > MAX_BUNDLE_BYTES) throw new PodSandboxError('pod_sandbox_rejected', '候选 bundle 超限或为空');
     const bundlePath = join(mkdtempSync(join(tmpdir(), 'starmate-bundle-')), 'candidate.bundle');
-    try { writeFileSync(bundlePath, bundle, { mode: 0o600, flag: 'wx' }); }
-    catch (error) { rmSync(dirname(bundlePath), { recursive: true, force: true }); throw error; }
-    const previous = this.exportedBundles.get(sandboxId);
-    this.exportedBundles.set(sandboxId, dirname(bundlePath));
-    if (previous) rmSync(previous, { recursive: true, force: true });
-    return { bundlePath, digest: hashOf(bundle), headSha };
+    try {
+      const fd = openSync(bundlePath, 'wx', 0o600);
+      let headSha = '', pending = '', size = 0, padded = false;
+      const invalid = () => new PodSandboxError('pod_sandbox_rejected', '候选 bundle 格式错误、为空或超过 200 MiB');
+      // The exec channel may split the head line or a base64 quantum across frames.
+      const onStdout = (text: string) => {
+        pending += text;
+        if (!headSha) {
+          const end = pending.indexOf('\n');
+          if (end < 0 && pending.length <= 64) return;
+          if (end < 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(pending.slice(0, end))) throw invalid();
+          headSha = pending.slice(0, end);
+          pending = pending.slice(end + 1);
+        }
+        const end = pending.length - pending.length % 4;
+        if (!end) return;
+        const encoded = pending.slice(0, end);
+        pending = pending.slice(end);
+        const bytes = Buffer.from(encoded, 'base64');
+        size += bytes.length;
+        if (padded || size > MAX_BUNDLE_BYTES || bytes.toString('base64') !== encoded) throw invalid();
+        padded = encoded.endsWith('=');
+        writeFileSync(fd, bytes);
+      };
+      try {
+        const result = await this.runTool(sandboxId, 'sandbox', 'export', [baseSha], BUNDLE_TRANSFER_MS, { onStdout });
+        if (result.exitCode !== 0 || !headSha || !size || pending) throw invalid();
+      } finally { closeSync(fd); }
+      const digest = bundleDigest(bundlePath);
+      const previous = this.exportedBundles.get(sandboxId);
+      this.exportedBundles.set(sandboxId, dirname(bundlePath));
+      if (previous) rmSync(previous, { recursive: true, force: true });
+      return { bundlePath, digest, headSha };
+    } catch (error) { rmSync(dirname(bundlePath), { recursive: true, force: true }); throw error; }
   }
 
   async release(sandboxId: string): Promise<{ confirmed: boolean }> {
@@ -498,9 +534,9 @@ export class PodSandboxProvider implements SandboxProvider {
     await this.request(podPath, { method: 'DELETE' }).catch(() => undefined);
     // Kubernetes acknowledges DELETE before the Pod disappears. A rework must
     // wait for the previous workspace, never overlap it or drop its policy early.
-    const deadline = Date.now() + Math.min(this.timeoutMs, 12_000);
+    const deadline = Date.now() + Math.min(this.timeoutMs, 30_000);
     let readback = await this.request(podPath).catch(() => undefined);
-    for (let poll = 0; readback?.ok && poll < 24 && Date.now() < deadline; poll++) {
+    for (let poll = 0; readback?.ok && poll < 60 && Date.now() < deadline; poll++) {
       const pod = await readback.json().catch(() => null) as { metadata?: { deletionTimestamp?: unknown } } | null;
       if (typeof pod?.metadata?.deletionTimestamp !== 'string') break;
       await new Promise(resolve => setTimeout(resolve, Math.min(this.pollMs, Math.max(0, deadline - Date.now()))));
@@ -560,6 +596,7 @@ export class PodSandboxProvider implements SandboxProvider {
  */
 export interface WebSocketLike {
   binaryType?: string;
+  readonly bufferedAmount?: number;
   readonly protocol: string;
   readonly readyState: number;
   send(data: Uint8Array): void;
@@ -608,8 +645,10 @@ export function createWebSocketPodExecChannel(options: {
           opts.signal?.removeEventListener('abort', abort);
           const stdoutTail = stdoutDecoder.decode();
           const stderrTail = stderrDecoder.decode();
-          if (stdoutTail) opts.onStdout?.(stdoutTail);
-          if (stderrTail) opts.onStderr?.(stderrTail);
+          try {
+            if (!err && stdoutTail) opts.onStdout?.(stdoutTail);
+            if (!err && stderrTail) opts.onStderr?.(stderrTail);
+          } catch { err = new PodSandboxError('pod_sandbox_rejected', '沙箱输出无效或无法写入'); }
           try { ws.close(); } catch { /* closed */ }
           if (err) rejectResult(err);
           else resolveResult({ exitCode });
@@ -618,7 +657,7 @@ export function createWebSocketPodExecChannel(options: {
         const abort = () => { exitCode = null; finish(); };
         if (opts.signal?.aborted) return abort();
         opts.signal?.addEventListener('abort', abort, { once: true });
-        ws.addEventListener('open', () => {
+        ws.addEventListener('open', async () => {
           if (settled) return;
           if (!protocols.includes(ws.protocol)) {
             finish(new PodSandboxError('pod_sandbox_unavailable', '沙箱执行通道未协商受支持的协议'));
@@ -626,9 +665,9 @@ export function createWebSocketPodExecChannel(options: {
           }
           if (opts.stdin === undefined) return;
           try {
-            const payload = Buffer.from(opts.stdin, 'utf8');
-            for (let start = 0; start < payload.length; start += 32_768) {
-              const chunk = payload.subarray(start, start + 32_768);
+            for (const chunk of inputFrames(opts.stdin)) {
+              while (!settled && (ws.bufferedAmount ?? 0) > 1024 * 1024) await delay(5);
+              if (settled) return;
               const frame = new Uint8Array(chunk.length + 1);
               frame.set(chunk, 1);
               ws.send(frame);
@@ -639,12 +678,16 @@ export function createWebSocketPodExecChannel(options: {
           }
         });
         ws.addEventListener('message', (event) => {
+          if (settled) return;
           const raw = event.data instanceof ArrayBuffer ? new Uint8Array(event.data)
             : ArrayBuffer.isView(event.data) ? new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength)
               : typeof event.data === 'string' ? Buffer.from(event.data, 'utf8') : null;
           if (!raw || raw.length < 1) return;
           const channel = raw[0];
-          if (channel === 1) opts.onStdout?.(stdoutDecoder.decode(raw.subarray(1), { stream: true }));
+          if (channel === 1) {
+            try { opts.onStdout?.(stdoutDecoder.decode(raw.subarray(1), { stream: true })); }
+            catch { finish(new PodSandboxError('pod_sandbox_rejected', '沙箱输出无效或无法写入')); }
+          }
           else if (channel === 2) opts.onStderr?.(stderrDecoder.decode(raw.subarray(1), { stream: true }));
           else if (channel === 3) {
             const text = new TextDecoder('utf-8').decode(raw.subarray(1));

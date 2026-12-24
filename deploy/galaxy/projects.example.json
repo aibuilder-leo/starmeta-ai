@@ -1,0 +1,41 @@
+[
+  {
+    "projectId": "prj_team_app",
+    "workbenchOrigin": "https://workbench.example.test",
+    "owner": {
+      "kind": "user",
+      "issuer": "https://login.example.test",
+      "subjectId": "replace-with-project-owner-sub"
+    },
+    "galaxy": {
+      "origin": "https://galaxy.example.test",
+      "project": "7",
+      "requirement": "91",
+      "assignee": "project-account",
+      "watch": {
+        "processorId": 123,
+        "api": {
+          "spaceId": 9,
+          "utcOffsetMinutes": 480,
+          "credentialFile": "/run/starmate-intake/galaxy.json"
+        }
+      },
+      "maxAgeMinutes": 15
+    },
+    "repairPaths": [
+      "src/**",
+      "tests/**"
+    ],
+    "ezone": {
+      "origin": "https://ezone.example.test",
+      "company": "org",
+      "repository": "team/app",
+      "base": "main",
+      "gitUsername": "git-account",
+      "executable": "/opt/ezone/ezone-mcp",
+      "credentialFile": "/run/starmate-intake/ezone.env",
+      "allowCreateBranch": false,
+      "allowRepairReview": true
+    }
+  }
+]

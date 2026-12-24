@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { z } from 'zod';
-import { readBoundedJson } from './bounded-json';
+import { readBoundedJson } from '../bounded-json';
 import { KsyunError, type KsyunClient } from './ksyun';
 
 const key = /^[a-zA-Z0-9_-]{1,128}$/;

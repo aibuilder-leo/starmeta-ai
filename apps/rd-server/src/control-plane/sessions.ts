@@ -8,7 +8,6 @@ import { WorkTarget } from '@starmeta-ai/contracts/rd';
 import type { P1TaskActions } from '../p1/task-actions';
 import type { WorkRequest } from '../p1/start-requests';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadEmployeeConfiguration } from '../agent-config';
 import { ReviewReportError } from '../review-report';
@@ -49,10 +48,12 @@ import { bindCardTeam, CardSource, groupRequirementOf, groupTeamOf, isDiffOnlyCa
 import { acceptedDesignInput } from './design-stage';
 import { resolveDeliveryBaseline } from './delivery-baseline';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
-import { contentHash, localWorkspaceBackend } from '../runtime-files';
+import { localWorkspaceBackend } from '../runtime-files';
 import { buildRepoMap } from '../repo-map';
+import { issueLocations } from '../intake/locations';
+import { assertIntakeTask, recoveredTaskId } from '../intake/claims';
 import { deployTargetOf } from '../release';
-import { exportBundle, importCandidate } from '../runners/bundle';
+import { bundleDigest, exportBundle, importCandidate } from '../runners/bundle';
 import { p1RunAuthority } from '../p1/run-authority';
 import { recordFailureRetrospectiveEvent } from '../p1/failure-retrospective';
 import { p1ActionReadyToResume } from '../p1/task-action-binding';
@@ -500,7 +501,7 @@ export async function createSession(deps: ControlPlaneDeps, body: CreateSessionB
 }
 
 function analysisModeFor(deps: ControlPlaneDeps, projectId: string, source?: CardSource) {
-  if (isOnboardingCard(source)) return 'code_only' as const;
+  if (isOnboardingCard(source) || source?.intakeRef) return 'code_only' as const;
   return deps.store.v3.systemsForProject(projectId).some(system => system.kind === 'monitor' || system.kind === 'log') ? 'with_systems' as const : 'code_only' as const;
 }
 
@@ -548,7 +549,7 @@ export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, 
     if (isIndependentWorkspace(deps.store, project.id) &&
         (!body.cardSource || linkedReview || (workKind === 'code' && !body.cardSource.diffOnly)))
       throw new RdError(ErrorCodes.unauthorized_action, '请从项目对话发起任务，独立工作区仅交付代码差异');
-    authority.assertP1StartEnvironment(deps, project);
+    authority.assertP1StartEnvironment(deps, project, body.cardSource?.intakeRef);
     const task = insertPreparedSession(deps, { ...assignedBody, requestId: internalRequestId }, body, prepared, session);
     const runId = deps.store.openRun(task.id).id;
     deps.store.event({ taskId: task.id, runId, type: 'p1.start.spec', payload: { epoch: task.lease_epoch,
@@ -569,7 +570,7 @@ export async function wakeP1Start(deps: ControlPlaneDeps, command: Extract<Execu
   task.id, run.id, task.lease_epoch, task.base_sha, task.revision_id, task.employee_id);
   if (!spec) throw new RdError(ErrorCodes.conflict, '派活运行与冻结执行规格不符');
   if (task.state !== 'queued' && (task.state !== 'understanding' || db.get('SELECT 1 FROM attempts WHERE run_id=?', run.id))) return;
-  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id));
+  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id), authority.intakeForTask(task));
   authority.assertEpoch(deps, task.id, task.lease_epoch);
   await dispatch(deps, task.id, task.lease_epoch);
 }
@@ -772,7 +773,7 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     }
     const publicNumber = deps.store.nextPublicNumber();
     const task = deps.store.insertTask({
-      id: sandbox?.taskId ?? shared.storeId(),
+      id: sandbox?.taskId ?? recoveredTaskId(deps.store.database, session?.cardSource) ?? shared.storeId(),
       ...(session?.parentTaskId && groupTeamOf(deps.store.mustTask(session.parentTaskId)) ? { modelSourceTaskId: session.parentTaskId } : {}),
       public_number: publicNumber,
       title: shared.titleOf(body.goal),
@@ -821,7 +822,7 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
         : { taskId: body.sourceTaskId, deliveryVersion: body.sourceDeliveryVersion };
       deps.store.addInput(task.id, 'source_report', JSON.stringify(input));
     }
-    freezePosition(deps.store, task.id, configuration);
+    freezePosition(deps.store, task.id, configuration, session?.cardSource?.intakeRef?.repairPaths);
     if (session?.teamMemberIds?.length) {
       const memberIds = [...new Set(session.teamMemberIds)].filter(id => id !== employee.id);
       if (memberIds.length > 3) throw new RdError(ErrorCodes.validation, '团队最多可有三名成员');
@@ -1199,7 +1200,7 @@ export function applyP1Retry(deps: ControlPlaneDeps, task: TaskRow, previous: Ru
     throw new RdError(ErrorCodes.conflict, '当前工作项不能重试，请先核对原执行');
   }
   authority.assertCurrentTaskAuthorization(deps, task);
-  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id));
+  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id), authority.intakeForTask(task));
   const failure = JSON.parse(task.failure_json!) as { code: string };
   const source = sandboxes.failedP1Candidate(deps, task, previous.id);
   if (failure.code === 'verification_failed' && !source) throw new RdError(ErrorCodes.fenced, '未找到该运行的失败候选');
@@ -1234,7 +1235,7 @@ export async function wakeP1TaskAction(deps: ControlPlaneDeps, taskId: string, r
   const task = deps.store.mustTask(taskId);
   if (deps.state.shuttingDown || deps.drives.has(task.id) || task.stopping || task.lease_epoch !== epoch ||
       !p1ActionReadyToResume(deps.store.database, taskId, runId, operationId)) return;
-  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id));
+  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id), authority.intakeForTask(task));
   authority.assertEpoch(deps, task.id, epoch);
   if (task.queue_reason && task.state !== 'queued') deps.store.systemPatch(task.id, { queue_reason: null });
   if (task.state === 'queued' && task.resume_node !== 'understand' && task.workspace_path && task.home_path &&
@@ -1611,8 +1612,10 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
   const environment = (project as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
   const currentEnvironment = shared.environment(deps);
   const diffOnly = isDiffOnlyCard(task);
-  const onboarding = task.work_kind === 'analysis' && task.analysis_mode === 'code_only' && task.source_kind === 'task_card' &&
-    isOnboardingCard(CardSource.parse(JSON.parse(task.source_ref_json)));
+  const analysisCard = task.work_kind === 'analysis' && task.analysis_mode === 'code_only' && task.source_kind === 'task_card'
+    ? CardSource.parse(JSON.parse(task.source_ref_json)) : undefined;
+  const onboarding = isOnboardingCard(analysisCard);
+  const intake = Boolean(analysisCard?.intakeRef);
   const authorization = task.autonomy_policy === 'v2_publish' && plan?.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(plan.authorization_json)) : undefined;
   const position = taskPosition(deps.store, task);
   const previousReport = task.task_kind === 'review' ? deps.store.artifacts(task.id).find((item) => item.kind === 'report' && item.base_sha === task.base_sha && item.delivery_version < task.delivery_version) : undefined;
@@ -1643,6 +1646,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
     ...(task.work_kind === 'analysis' || task.work_kind === 'release' ? {
       ...(task.work_kind === 'analysis' ? { analysisMode: task.analysis_mode ?? 'with_systems' } : {}),
       ...(onboarding ? { onboarding: true as const } : {}),
+      ...(intake ? { intake: true as const } : {}),
       systems: task.analysis_mode === 'code_only' ? [] : deps.store.v3.systemsForProject(task.project_id)
         .filter((system) => system.kind === 'monitor' || system.kind === 'log')
         .map((system) => ({ id: system.id, kind: system.kind, name: system.name })),
@@ -1662,14 +1666,16 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       return typeof ct === 'string' && ct.trim() ? { conventionsText: ct.trim() } : {};
     })()),
     environmentCapabilities: environment.capabilities.filter((capability) => currentEnvironment.capabilities.includes(capability) && (!authorization || authorization.capabilities.includes(capability)) &&
-      (!onboarding || capability === 'read_code' || capability === 'submit_report') &&
+      (position?.position !== 'repair' || position.ceiling.includes(capability)) &&
+      (!(onboarding || intake) || capability === 'read_code' || capability === 'submit_report') &&
       (!diffOnly || !['publish_branch', 'create_mr'].includes(capability)) &&
       (!task.read_only_reason || !['edit_code', 'run_tests', 'publish_branch', 'create_mr'].includes(capability))),
+    ...(position?.position === 'repair' ? {intakeRepair:true as const} : {}),
     ...(position?.writablePaths ? { positionWritablePaths: position.writablePaths } : {}),
-    ...(task.autonomy_policy === 'v2_publish' ? { publisherCapabilities: onboarding || diffOnly || task.trial || task.read_only_reason || task.parent_task_id ? [] :
+    ...(task.autonomy_policy === 'v2_publish' ? { publisherCapabilities: onboarding || intake || diffOnly || position?.position === 'repair' || task.trial || task.read_only_reason || task.parent_task_id ? [] :
       environment.capabilities.filter(capability => currentEnvironment.capabilities.includes(capability) && (!position || position.ceiling.includes(capability))) } : {}),
     protectedPaths: [...new Set([...JSON.parse(project.protected_paths_json) as string[], ...environment.protectedPaths, ...currentEnvironment.protectedPaths, ...(authorization?.protectedPaths ?? [])])],
-    commands: !onboarding && environment.dependencyPolicy === 'approved_commands' && currentEnvironment.dependencyPolicy === 'approved_commands' ? (JSON.parse(project.commands_json) as ProjectCommand[]).filter((command) => !authorization || authorization.commands.includes(command.id)) : [],
+    commands: !onboarding && !intake && environment.dependencyPolicy === 'approved_commands' && currentEnvironment.dependencyPolicy === 'approved_commands' ? (JSON.parse(project.commands_json) as ProjectCommand[]).filter((command) => !authorization || authorization.commands.includes(command.id)) : [],
     ...(task.autonomy_policy === 'v2_publish' ? {
       autonomyPolicy: task.autonomy_policy,
       authorization,
@@ -1767,16 +1773,22 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
   };
   if (sandbox) sandboxes.attachSandboxContext(deps, context, sandbox);
   if (runner.kind === 'local') {
-    context.snapshot.repoMap = await buildRepoMap(context.workspaceBackend ?? localWorkspaceBackend(context));
+    const files = context.workspaceBackend ?? localWorkspaceBackend(context);
+    const issue = context.snapshot.intakeRepair && !context.workspaceBackend
+      ? assertIntakeTask(deps.store.database, task) : undefined;
+    const locations = issue && context.snapshot.positionWritablePaths
+      ? await issueLocations(files, context.snapshot.positionWritablePaths, issue.title + '\n' + issue.description) : undefined;
+    context.snapshot.repoMap = await buildRepoMap(files, locations);
     context.fence(context.epoch);
     context.signal?.throwIfAborted();
   }
   const group = groupTeamOf(task);
   if (group) await parallel.attachGroupPlanning(deps, task, context);
-  const proposal = !group && !task.parent_task_id && task.work_kind === 'code' && !task.read_only_reason && task.autonomy_policy === 'v2_publish'
+  const soloRepair = context.snapshot.intakeRepair;
+  const proposal = !soloRepair && !group && !task.parent_task_id && task.work_kind === 'code' && !task.read_only_reason && task.autonomy_policy === 'v2_publish'
     && runner.kind === 'local' && deps.store.v3.teamMembers(task.id).filter(m => m.role === 'member' && !m.member_task_id).length >= 2
     ? parallel.parallelProposal(deps, task) : undefined;
-  team.attachTeamToolkit(deps, context, task, proposal?.propose);
+  if (!soloRepair) team.attachTeamToolkit(deps, context, task, proposal?.propose);
   release.attachReleaseToolkit(deps, context, task);
   const result = resumable ? await deps.remoteRunner.resume(context, resumable.id)
     : await (task.autonomy_policy === 'v2_publish' ? runner : deps.runtime).run(context);
@@ -1797,9 +1809,12 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
   deps.store.finishAttempt(attempt.id, 'exited', 'plan');
   let draft = { ...result.plan };
   if (isDiffOnlyCard(task) && (draft.delivery === 'push' || draft.delivery === 'merge_request')) draft.delivery = 'diff';
+  // The worker only proposes a diff. Freely supplied model plans cannot grant publication.
+  if (soloRepair && !task.parent_task_id && draft.delivery === 'diff' && authority.intakeForTask(task)?.repairTarget === 'ezone-review')
+    draft.delivery = 'merge_request';
   delete draft.parallel;
   const acceptedParallel = context.resolveDelegation?.(draft) ?? proposal?.finish(draft.allowedPaths);
-  if (proposal || group) delete draft.children;
+  if (soloRepair || proposal || group) delete draft.children;
   if (acceptedParallel) draft = { ...draft, parallel: acceptedParallel, children: acceptedParallel.lanes.map(lane => ({
     childKey: lane.key, goal: lane.subject, allowedPaths: lane.writeScopes, dependsOn: lane.dependsOn, runnerPref: 'local',
   })) };
@@ -2051,7 +2066,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
   let actualSha: string;
   if (sandbox) {
     const exported = await sandbox.provider.exportCandidate(sandbox.sandboxId, fresh.base_sha!);
-    if (contentHash(readFileSync(exported.bundlePath)) !== exported.digest) throw new RdError(ErrorCodes.validation, '候选摘要校验失败');
+    if (bundleDigest(exported.bundlePath) !== exported.digest) throw new RdError(ErrorCodes.validation, '候选摘要校验失败');
     if (exported.headSha !== result.claimedSha) throw new RdError(ErrorCodes.validation, '提交与沙箱内实际提交不匹配');
     actualSha = importCandidate({ path: exported.bundlePath, digest: exported.digest, cwd: fresh.workspace_path!, home: fresh.home_path!,
       expectedCurrent: reworkSeed?.sha ?? fresh.base_sha! });
@@ -2135,7 +2150,8 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
     }
     const provider = deps.sandboxProvider?.verificationProvider ?? deps.sandboxProvider;
     if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，不能验证', { reason: 'sandbox_provider_not_configured' });
-    const bundle = exportBundle(fresh.workspace_path, fresh.home_path, deps.workspace.dataDir, claimedSha);
+    const bundle = exportBundle(fresh.workspace_path, fresh.home_path, deps.workspace.dataDir, claimedSha,
+      provider.supportsShallowImport ? authority.intakeForTask(fresh)?.baseSha : undefined);
     let verifySandboxId: string | undefined;
     const sandboxResult = await verifyInProject(deps, fresh.project_id, {
       provider, taskId: fresh.id, employeeId: fresh.employee_id, epoch: fresh.lease_epoch,

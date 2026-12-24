@@ -4,6 +4,8 @@ import { registerGroups } from './chat/groups';
 import { registerMeetings } from './chat/meetings';
 import type { PersonalAgent } from './personal/agent';
 import { registerPersonalAgent } from './personal/http';
+import { registerIntake, intakeAvailability } from './intake/http';
+import type { ProjectIntake } from './intake/service';
 import type { ProjectExplorations } from './exploration/agent';
 import { registerExplorations, explorationAvailability } from './exploration/http';
 import type { ReadOnlyRounds } from './chat/discussion';
@@ -160,6 +162,7 @@ export interface HttpOptions {
   meetingNotes?: MeetingNotes;
   personal?: PersonalAgent;
   explorations?: ProjectExplorations;
+  intake?: ReadonlyMap<string,ProjectIntake>;
   cards?: TaskCards;
   repositories?: RepositoryConnections;
 }
@@ -260,6 +263,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
 
   p1?.register(app);
   if (options.personal && !options.p1?.preview) registerPersonalAgent(app, options.personal, p1);
+  if (options.intake && !options.p1?.preview) registerIntake(app,options.intake,p1);
   if (options.explorations && !options.p1?.preview) registerExplorations(app, options.explorations, p1);
   registerEmployeeModels(app, cp, p1, options.modelProbe);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
@@ -861,14 +865,25 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     cp.watchRelease((req.params as { id: string }).id, parse(z.object({
       observationIds: z.array(z.string().min(1)).min(0).max(50), note: z.string().max(1000).optional(),
     }).strict(), req.body), idem(req.headers['idempotency-key']))));
-  app.get('/api/overview', async (req) => {
+  // A workbench refresh can outlive its HTTP socket when the window closes.
+  // Drain those reads before boot releases the SQLite store.
+  const pendingOverviews = new Set<Promise<unknown>>();
+  app.addHook('onClose', async () => { await Promise.allSettled(pendingOverviews); });
+  const readOverview = async (req: FastifyRequest) => {
     const value = await (p1 ? p1.overview(req, cp, options.repositories?.personalPolicy) : cp.overview());
-    const availability: PersonalAvailability = options.personal ? { personalAgent: true } : {};
+    const availability: PersonalAvailability & { intakeProjectIds?: string[] } = options.personal ? { personalAgent: true } : {};
+    if (options.intake && !options.p1?.preview) availability.intakeProjectIds = intakeAvailability(req,value.projects ?? [],options.intake,p1);
     if (options.explorations && !options.p1?.preview) {
       const ids = explorationAvailability(req, value.projects ?? [], options.explorations, p1);
       if (ids.length) return { ...value, ...availability, explorationProjectIds: ids };
     }
     return { ...value, ...availability };
+  };
+  app.get('/api/overview', async req => {
+    const reading = readOverview(req);
+    pendingOverviews.add(reading);
+    try { return await reading; }
+    finally { pendingOverviews.delete(reading); }
   });
   app.get('/api/sessions/:id/observations', async (req) => {
     const { id } = req.params as { id: string };

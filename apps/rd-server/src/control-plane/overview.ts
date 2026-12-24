@@ -433,6 +433,7 @@ function projectPublisherStatus(deps:ControlPlaneDeps, project?:ProjectRow) {
     const publisher=publisherForProject(deps,project.id);
     const settings=JSON.parse(project.settings_json) as {codeHostKind?:string;remoteProjectRef?:string};
     if (publisher.mode==='fake') return settings.remoteProjectRef ? blocked : {configured:false,simulated:true,label:'当前使用模拟交付'};
+    if (publisher.mode==='ezone') return {configured:true,simulated:false,label:'EzOne · 仅限已授权的 Galaxy 修复评审'};
     const label=publisher.mode==='github'?'GitHub':'GitLab';
     const connection = publisher===deps.publisher
       ? publisher.mode==='github' ? deps.view.github?.repo : deps.view.gitlab.projectId

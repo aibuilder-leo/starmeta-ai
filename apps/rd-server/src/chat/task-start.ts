@@ -3,6 +3,7 @@ import { DeliveryBaseline, ErrorCodes, GroupTeam, MeetingActionRef, ONBOARDING_G
 import type { Store, TaskRow } from '../store';
 import { sanitizeEvidenceText } from '../evidence-text';
 import { parseEmployeeSkills } from '../control-plane/shared';
+import { bindIntake, IntakeRef } from '../intake/claims';
 import { assertGroupDispatch } from './group-dispatch';
 import { availableAction } from './meeting-notes';
 
@@ -12,7 +13,7 @@ export const CardSource = z.strictObject({
   cardId: z.string().min(1), stage: z.enum(['design','build','analysis']), buildEmployeeId: z.string().nullable(), designEmployeeId: z.string().nullable(),
   reviewEmployeeId: z.string().nullable(), startedBy: actor, title: z.string().max(80), acceptance: z.array(z.string().max(200)).max(6),
   baseline: DeliveryBaseline.optional(), designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(), groupTeam: GroupTeam.optional(),
-  meetingAction: MeetingActionRef.optional(),
+  meetingAction: MeetingActionRef.optional(), intakeRef: IntakeRef.optional(),
 });
 export type CardSource = z.infer<typeof CardSource>;
 
@@ -83,6 +84,7 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
 
 /** Called inside the same transaction that freezes the work item, before a run is dispatched. */
 export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
+  if (source.intakeRef) bindIntake(store.database, task, source, source.intakeRef);
   const delegates = source.groupTeam?.delegates ?? [];
   // 同一行动项可能有多张任务卡，在建任务的事务里保证只启动一个。方案转开发沿用同一条。
   if (source.meetingAction && !source.designTaskId) availableAction(store.database, task.project_id, source.meetingAction.id);
@@ -97,7 +99,7 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
     const employee = store.mustEmployee(id);
     const skills = parseEmployeeSkills(employee.skills_json);
     const qualified = skills.includes(skill) || (skill === 'observe' && (employee.template_id === 'architect' ||
-      (isOnboardingCard(source) && skills.some(item => ONBOARDING_SKILLS.includes(item)))));
+      ((isOnboardingCard(source) || source.intakeRef) && skills.some(item => ONBOARDING_SKILLS.includes(item)))));
     if (employee.state !== 'ready' || !store.readyEmployeeProjects(id).includes(task.project_id) || !qualified)
       throw new RdError(ErrorCodes.assignment_invalid, '员工状态、能力或负责项目已变化');
   }
