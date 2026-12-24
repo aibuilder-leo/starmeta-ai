@@ -91,9 +91,9 @@ function minutesDraft(group: GroupSummary, messages: GroupMessage[], members: V3
   return { id: group.id, version: group.version, projectId: group.projectId, title: group.name, text: lines.join('\n\n'), count: lines.length };
 }
 
-export function ManualGroup({ id, employees, edit, groupProjects, meetings, userId, latestVersion, initialRequest, onPrepared, ...side }: Side & {
+export function ManualGroup({ id, employees, edit, groupProjects, meetings, userId, latestGroup, initialRequest, onPrepared, ...side }: Side & {
   id: string; groupProjects: Project[]; meetings: boolean; employees: V3Employee[]; edit: (group: GroupSummary) => void;
-  userId: string; latestVersion: number | undefined; initialRequest: string; onPrepared: () => void;
+  userId: string; latestGroup: GroupSummary | undefined; initialRequest: string; onPrepared: () => void;
 }) {
   const [group, setGroup] = useState<GroupSummary>();
   const { works, error: workError } = useGroupWorks(group);
@@ -131,8 +131,9 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
   }, [id, refresh]);
   // Saving the open group keeps the same URL, including when the SSE stream is disconnected.
   useEffect(() => {
-    if (latestVersion && group && latestVersion > group.version) void refresh();
-  }, [latestVersion, group?.version, refresh]);
+    if (latestGroup && group && (latestGroup.version > group.version ||
+        latestGroup.version === group.version && latestGroup.name !== group.name)) void refresh();
+  }, [latestGroup, group?.version, group?.name, refresh]);
   useEffect(() => { if (thread.current) thread.current.scrollTop = thread.current.scrollHeight; }, [items, works[0]?.id]);
   useEffect(() => { if (initialRequest) onPrepared(); }, [initialRequest, onPrepared]);
   const dispatchProject = groupProjects.find(p => p.id === group?.projectId);
@@ -172,8 +173,8 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
     return <Meetings key={minutes.id} project={project} fromGroup={minutes} onBack={()=>setMinutes(undefined)} {...side} />;
   }
   const ready = project && group && !items.some(m=>m.state==='running') ? minutesDraft(group,items,members) : undefined;
-  return <><main className="pane mainpane discussion-pane"><div className="main-head"><span className="grp"><WorkspaceIcon name="hash"/></span><div className="title"><h1><b>{group?.name ?? '群聊'}</b></h1>
-    <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{groupProjects.find(item=>item.id===group?.projectId)?.name ?? '群聊'} · {group?.team ? '主 Agent ' + (lead?.name ?? '待确认') : '输入 @ 邀请员工'}</div></div>
+  return <><main className="pane mainpane discussion-pane"><div className="main-head"><span className="grp"><WorkspaceIcon name="hash"/></span><div className="title"><h1><b title={group?.name}>{group?.name ?? '群聊'}</b></h1>
+    <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{group?.wps === 'history' ? 'WPS 历史群 · 已停止同步 · ' : group?.wps === 'linked' ? 'WPS 协作群 · ' : ''}{groupProjects.find(item=>item.id===group?.projectId)?.name ?? '群聊'} · {group?.team ? '主 Agent ' + (lead?.name ?? '待确认') : '输入 @ 邀请员工'}</div></div>
     {group && side.reveal && <button type="button" className="open-activity" onClick={side.reveal} aria-label="群组成员">
       <span className="members">{members.slice(0,3).map(e=><EmpAv employee={e} key={e.id}/>)}</span>
       群成员</button>}

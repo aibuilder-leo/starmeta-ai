@@ -334,6 +334,13 @@ export class OfficialWpsClient implements WpsClient {
     return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, mode)).data);
   }
 
+  async groupName(chatId: string) {
+    if (!safeChatId(chatId)) return;
+    const chat = await this.get('/v7/chats/' + encodeURIComponent(chatId));
+    if (chat?.id !== chatId || chat.type !== 'group' || chat.status !== 'active') return;
+    return WpsGatewayRpc.groupName.output.safeParse({ name: chat.name }).data;
+  }
+
   /** 按 status=normal 核对全部真人成员，人数相同但名单不符时也拒绝。 */
   async chatRestrictedTo(chatId: string, users: ReadonlySet<string>): Promise<boolean> {
     if (!boundedId(chatId) || chatId === '.' || chatId === '..') return false;

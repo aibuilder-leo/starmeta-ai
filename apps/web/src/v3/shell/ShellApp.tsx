@@ -109,15 +109,31 @@ export function ShellApp() {
     modalTrigger.current = null;
     if (trigger) requestAnimationFrame(() => trigger.focus());
   }, []);
+  const groupRequest = useRef<AbortController | undefined>(undefined);
   const refreshGroups = useCallback(() => {
-    void rd<{ groups: GroupSummary[] }>('/api/groups').then(v => setManual(v.groups)).catch(() => setManual([]));
+    groupRequest.current?.abort();
+    const request = new AbortController();
+    groupRequest.current = request;
+    void rd<{ groups: GroupSummary[] }>('/api/groups', { signal: request.signal })
+      .then(v => { if (!request.signal.aborted) setManual(v.groups.filter(row => !row.archived)); })
+      .catch(() => { if (!request.signal.aborted) setManual([]); });
   }, []);
   useEffect(() => {
     let active = true;
     void rd<Features>('/api/collaboration').then(value => { if (active) setFeatures(value); }).catch(() => undefined);
     return () => { active = false; };
   }, []);
-  useEffect(() => { if (features?.groups) refreshGroups(); }, [features, refreshGroups, route]);
+  useEffect(() => {
+    if (!features?.groups) return;
+    refreshGroups();
+    const timer = window.setInterval(() => { if (!document.hidden) refreshGroups(); }, 60_000);
+    window.addEventListener('focus', refreshGroups);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshGroups);
+      groupRequest.current?.abort();
+    };
+  }, [features?.groups, refreshGroups, route, userId]);
   const { sheet, narrow, show } = useShellLayout(route, wizard || Boolean(groupDialog), closeModal);
   useEffect(() => {
     if (route.name === 'group' && location.hash.startsWith('#/v3/team')) history.replaceState(history.state, '', shellLink('/g/' + encodeURIComponent(route.id)));
@@ -328,7 +344,7 @@ export function ShellApp() {
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}
           groupProjects={groupProjects} meetings={Boolean(features?.meetings)} userId={userId} edit={setGroupDialog} {...side}
-          latestVersion={manual.find(row => row.id === route.id)?.version}
+          latestGroup={manual.find(row => row.id === route.id)}
           initialRequest={suggestion?.userId === userId && suggestion.id === route.id ? suggestion.text : ''} onPrepared={takeSuggestion}
           collapsed={false} onToggle={() => narrow ? show(undefined) : setMembersOpen(false)}
           reveal={reading ? () => setMembersOpen(true) : undefined} /> :
@@ -387,6 +403,25 @@ export function ShellApp() {
   );
 }
 
+function NavSection({ label, count, searching, action, children }: {
+  label: string; count: number; searching: boolean; action?: ReactNode; children: ReactNode;
+}) {
+  const [folded, setFolded] = useState(false);
+  const collapsible = !searching && count > 0;
+  const shown = !collapsible || !folded;
+  return <>
+    <div className="sect">
+      {collapsible ? <button type="button" className="nav-fold" aria-expanded={shown}
+        onClick={() => setFolded(!folded)}>
+        <WorkspaceIcon name="chevron" size={14}/><span>{label}</span>
+        {!shown && <small>{count}</small>}
+      </button> : <span>{label}</span>}
+      {action}
+    </div>
+    {shown && children}
+  </>;
+}
+
 function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, inbox, closeSheet, employees, projects, projectId, meName, onNewEmployee }: {
   exploration: ReactNode;
   inbox: V3SessionCard[]; closeSheet: () => void;
@@ -407,11 +442,12 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
   const query = search?.trim().toLocaleLowerCase() ?? '';
   const matches = (value:string) => value.toLocaleLowerCase().includes(query);
   const history = chats.filter(chat => !chat.employeeId && matches(chat.title));
-  const teams = manual.filter(item=>matches(item.name));
-  const tasks = groups.filter(item => !item.groupDissolvedAt && matches(item.title));
+  const teams = manual.filter(item => matches(item.name) || item.wps && matches('WPS'));
+  const tasks = groups.filter(item => !item.groupDissolvedAt && (matches(item.title) || matches(item.publicNumber ?? '')));
   const people = employees.filter(item=>matches(item.name));
-  const sections = employeeGroups(people).filter(({people: group}, index) =>
-    group.length || (!people.length && !query && !index && onNewEmployee));
+  const staff = employeeGroups(people).flatMap(section => section.people);
+  const hasOthers = staff.some(employee => employee.ownership !== 'mine');
+  const hasMine = staff.some(employee => employee.ownership === 'mine');
   const folders = projects.filter(item=>matches(item.name));
   const closeSearch = () => { setSearch(undefined); searchButton.current?.focus(); };
 
@@ -432,19 +468,19 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
           onClick={()=> { setShowInbox(false); if (search===undefined) setSearch(''); else closeSearch(); }}><WorkspaceIcon name="search" size={18}/></button>
       </div>
       {search!==undefined && <div className="nav-search">
-        <input autoFocus aria-label="搜索工作台" placeholder="查找对话、群组、员工或项目" value={search}
+        <input autoFocus aria-label="搜索工作台" placeholder="搜索对话、群、任务或员工" value={search}
           onKeyDown={e=>{if(e.key==='Escape' && !e.nativeEvent.isComposing) {e.stopPropagation(); closeSearch();}}}
           onChange={e=>setSearch(e.target.value)}/>
         <button className="icon" type="button" aria-label="关闭搜索" onClick={closeSearch}><WorkspaceIcon name="close"/></button>
       </div>}
       <div className="entry-actions">
         <AssistantNav shell go={go} active={route.name === 'assistant'} />
+        <button type="button" className="work-story" aria-current={route.name === 'brief' ? 'page' : undefined} onClick={() => go('/brief')}><WorkspaceIcon name="history"/> 工作回放</button>
         {exploration}
-        {inbox.length > 0 && <button ref={inboxButton} type="button" className="work-story" aria-expanded={inboxOpen}
+        {inbox.length > 0 && <button ref={inboxButton} type="button" className="work-story nav-pending" aria-expanded={inboxOpen}
           onClick={() => {setSearch(undefined); setShowInbox(!inboxOpen);}}>
           <WorkspaceIcon name="inbox"/>等你处理 <span className="inbox-count">{inbox.length}</span>
         </button>}
-        <button type="button" className="work-story" aria-current={route.name === 'brief' ? 'page' : undefined} onClick={() => go('/brief')}><WorkspaceIcon name="history"/> 工作回放</button>
       </div>
       {inboxOpen && <section ref={inboxPanel} tabIndex={-1} aria-label="我的待办" className="pb nav-inbox">
         <button type="button" className="inbox-back" onClick={() => {setShowInbox(false); inboxButton.current?.focus();}}>
@@ -466,7 +502,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
       <div className="pb nav-list" hidden={inboxOpen}>
         {query && !history.length && !teams.length && !tasks.length && !people.length && !folders.length &&
           !(meetings && projectId && matches('会议纪要')) && <p className="empty" role="status">没有找到匹配的内容</p>}
-        {history.length>0 && <div className="sect"><span>{query ? '对话' : '最近对话'}</span></div>}
+        {history.length > 0 && <NavSection label={query ? '对话' : '最近对话'} count={history.length} searching={!!query}>
         {recent.map(chat => {
           const active = route.name === 'chat' && route.id === chat.id;
           const timestamp = (chat.title==='新对话' || repeated.has(chat.title)) && Number.isFinite(Date.parse(chat.createdAt))
@@ -483,36 +519,45 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
         {!query && (history.length > recent.length || showAll && history.length>5) && <button className="history-more" type="button"
           aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
           <WorkspaceIcon name="chevron" size={14}/>{showAll ? '收起对话' : '全部对话 · '+history.length}</button>}
-        {(!query && createGroup || teams.length>0) && <div className="sect"><span>群组</span>{createGroup &&
-          <button type="button" className="icon" title="新建群组" aria-label="新建群组" onClick={createGroup}><WorkspaceIcon name="plus" size={16}/></button>}</div>}
-        {teams.map(row => <div key={row.id} className={route.name === 'discussion' && route.id === row.id ? 'li on' : 'li'} role="button" tabIndex={0}
-          onClick={() => go('/groups/' + encodeURIComponent(row.id))}><WorkspaceIcon name="hash"/><span className="t">{row.name}</span></div>)}
-        {tasks.length>0 && <div className="sect"><span>任务群</span></div>}
+        </NavSection>}
+        {(!query && createGroup || teams.length + tasks.length > 0) && <NavSection label="协作" count={teams.length + tasks.length}
+          searching={!!query} action={createGroup && <button type="button" className="icon" title="新建群组" aria-label="新建群组"
+            onClick={createGroup}><WorkspaceIcon name="plus" size={16}/></button>}>
+        {teams.map(row => {
+          const active = route.name === 'discussion' && route.id === row.id;
+          const hint = row.wps === 'linked' ? 'WPS 协作群' : row.wps === 'history' ? 'WPS 历史群，已停止同步' : '讨论群';
+          return <button key={row.id} type="button" className={'li nav-group' + (active ? ' on' : '')}
+            title={row.name + ' · ' + hint} aria-current={active ? 'page' : undefined}
+            onClick={() => go('/groups/' + encodeURIComponent(row.id))}>
+            <WorkspaceIcon name={row.wps ? 'people' : 'hash'}/><span className="t">{row.name}</span>
+            {row.wps && <small className="nav-source" data-history={row.wps === 'history'}>{row.wps === 'linked' ? 'WPS' : '历史'}</small>}
+          </button>;
+        })}
         {tasks.map((card) => (
           <div key={card.id} className={route.name === 'group' && route.id === card.id ? 'li on' : 'li'} role="button" tabIndex={0} aria-current={route.name === 'group' && route.id === card.id ? 'page' : undefined} onClick={() => go('/g/' + encodeURIComponent(card.id))}>
-            <WorkspaceIcon name="task"/><span className="t" title={card.title}>{card.title}</span>
+            <WorkspaceIcon name="task"/><span className="t" title={[card.publicNumber,card.title].filter(Boolean).join(' · ')}>{card.title}</span>
             {card.state==='waiting' && <small className="nav-indicator waiting">{card.waitReason==='gate'?'待审批':card.waitReason==='question'?'待回答':'待确认'}</small>}
             {card.state==='review' && <small className="nav-indicator">待审阅</small>}
             {card.state==='failed' && <small className="nav-indicator interrupted">失败</small>}
           </div>
         ))}
-        {sections.map(({ name, people: group }, index) => (
-          <Fragment key={name}>
-            <div className="sect"><span>{!index && group.length > 0 && group[0]?.ownership !== 'mine' ? '项目员工' : name}</span>
-              {!index && onNewEmployee && <button type="button" className="icon" title="新建员工" aria-label="新建员工" onClick={onNewEmployee}><WorkspaceIcon name="plus" size={16}/></button>}
+        </NavSection>}
+        {(staff.length > 0 || !query && onNewEmployee) && <NavSection searching={!!query} count={staff.length}
+          label={hasOthers ? hasMine ? '员工' : '项目员工' : '我的员工'}
+          action={onNewEmployee && <button type="button" className="icon" title="新建员工" aria-label="新建员工"
+            onClick={onNewEmployee}><WorkspaceIcon name="plus" size={16}/></button>}>
+          {staff.map(employee => (
+            <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
+              <EmpAv employee={employee}/><span className="t" title={employee.name}>{employee.name}</span>
+              <span className="tiny employee-role" title={projectCountLabel(employee)}>
+                {hasMine && employee.ownership !== 'mine' && '项目 · '}
+                {employee.projectIds?.length === 1 && employee.skillLabel || projectCountLabel(employee)}
+              </span>
             </div>
-            {group.map(employee => (
-              <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
-                <EmpAv employee={employee}/><span className="t">{employee.name}</span>
-                <span className="tiny employee-role" title={projectCountLabel(employee)}>
-                  {employee.projectIds?.length === 1 && employee.skillLabel || projectCountLabel(employee)}
-                </span>
-              </div>
-            ))}
-          </Fragment>
-        ))}
+          ))}
+        </NavSection>}
         {(!query || folders.length>0 || (meetings && projectId && matches('会议纪要'))) &&
-          <div className="sect"><span>项目</span>{projectEntry}</div>}
+          <NavSection label="项目" count={folders.length} searching={!!query} action={projectEntry}>
         {folders.map(item => <div key={item.id} title={item.name}
           className={'li' + (route.name === 'admin' && route.section === 'project' && (route.id ?? projectId) === item.id ? ' on' : '')}
           role="button" tabIndex={0} onClick={() => { location.hash = adminLink('project', 'overview', item.id); }}>
@@ -520,10 +565,11 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
         </div>)}
         {meetings && projectId && matches('会议纪要') && <div className={'li' + (route.name === 'meetings' ? ' on' : '')} role="button" tabIndex={0} onClick={() => go('/meetings/' + encodeURIComponent(projectId))}>
           <WorkspaceIcon name="note"/><span className="t">会议纪要</span></div>}
+        </NavSection>}
       </div>
       <div className="nav-account">
         <Av name={meName} color={meColor} /><button className="nav-identity" type="button" title="设置与管理" onClick={() => { location.hash = adminLink('settings', 'account'); }}>{meName}</button>
-        <button type="button" className="icon mode-button" onClick={toggleTheme} title="深色" aria-label="切换深浅模式"><WorkspaceIcon name="moon"/><WorkspaceIcon name="sun"/></button>
+        <button type="button" className="icon mode-button" onClick={toggleTheme} title="切换深浅模式" aria-label="切换深浅模式"><WorkspaceIcon name="moon"/><WorkspaceIcon name="sun"/></button>
       </div>
     </aside>
   );

@@ -44,7 +44,7 @@ export function AssistantNav({ active, shell, go }: { active: boolean; shell?: b
   const { count } = useContext(Entry);
   if (count === 'off' || count === 'loading') return null;
   const content = <><WorkspaceIcon name="tools" size={shell ? 17 : 16}/>我的助理
-    {typeof count === 'number' && count > 0 && <span className="pa-count" role="status" aria-label={count + ' 条新提醒'}>{count}</span>}</>;
+    {typeof count === 'number' && count > 0 && <span className="pa-count" role="status" aria-label={count + ' 条新提醒'}>{count > 99 ? '99+' : count}</span>}</>;
   const props = { 'data-testid': 'nav-assistant', 'aria-current': active ? 'page' as const : undefined };
   return shell
     ? <button type="button" {...props} className="work-story" onClick={() => go?.('/assistant')}>{content}</button>

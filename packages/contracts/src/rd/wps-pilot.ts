@@ -146,6 +146,10 @@ const WpsTranscript = z.string().trim().min(1).max(WPS_MINUTES_CHARS);
 
 // Private mutually authenticated gateway protocol. No arbitrary API forwarding.
 export const WpsGatewayRpc = {
+  groupName: {
+    input: WpsRobotMessage.pick({ chatId: true }),
+    output: z.strictObject({ name: z.string().trim().min(1).max(60).regex(/^[^\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]+$/u) }),
+  },
   login: {
     input: WpsWebCode,
     output: z.strictObject({ companyId: id, wpsUserId: id, expiresIn: z.number().int().positive() }),

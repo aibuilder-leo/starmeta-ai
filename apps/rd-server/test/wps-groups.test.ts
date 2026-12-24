@@ -28,6 +28,54 @@ async function openGroup(analysis = false) {
   return { options, pilot, bridge, input, scope, actor, projectId, alice, db: options.store.database };
 }
 
+it('refreshes the bound title without invalidating pending work, importing messages or editing a historical group', async () => {
+  const { db, bridge, pilot, input, scope } = await openGroup();
+  const groups = bridge();
+  const draft = await groups.propose(input, scope);
+  const row = () => db.get<{ id: string; name: string; version: number; updated_at: string }>(
+    'SELECT id,name,version,updated_at FROM chat_groups')!;
+  const original = row();
+  const calls: string[] = [];
+  let title = '验收小组';
+  const read = async ({ chatId }: { chatId: string }) => { calls.push(chatId); return { name: title }; };
+  const refresh = () => groups.refreshNames(read, () => true);
+  await refresh();
+  expect(row()).toEqual({ ...original, name: title });
+  expect(groups.source(original.id)).toBe('linked');
+  title = '产品 & 研发联调';
+  await refresh();
+  expect(row()).toEqual({ ...original, name: title });
+  await groups.refreshNames(async () => { throw new Error('unavailable'); }, () => true);
+  expect(row().name).toBe(title);
+  const history = bridge({ ...pilot, groups: [] });
+  expect(history.source(original.id)).toBe('history');
+  await history.refreshNames(read, () => true);
+  await groups.refreshNames(read, () => false);
+  await bridge(pilot, 'another-company').refreshNames(read, () => true);
+  expect(calls).toEqual([input.chatId, input.chatId]);
+  const code = /确认 ([A-F0-9]{8})/u.exec(draft.privateText)![1]!;
+  expect((await groups.decide({ ...input, chatType: 'p2p', chatId: 'direct' }, scope, code, false))?.privateText).toContain('已取消');
+  expect(db.all('SELECT id FROM tasks')).toHaveLength(0);
+});
+
+it('rechecks membership after awaiting WPS and skips dissolved groups', async () => {
+  const { db, bridge, input, scope } = await openGroup();
+  const groups = bridge();
+  await groups.propose(input, scope);
+  const original = db.get('SELECT name,version FROM chat_groups');
+  let calls = 0;
+  await groups.refreshNames(async () => {
+    calls++;
+    db.run("DELETE FROM chat_group_members WHERE member_kind='user'");
+    return { name: '不应同步' };
+  }, () => true);
+  expect(db.get('SELECT name,version FROM chat_groups')).toEqual(original);
+  db.run('UPDATE chat_groups SET archived=1');
+  await groups.refreshNames(async () => { calls++; return { name: '不应恢复' }; }, () => true);
+  expect(calls).toBe(1);
+  expect(db.get('SELECT archived FROM chat_groups')).toMatchObject({ archived: 1 });
+});
+
 it('persists a real internal group work for an authenticated WPS group and keeps confirmation private', async () => {
   const { options, bridge, input, scope, projectId } = await openGroup();
   const groups = bridge();

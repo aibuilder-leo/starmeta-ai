@@ -2,7 +2,7 @@ import type { TeamTimelineItem as Item, TeamTaskView, TaskState } from '@starmet
 import type { V3Employee, V3Session } from '../types';
 import { userStateLabelOf } from '../status';
 
-const hues = ['#89acff', '#43dacf', '#c09afe', '#ffb476'];
+const hues = ['var(--tr-lead)', 'var(--tr-dev)', 'var(--tr-test)', 'var(--tr-review)'];
 export const actionName: Record<Item['kind'], string> = {
   request: '需求', message: '补充', plan: '计划', gate: '审批', decision: '决定', delivery: '验证',
   review: '评审', question: '提问', handoff: '交接', failure: '失败', status: '状态', activity: '工作',

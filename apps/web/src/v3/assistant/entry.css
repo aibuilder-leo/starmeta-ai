@@ -1,4 +1,3 @@
-.sm-shell .entry-actions:has([data-testid="nav-assistant"]) { flex-direction: column; gap: 1px; }
 .sm-shell .entry-actions .work-story .pa-count, .v3-app .pa-count {
   padding: 1px 7px; background: var(--accent-bg); color: var(--accent);
   margin-inline-start: auto; border-radius: 20px; font-size: 12px; line-height: 1.55;

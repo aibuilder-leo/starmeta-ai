@@ -1057,6 +1057,98 @@ test('评审命令只派一次，刷新后仍可通过消息进入任务群',asy
   expect(calls[0]).toMatchObject({text,requestId:expect.any(String)});
 });
 
+test('协作区可折叠和搜索，已解散群隐藏，WPS 改名同步到已打开的会话', async ({page}) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await mock(page);
+  const group = { id: 'g1', name: '工作台联调与产品验收讨论组', projectId: 'p1', employeeIds: ['e1'],
+    userIds: ['local'], canManage: true, version: 1, wps: 'linked' };
+  const task = { id: 'job', title: '核对回归用例', publicNumber: 'T-235', projectId: 'p1', state: 'review' };
+  const sessions = { inbox: [task], active: [task, { ...task, id: 'old', title: '已解散任务', groupDissolvedAt: now }], recent: [] };
+  await page.route('**/api/overview', r => r.fulfill({ json: {
+    projects: [{ id: 'p1', name: '工作台' }], employees: [
+      { id: 'e1', name: '阿程', state: 'ready', ownership: 'mine', projectIds: ['p1'], skillLabel: '研发' },
+      { id: 'e2', name: '小文', state: 'ready', ownership: 'other', projectIds: ['p1'], skillLabel: '测试' },
+    ], sessions, ...sessions, triggers: [], errors: [], intakeProjectIds: ['p1'], explorationProjectIds: ['p1'],
+  }}));
+  await page.route('**/api/collaboration', r => r.fulfill({ json: { groups: true, meetings: true } }));
+  await page.route('**/api/groups**', r => {
+    const path = new URL(r.request().url()).pathname;
+    if (path.endsWith('/groups')) return r.fulfill({ json: { groups: [
+      group, { ...group, id: 'g2', name: '早期版本联调', wps: 'history' }, { ...group, id: 'g3', name: '已解散群', archived: true },
+    ] } });
+    if (path.endsWith('/g1')) return r.fulfill({ json: group });
+    if (path.endsWith('/messages')) return r.fulfill({ json: { messages: [] } });
+    if (path.endsWith('/works')) return r.fulfill({ json: { works: [] } });
+    return r.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/groups/g1?shell=3');
+  const nav = page.getByRole('complementary', { name: '工作台导航' });
+  const fold = nav.getByRole('button', { name: /^协作/ });
+  await expect(nav.getByText(group.name)).toBeVisible();
+  await expect(nav.getByText('历史', { exact: true })).toBeVisible();
+  await expect(nav.getByText(task.title)).toHaveCount(1);
+  await expect(nav.getByText(/已解散/)).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: group.name })).toBeVisible();
+  await page.getByRole('button', { name: '管理群组' }).click();
+  const manage = page.getByRole('dialog', { name: '管理群组' });
+  await expect(manage.getByLabel('群名称')).not.toBeEditable();
+  await manage.getByRole('button', { name: '取消' }).click();
+  await fold.click();
+  await expect(nav.getByText(group.name)).toHaveCount(0);
+  await nav.getByRole('button', { name: '搜索工作台' }).click();
+  const search = nav.getByRole('textbox', { name: '搜索工作台' });
+  await search.fill('T-235');
+  await expect(nav.getByText(task.title)).toBeVisible();
+  await search.fill('联调');
+  await expect(nav.getByText(group.name)).toBeVisible();
+  await search.press('Escape');
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+  await fold.click();
+  group.name = '桌面与云端协作体验迭代 · 研发小组';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(nav.getByText(group.name)).toBeVisible();
+  await expect(page.getByRole('heading', { name: group.name })).toBeVisible();
+  for (const theme of ['light', 'dark']) {
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await checkWorkspaceAccess(page, '群聊和工作台导航 · ' + theme);
+    await nav.getByRole('button', { name: '切换深浅模式' }).click();
+  }
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.getByRole('button', { name: '打开导航' }).click();
+  await expect(nav.getByText(group.name)).toBeVisible();
+  expect(await nav.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test('WPS 历史群可单独校正名称，不提交群成员或团队设置', async ({page}) => {
+  await mock(page);
+  const group = { id: 'g2', name: 'WPS 群协作', projectId: 'p1', employeeIds: ['offline'],
+    userIds: ['local', 'colleague'], canManage: true, version: 2, wps: 'history' };
+  const updates: unknown[] = [];
+  await page.route('**/api/collaboration', r => r.fulfill({ json: { groups: true } }));
+  await page.route('**/api/groups**', r => {
+    const path = new URL(r.request().url()).pathname;
+    if (path.endsWith('/groups')) return r.fulfill({ json: { groups: [group] } });
+    if (path.endsWith('/g2')) {
+      if (r.request().method() === 'PATCH') {
+        updates.push(r.request().postDataJSON());
+        group.name = r.request().postDataJSON().name;
+        group.version++;
+      }
+      return r.fulfill({ json: group });
+    }
+    if (path.endsWith('/messages')) return r.fulfill({ json: { messages: [] } });
+    if (path.endsWith('/works')) return r.fulfill({ json: { works: [] } });
+    return r.fulfill({ status: 404 });
+  });
+  await page.goto('/#/v3/groups/g2?shell=3');
+  await page.getByRole('button', { name: '管理群组' }).click();
+  const manage = page.getByRole('dialog', { name: '管理群组' });
+  await manage.getByLabel('群名称').fill('云上体验项目组');
+  await manage.getByRole('button', { name: '保存' }).click();
+  await expect(page.getByRole('heading', { name: '云上体验项目组' })).toBeVisible();
+  expect(updates).toEqual([{ name: '云上体验项目组', expectedVersion: 2 }]);
+});
+
 test('手动群聊只显示成员，重试失败回复并保留服务端检索来源',async({page})=>{
   await mock(page);
   const group={id:'g1',name:'支付小组',projectId:'p1',employeeIds:['e1'],userIds:['local'],canManage:true,version:1};

@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { ErrorCodes, GroupSummary, GroupWorkPlan, RdError, requestHash, wpsGroupProgress, wpsGroupUsers, type CallerContext, type GroupRecommendation, type TaskState, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
+import { log } from '../log';
+import type { WpsTransport } from '../wps-gateway-client';
 import type { Store } from '../store';
 import type { ReadOnlyRounds } from '../chat/discussion';
 import { candidates, currentRoster, propose, recommend } from '../chat/group-planning';
@@ -67,6 +69,19 @@ export class WpsGroupBridge {
     if (!input.active(chatId) || !users.includes(input.caller.subjectId) || users.some(user =>
       !this.db.get('SELECT 1 FROM p1_project_members WHERE project_id=? AND user_id=?', input.projectId, user)))
       throw new RdError(ErrorCodes.forbidden, '请核对 WPS 群名单和项目成员');
+    const binding = this.boundGroup(chatId, input.projectId, users);
+    if (!binding) return;
+    const { row, ids } = binding;
+    const employeeIds = ids('employee').filter(id => this.options.store.activeEmployeeProjects(id).includes(row.project_id));
+    const team = this.db.get<{ mode: 'smart'|'manual'; leadEmployeeId: string }>(
+      'SELECT mode,lead_id AS leadEmployeeId FROM group_teams WHERE group_id=?', row.id);
+    return GroupSummary.parse({ id: row.id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at,
+      version: row.version, canManage: row.created_by === input.caller.subjectId,
+      team: team && employeeIds.includes(team.leadEmployeeId) ? team : null,
+      employeeIds, userIds: ids('user') });
+  }
+
+  private boundGroup(chatId: string, projectId: string, users: string[]) {
     const row = this.db.get<{ id: string; project_id: string; name: string; version: number; created_by: string; updated_at: string;
       archived: number; company_id: string; bound_project: string; users_json: string }>(
       `SELECT g.id,g.project_id,g.name,g.version,g.created_by,g.updated_at,g.archived,b.company_id,b.project_id AS bound_project,b.users_json
@@ -80,16 +95,45 @@ export class WpsGroupBridge {
     const matches = (ids: unknown) => Array.isArray(ids) && ids.length === users.length && users.every(id => ids.includes(id));
     let bound: unknown;
     try { bound = JSON.parse(row.users_json); } catch { bound = null; }
-    if (row.archived || row.company_id !== this.options.companyId || row.bound_project !== input.projectId ||
-        row.project_id !== input.projectId || !matches(bound) || !matches(ids('user')))
+    if (row.archived || row.company_id !== this.options.companyId || row.bound_project !== projectId ||
+        row.project_id !== projectId || !matches(bound) || !matches(ids('user')))
       throw new RdError(ErrorCodes.forbidden, 'WPS 群绑定已变化，请核对原群名单或使用新群');
-    const employeeIds = ids('employee').filter(id => this.options.store.activeEmployeeProjects(id).includes(row.project_id));
-    const team = this.db.get<{ mode: 'smart'|'manual'; leadEmployeeId: string }>(
-      'SELECT mode,lead_id AS leadEmployeeId FROM group_teams WHERE group_id=?', row.id);
-    return GroupSummary.parse({ id: row.id, projectId: row.project_id, name: row.name, updatedAt: row.updated_at,
-      version: row.version, canManage: row.created_by === input.caller.subjectId,
-      team: team && employeeIds.includes(team.leadEmployeeId) ? team : null,
-      employeeIds, userIds: ids('user') });
+    return { row, ids };
+  }
+
+  source(groupId: string): GroupSummary['wps'] {
+    const row = this.db.get<{ chat_id: string; company_id: string; project_id: string }>(
+      'SELECT chat_id,company_id,project_id FROM wps_group_bindings WHERE group_id=?', groupId);
+    if (!row) return;
+    const { pilot, companyId } = this.options;
+    return row.company_id === companyId && row.project_id === pilot.projectId && pilot.groups.includes(row.chat_id) ? 'linked' : 'history';
+  }
+
+  nextNameSync = 0;
+
+  async refreshNames(read: NonNullable<WpsTransport['groupName']>, active: (chatId: string) => boolean) {
+    const { pilot } = this.options;
+    this.nextNameSync = Date.now() + 5 * 60_000;
+    const bindings = this.db.all<{ chat_id: string }>(
+      'SELECT b.chat_id FROM wps_group_bindings b JOIN chat_groups g ON g.id=b.group_id WHERE g.archived=0 AND b.project_id=? AND b.company_id=?',
+      pilot.projectId, this.options.companyId);
+    for (const { chat_id: chatId } of bindings) {
+      if (!pilot.groups.includes(chatId)) continue;
+      const users = wpsGroupUsers(pilot, chatId).map(user => user.userId);
+      const current = () => active(chatId) && users.length ? this.boundGroup(chatId, pilot.projectId, users)?.row : undefined;
+      try {
+        const before = current();
+        if (!before) continue;
+        const { name } = await read({ chatId });
+        const after = current();
+        if (after?.id !== before.id || after.name === name) continue;
+        // Display metadata only. A rename must not reorder chats or invalidate a pending dispatch.
+        this.db.run('UPDATE chat_groups SET name=? WHERE id=? AND archived=0', name, after.id);
+      } catch {
+        // Keep the last verified name on revocation, a gateway upgrade or a temporary outage.
+        log.warn('wps_group_name_unavailable');
+      }
+    }
   }
 
   private namedEmployee(roster: Awaited<ReturnType<typeof candidates>>, text: string) {
@@ -129,6 +173,7 @@ export class WpsGroupBridge {
         this.db.run('INSERT INTO wps_group_bindings(chat_id,company_id,project_id,group_id,users_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
           input.chatId, this.options.companyId, input.projectId, id, JSON.stringify(users), at, at);
       });
+      this.nextNameSync = 0;
       return this.readGroup(input)!;
     }
     this.db.tx(() => {

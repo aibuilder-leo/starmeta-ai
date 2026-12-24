@@ -38,7 +38,8 @@ export default function GroupDialog({ projects, employees, projectId, group, clo
   const [project, setProject] = useState(group?.projectId ?? projectId);
   const [name, setName] = useState(group?.name ?? '');
   const [members, setMembers] = useState(group?.employeeIds ?? []);
-  const [people, setPeople] = useState<GroupPerson[]>(() => (group?.userIds ?? []).filter(id => id !== userId).map(id =>
+  const participants = group?.userIds.filter(id => id !== userId) ?? [];
+  const [people, setPeople] = useState<GroupPerson[]>(() => participants.map(id =>
     group?.people?.find(person => person.userId === id) ?? { userId: id, displayName: '原群成员' }));
   const [mode, setMode] = useState<Mode>(group?.team ? 'manual' : 'discussion');
   const [lead, setLead] = useState(group?.team?.leadEmployeeId ?? '');
@@ -55,7 +56,11 @@ export default function GroupDialog({ projects, employees, projectId, group, clo
   const capability = (id: string) => current?.employees?.find(candidate => candidate.employeeId === id);
   const leads = online.filter(e => capability(e.id)?.canLead);
   const leadReady = members.includes(lead) && leads.some(e => e.id === lead);
-  const canSave = !!name.trim() && inScope && !busy && !unavailable.length && (!team || leadReady) && (!smart || !!recommendation);
+  const renameOnly = group && group.wps !== 'linked' && name.trim() !== group.name
+    && members.length === group.employeeIds.length && members.every((id, i) => id === group.employeeIds[i])
+    && people.length === participants.length && people.every((p, i) => p.userId === participants[i])
+    && team === !!group.team && (!team || lead === group.team?.leadEmployeeId);
+  const canSave = !!name.trim() && inScope && !busy && (renameOnly || (!unavailable.length && (!team || leadReady) && (!smart || !!recommendation)));
   const selectLead = (id: string) => {
     setLead(id);
     if (id && !members.includes(id)) setMembers([...members, id]);
@@ -79,7 +84,7 @@ export default function GroupDialog({ projects, employees, projectId, group, clo
     if (!canSave) return;
     setBusy(true); setError('');
     try {
-      const body = { name, userIds: people.map(p => p.userId), employeeIds: members,
+      const body = renameOnly ? { name } : { ...(group?.wps === 'linked' ? {} : { name }), userIds: people.map(p => p.userId), employeeIds: members,
         team: team ? { mode: group?.team?.mode ?? mode, leadEmployeeId: lead } : null };
       const value = group ? await rd<GroupSummary>('/api/groups/' + encodeURIComponent(group.id), {
         method: 'PATCH', body: { ...body, expectedVersion: group.version }, idempotencyKey: browserRequestId() })
@@ -126,7 +131,9 @@ export default function GroupDialog({ projects, employees, projectId, group, clo
               {recommendation ? '重新推荐' : '推荐成员'}</button></div>
           {recommendation && <p className="group-reason" role="status">{recommendation.reason}</p>}
         </>}
-        {(!smart || recommendation) && <input type="text" aria-label="群名称" value={name} maxLength={60} placeholder="群名称，例如支付改造小组" onChange={e => setName(e.target.value)} />}
+        {group?.wps === 'linked' && <span className="tiny">群名称与 WPS 协作同步，请在 WPS 中修改。</span>}
+        {group?.wps === 'history' && <span className="tiny">此群已停止同步。改名只影响星伴内的显示。</span>}
+        {(!smart || recommendation) && <input type="text" aria-label="群名称" readOnly={group?.wps === 'linked'} value={name} maxLength={60} placeholder="群名称，例如支付改造小组" onChange={e => setName(e.target.value)} />}
         {inScope && team && (current?.error ? <div role="alert" className="mention-guide">{current.error} <button className="btn sm" onClick={reload}>重试</button></div>
           : !current ? <p className="mention-guide">正在读取员工能力…</p>
           : !leads.length ? <p className="mention-guide">本项目暂无可担任主 Agent 的员工。请先配置并上线研发员工。</p>
@@ -157,7 +164,7 @@ export default function GroupDialog({ projects, employees, projectId, group, clo
             <div key={role} className="pick" aria-disabled="true"><Av name={role} color={meColor} /><span className="grow">{role}
               <span className="group-duty">{purpose}</span></span><span className="pill">未启用检索</span></div>)}
           {oidcMode && <GroupPeople key={project} projectId={project} selected={people} onChange={setPeople} />}
-          {!!unavailable.length && <div className="mention-guide">请先让离线员工上线，或从群移除后保存。</div>}
+          {!!unavailable.length && !renameOnly && <div className="mention-guide">请先让离线员工上线，或从群移除后保存。</div>}
         </>}
       </div>
       {error && <div className="group-note" role="alert">{error}</div>}

@@ -239,6 +239,13 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           }
           return respond(res, 200, WpsGatewayRpc.send.output.parse(pending && !direct ? { ...sent, textFallback: true } : sent));
         }
+        case '/groupName': {
+          const input = WpsGatewayRpc.groupName.input.safeParse(raw).data;
+          if (!input) return respond(res, 400);
+          if (!await verifiedGroup(input.chatId)) return respond(res, 403);
+          const title = await client.groupName(input.chatId);
+          return title ? respond(res, 200, title) : respond(res, 404);
+        }
         case '/history': {
           const input = WpsGatewayRpc.history.input.safeParse(raw).data;
           if (!input) return respond(res, 400);
