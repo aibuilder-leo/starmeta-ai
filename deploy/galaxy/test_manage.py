@@ -1,9 +1,45 @@
 """Offline tests. No cluster credentials or registry required."""
+import base64
 import copy
+import hashlib
+import io
+from pathlib import Path
+import tarfile
+import tempfile
 from types import SimpleNamespace
 import unittest
 
 from manage import SB_IMAGE, by_name, check_manifest, plan
+from offline import stage
+
+
+class OfflinePackageTests(unittest.TestCase):
+    def test_only_package_files_from_a_pinned_archive(self):
+        manifest = b'{"dependencies":{"example":"1.0.0"}}'
+        for name in ("package/index.js", "package/../untrusted"):
+            blob = io.BytesIO()
+            with tarfile.open(fileobj=blob, mode="w:gz") as pack:
+                for path, data in (("package/package.json", b'{"name":"example","version":"1.0.0"}'), (name, b"ok")):
+                    entry = tarfile.TarInfo(path)
+                    entry.size = len(data)
+                    pack.addfile(entry, io.BytesIO(data))
+            archive = blob.getvalue()
+            digest = base64.b64encode(hashlib.sha512(archive).digest())
+            lock = b"packages:\n  example@1.0.0:\n    resolution: {integrity: sha512-" + digest + b"}\n"
+            with tempfile.TemporaryDirectory() as folder:
+                target = Path(folder)
+                if name == "package/index.js":
+                    with self.assertRaises(ValueError):
+                        stage(manifest, lock.replace(digest, b"wrong"), archive, target)
+                    with self.assertRaises(ValueError):
+                        stage(b"{}", lock, archive, target)
+                    key = stage(manifest, lock, archive, target)
+                    self.assertEqual((target/key/"example/index.js").read_bytes(), b"ok")
+                    self.assertEqual(len([p for p in target.rglob("*") if p.is_file()]), 2)
+                else:
+                    with self.assertRaises(ValueError):
+                        stage(manifest, lock, archive, target)
+                    self.assertEqual(list(target.iterdir()), [])
 
 
 def image(ch):

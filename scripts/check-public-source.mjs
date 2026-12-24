@@ -32,7 +32,7 @@ const publicFiles = new Set([
   'deploy/helm/starmeta/templates/workbench.yaml', 'deploy/helm/starmeta/templates/github-connector.yaml',
   'deploy/helm/starmeta/templates/ingress.yaml',
   'deploy/galaxy/README.md', 'deploy/galaxy/projects.example.json', 'deploy/galaxy/build.sh',
-  'deploy/galaxy/manage.py', 'deploy/galaxy/test_manage.py', 'deploy/galaxy/secret.sh',
+  'deploy/galaxy/manage.py', 'deploy/galaxy/test_manage.py', 'deploy/galaxy/secret.sh', 'deploy/galaxy/offline.py',
   'deploy/galaxy/credentials.mjs', 'deploy/galaxy/probe.mjs', 'deploy/galaxy/snapshot.mjs', 'deploy/galaxy/verify.mjs',
   'deploy/sandbox/Dockerfile', 'deploy/sandbox/workspace-tool.mjs', 'deploy/github-public-connector.mjs',
   'scripts/dev.mjs', 'scripts/check-public-source.mjs', 'scripts/check-public-source.test.mjs',

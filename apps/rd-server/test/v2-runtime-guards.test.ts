@@ -455,6 +455,14 @@ describe('model cost metering', () => {
         await callModel(proxy,{tools,messages});
         expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
         expect(upstream.calls.at(-1)?.body.messages).toEqual(messages);
+        // Writing a test or a runtime probe must not start another unbounded discovery loop.
+        for(let i=0;i<4;i++) await callModel(proxy,{tools,messages});
+        await invoke('starmate_search_text',{path:'src',query:'sample'},true);
+        expect(JSON.stringify(upstream.calls.at(-1)?.body.messages)).toContain('实现');
+        await invoke('starmate_write_file',{path:'src/menu.ts',content:'sample\n'.repeat(200)+'export const fixed = true;\n'});
+        await search();
+        await callModel(proxy,{tools,messages});
+        expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
         expect(proxy.result()).toBeNull();
       } finally {await proxy.close();}
     } finally {rmSync(dir,{recursive:true,force:true});}

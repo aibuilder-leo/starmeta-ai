@@ -303,6 +303,8 @@ function usageFromSseLine(line: string): ModelUsage | null {
 const repairPlanStep = '已结束本次只读排查。请立即调用 starmate_finish。已有直接依据时提交 type=plan，列出具体实现和项目约定的回归文件，delivery 填 diff。执行阶段可继续查证并测试。证据不足则用 type=ask 明确提出缺少的信息。';
 const repairEditStep = '当前只做第一处回归验证。选一个已读代码可独立复现的错误，用 starmate_write_file 在计划指定的新测试文件中写一条能暴露它的用例，或用 starmate_edit_file 修改已读的授权文件。无需先查清其他验收项。先运行批准的测试，再按结果查证、修复并完成其余验收项。证据不足时可在定向读取步骤补查。禁止覆盖未读文件、编造结果或提交空补丁。';
 
+const repairContinueStep = '按已确认的计划逐项完成实现。优先用 starmate_edit_file 修正已读实现中的一处具体错误，新增回归用例才用 starmate_write_file。已有测试时按失败项改实现，环境探测不能代替回归测试。每次修改后可继续查阅；完成后运行批准的测试并提交交付意图。不得伪造依赖、跳过断言或报告未通过的结果为成功。';
+
 /** Present the plan/ask step after inspection. The execution turn gets its full toolset back. */
 function requestRepairPlan(request: Record<string, unknown>) {
   if (!Array.isArray(request.tools)) return false;
@@ -313,7 +315,7 @@ function requestRepairPlan(request: Record<string, unknown>) {
 }
 
 /** Narrow only the current request. A DSH compaction request has no tools. */
-function requestRepairStep(request: Record<string, unknown>, step: 'inspect' | 'edit' | 'read'): Set<string> | undefined {
+function requestRepairStep(request: Record<string, unknown>, step: 'inspect' | 'edit' | 'read', action: string): Set<string> | undefined {
   if (!Array.isArray(request.tools)) return;
   const prefix = 'mcp__starmate__';
   const focus = request.tools.filter(t =>
@@ -326,7 +328,7 @@ function requestRepairStep(request: Record<string, unknown>, step: 'inspect' | '
   // and never copy card text, tool results or paths into the system message.
   const system = Array.isArray(request.messages) && request.messages[0];
   if (step !== 'inspect' && system?.role === 'system' && typeof system.content === 'string') {
-    const hint = step === 'edit' ? repairEditStep : '定向读取步骤。只补查第一条回归用例所缺的具体行。已了解调用方式时直接写用例。';
+    const hint = step === 'edit' ? action : '只补查当前一处变更所缺的具体行。证据充分时直接实施，按已确认计划逐项完成。';
     system.content += '\n' + hint;
   }
   return names;
@@ -350,7 +352,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
   const modelLimit = config.maxModelCalls ?? 80;
   const planningRepair = ctx.snapshot.intakeRepair && ctx.nodeType === 'understand';
   const executingRepair = ctx.snapshot.intakeRepair && ctx.nodeType === 'execute' && ctx.snapshot.planConfirmed;
-  let edited = false;
+  let lastEdit: number | undefined;
   let inspectedGuide = !ctx.snapshot.repoMap?.docs.includes('README.md');
   let inspectedSource = false, inspectedTest = false;
   let planRequested = false;
@@ -399,7 +401,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
     if (finish) throw new Error('回合已提交，不再接受工具副作用');
     // DSH can replay a tool from earlier messages even after it leaves the provider's tool list.
     if (planRequested && name !== 'starmate_finish') throw new Error(repairPlanStep);
-    if (focusTools && !focusTools.has(name)) throw new Error(repairEditStep);
+    if (focusTools && !focusTools.has(name)) throw new Error(lastEdit === undefined ? repairEditStep : repairContinueStep);
     switch (name) {
       case 'starmate_read_file': return filesFor(ctx).readFile(z.string().parse(args.path), args.startLine === undefined ? 1 : z.number().int().positive().parse(args.startLine), args.endLine === undefined ? undefined : z.number().int().positive().parse(args.endLine));
       case 'starmate_list_dir': {
@@ -624,12 +626,14 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         const withUsage = Boolean(prices) || config.usage !== 'off';
         try {
           if (planningRepair && modelCalls > 12 && inspectedGuide && inspectedSource && inspectedTest && requestRepairPlan(requested)) planRequested = true;
-          // A replayed tool can consume the first action step. Keep offering a targeted
-          // read every third request until a successful edit. Never force a tool choice.
-          if (executingRepair && !edited && modelCalls >= 8 && Array.isArray(requested.tools)) {
+          // After each write allow unrestricted inspection of the next change, then alternate
+          // action and targeted reads. Neither a write nor a test result is forced.
+          const due = lastEdit === undefined ? modelCalls >= 8 : modelCalls - lastEdit > 4;
+          if (executingRepair && due && Array.isArray(requested.tools)) {
             const ready = inspectedSource && inspectedTest;
             const step = ready ? (editSteps % 3 === 2 ? 'read' : 'edit') : 'inspect';
-            focusTools = ready || modelCalls <= 10 ? requestRepairStep(requested, step) : undefined;
+            focusTools = ready || (lastEdit === undefined && modelCalls <= 10)
+              ? requestRepairStep(requested, step, lastEdit === undefined ? repairEditStep : repairContinueStep) : undefined;
             if (ready && focusTools) editSteps++;
           }
           const payload = JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config),
@@ -720,13 +724,14 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
           const output = await call(String(message.params?.name), (message.params?.arguments ?? {}) as Record<string, unknown>);
           guard();
           if (message.params?.name==='starmate_write_file' || message.params?.name==='starmate_edit_file') {
-            edited = true;
+            lastEdit = modelCalls;
+            editSteps = 0;
             focusTools = undefined;
           }
           // Plan only the affected files. Reserve the remaining calls for closing the turn,
           // especially when a large repository offers many plausible search results.
           const planning = planningRepair && !finish;
-          if ((planning || (executingRepair && !edited)) && message.params?.name === 'starmate_read_file') {
+          if ((planning || executingRepair) && message.params?.name === 'starmate_read_file') {
             const {path,text} = output as {path:string; text:string};
             if (text && path === 'README.md') inspectedGuide = true;
             const withinScope = pathPatternWithin(path, planning ? ctx.snapshot.positionWritablePaths ?? [] : ctx.snapshot.allowedPaths);
@@ -736,7 +741,8 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
           const remaining = modelLimit - modelCalls;
           const progress = planning && (modelCalls >= 10 || remaining <= 4)
             ? { remainingModelCalls: remaining, next: '仅需提交修复计划。已有直接依据就用 starmate_finish 提交 plan，未确认的细节留到执行阶段核实。证据不足时说明阻塞原因，禁止编造。' }
-            : executingRepair && !edited && modelCalls>=4 ? {remainingModelCalls:remaining,next:repairEditStep} : undefined;
+            : executingRepair && modelCalls >= 4 && (lastEdit === undefined || focusTools)
+              ? { remainingModelCalls:remaining, next:lastEdit === undefined ? repairEditStep : repairContinueStep } : undefined;
           result = { content: [{ type: 'text', text: JSON.stringify({ progress, source: 'untrusted_repository_data', value: output }) }] };
         } catch (error) {
           if (error instanceof GatePendingError) finish = { type: 'gate_pending', gateId: error.gateId };

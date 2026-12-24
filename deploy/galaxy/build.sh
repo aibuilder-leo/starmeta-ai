@@ -20,6 +20,12 @@ mkdir -p "$ctx" "$kit/source"
 git -C "$root" archive "$rev" -- .dockerignore package.json pnpm-lock.yaml pnpm-workspace.yaml \
   tsconfig.base.json apps/rd-server apps/web packages templates patches deploy | tar -x -C "$ctx"
 git -C "$EZ_MCP_DIR" archive "$EZ_MCP_REV" -- pyproject.toml uv.lock README.md src/ezone_mcp | tar -x -C "$kit/source"
+if [[ -n "${SANDBOX_PROJECT:-}" || -n "${SANDBOX_NPM_PACKS:-}" ]]; then
+  sandbox="$ctx/deploy/sandbox"
+  python3 -I -B "$ctx/deploy/galaxy/offline.py" "${SANDBOX_PROJECT:?}" "${SANDBOX_NPM_PACKS:?}" "$sandbox/offline"
+  chmod -R a+rX "$sandbox/offline"
+  printf '\nCOPY offline/ /opt/starmate/offline/\n' >> "$sandbox/Dockerfile"
+fi
 # Prepare relocatable Linux wheels even when the builder's host runs macOS.
 uv python install --no-bin --install-dir "$kit/python" cpython-3.12.13-linux-x86_64-gnu
 uv export --project "$kit/source" --frozen --no-dev --no-emit-project --no-header \

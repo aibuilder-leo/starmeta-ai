@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { createReadStream } from 'node:fs';
+import { cpSync, createReadStream, existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readSync, fstatSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -169,6 +169,27 @@ async function writeFile(relative, expected, encodedLength) {
   } finally { rmSync(stage, { force: true }); }
 }
 
+// The image may carry reviewed dependencies for a particular package/lock pair.
+// Both work and verify start from the same files. Never run an install script here.
+function restoreOfflineModules() {
+  const cache = join(import.meta.dirname, 'offline');
+  const target = join(root, 'node_modules');
+  if (!existsSync(cache) || lstatSync(target, { throwIfNoEntry: false })) return;
+  const parts = [];
+  for (const name of ['package.json', 'pnpm-lock.yaml']) {
+    const path = join(root, name);
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return;
+    const bytes = readBounded(path, 8 * 1024 * 1024);
+    if (!bytes) return;
+    parts.push(hashOf(bytes).slice(7));
+  }
+  const source = join(cache, parts.join('-'));
+  if (!existsSync(source)) return;
+  const ignored = spawnSync('git', ['check-ignore', '--quiet', '--', 'node_modules/'], { cwd: root });
+  if (ignored.status !== 0) return;
+  cpSync(source, target, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+}
+
 async function importBundle(checkout, digest, ...framing) {
   const encodedLength = framing.pop();
   const shallowBase = framing[0];
@@ -192,6 +213,7 @@ async function importBundle(checkout, digest, ...framing) {
     git(['fetch', '-q', '--no-tags', '--', path, head[1]]);
     if (shallowBase) git(['merge-base', '--is-ancestor', shallowBase, checkout]);
     git(['checkout', '-q', '--detach', checkout]);
+    restoreOfflineModules();
     process.stdout.write(git(['rev-parse', 'HEAD']));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

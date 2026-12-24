@@ -87,7 +87,11 @@ deploy=(python3 -B "$KIT/manage.py" rollout --context "$CTX" --namespace "$NS"
 
 查看两个 released 和 PASS 事件。工作与候选包按 Git bundle 编码前的字节数计，各限 200 MiB（209,715,200 字节）。探针同时检查超限 1 字节被拒绝，`exactBoundary` 表示此次生成的有效包是否恰好命中上限。检查点、单文件和原生 E2B 仍保留各自限制。
 
-若无法拉取交接包中的镜像，在 StarMate Git 仓库的 `deploy/galaxy` 目录从已审阅的两个提交构建。使用 Git、uv、Docker Buildx 和已登录的目标镜像仓库。选用含 `uv.lock` 和 `src/ezone_mcp` 的 ezone-mcp 版本。构建上下文从 Git 提取，不包含本机运行配置。准备模式不会推镜像。
+若无法拉取交接包中的镜像，在 StarMate Git 仓库的 `deploy/galaxy` 目录从已审阅的提交构建。使用 Git、uv、Docker Buildx 和已登录的目标镜像仓库。选用含 `uv.lock` 和 `src/ezone_mcp` 的 ezone-mcp 版本。构建上下文从 Git 提取，不包含本机运行配置。准备模式不会推镜像。
+
+项目的测试如需额外的纯 JS 依赖，可以在构建时设置下列两个可选变量。将目标仓库固定在审阅过的提交，单独准备只含获准公开分发的原始 npm 压缩包的目录。例如测试使用 `yaml` 时，提供与锁文件一致的 `yaml-2.9.1.tgz`。只支持项目直接固定版本、无运行时依赖、无作用域的平台无关包。构建时核对 pnpm 锁文件的 SHA-512，镜像只增加包文件及两份清单的摘要。所有使用该镜像的沙箱都能看到这些包，勿放私有材料。
+
+工作及验证 Pod 都在导入时核对 `package.json` 和 `pnpm-lock.yaml`。两者内容完全匹配且 Git 忽略 `node_modules/`、目录尚不存在时才复制依赖。沙箱不联网安装也不运行安装脚本。清单有变需重新构建，部署前先用批准的命令验证所需依赖齐全。
 
 ```bash
 export EZ_MCP_DIR=/private/src/ezone-mcp
@@ -95,6 +99,9 @@ export EZ_MCP_REV=$(git -C "$EZ_MCP_DIR" rev-parse HEAD)
 export CONTROL_REPO=registry.example.test/team/workbench
 export SANDBOX_REPO=registry.example.test/team/workspace
 export RELEASE_FILE=/private/releases/team-release.json  # 新文件，父目录需已存在
+# 需要离线包时一起设置
+# export SANDBOX_PROJECT=/private/src/target
+# export SANDBOX_NPM_PACKS=/private/reviewed-packages
 bash ./build.sh --prepare
 # 核对两个提交和目标仓库，再构建并推送。
 bash ./build.sh
