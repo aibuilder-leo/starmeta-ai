@@ -5,7 +5,7 @@ import { KstaffProduct } from './kstaff-reports';
 import { RateLimited, takeMinuteSlot } from './limits';
 import type { Store } from './store';
 
-type RequestContext = { store?: Pick<Store, 'getSetting' | 'setSetting'>; guard?: () => void };
+type RequestContext = { store?: Pick<Store, 'getSetting' | 'setSetting'>; guard?: () => void; onDenied?: () => void };
 const quota = z.object({ times: z.array(z.number()).max(40), until: z.number() });
 
 const recordId = z.union([z.int().positive(), KstaffRecordId]).transform(String);
@@ -51,8 +51,10 @@ export function kstaffClient(env: NodeJS.ProcessEnv, send = fetch, delay: (ms: n
       save(until);
       throw new RateLimited(Math.ceil((until - Date.now()) / 1000));
     }
-    if (result.code === 401 || result.code === 403)
+    if (result.code === 401 || result.code === 403) {
+      context.onDenied?.();
       throw new RdError(ErrorCodes.forbidden, '请核对 KStaff 上报凭证及工号授权。');
+    }
     if (result.code === 400) throw new RdError(ErrorCodes.validation, 'KStaff 拒绝了报文，请核对工号、周期和指标映射。');
     // Retrying a POST could overwrite a report whose response was lost.
     if (result.code === 500 && !payload && attempt < 2) {

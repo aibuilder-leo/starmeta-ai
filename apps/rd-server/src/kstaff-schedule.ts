@@ -75,8 +75,11 @@ export class KstaffReporting {
   private retryAfter = 0;
 
   constructor(private readonly store: Store, readonly options: KstaffOptions, private readonly isAdmin: IsAdmin) {
-    this.delivery = new KstaffDelivery(store, options);
     this.scope = scopeFor(options);
+    // A provider denial invalidates the shared credential even during shutdown or a manual operation.
+    this.delivery = new KstaffDelivery(store, options, () => {
+      if (this.read()) pauseKstaffSchedule(store, 'KStaff 拒绝了上报请求，请核对凭证和工号授权后重新保存排期。');
+    });
     const state = load(store);
     if (state && state.scope !== this.scope) pauseKstaffSchedule(store, '星伴上报配置已变更，请核对后重新保存排期。');
     else if (state && !isAdmin(state.owner)) pauseKstaffSchedule(store, revoked);
@@ -143,12 +146,8 @@ export class KstaffReporting {
     const period = reportPeriod(query, now).start;
     const caller = actor();
     const current = () => !this.stopping && this.read()?.plan.version === plan.version && this.store.getSetting('kill_switch') !== true;
-    const finish = (status: 'success' | 'attention' | 'skipped', message: string, pause = false) => {
+    const finish = (status: 'success' | 'attention' | 'skipped', message: string) => {
       if (!current()) return;
-      if (pause) {
-        plan.paused = message;
-        plan.version = requestHash([this.scope, randomUUID()]);
-      }
       if (overdue && latest <= now) {
         status = 'attention';
         message += '另有早前排期错过，请查漏后手动补报。';
@@ -187,8 +186,7 @@ export class KstaffReporting {
       if (!current()) return;
       if (error instanceof RateLimited) { this.retryAfter = now.getTime() + error.retryAfter * 1000; return; }
       if (error instanceof RdError && error.code === ErrorCodes.conflict) return;
-      if (error instanceof RdError && error.code === ErrorCodes.forbidden)
-        return finish('attention', '自动上报已暂停，请核对管理员和工号授权后重新保存。', true);
+      if (error instanceof RdError && error.code === ErrorCodes.forbidden) return pauseKstaffSchedule(this.store, revoked);
       finish('attention', '本期未能确认全部入库，请查看报告和回执。');
     }
   }

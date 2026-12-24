@@ -10,11 +10,12 @@ export class KstaffDelivery {
   private busy = false;
   get sending() { return this.busy; }
 
-  constructor(private readonly store: Store, private readonly options: KstaffOptions) {}
+  constructor(private readonly store: Store, private readonly options: KstaffOptions, private readonly onDenied: () => void) {}
 
   async send(prepared: ReturnType<typeof prepareKstaff>, request: KstaffAction, caller: CallerContext, authorize: () => void) {
     authorize();
     const { store, options } = this;
+    const connection = { store, onDenied: this.onDenied };
     const { preview, items, product, scope } = prepared;
     const { kind, action, confirmation, ...query } = request;
     const item = items.find(i => i.view.kind === kind);
@@ -49,7 +50,7 @@ export class KstaffDelivery {
           receipt: { at, status: 'unknown', recordId: null } };
         save(current, true);
         try {
-          const recordId = await options.client.upload(payload, { store });
+          const recordId = await options.client.upload(payload, connection);
           current.receipt = { at, status: 'pending', recordId };
           if (caller.kind === 'service') current.scheduledPolls = 0;
           save(current);
@@ -70,7 +71,7 @@ export class KstaffDelivery {
       const attempts = scheduled ? 4 - (current.scheduledPolls ?? 0) : action === 'receipt' ? 1 : 4;
       for (let attempt = 0; attempt < attempts; attempt++) {
         if (action !== 'receipt' || scheduled) await options.wait();
-        const status = await options.client.receipt(employeeCode, recordId, { store, guard: () => {
+        const status = await options.client.receipt(employeeCode, recordId, { ...connection, guard: () => {
           authorize();
           if (store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.not_ready, '平台已停用。');
         } });

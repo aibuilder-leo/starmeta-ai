@@ -29,7 +29,9 @@ export function KstaffReports() {
   const schedule = controls?.schedule;
   const last = schedule?.last[periodType];
   const enabled = schedule ? Object.values(schedule.times).filter(Boolean).length : 0;
+  const sending = busy !== undefined && busy !== 'preview';
   useEffect(() => {
+    if (sending) return;
     const controller = new AbortController();
     const { signal } = controller;
     setControls(undefined); setScheduleError(false);
@@ -37,7 +39,7 @@ export function KstaffReports() {
       .then(result => { if (!signal.aborted) setControls(result); })
       .catch(() => { if (!signal.aborted) setScheduleError(true); });
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, sending]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -76,13 +78,13 @@ export function KstaffReports() {
       onSaved={next => setControls({ ...controls, schedule: next })} onClose={() => { setTiming(false); refresh(n => n + 1); }} /> :
     <>
       <div className="kstaff-period">
-        <label>周期<select value={periodType} disabled={!!busy && busy !== 'preview'} onChange={e => {
+        <label>周期<select value={periodType} disabled={sending} onChange={e => {
           const next = e.target.value as KstaffPeriod;
           setType(next); setDate(previousKstaffPeriod(next));
         }}>
           <option value="daily">日报</option><option value="weekly">周报</option><option value="monthly">月报</option>
         </select></label>
-        <label>周期内任一天<input type="date" value={period} disabled={!!busy && busy !== 'preview'} onChange={e => setDate(e.target.value)} /></label>
+        <label>周期内任一天<input type="date" value={period} disabled={sending} onChange={e => setDate(e.target.value)} /></label>
         <button className="kstaff-primary" type="button" disabled={!period || !!busy} onClick={() => refresh(n => n + 1)}>刷新预览</button>
       </div>
       {busy && <small role="status">{busy === 'preview' ? '正在汇总记录…' : busy === 'receipt' ? '正在核验回执…' : '正在上报并核验回执…'}</small>}

@@ -239,6 +239,57 @@ it('stops polling pending reports at four checks and leaves the outcome for an a
   } finally { store.close(); }
 });
 
+it.each(['upload', 'receipt'])('pauses the shared schedule only on a provider denial during manual %s', async phase => {
+  vi.useFakeTimers({ toFake: ['Date'], now: before });
+  const send = vi.fn(async () => new Response('', { status: 403 }));
+  if (phase === 'receipt') send.mockResolvedValueOnce(queued());
+  const pair = openPair(undefined, { kstaff: options(send) });
+  try {
+    await pair.server.ready;
+    const alice = await pair.signIn('alice'), bob = await pair.signIn('bob');
+    const path = '/settings/kstaff', endpoint = path + '/schedule';
+    const plan = async () => KstaffScheduleInfo.parse((await alice.read(endpoint)).json()).schedule!;
+    const enabled = await alice.write('PUT', endpoint, { expectedVersion: (await plan()).version, times: daily }, 'enable');
+    expect(enabled.statusCode).toBe(200);
+    const manual = { ...query, period: '2023-12-30' };
+    const view = KstaffPreview.parse((await alice.read(path + '?' + new URLSearchParams(manual))).json());
+    const input = { ...manual, action: 'submit', kind: 'work-report', confirmation: view.reports[0]!.confirmation };
+    expect((await bob.write('POST', path, input, 'local-denial')).statusCode).toBe(403);
+    expect((await plan()).paused).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect((await alice.write('POST', path, input, 'provider-denial')).statusCode).toBe(403);
+    expect((await plan()).paused).toContain('KStaff');
+    vi.setSystemTime(slot);
+    await pair.server.scheduler.tick(slot);
+    expect(send).toHaveBeenCalledTimes(phase === 'upload' ? 1 : 2);
+  } finally { await pair.server.release(); removeTestDir(pair.dir); }
+});
+
+it.each(['stop', 'kill'])('keeps an in-flight KStaff denial paused after %s and restart', async mode => {
+  vi.useFakeTimers({ toFake: ['Date'], now: slot });
+  const store = reportingStore();
+  let deny!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { deny = resolve; });
+  const send = vi.fn(() => pending);
+  const config = options(send);
+  const open = () => new KstaffReporting(store, config, () => true);
+  try {
+    const reports = open();
+    reports.save({ times: daily, expectedVersion: reports.view().version }, owner, before);
+    const run = reports.tick(slot);
+    expect(send).toHaveBeenCalledOnce();
+    if (mode === 'kill') store.setSetting('kill_switch', true);
+    const stopping = mode === 'stop' ? reports.stop() : undefined;
+    deny(Response.json({ code: 401 }));
+    await Promise.all([run, stopping]);
+    store.setSetting('kill_switch', false);
+    const restarted = open();
+    await restarted.tick(new Date('2024-01-01T16:10:00Z'));
+    expect(restarted.view().paused).toContain('KStaff');
+    expect(send).toHaveBeenCalledOnce();
+  } finally { store.close(); }
+});
+
 it('waits out explicit throttling and never restarts a schedule disabled during receipt verification', async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: slot });
   const store = reportingStore();
