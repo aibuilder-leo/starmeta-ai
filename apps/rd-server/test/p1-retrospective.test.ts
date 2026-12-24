@@ -324,7 +324,7 @@ function failureFixture(reasonCode = 'verification_failed', enabled = true) {
   db.run('UPDATE tasks SET failure_json=? WHERE id=?', JSON.stringify({ code: reasonCode, message: 'failed', retryable: true }), 'task_1');
   const store = new Store(db, () => at);
   const event = store.event({ taskId: 'task_1', runId: 'run_1', type: 'verify.finished', payload: { passed: false, rangeCheck: 'pass',
-    tests: [{ commandId: 'test-1', cmd: 'node --test', status: 'fail', exitCode: 1,
+    tests: [{ commandId: 'test-1', cmd: 'node --test', status: 'fail', exitCode: 1, resultFormat: 'exit_code', passed: 0, failed: 1, unknown: 0, notRun: 0,
       log: { status: 'available', text: 'AssertionError: boundary expected 1 actual 2\npassword=synthetic-secret', truncated: false, redacted: false } }] } });
   const ref = `test:${event.id}:0`;
   const snapshot = () => recordFailureRetrospectiveEvent(db, store.mustTask('task_1'), store.mustRun('run_1'));
@@ -389,10 +389,119 @@ describe('terminal failure retrospective', () => {
     } finally { db.raw.close(); }
   });
 
+  it.each(['validation', 'execution_timeout', 'fenced'])('analyzes observed verification failures even when the terminal code is %s', async (reason) => {
+    const { db, store, ref, snapshot } = failureFixture(reason);
+    try {
+      const second = store.event({ taskId: 'task_1', runId: 'run_1', type: 'verify.finished', payload: { passed: false, rangeCheck: 'pass', tests: [
+        { commandId: 'test-2', cmd: 'node --test', resultFormat: 'exit_code', status: 'fail', exitCode: 1, passed: 0, failed: 1, unknown: 0, notRun: 0,
+          log: { status: 'available', text: 'ok - earlier passing case\n'.repeat(120) + '\nAssertionError: soundField(1.5) expected 2 cells, actual 3\n# fail 1', truncated: false, redacted: false } },
+      ] } });
+      // Heavy agent activity must not crowd independent verification out of the snapshot.
+      for (let i = 0; i < 130; i++) store.event({ taskId: 'task_1', runId: 'run_1', type: 'agent.action', payload: { summary: `read ${i}`, tool:'command', exitCode: 0 } });
+      db.exec(`INSERT INTO runs(id,task_id,workflow_instance_id,seq,trigger,status,end_reason,started_at,ended_at)
+        VALUES ('run_other','task_1','wf',2,'start','failed','verify','${at}','${at}');`);
+      store.event({ taskId: 'task_1', runId: 'run_other', type: 'verify.finished', payload: { passed: false, tests: [
+        { commandId: 'other', cmd: 'other-run', status: 'fail', exitCode: 1 },
+      ] } });
+      expect(snapshot()).toBe(true);
+      expect(snapshot()).toBe(false);
+      const runtime = new FakeRetrospectiveRuntime([failureOutput(ref)]);
+      const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
+      expect(retrospectives.enqueue()).toEqual({ queued:1, skipped:0 });
+      expect(retrospectives.enqueue()).toEqual({ queued:0, skipped:0 });
+      expect(await retrospectives.drain()).toEqual({ processed:1 });
+      expect(runtime.inputs).toHaveLength(1);
+      expect(runtime.inputs[0]).toContain(`"reasonCode":"${reason}"`);
+      expect(runtime.inputs[0]).toContain(ref);
+      expect(runtime.inputs[0]).toContain(`test:${second.id}:0`);
+      expect(runtime.inputs[0]).toContain('soundField(1.5) expected 2 cells, actual 3');
+      expect(runtime.inputs[0]).not.toContain('other-run');
+      expect(db.get('SELECT state FROM memories')).toEqual({ state:'proposed' });
+    } finally { db.raw.close(); }
+  });
+
+  it('recognizes explicit failed case counts even when the command exits zero', async () => {
+    const { db, store, snapshot } = failureFixture('validation');
+    try {
+      db.run("DELETE FROM run_events WHERE run_id='run_1'");
+      const event = store.event({ taskId:'task_1', runId:'run_1', type:'verify.finished', payload:{ passed:false, tests:[
+        { commandId:'test-1', cmd:'test', status:'fail', exitCode:0, resultFormat:'starmate', passed:8, failed:1, unknown:0, notRun:0 },
+      ] } });
+      expect(snapshot()).toBe(true);
+      const runtime = new FakeRetrospectiveRuntime([failureOutput(`test:${event.id}:0`)]);
+      const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
+      expect(retrospectives.enqueue()).toEqual({ queued:1, skipped:0 });
+      await retrospectives.drain();
+      expect(runtime.inputs).toHaveLength(1);
+      expect(runtime.inputs[0]).toContain('cases passed=8, failed=1');
+      expect(db.get('SELECT state FROM memories')).toEqual({ state:'proposed' });
+    } finally { db.raw.close(); }
+  });
+
+  it.each(['validation','execution_timeout','fenced'])('does not learn from %s alone or borrow failed tests from another run', async (reason) => {
+    const { db, store, snapshot } = failureFixture(reason);
+    try {
+      db.exec(`INSERT INTO runs(id,task_id,workflow_instance_id,seq,trigger,status,end_reason,started_at,ended_at)
+        VALUES ('run_other','task_1','wf',2,'start','failed','verify','${at}','${at}');`);
+      db.run("UPDATE run_events SET run_id='run_other' WHERE run_id='run_1'");
+      store.event({ taskId:'task_1', runId:'run_1', type:'verify.finished', payload:{ passed:false, tests:[
+        { commandId:'timeout', status:'timeout', exitCode:1, unknown:1, notRun:1 },
+        { commandId:'unavailable', status:'unknown', exitCode:null, reason:'runner_unavailable', unknown:1, notRun:1 },
+        { commandId:'missing', status:'fail', exitCode:127, resultFormat:'exit_code', passed:0, failed:1 },
+        { commandId:'denied', status:'fail', exitCode:1, reason:'sandbox_policy_denied', resultFormat:'exit_code', passed:0, failed:1 },
+      ] } });
+      store.event({ taskId:'task_1', runId:'run_1', type:'agent.action', payload:{ summary:'search found no matches', tool:'command', exitCode:1 } });
+      expect(snapshot()).toBe(true);
+      const envelope = db.get<{ envelope_json:string }>("SELECT envelope_json FROM p1_domain_events WHERE kind='task.failed'")!;
+      expect(JSON.parse(envelope.envelope_json).payload.failure).toMatchObject({ facts:[], goal:'' });
+      const runtime = new FakeRetrospectiveRuntime([]);
+      const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
+      expect(retrospectives.enqueue()).toEqual({ queued:0, skipped:1 });
+      expect(db.get('SELECT reason_code FROM p1_retrospectives')).toEqual({ reason_code:'insufficient_failure_evidence' });
+      expect(await retrospectives.drain()).toEqual({ processed:0 });
+      expect(runtime.inputs).toHaveLength(0);
+    } finally { db.raw.close(); }
+  });
+
+  it('retains command-only retrospectives for corroborated execution failures', async () => {
+    const { db, store, snapshot } = failureFixture('execution_failed');
+    try {
+      db.run("DELETE FROM run_events WHERE run_id='run_1'");
+      const event = store.event({ taskId:'task_1', runId:'run_1', type:'agent.action', payload:{ summary:'local build failed', tool:'command', exitCode:1 } });
+      expect(snapshot()).toBe(true);
+      const runtime = new FakeRetrospectiveRuntime([failureOutput(`action:${event.id}`)]);
+      const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
+      expect(retrospectives.enqueue()).toEqual({ queued:1, skipped:0 });
+      await retrospectives.drain();
+      expect(runtime.inputs[0]).toContain('local build failed; exitCode=1');
+      expect(db.get('SELECT state FROM memories')).toEqual({ state:'proposed' });
+    } finally { db.raw.close(); }
+  });
+
+  it('allows diagnosis of an ambiguous failed verification without turning infrastructure into a lesson', async () => {
+    const { db, store, snapshot } = failureFixture('validation');
+    try {
+      db.run("DELETE FROM run_events WHERE run_id='run_1'");
+      const event = store.event({ taskId:'task_1', runId:'run_1', type:'verify.finished', payload:{ passed:false, tests:[
+        { commandId:'test-1', cmd:'test', status:'fail', exitCode:1, resultFormat:'exit_code', passed:0, failed:1, unknown:0, notRun:0,
+          log:{ status:'available', text:'Error: getaddrinfo EAI_AGAIN', truncated:false, redacted:false } },
+      ] } });
+      expect(snapshot()).toBe(true);
+      const runtime = new FakeRetrospectiveRuntime([failureOutput(`test:${event.id}:0`, {}, 'infrastructure')]);
+      const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
+      expect(retrospectives.enqueue()).toEqual({ queued:1, skipped:0 });
+      await retrospectives.drain();
+      expect(runtime.inputs[0]).toContain('EAI_AGAIN');
+      expect(db.get('SELECT state FROM p1_retrospectives')).toEqual({ state:'succeeded' });
+      expect(db.get('SELECT COUNT(*) AS n FROM memories')).toEqual({ n:0 });
+    } finally { db.raw.close(); }
+  });
+
   it('skips infrastructure, disabled projects and non-terminal runs; uncertain or invented evidence produces no memory', async () => {
     for (const [reason, enabled, skipped] of [['execution_timeout',true,'insufficient_failure_evidence'],['verification_failed',false,'disabled']] as const) {
       const { db, snapshot } = failureFixture(reason, enabled);
       try {
+        if (enabled) db.run("DELETE FROM run_events WHERE run_id='run_1'");
         snapshot();
         const runtime = new FakeRetrospectiveRuntime([]);
         const retrospectives = new P1Retrospectives(db, runtime, { now: () => at });
