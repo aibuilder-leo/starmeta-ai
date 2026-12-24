@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AttentionKind } from './p1';
+import { AttentionKind, isWorkbenchBasePath } from './p1';
 import { P1IntegrationId as id } from './p1-integrations';
 
 // Only the authenticated WPS transport supplies this normalized event.
@@ -111,6 +111,22 @@ export type WpsMeeting = z.infer<typeof WpsMeeting>;
 export const WpsMeetingOffer = WpsMeeting.extend({ resource: WpsMeetingResource.nullable() });
 export type WpsMeetingOffer = z.infer<typeof WpsMeetingOffer>;
 export const WpsMeetingGrantInfo = z.strictObject({ appId: id, pending: z.number().int().nonnegative() });
+// The project overview may open the configured WPS app. No confirmation or OAuth code travels in the link.
+export const WpsMeetingEntry = z.strictObject({
+  launch: z.string().max(2048).refine(value => {
+    try {
+      const link = new URL(value);
+      const target = link.searchParams.get('url') ?? '';
+      const url = new URL(target);
+      return link.protocol === 'ksoxz:' && link.host === 'xz.wps.cn' && link.pathname === '/webapp' &&
+        !link.username && !link.password && !link.hash && link.searchParams.size === 3 &&
+        id.safeParse(link.searchParams.get('app_id')).success && link.searchParams.get('mode') === 'window' &&
+        url.protocol === 'https:' && url.href === target && !url.username && !url.password && url.search === '?wps=1' &&
+        url.pathname.endsWith('/') && isWorkbenchBasePath(url.pathname.slice(0, -1)) &&
+        /^#\/v3\/meetings\/(?!\.{1,2}\?)[\w.-]{1,160}\?shell=3$/.test(url.hash);
+    } catch { return false; }
+  }).nullable(),
+});
 export const WpsMeetingGrant = WpsWebCode.extend({
   projectId: id, confirmation: z.string().trim().toUpperCase().regex(/^[0-9A-F]{8}$/),
   kind: WpsMeetingResource.shape.kind,

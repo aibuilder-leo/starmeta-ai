@@ -320,7 +320,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
         paused: () => store.getSetting('kill_switch') === true });
       if (opts.wpsPilot.web) {
         if (opts.wpsPilot.web.origin === p1.redirectUri.origin) throw new Error('wps_web_requires_separate_origin');
-        p1.wpsWeb = new WpsWebAuth(opts.wpsPilot.web, bridge);
+        p1.wpsWeb = new WpsWebAuth(opts.wpsPilot.web, bridge, p1.auth.basePath);
       }
     }
     const channels = bridge ? [bridge.reminders, bridge.notifications] : [new WpsOutboxChannel(wpsClient)];

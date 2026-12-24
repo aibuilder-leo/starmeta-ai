@@ -18,7 +18,7 @@ import { useGroupMentions } from './GroupMentions';
 import { transcribe, Voice } from './Voice';
 import { browserRequestId } from '../../browser-request-id';
 import { MeetingActions } from './MeetingActions';
-import { WpsMeetingGrantCard } from './WpsMeetingGrant';
+import { WpsMeetingEntryCard, WpsMeetingGrantCard } from './WpsMeetingGrant';
 
 const message = (e: unknown) => e instanceof Error ? e.message : '请求失败，请稍后重试';
 const groupPath = (id: string) => '/api/groups/' + encodeURIComponent(id);
@@ -266,7 +266,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
 
 const labels = { discussion: '讨论要点', decisions: '决定', todos: '待办', candidates: '需求候选' };
 const unavailable = '这份纪要不存在或你没有查看权限。';
-export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: Side & { project: Project; noteId?: string | undefined; fromGroup?: GroupMinutes; onBack?: ()=>void; wps?: boolean }) {
+export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: Side & { project: Project; noteId?: string | undefined; fromGroup?: GroupMinutes; onBack?: ()=>void; wps?: 'grant' | 'entry' | undefined }) {
   const [notes, setNotes] = useState<MeetingNote[]>([]);
   const [canEdit, setCanEdit] = useState(true);
   const [title, setTitle] = useState(fromGroup?.title ?? ''), [text, setText] = useState(fromGroup?.text ?? '');
@@ -332,7 +332,8 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
     {side.reveal && <button className="open-activity" onClick={side.reveal}>历史纪要</button>}<span className="bind">⌂ {project.name}</span></div>
     <div className="thread" role="region" aria-label="会议内容" tabIndex={0}><div className="thread-inner">
     {wps && !fromGroup && !selected && noteId === undefined && canEdit &&
-      <WpsMeetingGrantCard key={project.id} project={project} onSaved={load} />}
+      (wps === 'grant' ? <WpsMeetingGrantCard key={project.id} project={project} onSaved={load} /> :
+        <WpsMeetingEntryCard key={project.id} projectId={project.id} />)}
     {!selected && noteId !== undefined ? (error ? <a className="back" href={meetingLink(project.id)}>‹ 返回项目纪要</a>
       : <div className="empty" role="status">正在读取纪要…</div>) : !selected ? <div className="card"><h2>整理这次讨论</h2>
       {!fromGroup && <PersonalMeetingLink/>}
