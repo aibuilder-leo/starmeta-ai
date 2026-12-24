@@ -1,12 +1,20 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
 import { expect, it, vi } from 'vitest';
 import type { WpsPilot, WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+import { createAuthService, type AuthRepository } from '../src/auth';
 import { openServer } from '../src/boot';
+import { openDatabase } from '../src/db';
 import { searchMeetingKnowledge } from '../src/knowledge/meetings';
 import { OutboxWorker } from '../src/outbox';
 import { P1Attention } from '../src/p1/attention';
 import { P1AttentionRemind } from '../src/p1/attention-remind';
 import { p1AuthConfigFromEnv } from '../src/p1/preview-auth-config';
+import { openP1PreviewServer } from '../src/p1/preview-server';
+import { prepareP1PreviewSnapshot } from '../src/p1/preview-snapshot';
 import { createWritableP1 } from '../src/p1/writable';
 import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
 import { WpsPilotBridge } from '../src/p1/wps-pilot';
@@ -14,6 +22,8 @@ import { WpsMinutes } from '../src/p1/wps-minutes';
 import { ReadOnlyRounds } from '../src/chat/discussion';
 import { MeetingNotes } from '../src/chat/meeting-notes';
 import type { WpsTransport } from '../src/wps-gateway-client';
+import { removeTestDir } from './helpers';
+import { issuer } from './p1-pair';
 import { cleanup, confirmationCode, openWpsPair } from './wps-fixture';
 
 const companyId = 'pilot-company';
@@ -63,7 +73,35 @@ async function fixture(sharedApp?: 'primary' | 'secondary') {
   return { ...pair, pilot, db, profiles, deliver, binding, send, restart, pull, ack, gateway, login, meetings, port, control, get bridge() { return bridge; } };
 }
 
-async function webFixture(withMeetings = false) {
+const entryPath = (projectId: string) => '/rd-api/api/wps/meeting-entry?projectId=' + encodeURIComponent(projectId);
+const enterprise = (basePath = '') => ({
+  redirectUri: new URL('https://rd.example.test' + basePath + '/rd-api/api/auth/callback'),
+  auth: (repository: AuthRepository) => createAuthService({
+    repository, basePath, publicOrigin: 'https://rd.example.test',
+    challengeKeys: { activeId: 'test', keys: { test: randomBytes(32) } },
+    csrfKeys: { activeId: 'test', keys: { test: randomBytes(32) } },
+    oidc: {
+      async authorize({ state }) { return issuer + '/authorize?' + new URLSearchParams({ state }); },
+      async exchange({ url }) {
+        const sub = url.searchParams.get('code');
+        if (sub !== 'alice' && sub !== 'bob') throw new Error('unknown account');
+        return { issuer, sub, displayName: sub, verifiedEmail: sub + '@example.test', expiresAt: Date.now() + 3600_000 };
+      },
+    },
+  }),
+});
+
+async function enterpriseSession(app: FastifyInstance, code: 'alice' | 'bob', basePath = '') {
+  const login = await app.inject(basePath + '/rd-api/api/auth/login');
+  expect(login.statusCode).toBe(303);
+  const state = new URL(login.headers.location!).searchParams.get('state')!;
+  const callback = await app.inject({ url: enterprise(basePath).redirectUri.pathname + '?' + new URLSearchParams({ state, code }),
+    cookies: Object.fromEntries(login.cookies.map(c => [c.name, c.value])) });
+  expect(callback.statusCode).toBe(303);
+  return Object.fromEntries(callback.cookies.filter(c => c.value).map(c => [c.name, c.value]));
+}
+
+async function webFixture(withMeetings = false, basePath = '') {
   const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId, meetings, send, pull } = await fixture();
   const headers = { host: 'wps.example.test', 'x-forwarded-proto': 'https', 'x-starmate-wps': '1',
     origin: 'https://wps.example.test', 'content-type': 'application/json' };
@@ -74,11 +112,7 @@ async function webFixture(withMeetings = false) {
   await bridge.stop();
   await server.release();
   const web = { origin: headers.origin, appId: 'app' };
-  const auth = p1AuthConfigFromEnv({
-    STARMATE_P1_PUBLIC_ORIGIN: 'https://rd.example.test', STARMATE_P1_OIDC_ISSUER: 'https://id.example.test',
-    STARMATE_P1_OIDC_CLIENT_ID: 'test', STARMATE_P1_OIDC_CLIENT_SECRET: randomUUID(),
-    STARMATE_P1_CHALLENGE_KEY: randomBytes(32).toString('base64url'), STARMATE_P1_CSRF_KEY: randomBytes(32).toString('base64url'),
-  }, 'writable');
+  const auth = enterprise(basePath);
   const meeting = { meetingId: 'm1', subject: '导出评审', hostId: 'wps-bob', endedAt: Math.floor(Date.now() / 1000) + 5, resource: null };
   const hostTranscript = vi.fn<NonNullable<WpsTransport['hostTranscript']>>(async () =>
     ({ status: 'ready', text: '林岚：需要修复导出超时', truncated: false }));
@@ -119,8 +153,27 @@ async function webFixture(withMeetings = false) {
     meeting, meetings, hostTranscript, send, pull };
 }
 
+it('rejects the meeting entry in a read-only preview even with a signed-in enterprise account', async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'wps-entry-preview-'));
+  cleanup.push(async () => { removeTestDir(dir); });
+  const sourcePath = join(dir, 'source.sqlite'), shadowDir = join(dir, 'preview');
+  const db = openDatabase(sourcePath);
+  db.raw.exec('PRAGMA journal_mode=DELETE');
+  db.raw.close();
+  mkdirSync(shadowDir);
+  await prepareP1PreviewSnapshot({ sourcePath, shadowDir, viewers: [] });
+  const preview = openP1PreviewServer({ shadowDir, ...enterprise() });
+  cleanup.push(() => preview.release());
+  const cookies = await enterpriseSession(preview.app, 'bob');
+  const me = await preview.app.inject({ url: '/rd-api/api/auth/me', cookies });
+  expect(me.json()).toMatchObject({ features: { readOnlyPreview: true } });
+  expect((await preview.app.inject({ url: entryPath('pilot'), cookies })).statusCode).toBe(404);
+});
+
 it('issues a separate secure session only for the signed-in member and invalidates it on switch or revocation', async () => {
   const { service, auth, start, prefix, post, me, begin, redeem, signIn, login, bob, alice, profiles, projectId } = await webFixture();
+  const cookies = await enterpriseSession(service.app, 'bob');
+  expect((await service.app.inject({ url: entryPath(projectId), cookies })).json()).toEqual({ launch: null });
   const invalidHeaders: Record<string, string>[] = [{ origin: 'https://other.example.test' }, { host: 'other.example.test' },
     { 'x-forwarded-proto': 'http' }, { 'x-starmate-wps': '' }];
   for (const invalid of invalidHeaders) {
@@ -177,6 +230,18 @@ it('issues a separate secure session only for the signed-in member and invalidat
   expect(db.all('SELECT * FROM auth_users')).toHaveLength(2);
 }, 60_000);
 
+it('keeps the deployed workbench prefix when the host opens a meeting from company login', async () => {
+  const base = '/starmeta';
+  const { app, send, projectId } = await webFixture(true, base);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  const cookies = await enterpriseSession(app, 'bob', base);
+  const result = await app.inject({ url: base + entryPath(projectId), cookies,
+    headers: { 'x-forwarded-prefix': '/untrusted' } });
+  expect(result.statusCode).toBe(200);
+  const destination = new URL(result.json().launch).searchParams.get('url');
+  expect(destination).toBe('https://wps.example.test/starmeta/?wps=1#/v3/meetings/' + projectId + '?shell=3');
+});
+
 it('grants one host-only transcript after a private reminder, then indexes a single searchable project note', async () => {
   const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, pull, hostTranscript } = await webFixture(true);
   const db = service.cp.store.database;
@@ -187,10 +252,28 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
   expect(notice.text).toContain('项目知识库');
   const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(notice.text)?.[1];
   expect(confirmation).toBeDefined();
+  const entry = entryPath(projectId);
+  const bob = await enterpriseSession(app, 'bob'), alice = await enterpriseSession(app, 'alice');
+  expect((await app.inject(entry)).statusCode).toBe(401);
+  expect((await app.inject({ url: entry, cookies: alice })).json()).toEqual({ launch: null });
+  expect((await app.inject({ url: entryPath('other'), cookies: bob })).json()).toEqual({ launch: null });
+  expect((await app.inject({ url: entry + '&code=ignored', cookies: bob })).statusCode).toBe(400);
+  const launch = 'ksoxz://xz.wps.cn/webapp?app_id=app&mode=window&url=' +
+    encodeURIComponent('https://wps.example.test/?wps=1#/v3/meetings/' + projectId + '?shell=3');
+  for (let read = 0; read < 2; read++) {
+    const response = await app.inject({ url: entry, cookies: bob });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toContain('no-store');
+    expect(response.json()).toEqual({ launch });
+    expect(response.body).not.toContain(confirmation!);
+  }
+  expect(login).not.toHaveBeenCalled();
+  expect(hostTranscript).not.toHaveBeenCalled();
   const grant = '/rd-api/api/wps/meeting-grant';
   const read = (cookie: string, project = projectId) => app.inject({ url: grant + '?projectId=' + project,
     headers: { host: headers.host, 'x-forwarded-proto': 'https', cookie } });
   const { cookie, code: loginCode } = await signIn();
+  expect((await app.inject({ url: entry, headers: { ...headers, cookie } })).json()).toEqual({ launch: null });
   const csrf = (await me(cookie)).json().csrfToken as string;
   const write = (payload: object, overrides: Record<string, string> = {}) => app.inject({ method: 'POST', url: grant, payload,
     headers: { host: headers.host, origin: headers.origin, 'x-forwarded-proto': 'https', cookie, 'x-csrf-token': csrf, ...overrides } });
@@ -229,6 +312,7 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
   expect(hostTranscript).toHaveBeenLastCalledWith({ meetingId: meeting.meetingId, hostId: meeting.hostId,
     endedAt: meeting.endedAt, code: retry.code, kind: 'recordings' });
   expect((await read(cookie)).json().pending).toBe(0);
+  expect((await app.inject({ url: entry, cookies: bob })).json()).toEqual({ launch: null });
   expect((await write({ ...form, code: randomUUID() })).json()).toMatchObject({ saved: false });
   expect(hostTranscript).toHaveBeenCalledTimes(2);
   const list = await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie: other.cookie } });

@@ -145,8 +145,28 @@ test('HTTP blocks WPS and a hash parameter alone keeps ordinary OIDC login', asy
   expect(scripts).toEqual([]);
 });
 
-async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', pending: number) {
+const meetingRoute = '#/v3/meetings/p1?shell=3';
+const launchUrl = (route: string) => 'ksoxz://xz.wps.cn/webapp?' + new URLSearchParams({
+  app_id: 'app-1', mode: 'window', url: portal + '/?wps=1' + route,
+});
+
+test('WPS login preserves only the local project meeting entry', async ({ page, baseURL }) => {
+  await fixture(page, baseURL!);
+  for (const hash of [meetingRoute, '#/v3/meetings/..%2Fp1?shell=3', meetingRoute + '&returnTo=https://other.test', '#/v3/admin/settings']) {
+    await page.goto(portal + '/?wps=1' + hash);
+    await page.waitForFunction(() => window.testWpsAccess?.length === 1);
+    await page.evaluate(() => window.testWpsAccess[0]!.onSuccess({ code: 'synthetic-login' }));
+    await expect(page.getByRole('link', { name: '使用公司账号登录' })).toBeVisible();
+    // The shell may already have consumed its opt-in flag.
+    const allowed = hash === meetingRoute ? [meetingRoute, '#/v3/meetings/p1'] : ['#/v3'];
+    expect(allowed.map(path => portal + '/' + path)).toContain(page.url());
+  }
+});
+
+async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', pending: number,
+  options: { launch?: string; fromOverview?: boolean; preview?: boolean } = {}) {
   const { scripts } = await fixture(page, baseURL);
+  const entries: Request[] = [];
   const grants: Request[] = [];
   const posts: Request[] = [];
   let saved = false;
@@ -154,10 +174,10 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/rd-api', '');
     if (path === '/api/auth/me') return route.fulfill({ json: {
-      userId: 'presenter', displayName: '测试主持人', csrfToken: 'test-csrf', provider,
+      userId: 'presenter', displayName: '测试主持人', csrfToken: 'test-csrf', provider: provider === 'wps' ? provider : undefined,
     } });
     if (path === '/api/overview') return route.fulfill({ json: {
-      projects: [{ id: 'p1', name: '订单项目' }], employees: [], employeesFailed: false,
+      projects: [{ id: 'p1', name: '订单项目' }], employees: [], employeesFailed: false, preview: options.preview,
       inbox: [], active: [], recent: [], sessions: { inbox: [], active: [], recent: [] },
       connections: null, triggers: [], errors: [],
     } });
@@ -166,6 +186,10 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
     if (path === '/api/meetings') return route.fulfill({ json: { canEdit: true, notes: saved ? [
       { id: 'saved', projectId: 'p1', title: '本周交付会议', createdAt: '2026-12-10T08:00:00.000Z' },
     ] : [] } });
+    if (path === '/api/wps/meeting-entry') {
+      entries.push(request);
+      return route.fulfill({ json: { launch: options.launch ?? null } });
+    }
     if (path === '/api/wps/meeting-grant') {
       grants.push(request);
       if (request.method() === 'GET') return route.fulfill({ json: { appId: 'app-1', pending: saved ? 0 : pending } });
@@ -175,21 +199,57 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
     }
     return route.fulfill({ status: 404, json: {} });
   });
-  await page.goto(portal + '/#/v3/meetings/p1?shell=3');
+  if (options.fromOverview) {
+    await page.goto(portal + '/#/v3/admin/project/p1/overview?shell=3');
+    const link = page.getByRole('link', { name: '会议纪要', exact: true });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute('href', meetingRoute);
+    expect(entries).toEqual([]);
+    await link.click();
+  } else await page.goto(portal + '/' + meetingRoute);
   await expect(page.getByRole('heading', { name: '整理这次讨论' })).toBeVisible();
-  return { scripts, grants, posts };
+  return { scripts, grants, posts, entries };
 }
 
 test('ordinary OIDC skips the meeting grant lookup', async ({ page, baseURL }) => {
   const ordinary = await meetings(page, baseURL!, 'oidc', 1);
+  await expect.poll(() => ordinary.entries.length).toBeGreaterThan(0);
   await expect(page.getByRole('heading', { name: /待确认的 WPS 会议/ })).toHaveCount(0);
   expect(ordinary.grants).toEqual([]);
   expect(ordinary.scripts).toEqual([]);
 });
 
+test('project overview links to notes and offers a user-initiated launch in the correct WPS app', async ({ page, baseURL }) => {
+  const launch = launchUrl(meetingRoute);
+  const result = await meetings(page, baseURL!, 'oidc', 1, { fromOverview: true, launch });
+  // The shell consumes its opt-in flag when navigating inside the workspace.
+  await expect(page).toHaveURL(portal + '/#/v3/meetings/p1');
+  const link = page.getByRole('link', { name: '在 WPS 中确认本场会议' });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href', launch);
+  await expect(link).toHaveAttribute('rel', 'noreferrer');
+  expect(result.entries[0]!.url()).toBe(portal + '/rd-api/api/wps/meeting-entry?projectId=p1');
+  expect(result.entries[0]!.method()).toBe('GET');
+  expect(result.scripts).toEqual([]);
+  expect(result.grants).toEqual([]);
+});
+
+test('a link to another project is never offered', async ({ page, baseURL }) => {
+  const result = await meetings(page, baseURL!, 'oidc', 1, { launch: launchUrl('#/v3/meetings/p2?shell=3') });
+  await expect.poll(() => result.entries.length).toBeGreaterThan(0);
+  await expect(page.getByRole('link', { name: '在 WPS 中确认本场会议' })).toHaveCount(0);
+});
+
+test('read-only previews skip WPS actions', async ({ page, baseURL }) => {
+  const result = await meetings(page, baseURL!, 'oidc', 1, { preview: true, launch: launchUrl(meetingRoute) });
+  expect(result.entries).toEqual([]);
+  expect(result.grants).toEqual([]);
+});
+
 test('WPS hides the action when the project has no pending meetings', async ({ page, baseURL }) => {
   const empty = await meetings(page, baseURL!, 'wps', 0);
   await expect.poll(() => empty.grants.length).toBeGreaterThan(0);
+  expect(empty.entries).toEqual([]);
   await expect(page.getByRole('heading', { name: /待确认的 WPS 会议/ })).toHaveCount(0);
   expect(empty.scripts).toEqual([]);
 });

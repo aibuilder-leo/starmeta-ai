@@ -1,7 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
-import { WpsMeetingGrant, WpsMeetingGrantInfo } from '@starmeta-ai/contracts/rd/browser';
+import { WpsMeetingEntry, WpsMeetingGrant, WpsMeetingGrantInfo } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../../rd-transport';
 import type { Project } from '../types';
+import { meetingLink } from './route';
+
+export function WpsMeetingEntryCard({ projectId }: { projectId: string }) {
+  const [href, setHref] = useState<string>();
+  useEffect(() => {
+    const request = new AbortController();
+    void rdFetch('/api/wps/meeting-entry?' + new URLSearchParams({ projectId }), {
+      signal: request.signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
+    }).then(async response => {
+      if (!response.ok) return;
+      const { launch } = WpsMeetingEntry.parse(await response.json());
+      if (!launch || request.signal.aborted) return;
+      const destination = new URL(new URL(launch).searchParams.get('url')!);
+      if (destination.hash === meetingLink(projectId) + '?shell=3') setHref(launch);
+    }).catch(() => { /* Project notes remain usable when the WPS entry is unavailable. */ });
+    return () => request.abort();
+  }, [projectId]);
+  if (!href) return null;
+  return <section className="card blue wps-grant" aria-label="WPS 会议确认">
+    <h2>待确认的 WPS 会议</h2>
+    <p>请用主持人账号登录电脑端 WPS 协作。打开后，在本项目的会议纪要页输入星伴私信中的 8 位确认码，选择转写来源并授权整理。</p>
+    <div className="acts"><a className="btn ink" href={href} rel="noreferrer">在 WPS 中确认本场会议</a></div>
+  </section>;
+}
 
 export function WpsMeetingGrantCard({ project, onSaved }: { project: Project; onSaved: () => void }) {
   const [info, setInfo] = useState<ReturnType<typeof WpsMeetingGrantInfo.parse>>();

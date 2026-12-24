@@ -3,15 +3,16 @@ import { oidcMode, type RdIdentity } from '../../../rd-transport';
 import { ProjectReleases, ReleaseDetail } from './ProjectReleases';
 import type { Overview, ReleaseView } from '../../types';
 import { Av, meColor } from '../parts';
-import { adminLink, projectTabs, settingsTabs } from '../route';
+import { adminLink, meetingLink, projectTabs, settingsTabs } from '../route';
 import { ProjectAdmin } from './ProjectAdmin';
 import { SettingsAdmin } from './SettingsAdmin';
 
 import { help } from './help';
 import '../project-entry.css';
 
-export function AdminPanes({ section, tab, projectId, overview, identity, onHire, onChanged, collapsed, onToggle }: {
+export function AdminPanes({ section, tab, projectId, overview, identity, meetings, onHire, onChanged, collapsed, onToggle }: {
   section: 'settings' | 'project'; tab: string; projectId: string | undefined; overview: Overview | null; identity: RdIdentity | undefined;
+  meetings: boolean;
   onHire: (id: string) => void; onChanged: () => void; collapsed: boolean; onToggle: () => void;
 }) {
   const [selectedRelease, select] = useState<ReleaseView>();
@@ -24,7 +25,9 @@ export function AdminPanes({ section, tab, projectId, overview, identity, onHire
   return <><main className="pane mainpane admin-mainpane" data-admin-section={section}><div className="main-head admin-main-head">
     {section === 'project' ? <span className="grp">⌂</span> : <Av name={identity?.displayName ?? '本机'} color={meColor} lg />}
     <div className="title"><h1><b>{section === 'project' ? project?.name ?? '项目管理' : '设置'}</b></h1><div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>
-      {section === 'project' ? canManage ? '项目管理 · 你是负责人' : '项目管理 · 只读' : '账号、运行状态与平台管理'}</div></div></div>
+      {section === 'project' ? canManage ? '项目管理 · 你是负责人' : '项目管理 · 只读' : '账号、运行状态与平台管理'}</div></div>
+    {section === 'project' && project && selected === 'overview' && meetings &&
+      <a className="btn sm ink" href={meetingLink(project.id) + '?shell=3'}>会议纪要</a>}</div>
     <div className="thread admin-thread"><div className="thread-inner admin-thread-inner"><div className="seg2 admin-tabs" role="tablist" aria-label={section === 'project' ? '项目管理' : '平台设置'}>{tabs.map(([id,label]) =>
       <button key={id} role="tab" aria-selected={id === selected} aria-current={id === selected ? 'page' : undefined}
         className={id === selected ? 'on' : ''} onClick={() => { location.hash = adminLink(section, id, projectId); }}>{label}</button>)}</div>
