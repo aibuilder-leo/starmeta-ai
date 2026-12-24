@@ -31,6 +31,8 @@ const publicFiles = new Set([
   'deploy/helm/starmeta/Chart.yaml', 'deploy/helm/starmeta/values.yaml',
   'deploy/helm/starmeta/templates/workbench.yaml', 'deploy/helm/starmeta/templates/github-connector.yaml',
   'deploy/helm/starmeta/templates/ingress.yaml',
+  'deploy/helm/permit-renewer/Chart.yaml', 'deploy/helm/permit-renewer/values.yaml',
+  'deploy/helm/permit-renewer/templates/renewer.yaml',
   'deploy/sandbox/Dockerfile', 'deploy/sandbox/workspace-tool.mjs', 'deploy/github-public-connector.mjs',
   'scripts/dev.mjs', 'scripts/check-public-source.mjs', 'scripts/check-public-source.test.mjs',
   'patches/@deepseek-ai__dsh-app-boot@0.2.2-rc.5.patch',
