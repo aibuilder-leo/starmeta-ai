@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { KstaffAction, KstaffReceipt, KstaffUpload, previousKstaffPeriod } from '../src/rd';
+import { KstaffAction, KstaffReceipt, KstaffUpload, kstaffNextAction, previousKstaffPeriod } from '../src/rd';
 
 it('preselects closed periods across Beijing midnight, week and month boundaries', () => {
   const monday = new Date('2024-03-31T16:00:00Z');
@@ -41,4 +41,14 @@ it('does not conflate an unknown POST outcome with a verifiable receipt', () => 
   }
   expect(KstaffReceipt.safeParse({ ...receipt, status: 'unknown' }).success).toBe(false);
   expect(KstaffReceipt.safeParse({ ...receipt, status: 'unknown', recordId: null }).success).toBe(true);
+});
+
+it('allows only receipt checks while pending and prevents resubmitting an unchanged success', () => {
+  const receipt = { status: 'success' as const, at: '2026-01-01T01:02:03.000Z', recordId: '12' };
+  const report = { receipt, changed: false, requiresOverwrite: true, blocked: null };
+  expect(kstaffNextAction(report, null)).toBeNull();
+  expect(kstaffNextAction({ ...report, changed: true }, null)).toBe('replace');
+  expect(kstaffNextAction({ ...report, changed: true, blocked: '样本不足' }, null)).toBeNull();
+  expect(kstaffNextAction({ ...report, receipt: { ...receipt, status: 'pending' } }, '仅可预览')).toBe('receipt');
+  expect(kstaffNextAction({ ...report, receipt: null, requiresOverwrite: false }, null)).toBe('submit');
 });

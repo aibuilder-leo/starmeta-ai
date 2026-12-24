@@ -50,3 +50,11 @@ export const KstaffPreview = z.strictObject({
   })),
 });
 export type KstaffPreview = z.infer<typeof KstaffPreview>;
+
+/** The operator, browser and control plane must agree on which action is available. */
+export function kstaffNextAction(report: Pick<KstaffPreview['reports'][number], 'receipt' | 'changed' | 'requiresOverwrite' | 'blocked'>,
+  blocked: string | null) {
+  if (report.receipt?.status === 'pending') return 'receipt';
+  if (blocked || report.blocked || (report.receipt?.status === 'success' && !report.changed)) return null;
+  return report.requiresOverwrite ? 'replace' : 'submit';
+}

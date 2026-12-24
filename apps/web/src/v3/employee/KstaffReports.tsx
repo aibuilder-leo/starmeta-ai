@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { previousKstaffPeriod, type KstaffKind, type KstaffPeriod, type KstaffPreview } from '@starmeta-ai/contracts/rd/browser';
+import { kstaffNextAction, previousKstaffPeriod, type KstaffKind, type KstaffPeriod, type KstaffPreview } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode } from '../../rd-transport';
 import { post, rd } from '../http';
 import type { Overview, Project, V3Employee } from '../types';
@@ -32,9 +32,9 @@ function ReportPanel({ employee, projects }: { employee: V3Employee; projects: P
   const load = async (report?: Report) => {
     const path = '/api/employees/' + encodeURIComponent(employee.id) + '/kstaff';
     const query = { projectId, periodType, period };
-    const action = report?.receipt?.status === 'pending' ? 'receipt' : report?.requiresOverwrite ? 'replace' : 'submit';
-    if (action === 'replace' && !checked) return;
-    setBusy(report ? action : 'preview'); setError(''); setConfirm(undefined);
+    const action = report && preview ? kstaffNextAction(report, preview.blocked) : null;
+    if (report && (!action || (action === 'replace' && !checked))) return;
+    setBusy(action ?? 'preview'); setError(''); setConfirm(undefined);
     try {
       setPreview(report
         ? await post<KstaffPreview>(path, { ...query, action, kind: report.kind, confirmation: report.confirmation })
@@ -78,8 +78,7 @@ function ReportPanel({ employee, projects }: { employee: V3Employee; projects: P
       </details>}
       {preview.reports.map(report => {
         const { kind, receipt } = report;
-        const pending = receipt?.status === 'pending';
-        const sent = receipt?.status === 'success' && !report.changed;
+        const action = kstaffNextAction(report, preview.blocked);
         return <div key={kind} className="kstaff-item">
           <div className="emp-model-head"><b>{names[kind]}</b>
             {receipt && <span>{report.changed && '上版'}{statuses[receipt.status]}</span>}
@@ -92,7 +91,7 @@ function ReportPanel({ employee, projects }: { employee: V3Employee; projects: P
           {receipt?.status === 'failed' && <small role="alert">请核对工号、指标和报文，距离上次提交超过 30 秒后再试。</small>}
           {report.blocked && <small className="kstaff-info">{report.blocked}</small>}
           {receipt?.status === 'unknown' && <small role="alert">请先到 KStaff 核对是否已入库，再决定是否重报。</small>}
-          {(pending || (!preview.blocked && !report.blocked && !sent)) && (confirm === kind
+          {action && (confirm === kind
             ? <><p>将「{employee.name}」的{names[kind]}报送给工号 {preview.employeeCode}。平台会覆盖同周期已有记录。</p>
               {report.requiresOverwrite && <label className="kstaff-check">
                 <input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
@@ -105,8 +104,8 @@ function ReportPanel({ employee, projects }: { employee: V3Employee; projects: P
                 </button>
               </div></>
             : <div className="emp-model-actions"><button disabled={!!busy} type="button"
-              onClick={() => { setChecked(false); if (pending) void load(report); else setConfirm(kind); }}>
-              {pending ? '核验回执' : (report.requiresOverwrite ? '重新上报' : '上报') + names[kind]}
+              onClick={() => { setChecked(false); if (action === 'receipt') void load(report); else setConfirm(kind); }}>
+              {action === 'receipt' ? '核验回执' : (report.requiresOverwrite ? '重新上报' : '上报') + names[kind]}
             </button></div>)}
         </div>;
       })}

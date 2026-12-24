@@ -1,11 +1,11 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { ErrorCodes, KstaffDay, KstaffEmployeeCode, KstaffKind, KstaffPeriod, previousKstaffPeriod, RdError } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, KstaffDay, KstaffEmployeeCode, KstaffKind, KstaffPeriod, kstaffNextAction, previousKstaffPeriod, RdError } from '@starmeta-ai/contracts/rd';
 import { Db } from './db';
 import { readEmployeeAccess } from './employee-access';
 import { kstaffFromEnv, type KstaffOptions } from './kstaff-client';
-import { prepareKstaff } from './kstaff-preview';
+import { canReportKstaff, prepareKstaff } from './kstaff-preview';
 import { reportPeriod, type KstaffBinding } from './kstaff-reports';
 import { SqliteProjectAccess } from './p1/project-access';
 import { canRegisterProject, projectAdminsFromEnv } from './p1/project-admin';
@@ -43,15 +43,14 @@ export function checkKstaff(env: NodeJS.ProcessEnv, now = new Date()) {
         const caller = { ...owner, kind: 'user' as const, traceId: 'kstaff-check' };
         const employee = readEmployeeAccess(store, employeeId, owner.subjectId,
           access.visibleProjectIds(caller), canRegisterProject(db, caller, admins));
-        return employee?.canManage && employee.projectReadiness.some(p => p.projectId === projectId && p.status === 'ready');
+        return canReportKstaff(employee, projectId);
       })) throw invalid(`第 ${index + 1} 项绑定未就绪，请核对员工、项目和负责人管理权限。`);
       const periods = KstaffPeriod.options.map(periodType => {
         const period = previousKstaffPeriod(periodType, now);
         const { preview } = prepareKstaff(store, employeeId, { projectId, periodType, period }, options, now);
         return { periodType, period: preview.start, blocked: preview.blocked, reports: preview.reports.map(report => ({
           kind: report.kind, receipt: report.receipt?.status ?? null, changed: report.changed, blocked: report.blocked,
-          requiresOverwrite: report.requiresOverwrite && report.receipt?.status !== 'pending' &&
-            (report.receipt?.status !== 'success' || report.changed),
+          requiresOverwrite: kstaffNextAction(report, preview.blocked) === 'replace',
         })) };
       });
       return { binding: index + 1, periods };
@@ -66,7 +65,7 @@ const omission = z.object({ employeeCode: KstaffEmployeeCode, kind: KstaffKind, 
 
 // upload-status covers the token's entire scope. Never return raw items, names, IDs or error text.
 // Unrecognized shapes or pagination must not turn into a misleading empty result.
-export function scopedOmissions(data: unknown, bindings: KstaffBinding[], now = new Date()) {
+export function scopedOmissions(data: unknown, bindings: KstaffBinding[], dates: { startDate: string; endDate: string }, now = new Date()) {
   const parsed = page.safeParse(data);
   if (!parsed.success || parsed.data.total !== parsed.data.items.length)
     throw invalid('漏报明细格式未知或结果不完整，请缩小范围并在 KStaff 核对。');
@@ -79,6 +78,8 @@ export function scopedOmissions(data: unknown, bindings: KstaffBinding[], now = 
     if (!KstaffEmployeeCode.safeParse(employeeCode).success) throw invalid('无法核实漏报明细的工号。');
     const index = bindings.findIndex(b => b.employeeCode === employeeCode);
     if (index < 0) continue;
+    if (r.status !== undefined && r.status !== 'failed' && r.status !== 'missing')
+      throw invalid('该记录的状态无法确认为漏报，请先在 KStaff 核对回执。');
     const kind = r.kind ?? r.data_type ?? r.dataType ?? r.report_type ?? r.reportType;
     const item = omission.safeParse({ employeeCode, kind: kind === 'work_report' ? 'work-report' : kind,
       periodType: r.period_type ?? r.periodType, period: r.period ?? r.period_start ?? r.periodStart });
@@ -86,6 +87,7 @@ export function scopedOmissions(data: unknown, bindings: KstaffBinding[], now = 
     const binding = bindings[index]!;
     const range = reportPeriod({ ...item.data, projectId: binding.projectId }, now);
     if (range.until > now.toISOString()) throw invalid('返回的周期尚未结束，请到 KStaff 核对。');
+    if (range.end < dates.startDate || range.start > dates.endDate) throw invalid('返回的周期与查询日期不符，请到 KStaff 核对。');
     if (binding.startDate && range.end < binding.startDate) continue;
     items.push({ binding: index + 1, periodType: item.data.periodType, period: range.start, kind: item.data.kind });
   }

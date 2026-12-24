@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { KstaffPreview, ONBOARDING_GOAL } from '@starmeta-ai/contracts/rd';
+import { KstaffPreview, ONBOARDING_GOAL, requestHash } from '@starmeta-ai/contracts/rd';
 import { kstaffClient, kstaffFromEnv } from '../src/kstaff-client';
 import { checkKstaff, scopedOmissions } from '../src/kstaff-operator';
 import { prepareKstaff } from '../src/kstaff-preview';
@@ -180,19 +180,22 @@ it('sums accepted task trees once, attributes work to the right period, omits un
 
 it('allows only scoped, ended, complete omission records and never prints arbitrary provider fields', () => {
   const now = new Date('2025-02-10T00:00:00Z');
+  const dates = { startDate: '2025-01-01', endDate: '2025-01-31' };
   const record = { employee_code: 'v1', data_type: 'work_report', period_type: 'weekly', period_start: '2024-12-30', note: 'private' };
   const data = { total: 3, items: [record, { ...record, employee_code: 'unbound' },
     { employeeCode: 'v1', reportType: 'growth', periodType: 'monthly', periodStart: '2025-01-01' }] };
-  const result = scopedOmissions(data, [binding], now);
+  const result = scopedOmissions(data, [binding], dates, now);
   expect(result.items).toEqual([
     { binding: 1, kind: 'work-report', periodType: 'weekly', period: '2024-12-30' },
     { binding: 1, kind: 'growth', periodType: 'monthly', period: '2025-01-01' },
   ]);
   expect(JSON.stringify(result)).not.toMatch(/unbound|private|v1/);
-  expect(scopedOmissions({ items: [], total: 0 }, [binding], now).message).toContain('仍需核对');
+  expect(scopedOmissions({ items: [], total: 0 }, [binding], dates, now).message).toContain('仍需核对');
   for (const unsupported of [{ total: 1, items: [] }, [], { total: 1, items: [{ unknown: 1 }] },
-    { total: 1, items: [{ ...record, data_type: 'other' }] }, { total: 1, items: [{ ...record, period_start: '2025-02-10' }] }]) {
-    expect(() => scopedOmissions(unsupported, [binding], now)).toThrow();
+    { total: 1, items: [{ ...record, data_type: 'other' }] }, { total: 1, items: [{ ...record, period_start: '2025-02-10' }] },
+    { total: 1, items: [{ ...record, period_start: '2024-12-23' }] }, { total: 1, items: [{ ...record, status: 'success' }] },
+    { total: 1, items: [{ ...record, status: 'pending' }] }, { total: 1, items: [{ ...record, period_start: '2025-02-03' }] }]) {
+    expect(() => scopedOmissions(unsupported, [binding], dates, now)).toThrow();
   }
 });
 
@@ -321,5 +324,60 @@ it('rechecks authorization for receipt lookups and refuses to drop an existing r
     expect((await alice.write('POST', path, { ...query, action: 'replace', kind: 'metric',
       confirmation: updated.confirmation }, 'discard')).statusCode).toBe(409);
     expect(send).toHaveBeenCalledTimes(1);
+  } finally { await pair.server.release(); removeTestDir(pair.dir); }
+});
+
+it('keeps the last confirmed report after a rejected correction and times retries from the latest attempt', async () => {
+  const bindings: KstaffBinding[] = [];
+  let writes = 0;
+  const client = kstaffClient(env, async (_, init) => {
+    if (init?.method === 'POST') {
+      if (++writes === 2) return Response.json({ code: 400 });
+      return Response.json({ code: 200, data: { status: 'pending', record_id: writes } });
+    }
+    return Response.json({ code: 200, data: { status: writes === 1 ? 'success' : 'failed' } });
+  });
+  const options = { bindings, client, wait: async () => {} };
+  const pair = openPair(undefined, { kstaff: options });
+  const clock = vi.spyOn(Date, 'now');
+  try {
+    const { alice, path, projectId, employeeId, query } = await provision(pair);
+    const metricIds = { ...binding.metricIds };
+    bindings.push({ ...binding, projectId, employeeId, metricIds });
+    const report = () => prepareKstaff(pair.server.cp.store, employeeId, query, options).preview.reports[1]!;
+    const submit = (action: string, key: string) => alice.write('POST', path,
+      { ...query, kind: 'metric', action, confirmation: report().confirmation }, key);
+    expect((await submit('submit', 'original')).statusCode).toBe(200);
+    for (const attempt of [2, 3]) {
+      metricIds.reviewed = 88;
+      clock.mockReturnValue(Date.now() + 32_000);
+      expect((await submit('replace', 'update' + attempt)).statusCode).toBe(attempt === 2 ? 400 : 200);
+      expect(report()).toMatchObject({ changed: true, receipt: { status: 'success', recordId: '1' } });
+      expect(report().notice).toContain('更正失败');
+      expect((await submit('replace', 'early' + attempt)).statusCode).toBe(429);
+      metricIds.reviewed = binding.metricIds.reviewed;
+      clock.mockReturnValue(Date.now() + 32_000);
+      expect(report().changed).toBe(false);
+      expect((await submit('replace', 'duplicate' + attempt)).statusCode).toBe(409);
+      expect(writes).toBe(attempt);
+    }
+  } finally { clock.mockRestore(); await pair.server.release(); removeTestDir(pair.dir); }
+});
+
+it('guards a legacy pending report after a project reassignment even when the old assignment was removed', async () => {
+  const pair = openPair();
+  try {
+    const { projectId, employeeId, query } = await provision(pair);
+    const store = pair.server.cp.store;
+    const options = { bindings: [{ ...binding, projectId, employeeId }], client: kstaffClient(env), wait: async () => {} };
+    const legacy = 'kstaff.' + requestHash([options.client.origin, employeeId, projectId, binding.employeeCode,
+      query.periodType, '2024-12-30', 'metric']);
+    store.setSetting(legacy, { digest: 'before', receipt: { at: '2025-01-06T00:00:00.000Z', recordId: '19', status: 'pending' } });
+    store.database.run(`INSERT INTO audit_log(at,action,employee_id,project_id,summary)
+      VALUES (?, 'kstaff.pending', ?, ?, 'KStaff weekly 2024-12-30 metric pending')`, new Date().toISOString(), employeeId, projectId);
+    expect(prepareKstaff(store, employeeId, query, options).preview.reports[1]!.receipt?.recordId).toBe('19');
+    store.database.run('DELETE FROM employee_projects WHERE employee_id=? AND project_id=?', employeeId, projectId);
+    options.bindings[0]!.projectId = 'reassigned';
+    expect(() => prepareKstaff(store, employeeId, { ...query, projectId: 'reassigned' }, options)).toThrow('其他绑定');
   } finally { await pair.server.release(); removeTestDir(pair.dir); }
 });
