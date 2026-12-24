@@ -1,4 +1,4 @@
-import { ErrorCodes, RdError, kstaffNextAction, requestHash, type CallerContext, type KstaffAction } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, kstaffNextAction, requestHash, type CallerContext, type KstaffAction, type KstaffQuery } from '@starmeta-ai/contracts/rd';
 import type { prepareKstaff, Journal } from './kstaff-preview';
 import type { KstaffOptions } from './kstaff-client';
 import { RateLimited } from './limits';
@@ -10,14 +10,16 @@ export class KstaffDelivery {
   private busy = false;
   get sending() { return this.busy; }
 
-  constructor(private readonly store: Store, private readonly options: KstaffOptions, private readonly onDenied: () => void) {}
+  constructor(private readonly store: Store, private readonly options: KstaffOptions,
+    private readonly onDenied: (scheduled?: KstaffQuery) => void) {}
 
   async send(prepared: ReturnType<typeof prepareKstaff>, request: KstaffAction, caller: CallerContext, authorize: () => void) {
     authorize();
     const { store, options } = this;
-    const connection = { store, onDenied: this.onDenied };
     const { preview, items, product, scope } = prepared;
     const { kind, action, confirmation, ...query } = request;
+    const scheduled = caller.kind === 'service';
+    const connection = { store, onDenied: () => this.onDenied(scheduled ? { ...query, period: preview.start } : undefined) };
     const item = items.find(i => i.view.kind === kind);
     if (!product || (preview.blocked && action !== 'receipt') || !item) throw new RdError(ErrorCodes.not_ready, '请核对星伴工号和报送周期。');
     const { key, view, payload, digest, journal } = item;
@@ -52,12 +54,12 @@ export class KstaffDelivery {
         try {
           const recordId = await options.client.upload(payload, connection);
           current.receipt = { at, status: 'pending', recordId };
-          if (caller.kind === 'service') current.scheduledPolls = 0;
+          if (scheduled) current.scheduledPolls = 0;
           save(current);
         } catch (error) {
           if (error instanceof RateLimited || (error instanceof RdError && error.code !== ErrorCodes.not_ready)) {
             current.receipt.status = 'failed';
-            if (error instanceof RateLimited && caller.kind === 'service') current.retryAfterLimit = true;
+            if (error instanceof RateLimited && scheduled) current.retryAfterLimit = true;
           }
           save(current);
           throw error;
@@ -67,7 +69,6 @@ export class KstaffDelivery {
         throw new RdError(ErrorCodes.conflict, '本期没有待核验的回执。');
       const recordId = current.receipt.recordId;
       // Only the scheduler resumes its own pending receipt after shutdown or a 429.
-      const scheduled = caller.kind === 'service';
       const attempts = scheduled ? 4 - (current.scheduledPolls ?? 0) : action === 'receipt' ? 1 : 4;
       for (let attempt = 0; attempt < attempts; attempt++) {
         if (action !== 'receipt' || scheduled) await options.wait();

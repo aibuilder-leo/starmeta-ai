@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { CallerContext, ErrorCodes, KstaffPeriod, KstaffSchedule, RdError, previousKstaffPeriod, requestHash,
-  type KstaffScheduleUpdate } from '@starmeta-ai/contracts/rd';
+  type KstaffQuery, type KstaffScheduleUpdate } from '@starmeta-ai/contracts/rd';
 import type { KstaffOptions } from './kstaff-client';
 import { KstaffDelivery } from './kstaff-delivery';
 import { prepareKstaff } from './kstaff-preview';
@@ -36,15 +36,18 @@ export function readKstaffSchedule(store: Store, options: KstaffOptions, isAdmin
   return { version: scope, paused: null, times: { ...empty }, next: { ...empty }, last: { ...empty } };
 }
 
-export function pauseKstaffSchedule(store: Store, reason: string) {
+export function pauseKstaffSchedule(store: Store, reason: string, denied?: KstaffQuery) {
   const state = load(store);
   if (!state || state.plan.paused || !periods.some(t => state.plan.times[t])) return;
+  const at = new Date().toISOString();
+  if (denied) state.plan.last[denied.periodType] = { at, period: denied.period, status: 'attention',
+    message: 'KStaff 拒绝授权，请核对本期报送和回执。' };
   state.plan.paused = reason;
   state.plan.version = requestHash([state.scope, randomUUID()]);
   store.atomic(() => {
     store.setSetting(key, state);
     recordP1Audit(store.database, actor(), { projectId: null, targetType: 'platform', targetId: 'kstaff',
-      action: 'kstaff.schedule.pause', summary: reason }, new Date().toISOString());
+      action: 'kstaff.schedule.pause', summary: reason }, at);
   });
 }
 
@@ -77,8 +80,8 @@ export class KstaffReporting {
   constructor(private readonly store: Store, readonly options: KstaffOptions, private readonly isAdmin: IsAdmin) {
     this.scope = scopeFor(options);
     // A provider denial invalidates the shared credential even during shutdown or a manual operation.
-    this.delivery = new KstaffDelivery(store, options, () => {
-      if (this.read()) pauseKstaffSchedule(store, 'KStaff 拒绝了上报请求，请核对凭证和工号授权后重新保存排期。');
+    this.delivery = new KstaffDelivery(store, options, denied => {
+      if (this.read()) pauseKstaffSchedule(store, 'KStaff 拒绝了上报请求，请核对凭证和工号授权后重新保存排期。', denied);
     });
     const state = load(store);
     if (state && state.scope !== this.scope) pauseKstaffSchedule(store, '星伴上报配置已变更，请核对后重新保存排期。');

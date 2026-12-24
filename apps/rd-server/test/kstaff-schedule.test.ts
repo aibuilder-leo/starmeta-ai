@@ -150,6 +150,7 @@ it('pauses on permission loss before the next run and on provider denial, withou
     expect(send).not.toHaveBeenCalled();
     await reports.tick(new Date('2024-01-07T16:10Z'));
     expect(reports.view().paused).toContain('授权');
+    expect(reports.view().last.weekly).toMatchObject({ status: 'attention', period: '2024-01-01', message: expect.stringContaining('拒绝') });
     expect(JSON.stringify(reports.view())).not.toContain('private');
     await reports.tick(new Date('2024-01-14T16:10Z'));
     expect(send).toHaveBeenCalledTimes(1);
@@ -259,6 +260,7 @@ it.each(['upload', 'receipt'])('pauses the shared schedule only on a provider de
     expect(send).not.toHaveBeenCalled();
     expect((await alice.write('POST', path, input, 'provider-denial')).statusCode).toBe(403);
     expect((await plan()).paused).toContain('KStaff');
+    expect((await plan()).last.daily).toBeNull();
     vi.setSystemTime(slot);
     await pair.server.scheduler.tick(slot);
     expect(send).toHaveBeenCalledTimes(phase === 'upload' ? 1 : 2);
@@ -286,6 +288,7 @@ it.each(['stop', 'kill'])('keeps an in-flight KStaff denial paused after %s and 
     const restarted = open();
     await restarted.tick(new Date('2024-01-01T16:10:00Z'));
     expect(restarted.view().paused).toContain('KStaff');
+    expect(restarted.view().last.daily).toMatchObject({ status: 'attention', period: '2023-12-31' });
     expect(send).toHaveBeenCalledOnce();
   } finally { store.close(); }
 });
