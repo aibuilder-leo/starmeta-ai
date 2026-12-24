@@ -39,6 +39,10 @@ describe('group work contracts', () => {
     const row = { employeeId: 'b', subject: '实现' };
     const plan = { summary: '开发', acceptance: ['通过'], delegates: [row], reviewEmployeeId: 'c' };
     expect(GroupWorkPlan.safeParse(plan).success).toBe(true);
+    const analysis = { ...plan, workKind: 'analysis', delegates: [], reviewEmployeeId: null };
+    expect(GroupWorkPlan.parse(analysis)).toEqual(analysis);
+    expect(GroupWorkPlan.safeParse({ ...analysis, delegates: [row] }).success).toBe(false);
+    expect(GroupWorkPlan.safeParse({ ...analysis, reviewEmployeeId: 'c' }).success).toBe(false);
     expect(GroupWorkPlan.safeParse({ ...plan, delegates: [row,row] }).success).toBe(false);
     expect(GroupWorkPlan.safeParse({ ...plan, reviewEmployeeId: 'b' }).success).toBe(false);
   });

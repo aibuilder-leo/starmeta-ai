@@ -87,8 +87,7 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
   // 同一行动项可能有多张任务卡，在建任务的事务里保证只启动一个。方案转开发沿用同一条。
   if (source.meetingAction && !source.designTaskId) availableAction(store.database, task.project_id, source.meetingAction.id);
   if (source.groupTeam) {
-    if (source.stage !== 'build' || task.work_kind !== 'code' || task.employee_id !== source.buildEmployeeId ||
-        source.designEmployeeId || source.designTaskId ||
+    if (source.designTaskId || (source.stage === 'analysis' ? delegates.length > 0 || source.diffOnly : Boolean(source.designEmployeeId)) ||
         delegates.some(d => d.employeeId === task.employee_id || d.employeeId === source.reviewEmployeeId))
       throw new RdError(ErrorCodes.assignment_invalid, '群组分工与任务不一致');
     assertGroupDispatch(store, source, task.id);

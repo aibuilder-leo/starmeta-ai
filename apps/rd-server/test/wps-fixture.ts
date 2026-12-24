@@ -12,7 +12,7 @@ import { issuer, openPair } from './p1-pair';
 export const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-export async function openWpsPair() {
+export async function openWpsPair(skills: ('code' | 'observe')[] = ['code']) {
   const { dir, server, signIn } = openPair();
   cleanup.push(async () => {
     if (server.cp.store.database.raw.isOpen) await server.release();
@@ -32,7 +32,7 @@ export async function openWpsPair() {
   };
   await setRole('member');
   const hired = await alice.write('POST', '/employees', { requestId: 'dev', name: '开发同事', responsibility: '开发',
-    skills: ['code'], templateId: 'fullstack-engineer', projectIds: [projectId] }, 'hire');
+    skills, templateId: 'fullstack-engineer', projectIds: [projectId] }, 'hire');
   expect(hired.statusCode, hired.body).toBe(201);
   const chatDb = openChatDatabase(':memory:');
   const run = vi.fn<ChatRuntime['run']>(async ({ text, emit }) => emit('回复 ' + text));

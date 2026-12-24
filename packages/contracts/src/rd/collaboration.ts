@@ -59,9 +59,12 @@ const delegates = z.array(z.strictObject({ employeeId: id, subject: z.string().t
   .max(3).refine(rows => unique(rows.map(r => r.employeeId)));
 export const GroupTeam = z.strictObject({ groupId: id, groupVersion, workId: id, delegates });
 export const GroupWorkPlan = z.strictObject({
+  // Existing group drafts predate read-only dispatch and always describe development.
+  workKind: z.enum(['analysis', 'code']).optional(),
   summary: z.string().trim().min(1).max(80), acceptance: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
   delegates, reviewEmployeeId: id.nullable(),
-}).refine(row => !row.delegates.some(d => d.employeeId === row.reviewEmployeeId));
+}).refine(row => !row.delegates.some(d => d.employeeId === row.reviewEmployeeId))
+  .refine(row => row.workKind !== 'analysis' || (!row.delegates.length && row.reviewEmployeeId === null));
 export const GroupWork = z.strictObject({
   id, groupId: id, groupVersion, messageId: id, text: demand, createdAt: z.string(), authorId: id, canStart: z.boolean(),
   leadEmployeeId: id, plan: GroupWorkPlan, taskId: id.nullable(), state: z.string().min(1),

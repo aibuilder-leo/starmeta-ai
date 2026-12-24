@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, GroupSummary, RdError, requestHash, wpsGroupUsers, type CallerContext, type GroupRecommendation, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GroupSummary, GroupWorkPlan, RdError, requestHash, wpsGroupUsers, type CallerContext, type GroupRecommendation, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import type { Store } from '../store';
 import type { ReadOnlyRounds } from '../chat/discussion';
@@ -139,13 +139,14 @@ export class WpsGroupBridge {
 
   private preview(group: GroupSummary, text: string, work: ReturnType<typeof workById>) {
     const lead = this.options.store.mustEmployee(work.lead_id).name;
-    const plan = work.plan_json ? JSON.parse(work.plan_json) as { delegates: { employeeId: string; subject: string }[]; reviewEmployeeId: string | null; acceptance: string[] } : undefined;
-    const delegates = plan?.delegates.map(item => this.options.store.mustEmployee(item.employeeId).name) ?? [];
-    const reviewer = plan?.reviewEmployeeId ? this.options.store.mustEmployee(plan.reviewEmployeeId).name : undefined;
+    const plan = GroupWorkPlan.parse(JSON.parse(work.plan_json));
+    const delivery = plan.workKind === 'analysis' ? '只读分析，仅交付报告' : work.diff_only ? '仅交付代码差异' : '按项目设置交付代码';
+    const delegates = plan.delegates.map(item => this.options.store.mustEmployee(item.employeeId).name);
+    const reviewer = plan.reviewEmployeeId ? this.options.store.mustEmployee(plan.reviewEmployeeId).name : undefined;
     const groupText = `已生成群协作任务草稿，主责 ${safe(lead)}${delegates.length ? `，协作 ${delegates.map(safe).join('、')}` : ''}${reviewer ? `，交叉评审 ${safe(reviewer)}` : ''}。请在与星伴的私聊中确认后启动。`;
-    const privateText = ['群协作任务草稿（未启动）', '需求 · ' + safe(text), '主责 · ' + safe(lead),
+    const privateText = ['群协作任务草稿（未启动）', '需求 · ' + safe(text), '交付 · ' + delivery, '主责 · ' + safe(lead),
       delegates.length ? '协作 · ' + delegates.map(safe).join('、') : '协作 · 无', reviewer ? '交叉评审 · ' + safe(reviewer) : '',
-      '验收条件', ...plan!.acceptance.map((item, i) => `${i + 1}. ${safe(item)}`)].filter(Boolean).join('\n');
+      '验收条件', ...plan.acceptance.map((item, i) => `${i + 1}. ${safe(item)}`)].filter(Boolean).join('\n');
     return { groupText, privateText };
   }
 
@@ -233,6 +234,7 @@ export class WpsGroupBridge {
     const number = task.public_number || task.id;
     return { privateText: `工作项 ${number} 已创建，后续审批、执行和验收请在星伴处理。` +
         (this.options.publicOrigin ? `\n${this.options.publicOrigin.replace(/\/$/u, '')}/#/v3/w/${encodeURIComponent(number)}` : ''),
-      outcome: 'confirmed', groupText: `群协作工作项 ${number} 已启动，主责和专家团将按任务卡继续跟进。`, groupId: row.chat_id };
+      outcome: 'confirmed', groupText: task.work_kind === 'analysis' ? `只读分析工作项 ${number} 已启动，将交付分析报告。` :
+        `群协作工作项 ${number} 已启动，主责和专家团将按任务卡继续跟进。`, groupId: row.chat_id };
   }
 }

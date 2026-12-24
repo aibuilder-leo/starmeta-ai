@@ -36,14 +36,16 @@ export function workView(row: WorkRow, group: GroupSummary, dispatcher?: string)
 
 export function workCommand(group: GroupSummary, row: WorkRow, startedBy: CardActor) {
   const plan = GroupWorkPlan.parse(JSON.parse(row.plan_json));
+  const analysis = plan.workKind === 'analysis';
   const source: CardSource = {
-    cardId: 'group-' + row.id, stage: 'build', buildEmployeeId: row.lead_id, designEmployeeId: null,
+    cardId: 'group-' + row.id, stage: analysis ? 'analysis' : 'build',
+    buildEmployeeId: analysis ? null : row.lead_id, designEmployeeId: analysis ? row.lead_id : null,
     reviewEmployeeId: plan.reviewEmployeeId, startedBy, title: plan.summary, acceptance: plan.acceptance,
     ...(row.diff_only ? { diffOnly: true as const } : {}),
     groupTeam: { groupId: group.id, groupVersion: group.version, workId: row.id, delegates: plan.delegates },
   };
   const body: CreateSessionBody = {
-    projectId: group.projectId, requestId: source.cardId, employeeId: row.lead_id, workKind: 'code', runnerPref: 'auto',
+    projectId: group.projectId, requestId: source.cardId, employeeId: row.lead_id, workKind: plan.workKind ?? 'code', runnerPref: 'auto',
     memberEmployeeIds: plan.delegates.map(d => d.employeeId), goal: row.text,
   };
   return { body, source };
@@ -62,11 +64,14 @@ export function assertGroupDispatch(store: Store, source: CardSource, taskId: st
     WHERE g.id=? AND g.project_id=? AND g.archived=0 AND g.version=? AND t.lead_id=?`,
     author, team.groupId, task.project_id, row.group_version, row.lead_id);
   const plan = GroupWorkPlan.parse(JSON.parse(row.plan_json));
+  const analysis = plan.workKind === 'analysis';
   if (!valid || author !== row.author_id || row.task_id || row.group_version !== team.groupVersion ||
     row.text !== task.goal || requestHash(plan.acceptance) !== requestHash(source.acceptance) ||
-    row.lead_id !== task.employee_id || row.lead_id !== source.buildEmployeeId || plan.reviewEmployeeId !== source.reviewEmployeeId ||
+    task.work_kind !== (plan.workKind ?? 'code') || source.stage !== (analysis ? 'analysis' : 'build') ||
+    row.lead_id !== task.employee_id || row.lead_id !== (analysis ? source.designEmployeeId : source.buildEmployeeId) ||
+    plan.reviewEmployeeId !== source.reviewEmployeeId ||
     requestHash(plan.delegates) !== requestHash(team.delegates) || Boolean(source.diffOnly) !== Boolean(row.diff_only) ||
-    (!row.diff_only && isIndependentWorkspace(store, task.project_id))) {
+    (analysis ? Boolean(row.diff_only) : !row.diff_only && isIndependentWorkspace(store, task.project_id))) {
     throw new RdError(ErrorCodes.version_conflict, '群组或需求已更新，请重新确认');
   }
   const revisions = JSON.parse(row.revisions_json) as Record<string, string>;

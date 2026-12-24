@@ -88,12 +88,12 @@ export function GroupWorkCard({ work: snapshot, group, employees, canDispatch, r
       <div className="card task-proposal">
         <h2>{plan.summary}</h2>
         <dl>
-          <dt>牵头</dt><dd>{name(work.leadEmployeeId)} · {plan.delegates.length ? '调度、集成与交付' : '开发与交付'}</dd>
+          <dt>牵头</dt><dd>{name(work.leadEmployeeId)} · {plan.workKind === 'analysis' ? '只读分析' : plan.delegates.length ? '调度、集成与交付' : '开发与交付'}</dd>
           {plan.delegates.map(d => <Fragment key={d.employeeId}>
             <dt>协作</dt><dd>{name(d.employeeId)} · {d.subject}</dd></Fragment>)}
           {plan.reviewEmployeeId && <><dt>评审</dt><dd>{name(plan.reviewEmployeeId)} · 交叉检查</dd></>}
           <dt>验收</dt><dd><ul>{plan.acceptance.map((line, i) => <li key={i}>{line}</li>)}</ul></dd>
-          <dt>交付</dt><dd>{work.diffOnly ? '仅交付代码差异' : '按项目设置交付'}{work.deliveryVersion > 0 && ' · 第 ' + work.deliveryVersion + ' 版'}</dd>
+          <dt>交付</dt><dd>{plan.workKind === 'analysis' ? '分析报告' : work.diffOnly ? '仅交付代码差异' : '按项目设置交付'}{work.deliveryVersion > 0 && ' · 第 ' + work.deliveryVersion + ' 版'}</dd>
         </dl>
         {taskId ? <div className="acts"><a className="btn ink" href={taskPath(taskId)}>
           {work.deliveryVersion ? '查看交付' : '查看任务进度'}</a></div>

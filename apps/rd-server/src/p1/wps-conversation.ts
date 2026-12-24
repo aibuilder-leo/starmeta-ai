@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsDecision, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
+import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsDecision, wpsDiscussionOnly, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
   type CallerContext, type ChatTurn, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from '../chat/service';
 import type { TaskCards } from '../chat/task-cards';
@@ -163,6 +163,9 @@ export class WpsConversation {
     else if (minutes && summarize) {
       groupResult = await minutes.propose(input, account, summarize.hours);
       text = groupResult.privateText;
+    }
+    else if (input.chatType === 'group' && wpsDiscussionOnly(input.text)) {
+      text = '仅私聊答复，未创建工作项。\n' + await this.discuss(input, scope);
     }
     else if (minutes && question) {
       text = await minutes.answer(input, input.text, () => this.messages.take(scope.owner)) ?? await this.discuss(input, scope);
