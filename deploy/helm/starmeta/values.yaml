@@ -45,6 +45,8 @@ writable:
   backupMirrorClaim: ""
   # Service account used to create sandbox pods. Leave empty to disable token mounting.
   serviceAccountName: ""
+  # Keep the workbench on the approved Galaxy/EzOne network. The GitHub connector has its own selector.
+  nodeSelector: {}
   logLevel: info
   resources:
     requests:

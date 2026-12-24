@@ -53,6 +53,10 @@ spec:
         app.kubernetes.io/name: {{ .Chart.Name | quote }}
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
     spec:
+      {{- if and $writable $w.nodeSelector }}
+      nodeSelector:
+        {{- toYaml $w.nodeSelector | nindent 8 }}
+      {{- end }}
       {{- if and $writable $w.serviceAccountName }}
       serviceAccountName: {{ $w.serviceAccountName | quote }}
       automountServiceAccountToken: true
