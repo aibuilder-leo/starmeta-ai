@@ -1,4 +1,5 @@
 import { EmployeeModelSettings } from '../../employee/EmployeeModelSettings';
+import { KstaffReports } from '../../settings/KstaffReports';
 import { useEffect, useState } from 'react';
 import { DEFAULT_EMPLOYEE_BUDGET, initialBudget, type AuditPage, type MetricsView } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode, type RdIdentity } from '../../../rd-transport';
@@ -69,6 +70,7 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
     {['runtime','budget'].includes(tab) && <section className="admin-card admin-summary-card"><div className="admin-summary-grid">{values.map(([label,value]) => <div className="admin-summary-item" key={label}><span>{label}</span><strong className={label === '模型连接' && value === '已配置' ? 'is-ok' : ''}>{value}</strong></div>)}</div></section>}
     {tab === 'runtime' && <RuntimeCapabilityEntries overview={overview} />}
     {tab === 'integrations' && identity?.platformAdmin && <RuntimeIntegrationsAdmin overview={overview} />}
+    {tab === 'kstaff' && !readOnly && (!oidcMode || identity?.platformAdmin) && <KstaffReports />}
     {tab === 'runtime' && !readOnly && !!overview?.employees?.length && <>
       <section className="admin-card admin-employee-model"><div className="admin-card-heading"><div><strong>员工模型</strong><span className="tiny">为特定员工覆盖平台默认模型</span></div><select className="btn sm emp-model-picker" aria-label="选择员工配置模型" value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
           <option value="">选择员工</option>

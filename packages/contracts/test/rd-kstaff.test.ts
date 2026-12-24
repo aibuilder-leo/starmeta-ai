@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { KstaffAction, KstaffReceipt, KstaffUpload, kstaffNextAction, previousKstaffPeriod } from '../src/rd';
+import { KstaffAction, KstaffPreview, KstaffQuery, KstaffReceipt, KstaffUpload, kstaffNextAction, previousKstaffPeriod } from '../src/rd';
 
 it('preselects closed periods across Beijing midnight, week and month boundaries', () => {
   const monday = new Date('2024-03-31T16:00:00Z');
@@ -23,13 +23,26 @@ it('only sends the allowed report shape for that period, never a caller-supplied
     { kind: 'growth', sections: [{ title: '有进步', content: '好多了' }] }, { kind: 'work-report', period: '2026-02-29', sections }]) {
     expect(KstaffUpload.safeParse({ ...base, ...data }).success).toBe(false);
   }
-  const action = { projectId: 'project', periodType: 'weekly', period: base.period, kind: 'metric',
+  const action = { periodType: 'weekly', period: base.period, kind: 'metric',
     action: 'submit', confirmation: 'sha256:' + 'a'.repeat(64) };
   expect(KstaffAction.safeParse(action).success).toBe(true);
   expect(KstaffAction.safeParse({ ...action, action: 'replace' }).success).toBe(true);
   expect(KstaffAction.safeParse({ ...action, action: 'replace', periodType: 'daily' }).success).toBe(false);
   expect(KstaffAction.safeParse({ ...action, action: 'receipt', recordId: '12' }).success).toBe(false);
   expect(KstaffAction.safeParse({ ...action, employee_code: 'other', metrics }).success).toBe(false);
+});
+
+it('only allows a StarMate-wide report with no project or child agent override', () => {
+  const query = { periodType: 'daily', period: '2026-12-23' };
+  expect(KstaffQuery.parse(query)).toEqual(query);
+  const action = { ...query, kind: 'work-report', action: 'submit', confirmation: 'sha256:' + '1'.repeat(64) };
+  for (const override of [{ employeeId: 'emp' }, { projectId: 'p' }, { employeeCode: 'v1' }, { subject: 'child' }]) {
+    expect(KstaffQuery.safeParse({ ...query, ...override }).success).toBe(false);
+    expect(KstaffAction.safeParse({ ...action, ...override }).success).toBe(false);
+  }
+  const preview = { start: query.period, end: query.period, dataStart: query.period, employeeCode: null, blocked: null, reports: [] };
+  expect(KstaffPreview.safeParse({ ...preview, subject: '星伴' }).success).toBe(true);
+  expect(KstaffPreview.safeParse({ ...preview, subject: '子员工' }).success).toBe(false);
 });
 
 it('does not conflate an unknown POST outcome with a verifiable receipt', () => {

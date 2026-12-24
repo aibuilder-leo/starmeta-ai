@@ -11,9 +11,8 @@ export function previousKstaffPeriod(type: KstaffPeriod, now = new Date()): stri
 export const KstaffKind = z.enum(['work-report', 'metric', 'growth']);
 export type KstaffKind = z.infer<typeof KstaffKind>;
 export const KstaffDay = z.iso.date().length(10).refine(day => day >= '0001-01-01' && day < '9999-01-01');
-export const KstaffQuery = z.strictObject({
-  projectId: z.string().min(1).max(160), periodType: KstaffPeriod, period: KstaffDay,
-});
+// The reporting subject is the entire StarMate deployment, never a client-selected agent or project.
+export const KstaffQuery = z.strictObject({ periodType: KstaffPeriod, period: KstaffDay });
 export type KstaffQuery = z.infer<typeof KstaffQuery>;
 const confirmation = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 export const KstaffAction = KstaffQuery.extend({
@@ -43,6 +42,7 @@ export const KstaffReceipt = z.strictObject({
 }).refine(r => r.status === 'failed' || (r.status === 'unknown' ? r.recordId === null : r.recordId !== null));
 export type KstaffReceipt = z.infer<typeof KstaffReceipt>;
 export const KstaffPreview = z.strictObject({
+  subject: z.literal('星伴'),
   start: KstaffDay, end: KstaffDay, dataStart: KstaffDay, employeeCode: KstaffEmployeeCode.nullable(), blocked: z.string().nullable(),
   reports: z.array(z.strictObject({
     kind: KstaffKind, sections: z.array(section), blocked: z.string().nullable(), receipt: KstaffReceipt.nullable(),

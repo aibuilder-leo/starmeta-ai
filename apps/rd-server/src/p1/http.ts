@@ -110,7 +110,7 @@ const protectedReadRoutes = new Set([
   '/api/employees',
   '/api/employees/:id',
   '/api/employees/:id/model',
-  '/api/employees/:id/kstaff',
+  '/api/settings/kstaff',
   '/api/employees/:id/stats',
   '/api/employees/:id/connections',
   '/api/employees/:id/project-permissions',
@@ -153,7 +153,7 @@ const protectedWriteRoutes = new Set([
   'DELETE /api/employees/:id/projects/:projectId',
   'PUT /api/employees/:id/project-permissions/:projectId',
   'POST /api/employees/:id/evaluations',
-  'POST /api/employees/:id/kstaff',
+  'POST /api/settings/kstaff',
   'POST /api/sessions',
   'POST /api/tasks',
   'POST /api/projects/:id/cloud',
@@ -607,6 +607,13 @@ export class P1Http {
 
   platformMetrics(req: FastifyRequest): boolean {
     return !this.options.preview && Boolean(this.options.operations?.isPlatformAdmin(this.identity(req).caller));
+  }
+
+  requirePlatformAdmin(req: FastifyRequest): CallerContext {
+    const { caller, session } = this.identity(req);
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
+    if (!this.platformMetrics(req)) throw new ProjectAccessError('forbidden');
+    return caller;
   }
 
   runtimeIntegrations(req: FastifyRequest, cp: ControlPlane) {

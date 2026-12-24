@@ -52,7 +52,7 @@ export function parseShellRoute(rawHash: string): ShellRoute {
 }
 
 export const projectTabs = { overview: '概览', members: '成员', links: '连接', run: '运行', knowledge: '约定与知识', duties: '值守', releases: '发布' };
-export const settingsTabs = { account: '账号', notify: '通知', runtime: '运行', integrations: '接入配置', budget: '预算', stop: '紧急停用', audit: '审计' };
+export const settingsTabs = { account: '账号', notify: '通知', runtime: '运行', integrations: '接入配置', kstaff: '星伴报告', budget: '预算', stop: '紧急停用', audit: '审计' };
 function projectTab(tab?: string) {
   if (tab === 'integrations') return 'links';
   if (tab === 'conventions') return 'knowledge';

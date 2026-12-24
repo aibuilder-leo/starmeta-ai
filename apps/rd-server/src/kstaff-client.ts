@@ -1,7 +1,7 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { z } from 'zod';
 import { ErrorCodes, KstaffDay, KstaffEmployeeCode, KstaffRecordId, KstaffUpload, RdError, requestHash } from '@starmeta-ai/contracts/rd';
-import { KstaffBindings } from './kstaff-reports';
+import { KstaffProduct } from './kstaff-reports';
 import { RateLimited, takeMinuteSlot } from './limits';
 import type { Store } from './store';
 
@@ -86,10 +86,12 @@ export function kstaffClient(env: NodeJS.ProcessEnv, send = fetch, delay: (ms: n
 }
 
 export function kstaffFromEnv(env: NodeJS.ProcessEnv) {
-  if (!env.STARMATE_KSTAFF_BINDINGS) return undefined;
-  let bindings;
-  try { bindings = KstaffBindings.parse(JSON.parse(env.STARMATE_KSTAFF_BINDINGS)); }
-  catch { throw new Error('KStaff 绑定配置无效，请核对员工、项目、工号、上岗日期和三个不同的指标 ID'); }
-  return { bindings, client: kstaffClient(env), wait: () => wait(2000) };
+  // Never promote an old per-employee credential to product-wide reporting.
+  if (!env.STARMATE_KSTAFF_PRODUCT) return undefined;
+  if (env.STARMATE_KSTAFF_BINDINGS) throw new Error('请移除旧版 KStaff 员工绑定，仅保留星伴产品配置。');
+  let product;
+  try { product = KstaffProduct.parse(JSON.parse(env.STARMATE_KSTAFF_PRODUCT)); }
+  catch { throw new Error('星伴 KStaff 配置无效，请核对唯一工号、上岗日期和三个不同的指标 ID。'); }
+  return { product, client: kstaffClient(env), wait: () => wait(2000) };
 }
 export type KstaffOptions = NonNullable<ReturnType<typeof kstaffFromEnv>>;

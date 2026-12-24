@@ -1,0 +1,39 @@
+.kstaff {
+  --report-accent: var(--accent, var(--brand, #1961ad));
+  --report-muted: var(--fg-3, var(--muted, #657185));
+  --report-line: var(--line, #e1e6ed);
+  display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; font-size: 14px;
+}
+.v3-page .kstaff { padding: 20px; border: 1px solid var(--report-line); border-radius: 14px; }
+.kstaff .kstaff-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.kstaff h2 { margin: 0; font-size: 18px; font-weight: 650; }
+.kstaff .kstaff-head p { margin: 5px 0 0; color: var(--report-muted); }
+.kstaff .kstaff-badge {
+  padding: 4px 10px; border-radius: 8px; color: var(--report-accent);
+  background: var(--accent-bg, color-mix(in srgb, var(--report-accent) 9%, transparent)); font-size: 12px;
+}
+.kstaff .kstaff-period { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-top: 4px; }
+.kstaff .kstaff-period label { display: grid; gap: 6px; font-size: 13px; min-width: 0; flex: 1 1 110px; }
+.kstaff .kstaff-period label:nth-child(2) { flex: 2 1 164px; }
+.kstaff select, .kstaff input[type=date], .kstaff button {
+  border: 1px solid var(--line-2, var(--report-line)); border-radius: 9px;
+  font: inherit; background: var(--panel, Canvas); color: inherit; box-sizing: border-box;
+  padding: 7px 12px; min-height: 36px; min-width: 0; max-width: 100%;
+}
+:root[data-theme='dark'] .kstaff input { color-scheme: dark; }
+.kstaff button { font-size: 13px; cursor: pointer; }
+.kstaff button:hover:not(:disabled) { border-color: var(--report-accent); }
+.kstaff button.kstaff-primary { background: var(--report-accent); border-color: transparent; color: white; }
+.kstaff button:disabled { cursor: default; opacity: .5; }
+.kstaff small { display: block; font-size: 12px; line-height: 1.6; color: var(--report-muted); }
+.kstaff [role=alert] { color: var(--danger, #b34331); }
+.kstaff .kstaff-preview { display: grid; gap: 6px; min-width: 0; }
+.kstaff .kstaff-item { display: grid; gap: 10px; min-width: 0; border-top: 1px solid var(--report-line); margin-top: 8px; padding-top: 15px; }
+.kstaff p { white-space: pre-line; margin: 2px 0; line-height: 1.65; font-size: 13px; }
+.kstaff .kstaff-sections, .kstaff .kstaff-metrics { display: grid; gap: 10px; }
+.kstaff .kstaff-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); }
+.kstaff .kstaff-metrics > div { background: var(--panel-2, color-mix(in srgb, currentColor 4%, transparent)); border-radius: 10px; padding: 10px 12px; }
+.kstaff .kstaff-metrics p { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kstaff .kstaff-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.kstaff .kstaff-check input { flex: none; margin: 0; width: 15px; height: 15px; }
+.kstaff .kstaff-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }

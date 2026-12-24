@@ -64,7 +64,7 @@ function notFound(): never { throw new ProjectAccessError('not_found'); }
 function forbidden(): never { throw new ProjectAccessError('forbidden'); }
 
 export function recordP1Audit(db: Db, caller: CallerContext, entry: {
-  projectId: string;
+  projectId: string | null;
   taskId?: string;
   employeeId?: string;
   action: string;

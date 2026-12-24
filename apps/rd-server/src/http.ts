@@ -272,7 +272,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     if (p1 && !viewer) return undefined;
     return readEmployeeAccess(cp.store, id, viewer?.userId ?? 'local', p1?.projectScope(req) ?? [], viewer?.isAdmin ?? false);
   };
-  if (!options.p1?.preview) registerKstaff(app, cp.store, p1, options.kstaff, employeeAccess);
+  if (!options.p1?.preview) registerKstaff(app, cp.store, p1, options.kstaff);
   const workScope = (req: FastifyRequest, id: string) => {
     if (!p1) return undefined;
     const access = employeeAccess(req, id);
