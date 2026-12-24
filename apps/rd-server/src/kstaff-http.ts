@@ -66,7 +66,7 @@ export function registerKstaff(app: FastifyInstance, store: Store, p1: P1Http | 
           receipt: { at, status: 'unknown', recordId: null } };
         save(current, true);
         try {
-          const recordId = await options.client.upload(payload);
+          const recordId = await options.client.upload(payload, { store });
           current.receipt = { at, status: 'pending', recordId };
           save(current);
         } catch (error) {
@@ -82,11 +82,11 @@ export function registerKstaff(app: FastifyInstance, store: Store, p1: P1Http | 
       const recordId = current.receipt.recordId;
       for (let attempt = 0; attempt < (action !== 'receipt' ? 4 : 1); attempt++) {
         if (action !== 'receipt') await options.wait();
-        const status = await options.client.receipt(employeeCode, recordId, () => {
+        const status = await options.client.receipt(employeeCode, recordId, { store, guard: () => {
           authorize(req, query.projectId);
           if (store.mustEmployee(id).state !== 'ready' || store.getSetting('kill_switch') === true)
             throw new RdError(ErrorCodes.not_ready, '员工或平台已停用。');
-        });
+        } });
         if (status === 'pending') continue;
         current.receipt.status = status;
         if (status === 'success') delete current.previous;

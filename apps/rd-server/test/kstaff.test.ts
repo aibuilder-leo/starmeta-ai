@@ -1,3 +1,6 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { KstaffPreview, ONBOARDING_GOAL, requestHash } from '@starmeta-ai/contracts/rd';
 import { kstaffClient, kstaffFromEnv } from '../src/kstaff-client';
@@ -6,6 +9,7 @@ import { prepareKstaff } from '../src/kstaff-preview';
 import { reportDrafts, reportPeriod, type KstaffBinding } from '../src/kstaff-reports';
 import { RateLimited } from '../src/limits';
 import { openDatabase } from '../src/db';
+import { Store } from '../src/store';
 import { recordGrowthActivity } from '../src/p1/growth-support';
 import { removeTestDir } from './helpers';
 import { issuer, openPair } from './p1-pair';
@@ -204,7 +208,7 @@ it('checks receipt identity, retries only safe reads and stops immediately when 
   const delay = vi.fn(async (_ms: number) => {});
   const client = kstaffClient(env, read, delay);
   const guard = vi.fn();
-  await expect(client.receipt('v1', '123', guard)).rejects.toThrow('回执无法核实');
+  await expect(client.receipt('v1', '123', { guard })).rejects.toThrow('回执无法核实');
   expect(read).toHaveBeenCalledTimes(3);
   expect(guard).toHaveBeenCalledTimes(3);
   expect(delay.mock.calls).toEqual([[3000], [3000]]);
@@ -230,6 +234,35 @@ it('limits each employee independently and never treats failed receipts as succe
   expect(await client.receipt('v2', '2')).toBe('failed');
   expect(send).toHaveBeenCalledTimes(41);
 });
+
+it('keeps both the employee quota and a provider pause when reopening the control plane database', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-kstaff-limit-'));
+  const file = join(dir, 'starmate.sqlite');
+  const now = Date.parse('2026-01-01T00:00:18Z');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const send = vi.fn(async () => Response.json({ code: 200, data: { status: 'success' } }));
+  let db = openDatabase(file);
+  try {
+    const store = new Store(db);
+    const client = kstaffClient(env, send);
+    for (let i = 0; i < 40; i++) await client.receipt('v1', '1', { store });
+    send.mockResolvedValueOnce(Response.json({ code: 429 }));
+    await expect(client.receipt('v2', '2', { store })).rejects.toBeInstanceOf(RateLimited);
+    db.raw.close();
+    db = openDatabase(file);
+    const reopened = { store: new Store(db) };
+    const fresh = kstaffClient(env, send);
+    clock.mockReturnValue(now + 41_000);
+    await expect(fresh.receipt('v2', '2', reopened)).rejects.toBeInstanceOf(RateLimited);
+    clock.mockReturnValue(now + 42_000);
+    expect(await fresh.receipt('v2', '2', reopened)).toBe('success');
+    await expect(fresh.receipt('v1', '1', reopened)).rejects.toBeInstanceOf(RateLimited);
+    clock.mockReturnValue(now + 60_000);
+    expect(await fresh.receipt('v1', '1', reopened)).toBe('success');
+    expect(send).toHaveBeenCalledTimes(43);
+  } finally { clock.mockRestore(); db.raw.close(); removeTestDir(dir); }
+});
+
 it('checks a writable database read-only, blocks pre-onboarding dates, and reflects stored receipts without network access', async () => {
   const pair = openPair();
   try {
