@@ -1,0 +1,174 @@
+{{- $v := .Values -}}
+{{- $name := .Release.Name -}}
+{{- $ns := .Release.Namespace -}}
+{{- range $key := list "bindingSecret" "routeSecret" "routeKey" "targetNamespace" "targetSecret" }}
+  {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" (index $v $key)) }}
+    {{- fail (printf "%s must be a single DNS label" $key) }}
+  {{- end }}
+{{- end }}
+{{- if or (eq $v.targetNamespace $ns) (eq $v.bindingSecret $v.routeSecret) }}
+  {{- fail "use separate trusted and workbench namespaces and distinct credentials" }}
+{{- end }}
+{{- if not (regexMatch "^[^@[:space:]]+@sha256:[0-9a-f]{64}$" $v.image) }}
+  {{- fail "pin the isolated permit-renewer image by digest" }}
+{{- end }}
+{{- if not $v.apiEndpoints }}{{ fail "supply the Kubernetes API endpoints" }}{{ end }}
+{{- range $ip := concat (list $v.serverIP $v.gatewayIP $v.kubernetesIP) $v.apiEndpoints }}
+  {{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" $ip) }}
+    {{- fail "only individual IPv4 addresses are accepted" }}
+  {{- end }}
+  {{- range $part := splitList "." $ip }}
+    {{- if or (gt (int $part) 255) (ne $part (toString (int $part))) }}{{ fail "invalid IPv4 octet" }}{{ end }}
+  {{- end }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  namespace: {{ $ns }}
+  name: {{ $name }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: {{ $v.targetNamespace }}
+  name: {{ $name }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ $v.targetSecret | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: {{ $v.targetNamespace }}
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    namespace: {{ $ns }}
+    name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  namespace: {{ $ns }}
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/instance: {{ $name }}}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: agentengine
+              app.kubernetes.io/name: agentengine
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: agentengine-gateway
+              app.kubernetes.io/name: agentengine-gateway-api
+        - ipBlock: {cidr: {{ $v.serverIP }}/32}
+        - ipBlock: {cidr: {{ $v.gatewayIP }}/32}
+      ports: [{protocol: TCP, port: 8081}]
+    - to:
+        - ipBlock: {cidr: {{ $v.kubernetesIP }}/32}
+      ports: [{protocol: TCP, port: 443}]
+    - to:
+        {{- range $ip := $v.apiEndpoints }}
+        - ipBlock: {cidr: {{ $ip }}/32}
+        {{- end }}
+      ports: [{protocol: TCP, port: 6443}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: {{ $ns }}
+  name: {{ $name }}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ $name }}}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $name }}
+        app.kubernetes.io/name: permit-renewer
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: ["127.0.0.1"]
+      hostAliases:
+        - ip: {{ $v.serverIP | quote }}
+          hostnames: ["agentengine"]
+        - ip: {{ $v.gatewayIP | quote }}
+          hostnames: ["agentengine-gateway-api"]
+        - ip: {{ $v.kubernetesIP | quote }}
+          hostnames: ["kubernetes.default.svc"]
+      {{- if $v.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ $v.imagePullSecret | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        fsGroup: 10000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: renewer
+          image: {{ $v.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 10m, memory: 48Mi}
+            limits: {cpu: 500m, memory: 192Mi}
+          readinessProbe:
+            exec:
+              command: ["node", "/opt/renewer/permit-renewer.ts", "--ready"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 2
+          volumeMounts:
+            - {name: input, mountPath: /run/renewer, readOnly: true}
+            - {name: api, mountPath: /run/renewal-api, readOnly: true}
+            - {name: health, mountPath: /run/health}
+      volumes:
+        - name: health
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: input
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ $v.bindingSecret }}
+                  items:
+                    - {key: agent, path: agent}
+                    - {key: binding.json, path: binding.json}
+              - secret:
+                  name: {{ $v.routeSecret }}
+                  items:
+                    - {key: {{ $v.routeKey | quote }}, path: route}
+        - name: api
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - {key: ca.crt, path: ca.crt}

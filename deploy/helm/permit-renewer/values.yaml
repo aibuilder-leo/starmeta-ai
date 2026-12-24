@@ -1,0 +1,15 @@
+# Install this release in the trusted namespace that already hosts the two services.
+# All settings below are references or addresses. Supply them in a private values file.
+image: ""
+imagePullSecret: ""
+bindingSecret: ""
+routeSecret: ""
+routeKey: ""
+targetNamespace: ""
+targetSecret: ""
+# Pin Service IPv4 addresses from the same cluster. No DNS egress.
+serverIP: ""
+gatewayIP: ""
+kubernetesIP: ""
+# IPv4 addresses of the endpoints behind the Kubernetes API Service on TCP 6443.
+apiEndpoints: []

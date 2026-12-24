@@ -120,6 +120,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Check the isolated permit renewer without credentials
+        shell: bash
+        run: |
+          docker build --target permit-renewer --file deploy/Dockerfile --tag starmate-renewer:ci .
+          test "$(docker image inspect starmate-renewer:ci --format '{{.Config.User}}')" = 10000:10000
+          if output=$(docker run --rm --network none --read-only --cap-drop ALL starmate-renewer:ci 2>&1); then
+            exit 1
+          fi
+          grep -Fq '"event":"renewal_failed","stage":"config"' <<< "$output"
+          helm template isolated deploy/helm/permit-renewer -n trusted \
+            --set "image=example.org/renewer@sha256:$(printf '%064d' 1)" \
+            --set bindingSecret=input,routeSecret=platform,routeKey=one,targetNamespace=workbench,targetSecret=permit \
+            --set serverIP=192.0.2.1,gatewayIP=192.0.2.2,kubernetesIP=192.0.2.3,'apiEndpoints[0]=192.0.2.4' >/dev/null
       - name: Build the control plane image
         run: docker build --file deploy/Dockerfile --tag starmate-control-plane:ci .
       - name: Check packaged Web, isolated filesystem and authenticated API
