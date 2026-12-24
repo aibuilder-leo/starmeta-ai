@@ -8,7 +8,6 @@ import { WorkTarget } from '@starmeta-ai/contracts/rd';
 import type { P1TaskActions } from '../p1/task-actions';
 import type { WorkRequest } from '../p1/start-requests';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadEmployeeConfiguration } from '../agent-config';
 import { ReviewReportError } from '../review-report';
@@ -49,12 +48,12 @@ import { bindCardTeam, CardSource, groupRequirementOf, groupTeamOf, isDiffOnlyCa
 import { acceptedDesignInput } from './design-stage';
 import { resolveDeliveryBaseline } from './delivery-baseline';
 import { AnalysisReportFailure, ObservationFailure } from '../observations';
-import { contentHash, localWorkspaceBackend } from '../runtime-files';
+import { localWorkspaceBackend } from '../runtime-files';
 import { buildRepoMap } from '../repo-map';
 import { issueLocations } from '../intake/locations';
 import { assertIntakeTask, recoveredTaskId } from '../intake/claims';
 import { deployTargetOf } from '../release';
-import { exportBundle, importCandidate } from '../runners/bundle';
+import { bundleDigest, exportBundle, importCandidate } from '../runners/bundle';
 import { p1RunAuthority } from '../p1/run-authority';
 import { recordFailureRetrospectiveEvent } from '../p1/failure-retrospective';
 import { p1ActionReadyToResume } from '../p1/task-action-binding';
@@ -2067,7 +2066,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
   let actualSha: string;
   if (sandbox) {
     const exported = await sandbox.provider.exportCandidate(sandbox.sandboxId, fresh.base_sha!);
-    if (contentHash(readFileSync(exported.bundlePath)) !== exported.digest) throw new RdError(ErrorCodes.validation, '候选摘要校验失败');
+    if (bundleDigest(exported.bundlePath) !== exported.digest) throw new RdError(ErrorCodes.validation, '候选摘要校验失败');
     if (exported.headSha !== result.claimedSha) throw new RdError(ErrorCodes.validation, '提交与沙箱内实际提交不匹配');
     actualSha = importCandidate({ path: exported.bundlePath, digest: exported.digest, cwd: fresh.workspace_path!, home: fresh.home_path!,
       expectedCurrent: reworkSeed?.sha ?? fresh.base_sha! });

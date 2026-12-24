@@ -396,6 +396,45 @@ describe('model cost metering', () => {
     } finally { rmSync(dir,{recursive:true,force:true}); }
   });
 
+  it('retries a transient Galaxy generation within the same attempt and counts both requests', async () => {
+    const dir = tmp('rd-repair-retry-');
+    const upstream = fakeUpstream(['data: {"usage":{"prompt_tokens":40,"completion_tokens":10}}\n\n', 'data: [DONE]\n\n']);
+    const requests: string[] = [];
+    const proxy = await openProxy(dir, { intakeRepair: true }, { maxModelCalls: 2 }, (async (url, init) => {
+      requests.push(String(init?.body));
+      return requests.length === 1 ? new Response('private upstream failure', { status: 502 }) : upstream.fetchImpl(url, init);
+    }) as typeof fetch);
+    try {
+      const result = await callModel(proxy);
+      expect(result.status).toBe(200);
+      expect(result.text).not.toContain('private upstream failure');
+      expect(requests).toEqual([requests[0], requests[0]]);
+      expect(proxy.usage()).toMatchObject({ calls: 2, unknownUsageCalls: 1, promptTokensTotal: 40 });
+      expect(proxy.failure()).toBeUndefined();
+      expect((await callModel(proxy)).status).not.toBe(200);
+      expect(requests).toHaveLength(2);
+    } finally { await proxy.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('respects denial, long Retry-After and budget revocation before retrying a Galaxy generation', async () => {
+    const dir = tmp('rd-repair-rejected-');
+    try {
+      for (const status of [403, 429, 503]) {
+        let calls = 0;
+        const proxy = await openProxy(dir, { intakeRepair: true, blocked: () => status === 503 && calls > 0 }, {}, (async () => {
+          calls++;
+          return new Response('private upstream failure', { status, headers: status === 429 ? { 'retry-after': '60' } : {} });
+        }) as typeof fetch);
+        try {
+          const result = await callModel(proxy);
+          expect(result.status).toBe(status === 503 ? 409 : 502);
+          expect(result.text).not.toContain('private upstream failure');
+          expect(calls).toBe(1);
+        } finally { await proxy.close(); }
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('does not meter when no price is configured, but still measures usage', async () => {
     const dir = tmp('rd-proxy-unpriced-');
     const meterCalls: Array<{ modelCostMilli: number }> = [];
@@ -537,8 +576,8 @@ function fakeUpstream(chunks: string[]): { fetchImpl: typeof fetch; calls: Upstr
 
 async function openProxy(
   dir: string,
-  hooks: { meter?: (value: { modelCostMilli: number }) => void; blocked?: () => boolean },
-  prices: { priceMilliPer1kInput?: number; priceMilliPer1kOutput?: number; usage?: 'on' | 'off'; maxTokens?: number },
+  hooks: { meter?: (value: { modelCostMilli: number }) => void; blocked?: () => boolean; intakeRepair?: true },
+  prices: { priceMilliPer1kInput?: number; priceMilliPer1kOutput?: number; usage?: 'on' | 'off'; maxTokens?: number; maxModelCalls?: number },
   fetchImpl: typeof fetch,
 ) {
   const template = (await readEmployeeTemplate()).template;
@@ -548,7 +587,7 @@ async function openProxy(
     ...(hooks.meter ? { meter: hooks.meter } : {}),
     ...(hooks.blocked ? { modelBudgetBlocked: hooks.blocked } : {}),
     snapshot: { goal: '合成模型代理', planHash: null, planConfirmed: false, allowedPaths: [], answers: [],
-      delivery: null, publicNumber: 'T-proxy', taskKind: 'coding' },
+      delivery: null, publicNumber: 'T-proxy', taskKind: 'coding', ...(hooks.intakeRepair ? { intakeRepair: true } : {}) },
   };
   return await openRuntimeProxy(ctx, { template } as CompiledEmployeeConfiguration,
     { baseUrl: 'http://127.0.0.1:9/v1', model: 'mock-model', apiKey: 'sk-synthetic', ...prices }, fetchImpl);

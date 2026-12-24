@@ -1,4 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createReadStream } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readSync, fstatSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +8,7 @@ import { dirname, join, posix } from 'node:path';
 
 const [workspace, operation, ...args] = process.argv.slice(2);
 const root = realpathSync(workspace);
-const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
+const MAX_BUNDLE_BYTES = 200 * 1024 * 1024;
 const MAX_WRITE_BYTES = 512 * 1024;
 const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -37,28 +39,32 @@ function workspacePath(relative, createParents = false) {
   return current;
 }
 
-async function readStdin(maxBytes, encodedLength) {
+async function readStdin(maxBytes, encodedLength, consume) {
   // WebSocket v4 has no stdin half-close. Framed callers complete at their declared byte count.
   const maxEncoded = Math.ceil(maxBytes / 3) * 4;
   const expected = encodedLength === undefined ? undefined : Number(encodedLength);
   if (expected !== undefined && (!/^(?:0|[1-9][0-9]*)$/.test(encodedLength) || expected > maxEncoded || expected % 4 !== 0)) {
     throw new Error('payload_length');
   }
-  if (expected === 0) return Buffer.alloc(0);
-  const chunks = [];
-  let length = 0;
+  if (expected === 0) return;
+  let length = 0, decoded = 0, pending = '', padded = false;
   for await (const chunk of process.stdin) {
     length += chunk.length;
     if (length > (expected ?? maxEncoded)) throw new Error('payload_limit');
-    chunks.push(chunk);
+    pending += chunk.toString('latin1');
+    const end = pending.length - pending.length % 4;
+    if (end) {
+      const encoded = pending.slice(0, end);
+      pending = pending.slice(end);
+      const bytes = Buffer.from(encoded, 'base64');
+      if (padded || bytes.toString('base64') !== encoded) throw new Error('payload_encoding');
+      if ((decoded += bytes.length) > maxBytes) throw new Error('payload_limit');
+      consume(bytes);
+      padded = encoded.endsWith('=');
+    }
     if (length === expected) break;
   }
-  if (expected !== undefined && length !== expected) throw new Error('payload_length');
-  const encoded = Buffer.concat(chunks, length).toString('latin1');
-  if (expected !== undefined && !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new Error('payload_encoding');
-  const bytes = Buffer.from(encoded, 'base64');
-  if (bytes.length > maxBytes) throw new Error('payload_limit');
-  return bytes;
+  if (pending || (expected !== undefined && length !== expected)) throw new Error('payload_length');
 }
 
 function readBounded(path, maxBytes) {
@@ -144,7 +150,9 @@ function search(query, { regex, glob, ignoreCase, maxResults = 100 }, scopes) {
 }
 
 async function writeFile(relative, expected, encodedLength) {
-  const bytes = await readStdin(MAX_WRITE_BYTES, encodedLength);
+  const chunks = [];
+  await readStdin(MAX_WRITE_BYTES, encodedLength, bytes => chunks.push(bytes));
+  const bytes = Buffer.concat(chunks);
   const path = workspacePath(relative, !expected);
   const stage = join(dirname(path), '.starmate-edit-' + randomUUID());
   try {
@@ -165,12 +173,16 @@ async function importBundle(checkout, digest, ...framing) {
   const encodedLength = framing.pop();
   const shallowBase = framing[0];
   if (framing.length > 1 || (framing.length && !shaPattern.test(shallowBase))) throw new Error('invalid_boundary');
-  const bytes = await readStdin(MAX_BUNDLE_BYTES, encodedLength);
-  if (!shaPattern.test(checkout) || hashOf(bytes) !== digest) throw new Error('invalid_bundle');
+  if (!shaPattern.test(checkout) || !/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error('invalid_bundle');
   const dir = mkdtempSync(join(tmpdir(), 'starmate-import-'));
   try {
     const path = join(dir, 'baseline.bundle');
-    writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 });
+    const fd = openSync(path, 'wx', 0o600);
+    const hash = createHash('sha256');
+    try {
+      await readStdin(MAX_BUNDLE_BYTES, encodedLength, bytes => { hash.update(bytes); writeFileSync(fd, bytes); });
+      if (!fstatSync(fd).size || 'sha256:' + hash.digest('hex') !== digest) throw new Error('invalid_bundle');
+    } finally { closeSync(fd); }
     for (const entry of readdirSync(root)) rmSync(join(root, entry), { recursive: true, force: true });
     git(['init', '-q', '-b', 'main']);
     const heads = git(['bundle', 'list-heads', path]).split('\n');
@@ -184,7 +196,7 @@ async function importBundle(checkout, digest, ...framing) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-function exportCandidate(base) {
+async function exportCandidate(base) {
   if (!shaPattern.test(base)) throw new Error('invalid_base');
   const head = git(['rev-parse', 'HEAD']);
   git(['merge-base', '--is-ancestor', base, head]);
@@ -195,14 +207,18 @@ function exportCandidate(base) {
     git(['update-ref', ref, head]);
     try { git(['bundle', 'create', path, ref]); }
     finally { git(['update-ref', '-d', ref, head]); }
-    const content = readBounded(path, MAX_BUNDLE_BYTES);
-    if (!content?.length) throw new Error('invalid_bundle');
-    process.stdout.write(head + '\n' + content.toString('base64'));
+    const stat = lstatSync(path);
+    if (!stat.isFile() || !stat.size || stat.size > MAX_BUNDLE_BYTES) throw new Error('invalid_bundle');
+    process.stdout.write(head + '\n');
+    for await (const chunk of createReadStream(path, { encoding: 'base64', end: stat.size - 1 })) {
+      if (!process.stdout.write(chunk)) await once(process.stdout, 'drain');
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 
-const MAX_CHECKPOINT_BYTES = 256 * 1024 * 1024;
+// Checkpoints cover both the unpacked checkout and its Git object store.
+const MAX_CHECKPOINT_BYTES = 512 * 1024 * 1024;
 const MAX_CHECKPOINT_ENTRIES = 30_000;
 const MAX_CHECKPOINT_MANIFEST_BYTES = 8 * 1024 * 1024;
 
@@ -330,7 +346,7 @@ try {
   else if (operation === 'list') writeJson(list(args[0], args[1] === 'true', args[2] === 'true'));
   else if (operation === 'search') writeJson(search(args[0], JSON.parse(args[1]), args.slice(2)));
   else if (operation === 'import') await importBundle(...args);
-  else if (operation === 'export') exportCandidate(args[0]);
+  else if (operation === 'export') await exportCandidate(args[0]);
   else if (operation === 'checkpoint') captureCheckpoint(args[0]);
   else if (operation === 'verify-checkpoint') verifyCheckpoint(args[0]);
   else if (operation === 'run') run(args[0], args[1], args.slice(2));

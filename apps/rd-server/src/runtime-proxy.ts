@@ -1,6 +1,8 @@
 import { modelLimits } from './employee-models';
 import { invalidAnalysisReference } from './analysis-references';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { log } from './log';
 import { authorized, body, json, openRuntimeListener } from './runtime-http';
 import { z } from 'zod';
 import { ParallelPlan, pathPatternWithin, ReviewReport, ProjectCommand, GateRuleId, ChildSessionRequest, AnalysisReport, ReleaseRecord, DeliveryKind, RuntimeEditFileInput,
@@ -216,6 +218,15 @@ function outputCap(requested: unknown, route: number | undefined): { max_tokens:
   if (route === undefined) return { max_tokens: undefined };
   const call = typeof requested === 'number' && Number.isSafeInteger(requested) && requested > 0 ? requested : undefined;
   return { max_tokens: call === undefined ? route : Math.min(call, route) };
+}
+
+// Only retry a rejected model request. Never replay an opened stream or a tool call.
+function intakeRetryWait(response: Response, retry: number) {
+  if (retry >= 2 || ![408, 429, 500, 502, 503, 504].includes(response.status)) return;
+  const after = response.headers.get('retry-after');
+  const wait = after === null ? 0 : /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+  if (!Number.isFinite(wait) || wait > 15_000) return;
+  return Math.max(wait, retry === 0 ? 1000 : 3000);
 }
 
 // Real samples: OpenAI/DeepSeek "maximum context length is N tokens"; vLLM behind gateways
@@ -556,11 +567,28 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         modelBusy = true;
         const prices = modelPrices(config);
         const withUsage = Boolean(prices) || config.usage !== 'off';
-        usageTotals.calls++;
         try {
           if (planningRepair && modelCalls > 12 && inspectedGuide && inspectedSource && inspectedTest && requestRepairPlan(requested)) planRequested = true;
-          const upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config), ...outputCap(requested.max_tokens, config.maxTokens), ...(withUsage ? { stream_options: { include_usage: true } } : {}) }) });
-          guard();
+          const payload = JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config),
+            ...outputCap(requested.max_tokens, config.maxTokens), ...(withUsage ? { stream_options: { include_usage: true } } : {}) });
+          let upstream: Response;
+          for (let retry = 0; ; retry++) {
+            usageTotals.calls++;
+            upstream = await fetchImpl(`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal,
+              headers: { 'content-type': 'application/json', accept: 'text/event-stream',
+                ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: payload });
+            guard();
+            if (!ctx.snapshot.intakeRepair || upstream.ok) break;
+            const wait = modelCalls < modelLimit ? intakeRetryWait(upstream, retry) : undefined;
+            log.warn('intake.model_response', { taskId: ctx.taskId, status: upstream.status, retry, wait });
+            if (wait === undefined) break;
+            await upstream.body?.cancel().catch(() => undefined);
+            await delay(wait, undefined, { signal });
+            guard();
+            if (res.destroyed) return;
+            if (ctx.modelBudgetBlocked?.()) { json(res, 409, { error: 'runtime_model_budget_blocked' }); return; }
+            modelCalls++;
+          }
           if (!upstream.ok && await isContextOverflow(upstream)) {
             // DSH compacts and retries once on CONTEXT_WINDOW_EXCEEDED; only an unrecovered turn
             // reports runtime_context_exceeded. Provider text never leaves this function.
@@ -568,7 +596,12 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
             json(res, 413, { error: 'model_context_exceeded' });
             return;
           }
-          if (!upstream.ok || !upstream.body || !upstream.headers.get('content-type')?.includes('text/event-stream')) { modelFailure = 'runtime_model_upstream'; json(res, 502, { error: `model_http_${upstream.status}` }); return; }
+          if (!upstream.ok || !upstream.body || !upstream.headers.get('content-type')?.includes('text/event-stream')) {
+            await upstream.body?.cancel().catch(() => undefined);
+            modelFailure = 'runtime_model_upstream';
+            json(res, 502, { error: `model_http_${upstream.status}` });
+            return;
+          }
           res.writeHead(200, { 'content-type': 'text/event-stream' });
           // Forward the upstream bytes unchanged while collecting the last usage chunk. Parsing is
           // best effort: failures only mean this call's usage is unknown, never a broken stream.
