@@ -154,8 +154,8 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
 }
 
 // Keep the two historical local wizard requests readable. Ordinary work named “上岗体检” is still ordinary work.
-const legacyOnboardingGoal = '上岗体检：阅读项目结构与约定，运行项目登记的测试命令，不修改任何文件。汇报：能否读懂项目结构、测试是否通过、是否遵守只读范围、发现的缺口。';
-const onboardingQuery = `(t.work_kind = 'analysis' AND (
+export const legacyOnboardingGoal = '上岗体检：阅读项目结构与约定，运行项目登记的测试命令，不修改任何文件。汇报：能否读懂项目结构、测试是否通过、是否遵守只读范围、发现的缺口。';
+export const onboardingQuery = `(t.work_kind = 'analysis' AND (
   (t.source_kind = 'task_card' AND COALESCE(json_extract(t.source_ref_json, '$.cardId'), '') LIKE 'trial-%')
   OR (t.source_kind = 'web' AND t.goal IN (?,?))))`;
 /** 试用评估看前几个任务（决定：5）。 */

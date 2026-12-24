@@ -8,6 +8,8 @@ import { CreateTriggerBody } from '@starmeta-ai/contracts/rd';
 import { build } from 'vite';
 import { createAuthService } from '../../rd-server/src/auth';
 import { openServer, type OpenedServer } from '../../rd-server/src/boot';
+import { kstaffClient } from '../../rd-server/src/kstaff-client';
+import type { KstaffBinding } from '../../rd-server/src/kstaff-reports';
 import { createWritableP1 } from '../../rd-server/src/p1/writable';
 import { removeTestDir } from '../../rd-server/test/helpers';
 
@@ -76,7 +78,16 @@ try {
     }),
   });
   process.env.STARMATE_KNOWLEDGE_BINDINGS = JSON.stringify({ [project]: knowledgeBaseId });
+  const reportRequests: string[] = [];
+  const reportBindings: KstaffBinding[] = [];
+  const client = kstaffClient({ KSTAFF_BASE_URL: 'https://reports.example.test', KSTAFF_REPORT_TOKEN: 'test-only' }, async url => {
+    const path = new URL(String(url)).pathname;
+    reportRequests.push(path);
+    const pending = path.endsWith('/work-report') || (basePath && reportRequests.length <= 5);
+    return Response.json({ code: 200, data: { status: pending ? 'pending' : 'success', record_id: 42 } });
+  });
   opened = openServer(dir, {
+    kstaff: { client, wait: async () => {}, bindings: reportBindings },
     knowledgeClient: { id: 'agentkit-http', configured: true, async search() { return { ok: true, hits: [] }; } },
     staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true,
     repositories: { origin, basePath, local: false },
@@ -191,6 +202,31 @@ try {
   await owner.getByRole('tab', { name: '连接与权限', exact: true }).click();
   await expect(owner.getByText('还没有登记任何系统。')).toBeVisible();
   await expect(owner.getByText('当前环境未连接真实模型。')).toBeVisible();
+  const reports = owner.getByRole('region', { name: 'KStaff 周期报告' });
+  await reports.getByRole('button', { name: '预览报告' }).click();
+  await reports.getByText('查看绑定信息').click();
+  await expect(reports.getByText(employee, { exact: true })).toBeVisible();
+  await expect(reports.getByText(project, { exact: true })).toBeVisible();
+  await expect(reports.getByRole('button', { name: '上报工作记录' })).toHaveCount(0);
+  reportBindings.push({ employeeId: employee, projectId: project, employeeCode: 'demo', metricIds: { reviewed: 4, accepted: 5, firstPassRate: 6 } });
+  await reports.getByRole('button', { name: '重新预览' }).click();
+  await expect(reports).toContainText('工号 demo');
+  await expect(reports).toContainText('只报两项计数');
+  await expect(reports).toContainText('本期没有新确认且仍有效的经验');
+  await expect(reports.getByRole('button', { name: '上报成长记录' })).toHaveCount(0);
+  await reports.getByRole('button', { name: '上报核心指标' }).click();
+  await reports.getByRole('button', { name: '取消' }).click();
+  await reports.getByRole('button', { name: '上报工作记录' }).click();
+  await expect(reports).toContainText('覆盖同周期已有记录');
+  expect(reportRequests).toEqual([]);
+  await reports.getByRole('button', { name: '确认上报' }).click();
+  if (basePath) {
+    await expect(reports).toContainText('等待回执');
+    await expect(reports.getByRole('button', { name: '上报工作记录' })).toHaveCount(0);
+    await reports.getByRole('button', { name: '核验回执' }).click();
+  }
+  await expect(reports).toContainText('已入库');
+  expect(reportRequests).toEqual(['/api/open/v1/upload/work-report', ...Array(basePath ? 5 : 1).fill('/api/open/v1/data/receipt/42')]);
   await owner.getByTestId('nav-new-employee').click();
   await expect(owner.getByLabel('岗位').locator('option:checked')).toContainText('全栈');
   await owner.getByTestId('new-employee-dialog').getByRole('button', { name: '取消' }).click();
@@ -266,10 +302,11 @@ try {
   await expect(visitor.getByRole('link', { name: projectName })).toHaveCount(0);
   await expect(visitor.getByTestId('ask-box').getByRole('textbox')).toBeDisabled();
   const foreign = await visitor.evaluate(async ({ project, employee }) => {
-    const paths = [`/projects/${project}/systems`, `/projects/${project}/deploy-targets`, `/employees/${employee}/connections`];
+    const paths = [`/projects/${project}/systems`, `/projects/${project}/deploy-targets`, `/employees/${employee}/connections`,
+      `/employees/${employee}/kstaff?projectId=${project}&periodType=weekly&period=2026-01-01`];
     return Promise.all(paths.map(async (path) => (await fetch('./rd-api/api' + path)).status));
   }, { project, employee });
-  expect(foreign).toEqual([404, 404, 404]);
+  expect(foreign).toEqual([404, 404, 404, 404]);
   await visitor.getByTestId('nav-duties').click();
   await expect(visitor.getByTestId('duties-empty')).toBeVisible();
   await expect(visitor.getByText(dutyName, { exact: true })).toHaveCount(0);
@@ -278,6 +315,17 @@ try {
   await owner.goto(entry + '/#/v3/dm/' + employee + '?shell=3');
   const privateInput = owner.getByRole('textbox', { name: '私聊输入' });
   await expect(owner.getByRole('button', { name: '自动组队' })).toBeVisible();
+  await owner.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '设置', exact: true }).click();
+  await reports.getByRole('button', { name: '预览报告' }).click();
+  await expect(reports).toContainText('回执 42');
+  await expect(reports.getByRole('button', { name: '上报工作记录' })).toHaveCount(0);
+  await reports.getByRole('combobox', { name: '周期', exact: true }).selectOption('daily');
+  await expect(reports).not.toContainText('回执 42');
+  await reports.getByRole('button', { name: '预览报告' }).click();
+  await expect(reports).toContainText('验证与验收');
+  await expect(reports).not.toContainText('核心指标');
+  expect(await reports.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  expect(reportRequests).toHaveLength(basePath ? 6 : 2);
   await privateInput.fill('请自动组队：补充演示项目的空输入测试');
   await owner.getByRole('checkbox', { name: '仅交付代码差异' }).check();
   const [auto] = await Promise.all([

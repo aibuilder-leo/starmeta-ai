@@ -14,7 +14,7 @@ import { FakePublisher } from '../src/publisher';
 
 export const issuer = 'https://id.example.test';
 
-export function openPair(integrations?: ProjectIntegrationPort, extra?: { dir?: string; backgroundTasks?: boolean; intake?: OpenOptions['intake']; repositories?: RepositoryOptions; knowledgeClient?: KnowledgeSearchClient; configure?: (options: P1HttpOptions) => void }) {
+export function openPair(integrations?: ProjectIntegrationPort, extra?: { dir?: string; backgroundTasks?: boolean; kstaff?: OpenOptions['kstaff']; intake?: OpenOptions['intake']; repositories?: RepositoryOptions; knowledgeClient?: KnowledgeSearchClient; configure?: (options: P1HttpOptions) => void }) {
   const dir = extra?.dir ?? mkdtempSync(join(tmpdir(), 'rd-pair-'));
   const origin = 'https://rd.example.test';
   const publisher = new FakePublisher();
@@ -34,7 +34,7 @@ export function openPair(integrations?: ProjectIntegrationPort, extra?: { dir?: 
       },
     }),
   });
-  const server = openServer(dir, { publisher, ...(extra?.repositories ? { repositories:extra.repositories } : {}),
+  const server = openServer(dir, { publisher, kstaff: extra?.kstaff, ...(extra?.repositories ? { repositories:extra.repositories } : {}),
     ...(extra?.knowledgeClient ? { knowledgeClient: extra.knowledgeClient } : {}), backgroundTasks: extra?.backgroundTasks ?? true, intake: extra?.intake, p1: {
     ...writable,
     http(db, cp) {

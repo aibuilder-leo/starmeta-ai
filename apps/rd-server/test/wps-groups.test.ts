@@ -74,7 +74,7 @@ it('freezes read-only group delivery at approval and completes the P1 report on 
   expect(reply.find(item => item.target === 'chat')?.text).toContain('只读分析');
   const row = db.get<{ id: string }>('SELECT task_id AS id FROM group_works')!;
   const task = () => options.store.mustTask(row.id);
-  expect(task()).toMatchObject({ work_kind: 'analysis', task_kind: 'review' });
+  expect(task()).toMatchObject({ work_kind: 'analysis', task_kind: 'review', channel: 'im_wps' });
   expect(JSON.parse(task().source_ref_json)).toMatchObject({ stage: 'analysis', buildEmployeeId: null,
     reviewEmployeeId: null, groupTeam: { delegates: [] } });
   await options.start.drain();

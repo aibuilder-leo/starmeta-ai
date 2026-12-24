@@ -33,7 +33,7 @@ function rootScope({ employeeId, projectId }: Filter, authorizedProjectIds?: rea
   return { where: clauses.join(' AND '), params };
 }
 
-function measuredCost(budgets: Array<{ budget_json: string }>): number | null {
+export function measuredCost(budgets: Array<{ budget_json: string }>): number | null {
   let modelCostMilli = 0;
   for (const row of budgets) {
     try {

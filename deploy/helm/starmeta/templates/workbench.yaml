@@ -17,6 +17,7 @@
 {{- end -}}
 {{- $writable := eq $mode "writable" -}}
 {{- $w := .Values.writable | default dict -}}
+{{- if and $w.kstaffSecret (not $writable) }}{{ fail "KStaff requires writable mode" }}{{ end }}
 {{- if $writable }}
 {{- $_ := required "writable.authSecret must reference an existing Secret" $w.authSecret -}}
 {{- if not (kindIs "bool" $w.selfEnrollment) }}{{ fail "writable.selfEnrollment must be a boolean" }}{{ end }}
@@ -103,6 +104,15 @@ spec:
             {{- if $writable }}
             - name: STARMATE_DATA_DIR
               value: "/data"
+            {{- if $w.kstaffSecret }}
+            {{- range $key := list "KSTAFF_BASE_URL" "KSTAFF_REPORT_TOKEN" "STARMATE_KSTAFF_BINDINGS" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $w.kstaffSecret | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
             - name: STARMATE_SHELL_DEFAULT
               value: {{ $w.shellDefault | quote }}
             {{- if eq $w.selfEnrollment true }}
