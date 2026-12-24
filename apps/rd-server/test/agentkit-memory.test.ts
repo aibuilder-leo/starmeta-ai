@@ -11,14 +11,14 @@ const changed = { ...item, revision: 2, text: '核对基线和验证结果' };
 const allowed = () => true;
 
 describe('AgentKit memory trust boundary', () => {
-  it('limits a Broker grant to one bound project and only trusts scoped revision markers from that partition', async () => {
+  it.each([binding.collectionId, 'mem-' + binding.collectionId])('limits Broker %s to the bound project, partition and revision', async collectionId => {
     const env = {
       STARMATE_KSYUN_MEMORY_PROVIDER: 'ksmem', STARMATE_KSYUN_MEMORY_BINDINGS: JSON.stringify(bindings),
       STARMATE_AGENTENGINE_RESOURCE_URL: 'https://broker.example.test', STARMATE_AGENTENGINE_AGENT_ID: 'agent-1',
       STARMATE_AGENTENGINE_VERSION_ID: 'v1', STARMATE_AGENTENGINE_MANIFEST_SHA256: 'f'.repeat(64),
       STARMATE_AGENTENGINE_RUNTIME_TOKEN: 'synthetic-token', STARMATE_AGENTENGINE_RESOURCE_PERMIT: 'synthetic-permit',
       STARMATE_AGENTENGINE_MEMORY_USER_ID: 'mp1-' + 'a'.repeat(32), STARMATE_AGENTENGINE_MEMORY_PROJECT_ID: 'alpha',
-      STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID: binding.collectionId,
+      STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID: collectionId,
     };
     const calls: string[] = [];
     let saved = '';
@@ -29,7 +29,7 @@ describe('AgentKit memory trust boundary', () => {
       expect(new Headers(init?.headers).get('x-agentengine-resource-permit')).toBe('synthetic-permit');
       const body = JSON.parse(String(init?.body));
       expect(body.AgentUserId).toBe(env.STARMATE_AGENTENGINE_MEMORY_USER_ID);
-      expect(body.MemoryCollectionId).toBe(binding.collectionId);
+      expect(body.MemoryCollectionId).toBe(collectionId);
       if (action === 'CreateMemorySdk') {
         saved = body.Data.Conversation[0].Content[0].Text;
         return Response.json({ Data: { TaskId: 'queue-1' } });
@@ -41,6 +41,9 @@ describe('AgentKit memory trust boundary', () => {
     for (const field of ['STARMATE_AGENTENGINE_RESOURCE_PERMIT', 'STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID',
       'STARMATE_AGENTENGINE_MEMORY_PROJECT_ID']) {
       expect(() => agentkitMemoryFromEnv({ ...env, [field]: '' }, fetchImpl)).toThrow();
+    }
+    for (const wrong of ['mem-255e8739-8e94-4db6-a20b-a4ad01d246e5', 'mem-mem-' + binding.collectionId]) {
+      expect(() => agentkitMemoryFromEnv({ ...env, STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID: wrong }, fetchImpl)).toThrow();
     }
     const cloud = agentkitMemoryFromEnv(env, fetchImpl)!;
     const proposed = { ...item, state: 'proposed' as const };
