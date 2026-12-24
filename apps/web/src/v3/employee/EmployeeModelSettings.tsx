@@ -48,7 +48,7 @@ export function EmployeeModelSettings({ id, onSave }: { id: string; onSave: (ver
   }
   return <section className="emp-model" aria-label="模型配置">
     <div className="emp-model-head"><strong>模型配置</strong>
-      {view && <span>{view.choice.model ? '单独指定' : '跟随平台'}</span>}</div>
+      {view && <span>{view.platformManaged ? '平台统一设置' : view.choice.model ? '单独指定' : '跟随平台'}</span>}</div>
     {view === null && <small>当前环境未连接真实模型。</small>}
     {view === undefined && !error && <small role="status">正在读取可用模型…</small>}
     {view && <>
@@ -67,6 +67,7 @@ export function EmployeeModelSettings({ id, onSave }: { id: string; onSave: (ver
             onChange={e => update({ reasoning: e.target.value as EmployeeModelChoice['reasoning'] })}>
             <option value="default">模型默认</option><option value="low">低</option>
             <option value="medium">中</option><option value="high">高</option>
+            {form.reasoning === 'max' && <option value="max">最高 (max)</option>}
           </select>
         </label>
         <label>每次输出上限
@@ -80,7 +81,8 @@ export function EmployeeModelSettings({ id, onSave }: { id: string; onSave: (ver
         </label>
       </div>
       {invalid && <small role="alert">当前配置已不可用，请重新选择或恢复默认。</small>}
-      <small>{view.editable ? '私聊、群内回复和新任务生效。进行中的任务沿用原配置。测试会产生一次模型调用。' :
+      <small>{view.platformManaged ? '私聊、群内回复和新任务使用平台指定的模型与推理强度。已有任务沿用原配置。' :
+        view.editable ? '私聊、群内回复和新任务生效。进行中的任务沿用原配置。测试会产生一次模型调用。' :
         '只有平台管理员或负责该员工全部项目的人可以修改。'}</small>
       {view.editable && <div className="emp-model-actions">
         <button type="button" disabled={!!busy} onClick={() => update(defaults)}>恢复默认</button>
