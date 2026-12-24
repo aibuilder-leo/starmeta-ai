@@ -12,6 +12,8 @@ export function knowledgeRedactor(...credentials: Array<string | undefined>) {
     // before applying any query, title or chunk limits, including UTF-16 limits.
     let text = sanitizeEvidenceText(raw, { maxBytes: Number.MAX_SAFE_INTEGER }).text;
     for (const value of values) text = text.replaceAll(value, '[REDACTED]');
+    // File-mounted permits rotate independently of this redactor, including while a request is in flight.
+    text = text.replace(/drp1\.[\w-]{16,}(?:\.[a-f0-9]+)?/g, '[REDACTED]');
     // Object storage links can carry credentials under vendor-specific names.
     return text.replace(/([?&](?:(?:x-(?:amz|ksc|kss)-)?(?:signature|credential|security-token)|(?:aws|kss)?accesskeyid)=)[^&#\s"']+/gi,
       '$1[REDACTED]');

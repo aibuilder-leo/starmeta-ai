@@ -1,9 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
+import { mkdtempSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AddressInfo, Socket } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { AgentEngineResourceBroker, agentEngineBrokerFromEnv } from '../src/knowledge/agentengine-broker';
+import { agentkitMemoryFromEnv } from '../src/knowledge/agentkit-memory';
 import { issuer, openPair } from './p1-pair';
 import { removeTestDir } from './helpers';
 
@@ -36,6 +40,79 @@ function options(resourceUrl: string) {
 }
 
 describe('AgentEngine Resource Broker adapter', () => {
+  it('follows a projected permit replacement without changing the confirmed project partition or re-submitting', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starmate-permit-'));
+    const path = join(dir, 'permit');
+    function replace(value: string) {
+      writeFileSync(path + '.next', value + '\n', { mode: 0o600 });
+      renameSync(path + '.next', path);
+    }
+    const collectionId = 'mem-155e8739-8e94-4db6-a20b-a4ad01d246e5';
+    const opts = options('https://broker.example.test');
+    const token = (changes: Record<string, unknown>) => 'drp1.' + Buffer.from(JSON.stringify({
+      format: 'agentengine.dsh-memory-permit/v1', subject_digest: 'b'.repeat(64), account_id: 'tenant',
+      agent_id: opts.agentId, memory_id: collectionId, version_id: opts.versionId, manifest_sha256: opts.manifestSha256,
+      expires_at: Math.floor(Date.now() / 1000) + 3600, ...changes,
+    })).toString('base64url') + '.' + 'c'.repeat(64);
+    const first = token({ nonce: 'one' });
+    const second = token({ nonce: 'two' });
+    const env = {
+      STARMATE_AGENTENGINE_RESOURCE_URL: opts.resourceUrl, STARMATE_AGENTENGINE_AGENT_ID: opts.agentId,
+      STARMATE_AGENTENGINE_VERSION_ID: opts.versionId, STARMATE_AGENTENGINE_MANIFEST_SHA256: opts.manifestSha256,
+      STARMATE_AGENTENGINE_RUNTIME_TOKEN: opts.runtimeToken, STARMATE_AGENTENGINE_MEMORY_PROJECT_ID: 'alpha',
+      STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID: collectionId, STARMATE_KSYUN_MEMORY_PROVIDER: 'ksmem',
+      STARMATE_KSYUN_MEMORY_BINDINGS: JSON.stringify({ alpha: { collectionId, namespace: 'test', sendTaskGoals: true, sendConfirmed: true } }),
+    };
+    const legacy = { ...env, STARMATE_AGENTENGINE_RESOURCE_PERMIT: first };
+    const mounted = { ...env, STARMATE_AGENTENGINE_RESOURCE_PERMIT_FILE: path,
+      STARMATE_AGENTENGINE_MEMORY_BINDING_SHA256: agentEngineBrokerFromEnv(legacy)!.memoryBindingHash };
+    const context = { collectionId, userId: 'local' };
+    const entry = { id: 'note', revision: 1, text: '核对版本' };
+    const calls: Array<{ permit: string | null; user: string; action: string }> = [];
+    const fetchImpl: typeof fetch = async (url, init) => {
+      const action = String(url).split('/').at(-1)!;
+      const permit = new Headers(init?.headers).get('x-agentengine-resource-permit');
+      calls.push({ permit, user: JSON.parse(String(init?.body)).AgentUserId, action });
+      return Response.json({ Data: action === 'CreateMemorySdk' ? { TaskId: 'one' } : [] });
+    };
+    try {
+      const client = agentEngineBrokerFromEnv(mounted, fetchImpl)!;
+      const original = agentkitMemoryFromEnv(legacy)!.bindingHash('alpha');
+      expect(agentkitMemoryFromEnv(mounted)!.bindingHash('alpha')).toBe(original);
+      const query = () => client.recall({ ...context, query: '版本', topK: 1 });
+      const denied = { ok: false, reason: 'unauthorized' };
+      expect(await query()).toEqual(denied);
+      replace(first);
+      expect(await client.upsertMemory(entry, context)).toEqual({ ok: true, remoteId: 'task:one' });
+      replace(second);
+      expect(await query()).toEqual({ ok: true, items: [] });
+      expect(calls.map(c => [c.action, c.permit])).toEqual([['CreateMemorySdk', first], ['QueryMemorySdk', second]]);
+      expect(calls[0]!.user).toMatch(/^mp1-[a-f0-9]{32}$/);
+      expect(calls[1]!.user).toBe(calls[0]!.user);
+      expect(client.redact(second)).not.toContain(second);
+      expect(await client.upsertMemory({ ...entry, text: first }, context)).toMatchObject({ ok: false });
+      for (const invalid of ['partial', 'x'.repeat(4097), token({ expires_at: 1 }), token({ expires_at: null }),
+        token({ account_id: 'other' }), token({ subject_digest: 'e'.repeat(64) }), token({ memory_id: 'other' }),
+        token({ agent_id: 'other' }), token({ version_id: 'other' }), token({ manifest_sha256: 'f'.repeat(64) })]) {
+        replace(invalid);
+        expect(await query()).toEqual(denied);
+        expect(await client.upsertMemory(entry, context)).toEqual(denied);
+      }
+      unlinkSync(path);
+      expect(await query()).toEqual(denied);
+      expect(calls).toHaveLength(2);
+      expect(await client.search({ knowledgeBaseId: 'kb', query: '文档', topK: 1 })).toEqual({ ok: true, hits: [] });
+      expect(calls[2]).toMatchObject({ action: 'RetrieveKnowledge', permit: null });
+      replace(second);
+      expect(await query()).toEqual({ ok: true, items: [] });
+      expect(agentkitMemoryFromEnv(mounted)!.bindingHash('alpha')).toBe(original);
+      expect(() => agentEngineBrokerFromEnv({ ...mounted, ...legacy })).toThrow();
+      expect(() => agentEngineBrokerFromEnv({ ...mounted, STARMATE_AGENTENGINE_MEMORY_USER_ID: opts.memoryUserId })).toThrow();
+      expect(() => agentEngineBrokerFromEnv({ ...mounted, STARMATE_AGENTENGINE_MEMORY_BINDING_SHA256: '' })).toThrow();
+      expect(() => agentEngineBrokerFromEnv({ ...mounted, STARMATE_AGENTENGINE_RESOURCE_PERMIT_FILE: 'permit' })).toThrow();
+    } finally { removeTestDir(dir); }
+  });
+
   it('uses the signed-in decision route once, then verifies the same revision without returning remote text', async () => {
     let stored = '';
     let submittedText = '';

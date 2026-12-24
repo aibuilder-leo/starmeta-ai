@@ -304,6 +304,24 @@ KOP 开关开启时仅使用签名的 `RetrieveKnowledge`（版本 `2025-11-14`�
 
 项目负责人或审批人在「管理记忆」中可查看当前版本的提交回执，点击「核验回读」只查询该版本的标记。确认请求成功后显示「已提交云端提取」，只有远端实际返回标记才显示「已从云端回读本版」。未命中可再次核验，无需重复写入。遗忘后本地立即停止使用。当前 Broker 没有删除接口，旧版本的远端移除无法确认。
 
+**在同一项目分区内免重启换发许可**
+
+静态部署可继续使用 `STARMATE_AGENTENGINE_RESOURCE_PERMIT`。若要在服务运行时换票，先用正常签发、已验证可读的许可核对项目、账号、集合和版本。原来手工指定分区的部署需先确认自动推导的分区一致。使用已加载该静态许可和完整 Broker 配置的受信环境，在仓库根目录运行以下命令，只输出绑定摘要。
+
+```bash
+node --import tsx --input-type=module -e '
+  import { agentEngineBrokerFromEnv } from "./apps/rd-server/src/knowledge/agentengine-broker.ts"
+  const broker = agentEngineBrokerFromEnv()
+  if (!broker?.memoryConfigured || !process.env.STARMATE_AGENTENGINE_RESOURCE_PERMIT ||
+      process.env.STARMATE_AGENTENGINE_MEMORY_USER_ID) process.exit(1)
+  console.log(broker.memoryBindingHash)
+'
+```
+
+1. 将摘要固定到 `STARMATE_AGENTENGINE_MEMORY_BINDING_SHA256`，与短期许可分开管理。清空静态许可和 `STARMATE_AGENTENGINE_MEMORY_USER_ID`。设置 `STARMATE_AGENTENGINE_RESOURCE_PERMIT_FILE` 为只读文件的绝对路径。文件只放许可原文，最多 4096 字节。首次切换配置需要重新部署。
+2. 在 Kubernetes 中将专用 Secret 以只读目录挂载给工作台，避免使用固定单个文件的 `subPath`。到期前由原授权方重新签发并验证，再更新该 Secret。星伴按请求读取，既不负责签发，也不需要集群写权限。
+3. 等新许可投射到容器，再用原项目核验回读。检查 Pod 未重启、原回执仍对应当前分区。文件不可读、过期或绑定不符时停止远端记忆请求，不回退到旧票或重试写入。知识检索仍需通过自身授权。回退可恢复同分区的有效许可，或改回静态配置并重新部署。
+
 1. 将 `STARMATE_KSYUN_MEMORY_PROVIDER` 设为 `mem0` 或 `ksmem`，根据实际实例选择协议。两种实例的 ID 和凭证不能混用。
 2. mem0 使用专用服务端凭据 `STARMATE_MEM0_API_KEY`、实例 UUID `STARMATE_MEM0_MEMORY_ID` 和服务根地址 `STARMATE_MEM0_BASE_URL`。优先使用 HTTPS。仅当控制面在受控专网内且服务端只提供 HTTP 时，才启用对应选项。RFC 1918 私网使用 `STARMATE_MEM0_ALLOW_PRIVATE_HTTP=1`，受控 PubService 路由使用 `STARMATE_MEM0_ALLOW_PUBSERVICE_HTTP=1`（仅限 `198.18.0.0/15`）。两者独立，均只接受 IPv4 字面量。部署时核实目标服务、地址和出站限制，地址变化后重新核实并更新。ksmem 使用上文的 KOP 身份和服务地址，授权范围仅限指定集合的检索、写入、列举和删除。
 3. 配置 `STARMATE_KSYUN_MEMORY_BINDINGS` 为以下 JSON 映射。命名空间用于隔离不同部署，需保持稳定。mem0 的 `collectionId` 必须与实例 UUID 相同。服务端按项目和员工计算分区，凭证不下发给 DSH。
