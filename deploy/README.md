@@ -2,6 +2,10 @@
 
 使用 [Dockerfile](Dockerfile) 构建 RD 控制面镜像。[容器环境模板](env.example) 列出了常规控制面所用的配置项。OIDC 只读工作台可以通过 [Helm Chart](helm/starmeta/Chart.yaml) 部署。
 
+## 平台统一模型
+
+确认模型网关支持目标推理强度，将默认模型加入 `STARMATE_REASONING_MODELS`，再设置 `STARMATE_MODEL_FIXED_EFFORT`（`low`、`medium`、`high` 或 `max`）。此时私聊、群内回复和新任务统一使用 `STARMATE_MODEL_NAME` 和该强度，保留员工原有输出上限。员工设置页显示生效值并禁止改写。已有任务和继承其配置的子任务继续使用原快照。移除该变量即可恢复员工偏好，须继续保留历史任务所需的模型、网关和推理能力登记。
+
 ## 配置项目主动探索
 
 仅在启用真实 DSH 和协作的工作台配置。可写企业工作台要求当前项目负责人具有对应员工的派活权限，且项目已确认云端处理。员工须就绪并具备代码读取和报告能力。保持 `STARMATE_EXPLORATION_FEEDS` 为空即可关闭入口。

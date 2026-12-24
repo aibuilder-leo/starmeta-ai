@@ -1404,6 +1404,23 @@ test('运行设置的员工选择器在明暗主题和窄屏下都可读', async
   }
 });
 
+test('平台固定的模型和最高推理强度可见且不可被员工覆盖', async ({page}) => {
+  await mock(page);
+  await page.route('**/rd-api/api/employees/e1/model', route => route.fulfill({json: {
+    version: 3, editable: false, platformManaged: true, defaultModel: 'primary', models: ['primary', 'old'],
+    reasoningModels: ['primary'], ceiling: 8192, choice: { model: 'primary', reasoning: 'max', maxTokens: null },
+  }}));
+  await page.goto('/#/v3/dm/e1?shell=3');
+  await page.locator('.seg2 button', { hasText: '设置' }).click();
+  const panel = page.getByRole('region', { name: '模型配置' });
+  await expect(panel.getByText('平台统一设置')).toBeVisible();
+  await expect(panel.getByLabel('使用模型')).toHaveValue('primary');
+  await expect(panel.getByLabel('使用模型')).toBeDisabled();
+  await expect(panel.getByLabel('推理强度')).toHaveValue('max');
+  await expect(panel.getByLabel('推理强度')).toBeDisabled();
+  await expect(panel.getByRole('button', {name:'保存模型'})).toHaveCount(0);
+});
+
 test('员工模型按当前员工加载，测试连接不保存，另存后可恢复默认', async ({page}) => {
   await mock(page);
   const url = '**/rd-api/api/employees/e1/model';

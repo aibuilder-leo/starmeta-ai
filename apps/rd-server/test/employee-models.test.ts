@@ -97,6 +97,25 @@ it('limits model overrides to visible employees and owners, freezes both actors,
     const selected = routes.route(employee.id);
     expect(selected.model).toBe('secondary');
     expect(modelLimits(selected)).toEqual({ max_tokens: 2048, reasoning_effort: 'high' });
+    const managed = modelConfigFromEnv({ STARMATE_MODEL_NAME: 'primary', STARMATE_MODEL_BASE_URL: config.baseUrl,
+      STARMATE_EMPLOYEE_MODELS: '["secondary"]', STARMATE_REASONING_MODELS: '["primary","secondary"]',
+      STARMATE_MODEL_FIXED_EFFORT: 'max' });
+    const policy = new EmployeeModels(store, managed);
+    const effective = { model: 'primary', reasoning: 'max', maxTokens: 2048 };
+    expect(policy.view(employee.id, true)).toMatchObject({ platformManaged: true, editable: false, choice: effective });
+    expect(modelLimits(managed)).toEqual({ reasoning_effort: 'max' });
+    expect(modelLimits(policy.route(employee.id))).toEqual({ max_tokens: 2048, reasoning_effort: 'max' });
+    expect(modelLimits(policy.route(peer.id))).toEqual({ reasoning_effort: 'max' });
+    expect(policy.route(employee.id, 'first').reasoningEffort).toBeUndefined();
+    expect(policy.route(employee.id, 'second')).toMatchObject({ model: 'secondary', reasoningEffort: 'high' });
+    policy.freeze('managed-task', employee.id);
+    policy.freeze('managed-child', employee.id, 'managed-task');
+    const attempt = EmployeeModelUpdate.parse({ ...update, expectedVersion: employee.version + 1 });
+    expect(() => policy.check(employee.id, attempt)).toThrow('平台统一设置');
+    expect(() => policy.save(employee.id, attempt, 'overwrite')).toThrow('平台统一设置');
+    const unlocked = new EmployeeModels(store, { ...config, catalog: managed.catalog });
+    expect(unlocked.route(employee.id)).toMatchObject({ model: 'secondary', reasoningEffort: 'high' });
+    expect(unlocked.route(employee.id, 'managed-child')).toMatchObject({ model: 'primary', reasoningEffort: 'max' });
     expect(selected.priceMilliPer1kInput).toBeUndefined();
     const reset = await post(owner, url, { expectedVersion: employee.version + 1, choice: initial.json().choice }, 'reset');
     expect(reset.statusCode).toBe(200);
@@ -149,6 +168,9 @@ it('keeps the original provider on pinned work when the default changes', async 
 });
 
 it('rejects ambiguous or incomplete provider changes without echoing credentials', () => {
+  expect(() => modelConfigFromEnv({ ...migration, STARMATE_MODEL_FIXED_EFFORT: 'max' })).toThrow('STARMATE_MODEL_FIXED_EFFORT');
+  expect(() => modelConfigFromEnv({ ...migration, STARMATE_REASONING_MODELS: '["current"]',
+    STARMATE_MODEL_FIXED_EFFORT: 'ultra' })).toThrow('STARMATE_MODEL_FIXED_EFFORT');
   for (const change of [
     { STARMATE_PREVIOUS_MODEL_NAME: 'current' }, { STARMATE_PREVIOUS_MODEL_NAME: 'not-available' },
     { STARMATE_PREVIOUS_MODEL_API_KEY: '' }, { STARMATE_PREVIOUS_MODEL_BASE_URL: '' },

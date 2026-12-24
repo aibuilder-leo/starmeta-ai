@@ -6,7 +6,7 @@ import type { ChildProcess } from 'node:child_process';
 import type { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol';
 import { ErrorCodes, executionAnswers, RdError, RuntimeLoadReceipt, WPS_CONTEXT_HEADING, type RuntimeBinding } from '@starmeta-ai/contracts/rd';
 import { loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from './agent-config';
-import { EmployeeModels, employeeModelCatalog, previousModelRoute } from './employee-models';
+import { EmployeeModels, employeeModelCatalog, platformModel, previousModelRoute } from './employee-models';
 import type { Store } from './store';
 import { git } from './git';
 import { checkedRepositoryPath, checkedSandboxPath, contentHash } from './runtime-files';
@@ -25,7 +25,8 @@ export interface DshModelConfig {
   apiKey?: string;
   timeoutMs?: number;
   maxTokens?: number;
-  reasoningEffort?: 'low' | 'medium' | 'high';
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'max';
+  platformManaged?: boolean;
   catalog?: ReturnType<typeof employeeModelCatalog>;
   previous?: ReturnType<typeof previousModelRoute>;
   maxModelCalls?: number;
@@ -124,7 +125,8 @@ export function modelConfigFromEnv(env: NodeJS.ProcessEnv): DshModelConfig {
   for (const name of Object.keys(contextWindows ?? {})) {
     if (!compactionSettings({ baseUrl: '', model: name, ...compaction })) throw new Error(`模型 ${name} 的上下文窗口放不下压缩余量，请调大 STARMATE_MODEL_CONTEXT_WINDOW(S) 或调小 STARMATE_MODEL_COMPACTION_HEADROOM`);
   }
-  return { ...compaction, catalog, ...(previous ? { previous } : {}), baseUrl: parsed.toString().replace(/\/$/, ''), model, ...(env.STARMATE_MODEL_API_KEY?.trim() ? { apiKey: env.STARMATE_MODEL_API_KEY.trim() } : {}), ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}), ...(priceInput !== undefined ? { priceMilliPer1kInput: priceInput } : {}), ...(priceOutput !== undefined ? { priceMilliPer1kOutput: priceOutput } : {}) };
+  return { ...compaction, catalog, ...platformModel(env, model, catalog.reasoningModels),
+    ...(previous ? { previous } : {}), baseUrl: parsed.toString().replace(/\/$/, ''), model, ...(env.STARMATE_MODEL_API_KEY?.trim() ? { apiKey: env.STARMATE_MODEL_API_KEY.trim() } : {}), ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}), ...(priceInput !== undefined ? { priceMilliPer1kInput: priceInput } : {}), ...(priceOutput !== undefined ? { priceMilliPer1kOutput: priceOutput } : {}) };
 }
 
 interface ActiveRun { abort: AbortController; done: Promise<void> }
