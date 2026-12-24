@@ -42,7 +42,7 @@ function clean(text: string, limit: number) {
 }
 
 export type MemoryHints = { projectId: string; employeeId?: string; matches: (entry: Entry) => number };
-type ProjectBroker = { projectId: string; client: AgentEngineResourceBroker };
+type ProjectBroker = { projectId: string; collectionId: string; client: AgentEngineResourceBroker };
 
 export class AgentkitMemory {
   private readonly bindings: ReadonlyMap<string, Binding>;
@@ -81,7 +81,7 @@ export class AgentkitMemory {
         const ref = this.brokerMarker(projectId, current);
         const result = await this.broker.client.upsertMemory({
           id: ref, revision: current.revision, text: '已确认的研发约定（保留编号 ' + ref + '） ' + text,
-        }, { collectionId: binding.collectionId, userId: partition.AgentUserId });
+        }, { collectionId: this.broker.collectionId, userId: partition.AgentUserId });
         // There is no delete action in the Broker contract. A replacement does not prove removal.
         return result.ok && previous.state !== 'active' ? 'submitted' : 'unverified';
       }
@@ -130,7 +130,7 @@ export class AgentkitMemory {
     const query = clean(goal, 512);
     if (!query || this.redact(goal) !== goal) return;
     if (this.broker?.projectId === scope.projectId) {
-      const result = await this.broker.client.recall({ query, topK: 10, collectionId: binding.collectionId,
+      const result = await this.broker.client.recall({ query, topK: 10, collectionId: this.broker.collectionId,
         userId: target(binding, { projectId: scope.projectId }).AgentUserId });
       if (!result.ok) return;
       return { ...scope, matches: entry => {
@@ -174,11 +174,15 @@ export function agentkitMemoryFromEnv(env: NodeJS.ProcessEnv = process.env, fetc
   let broker: ProjectBroker | undefined;
   if (projectId && Object.hasOwn(bindings, projectId)) {
     const client = agentEngineBrokerFromEnv(env, fetchImpl);
-    if (provider !== 'ksmem' || !client?.memoryConfigured ||
-        bindings[projectId]!.collectionId !== env.STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID?.trim()) {
+    const bound = bindings[projectId]!.collectionId;
+    const collectionId = env.STARMATE_AGENTENGINE_MEMORY_COLLECTION_ID?.trim();
+    // Older KSMEM bindings stored the UUID alone. The signed permit and all Broker
+    // calls must still use the exact instance ID issued by AgentEngine.
+    if (provider !== 'ksmem' || !client?.memoryConfigured || !collectionId ||
+        (collectionId !== bound && (/^mem-/iu.test(bound) || collectionId !== 'mem-' + bound))) {
       throw new Error('AgentEngine 记忆库需要与项目绑定匹配的集合和资源许可');
     }
-    broker = { projectId, client };
+    broker = { projectId, collectionId, client };
   }
   const direct = !broker || Object.keys(bindings).some(id => id !== broker?.projectId);
   const client = direct ? (provider === 'mem0' ? mem0ClientFromEnv(env) : ksyunClientFromEnv(env, fetchImpl)) : undefined;

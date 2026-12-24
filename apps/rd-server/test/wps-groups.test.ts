@@ -3,15 +3,17 @@ import type { WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { ReadOnlyRounds } from '../src/chat/discussion';
 import { WpsGroupBridge } from '../src/p1/wps-groups';
 import { WpsConversation, wpsAccountKey } from '../src/p1/wps-conversation';
+import { fixtureConfirmation } from '../scripts/fixture-confirmation';
 import { openWpsPair } from './wps-fixture';
 
-async function openGroup() {
-  const { options, alice, bob, projectId, actor, configure } = await openWpsPair();
+async function openGroup(analysis = false) {
+  const { options, alice, bob, projectId, actor, configure } = await openWpsPair(analysis ? ['code', 'observe'] : ['code']);
   await configure();
   const rounds = {
     persona: () => '你是主 Agent',
     run: async (_purpose: string, system: string) => {
       if (system.includes('推荐精简团队')) return JSON.stringify({ name: 'WPS 研发专家团', leadEmployeeId: 'E1', employeeIds: ['E1'], reason: '当前项目唯一就绪研发员工' });
+      if (analysis) return JSON.stringify({ workKind: 'analysis', summary: '核对订单流程', acceptance: ['说明流程和依据'], delegates: [], reviewEmployeeId: null });
       return JSON.stringify({ summary: '修复订单显示', acceptance: ['订单列表显示正确'], delegates: [], reviewEmployeeId: null });
     },
   } as unknown as ReadOnlyRounds;
@@ -23,7 +25,7 @@ async function openGroup() {
   const input = { projectId, chatId: 'wps-chat', chatType: 'group' as const, requestId: 'wps-message-1', text: '修复订单显示',
     sourceMessageId: 'wps-source-1', caller: actor(bob.userId), active: () => true };
   const scope = { account: 'account-1', origin: 'origin-1' };
-  return { options, pilot, bridge, input, scope, actor, projectId, db: options.store.database };
+  return { options, pilot, bridge, input, scope, actor, projectId, alice, db: options.store.database };
 }
 
 it('persists a real internal group work for an authenticated WPS group and keeps confirmation private', async () => {
@@ -54,7 +56,61 @@ it('persists a real internal group work for an authenticated WPS group and keeps
   const started = await groups.decide({ ...nextInput, chatType: 'p2p', chatId: 'direct', text: `确认 ${nextCode}` }, scope, nextCode!, true);
   expect(started?.privateText).toContain('工作项 ');
   expect(started?.groupId).toBe('wps-chat');
+  expect(options.store.database.get('SELECT task_kind,work_kind FROM tasks WHERE project_id=?', projectId))
+    .toMatchObject({ task_kind: 'coding', work_kind: 'code' });
   expect(options.store.database.all('SELECT id FROM tasks WHERE project_id=?', projectId)).toHaveLength(1);
+});
+
+it('freezes read-only group delivery at approval and completes the P1 report on that same work item', async () => {
+  const { options, bridge, input, db, alice } = await openGroup(true);
+  const conversation = new WpsConversation({ ...options, groups: bridge() });
+  const request = { ...input, text: '派活 只读分析订单流程，给出报告，不修改代码', bindingKey: 'binding' };
+  const pending = await conversation.handle(request);
+  const card = pending[0]!.card!;
+  expect(pending[0]!.text).toContain('只读分析，仅交付报告');
+  expect(db.all('SELECT id FROM tasks')).toHaveLength(0);
+  const decision = { ...request, requestId: 'decide-1', chatType: 'p2p' as const, chatId: 'direct', text: '确认 ' + card.cardId };
+  const reply = await conversation.handle(decision);
+  expect(reply.find(item => item.target === 'chat')?.text).toContain('只读分析');
+  const row = db.get<{ id: string }>('SELECT task_id AS id FROM group_works')!;
+  const task = () => options.store.mustTask(row.id);
+  expect(task()).toMatchObject({ work_kind: 'analysis', task_kind: 'review' });
+  expect(JSON.parse(task().source_ref_json)).toMatchObject({ stage: 'analysis', buildEmployeeId: null,
+    reviewEmployeeId: null, groupTeam: { delegates: [] } });
+  await options.start.drain();
+  await expect.poll(() => task().state, { timeout: 25_000 }).toBe('review');
+  expect(options.store.getPlan(task().plan_version_id!)?.delivery).toBe('analysis_report');
+  expect(options.store.artifacts(row.id).some(a => a.kind === 'report')).toBe(true);
+  const path = '/sessions/' + row.id;
+  const { deliveries, mr } = (await alice.read(path)).json();
+  expect(mr).toBeFalsy();
+  const accepted = await alice.write('POST', path + '/deliveries/1/decision', {
+    expectedVersion: task().version, decision: 'accept', ...fixtureConfirmation(deliveries[0].evidence),
+  }, 'accept-report');
+  expect(accepted.statusCode, accepted.body).toBe(200);
+  expect(task().state).toBe('done');
+  await conversation.handle({ ...decision, requestId: 'decide-2' });
+  expect(db.all('SELECT id FROM tasks')).toHaveLength(1);
+}, 90_000);
+
+it('refuses a read-only request instead of falling back to a development assignment', async () => {
+  const { bridge, input, scope, db } = await openGroup();
+  await expect(bridge().propose({ ...input, text: '只读分析订单校验流程，不修改代码' }, scope))
+    .rejects.toMatchObject({ code: 'assignment_invalid' });
+  expect(db.all('SELECT id FROM group_works')).toHaveLength(0);
+});
+
+it('keeps conversation-only requests out of repository work even with a dispatch prefix', async () => {
+  const { options, bridge, input, db } = await openGroup();
+  const conversation = new WpsConversation({ ...options, groups: bridge() });
+  const messages = ['请只回复收到，不创建业务任务', '派活 先向我询问缺少的编号并等待答复，不读写仓库，不发布'];
+  for (const [i, text] of messages.entries()) {
+    const reply = await conversation.handle({ ...input, text, requestId: 'chat-' + i, bindingKey: 'binding' });
+    expect(reply[0]).toMatchObject({ target: 'user', text: expect.stringContaining('未创建工作项') });
+    expect(reply[0]!.card).toBeUndefined();
+  }
+  expect(db.all('SELECT id FROM group_works')).toHaveLength(0);
+  expect(db.all('SELECT id FROM tasks')).toHaveLength(0);
 });
 
 it('closes an expired group draft in place and never starts it on a delayed private command', async () => {

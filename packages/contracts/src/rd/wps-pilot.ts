@@ -192,6 +192,12 @@ export function wpsMinutesCommand(text: string): { hours: number } | null {
   return { hours: Math.min(24, Math.max(1, hours)) };
 }
 
+// A repository task always inspects its baseline, even in analysis mode.
+export function wpsDiscussionOnly(text: string): boolean {
+  return /(?:不要|不必|禁止|无需|不允许|不得|不)(?:创建|生成|新建|启动)(?:任何|新的|实际|真实)?(?:业务)?(?:任务|工作项)/u.test(text) ||
+    /(?:不要|禁止|不允许|不得|不)(?:读写|读取|访问|查看)(?:任何)?(?:项目|代码)?(?:仓库|代码库)/u.test(text);
+}
+
 const QUESTION_START = /^(?:请问|咨询一下|为什么|为啥|怎么|如何|怎样|是否|能否|有没有|是不是|哪|什么|谁|多少|几)/u;
 const QUESTION_END = /(?:[?？]|吗|呢|么)[。！!\s]*$/u;
 const REQUEST_WORDS = /帮我|帮忙|麻烦|派活|安排|需要|实现|新增|增加|添加|加个|加一|修复|修一|修改|改成|改为|改一|重构|开发|上线到|发布到|部署到|删除|优化|补测试|补一/u;

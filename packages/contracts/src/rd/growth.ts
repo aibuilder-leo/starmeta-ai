@@ -5,6 +5,15 @@ export const GROWTH_SUMMARY_LIMIT = 200;
 const taskNumber = z.string().min(1).nullable();
 const growthId = z.string().min(1).max(200);
 const revisionNumber = z.number().int().positive();
+export const ProjectMemorySuggestion = z.strictObject({
+  projectId: growthId, text: z.string().trim().min(1).max(500),
+});
+export type ProjectMemorySuggestion = z.infer<typeof ProjectMemorySuggestion>;
+export const ProjectMemoryReceipt = z.strictObject({
+  id: growthId, version: revisionNumber, revision: revisionNumber, state: z.literal('proposed'),
+});
+export type ProjectMemoryReceipt = z.infer<typeof ProjectMemoryReceipt>;
+
 export const GrowthDecisionReceipt = z.strictObject({
   id: z.string().min(1), version: revisionNumber, revision: revisionNumber,
   state: z.enum(MemoryStates),

@@ -6,7 +6,7 @@ const projectId = 'prj_demo';
 const text = '仓库标识只去除首尾空白。' + '保留中间字符。'.repeat(28) + '后缀前的制表符必须拒绝。';
 const decisionPath = '**/rd-api/api/memories/m1/growth/decision';
 
-async function setup(page: Page) {
+async function setup(page: Page, canManage = false) {
   const reads: Record<string, string>[] = [];
   const writes: unknown[] = [];
   const item = { id: 'pending', at: '2026-12-10T03:10:00Z', kind: 'lesson.proposed', memoryId: 'm1',
@@ -21,6 +21,7 @@ async function setup(page: Page) {
     userId: 'owner', displayName: '审阅人', csrfToken: 'session-check', features: { growth: true },
   } }));
   await page.route('**/rd-api/api/overview', route => route.fulfill({ json: {
+    manageableProjectIds: canManage ? [projectId] : [],
     projects: [{ id: projectId, name: '订单服务' }], employees: [employee('emp_1', '阿程')], inbox: [], active: [], recent: [],
   } }));
   await page.route('**/rd-api/api/collaboration', route => route.fulfill({ status: 404, json: {} }));
@@ -54,9 +55,30 @@ async function setup(page: Page) {
   return { item, detail, reads, writes };
 }
 
+test('负责人提出项目约定只提交一次，需另行核对才生效', async ({ page }) => {
+  const { writes } = await setup(page, true);
+  const suggestions: unknown[] = [];
+  await page.route('**/rd-api/api/employees/emp_1/growth/suggestions', async route => {
+    expect(route.request().headers()['idempotency-key']).toBeTruthy();
+    suggestions.push(route.request().postDataJSON());
+    await route.fulfill({ json: { id: 'new', state: 'proposed', version: 1, revision: 1 } });
+  });
+  await page.goto('/#/v3/dm/emp_1');
+  await page.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '记忆', exact: true }).click();
+  await page.getByRole('button', { name: '提出项目约定' }).click();
+  const modal = page.getByRole('dialog');
+  await expect(modal.getByRole('button', { name: '提交待确认' })).toBeDisabled();
+  await modal.getByRole('textbox', { name: /订单服务/ }).fill('  核对版本  ');
+  await modal.getByRole('button', { name: '提交待确认' }).click();
+  await expect(modal).toHaveCount(0);
+  expect(suggestions).toEqual([{ projectId, text: '核对版本' }]);
+  expect(writes).toEqual([]);
+});
+
 async function profile(page: Page) {
   await page.goto('/#/v3/dm/emp_1');
   await page.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '记忆', exact: true }).click();
+  await expect(page.getByRole('button', { name: '提出项目约定' })).toHaveCount(0);
   await page.getByRole('button', { name: '核对建议' }).click();
   return page.getByRole('dialog');
 }

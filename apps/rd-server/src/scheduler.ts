@@ -1,4 +1,5 @@
 import { InboundEnvelope, MISSED_SCHEDULE_GRACE_MS, nextCronSlot, scheduleSlotKey, type TriggerSpec } from '@starmeta-ai/contracts/rd';
+import type { P1HttpOptions } from './p1/http';
 import type { ControlPlane } from './control-plane';
 import { OutboxWorker, type OutboxChannel } from './outbox';
 import { errorSummary, log } from './log';
@@ -29,7 +30,7 @@ export class Scheduler {
   }
 
   constructor(private readonly cp: ControlPlane, private readonly questionTimeoutMs = 30 * 60_000, channels: OutboxChannel[] = [],
-    outboxTimeoutMs = 15_000, private readonly maintenanceOnly = false) {
+    outboxTimeoutMs = 15_000, private readonly p1?: Pick<P1HttpOptions, 'taskActions'>) {
     this.outbox = new OutboxWorker(cp.store.automation, channels, outboxTimeoutMs);
   }
 
@@ -72,10 +73,11 @@ export class Scheduler {
     for (const job of this.recovery.values()) {
       try { await job.run(now); job.last = Date.now(); } catch (error) { failures.push(error); }
     }
-    if (this.maintenanceOnly) {
+    if (this.p1) {
       for (const maintain of [
         () => this.cp.reconcileSandboxes(now, true), () => this.cp.reclaimOrphanSandboxes(true),
-        () => this.cp.recoverP1InterruptedWork(), () => this.cp.autoRetryFailedP1(now), () => this.cp.finalizeMemoryPurges(),
+        () => this.cp.recoverP1InterruptedWork(), () => this.cp.autoRetryFailedP1(now, this.p1?.taskActions),
+        () => this.cp.finalizeMemoryPurges(),
         () => this.cp.runDailyBackup(now), () => this.cp.reconcilePublishes(now, true), () => this.outbox.tick(now),
       ]) {
         try { await maintain(); } catch (error) { failures.push(error); }

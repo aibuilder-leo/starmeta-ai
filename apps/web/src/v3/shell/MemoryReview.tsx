@@ -9,6 +9,7 @@ import { shellApi } from './api';
 type Scope = {
   user: string;
   projects: readonly { id: string; name: string }[];
+  manageableProjectIds: readonly string[];
   notify: (message: string) => void;
 };
 export const GrowthScope = createContext<Scope | undefined>(undefined);

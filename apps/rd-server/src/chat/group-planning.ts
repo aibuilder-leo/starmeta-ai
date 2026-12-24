@@ -1,4 +1,4 @@
-import { ErrorCodes, GroupRecommendation, GroupWorkPlan, projectRules, RdError, templatePosition,
+import { ErrorCodes, GroupRecommendation, GroupWorkPlan, inferTaskKind, projectRules, RdError, templatePosition,
   type GroupCandidate, type GroupSummary } from '@starmeta-ai/contracts/rd';
 import { loadEmployeeConfiguration } from '../agent-config';
 import { z } from 'zod';
@@ -6,7 +6,7 @@ import { parseEmployeeSkills } from '../control-plane/shared';
 import type { Store } from '../store';
 import type { ReadOnlyRounds } from './discussion';
 
-type Candidate = GroupCandidate & { name: string; role: string; responsibility: string; revision: string };
+type Candidate = GroupCandidate & { name: string; role: string; responsibility: string; revision: string; canAnalyze: boolean };
 const invalid = (reason: string): never => { throw new RdError(ErrorCodes.assignment_invalid, reason); };
 
 export async function candidates(store: Store, project: string, ids?: string[]) {
@@ -24,6 +24,7 @@ export async function candidates(store: Store, project: string, ids?: string[]) 
     const canDevelop = position !== 'review' && skills.includes('code') && caps.includes('edit_code') && caps.includes('run_tests');
     return { employeeId: employee.id, name: employee.name, role: employee.template_id, revision,
       responsibility: employee.responsibility.slice(0, 240), canDevelop, canLead: canDevelop && position === 'engineer',
+      canAnalyze: skills.includes('observe') && caps.includes('read_code') && caps.includes('submit_report'),
       canReview: skills.includes('review') && caps.includes('read_code') && caps.includes('submit_report') };
   }));
   return loaded.filter((e, i): e is Candidate => e !== null && store.getEmployee(e.employeeId)?.version === roster[i]!.version && ready(e.employeeId));
@@ -134,15 +135,32 @@ export async function propose(store: Store, rounds: ReadOnlyRounds, group: Group
   const sole = max && developers.length === 1 && reviewers.length <= 1 ? developers[0] : undefined;
   const persona = rounds.persona(lead.employeeId, group.projectId);
   if (!persona) return invalid('主 Agent 当前不可用');
+  // Freeze the delivery mode before confirmation. The execution plan cannot switch it later.
+  const readOnly = inferTaskKind(text) === 'review' ||
+    /只读分析|(?:只|仅)(?:做分析|分析|出报告|交付分析报告)/u.test(text);
+  const analysis = (parsed: GroupWorkPlan) => {
+    if (!lead.canAnalyze) return invalid('主 Agent 没有只读分析权限，请更换有分析能力的主 Agent');
+    if (parsed.workKind !== 'analysis') return invalid('只读需求只能生成分析报告');
+    return parsed;
+  };
+  const draft = { summary: text.slice(0, 80), acceptance: [text.slice(0, 200)] };
+  if (readOnly) {
+    const plan = await generate(rounds, active, persona +
+      '\n请起草只读分析任务，仅交付分析报告，不改代码。只输出 JSON，包含 workKind 为 analysis、summary（简短标题）、' +
+      'acceptance（1至6条可验证验收标准，每条最多200字）、delegates 为空数组、reviewEmployeeId 为 null。',
+    { text }, () => ({ ...draft, workKind: 'analysis', delegates: [], reviewEmployeeId: null }), raw => analysis(modelPlan.parse(raw)), lead.employeeId);
+    return { plan, revisions: { [lead.employeeId]: lead.revision } };
+  }
   const instruction = persona +
     '\n本次你是团队主 Agent，负责调度、集成验证和交付。以当前群内分工和权限为准。测试岗位只改测试，功能优先分配研发。禁止编造人员、权限或外部操作。' +
-    '评审由平台单独安排，开发分工应覆盖所需实现和测试。验收条件只描述交付结果和验证方式，不写人员编号。' +
+    '若只要求分析、解释、排查或报告，无需实现，直接返回 {"workKind":"analysis","summary":"标题","acceptance":["验收条件"],"delegates":[],"reviewEmployeeId":null}，不安排开发。' +
+    '以下分工仅用于需要改代码的任务。评审由平台单独安排，开发分工应覆盖所需实现和测试。验收条件只描述交付结果和验证方式，不写人员编号。' +
     '只输出一个 JSON 对象，包含 summary（约15字的中文任务标题）、acceptance（1至6条可验证验收标准，每条最多200字）、';
-  const draft = { summary: text.slice(0, 80), acceptance: [text.slice(0, 200)] };
   const plan = sole ? await generate(rounds, active, instruction +
     'subject（用15至30字概括交给唯一协作者 developer 的具体开发或测试任务）。只输出这三个字段，具体路径和用例写在验收标准内。' +
     '你负责完成剩余工作，若指定了 reviewer 则由其独立评审。', { text, developer: sole, reviewer: reviewer ?? null },
     () => ({ ...draft, subject: draft.summary }), raw => {
+      if (raw && typeof raw === 'object' && 'workKind' in raw && raw.workKind === 'analysis') return analysis(modelPlan.parse(raw));
       const { summary, acceptance, subject } = z.strictObject({ summary: z.string(), acceptance: z.array(z.string()), subject: z.string() }).parse(raw);
       return modelPlan.parse({ summary, acceptance, delegates: [{ employeeId: resolve(sole.employeeId), subject }],
         reviewEmployeeId: reviewer ? resolve(reviewer.employeeId) : null });
@@ -156,6 +174,7 @@ export async function propose(store: Store, rounds: ReadOnlyRounds, group: Group
       .map(e => ({ employeeId: e.employeeId, subject: text.slice(0, 80) })), reviewEmployeeId: reviewer?.employeeId ?? null }),
     raw => {
       const parsed = modelPlan.parse(raw);
+      if (parsed.workKind === 'analysis') return analysis(parsed);
       if (parsed.delegates.length > max) invalid('委派人数超过项目上限 ' + max);
       if (max && developers.length && !parsed.delegates.length) invalid('delegates 不能为空，请从 canDevelop=true 的组员中至少委派一人');
       const delegates = parsed.delegates.map(d => {

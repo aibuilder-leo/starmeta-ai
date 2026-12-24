@@ -13,7 +13,7 @@ import { p1RunAuthority } from '../src/p1/run-authority';
 import { p1ActionReadyToResume, p1RetryBinding } from '../src/p1/task-action-binding';
 import { FakePublisher } from '../src/publisher';
 import { FakeSandboxProvider } from '../src/providers/fake-sandbox';
-import { FakeRuntime, type AttemptContext, type RuntimeResult } from '../src/runtime';
+import { FakeRuntime, RuntimeFailure, type AttemptContext, type RuntimeResult } from '../src/runtime';
 import { acknowledgeCloud, hire, removeTestDir } from './helpers';
 
 async function fixture(runtime = new FakeRuntime(), retrospectiveRuntime?: RetrospectiveRuntime) {
@@ -55,6 +55,67 @@ async function fixture(runtime = new FakeRuntime(), retrospectiveRuntime?: Retro
     async close() { await server.release(); removeTestDir(dir); },
   };
 }
+
+class TransientFailure extends FakeRuntime {
+  private failed = false;
+  override async run(ctx: AttemptContext): Promise<RuntimeResult> {
+    if (ctx.nodeType === 'execute' && !this.failed) {
+      this.failed = true;
+      throw new RuntimeFailure('runtime_model_upstream');
+    }
+    return super.run(ctx);
+  }
+}
+
+it('recovers a transient failure once through the bound P1 retry and attributes it to the scheduler', async () => {
+  const f = await fixture(new TransientFailure());
+  try {
+    const { cp, scheduler } = f.server;
+    const { store } = cp, { database: db } = store;
+    const id = await f.start('自动恢复模型暂时不可用');
+    await f.drive();
+    const failed = store.mustTask(id);
+    expect(failed.state).toBe('failed');
+    expect(JSON.parse(failed.failure_json!)).toMatchObject({ code: 'runtime_model_upstream' });
+    const previous = store.listRuns(id).at(-1)!;
+    const now = new Date(Date.parse(failed.updated_at) + 60_000);
+    expect(await cp.autoRetryFailedP1(now)).toBe(0);
+    await scheduler.tick(new Date(Date.parse(failed.updated_at) + 1_000));
+    expect(store.listRuns(id)).toHaveLength(1);
+    await scheduler.tick(now);
+    await scheduler.tick(now);
+    expect(store.listRuns(id)).toHaveLength(2);
+    const run = store.listRuns(id).at(-1)!;
+    expect(p1RetryBinding(db, id, run.id)).toMatchObject({ sourceRunId: previous.id, actor: { subjectId: f.caller.subjectId } });
+    p1RunAuthority(db, id, run.id);
+    expect(JSON.parse(store.mustTask(id).budget_json).humanRetries).toBe(1);
+    expect(db.all("SELECT actor_kind,actor_subject_id FROM audit_log WHERE task_id=? AND action='task.retry'", id))
+      .toEqual([{ actor_kind: 'service', actor_subject_id: 'scheduler' }]);
+    await f.actions.drain();
+    expect(store.mustTask(id).state).toBe('review');
+  } finally { await f.close(); }
+}, 90_000);
+
+it('leaves invalid deliveries, fences and unauthorized runs for a human even with a retryable flag', async () => {
+  const f = await fixture(new TransientFailure());
+  try {
+    const { cp, scheduler } = f.server;
+    const { store } = cp, { database: db } = store;
+    const id = await f.start('交付失败需要人工核对');
+    await f.drive();
+    expect(store.mustTask(id).state).toBe('failed');
+    for (const code of ['validation', 'fenced']) {
+      db.run("UPDATE tasks SET failure_json=json_set(failure_json,'$.code',?) WHERE id=?", code, id);
+      await scheduler.tick(new Date(Date.now() + 60_000));
+      expect(store.listRuns(id)).toHaveLength(1);
+    }
+    db.run("UPDATE tasks SET failure_json=json_set(failure_json,'$.code','runtime_model_upstream'), lease_epoch=lease_epoch+1 WHERE id=?", id);
+    await scheduler.tick(new Date(Date.now() + 60_000));
+    expect(store.listRuns(id)).toHaveLength(1);
+    expect(JSON.parse(store.mustTask(id).budget_json).humanRetries).toBe(0);
+    expect(db.all('SELECT run_id FROM p1_task_actions WHERE task_id=?', id)).toEqual([]);
+  } finally { await f.close(); }
+}, 90_000);
 
 it('learns once after real terminal verification failure, not per auto retry, and preserves the failed review after manual recovery', async () => {
   const prompts: string[] = [];

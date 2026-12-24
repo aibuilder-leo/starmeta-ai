@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AgentkitMemoryBindings, GrowthDecisionReceipt, GrowthMemoryReview, ProjectMemoryTrail, ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
+import { AgentkitMemoryBindings, ProjectMemorySuggestion, ProjectMemoryReceipt, GrowthDecisionReceipt, GrowthMemoryReview, ProjectMemoryTrail, ConfirmMemoryBody, CreateMemoryBody, GrowthMemoryQuery, GrowthRevisionContent, GrowthTimelinePage, MemoryExport, initialMemoryState, memorySetHash, memoryToMarkdown, selectMemories, transitionMemory } from '../src/rd';
 import type { MemoryRecord } from '../src/rd';
 
 const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | null, text: string, useCount = 0): MemoryRecord => ({
@@ -7,6 +7,17 @@ const memory = (id: string, scope: MemoryRecord['scope'], scopeRef: string | nul
   createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', lastUsedAt: null,
 });
 describe('memories', () => {
+  it('accepts only pending project suggestions and never trusts a client-supplied state or cloud status', () => {
+    const body = { projectId: 'p', text: '核对版本' };
+    expect(ProjectMemorySuggestion.parse(body)).toEqual(body);
+    for (const invalid of [{ state: 'active' }, { scope: 'global' }, { text: '   ' }, { text: '字'.repeat(501) }]) {
+      expect(ProjectMemorySuggestion.safeParse({ ...body, ...invalid }).success).toBe(false);
+    }
+    const receipt = { id: 'm', version: 1, revision: 1, state: 'proposed' };
+    expect(ProjectMemoryReceipt.parse(receipt)).toEqual(receipt);
+    expect(ProjectMemoryReceipt.safeParse({ ...receipt, agentkit: 'submitted' }).success).toBe(false);
+  });
+
   it('requires explicit approval for both data flows and distinguishes submission from retrieval', () => {
     const target = { collectionId: '155e8739-8e94-4db6-a20b-a4ad01d246e5', namespace: 'uat',
       sendConfirmed: true, sendTaskGoals: true };

@@ -4,7 +4,6 @@ import type { AddressInfo, Socket } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { AgentEngineResourceBroker, agentEngineBrokerFromEnv } from '../src/knowledge/agentengine-broker';
-import type { P1Growth } from '../src/p1/growth';
 import { issuer, openPair } from './p1-pair';
 import { removeTestDir } from './helpers';
 
@@ -54,7 +53,6 @@ describe('AgentEngine Resource Broker adapter', () => {
     });
     const collectionId = 'mem-155e8739-8e94-4db6-a20b-a4ad01d246e5';
     let pair: ReturnType<typeof openPair> | undefined;
-    let growth: P1Growth | undefined;
     try {
       const config = options(server.url);
       for (const [key, value] of Object.entries({
@@ -62,7 +60,7 @@ describe('AgentEngine Resource Broker adapter', () => {
         VERSION_ID: config.versionId, MANIFEST_SHA256: config.manifestSha256, RESOURCE_PERMIT: config.resourcePermit,
         MEMORY_COLLECTION_ID: collectionId, MEMORY_USER_ID: config.memoryUserId,
       })) vi.stubEnv('STARMATE_AGENTENGINE_' + key, value);
-      pair = openPair(undefined, { configure(options) { growth = options.growth?.growth; } });
+      pair = openPair();
       const alice = await pair.signIn('alice');
       const outsider = await pair.signIn('mallory');
       const created = await alice.write('POST', '/projects', { requestId: 'broker-project', name: '记忆验收',
@@ -77,8 +75,20 @@ describe('AgentEngine Resource Broker adapter', () => {
           serviceAccount: 'rd-sandbox', nodeSelector: {}, projectLimit: 1 },
       }, 'configure');
       expect(configured.json().memory).toMatchObject({ configured: true, credentialsPresent: true });
-      const proposed = growth!.propose({ issuer, kind: 'user', subjectId: alice.userId, traceId: 'broker' },
-        { projectId, text: '变更后检查版本' });
+      const hired = await alice.write('POST', '/employees', { requestId: 'dev', name: '研发员工', responsibility: '开发',
+        skills: ['code'], templateId: 'fullstack-engineer', projectIds: [projectId] }, 'hire');
+      expect(hired.statusCode, hired.body).toBe(201);
+      const employeeId = hired.json().employee.id;
+      const route = '/employees/' + employeeId + '/growth/suggestions';
+      const body = { projectId, text: '变更后检查版本' };
+      expect((await outsider.write('POST', route, body, 'suggest')).statusCode).toBe(404);
+      expect((await alice.write('POST', route, { ...body, state: 'active' }, 'untrusted')).statusCode).toBe(400);
+      const suggestion = await alice.write('POST', route, body, 'suggest');
+      expect(suggestion.statusCode, suggestion.body).toBe(200);
+      const proposed = suggestion.json();
+      expect(proposed).toMatchObject({ state: 'proposed', version: 1 });
+      expect((await alice.write('POST', route, body, 'suggest')).json()).toEqual(proposed);
+      expect(submits).toBe(0);
       const path = '/memories/' + proposed.id + '/growth';
       const decision = { projectId, action: 'confirm', expectedVersion: 1 };
       const receipt = await alice.write('POST', path + '/decision', decision, 'confirm');

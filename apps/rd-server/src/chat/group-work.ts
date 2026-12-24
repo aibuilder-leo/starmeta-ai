@@ -23,7 +23,7 @@ export function saveGroupWork(store: Store, group: GroupSummary, userId: string,
   body: { text: string; requestId: string; diffOnly?: boolean }, hash: string,
   draft: Awaited<ReturnType<typeof propose>>, create?: () => void) {
   const db = store.database;
-  const diffOnly = body.diffOnly || isIndependentWorkspace(store, group.projectId);
+  const diffOnly = draft.plan.workKind !== 'analysis' && (body.diffOnly || isIndependentWorkspace(store, group.projectId));
   const id = randomUUID(), message = randomUUID(), at = new Date().toISOString();
   db.tx(() => {
     create?.();

@@ -1,4 +1,4 @@
-import { ErrorCodes, GrowthCloudCheck, GrowthMemoryQuery, GrowthTimelinePage, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GrowthCloudCheck, GrowthMemoryQuery, GrowthTimelinePage, ProjectMemoryReceipt, ProjectMemorySuggestion, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { sanitizeEvidenceText } from '../evidence-text';
@@ -12,7 +12,7 @@ const proposal = proposals + '/:proposalId';
 const preview = proposal + '/preview';
 
 export const p1GrowthReadRoutes = [growth, memory, proposals, proposal, preview] as const;
-export const p1GrowthWriteRoutes = ['POST ' + memory + '/decision', 'POST ' + memory + '/verify', 'POST ' + proposals, 'POST ' + proposal + '/decision'] as const;
+export const p1GrowthWriteRoutes = ['POST ' + growth + '/suggestions', 'POST ' + memory + '/decision', 'POST ' + memory + '/verify', 'POST ' + proposals, 'POST ' + proposal + '/decision'] as const;
 
 interface PreviewRequest { projectId: string; memoryId: string; proposalId: string; previewRef: string; patchDigest: string }
 export interface P1GrowthHttpOptions {
@@ -75,6 +75,12 @@ export function registerP1GrowthRoutes(
       ...(before ? { before: decodeCursor(before, scope) } : {}) });
     return GrowthTimelinePage.parse({ items: result.items, nextBefore: result.nextBefore
       ? Buffer.from(JSON.stringify({ ...scope, ...result.nextBefore })).toString('base64url') : null });
+  });
+  app.post(growth + '/suggestions', async (req, reply) => {
+    noStore(reply);
+    const employeeId = z.strictObject({ id }).parse(req.params).id;
+    return ProjectMemoryReceipt.parse(options.growth.propose(callerFor(req),
+      { ...ProjectMemorySuggestion.parse(req.body), employeeId }, key(req)));
   });
   app.get(memory, async (req, reply) => {
     noStore(reply);
