@@ -65,7 +65,14 @@ export function useChatDraft(scope: string, removed?: Pick<ChatSummary, 'id' | '
   return {
     input, value, update, insert, preview: previewFor === scope && Boolean(value),
     togglePreview: () => { if (previewFor === scope) insert(value); else setPreview(scope); },
-    clearSent: (sent: string) => { update('', sent); setPreview(undefined); },
+    clearSent: (sent: string) => { update('', sent); setPreview(previous => previous === scope ? undefined : previous); },
+    // A failed background request can be reopened in its new, private chat.
+    recoverIn: (chatId:string, sent:string) => setDrafts(previous => {
+      const target = 'chat:' + chatId;
+      const original = previous.get(scope);
+      if (original?.trim() !== sent || previous.has(target)) return previous;
+      return new Map(previous).set(target, original);
+    }),
     command: (prefix: string) => insert(prefix + value.replace(/^\s*\/(?:do|review|team)?(?:\s+|$)/iu,'')),
     quote: (reply: string) => insert((value ? value + '\n\n' : '') + reply.split('\n').map(line => '> ' + line).join('\n') + '\n\n'),
   };

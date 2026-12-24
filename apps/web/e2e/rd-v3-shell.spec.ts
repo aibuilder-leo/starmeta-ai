@@ -1821,6 +1821,52 @@ test('任务卡等待只锁定原输入，切换项目仍能写，完成后手�
   expect(sent).toEqual([]);
 });
 
+for (const leave of ['先做别的','新对话']) {
+  test('同一项目等任务卡时点「' + leave + '」继续写，晚到的结果不覆盖新草稿', async ({page}) => {
+    const sent = await mock(page);
+    const failed = leave === '新对话';
+    const text = '帮我修复订单导入后重复记账';
+    const posted:string[] = [];
+    let resolve!:()=>void;
+    const pending = new Promise<void>(done => { resolve = done; });
+    const chat = {id:chatId, title:'导入', projectId:'p1', createdAt:now, updatedAt:now};
+    await page.route('**/api/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',
+      body:'event: snapshot\ndata: '+JSON.stringify({chat,turns:[]})+'\n\n'}));
+    await page.route('**/api/chats/*/task-card',async route=>{
+      if (route.request().method() === 'POST') {
+        posted.push(route.request().postDataJSON().text);
+        await pending;
+        if (failed) return route.fulfill({status:503,json:{message:'服务暂不可用'}});
+      } else if (failed) return route.fulfill({status:404,json:{}});
+      return route.fulfill({json:{id:'card', chatId, projectId:'p1', title:'修复导入', state:'proposed', workType:'bugfix',
+        requestText:text, acceptance:['只记录一次'], assignments:[{stage:'build',employeeId:'e1'}], signals:[]}});
+    });
+    await page.goto('/#/v3?shell=3');
+    const box = page.getByRole('textbox',{name:'输入消息'});
+    await box.fill(text);
+    await box.press('Enter');
+    await expect(page.getByRole('button',{name:'先做别的'})).toBeVisible();
+    await page.getByRole('button',{name:leave,exact:true}).click();
+    await expect(box).toBeEditable();
+    await expect(box).toHaveValue('');
+    await box.fill('新的工作草稿，留在这里');
+    await page.getByRole('button',{name:'分析代码库',exact:true}).click();
+    resolve();
+    const link = page.getByRole('link',{name:(failed?'整理失败，查看对话':'查看任务卡')+' · pay-service'});
+    await expect(link).toBeVisible();
+    await expect(page).toHaveURL(/#\/v3(?:\?shell=3)?$/);
+    await expect(box).toHaveValue('新的工作草稿，留在这里');
+    await expect(page.getByRole('button',{name:'分析代码库',exact:true})).toHaveAttribute('aria-pressed','true');
+    await link.click();
+    if (failed) await expect(box).toHaveValue(text);
+    else await expect(page.getByRole('button',{name:'开始任务'})).toBeVisible();
+    await page.getByRole('button',{name:'新对话',exact:true}).click();
+    await expect(box).toHaveValue('新的工作草稿，留在这里');
+    expect(posted).toEqual([text]);
+    expect(sent).toEqual([]);
+  });
+}
+
 test('从员工私聊发起后可收起整理窗口，晚到的结果不带走私聊草稿', async ({page}) => {
   await mock(page);
   let resolve!:()=>void;

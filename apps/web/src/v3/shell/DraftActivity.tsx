@@ -10,10 +10,19 @@ type Activity = {
 // The POST still belongs to this tab. Never store the request, private text or result in navigation.
 export function useDraftActivity(owner:string, activeChat:string | undefined, removed:string | undefined, notify:(message:string)=>void) {
   const [items, setItems] = useState<Activity[]>([]);
+  // A second blank conversation in the same project needs its own draft and mode.
+  const [latest, setLatest] = useState(() => new Map<string,string>());
+  const homeScope = (projectId = '') => 'new:' + JSON.stringify([projectId, latest.get(projectId)]);
+  const startAnother = (projectId?:string) => {
+    if (!projectId) return;
+    const pending = items.find(row => row.state === 'preparing' && row.source === homeScope(projectId));
+    if (pending) setLatest(previous => new Map(previous).set(projectId, pending.chatId));
+  };
   const current = useRef(owner);
   useLayoutEffect(() => {
     current.current = owner;
     setItems([]);
+    setLatest(new Map());
     return () => { current.current = ''; };
   },[owner]);
   const dismiss = (chatId:string) => setItems(list => list.filter(row => row.chatId !== chatId));
@@ -41,7 +50,7 @@ export function useDraftActivity(owner:string, activeChat:string | undefined, re
       throw error;
     }
   };
-  return {items, track, dismiss};
+  return {items, track, dismiss, homeScope, startAnother};
 }
 
 export const DraftActivity = createContext<ReturnType<typeof useDraftActivity> | null>(null);
@@ -51,7 +60,7 @@ export function useDrafts() {
   return activity;
 }
 
-export function DraftProgress({since}:{since:number}) {
+export function DraftProgress({since,leave}:{since:number; leave?: (()=>void) | undefined}) {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     const update = () => setElapsed(Math.floor((Date.now()-since)/1000));
@@ -62,6 +71,7 @@ export function DraftProgress({since}:{since:number}) {
   return <div className="draft-progress">
     <span role="status">正在整理验收条件和分工，尚未派活…</span>
     {elapsed >= 3 && <span> 已等待 {elapsed} 秒。可切换对话，完成后在导航中查看。</span>}
+    {leave && <button type="button" className="btn sm" onClick={leave}>先做别的</button>}
   </div>;
 }
 
@@ -73,9 +83,9 @@ export function DraftShelf({projects}:{projects:{id:string;name:string}[]}) {
     if (!name) return null;
     return <div key={row.chatId}>
       {row.state==='preparing' ? <span>整理任务卡 · {name}</span> : <>
-        {row.state==='failed' ? <span>整理失败，尚未派活 · {name}</span> :
+        {row.state==='failed' && !row.source ? <span>整理失败，尚未派活 · {name}</span> :
           <a href={shellLink('/chat/'+encodeURIComponent(row.chatId))}>
-            {row.state==='paused'?'查看暂停原因':'查看任务卡'} · {name}
+            {row.state==='paused'?'查看暂停原因':row.state==='failed'?'整理失败，查看对话':'查看任务卡'} · {name}
           </a>}
         <button type="button" className="icon" aria-label={'关闭任务卡提示 '+name} onClick={()=>dismiss(row.chatId)}>×</button>
       </>}

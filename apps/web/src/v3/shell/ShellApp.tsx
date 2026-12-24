@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GroupSummary, ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { ProjectDraft } from './ProjectDraft';
 import { DraftActivity, DraftProgress, DraftShelf, useDraftActivity, useDrafts } from './DraftActivity';
@@ -443,6 +443,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
   employees: V3Employee[]; projects: NonNullable<Overview['projects']>; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const drafts = useDrafts();
   const [showInbox, setShowInbox] = useState(false);
   const inboxOpen = showInbox && inbox.length > 0;
   const inboxButton = useRef<HTMLButtonElement>(null);
@@ -475,7 +476,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
       <div className="rail"><button type="button" className="icon" title="展开导航" onClick={onToggle}><WorkspaceIcon name="panel"/></button></div>
       <div className="brand"><b><StarMark/>星伴</b><button type="button" className="icon" title="收起" aria-label="收起导航" onClick={onToggle}><WorkspaceIcon name="panel"/></button></div>
       <div className="nav-start">
-        <button type="button" className="newchat" onClick={() => { setShowInbox(false); setSearch(undefined); go('/'); }}><WorkspaceIcon name="write"/>新对话</button>
+        <button type="button" className="newchat" onClick={() => { setShowInbox(false); setSearch(undefined); drafts.startAnother(projectId); go('/'); }}><WorkspaceIcon name="write"/>新对话</button>
         <button type="button" className="nav-lookup" ref={searchButton} aria-label="搜索工作台" title="搜索工作台" aria-expanded={search!==undefined}
           onClick={()=> { setShowInbox(false); if (search===undefined) setSearch(''); else closeSearch(); }}><WorkspaceIcon name="search" size={18}/></button>
       </div>
@@ -599,15 +600,15 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const chatId = route.name === 'chat' ? route.id : undefined;
   const [card, setCard] = useState<TaskCard>();
   const [cardError, setCardError] = useState('');
-  const scope = chatId ? 'chat:' + chatId : 'new:' + (projectId ?? '');
-  const draft = useChatDraft(scope, removed);
   const activity = useDrafts();
+  const scope = chatId ? 'chat:' + chatId : activity.homeScope(projectId);
+  const draft = useChatDraft(scope, removed);
   const preparing = activity.items.find(row => row.state === 'preparing' && (row.source === scope || row.chatId === chatId));
   const pendingHere = !!chatId && !!preparing;
   const [opening, setOpening] = useState<string>();
   const [connection, setConnection] = useState<'ready' | 'retrying' | 'unavailable'>('ready');
   const currentScope = useRef(scope);
-  useEffect(() => {
+  useLayoutEffect(() => {
     currentScope.current = scope;
     setCardError('');
     return () => { currentScope.current = ''; };
@@ -667,8 +668,10 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
     if (!boundProject) { setCardError('先选择项目'); return; }
     if (!text && !view?.turns.some(turn => turn.state === 'completed')) { setCardError('先说说要做什么，或者写成 /do <需求描述>'); return; }
     setOpening(scope); setCardError('');
+    let created: string | undefined;
     try {
       const id = chatId ?? (await chatApi.create(boundProject)).id;
+      if (!chatId) created = id;
       setOpening(current => current === scope ? undefined : current);
       const next = await activity.track(id, boundProject, () => cardApi.generate(id, text, options), () => currentScope.current === scope, scope);
       if (fromComposer) { draft.clearSent(fromComposer); choose(); }
@@ -680,6 +683,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
     } catch (error) {
       setOpening(current => current === scope ? undefined : current);
       if (currentScope.current === scope) setCardError(error instanceof Error ? error.message : '整理失败');
+      else if (created && fromComposer) draft.recoverIn(created,fromComposer);
     }
   };
   const send = async () => {
@@ -707,7 +711,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const composer = (placeholder: string, big: boolean) => <>
     {team.panel}
     {question && !canAssign && <div className="hint" role="status">{boundProject ? '此项目下当前账号只能讨论，无法发起仓库分析。' : '此对话未关联项目。请在新对话中选择项目后再分析。'}</div>}
-    {preparing && <DraftProgress since={preparing.since}/>}
+    {preparing && <DraftProgress since={preparing.since} leave={chatId ? undefined : () => activity.startAnother(projectId)}/>}
     {!big && canAssign && !shortcut && team.button && <div className="draft-purpose">{team.button}</div>}
     <ChatComposer team={team} mode={activeMode} key={chatId ?? 'new'} draft={draft} speech={speech} big={big}
       modeBar={showModes && <DraftMode mode={activeMode} busy={sending} select={next => {

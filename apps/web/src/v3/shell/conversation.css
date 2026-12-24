@@ -115,6 +115,7 @@
 .sm-shell .draft-modes button[aria-pressed=true] { background: var(--accent-bg); color: var(--accent); font-weight: 620; }
 .sm-shell .draft-modes > span { margin-left: auto; padding-inline: 4px; }
 .sm-shell .draft-progress { max-width: var(--reading-width); margin: 0 auto 10px; color: var(--accent); font-size: 13px; }
+.sm-shell .draft-progress .btn { margin-inline-start: 8px; }
 .sm-shell .draft-shelf { margin: 6px 10px 10px; }
 .sm-shell .draft-shelf > div { display: flex; align-items: center; padding: 5px 8px; min-height: 36px; border-radius: 10px; background: var(--accent-bg); gap: 2px; margin-bottom: 5px; }
 .sm-shell .draft-shelf :is(a,span) { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--fg-2); }
