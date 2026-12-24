@@ -77,8 +77,15 @@ export function collectKstaff(db: Db, query: KstaffQuery, range: ReturnType<type
         WHERE e.passed=1 AND e.created_at>=? AND e.created_at<?) AS verified
     FROM roots WHERE created_at>=? AND created_at<?`, ...exclusions, ...window, ...window, ...window)!;
 
+  // A read-only preflight may be looking at a database from before Galaxy intake was installed.
+  const autoClaims = work.received && db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intake_claims'")
+    ? db.get<{ n: number }>(`WITH roots AS (${roots}) SELECT COUNT(*) AS n FROM roots r
+      JOIN intake_claims c ON c.task_id=r.id JOIN intake_bindings b ON b.id=c.binding AND b.project_id=r.project_id
+      JOIN intake_events e ON e.binding=c.binding AND e.event_key=c.card_id AND e.object_key='issue:'||c.issue
+      WHERE e.kind='employee.auto_claim' AND r.created_at>=? AND r.created_at<?`, ...exclusions, ...window)!.n : 0;
   const sources = [
     work.triggered && `触发器发起 ${work.triggered} 个`,
+    autoClaims && `自动接手 Galaxy 问题 ${autoClaims} 个`,
     work.wps && `来自 WPS 协作 ${work.wps} 个`,
     work.github && `来自 GitHub 评论 ${work.github} 个`,
   ].filter(Boolean);
