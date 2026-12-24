@@ -436,13 +436,25 @@ describe('model cost metering', () => {
         await invoke('starmate_read_file',{path:'test/existing.ts'});
         await callModel(proxy,{tools,messages:[]});
         await invoke('starmate_read_file',{path:'src/menu.ts'},true);
-        // More evidence may still be needed. The next request can read again without a forced edit.
-        await callModel(proxy,{tools,messages:[]});
+        // Replayed searches should not reopen the whole repository after a single request.
+        const messages=[{role:'system',content:'platform rules'}, {role:'user',content:'task data'}];
+        await callModel(proxy,{tools,messages});
+        expect(upstream.calls.at(-1)?.body.messages).toMatchObject([
+          { role:'system',content:expect.stringContaining('platform rules') },messages[1],
+        ]);
+        expect(JSON.stringify(upstream.calls.at(-1)?.body.messages)).toContain('回归');
+        await invoke('starmate_read_file',{path:'src/menu.ts'},true);
+        // A focused read remains possible without forcing a write, even beyond the initial window.
+        await callModel(proxy,{tools,messages});
         await invoke('starmate_read_file',{path:'src/menu.ts',startLine:121});
+        await invoke('starmate_search_text',{path:'src',query:'sample'},true);
+        await callModel(proxy,{tools,messages});
+        await invoke('starmate_read_file',{path:'src/menu.ts'},true);
         await invoke('starmate_write_file',{path:'test/menu.ts',content:'test'});
         await search();
-        await callModel(proxy,{tools,messages:[]});
+        await callModel(proxy,{tools,messages});
         expect(upstream.calls.at(-1)?.body.tools).toEqual(tools);
+        expect(upstream.calls.at(-1)?.body.messages).toEqual(messages);
         expect(proxy.result()).toBeNull();
       } finally {await proxy.close();}
     } finally {rmSync(dir,{recursive:true,force:true});}

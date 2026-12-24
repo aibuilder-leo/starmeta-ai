@@ -58,7 +58,9 @@ async function sandboxAvailability(provider: SandboxProvider): Promise<CommandRu
 }
 
 /** 沙箱内工作区路径只用于证据脱敏；真实提供方不暴露主机路径。 */
-function sandboxPaths(sandbox: CommandRunnerSandbox): string[] {
+type SandboxTarget = Pick<CommandRunnerSandbox, 'provider' | 'sandboxId'>;
+
+function sandboxPaths(sandbox: SandboxTarget): string[] {
   const workspace = sandbox.provider.workspacePath?.(sandbox.sandboxId);
   const home = sandbox.provider.sandboxHome?.(sandbox.sandboxId);
   return [workspace, home].filter((value): value is string => Boolean(value));
@@ -71,10 +73,18 @@ function unknownRecord(command: ProjectCommand, input: CommandRunnerInput, reaso
   };
 }
 
-/** 一条项目命令在验证沙箱内执行并解析结果（与 `seatbelt-single` 同一套结果语义）。 */
-async function executeInSandbox(command: ProjectCommand, input: CommandRunnerInput): Promise<TestRecord> {
-  const sandbox = input.sandbox;
-  if (!sandbox) return unknownRecord(command, input, 'sandbox_verification_context_required');
+/** 自测只使用当前工作沙箱的只读挂载。没有候选提交，也不生成平台验收证据。 */
+export async function runWorkSandboxTest(command: ProjectCommand, input: CommandRunnerInput, target: SandboxTarget): Promise<TestRecord> {
+  if (command.kind !== 'test') throw new Error('工作沙箱自测只允许已批准的测试');
+  const availability = await sandboxAvailability(target.provider);
+  if (!availability.available) return unknownRecord(command, input, 'work_sandbox_unavailable');
+  const result = await executeInSandbox(command, input, target, true);
+  if (result.reason?.startsWith('sandbox_exec_failed:')) result.reason = 'work_sandbox_exec_failed';
+  return result;
+}
+
+/** 两个沙箱共用命令结果解析，只有独立验证沙箱能提供交付依据。 */
+async function executeInSandbox(command: ProjectCommand, input: CommandRunnerInput, sandbox: SandboxTarget, readOnly: boolean): Promise<TestRecord> {
   const commandText = sanitizeEvidenceText(command.command, { maxBytes: 16384, paths: [input.cwd, input.home, ...sandboxPaths(sandbox)] });
   const record: TestRecord = { commandId: command.id, resultFormat: command.resultFormat, cmd: commandText.text, exitCode: null, passed: 0, failed: 0, notRun: 1, unknown: 1, status: 'unknown', durationMs: 0, timeoutMs: command.timeoutMs, log: unavailableEvidenceText('not_started') };
   if (input.signal?.aborted) return { ...record, status: 'cancelled' };
@@ -90,7 +100,7 @@ async function executeInSandbox(command: ProjectCommand, input: CommandRunnerInp
   let result: { exitCode: number | null; status: 'exited' | 'timeout' | 'cancelled' | 'killed'; durationMs: number };
   try {
     result = await sandbox.provider.exec(sandbox.sandboxId, {
-      shell: command.command, cwd: command.cwd, timeoutMs: command.timeoutMs, readOnly: command.kind === 'test' && sandbox.provider.describe().isolation === 'container-shared-kernel', signal: input.signal,
+      shell: command.command, cwd: command.cwd, timeoutMs: command.timeoutMs, readOnly, signal: input.signal,
     }, collect);
   } catch (error) {
     return { ...record, reason: `sandbox_exec_failed:${(error as Error).message.slice(0, 100)}` };
@@ -140,7 +150,9 @@ export function createSandboxVerifyRunner(provider: SandboxProvider): CommandRun
     async run(command, input) {
       const availability = await sandboxAvailability(provider);
       if (!availability.available) return runnerUnavailableRecord(command, input, availability);
-      return executeInSandbox(command, input);
+      if (!input.sandbox) return unknownRecord(command, input, 'sandbox_verification_context_required');
+      const readOnly = command.kind === 'test' && input.sandbox.provider.describe().isolation === 'container-shared-kernel';
+      return executeInSandbox(command, input, input.sandbox, readOnly);
     },
   };
 }

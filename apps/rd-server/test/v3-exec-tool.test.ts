@@ -177,6 +177,39 @@ it('只读搜索遇到不支持的语法时，能按工具提示改正并在原�
   } finally { await proxy.close(); }
 });
 
+it('Galaxy 自测只在本次工作沙箱只读运行已批准的测试，不能回到控制面或改用任意命令', async () => {
+  const command = 'node --test sample.test.mjs';
+  const f = await fixture({ replay: { [command]: { stdout: ['sample failed'], exitCode: 1 } } });
+  const authorization = AuthorizationSnapshot.parse({
+    schemaVersion: 1, taskKind: 'coding', planHash: HASH, epoch: 1,
+    capabilities: ['read_code', 'edit_code', 'run_tests'], allowedPaths: ['src/**'], protectedPaths: ['.git/**'],
+    commands: ['check'], networkAllow: [], budget: { maxWallMs: 10000, maxModelCostMilli: 0, maxRetries: 1 },
+    gatePolicyVersion: 'v2-default-1', approvedGateIds: [],
+  });
+  const ctx = context(f, { nodeType: 'execute', planConfirmed: true, autonomyPolicy: 'v2_publish', authorization });
+  ctx.snapshot.intakeRepair = true;
+  ctx.snapshot.commands = ['check', 'other'].map(id => ({
+    id, kind: 'test', command, required: true, cwd: '.', timeoutMs: 5000, resultFormat: 'exit_code',
+  }));
+  attachSandbox(f, ctx);
+  const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+  try {
+    const denied = await toolCall(proxy, 'starmate_run_command', { commandId: 'other' });
+    expect(denied.result.isError).toBe(true);
+    const result = await toolCall(proxy, 'starmate_run_command', { commandId: 'check' });
+    expect(f.provider.execLog()).toEqual([{ command, readOnly: true, cwd: '.' }]);
+    expect(outputOf(result)).toMatchObject({ commandId: 'check', status: 'fail', exitCode: 1 });
+    expect(result.result.content[0]?.text).toContain('sample failed');
+    expect((await toolCall(proxy, 'starmate_exec', { command })).result.isError).toBe(true);
+    f.provider.setFaults({ unreachable: true });
+    const offline = await toolCall(proxy, 'starmate_run_command', { commandId: 'check' });
+    expect(outputOf(offline)).toMatchObject({ status: 'unknown', notRun: 1, exitCode: null });
+    delete ctx.sandbox;
+    expect((await toolCall(proxy, 'starmate_run_command', { commandId: 'check' })).result.isError).toBe(true);
+    expect(f.provider.execLog()).toHaveLength(1);
+  } finally { await proxy.close(); }
+});
+
 describe('V4 starmate_exec：授权快照与只读阶段', () => {
   it('计划公示前 readOnly=false 的 exec 被拒，且只读 exec 不启动真实进程', async () => {
     const f = await fixture({ replay: { 'git log --oneline -3': { stdout: ['abc1234 合成基线'] } } });

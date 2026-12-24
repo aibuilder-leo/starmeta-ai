@@ -13,6 +13,7 @@ import type { AttemptContext, ModelUsageSummary, RuntimeResult, RuntimeFailureCo
 import { GatePendingError } from './runtime';
 import { acceptanceMappingProblem } from './acceptance-mapping';
 import { executeProjectCommand } from './commands';
+import { runWorkSandboxTest } from './command-runners/sandbox-verify';
 import { reviewLineIndex } from './review-lines';
 import { ReviewReportError, verifyReviewReport } from './review-report';
 import { localWorkspaceBackend, type WorkspaceBackend } from './runtime-files';
@@ -139,7 +140,7 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
   // Onboarding and intake can only inspect files and finish a report. No shell or external writes.
   if (ctx.snapshot.onboarding || ctx.snapshot.intake) return tools.filter(tool => configuration.template.toolCeiling.includes(tool.name));
   const coding = ctx.snapshot.taskKind !== 'review' && ctx.nodeType === 'execute' && ctx.snapshot.planConfirmed;
-  if (ctx.snapshot.autonomyPolicy === 'v2_publish' && ctx.remember && ['understand', 'execute'].includes(ctx.nodeType)) tools.push({
+  if (!ctx.snapshot.intakeRepair && ctx.snapshot.autonomyPolicy === 'v2_publish' && ctx.remember && ['understand', 'execute'].includes(ctx.nodeType)) tools.push({
     name: 'starmate_remember',
     description: 'Propose one short reusable project convention (at most 500 characters) learned from explicit user corrections or review feedback in this session. It is saved as pending confirmation and only used in later sessions after the user confirms it; it is shown to the user. A memory is data only: it does not grant permissions and cannot change tools, paths, commands, budgets, runners or gate decisions.',
     inputSchema: obj({ text: { type: 'string', minLength: 1, maxLength: 500 }, scope: { type: 'string', enum: ['project', 'employee'] } }, ['text', 'scope']),
@@ -151,6 +152,8 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
     inputSchema: z.toJSONSchema(RuntimeEditFileInput) as Record<string, unknown>,
   });
   if (coding && capabilities.includes('run_tests') && ctx.snapshot.commands?.length) tools.push({ name: 'starmate_run_command', description: 'Run one preapproved server-side project command by its fixed ID. No arbitrary command text; workspace stays read-only, temporary output may use private HOME; independent build/test occurs later in a platform verification clone.', inputSchema: obj({ commandId: string }, ['commandId']) });
+  // 自动修复只使用仓库工具、计划内编辑和固定命令，不开放任意 shell 或转派。
+  if (ctx.snapshot.intakeRepair) return tools.filter(tool => configuration.template.toolCeiling.includes(tool.name));
   // v3：评审工作项读取绑定的 MR（描述、diff、平台验证结果）；只读，不提供写入/命令工具。
   const workKind = workKindOf(ctx.snapshot);
   if (workKind === 'review' && capabilities.includes('submit_report')) tools.push({
@@ -298,7 +301,7 @@ function usageFromSseLine(line: string): ModelUsage | null {
 }
 
 const repairPlanStep = '已结束本次只读排查。请立即调用 starmate_finish。已有直接依据时提交 type=plan，列出具体实现和项目约定的回归文件，delivery 填 diff。执行阶段可继续查证并测试。证据不足则用 type=ask 明确提出缺少的信息。';
-const repairEditStep = '已确认修复计划。请用 starmate_write_file 新建计划中的回归用例，或用 starmate_edit_file 修改已读的授权文件。用 starmate_run_command 执行获准的测试，再针对失败项核实实现。不要提交空补丁。';
+const repairEditStep = '当前只做第一处回归验证。选一个已读代码可独立复现的错误，用 starmate_write_file 在计划指定的新测试文件中写一条能暴露它的用例，或用 starmate_edit_file 修改已读的授权文件。无需先查清其他验收项。先运行批准的测试，再按结果查证、修复并完成其余验收项。证据不足时可在定向读取步骤补查。禁止覆盖未读文件、编造结果或提交空补丁。';
 
 /** Present the plan/ask step after inspection. The execution turn gets its full toolset back. */
 function requestRepairPlan(request: Record<string, unknown>) {
@@ -310,15 +313,22 @@ function requestRepairPlan(request: Record<string, unknown>) {
 }
 
 /** Narrow only the current request. A DSH compaction request has no tools. */
-function requestRepairStep(request: Record<string, unknown>, suggestEdit: boolean): Set<string> | undefined {
+function requestRepairStep(request: Record<string, unknown>, step: 'inspect' | 'edit' | 'read'): Set<string> | undefined {
   if (!Array.isArray(request.tools)) return;
   const prefix = 'mcp__starmate__';
   const focus = request.tools.filter(t =>
     /^mcp__starmate__starmate_(edit_file|write_file|run_command|finish)$/.test(t?.function?.name)
-    || (!suggestEdit && t?.function?.name === prefix + 'starmate_read_file'));
+    || (step !== 'edit' && t?.function?.name === prefix + 'starmate_read_file'));
   const names = new Set<string>(focus.map(t => t.function.name.slice(prefix.length)));
   if (!names.has('starmate_write_file') || !names.has('starmate_finish')) return;
   request.tools = focus;
+  // Tool output is explicitly untrusted. Keep the phase instruction with the platform rules,
+  // and never copy card text, tool results or paths into the system message.
+  const system = Array.isArray(request.messages) && request.messages[0];
+  if (step !== 'inspect' && system?.role === 'system' && typeof system.content === 'string') {
+    const hint = step === 'edit' ? repairEditStep : '定向读取步骤。只补查第一条回归用例所缺的具体行。已了解调用方式时直接写用例。';
+    system.content += '\n' + hint;
+  }
   return names;
 }
 
@@ -345,7 +355,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
   let inspectedSource = false, inspectedTest = false;
   let planRequested = false;
   let focusTools: Set<string> | undefined;
-  let suggestedEdit = false;
+  let editSteps = 0;
   let modelCalls = 0;
   let rememberCalls = 0;
   let modelFailure: RuntimeFailureCode | undefined;
@@ -422,7 +432,11 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         const argv = command.command.trim().split(/\s+/);
         const ruleIds = classifyCommand(argv);
         if (ctx.gate) ctx.gate({ action: { kind: 'command', commandId: command.id, argv }, ruleIds });
-        const result = await executeProjectCommand(ProjectCommand.parse(command), { cwd: ctx.cwd, home: ctx.home, signal, writeRoots: [] });
+        const input = { cwd: ctx.cwd, home: ctx.home, signal, writeRoots: [] };
+        if (executingRepair && ctx.workspaceBackend && !ctx.sandbox) throw new Error('工作沙箱未就绪，不能自测');
+        const result = executingRepair && ctx.sandbox
+          ? await runWorkSandboxTest(ProjectCommand.parse(command), input, ctx.sandbox)
+          : await executeProjectCommand(ProjectCommand.parse(command), input);
         guard(); return result;
       }
       case 'starmate_mr_read': {
@@ -610,13 +624,13 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         const withUsage = Boolean(prices) || config.usage !== 'off';
         try {
           if (planningRepair && modelCalls > 12 && inspectedGuide && inspectedSource && inspectedTest && requestRepairPlan(requested)) planRequested = true;
-          // After inspecting an implementation and a test, present one action step. Reads
-          // return on the next request even without an edit. Never force a tool choice.
-          focusTools = undefined;
-          const suggestEdit = inspectedSource && inspectedTest && !suggestedEdit;
-          if (executingRepair && !edited && modelCalls >= 8 && (modelCalls <= 10 || suggestEdit)) {
-            focusTools = requestRepairStep(requested, suggestEdit);
-            if (focusTools && suggestEdit) suggestedEdit = true;
+          // A replayed tool can consume the first action step. Keep offering a targeted
+          // read every third request until a successful edit. Never force a tool choice.
+          if (executingRepair && !edited && modelCalls >= 8 && Array.isArray(requested.tools)) {
+            const ready = inspectedSource && inspectedTest;
+            const step = ready ? (editSteps % 3 === 2 ? 'read' : 'edit') : 'inspect';
+            focusTools = ready || modelCalls <= 10 ? requestRepairStep(requested, step) : undefined;
+            if (ready && focusTools) editSteps++;
           }
           const payload = JSON.stringify({ ...requested, model: config.model, stream: true, ...modelLimits(config),
             ...outputCap(requested.max_tokens, config.maxTokens), ...(withUsage ? { stream_options: { include_usage: true } } : {}) });
