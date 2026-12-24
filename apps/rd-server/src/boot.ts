@@ -324,7 +324,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       }
     }
     const channels = bridge ? [bridge.reminders, bridge.notifications] : [new WpsOutboxChannel(wpsClient)];
-    scheduler = new Scheduler(cp, opts.questionTimeoutMs, [...channels, ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, Boolean(p1));
+    scheduler = new Scheduler(cp, opts.questionTimeoutMs, [...channels, ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, p1);
     if (cards) scheduler.registerRecovery('taskCards', () => cards!.recover());
     if (personal) scheduler.registerRecovery('personalAgent', now => personal!.tick(now.getTime()));
     if (explorations) scheduler.registerRecovery('projectExploration', now => explorations!.tick(now.getTime()));

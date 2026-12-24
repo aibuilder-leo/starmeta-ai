@@ -39,6 +39,24 @@ export class P1TaskActions {
     return this.commit('retry', caller, ref, body, key);
   }
 
+  private responsible(taskId: string, traceId: string): CallerContext | undefined {
+    const owner = this.db.get<{ issuer: string; subjectId: string }>(`SELECT u.issuer, u.id AS subjectId
+      FROM tasks t JOIN auth_users u ON u.id=t.responsible_user_id WHERE t.id=?`, taskId);
+    return owner && { ...owner, kind: 'user', traceId };
+  }
+
+  retryAutomatically(taskId: string, expectedVersion: number, now: Date): boolean {
+    const caller = this.responsible(taskId, randomUUID());
+    if (!caller || !this.hasCurrentAuthority(taskId)) return false;
+    try {
+      this.commit('retry', caller, taskId, { expectedVersion }, 'auto-retry:' + expectedVersion, now, true);
+      return true;
+    } catch (error) {
+      if (error instanceof ProjectAccessError || error instanceof RdError) return false;
+      throw error;
+    }
+  }
+
   canRetry(ref: string): boolean {
     return this.cp.canRetryP1(this.cp.store.mustTaskByRef(ref)) && this.hasAuthority(ref, p1RetrySourceAuthority);
   }
@@ -67,7 +85,7 @@ export class P1TaskActions {
   }
 
   private commit(kind: ActionKind, caller: CallerContext, ref: string, body: { expectedVersion: number; answers?: AnswersBody['answers'] },
-    key: string, now = new Date()): Receipt {
+    key: string, now = new Date(), scheduled = false): Receipt {
     if (!key?.trim()) throw new RdError(ErrorCodes.validation, '缺少 Idempotency-Key');
     return this.db.tx(() => {
       const target = this.access.requireTaskOperator(caller, ref);
@@ -89,7 +107,7 @@ export class P1TaskActions {
       const human = kind !== 'retry' ? this.cp.store.openHumanOf(task.id, 'question') : undefined;
       let runId = previous.id;
       let sourceEvidenceId: string | null = null;
-      let summary = '重试失败工作项';
+      let summary = scheduled ? '自动重试暂时性执行失败' : '重试失败工作项';
       if (kind === 'retry') {
         const retry = this.cp.applyP1Retry(task, previous, operationId);
         runId = retry.runId;
@@ -107,7 +125,7 @@ export class P1TaskActions {
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, operationId, kind, task.id, task.project_id, runId, previous.id,
       caller.subjectId, caller.issuer, key, hash, current.lease_epoch, lastAttempt, current.version, task.base_sha, task.revision_id,
       sourceEvidenceId, human?.id ?? null);
-      const auditCaller = kind === 'timeout' ? { ...caller, kind: 'service' as const, subjectId: 'scheduler' } : caller;
+      const auditCaller = kind === 'timeout' || scheduled ? { ...caller, kind: 'service' as const, subjectId: 'scheduler' } : caller;
       recordP1Audit(this.db, auditCaller, { taskId: task.id, projectId: task.project_id, action: 'task.' + kind,
         targetType: 'run', targetId: runId, version: current.version, summary }, now.toISOString());
       return { operationId, taskId: task.id, runId, version: current.version };
@@ -149,10 +167,8 @@ export class P1TaskActions {
   timeoutQuestions(now: Date, timeoutMs: number): void {
     for (const task of this.cp.store.automation.questionWaits()) {
       if (now.getTime() - Date.parse(task.human_created_at) < timeoutMs) continue;
-      const owner = this.db.get<{ issuer: string; subjectId: string }>(`SELECT u.issuer, u.id AS subjectId
-        FROM tasks t JOIN auth_users u ON u.id=t.responsible_user_id WHERE t.id=?`, task.id);
-      if (!owner) continue;
-      const caller: CallerContext = { ...owner, kind: 'user', traceId: task.human_id };
+      const caller = this.responsible(task.id, task.human_id);
+      if (!caller) continue;
       try {
         this.access.requireTaskOperator(caller, task.id);
         const run = this.cp.store.openRun(task.id);

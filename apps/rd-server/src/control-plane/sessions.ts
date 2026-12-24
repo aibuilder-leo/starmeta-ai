@@ -5,6 +5,7 @@ import {
 } from '../p1/child-execution';
 import type { CallerContext, EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
 import { WorkTarget } from '@starmeta-ai/contracts/rd';
+import type { P1TaskActions } from '../p1/task-actions';
 import type { WorkRequest } from '../p1/start-requests';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -1260,16 +1261,24 @@ export async function retireP1TaskAction(deps: ControlPlaneDeps, taskId: string,
   if (stopped) await recoverP1Task(deps, stopped);
 }
 
-export async function autoRetryFailedP1(deps: ControlPlaneDeps, now = new Date()): Promise<number> {
+export async function autoRetryFailedP1(deps: ControlPlaneDeps, now = new Date(),
+  actions?: Pick<P1TaskActions, 'retryAutomatically'>): Promise<number> {
+  // An enterprise run cannot be resumed through the standalone checkpoint path.
+  if (deps.state.p1Active && !actions) return 0;
   let retried = 0;
   for (const task of deps.store.tasksIn(['failed'])) {
-    const failure = task.failure_json ? JSON.parse(task.failure_json) as { retryable?: boolean } : undefined;
+    const failure = task.failure_json ? JSON.parse(task.failure_json) as { code?: string } : undefined;
+    if (!parallel.isModelPause(failure?.code) && failure?.code !== 'execution_timeout') continue;
     const budget = shared.budgetOf(task);
     // Retry transient execution failures automatically. Policy fences, budget exhaustion,
     // publish conflicts and a disabled employee remain human decisions. Three attempts is
     // the upper bound per task, including manual retries, so the scheduler cannot loop.
-    if (!canRetryP1(deps, task) || !retryableFailure(failure) || (budget.humanRetries ?? 0) >= 3 ||
+    if (!canRetryP1(deps, task) || (budget.humanRetries ?? 0) >= 3 ||
         now.getTime() - Date.parse(task.updated_at) < 15_000) continue;
+    if (actions) {
+      if (actions.retryAutomatically(task.id, task.version, now)) retried += 1;
+      continue;
+    }
     try {
       // recoverSession preserves the checkpoint but deliberately does not charge a
       // manual retry. Charge automatic recovery here so the scheduler has a hard

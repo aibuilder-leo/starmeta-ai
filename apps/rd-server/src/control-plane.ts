@@ -8,6 +8,7 @@ import type {
 } from '@starmeta-ai/contracts/rd';
 import type { Db } from './db';
 import type { P1GateTransitionInput } from './p1/gate-decisions';
+import type { P1TaskActions } from './p1/task-actions';
 import type { WorkRequest } from './p1/start-requests';
 import type { CompiledEmployeeConfiguration } from './agent-config';
 import { SkillCatalog } from './skill-catalog';
@@ -829,8 +830,8 @@ export class ControlPlane {
   }
 
 
-  async autoRetryFailedP1(now = new Date()): Promise<number> {
-    return sessions.autoRetryFailedP1(this.deps, now);
+  async autoRetryFailedP1(now = new Date(), actions?: Pick<P1TaskActions, 'retryAutomatically'>): Promise<number> {
+    return sessions.autoRetryFailedP1(this.deps, now, actions);
   }
 
   /** Called inside the same transaction as the retry operation. Workspace and sandbox IO happens after commit. */
