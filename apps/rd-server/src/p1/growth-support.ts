@@ -63,6 +63,8 @@ export function recordGrowthActivity(db: Db, entry: GrowthActivity): void {
 
 export function memoryEmployee(db: Db, memory: GrowthMemoryRow): string | null {
   if (memory.scope === 'employee') return memory.scope_ref;
-  if (!memory.source_session_id) return null;
+  if (!memory.source_session_id) return db.get<{ employee_id: string }>(
+    "SELECT employee_id FROM p1_growth_activity WHERE project_id=? AND memory_id=? AND kind='memory.proposed'",
+    memory.origin_project_id, memory.id)?.employee_id ?? null;
   return db.get<{ employee_id: string }>('SELECT employee_id FROM tasks WHERE id=? AND project_id=?', memory.source_session_id, memory.origin_project_id)?.employee_id ?? null;
 }

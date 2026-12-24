@@ -1,10 +1,11 @@
 import { projectStatus } from '../employee/assignments';
 import { useContext, useEffect, useState } from 'react';
-import type { GrowthTimelineItem } from '@starmeta-ai/contracts/rd/browser';
+import { ProjectMemoryReceipt, ProjectMemorySuggestion, type GrowthTimelineItem } from '@starmeta-ai/contracts/rd/browser';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
-import { rd } from '../http';
+import { post, rd } from '../http';
+import { Dialog, useAction } from '../ui';
 import { readGrowth, type ProjectHistory } from '../employee/growth-history';
 import type { V3Employee } from '../types';
 import { replayLink } from './EmployeeRecord';
@@ -34,6 +35,41 @@ function ProjectMemories({ employeeId, projects, refreshStats }: { employeeId: s
   </section>;
 }
 
+function SuggestMemory({ employeeId, projectId, reload }: { employeeId: string; projectId: string; reload: () => void }) {
+  const scope = useContext(GrowthScope);
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const { run, busy, error, clear } = useAction();
+  const project = scope?.projects.find(p => p.id === projectId);
+  if (!scope?.manageableProjectIds.includes(projectId) || !project) return null;
+  const submit = () => run(async () => {
+    const body = ProjectMemorySuggestion.parse({ projectId, text });
+    ProjectMemoryReceipt.parse(await post('/api/employees/' + encodeURIComponent(employeeId) + '/growth/suggestions', body));
+  }, () => {
+    scope.notify('已加入待确认列表，核对后才会生效');
+    reload();
+  });
+  return <>
+    <button type="button" className="btn sm memory-add" aria-haspopup="dialog"
+      onClick={() => { clear(); setText(''); setOpen(true); }}>提出项目约定</button>
+    {open && <div className="memory-review" onKeyDown={event => event.stopPropagation()}>
+      <Dialog open title="提出项目约定" onClose={() => { if (!busy) setOpen(false); }}>
+        <label className="memory-compose">项目约定 · {project.name}
+          <textarea rows={4} maxLength={500} disabled={busy} value={text} onChange={e => setText(e.target.value)}
+            placeholder="写一条能在后续工作中复用的约定" />
+        </label>
+        <p className="tip">提交后仅在项目内待确认。确认生效后，项目可在后续任务中使用这条约定，并按项目配置同步到记忆库。</p>
+        {error && <p role="alert">{error}</p>}
+        <div className="acts">
+          <button type="button" className="btn" disabled={busy} onClick={() => setOpen(false)}>取消</button>
+          <button type="button" className="btn ink" disabled={busy || !text.trim()}
+            onClick={() => void submit()}>{busy ? '正在提交…' : '提交待确认'}</button>
+        </div>
+      </Dialog>
+    </div>}
+  </>;
+}
+
 function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: string; projectId: string; refreshStats: () => void }) {
   const [request, load] = useState<{ before?: ProjectHistory }>({});
   const [page, setPage] = useState<ProjectHistory>();
@@ -60,6 +96,7 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
   const records = [...latest.values()].filter(item => item.summary && (item.state === 'active' || item.state === 'proposed'))
     .sort((a, b) => rank(a) - rank(b));
   return <>
+    <SuggestMemory employeeId={employeeId} projectId={projectId} reload={reload} />
     {records.length > 0 ? <div className="feed2">
       {records.map(item => <article key={item.memoryId} className={item.state === 'active' && item.useCount ? 'fi memory-used' : 'fi'}>
         <div className="fi-h">{item.state === 'active' ? <span className="chip ok">已生效</span> : <span className="chip warn">待确认</span>}

@@ -1,6 +1,7 @@
 import {
   DeliveryEventV1, ErrorCodes, GROWTH_SUMMARY_LIMIT, GrowthCloudSync, RdError, memorySetHash, requestHash,
   type CallerContext, type GrowthDecisionReceipt, type GrowthRevisionContent, type GrowthTimelineItem, type MemoryRecord,
+  type ProjectMemoryReceipt, type ProjectMemorySuggestion,
 } from '@starmeta-ai/contracts/rd';
 import { ZodError } from 'zod';
 import type { Db } from '../db';
@@ -199,16 +200,31 @@ export class P1Growth {
     return { status: 'processed', memoryId };
   }
 
-  propose(caller: CallerContext, input: { projectId: string; text: string }): MemoryRecord {
+  propose(caller: CallerContext, input: ProjectMemorySuggestion & { employeeId: string }, key: string): ProjectMemoryReceipt {
     return this.db.tx(() => {
-      projectRole(this.access, caller, input.projectId, ['owner', 'approver', 'member']);
+      const { projectId, employeeId } = input;
+      this.access.require(caller, 'manage_project', { kind: 'employee', projectId, resourceId: employeeId });
+      const scopedKey = 'p1_memory_suggestion:' + requestHash([caller.issuer, caller.subjectId, projectId, employeeId, key]);
+      const fingerprint = requestHash(input);
+      const saved = this.db.get<{ request_hash: string; response_json: string }>(
+        'SELECT request_hash,response_json FROM idempotency_keys WHERE key=?', scopedKey);
+      if (saved) {
+        if (saved.request_hash !== fingerprint) throw new RdError(ErrorCodes.idempotency_conflict, '请求键已用于其他项目约定');
+        return JSON.parse(saved.response_json) as ProjectMemoryReceipt;
+      }
       const text = growthText(input.text);
       if (!text) throw new RdError(ErrorCodes.validation, '内容不能为空');
       const row = this.knowledge.createMemory({ scope: 'project', scopeRef: input.projectId, state: 'proposed', text, sourceKind: 'manual' });
       this.db.run('UPDATE memories SET origin_project_id=? WHERE id=?', input.projectId, row.id);
-      recordP1Audit(this.db, caller, { projectId: input.projectId, action: 'memory.propose', targetType: 'memory', targetId: row.id,
-        version: row.version, summary: '提交项目经验待确认' }, this.now());
-      return this.knowledge.memoryJson(row);
+      const at = this.now();
+      const receipt: ProjectMemoryReceipt = { id: row.id, version: row.version, revision: row.revision, state: 'proposed' };
+      recordGrowthActivity(this.db, { projectId, employeeId, memoryId: row.id, revision: row.revision,
+        taskId: null, kind: 'memory.proposed', at });
+      recordP1Audit(this.db, caller, { projectId, action: 'memory.propose', targetType: 'memory', targetId: row.id,
+        version: row.version, summary: '提交项目经验待确认' }, at);
+      this.db.run('INSERT INTO idempotency_keys(key,request_hash,status,response_json,created_at) VALUES (?,?,200,?,?)',
+        scopedKey, fingerprint, JSON.stringify(receipt), at);
+      return receipt;
     });
   }
 

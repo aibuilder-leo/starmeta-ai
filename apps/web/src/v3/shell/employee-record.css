@@ -71,6 +71,10 @@
 }
 .sm-shell .employee-profile .ph h2 { margin: 0; font-size: 13px; font-weight: 600; flex: 1; min-width: 0; }
 .sm-shell .profile-memory, .sm-shell .feed2, .sm-shell .mem-list { overflow-wrap: anywhere; }
+.sm-shell .profile-memory .memory-add { margin-bottom: 10px; }
+.sm-shell .memory-compose { display: grid; gap: 8px; font-weight: 600; }
+.sm-shell .memory-compose textarea { resize: vertical; box-sizing: border-box; font-weight: 400; }
+.sm-shell .memory-compose textarea,
 .sm-shell .profile-memory select {
   width: 100%; min-width: 0; margin-bottom: 10px; padding: 7px 10px;
   font: inherit; color: var(--fg); border: 1px solid var(--line); background: var(--panel); border-radius: 8px;

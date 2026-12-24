@@ -226,7 +226,14 @@ describe('P1 A6 memory growth v13', () => {
       collectionId: '155e8739-8e94-4db6-a20b-a4ad01d246e5', sendTaskGoals: true, sendConfirmed: true } });
     const growth = new P1Growth(db, access, () => at, cloud);
     try {
-      const proposed = growth.propose(owner, { projectId: alpha, text: '异常情况记录耗时' });
+      const text = '异常情况记录耗时';
+      const input = { projectId: alpha, employeeId, text };
+      expect(() => growth.propose(member, input, 'suggest')).toThrow();
+      const proposed = growth.propose(owner, input, 'suggest');
+      expect(growth.propose(owner, input, 'suggest')).toEqual(proposed);
+      expect(() => growth.propose(owner, { ...input, text: '另一条' }, 'suggest')).toThrow();
+      expect(growth.growthHistory(owner, { projectId: alpha, employeeId }).items)
+        .toMatchObject([{ memoryId: proposed.id, state: 'proposed', canConfirm: true }]);
       expect(growth.prepareMemoryHints(beta, '任务', employeeId)).toBeUndefined();
       expect(call).not.toHaveBeenCalled();
       const confirm = { projectId: alpha, memoryId: proposed.id, expectedVersion: 1, action: 'confirm' as const };
@@ -236,14 +243,14 @@ describe('P1 A6 memory growth v13', () => {
       expect(receipt.agentkit).toBe('submitted');
       expect(await growth.decideAndSync(owner, confirm, 'm')).toEqual(receipt);
       expect(call).toHaveBeenCalledOnce();
-      expect(saved).toContain(proposed.text);
+      expect(saved).toContain(text);
       const hints = await growth.prepareMemoryHints(alpha, '过载重试', employeeId);
       expect(call).toHaveBeenCalledTimes(3);
       expect(call.mock.calls[0]![1].AgentUserId).toBe(call.mock.calls[1]![1].AgentUserId);
       expect(call.mock.calls[1]![1].AgentUserId).not.toBe(call.mock.calls[2]![1].AgentUserId);
       db.run("UPDATE tasks SET state='queued',goal=? WHERE id=?", '过载重试', task);
       const frozen = growth.freezeTaskContext(task, hints);
-      expect(frozen.memories).toEqual([{ id: proposed.id, scope: 'project', text: proposed.text, revision: 1 }]);
+      expect(frozen.memories).toEqual([{ id: proposed.id, scope: 'project', text, revision: 1 }]);
       expect(JSON.stringify(frozen)).not.toContain('不可信文本');
       expect(knowledge.mustMemory(proposed.id).use_count).toBe(1);
       const check = { projectId: alpha, memoryId: proposed.id, expectedVersion: receipt.version };

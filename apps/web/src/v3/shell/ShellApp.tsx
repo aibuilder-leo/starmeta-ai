@@ -287,7 +287,7 @@ export function ShellApp() {
   return (
     <AssistantScope enabled={scopeReady && !overview?.preview && Boolean(overview?.personalAgent)}>
     <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
-      ? { user: identity.userId, projects, notify } : undefined}>
+      ? { user: identity.userId, projects, manageableProjectIds: overview?.manageableProjectIds ?? [], notify } : undefined}>
     <div className="sm-shell">
       <div className="shell" style={style} data-route={route.name} data-admin={route.name === 'admin' ? 'true' : undefined}
         data-reading={reading || undefined} data-sheet={sheet} onKeyDown={event => {
