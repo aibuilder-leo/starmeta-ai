@@ -24,7 +24,7 @@ async function scene(page: Page, solo = false) {
   const session = { task, session: { gates: [], team, sandboxes: [], parallel: lanes.length ? { state: 'running', lanes } : null },
     timeline: [], questions: [], deliveries: [], plan: null, report: null, mr: null, evidence: null };
   const event = (seconds: number, who: number, kind: string, text: string, target?: number) => ({
-    id: 'event:' + seconds, kind, taskId: who > 0 ? 'job' + who : 'job', publicNumber: 'T-7', text,
+    id: 'event:' + seconds + ':' + who, kind, taskId: who > 0 ? 'job' + who : 'job', publicNumber: 'T-7', text,
     at: new Date(Date.parse('2026-01-02T02:30:00Z') + seconds * 1000).toISOString(),
     actor: who < 0 ? { kind: who === -1 ? 'user' : 'platform' } : { kind: 'employee', id: 'e' + who, name: staff[who]![0] },
     recipientEmployeeId: target === undefined ? undefined : 'e' + target,
@@ -34,7 +34,7 @@ async function scene(page: Page, solo = false) {
   else events.push(event(9,0,'handoff','请核对状态字段与筛选项的映射。',1), event(13,0,'handoff','请用同一组数据复现筛选问题。',2),
     event(21,1,'activity','读取 src/list/Filter.tsx'), event(28,2,'activity','执行筛选用例'),
     event(35,0,'activity','检查筛选参数与复现结果'), event(42,1,'handoff','选项里有「发布失败」，请求里漏传了对应状态。',0),
-    event(51,2,'handoff','已复现。预期只显示失败项，实际混入了发布成功的记录。',0));
+    event(42,2,'handoff','已复现。预期只显示失败项，实际混入了发布成功的记录。',0));
   let denied = false;
   await page.route('**/rd-api/api/**', route => {
     const url = new URL(route.request().url());
@@ -65,6 +65,15 @@ test('协作现场按实际交接回放，增量到达后可回到实时，撤�
   const { room, advance, deny } = await scene(page);
   await expect(room.getByText('9 条事件')).toBeVisible();
   await expect(room.getByText('小测 → 小研').first()).toBeVisible();
+  // Both reports reached the lead in the same second. Each must remain independently selectable.
+  await room.getByRole('button', { name: '小研 · 事件 8', exact: true }).click();
+  await expect(room.getByRole('slider')).toHaveValue('7');
+  await expect(room.getByText('分工完成', { exact: true })).toHaveCount(0);
+  await expect(room.getByText('已复现。', { exact: false })).toHaveCount(0);
+  await room.getByRole('button', { name: '小研 · 事件 9', exact: true }).click();
+  await expect(room.getByRole('slider')).toHaveValue('8');
+  await room.getByRole('button', { name: '实时', exact: true }).click();
+  await expect(room.getByText('分工完成', { exact: true })).toBeVisible();
   await checkWorkspaceAccess(page, '协作现场');
   await room.getByRole('button', { name: '分工', exact: true }).click();
   await expect(room.getByRole('complementary').getByText('等待 T1、T2')).toBeVisible();

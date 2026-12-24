@@ -132,7 +132,9 @@ function Room({ data, employees, close }: { data: V3Session; employees: V3Employ
           <dl>
             <div><dt>员工</dt><dd>{crew.length}</dd></div>
             <div><dt>{history ? '已回放' : '进行中'}</dt><dd>{history ? index + 1 : active}</dd></div>
-            <div><dt>{board.length ? '分工完成' : '工作事件'}</dt><dd>{board.length ? <>{board.filter(t => t.state === 'done').length}<small> / {board.length}</small></> : visible.length}</dd></div>
+            {history ? <div><dt>工作动作</dt><dd>{visible.filter(e => e.kind === 'activity').length}</dd></div>
+              : board.length ? <div><dt>分工完成</dt><dd>{board.filter(t => t.state === 'done').length}<small> / {board.length}</small></dd></div>
+              : <div><dt>工作事件</dt><dd>{visible.length}</dd></div>}
             <div><dt>成员通信</dt><dd>{handoffs}</dd></div>
           </dl>
         </section>
@@ -190,7 +192,7 @@ function Room({ data, employees, close }: { data: V3Session; employees: V3Employ
         </div>
         <TeamTracks crew={crew} events={events} index={index} seek={seek} playing={playing} toggle={togglePlay}
           history={history} resume={resume} finished={finished} filter={focusMember}/>
-        <div className="tr-caption"><span>点击时间线查看当时的记录，播放时按事件逐条推进</span>
+        <div className="tr-caption"><span>按事件顺序排列，拖动标尺或点击节点回看</span>
           {focus && <time dateTime={focus.at}>{new Date(focus.at).toLocaleDateString('zh-CN')} {when(focus.at)}</time>}</div>
       </div>
     </div>
@@ -211,7 +213,8 @@ function Node({ person, current, events, history, filtered, focus }: {
   const progress = !history && person.progress;
   const active = history ? current?.person === person || current?.recipient === person : person.active;
   const label = history ? recent ? actionName[recent.kind] : '暂无记录' : person.label;
-  const lastAction = eventsHere.findLast(e => e.person === person && e.kind === 'activity');
+  const lastAction = eventsHere.findLast(e => e.person === person &&
+    (e.kind === 'activity' || e.kind === 'delivery' || e.kind === 'failure' || e.kind === 'gate'));
   const body = history ? recent?.text ?? '此时还没有工作记录'
     : person.step || (person.main && lastAction ? lastAction.text : person.subject);
   return <button type="button" className="tr-node" style={colorOf(person)}

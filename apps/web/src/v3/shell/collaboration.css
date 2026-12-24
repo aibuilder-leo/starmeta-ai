@@ -213,7 +213,7 @@
   .tr-tracks { --axis: 89px; --row: 38px; }
   .tr-tracks header { flex-wrap: wrap; gap: 4px; }
   .tr-controls output { font-size: 11px; margin: 0 1px; }
-  .tr-ruler time:nth-of-type(2n),.tr-caption time { display: none; }
+  .tr-ruler time span,.tr-caption time { display: none; }
   .tr-axis { gap: 4px; }
   .tr-row .tr-axis { width: calc(var(--axis) - 16px); }
   .tr-caption { font-size: 11px; }

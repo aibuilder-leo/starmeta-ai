@@ -11,10 +11,11 @@ interface Props {
 
 export function TeamTracks({ crew, events, index, playing, history, finished, seek, toggle, resume, filter }: Props) {
   const start = events[0]?.time ?? 0;
-  const span = (events.at(-1)?.time ?? start) - start;
   const count = events.length;
   const current = events[index];
-  const position = (event: Activity) => 100 * (span ? (event.time - start) / span : event.index / Math.max(1, count - 1));
+  // The slider advances by event. Coincident reports must keep distinct positions on every track.
+  const position = (event: Activity) => 100 * event.index / Math.max(1, count - 1);
+  const marks = count < 5 ? events : [0, .25, .5, .75, 1].map(tick => events[Math.round((count - 1) * tick)]!);
   const left = current ? position(current) : 0;
   return <section className="tr-box tr-tracks" aria-label="协作时间线">
     <header><h3><WorkspaceIcon name="history"/>协作时间线</h3>
@@ -34,7 +35,7 @@ export function TeamTracks({ crew, events, index, playing, history, finished, se
     </header>
     {current ? <div className="tr-timing">
       <div className="tr-ruler">
-        {[0, .25, .5, .75, 1].map(tick => <time key={tick}>{span ? elapsed(span * tick) : '#' + (1 + Math.round((count - 1) * tick))}</time>)}
+        {marks.map(event => <time key={event.id} dateTime={event.at}>#{event.index + 1}<span> · +{elapsed(event.time - start)}</span></time>)}
         <input type="range" min={0} max={Math.max(0, count - 1)} value={index} aria-label="逐条浏览协作事件"
           aria-valuetext={when(current.at) + ' ' + current.title} onChange={e => seek(e.currentTarget.valueAsNumber)}/>
       </div>
