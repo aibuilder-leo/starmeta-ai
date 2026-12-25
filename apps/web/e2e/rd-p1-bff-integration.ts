@@ -11,6 +11,7 @@ import { openServer, type OpenedServer } from '../../rd-server/src/boot';
 import { kstaffClient } from '../../rd-server/src/kstaff-client';
 import { createWritableP1 } from '../../rd-server/src/p1/writable';
 import { removeTestDir } from '../../rd-server/test/helpers';
+import { adminLink, projectTabs, settingsTabs } from '../src/v3/shell/route';
 
 const hostname = 'rd.example.invalid';
 const basePath = process.argv.includes('--shared') ? '/starmeta' : '';
@@ -406,6 +407,23 @@ try {
   await expect(team.getByRole('link', { name: '查看交付' })).toBeVisible({ timeout: 35_000 });
   expect(failedRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
+
+  // Exercise every link produced by the two menus, including tabs hidden from this test user.
+  for (const link of [
+    ...Object.keys(projectTabs).map(tab => adminLink('project', tab, project)),
+    ...Object.keys(settingsTabs).map(tab => adminLink('settings', tab)),
+  ]) {
+    const returnTo = basePath + '/' + link + '?shell=3';
+    const login = await opened.app.inject(basePath + '/rd-api/api/auth/login?' + new URLSearchParams({ returnTo }));
+    expect(login.statusCode, link).toBe(303);
+    const callback = new URL(login.headers.location!);
+    const result = await opened.app.inject({
+      url: callback.pathname + callback.search,
+      cookies: Object.fromEntries(login.cookies.map(({ name, value }) => [name, value])),
+    });
+    expect(result.statusCode, link).toBe(303);
+    expect(result.headers.location, link).toBe(returnTo);
+  }
   process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff, StarMate-wide reporting, foreign project access, automatic and manual team delivery passed.\n');
 } finally {
   if (originalBindings === undefined) delete process.env.STARMATE_KNOWLEDGE_BINDINGS;
