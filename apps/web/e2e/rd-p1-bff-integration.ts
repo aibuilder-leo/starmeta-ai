@@ -11,7 +11,7 @@ import { openServer, type OpenedServer } from '../../rd-server/src/boot';
 import { kstaffClient } from '../../rd-server/src/kstaff-client';
 import { createWritableP1 } from '../../rd-server/src/p1/writable';
 import { removeTestDir } from '../../rd-server/test/helpers';
-import { adminLink, projectTabs, settingsTabs } from '../src/v3/shell/route';
+import { adminLink, projectTabs, settingsTabs, shellLink } from '../src/v3/shell/route';
 
 const hostname = 'rd.example.invalid';
 const basePath = process.argv.includes('--shared') ? '/starmeta' : '';
@@ -410,6 +410,7 @@ try {
 
   // Exercise every link produced by the two menus, including tabs hidden from this test user.
   for (const link of [
+    shellLink('/explore'),
     ...Object.keys(projectTabs).map(tab => adminLink('project', tab, project)),
     ...Object.keys(settingsTabs).map(tab => adminLink('settings', tab)),
   ]) {

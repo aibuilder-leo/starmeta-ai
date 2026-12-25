@@ -69,10 +69,13 @@ export function TaskPicker({ projects, initial, onPick }: {
 
 const blank = { title: '', text: '', previous: '', goal: '' };
 
-export function Intake({ projects, initial, existing, submit, busy, error }: {
+export type DiscoveryDraft = Pick<typeof blank, 'title' | 'text'>;
+
+export function Intake({ projects, initial, existing, submit, busy, error, draft }: {
+  draft?: DiscoveryDraft;
   projects: Projects; initial?: TaskRef; existing: PersonalItem[]; submit: (value: NewItem) => void; busy: boolean; error: string;
 }) {
-  const [source, setSource] = useState(blank);
+  const [source, setSource] = useState(() => ({ ...blank, ...draft }));
   const [task, pick] = useState<TaskRef>();
   const [confirmed, setConfirmed] = useState<string>();
   const field = (name: keyof typeof blank) => ({
@@ -108,13 +111,14 @@ export function Intake({ projects, initial, existing, submit, busy, error }: {
         {!initial && !Object.values(source).some(Boolean) && <button type="button" className="pa-text" onClick={() => setSource({ ...blank, ...sample })}>
           <WorkspaceIcon name="write" size={15}/>填入示例</button>}
       </div>
-      <p className="pa-muted">贴一段讨论，或选一个工作项。我会找出待核实的说法，准备下一步和答复草稿。</p>
+      <p className="pa-muted">{draft ? '这是主动探索的建议草稿。请先核对内容，点击「核对一次」后才会提交给助理。' :
+        '贴一段讨论，或选一个工作项。我会找出待核实的说法，准备下一步和答复草稿。'}</p>
       {initial && <TaskPicker projects={projects} initial={initial} onPick={pick}/>}
       <label>事项标题
         <input {...field('title')} maxLength={120} placeholder="例如，周五能否演示批量导入？"/>
       </label>
-      <label><span className="pa-row pa-between">会议摘录<small>{source.text.length.toLocaleString()} / 32,000</small></span>
-        <textarea {...field('text')} aria-label="会议摘录" rows={6}
+      <label><span className="pa-row pa-between">{draft ? '探索建议' : '会议摘录'}<small>{source.text.length.toLocaleString()} / 32,000</small></span>
+        <textarea {...field('text')} aria-label={draft ? '探索建议' : '会议摘录'} rows={6}
           placeholder={task ? '选好工作项即可核对，也可以补上会议中的说法。' : '粘贴获准使用的内容。建议标明说话人，用“我”标出自己的发言。'}/>
       </label>
       <div className="pa-grid">

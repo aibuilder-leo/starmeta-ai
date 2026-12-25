@@ -56,7 +56,7 @@ export class DshChatRuntime implements ChatRuntime {
     const profileDir = join(home, 'profiles', profile);
     await mkdir(profileDir, { recursive: true, mode: 0o700 });
     const failed = new AbortController();
-    const timeout = config.timeoutMs ?? 180_000;
+    const timeout = config.timeoutMs ?? (input.discovery ? 480_000 : 180_000);
     const signal = AbortSignal.any([userSignal, failed.signal, AbortSignal.timeout(timeout)]);
     const token = randomBytes(32).toString('hex');
     let modelCalled = false;

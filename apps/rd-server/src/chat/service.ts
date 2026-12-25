@@ -52,6 +52,8 @@ export function openChatDatabase(path: string): Db {
 }
 
 export interface ChatRun {
+  /** Server-side, extended read-only research turn. */
+  discovery?: boolean;
   employeeId?: string;
   modelTaskId?: string;
   chatId: string;

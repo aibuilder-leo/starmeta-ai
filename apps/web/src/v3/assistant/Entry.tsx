@@ -1,6 +1,7 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { PersonalUnread } from '@starmeta-ai/contracts/rd/browser';
 import { rd, RdApiError } from '../http';
+import type { DiscoveryDraft } from './Intake';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import type { Overview, V3Session } from '../types';
 import { assistantApi, assistantLink, type AssistantRoute } from './route';
@@ -66,11 +67,11 @@ export function PersonalMeetingLink() {
     在新页面粘贴摘录，当前内容不会自动带入。</p>;
 }
 
-export function AssistantSurface({ overview, route }: { overview: Overview | null; route: AssistantRoute }) {
+export function AssistantSurface({ overview, route, draft }: { overview: Overview | null; route: AssistantRoute; draft?: DiscoveryDraft }) {
   const { count, refresh } = useContext(Entry);
   const waiting = <p role="status" className="pa-fallback">正在打开我的助理…</p>;
   if (overview?.preview) return <p className="pa-fallback">只读预览不提供个人助理。</p>;
   if (!overview || count === 'loading') return waiting;
   if (count === 'off') return <p className="pa-fallback">当前账号暂时无法使用个人助理。</p>;
-  return <Suspense fallback={waiting}><Page overview={overview} route={route} refreshCount={refresh}/></Suspense>;
+  return <Suspense fallback={waiting}><Page overview={overview} route={route} draft={draft} refreshCount={refresh}/></Suspense>;
 }

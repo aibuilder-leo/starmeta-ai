@@ -4,7 +4,10 @@ const line = (max = 500) => z.string().trim().min(1).max(max);
 const key = line(200);
 const time = z.iso.datetime({ offset: true });
 // The shared overview only advertises availability. Counts and content stay on the private route.
-export const PersonalAvailability = z.strictObject({ personalAgent: z.literal(true).optional() });
+export const PersonalAvailability = z.strictObject({
+  personalAgent: z.literal(true).optional(),
+  discovery: z.literal(true).optional(),
+});
 export type PersonalAvailability = z.infer<typeof PersonalAvailability>;
 export const PersonalUnread = z.strictObject({ unread: z.int().nonnegative() });
 export type PersonalUnread = z.infer<typeof PersonalUnread>;

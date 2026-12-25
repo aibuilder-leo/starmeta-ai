@@ -21,7 +21,8 @@ import { GroupMain, TaskRight, useGroup } from './Group';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { callToAction, myInbox, taskLink, WorkdayBriefing } from './WorkdayBriefing';
 import { ScenarioBoard } from './ScenarioBoard';
-import { ExplorationNav, ExplorationPage } from '../exploration/ExplorationPage';
+import { ExplorationPage } from '../exploration/ExplorationPage';
+import type { DiscoveryDraft } from '../assistant/Intake';
 import { AssistantNav, AssistantScope, AssistantSurface } from '../assistant/Entry';
 import { Daybreak, StarMark } from './Brand';
 import { Activity, Today, Team } from './Workday';
@@ -41,6 +42,7 @@ import './workspace.css';
 import './visual-refresh.css';
 
 const ProjectEntry = lazy(() => import('./ProjectEntry'));
+const DiscoveryPage = lazy(() => import('../exploration/DiscoveryPage'));
 const Brief = lazy(() => import('./Brief'));
 const GroupDialog = lazy(() => import('./GroupDialog'));
 const ManualGroup = lazy(() => import('./Collaboration').then(m => ({ default: m.ManualGroup })));
@@ -309,6 +311,13 @@ export function ShellApp() {
   const conversations = route.name === 'home' || route.name === 'chat';
   const intakeProject = scopeReady && !overview?.preview && project && overview?.intakeProjectIds?.includes(project.id) ? project : null;
   const exploreProjects = scopeReady && !overview?.preview ? projects.filter(p => overview?.explorationProjectIds?.includes(p.id)) : [];
+  const discovery = scopeReady && !overview?.preview && !!overview?.discovery;
+  const discoveryScope = JSON.stringify([userId, scopeKey, discovery, overview?.personalAgent]);
+  const [handoff, setHandoff] = useState<{ scope: string; draft: DiscoveryDraft }>();
+  // No project evidence in URLs or browser storage. Discard the draft on navigation or a scope change.
+  const assistantDraft = route.name === 'assistant' && route.id === 'new' && !route.task && handoff?.scope === discoveryScope
+    ? handoff.draft : undefined;
+  useEffect(() => { if (!assistantDraft) setHandoff(undefined); }, [assistantDraft]);
   const discussion = route.name==='discussion';
   const reading = !narrow && (conversations && !activityOpen || discussion && !membersOpen);
   const inbox = useMemo(() => scopeReady && briefingReady && overview ? myInbox(overview) : [], [scopeReady, briefingReady, overview]);
@@ -336,8 +345,9 @@ export function ShellApp() {
             aria-current={route.name === 'admin' && route.tab === 'intake' ? 'page' : undefined}
             onClick={() => go('/admin/project/' + encodeURIComponent(intakeProject.id) + '/intake')}>
             <WorkspaceIcon name="inbox"/> 主动接单</button>}
-            {exploreProjects.length > 0 && <ExplorationNav go={go} active={route.name === 'explore'}
-              projects={exploreProjects} current={project?.id} />}</>}
+            {(discovery || exploreProjects.length > 0) && <button type="button" className="work-story"
+              aria-current={route.name === 'explore' ? 'page' : undefined} onClick={() => go('/explore')}>
+              <WorkspaceIcon name="compass"/> 主动探索</button>}</>}
           projectEntry={registration.available && <button type="button" className="entry-project"
             aria-label={registration.allowed ? '接入项目' : '项目接入说明'} aria-haspopup="dialog"
             onClick={() => { show(undefined); if (registration.allowed) registration.show(); else setEntryHelp(true); }}>
@@ -345,10 +355,17 @@ export function ShellApp() {
           </button>}
           manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && groupProject ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={scopeReady && !overview?.preview && (!oidcMode || identity?.features?.employeeRoles) ? () => openWizard() : undefined} />
-        {route.name === 'explore' ? <ExplorationPage key={JSON.stringify([identity?.userId,route.id,scopeKey])}
+        {route.name === 'explore' && route.id ? <ExplorationPage key={JSON.stringify([identity?.userId,route.id,scopeKey])}
           projectId={route.id} projects={exploreProjects} ready={scopeReady} onDraft={refreshChats} /> :
+        route.name === 'explore' ? <Suspense fallback={<main className="pane mainpane empty" role="status">正在打开主动探索…</main>}>
+          <DiscoveryPage key={discoveryScope} enabled={discovery} ready={scopeReady} preview={!!overview?.preview}
+            specialProjects={exploreProjects} overview={overview} refreshChats={refreshChats} onDraft={overview?.personalAgent ? draft => {
+              setHandoff({ scope: discoveryScope, draft });
+              go('/assistant/new');
+            } : undefined} />
+        </Suspense> :
         route.name === 'assistant' ? <main className="pane mainpane assistant-pane">
-          <AssistantSurface key={userId} route={route} overview={overview}/>
+          <AssistantSurface key={userId} route={route} overview={overview} draft={assistantDraft}/>
         </main> : route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}

@@ -10,6 +10,8 @@ type Activity = {
 // The POST still belongs to this tab. Never store the request, private text or result in navigation.
 export function useDraftActivity(owner:string, activeChat:string | undefined, removed:string | undefined, notify:(message:string)=>void) {
   const [items, setItems] = useState<Activity[]>([]);
+  // Keep only IDs for completed discovery drafts so returning to a report opens the original card.
+  const [linked, setLinked] = useState<Map<string, Pick<Activity,'chatId'|'projectId'>>>(() => new Map());
   // A second blank conversation in the same project needs its own draft and mode.
   const [latest, setLatest] = useState(() => new Map<string,string>());
   const homeScope = (projectId = '') => 'new:' + JSON.stringify([projectId, latest.get(projectId)]);
@@ -22,11 +24,16 @@ export function useDraftActivity(owner:string, activeChat:string | undefined, re
   useLayoutEffect(() => {
     current.current = owner;
     setItems([]);
+    setLinked(new Map());
     setLatest(new Map());
     return () => { current.current = ''; };
   },[owner]);
   const dismiss = (chatId:string) => setItems(list => list.filter(row => row.chatId !== chatId));
-  useEffect(() => { if (removed) dismiss(removed); },[removed]);
+  useEffect(() => {
+    if (!removed) return;
+    dismiss(removed);
+    setLinked(previous => new Map([...previous].filter(([,row]) => row.chatId !== removed)));
+  },[removed]);
   useEffect(() => {
     if (activeChat && items.some(row => row.chatId === activeChat && row.state !== 'preparing')) dismiss(activeChat);
   },[items,activeChat]);
@@ -37,6 +44,9 @@ export function useDraftActivity(owner:string, activeChat:string | undefined, re
     setItems(list => [entry,...list.filter(row => row.chatId !== chatId)]);
     const finish = (state:Activity['state']) => {
       if (current.current !== owner) return;
+      if (source?.startsWith('discovery:') && (state === 'ready' || state === 'paused')) {
+        setLinked(previous => new Map(previous).set(source, {chatId,projectId}));
+      }
       if (foreground()) { dismiss(chatId); return; }
       setItems(list => list.map(row => row === entry ? {...row,state} : row));
       notify(state === 'failed' ? '未能整理任务卡，尚未派活' : '任务卡有新进展，可在导航中查看');
@@ -50,7 +60,7 @@ export function useDraftActivity(owner:string, activeChat:string | undefined, re
       throw error;
     }
   };
-  return {items, track, dismiss, homeScope, startAnother};
+  return {items, linked, track, dismiss, homeScope, startAnother};
 }
 
 export const DraftActivity = createContext<ReturnType<typeof useDraftActivity> | null>(null);

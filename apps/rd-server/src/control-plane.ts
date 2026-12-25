@@ -311,9 +311,10 @@ export class ControlPlane {
     return overview.listEnvironments(this.deps);
   }
 
-  async explorationScope(projectId: string, employeeId: string, enterprise: boolean) {
+  async explorationScope(projectId: string, employeeId: string, enterprise: boolean, mode: 'project'|'global' = 'project') {
     const project = this.store.mustProject(projectId);
-    if (enterprise) authority.assertP1StartEnvironment(this.deps, project);
+    if (enterprise && mode==='global') authority.assertP1DiscoveryRead(this.deps,project,employeeId);
+    else if (enterprise) authority.assertP1StartEnvironment(this.deps, project);
     const employee = this.store.mustEmployee(employeeId);
     const bound = employee.active_revision_id && this.store.revision(employee.active_revision_id);
     const compiled = await configuration(this.deps, employee);

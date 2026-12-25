@@ -1,0 +1,109 @@
+.discovery .xp-content {
+  max-width: 1190px;
+  padding: clamp(18px, 2.7cqw, 36px) clamp(18px, 3cqw, 42px) 80px;
+}
+.discovery :is(select,textarea) { min-width: 0; max-width: 100%; }
+.discovery-status {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px;
+}
+.discovery-phase { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: var(--fg-2); }
+.discovery-phase::before,.discovery-team li span {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); content: ''; flex: none;
+}
+.discovery-phase[data-running=true]::before,.discovery-team li[data-state=running] span {
+  background: var(--brand); box-shadow: 0 0 0 4px var(--xp-tint);
+}
+.discovery-layout {
+  display: grid; gap: clamp(18px, 2.6cqw, 32px); grid-template-columns: minmax(0,1fr) minmax(222px,25%);
+}
+.discovery-main,.discovery-side { display: grid; min-width: 0; align-content: start; grid-template-columns: minmax(0,1fr); gap: 18px; }
+.discovery-side section,.discovery-special { display: grid; gap: 12px; padding: 6px 0 20px; border-bottom: 1px solid var(--line); }
+.discovery-side section:last-child { border-bottom: 0; }
+.discovery-side p,.discovery-side li,.discovery-special a { font-size: 13px; color: var(--fg-2); }
+.discovery-side h2,.discovery-special h2,.discovery-overview h2 {
+  display: flex; gap: 8px; align-items: center; font-size: 15px;
+}
+.discovery-side h2 svg,.discovery-special h2 svg { color: var(--brand); }
+.discovery-side small { margin-left: auto; font-weight: 400; flex: none; letter-spacing: normal; }
+.discovery-side :is(ol,ul) { display: grid; gap: 14px; list-style: none; padding: 0; }
+.discovery-side li { display: flex; gap: 10px; align-items: center; }
+.discovery-team ol { padding-left: 5px; }
+.discovery-team li { position: relative; }
+.discovery-team li:not(:last-child)::after {
+  position: absolute; top: calc(50% + 7px); left: 3px; border-left: 1px solid var(--line-2); height: 100%; content: '';
+}
+.discovery-team li[data-state=done] span { background: var(--ok); }
+.discovery-team li[data-state=failed] span { background: var(--err); }
+.discovery-team li[data-state=running] { color: var(--brand); font-weight: 550; }
+.discovery-scope code { margin-left: auto; font: 12px var(--mono); color: var(--xp-muted); }
+.discovery-side .discovery-special { gap: 8px; }
+.discovery-side .discovery-special a { color: var(--brand); }
+.discovery-start,.discovery-overview,.discovery-live,.discovery-main .discovery-idea {
+  border: 1px solid var(--line); border-radius: 18px; padding: clamp(16px, 2.6cqw, 30px);
+}
+.discovery-start { padding: 0; overflow: hidden; }
+.discovery-lead {
+  isolation: isolate; padding: clamp(20px, 4cqw, 42px) clamp(16px, 2.6cqw, 30px) 26px; position: relative;
+  background: linear-gradient(125deg, var(--xp-tint), transparent 74%);
+}
+.discovery-lead .daybreak {
+  position: absolute; z-index: -1; right: 0; bottom: -1px; width: 50%; color: var(--brand); pointer-events: none;
+}
+.discovery-lead h1 { font-size: clamp(21px, 2.65cqw, 29px); }
+.discovery-lead p { color: var(--fg-2); max-width: 61%; margin-top: 12px; }
+.discovery-settings { padding: clamp(16px,2.6cqw,30px); display: grid; gap: 16px; }
+.discovery-method { display: grid; gap: 16px; grid-template-columns: repeat(3,1fr); border-bottom: 1px solid var(--line); padding-bottom: 20px; }
+.discovery-method > div { display: grid; align-items: center; align-content: start; grid-template-columns: auto 1fr; gap: 5px 8px; font-size: 13px; }
+.discovery-method small { grid-column: 1 / -1; }
+.discovery-method svg { color: var(--brand); }
+.discovery-settings .xp-actions { align-items: end; justify-content: flex-end; }
+.discovery-settings .xp-actions label { margin-right: auto; min-width: 28%; }
+.discovery-settings :is(button,select) { min-height: 40px; }
+.discovery-live,.discovery-overview {
+  background: linear-gradient(115deg,var(--xp-tint),var(--panel)); border-color: var(--xp-edge);
+}
+.discovery-live { display: flex; align-items: center; gap: 18px; }
+.discovery-live > svg { flex: none; color: var(--brand); }
+.discovery-live h2,.discovery-overview h2 { font-size: 17px; color: var(--fg); }
+.discovery-live p { margin-top: 5px; color: var(--fg-2); }
+@media(prefers-reduced-motion:no-preference) {
+  .discovery-live > svg { animation: xp-turn 3s ease-in-out infinite; }
+}
+.discovery-overview { display: grid; gap: 12px; }
+.discovery-overview h2 svg { width: 26px; height: 26px; }
+.discovery-overview p { font-size: 15px; line-height: 1.85; text-wrap: pretty; }
+.discovery-overview select { margin-left: auto; }
+.discovery-overview details { color: var(--fg-2); border-top: 1px solid var(--xp-edge); }
+.discovery-overview summary { padding-bottom: 0; }
+.discovery-overview ul { font-size: 13px; padding-inline-start: 20px; margin-top: 8px; }
+.discovery-main .xp-tabs { margin-bottom: 0; }
+.discovery-main .xp-source { margin-top: 12px; }
+.discovery-main .xp-source pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.7 var(--mono); }
+.discovery-main .xp-source small { font: 12px/1.6 var(--mono); }
+.discovery-idea .xp-label[data-kind=problem] { background: var(--warn-bg); color: color-mix(in srgb,var(--warn) 74%,var(--fg)); }
+.discovery-idea .xp-record span { display: block; margin-top: 5px; }
+.discovery-idea h2 { font-size: clamp(17px, 1.9cqw, 21px); }
+@container (max-width:820px) {
+  .discovery-layout { grid-template-columns: minmax(0,1fr); }
+  .discovery-side { border-top: 1px solid var(--line); padding-top: 16px; }
+}
+@container (max-width:580px) {
+  .discovery-method { gap: 10px; grid-template-columns: minmax(0,1fr); }
+  .discovery-method > div { grid-template-columns: auto auto 1fr; }
+  .discovery-method small { grid-column: 3; }
+  .discovery-lead .daybreak { display: none; }
+  .discovery-lead p { max-width: none; }
+  .discovery-overview select { margin: 6px 0 0; }
+  .discovery-main .xp-tabs { gap: 2px 14px; }
+  .discovery-settings .xp-actions label { width: 100%; }
+  .discovery-status .xp-actions { gap: 7px; }
+  .discovery-status .xp-actions button { padding-inline: 10px; }
+}
+
+.discovery-task {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 16px; border-radius: 12px; background: var(--xp-tint);
+}
+.discovery-task > div:first-child { flex: 1 1 230px; min-width: 0; }
+.discovery-task p { font-size: 13px; color: var(--fg-2); margin-top: 3px; }
+.discovery-task .project-draft-button { border-color: var(--xp-edge); color: var(--brand); }

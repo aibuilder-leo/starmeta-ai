@@ -6,6 +6,7 @@ import { TaskCards } from './chat/task-cards';
 import { DshChatRuntime } from './chat/runtime';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
 import { PersonalAgent } from './personal/agent';
+import { GlobalDiscovery } from './discovery/agent';
 import { ProjectExplorations } from './exploration/agent';
 import { ProjectIntake } from './intake/service';
 import type { GalaxyCredential } from './intake/galaxy-api';
@@ -283,6 +284,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let discussion: ReadOnlyRounds | undefined;
   let meetingNotes: MeetingNotes | undefined;
   let personal: PersonalAgent | undefined;
+  let discovery: GlobalDiscovery | undefined;
   let explorations: ProjectExplorations | undefined;
   const intake = new Map<string,ProjectIntake>();
   // Conversations are private account data and live outside the project preview snapshot.
@@ -334,6 +336,8 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (discussion && personalIdentity && process.env.STARMATE_PERSONAL_AGENT !== '0')
         personal = new PersonalAgent(chatDb, store, discussion, p1?.access);
       if (discussion && personalIdentity && runtime.id === 'dsh' && chatRuntime instanceof DshChatRuntime) {
+        if (personal && process.env.STARMATE_GLOBAL_DISCOVERY !== '0')
+          discovery = new GlobalDiscovery(chatDb, cp, discussion, dataDir, p1?.access);
         const feeds = explorationFeeds(process.env.STARMATE_EXPLORATION_FEEDS);
         if (feeds.size) explorations = new ProjectExplorations(chatDb, cp, discussion, dataDir, feeds, p1?.access,
           process.env.STARMATE_EXPLORATION_SNAPSHOT_FILE?.trim());
@@ -361,6 +365,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     scheduler = new Scheduler(cp, opts.questionTimeoutMs, [...channels, ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, p1);
     if (cards) scheduler.registerRecovery('taskCards', () => cards!.recover());
     if (personal) scheduler.registerRecovery('personalAgent', now => personal!.tick(now.getTime()));
+    if (discovery) scheduler.registerRecovery('globalDiscovery', now => discovery!.tick(now.getTime()));
     if (explorations) scheduler.registerRecovery('projectExploration', now => explorations!.tick(now.getTime()));
     if (intake.size) scheduler.registerRecovery('galaxyIntake', now => { for (const agent of intake.values()) agent.tick(now.getTime()); });
     if (bridge) scheduler.registerRecovery('wps-notify', () => bridge!.notifications.poll());
@@ -388,6 +393,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(wpsGroups ? { wpsGroups } : {}),
     ...(meetingNotes ? { meetingNotes } : {}),
     ...(personal ? { personal } : {}),
+    ...(discovery ? { discovery } : {}),
     ...(explorations ? { explorations } : {}),
     ...(intake.size ? { intake } : {}),
     ...(cards ? { cards } : {}),
@@ -500,6 +506,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       await scheduler.stop();
       await Promise.all([reporting?.stop(), ...Array.from(intake.values(), agent => agent.close())]);
+      await discovery?.close();
       await explorations?.close();
       await operationRecovery;
       await discussion?.close();

@@ -33,7 +33,8 @@ function allowedRoute(input: string): string | undefined {
       input.indexOf('#', 2) !== -1) return undefined;
     const path = input.slice(3).split('?', 1)[0] ?? '';
     const route = path.endsWith('/') ? path.slice(0, -1) : path;
-    if (STATIC_ROUTES.has(route)) return input;
+    // The global entry has no identifier. Keep rejecting an empty project segment.
+    if (path === 'v3/explore' || STATIC_ROUTES.has(route)) return input;
     // Match the project tab separately so it can never stand in for a resource identifier.
     const project = /^v3\/(?:admin\/project|p)\/([^/]+)\/([^/]+)$/.exec(route);
     const slash = route.lastIndexOf('/');
