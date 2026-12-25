@@ -208,14 +208,28 @@ describe('internal discovery evidence',()=>{
     db.run('UPDATE intake_bindings SET version=version+1');
     const second = stamp();
     expect(second).not.toBe(first);
-    for (const sql of ["UPDATE intake_bindings SET valid_until='2025-01-01'",'UPDATE intake_bindings SET enabled=0',
+    for (const sql of ["UPDATE intake_bindings SET rule_json=json_set(rule_json,'$.expiresAt','2025-01-01T00:00:00.000Z')",'UPDATE intake_bindings SET enabled=0',
       "UPDATE p1_project_members SET role='viewer'"]) {
-      db.run('UPDATE intake_bindings SET valid_until=?,enabled=1',until);
+      db.run("UPDATE intake_bindings SET rule_json=json_set(rule_json,'$.expiresAt',?),enabled=1",until);
       expect(stamp()).toBe(second);
       db.run(sql);
       expect(stamp()).not.toBe(second);
       expect(internalSignals(store,'a',actor).some(s=>s.kind==='galaxy')).toBe(false);
     }
+  });
+
+  it('keeps a stable mandate on transient failures while suppressing unusable Galaxy events',()=>{
+    bindGalaxy();
+    const stamp = internalScopeStamp(store,'a',actor);
+    const cards = ()=>internalSignals(store,'a',actor).filter(s=>s.kind==='galaxy');
+    db.run("UPDATE intake_bindings SET problem='temporary',valid_until=NULL");
+    expect(internalScopeStamp(store,'a',actor)).toBe(stamp);
+    expect(cards()).toHaveLength(0);
+    db.run("UPDATE intake_bindings SET problem=NULL,valid_until=?",past);
+    expect(internalScopeStamp(store,'a',actor)).toBe(stamp);
+    expect(cards()).toHaveLength(0);
+    db.run('UPDATE intake_bindings SET valid_until=?',until);
+    expect(cards()).toHaveLength(1);
   });
 
   it('distinguishes local verification from the last matching real EzOne review, excluding simulated and stale results',()=>{

@@ -35,14 +35,14 @@ const completed: DiscoveryView = {
 };
 
 async function setup(page: Page, view: DiscoveryView, preview = false) {
-  const state = { view, revoked: false, reads: 0, writes: [] as string[], commands: [] as DiscoveryCommand[] };
+  const state = { view, dispatchable: projects.map(p => p.id), revoked: false, reads: 0, writes: [] as string[], commands: [] as DiscoveryCommand[] };
   await page.route('**/rd-api/api/**', route => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (req.method() !== 'GET') state.writes.push(path);
     if (path.endsWith('/overview')) return route.fulfill({ json: {
       projects, employees: [], sessions: { inbox: [], active: [], recent: [] }, triggers: [], inbox: [], active: [], recent: [],
-      discovery: true, personalAgent: true, explorationProjectIds: ['board'], ...(preview ? {preview:{readOnly:true}} : {}),
+      discovery: true, personalAgent: true, dispatchableProjectIds:state.dispatchable, explorationProjectIds: ['board'], ...(preview ? {preview:{readOnly:true}} : {}),
     } });
     if (path.endsWith('/chats')) return route.fulfill({ json: {chats:[]} });
     if (path.endsWith('/personal-agent/unread')) return route.fulfill({ json: {unread:0} });
@@ -120,10 +120,13 @@ test('移动端深色模式切换来源和历史报告，暂停与恢复后权�
   await expect(sources).not.toContainText('提交按钮重复点击');
   await panel.getByLabel('查看历史报告').selectOption(previous.id);
   await expect(panel).toContainText(previous.summary);
+  await expect(panel.getByRole('button',{name:'创建任务卡'})).toHaveCount(0);
   await expect(panel.getByRole('button',{name:'采纳',exact:true})).toHaveCount(0);
   expect(await panel.locator('.xp-scroll').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await panel.getByLabel('查看历史报告').selectOption('');
   await panel.getByRole('button',{name:'暂停'}).click();
+  await expect(panel.getByRole('button',{name:'恢复探索'})).toBeVisible();
+  await expect(panel.getByRole('button',{name:'创建任务卡'})).toHaveCount(0);
   await panel.getByRole('button',{name:'恢复探索'}).click();
   await expect(panel.getByRole('button',{name:'暂停'})).toBeVisible();
   expect(state.commands).toEqual([{action:'pause',expectedVersion:3},{action:'resume',expectedVersion:4}]);
@@ -140,5 +143,67 @@ test('只读预览不拉取个人探索记录，也不能启动研究', async ({
   await expect(page.getByText('只读预览不提供主动探索。')).toBeVisible();
   await expect(page.getByRole('button',{name:'主动探索'})).toHaveCount(0);
   expect(state.reads).toBe(0);
+  expect(state.writes).toEqual([]);
+});
+
+test('可验证的跨项目建议需选项目，确认只生成一次任务卡，返回复用同一草稿', async ({ page }) => {
+  const state = await setup(page, completed);
+  const chat = { id:'22345678-1234-4234-9234-123456789abc', title:'重复交付', projectId:'editor', createdAt:at, updatedAt:at };
+  const requests: unknown[] = [];
+  await page.route('**/api/chats', route => {
+    if (route.request().method() === 'GET') return route.fulfill({json:{chats:requests.length ? [chat] : []}});
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:chat});
+  });
+  await page.route('**/api/chats/*/stream', route => route.fulfill({contentType:'text/event-stream',
+    body:'event: snapshot\ndata: ' + JSON.stringify({ chat, turns:[] }) + '\n\n'}));
+  await page.route('**/api/chats/*/task-card', route => {
+    if (route.request().method() === 'POST') requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:'card',chatId:chat.id,projectId:chat.projectId,title:example.title,state:'proposed',
+      workType:'bugfix',requestText:'验证重试',acceptance:[example.measure],assignments:[],signals:[]}});
+  });
+  await page.goto('/#/v3/explore?shell=3');
+  const idea = page.getByRole('article',{name:example.title});
+  const create = idea.getByRole('button',{name:'创建任务卡'});
+  await create.click();
+  const dialog = page.getByRole('dialog',{name:'从探索建议创建任务卡'});
+  const submit = dialog.getByRole('button',{name:'生成任务卡'});
+  await expect(submit).toBeDisabled();
+  await expect(dialog.getByRole('textbox')).toHaveValue(/重放同一请求[\s\S]*每个请求仅写入一次/);
+  await dialog.getByRole('button',{name:'取消'}).click();
+  expect(requests).toEqual([]);
+  await create.click();
+  await dialog.getByRole('combobox').selectOption('editor');
+  await dialog.getByRole('textbox').fill('验证重试');
+  expect(requests).toEqual([]);
+  await submit.evaluate(el => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
+  await expect(page.getByRole('button',{name:'开始任务'})).toBeVisible();
+  await page.getByRole('button',{name:'主动探索',exact:true}).click();
+  await expect(idea.getByRole('link',{name:/查看已生成的任务卡/})).toHaveAttribute('href','#/v3/chat/' + chat.id);
+  await expect(create).toHaveCount(0);
+  expect(requests).toEqual([{projectId:'editor'},{text:'验证重试',requestId:expect.any(String)}]);
+  expect(state.writes).toEqual([]);
+});
+
+test('采纳可开启任务卡提示，观察和不采纳不提示，提交前重新核对项目权限', async ({ page }) => {
+  const state = await setup(page, { ...completed, reports: [{ ...report, ideas: [
+    { ...example,decision:{verdict:'watch',at} },
+    { ...opportunity,priority:'low',horizon:'later',decision:{verdict:'adopt',at} },
+    { ...example,id:'488461c6-b74b-4b6e-8bd1-10d5de78c889',title:'不采纳的建议',decision:{verdict:'reject',at} },
+  ] }] });
+  await page.goto('/#/v3/explore?shell=3');
+  const prompt = page.getByRole('button',{name:'创建任务卡'});
+  await expect(page.getByRole('article',{name:opportunity.title})).toContainText('建议已采纳');
+  await expect(prompt).toHaveCount(1);
+  await prompt.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('combobox')).toHaveValue('board');
+  state.dispatchable = [];
+  await dialog.getByRole('button',{name:'生成任务卡'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('项目权限已变化');
+  expect(state.writes).toEqual([]);
+  await page.reload();
+  await expect(page.getByText(report.summary)).toBeVisible();
+  await expect(prompt).toHaveCount(0);
   expect(state.writes).toEqual([]);
 });

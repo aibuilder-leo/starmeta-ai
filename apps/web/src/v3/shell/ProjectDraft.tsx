@@ -9,34 +9,37 @@ import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { DraftProgress, useDrafts } from './DraftActivity';
 
-type Source = { employee: V3Employee; draft: string; previous?: string | undefined } |
+type DiscoveryTask = { sourceId: string; text: string; requireChoice: boolean; verify: (projectId:string) => Promise<void> };
+type Source = { discovery: DiscoveryTask } | { employee: V3Employee; draft: string; previous?: string | undefined } |
   { taskNumber: string; recommendation: string };
 
 export function ProjectDraft({ source, projects, disabled, refresh }: {
   source: Source; projects: Project[]; disabled?: boolean; refresh: () => void;
 }) {
   const [initial, open] = useState<string>();
+  const discovery = 'discovery' in source ? source.discovery : undefined;
   const employee = 'employee' in source ? source.employee : undefined;
   const eligible = employee ? projects.filter(p => readyForProject(employee,p.id)) : projects;
   const analyze = !!employee && (employee.templateId === 'architect' || !!employee.skills?.includes('observe'));
   const develop = !employee || !!employee.skills?.includes('code');
   if (!eligible.length || (!analyze && !develop)) return null;
-  const begin = () => open('employee' in source ? source.draft.trim() || source.previous || '' :
+  const begin = () => open('discovery' in source ? source.discovery.text : 'employee' in source ? source.draft.trim() || source.previous || '' :
     '请按报告 ' + source.taskNumber + ' 核实并修复问题，补充回归测试。只交付代码差异。\n\n报告建议\n' + source.recommendation);
   return <>
     {employee && <span>回车只发送私聊</span>}
     <button type="button" className="btn sm project-draft-button" disabled={disabled} onClick={begin} aria-haspopup="dialog">
-      <WorkspaceIcon name="task" size={15}/>{employee ? '交给这位员工' : '按报告安排修复'}</button>
-    {initial !== undefined && <DraftDialog projects={eligible} employee={employee} initial={initial}
+      <WorkspaceIcon name="task" size={15}/>{discovery ? '创建任务卡' : employee ? '交给这位员工' : '按报告安排修复'}</button>
+    {initial !== undefined && <DraftDialog discovery={discovery} projects={eligible} employee={employee} initial={initial}
       analyze={analyze} develop={develop} close={() => open(undefined)} refresh={refresh}/>}
   </>;
 }
 
-function DraftDialog({ projects, employee, initial, analyze, develop, close, refresh }: {
+function DraftDialog({ projects, employee, initial, analyze, develop, close, refresh, discovery }: {
+  discovery?: DiscoveryTask;
   projects: Project[]; employee: V3Employee | undefined; initial: string; analyze: boolean; develop: boolean;
   close: () => void; refresh: () => void;
 }) {
-  const [selected, select] = useState(projects.length === 1 ? projects[0]!.id : '');
+  const [selected, select] = useState(!discovery?.requireChoice && projects.length === 1 ? projects[0]!.id : '');
   const project = projects.find(p => p.id === selected);
   const [readOnly, setReadOnly] = useState(!develop);
   const [value, change] = useState(initial);
@@ -60,21 +63,26 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
   const submit = () => {
     if (!valid || !project || busy) return;
     void run(async () => {
+      if (discovery) {
+        await discovery.verify(project.id);
+        if (active.current !== project.id) return;
+      }
       if (chat.current?.projectId !== project.id) chat.current = { projectId:project.id, id:(await chatApi.create(project.id)).id };
       if (active.current !== project.id) return;
       const id = chat.current.id;
       await activity.track(id,project.id,() => cardApi.generate(id, text, { repositoryAnalysis:readOnly, preferredEmployeeId:employee?.id }),
-        () => active.current === project.id);
+        () => active.current === project.id, discovery?.sourceId);
       refresh();
       if (active.current !== project.id) return;
       location.hash = shellLink('/chat/' + encodeURIComponent(id));
     });
   };
   return <div className="project-draft" onKeyDown={event => event.stopPropagation()}>
-    <Dialog open title={employee ? '交给' + employee.name : '按报告安排修复'} onClose={leave}>
-      <p>{employee ? '只把下方文字带入项目。私聊历史和员工回复不会附上。' : '已带入报告建议。请删去本次不需要的内容。'}确认任务卡后才会开工。</p>
+    <Dialog open title={discovery ? '从探索建议创建任务卡' : employee ? '交给' + employee.name : '按报告安排修复'} onClose={leave}>
+      <p>{discovery ? '请核对建议和目标项目，删去无关内容。生成后只在新对话中整理任务卡，不发送群消息。' :
+        employee ? '只把下方文字带入项目。私聊历史和员工回复不会附上。' : '已带入报告建议。请删去本次不需要的内容。'}确认任务卡后才会开工。</p>
       <label>目标项目
-        <select value={project ? selected : ''} disabled={busy || (projects.length === 1 && !!project)}
+        <select value={project ? selected : ''} disabled={busy || (!discovery?.requireChoice && projects.length === 1 && !!project)}
           onChange={e => { select(e.target.value); clear(); }}>
           <option value="" disabled>请选择项目</option>
           {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}

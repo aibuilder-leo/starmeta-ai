@@ -6,6 +6,11 @@ import { openChatDatabase } from '../src/chat/service';
 import { GlobalDiscovery } from '../src/discovery/agent';
 import { migrateProjectAccess, SqliteProjectAccess } from '../src/p1/project-access';
 import { Store } from '../src/store';
+import { assertP1DiscoveryRead, assertP1StartEnvironment } from '../src/control-plane/authority';
+import type { ControlPlaneDeps } from '../src/control-plane/deps';
+import { ensureEmployeeProjectPermissions } from '../src/p1/employee-project-permissions';
+import { grantHash } from '../src/intake/claims';
+import * as git from '../src/git';
 
 const actor={kind:'user',issuer:'https://auth.example.invalid',subjectId:'owner'} as const;
 const start={action:'start',expectedVersion:0,cadence:'daily',focus:''} as const;
@@ -43,6 +48,59 @@ beforeEach(()=>{
 afterEach(async()=>{await agent.close();chat.raw.close();db.raw.close();});
 const view=()=>agent.view(actor);
 const completed=()=>vi.waitFor(()=>expect(view().phase).toBe('completed'),{interval:5});
+function reader() {
+  db.run(`INSERT INTO employees(id,name,template_id,active_revision_id,state,caps_json,skills_json,created_at,updated_at)
+    VALUES('emp','X','fullstack-engineer','rev','ready','[]','["review"]','now','now')`);
+  cp.store.bindEmployeeProject('emp','a');
+  ensureEmployeeProjectPermissions(db);
+}
+
+it('checks cloud admission, original EzOne repository and read permission independently of publishing',()=>{
+  reader();
+  const row={source:'ezone-token',actor:'service',repository:'org/repo',remote:'https://example.invalid/org/repo.git'};
+  const deps={store:cp.store,state:{p1Active:true},runtime:{id:'dsh'},workspace:{dataDir:''},
+    sandboxProvider:{id:'pod',health:()=>({available:true})},
+    repositoryConnections:{connection:()=>row,intakePublisher:()=>({mode:'ezone'})}} as unknown as ControlPlaneDeps;
+  const project={...cp.store.mustProject('a'),gitlab_id:row.repository};
+  const read=()=>assertP1DiscoveryRead(deps,project,'emp');
+  expect(read).toThrow(/云端沙箱/);
+  project.settings_json=JSON.stringify({cloudAllowed:true,remoteProjectRef:row.repository});
+  const remote=vi.spyOn(git,'git').mockReturnValue({status:0,stdout:row.remote,stderr:''});
+  try {
+    expect(read).not.toThrow();
+    expect(()=>assertP1StartEnvironment(deps,project)).toThrow(/Galaxy/);
+    remote.mockReturnValueOnce({status:0,stdout:'other',stderr:''});
+    expect(read).toThrow();
+    db.run('UPDATE employee_project_permissions SET can_read=0');
+    expect(read).toThrow();
+  } finally { remote.mockRestore(); }
+});
+
+it('hides a stale Galaxy report without deleting it, then drops it when the reader is revoked',async()=>{
+  reader();
+  const future='2099-01-01T00:00:00.000Z';
+  const rule={mode:'observe',employeeId:'emp',dailyLimit:1,expiresAt:future};
+  db.run(`INSERT INTO intake_bindings(id,project_id,profile_hash,owner_json,rule_json,grant_hash,captured_at,valid_until,enabled,version)
+    VALUES('binding','a','h',?,?,?,'now',?,1,2)`,JSON.stringify(actor),JSON.stringify(rule),grantHash(db,'a',actor,'emp'),future);
+  db.run(`INSERT INTO intake_items(binding,issue,round,version,detail_json,captured_at,decision,reason,updated_at)
+    VALUES('binding','12',1,1,?,'now','observed','','now')`,JSON.stringify({status:'new',title:'历史证据'}));
+  const scope = vi.fn(async()=>{throw Error('unavailable');});
+  cp.explorationScope=scope;
+  agent.command(actor,start);
+  await completed();
+  const report=view().reports[0]!;
+  expect(report.signals.some(s=>s.kind==='galaxy')).toBe(true);
+  const next=view().nextCheckAt;
+  db.run("UPDATE intake_bindings SET problem='temporary',valid_until=NULL");
+  expect(view()).toMatchObject({reports:[],nextCheckAt:next});
+  db.run("UPDATE intake_bindings SET problem=NULL,valid_until=?",future);
+  expect(view().reports[0]?.id).toBe(report.id);
+  db.run('UPDATE employee_project_permissions SET can_read=0');
+  expect(view().reports).toEqual([]);
+  agent.command(actor,{...start,expectedVersion:view().version});
+  await completed();
+  expect(scope).toHaveBeenCalledTimes(1);
+});
 it('collects once per owner, persists the native journal and rechecks on schedule after restarting',async()=>{
   expect(view().projects.map(x=>x.id)).toEqual(['a','b']);
   expect(agent.available({kind:'local'})).toBe(false);

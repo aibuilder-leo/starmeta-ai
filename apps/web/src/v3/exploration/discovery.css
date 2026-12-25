@@ -99,3 +99,11 @@
   .discovery-status .xp-actions { gap: 7px; }
   .discovery-status .xp-actions button { padding-inline: 10px; }
 }
+
+.discovery-task {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 16px; border-radius: 12px; background: var(--xp-tint);
+}
+.discovery-task > div:first-child { flex: 1 1 230px; min-width: 0; }
+.discovery-task p { font-size: 13px; color: var(--fg-2); margin-top: 3px; }
+.discovery-task .project-draft-button { border-color: var(--xp-edge); color: var(--brand); }

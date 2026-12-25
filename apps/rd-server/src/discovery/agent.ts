@@ -10,15 +10,16 @@ import type { Db } from '../db';
 import { ProjectReader } from '../exploration/project';
 import { MinuteLimit } from '../limits';
 import type { P1HttpOptions } from '../p1/http';
+import { employeeProjectPermission } from '../p1/employee-project-permissions';
 import { assertPersonalTextSafe } from '../personal/discovery';
 import type { ProjectRow } from '../store';
 import { runDiscovery } from './analyst';
-import { internalScopeStamp, internalSignals } from './internal';
+import { galaxyReady, internalScopeStamp, internalSignals } from './internal';
 import { prepareMaterials, scrub, type DiscoveryProject } from './materials';
 import type { publicResearch } from './public';
 
 type Row = { id:string; actor:string; scope:string; data:string; version:number; failures:number; due:number|null };
-type Target = { project:ProjectRow; readers:string[] };
+type Target = { project:ProjectRow; readers:string[]; galaxyReady:boolean };
 type Mandate = { actor:CardActor; id:string; scope:string; targets:Target[] };
 type Job = Mandate & { state:DiscoveryView; failures:number };
 const iso = (now:number) => new Date(now).toISOString();
@@ -75,12 +76,15 @@ export class GlobalDiscovery {
       const readers=store.listEmployees([projectId]).filter(e=>
         e.state==='ready' && e.active_revision_id && store.readyEmployeeProjects(e.id).includes(projectId) &&
         (JSON.parse(e.skills_json) as string[]).some(s=>s==='observe'||s==='review') &&
-        (actor.kind==='local'||this.access!.allows({...actor,traceId:randomUUID()},'dispatch',
-          {kind:'employee',projectId,resourceId:e.id})));
+        (actor.kind==='local'||(employeeProjectPermission(store.database,e.id,projectId).read &&
+          this.access!.allows({...actor,traceId:randomUUID()},'dispatch',{kind:'employee',projectId,resourceId:e.id}))));
+      const settings=JSON.parse(project.settings_json);
+      const binding=store.database.get(`SELECT source,repository,remote,provider_repo_id,installation_id,request_digest
+        FROM repository_connections WHERE project_id=?`,projectId);
       stamps.push([projectId,project.name,project.repo_path,project.base_branch,project.protected_paths_json,
-        JSON.parse(project.settings_json).cloudAllowed===true,
+        settings.cloudAllowed===true,settings.codeHostKind??null,settings.remoteProjectRef??null,project.gitlab_id,binding??null,
         membership,internalScopeStamp(store,projectId,actor),readers.map(e=>[e.id,e.active_revision_id,e.version])]);
-      return {project,readers:readers.map(e=>e.id)};
+      return {project,readers:readers.map(e=>e.id),galaxyReady:galaxyReady(store,projectId,actor)};
     });
     return {actor,id:requestHash(actor),targets,scope:requestHash([stamps,store.getSetting('environment_local')??null])};
   }
@@ -119,7 +123,15 @@ export class GlobalDiscovery {
     if (!result.changes) conflict();
   }
 
-  view(actor:CardActor) {return this.load(actor).state;}
+  private visibleReports(job:Job) {
+    return job.state.reports.filter(report=>!report.signals.some(s=>s.kind==='galaxy' &&
+      job.targets.some(t=>t.project.id===s.projectId && !t.galaxyReady)));
+  }
+
+  view(actor:CardActor) {
+    const job=this.load(actor);
+    return {...job.state,reports:this.visibleReports(job)};
+  }
 
   command(actor:CardActor,command:DiscoveryCommand) {
     const job=this.load(actor);
@@ -137,7 +149,7 @@ export class GlobalDiscovery {
       if (busy(state) || this.cp.store.getSetting('kill_switch')===true) return conflict();
       if (command.action==='decide') {
         const latest=state.reports[0];
-        if (!latest || latest.id!==command.reportId || state.phase==='paused') return conflict();
+        if (!latest || latest.id!==command.reportId || state.phase==='paused' || !this.visibleReports(job).includes(latest)) return conflict();
         const idea=latest.ideas.find(i=>i.id===command.ideaId)??conflict();
         if (command.reason) assertPersonalTextSafe(command.reason);
         idea.decision={verdict:command.verdict,reason:command.reason,at:iso(Date.now())};
@@ -186,13 +198,13 @@ export class GlobalDiscovery {
 
   private async collect(job:Job,signal:AbortSignal,active:()=>boolean) {
     const projects:DiscoveryProject[]=[];
-    for (const {project,readers} of job.targets) {
+    for (const {project,readers,galaxyReady:includeGalaxy} of job.targets) {
       if (!active()) return denied();
-      const records=internalSignals(this.cp.store,project.id,job.actor);
+      const records=internalSignals(this.cp.store,project.id,job.actor).filter(s=>includeGalaxy||s.kind!=='galaxy');
       let reader:ProjectReader|undefined;
       for (const employee of readers) {
         try {
-          const paths=await this.cp.explorationScope(project.id,employee,!!this.access);
+          const paths=await this.cp.explorationScope(project.id,employee,!!this.access,'global');
           reader=new ProjectReader(project,this.home,paths,signal);
           break;
         } catch { signal.throwIfAborted(); }
@@ -208,9 +220,10 @@ export class GlobalDiscovery {
     const controller=new AbortController();
     const {signal}=controller;
     this.current={id,controller};
+    const healthChanged=()=>job.targets.some(t=>t.galaxyReady&&!galaxyReady(this.cp.store,t.project.id,actor));
     const active=()=>{
       try {
-        return !signal.aborted && this.cp.store.getSetting('kill_switch')!==true && this.mandate(actor).scope===scope;
+        return !signal.aborted && this.cp.store.getSetting('kill_switch')!==true && this.mandate(actor).scope===scope && !healthChanged();
       } catch {return false;}
     };
     const runId=randomUUID();
@@ -228,7 +241,7 @@ export class GlobalDiscovery {
       update();
       this.db.run('DELETE FROM discovery_journal WHERE owner=? AND run NOT IN (SELECT value FROM json_each(?))',
         id,JSON.stringify(state.reports.slice(0,4).map(r=>r.id)));
-      const report=await runDiscovery({runId,trigger,focus:state.focus,previous:state.reports,material,
+      const report=await runDiscovery({runId,trigger,focus:state.focus,previous:this.visibleReports(job),material,
         signal,active,rounds:this.rounds,research:this.research,
         persist:event=>{this.db.run('INSERT INTO discovery_journal VALUES(?,?,?)',id,runId,JSON.stringify(event));},
         update:team=>{state.team=team; update();}});
@@ -239,9 +252,11 @@ export class GlobalDiscovery {
     } catch (error) {
       if (!this.db.get('SELECT 1 FROM global_discovery WHERE id=? AND version=?',id,state.version)) return;
       if (this.mandate(actor).scope!==scope) {this.load(actor);return;}
-      const interrupted=!active();
-      state.phase=interrupted || ++job.failures>=3 ? 'paused' : 'failed';
+      const interrupted=signal.aborted || this.cp.store.getSetting('kill_switch')===true;
+      const changed=healthChanged();
+      state.phase=interrupted || (!changed && ++job.failures>=3) ? 'paused' : 'failed';
       state.issue=interrupted?'探索已中断，请核对平台开关后恢复。':
+        changed?'Galaxy 资料的可用性已变化，本轮已停止。请重试或等待下轮检查。':
         error instanceof Error && error.message==='empty'?'当前没有可读的项目证据，请检查仓库或项目记录。':
         '未能完成本轮研究，请核对模型、资料和团队状态。之前的报告仍可查看。';
     } finally { this.current=undefined; }

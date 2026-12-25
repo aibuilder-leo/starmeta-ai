@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import type { DiscoveryCommand, DiscoveryIdea, DiscoveryReport, DiscoverySignal } from '@starmeta-ai/contracts/rd/browser';
 import type { DiscoveryDraft } from '../assistant/Intake';
+import type { Project } from '../types';
+import { useDrafts } from '../shell/DraftActivity';
+import { ProjectDraft } from '../shell/ProjectDraft';
+import { shellLink } from '../shell/route';
 import { StarMark } from '../shell/Brand';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import { time } from './format';
@@ -8,6 +12,7 @@ import { time } from './format';
 type Props = {
   report: DiscoveryReport; reports: DiscoveryReport[]; select: (id: string) => void;
   version: number; current: boolean; disabled: boolean; command: (cmd: DiscoveryCommand) => Promise<boolean>;
+  task: { projects: Project[]; verify: (id:string) => Promise<void>; refresh: () => void };
   onDraft?: (draft: DiscoveryDraft) => void;
 };
 type Verdict = NonNullable<DiscoveryIdea['decision']>['verdict'];
@@ -57,6 +62,29 @@ function SourceList({ report }: Pick<Props, 'report'>) {
     </div>
     {visible.map(s => <Source key={s.id} signal={s} projects={report.projects}/>)}
   </section>;
+}
+
+function TaskPrompt({ idea, cited, task }: { idea: DiscoveryIdea; cited: DiscoverySignal[]; task: Props['task'] }) {
+  const { items, linked } = useDrafts();
+  const projectIds = new Set(cited.flatMap(s => s.projectId ? [s.projectId] : []));
+  const targets = task.projects.filter(p => projectIds.has(p.id));
+  const actionable = idea.priority !== 'low' && idea.horizon !== 'later' &&
+    cited.some(s => s.projectId && ['task','review','galaxy','delivery','metric','retrospective','code','commit'].includes(s.kind));
+  if (!targets.length || (idea.decision ? idea.decision.verdict !== 'adopt' : !actionable)) return null;
+  const sourceId = 'discovery:' + idea.id;
+  const existing = linked.get(sourceId);
+  if (existing) return targets.some(p => p.id === existing.projectId) ?
+    <a href={shellLink('/chat/' + encodeURIComponent(existing.chatId))}>查看已生成的任务卡 →</a> : null;
+  const pending = items.some(row => row.source === sourceId && row.state === 'preparing');
+  const text = [idea.title, '待核实的现象 · ' + idea.observation, '建议 · ' + idea.proposal,
+    '先排除反例 · ' + idea.counterpoint, '验证方法 · ' + idea.experiment, '验收标准 · ' + idea.measure].join('\n\n');
+  return <div className="discovery-task">
+    <div><strong>{idea.decision ? '建议已采纳' : '这条建议可以安排验证'}</strong>
+      <p>{projectIds.size > 1 ? '涉及多个项目，请选择一个目标项目。' : '可在「' + targets[0]!.name + '」整理任务草稿。'}确认任务卡后才会开工。</p>
+    </div>
+    <ProjectDraft key={JSON.stringify(targets.map(p => p.id).sort())} projects={targets} refresh={task.refresh} disabled={pending}
+      source={{ discovery: {sourceId,text,requireChoice:projectIds.size > 1,verify:task.verify} }}/>
+  </div>;
 }
 
 function Feedback({ idea, report, version, current, disabled, command, onDraft }: Omit<Props,'reports'|'select'> & { idea: DiscoveryIdea }) {
@@ -163,6 +191,7 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
             {cited.map(s => <Source key={s.id} signal={s} projects={report.projects}/>)}
           </details>
           <Feedback key={idea.decision?.at} idea={idea} {...props}/>
+          {current && !props.disabled && <TaskPrompt key={props.version} idea={idea} cited={cited} task={props.task}/>}
         </article>;
       })}
   </>;

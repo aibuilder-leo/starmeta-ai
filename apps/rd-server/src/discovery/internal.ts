@@ -1,7 +1,7 @@
 import { FailureRetrospectiveAnalysis, GateRuleId, IntakeIssue, requestHash, TaskStates, WaitReasons } from '@starmeta-ai/contracts/rd';
 import type { CardActor } from '../chat/task-start';
 import type { Db } from '../db';
-import { activeRule, type Binding } from '../intake/claims';
+import { grantHash, ruleOf, type Binding } from '../intake/claims';
 import { cleanGalaxyText } from '../intake/galaxy';
 import { personalActorPrefix } from '../repositories/connections';
 import type { Store } from '../store';
@@ -16,13 +16,19 @@ function ownedBindings(db: Db, projectId: string, actor?: CardActor) {
   if (!actor) return [];
   return db.all<Binding>('SELECT * FROM intake_bindings WHERE project_id=? AND enabled=1 ORDER BY id',projectId)
     .filter(binding => {
-      if (binding.problem || !binding.valid_until || !(Date.parse(binding.valid_until) > Date.now())) return false;
       try {
         if (requestHash(JSON.parse(binding.owner_json)) !== requestHash(actor)) return false;
-        activeRule(db,binding);
-        return true;
+        const rule=ruleOf(binding);
+        return !!rule && rule.mode!=='off' && Date.parse(rule.expiresAt)>Date.now() &&
+          grantHash(db,projectId,actor,rule.employeeId)===binding.grant_hash;
       } catch { return false; }
     });
+}
+
+// A failed poll is not a revocation. Exclude stale evidence without destroying history or scheduling.
+export function galaxyReady(store:Store, projectId:string, actor?:CardActor) {
+  return ownedBindings(store.database,projectId,actor).every(b=>
+    !b.problem && !!b.valid_until && Date.parse(b.valid_until)>Date.now() && store.getSetting('kill_switch')!==true);
 }
 
 export function internalScopeStamp(store: Store, projectId: string, actor?: CardActor) {
@@ -255,7 +261,7 @@ function retrospectives(db: Db, projectId: string): SignalInput[] {
 /** Caller pins one authorized project. Read only bounded evidence from its workspace, never from chat history. */
 export function internalSignals(store: Store, projectId: string, actor?: CardActor): SignalInput[] {
   const db=store.database;
-  const intake=[...galaxy(db,projectId,actor), ...githubEvents(db,projectId,actor)];
+  const intake=[...(galaxyReady(store,projectId,actor)?galaxy(db,projectId,actor):[]), ...githubEvents(db,projectId,actor)];
   const outcomes=[...deliveries(db,projectId), ...retrospectives(db,projectId)];
   const work=workSignals(db,projectId).slice(0,24-intake.length-outcomes.length);
   return [...intake,...work,...outcomes];

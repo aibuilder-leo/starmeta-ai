@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DiscoveryView, type DiscoveryCommand, type DiscoveryReport, type DiscoveryStep } from '@starmeta-ai/contracts/rd/browser';
+import { oidcMode } from '../../rd-transport';
+import { api } from '../api';
+import type { Overview } from '../types';
 import type { DiscoveryDraft } from '../assistant/Intake';
 import { rd, RdApiError } from '../http';
 import { Daybreak } from '../shell/Brand';
@@ -10,7 +13,7 @@ import { time } from './format';
 import './discovery.css';
 
 type Props = {
-  enabled: boolean; ready: boolean; preview: boolean;
+  enabled: boolean; ready: boolean; preview: boolean; overview: Overview | null; refreshChats: () => void;
   specialProjects: DiscoveryView['projects']; onDraft?: (draft: DiscoveryDraft) => void;
 };
 type Command = (cmd: DiscoveryCommand) => Promise<boolean>;
@@ -27,7 +30,7 @@ function useDiscovery() {
   const [error, fail] = useState('');
   const request = useRef<AbortController | null>(null);
   const writing = useRef(false);
-  const refresh = useCallback(async (cmd?: DiscoveryCommand) => {
+  const refresh = useCallback(async (cmd?: DiscoveryCommand, verify?: (value: DiscoveryView) => boolean) => {
     if (writing.current || (!cmd && request.current)) return false;
     request.current?.abort();
     const controller = new AbortController();
@@ -42,7 +45,7 @@ function useDiscovery() {
       if (!data.success) { set(undefined); fail('探索记录不完整，请刷新重试。'); return false; }
       set(data.data);
       fail('');
-      return true;
+      return verify ? verify(data.data) : true;
     } catch (e) {
       if (controller.signal.aborted) return false;
       if (e instanceof RdApiError && [401, 403, 404].includes(e.status)) {
@@ -135,7 +138,14 @@ function Specials({ projects }: { projects: Props['specialProjects'] }) {
   </section>;
 }
 
-function Workspace({ onDraft, specialProjects }: Pick<Props, 'onDraft' | 'specialProjects'>) {
+function taskProjects(overview: Overview | null, view: DiscoveryView) {
+  if (!overview?.discovery || overview.preview || overview.killSwitch || overview.connections?.killSwitch ||
+    (view.phase !== 'completed' && view.phase !== 'unchanged')) return [];
+  return (overview.projects ?? []).filter(p => view.projects.some(v => v.id === p.id) &&
+    (overview.dispatchableProjectIds?.includes(p.id) ?? !oidcMode));
+}
+
+function Workspace({ onDraft, specialProjects, overview, refreshChats }: Pick<Props, 'onDraft' | 'specialProjects' | 'overview' | 'refreshChats'>) {
   const { view, error, running, busy, refresh } = useDiscovery();
   const [editing, edit] = useState(false);
   const [reportId, select] = useState('');
@@ -149,6 +159,12 @@ function Workspace({ onDraft, specialProjects }: Pick<Props, 'onDraft' | 'specia
   const settings = !running && (view?.phase === 'idle' || editing);
   const steps = running || !report || (current && view?.phase === 'failed') ? view?.team : report.team;
   const blocked = busy || !!error;
+  const verifyTask = async (projectId:string) => {
+    const latest = await api.overview();
+    const valid = await refresh(undefined, data => data.version === view?.version && data.reports[0]?.id === report?.id &&
+      taskProjects(latest,data).some(p => p.id === projectId));
+    if (!valid) throw Error('探索记录或项目权限已变化，请刷新后重新核对。');
+  };
   return <>
     {error && <div className="xp-issue" role="alert">{error}<button disabled={busy} onClick={() => void refresh()}>刷新</button></div>}
     {!view ? !error && <p role="status">正在读取探索记录…</p> : <>
@@ -189,6 +205,7 @@ function Workspace({ onDraft, specialProjects }: Pick<Props, 'onDraft' | 'specia
             </div>}
             {!report && !running && !settings && <p>暂无已完成的报告。</p>}
             {report && <DiscoveryFindings key={report.id} report={report} reports={view.reports} select={select}
+              task={{projects:taskProjects(overview,view),verify:verifyTask,refresh:refreshChats}}
               version={view.version} current={current} disabled={blocked || running || settings || view.phase === 'paused'} command={command} onDraft={onDraft}/>}
           </>}
         </div>
@@ -203,11 +220,11 @@ function Workspace({ onDraft, specialProjects }: Pick<Props, 'onDraft' | 'specia
   </>;
 }
 
-export default function DiscoveryPage({ enabled, ready, preview, specialProjects, onDraft }: Props) {
+export default function DiscoveryPage({ enabled, ready, preview, specialProjects, onDraft, overview, refreshChats }: Props) {
   return <main className="pane mainpane xp-page discovery" aria-label="星伴主动探索">
     <header className="xp-header"><WorkspaceIcon name="compass" size={20}/><strong>主动探索</strong><span>星伴 · 全局</span></header>
     <div className="xp-scroll"><div className="xp-content">
-      {enabled ? <Workspace onDraft={onDraft} specialProjects={specialProjects}/> :
+      {enabled ? <Workspace overview={overview} refreshChats={refreshChats} onDraft={onDraft} specialProjects={specialProjects}/> :
         <><p role="status">{!ready ? '正在核对探索权限…' : preview ? '只读预览不提供主动探索。' :
           '当前账号暂时无法使用全局探索，请核对项目权限和模型配置。'}</p>
           <Specials projects={specialProjects}/></>}

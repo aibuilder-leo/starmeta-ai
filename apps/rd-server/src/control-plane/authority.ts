@@ -1,4 +1,5 @@
 import { assertIndependentWorkspace, isIndependentWorkspace } from '../repositories/independent-workspace';
+import { personalCheckout } from '../repositories/connections';
 import { isModelPause } from './parallel';
 import { assertIntakeTask } from '../intake/claims';
 import { CardSource, isDiffOnlyCard } from '../chat/task-start';
@@ -20,15 +21,37 @@ export function intakeForTask(task: TaskRow) {
     return CardSource.parse(JSON.parse(task.source_ref_json)).intakeRef;
 }
 
-export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: ProjectRow, intake?: CardSource['intakeRef']): void {
+function checkedSandbox(deps: ControlPlaneDeps, project: ProjectRow) {
   if ((JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
     throw new RdError(ErrorCodes.conflict, '项目未确认代码会检出到云端沙箱', { reason: 'cloud_upload_not_confirmed' });
   }
   if (!deps.sandboxProvider?.health().available) throw new RdError(ErrorCodes.not_ready, '工作沙箱不可用');
   if (!(deps.sandboxProvider.verificationProvider ?? deps.sandboxProvider).health('verify').available)
     throw new RdError(ErrorCodes.not_ready, '当前沙箱提供方尚不支持独立候选验证');
+  return deps.sandboxProvider;
+}
+
+/** Only for the global Git object reader. Does not grant a checkout, task or publishing capability. */
+export function assertP1DiscoveryRead(deps: ControlPlaneDeps, project: ProjectRow, employeeId: string) {
+  const sandbox = checkedSandbox(deps,project);
+  if (!deps.state.p1Active || deps.runtime.id!=='dsh' || sandbox.id==='fake' ||
+      !deps.store.readyEmployeeProjects(employeeId).includes(project.id) ||
+      !employeeProjectPermission(deps.store.database,employeeId,project.id).read)
+    throw new RdError(ErrorCodes.unauthorized_action,'当前环境或员工未获准读取项目源码');
+  const connection = deps.repositoryConnections?.connection(project.id);
+  if (!connection || isIndependentWorkspace(deps.store,project.id)) return assertP1StartEnvironment(deps,project);
+  const settings = JSON.parse(project.settings_json) as { codeHostKind?:string; remoteProjectRef?:string };
+  const origin = git(project.repo_path,['remote','get-url','origin'],deps.workspace.dataDir);
+  if (personalCheckout(connection) || !connection.repository || connection.repository!==project.gitlab_id ||
+      settings.remoteProjectRef!==connection.repository || origin.status!==0 || origin.stdout.trim()!==connection.remote ||
+      (connection.source==='ezone-token' ? !!settings.codeHostKind : settings.codeHostKind!=='github'))
+    throw new RdError(ErrorCodes.unauthorized_action,'项目与只读仓库连接不匹配');
+}
+
+export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: ProjectRow, intake?: CardSource['intakeRef']): void {
+  const sandbox = checkedSandbox(deps,project);
   if (isIndependentWorkspace(deps.store, project.id)) {
-    if (deps.runtime.id !== 'dsh' || deps.sandboxProvider.id === 'fake')
+    if (deps.runtime.id !== 'dsh' || sandbox.id === 'fake')
       throw new RdError(ErrorCodes.not_ready, '独立工作区需要真实模型和已准入的云端沙箱');
     assertIndependentWorkspace(deps.store, project, deps.workspace.dataDir);
     return;
@@ -36,7 +59,7 @@ export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: Projec
   if (intake?.baseSha) {
     const row = deps.repositoryConnections?.connection(project.id);
     const origin = git(project.repo_path, ['remote','get-url','origin'], deps.workspace.dataDir);
-    if (deps.runtime.id !== 'dsh' || deps.sandboxProvider.id === 'fake' || row?.source !== 'ezone-token' ||
+    if (deps.runtime.id !== 'dsh' || sandbox.id === 'fake' || row?.source !== 'ezone-token' ||
         origin.status !== 0 || row.remote !== origin.stdout.trim() ||
         (intake.repairTarget && !deps.repositoryConnections?.intakePublisher(project.id)?.matchesRepository?.(
           project.gitlab_id ?? '', row.remote)))

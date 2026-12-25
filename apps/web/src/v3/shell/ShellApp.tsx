@@ -359,7 +359,7 @@ export function ShellApp() {
           projectId={route.id} projects={exploreProjects} ready={scopeReady} onDraft={refreshChats} /> :
         route.name === 'explore' ? <Suspense fallback={<main className="pane mainpane empty" role="status">正在打开主动探索…</main>}>
           <DiscoveryPage key={discoveryScope} enabled={discovery} ready={scopeReady} preview={!!overview?.preview}
-            specialProjects={exploreProjects} onDraft={overview?.personalAgent ? draft => {
+            specialProjects={exploreProjects} overview={overview} refreshChats={refreshChats} onDraft={overview?.personalAgent ? draft => {
               setHandoff({ scope: discoveryScope, draft });
               go('/assistant/new');
             } : undefined} />
