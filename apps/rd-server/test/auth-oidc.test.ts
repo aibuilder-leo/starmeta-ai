@@ -373,7 +373,9 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
 
   it('preserves registered three-pane routes with their original query', () => {
     for (const route of [
-      'brief', 'brief/tsk_7?shell=3', 'g/tsk_7', 'groups/group-1', 'chat/c_2', 'meetings/p-2',
+      'brief', 'brief/tsk_7?shell=3', 'g/tsk_7', 'groups/group-1', 'chat', 'chat/c_2', 'meetings/p-2',
+      'explore/p-1', 'admin/project/p-1/intake?shell=3', 'p/p-1/intake',
+      'admin/settings/integrations', 'admin/settings/kstaff', 'settings/kstaff', 'settings/runtime',
       'dm/emp_3', 'admin/project/p-1', 'admin/project/p-1/releases', 'p/p-1/links',
       'admin/settings', 'admin/settings/notify', 'team?root=tsk_7', 'releases?project=p-1',
     ]) {
@@ -384,6 +386,7 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
       'brief/tsk_1/extra', 'chat//c', 'groups/', 'dm/%2f', 'g/.', 'meetings/%2e%2e',
       'admin/project//overview', 'admin/project/%2e%2e/members', 'admin/project/p1/admin',
       'p/p1//run', 'admin/settings/run', 'admin/settings/account/edit', 'admin/unlisted',
+      'admin/project/p1/kstaff', 'admin/settings/intake', 'settings/unknown', 'explore/', 'explore/p%2f1',
     ]) expect(loginReturnTo('/#/v3/' + route), route).toBeUndefined();
   });
 
