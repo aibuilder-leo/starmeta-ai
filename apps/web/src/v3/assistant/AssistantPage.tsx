@@ -5,7 +5,7 @@ import { post, rd, RdApiError } from '../http';
 import type { Overview } from '../types';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import { assistantApi, assistantLink, type AssistantRoute } from './route';
-import { Intake, type NewItem } from './Intake';
+import { Intake, type NewItem, type DiscoveryDraft } from './Intake';
 import { Detail, statusLabel, stamp, finished, type Command } from './Detail';
 import './assistant.css';
 
@@ -18,7 +18,8 @@ function errorText(reason: unknown) {
   return '暂时无法连接助理，请稍后重试。';
 }
 
-export default function AssistantPage({ overview, route, refreshCount }: {
+export default function AssistantPage({ overview, route, refreshCount, draft }: {
+  draft?: DiscoveryDraft;
   overview: Overview; route: AssistantRoute; refreshCount: () => void;
 }) {
   const [items, setItems] = useState<PersonalItem[]>();
@@ -137,7 +138,7 @@ export default function AssistantPage({ overview, route, refreshCount }: {
       {saved && <p role="status" className="pa-saved">{saved}</p>}
       {paused && <p className="pa-alert">紧急停用中，暂时无法发起新核对。</p>}
       {!visible ? !failed && <p role="status">正在读取个人事项…</p>
-        : creating ? <Intake key={JSON.stringify(route.task)} projects={ownerProjects} initial={route.task} existing={visible.filter(item => !finished(item))}
+        : creating ? <Intake key={JSON.stringify([route.task, !!draft])} draft={draft} projects={ownerProjects} initial={route.task} existing={visible.filter(item => !finished(item))}
             busy={busy || paused} submit={create} error={error}/>
         : !route.id ? <Inbox items={visible}/>
         : selected ? <Detail key={selected.id} item={selected} projects={ownerProjects} busy={busy} paused={paused} error={error} run={command}/>

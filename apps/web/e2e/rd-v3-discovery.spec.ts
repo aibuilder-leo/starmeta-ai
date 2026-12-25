@@ -1,0 +1,144 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { DiscoveryCommand, DiscoveryIdea, DiscoveryReport, DiscoveryView } from '@starmeta-ai/contracts/rd/browser';
+
+const projects = [{ id: 'board', name: '交付工作台' }, { id: 'editor', name: '编排工具' }];
+const at = '2026-12-23T08:00:00Z';
+const example: DiscoveryIdea = {
+  id: '478461c6-b74b-4b6e-8bd1-10d5de78c889', kind: 'problem', priority: 'high', horizon: 'now',
+  title: '重试可能产生重复交付', observation: '两个项目都出现超时重试。', impact: '同一份结果会被处理两次。',
+  proposal: '复用首次请求的编号。', counterpoint: '可能只是界面重复展示。', experiment: '重放同一请求，核对服务端记录。',
+  measure: '每个请求仅写入一次。', evidence: ['S1','S2'], decision: null,
+};
+const opportunity: DiscoveryIdea = {
+  ...example, id: 'fb898c39-053f-41ee-93aa-a8a887e65b5a', kind: 'opportunity', priority: 'medium', horizon: 'next',
+  title: '把故障重放做成回归用例', proposal: '提取不含业务数据的重试场景。', evidence: ['S1','S3'],
+};
+const report: DiscoveryReport = {
+  id: '599b41b8-9a25-4d7b-acd6-7ae1446c258e', createdAt: at, trigger: 'schedule',
+  projects, summary: '优先核对重试记录，再评估自动回归。', ideas: [example,opportunity],
+  team: [{ id: 'review', title: '反例复核', state: 'done' }], gaps: ['缺少用户反馈。'],
+  signals: [
+    { id: 'S1', projectId: 'board', kind: 'task', title: '请求超时', ref: 'T-1', detail: '请求超过一分钟。' },
+    { id: 'S2', projectId: 'editor', kind: 'galaxy', title: '提交按钮重复点击', ref: '#9', detail: '耗时长时可重复点击。' },
+    { id: 'S3', projectId: null, kind: 'research', title: '重试策略', ref: '方法介绍', detail: '复现超时案例。',
+      url: 'https://example.com/retry' },
+  ],
+};
+const previous: DiscoveryReport = { ...report, id: 'a8b92dd3-670b-4124-b54b-f70170bbb21c', summary: '上轮记录', createdAt: '2026-12-21T08:00:00Z' };
+const initial: DiscoveryView = {
+  version: 0, phase: 'idle', projects, focus: '', cadence: 'once', team: [], nextCheckAt: null,
+  lastCheckedAt: null, issue: null, reports: [],
+};
+const completed: DiscoveryView = {
+  ...initial, phase: 'completed', version: 3, cadence: 'weekly', lastCheckedAt: at, nextCheckAt: '2026-12-30T08:00:00Z',
+  reports: [report, previous],
+};
+
+async function setup(page: Page, view: DiscoveryView, preview = false) {
+  const state = { view, revoked: false, reads: 0, writes: [] as string[], commands: [] as DiscoveryCommand[] };
+  await page.route('**/rd-api/api/**', route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (req.method() !== 'GET') state.writes.push(path);
+    if (path.endsWith('/overview')) return route.fulfill({ json: {
+      projects, employees: [], sessions: { inbox: [], active: [], recent: [] }, triggers: [], inbox: [], active: [], recent: [],
+      discovery: true, personalAgent: true, explorationProjectIds: ['board'], ...(preview ? {preview:{readOnly:true}} : {}),
+    } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: {chats:[]} });
+    if (path.endsWith('/personal-agent/unread')) return route.fulfill({ json: {unread:0} });
+    if (path.endsWith('/personal-agent')) return route.fulfill({ json: {items:[]} });
+    if (!path.endsWith('/discovery')) return route.fulfill({ status: 404, json: {} });
+    if (state.revoked) return route.fulfill({ status: 403, json: {error:{message:'探索权限已变更'}} });
+    if (req.method() === 'POST') {
+      const cmd: DiscoveryCommand = req.postDataJSON();
+      state.commands.push(cmd);
+      if (cmd.action === 'start') state.view = { ...initial, phase: 'researching', cadence: cmd.cadence, version: 1,
+        team: [{ id: 'review', title: '反例复核', state: 'running' }] };
+      if (cmd.action === 'decide') state.view = { ...completed, version: 4, reports: [{
+        ...report, ideas: report.ideas.map(i => i.id === cmd.ideaId ? { ...i, decision: {verdict:cmd.verdict,reason:cmd.reason,at} } : i),
+      }, previous] };
+      if (cmd.action === 'pause') state.view = { ...completed, phase: 'paused', version: 4, nextCheckAt: null };
+      if (cmd.action === 'resume') state.view = { ...completed, version: 5 };
+    } else state.reads++;
+    return route.fulfill({ json: state.view });
+  });
+  return state;
+}
+
+test('主动探索覆盖全部获准项目，不用指派员工，研究结束后可核对证据、采纳并预填个人草稿', async ({ page }) => {
+  const state = await setup(page, initial);
+  await page.goto('/#/v3?shell=3');
+  await page.getByRole('combobox',{name:'新对话关联项目'}).selectOption('editor');
+  await page.getByRole('button', {name:'主动探索',exact:true}).click();
+  await expect(page).toHaveURL(/#\/v3\/explore$/);
+  const scope = page.getByRole('region',{name:'探索范围'});
+  await expect(scope).toContainText('编排工具');
+  await expect(scope).toContainText('交付工作台');
+  await expect(page.getByRole('link',{name:'交付工作台 →'})).toHaveAttribute('href','#/v3/explore/board');
+  await expect(page.getByRole('combobox',{name:'负责员工'})).toHaveCount(0);
+  expect(state.writes).toEqual([]);
+  await page.getByRole('combobox',{name:'探索频率'}).selectOption('weekly');
+  await page.getByRole('button',{name:'开启持续探索'}).click();
+  await expect(page.getByRole('region',{name:'探索团队'})).toContainText(/反例复核\s*进行中/);
+  expect(state.commands).toEqual([{action:'start',cadence:'weekly',focus:'',expectedVersion:0}]);
+  state.view = completed;
+  await expect(page.getByText(report.summary)).toBeVisible({timeout:8500});
+  await page.getByRole('button',{name:'迭代机会'}).click();
+  await expect(page.getByRole('article',{name:example.title})).toHaveCount(0);
+  const card = page.getByRole('article',{name:opportunity.title});
+  await card.getByText('反例与验证方案').click();
+  await expect(card.getByText(opportunity.counterpoint)).toBeVisible();
+  await expect(card).toContainText(opportunity.measure);
+  await card.getByText('查看证据',{exact:false}).click();
+  await expect(card.getByRole('link',{name:/重试策略/})).toHaveAttribute('href','https://example.com/retry');
+  await card.getByRole('button',{name:'采纳',exact:true}).click();
+  expect(state.commands).toHaveLength(1);
+  await card.getByLabel('决定理由（选填）').fill('先做小规模验证');
+  await card.getByRole('button',{name:'确认采纳'}).click();
+  await card.getByRole('button',{name:'交给助理核对'}).click();
+  await expect(page).toHaveURL(/#\/v3\/assistant\/new$/);
+  await expect(page.getByLabel('事项标题')).toHaveValue(opportunity.title);
+  await expect(page.getByLabel('探索建议')).toHaveValue(/提取不含业务数据的重试场景/);
+  expect(state.commands[1]).toEqual({action:'decide',expectedVersion:3,reportId:report.id,ideaId:opportunity.id,verdict:'adopt',reason:'先做小规模验证'});
+  expect(state.writes).toEqual(['/rd-api/api/discovery','/rd-api/api/discovery']);
+  await page.reload();
+  await expect(page.getByLabel('事项标题')).toHaveValue('');
+});
+
+test('移动端深色模式切换来源和历史报告，暂停与恢复后权限撤销会清空卡片', async ({ page }) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.emulateMedia({colorScheme:'dark'});
+  const state = await setup(page, completed);
+  await page.goto('/#/v3/explore?shell=3');
+  const panel = page.getByRole('main',{name:'星伴主动探索'});
+  await expect(panel).toContainText(report.summary);
+  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+  await panel.getByRole('button',{name:'资料来源'}).click();
+  await panel.getByLabel('按项目筛选').selectOption({label:'仅公开资料'});
+  const sources = panel.getByRole('region',{name:'资料来源'});
+  await expect(sources).toContainText('重试策略');
+  await expect(sources).not.toContainText('提交按钮重复点击');
+  await panel.getByLabel('查看历史报告').selectOption(previous.id);
+  await expect(panel).toContainText(previous.summary);
+  await expect(panel.getByRole('button',{name:'采纳',exact:true})).toHaveCount(0);
+  expect(await panel.locator('.xp-scroll').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await panel.getByLabel('查看历史报告').selectOption('');
+  await panel.getByRole('button',{name:'暂停'}).click();
+  await panel.getByRole('button',{name:'恢复探索'}).click();
+  await expect(panel.getByRole('button',{name:'暂停'})).toBeVisible();
+  expect(state.commands).toEqual([{action:'pause',expectedVersion:3},{action:'resume',expectedVersion:4}]);
+  state.revoked = true;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(panel.getByRole('alert')).toContainText('探索权限已变更');
+  await expect(panel).not.toContainText(report.summary);
+  await expect(panel.getByRole('article')).toHaveCount(0);
+});
+
+test('只读预览不拉取个人探索记录，也不能启动研究', async ({ page }) => {
+  const state = await setup(page, completed, true);
+  await page.goto('/#/v3/explore?shell=3');
+  await expect(page.getByText('只读预览不提供主动探索。')).toBeVisible();
+  await expect(page.getByRole('button',{name:'主动探索'})).toHaveCount(0);
+  expect(state.reads).toBe(0);
+  expect(state.writes).toEqual([]);
+});

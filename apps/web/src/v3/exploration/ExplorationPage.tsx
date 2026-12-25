@@ -18,18 +18,6 @@ const phaseTitle: Record<ExplorationPhase, string> = {
 };
 const cadenceLabel = { once: '仅本次', daily: '每天', weekly: '每周' };
 
-const link = (project: Project) => '/explore/' + encodeURIComponent(project.id);
-
-export function ExplorationNav({ go, active, current, projects }: {
-  go: (path: string) => void; active: boolean; current: string | undefined; projects: Project[];
-}) {
-  const project = projects.find(p => p.id === current) ?? projects[0];
-  if (!project) return null;
-  return <button type="button" className="work-story" aria-current={active ? 'page' : undefined} onClick={() => go(link(project))}>
-    <WorkspaceIcon name="compass"/> 主动探索
-  </button>;
-}
-
 function Config({ view, busy, command, cancel }: {
   view: ExplorationView; busy: boolean; command: Commands; cancel?: () => void;
 }) {
@@ -167,7 +155,7 @@ export function ExplorationPage({ projects, projectId, ready, onDraft }:{
 }) {
   const project = projects.find(p => p.id === projectId);
   return <main className="pane mainpane xp-page">
-    <header className="xp-header"><WorkspaceIcon name="compass" size={20}/><strong>主动探索</strong>
+    <header className="xp-header"><WorkspaceIcon name="compass" size={20}/><a href={shellLink('/explore')}>主动探索</a><strong>项目专项</strong>
       {project && (projects.length > 1 ? <select aria-label="探索项目" value={projectId}
         onChange={e => { location.hash = shellLink('/explore/' + encodeURIComponent(e.target.value)); }}>
         {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}

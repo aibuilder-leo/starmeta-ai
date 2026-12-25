@@ -94,6 +94,7 @@ const protectedReadRoutes = new Set([
   '/api/wps/meeting-entry',
   '/api/wps/meeting-grant',
   '/api/personal-agent', '/api/personal-agent/unread', '/api/personal-agent/tasks',
+  '/api/discovery',
   '/api/projects/:id/exploration',
   '/api/projects/:id/intake',
   '/api/groups/candidates', '/api/groups/:id/works',
@@ -139,6 +140,7 @@ const protectedReadRoutes = new Set([
 const protectedWriteRoutes = new Set([
   'POST /api/wps/meeting-grant',
   'POST /api/personal-agent', 'POST /api/personal-agent/:id', 'DELETE /api/personal-agent/:id',
+  'POST /api/discovery',
   'POST /api/projects/:id/exploration',
   'POST /api/projects/:id/intake',
   'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',

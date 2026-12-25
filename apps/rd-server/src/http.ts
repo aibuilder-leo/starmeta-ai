@@ -4,6 +4,8 @@ import { registerGroups } from './chat/groups';
 import { registerMeetings } from './chat/meetings';
 import type { PersonalAgent } from './personal/agent';
 import { registerPersonalAgent } from './personal/http';
+import type { GlobalDiscovery } from './discovery/agent';
+import { discoveryActor, registerDiscovery } from './discovery/http';
 import { registerIntake, intakeAvailability } from './intake/http';
 import type { ProjectIntake } from './intake/service';
 import type { ProjectExplorations } from './exploration/agent';
@@ -163,6 +165,7 @@ export interface HttpOptions {
   wpsGroups?: Pick<WpsGroupBridge, 'source'>;
   meetingNotes?: MeetingNotes;
   personal?: PersonalAgent;
+  discovery?: GlobalDiscovery;
   explorations?: ProjectExplorations;
   intake?: ReadonlyMap<string,ProjectIntake>;
   cards?: TaskCards;
@@ -265,6 +268,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
 
   p1?.register(app);
   if (options.personal && !options.p1?.preview) registerPersonalAgent(app, options.personal, p1);
+  if (options.discovery && !options.p1?.preview) registerDiscovery(app, options.discovery, p1);
   if (options.intake && !options.p1?.preview) registerIntake(app,options.intake,p1);
   if (options.explorations && !options.p1?.preview) registerExplorations(app, options.explorations, p1);
   registerEmployeeModels(app, cp, p1, options.modelProbe);
@@ -873,6 +877,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   const readOverview = async (req: FastifyRequest) => {
     const value = await (p1 ? p1.overview(req, cp, options.repositories?.personalPolicy) : cp.overview());
     const availability: PersonalAvailability & { intakeProjectIds?: string[] } = options.personal ? { personalAgent: true } : {};
+    if (options.discovery && !options.p1?.preview && options.discovery.available(discoveryActor(req,p1))) availability.discovery = true;
     if (options.intake && !options.p1?.preview) availability.intakeProjectIds = intakeAvailability(req,value.projects ?? [],options.intake,p1);
     if (options.explorations && !options.p1?.preview) {
       const ids = explorationAvailability(req, value.projects ?? [], options.explorations, p1);
