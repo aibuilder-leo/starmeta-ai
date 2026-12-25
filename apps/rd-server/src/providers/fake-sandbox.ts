@@ -234,18 +234,18 @@ export class FakeSandboxProvider implements SandboxProvider {
     this.assertSandboxCwd(sandboxId, req.cwd);
     this.commands.push({ command, readOnly: req.readOnly, cwd: req.cwd });
     onOutput({ stream: 'cmd', text: `${DEFAULT_COMMAND_PREFIX}${command}\n` });
-    if (req.signal?.aborted) return { exitCode: null, status: 'cancelled', durationMs: 0 };
+    if (req.signal?.aborted) return { simulated: true, exitCode: null, status: 'cancelled', durationMs: 0 };
     const started = Date.now();
     if (this.faults.execTimeout || this.replay[command]?.timeout) {
       onOutput({ stream: 'stderr', text: '模拟：执行超时\n' });
-      return { exitCode: null, status: 'timeout', durationMs: Math.max(0, req.timeoutMs) };
+      return { simulated: true, exitCode: null, status: 'timeout', durationMs: Math.max(0, req.timeoutMs) };
     }
     const replay = this.replay[command] ?? {};
     const defaults = record.purpose === 'verify' ? VERIFY_DEFAULT_STDOUT : DEFAULT_STDOUT;
     for (const line of replay.stdout ?? defaults) onOutput({ stream: 'stdout', text: `${line}\n` });
     for (const line of replay.stderr ?? []) onOutput({ stream: 'stderr', text: `${line}\n` });
     // 模拟执行不写入、不提交，避免模拟结果伪装成真实执行证据。
-    return { exitCode: replay.exitCode ?? 0, status: 'exited', durationMs: replay.durationMs ?? Math.max(1, Date.now() - started) };
+    return { simulated: true, exitCode: replay.exitCode ?? 0, status: 'exited', durationMs: replay.durationMs ?? Math.max(1, Date.now() - started) };
   }
 
   async exportCandidate(sandboxId: string, baseSha: string): Promise<SandboxCandidate> {

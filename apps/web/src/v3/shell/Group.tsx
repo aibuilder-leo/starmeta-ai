@@ -1,4 +1,5 @@
 import { readyForProject } from '../employee/assignments';
+import { ProjectDraft } from './ProjectDraft';
 import { OriginTag } from './ScenarioBoard';
 import { AcceptDelivery } from '../work/ManualAcceptance';
 import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
@@ -9,18 +10,17 @@ import './group-questions.css';
 import './task-room.css';
 import { RdApiError, post } from '../http';
 import { Markdown } from '../Markdown';
-import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
+import { DeliveryDetail } from './DeliveryDetail';
 import { WatchTask } from '../assistant/Entry';
 import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { api, openSessionStream } from '../api';
-import type { V3Employee, V3Session } from '../types';
+import type { Project, V3Employee, V3Session } from '../types';
 import { TeamRoom } from './TeamRoom';
-import { parsePatch } from '../work/diff';
 import { shellApi, type TeamTimelineItem } from './api';
 import { EmpAv, Ring, Typing } from './parts';
 import { Profile } from './Profile';
-import { excerpt, deliveryLabel, testSummary, proofOf, currentReport, versionOf, meetingEvidence } from './evidence';
+import { excerpt, deliveryLabel, testSummary, deliveryProof, versionOf, meetingEvidence } from './evidence';
 import { useGroupMentions } from './GroupMentions';
 import { Voice } from './Voice';
 import { currentProgress, WorkTerminal } from './WorkTerminal';
@@ -32,7 +32,7 @@ import './task-overview.css';
  * 群里的“批准 / 通过”直接调用现有闸门与交付决定接口，权限与两人规则不变。
  */
 
-export function useGroup(id: string) {
+export function useGroup(id: string, onTaskChanged: () => void) {
   const [session, setSession] = useState<V3Session>();
   const [items, setItems] = useState<TeamTimelineItem[]>([]);
   const [error, setError] = useState<string>();
@@ -121,7 +121,16 @@ export function useGroup(id: string) {
       window.removeEventListener('focus', whenVisible);
     };
   }, [id, refresh]);
-  return { session, items, tasks: session?.session.team?.tasks ?? [], error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
+  // Every entry point uses the displayed revision and invalidates the same inbox after success.
+  const decide = async (result: {decision:'accept'; manualConfirmation?:ManualConfirmation} | {decision:'reject'; comment:string}) => {
+    if (!session) return;
+    const {id:taskId, version, deliveryVersion} = session.task;
+    await api.decideDelivery(taskId, deliveryVersion, {expectedVersion:version, ...result});
+    onTaskChanged();
+  };
+  const accept = (manualConfirmation?: ManualConfirmation) => decide({ decision:'accept', ...(manualConfirmation ? {manualConfirmation} : {}) });
+  const reject = (comment:string) => decide({decision:'reject', comment});
+  return { session, items, accept, reject, tasks: session?.session.team?.tasks ?? [], error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
 }
 
 type Group = ReturnType<typeof useGroup>;
@@ -142,7 +151,8 @@ function DesignSummary({ report }: { report: { conclusion: string; recommendatio
     <dd>{text.split(/(`[^`\n]+`)/u).map((part,n)=>n%2 ? <code key={n}>{part.slice(1,-1)}</code> : part)}</dd></Fragment>)}</dl>;
 }
 
-export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
+export function GroupMain({ projects, refreshChats, group, employees, meName, speech, onTaskChanged }: {
+  projects: Project[]; refreshChats: () => void;
   speech: boolean; group: Group; employees: V3Employee[]; meName: string; onTaskChanged?: () => void;
 }) {
   const { session, items, refresh } = group;
@@ -152,7 +162,7 @@ export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
   const participants = employees.filter(e => members.includes(e.id));
   const composer = useGroupMentions(participants.filter(e => !e.projectReadiness || readyForProject(e, session?.task.projectId)), 'task', busy || !session || Boolean(session?.task.groupDissolvedAt));
   const [actionError, setActionError] = useState('');
-  const [feedback, setFeedback] = useState<number>();
+  const [feedback, setFeedback] = useState<{version:number; draft:string}>();
   const comment = feedback === undefined ? '' : reworkComment(composer.text, participants.map(e => e.name));
   const canSubmitFeedback = !!comment && comment.length <= 2000 && !busy;
   const [answerNote, setAnswerNote] = useState('');
@@ -221,15 +231,25 @@ export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
       onTaskChanged?.();
     });
   };
+  const startFeedback = () => {
+    if (!review || feedback || busy) return;
+    setFeedback({version:review.version, draft:composer.text});
+    composer.reset(owner ? '@' + owner.name + ' ' : '', true);
+  };
+  const finishFeedback = () => {
+    setFeedback(undefined);
+    setActionError('');
+    composer.reset(feedback?.draft ?? '', true);
+  };
   const send = () => {
     const text = composer.text.trim();
     if (readOnlyPreview || session.task.groupDissolvedAt || !text || busy) return;
     if (feedback !== undefined) {
       if (!canSubmitFeedback) return;
-      if (!review || feedback !== review.version || !canDecide) {
+      if (!review || feedback.version !== review.version || !canDecide) {
         setActionError('交付版本或审阅权限已变更，请取消后重新选择操作'); return;
       }
-      void act(async () => { await api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'reject', comment }); setFeedback(undefined); composer.reset(); });
+      void act(async () => { await group.reject(comment); finishFeedback(); });
       return;
     }
     void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); composer.reset(); });
@@ -282,8 +302,8 @@ export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
           <div className={'card' + (review ? ' attn' : '')}><h2>{'设计方案 v' + session.task.deliveryVersion} {session.task.state === 'done' && <span className="chip ok">已确认</span>}</h2>
             <DesignSummary report={report} />
             {report.unreadSystems.length > 0 && <div className="fi-s">{'未读取：' + report.unreadSystems.map(s => s === 'monitor' ? '监控' : s === 'log' ? '日志' : s).join('、')}</div>}
-            {review && canDecide && <div className="acts"><AcceptDelivery session={session} className="btn ink" disabled={busy} label="确认方案" accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>
-              <button className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>提意见</button></div>}</div></div></div>}
+            {review && canDecide && <div className="acts"><AcceptDelivery session={session} className="btn ink" disabled={busy} label="确认方案" accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>
+              <button className="btn" disabled={busy || !!feedback} onClick={startFeedback}>提意见</button></div>}</div></div></div>}
         {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
           {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
         {design?.buildTaskId && <div className="sys"><a className="btn" href={shellLink('/g/' + design.buildTaskId)}>{design.continuedIn ? '已转交开发，进入 ' + design.continuedIn.publicNumber : '查看开发工作项'}</a></div>}
@@ -299,9 +319,13 @@ export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
         </div>}
         {actionError && <div role="alert" className="tiny">{actionError}</div>}
         {!design && session.task.state === 'done' && report && 'conclusion' in report &&
-          <div className="sys"><button type="button" className="btn sm" onClick={showDelivery}>
+          <div className="sys report-actions"><button type="button" className="btn sm" onClick={showDelivery}>
             <WorkspaceIcon name="note" size={15}/>查看分析报告
-          </button></div>}
+          </button>
+          {!readOnlyPreview && session.task.workKind === 'analysis' && report.recommendation && <ProjectDraft
+            projects={projects.filter(p => p.id === session.task.projectId)} refresh={refreshChats}
+            source={{taskNumber:session.task.publicNumber, recommendation:report.recommendation}}/>}
+          </div>}
         {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>已提交{review.report ? '报告' : '成果'}，请审阅。</div>
           <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+session.task.title}</h2>
@@ -310,12 +334,12 @@ export function GroupMain({ group, employees, meName, speech, onTaskChanged }: {
             {review.report && 'unreadSystems' in review.report && review.report.unreadSystems.length > 0 &&
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
             <div className="acts"><button type="button" className="btn ink" onClick={showDelivery}>{review.report ? '查看报告' : '看改动'}</button>
-              {canDecide && <><AcceptDelivery session={session} className="btn" disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>
-              <button type="button" className="btn" onClick={() => { setFeedback(review.version); composer.reset(owner ? '@' + owner.name + ' ' : '', true); }}>要改…</button></>}</div></div></div></div>}
+              {canDecide && <><AcceptDelivery session={session} className="btn" disabled={busy} accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>
+              <button type="button" className="btn" disabled={busy || !!feedback} onClick={startFeedback}>要改…</button></>}</div></div></div></div>}
       </div></div>
       {readOnlyPreview ? <div className="task-preview">只读预览 · 无法发送消息或提交决定</div> :
-      <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback} 提意见
-        <button type="button" className="btn sm" disabled={busy} onClick={() => { setFeedback(undefined); setActionError(''); composer.reset(); }}>取消</button></div>}
+      <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback.version} 提意见
+        <button type="button" className="btn sm" disabled={busy} onClick={finishFeedback}>取消</button></div>}
         {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
         {feedback !== undefined ? <p className="mention-audience">
@@ -370,10 +394,11 @@ function changeSummary(session: V3Session, version: number): string {
   if (delivery?.report) return 'conclusion' in delivery.report ? '已提交分析报告' : '已提交评审报告';
   const files = delivery?.codingArtifacts?.status === 'available' ? delivery.codingArtifacts.files : [];
   const add = files.reduce((n, file) => n + (file.additions ?? 0), 0), del = files.reduce((n, file) => n + (file.deletions ?? 0), 0);
-  const tests = proofOf(session)?.tests ?? [];
+  const proof = deliveryProof(session);
+  const tests = proof?.tests ?? [];
   const testResult = testSummary(tests);
   return [files.length ? `${files.length} 个文件 +${add} −${del}` : null, tests.length ? `${testResult.text}` : null,
-    proofOf(session)?.rangeCheck === 'pass' ? '改动都在方案范围内' : proofOf(session)?.rangeCheck ? '有计划外改动' : null].filter(Boolean).join(' · ');
+    proof?.rangeCheck === 'pass' ? '改动都在方案范围内' : proof?.rangeCheck ? '有计划外改动' : null].filter(Boolean).join(' · ');
 }
 
 function memberIds(session: V3Session, employees: V3Employee[]): string[] {
@@ -411,7 +436,7 @@ function stagesOf(session: V3Session): Record<StageKey, StageState> {
   }
   if (result.plan === 'done' && !session.plan) result.plan = 'unknown';
   if (result.check === 'done') {
-    const proof = proofOf(session);
+    const proof = deliveryProof(session);
     result.check = !proof ? 'unknown' : proof.passed ? 'done' : 'failed';
   }
   return result;
@@ -432,13 +457,17 @@ function StageMark({ state }: { state: StageState }) {
 
 type Focus = { kind: 'overview' } | { kind: 'lane'; id: string } | { kind: 'diff' } | { kind: 'person'; id: string } | { kind: 'ctx'; id: 'plan' | 'request' };
 
-export function TaskRight({ group, employees, collapsed, onToggle, conversation = group }: { group: Group; conversation?: Group; employees: V3Employee[]; collapsed: boolean; onToggle: () => void }) {
+export function TaskRight({ group, employees, collapsed, onToggle, conversation = group, reviewLink }: { group: Group; conversation?: Group; employees: V3Employee[]; collapsed: boolean; onToggle: () => void; reviewLink: boolean }) {
   const { session, items, refresh } = group;
-  const [focus, setFocus] = useState<Focus>(() => new URLSearchParams(location.hash.split('?')[1]).get('focus') === 'diff' ? { kind: 'diff' } : { kind: 'overview' });
+  const [focus, setFocus] = useState<Focus>({ kind: reviewLink ? 'diff' : 'overview' });
   const [hist, setHist] = useState<Focus[]>([]);
+  useEffect(() => {
+    setFocus({kind:reviewLink ? 'diff' : 'overview'});
+    setHist([]);
+  },[reviewLink]);
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
-  const go = (next: Focus) => { setHist((h) => [...h, focus].slice(-10)); setFocus(next); if (collapsed) onToggle(); };
+  const go = (next: Focus) => { if (next.kind !== 'diff' || focus.kind !== 'diff') setHist((h) => [...h, focus].slice(-10)); setFocus(next); if (collapsed) onToggle(); };
   useEffect(() => {
     const onFocus = (event: Event) => go((event as CustomEvent<Focus>).detail);
     window.addEventListener('sm-focus', onFocus);
@@ -473,7 +502,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     : review ? { title: (designStage ? '设计方案 v' + review.version : session.mr ? 'PR #' + session.mr.iid : '成果 v' + review.version) + (canDecide ? ' 等你审阅' : ' 待审阅'),
       desc: designStage && review.report && 'conclusion' in review.report ? review.report.conclusion : changeSummary(session, review.version),
       acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>{review?.report ? '查看报告' : '看改动'}</button>}
-        {canDecide && <AcceptDelivery session={session} className={designStage ? 'btn ink sm' : 'btn sm'} label={designStage ? '确认方案' : '通过'} disabled={busy} accept={manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) }))}/>}</> }
+        {canDecide && <AcceptDelivery session={session} className={designStage ? 'btn ink sm' : 'btn sm'} label={designStage ? '确认方案' : '通过'} disabled={busy} accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>}</> }
     : session.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length ? { title: canAnswerQuestions(session) ? '有问题等你回答' : '等待负责人回答', desc: session.questions[0]?.prompt ?? '',
       acts: <button type="button" className="btn sm" onClick={()=>{
         if (conversation !== group) { location.hash=shellLink('/g/'+encodeURIComponent(session.task.id)); return; }
@@ -516,7 +545,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     : userStateLabelOf(state, waitReason);
   const hasLanes = !!split?.lanes.length || children.length > 0;
   const openStage = (key: StageKey) => {
-    if (key === 'pr' || (key === 'check' && proofOf(session))) go({ kind: 'diff' });
+    if (key === 'pr' || (key === 'check' && deliveryProof(session))) go({ kind: 'diff' });
     else if (key === 'plan' && session.plan) go({ kind: 'ctx', id: 'plan' });
     else if (key === 'design' || key === 'plan') go({ kind: 'ctx', id: 'request' });
     else go({ kind: 'lane', id: lanes[0]?.id ?? session.task.id });
@@ -529,7 +558,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     <h2>{focusLabel(focus, employees, lanes)}</h2>
   </>;
   return (
-    <section aria-label="任务详情" className={'pane task-pane' + (collapsed ? ' collapsed' : '')}>
+    <section aria-label="任务详情" className={'pane task-pane' + (focus.kind === 'diff' ? ' delivery-open' : '') + (collapsed ? ' collapsed' : '')}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}><WorkspaceIcon name="panel"/></button>
         <div className="rail-ring" title={status}><Ring pct={pct} size={30} /></div>
         {need && <span className="rail-badge" title={myAction ? '有事等你' : status}>1</span>}
@@ -639,7 +668,14 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
           </section>}
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}
-        {focus.kind === 'diff' && <DiffDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session} onAccept={review && canDecide && !busy && !designStage ? manualConfirmation => void act(() => api.decideDelivery(session.task.id, review.version, { expectedVersion: session.task.version, decision: 'accept', ...(manualConfirmation ? { manualConfirmation } : {}) })) : undefined} />}
+        {focus.kind === 'diff' && <>
+          <DeliveryDetail key={session.task.id + '/' + session.task.deliveryVersion} session={session}
+            onAccept={review && canDecide && !busy && !designStage ? manualConfirmation => void act(async () => {
+              await group.accept(manualConfirmation);
+              if (matchMedia('(max-width: 900px)').matches) onToggle();
+            }) : undefined}/>
+          <button type="button" className="btn sm detail-return" onClick={onToggle}>回到任务群</button>
+        </>}
         {focus.kind === 'person' && employeeOf(employees, focus.id) && <Profile employee={employeeOf(employees, focus.id)!} drill />}
         {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
           {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}>{item}</li>)}</ul></>}</>
@@ -676,36 +712,4 @@ function LaneDetail({ session, laneId }: { session: V3Session; laneId: string })
   }, [laneId, session.task.id]);
   const current = laneId === session.task.id ? session : child?.task.id === laneId ? child : undefined;
   return current ? <WorkTerminal session={current} /> : <div className="muted">正在读取实况…</div>;
-}
-
-function DiffDetail({ session, onAccept }: { session: V3Session; onAccept?: ((confirmation?: ManualConfirmation) => void) | undefined }) {
-  const [seen, setSeen] = useState<Record<string, boolean>>({});
-  const delivery = versionOf(session);
-  const report = currentReport(session);
-  const artifacts = delivery?.codingArtifacts;
-  if (report) return <div className="report-detail">
-    {'conclusion' in report ? <AnalysisDetails report={report} incident={incidentMetaOf(session)} /> : <>
-      <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
-      {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {item.title}</h3><p>{item.description}</p></section>)}
-      {!!report.limitations.length && <><h3>评审限制</h3><p>{report.limitations.join('、')}</p></>}
-    </>}
-  </div>;
-  if (!artifacts || artifacts.status !== 'available') return <div className="empty">提交成果后可以在这里逐行审阅。</div>;
-  const patch = artifacts.patch.status === 'available' ? parsePatch(artifacts.patch.text) : [];
-  const tests = proofOf(session)?.tests ?? [];
-  const add = artifacts.files.reduce((n, file) => n + (file.additions ?? 0), 0), del = artifacts.files.reduce((n, file) => n + (file.deletions ?? 0), 0);
-  return <>
-    <div className="pr-sum">{tests.length > 0 && <span className={'chip ' + (testSummary(tests).ok ? 'ok' : 'warn')}>{testSummary(tests).text}</span>}
-      <span className="muted">{`${artifacts.files.length} 个文件 +${add} −${del}`}</span><span className="grow" /><span className="tiny">{`已看 ${Object.values(seen).filter(Boolean).length}/${patch.length}`}</span></div>
-    <div className="files">{patch.map((file) => <span key={file.path} className={'fchip' + (seen[file.path] ? ' seen' : '')}>{seen[file.path] ? '✓ ' : ''}{file.path.split('/').pop()} <small>{`+${file.additions}${file.deletions ? ` −${file.deletions}` : ''}`}</small></span>)}</div>
-    {patch.map((file) => (
-      <details key={file.path} className="dfile" open={!seen[file.path]}>
-        <summary className="fh"><span className="grow">{file.path}</span><small>{`+${file.additions}${file.deletions ? ` −${file.deletions}` : ''}`}</small>
-          <label className="seen-t" onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={!!seen[file.path]} onChange={(event) => setSeen((s) => ({ ...s, [file.path]: event.target.checked }))} /> 已看</label></summary>
-        {file.rows.filter((row) => row.kind !== 'hunk').map((row, i) => (
-          <div key={i} className={'dl' + (row.kind === 'add' ? ' add' : row.kind === 'del' ? ' del' : '')}>
-            <span className="n">{row.newLine ?? row.oldLine ?? ''}</span><span>{row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}</span><span>{row.text}</span></div>))}
-      </details>))}
-    {onAccept && <div className="acts"><AcceptDelivery session={session} className="btn ink sm" disabled={false} accept={onAccept}/></div>}
-  </>;
 }

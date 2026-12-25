@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ChatPrompt, GroupAutoRequest, TaskCardGenerate, type ChatSummary, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
+import { ChatPrompt, GroupAutoRequest, TASK_CARD_QUESTION_LIMIT, TaskCardGenerate, type ChatSummary, type ChatTurn } from '@starmeta-ai/contracts/rd/browser';
 import { Markdown } from '../Markdown';
 import { MarkdownCopy } from '../MarkdownCopy';
 import { chatApi } from '../chat/transport';
@@ -65,7 +65,14 @@ export function useChatDraft(scope: string, removed?: Pick<ChatSummary, 'id' | '
   return {
     input, value, update, insert, preview: previewFor === scope && Boolean(value),
     togglePreview: () => { if (previewFor === scope) insert(value); else setPreview(scope); },
-    clearSent: (sent: string) => { update('', sent); setPreview(undefined); },
+    clearSent: (sent: string) => { update('', sent); setPreview(previous => previous === scope ? undefined : previous); },
+    // A failed background request can be reopened in its new, private chat.
+    recoverIn: (chatId:string, sent:string) => setDrafts(previous => {
+      const target = 'chat:' + chatId;
+      const original = previous.get(scope);
+      if (original?.trim() !== sent || previous.has(target)) return previous;
+      return new Map(previous).set(target, original);
+    }),
     command: (prefix: string) => insert(prefix + value.replace(/^\s*\/(?:do|review|team)?(?:\s+|$)/iu,'')),
     quote: (reply: string) => insert((value ? value + '\n\n' : '') + reply.split('\n').map(line => '> ' + line).join('\n') + '\n\n'),
   };
@@ -111,7 +118,8 @@ type ComposerProps = {
   placeholder: string;
   speech: boolean;
   big?: boolean;
-  taskMode?: boolean;
+  mode?: 'chat' | 'analysis' | 'task';
+  modeBar?: ReactNode;
   team?: { available: boolean; active: boolean; text: string; blocked: boolean };
   privateChat?: boolean;
   unavailable?: boolean;
@@ -126,7 +134,7 @@ const defaults = [
 ];
 const teamCommands = [...defaults, { prefix: '/team ', label: '自动组队', details: '发送后建群、分工并开工' }];
 
-export function ChatComposer({ draft, children, placeholder, speech, big, taskMode, team, privateChat, unavailable, busy, send, chatId, running }: ComposerProps) {
+export function ChatComposer({ draft, children, placeholder, speech, big, mode, modeBar, team, privateChat, unavailable, busy, send, chatId, running }: ComposerProps) {
   const [wide, setWide] = useState(false);
   const [showCommands, setShow] = useState(false);
   const [choice, setChoice] = useState(0);
@@ -137,7 +145,10 @@ export function ChatComposer({ draft, children, placeholder, speech, big, taskMo
   const trimmed = value.trim();
   const commands = team?.available ? teamCommands : defaults;
   const task = !privateChat && /^\/do(?:\s|$)/iu.test(trimmed);
-  const limit = (team?.active ? GroupAutoRequest.shape.text : task || taskMode ? TaskCardGenerate.shape.text.unwrap() : ChatPrompt).maxLength;
+  const preparing = task || mode === 'task' || mode === 'analysis';
+  const limit = mode === 'analysis' ? TASK_CARD_QUESTION_LIMIT :
+    (team?.active ? GroupAutoRequest.shape.text : preparing ? TaskCardGenerate.shape.text.unwrap() : ChatPrompt).maxLength;
+  const action = team?.active ? '组队并开工' : preparing ? '生成任务卡' : '发送';
   const size = team?.active ? team.text.length : task ? trimmed.slice(3).trim().length : trimmed.length;
   const exceeds = limit !== null && size > limit;
   const blocked = busy || unavailable || exceeds || (team?.active && team.blocked);
@@ -195,6 +206,7 @@ export function ChatComposer({ draft, children, placeholder, speech, big, taskMo
   const toggleMode = preview ? '返回编辑' : '预览 Markdown';
   return <>
     <div className={'composer chat-composer' + (big ? ' big' : '') + (wide ? ' taller' : '')}>
+      {modeBar}
       {suggestions && <div className="command-list" role="group" aria-label="可用指令">
         {commands.map((cmd, i) => <button key={cmd.prefix} type="button" className={choice === i ? 'chosen' : ''}
           onClick={() => choose(i)} onMouseEnter={() => setChoice(i)}><code>{cmd.prefix.trim()}</code>{cmd.label}<small>{cmd.details}</small></button>)}
@@ -222,8 +234,9 @@ export function ChatComposer({ draft, children, placeholder, speech, big, taskMo
         <Voice enabled={speech} onText={text => draft.insert((input.current?.value ?? value) + text)} />
         {running ? <button type="button" className="send stop-answer" title="停止生成" aria-label="停止生成" disabled={unavailable || stopping === running.id}
           onClick={() => void stop()}><Glyph name="stop" /></button> :
-          <button type="button" className="send" title={team?.active ? '组队并开工（Enter）' : '发送（Enter）'}
-            aria-label={team?.active ? '组队并开工' : '发送（Enter）'} disabled={blocked || !trimmed} onClick={submit}><Glyph name="send" /></button>}
+          <button type="button" className={'send' + (preparing ? ' draft-send' : '')} title={action+'（Enter）'}
+            aria-label={action === '发送' ? '发送（Enter）' : action} disabled={blocked || !trimmed} onClick={submit}>
+            {preparing && <span>{busy ? '整理中…' : action}</span>}<Glyph name="send" /></button>}
       </div>
     </div>
     {exceeds && <div className="hint" role="alert">内容超出 {size - limit} 字，请精简后再发送。草稿已保留。</div>}

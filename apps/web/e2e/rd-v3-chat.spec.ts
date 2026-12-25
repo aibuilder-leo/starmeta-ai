@@ -119,7 +119,8 @@ test('引用、代码块、Markdown 预览、展开和指令选择均保留为�
   await expect(button('发送（Enter）')).toBeDisabled();
   await expect(page.getByRole('alert')).toContainText('超出 1 字');
   await input.fill('/do ' + '分'.repeat(4001));
-  await expect(button('发送（Enter）')).toBeDisabled();
+  await expect(button('生成任务卡')).toBeDisabled();
+  await expect(page.getByRole('alert')).toContainText('超出 1 字');
   await input.fill('本会话未发送');
   await page.getByRole('button',{name:'新对话'}).click();
   await expect(input).toHaveValue('');

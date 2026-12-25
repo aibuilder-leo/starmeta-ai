@@ -3,6 +3,7 @@ import type { SandboxProvider } from '../providers/sandbox';
 
 /** One frozen command result, also used when reading historical evidence. */
 export interface TestRecord extends CommandResultCounts {
+  simulated?: true;
   commandId: string;
   cmd: string;
   exitCode: number | null;

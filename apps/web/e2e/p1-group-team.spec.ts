@@ -257,3 +257,42 @@ test('私聊指令可切回仅聊天，失去派活权限时禁止开工', async
   await expect(page.getByRole('button', { name: '发送（Enter）' })).toBeEnabled();
   expect(writes).toEqual([]);
 });
+
+test('自动组队遵守本条文字的交付限制，退出后保持仅聊天', async ({page}) => {
+  const {writes} = await setup(page, false, 'home');
+  const input = page.getByRole('textbox', {name:'输入消息'});
+  const text = '帮我修复重复导入。只交付代码差异，不推送。';
+  await input.fill(text);
+  await page.getByRole('button',{name:'自动组队'}).click();
+  const only = page.getByRole('checkbox',{name:/仅交付代码差异/});
+  await expect(only).toBeChecked();
+  await expect(only).toBeDisabled();
+  await page.getByRole('button',{name:'仅聊天'}).click();
+  await expect(input).toHaveValue(text);
+  await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
+  expect(writes).toEqual([]);
+  await input.fill('/team '+text);
+  await input.press('Enter');
+  await expect(page.getByRole('link',{name:'查看任务进度'})).toHaveAttribute('href',/\/g\/t1$/);
+  expect(writes).toEqual([{path:'groups/auto',body:expect.objectContaining({projectId:'p1',text,diffOnly:true})}]);
+});
+
+test('发送方式和输入按项目保留，切换项目不带走只读选择', async ({page}) => {
+  const {writes} = await setup(page, false, 'home', true);
+  const project = page.getByRole('combobox',{name:'新对话关联项目'});
+  const input = page.getByRole('textbox',{name:'输入消息'});
+  await project.selectOption('p1');
+  await input.fill('改动影响的是哪几个文件？');
+  const analyze = page.getByRole('button',{name:'分析代码库'});
+  await analyze.click();
+  await input.fill('这条调用链里哪一步做了类型转换？');
+  await project.selectOption('p2');
+  await expect(input).toHaveValue('');
+  await expect(page.getByRole('button',{name:'聊天',exact:true})).toHaveAttribute('aria-pressed','true');
+  await input.fill('帮我补充回归测试');
+  await expect(page.getByRole('button',{name:'安排开发'})).toHaveAttribute('aria-pressed','true');
+  await project.selectOption('p1');
+  await expect(input).toHaveValue('这条调用链里哪一步做了类型转换？');
+  await expect(analyze).toHaveAttribute('aria-pressed','true');
+  expect(writes).toEqual([]);
+});

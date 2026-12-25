@@ -7,6 +7,14 @@ export const TaskCardWorkType = z.enum(['feature', 'bugfix', 'refactor', 'test',
 
 export const TASK_CARD_MAX_CRITERIA = 6;
 export const TASK_CARD_CRITERION_LENGTH = 200;
+// Leave room in the 4,000 character goal for the full question and all six criteria.
+export const TASK_CARD_QUESTION_LIMIT = 2000;
+/** 仅对用户原话收紧交付范围。模型输出不能决定是否推送。 */
+export function requestsDiffOnly(text: string) {
+  return /(?:只|仅)(?:交付|提供|给|保留|输出|需要)?(?:代码)?(?:差异|补丁|diff|patch)|(?:不要|禁止|不允许|别|不)(?:推送|push|提(?:交)?pr|创建(?:合并请求|pr))/iu
+    .test(text.replace(/\s+/gu, ''));
+}
+
 export const TaskCardAcceptance = z.array(z.string().trim().min(1).max(TASK_CARD_CRITERION_LENGTH)).min(1).max(TASK_CARD_MAX_CRITERIA);
 
 /** 模型输出（服务端严格校验后才使用）。 */
@@ -59,7 +67,8 @@ export const TaskCard = z.strictObject({
     employeeId: z.string().nullable(),          // 校验不通过时为 null
     problem: z.string().nullable(),             // 例：'员工不在线'、'员工没有评审能力'
   })),
-  paused: z.strictObject({ designFirst: z.literal(true).optional(), reason: z.enum(['runtime_failed', 'runtime_timeout', 'invalid_output']), at: z.iso.datetime() }).nullable(),
+  paused: z.strictObject({ designFirst: z.literal(true).optional(), preferredEmployeeId: z.string().min(1).max(200).optional(),
+    reason: z.enum(['runtime_failed', 'runtime_timeout', 'invalid_output']), at: z.iso.datetime() }).nullable(),
   startedTaskId: z.string().nullable(),
   startedPlan: z.strictObject({
     mode: z.enum(['build', 'design_first', 'analysis']), designTaskId: z.string().nullable(), buildTaskId: z.string().nullable(),
@@ -68,9 +77,11 @@ export const TaskCard = z.strictObject({
   designHandoff: z.strictObject({ state: z.enum(['pending','paused','done']), pausedReason: z.string().nullable() }).nullable(),
   /** 从输入框直接整理时的需求原文；从对话入口触发时为 null。界面把它显示为一条用户消息。 */
   requestText: z.string().max(4000).nullable(),
+  repositoryAnalysis: z.literal(true).optional(),
   simulated: z.boolean(),                       // 模拟运行时生成的卡为 true，界面不显示差异，仅用于测试与记录
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).refine(c => !c.diffOnlyRequired || (c.diffOnly && c.workType !== 'analysis'))
+  .refine(c => !c.repositoryAnalysis || (c.workType === 'analysis' && !c.needsDesign && !!c.requestText?.trim() && c.requestText.length <= TASK_CARD_QUESTION_LIMIT))
   .refine(c => !c.baseline || (c.diffOnlyRequired && !c.needsDesign && c.workType !== 'analysis'));
 
 export const TaskCardAdjust = z.strictObject({
@@ -80,15 +91,17 @@ export const TaskCardAdjust = z.strictObject({
   acceptance: TaskCardAcceptance.optional(),
   diffOnly: z.boolean().optional(),
 });
-/** 仓库分析快捷入口原样使用用户的短问题作标题，不允许混入开发选项。 */
+/** 只读问题保留全文，标题单独限长。指定员工只能用于明确提供正文的项目草稿。 */
 export const TaskCardGenerate = z.strictObject({
   baseline: DeliveryBaselineRef.optional(),
   repositoryAnalysis: z.literal(true).optional(),
+  preferredEmployeeId: z.string().trim().min(1).max(200).optional(),
   designFirst: z.literal(true).optional(),
   meetingActionId: z.string().min(1).max(160).optional(),
   requestId: z.string().min(1).max(120),
   text: z.string().trim().min(1).max(4000).optional(),
-}).refine(body => !body.repositoryAnalysis || (!body.designFirst && TaskCardModelOutput.shape.title.safeParse(body.text).success))
+}).refine(body => !body.repositoryAnalysis || (!body.designFirst && !!body.text && body.text.length <= TASK_CARD_QUESTION_LIMIT))
+  .refine(body => !body.preferredEmployeeId || (!!body.text && !body.baseline && !body.meetingActionId && !body.designFirst))
   .refine(body => !body.baseline || (body.text && !body.repositoryAnalysis && !body.designFirst));
 export const TaskCardStart = z.strictObject({ expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(120) });
 

@@ -153,22 +153,22 @@
   .sm-shell .remove-chat { width: 36px; height: 36px; }
   .sm-shell .open-chat { min-height: 40px; }
 }
-.sm-shell :is(.chat-removal, .memory-review) .v3-dialog {
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) .v3-dialog {
   color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 20px;
   width: min(398px, 100vw - 32px); max-height: calc(100dvh - 40px); margin: auto; padding: 22px; font: inherit; box-shadow: var(--pop);
 }
-.sm-shell :is(.chat-removal, .memory-review) dialog::backdrop { background: #10122255; }
-.sm-shell :is(.chat-removal, .memory-review) .v3-dialog-head { display: flex; align-items: center; justify-content: space-between; font-size: 17px; }
-.sm-shell :is(.chat-removal, .memory-review) .v3-dialog-head button { border: 0; background: transparent; color: var(--fg-3); font-size: 21px; line-height: 1; width: 30px; height: 30px; border-radius: 8px; }
-.sm-shell :is(.chat-removal, .memory-review) .v3-dialog-head button:hover { background: var(--panel-2); }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) dialog::backdrop { background: #10122255; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) .v3-dialog-head { display: flex; align-items: center; justify-content: space-between; font-size: 17px; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) .v3-dialog-head button { border: 0; background: transparent; color: var(--fg-3); font-size: 21px; line-height: 1; width: 30px; height: 30px; border-radius: 8px; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) .v3-dialog-head button:hover { background: var(--panel-2); }
 .sm-shell .removal-target { margin-top: 14px; padding: 12px 14px; background: var(--panel-2); border-radius: 12px; overflow-wrap: anywhere; }
 .sm-shell .removal-target small { display: block; color: var(--fg-3); font-size: 12px; margin-top: 4px; }
-.sm-shell :is(.chat-removal, .memory-review) p { color: var(--fg-2); font-size: 14px; margin: 14px 0; }
-.sm-shell :is(.chat-removal, .memory-review) p[role=alert] { color: var(--fg); background: var(--err-bg); padding: 8px 12px; border-radius: 8px; }
-.sm-shell :is(.chat-removal, .memory-review) .acts { justify-content: flex-end; margin-top: 22px; }
-.sm-shell :is(.chat-removal, .memory-review) .btn { min-height: 38px; padding: 6px 16px; font-size: 14px; }
-.sm-shell :is(.chat-removal, .memory-review) .confirm-remove { background: #bf302c; border-color: transparent; color: white; }
-.sm-shell :is(.chat-removal, .memory-review) .confirm-remove:hover { background: #a92725; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) p { color: var(--fg-2); font-size: 14px; margin: 14px 0; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) p[role=alert] { color: var(--fg); background: var(--err-bg); padding: 8px 12px; border-radius: 8px; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) .acts { justify-content: flex-end; margin-top: 22px; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) .btn { min-height: 38px; padding: 6px 16px; font-size: 14px; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) .confirm-remove { background: #bf302c; border-color: transparent; color: white; }
+.sm-shell :is(.chat-removal, .memory-review, .project-draft) .confirm-remove:hover { background: #a92725; }
 .sm-shell .memory-open {
   font-size: 13px; font-weight: 550; color: var(--accent); background: none; border: none;
   padding: 0; cursor: pointer; min-height: 32px;
@@ -250,11 +250,11 @@
 }
 .sm-shell .draft-purpose:empty { display: none; }
 .sm-shell .draft-purpose[data-active] { color: var(--accent); justify-content: space-between; }
-.sm-shell .draft-purpose button,.sm-shell .followup button {
+.sm-shell .draft-purpose > button,.sm-shell .followup button {
   display: inline-flex; align-items: center; gap: 5px; color: var(--accent);
   font-size: 12.5px; padding: 4px 8px; background: var(--accent-bg); border: 0; border-radius: 7px;
 }
-.sm-shell .draft-purpose button:hover,.sm-shell .followup button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sm-shell .draft-purpose > button:hover,.sm-shell .followup button:hover { text-decoration: underline; text-underline-offset: 3px; }
 .sm-shell .followup { width: 100%; margin: -10px 0 0; padding-left: 44px; }
 .sm-shell .followup button { padding: 7px 12px; font-size: 13px; }
 .sm-shell .composer:not(.minutes-body) {

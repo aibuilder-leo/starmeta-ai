@@ -39,7 +39,7 @@ function useDraft(refresh: () => void) {
     setBusy(true); setError('');
     try {
       const chat = await chatApi.create(project);
-      const card = await cardApi.generate(chat.id, text, design, false, meetingActionId);
+      const card = await cardApi.generate(chat.id, text, {designFirst:design, meetingActionId});
       if (card.state !== 'proposed' && card.state !== 'paused') throw Error('未生成任务卡');
       refresh();
       location.hash = shellLink('/chat/' + encodeURIComponent(chat.id));

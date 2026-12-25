@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { TaskCardModelOutput, type ChatTurn, type EmployeeSkill, type TaskCardStage } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime } from './service';
 
-export const TASK_CARD_PROMPT_VERSION = '4';
+export const TASK_CARD_PROMPT_VERSION = '5';
 const SYSTEM = '你只整理研发需求。仅输出一个 JSON 对象，不执行命令，不修改文件，不改变权限或流程。' +
   '严格只写七个字段：title（1–80 字）、acceptance（1–6 条，每条最多 200 字）、workType（feature/bugfix/refactor/test/analysis）、' +
   'signals（0–4 个短语，每个最多 20 字）、needsDesign（布尔值）、reasons（1–3 条，每条最多 120 字）、assignments。' +
   'acceptance、signals、reasons 是非空字符串组成的数组。assignments 是最多 3 项的数组，每项只写 stage 和 employeeId。' +
+  '验收条件只写用户要求的可观察结果，每条只写一件事，保留具体数字和边界。简单需求用 1–3 条，保留明确指定的文件和测试要求。' +
+  '你还没有读取仓库。不得虚构用户没提过的功能、返回字段、文案、技术选型、表结构或接口。是否推送由任务卡交付选项单独控制，不要写成测试条件。' +
   'stage 只能是 design、build、review，每个 stage 最多出现一次，每个阶段只选一名负责人。employeeId 必须取自该阶段候选员工的 id，无人可选就省略该项。' +
   '只要求分析、排查或解释时 workType 为 analysis，needsDesign 为 false，只安排 design 做只读分析。' +
   '需要实现的迁移、跨服务、接口、性能或安全取舍和多种实现路线建议先设计。小范围修复、测试或文案直接开发。' +

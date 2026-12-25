@@ -25,6 +25,10 @@ export function excerpt(value: string, limit = 52) {
 /** The command exit code alone does not establish how many assertions passed. */
 export function testSummary(tests: Check[] = []) {
   if (!tests.length) return { ok: false, text: '暂无测试记录' };
+  if (tests.some(t => t.simulated)) {
+    const text = tests.every(t => t.simulated) ? '模拟测试，未实际执行' : '含模拟结果，请逐条核对';
+    return { ok: false, text, label:'模拟测试' };
+  }
   const ok = tests.every(t => t.status === 'pass' && t.exitCode === 0 && !t.failed && !t.unknown && !t.notRun);
   let cases = 0, commands = 0;
   for (const test of tests) {
@@ -138,4 +142,13 @@ export function versionFacts(d: DeliveryView) {
     checks:proof?.checks?.length ?? 0, verified, manual,
     review:reviewOf(d), changes:files?.status === 'available' ? files : undefined,
   } as const;
+}
+
+/** Only show a green result beside the patch it actually verified. */
+export function deliveryProof(session: V3Session) {
+  const proof = proofOf(session);
+  const delivery = versionOf(session);
+  if (proof?.baseSha && session.task.baseSha && proof.baseSha !== session.task.baseSha) return null;
+  if (delivery && proof && versionFacts({ ...delivery, evidence: proof }).mismatch) return null;
+  return proof;
 }

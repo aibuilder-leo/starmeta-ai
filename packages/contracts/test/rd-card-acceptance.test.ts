@@ -1,5 +1,12 @@
 import { expect, it } from 'vitest';
-import { TaskCard, TaskCardGenerate, TaskCardAdjust, TaskCardModelOutput, TaskCardStart } from '../src/rd/browser';
+import { requestsDiffOnly, TaskCard, TaskCardGenerate, TaskCardAdjust, TaskCardModelOutput, TaskCardStart } from '../src/rd/browser';
+
+it('recognizes explicit limits on delivery without treating ordinary PR requests as limits', () => {
+  for (const text of ['只交付代码差异', '修完别推送', '只给 diff', '请不要提 PR', '仅输出补丁', '先不 push']) {
+    expect(requestsDiffOnly(text)).toBe(true);
+  }
+  for (const text of ['请创建 PR', '修复差异计算', '不需要修改启动逻辑']) expect(requestsDiffOnly(text)).toBe(false);
+});
 
 const original = { expectedVersion: 2, assignments: [{ stage: 'build', employeeId: 'dev' }] };
 const model = { title: '汇总退款', acceptance: ['空数组为 0'], workType: 'feature', signals: [],
@@ -38,9 +45,19 @@ it('allows one to six bounded, non-blank criteria in both proposals and edits', 
   }
 });
 
-it('仓库只读分析只接受可直接作为标题的问题，不能同时请求设计转开发', () => {
+it('仓库只读分析允许详细问题，保留验收空间，不能同时请求设计转开发', () => {
   const request = { requestId: 'read', repositoryAnalysis: true, text: '分析一下当前这个代码库' };
   expect(TaskCardGenerate.parse(request)).toEqual(request);
-  for (const extra of [{ text: undefined }, { text: '字'.repeat(81) }, { designFirst: true }])
+  const question = { ...request, text: '字'.repeat(2000), preferredEmployeeId: 'analyst' };
+  expect(TaskCardGenerate.parse(question)).toEqual(question);
+  for (const extra of [{ text: undefined }, { text: '字'.repeat(2001) }, { designFirst: true }])
     expect(TaskCardGenerate.safeParse({ ...request, ...extra }).success).toBe(false);
+});
+
+it('指定员工需要单独的需求正文，不从私聊、会议或历史基线中推断', () => {
+  const request = { requestId:'draft', preferredEmployeeId:'dev', text:'修复重复导入' };
+  expect(TaskCardGenerate.parse(request)).toEqual(request);
+  for (const extra of [{text:undefined}, {preferredEmployeeId:' '}, {meetingActionId:'action'}, {designFirst:true},
+    {baseline:{taskId:'task',deliveryVersion:1,evidenceId:'v1'}}])
+    expect(TaskCardGenerate.safeParse({...request, ...extra}).success).toBe(false);
 });

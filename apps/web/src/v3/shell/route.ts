@@ -7,7 +7,7 @@ export type ShellRoute =
   | { name: 'explore'; id: string }
   | { name: 'brief'; id?: string }
   | { name: 'chat'; id: string }
-  | { name: 'group'; id: string }
+  | { name: 'group'; id: string; delivery?: boolean }
   | { name: 'dm'; id: string }
   | { name: 'discussion'; id: string }
   | { name: 'meetings'; id: string; noteId?: string }
@@ -36,15 +36,15 @@ export function parseShellRoute(rawHash: string): ShellRoute {
     if (parts[0] === 'releases') return { name: 'admin', section: 'project', tab: 'releases' };
     if (parts[0] === 'brief') return { name: 'brief', ...(id ? { id } : {}) };
     if (parts[0] === 'chat' && id) return { name: 'chat', id };
-    if (parts[0] === 'g' && id) return { name: 'group', id };
+    if ((parts[0] === 'g' || parts[0] === 'w') && id) return { name: 'group', id,
+      ...(new URLSearchParams(hash.slice(path.length)).get('focus') === 'diff' ? {delivery:true} : {}) };
     if (parts[0] === 'groups' && id) return { name: 'discussion', id };
     if (parts[0] === 'meetings' && id) {
       const noteId = new URLSearchParams(hash.slice(path.length)).get('noteId');
       return { name: 'meetings', id, ...(noteId !== null ? { noteId } : {}) };
     }
     if (parts[0] === 'dm' && id) return { name: 'dm', id };
-    // 旧地址转发：工作项 → 任务群，员工 → 员工档案；管理类页面交给现有页面。
-    if (parts[0] === 'w' && id) return { name: 'group', id };
+    // 旧地址转发：员工 → 员工档案；管理类页面交给现有页面。
     if (parts[0] === 'e' && id) return { name: 'dm', id };
     if (['p', 'settings', 'duties', 'w', 'team', 'proposals'].includes(parts[0] ?? '')) return { name: 'legacy' };
   } catch { return { name: 'home' }; }

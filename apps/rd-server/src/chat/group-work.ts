@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   ErrorCodes, GroupAutoRequest, GroupCandidate, GroupCandidateQuery, GroupRecommend, GroupWorkRequest, GroupWorkStart,
-  RdError, requestHash, type GroupSummary,
+  RdError, requestHash, requestsDiffOnly, type GroupSummary,
 } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import type { Store } from '../store';
@@ -130,7 +130,8 @@ export function registerGroupWork(app: FastifyInstance, cp: ControlPlane, rounds
     if (!active()) throw new RdError(ErrorCodes.version_conflict, '项目权限或员工已变更');
     const replay = existing();
     if (replay) return replay;
-    const row = save(group, userId, body, hash, draft, () => insert(req, group, key, hash));
+    const row = save(group, userId, requestsDiffOnly(text) ? { ...body, diffOnly: true } : body, hash, draft,
+      () => insert(req, group, key, hash));
     const work = await start(req, read(req, group.id), row, 1);
     return reply.code(201).send(work);
   });

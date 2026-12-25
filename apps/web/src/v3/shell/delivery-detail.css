@@ -1,0 +1,27 @@
+/* Make room for the reviewed artifact without collapsing the task conversation. */
+@media (min-width: 1056px) {
+  .sm-shell .shell:has(.task-pane.delivery-open:not(.collapsed)) {
+    grid-template-columns: var(--c1) minmax(0,1fr) max(var(--c3), min(44vw, 720px, 100vw - var(--c1) - 524px));
+  }
+}
+.sm-shell .delivery-open .pr-sum { flex-wrap: wrap; margin-bottom: 12px; }
+.sm-shell .delivery-open .detail-return { margin-top: 12px; }
+@media (min-width: 901px) {
+  .sm-shell .delivery-open .detail-return { display: none; }
+}
+.sm-shell .delivery-open .pr-sum .tiny { margin-left: auto; }
+.sm-shell .delivery-open .files { margin: 14px 0; }
+.sm-shell .delivery-open .fchip { max-width: 100%; overflow-wrap: anywhere; font-size: 12px; padding: 5px 9px; }
+.sm-shell .delivery-open .fchip:hover { color: var(--accent); border-color: var(--accent); }
+.sm-shell .delivery-open .dfile { scroll-margin-top: 8px; }
+.sm-shell .delivery-open .dfile .fh { align-items: center; overflow-wrap: anywhere; }
+.sm-shell .delivery-open .dfile .fh:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sm-shell .delivery-open .dfile .dl { min-width: 0; grid-template-columns: 3.5em 1.35em minmax(0,1fr); }
+.sm-shell .delivery-open .dfile .dl > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sm-shell .delivery-proof { padding: 9px 12px; background: var(--panel-2); border-radius: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.sm-shell .delivery-proof summary { color: var(--accent); cursor: pointer; }
+.sm-shell .delivery-proof summary code { margin-left: 12px; color: var(--fg-2); }
+.sm-shell .delivery-proof .verification { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.sm-shell .delivery-proof strong { display: inline-block; margin-right: 8px; }
+.sm-shell .delivery-proof small { display: block; font-size: 12px; color: var(--fg-3); margin-top: 3px; }
+.sm-shell .delivery-proof pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35dvh; overflow: auto; font: 12px/1.65 var(--mono); }
