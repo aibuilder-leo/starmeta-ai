@@ -451,7 +451,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       await actions.drain();
     };
     operationRecovery = Promise.allSettled([p1.decisions.drain(), p1.start?.drain(), p1.gates?.drain(), p1.growth?.writeback?.drain(),
-      p1.retrospectives?.drain(), resumeActions(), actions && cp.reconcileP1Children()]).then(results => {
+      p1.retrospectives?.drain(), p1.trialOperations?.drain(), resumeActions(), actions && cp.reconcileP1Children()]).then(results => {
         const failed = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
         if (failed.length) log.error('p1_operation_recovery_failed', { failures: failed.map((result) => errorSummary(result.reason)) });
       }).finally(() => { operationRecovery = undefined; });
@@ -509,6 +509,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       await discovery?.close();
       await explorations?.close();
       await operationRecovery;
+      await p1?.trialOperations?.close();
       await discussion?.close();
       await cards?.close();
       await chat?.close();

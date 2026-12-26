@@ -106,6 +106,35 @@ async function verifyLearning(server: OpenedServer, owner: Page, withMemory: boo
   await expect(proposal).not.toContainText(hidden);
   await preparation.click();
   await expect(form.getByRole('button', { name: '撤下本题' })).toBeVisible();
+  const hiddenExtra = '审核员仅查询最新发货单的汇总数量';
+  const trials = proposal.getByText('影子试验 · 比较方法选入');
+  await trials.click();
+  const panel = proposal.getByRole('region', { name: '影子试验详情' });
+  await expect(panel).toContainText(withMemory ? '原版 · 本地经验检索' : '原版 · 草稿触发条件');
+  await expect(panel).toContainText('请先在上方分别封存');
+  await panel.getByText('补充封存题（已封存 0 题）').click();
+  const extra = panel.getByRole('textbox');
+  await extra.fill('反例 | S01 | ' + hiddenExtra);
+  await panel.getByRole('button', { name: '封存补充题' }).click();
+  await expect(panel).toContainText('已封存 1 题');
+  await expect(extra).toHaveValue('');
+  await trials.click();
+  for (const [kind, task, expected] of [
+    ['negative', '汇总导出历史批次的每日笔数', '不触发批量写入检查'],
+    ['regression', '旧版上传入口继续保持单号格式兼容', '维持原版选择'],
+  ] as const) {
+    await form.getByLabel('封存题类型').selectOption(kind);
+    await form.getByLabel('独立任务').fill(task);
+    await form.getByLabel('验收依据').fill(expected);
+    await form.getByRole('button', { name: '封存检查题' }).click();
+    await expect(form.getByRole('button', { name: '撤下本题' })).toBeVisible();
+  }
+  await trials.click();
+  await expect(panel).toContainText('已封存 1 题');
+  await expect(panel).toContainText('独立验证沙箱不可用');
+  await expect(panel.getByRole('button', { name: '启动三组对照' })).toHaveCount(0);
+  await expect(proposal).not.toContainText(hiddenExtra);
+  expect(db.all('SELECT id FROM p1_trial_runs')).toHaveLength(0);
   if (withMemory) {
     expect(db.all("SELECT session_id FROM memory_uses WHERE memory_id='mem_order'")).toHaveLength(2);
     await expect(proposal).not.toContainText(hidden);

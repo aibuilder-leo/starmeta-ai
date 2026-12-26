@@ -24,6 +24,13 @@ export function hasRoom(deps: ControlPlaneDeps, projectId: string, id?: string, 
     "SELECT s.task_id,s.purpose,s.state FROM sandboxes s LEFT JOIN tasks t ON t.id=s.task_id WHERE (t.project_id=? OR t.id IS NULL) AND s.state IN ('ready','acquiring','releasing','release_unconfirmed')", projectId);
   const slots = new Set(active.map(row => row.purpose + ':' + row.task_id));
   let extra = active.length - slots.size;
+  // One serial verification slot per shadow trial, including unconfirmed releases after a restart.
+  if (deps.store.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='p1_trial_runs'")) {
+    const rows = deps.store.database.all<{ id: string }>(`
+      SELECT r.id FROM p1_trial_runs r WHERE r.project_id=? AND (r.state='running' OR EXISTS(
+        SELECT 1 FROM p1_trial_leases l WHERE l.run_id=r.id AND l.released_at IS NULL))`, projectId);
+    for (const row of rows) slots.add('trial:' + row.id);
+  }
   for (const [key, project] of pending(deps.store)) if (project === projectId) slots.add(key);
   if (!verify) {
     // A sibling may be dispatched in this same tick but not have entered provider.acquire yet.

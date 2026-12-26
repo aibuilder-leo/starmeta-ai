@@ -303,6 +303,31 @@ describe('V13a Pod 沙箱提供方（合成运行时）', () => {
       .toThrow('沙箱镜像必须按摘要固定');
   });
 
+  it('records identity before provisioning and reclaims only the matching verification resources', async () => {
+    const cluster = fakeKubernetes();
+    let provisioned = false;
+    const sandbox = provider({ execChannel: fakeExec(), fetchImpl: async (url, init) => {
+      expect(provisioned).toBe(true);
+      const response = await cluster.fetchImpl(url, init);
+      if (!response.ok || init?.method !== 'GET') return response;
+      const actual = await response.json() as { metadata: { name: string } };
+      const resource = String(url).includes('/pods/') ? '/pods' : '/networkpolicies';
+      const create = cluster.calls.find(c => c.url.endsWith(resource) && c.method === 'POST')!.body as { metadata: object };
+      return Response.json({ ...actual, metadata: { ...create.metadata, uid: 'sample-' + resource } });
+    } });
+    sandbox.setAdmission({ available: true });
+    const input = { taskId: 'trial_one-off', employeeId: 'emp_1', purpose: 'verify' as const, epoch: 1, egress: [], limits };
+    await expect(sandbox.acquire({ ...input, onProvision: () => { throw new Error('persist interrupted'); } })).rejects.toThrow('interrupted');
+    expect(cluster.calls).toHaveLength(0);
+    const { sandboxId } = await sandbox.acquire({ ...input, onProvision: () => { provisioned = true; } });
+    expect(await sandbox.release(sandboxId, 'different-task')).toEqual({ confirmed: false });
+    expect(cluster.calls.filter(c => c.method === 'DELETE')).toHaveLength(0);
+    expect(await sandbox.release(sandboxId, input.taskId)).toEqual({ confirmed: true });
+    expect(cluster.calls.filter(c => c.method === 'DELETE').map(c => c.body)).toEqual([
+      { preconditions: { uid: 'sample-/pods' } }, { preconditions: { uid: 'sample-/networkpolicies' } },
+    ]);
+  });
+
   it('回收只有回读 404 才算确认；未确认时保持未确认', async () => {
     const k8s = fakeKubernetes();
     const sandbox = provider({ fetchImpl: k8s.fetchImpl, execChannel: fakeExec() });

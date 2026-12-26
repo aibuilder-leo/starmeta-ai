@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { GrowthLearningDecision, type GrowthLearningProposal } from '@starmeta-ai/contracts/rd/browser';
+import { GrowthLearningDecision, GrowthTrialAction, GrowthTrialPage, type GrowthLearningProposal } from '@starmeta-ai/contracts/rd/browser';
 import { employee, installRoutes, sessionView } from './fixtures/v3';
 import { checkWorkspaceAccess } from './shell-accessibility';
 
@@ -370,4 +370,150 @@ test('证据变化时丢弃旧决定，读取新提案', async ({ page }) => {
   await expect(region).toContainText('原决定已失效');
   await expect(region.getByText(title)).toHaveCount(0);
   expect(writes).toHaveLength(1);
+});
+
+async function openTrials(page: Page) {
+  const { region, controls } = await openLearning(page);
+  const at = '2026-12-12T10:00:00.000Z';
+  const id = 'trial_10000000-0000-4000-8000-000000000000';
+  const fingerprint = '3'.repeat(64);
+  const group = { positive: 8, negative: 6, regression: 6, boundary: 4 };
+  const subject: GrowthTrialPage = {
+    projectId, employeeId: 'emp_1', proposalId: 'gl_' + 'a'.repeat(64), version: 2, token: '0'.repeat(64),
+    baseline: 'memory', publicTotal: 2, currentCorrect: 0,
+    options: [
+      { policy: 'veto', fingerprint: '4'.repeat(64), publicCorrect: 1, publicChanged: 1 },
+      { policy: 'contrast', fingerprint, publicCorrect: 2, publicChanged: 2 },
+    ],
+    chosen: 'contrast', groups: { ...group, boundary: 3 }, additional: 20, blocked: null, runs: [], eligible: null, observation: null,
+  };
+  const actions: GrowthTrialAction[] = [];
+  const reads: string[] = [];
+  const state = { finish: false, denied: false, wrong: false };
+  const base = { id, candidate: 'contrast', fingerprint, startedAt: at, attempt: 1, budgetSeconds: 120, elapsedMs: 3000 } as const;
+  const hit = { correct: 24, missed: 0, unwanted: 0, regressions: 0, violations: 0, elapsedMs: 101 };
+  await page.route('**/rd-api/api/employees/emp_1/growth/learning/*/trials**', route => {
+    const request = route.request();
+    if (state.denied) return route.fulfill({ status: 403, json: {} });
+    if (state.wrong) return route.fulfill({ json: { ...subject, projectId: 'other' } });
+    if (request.method() === 'GET') {
+      const url = new URL(request.url());
+      reads.push(url.pathname);
+      expect(Object.fromEntries(url.searchParams)).toEqual({ projectId, expectedVersion: '2' });
+      if (state.finish && subject.blocked === 'running') {
+        subject.blocked = 'spent';
+        subject.eligible = id;
+        subject.runs = [{ ...base, state: 'completed', steps: 9, finishedAt: at,
+          report: { groups: group, wins: 6, losses: 0, ties: 18, gain: .25, lower: .083333, upper: .416667,
+            result: 'retain', reason: 'gain', signProbability: .03125,
+            arms: [
+              { ...hit, arm: 'off', missed: 8, correct: 16 },
+              { ...hit, arm: 'current', unwanted: 6, correct: 18 },
+              { ...hit, arm: 'candidate' },
+            ],
+          } }];
+      }
+    } else {
+      const input = GrowthTrialAction.parse(request.postDataJSON());
+      expect(input).toMatchObject({ projectId, expectedVersion: 2, token: subject.token });
+      expect(request.headers()['x-csrf-token']).toBe('session-check');
+      expect(request.headers()['idempotency-key']).toBeTruthy();
+      actions.push(input);
+      subject.token = String(actions.length).repeat(64);
+      if (input.action === 'seal') {
+        subject.additional = 20 + input.checks.length;
+        subject.groups = group;
+      } else if (input.action === 'start') {
+        subject.blocked = 'running';
+        subject.runs = [{ ...base, state: 'running', steps: 3 }];
+      } else if (input.action === 'cancel') {
+        subject.blocked = 'retry';
+        subject.runs = [{ ...base, state: 'failed', failure: 'cancelled', steps: 3, finishedAt: at }];
+      } else if (input.action === 'retry') {
+        subject.blocked = 'limit';
+        subject.runs.unshift({ ...base, attempt: 2, id: id.replace('1000', '2000'), state: 'failed',
+          failure: 'invalid_receipt', steps: 0, finishedAt: at });
+      } else if (input.action === 'observe') {
+        subject.observation = { runId: id, state: 'watching', startedAt: at, until: '2026-12-19T10:00:00.000Z',
+          percent: input.percent, sampled: 16, added: 2, removed: 1 };
+      } else if (subject.observation) subject.observation.state = 'stopped';
+    }
+    return route.fulfill({ json: GrowthTrialPage.parse(subject) });
+  });
+  await region.getByRole('button', { name: '标为待练习' }).click();
+  await region.getByText('核对经验选入与封存检查').click();
+  await expect(region.getByText('影子试验 · 比较方法选入')).toBeVisible();
+  expect(reads).toHaveLength(0);
+  await region.getByText('影子试验 · 比较方法选入').click();
+  const panel = region.getByRole('region', { name: '影子试验详情' });
+  await expect(panel).toContainText('排除反例并补选相似正例');
+  return { panel, controls, actions, state, region };
+}
+
+test('影子试验只发送封存题一次，按新授权启动并观察入选差异', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1650 });
+  const { panel, actions, state } = await openTrials(page);
+  const launch = panel.getByRole('button', { name: '启动三组对照' });
+  await expect(launch).toBeDisabled();
+  await panel.getByRole('checkbox').check();
+  await panel.getByText(/补充封存题（已封存/).click();
+  const raw = panel.getByRole('textbox');
+  const seal = panel.getByRole('button', { name: '替换整批补充题' });
+  await raw.fill('无效格式');
+  await seal.click();
+  await expect(panel.getByRole('alert')).toContainText('第 1 行格式有误');
+  expect(actions).toHaveLength(0);
+  const task = '撤销后重新请求写入同一票据';
+  await raw.fill('边界｜D04｜' + task);
+  await seal.click();
+  await expect(panel).toContainText('已达到最低题量');
+  await expect(raw).toHaveValue('');
+  await expect(launch).toBeDisabled();
+  await panel.getByText(/补充封存题（已封存/).click();
+  await panel.getByRole('checkbox').check();
+  await launch.click();
+  await expect(panel.getByRole('progressbar')).toHaveAttribute('value', '3');
+  state.finish = true;
+  await expect(panel.getByRole('table', { name: '三组封存题对照' })).toContainText('24 道独立题', { timeout: 12000 });
+  await expect(panel).toContainText('+25.0 个百分点');
+  await expect(panel).not.toContainText(task);
+  await panel.getByLabel('观察抽样比例').selectOption('25');
+  await panel.getByRole('button', { name: '授权只读观察' }).click();
+  await expect(panel).toContainText('观察中 · 25%');
+  await expect(panel).toContainText('已抽取 16 项');
+  await checkWorkspaceAccess(page, '影子试验与观察');
+  await panel.scrollIntoViewIfNeeded();
+  await info.attach('trial-report', { body: await panel.screenshot({ path: info.outputPath('growth-trial.png') }), contentType: 'image/png' });
+  await panel.getByRole('button', { name: '停止观察' }).click();
+  await expect(panel).toContainText('已停止');
+  expect(actions.map(a => a.action)).toEqual(['seal', 'start', 'observe', 'stop']);
+  expect(actions[0]).toMatchObject({ checks: [{ kind: 'boundary', family: 'D04', goal: task }] });
+  expect(actions[1]).toMatchObject({ independent: true, budgetSeconds: 120 });
+  expect(JSON.stringify(actions.slice(1))).not.toContain(task);
+});
+
+test('取消与整组重试都保留失败记录，错项目响应和撤权清空旧试验', async ({ page }) => {
+  const { panel, controls, state, actions, region } = await openTrials(page);
+  await panel.getByRole('checkbox').check();
+  await panel.getByRole('button', { name: '启动三组对照' }).click();
+  await panel.getByRole('button', { name: '取消试验' }).click();
+  await expect(panel).toContainText('已取消，不计成绩');
+  await panel.getByRole('button', { name: '重试三组对照' }).click();
+  await expect(panel).toContainText('回执校验失败，不计成绩');
+  await panel.getByText(/更早的试验/).click();
+  await expect(panel.getByText(/已取消，不计成绩/)).toBeVisible();
+  await expect(panel.getByRole('table')).toHaveCount(0);
+  state.wrong = true;
+  const refresh = panel.getByRole('button', { name: '刷新试验状态' });
+  await refresh.click();
+  await expect(panel.getByRole('alert')).toContainText('无法读取试验状态');
+  await expect(panel).not.toContainText('回执校验失败');
+  state.wrong = false;
+  await refresh.click();
+  await expect(panel).toContainText('回执校验失败');
+  controls.denied = state.denied = true;
+  await refresh.click();
+  await expect(region).not.toContainText('回执校验失败');
+  await expect(region.getByRole('alert')).toContainText('无法查看');
+  expect(actions.map(a => a.action)).toEqual(['start', 'cancel', 'retry']);
 });

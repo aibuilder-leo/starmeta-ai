@@ -25,7 +25,7 @@ extra=()
 
 - 还没有工作台时，先按[可写工作台部署说明](../README.md)准备 OIDC、路由、运行时 Secret、数据卷和沙箱 RBAC。用 [Helm 配置](../helm/starmeta/values.yaml)设置 `mode: writable`、`image`（取 release.json 的 image）、`writable.authSecret`、`writable.runtimeSecret`、`writable.dataClaim` 和 `writable.serviceAccountName`。可用 `helm install "$APP" "$KIT/../helm/starmeta" --kube-context "$CTX" -n "$NS" -f /private/team-values.yaml --wait` 安装新实例。已有实例跳过此命令。后续用脚本升级时，避免 Helm 或 GitOps 同时覆盖这个 Deployment 的镜像及挂载。
 - 工作台用 `writable.nodeSelector` 落在能经 EIP 访问 Galaxy、EzOne 和模型的节点。可选 GitHub 连接器用自己的 `githubConnector.nodeSelector` 选择公网 NAT 子网。逐节点确认 DNS、TLS 和目标 API 可达。不要把仓库或模型凭证交给沙箱。
-- 工作台须为单个就绪的 workbench 容器、单副本 Recreate、镜像按摘要固定、`/data` 独占可写 PVC、两库齐全且主库为 v18 或 v19。`pin` 从指定提交读取目标版本。已有 v18 可升级到 v19，同版本可重新发布。旧发布清单没有 `schema` 字段时按 v18 处理，不能用于已升级至 v19 的数据库。保留旧镜像、旧 Secret 和独立备份。检查 PVC 有备份、副本恢复演练和检出所需空间。应用入口的 `ORIGIN` 须等于 `STARMATE_P1_PUBLIC_ORIGIN`，只含协议、主机和可选端口，忽略路由前缀。
+- 工作台须为单个就绪的 workbench 容器、单副本 Recreate、镜像按摘要固定、`/data` 独占可写 PVC、两库齐全且主库为 v18、v19 或 v20。`pin` 从指定提交读取目标版本。允许升级到受支持的更高版本或重新发布相同版本，不允许直接降级。旧发布清单没有 `schema` 字段时按 v18 处理，不能用于已升级至 v19 或 v20 的数据库。升级或重发前先核对影子试验和沙箱回收状态。保留旧镜像、旧 Secret 和独立备份。检查 PVC 有备份、副本恢复演练和检出所需空间。应用入口的 `ORIGIN` 须等于 `STARMATE_P1_PUBLIC_ORIGIN`，只含协议、主机和可选端口，忽略路由前缀。
 - 按 [env.example](../env.example) 配好真实 DSH、模型地址、密钥与名称。要求最高思考强度时，先核实网关支持，设置 `STARMATE_REASONING_MODELS` 为包含该模型名称的 JSON 数组，`STARMATE_MODEL_FIXED_EFFORT=max`。脚本只设置自动修复执行阶段的超时，默认 45 分钟。
 - 配好 `STARMATE_K8S_*` 的 API 地址、令牌文件、沙箱命名空间、账号、节点选择器和镜像。新环境用 release.json 的 sandbox，设置 `STARMATE_K8S_SANDBOX_REQUIRED=1`。先单独验证 Pod 提供方，获准后启用 `STARMATE_PROVIDER_PROBE_AUTHORIZED=1`。平台若另外保存了沙箱镜像，先核对并更新为同一摘要。
 - 由项目负责人在可写工作台接入 EzOne 仓库，登记能在独立沙箱执行的必需测试，分配有编码和评审能力的员工。先确认项目检出、基线分支和测试成功。
