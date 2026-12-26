@@ -52,6 +52,15 @@ export const GrowthLearningProposal = GrowthLearningDraft.extend({
 }).refine(item => item.resolvedCount <= item.taskCount && item.remediationTaskCount <= item.taskCount)
   .refine(item => (item.remediationMinutes === null) === (item.remediationTaskCount === 0), '有补救记录时须注明覆盖的主任务数')
   .refine(item => item.evidence.some(row => ['rejected', 'failed', 'false_pass'].includes(row.kind)))
+  .refine(item => {
+    if (item.signal !== 'recurrence') return true;
+    const rejected = item.evidence.filter(row => row.kind === 'rejected');
+    const first = rejected[0];
+    if (!first?.memoryId || !first.memoryRevision) return false;
+    const roots = new Set(rejected.map(row => row.taskId));
+    return roots.size >= 2 && roots.size <= item.taskCount && rejected.every(row =>
+      row.memoryId === first.memoryId && row.memoryRevision === first.memoryRevision);
+  }, '同因提案至少需要两个主任务对同一经验修订的退回证据')
   .refine(item => item.evidence.every(row => row.kind !== 'control' || (item.signal === 'verification'
     && !item.evidence.some(other => other.kind !== 'control' && other.taskId === row.taskId))),
   '对照须来自其他主任务');
