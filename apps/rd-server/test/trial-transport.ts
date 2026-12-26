@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect } from 'vitest';
@@ -57,7 +57,9 @@ export class TrialTransport extends PodSandboxProvider {
     const code = files.get('verify-trigger.mjs')!, data = files.get('inputs.json')!;
     let message: string;
     if (this.executeProgram) {
-      const dir = mkdtempSync(join(tmpdir(), 'p2-verifier-'));
+      // A temporary root may be a symlink (e.g. /var on macOS). Node checks
+      // permission against the canonical module path, including for import.meta.url.
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'p2-verifier-')));
       try {
         for (const [name, value] of files) writeFileSync(join(dir, name), value);
         const result = spawnSync(process.execPath, ['--permission', '--allow-fs-read=' + dir, 'verify-trigger.mjs'],

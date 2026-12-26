@@ -1,6 +1,9 @@
 import { ErrorCodes, GrowthTrialPage, type GrowthTrialAction, type TrialCheck } from '@starmeta-ai/contracts/rd';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
+import type { ControlPlaneDeps } from '../src/control-plane/deps';
+import { hasRoom } from '../src/control-plane/sandbox-budget';
+import { Store } from '../src/store';
 import { P1Growth } from '../src/p1/growth';
 import { P1Learning } from '../src/p1/learning';
 import { registerP1LearningRoutes } from '../src/p1/learning-http';
@@ -22,7 +25,7 @@ const additional: TrialCheck[] = [
 
 function setup({ draft = false, full = false, disabled = false } = {}) {
   const provider = new TrialTransport();
-  const resources = { provider, canReserve: () => true, disabled };
+  const resources = { provider, canReserve: (_projectId: string) => true, disabled };
   let time = now;
   const fixture = harness(resources, () => time);
   const { db, view, decided, task, recurring, learning, decide } = fixture;
@@ -373,6 +376,25 @@ describe('trial authority and recovery', () => {
     expect(read()).toMatchObject({ blocked: 'retry', runs: [{ failure: 'interrupted', state: 'failed' }] });
     expect(provider.released).toHaveLength(1);
     expect(db.get('SELECT COUNT(*) n FROM p1_trial_receipts')).toEqual({ n: 3 });
+  });
+
+  it('charges the project for one trial throughout provisioning and unconfirmed cleanup', async () => {
+    const { db, provider, resources, start, call, finish, trials } = setup({ full: true });
+    const deps = { store: new Store(db), drives: new Map() } as unknown as ControlPlaneDeps;
+    vi.stubEnv('STARMATE_MAX_PROJECT_SANDBOXES', '1');
+    try {
+      resources.canReserve = (id: string) => hasRoom(deps, id);
+      expect(hasRoom(deps, projectId)).toBe(true);
+      provider.confirm = false;
+      call(start());
+      expect(hasRoom(deps, projectId)).toBe(false);
+      expect(hasRoom(deps, 'other-project')).toBe(true);
+      expect(await finish()).toMatchObject({ state: 'failed', failure: 'release' });
+      expect(hasRoom(deps, projectId, 'verify', true)).toBe(false);
+      provider.confirm = true;
+      await trials.drain();
+      expect(hasRoom(deps, projectId)).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('declines a disabled trial and over-capacity work without creating a run', () => {

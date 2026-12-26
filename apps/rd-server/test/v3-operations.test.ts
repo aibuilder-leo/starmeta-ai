@@ -10,7 +10,7 @@ afterEach(()=> {vi.unstubAllEnvs();vi.restoreAllMocks();});
 
 it('reserves verifier capacity, accounts for in-flight work, and unwinds reservations on errors',async()=>{
   const rows: {task_id:string;purpose:string;state:string}[]=[];
-  const deps={store:{database:{all:()=>rows}},drives:new Map()} as unknown as ControlPlaneDeps;
+  const deps={store:{database:{all:()=>rows,get:()=>undefined}},drives:new Map()} as unknown as ControlPlaneDeps;
   vi.stubEnv('STARMATE_MAX_PROJECT_SANDBOXES','3');
   await withWorkSlot(deps,'p','1',async()=>{
     await expect(withWorkSlot(deps,'p','1',async()=>true)).rejects.toThrow();
