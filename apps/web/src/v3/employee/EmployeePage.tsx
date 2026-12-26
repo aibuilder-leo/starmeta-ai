@@ -9,6 +9,7 @@ import { MetricsDetails, MetricsSummary, useMetrics } from '../MetricsPanel';
 import { oidcMode, rdIdentity } from '../../rd-transport';
 import { DutyTable } from '../duty/DutyTable';
 import { GrowthPanel } from './GrowthPanel';
+import { LearningPanel } from './LearningPanel';
 import type { Overview, Project, SessionCard, V3Employee } from '../types';
 import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { employeeTone, userStateLabelOf } from '../status';
@@ -160,7 +161,9 @@ export function EmployeePage({ id, overview, onChanged, notify }: {
         </Section>
       )}
       {tab === 'growth' && (growthEnabled === undefined ? <ListShell state="loading">{null}</ListShell> : growthEnabled
-        ? <GrowthPanel employeeId={employee.id} projects={employeeProjects} notify={notify} />
+        ? <>{!overview?.preview && <LearningPanel employee={employee} projects={employeeProjects}
+          link={source => v3Link('/w/' + encodeURIComponent(source.taskPublicNumber))} />}
+          <GrowthPanel employeeId={employee.id} projects={employeeProjects} notify={notify} /></>
         : oidcMode ? <p className="v3-empty">当前环境尚未开通员工成长记录。</p> : <MemoryTab employeeId={employee.id} notify={notify} />)}
       {tab === 'work' && <HistoryTab employeeId={employee.id} />}
       {tab === 'duties' && !overview?.preview && <DutyTable employeeId={employee.id} />}

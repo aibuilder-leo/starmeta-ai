@@ -36,6 +36,15 @@ it('dispatches as the owner and lets another approver return and accept two veri
     expect((await alice.write('POST', project + '/cloud', consent, 'cloud')).statusCode).toBe(200);
     expect((await alice.read('/overview')).json().dispatchableProjectIds).toEqual([projectId]);
 
+    const employeeId = hired.json().employee.id as string;
+    const suggestion = await alice.write('POST', '/employees/' + employeeId + '/growth/suggestions',
+      { projectId, text: '修复健康检查时补充空结果测试' }, 'suggest');
+    expect(suggestion.statusCode, suggestion.body).toBe(200);
+    const memoryId = suggestion.json().id as string;
+    const confirmed = await alice.write('POST', '/memories/' + memoryId + '/growth/decision',
+      { projectId, expectedVersion: suggestion.json().version, action: 'confirm' }, 'confirm');
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+    const revision = confirmed.json().revision as number;
     const task = { requestId: 'pair-fix', goal: '修复健康检查并补测试【需要澄清】【依赖】', projectId, workKind: 'code', runnerPref: 'auto' };
     const created = await alice.write('POST', '/sessions', task, 'new-task');
     expect(created.statusCode, created.body).toBe(202);
@@ -74,9 +83,22 @@ it('dispatches as the owner and lets another approver return and accept two veri
     expect(v1.p1Features.canDecideDelivery).toBe(true);
     expect(v1.mr).toMatchObject({ sha: v1.evidence.commitSha });
     const feedback = '增加对空结果的验证，并保留原有证据。';
-    const returned = await bob.write('POST', path + '/deliveries/1/decision',
-      { decision: 'reject', comment: feedback, expectedVersion: v1.task.version }, 'return-v1');
+    expect(v1.session.memories).toContainEqual(expect.objectContaining({ id: memoryId, revision }));
+    const decisionPath = path + '/deliveries/1/decision';
+    const reject = { decision: 'reject', comment: feedback, expectedVersion: v1.task.version };
+    const invalid = await bob.write('POST', decisionPath, { ...reject,
+      memoryFeedback: [{ memoryId, revision: revision + 1, outcome: 'unrelated' }] }, 'invalid-feedback');
+    expect(invalid.statusCode, invalid.body).toBe(400);
+    expect(server.cp.store.database.get('SELECT 1 FROM reviews WHERE task_id=?', id)).toBeUndefined();
+    const reason = { ...reject, memoryFeedback: [{ memoryId, revision, outcome: 'unrelated' }] };
+    const returned = await bob.write('POST', decisionPath, reason, 'return-v1');
     expect(returned.statusCode, returned.body).toBe(200);
+    const replay = await bob.write('POST', decisionPath, reason, 'return-v1');
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect((await bob.write('POST', decisionPath, { ...reject,
+      memoryFeedback: [{ memoryId, revision, outcome: 'same_cause' }] }, 'return-v1')).statusCode).toBe(409);
+    expect((await bob.read('/employees/' + employeeId + '/stats?days=30')).json().growthEvidence)
+      .toMatchObject({ total: 1, selected: 1, reviewed: 1, unrelated: 1, sameCause: 0, unknown: 0, verified: 0 });
     const ready = (state: Awaited<ReturnType<typeof view>>) => state.task.state === 'review' && state.deliveries[0]?.version === 2;
     const next = await waitFor(state => ready(state) || hasGate(state));
     if (hasGate(next)) await approve(next);

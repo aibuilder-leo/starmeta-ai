@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { ErrorCodes, MemoryRecord, RdError, memorySetHash, selectMemories, skillSetHash, transitionMemory,
+import { ErrorCodes, MemoryRecord, RdError, selectMemories, transitionMemory,
   type MemoryScope, type MemorySourceKind, type MemoryState, type SkillInstallScope } from '@starmeta-ai/contracts/rd';
 import type { Db } from './db';
+import { activeSkills, employeeMemoryProjectFilter, findKnowledgeTask, inheritedSkills, knowledgeRoot, knowledgeTask,
+  markedSnapshot, readKnowledgeSnapshot, saveKnowledgeSnapshot, scopedEntries } from './knowledge-scope';
+import { trustedMemorySourceFilter } from './knowledge-access';
+import { containsPrivateSkill, derivedSkillIds } from './private-skill-lineage';
+import { activeMemoryConflict } from './memory-conflicts';
 
 export interface MemoryRow {
   id: string; scope: MemoryScope; scope_ref: string | null; text: string; state: MemoryState; revision: number; version: number;
@@ -33,13 +38,7 @@ export class KnowledgeStore {
   }
   memoryByRequest(request: string): MemoryRow | undefined { return this.db.get('SELECT * FROM memories WHERE request_id = ?', request); }
   memories(): MemoryRow[] { return this.db.all('SELECT * FROM memories ORDER BY created_at DESC, id'); }
-  /** An employee ID alone never proves a lesson belongs to the requested project. */
-  employeeMemoryProjectFilter(): string {
-    const source = 'SELECT 1 FROM tasks t WHERE t.id=m.source_session_id AND t.employee_id=m.scope_ref AND t.project_id=';
-    return this.db.get("SELECT 1 FROM pragma_table_info('memories') WHERE name='origin_project_id'")
-      ? `m.origin_project_id=? AND (m.source_session_id IS NULL OR EXISTS(${source}m.origin_project_id))`
-      : `EXISTS(${source}?)`;
-  }
+  employeeMemoryProjectFilter(): string { return employeeMemoryProjectFilter(this.db); }
   employeeLessons(employeeId: string, projectId: string): string[] {
     return this.db.all<{ text: string }>(`SELECT m.text FROM memories m
       WHERE m.scope='employee' AND m.scope_ref=? AND m.state='active' AND m.purge_pending=0
@@ -88,6 +87,9 @@ export class KnowledgeStore {
   changeMemory(row: MemoryRow, event: 'confirm' | 'forget' | 'restore' | 'purge', pending = false): MemoryRow {
     if (row.purge_pending) throw new RdError(ErrorCodes.conflict, '记忆正在清除');
     const state = pending && row.state === 'forgotten' ? 'forgotten' : transitionMemory(row.state, pending ? 'forget' : event);
+    if (state === 'active' && activeMemoryConflict(this.db, row.id)) {
+      throw new RdError(ErrorCodes.conflict, '请先对照原有经验，选择保留哪个版本');
+    }
     const at = this.now();
     const changed = this.db.run('UPDATE memories SET state = ?,purge_pending = ?,version = version + 1,updated_at = ? WHERE id = ? AND version = ?',
       state, pending ? 1 : 0, at, row.id, row.version);
@@ -106,42 +108,64 @@ export class KnowledgeStore {
     return this.db.all('SELECT event,at FROM memory_events WHERE memory_id = ? ORDER BY id', memoryId);
   }
   pending(): MemoryRow[] { return this.db.all('SELECT * FROM memories WHERE purge_pending = 1'); }
+  /** Old deployments copied the entire lead snapshot. Never replay another employee's private memory on a child. */
+  frozenMemories(taskId: string): FrozenMemory[] {
+    const row = findKnowledgeTask(this.db, taskId);
+    if (!row) return [];
+    const entries = JSON.parse(row.memory_set_json) as FrozenMemory[];
+    const root = knowledgeRoot(this.db, row);
+    if (!root) return [];
+    return entries.filter(item => item.scope !== 'employee' || root.employee_id === row.employee_id);
+  }
+  /** Keep child receipts for audit but count the primary selection only. */
+  recordSelection(taskId: string, item: Pick<FrozenMemory, 'id' | 'revision'>, at: string): void {
+    const inserted = this.db.run('INSERT OR IGNORE INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,?,?,?)',
+      item.id, item.revision, taskId, at);
+    if (inserted.changes) this.db.run(`UPDATE memories SET use_count=use_count+1,last_used_at=? WHERE id=?
+      AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND parent_task_id IS NULL AND COALESCE(root_task_id,id)=id AND COALESCE(trial,0)=0)`,
+    at, item.id, taskId);
+  }
   freeze(taskId: string, ctx: { projectId: string; employeeId: string; templateId: string; rootId?: string }): void {
+    const row = knowledgeTask(this.db, taskId);
+    const rootId = row.root_task_id ?? row.id;
+    if (row.project_id !== ctx.projectId || row.employee_id !== ctx.employeeId || row.template_id !== ctx.templateId ||
+        rootId !== (ctx.rootId ?? taskId)) throw new RdError(ErrorCodes.assignment_invalid, '工作项派工信息已变化');
+    const root = knowledgeRoot(this.db, row);
+    if (!root) throw new RdError(ErrorCodes.not_found, '无法继承其他项目或非根工作项的记忆');
+    if (row.memory_set_hash !== null || row.skill_set_hash !== null) {
+      readKnowledgeSnapshot(row, false);
+      return;
+    }
+    const marked = rootId === taskId ? undefined : markedSnapshot(this.db, root);
     let selected: FrozenMemory[];
-    let hash: string;
     let skills: FrozenSkill[];
-    let skillsHash: string;
-    if (ctx.rootId && ctx.rootId !== taskId) {
-      const root = this.db.get<{ memory_set_json: string; memory_set_hash: string; skill_set_json: string; skill_set_hash: string }>(
-        'SELECT memory_set_json,memory_set_hash,skill_set_json,skill_set_hash FROM tasks WHERE id = ?', ctx.rootId);
-      if (!root) throw new RdError(ErrorCodes.not_found, '根会话不存在');
-      selected = JSON.parse(root.memory_set_json) as FrozenMemory[]; hash = root.memory_set_hash;
-      skills = JSON.parse(root.skill_set_json) as FrozenSkill[]; skillsHash = root.skill_set_hash;
+    if (rootId !== taskId) {
+      const snapshot = marked ?? readKnowledgeSnapshot(root, false);
+      selected = scopedEntries(this.db, row, root, snapshot.memories, Boolean(marked));
+      skills = inheritedSkills(this, row, root, snapshot.skills);
     } else {
       const candidates = this.db.all<MemoryRow>(`SELECT m.* FROM memories m WHERE m.purge_pending=0 AND m.state='active'
+        AND ${trustedMemorySourceFilter(this.db)}
         AND (m.scope!='employee' OR (m.scope_ref=? AND ${this.employeeMemoryProjectFilter()}))
         ORDER BY m.created_at DESC, m.id`, ctx.employeeId, ctx.projectId);
       const chosen = selectMemories(candidates.map(row => this.memoryJson(row)), ctx);
       selected = chosen.map(({ id: memoryId, revision, scope, text }) => ({ id: memoryId, revision, scope, text }));
-      hash = memorySetHash(chosen);
-      const installs = this.installed().filter((item) => item.scope === 'global' ||
-        (item.scope === 'project' && item.scope_ref === ctx.projectId) || (item.scope === 'engineer_config' && item.scope_ref === ctx.templateId));
-      const unique = new Map<string, FrozenSkill>();
-      for (const item of installs) unique.set(`${item.skill_id}:${item.version}:${item.content_hash}`,
-        { skillId: item.skill_id, version: item.version, contentHash: item.content_hash, source: item.source });
-      skills = [...unique.values()]; skillsHash = skillSetHash(skills);
+      skills = activeSkills(this, row);
     }
-    const at = this.now();
-    for (const item of selected) {
-      const inserted = this.db.run('INSERT OR IGNORE INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,?,?,?)', item.id, item.revision, taskId, at);
-      if (inserted.changes) this.db.run('UPDATE memories SET use_count = use_count + 1,last_used_at = ? WHERE id = ?', at, item.id);
-    }
-    this.db.run('UPDATE tasks SET memory_set_json = ?,memory_set_hash = ?,skill_set_json = ?,skill_set_hash = ? WHERE id = ?',
-      JSON.stringify(selected), hash, JSON.stringify(skills), skillsHash, taskId);
+    saveKnowledgeSnapshot(this.db, this, row, selected, skills, this.now(), Boolean(marked));
   }
   tasksUsing(memoryId: string): Array<{ id: string; memory_set_json: string }> {
-    return this.db.all<{ id: string; memory_set_json: string }>('SELECT id,memory_set_json FROM tasks WHERE memory_set_json IS NOT NULL')
-      .filter((row) => (JSON.parse(row.memory_set_json) as FrozenMemory[]).some((item) => item.id === memoryId));
+    const derived = derivedSkillIds(this.db, memoryId);
+    const revisions = new Set<string>();
+    if (derived.length) {
+      const candidates = this.db.all<{ id: string; manifest_json: string }>(
+        "SELECT id,manifest_json FROM employee_revisions WHERE instr(manifest_json,'skills/learned-')>0");
+      for (const row of candidates) if (derived.some(id => containsPrivateSkill(row.manifest_json, id))) revisions.add(row.id);
+    }
+    return this.db.all<{ id: string; memory_set_json: string; revision_id: string }>(
+      'SELECT id,memory_set_json,revision_id FROM tasks WHERE memory_set_json IS NOT NULL')
+      .filter(row => revisions.has(row.revision_id) || (JSON.parse(row.memory_set_json) as FrozenMemory[]).some(item => item.id === memoryId))
+      .map(({ id, memory_set_json }) => ({ id, memory_set_json }));
   }
   requestsUsing(memoryId: string): Array<{ handle_id: string; input_json: string; remote_ref: string | null; state: string }> {
     return this.db.all<{ handle_id: string; input_json: string; remote_ref: string | null; state: string }>(
@@ -168,10 +192,13 @@ export class KnowledgeStore {
         this.db.run('UPDATE run_events SET payload_json = ? WHERE id = ?', JSON.stringify({ ...payload, summary: '已记住：[已清除]' }), event.id);
       }
     }
+    const derived = new Set(derivedSkillIds(this.db, row.id));
     const scrub = (value: unknown): void => {
       if (Array.isArray(value)) { value.forEach(scrub); return; }
       if (!value || typeof value !== 'object') return;
       const object = value as Record<string, unknown>;
+      if (object.source === 'employee-private' && typeof object.skillId === 'string' && derived.has(object.skillId) && 'content' in object)
+        object.content = '[已清除]';
       if (object.id === row.id && 'text' in object) {
         object.text = 'state' in object ? '' : '[已清除]';
         if ('state' in object) { object.state = 'purged'; object.version = row.version + 1; object.purgePending = false; }

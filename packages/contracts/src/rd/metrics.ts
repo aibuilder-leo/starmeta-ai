@@ -46,3 +46,36 @@ export const MetricsView = z.object({
   modelCostMilli: z.number().nonnegative().nullable(),
 }).strict();
 export type MetricsView = z.infer<typeof MetricsView>;
+
+/** 按同一批主工作项计数。阶段信号彼此独立，不推断某条经验被实际采纳。 */
+const EvidenceCounters = {
+  total: Count, completed: Count, selected: Count, executed: Count, verified: Count,
+  reviewed: Count, firstPassed: Count,
+  rejected: Count, sameCause: Count, unrelated: Count, unknown: Count, unlinked: Count,
+};
+const countKeys = Object.keys(EvidenceCounters) as (keyof typeof EvidenceCounters)[];
+const EvidenceCounts = z.strictObject({ ...EvidenceCounters, firstPassRate: Ratio }).refine(item =>
+  Math.max(item.completed, item.selected, item.executed, item.verified, item.reviewed) <= item.total &&
+  Math.max(item.firstPassed, item.rejected) <= item.reviewed &&
+  item.rejected === item.sameCause + item.unrelated + item.unknown + item.unlinked &&
+  item.rejected - item.unlinked <= item.selected &&
+  item.firstPassRate === (item.reviewed < METRICS_MIN_RATIO_SAMPLE ? null : item.firstPassed / item.reviewed));
+const ProjectEvidence = EvidenceCounts.safeExtend({ projectId: z.string().min(1), projectName: z.string().min(1) });
+export const EmployeeGrowthEvidence = EvidenceCounts.safeExtend({
+  windowDays: z.number().int().min(1).max(90), byProject: z.array(ProjectEvidence),
+}).refine(item =>
+  new Set(item.byProject.map(row => row.projectId)).size === item.byProject.length &&
+  countKeys.every(key => item.byProject.reduce((sum, row) => sum + row[key], 0) === item[key]));
+export type EmployeeGrowthEvidence = z.infer<typeof EmployeeGrowthEvidence>;
+
+/** 对指定修订，未判断的主工作项不计入比例分母。 */
+export const GrowthRecurrenceStats = z.strictObject({
+  windowDays: z.number().int().min(1).max(90),
+  selected: Count, executed: Count, verified: Count, reviewed: Count,
+  numerator: Count, denominator: Count, unknown: Count, unrelated: Count, rate: Ratio,
+}).refine(item =>
+  Math.max(item.executed, item.verified, item.reviewed) <= item.selected &&
+  item.reviewed === item.denominator + item.unknown &&
+  item.numerator + item.unrelated <= item.denominator &&
+  item.rate === (item.denominator < METRICS_MIN_RATIO_SAMPLE ? null : item.numerator / item.denominator));
+export type GrowthRecurrenceStats = z.infer<typeof GrowthRecurrenceStats>;

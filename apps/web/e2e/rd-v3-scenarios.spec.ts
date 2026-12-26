@@ -447,15 +447,25 @@ test('回放顶部的“需要你”条说明现在要不要你出手，并给�
 });
 
 test('员工页主区可以切到经验库和成长，经验标出带入次数和来源任务', async ({ page }) => {
+  const counts = { total: 5, completed: 3, selected: 4, executed: 2, verified: 1, reviewed: 5, firstPassed: 2,
+    firstPassRate: 0.4, rejected: 3, sameCause: 1, unrelated: 1, unknown: 1, unlinked: 0 };
+  const growthEvidence = { ...counts, windowDays: 30, byProject: [{ projectId: project.id, projectName: project.name, ...counts }] };
+  const metricWindows: string[] = [];
+  const selection = { employeeId: staff.id, windowDays: 30 };
   const memory = (id: string, text: string, extra: Record<string, unknown>) => ({ id, text, state: 'active', revision: 1, version: 1,
     source: { kind: 'session_summary', sessionId: 'tsk_src' }, createdAt: ago(600), updatedAt: ago(600), useCount: 0, lastUsedAt: null, ...extra });
   await page.route('**/rd-api/api/**', route => {
     const url = new URL(route.request().url()), path = url.pathname;
     if (path.endsWith('/overview')) return route.fulfill({ json: { projects: [project], employees: [{ ...staff, canChat: true }],
       sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
-    if (path.endsWith('/employees/e1/stats')) return route.fulfill({ json: statsBody });
-    if (path.endsWith('/memories') && url.searchParams.get('scope') === 'employee') return route.fulfill({ json: { memories: [memory('p1', '交付说明先写结论', { scope: 'employee', scopeRef: 'e1' })] } });
-    if (path.endsWith('/memories') && url.searchParams.get('scope') === 'project') return route.fulfill({ json: { memories: [
+    if (path.endsWith('/employees/e1/stats')) return route.fulfill({ json: { ...statsBody, growthEvidence } });
+    if (path.endsWith('/metrics')) {
+      metricWindows.push(url.searchParams.get('days') ?? '');
+      return route.fulfill({ status: 404, json: {} });
+    }
+    if (path.endsWith('/memories')) expect(url.searchParams.get('selectionEmployeeId')).toBe(staff.id);
+    if (path.endsWith('/memories') && url.searchParams.get('scope') === 'employee') return route.fulfill({ json: { selection, memories: [memory('p1', '交付说明先写结论', { scope: 'employee', scopeRef: 'e1' })] } });
+    if (path.endsWith('/memories') && url.searchParams.get('scope') === 'project') return route.fulfill({ json: { selection, memories: [
       memory('c1', '导出类任务要有幂等键', { scope: 'project', scopeRef: project.id, useCount: 6, lastUsedAt: ago(120) }),
       memory('c2', '金额一律用整数分', { scope: 'project', scopeRef: project.id, state: 'proposed' }),
     ] } });
@@ -468,13 +478,20 @@ test('员工页主区可以切到经验库和成长，经验标出带入次数�
   await tabs.getByRole('tab', { name: '经验' }).click();
   const library = page.getByRole('region', { name: '经验库' }).last();
   await expect(library).toContainText('项目约定');
-  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('已带入 6 次');
-  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('最近 2 小时前使用');
+  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('近 30 天选入 6 个主工作项');
+  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('最近 2 小时前选入');
   await expect(library.locator('article', { hasText: '金额一律用整数分' })).toContainText('待确认');
   await expect(library.locator('article', { hasText: '交付说明先写结论' }).getByRole('link', { name: '查看来源任务' })).toHaveAttribute('href', '#/v3/brief/tsk_src');
   await expect(page.getByPlaceholder(/单独聊/)).toHaveCount(0);
   await tabs.getByRole('tab', { name: '成长' }).click();
   await expect(page.getByText('能力画像')).toBeVisible();
+  const evidence = page.getByRole('region', { name: '成长证据' }).first();
+  await expect(evidence).toContainText('近 30 天新建的 5 个主工作项');
+  await expect(evidence).toContainText('同因 1 · 无关 1 · 未判定 1');
+  await evidence.getByText('按项目查看').click();
+  await expect(evidence).toContainText('费用中心');
+  await expect(evidence).toContainText('选入经验 4 · 有工具操作 2 · 独立验证通过 1 · 已审阅 5');
+  expect(metricWindows).toContain('30');
   await expect(page.getByText('暂时没有待你决定的改进')).toBeVisible();
   await expect(page.getByText('员工配置 · 第 2 版')).toBeVisible();
   await tabs.getByRole('tab', { name: '对话' }).click();

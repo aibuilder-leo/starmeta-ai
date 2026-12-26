@@ -6,6 +6,7 @@ import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
 import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
 import { migrateP1Growth, P1Growth } from '../src/p1/growth';
 import { migrateProjectAccess, SqliteProjectAccess } from '../src/p1/project-access';
+import { ensureEmployeeProjectPermissions } from '../src/p1/employee-project-permissions';
 import { migrateP1FailureRetrospectives, migrateP1Retrospective, migrateP1TaskLearnings } from '../src/p1/retrospective-schema';
 import { FakeRetrospectiveRuntime, P1Retrospectives } from '../src/p1/retrospective';
 import { failureRetrospectiveViews, recordFailureRetrospectiveEvent } from '../src/p1/failure-retrospective';
@@ -14,6 +15,8 @@ import { onSessionSettled } from '../src/control-plane/sessions';
 import type { ControlPlaneDeps } from '../src/control-plane/deps';
 import { Store } from '../src/store';
 import { KnowledgeStore } from '../src/knowledge-store';
+import type { AgentkitMemory } from '../src/knowledge/agentkit-memory';
+import { buildRetrospectiveRound } from '../src/p1/retrospective-prompt';
 
 const at = '2026-12-10T01:00:00.000Z';
 const enabledAt = '2026-12-10T00:00:00.000Z';
@@ -72,6 +75,7 @@ function seed(options: SeedOptions = {}) {
   });
   db.run('INSERT INTO p1_domain_events(event_id,project_id,task_id,kind,envelope_json) VALUES (?,?,?,?,?)',
     event.eventId, event.projectId, event.taskId, event.kind, JSON.stringify(event));
+  new Store(db, () => at).bindEmployeeProject('emp_1', 'prj_1');
   return db;
 }
 
@@ -87,10 +91,16 @@ function harness(responses: Array<string | Error> = [], options: SeedOptions = {
 const rows = (db: Db, table: string) => db.all<{ state: string; reason_code: string | null; attempts: number }>(
   `SELECT state,reason_code,attempts FROM ${table}`);
 
+const supported = { category: 'coding', evidence: ['decision'], futureValue: { score: 0.9, why: '可复用' } };
+const caller = { kind: 'user', issuer: 'https://id.example.test', subjectId: 'owner-id', traceId: 'check' } as const;
+
 describe('P1 retrospective (F4)', () => {
   it('queues an accepted or rejected decision and writes proposed lessons plus lineage', async () => {
     const { db, runtime, events, retrospectives } = harness([
-      '{"lessons":[{"text":"超时分支必须补边界测试","scope":"project"},{"text":"先写失败用例再修","scope":"employee"}]}',
+      JSON.stringify({ lessons: [
+        { text: '超时分支必须补边界测试', scope: 'project', ...supported },
+        { text: '先写失败用例再修', scope: 'employee', ...supported },
+      ] }),
     ]);
     try {
       expect(retrospectives.enqueue()).toEqual({ queued: 1, skipped: 0 });
@@ -104,7 +114,7 @@ describe('P1 retrospective (F4)', () => {
       expect(rows(db, 'p1_retrospectives')).toMatchObject([{ state: 'succeeded' }]);
       expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM p1_growth_activity WHERE kind='lesson.retrospective'")?.n).toBe(2);
       expect(events.map((event) => event.type)).toEqual(['retrospective.proposed']);
-      expect(events[0]?.payload).toMatchObject({ count: 2, promptVersion: '2' });
+      expect(events[0]?.payload).toMatchObject({ count: 2, promptVersion: '3' });
       // 员工范围的经验不进工作项“待确认经验”，但时间线能看到。
       expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM p1_retrospective_sources rs JOIN memories m ON m.id=rs.memory_id WHERE m.scope='employee'`)?.n).toBe(1);
       expect(runtime.inputs[0]).toContain('修复健康检查');
@@ -129,7 +139,7 @@ describe('P1 retrospective (F4)', () => {
   });
 
   it('keeps proposals pending even when the project does not require confirmation', async () => {
-    const { db, retrospectives } = harness(['{"lessons":[{"text":"复盘也要等确认","scope":"project"}]}']);
+    const { db, retrospectives } = harness([JSON.stringify({ lessons: [{ text: '复盘也要等确认', scope: 'project', ...supported }] })]);
     try {
       db.run('UPDATE projects SET settings_json=? WHERE id=?', JSON.stringify({ memory: { requireConfirm: false },
         retrospective: { enabled: true, enabledAt } }), 'prj_1');
@@ -181,7 +191,7 @@ describe('P1 retrospective (F4)', () => {
 
   it('drops duplicate lessons and skips the write when the switch closes mid-run', async () => {
     const { db, retrospectives, events } = harness([
-      '{"lessons":[{"text":"超时分支必须补边界测试","scope":"project"},{"text":"  超时分支必须补边界测试  ","scope":"project"}]}',
+      JSON.stringify({ lessons: ['超时分支必须补边界测试', '  超时分支必须补边界测试  '].map(text => ({ text, scope: 'project', ...supported })) }),
     ]);
     try {
       db.run("INSERT INTO memories(id,scope,scope_ref,text,state,revision,version,source_kind,created_at,updated_at,origin_project_id) VALUES ('mem_old','project','prj_1','超时分支必须补边界测试','proposed',1,1,'manual',?,?,'prj_1')", at, at);
@@ -191,14 +201,33 @@ describe('P1 retrospective (F4)', () => {
       expect(db.get('SELECT COUNT(*) AS n FROM memories')).toEqual({ n: 1 });
       expect(events[0]?.payload).toMatchObject({ count: 0 });
     } finally { db.raw.close(); }
-    const closed = harness(['{"lessons":[{"text":"同时关闭也要丢弃","scope":"project"}]}']);
+    const closed = harness([JSON.stringify({ lessons: [{ text: '同时关闭也要丢弃', scope: 'project', ...supported }] })]);
     try {
       closed.retrospectives.enqueue();
       closed.db.run('UPDATE projects SET settings_json=? WHERE id=?', JSON.stringify({ retrospective: { enabled: false, enabledAt } }), 'prj_1');
       await closed.retrospectives.drain();
       expect(rows(closed.db, 'p1_retrospectives')).toMatchObject([{ state: 'skipped', reason_code: 'disabled' }]);
       expect(closed.db.get('SELECT COUNT(*) AS n FROM memories')).toEqual({ n: 0 });
+      expect(closed.runtime.inputs).toEqual([]);
     } finally { closed.db.raw.close(); }
+  });
+
+  it.each(['suspended', 'opted_out_then_in', 'deleted', 'revoked'] as const)('does not send queued review data after %s', async reason => {
+    const { db, retrospectives, runtime } = harness();
+    try {
+      retrospectives.enqueue();
+      if (reason === 'suspended') db.run("UPDATE employee_projects SET status='suspended'");
+      if (reason === 'deleted') db.run('UPDATE tasks SET deleted_at=?', at);
+      if (reason === 'opted_out_then_in') db.run('UPDATE projects SET settings_json=?',
+        JSON.stringify({ retrospective: { enabled: true, enabledAt: '2026-12-10T01:30:00.000Z' } }));
+      if (reason === 'revoked') {
+        ensureEmployeeProjectPermissions(db);
+        db.run('UPDATE employee_project_permissions SET can_read=0');
+      }
+      await retrospectives.drain();
+      expect(runtime.inputs).toEqual([]);
+      expect(rows(db, 'p1_retrospectives')).toMatchObject([{ state: 'skipped', reason_code: 'disabled' }]);
+    } finally { db.raw.close(); }
   });
 
   it('refuses to reclaim a lost lease after the attempt cap', async () => {
@@ -227,6 +256,40 @@ describe('P1 retrospective (F4)', () => {
     } finally { db.raw.close(); }
   });
 
+
+  it('keeps legacy and partial lessons out of memory and excludes other employees from the input', async () => {
+    const { db, runtime, retrospectives, clock } = harness([JSON.stringify({ lessons: [
+      { text: '旧版无凭据', scope: 'project' },
+      { text: '不完整的依据', scope: 'employee', ...supported, evidence: [] },
+      { text: '没有对应原文的冲突', scope: 'employee', ...supported, conflictsWith: 1 },
+    ] })]);
+    try {
+      const store = new Store(db, () => clock.at);
+      store.bindEmployeeProject('emp_1', 'prj_1');
+      const other = store.knowledge.createMemory({ text: '别人的私有记录', scope: 'employee', scopeRef: 'emp_2', state: 'active', sourceKind: 'manual' });
+      db.run("UPDATE memories SET origin_project_id='prj_1' WHERE id=?", other.id);
+      retrospectives.enqueue();
+      await retrospectives.drain();
+      expect(runtime.inputs[0]).not.toContain(other.text);
+      expect(db.all('SELECT * FROM p1_retrospective_sources')).toHaveLength(0);
+      expect(db.all("SELECT id FROM memories WHERE state='proposed'")).toHaveLength(0);
+      const notes = employeeStats({ store }, 'emp_1', 30, ['prj_1'], new Date(clock.at)).evolution.filter(item => item.type === 'noted');
+      expect(notes).toHaveLength(2);
+      expect(notes.every(item => !item.memory && item.futureScore === undefined && item.evidence?.length === 0)).toBe(true);
+    } finally { db.raw.close(); }
+  });
+
+  it('excludes references dropped to keep a large prompt within its byte budget', () => {
+    const { prompt, input } = buildRetrospectiveRound({ goal: '检查超时', decision: { kind: 'reject', comment: '补测试' }, plan: null,
+      comments: Array.from({ length: 20 }, (_, i) => ({ path: 'main.ts', line: i, text: '长'.repeat(300) })),
+      changedFiles: null, existingLessons: Array.from({ length: 20 }, (_, i) => '规则' + i + '字'.repeat(180)) });
+    expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(16384);
+    expect(prompt).toContain('补测试');
+    expect(input.comments.length).toBeLessThan(20);
+    expect(prompt).toContain('main.ts:' + (input.comments.length - 1) + ' ');
+    expect(prompt).not.toContain('main.ts:' + input.comments.length + ' ');
+    expect(prompt).not.toContain('规则' + input.existingLessons.length + '字');
+  });
 
   it('T5: routes lessons by evidence, future value and conflict, and pauses when the model is unavailable', async () => {
     const lessons = JSON.stringify({ lessons: [
@@ -308,6 +371,95 @@ describe('P1 retrospective (F4)', () => {
       expect(JSON.stringify(detail())).not.toContain(existing.text);
       db.run("UPDATE memories SET state='forgotten' WHERE id=?", existing.id);
       expect(detail().requiresConflictReview).toBe(false);
+    } finally { db.raw.close(); }
+  });
+});
+
+describe('Versioned growth conflict decisions', () => {
+  async function pending() {
+    const { db, retrospectives, clock } = harness([JSON.stringify({ lessons: [
+      { text: '提交信息写英文', scope: 'project', ...supported, conflictsWith: 1 },
+      { text: '提交信息写双语', scope: 'project', ...supported, conflictsWith: 1 },
+      { text: '我的提交信息写英文', scope: 'employee', ...supported, conflictsWith: 1 },
+    ] })]);
+    const now = () => clock.at;
+    const store = new Store(db, now);
+    store.bindEmployeeProject('emp_1', 'prj_1');
+    const old = store.knowledge.createMemory({ scope: 'project', scopeRef: 'prj_1', text: '提交信息写中文', state: 'active', sourceKind: 'manual' });
+    db.run("UPDATE memories SET origin_project_id='prj_1' WHERE id=?", old.id);
+    db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES ('prj_1','owner-id','owner')");
+    retrospectives.enqueue();
+    await retrospectives.drain();
+    const calls: string[] = [];
+    const cloud = {
+      enabled: () => true, bindingHash: () => 'binding',
+      async synchronize(_project: string, _previous: unknown, current: { id: string; state: string }, allowed: () => boolean) {
+        expect(db.raw.isTransaction).toBe(false);
+        expect(allowed()).toBe(true);
+        calls.push(current.id);
+        return current.state === 'forgotten' ? 'removal_requested' : 'submitted';
+      },
+    } as unknown as AgentkitMemory;
+    const growth = new P1Growth(db, new SqliteProjectAccess(db), now, cloud);
+    const scope = { projectId: 'prj_1', employeeId: 'emp_1' };
+    const history = () => growth.growthHistory(caller, scope).items.filter(item => item.kind === 'lesson.retrospective');
+    const byText = (text: string) => db.get<{ id: string }>('SELECT id FROM memories WHERE text=?', text)!.id;
+    const input = { projectId: 'prj_1', memoryId: byText('提交信息写英文'), expectedVersion: 1,
+      action: 'resolve_conflict', choice: 'replace', previousMemoryId: old.id, previousVersion: 1 } as const;
+    return { db, growth, store, calls, old, input, history, byText, clock };
+  }
+
+  it('checks both versions and the original link before changing either memory, even during a retry', async () => {
+    const { db, growth, store, input, old, history, calls, byText } = await pending();
+    try {
+      expect(history()).toHaveLength(3);
+      expect(history().find(item => item.memoryId === input.memoryId)).toMatchObject({
+        canConfirm: false, canForget: true, conflict: { id: old.id, version: 1, text: old.text, canReplace: true },
+      });
+      expect(() => growth.decideMemory(caller, { projectId: 'prj_1', memoryId: input.memoryId, expectedVersion: 1, action: 'confirm' }, 'direct')).toThrow(/对照/);
+      for (const changed of [{ previousVersion: 2 }, { expectedVersion: 2 }, { previousMemoryId: input.memoryId }]) {
+        expect(() => growth.decideMemory(caller, { ...input, ...changed }, 'stale')).toThrow(/变化/);
+      }
+      const personal = byText('我的提交信息写英文');
+      expect(history().find(item => item.memoryId === personal)?.conflict?.canReplace).toBe(false);
+      expect(() => growth.decideMemory(caller, { ...input, memoryId: personal }, 'scope')).toThrow(/范围/);
+      const kept = await growth.decideAndSync(caller, { ...input, choice: 'keep' }, 'pick');
+      expect(kept).toMatchObject({ id: input.memoryId, state: 'forgotten', version: 2 });
+      expect(kept.replaced).toBeUndefined();
+      expect(calls).toEqual([]);
+      expect(store.knowledge.mustMemory(old.id)).toMatchObject({ state: 'active', version: 1 });
+      expect(() => growth.decideMemory(caller, input, 'pick')).toThrow(/请求键/);
+      db.run("DELETE FROM p1_project_members WHERE user_id='owner-id'");
+      expect(() => growth.decideMemory(caller, { ...input, choice: 'keep' }, 'pick')).toThrow();
+    } finally { db.raw.close(); }
+  });
+
+  it('rolls back both changes on failure and only syncs a committed pair once, even for sibling proposals', async () => {
+    const { db, growth, store, calls, old, input, history, byText, clock } = await pending();
+    try {
+      const activity = () => db.all('SELECT * FROM p1_growth_activity');
+      const before = activity();
+      db.exec(`CREATE TRIGGER fail_activation BEFORE UPDATE OF state ON memories WHEN NEW.state='active'
+        BEGIN SELECT RAISE(ABORT,'simulated indexing failure'); END`);
+      await expect(growth.decideAndSync(caller, input, 'replace')).rejects.toThrow(/simulated/);
+      expect(store.knowledge.mustMemory(old.id)).toMatchObject({ state: 'active', version: 1 });
+      expect(store.knowledge.mustMemory(input.memoryId)).toMatchObject({ state: 'proposed', version: 1 });
+      expect(activity()).toEqual(before);
+      expect(calls).toEqual([]);
+      db.exec('DROP TRIGGER fail_activation');
+      const receipt = await growth.decideAndSync(caller, input, 'replace');
+      expect(receipt).toMatchObject({ id: input.memoryId, state: 'active', version: 2, agentkit: 'submitted',
+        replaced: { id: old.id, version: 2, state: 'forgotten', agentkit: 'removal_requested' } });
+      expect(await growth.decideAndSync(caller, input, 'replace')).toEqual(receipt);
+      expect(calls).toEqual([old.id, input.memoryId]);
+      const sibling = byText('提交信息写双语');
+      expect(history().find(item => item.memoryId === sibling)?.conflict?.id).toBe(input.memoryId);
+      expect(employeeStats({ store }, 'emp_1', 30, ['prj_1'], new Date(clock.at)).evolution
+        .find(item => item.memory?.id === sibling)?.conflict?.id).toBe(input.memoryId);
+      expect(() => growth.decideMemory(caller, { ...input, memoryId: sibling }, 'older')).toThrow(/变化/);
+      for (const [id, action] of [[sibling, 'confirm'], [old.id, 'restore']] as const) {
+        expect(() => store.knowledge.changeMemory(store.knowledge.mustMemory(id), action)).toThrow(/对照/);
+      }
     } finally { db.raw.close(); }
   });
 });

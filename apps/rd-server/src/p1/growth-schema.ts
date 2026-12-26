@@ -1,11 +1,11 @@
 import type { Db } from '../db';
+import { TRUSTED_SOURCE_V13 } from '../knowledge-access';
 
 /** v13 检索前置条件（不含来源可信部分）。v15 在此基础上追加复盘来源。 */
 export const ELIGIBLE_BASE = `m.state='active' AND m.purge_pending=0 AND m.origin_project_id IS NOT NULL
   AND (m.scope='employee' OR (m.scope='project' AND m.scope_ref=m.origin_project_id))`;
 
-/** v13 的来源可信条件：手写，或存在审阅来源。 */
-export const TRUSTED_SOURCE_V13 = `(m.source_kind='manual' OR EXISTS(SELECT 1 FROM memory_sources s WHERE s.memory_id=m.id AND s.project_id=m.origin_project_id))`;
+export { TRUSTED_SOURCE_V13 };
 
 const ELIGIBLE_V13 = `${ELIGIBLE_BASE}
   AND ${TRUSTED_SOURCE_V13}`;

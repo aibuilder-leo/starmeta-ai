@@ -15,6 +15,7 @@ import type { EmployeeRow, TaskRow } from '../store';
 import { readOnlyProbe } from '../workspace';
 import * as overview from './overview';
 import * as shared from './shared';
+import { inactivePrivateSkills } from './private-skill-sources';
 import * as authority from './authority';
 import type { ControlPlaneDeps } from './deps';
 import { inspectAssignment, saveInspection } from './employee-projects';
@@ -272,15 +273,18 @@ export async function updateEmployee(deps: ControlPlaneDeps, id: string, body: {
       if (current.active_revision_id && !active) throw new Error('configuration.missing');
       if (active && !active.bundle_path && !placeholder) throw new Error('configuration.missing');
       const previous = active?.bundle_path && (body.templateVersion === undefined || body.templateVersion === active.template_version) ? active : undefined;
+      let omitPrivateSkills: ReadonlySet<string> | undefined;
       if (previous?.bundle_path) {
         const frozen = await loadEmployeeConfiguration(previous.bundle_path);
         if (frozen.manifest.bundleHash !== previous.files_sha256 || frozen.manifest.employeeId !== id ||
           frozen.manifest.revisionId !== previous.id || frozen.manifest.templateVersion !== previous.template_version ||
           previous.employee_id !== id) throw new Error('configuration.binding_mismatch');
+        omitPrivateSkills = inactivePrivateSkills(deps.store, frozen);
       }
       configuration = await compileEmployeeConfiguration({ employeeId: id, revisionId, name: body.name ?? current.name, scopeText: body.scopeText ?? current.scope_text,
         responsibility: current.responsibility, skills: shared.parseEmployeeSkills(current.skills_json),
-        templateVersion: body.templateVersion, baseBundlePath: previous?.bundle_path ?? undefined, outputRoot: join(deps.workspace.dataDir, 'employee-configs') });
+        templateVersion: body.templateVersion, baseBundlePath: previous?.bundle_path ?? undefined, omitPrivateSkills,
+        outputRoot: join(deps.workspace.dataDir, 'employee-configs') });
     } catch { throw new RdError(ErrorCodes.validation, '配置升级失败，当前生效版本保持不变'); }
     if (deps.store.mustEmployee(id).version !== body.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '员工配置已更新，请刷新');
     deps.store.completeRevision(revisionId, { templateVersion: configuration.manifest.templateVersion, bundlePath: configuration.bundlePath, hash: configuration.manifest.bundleHash, manifest: configuration.manifest });
@@ -317,6 +321,7 @@ export async function updateEmployeeSkills(deps: ControlPlaneDeps, id: string, b
         scopeText: frozen?.employee.scopeText ?? current.scope_text,
         responsibility: frozen?.employee.responsibility ?? current.responsibility,
         skills: body.skills, baseBundlePath: frozen?.bundlePath,
+        omitPrivateSkills: frozen ? inactivePrivateSkills(deps.store, frozen) : undefined,
         outputRoot: join(deps.workspace.dataDir, 'employee-configs') });
     } catch { throw new RdError(ErrorCodes.validation, '配置升级失败，当前生效版本保持不变'); }
     guard?.();

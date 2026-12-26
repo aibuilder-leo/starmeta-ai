@@ -105,6 +105,7 @@ function Review({ user, projectName, projectId, employeeId, memoryId, version, r
             {!detail.canConfirm && !detail.canForget ? <p>仅项目负责人和审批人可以处理这条记忆。</p>
               : detail.requiresConflictReview ? <p>这条建议与现有记忆冲突。请在员工档案的「记忆」页对照新旧内容，选择保留哪一条。</p> : <>
               <p>{pending ? '确认后，新任务可以使用这条记忆。' : '遗忘后，新任务将不再使用这条记忆。'}已启动的任务不受影响。</p>
+              {!pending && <p>由这条记忆生成的专属技能也将退出新任务。</p>}
               <div className="acts">
                 {detail.canForget === true && <button type="button" className={pending ? 'btn' : 'btn confirm-remove'}
                   disabled={busy} onClick={() => decide('forget')}>{pending ? '不采用' : '确认遗忘'}</button>}

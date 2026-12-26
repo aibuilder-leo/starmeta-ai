@@ -10,6 +10,8 @@ export * from './review-target';
 export * from './session-list';
 export * from './metrics';
 export * from './growth';
+export * from './learning';
+export * from './practice';
 export * from './preview-workbench';
 export * from './execution';
 export * from './trigger';

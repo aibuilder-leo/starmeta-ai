@@ -14,7 +14,7 @@ import type { CompiledEmployeeConfiguration } from './agent-config';
 import { SkillCatalog } from './skill-catalog';
 import {
   type ExecutionCommand, type GatePolicy, type SessionListQuery, RdError, httpStatusFor,
-  type CreateMemoryBody, type CorrectMemoryBody, type InstallSkillBody, type WpsMessage,
+  type LocalMemoryListQuery, type CreateMemoryBody, type CorrectMemoryBody, type InstallSkillBody, type WpsMessage,
   type WpsAction, type TaskKind, type ProjectCommand, type AcceptanceCheck, type DeliveryKind,
   type TaskListView, type CreateSessionBody, type CreateEmployeeV2Body, type CreateEmployeeV3Body,
   type UpdateEmployeeSkillsBody, type GateDecisionBody, type CreateTriggerBody,
@@ -716,7 +716,7 @@ export class ControlPlane {
     return release.watchRelease(this.deps, releaseId, body, key);
   }
 
-  listMemories(filter: { scope?: string; scopeRef?: string; state?: string; q?: string } = {}) {
+  listMemories(filter: LocalMemoryListQuery = {}) {
     return memory.listMemories(this.deps, filter);
   }
 

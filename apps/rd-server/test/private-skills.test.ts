@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { join } from 'node:path';
 import { compileEmployeeConfiguration, loadEmployeeConfiguration } from '../src/agent-config';
 import { KnowledgeStore } from '../src/knowledge-store';
+import { hasPurgedPrivateSkill } from '../src/private-skill-lineage';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 
 it('keeps the latest capability limits and old evidence but strips project guidance before reassignment', async () => {
@@ -61,12 +62,13 @@ it('binds private guidance to new tasks, never promotes requested capabilities a
       revisionId: 'denied', outputRoot: join(server.dir,'bad'), approvedSkill: {
         skillId: 'learned-invalid', entrypoint: 'test', requiredCapabilities: ['trigger_pipeline'] } })).rejects.toThrow(/exceeds/);
     const memory = new KnowledgeStore(cp.store.database, () => new Date().toISOString());
-    memory.createMemory({ scope: 'employee', scopeRef: employee.id, state: 'active', text: '检查空输入', sourceKind: 'review_comment', sessionId: first.id });
+    const source = memory.createMemory({ scope: 'employee', scopeRef: employee.id, state: 'active', text: '检查空输入', sourceKind: 'review_comment', sessionId: first.id });
     const headers = { authorization: 'Bearer dev-session' };
     const url = '/api/employees/' + employee.id + '/skill-proposals';
     const post = (payload: object) => app.inject({ url, headers, method: 'POST', payload });
     const before = (await app.inject({ url, headers })).json();
     expect(before.proposals).toHaveLength(1);
+    expect(before.proposals[0].sourceMemory).toEqual({ memoryId: source.id, projectId: 'prj_demo', revision: 1 });
     const action = { action: 'adopt', expectedVersion: before.version, proposalId: before.proposals[0].id };
     const adopted = await post(action);
     expect(adopted.statusCode, adopted.body).toBe(200);
@@ -84,3 +86,87 @@ it('binds private guidance to new tasks, never promotes requested capabilities a
     expect(cp.store.mustTask(second.id).revision_id).toBe(second.revision_id);
   } finally { await server.release(); removeTestDir(server.dir); }
 });
+
+it('retires corrected and forgotten guidance from actual employee bundles without changing frozen work or unrelated skills', async () => {
+  const server = tempServer();
+  try {
+    await server.ready;
+    acknowledgeCloud(server);
+    // Stop at the first model input. This test exercises production compilation, freezing and dispatch.
+    server.runtime.run = async () => ({ type: 'ask', questions: [{ id: 'q', prompt: '确认样例', options: [{ id: 'ok', label: '确认' }] }] });
+    const { cp } = server;
+    const { store } = cp;
+    const projectId = 'prj_demo';
+    const { id } = (await cp.createEmployee({ name: '陈工', responsibility: '开发', skills: ['code', 'review'],
+      projectIds: [projectId], requestId: 'staff' }, 'staff')).body.employee;
+    const current = () => store.mustEmployee(id);
+    const start = async (requestId: string) => store.mustTask((await cp.createSession({ requestId, employeeId: id, projectId,
+      workKind: 'code', goal: '核对交付 ' + requestId, runnerPref: 'auto' }, requestId)).body.task.id);
+    const bundle = (task: { revision_id: string | null }) => loadEmployeeConfiguration(store.revision(task.revision_id!)!.bundle_path!);
+    const pinned = (key: string) => store.insertTask({
+      id: key, public_number: key, title: '历史工作项', goal: '核对交付', employee_id: id, project_id: projectId,
+      revision_id: current().active_revision_id, state: 'done', wait_reason: null, plan_version_id: null,
+      delivery_version: 1, base_sha: null, branch: 'feat/' + key, trace_id: key, budget_json: '{}', workspace_path: null, home_path: null,
+    });
+    const source = pinned('T-9001');
+    const create = (text: string) => store.knowledge.createMemory({ scope: 'employee', scopeRef: id, state: 'active',
+      text, sourceKind: 'review_comment', sessionId: source.id });
+    const removed = create('旧版规范只检查主路径');
+    const retained = create('每次核对发布审批记录');
+    const owner = () => 'local';
+    const adopt = (memoryId: string, revision = 1) => cp.privateSkills(id, owner,
+      { action: 'adopt', expectedVersion: current().version, proposalId: memoryId + ':' + revision });
+    await adopt(removed.id);
+    await adopt(retained.id);
+    await cp.updateEmployeeSkills(id, { expectedVersion: current().version, skills: ['code'] }, 'restrict');
+    const frozen = pinned('T-9002');
+    const old = await bundle(frozen);
+    expect(JSON.stringify(old.skills)).toContain(removed.text);
+    const corrected = '新版规范检查空值与错误处理';
+    await cp.correctMemory(removed.id, { expectedVersion: removed.version, text: corrected }, 'correct');
+    expect(await cp.privateSkills(id, owner)).toMatchObject({ inactiveCount: 1,
+      proposals: [{ sourceMemory: { memoryId: removed.id, projectId, revision: 2 } }] });
+    expect(JSON.stringify(await cp.getEmployee(id))).not.toContain(removed.text);
+    const firstClean = await start('corrected');
+    const clean = await bundle(firstClean);
+    expect(firstClean.revision_id).not.toBe(frozen.revision_id);
+    expect(JSON.parse(firstClean.runtime_binding_json!).bundleHash).toBe(clean.manifest.bundleHash);
+    expect(clean.template.capabilityCeiling).toEqual(old.template.capabilityCeiling);
+    expect(clean.employee.skills).toEqual(['code']);
+    expect(JSON.stringify(clean.skills)).not.toContain(removed.text);
+    expect(JSON.stringify(clean.skills)).not.toContain(corrected);
+    expect(JSON.stringify(clean.skills)).toContain(retained.text);
+    expect((await bundle(frozen)).manifest).toEqual(old.manifest);
+    await adopt(removed.id, 2);
+    await cp.changeMemory(retained.id, { expectedVersion: retained.version }, 'forget', 'forget');
+    await cp.privateSkills(id, owner, { action: 'rollback', expectedVersion: current().version });
+    const rolledBack = await bundle({ revision_id: current().active_revision_id });
+    expect(rolledBack.skills.filter(skill => skill.manifest.source === 'employee-private')).toEqual([]);
+    expect(rolledBack.manifest.files.some(file => file.relativePath.includes('learned-'))).toBe(false);
+    expect(await cp.privateSkills(id, owner)).toMatchObject({ canRollback: false, inactiveCount: 0 });
+    const pending = create('清除期间禁止再加载');
+    const forgotten = create('遗忘后禁止再加载');
+    await adopt(pending.id);
+    await adopt(forgotten.id);
+    const skillOnly = pinned('T-9003');
+    expect(JSON.parse(skillOnly.memory_set_json)).toEqual([]);
+    expect(store.knowledge.tasksUsing(pending.id).map(row => row.id)).toContain(skillOnly.id);
+    expect(hasPurgedPrivateSkill(store.database, skillOnly.revision_id)).toBe(false);
+    store.knowledge.changeMemory(pending, 'purge', true);
+    await cp.changeMemory(forgotten.id, { expectedVersion: forgotten.version }, 'forget', 'forget-latest');
+    expect(await cp.privateSkills(id, owner)).toMatchObject({ inactiveCount: 2 });
+    expect(hasPurgedPrivateSkill(store.database, skillOnly.revision_id)).toBe(true);
+    const next = await start('purge');
+    const afterPurge = await bundle(next);
+    expect(next.memory_set_json).not.toContain(forgotten.text);
+    expect(JSON.stringify(afterPurge.skills)).not.toContain(forgotten.text);
+    expect(JSON.stringify(afterPurge.skills)).not.toContain(pending.text);
+    expect(afterPurge.template.capabilityCeiling).toEqual(old.template.capabilityCeiling);
+    store.knowledge.finalizePurge(store.knowledge.mustMemory(pending.id));
+    expect(hasPurgedPrivateSkill(store.database, skillOnly.revision_id)).toBe(true);
+    expect(hasPurgedPrivateSkill(store.database, current().active_revision_id)).toBe(false);
+    store.database.run('UPDATE employee_project_permissions SET can_read=0 WHERE employee_id=?', id);
+    expect(() => cp.privateSkills(id, owner)).toThrow();
+    await expect(start('forbidden')).rejects.toMatchObject({ code: 'unauthorized_action' });
+  } finally { await server.release(); removeTestDir(server.dir); }
+}, 180_000);

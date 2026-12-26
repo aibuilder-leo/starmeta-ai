@@ -1,7 +1,12 @@
 import { join } from 'node:path';
-import { EmployeeSkillProposal, ErrorCodes, RdError, requestHash, type SkillDecision, type SkillReview } from '@starmeta-ai/contracts/rd';
-import { compileEmployeeConfiguration, loadEmployeeConfiguration } from '../agent-config';
+import { EmployeeSkillProposal, ErrorCodes, RdError, type SkillDecision, type SkillReview } from '@starmeta-ai/contracts/rd';
+import { compileEmployeeConfiguration, loadEmployeeConfiguration, type CompiledEmployeeConfiguration } from '../agent-config';
+import type { EmployeeRow } from '../store';
+import { canReadEmployeeProject } from '../knowledge-access';
 import type { ControlPlaneDeps } from './deps';
+import { privateSkillId } from '../private-skill-lineage';
+import { assertCurrentPrivateSkills, inactivePrivateSkillCount, inactivePrivateSkills,
+  privateSkillProject, privateSkillSourceQuery } from './private-skill-sources';
 import { parseEmployeeSkills } from './shared';
 
 function revision(deps: ControlPlaneDeps, id: string, ref: string | null) {
@@ -12,6 +17,40 @@ function revision(deps: ControlPlaneDeps, id: string, ref: string | null) {
 
 function previous(deps: ControlPlaneDeps, id: string, active: string) {
   return deps.store.database.get<{ previous_id: string }>("SELECT previous_id FROM employee_skill_decisions WHERE employee_id=? AND adopted_id=? AND action='adopt'", id, active);
+}
+
+/** Bind new work to a real immutable bundle. Editing the in-memory prompt alone would leave the original file in the sandbox. */
+export async function prepareTaskSkills(deps: ControlPlaneDeps, employee: EmployeeRow, projectId: string,
+  configuration: CompiledEmployeeConfiguration) {
+  const { store } = deps;
+  const active = revision(deps, employee.id, employee.active_revision_id);
+  const manifest = configuration.manifest;
+  if (manifest.employeeId !== employee.id || manifest.revisionId !== active.id || manifest.bundleHash !== active.files_sha256)
+    throw new RdError(ErrorCodes.conflict, '配置完整性校验未通过');
+  const inactive = inactivePrivateSkills(store, configuration, projectId);
+  if (!inactive.size) return { employee, configuration };
+
+  const revisionId = store.reserveRevision(employee.id);
+  const clean = await compileEmployeeConfiguration({
+    employeeId: employee.id, revisionId, ...configuration.employee, baseBundlePath: configuration.bundlePath,
+    omitPrivateSkills: inactive, outputRoot: join(deps.workspace.dataDir, 'employee-configs'),
+  });
+  const updated = store.atomic(() => {
+    const current = store.mustEmployee(employee.id);
+    if (current.version !== employee.version || current.active_revision_id !== active.id ||
+        !store.readyEmployeeProjects(employee.id).includes(projectId) || !canReadEmployeeProject(store.database, employee.id, projectId))
+      throw new RdError(ErrorCodes.version_conflict, '员工配置或授权已变化，请重新选择');
+    const stale = inactivePrivateSkills(store, configuration, projectId);
+    if (inactive.size !== stale.size || [...inactive].some(id => !stale.has(id)))
+      throw new RdError(ErrorCodes.version_conflict, '技能来源已变化，请重试');
+    store.completeRevision(revisionId, { templateVersion: clean.manifest.templateVersion,
+      bundlePath: clean.bundlePath, hash: clean.manifest.bundleHash, manifest: clean.manifest });
+    const result = store.patchEmployee(employee.id, employee.version, { active_revision_id: revisionId });
+    store.audit('employee.skill_retired', `移除 ${inactive.size} 项来源失效的员工技能，配置修订 ${revisionId}`, { employeeId: employee.id });
+    return result;
+  });
+  deps.configurations.set(employee.id, clean);
+  return { employee: updated, configuration: clean };
 }
 
 // Skill adoption can be followed by capability or profile edits. Rebuild from the current frozen
@@ -39,26 +78,25 @@ export async function prepareCleanEmployeeRevision(deps: ControlPlaneDeps, id: s
 
 // Never propagate one project's notes into a shared employee's bundle.
 export function skillReview(deps: ControlPlaneDeps, id: string, owner: (project: string) => string): SkillReview {
-  const projects = deps.store.employeeProjects(id);
-  if (projects.length !== 1 || !deps.store.activeEmployeeProjects(id).includes(projects[0]!))
+  const projectId = privateSkillProject(deps.store, id);
+  if (!projectId)
     throw new RdError(ErrorCodes.not_found, '仅专属员工可将项目经验编入配置');
-  owner(projects[0]!);
+  owner(projectId);
   const employee = deps.store.mustEmployee(id);
   const active = revision(deps, id, employee.active_revision_id);
   const proposals: EmployeeSkillProposal[] = [];
   const rows = deps.store.database.all<{ id: string; text: string; revision: number; task: string }>(
-    "SELECT m.id,m.text,m.revision,t.id AS task FROM memories m JOIN tasks t ON t.id=m.source_session_id AND t.employee_id=m.scope_ref " +
-    "WHERE m.scope='employee' AND m.scope_ref=? AND m.state='active' AND m.purge_pending=0 " +
-    `AND ${deps.store.knowledge.employeeMemoryProjectFilter()} ` +
-    "AND NOT EXISTS (SELECT 1 FROM employee_skill_decisions d WHERE d.employee_id=m.scope_ref AND d.proposal_id=m.id||':'||m.revision) " +
-    "ORDER BY m.updated_at DESC LIMIT 20", id, projects[0]!);
+    `SELECT m.id,m.text,m.revision,t.id AS task ${privateSkillSourceQuery(deps.store)}
+      AND d.proposal_id IS NULL ORDER BY m.updated_at DESC LIMIT 20`, id, projectId);
   for (const row of rows) {
     const proposal = EmployeeSkillProposal.safeParse({ id: row.id + ':' + row.revision, title: row.text.slice(0,60),
       rationale: '来自已生效的任务经验。采纳后作为员工专属技能，供新任务参考。', evidence: row.task,
-      skillDraft: { skillId: 'learned-' + requestHash([row.id,row.revision]).slice(-24), entrypoint: row.text, requiredCapabilities: [] } });
+      sourceMemory: { projectId, memoryId: row.id, revision: row.revision },
+      skillDraft: { skillId: privateSkillId(row.id, row.revision), entrypoint: row.text, requiredCapabilities: [] } });
     if (proposal.success) proposals.push(proposal.data);
   }
-  return { version: employee.version, revision: active.rev, proposals, canRollback: Boolean(previous(deps,id,active.id)) };
+  return { version: employee.version, revision: active.rev, proposals, canRollback: Boolean(previous(deps,id,active.id)),
+    inactiveCount: inactivePrivateSkillCount(deps.store, id, active.manifest_json) };
 }
 
 export async function decideSkill(deps: ControlPlaneDeps, id: string, input: SkillDecision, owner: (project: string) => string) {
@@ -81,14 +119,18 @@ export async function decideSkill(deps: ControlPlaneDeps, id: string, input: Ski
   const base = await loadEmployeeConfiguration(source.bundle_path);
   if (base.manifest.employeeId !== id || base.manifest.revisionId !== source.id || base.manifest.bundleHash !== source.files_sha256)
     throw new RdError(ErrorCodes.conflict, '配置完整性校验未通过');
-  const target = input.action !== 'adopt' ? base : await compileEmployeeConfiguration({ employeeId: id, revisionId: store.reserveRevision(id),
-    baseBundlePath: base.bundlePath, approvedSkill: proposal!.skillDraft, name: employee.name, scopeText: employee.scope_text,
-    responsibility: employee.responsibility, skills: parseEmployeeSkills(employee.skills_json), outputRoot: join(deps.workspace.dataDir, 'employee-configs') });
+  const omitPrivateSkills = inactivePrivateSkills(store, base);
+  // The previous adoption may itself have been revoked since this decision. Never revive it on rollback.
+  const compile = input.action === 'adopt' || (input.action === 'rollback' && omitPrivateSkills.size > 0);
+  const target = compile ? await compileEmployeeConfiguration({ employeeId: id, revisionId: store.reserveRevision(id),
+    baseBundlePath: base.bundlePath, omitPrivateSkills, outputRoot: join(deps.workspace.dataDir, 'employee-configs'),
+    ...(input.action === 'adopt' ? { approvedSkill: proposal!.skillDraft, name: employee.name, scopeText: employee.scope_text,
+      responsibility: employee.responsibility, skills: parseEmployeeSkills(employee.skills_json) } : base.employee) }) : base;
   const manifest = target.manifest;
   store.database.tx(() => {
     if (JSON.stringify(validate()) !== JSON.stringify(proposal)) throw new RdError(ErrorCodes.version_conflict, '提议内容已变化');
     const actor = owner(store.employeeProjects(id)[0]!);
-    if (input.action === 'adopt') store.completeRevision(manifest.revisionId, { templateVersion: manifest.templateVersion,
+    if (compile) store.completeRevision(manifest.revisionId, { templateVersion: manifest.templateVersion,
       bundlePath: target.bundlePath, hash: manifest.bundleHash, manifest });
     if (input.action === 'rollback') {
       store.database.run("UPDATE employee_skill_decisions SET action='rollback' WHERE adopted_id=? AND employee_id=?", active.id, id);
@@ -96,7 +138,10 @@ export async function decideSkill(deps: ControlPlaneDeps, id: string, input: Ski
       store.database.run('INSERT INTO employee_skill_decisions VALUES(?,?,?,?,?,?,?)', id, input.proposalId, active.id,
         input.action === 'adopt' ? manifest.revisionId : null, input.action, actor, new Date().toISOString());
     }
-    if (input.action !== 'ignore') store.patchEmployee(id, input.expectedVersion, { active_revision_id: manifest.revisionId });
+    if (input.action !== 'ignore') {
+      assertCurrentPrivateSkills(store, target, store.employeeProjects(id)[0]!);
+      store.patchEmployee(id, input.expectedVersion, { active_revision_id: manifest.revisionId });
+    }
     store.audit(input.action === 'adopt' ? 'employee.skill_adopted' : 'employee.skill_' + input.action, '员工技能决定 ' + manifest.revisionId, { employeeId: id });
   });
   if (input.action !== 'ignore') deps.configurations.set(id,target);

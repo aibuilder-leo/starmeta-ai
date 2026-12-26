@@ -7,10 +7,10 @@ import type { ChatRuntime } from '../chat/service';
 import type { Db } from '../db';
 import { KnowledgeStore } from '../knowledge-store';
 import { verifyDecisionEvent } from './growth';
-import { growthText, recordGrowthActivity } from './growth-support';
+import { canUseGrowth, growthText, recordGrowthActivity } from './growth-support';
 import { failureEvidenceEligible } from './failure-retrospective';
 import {
-  buildRetrospectivePrompt, RETROSPECTIVE_PROMPT_VERSION, RETROSPECTIVE_SYSTEM_PROMPT,
+  buildRetrospectiveRound, RETROSPECTIVE_PROMPT_VERSION, RETROSPECTIVE_SYSTEM_PROMPT,
   buildFailureRetrospectivePrompt, FAILURE_RETROSPECTIVE_PROMPT_VERSION, type FailureRetrospectiveInput, type RetrospectiveInput,
 } from './retrospective-prompt';
 
@@ -60,7 +60,7 @@ const RetrospectiveOutput = z.strictObject({
   lessons: z.array(z.strictObject({
     text: z.string().min(1).max(500),
     scope: z.enum(['project', 'employee']),
-    // T5 任务级学习字段；旧格式输出（只有 text/scope）按 F4 原行为处理。
+    // 兼容旧输出，但缺少证据和评估的输出只能进入待补证记录。
     category: z.enum(['rule', 'coding', 'description']).optional(),
     evidence: z.array(z.string().min(1).max(40)).max(10).optional(),
     futureValue: z.strictObject({ score: z.number().min(0).max(1), why: z.string().min(1).max(200) }).optional(),
@@ -78,6 +78,11 @@ const FailureRetrospectiveOutput = z.strictObject({
 });
 type FailureOutput = z.infer<typeof FailureRetrospectiveOutput>;
 export type RetrospectiveLesson = z.infer<typeof RetrospectiveOutput>['lessons'][number] | FailureOutput['lessons'][number];
+interface RoundSources {
+  employeeId: string;
+  existing: Array<{ id: string; version: number; text: string }>;
+  delivery?: RetrospectiveInput;
+}
 
 /** 帮助评分达到这个值才生成记忆（决定：0.6）；低于它的经验只记录在成长动态里。 */
 export const LEARNING_REMEMBER_THRESHOLD = 0.6;
@@ -87,7 +92,7 @@ const FAILURE_CONFIDENCE_THRESHOLD = 0.7;
 function evidenceExists(ref: string, input: RetrospectiveInput | undefined): boolean {
   if (!input) return false;
   if (ref === 'decision') return true;
-  if (ref === 'plan') return input.plan !== null;
+  if (ref === 'plan') return Boolean(input.plan && (input.plan.stages.length || input.plan.acceptance.length || input.plan.allowedPaths.length));
   if (ref === 'files') return input.changedFiles !== null && input.changedFiles.length > 0;
   const comment = /^comment:(\d+)$/.exec(ref);
   return comment ? Number(comment[1]) >= 1 && Number(comment[1]) <= input.comments.length : false;
@@ -252,11 +257,17 @@ export class P1Retrospectives {
     return { enabled: raw.retrospective?.enabled === true, enabledAt: raw.retrospective?.enabledAt ?? null };
   }
 
-  private failureStillEnabled(row: RetrospectiveRow): boolean {
+  private stillEnabled(row: RetrospectiveRow): boolean {
     const setting = this.projectSettings(row.project_id);
-    if (!setting.enabled || !setting.enabledAt || !row.run_id) return false;
-    const source = this.db.get<{ ended_at: string | null }>('SELECT ended_at FROM runs WHERE id=? AND task_id=?', row.run_id, row.task_id);
-    return Boolean(source?.ended_at && source.ended_at >= setting.enabledAt);
+    if (!setting.enabled || !setting.enabledAt) return false;
+    const task = this.db.get<{ employee_id: string }>(`SELECT employee_id FROM tasks
+      WHERE id=? AND project_id=? AND deleted_at IS NULL`, row.task_id, row.project_id);
+    if (!task || !canUseGrowth(this.db, row.project_id, task.employee_id)) return false;
+    // An opt-out invalidates old queued work even when learning has since been turned on again.
+    const source = row.decision === 'failure'
+      ? this.db.get<{ at: string | null }>('SELECT ended_at AS at FROM runs WHERE id=? AND task_id=?', row.run_id ?? null, row.task_id)
+      : this.db.get<{ at: string | null }>('SELECT decided_at AS at FROM reviews WHERE id=? AND task_id=?', row.review_id, row.task_id);
+    return Boolean(source?.at && source.at >= setting.enabledAt);
   }
 
   /** 一次最多处理一条：认领（带租约）→ 组装输入 → 一次模型调用 → 解析 → 短事务写入。 */
@@ -264,21 +275,26 @@ export class P1Retrospectives {
     if (!this.runtime) return { processed: 0 };
     const claimed = this.claim();
     if (!claimed) return { processed: 0 };
-    if (claimed.row.decision === 'failure' && !this.failureStillEnabled(claimed.row)) {
+    if (!this.stillEnabled(claimed.row)) {
       this.db.run(`UPDATE p1_retrospectives SET state='skipped', reason_code='disabled', lease_until=NULL, updated_at=?
         WHERE event_id=? AND state='running' AND attempts=?`, this.now(), claimed.row.event_id, claimed.attempts);
       return { processed: 1 };
     }
     let prompt: string;
     let failureInput: FailureRetrospectiveInput | undefined;
+    let sources: RoundSources;
     try {
       if (claimed.row.decision === 'failure') {
-        const built = buildFailureRetrospectivePrompt(this.collectFailure(claimed.row));
-        prompt = built.prompt; failureInput = built.input;
+        const { input, employeeId, existing } = this.collectFailure(claimed.row);
+        const built = buildFailureRetrospectivePrompt(input);
+        prompt = built.prompt;
+        failureInput = built.input;
+        sources = { employeeId, existing: existing.slice(0, built.input.existingLessons.length) };
       } else {
-        const input = this.collect(claimed.row);
-        this.inputs.set(claimed.row.event_id, input);
-        prompt = buildRetrospectivePrompt(input);
+        const { input, employeeId, existing } = this.collect(claimed.row);
+        const built = buildRetrospectiveRound(input);
+        prompt = built.prompt;
+        sources = { employeeId, existing: existing.slice(0, built.input.existingLessons.length), delivery: built.input };
       }
     } catch { return this.fail(claimed, 'invalid_input'); }
     const inputHash = 'sha256:' + createHash('sha256').update(prompt).digest('hex');
@@ -297,7 +313,7 @@ export class P1Retrospectives {
       if (failureInput) { failure = parseFailureRetrospectiveOutput(output, failureInput); lessons = failure.lessons; }
       else lessons = parseRetrospectiveOutput(output);
     } catch { return this.fail(claimed, 'invalid_output'); }
-    return this.finish(claimed, lessons, failure);
+    return this.finish(claimed, lessons, sources, failure);
   }
 
   private claim(): { row: RetrospectiveRow; attempts: number } | undefined {
@@ -318,11 +334,14 @@ export class P1Retrospectives {
     });
   }
 
-  /** 本轮提示里“已有经验”的序号 → 记忆编号，用来解析 conflictsWith。 */
-  private readonly existingIds = new Map<string, string[]>();
-  private readonly inputs = new Map<string, RetrospectiveInput>();
+  private previousLessons(projectId: string, employeeId: string) {
+    return this.db.all<{ id: string; version: number; text: string }>(`SELECT id,version,text FROM memories
+      WHERE origin_project_id=? AND state IN ('active','proposed') AND purge_pending=0
+        AND ((scope='project' AND scope_ref=?) OR (scope='employee' AND scope_ref=?))
+      ORDER BY updated_at DESC,id DESC LIMIT 20`, projectId, projectId, employeeId);
+  }
 
-  private collectFailure(row: RetrospectiveRow): FailureRetrospectiveInput {
+  private collectFailure(row: RetrospectiveRow) {
     const envelope = this.db.get<{ envelope_json: string }>('SELECT envelope_json FROM p1_domain_events WHERE event_id=?', row.event_id);
     const event = DeliveryEventV1.parse(JSON.parse(envelope?.envelope_json ?? '{}'));
     if (event.kind !== 'task.failed' || !event.payload.failure || event.payload.failure.runId !== row.run_id ||
@@ -330,17 +349,15 @@ export class P1Retrospectives {
     const snapshot = event.payload.failure;
     const task = this.db.get<TaskRow>('SELECT goal,employee_id,task_kind,work_kind FROM tasks WHERE id=? AND project_id=?', row.task_id, row.project_id);
     if (!task || task.employee_id !== snapshot.employeeId) throw new Error('failure_employee_changed');
-    const existing = this.db.all<{ id: string; text: string }>(`SELECT id,text FROM memories WHERE origin_project_id=?
-      AND state IN ('active','proposed') AND purge_pending=0 AND (scope='project' OR (scope='employee' AND scope_ref=?))
-      ORDER BY updated_at DESC,id DESC LIMIT 20`, row.project_id, snapshot.employeeId);
-    this.existingIds.set(row.event_id, existing.map(item => item.id));
-    return { goal: snapshot.goal, checkpoint: snapshot.checkpoint, reasonCode: event.payload.reasonCode, facts: snapshot.facts,
-      existingLessons: existing.map(item => item.text) };
+    const existing = this.previousLessons(row.project_id, snapshot.employeeId);
+    const input: FailureRetrospectiveInput = { goal: snapshot.goal, checkpoint: snapshot.checkpoint, reasonCode: event.payload.reasonCode,
+      facts: snapshot.facts, existingLessons: existing.map(item => growthText(item.text)) };
+    return { input, employeeId: snapshot.employeeId, existing };
   }
 
-  private collect(row: RetrospectiveRow): RetrospectiveInput {
-    const task = this.db.get<TaskRow>('SELECT goal,employee_id,task_kind,work_kind FROM tasks WHERE id=?', row.task_id);
-    const review = this.db.get<ReviewRow>('SELECT * FROM reviews WHERE id=?', row.review_id);
+  private collect(row: RetrospectiveRow) {
+    const task = this.db.get<TaskRow>('SELECT goal,employee_id,task_kind,work_kind FROM tasks WHERE id=? AND project_id=?', row.task_id, row.project_id);
+    const review = this.db.get<ReviewRow>('SELECT * FROM reviews WHERE id=? AND task_id=?', row.review_id, row.task_id);
     if (!task || !review || row.decision === 'failure') throw new RdError(ErrorCodes.conflict, '复盘输入缺失');
     const evidence = review.evidence_id
       ? this.db.get<{ plan_version_id: string | null }>('SELECT plan_version_id FROM evidence WHERE id=?', review.evidence_id)
@@ -357,12 +374,8 @@ export class P1Retrospectives {
       SELECT data_json FROM artifacts WHERE task_id=? AND kind='coding_delivery' AND delivery_version=?
       ORDER BY rowid DESC LIMIT 1`, row.task_id, row.delivery_version);
     const changedFiles = this.changedFiles(artifact?.data_json);
-    const existing = this.db.all<{ id: string; text: string }>(`
-      SELECT id,text FROM memories WHERE origin_project_id=? AND state IN ('active','proposed') AND purge_pending=0
-      ORDER BY updated_at DESC, id DESC LIMIT 20`, row.project_id);
-    const existingLessons = existing.map(({ text }) => text);
-    this.existingIds.set(row.event_id, existing.map(({ id }) => id));
-    return {
+    const existing = this.previousLessons(row.project_id, task.employee_id);
+    const input: RetrospectiveInput = {
       goal: task.goal,
       plan: plan ? {
         stages: (JSON.parse(plan.stages_json) as Array<{ name?: unknown }>).map((stage) => String(stage?.name ?? '')).filter(Boolean),
@@ -372,8 +385,9 @@ export class P1Retrospectives {
       decision: { kind: row.decision, comment: review.comment },
       comments,
       changedFiles,
-      existingLessons,
+      existingLessons: existing.map(({ text }) => growthText(text)),
     };
+    return { input, employeeId: task.employee_id, existing };
   }
 
   private changedFiles(dataJson: string | undefined): RetrospectiveInput['changedFiles'] {
@@ -393,28 +407,23 @@ export class P1Retrospectives {
     } catch { return null; }
   }
 
-  private finish(claimed: { row: RetrospectiveRow; attempts: number }, lessons: RetrospectiveLesson[], failure?: FailureOutput): { processed: number } {
+  private finish(claimed: { row: RetrospectiveRow; attempts: number }, lessons: RetrospectiveLesson[], sources: RoundSources, failure?: FailureOutput): { processed: number } {
     return this.db.tx(() => {
       const row = this.db.get<RetrospectiveRow>('SELECT * FROM p1_retrospectives WHERE event_id=?', claimed.row.event_id);
       if (!row || row.state !== 'running' || row.attempts !== claimed.attempts) return { processed: 0 };
       const at = this.now();
-      const settings = this.projectSettings(row.project_id);
-      if (!settings.enabled || (row.decision === 'failure' && !this.failureStillEnabled(row))) {
+      if (!this.stillEnabled(row)) {
         this.db.run(`UPDATE p1_retrospectives SET state='skipped', reason_code='disabled', lease_until=NULL, updated_at=? WHERE event_id=?`, at, row.event_id);
         return { processed: 1 };
       }
-      const task = this.db.get<TaskRow>('SELECT goal,employee_id,task_kind,work_kind FROM tasks WHERE id=?', row.task_id);
-      if (!task) {
+      const task = this.db.get<TaskRow>('SELECT goal,employee_id,task_kind,work_kind FROM tasks WHERE id=? AND project_id=?', row.task_id, row.project_id);
+      if (!task || task.employee_id !== sources.employeeId) {
         this.db.run(`UPDATE p1_retrospectives SET state='skipped', reason_code='invalid_event', lease_until=NULL, updated_at=? WHERE event_id=?`, at, row.event_id);
         return { processed: 1 };
       }
-      const duplicate = this.knownLessonTexts(row);
+      const duplicate = this.knownLessonTexts(row, task.employee_id);
       const accepted: Array<{ id: string; revision: number; text: string; scope: 'project' | 'employee' }> = [];
       const seen = new Set(duplicate);
-      const input = this.inputs.get(row.event_id);
-      const existingIds = this.existingIds.get(row.event_id) ?? [];
-      this.inputs.delete(row.event_id);
-      this.existingIds.delete(row.event_id);
       if (failure) {
         const event = DeliveryEventV1.parse(JSON.parse(this.db.get<{ envelope_json: string }>('SELECT envelope_json FROM p1_domain_events WHERE event_id=?', row.event_id)!.envelope_json));
         if (event.kind !== 'task.failed' || event.payload.failure?.employeeId !== task.employee_id) {
@@ -429,15 +438,22 @@ export class P1Retrospectives {
         const key = text.replace(/\s+/g, '').toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
-        const learning = lesson.category && lesson.futureValue ? {
-          category: lesson.category, future: lesson.futureValue,
+        if (!lesson.category || !lesson.futureValue || !lesson.evidence?.length) {
+          this.recordLearning(row, task.employee_id, text, { category: lesson.category ?? 'rule', evidence: [],
+            future: { score: 0, why: '待补证' }, conflict: null }, 'noted', null, at);
+          continue;
+        }
+        // Ignore unsupported references, including ordinals clipped out of the actual prompt.
+        if (!failure && !lesson.evidence.every(ref => evidenceExists(ref, sources.delivery))) continue;
+        const conflict = lesson.conflictsWith && sources.existing[lesson.conflictsWith - 1];
+        if (lesson.conflictsWith && (!conflict || !this.db.get(`SELECT 1 FROM memories WHERE id=? AND version=?
+          AND origin_project_id=? AND state IN ('active','proposed') AND purge_pending=0`, conflict.id, conflict.version, row.project_id))) continue;
+        const learning = {
+          category: lesson.category, future: { score: lesson.futureValue.score, why: growthText(lesson.futureValue.why) || '待确认' },
           confidence: 'confidence' in lesson ? lesson.confidence : undefined, basis: 'basis' in lesson ? lesson.basis : undefined,
-          evidence: failure ? (lesson.evidence ?? []) : (lesson.evidence ?? []).filter((ref) => evidenceExists(ref, input)),
-          conflict: lesson.conflictsWith ? existingIds[lesson.conflictsWith - 1] ?? null : null,
-        } : null;
-        // 新格式：没有可查证据的经验直接丢弃；帮助评分低于阈值的只记录、不生成记忆。
-        if (learning && !learning.evidence.length) continue;
-        if (learning && learning.future.score < LEARNING_REMEMBER_THRESHOLD) {
+          evidence: lesson.evidence, conflict: conflict ? conflict.id : null,
+        };
+        if (learning.future.score < LEARNING_REMEMBER_THRESHOLD) {
           this.recordLearning(row, task.employee_id, text, learning, 'noted', null, at);
           continue;
         }
@@ -450,7 +466,7 @@ export class P1Retrospectives {
         recordGrowthActivity(this.db, { projectId: row.project_id, employeeId: task.employee_id, memoryId: memory.id,
           revision: memory.revision, taskId: row.task_id, kind: 'lesson.retrospective', at });
         accepted.push({ id: memory.id, revision: memory.revision, text: memory.text, scope: memory.scope as 'project' | 'employee' });
-        if (learning) this.recordLearning(row, task.employee_id, text, learning, learning.conflict ? 'pending_conflict' : 'remembered', memory.id, at);
+        this.recordLearning(row, task.employee_id, text, learning, learning.conflict ? 'pending_conflict' : 'remembered', memory.id, at);
       }
       const distribution = this.db.all<{ state: string; n: number }>('SELECT state, COUNT(*) n FROM p1_task_learnings WHERE event_id=? GROUP BY state', row.event_id);
       log.info('learning.recorded', { taskId: row.task_id, distribution, categories: this.db.get<{ n: number }>(
@@ -478,14 +494,15 @@ export class P1Retrospectives {
     if (row.decision === 'failure') this.db.run('UPDATE p1_task_learnings SET confidence=?,basis=? WHERE id=?', learning.confidence ?? null, learning.basis ?? null, id);
   }
 
-  private knownLessonTexts(row: RetrospectiveRow): Set<string> {
+  private knownLessonTexts(row: RetrospectiveRow, employeeId: string): Set<string> {
     const texts = this.db.all<{ text: string }>(`
       SELECT m.text FROM p1_retrospective_sources rs JOIN memories m ON m.id=rs.memory_id WHERE rs.source_event_id=?`, row.event_id);
     // 与同一决定由确定性消费者生成的经验去重。
     const deterministic = this.db.all<{ text: string }>(`
       SELECT m.text FROM memory_sources s JOIN memories m ON m.id=s.memory_id WHERE s.source_event_id=?`, row.event_id);
     const existing = this.db.all<{ text: string }>(`
-      SELECT text FROM memories WHERE origin_project_id=? AND state IN ('active','proposed') AND purge_pending=0`, row.project_id);
+      SELECT text FROM memories WHERE origin_project_id=? AND state IN ('active','proposed') AND purge_pending=0
+        AND ((scope='project' AND scope_ref=?) OR (scope='employee' AND scope_ref=?))`, row.project_id, row.project_id, employeeId);
     return new Set([...texts, ...deterministic, ...existing].map(({ text }) => text.replace(/\s+/g, '').toLowerCase()));
   }
 

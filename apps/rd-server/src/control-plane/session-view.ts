@@ -1,6 +1,6 @@
 import { memoryTrails } from '../memory-trail';
 import { failureRetrospectiveViews } from '../p1/failure-retrospective';
-import type { FrozenMemory, FrozenSkill } from '../knowledge-store';
+import type { FrozenSkill } from '../knowledge-store';
 import { AuthorizationSnapshot, GateAction } from '@starmeta-ai/contracts/rd';
 import * as team from './team';
 import { parallelView } from './parallel';
@@ -22,7 +22,7 @@ export function getSession(deps: ControlPlaneDeps, ref: string) {
     runner: task.selected_runner, queueReason: task.queue_reason,
     memoryTrails: deps.state.p1Active ? [] : memoryTrails(deps.store.database, task.project_id, task.id),
     failureRetrospectives: deps.state.p1Active ? failureRetrospectiveViews(deps.store.database, task) : [],
-    memories: JSON.parse(task.memory_set_json) as FrozenMemory[],
+    memories: deps.store.knowledge.frozenMemories(task.id),
     proposedMemories: deps.store.knowledge.memories()
       .filter((row) => row.source_session_id === task.id && row.state === 'proposed' && !row.purge_pending)
       .map((row) => ({ id: row.id, text: row.text, version: row.version, scope: row.scope })),

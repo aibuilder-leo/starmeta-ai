@@ -1,11 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AcceptanceEvidenceMapping, CreateTaskBody, EmployeeTemplate, ProjectCommand,
+  AcceptanceEvidenceMapping, CreateTaskBody, EmployeeSkillProposal, EmployeeTemplate, ProjectCommand, SkillDecision,
   RepositoryPath, ReviewReport, canonicalJson, intersectCapabilities, isDeliveryAllowed,
   SavePlanBody, sha256, UpdateEmployeeConfigurationBody, UpdateEnvironmentBody, UpdateProjectBody,
 } from '../src/rd/index';
 
 describe('RD configuration and review contracts', () => {
+  it('binds optional proposal evidence to an exact memory revision without granting caller control over its source', () => {
+    const previous = { id: 'm:2', title: '复核', rationale: '确认前复核', evidence: 'task',
+      skillDraft: { skillId: 'learned-a', entrypoint: '核对边界', requiredCapabilities: [] } };
+    const sourceMemory = { projectId: 'project', memoryId: 'm', revision: 2 };
+    expect(EmployeeSkillProposal.parse(previous)).toEqual(previous);
+    expect(EmployeeSkillProposal.parse({ ...previous, sourceMemory }).sourceMemory).toEqual(sourceMemory);
+    for (const invalid of [{ revision: 0 }, { memoryId: '' }, { projectId: '' }, { text: 'private' }]) {
+      expect(EmployeeSkillProposal.safeParse({ ...previous, sourceMemory: { ...sourceMemory, ...invalid } }).success).toBe(false);
+    }
+    expect(SkillDecision.safeParse({ action: 'adopt', expectedVersion: 1, proposalId: previous.id, sourceMemory }).success).toBe(false);
+  });
+
   it('keeps legacy tasks coding and forbids task/delivery privilege escalation', () => {
     expect(CreateTaskBody.parse({ goal: 'Review code', employeeId: 'e', projectId: 'p', requestId: 'r' }).taskKind).toBe('coding');
     expect(isDeliveryAllowed('review', 'report')).toBe(true);

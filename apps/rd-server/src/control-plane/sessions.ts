@@ -70,7 +70,9 @@ import * as release from './release';
 import * as deliveries from './deliveries';
 import { crossCheck } from './candidate-review';
 import * as shared from './shared';
-import { employeeProjectPermission, ensureEmployeeProjectPermissions } from '../p1/employee-project-permissions';
+import { canReadEmployeeProject, employeeProjectPermission, ensureEmployeeProjectPermissions } from '../p1/employee-project-permissions';
+import { prepareTaskSkills } from './private-skills';
+import { assertCurrentPrivateSkills } from './private-skill-sources';
 import * as authority from './authority';
 import { capacityReason, hasRoom, projectSandboxLimit, verifyInProject } from './sandbox-budget';
 import type { ControlPlaneDeps } from './deps';
@@ -678,7 +680,8 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
       : deps.workspace.resolveBaseline(project.repo_path, project.base_branch));
     // K1 只读知识：绑定与快照在创建时冻结，之后的绑定变化只影响新会话。
     const knowledge = await memory.knowledgeForSession(deps, project, body, session);
-    return { employee, project, environment, configuration, baseSha, knowledge, analysisMode,
+    const prepared = await prepareTaskSkills(deps, employee, project.id, configuration);
+    return { ...prepared, project, environment, baseSha, knowledge, analysisMode,
       ...(inherited ? { baselineRepo: inherited.repo } : {}) };
 }
 
@@ -766,8 +769,11 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
     const { employee, project, environment, configuration, baseSha } = prepared;
     const current = deps.store.mustEmployee(employee.id);
     if (current.state !== 'ready' || current.active_revision_id !== employee.active_revision_id ||
-      !deps.store.readyEmployeeProjects(employee.id).includes(project.id))
+      configuration.manifest.employeeId !== current.id || configuration.manifest.revisionId !== current.active_revision_id ||
+      !deps.store.readyEmployeeProjects(employee.id).includes(project.id) ||
+      !canReadEmployeeProject(deps.store.database, employee.id, project.id))
       throw new RdError(ErrorCodes.assignment_invalid, '员工或项目授权已变化，请重新选择');
+    assertCurrentPrivateSkills(deps.store, configuration, project.id);
     if (session?.runnerPref === 'cloud' && (JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
       throw new RdError(ErrorCodes.conflict, '该项目不允许云端运行');
     }
@@ -1640,7 +1646,7 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
     notes, rework: inputs.filter(item => item.kind === 'review'),
     previousReport: previousReport ? { source: 'untrusted_previous_report', deliveryVersion: previousReport.delivery_version, reportHash: previousReport.sha256, report: JSON.parse(previousReport.data_json) as ReviewReport } : undefined,
     failureEvidence: { evidence: deps.store.latestEvidence(task.id) ?? null, failure: task.failure_json ? JSON.parse(task.failure_json) as unknown : null },
-    memories: (JSON.parse(task.memory_set_json) as FrozenMemory[]).map(({ id, revision, text }) => ({ id, revision, text })),
+    memories: deps.store.knowledge.frozenMemories(task.id).map(({ id, revision, text }) => ({ id, revision, text })),
     skills: (JSON.parse(task.skill_set_json) as FrozenSkill[]).map((item) => deps.skillCatalog.load(item)),
     // v3 分析 / 发布：把登记系统（只含 id、类别、名称）放进任务输入，模型才能选择 systemId。
     ...(task.work_kind === 'analysis' || task.work_kind === 'release' ? {

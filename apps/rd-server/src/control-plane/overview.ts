@@ -25,6 +25,7 @@ import { persistedCodingArtifacts } from '../coding-artifacts';
 import { persistedTestEvidence } from '../evidence-text';
 import { gateRuleLabels } from '../gates';
 import * as shared from './shared';
+import { inactivePrivateSkills } from './private-skill-sources';
 import { publisherForProject } from './authority';
 import type { ControlPlaneDeps } from './deps';
 import { readRuntimeIntegrations } from '../p1/runtime-integrations';
@@ -447,6 +448,7 @@ function projectPublisherStatus(deps:ControlPlaneDeps, project?:ProjectRow) {
 
 export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allowedProjects?: readonly string[], scopedAccess?: EmployeeAccess) {
   const configuration = deps.configurations.get(employee.id);
+  const inactive = allowedProjects === undefined && configuration ? inactivePrivateSkills(deps.store, configuration) : undefined;
   const access = scopedAccess ?? (allowedProjects === undefined
     ? readEmployeeAccess(deps.store, employee.id, 'local', [], false) : undefined);
   const projectIds = access?.projectReadiness.map(row => row.projectId)
@@ -500,7 +502,9 @@ export function employeeJson(deps: ControlPlaneDeps, employee: EmployeeRow, allo
     caps: { readCode: readReady ? 'ready' : 'missing', editCode: readReady && environment.capabilities.includes('edit_code') && allows('edit_code') ? 'ready' : 'missing', runTests: testsReady && allows('run_tests') ? 'ready' : 'missing', submitReport: readReady && environment.capabilities.includes('submit_report') ? 'ready' : 'missing', deliverMr: publisherReady && allows('create_mr') ? 'ready' : 'missing' },
     readiness,
     setup: employee.setup_json ? JSON.parse(employee.setup_json) as unknown : null,
-    configuration: allowedProjects === undefined && configuration ? { manifest: configuration.manifest, roleDocs: configuration.prompts, skills: configuration.skills.map((item) => ({ ...item.manifest, content: item.content, loaded: false, used: false })) } : null,
+    configuration: allowedProjects === undefined && configuration ? { manifest: configuration.manifest, roleDocs: configuration.prompts,
+      skills: configuration.skills.filter(item => !inactive?.has(item.manifest.skillId))
+        .map((item) => ({ ...item.manifest, content: item.content, loaded: false, used: false })) } : null,
     activeTaskCount: deps.store.listTasks(['understanding', 'waiting', 'running', 'verifying', 'review', 'stopped'], { projectIds: allowedProjects && projectIds, employeeId: employee.id })
       .filter((task) => task.employee_id === employee.id).length,
   };

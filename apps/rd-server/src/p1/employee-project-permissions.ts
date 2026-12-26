@@ -9,6 +9,8 @@ export type EmployeeProjectPermission = {
 
 const defaults: EmployeeProjectPermission = { read: true, write: true, test: true, publish: true };
 
+export { canReadEmployeeProject } from '../knowledge-access';
+
 export function ensureEmployeeProjectPermissions(db: Db): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS employee_project_permissions (

@@ -14,11 +14,26 @@ export const ProjectMemoryReceipt = z.strictObject({
 });
 export type ProjectMemoryReceipt = z.infer<typeof ProjectMemoryReceipt>;
 
+const decisionFields = z.strictObject({ projectId: growthId, expectedVersion: revisionNumber });
+export const GrowthMemoryDecision = z.discriminatedUnion('action', [
+  decisionFields.extend({ action: z.enum(['confirm', 'forget']) }),
+  decisionFields.extend({ action: z.literal('correct'), text: z.string().max(500).refine((value) => value.trim().length > 0) }),
+  decisionFields.extend({
+    action: z.literal('resolve_conflict'), choice: z.enum(['replace', 'keep']),
+    previousMemoryId: growthId, previousVersion: revisionNumber,
+  }),
+]);
+export type GrowthMemoryDecision = z.infer<typeof GrowthMemoryDecision>;
+
+// A remote receipt acknowledges a request only. It never attests to permanent deletion.
+const syncReceipt = z.enum(['pending', 'submitted', 'removal_requested', 'unverified']);
 export const GrowthDecisionReceipt = z.strictObject({
-  id: z.string().min(1), version: revisionNumber, revision: revisionNumber,
-  state: z.enum(MemoryStates),
-  // Receipt acknowledges extraction submission only. A remote purge is never inferred.
-  agentkit: z.enum(['pending', 'submitted', 'removal_requested', 'unverified']).optional(),
+  id: growthId, version: revisionNumber, revision: revisionNumber,
+  state: z.enum(MemoryStates), agentkit: syncReceipt.optional(),
+  replaced: z.strictObject({
+    id: growthId, version: revisionNumber, revision: revisionNumber,
+    state: z.literal('forgotten'), agentkit: syncReceipt.optional(),
+  }).optional(),
 });
 export type GrowthDecisionReceipt = z.infer<typeof GrowthDecisionReceipt>;
 
@@ -51,14 +66,25 @@ export const GrowthMemoryReview = z.object({
 });
 export type GrowthMemoryReview = z.infer<typeof GrowthMemoryReview>;
 
+// Only returned for a current, reviewable proposal within the employee's authorized project.
+export const GrowthConflict = z.strictObject({
+  id: growthId, version: revisionNumber, text: z.string().min(1).max(500),
+  candidateText: z.string().min(1).max(500), canReplace: z.boolean(),
+});
+export type GrowthConflict = z.infer<typeof GrowthConflict>;
 export const GrowthTimelineItem = z.strictObject({
   id: z.string().min(1), at: z.iso.datetime(), kind: z.string().min(1), memoryId: z.string().min(1),
   revision: z.number().int().positive(), taskId: z.string().min(1).nullable(),
   summary: z.string().refine((text) => Array.from(text).length <= GROWTH_SUMMARY_LIMIT).nullable(),
+  /** 旧服务使用 useCount 表示选入次数，未提供主任务去重口径。 */
   state: z.enum(MemoryStates), useCount: z.number().int().nonnegative(),
+  selectedRootCount: z.number().int().nonnegative().optional(),
   sourceTaskPublicNumber: taskNumber, lastUsedTaskPublicNumber: taskNumber, taskPublicNumber: taskNumber.optional(),
   version: z.number().int().positive(), canConfirm: z.boolean(), canForget: z.boolean(),
-}).refine((entry) => entry.state !== 'purged' || entry.summary === null, { path: ['summary'] });
+  conflict: GrowthConflict.optional(),
+}).refine((entry) => entry.state !== 'purged' || entry.summary === null, { path: ['summary'] })
+  .refine((entry) => !entry.conflict || (entry.state === 'proposed' && entry.canForget && !entry.canConfirm &&
+    entry.memoryId !== entry.conflict.id), { path: ['conflict'] });
 export type GrowthTimelineItem = z.infer<typeof GrowthTimelineItem>;
 export const GrowthTimelinePage = z.strictObject({
   items: z.array(GrowthTimelineItem).max(100), nextBefore: z.string().min(1).max(1024).nullable(),

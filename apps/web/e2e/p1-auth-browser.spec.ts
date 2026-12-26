@@ -172,7 +172,7 @@ test('员工成长只读取当前身份可见的项目，无项目权限时不�
   expect(reads).toHaveLength(authorizedReads);
 });
 
-test('工作台档案按项目显示记忆，分开待确认、已生效和真实使用次数', async ({ page }) => {
+test('工作台档案按项目显示记忆，分开待确认、已生效和主工作项选入次数', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
   await installRoutes(page);
   await page.route('**/rd-api/api/sessions/stream', streamEnded);
@@ -191,10 +191,10 @@ test('工作台档案按项目显示记忆，分开待确认、已生效和真�
     if (new URL(request.url()).pathname.endsWith('/api/memories') || request.url().includes('/growth/decision')) unscoped.push(request.method());
   });
   const active = { id: 'used', at: '2026-12-10T03:10:00Z', kind: 'memory.used', memoryId: 'm1', revision: 2,
-    state: 'active', version: 3, useCount: 2, summary: '处理冲突时核对订单号', taskId: 'tsk_2', taskPublicNumber: 'T-2',
+    state: 'active', version: 3, useCount: 2, selectedRootCount: 2, summary: '处理冲突时核对订单号', taskId: 'tsk_2', taskPublicNumber: 'T-2',
     sourceTaskPublicNumber: 'T-1', lastUsedTaskPublicNumber: 'T-2', canConfirm: false, canForget: false };
   const proposed = { ...active, id: 'pending', memoryId: 'm2', kind: 'lesson.retrospective', state: 'proposed', summary: '建议补充空值验证',
-    useCount: 0, lastUsedTaskPublicNumber: null, canConfirm: true };
+    useCount: 0, selectedRootCount: 0, lastUsedTaskPublicNumber: null, canConfirm: true };
   await page.route('**/rd-api/api/employees/emp_1/growth?*', route => {
     const query = new URL(route.request().url()).searchParams;
     const id = query.get('projectId')!;
@@ -213,12 +213,12 @@ test('工作台档案按项目显示记忆，分开待确认、已生效和真�
   await expect(profile.getByRole('article').first()).toContainText(active.summary);
   const used = profile.getByRole('article').filter({ hasText: active.summary });
   await expect(used).toContainText('已生效');
-  await expect(used).toContainText('已带入 2 次');
-  await expect(used).toContainText('最近使用 T-2');
+  await expect(used).toContainText('近 30 天选入 2 个主工作项');
+  await expect(used).toContainText('最近选入 T-2');
   await expect(used.getByRole('link')).toHaveAttribute('href', /\/brief\/tsk_2/);
   const suggestion = profile.getByRole('article').filter({ hasText: proposed.summary });
   await expect(suggestion).toContainText('待确认');
-  await expect(suggestion).toContainText('尚未带入任务');
+  await expect(suggestion).toContainText('近 30 天未选入');
   await profile.getByRole('button', { name: '查看更早的记忆' }).click();
   await expect(profile.getByRole('button', { name: '查看更早的记忆' })).toHaveCount(0);
   await expect(profile.getByRole('article')).toHaveCount(2);
@@ -254,7 +254,7 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
   const concurrent = new Promise<void>((resolve) => { bothReady = resolve; });
   const event = (id: string, day: string, summary: string) => ({
     id, at: '2026-12-' + day + 'T09:00:00Z', kind: 'lesson.proposed', memoryId: id, revision: 1, taskId: 'tsk_1',
-    summary, state: 'active', version: 2, useCount: 2, sourceTaskPublicNumber: 'W-101',
+    summary, state: 'active', version: 2, useCount: 2, selectedRootCount: 2, sourceTaskPublicNumber: 'W-101',
     lastUsedTaskPublicNumber: 'W-202', canConfirm: false, canForget: false,
   });
   const a = { ...event('a', '03', '甲项目的经验正文'), revision: 2, taskPublicNumber: 'W-101' };
@@ -286,7 +286,8 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
     return route.fulfill({ json: { writebackAvailable: true, memory: {
       id: 'a', revision: 2, text: '修订正文详情', state: 'proposed', scope: 'project', purgePending: false, sourceTaskId: 'tsk_1',
       selectedRevision: { revision, text: revision === 1 ? '历史修订的完整正文' : '修订正文详情' },
-      stats: { numerator: 0, denominator: 0, rate: null, revision }, canRequestWriteback: false, canReviewWriteback: true,
+      stats: { numerator: 0, denominator: 0, rate: null, revision, windowDays: 30, selected: 2, executed: 1, verified: 0,
+        reviewed: 1, unknown: 1, unrelated: 0 }, canRequestWriteback: false, canReviewWriteback: true,
     } } });
   });
   await page.route('**/rd-api/api/memories/a/repository-proposals?*', (route) => route.fulfill({ json: { proposals: [] } }));
@@ -321,14 +322,15 @@ test('成长时间线合并可见项目、独立翻页，并在行内处理经�
   await expect(historical.getByText('历史修订的完整正文')).toBeVisible();
   await expect(historical.getByText('修订正文详情', { exact: true })).toHaveCount(0);
   await expect(historical.getByText(/修订 v1 的同类返工/)).toBeVisible();
+  await expect(historical.getByText(/已审阅 1 · 未判定 1/)).toBeVisible();
   await expect(historical.getByText('仓库写回使用当前修订 v2。')).toBeVisible();
   const row = list.getByRole('listitem').filter({ hasText: a.summary });
   const reader = list.getByRole('listitem').filter({ hasText: b.summary });
   await expect(reader.getByRole('button', { name: '确认生效' })).toHaveCount(0);
-  await expect(row.getByText('使用 2 次')).toBeVisible();
+  await expect(row.getByText('近 30 天选入 2 个主工作项')).toBeVisible();
   await expect(row.getByRole('link', { name: '来源工作项 W-101' })).toHaveAttribute('href', /\/w\/W-101$/);
   await expect(row.getByRole('link', { name: /关联工作项/ })).toHaveCount(0);
-  await expect(row.getByRole('link', { name: '最近使用 W-202' })).toHaveAttribute('href', /\/w\/W-202$/);
+  await expect(row.getByRole('link', { name: '最近选入 W-202' })).toHaveAttribute('href', /\/w\/W-202$/);
   const expand = row.getByRole('button', { name: new RegExp(a.summary) });
   await expand.focus();
   await expand.press('Enter');

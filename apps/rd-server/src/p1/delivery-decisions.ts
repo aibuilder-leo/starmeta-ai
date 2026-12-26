@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   DeliveryEventV1, ExecutionCommand, ExecutionReceipt, ExecutionResults, ErrorCodes, RdError, requestHash, parseReworkReceipt,
-  type CallerContext, type ManualConfirmation,
+  RemediationMinutes, type CallerContext, type GrowthFeedbackItem, type ManualConfirmation,
 } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import type { ExecutionPort, ProjectAccess } from './ports';
@@ -16,6 +16,8 @@ export interface DeliveryDecisionBody {
   scopeChange?: 'none' | 'expand' | undefined;
   commentIds?: string[] | undefined;
   recurringMemoryRevisionIds?: RecurringRevision[] | undefined;
+  memoryFeedback?: GrowthFeedbackItem[] | undefined;
+  remediationMinutes?: number | undefined;
 }
 
 export interface P1DecisionContext {
@@ -161,10 +163,21 @@ export class P1DeliveryDecisions {
       if (!key?.trim()) throw new RdError(ErrorCodes.validation, '缺少 Idempotency-Key');
       const reason = body.comment ?? '';
       const commentIds = body.commentIds ?? [];
+      const { remediationMinutes } = body;
+      if (remediationMinutes !== undefined) {
+        if (body.decision !== 'reject' || !RemediationMinutes.safeParse(remediationMinutes).success) {
+          throw new RdError(ErrorCodes.validation, '退回时请填写有效的人工补救分钟数');
+        }
+        if (!this.db.get("SELECT 1 FROM pragma_table_info('p1_delivery_decision_requests') WHERE name='remediation_minutes'")) {
+          throw new RdError(ErrorCodes.conflict, '当前工作台版本尚未启用人工补救时间记录');
+        }
+      }
       const fingerprint = requestHash({
         expectedVersion: body.expectedVersion, decision: body.decision, comment: reason, scopeChange: body.scopeChange ?? 'none',
         ...(body.manualConfirmation ? { manualConfirmation: body.manualConfirmation } : {}),
         commentIds, ...(body.recurringMemoryRevisionIds?.length ? { recurringMemoryRevisionIds: body.recurringMemoryRevisionIds } : {}),
+        ...(body.memoryFeedback?.length ? { memoryFeedback: body.memoryFeedback } : {}),
+        ...(remediationMinutes === undefined ? {} : { remediationMinutes }),
       });
       const identity = [caller.kind, caller.issuer, caller.subjectId, target.projectId, target.taskId, target.deliveryVersion, key] as const;
       const previous = this.db.get<{ request_hash: string; response_json: string; operation_id: string | null }>(`
@@ -186,9 +199,12 @@ export class P1DeliveryDecisions {
       const operationId = body.decision === 'reject' ? randomUUID() : null;
       const { decisionId, response } = change(target, at, operationId);
       if (commentIds.length) this.options.linkComments!(target, decisionId, commentIds);
+      // Omitted effort keeps the legacy insert and request hash, including for pre-v19 stores.
       this.db.run(`INSERT INTO p1_delivery_decision_requests
-        (actor_kind, actor_issuer, actor_subject, project_id, task_id, delivery_version, idempotency_key, request_hash, decision_id, response_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, ...identity, fingerprint, decisionId, JSON.stringify(response));
+        (actor_kind, actor_issuer, actor_subject, project_id, task_id, delivery_version, idempotency_key, request_hash,
+         decision_id, response_json${remediationMinutes === undefined ? '' : ', remediation_minutes'})
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?${remediationMinutes === undefined ? '' : ', ?'})`,
+      ...identity, fingerprint, decisionId, JSON.stringify(response), ...(remediationMinutes === undefined ? [] : [remediationMinutes]));
 
       const actor = { kind: caller.kind, subjectId: caller.subjectId };
       if (body.decision !== 'partial') {

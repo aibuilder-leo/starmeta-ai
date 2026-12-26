@@ -19,6 +19,7 @@ import { migrateP1ChildExecutions } from './child-execution';
 import { P1FalsePass } from './false-pass';
 import { agentkitMemoryFromEnv } from '../knowledge/agentkit-memory';
 import { P1Growth } from './growth';
+import { P1Learning } from './learning';
 import { isP1BoundRun } from './run-authority';
 import { migrateP1TaskActions, P1TaskActions } from './task-actions';
 import { P1WorkbenchObservations } from './workbench-observations';
@@ -44,7 +45,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
     snapshotDatabases(db, dataDir, backups, `pre-p1-${label}-${randomUUID()}.sqlite`);
   };
   return {
-    migrationPlan: p1MigrationPlan(18, {
+    migrationPlan: p1MigrationPlan(19, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
       },
@@ -61,6 +62,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       16() { /* The A fragment owns the task learning table. */ },
       17() { /* The A fragment owns employee assignments. */ },
       18() { /* The A fragment extends retrospective lineage to failed runs. */ },
+      19() { /* Growth evidence and learning reviews are created in the A fragment. */ },
     }, (db, version) => backup(db, 'v' + version)),
     http(db, cp) {
       upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));
@@ -94,7 +96,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         } : undefined), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
         onMemberChange: (projectId, userId) => cp.stopSuspendedAssignments(projectId, userId),
-        ...(growth ? { growth: { growth } } : {}),
+        ...(growth ? { growth: { growth, learning: new P1Learning(db, access) } } : {}),
         retrospectives,
         falsePass: new P1FalsePass(db, access),
         observations: new P1WorkbenchObservations(db, access, { dataDir }),

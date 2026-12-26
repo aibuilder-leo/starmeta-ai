@@ -1,5 +1,7 @@
-import { employeeTaskOutcome, ErrorCodes, ONBOARDING_GOAL, RdError, workScenario, WorkScenario, type EmployeeTaskOutcome, type SourceKind, type TaskState, type WorkTarget } from '@starmeta-ai/contracts/rd';
+import { employeeTaskOutcome, ErrorCodes, ONBOARDING_GOAL, RdError, workScenario, WorkScenario, type EmployeeGrowthEvidence, type EmployeeTaskOutcome, type SourceKind, type TaskState, type WorkTarget } from '@starmeta-ai/contracts/rd';
+import { readGrowthEvidence } from '../p1/growth-feedback';
 import type { ControlPlaneDeps } from './deps';
+import { activeMemoryConflict } from '../memory-conflicts';
 
 /**
  * 员工统计（只读）：任务完成率、派活到首次通过验证的中位时长、最近任务与结果、没完成或返工的原因分布。
@@ -7,6 +9,7 @@ import type { ControlPlaneDeps } from './deps';
  */
 export interface EmployeeStats {
   windowDays: number;
+  growthEvidence: EmployeeGrowthEvidence;
   parallelShare: number | null;
   total: number; completed: number; completionRate: number | null; leadTimeMedianMs: number | null;
   recent: Array<{ taskId: string; publicNumber: string; title: string; outcome: EmployeeTaskOutcome; at: string }>;
@@ -27,7 +30,7 @@ export interface EmployeeStats {
   evolution: Array<{ type: 'learn' | 'fix' | 'noted' | 'conflict'; text: string; source: string; at: string;
     /** T5 任务级学习：类别、对未来的帮助与证据；冲突时附带新旧两条记忆，供人选择。 */
     category?: 'rule' | 'coding' | 'description' | 'execution'; failureRetrospective?: boolean; confidence?: number; futureScore?: number; futureWhy?: string; evidence?: string[];
-    projectId?: string; memory?: { id: string; version: number; state: string }; conflict?: { id: string; version: number; text: string; state: string } }>;
+    projectId?: string; memory?: { id: string; version: number; state: string }; conflict?: { id: string; version: number; text: string; state: string; canReplace: boolean } }>;
 }
 
 export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId: string, days: number, projectIds?: readonly string[], now = new Date(), authorized = false): EmployeeStats {
@@ -39,16 +42,16 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
   const since = new Date(now.getTime() - windowDays * 86_400_000).toISOString();
   const db = deps.store.database;
   const scope = projectIds === undefined ? '' : `AND t.project_id IN (${projectIds.map(() => '?').join(',') || "''"})`;
-  const rows = db.all<{ id: string; public_number: string; title: string; state: TaskState; failure_json: string | null; created_at: string; updated_at: string; rejects: number; first_pass: string | null; parallel: number; parent_task_id: string | null; source_kind: SourceKind | null; target_json: string | null }>(`
-    SELECT t.id, t.public_number, t.title, t.state, t.failure_json, t.created_at, t.updated_at, t.parent_task_id, t.source_kind, t.target_json,
+  const rows = db.all<{ id: string; public_number: string; title: string; state: TaskState; failure_json: string | null; created_at: string; updated_at: string; rejects: number; first_pass: string | null; parallel: number; source_kind: SourceKind | null; target_json: string | null }>(`
+    SELECT t.id, t.public_number, t.title, t.state, t.failure_json, t.created_at, t.updated_at, t.source_kind, t.target_json,
       EXISTS(SELECT 1 FROM parallel_plans p WHERE p.root_id=t.id) AS parallel,
-      (SELECT COUNT(*) FROM reviews r WHERE r.task_id = t.id AND r.decision = 'reject') AS rejects,
-      (SELECT MIN(e.created_at) FROM evidence e WHERE e.task_id = t.id AND e.passed = 1) AS first_pass
-    FROM tasks t WHERE t.employee_id = ? AND t.created_at >= ? AND COALESCE(t.trial, 0) = 0 ${scope}
-    ORDER BY t.created_at DESC`, employeeId, since, ...(projectIds ?? []));
-  const rootTasks = rows.filter(row => !row.parent_task_id);
+      (SELECT COUNT(*) FROM reviews r WHERE r.task_id = t.id AND r.decision = 'reject' AND r.decided_at BETWEEN t.created_at AND ?) AS rejects,
+      (SELECT MIN(e.created_at) FROM evidence e WHERE e.task_id = t.id AND e.passed = 1 AND e.created_at BETWEEN t.created_at AND ?) AS first_pass
+    FROM tasks t WHERE t.employee_id = ? AND t.created_at BETWEEN ? AND ? AND COALESCE(t.trial, 0) = 0 ${scope}
+      AND t.parent_task_id IS NULL AND COALESCE(t.root_task_id,t.id)=t.id
+    ORDER BY t.created_at DESC`, now.toISOString(), now.toISOString(), employeeId, since, now.toISOString(), ...(projectIds ?? []));
   const scenarios = Object.fromEntries(WorkScenario.options.map((key) => [key, { total: 0, completed: 0 }])) as EmployeeStats['scenarios'];
-  for (const row of rootTasks) {
+  for (const row of rows) {
     const bucket = scenarios[workScenario({ sourceKind: row.source_kind ?? 'web', target: row.target_json ? JSON.parse(row.target_json) as WorkTarget : null })];
     bucket.total += 1;
     if (row.state === 'done') bucket.completed += 1;
@@ -78,7 +81,9 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
     return completed.filter((row) => { const at = Date.parse(row.updated_at); return at >= start && at < end; }).length;
   });
   const queue = db.all<{ id: string; public_number: string; title: string }>(
-    `SELECT t.id, t.public_number, t.title FROM tasks t WHERE t.employee_id = ? AND t.state = 'queued' ${scope} ORDER BY t.created_at`, employeeId, ...(projectIds ?? []))
+    `SELECT t.id, t.public_number, t.title FROM tasks t WHERE t.employee_id = ? AND t.state = 'queued' ${scope}
+      AND t.parent_task_id IS NULL AND COALESCE(t.root_task_id,t.id)=t.id AND COALESCE(t.trial,0)=0
+      ORDER BY t.created_at`, employeeId, ...(projectIds ?? []))
     .map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title }));
   // 员工可跨项目任职。企业访问须同时满足记忆来源项目可见，旧库没有来源列时不返回这类记录。
   const scoped = projectIds !== undefined;
@@ -96,26 +101,30 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
   const learningScope = projectIds === undefined ? '' : `AND l.project_id IN (${projectIds.map(() => '?').join(',') || "''"})`;
   const learnings: EmployeeStats['evolution'] = hasLearnings ? db.all<{ category: 'rule' | 'coding' | 'description' | 'execution'; decision: string; confidence: number | null; text: string; state: string; future_score: number; future_why: string;
     evidence_json: string; project_id: string; created_at: string; public_number: string; memory_id: string | null; memory_version: number | null; memory_state: string | null;
-    conflict_id: string | null; conflict_version: number | null; conflict_text: string | null; conflict_state: string | null }>(`
+    memory_scope: string | null; memory_scope_ref: string | null }>(`
     SELECT l.category, r.decision, ${hasFailureLearning ? 'l.confidence' : 'NULL'} AS confidence, COALESCE(m.text,l.text) AS text, l.state, l.future_score, l.future_why, l.evidence_json, l.project_id, l.created_at, t.public_number,
-      m.id AS memory_id, m.version AS memory_version, m.state AS memory_state, c.id AS conflict_id, c.version AS conflict_version, c.text AS conflict_text, c.state AS conflict_state
+      m.id AS memory_id, m.version AS memory_version, m.state AS memory_state, m.scope AS memory_scope, m.scope_ref AS memory_scope_ref
     FROM p1_task_learnings l JOIN tasks t ON t.id=l.task_id AND t.project_id=l.project_id AND t.employee_id=l.employee_id
     JOIN p1_retrospectives r ON r.event_id=l.event_id
     LEFT JOIN memories m ON m.id=l.memory_id AND m.origin_project_id=l.project_id AND m.purge_pending=0
       AND m.state IN ('active','proposed') AND ((m.scope='employee' AND m.scope_ref=l.employee_id) OR (m.scope='project' AND m.scope_ref=l.project_id))
-    LEFT JOIN memories c ON c.id=l.conflict_memory_id AND c.origin_project_id=l.project_id AND c.purge_pending=0
-      AND c.state='active' AND ((c.scope='employee' AND c.scope_ref=l.employee_id) OR (c.scope='project' AND c.scope_ref=l.project_id))
     WHERE l.employee_id = ? AND l.created_at >= ? ${learningScope}
       AND ((l.state='noted' AND l.memory_id IS NULL) OR m.id IS NOT NULL)
     ORDER BY l.created_at DESC LIMIT 30`, employeeId, since, ...(projectIds ?? []))
     .map((row) => {
-      const unresolved = row.state === 'pending_conflict' && row.memory_state === 'proposed' && row.conflict_state === 'active';
+      const prior = row.memory_id && row.memory_state === 'proposed' ? activeMemoryConflict(db, row.memory_id) : undefined;
+      const unresolved = prior && (prior.scope === 'project' ? prior.scope_ref === row.project_id :
+        prior.scope === 'employee' && prior.scope_ref === employeeId);
+      const evidence = JSON.parse(row.evidence_json) as string[];
       return {
         type: unresolved ? 'conflict' as const : row.state === 'noted' ? 'noted' as const : 'learn' as const,
-        text: row.text, source: row.public_number, at: row.created_at, category: row.category, ...(row.decision === 'failure' ? { failureRetrospective: true, ...(row.confidence === null ? {} : { confidence: row.confidence }) } : {}), futureScore: row.future_score, futureWhy: row.future_why,
-        evidence: JSON.parse(row.evidence_json) as string[], projectId: row.project_id,
+        text: row.text, source: row.public_number, at: row.created_at,
+        ...(row.decision === 'failure' ? { failureRetrospective: true, ...(row.confidence === null ? {} : { confidence: row.confidence }) } : {}),
+        ...(evidence.length ? { category: row.category, futureScore: row.future_score, futureWhy: row.future_why } : {}),
+        evidence, projectId: row.project_id,
         ...(row.memory_id && row.memory_version ? { memory: { id: row.memory_id, version: row.memory_version, state: row.memory_state ?? '' } } : {}),
-        ...(row.conflict_id && row.conflict_version ? { conflict: { id: row.conflict_id, version: row.conflict_version, text: row.conflict_text ?? '', state: row.conflict_state ?? '' } } : {}),
+        ...(unresolved ? { conflict: { id: prior.id, version: prior.version, text: prior.text, state: prior.state,
+          canReplace: prior.scope === row.memory_scope && prior.scope_ref === row.memory_scope_ref } } : {}),
       };
     }) : [];
   // 已由任务级学习展示的记忆不再重复出现在“员工记忆”来源里。
@@ -145,7 +154,8 @@ export function employeeStats(deps: Pick<ControlPlaneDeps, 'store'>, employeeId:
   } : null;
   return {
     daily, queue, evolution, trial, evaluations, onboarding, scenarios,
-    parallelShare: rootTasks.length ? rootTasks.filter(row => row.parallel).length / rootTasks.length : null,
+    growthEvidence: readGrowthEvidence(db, { employeeId, projectIds, windowDays, now }),
+    parallelShare: rows.length ? rows.filter(row => row.parallel).length / rows.length : null,
     windowDays, total: terminal.length, completed: completed.length,
     completionRate: terminal.length ? completed.length / terminal.length : null, leadTimeMedianMs: median,
     recent: rows.slice(0, 10).map((row) => ({ taskId: row.id, publicNumber: row.public_number, title: row.title, outcome: employeeTaskOutcome(row.state, row.rejects), at: row.updated_at })),
@@ -165,6 +175,7 @@ function trialOf(db: ControlPlaneDeps['store']['database'], employeeId: string, 
   const rows = db.all<{ id: string; state: string; rejects: number }>(`
     SELECT t.id, t.state, (SELECT COUNT(*) FROM reviews r WHERE r.task_id = t.id AND r.decision = 'reject') AS rejects
     FROM tasks t WHERE t.employee_id = ? AND t.state IN ('done','failed','cancelled') AND NOT ${onboardingQuery} AND COALESCE(t.trial, 0) = 0 ${scope}
+      AND t.parent_task_id IS NULL AND COALESCE(t.root_task_id,t.id)=t.id
     ORDER BY t.created_at LIMIT ?`, employeeId, ONBOARDING_GOAL, legacyOnboardingGoal, ...(projectIds ?? []), TRIAL_TASKS);
   const finished = rows.length;
   const empty = { required: TRIAL_TASKS, finished, state: 'collecting' as const, firstPassRate: null, averageReworkRounds: null, verificationPassRate: null, outOfScopeCount: 0, rejectReasons: [] };

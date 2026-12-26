@@ -1,7 +1,7 @@
 import {
   DeliveryEventV1, ErrorCodes, GROWTH_SUMMARY_LIMIT, GrowthCloudSync, RdError, memorySetHash, requestHash,
-  type CallerContext, type GrowthDecisionReceipt, type GrowthRevisionContent, type GrowthTimelineItem, type MemoryRecord,
-  type ProjectMemoryReceipt, type ProjectMemorySuggestion,
+  type CallerContext, type GrowthDecisionReceipt, type GrowthMemoryDecision, type GrowthRevisionContent, type GrowthTimelineItem, type MemoryRecord,
+  GrowthRecurrenceStats, METRICS_MIN_RATIO_SAMPLE, type GrowthFeedbackItem, type ProjectMemoryReceipt, type ProjectMemorySuggestion,
 } from '@starmeta-ai/contracts/rd';
 import { ZodError } from 'zod';
 import type { Db } from '../db';
@@ -9,12 +9,14 @@ import { memoryTrails } from '../memory-trail';
 import { reviewLesson } from '../review-lesson';
 import type { AgentkitMemory, MemoryHints } from '../knowledge/agentkit-memory';
 import { KnowledgeStore } from '../knowledge-store';
+import { activeMemoryConflict } from '../memory-conflicts';
 import { acceptedCriterion, verifiedReviewEvidence } from './growth-evidence';
+import { readGrowthEvidence } from './growth-feedback';
 import { freezeGrowthTask, visibleGrowthMemories } from './growth-freeze';
 import { ProjectAccessError, recordP1Audit } from './project-access';
 import type { ProjectAccess } from './ports';
 import {
-  growthMemory, growthTerms, growthText, memoryEmployee, projectRole, recordGrowthActivity, TRUSTED_MEMORY_SOURCE,
+  canUseGrowth, growthMemory, growthTerms, growthText, memoryEmployee, projectRole, recordGrowthActivity, TRUSTED_MEMORY_SOURCE,
   type GrowthMemoryRow,
 } from './growth-support';
 
@@ -30,8 +32,7 @@ function memoryActions(canManage: boolean, state: MemoryRecord['state']) {
 type ReviewReplay = { status: 'processed'; memoryId: string | null } | { status: 'legacy_link_required' | 'invalid' };
 export interface RecurringRevision { memoryId: string; revision: number }
 export interface GrowthCursor { at: string; id: string }
-export type MemoryChange = { projectId: string; memoryId: string; expectedVersion: number } &
-  ({ action: 'confirm' | 'forget' } | { action: 'correct'; text: string });
+export type MemoryChange = GrowthMemoryDecision & { memoryId: string };
 
 type CommitEffect = { key: string; previous: MemoryRecord; updated: MemoryRecord; cloud: AgentkitMemory };
 export interface ReviewRow {
@@ -236,29 +237,29 @@ export class P1Growth {
   async decideAndSync(caller: CallerContext, input: MemoryChange, key: string): Promise<GrowthDecisionReceipt> {
     const effects: CommitEffect[] = [];
     const receipt = this.decideMemory(caller, input, key, effects);
-    const effect = effects[0];
-    if (!effect) return receipt;
-    const { cloud } = effect;
-    const binding = cloud.bindingHash(input.projectId);
-    const agentkit = await cloud.synchronize(input.projectId, effect.previous, effect.updated, () => {
-      projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
-      const row = growthMemory(this.db, input.projectId, input.memoryId);
-      return row.version === receipt.version && row.state === receipt.state && !row.purge_pending &&
-        this.cloudClient()?.bindingHash(input.projectId) === binding;
-    });
-    const completed = { ...receipt, agentkit };
-    this.db.tx(() => {
-      this.db.run('UPDATE idempotency_keys SET response_json=? WHERE key=? AND response_json=?',
-        JSON.stringify(completed), effect.key, JSON.stringify(receipt));
-      this.recordSync(receipt.id, receipt.version, binding, agentkit);
-    });
+    if (!effects.length) return receipt;
+    const completed = { ...receipt };
+    for (const { previous, updated, cloud } of effects) {
+      const binding = cloud.bindingHash(input.projectId);
+      const agentkit = await cloud.synchronize(input.projectId, previous, updated, () => {
+        projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
+        const row = growthMemory(this.db, input.projectId, updated.id);
+        return row.version === updated.version && row.state === updated.state && !row.purge_pending &&
+          this.cloudClient()?.bindingHash(input.projectId) === binding;
+      });
+      if (completed.replaced?.id === updated.id) completed.replaced = { ...completed.replaced, agentkit };
+      else completed.agentkit = agentkit;
+      this.recordSync(updated.id, updated.version!, binding, agentkit);
+    }
+    this.db.run('UPDATE idempotency_keys SET response_json=? WHERE key=? AND response_json=?',
+      JSON.stringify(completed), effects[0]!.key, JSON.stringify(receipt));
     return completed;
   }
 
   decideMemory(caller: CallerContext, input: MemoryChange, key: string, effects?: CommitEffect[]): GrowthDecisionReceipt {
     return this.db.tx(() => {
       projectRole(this.access, caller, input.projectId, READ_ROLES);
-      const row = growthMemory(this.db, input.projectId, input.memoryId);
+      growthMemory(this.db, input.projectId, input.memoryId);
       projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
       const scopedKey = 'p1_memory_decision:' + requestHash([caller.issuer, caller.subjectId, input.projectId, input.memoryId, key]);
       const fingerprint = requestHash(input);
@@ -268,14 +269,21 @@ export class P1Growth {
         if (saved.request_hash !== fingerprint) throw new RdError(ErrorCodes.idempotency_conflict, '请求键已用于其他经验决定');
         return JSON.parse(saved.response_json) as GrowthDecisionReceipt;
       }
-      const updated = this.changeMemory(caller, input);
+      const transitions: Array<{ previous: MemoryRecord; updated: MemoryRecord }> = [];
+      const updated = this.changeMemory(caller, input, transitions);
       const response: GrowthDecisionReceipt = { id: updated.id, revision: updated.revision, state: updated.state, version: updated.version! };
       const cloud = this.cloudClient();
-      if (effects && cloud?.enabled(input.projectId, updated) && (row.state === 'active' || updated.state === 'active') &&
-          this.db.get('SELECT 1 FROM memories m WHERE m.id=? AND ' + TRUSTED_MEMORY_SOURCE, updated.id)) {
-        response.agentkit = 'pending';
-        this.recordSync(response.id, response.version, cloud.bindingHash(input.projectId), 'pending');
-        effects.push({ key: scopedKey, previous: this.knowledge.memoryJson(row), updated, cloud });
+      for (const change of transitions) {
+        const next = change.updated;
+        const entry: GrowthDecisionReceipt = next.id === updated.id ? response : (response.replaced = {
+          id: next.id, revision: next.revision, state: 'forgotten', version: next.version!,
+        });
+        if (effects && cloud?.enabled(input.projectId, next) && (change.previous.state === 'active' || next.state === 'active') &&
+            this.db.get('SELECT 1 FROM memories m WHERE m.id=? AND ' + TRUSTED_MEMORY_SOURCE, next.id)) {
+          entry.agentkit = 'pending';
+          this.recordSync(next.id, next.version!, cloud.bindingHash(input.projectId), 'pending');
+          effects.push({ key: scopedKey, ...change, cloud });
+        }
       }
       this.db.run('INSERT INTO idempotency_keys(key,request_hash,status,response_json,created_at) VALUES (?,?,200,?,?)',
         scopedKey, fingerprint, JSON.stringify(response), this.now());
@@ -351,31 +359,47 @@ export class P1Growth {
       'SELECT id FROM tasks WHERE id=? AND project_id=?', row.source_session_id, input.projectId) ? row.source_session_id : null);
     const manager = role === 'owner' || role === 'approver';
     // 冲突需在员工档案对照新旧两条处理，单条详情不返回另一条记忆的内容。
-    const requiresConflictReview = Boolean(available && row.state === 'proposed' && row.source_kind === 'session_summary' &&
-      this.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='p1_task_learnings'") &&
-      this.db.get(`SELECT 1 FROM p1_task_learnings l JOIN memories prior
-        ON prior.id=l.conflict_memory_id AND prior.origin_project_id=l.project_id
-        WHERE l.memory_id=? AND l.project_id=? AND l.state='pending_conflict'
-        AND prior.state='active' AND prior.purge_pending=0 LIMIT 1`, row.id, input.projectId));
+    const requiresConflictReview = Boolean(available && row.state === 'proposed' && activeMemoryConflict(this.db, row.id));
     return {
       requiresConflictReview,
       ...(available && revision === row.revision ? { cloudSync: this.syncStatus(input.projectId, row, manager) } : {}),
       id: row.id, text: available ? row.text : null, state: row.state, version: row.version, revision: row.revision,
       selectedRevision: { revision: selectedRevision.revision, text: selectedRevision.text === null ? null : growthText(selectedRevision.text) },
       scope: row.scope, purgePending: Boolean(row.purge_pending), sourceTaskId, sourceDeliveryVersion: source?.delivery_version ?? null,
-      stats: { ...this.recurrence(caller, { projectId: input.projectId, memoryId: row.id, revision }), revision },
+      stats: { ...this.recurrence(caller, { projectId: input.projectId, employeeId: input.employeeId, memoryId: row.id, revision }), revision },
       ...memoryActions(manager && available, row.state),
+      ...(requiresConflictReview ? { canConfirm: false } : {}),
       canRequestWriteback: role === 'owner' && available && row.scope === 'project' && row.state === 'active' && sourceTaskId !== null,
       canReviewWriteback: manager,
       currentActorId: caller.subjectId,
     };
   }
 
-  private changeMemory(caller: CallerContext, input: MemoryChange): MemoryRecord {
+  private changeMemory(caller: CallerContext, input: MemoryChange, changes?: Array<{ previous: MemoryRecord; updated: MemoryRecord }>): MemoryRecord {
     projectRole(this.access, caller, input.projectId, READ_ROLES);
     const memory = growthMemory(this.db, input.projectId, input.memoryId);
     projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
     if (memory.version !== input.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '记忆已变化');
+    if (input.action === 'resolve_conflict') {
+      const old = activeMemoryConflict(this.db, memory.id);
+      if (memory.state !== 'proposed' || memory.purge_pending || old?.id !== input.previousMemoryId ||
+          old.version !== input.previousVersion || old.origin_project_id !== input.projectId) {
+        throw new RdError(ErrorCodes.version_conflict, '冲突中的经验已变化，请刷新后重新核对');
+      }
+      if (input.choice === 'replace') {
+        if (memory.scope !== old.scope || memory.scope_ref !== old.scope_ref) {
+          throw new RdError(ErrorCodes.conflict, '两条经验的适用范围不同，不能直接替换');
+        }
+        if (memory.scope === 'employee') {
+          this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: memory.scope_ref! });
+        }
+        // Retire first. Any failed confirmation, audit or indexing operation rolls the entire transaction back.
+        this.changeMemory(caller, { projectId: input.projectId, memoryId: old.id,
+          expectedVersion: input.previousVersion, action: 'forget' }, changes);
+      }
+      return this.changeMemory(caller, { projectId: input.projectId, memoryId: memory.id, expectedVersion: memory.version,
+        action: input.choice === 'replace' ? 'confirm' : 'forget' }, changes);
+    }
     let updated;
     if (input.action === 'correct') {
       const text = growthText(input.text);
@@ -390,7 +414,9 @@ export class P1Growth {
       revision: updated.revision, taskId: memory.source_session_id, kind, at });
     recordP1Audit(this.db, caller, { projectId: input.projectId, action: kind, targetType: 'memory', targetId: updated.id,
       version: updated.version, summary: '更新项目经验' }, at);
-    return this.knowledge.memoryJson(updated);
+    const record = this.knowledge.memoryJson(updated);
+    changes?.push({ previous: this.knowledge.memoryJson(memory), updated: record });
+    return record;
   }
 
   /** The caller supplies only the task goal, approved paths and any plan text already public at snapshot time. */
@@ -402,6 +428,7 @@ export class P1Growth {
   }
 
   prepareMemoryHints(projectId: string, goal: string, employeeId?: string) {
+    if (employeeId && !canUseGrowth(this.db, projectId, employeeId)) return;
     const cloud = this.cloudClient();
     if (!cloud?.enabled(projectId)) return;
     return cloud.recall({ projectId, employeeId }, goal);
@@ -449,6 +476,7 @@ export class P1Growth {
   }
 
   private selectRelevant(input: { projectId: string; employeeId: string; goal: string; paths?: readonly string[]; publishedPlan?: string }, hints?: MemoryHints): MemoryRecord[] {
+    if (!canUseGrowth(this.db, input.projectId, input.employeeId)) return [];
     const terms = growthTerms([input.goal, ...(input.paths ?? []), input.publishedPlan ?? ''].join(' ').slice(0, 8192)).slice(0, 80);
     const useHints = hints?.projectId === input.projectId && (!hints.employeeId || hints.employeeId === input.employeeId);
     if (!terms.length && !useHints) return [];
@@ -493,7 +521,7 @@ export class P1Growth {
   }
 
   /** Call in the delivery decision transaction, with the new review ID and actual compound memory revision identifiers. */
-  recordRecurrences(caller: CallerContext, reviewId: string, revisions: readonly RecurringRevision[]): void {
+  recordRecurrences(caller: CallerContext, reviewId: string, revisions: readonly (RecurringRevision | GrowthFeedbackItem)[]): void {
     if (!revisions.length) return;
     if (!this.db.raw.isTransaction) throw new Error('Growth recurrence requires the decision transaction');
     const review = this.review(reviewId);
@@ -502,46 +530,47 @@ export class P1Growth {
     if (caller.kind !== 'user' || review.decision !== 'reject' || review.decided_by !== caller.subjectId) {
       throw new RdError(ErrorCodes.forbidden, '只能标记自己的返工审阅');
     }
-    const unique = new Set(revisions.map(({ memoryId, revision }) => JSON.stringify([memoryId, revision])));
+    const unique = new Set(revisions.map(({ memoryId }) => memoryId));
     if (unique.size !== revisions.length) throw new RdError(ErrorCodes.validation, '经验修订选择有重复');
     const applied = this.visibleTaskMemories(review.task_id);
     for (const revision of revisions) {
       growthMemory(this.db, review.project_id, revision.memoryId);
       if (!applied.some(({ id, revision: frozenRevision }) => id === revision.memoryId && frozenRevision === revision.revision) ||
           !this.db.get(`SELECT memory_id FROM memory_uses WHERE memory_id=? AND revision=? AND session_id=? AND at<=?`,
-          revision.memoryId, revision.revision, review.task_id, review.decided_at)) throw new RdError(ErrorCodes.validation, '此工作项未应用该经验修订');
+          revision.memoryId, revision.revision, review.task_id, review.decided_at)) throw new RdError(ErrorCodes.validation, '此工作项未选入该经验修订');
     }
     for (const revision of revisions) {
+      const outcome = 'outcome' in revision ? revision.outcome : 'same_cause';
+      const key = [review.project_id, revision.memoryId, revision.revision, review.root_task_id, review.id] as const;
       const inserted = this.db.run(`
-        INSERT OR IGNORE INTO memory_recurrences(project_id,memory_id,memory_revision,root_task_id,review_id,actor_user_id)
-        VALUES (?,?,?,?,?,?)`,
-      review.project_id, revision.memoryId, revision.revision, review.root_task_id, review.id, caller.subjectId);
-      if (inserted.changes) recordGrowthActivity(this.db, { projectId: review.project_id, employeeId: review.employee_id,
+        INSERT INTO memory_recurrences(project_id,memory_id,memory_revision,root_task_id,review_id,actor_user_id,outcome)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, ...key, caller.subjectId, outcome);
+      if (!inserted.changes && !this.db.get(`
+        SELECT 1 FROM memory_recurrences WHERE project_id=? AND memory_id=? AND memory_revision=? AND root_task_id=?
+          AND review_id=? AND actor_user_id=? AND outcome=?`, ...key, caller.subjectId, outcome)) {
+        throw new RdError(ErrorCodes.conflict, '该审阅已登记不同的退回原因');
+      }
+      if (inserted.changes && outcome === 'same_cause') recordGrowthActivity(this.db, { projectId: review.project_id, employeeId: review.employee_id,
         memoryId: revision.memoryId, revision: revision.revision, taskId: review.task_id, kind: 'lesson.recurred', at: review.decided_at });
     }
   }
 
-  recurrence(caller: CallerContext, input: { projectId: string } & RecurringRevision):
-    { numerator: number; denominator: number; rate: number | null } {
+  recurrence(caller: CallerContext, input: { projectId: string; employeeId?: string | undefined } & RecurringRevision): GrowthRecurrenceStats {
     projectRole(this.access, caller, input.projectId, READ_ROLES);
-    growthMemory(this.db, input.projectId, input.memoryId);
+    const row = growthMemory(this.db, input.projectId, input.memoryId);
+    if (input.employeeId !== undefined) {
+      this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
+      if (row.scope === 'employee' && row.scope_ref !== input.employeeId) throw new RdError(ErrorCodes.not_found, '记忆不存在或不可见');
+    }
     if (!this.db.get('SELECT revision FROM memory_revisions WHERE memory_id=? AND revision=?', input.memoryId, input.revision)) {
       throw new RdError(ErrorCodes.not_found, '经验修订不存在');
     }
-    const totals = this.db.get<{ denominator: number; numerator: number }>(`
-      WITH reviewed(root_id) AS (
-        SELECT DISTINCT root.id FROM memory_uses u
-        JOIN tasks t ON t.id=u.session_id AND t.project_id=?
-        JOIN p1_growth_freezes f ON f.task_id=t.id AND f.project_id=t.project_id AND f.root_task_id=COALESCE(t.root_task_id,t.id)
-        JOIN tasks root ON root.id=COALESCE(t.root_task_id,t.id) AND root.project_id=t.project_id
-        JOIN reviews r ON r.task_id=t.id AND r.decided_at>=u.at AND r.decision IN ('accept','reject','partial')
-        WHERE u.memory_id=? AND u.revision=?
-      )
-      SELECT COUNT(*) AS denominator, COUNT(CASE WHEN EXISTS(
-        SELECT 1 FROM memory_recurrences m WHERE m.project_id=? AND m.memory_id=? AND m.memory_revision=? AND m.root_task_id=reviewed.root_id
-      ) THEN 1 END) AS numerator FROM reviewed`,
-    input.projectId, input.memoryId, input.revision, input.projectId, input.memoryId, input.revision)!;
-    return { ...totals, rate: totals.denominator < 5 ? null : totals.numerator / totals.denominator };
+    const { windowDays, selected, executed, verified, reviewed, sameCause, unknown, unrelated } = readGrowthEvidence(this.db, {
+      projectIds: [input.projectId], employeeId: input.employeeId, windowDays: 30, now: new Date(this.now()), revision: input,
+    });
+    const denominator = reviewed - unknown;
+    return GrowthRecurrenceStats.parse({ windowDays, selected, executed, verified, reviewed, unknown, unrelated, numerator: sameCause,
+      denominator, rate: denominator < METRICS_MIN_RATIO_SAMPLE ? null : sameCause / denominator });
   }
 
   growthHistory(caller: CallerContext, input: { projectId: string; employeeId: string; before?: GrowthCursor; limit?: number }) {
@@ -553,6 +582,7 @@ export class P1Growth {
     type HistoryRow = Omit<GrowthTimelineItem, 'summary' | 'canConfirm' | 'canForget'> & {
       revisionText: string | null; currentRevision: number; purgePending: number;
     };
+    const through = this.now();
     const rows = this.db.all<HistoryRow>(`
       WITH timeline AS (
         SELECT id,at,kind,memory_id AS memoryId,revision,task_id AS taskId,project_id AS projectId,employee_id AS employeeId
@@ -560,8 +590,9 @@ export class P1Growth {
         UNION ALL
         SELECT 'use:'||u.memory_id||':'||u.session_id,u.at,'memory.used',u.memory_id,u.revision,u.session_id,t.project_id,t.employee_id
         FROM memory_uses u JOIN tasks t ON t.id=u.session_id JOIN memories m ON m.id=u.memory_id
-        JOIN p1_growth_freezes f ON f.task_id=t.id AND f.project_id=t.project_id AND f.root_task_id=COALESCE(t.root_task_id,t.id)
+        JOIN p1_growth_freezes f ON f.task_id=t.id AND f.project_id=t.project_id AND f.root_task_id=t.id
         WHERE t.project_id=? AND t.employee_id=? AND m.origin_project_id=t.project_id
+          AND t.parent_task_id IS NULL AND COALESCE(t.root_task_id,t.id)=t.id AND COALESCE(t.trial,0)=0
       ), page AS (
         SELECT a.id,a.at,a.kind,a.memoryId,a.revision,related.id AS taskId,related.public_number AS taskPublicNumber,
           m.state,m.version,m.revision AS currentRevision,m.purge_pending AS purgePending,
@@ -577,20 +608,34 @@ export class P1Growth {
         LEFT JOIN tasks related ON related.id=a.taskId AND related.project_id=m.origin_project_id
         WHERE (? IS NULL OR (a.at,a.id)<(?,?)) ORDER BY a.at DESC,a.id DESC LIMIT ?
       ), uses AS (
-        SELECT u.memory_id,t.public_number,COUNT(*) OVER (PARTITION BY u.memory_id) AS useCount,
-          ROW_NUMBER() OVER (PARTITION BY u.memory_id ORDER BY u.at DESC,u.session_id DESC) AS position
-        FROM memory_uses u JOIN tasks t ON t.id=u.session_id AND t.project_id=?
+        SELECT u.memory_id,u.revision,t.public_number,COUNT(*) OVER (PARTITION BY u.memory_id,u.revision) AS useCount,
+          ROW_NUMBER() OVER (PARTITION BY u.memory_id,u.revision ORDER BY u.at DESC,u.session_id DESC) AS position
+        FROM memory_uses u JOIN tasks t ON t.id=u.session_id AND t.project_id=? AND t.employee_id=?
+        JOIN p1_growth_freezes f ON f.task_id=t.id AND f.project_id=t.project_id AND f.root_task_id=t.id
         WHERE u.memory_id IN (SELECT memoryId FROM page)
+          AND t.parent_task_id IS NULL AND COALESCE(t.root_task_id,t.id)=t.id AND COALESCE(t.trial,0)=0
+          AND t.created_at BETWEEN ? AND ? AND u.at BETWEEN t.created_at AND ?
       )
-      SELECT page.*,COALESCE(uses.useCount,0) AS useCount,uses.public_number AS lastUsedTaskPublicNumber
-      FROM page LEFT JOIN uses ON uses.memory_id=page.memoryId AND uses.position=1 ORDER BY page.at DESC,page.id DESC`,
+      SELECT page.*,COALESCE(uses.useCount,0) AS useCount,COALESCE(uses.useCount,0) AS selectedRootCount,
+        uses.public_number AS lastUsedTaskPublicNumber
+      FROM page LEFT JOIN uses ON uses.memory_id=page.memoryId AND uses.revision=page.revision AND uses.position=1
+      ORDER BY page.at DESC,page.id DESC`,
     input.projectId, input.employeeId, input.projectId, input.employeeId,
-    input.before?.at ?? null, input.before?.at ?? null, input.before?.id ?? null, limit + 1, input.projectId);
+    input.before?.at ?? null, input.before?.at ?? null, input.before?.id ?? null, limit + 1, input.projectId, input.employeeId,
+    new Date(Date.parse(through) - 30 * 86_400_000).toISOString(), through, through);
     const manager = caller.kind === 'user' && (role === 'owner' || role === 'approver');
-    const items = rows.slice(0, limit).map(({ revisionText, currentRevision, purgePending, ...item }): GrowthTimelineItem => ({
-      ...item, summary: revisionText === null ? null : Array.from(growthText(revisionText)).slice(0, GROWTH_SUMMARY_LIMIT).join(''),
-      ...memoryActions(manager && !purgePending && revisionText !== null && item.revision === currentRevision, item.state),
-    }));
+    const items = rows.slice(0, limit).map(({ revisionText, currentRevision, purgePending, ...item }): GrowthTimelineItem => {
+      const actions = memoryActions(manager && !purgePending && revisionText !== null && item.revision === currentRevision, item.state);
+      const prior = actions.canConfirm && activeMemoryConflict(this.db, item.memoryId);
+      const summary = revisionText === null ? null : Array.from(growthText(revisionText)).slice(0, GROWTH_SUMMARY_LIMIT).join('');
+      if (!prior) return { ...item, summary, ...actions };
+      const candidate = growthMemory(this.db, input.projectId, item.memoryId);
+      const visible = prior.scope === 'project' ? prior.scope_ref === input.projectId :
+        prior.scope === 'employee' && prior.scope_ref === input.employeeId;
+      return { ...item, summary, canConfirm: false, canForget: actions.canForget,
+        ...(visible ? { conflict: { id: prior.id, version: prior.version, text: growthText(prior.text),
+          candidateText: growthText(candidate.text), canReplace: prior.scope === candidate.scope && prior.scope_ref === candidate.scope_ref } } : {}) };
+    });
     const last = items.at(-1);
     return { items, nextBefore: last && rows.length > limit ? { at: last.at, id: last.id } : null };
   }

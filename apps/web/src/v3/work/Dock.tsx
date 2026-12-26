@@ -1,5 +1,6 @@
 import { AcceptDelivery } from './ManualAcceptance';
 import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
+import { emptyFeedback, feedbackFor, GrowthFeedback, type FeedbackFields } from './GrowthFeedback';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
@@ -11,19 +12,19 @@ import { ActionButton, Button, Chip, DefinitionList, InlineError, useAction, use
 import { BlockingQuestions } from './BlockingQuestions';
 import { HandlerNotice } from './HandlerNotice';
 
-function DecisionActions({ session, accept, rejectDecision, labels, recurrenceOptions }: {
+function DecisionActions({ session, accept, rejectDecision, labels }: {
   session?: V3Session;
   accept: (confirmation?: ManualConfirmation) => Promise<void>;
-  rejectDecision: (note: string, recurrences: Array<{ memoryId: string; revision: number }>) => Promise<void>;
+  rejectDecision: (note: string, feedback: FeedbackFields) => Promise<void>;
   labels: { accept: string; reject: string; reason: string; confirm: string };
-  recurrenceOptions?: NonNullable<V3Session['session']['memories']> | undefined;
 }) {
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState('');
   const approval = useAction('处理失败');
   const rejection = useAction('处理失败');
   const busy = approval.busy || rejection.busy;
-  const [recurrences, setRecurrences] = useState<string[]>([]);
+  const [draft, setDraft] = useState(emptyFeedback);
+  const feedback = feedbackFor(session, draft);
   const reject = useRef<HTMLButtonElement>(null);
   const reason = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (rejecting) reason.current?.focus(); }, [rejecting]);
@@ -32,14 +33,12 @@ function DecisionActions({ session, accept, rejectDecision, labels, recurrenceOp
     rejection.clear();
     setRejecting(false);
     setNote('');
-    setRecurrences([]);
+    setDraft(emptyFeedback());
     requestAnimationFrame(() => reject.current?.focus());
   };
   const confirmRejection = () => {
-    if (busy || !note.trim()) return;
-    const selected = (recurrenceOptions ?? []).filter((memory) => recurrences.includes(memory.id))
-      .map(({ id, revision }) => ({ memoryId: id, revision }));
-    void rejection.run(() => rejectDecision(note.trim(), selected), close);
+    if (busy || !note.trim() || !feedback) return;
+    void rejection.run(() => rejectDecision(note.trim(), feedback), close);
   };
   const approve = (confirmation?: ManualConfirmation) => { if (!busy && !rejecting) void approval.run(() => accept(confirmation)); };
   return (
@@ -58,18 +57,11 @@ function DecisionActions({ session, accept, rejectDecision, labels, recurrenceOp
         if (event.key === 'Escape' && !busy) { event.preventDefault(); close(); }
       }}>
         <label>{labels.reason}<textarea ref={reason} rows={2} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} required /></label>
-        {Boolean(recurrenceOptions?.length) && <fieldset disabled={busy}>
-          <legend>本次返工涉及哪些已应用的经验（可选）</legend>
-          {recurrenceOptions?.map(({ id, revision, text }) => <label key={id} className="v3-row">
-            <input type="checkbox" checked={recurrences.includes(id)} onChange={(event) =>
-              setRecurrences((current) => event.target.checked ? [...current, id] : current.filter((item) => item !== id))} />
-            <span>{text}（修订 {revision}）</span>
-          </label>)}
-        </fieldset>}
+        <GrowthFeedback session={session} draft={draft} disabled={busy} onChange={setDraft} />
         <div className="v3-dock-actions">
           <Button disabled={busy} onClick={close}>取消</Button>
-          <Button type="submit" danger kind="primary" disabled={busy || !note.trim()}>{labels.confirm}</Button>
-          <InlineError message={rejection.error} onRetry={!busy && note.trim() ? confirmRejection : undefined} onDismiss={rejection.clear} />
+          <Button type="submit" danger kind="primary" disabled={busy || !note.trim() || !feedback}>{labels.confirm}</Button>
+          <InlineError message={rejection.error} onRetry={!busy && note.trim() && feedback ? confirmRejection : undefined} onDismiss={rejection.clear} />
         </div>
       </form>}
     </>
@@ -93,11 +85,11 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     notify(decision === 'approve' ? '已批准' : '已拒绝');
     refresh();
   };
-  const decideDelivery = async (decision: 'accept' | 'reject', comment?: string, recurrences?: Array<{ memoryId: string; revision: number }>, manualConfirmation?: ManualConfirmation) => {
+  const decideDelivery = async (decision: 'accept' | 'reject', comment?: string, feedback: FeedbackFields = {}, manualConfirmation?: ManualConfirmation) => {
     if (!reviewDelivery) return;
     await api.decideDelivery(task.id, reviewDelivery.version, { expectedVersion: task.version, decision, ...(manualConfirmation ? { manualConfirmation } : {}), ...(comment ? { comment } : {}),
       ...(decision === 'reject' && commentIds?.length ? { commentIds } : {}),
-      ...(decision === 'reject' && recurrences?.length ? { recurringMemoryRevisionIds: recurrences } : {}) });
+      ...(decision === 'reject' ? feedback : {}) });
     notify(decision === 'accept' ? '已通过该成果' : '已退回返工');
     refresh();
   };
@@ -167,7 +159,8 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     // 企业模式的提议清单和决定接口尚未开放。
     return session.p1Features ? null : <ProposalDock key={task.id} taskId={task.id} version={task.version} refresh={refresh} notify={notify} />;
   }
-  if (analysisReport) {
+  // Enterprise rejection always starts another revision. Only the local analysis flow can close or derive directly.
+  if (analysisReport && !session.p1Features) {
     return (
       <div className="v3-dock" role="region" aria-label="分析报告待看" data-testid="dock">
         <strong>分析报告待你看</strong>
@@ -185,7 +178,8 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
     return (
       <div className="v3-dock" role="region" aria-label="成果待审" data-testid="dock">
         <DockTitle handling={session.handling}>成果 v{reviewDelivery.version} 待审</DockTitle>
-        {reviewReport ? <ReviewSummary report={reviewReport} /> : <DeliverySummary session={session} delivery={reviewDelivery} onViewChanges={onViewChanges} />}
+        {analysisReport ? <p className="v3-tl-text">{analysisReport.conclusion}</p> :
+          reviewReport ? <ReviewSummary report={reviewReport} /> : <DeliverySummary session={session} delivery={reviewDelivery} onViewChanges={onViewChanges} />}
         {proposed.map((mem) => (
           <div key={mem.id} className="v3-hstack" data-testid={`proposed-convention-${mem.id}`}>
             <span className="v3-tiny v3-grow">记为项目约定？「{mem.text}」</span>
@@ -203,8 +197,7 @@ export function Dock({ session, codeHostKind, gate, reviewDelivery, commentIds, 
         ))}
         {session.p1Features?.canDecideDelivery === false
           ? <HandlerNotice taskId={task.id} handling={session.handling} canRemind={Boolean(session.p1Features.canRemind)} notify={notify} />
-          : <DecisionActions session={session} key={reviewDelivery.version} accept={confirmation => decideDelivery('accept', undefined, undefined, confirmation)} rejectDecision={(comment, recurrences) => decideDelivery('reject', comment, recurrences)}
-            recurrenceOptions={session.p1Features?.growth ? session.session.memories : undefined}
+          : <DecisionActions session={session} key={task.id + ':' + reviewDelivery.version} accept={confirmation => decideDelivery('accept', undefined, undefined, confirmation)} rejectDecision={(comment, feedback) => decideDelivery('reject', comment, feedback)}
             labels={{ accept: '通过', reject: '退回返工', reason: '返工理由', confirm: '确认退回' }} />}
         <p className="v3-note">返工在原工作项里继续，产生新版本。{Boolean(commentIds?.length) && ' 将一并提交 ' + commentIds!.length + ' 条行评。'}</p>
       </div>

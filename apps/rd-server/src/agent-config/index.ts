@@ -73,8 +73,8 @@ export interface CompileEmployeeConfigurationInput {
   templateRoot?: string;
   baseBundlePath?: string;
   approvedSkill?: PrivateSkillDraft;
-  /** Rebuild a frozen employee without project-derived guidance when assignments change. */
-  omitPrivateSkills?: boolean;
+  /** Omit all project-derived guidance on reassignment or just the retired source revisions. */
+  omitPrivateSkills?: true | ReadonlySet<string>;
 }
 
 export class ConfigurationError extends Error {
@@ -234,9 +234,10 @@ export async function compileEmployeeConfiguration(input: CompileEmployeeConfigu
     const suffix = `\n\n<employee-input encoding="json">\n${oldData}\n</employee-input>\n`;
     if (!source.prompts.identity.endsWith(suffix)) throw new ConfigurationError('integrity_failed', 'Frozen employee input does not match');
     source.prompts.identity = source.prompts.identity.slice(0, -suffix.length);
-    if (input.omitPrivateSkills) {
+    const omit = input.omitPrivateSkills;
+    if (omit) {
       source.skills = source.skills.filter(skill => {
-        if (skill.source !== 'employee-private') return true;
+        if (skill.source !== 'employee-private' || (omit !== true && !omit.has(skill.skillId))) return true;
         for (const path of skill.files) source.files.delete(`skills/${skill.skillId}/${path}`);
         return false;
       });

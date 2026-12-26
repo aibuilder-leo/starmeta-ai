@@ -1,6 +1,6 @@
 import { EmployeeModelSettings } from '../employee/EmployeeModelSettings';
 import { EmployeeAvailability, EmployeeProjects } from '../employee/ProjectAssignments';
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { hasReadyProject } from '../employee/assignments';
 import { evaluationLabel, METRICS_MIN_RATIO_SAMPLE } from '@starmeta-ai/contracts/rd/browser';
 import { rd, post } from '../http';
@@ -11,6 +11,11 @@ import { shellApi, type EmployeeStats } from './api';
 import { EmpAv } from './parts';
 import { EmployeeMemories } from './EmployeeMemories';
 import { useEmployeeStats, outcomeLabel, replayLink, type EmployeeRecordData } from './EmployeeRecord';
+import { oidcMode } from '../../rd-transport';
+import { GrowthScope } from './MemoryReview';
+import { GrowthEvidence } from './GrowthEvidence';
+import { MemoryConflict } from '../employee/MemoryConflict';
+import { LearningPanel } from '../employee/LearningPanel';
 
 /**
  * 员工档案（概览 / 工作 / 成长 / 记忆 / 设置）。数据来自员工统计、员工指标与员工范围记忆；
@@ -26,7 +31,7 @@ const categoryLabel = { rule: '规则', coding: '编码方式', description: '�
 type Evolution = NonNullable<EmployeeStats['evolution']>[number];
 function evolutionLabel(item: Evolution) {
   if (item.type === 'fix') return ['被纠正', 'warn'] as const;
-  if (item.type === 'noted') return ['仅记录', ''] as const;
+  if (item.type === 'noted') return [item.evidence?.length === 0 ? '待补证' : '仅记录', ''] as const;
   if (item.type === 'conflict') return ['记忆冲突', 'warn'] as const;
   if (item.memory?.state === 'proposed') return ['待确认', 'warn'] as const;
   // 旧格式的员工记忆由统计接口限定为已生效。缺少记忆状态的任务复盘不能作此推断。
@@ -39,11 +44,11 @@ const skillLabel: Array<[string, string]> = [['code', '写代码并提 PR'], ['r
 
 /** 升级规则（只做展示）：上手 = 完成 3 个；熟练 = 完成 10 个且一次通过率 ≥ 70%；资深 = 完成 30 个且一次通过率 ≥ 85%。 */
 function stageOf(stats: EmployeeStats | undefined, metrics: MetricsView | undefined) {
-  const done = stats?.completed ?? 0;
-  const pass = metrics?.firstPassRate ?? 0;
+  const done = stats?.growthEvidence?.completed ?? stats?.completed ?? 0;
+  const pass = stats?.growthEvidence ? stats.growthEvidence.firstPassRate ?? 0 : metrics?.firstPassRate ?? 0;
   const stage = done >= 30 && pass >= .85 ? 3 : done >= 10 && pass >= .7 ? 2 : done >= 3 ? 1 : 0;
   const [target, rate] = ([[3, 0], [10, 70], [30, 85], [30, 85]] as const)[stage]!;
-  return { stage, target, rate, xp: Math.min(1, done / target) };
+  return { done, stage, target, rate, xp: Math.min(1, done / target) };
 }
 
 function ratioNote(count: number | undefined, metric: string) {
@@ -79,37 +84,29 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
   useEffect(() => setEmployee(initial), [initial]);
   const [chosen, setTab] = useState<'overview' | 'work' | 'growth' | 'memory' | 'settings'>('overview');
   const tab = section ?? chosen;
+  const scope = useContext(GrowthScope);
   const separate = useEmployeeStats(record ? undefined : initial.id, initial.state);
   const { stats, failed, setStats } = record ?? separate;
   const [metrics, setMetrics] = useState<MetricsView>();
   useEffect(() => {
     let cancelled = false;
     setMetrics(undefined);
-    void api.metrics(employee.id).then((value) => { if (!cancelled) setMetrics(value); }).catch(() => undefined);
+    void api.metrics(employee.id, 30).then((value) => { if (!cancelled) setMetrics(value); }).catch(() => undefined);
     return () => { cancelled = true; };
   }, [employee.id]);
-  const { stage, xp, target, rate } = stageOf(stats, metrics);
-  const [conflictError, setConflictError] = useState<string>();
+  const { done, stage, xp, target, rate } = stageOf(stats, metrics);
+  const firstPass = stats?.growthEvidence ? stats.growthEvidence.firstPassRate : metrics?.firstPassRate;
+  const reviewed = stats?.growthEvidence?.reviewed ?? metrics?.sampleSize?.reviewed;
   const feed = (stats?.evolution ?? []).filter(item => item.type !== 'conflict'
     && (!item.memory || item.memory.state === 'active' || item.memory.state === 'proposed'));
-  // 冲突一律由人决定（D8）：用新的 = 确认新记忆并忘掉原来的；保留原来的 = 忘掉新记忆。
-  const resolve = async (item: Evolution, choice: 'new' | 'old') => {
-    setConflictError(undefined);
-    try {
-      if (choice === 'new') {
-        await shellApi.memoryDecision(item.memory!.id, { projectId: item.projectId!, expectedVersion: item.memory!.version, action: 'confirm' });
-        await shellApi.memoryDecision(item.conflict!.id, { projectId: item.projectId!, expectedVersion: item.conflict!.version, action: 'forget' });
-      } else {
-        await shellApi.memoryDecision(item.memory!.id, { projectId: item.projectId!, expectedVersion: item.memory!.version, action: 'forget' });
-      }
-      setStats(await shellApi.employeeStats(employee.id));
-    } catch (problem) { setConflictError(problem instanceof Error ? problem.message : '处理失败'); }
-  };
+  function refreshStats() {
+    void shellApi.employeeStats(initial.id).then(setStats).catch(() => scope?.notify('记录更新失败，请重新打开员工档案。'));
+  }
   const working = employee.state === 'ready' && stats?.recent.find((item) => item.outcome === 'running');
   const weekly = metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs
     ? { used: metrics.weeklyWallMs, limit: metrics.weeklyWallLimitMs } : undefined;
   const status = employee.state !== 'ready' ? stateLabel[employee.state] ?? '状态待确认' : !stats ? '就绪' : working ? '工作中' : '空闲';
-  const metricWindow = metrics ? `近 ${metrics.windowDays} 天` : '';
+  const metricWindow = stats?.growthEvidence ? `近 ${stats.growthEvidence.windowDays} 天` : metrics ? `近 ${metrics.windowDays} 天` : '';
   const tabs = { overview: '概览', work: '工作', growth: '成长', memory: '记忆', settings: '设置' } as const;
   const reasonsTotal = (stats?.failureReasons ?? []).reduce((n, item) => n + item.count, 0);
   return <>
@@ -124,7 +121,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
         <EmployeeProjects shell employee={employee} overview={overview} refresh={refresh} /></>}
       <div className="kpis">
         <div className="kpi"><b>{pct(stats?.completionRate)}</b><span>任务完成率</span><small>{stats && `近 ${stats.windowDays} 天 · ${stats.completed}/${stats.total} 件`}</small></div>
-        <div className="kpi"><b>{pct(metrics?.firstPassRate)}</b><span>一次通过率</span><small>{ratioNote(metrics?.sampleSize?.reviewed,metricWindow + ' · 首次审阅')}</small></div>
+        <div className="kpi"><b>{pct(firstPass)}</b><span>一次通过率</span><small>{ratioNote(reviewed,metricWindow + ' · 首次审阅')}</small></div>
         <div className="kpi"><b>{metrics?.averageReworkRounds == null ? '—' : metrics.averageReworkRounds.toFixed(1)}</b><span>平均返工轮次</span><small>{metricWindow}</small></div>
         <div className="kpi"><b>{duration(stats?.leadTimeMedianMs)}</b><span>派活到首次验证通过</span><small>{stats && `近 ${stats.windowDays} 天 · 中位数`}</small></div>
         <div className="kpi"><b>{pct(metrics?.noInterventionRate)}</b><span>无需提问或审批</span><small>{ratioNote(metrics?.sampleSize?.accepted,metricWindow + ' · 审阅前')}</small></div>
@@ -149,22 +146,26 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
     {tab === 'growth' && <>
       {section && <><div className="grp-t">能力画像 <span>{metricWindow}</span></div>
         <div className="kpis four">
-          <div className="kpi"><b>{pct(metrics?.firstPassRate)}</b><span>一次通过率</span><small>{ratioNote(metrics?.sampleSize?.reviewed, '首次审阅')}</small></div>
+          <div className="kpi"><b>{pct(firstPass)}</b><span>一次通过率</span><small>{ratioNote(reviewed, '首次审阅')}</small></div>
           <div className="kpi"><b>{metrics?.averageReworkRounds == null ? '—' : metrics.averageReworkRounds.toFixed(1)}</b><span>平均返工轮次</span></div>
           <div className="kpi"><b>{pct(metrics?.noInterventionRate)}</b><span>无需提问或审批</span><small>{ratioNote(metrics?.sampleSize?.accepted, '审阅前')}</small></div>
           <div className="kpi"><b>{duration(stats?.leadTimeMedianMs)}</b><span>派活到首次验证通过</span><small>中位数</small></div>
         </div>
-        <div className="grp-t">待你决定的改进</div></>}
+      </>}
+      <GrowthEvidence evidence={stats?.growthEvidence} />
+      {scope && <LearningPanel key={scope.user} employee={initial} projects={scope.projects}
+        link={source => replayLink(source.taskId)} />}
+      {section && <div className="grp-t">待你决定的改进</div>}
       {/* 主区成长页用同一份数据展示提议和配置版本：采纳后版本与回退立即更新。 */}
       <PrivateSkills id={employee.id} settings={section ? 'both' : false} onVersion={version => setEmployee({ ...employee, version })}
         {...(section ? { emptyHint: '暂时没有待你决定的改进。员工复盘出可复用的做法后会在这里提议，采纳后生成新的配置版本，可以回退。' } : {})} />
       {stats && <><div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
       <div className="tiny" style={{ margin: '6px 0 2px' }}>
-        {stage === 3 ? '已达到资深阶段' : `下一阶段「${STAGES[stage + 1]}」 · 近 ${stats.windowDays} 天完成 ${stats.completed}/${target} 件`}
-        {stage < 3 && rate > 0 && <div>一次通过率需达 {rate}% · {metrics?.firstPassRate == null ? ratioNote(metrics?.sampleSize?.reviewed,'暂无数据') : metricWindow + ' ' + pct(metrics.firstPassRate)}</div>}
+        {stage === 3 ? '已达到资深阶段' : `下一阶段「${STAGES[stage + 1]}」 · 近 ${stats.windowDays} 天完成 ${done}/${target} 件`}
+        {stage < 3 && rate > 0 && <div>一次通过率需达 {rate}% · {firstPass == null ? ratioNote(reviewed,'暂无数据') : metricWindow + ' ' + pct(firstPass)}</div>}
       </div>
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
-      <div className="tiny">阶段仅供参考，不改变权限。</div>
+      <div className="tiny">阶段按完成量与首次审阅结果估算，仅供参考，不改变权限。具体改进是否有效仍需验证。</div>
       <TrialBlock stats={stats} />
       <div className="grp-t">复盘与成长</div>
       {feed.some(item => item.memory?.state === 'proposed') && <div className="tip">建议经确认后才会生效。「仅记录」的内容保留在复盘中。</div>}
@@ -173,23 +174,19 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
         return <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + tone}>{label}</span>
           {item.category && <span className="chip">{categoryLabel[item.category]}</span>}{item.failureRetrospective && <span className="chip">失败复盘</span>}<span className="grow" /><span className="t">{ago(item.at)}</span></div>
           <div className="fi-b">{item.text}</div>
+          {item.type === 'noted' && !item.evidence?.length && <div className="fi-s">依据不足，未生成记忆。</div>}
           {item.failureRetrospective && item.confidence != null && <div className="fi-s">经验可信度：{Math.round(item.confidence*100)}%</div>}
           {item.futureWhy && <div className="fi-s">{`对未来的帮助：${item.futureWhy}${item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}`}</div>}
           <div className="fi-s">{`来源：${item.source}${item.evidence?.length ? ` · 证据：${item.evidence.map(evidenceLabel).join('、')}` : ''}`}</div></div>;
       }) : <div className="empty">完成任务后，可以在这里查看复盘建议和返工记录。</div>}</div></>}
     </>}
     {tab === 'memory' && <>
-      {section && <div className="tip">经验只记稳定的项目约定、做法和协作偏好；一次性的答案和私聊不会记。待确认的建议经你确认后才会带入新任务，引用次数来自实际任务记录。</div>}
-      {(stats?.evolution ?? []).filter((item) => item.type === 'conflict' && item.memory && item.conflict && item.projectId).map((item, i) => (
-        <div key={i} className="need" style={{ marginBottom: 10 }}><div className="need-h"><b>记忆冲突，需要你确认</b></div>
-          <div className="need-d">{`新：${item.text}`}<br />{`原来：${item.conflict!.text}`}</div>
-          <div className="acts" style={{ marginTop: 8 }}>
-            <button type="button" className="btn ink sm" onClick={() => void resolve(item, 'new')}>用新的</button>
-            <button type="button" className="btn sm" onClick={() => void resolve(item, 'old')}>保留原来的</button></div></div>))}
-      {conflictError && <div className="tiny" role="alert" style={{ color: 'var(--err)' }}>{conflictError}</div>}
-      <EmployeeMemories employee={initial} refreshStats={() => {
-        void shellApi.employeeStats(initial.id).then(setStats).catch(() => undefined);
-      }} />
+      {section && <div className="tip">项目约定和可复用的做法经确认后才会带入新任务。选入次数按主工作项去重。一次性的答案和私聊不会记入项目经验。</div>}
+      {!scope && !oidcMode && !overview?.preview && stats?.evolution?.map(item =>
+        item.type === 'conflict' && item.projectId && item.memory && item.conflict &&
+          <MemoryConflict key={item.memory.id} projectId={item.projectId} memoryId={item.memory.id} version={item.memory.version}
+            conflict={{ ...item.conflict, candidateText: item.text, canReplace: item.conflict.canReplace ?? true }} onChanged={refreshStats} />)}
+      <EmployeeMemories employee={initial} refreshStats={refreshStats} />
     </>}
     {tab === 'settings' && <>
       {canManage && refresh && <EmployeeAvailability key={employee.state} shell employee={employee} refresh={refresh} />}
@@ -262,9 +259,11 @@ function PrivateSkills({ id, settings, onVersion, emptyHint }: { id: string; set
   return <>
     {showVersion && <div className="set-r"><span className="grow">员工配置 · 第 {data.revision} 版</span>
       {data.canRollback && <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('rollback')}>回退上次采纳</button>}</div>}
+    {!!data.inactiveCount && <div className="tip">有 {data.inactiveCount} 项专属技能的来源已失效，新任务不再加载。</div>}
     {showProposals && !data.proposals.length && emptyHint && <div className="tiny">{emptyHint}</div>}
     {showProposals && data.proposals.map(item => <div className="mi" key={item.id}>
       <b>技能提议 · {item.title}</b><p>{item.skillDraft.entrypoint}</p><div className="tiny">{item.rationale}</div>
+      {item.sourceMemory && <div className="tiny">来自经验第 {item.sourceMemory.revision} 版。来源被纠正、遗忘或清除后，这项技能将退出新任务。</div>}
       <div className="acts"><a className="btn sm" href={'#/v3/g/' + encodeURIComponent(item.evidence)}>查看来源</a>
         <button type="button" className="btn sm ink" disabled={busy} onClick={() => void decide('adopt',item.id)}>采纳</button>
         <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('ignore',item.id)}>忽略</button></div>

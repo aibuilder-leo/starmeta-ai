@@ -98,6 +98,8 @@ it('merges the request, plan, gate and delivery into one team timeline and count
     const employeeId = (await call('GET', '/employees')).employees[0].id as string;
     const stats = await call('GET', `/employees/${employeeId}/stats?days=30`);
     expect(stats).toMatchObject({ windowDays: 30, total: 1, completed: 1, completionRate: 1 });
+    expect(stats.growthEvidence).toMatchObject({ windowDays: 30, total: 1, completed: 1, reviewed: 1, firstPassed: 1,
+      firstPassRate: null, verified: 0, rejected: 0 });
     expect(stats.leadTimeMedianMs).toBeGreaterThanOrEqual(0);
     expect(stats.recent[0]).toMatchObject({ taskId: id, outcome: 'accepted' });
     expect(stats.daily).toHaveLength(7);
@@ -203,7 +205,10 @@ it('counts root work by scenario in employee stats', async () => {
     const alert = await create('scenario-alert');
     server.cp.store.systemPatch(chat.id, { source_kind: 'im_wps' });
     server.cp.store.systemPatch(alert.id, { source_kind: 'api', target_json: JSON.stringify({ type: 'alert', externalId: 'A-1' }) });
+    const child = await create('scenario-child');
+    server.cp.store.database.run("UPDATE tasks SET state='done',parent_task_id=?,root_task_id=? WHERE id=?", chat.id, chat.id, child.id);
     const stats = (await server.app.inject({ url: '/api/employees/' + employee.id + '/stats', headers: { authorization: 'Bearer token' } })).json();
+    expect(stats).toMatchObject({ total: 0, completed: 0, trial: { finished: 0 }, growthEvidence: { total: 3, completed: 0 } });
     expect(stats.scenarios).toEqual({
       incident: { total: 1, completed: 0 }, chat: { total: 1, completed: 0 },
       request: { total: 1, completed: 0 }, routine: { total: 0, completed: 0 },
