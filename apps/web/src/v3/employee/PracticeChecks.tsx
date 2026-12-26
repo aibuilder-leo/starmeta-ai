@@ -1,28 +1,59 @@
 import { useEffect, useRef, useState } from 'react';
-import { PracticePreparation, type PracticeCheckDecision } from '@starmeta-ai/contracts/rd/browser';
+import { PracticePreparation, type PracticeCheckDecision, type GrowthLearningProposal } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../http';
 
 type Kind = PracticeCheckDecision['kind'];
-type Props = { projectId: string; employeeId: string; proposalId: string; version: number; refresh: () => void };
+type Props = { projectId: string; employeeId: string; item: GrowthLearningProposal; refresh: () => void };
 const labels = { positive: '适用新题', negative: '相近反例', regression: '回归检查' };
 
 export function PracticeChecks(props: Props) {
   const [open, setOpen] = useState(false);
   return <details className="gl-checks" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>配对回放与封存检查</summary>
+    <summary>{props.item.signal === 'recurrence' ? '核对经验选入与封存检查' : '配对回放与封存检查'}</summary>
     {open && <CheckForm {...props} />}
   </details>;
 }
 
 function current(raw: unknown, target: Props) {
   const view = PracticePreparation.parse(raw);
+  const { item } = target;
   if (view.employeeId !== target.employeeId || view.projectId !== target.projectId ||
-      view.proposalId !== target.proposalId || view.version !== target.version) throw new Error('检查范围已变化');
+      view.proposalId !== item.id || view.version !== item.version) throw new Error('检查范围已变化');
+  const check = view.localRecall;
+  if (check && (item.signal !== 'recurrence' ||
+    !item.evidence.some(row => row.memoryId === check.memoryId && row.memoryRevision === check.revision) ||
+    check.cases.length !== item.cases.filter(row => row.kind !== 'regression').length ||
+    check.cases.some(row => item.cases[row.caseNumber - 1]?.kind !== row.kind))) throw new Error('练习或经验已变化');
   return view;
 }
 
+type Recall = NonNullable<PracticePreparation['localRecall']>;
+
+function RecallPreview({ recall, item }: { recall: Recall; item: GrowthLearningProposal }) {
+  const mismatches = recall.cases.filter(row => row.selected !== (row.kind === 'positive')).length;
+  return <section aria-label="公开练习的本地检索" className="gl-recall">
+    <div className="gl-line">
+      <strong>经验 v{recall.revision} · 本地检索预览</strong>
+      <span className={mismatches ? 'gl-attention' : 'gl-muted'}>{mismatches ? mismatches + ' 题需核对' : '选入符合预期'}</span>
+    </div>
+    {recall.cases.map(row => {
+      const positive = row.kind === 'positive';
+      const result = positive ? row.selected ? '已选入' : '漏选' : row.selected ? '仍选入' : '已排除';
+      return <div className="gl-case" key={row.caseNumber}>
+        <div className="gl-line">
+          <span>第 {row.caseNumber} 题 · {positive ? '适用题' : '排除题'}</span>
+          <strong className={positive === row.selected ? 'gl-recall-ok' : 'gl-attention'}>{result}</strong>
+        </div>
+        <div className="gl-muted">{item.cases[row.caseNumber - 1]!.goal}</div>
+      </div>;
+    })}
+    <p className="gl-muted">仅用公开题目查找这条经验，跳过回归题。不读取答案或封存题，不计入任务统计。实际派工还会考虑路径和计划。</p>
+  </section>;
+}
+
 function CheckForm(target: Props) {
-  const { projectId, employeeId, version, proposalId, refresh } = target;
+  const { projectId, employeeId, item, refresh } = target;
+  const { version, id: proposalId } = item;
   const path = '/api/employees/' + encodeURIComponent(employeeId) + '/growth/learning/' + encodeURIComponent(proposalId) + '/preparation';
   const [view, show] = useState<PracticePreparation>();
   const [busy, setBusy] = useState(false);
@@ -42,14 +73,14 @@ function CheckForm(target: Props) {
     const query = new URLSearchParams({ projectId, expectedVersion: String(version) });
     fail('');
     void rd(path + '?' + query, { signal }).then(raw => {
-      if (!signal.aborted) show(current(raw, { projectId, employeeId, version, proposalId, refresh }));
+      if (!signal.aborted) show(current(raw, { projectId, employeeId, item, refresh }));
     }).catch(problem => {
       if (signal.aborted) return;
       fail('无法读取检查准备情况，请重新核对。');
       if (problem instanceof RdApiError && [401, 403, 404, 409].includes(problem.status)) refresh();
     });
     return () => { mounted.current = false; controller.abort(); };
-  }, [path, projectId, employeeId, proposalId, version, reload, refresh]);
+  }, [path, projectId, employeeId, item, version, reload, refresh]);
 
   function reset() { setGoal(''); setExpected(''); }
   const selected = view?.slots.find(row => row.kind === kind);
@@ -86,11 +117,13 @@ function CheckForm(target: Props) {
 
   return <>
     {view && selected && <>
-      <p className="gl-muted">只配对同一主工作项、基线、计划和验收项下的两个不同提交。以下为历史验证记录，尚未重新运行。</p>
-      {view.pairs.length ? <ul>{view.pairs.map(pair => <li key={pair.taskId}>
-        <strong>{pair.taskPublicNumber}</strong> · 基线 {pair.baseSha.slice(0, 10)} · 计划 {pair.planVersionId}
-        <div>失败 {pair.failed.commitSha.slice(0, 10)} → 修复 {pair.repaired.commitSha.slice(0, 10)}</div>
-      </li>)}</ul> : <p>暂无可配对的独立验证记录。需补齐失败版和修复版的验证回执。</p>}
+      {view.localRecall ? <RecallPreview recall={view.localRecall} item={item} /> : <>
+        <p className="gl-muted">只配对同一主工作项、基线、计划和验收项下的两个不同提交。以下为历史验证记录，尚未重新运行。</p>
+        {view.pairs.length ? <ul>{view.pairs.map(pair => <li key={pair.taskId}>
+          <strong>{pair.taskPublicNumber}</strong> · 基线 {pair.baseSha.slice(0, 10)} · 计划 {pair.planVersionId}
+          <div>失败 {pair.failed.commitSha.slice(0, 10)} → 修复 {pair.repaired.commitSha.slice(0, 10)}</div>
+        </li>)}</ul> : <p>暂无可配对的独立验证记录。需补齐失败版和修复版的验证回执。</p>}
+      </>}
       <p className="gl-muted">每类可封存一道新题。请使用脱敏材料，避开已公开的练习和同源任务。题目与预期单独保存在控制库，保存后页面只显示状态，员工和提案生成器均看不到原文。</p>
       <form className="gl-editor" aria-label="封存独立检查" autoComplete="off" onSubmit={event => { event.preventDefault(); void submit('seal'); }}>
         <select aria-label="封存题类型" value={kind} disabled={busy}
@@ -108,7 +141,7 @@ function CheckForm(target: Props) {
         </div>
       </form>
     </>}
-    {!view && !error && <p role="status">正在核对配对依据…</p>}
+    {!view && !error && <p role="status">正在读取检查准备情况…</p>}
     {error && <div role="alert">{error} {!view && <button type="button" onClick={() => retry(value => value + 1)}>重试</button>}</div>}
     {notice && <p role="status">{notice}</p>}
   </>;

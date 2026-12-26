@@ -344,6 +344,40 @@ describe('owner-only preparation for independent assessment', () => {
   const seal = { projectId, expectedVersion: 2, action: 'seal' as const, kind: 'negative' as const, expectedRevision: 0,
     goal: '仅修改导出表格的新列标题', expected: '不运行写入场景，确认原列数据保持不变。' };
 
+  it('checks the exact active revision on public goals without recording uses or consulting expected answers', () => {
+    const { db, learning, recurring, view, decide } = harness();
+    recurring('first', 'second');
+    const draft = view().items[0]!;
+    const proposal = { employeeId, proposalId: draft.id };
+    learning.decide(owner, proposal, { projectId, expectedVersion: 1, action: 'edit', method: draft.method, cases: [
+      { kind: 'positive', goal: '测试同一文件重复导入', expected: '避免重复写入' },
+      { kind: 'regression', goal: '检查导入后的列表', expected: '保留排序' },
+      { kind: 'negative', goal: '仅修改导入弹窗按钮的颜色', expected: '保持业务逻辑' },
+      { kind: 'positive', goal: 'Deduplicate uploads', expected: '重复导入规则' },
+      { kind: 'negative', goal: '头像裁剪页面换色', expected: '与重复导入无关' },
+    ] }, 'edit');
+    decide(draft.id, 2, 'ready', 'approve');
+    const query = { ...proposal, projectId, expectedVersion: 3 };
+    const expected = { memoryId: 'mem', revision: 1, cases: [
+      { caseNumber: 1, kind: 'positive', selected: true },
+      { caseNumber: 3, kind: 'negative', selected: true },
+      { caseNumber: 4, kind: 'positive', selected: false },
+      { caseNumber: 5, kind: 'negative', selected: false },
+    ] };
+    const totalChanges = () => db.get('SELECT total_changes() AS writes');
+    const snapshot = totalChanges();
+    const read = () => learning.practice.read(owner, query);
+    expect(read().localRecall).toEqual(expected);
+    expect(totalChanges()).toEqual(snapshot);
+    expect(() => learning.practice.read(member, query)).toThrow();
+    const sealed = learning.practice.decide(owner, proposal, { ...seal, expectedVersion: 3, goal: '提交另一批导入文件' }, 'seal');
+    expect(sealed.localRecall).toEqual(expected);
+    expect(read().localRecall).toEqual(expected);
+    expect(JSON.stringify(read())).not.toContain('导入');
+    db.run("UPDATE memories SET revision=2 WHERE id='mem'");
+    expect(read).toThrow(expect.objectContaining({ code: 'version_conflict' }));
+  });
+
   it('keeps the task and answer out of all proposals, responses and audits, with revision-safe updates', () => {
     const { db, item, proposal, learning, ready, view } = readyToReview();
     const save = () => learning.practice.decide(owner, proposal, seal, 'seal');
@@ -351,6 +385,7 @@ describe('owner-only preparation for independent assessment', () => {
     learning.decide(owner, proposal, ready, 'accept');
     const target = { ...proposal, projectId, expectedVersion: 2 };
     expect(learning.practice.read(owner, target).pairs).toEqual([]);
+    expect(learning.practice.read(owner, target).localRecall).toBeUndefined();
     for (const actor of [member, viewer, outsider]) {
       expect(() => learning.practice.read(actor, target)).toThrow();
       expect(() => learning.practice.decide(actor, proposal, seal, 'private')).toThrow();

@@ -82,6 +82,10 @@
 .growth-learning .gl-cases, .growth-learning .gl-checks { border-top: 1px solid var(--line); }
 .growth-learning .gl-checks[open] { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .growth-learning .gl-checks .gl-editor { margin-top: 12px; }
+.growth-learning .gl-recall { margin: 4px 0 12px; padding: 12px; border-radius: 10px; background: var(--gl-soft); }
+.growth-learning .gl-recall > .gl-line { margin-bottom: 4px; }
+.growth-learning .gl-recall .gl-recall-ok { color: var(--ok); }
+.growth-learning .gl-recall p { margin: 4px 0 0; }
 .growth-learning .gl-case { padding: 8px 0; }
 .growth-learning .gl-case + .gl-case { border-top: 1px dashed var(--line); }
 .growth-learning a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }

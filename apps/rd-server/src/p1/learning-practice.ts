@@ -4,6 +4,7 @@ import {
 } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { sanitizeEvidenceText } from '../evidence-text';
+import { P1Growth } from './growth';
 import type { P1Learning } from './learning';
 import type { ProjectAccess } from './ports';
 import { recordP1Audit } from './project-access';
@@ -60,6 +61,24 @@ export class P1Practice {
   constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly learning: P1Learning,
     private readonly now = () => new Date().toISOString()) {}
 
+  // Match public goals against the same local selector used at dispatch. Do not load cloud hints,
+  // expected answers or sealed exercises, and do not freeze any task or increment usage.
+  private localRecall(caller: CallerContext, target: Target, item: GrowthLearningProposal): PracticePreparation['localRecall'] {
+    if (item.signal !== 'recurrence') return;
+    const ref = item.evidence.find(row => row.kind === 'rejected' && row.memoryId && row.memoryRevision);
+    if (!ref?.memoryId || !ref.memoryRevision) return;
+    const { memoryId, memoryRevision: revision } = ref;
+    const growth = new P1Growth(this.db, this.access, this.now);
+    const cases: NonNullable<PracticePreparation['localRecall']>['cases'] = [];
+    for (const [index, { goal, kind }] of item.cases.entries()) {
+      if (kind === 'regression') continue;
+      const result = growth.recall(caller, { employeeId: target.employeeId, projectId: target.projectId, goal });
+      const selected = result.items.some(memory => memory.id === memoryId && memory.revision === revision);
+      cases.push({ caseNumber: index + 1, kind, selected });
+    }
+    return { memoryId, revision, cases };
+  }
+
   private current(caller: CallerContext, target: Target) {
     const { projectId, employeeId, proposalId, expectedVersion } = target;
     this.access.require(caller, 'manage_project', { projectId, kind: 'project' });
@@ -77,7 +96,9 @@ export class P1Practice {
       const slot = latest.find(entry => entry.kind === kind);
       return { kind, revision: slot?.revision ?? 0, updatedAt: slot?.at ?? null, sealed: Boolean(slot?.goal_hash) };
     });
-    const view = PracticePreparation.parse({ employeeId, projectId, proposalId, version: expectedVersion, pairs: practicePairs(item), slots });
+    const localRecall = this.localRecall(caller, target, item);
+    const view = PracticePreparation.parse({ employeeId, projectId, proposalId, version: expectedVersion,
+      pairs: practicePairs(item), slots, ...(localRecall ? { localRecall } : {}) });
     return { view, item, binding, latest };
   }
 

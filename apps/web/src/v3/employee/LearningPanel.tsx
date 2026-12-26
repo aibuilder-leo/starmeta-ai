@@ -186,7 +186,7 @@ function Proposal({ item, link, employeeId, projectId, refresh, expanded, toggle
           </div>)}
         </details>
         {canManage && item.state === 'ready' && <PracticeChecks key={item.version} projectId={projectId} employeeId={employeeId}
-          proposalId={item.id} version={item.version} refresh={refresh} />}
+          item={item} refresh={refresh} />}
         {canManage && <div className="gl-actions">
           {item.state === 'draft' && <button type="button" className="gl-primary" disabled={busy} onClick={() => decide('ready')}>标为待练习</button>}
           {item.state === 'dismissed' ? <button type="button" disabled={busy} onClick={() => decide('reopen')}>重新评审</button> : <>

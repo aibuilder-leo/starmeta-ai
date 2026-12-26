@@ -255,6 +255,18 @@ async function openLearning(page: Page, canManage = true) {
     const url = new URL(request.url());
     let project = url.searchParams.get('projectId');
     if (controls.denied) return route.fulfill({ status: 403, json: {} });
+    if (url.pathname.endsWith('/preparation')) {
+      expect(request.method()).toBe('GET');
+      expect(url.searchParams.get('expectedVersion')).toBe(String(proposal.version));
+      expect(project).toBe(projectId);
+      return route.fulfill({ json: {
+        projectId, employeeId: 'emp_1', proposalId: proposal.id, version: proposal.version, pairs: [],
+        slots: ['positive', 'negative', 'regression'].map(kind => ({ kind, revision: 0, updatedAt: null, sealed: false })),
+        localRecall: { memoryId: 'm1', revision: 2, cases: [
+          { caseNumber: 1, kind: 'positive', selected: false }, { caseNumber: 2, kind: 'negative', selected: true },
+        ] },
+      } });
+    }
     if (request.method() === 'POST') {
       const input = GrowthLearningDecision.parse(request.postDataJSON());
       expect(url.pathname.endsWith('/' + proposal.id)).toBe(true);
@@ -304,6 +316,16 @@ test('按项目复核来源、编辑正反练习、确认与搁置，修改需�
   await info.attach('growth-proposal', { path: preview, contentType: 'image/png' });
   await region.getByRole('button', { name: '标为待练习' }).click();
   await expect(region.getByText('待练习', { exact: true })).toBeVisible();
+  await region.getByText('核对经验选入与封存检查').click();
+  const recall = region.getByRole('region', { name: '公开练习的本地检索' });
+  await expect(recall).toContainText('经验 v2');
+  await expect(recall).toContainText('2 题需核对');
+  await expect(recall).toContainText('漏选');
+  await expect(recall).toContainText('仍选入');
+  await expect(recall).not.toContainText('第 3 题');
+  await expect(recall).not.toContainText('不会重复写入');
+  await info.attach('recall-preview', { body: await recall.screenshot({ path: info.outputPath('recall-preview.png') }), contentType: 'image/png' });
+  await region.getByText('核对经验选入与封存检查').click();
   await region.getByRole('button', { name: '编辑方法与练习' }).click();
   await region.getByLabel('排除条件', { exact: true }).fill('仅变更导出格式');
   await expect(region.getByLabel('练习 3 类型')).toHaveValue('regression');
