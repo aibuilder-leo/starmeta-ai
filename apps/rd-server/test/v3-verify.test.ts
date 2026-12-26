@@ -141,11 +141,11 @@ describe('V5 sandbox-verify：候选导入、逐条执行、解析与回收', ()
       const input = request(f, commands);
       const link = { text: '兼容性', commandIds: ['compat'], required: false };
       const verify = (...links: typeof link[]) => runSandboxVerification({ ...input,
-        acceptance: [...input.acceptance, link.text, '人工核对'], acceptanceChecks: [...input.acceptanceChecks, ...links] });
+        acceptance: [...input.acceptance, '人工核对', link.text, '人工核对'], acceptanceChecks: [...input.acceptanceChecks, ...links] });
       const optional = await verify(link);
       expect(optional).toMatchObject({ passed: true, released: true, rangeCheck: 'pass' });
       expect(optional.tests.map(t => t.status)).toEqual(['pass', 'fail']);
-      expect(optional.checks.map(c => c.result)).toEqual(['pass', 'fail', 'unverified', 'pass']);
+      expect(optional.checks.map(c => c.result)).toEqual(['pass', 'unverified', 'fail', 'unverified', 'pass']);
       expect((await verify({ ...link, required: true })).passed).toBe(false);
       expect((await verify(link, link)).passed).toBe(false);
     } finally { f.cleanup(); }

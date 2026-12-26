@@ -30,7 +30,7 @@ it('keeps an optional failure visible through local Galaxy dispatch, manual revi
   const runtime:AgentRuntime={id:'dsh',probe:vi.fn<NonNullable<AgentRuntime['probe']>>(),run:async ctx=>{
     const result=await fake.run(ctx);
     if (result.type==='plan') Object.assign(result.plan,{delivery:'diff',allowedPaths:['src/**'],
-      acceptance:['必需回归','可选兼容性','人工核对'],acceptanceChecks:[
+      acceptance:['必需回归','人工核对','可选兼容性','人工核对'],acceptanceChecks:[
         {text:'必需回归',commandIds:['unit'],required:true},
         {text:'可选兼容性',commandIds:['compat'],required:false}]});
     return result;
@@ -82,10 +82,13 @@ it('keeps an optional failure visible through local Galaxy dispatch, manual revi
   const evidence=cp.store.database.get<{checks_json:string;passed:number}>('SELECT checks_json,passed FROM evidence WHERE id=?',
     pending.work[0]!.evidenceId!)!;
   expect(evidence.passed).toBe(1);
-  expect(JSON.parse(evidence.checks_json).map((row:{result:string})=>row.result)).toEqual(['pass','fail','unverified','pass']);
+  expect(JSON.parse(evidence.checks_json).map((row:{result:string})=>row.result)).toEqual(['pass','unverified','fail','unverified','pass']);
   const accept={decision:'accept' as const,expectedVersion:task.version};
   await expect(cp.decide(task.id,1,accept,'missing-manual')).rejects.toMatchObject({code:ErrorCodes.validation});
-  await cp.decide(task.id,1,{...accept,manualConfirmation:{evidenceId:pending.work[0]!.evidenceId!,checkIndexes:[2]}},'manual');
+  const evidenceId=pending.work[0]!.evidenceId!;
+  await expect(cp.decide(task.id,1,{...accept,manualConfirmation:{evidenceId,checkIndexes:[1]}},'one-manual'))
+    .rejects.toMatchObject({code:ErrorCodes.validation});
+  await cp.decide(task.id,1,{...accept,manualConfirmation:{evidenceId,checkIndexes:[1,3]}},'manual');
   const ready=await decide(pending,'check');
   expect(ready).toMatchObject({state:'ready',work:[{state:'verified',tests:1,accepted:true,reason:expect.stringContaining('可选')}]});
   expect((await decide(ready,'accept')).state).toBe('achieved');

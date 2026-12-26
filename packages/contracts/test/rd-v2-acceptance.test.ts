@@ -18,6 +18,14 @@ describe('optional acceptance failures', () => {
     expect([...optionalAcceptanceFailures(namedLikeSource, [check(namedLikeSource[0]!, ['compat'], false)],
       commands, tests, [rows[2]!, rows[2]!])]).toEqual([0]);
   });
+  it('checks uniqueness on the failed criterion while preserving unrelated, individually confirmed rows', () => {
+    const repeatedManual = [plan[1]!, plan[0]!, plan[1]!];
+    const result = [rows[1]!, rows[0]!, rows[1]!, rows[2]!];
+    expect([...optionalAcceptanceFailures(repeatedManual, mappings, commands, tests, result)]).toEqual([1]);
+    expect(optionalAcceptanceFailures(repeatedManual, mappings, commands, tests,
+      [rows[0]!, rows[1]!, rows[1]!, rows[2]!]).size).toBe(0);
+    expect(optionalAcceptanceFailures([plan[0]!, plan[0]!], mappings, commands, tests, [rows[0]!, rows[0]!]).size).toBe(0);
+  });
   it('requires the exact frozen plan, a unique mapping, and an actual optional command failure', () => {
     for (const links of [undefined, [], [...mappings, ...mappings], [check(plan[0]!, ['compat'])],
       [check(plan[0]!, ['unknown', 'compat'], false)], [check(plan[0]!, ['unit'], false)]])

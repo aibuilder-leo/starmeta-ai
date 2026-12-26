@@ -108,11 +108,12 @@ export function optionalAcceptanceFailures(
 ): ReadonlySet<number> {
   const optional = new Set<number>();
   if (!mappings?.length || !results.some(row => row.result === 'fail') ||
-    new Set(acceptance).size !== acceptance.length || acceptance.some((text, i) => results[i]?.text !== text) ||
+    acceptance.some((text, i) => results[i]?.text !== text) ||
     new Set(commands.map(c => c.id)).size !== commands.length ||
     new Set(tests.map(t => t.commandId)).size !== tests.length) return optional;
   acceptance.forEach((text, i) => {
-    if (results[i]?.result !== 'fail') return;
+    // Unmapped manual rows are confirmed by index and may share a label.
+    if (results[i]?.result !== 'fail' || acceptance.indexOf(text) !== acceptance.lastIndexOf(text)) return;
     const matches = mappings.filter(link => link.text === text);
     const link = matches[0];
     if (matches.length !== 1 || !link || link.required !== false ||
