@@ -281,6 +281,7 @@ async function openLearning(page: Page, canManage = true) {
 }
 
 test('按项目复核来源、编辑正反练习、确认与搁置，修改需重新确认', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1600 });
   const { region, writes, keys } = await openLearning(page);
   await expect(page.getByText(/1 项专属技能的来源已失效/)).toBeVisible();
   await expect(region).toContainText('2 个主工作项 · 1 个后续通过');
@@ -293,6 +294,8 @@ test('按项目复核来源、编辑正反练习、确认与搁置，修改需�
   await expect(region.getByText('导出已有订单', { exact: true })).toBeVisible();
   await expect(region.getByText('3 · 回归题')).toBeVisible();
   const preview = info.outputPath('growth-proposal.png');
+  await region.scrollIntoViewIfNeeded();
+  await expect(region).toBeInViewport({ ratio: 0.99 });
   await region.screenshot({ path: preview });
   await info.attach('growth-proposal', { path: preview, contentType: 'image/png' });
   await region.getByRole('button', { name: '标为待练习' }).click();

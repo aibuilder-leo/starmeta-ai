@@ -308,11 +308,6 @@ try {
   await expect(owner.getByText('更新项目配置', { exact: true })).toBeVisible();
   await owner.getByRole('tab', { name: '紧急停用', exact: true }).click();
   await expect(owner.getByRole('switch', { name: '紧急停用' })).toHaveCount(0);
-  // The profile uses the conversation shell. Keep the workbench tab on its current route.
-  const profilePage = await owner.context().newPage();
-  profilePage.on('pageerror', error => pageErrors.push(error.message));
-  await verifyLearning(opened, profilePage);
-  await profilePage.close();
   await owner.getByTestId('nav-desk').click();
   const ask = owner.getByTestId('ask-box');
   await ask.getByRole('textbox').fill(workGoal);
@@ -389,7 +384,7 @@ try {
   await expect(visitor.getByText(dutyName, { exact: true })).toHaveCount(0);
 
   // Use the real writable routes and the already authorized, disposable project. No chat history is shared.
-  await owner.goto(entry + '/#/v3/dm/' + employee + '?shell=3');
+  await verifyLearning(opened, owner);
   const privateInput = owner.getByRole('textbox', { name: '私聊输入' });
   await expect(owner.getByRole('button', { name: '自动组队' })).toBeVisible();
   await owner.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '设置', exact: true }).click();
