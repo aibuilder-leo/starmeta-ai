@@ -54,6 +54,8 @@ export interface P1HttpOptions {
   falsePass?: P1FalsePass;
   observations?: P1WorkbenchObservations;
   growth?: P1GrowthHttpOptions;
+  /** Release interrupted trial leases even when growth HTTP routes are disabled. */
+  trialOperations?: { drain(): Promise<void>; close(): Promise<void> };
   integrations?: P1IntegrationsHttpOptions;
   start?: P1StartRequests;
   taskActions?: P1TaskActions;

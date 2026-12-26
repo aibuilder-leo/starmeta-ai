@@ -49,7 +49,7 @@ def target_schema(source):
 
 def check_schema(current, release):
     target = release.get("schema", 18)
-    require(type(current) is int and current in (18, 19) and current <= target,
+    require(type(current) is int and current in (18, 19, 20) and current <= target,
             "Unsupported schema or downgrade. Check the paired backup and restoration plan.")
 
 
@@ -74,7 +74,7 @@ def check_manifest(m):
         require(re.fullmatch(regex, m.get(key, "")), f"Invalid {key}. Pin images by digest.")
     require(m["image"] != m["sandbox"], "Use separate control and sandbox images.")
     schema = m.get("schema", 18)
-    require(type(schema) is int and schema in (18, 19), "Unsupported target schema.")
+    require(type(schema) is int and schema in (18, 19, 20), "Unsupported target schema.")
 
 
 def by_name(items, name):

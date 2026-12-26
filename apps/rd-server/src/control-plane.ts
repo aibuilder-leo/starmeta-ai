@@ -56,6 +56,7 @@ import * as teamTimelineModule from './control-plane/team-timeline';
 import * as employeeStatsModule from './control-plane/employee-stats';
 import * as evaluations from './control-plane/employee-evaluations';
 import * as sandboxes from './control-plane/sandboxes';
+import { hasRoom as hasSandboxRoom } from './control-plane/sandbox-budget';
 import * as employees from './control-plane/employees';
 import { changeEmployeeProject, stopSuspendedAssignments, type ProjectChange } from './control-plane/employee-projects';
 import * as overview from './control-plane/overview';
@@ -580,6 +581,10 @@ export class ControlPlane {
   /** 等待本进程内所有沙箱回收结束（停止、关机与测试用）。 */
   async settleSandboxReleases(): Promise<void> {
     return sandboxes.settleSandboxReleases(this.deps);
+  }
+
+  canReserveTrial(projectId: string) {
+    return !this.deps.state.shuttingDown && hasSandboxRoom(this.deps, projectId);
   }
 
   /**

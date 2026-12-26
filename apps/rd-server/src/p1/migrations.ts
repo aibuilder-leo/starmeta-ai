@@ -1,7 +1,7 @@
 import type { Db } from '../db';
 
-export type P1BatchVersion = 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19;
-export const P1_SCHEMA_VERSION = 19;
+export type P1BatchVersion = 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20;
+export const P1_SCHEMA_VERSION = 20;
 export type P1MigrationFragment = (db: Db) => void;
 
 export interface P1MigrationBatch {

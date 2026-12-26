@@ -18,6 +18,45 @@ function tableExists(db: Db, table: string): boolean {
 }
 
 describe('P1 combined SQLite migrations', () => {
+  it('upgrades v19 with an independently restorable backup and rolls back a partial trial schema', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rd-p1-v20-'));
+    const path = join(dir, 'workbench.sqlite');
+    const { migrationPlan } = createWritableP1(dir, {
+      auth: () => { throw new Error('unexpected auth'); }, redirectUri: new URL('https://fixture.invalid/callback'),
+    });
+    const previous = { ...migrationPlan, batches: migrationPlan.batches.filter(batch => batch.version <= 19) };
+    try {
+      const old = openDatabase(path, { p1: previous });
+      try {
+        const broken = migrationPlan.batches.map(batch => batch.version === 20 ?
+          { ...batch, b() { throw new Error('injected'); } } : batch);
+        expect(() => migrateP1Batches(old, broken, () => undefined)).toThrow('injected');
+        expect(version(old)).toBe(19);
+        expect(tableExists(old, 'p1_practice_checks')).toBe(true);
+        expect(tableExists(old, 'p1_trial_runs')).toBe(false);
+      } finally { old.raw.close(); }
+      for (let i = 0; i < 2; i++) {
+        const db = openDatabase(path, { p1: migrationPlan });
+        try {
+          expect(version(db)).toBe(20);
+          for (const name of ['runs', 'inputs', 'actions', 'receipts', 'leases']) {
+            expect(db.all('SELECT * FROM p1_trial_' + name)).toEqual([]);
+          }
+          expect(db.all('PRAGMA foreign_key_check')).toEqual([]);
+        } finally { db.raw.close(); }
+      }
+      const snapshots = readdirSync(join(dir, 'backups')).filter(name => /^pre-p1-v20-[\da-f-]+\.sqlite$/.test(name));
+      expect(snapshots).toHaveLength(1);
+      const copy = new Db(new DatabaseSync(join(dir, 'backups', snapshots[0]!), { readOnly: true }));
+      try {
+        expect(version(copy)).toBe(19);
+        expect(tableExists(copy, 'p1_trial_inputs')).toBe(false);
+        expect(tableExists(copy, 'p1_practice_checks')).toBe(true);
+      } finally { copy.raw.close(); }
+      expect(() => openDatabase(path, { p1: previous })).toThrow('newer');
+    } finally { removeTestDir(dir); }
+  });
+
   it('backs up v18 and atomically installs feedback and learning before recording v19', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rd-p1-v19-'));
     const path = join(dir, 'workbench.sqlite');
@@ -43,7 +82,7 @@ describe('P1 combined SQLite migrations', () => {
       for (let launch = 0; launch < 2; launch++) {
         const db = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(db)).toBe(19);
+          expect(version(db)).toBe(20);
           expect(hasOutcomes(db)).toBe(true);
           expect(db.all('SELECT * FROM p1_learning_reviews')).toEqual([]);
           expect(db.all('SELECT * FROM p1_practice_checks')).toEqual([]);
@@ -81,7 +120,7 @@ describe('P1 combined SQLite migrations', () => {
       for (let i = 0; i < 2; i++) {
         const upgraded = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(upgraded)).toBe(19);
+          expect(version(upgraded)).toBe(20);
           expect(upgraded.get("SELECT owner_user_id,project_id FROM employees WHERE id='employee'"))
             .toEqual({ owner_user_id: null, project_id: 'existing' });
           expect(upgraded.all("SELECT project_id,status,message FROM employee_projects WHERE employee_id='employee' ORDER BY rowid"))
@@ -118,7 +157,7 @@ describe('P1 combined SQLite migrations', () => {
       for (let launch = 0; launch < 2; launch++) {
         const upgraded = openDatabase(path, { p1: migrationPlan });
         try {
-          expect(version(upgraded)).toBe(19);
+          expect(version(upgraded)).toBe(20);
           expect(tableExists(upgraded, 'p1_work_handoffs')).toBe(true);
           expect(tableExists(upgraded, 'p1_child_executions')).toBe(true);
           expect(tableExists(upgraded, 'p1_task_actions')).toBe(true);
@@ -160,7 +199,7 @@ describe('P1 combined SQLite migrations', () => {
       } finally { v14.raw.close(); }
       const upgraded = openDatabase(path, { p1: migrationPlan });
       try {
-        expect(version(upgraded)).toBe(19);
+        expect(version(upgraded)).toBe(20);
         expect(tableExists(upgraded, 'p1_retrospectives')).toBe(true);
         expect(tableExists(upgraded, 'p1_retrospective_sources')).toBe(true);
         expect(upgraded.get('SELECT COUNT(*) AS n FROM p1_memory_search')).toEqual({ n: 1 });

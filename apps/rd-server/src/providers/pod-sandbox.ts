@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bundleChunks, bundleDigest } from '../runners/bundle';
@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { RUNTIME_FILE_WRITE_MAX_BYTES, SandboxEgressEntry } from '@starmeta-ai/contracts/rd';
 import type {
   SandboxAcquireRequest, SandboxCandidate, SandboxDescription, SandboxEntry, SandboxExecChunk, SandboxExecRequest,
-  SandboxExecResult, SandboxHandle, SandboxHealth, SandboxProvider, SandboxReadResult, SandboxReconcileState, SandboxSearchMatch,
+  SandboxExecResult, SandboxHandle, SandboxHealth, SandboxProvider, SandboxReadResult, SandboxReconcileState, SandboxSearchMatch, SandboxWriteOptions,
 } from './sandbox';
 import { SANDBOX_POD_PREFIX, SANDBOX_READ_MAX_BYTES } from './sandbox';
 
@@ -302,6 +302,13 @@ export class PodSandboxProvider implements SandboxProvider {
     return this.admission.available ? { available: true } : { available: false, reason: this.admission.reason ?? 'admission_probe_failed' };
   }
 
+  trialEnvironment() {
+    if (!this.execConfigured || !/@sha256:[0-9a-f]{64}$/.test(this.image)) return undefined;
+    return createHash('sha256').update(JSON.stringify([this.options.apiServerUrl, this.namespace, this.image,
+      this.serviceAccount, this.options.workspaceDir ?? WORKSPACE, this.options.nodeSelector, this.options.tolerations,
+      this.describe()])).digest('hex');
+  }
+
   describe(): SandboxDescription {
     return {
       id: this.id, version: 'pod-v1',
@@ -321,14 +328,14 @@ export class PodSandboxProvider implements SandboxProvider {
     return `${this.options.apiServerUrl.replace(/\/$/, '')}${api}${path}`;
   }
 
-  private async request(path: string, init: { method?: string; body?: unknown } = {}, api = CORE_API): Promise<Response> {
+  private async request(path: string, init: { method?: string; body?: unknown } = {}, api = CORE_API, signal?: AbortSignal): Promise<Response> {
     try {
       return await this.fetchImpl(this.url(path, api), {
         method: init.method ?? 'GET',
         headers: { authorization: podAuthorization(this.options.token), 'content-type': 'application/json' },
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
         redirect: 'error',
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
       // 绝不把底层错误（可能含 URL/令牌）透出。
@@ -349,22 +356,28 @@ export class PodSandboxProvider implements SandboxProvider {
     });
     const resource = '/namespaces/' + encodeURIComponent(this.namespace);
     const policy = buildNetworkPolicy({ sandboxId, taskId: req.taskId, purpose: req.purpose, egress: req.egress });
+    req.signal?.throwIfAborted();
+    req.onProvision?.({ sandboxId, remoteRef: manifest.metadata.name });
+    // Do not tear down an in-flight write on caller cancellation. Observe its
+    // response (or provider timeout), then stop before the next operation.
     const applied = await this.request(resource + '/networkpolicies', { method: 'POST', body: policy }, NETWORK_API);
     if (!applied.ok) throw new PodSandboxError('pod_sandbox_rejected', '沙箱网络策略创建被拒绝');
     const podName = manifest.metadata.name;
     const podPath = resource + '/pods/' + encodeURIComponent(podName);
     this.pods.set(sandboxId, podName);
     try {
-      const created = await this.request(resource + '/pods', { method: 'POST', body: manifest });
+      req.signal?.throwIfAborted();
+      const created = await this.request(resource + '/pods', { method: 'POST', body: manifest }, CORE_API);
+      req.signal?.throwIfAborted();
       if (created.status === 409) {
         this.pods.delete(sandboxId);
-        await this.request(resource + '/networkpolicies/' + encodeURIComponent(podName), { method: 'DELETE' }, NETWORK_API);
+        if (!req.onProvision) await this.request(resource + '/networkpolicies/' + encodeURIComponent(podName), { method: 'DELETE' }, NETWORK_API);
         throw new PodSandboxError('pod_sandbox_rejected', '沙箱名称冲突，未创建沙箱');
       }
       if (!created.ok) throw new PodSandboxError('pod_sandbox_rejected', '沙箱创建被拒绝');
       const deadline = Date.now() + this.timeoutMs;
       while (Date.now() < deadline) {
-        const status = await this.request(podPath);
+        const status = await this.request(podPath, {}, CORE_API, req.signal);
         if (status.status === 404) break;
         if (status.ok) {
           const json = await status.json() as { status?: { phase?: string; containerStatuses?: Array<{ ready?: boolean }> } };
@@ -378,7 +391,7 @@ export class PodSandboxProvider implements SandboxProvider {
       }
       throw new PodSandboxError('pod_sandbox_rejected', '沙箱 Pod 启动失败或超时');
     } catch (error) {
-      if (this.pods.has(sandboxId)) await this.release(sandboxId).catch(() => undefined);
+      if (!req.onProvision && this.pods.has(sandboxId)) await this.release(sandboxId).catch(() => undefined);
       throw error;
     }
   }
@@ -450,11 +463,13 @@ export class PodSandboxProvider implements SandboxProvider {
     return JSON.parse(await this.query(sandboxId, 'read', args, { maxOutput: SANDBOX_READ_MAX_BYTES * 6 + 100 })) as SandboxReadResult;
   }
 
-  async writeFile(sandboxId: string, path: string, content: string, options?: { expectedSha256?: string }): Promise<void> {
+  async writeFile(sandboxId: string, path: string, content: string, options?: SandboxWriteOptions): Promise<void> {
     const relative = this.checkedPath(path);
     if (options?.expectedSha256 !== undefined && !/^sha256:[a-f0-9]{64}$/.test(options.expectedSha256)) throw new Error('edit_stale');
     if (Buffer.byteLength(content) > RUNTIME_FILE_WRITE_MAX_BYTES) throw new PodSandboxError('pod_sandbox_rejected', '沙箱写入超出上限');
-    await this.query(sandboxId, 'write', [relative, options?.expectedSha256 ?? ''], { stdin: Buffer.from(content, 'utf8').toString('base64') });
+    await this.query(sandboxId, 'write', [relative, options?.expectedSha256 ?? ''], {
+      ...(options?.signal ? { signal: options.signal } : {}), stdin: Buffer.from(content, 'utf8').toString('base64'),
+    });
   }
 
   async list(sandboxId: string, path: string, recursive = false, forMap = false): Promise<SandboxEntry[]> {
@@ -526,12 +541,31 @@ export class PodSandboxProvider implements SandboxProvider {
     } catch (error) { rmSync(dirname(bundlePath), { recursive: true, force: true }); throw error; }
   }
 
-  async release(sandboxId: string): Promise<{ confirmed: boolean }> {
+  /** A crashed shadow acquisition may have only created the network policy. Check ownership
+   * and pin deletion to the resource UID read back from the cluster, even after a restart. */
+  private async removeResource(path: string, api: string, sandboxId: string, verificationTask?: string) {
+    let body: unknown;
+    if (verificationTask) {
+      const found = await this.request(path, {}, api);
+      if (found.status === 404) return;
+      if (!found.ok) throw new PodSandboxError('pod_sandbox_release_unconfirmed', '无法确认沙箱归属');
+      const { metadata } = await found.json() as { metadata?: { labels?: Record<string, string>; uid?: string } };
+      const expected = sandboxLabels({ taskId: verificationTask, purpose: 'verify', sandboxId });
+      if (!metadata?.uid || Object.entries(expected).some(([key, value]) => metadata.labels?.[key] !== value)) {
+        throw new PodSandboxError('pod_sandbox_release_unconfirmed', '沙箱归属已变化');
+      }
+      body = { preconditions: { uid: metadata.uid } };
+    }
+    await this.request(path, { method: 'DELETE', body }, api).catch(() => undefined);
+  }
+
+  async release(sandboxId: string, verificationTask?: string): Promise<{ confirmed: boolean }> {
     const podName = this.podNameOf(sandboxId);
     const resource = '/namespaces/' + encodeURIComponent(this.namespace);
     const podPath = resource + '/pods/' + encodeURIComponent(podName);
     const policyPath = resource + '/networkpolicies/' + encodeURIComponent(podName);
-    await this.request(podPath, { method: 'DELETE' }).catch(() => undefined);
+    try { await this.removeResource(podPath, CORE_API, sandboxId, verificationTask); }
+    catch { return { confirmed: false }; }
     // Kubernetes acknowledges DELETE before the Pod disappears. A rework must
     // wait for the previous workspace, never overlap it or drop its policy early.
     const deadline = Date.now() + Math.min(this.timeoutMs, 30_000);
@@ -544,7 +578,8 @@ export class PodSandboxProvider implements SandboxProvider {
       readback = await this.request(podPath).catch(() => undefined);
     }
     if (readback?.status !== 404) return { confirmed: false };
-    await this.request(policyPath, { method: 'DELETE' }, NETWORK_API).catch(() => undefined);
+    try { await this.removeResource(policyPath, NETWORK_API, sandboxId, verificationTask); }
+    catch { return { confirmed: false }; }
     const policy = await this.request(policyPath, {}, NETWORK_API).catch(() => undefined);
     if (policy?.status !== 404) return { confirmed: false };
     this.pods.delete(sandboxId);

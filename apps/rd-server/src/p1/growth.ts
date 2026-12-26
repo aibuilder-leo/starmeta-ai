@@ -481,7 +481,26 @@ export class P1Growth {
       ) u ORDER BY u.created_at,u.id`, taskId, taskId);
   }
 
-  private selectRelevant(input: { projectId: string; employeeId: string; goal: string; paths?: readonly string[]; publishedPlan?: string }, hints?: MemoryHints): MemoryRecord[] {
+  /** Preserve the production selector's tie order without disclosing memory IDs, text or timestamps.
+   * The verifier must still sort by relevance and apply both context limits independently. */
+  trialRanking(caller: CallerContext, input: { projectId: string; employeeId: string; goal: string },
+    ref: { memoryId: string; revision: number }) {
+    this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
+    const ranked: [number, number][] = [];
+    const items = this.selectRelevant(input, undefined, matches => {
+      if (matches.length > 512) throw new RdError(ErrorCodes.not_ready, '试验检索范围过大，无法完整核对');
+      const byRecency = [...matches].sort((a, b) =>
+        (b.row.last_used_at ?? '').localeCompare(a.row.last_used_at ?? '') || a.row.id.localeCompare(b.row.id));
+      for (const { row, score } of byRecency) {
+        const target = row.id === ref.memoryId && row.revision === ref.revision;
+        ranked.push([score, target ? -row.text.length : row.text.length]);
+      }
+    });
+    return { ranked, selected: items.some(row => row.id === ref.memoryId && row.revision === ref.revision) };
+  }
+
+  private selectRelevant(input: { projectId: string; employeeId: string; goal: string; paths?: readonly string[]; publishedPlan?: string }, hints?: MemoryHints,
+    projectRank?: (matches: readonly { row: GrowthMemoryRow; score: number }[]) => void): MemoryRecord[] {
     if (!canUseGrowth(this.db, input.projectId, input.employeeId)) return [];
     const terms = growthTerms([input.goal, ...(input.paths ?? []), input.publishedPlan ?? ''].join(' ').slice(0, 8192)).slice(0, 80);
     const useHints = hints?.projectId === input.projectId && (!hints.employeeId || hints.employeeId === input.employeeId);
@@ -516,6 +535,7 @@ export class P1Growth {
     }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score ||
       (b.row.last_used_at ?? '').localeCompare(a.row.last_used_at ?? '') || a.row.id.localeCompare(b.row.id));
     const items: MemoryRecord[] = [];
+    projectRank?.(matches);
     let chars = 0;
     for (const { row } of matches) {
       if (items.length === 20) break;

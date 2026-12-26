@@ -10,6 +10,8 @@ import { collectLearningSignals, type LearningScope } from './learning-sources';
 import type { ProjectAccess } from './ports';
 import { recordP1Audit } from './project-access';
 import { migratePracticeChecks, P1Practice } from './learning-practice';
+import { GrowthTrials } from './trials';
+import type { TrialResources } from './trial-verifier';
 
 export function migrateP1Learning(db: Db): void {
   if (!db.raw.isTransaction) throw new Error('Learning migration requires a batch transaction');
@@ -68,8 +70,11 @@ function readSavedDraft(value: string) {
  * A new employee revision, a changed source or a correction invalidates the previous review. No execution path reads this table. */
 export class P1Learning {
   readonly practice: P1Practice;
-  constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly now = () => new Date().toISOString()) {
+  readonly trials: GrowthTrials;
+  constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly now = () => new Date().toISOString(),
+    resources?: TrialResources) {
     this.practice = new P1Practice(db, access, this, now);
+    this.trials = new GrowthTrials(db, access, this.practice, now, resources);
   }
 
   private scope(caller: CallerContext, { projectId, employeeId }: Target, until: string) {
