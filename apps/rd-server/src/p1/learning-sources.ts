@@ -134,15 +134,16 @@ function reviewFacts(db: Db, scope: LearningScope) {
     }
     if (row.decision !== 'reject') continue;
     const comment = clean(row.comment ?? '');
-    if (!comment || infrastructure.test(comment)) continue;
+    if (!comment) continue;
     const later = accepted.get(row.taskId);
     const resolved = later && later.at >= row.at && later.deliveryVersion! > row.deliveryVersion ? later : undefined;
     if (row.feedback === 'same_cause' && row.ruleId && row.rule) {
       const source = evidence(row, 'rejected', '审阅已确认同因，' + comment);
       const subject = clean(row.rule);
       if (source && subject) facts.push(fact(clean, row, source, 'recurrence', [row.ruleId, row.ruleRevision], subject, comment, resolved));
-    } else if (row.feedback === null) {
-      // Text equality is an observation only. It never changes the recurrence metric.
+    } else if (row.feedback === null && !infrastructure.test(comment)) {
+      // Incident keywords can describe the behavior under review. Filter inferred text matches
+      // only, after checking explicit attribution to a current, frozen memory revision.
       const label = normalize(comment);
       const source = evidence(row, 'rejected', comment);
       if (source && label.length >= 6 && !label.includes('[redacted]')) {

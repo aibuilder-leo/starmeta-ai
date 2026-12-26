@@ -96,6 +96,25 @@ describe('attribution and source integrity', () => {
     expect(view().items).toEqual([]);
   });
 
+  it('keeps confirmed retry defects even when the reviewed behavior mentions a network outage', () => {
+    const { db, task, decided, feedback, view } = harness();
+    const note = '网络超时后重试会重复写入同一份订单';
+    for (const id of ['first', 'second']) decided(task(id), 1, note);
+    // A matching phrase alone is still ambiguous with a transient incident.
+    expect(view().items).toEqual([]);
+    feedback('rule', 'same_cause', ['first', 'second'], '重试导入时复用同一个订单编号');
+    const [proposal] = view().items;
+    expect(proposal).toMatchObject({ signal: 'recurrence', taskCount: 2, state: 'draft' });
+    expect(proposal!.evidence).toHaveLength(2);
+    expect(proposal!.evidence.every(row => row.memoryId === 'rule' && row.memoryRevision === 1
+      && row.summary.includes(note))).toBe(true);
+    db.run("UPDATE memory_recurrences SET outcome='unknown' WHERE root_task_id='second'");
+    expect(view().items).toEqual([]);
+    db.run("UPDATE memory_recurrences SET outcome='same_cause' WHERE root_task_id='second'");
+    db.run("DELETE FROM p1_growth_freezes WHERE task_id='second'");
+    expect(view().items).toEqual([]);
+  });
+
   it('requires two current, explicitly confirmed memory revisions and drops removed sources, even on a retry', () => {
     const { db, recurring, view, decide } = harness();
     recurring('one', 'two', 'three', 'four');
