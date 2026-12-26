@@ -33,7 +33,8 @@ export class GoalAccess {
     const project = store.getProject(projectId);
     if (!project || !this.owner(actor,projectId)) return;
     const caller = principal(actor);
-    if (caller && JSON.parse(project.settings_json).cloudAllowed!==true) return;
+    // All goal steps use workKind, including local read-only sessions, and need an approved checkout.
+    if (JSON.parse(project.settings_json).cloudAllowed!==true) return;
     const employees = store.listEmployees([projectId]).flatMap(e => {
       if (e.state !== 'ready' || !e.active_revision_id || !store.readyEmployeeProjects(e.id).includes(projectId) ||
         (caller && !p1!.access.allows(caller,'dispatch',{kind:'employee',projectId,resourceId:e.id}))) return [];

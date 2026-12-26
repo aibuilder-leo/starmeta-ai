@@ -143,8 +143,8 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
       <div className="xp-meta">
         <h2><StarMark/>星伴的判断</h2>
         <span>{triggers[report.trigger]} · {time(report.createdAt)}</span>
-        {reports.length > 1 && <select aria-label="查看历史报告" value={current ? '' : report.id} onChange={e => select(e.target.value)}>
-          {reports.map((r,index) => <option key={r.id} value={index ? r.id : ''}>{index ? '历史 · ' + time(r.createdAt) : '最新报告'}</option>)}
+        {reports.length > 1 && <select aria-label="查看历史报告" value={report===reports[0] ? '' : report.id} onChange={e => select(e.target.value)}>
+          {reports.map((r,index) => <option key={r.id} value={index ? r.id : ''}>{index ? '历史 · ' + time(r.createdAt) : '最近可见报告'}</option>)}
         </select>}
       </div>
       {!current && <strong>历史报告 · 只读</strong>}

@@ -10,7 +10,7 @@ import './goals.css';
 const filter = {
   all:{title:'全部',test:()=>true},
   attention:{title:'等我处理',test:(g:DelegatedGoal)=>['ready','risk','blocked','expired','draft'].includes(g.state)},
-  active:{title:'跟进中',test:(g:DelegatedGoal)=>['active','risk','blocked'].includes(g.state)},
+  active:{title:'跟进中',test:(g:DelegatedGoal)=>['active','risk','blocked','rechecking'].includes(g.state)},
   achieved:{title:'已达成',test:(g:DelegatedGoal)=>g.state==='achieved'},
 };
 const tabs=Object.keys(filter) as (keyof typeof filter)[];

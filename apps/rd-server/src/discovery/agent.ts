@@ -141,15 +141,21 @@ export class GlobalDiscovery {
     }));
   }
 
-  currentReport(actor:CardActor) {
-    const job=this.load(actor), latest=job.state.reports[0];
-    return latest && job.state.phase!=='paused' && !busy(job.state) && this.visibleReports(job).includes(latest)
+  private actionable(job:Job, reports:DiscoveryView['reports']) {
+    const latest=job.state.reports[0];
+    return latest && job.state.phase!=='paused' && !busy(job.state) && reports[0]===latest
       ? latest : undefined;
+  }
+
+  currentReport(actor:CardActor) {
+    const job=this.load(actor);
+    return this.actionable(job,this.visibleReports(job));
   }
 
   view(actor:CardActor) {
     const job=this.load(actor);
-    return {...job.state,reports:this.visibleReports(job)};
+    const reports=this.visibleReports(job);
+    return {...job.state,reports,actionableReportId:this.actionable(job,reports)?.id ?? null};
   }
 
   command(actor:CardActor,command:DiscoveryCommand) {
@@ -167,8 +173,8 @@ export class GlobalDiscovery {
     } else {
       if (busy(state) || this.cp.store.getSetting('kill_switch')===true) return conflict();
       if (command.action==='decide') {
-        const latest=state.reports[0];
-        if (!latest || latest.id!==command.reportId || state.phase==='paused' || !this.visibleReports(job).includes(latest)) return conflict();
+        const latest=this.actionable(job,this.visibleReports(job));
+        if (!latest || latest.id!==command.reportId) return conflict();
         const idea=latest.ideas.find(i=>i.id===command.ideaId)??conflict();
         if (command.reason) assertPersonalTextSafe(command.reason);
         idea.decision={verdict:command.verdict,reason:command.reason,at:iso(Date.now())};

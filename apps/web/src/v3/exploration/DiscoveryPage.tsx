@@ -155,13 +155,15 @@ function Workspace({ onDraft, specialProjects, overview, refreshChats }: Pick<Pr
     return true;
   };
   const report = view?.reports.find(r => r.id === reportId) ?? view?.reports[0];
-  const current = report === view?.reports[0];
+  // A newer report can be hidden when one of its sources is revoked.
+  const latestId = (data:DiscoveryView) => data.actionableReportId===undefined ? data.reports[0]?.id : data.actionableReportId;
+  const current = !!report && !!view && report.id===latestId(view);
   const settings = !running && (view?.phase === 'idle' || editing);
   const steps = running || !report || (current && view?.phase === 'failed') ? view?.team : report.team;
   const blocked = busy || !!error;
   const verifyTask = async (projectId:string) => {
     const latest = await api.overview();
-    const valid = await refresh(undefined, data => data.version === view?.version && data.reports[0]?.id === report?.id &&
+    const valid = await refresh(undefined, data => data.version === view?.version && !!report && latestId(data) === report.id &&
       taskProjects(latest,data).some(p => p.id === projectId));
     if (!valid) throw Error('探索记录或项目权限已变化，请刷新后重新核对。');
   };

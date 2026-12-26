@@ -12,12 +12,12 @@ const sample = {objective:'修复重复导入',criterion:'同一文件第二次�
 const cleanup:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for (const fn of cleanup.splice(0)) await fn();vi.unstubAllEnvs();});
 
-async function fixture() {
+async function fixture(cloudAllowed=true) {
   let server = tempServer({backgroundTasks:false});
   const {dir}=server;
   cleanup.push(async()=>{await server.release();removeTestDir(dir);});
   await server.ready;
-  acknowledgeCloud(server);
+  if (cloudAllowed) acknowledgeCloud(server);
   const {body:{employee}} = await server.cp.createEmployee({name:'小林',requestId:'goal-employee',
     templateId:'fullstack-engineer',skills:['code','observe'],responsibility:'研发',projectIds:['prj_demo']},'employee');
   const post = (payload:object) => server.app.inject({method:'POST',url,headers,payload});
@@ -35,6 +35,18 @@ async function fixture() {
   return {get server(){return server;},post,send,read,restart,brief:{...sample,employeeId:employee.id} satisfies GoalBrief};
 }
 const update = (g:DelegatedGoal,action:string) => ({action,id:g.id,expectedVersion:g.version});
+
+it('requires cloud checkout approval for local projects before creating even a read-only plan',async()=>{
+  const f=await fixture(false);
+  expect((await f.read()).projects).toHaveLength(0);
+  const cmd={action:'draft',requestId:randomUUID(),brief:{...f.brief,mode:'analysis'}};
+  const rejected=await f.post(cmd);
+  expect(rejected.statusCode).toBe(400);
+  expect(rejected.json()).toMatchObject({error:{code:'forbidden'}});
+  expect((await f.read()).goals).toHaveLength(0);
+  acknowledgeCloud(f.server);
+  expect((await f.send(cmd)).state).toBe('draft');
+});
 
 it('persists a confirmed plan, starts through the original task pipeline once and never promotes a simulation',async()=>{
   const f=await fixture();

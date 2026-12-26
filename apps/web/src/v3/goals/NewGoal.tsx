@@ -75,7 +75,8 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
   }
   return <form onSubmit={submit} className="goal-form">
     <div className="goal-heading"><div><h1>委托目标</h1><p>{seed?.origin?'来自已采纳建议。请只保留适合目标项目的内容。':'写下要解决的问题和预期结果，先看工作计划。'}</p></div></div>
-    <fieldset disabled={busy}>
+    {!projects.length&&<p role="status">暂无可委托的项目。请先确认项目的云端检出授权及本人派工权限。</p>}
+    <fieldset disabled={busy||!projects.length}>
       <label>希望员工负责什么？
         <textarea value={text} rows={3} maxLength={1200} required autoFocus placeholder="例如，下周五前修复订单重复导入，每天同步进展。"
           onChange={e=>write(e.target.value)} onBlur={()=>{if(!manual&&!seed&&!suggested)infer(text);}}/>

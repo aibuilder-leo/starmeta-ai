@@ -9,7 +9,8 @@ export const deny = (message = '请核对目标、员工、项目和当前授权
 export const conflict = (message = '目标已经变化，请刷新后重试。'): never => {
   throw new RdError(ErrorCodes.version_conflict, message);
 };
-export const watching = (state: GoalState) => ['active','risk','blocked','ready','achieved'].includes(state);
+export const activeStates = ['active','risk','blocked','ready','achieved','rechecking'];
+export const watching = (state: GoalState) => activeStates.includes(state);
 
 type Row = {
   id: string; actor: string; stamp: string; binding: string | null; digest: string;

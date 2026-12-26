@@ -9,7 +9,7 @@ import { registerGoalGuard } from './guard';
 import { outcomeSignal } from './feedback';
 import { planGoal, validateSteps, type PlanningRounds } from './planner';
 import { currentWork, nextStep, reconcile, reportAfter, retrospective, sameWork } from './progress';
-import { conflict, deny, GoalStore, iso, record, watching, type RecordGoal } from './store';
+import { activeStates, conflict, deny, GoalStore, iso, record, watching, type RecordGoal } from './store';
 
 type Draft = Extract<GoalCommand,{action:'draft'}>;
 const waiting = (reason:string):never => { throw new RdError(ErrorCodes.not_ready,reason); };
@@ -18,7 +18,6 @@ const due = (brief:GoalBrief) => brief.dueAt ? Date.parse(brief.dueAt) : Infinit
 const deadline = (brief:GoalBrief, now:number) => {
   if (due(brief)<=now) invalid('截止时间必须晚于现在。');
 };
-const activeStates = ['active','risk','blocked','ready','achieved'];
 
 export class GoalService {
   private readonly store:GoalStore;
@@ -234,7 +233,8 @@ export class GoalService {
         break;
       case 'learn':
       case 'forget':
-        requireState('achieved');
+        if (command.action==='forget') requireState('achieved','rechecking');
+        else requireState('achieved');
         if (!g.review || !!g.review.learnedAt===(command.action==='learn')) return conflict();
         if (command.action==='learn' && command.lesson) {
           assertPersonalTextSafe(command.lesson);
@@ -286,7 +286,7 @@ export class GoalService {
     }
     const changed = reconcile(this.context,job,now);
     this.store.save(job,changed);
-    if (g.brief.galaxy && g.nextAt) this.context.intake.get(g.brief.projectId)?.tick(now);
+    if (g.brief.galaxy && g.nextAt && now<due(g.brief)) this.context.intake.get(g.brief.projectId)?.tick(now);
     const position = nextStep(g);
     if (position<0) return;
     const check = () => {

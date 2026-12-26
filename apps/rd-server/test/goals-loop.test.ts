@@ -82,8 +82,8 @@ function openGoals() {
 }
 beforeEach(()=>{
   db=openDatabase(':memory:');chat=openChatDatabase(':memory:');store=new Store(db);clock=Date.now();history.length=0;
-  db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json)
-    VALUES('p','订单','local://test','main','/fixture','[]','[]')`);
+  db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json,settings_json)
+    VALUES('p','订单','local://test','main','/fixture','[]','[]','{"cloudAllowed":true}')`);
   db.run(`INSERT INTO employees(id,name,template_id,active_revision_id,state,caps_json,skills_json,created_at,updated_at)
     VALUES('e','小林','fullstack-engineer','r','ready','[]','["code","observe"]','now','now')`);
   store.bindEmployeeProject('e','p');
@@ -119,6 +119,44 @@ async function grant() {
     mode:'auto',employeeId:'e',dailyLimit:20,expiresAt:stamp(3600000),repairPaths:['src/**'],goalOnly:true}});
 }
 const sync=()=>agent.command(viewer,{action:'sync'});
+
+it('keeps accepted fixes when only new pickup is off, blocking again if a new issue appears',async()=>{
+  await grant();
+  const g=await decide(await draft(galaxyBrief),'confirm');
+  for (const w of (await sync()).items) if (w.taskId) deliver(w.taskId,false);
+  const accepted=await decide(await decide(await cycle(g),'accept'),'learn');
+  const paused=await agent.command(viewer,{action:'set_auto',expectedVersion:1,expectedSwitch:null,enabled:false});
+  expect(await cycle(g)).toMatchObject({state:'achieved',review:accepted.review});
+  const resumed=await agent.command(viewer,{action:'set_auto',expectedVersion:1,expectedSwitch:paused.autoSwitch!.revision,enabled:true});
+  expect((await draft(galaxyBrief)).plan.lessons).toEqual([accepted.review!.lesson]);
+  await agent.command(viewer,{action:'set_auto',expectedVersion:1,expectedSwitch:resumed.autoSwitch!.revision,enabled:false});
+  items.push(issue(77,'P0'));
+  await sync();
+  expect(await cycle(g)).toMatchObject({state:'blocked',review:null,message:expect.stringContaining('接单已暂停')});
+  expect(db.all('SELECT * FROM intake_claims')).toHaveLength(5);
+});
+
+it('continues to check achieved evidence after the deadline without admitting a new round',async()=>{
+  vi.useFakeTimers({toFake:['Date']});
+  try {
+    await grant();
+    const g=await decide(await draft({...galaxyBrief,dueAt:stamp(90000)}),'confirm');
+    for (const w of (await sync()).items) if (w.taskId) deliver(w.taskId,false);
+    await decide(await cycle(g),'accept');
+    items[0]={...items[0]!,status:'resolved',updatedAt:stamp(-500)};
+    await sync();
+    vi.setSystemTime(clock+70000);
+    const past=await cycle(g,70000);
+    expect(past.state).toBe('achieved');
+    expect(past.nextAt).toBeTruthy();
+    items[0]={...items[0]!,status:'reopened',updatedAt:stamp(-100)};
+    await sync();
+    const withdrawn=await cycle(g);
+    expect(withdrawn).toMatchObject({state:'expired',review:null,nextAt:null});
+    expect(withdrawn.work.filter(w=>w.state==='verified')).toHaveLength(4);
+    expect(db.all('SELECT * FROM intake_claims')).toHaveLength(5);
+  } finally {vi.useRealTimers();}
+});
 
 it('keeps 5/5 under watch, withdraws the result when one issue reopens and automatically takes exactly one new round',async()=>{
   const view=await grant();
@@ -249,6 +287,7 @@ it('goes from independent discovery and human adoption through ordered execution
   discovery.command(actor,{action:'start',cadence:'once',focus:'后续迭代',expectedVersion:discovery.view(actor).version});
   await vi.waitFor(()=>expect(discovery.view(actor).phase).toBe('completed'),{interval:10,timeout:2000});
   const follow=discovery.currentReport(actor)!;
+  expect(discovery.view(actor).actionableReportId).toBe(follow.id);
   expect(follow.id).not.toBe(report.id);
   const signal=follow.signals.find(s=>s.kind==='retrospective')!;
   expect(signal.detail).toContain('业务指标由负责人登记为达标');
@@ -256,6 +295,8 @@ it('goes from independent discovery and human adoption through ordered execution
     expect(JSON.stringify(signal)).not.toContain(field);
   const forgot=await decide(learned,'forget');
   expect(discovery.view(actor).reports.map(r=>r.id)).not.toContain(follow.id);
+  expect(discovery.view(actor).reports[0]?.id).toBe(report.id);
+  expect(discovery.view(actor).actionableReportId).toBeNull();
   expect(discovery.currentReport(actor)).toBeUndefined();
   await expect(draft(brief)).rejects.toMatchObject({code:'forbidden'});
   expect((await draft(sample)).plan.lessons).toEqual([]);
@@ -265,6 +306,93 @@ it('goes from independent discovery and human adoption through ordered execution
   expect((await cycle(g)).review).toBeNull();
   expect(goal(g.id).measurement).toBeNull();
   expect((await draft(sample)).plan.lessons).toHaveLength(0);
+});
+
+it('preserves all three report identities and valid JSON even when their summaries require escaping',async()=>{
+  const g=await draft(sample);
+  const investigate={kind:'analysis',title:'追踪数据流',instruction:'核实来源',check:'列出行号'} as const;
+  const steps=[investigate,investigate,investigate,g.plan.steps[1]!];
+  await decide(await goals.command(actor,{action:'revise',id:g.id,expectedVersion:g.version,steps}),'confirm');
+  const ids:string[]=[];
+  for(let pos=0;pos<3;pos++) {
+    const step=(await cycle(g)).work[pos]!;
+    const ev=deliver(step.taskId!);
+    const text='source '+pos+' '+('long "summary" with escapes ').repeat(26);
+    db.run("UPDATE artifacts SET data_json=json_set(data_json,'$.conclusion',?) WHERE evidence_id=?",text,ev.id);
+    ids.push(step.number!);
+  }
+  expect((await cycle(g)).work[3]?.taskId).toBeTruthy();
+  const task=history.at(-1)!;
+  expect(task.length).toBeLessThanOrEqual(4000);
+  const serialized=task.split('\n').at(-1)!;
+  expect(serialized.length).toBeLessThanOrEqual(1450);
+  const summaries=JSON.parse(serialized);
+  expect(summaries).toHaveLength(3);
+  ids.forEach((task,i)=>expect(summaries[i]).toMatchObject({task,delivery:1,base,truncated:true,note:expect.stringContaining('source '+i)}));
+});
+
+it('uses frozen required tests and acceptance mappings while counting only passing commands',async()=>{
+  const g=await draft(sample);
+  addTask('work','code','含可选检查的修复');
+  const proof=deliver('work');
+  const check=()=>workEvidence(db,g,g.work[1]!,'work',false);
+  const snapshot=(optional=true)=>db.run('UPDATE tasks SET project_snapshot_json=? WHERE id=?',
+    JSON.stringify({commands_json:JSON.stringify([{id:'test-1',kind:'test',required:true},
+      {id:'compat',kind:'test',required:!optional}])}),'work');
+  const mapping=(required:boolean)=>db.run('UPDATE plan_versions SET acceptance_checks_json=? WHERE id=?',
+    JSON.stringify([{text:'兼容检查',required,commandIds:['compat']}]),'plan-work');
+  const pass={commandId:'test-1',exitCode:0,status:'pass',failed:0,unknown:0,notRun:0};
+  const fail={...pass,commandId:'compat',failed:1,exitCode:1,status:'fail'};
+  const results=(...records:object[])=>db.run('UPDATE evidence SET tests_json=? WHERE id=?',JSON.stringify(records),proof.id);
+  results(pass,fail);
+  expect(check().state).toBe('unknown');
+  snapshot();mapping(false);
+  expect(check()).toMatchObject({state:'verified',tests:1});
+  mapping(true);
+  expect(check().state).toBe('unknown');
+  results(pass);
+  expect(check().state).toBe('unknown');
+  mapping(false);snapshot(false);results(pass,fail);
+  expect(check().state).toBe('unknown');
+  snapshot();results(fail);
+  expect(check().state).toBe('unknown');
+  results(pass,{...fail,simulated:true});
+  expect(check().state).toBe('simulated');
+});
+
+it('holds an accepted Galaxy result during work release and resumes it only on the same verified evidence',async()=>{
+  items=[issue(1)];
+  await grant();
+  const brief={...galaxyBrief,metric:{label:'客诉',unit:'次',baseline:5,target:2,direction:'lte' as const}};
+  const g=await decide(await draft(brief),'confirm');
+  const task=(await sync()).items[0]!.taskId!;
+  const proof=deliver(task,false);
+  db.run(`UPDATE tasks SET runtime_binding_json='{"workspaceBackend":"sandbox"}' WHERE id=?`,task);
+  for (const purpose of ['work','verify']) db.run(`INSERT INTO sandboxes
+    (id,task_id,employee_id,purpose,provider,state,created_at,base_sha,released_at,remote_ref)
+    VALUES(?,?,'e',?,'agentkit-e2b',?,?,?,?,?)`,purpose,task,purpose,
+  purpose==='work'?'ready':'released',stamp(-100),base,purpose==='work'?null:stamp(),purpose);
+  store.event({taskId:task,runId:task,type:'sandbox.verified',payload:{sandboxId:'verify',passed:true}});
+  store.event({taskId:task,runId:task,type:'verify.finished',payload:{sha,passed:true,evidenceId:proof.id}});
+  const pending=await cycle(g);
+  const measured=await goals.command(actor,{action:'measure',id:g.id,expectedVersion:pending.version,value:2,source:'周报'});
+  const saved=await decide(await decide(measured,'accept'),'learn');
+  db.run("UPDATE tasks SET state='done' WHERE id=?",task);
+  db.run(`INSERT INTO reviews(id,task_id,delivery_version,evidence_id,decision,scope_change,decided_by,decided_at)
+    VALUES(?,?,1,?,'accept','none','owner',?)`,randomUUID(),task,proof.id,stamp());
+  db.run("UPDATE sandboxes SET state='releasing' WHERE id='work'");
+  expect((await draft(galaxyBrief)).plan.lessons).toHaveLength(0);
+  const held=await cycle(g);
+  expect(held).toMatchObject({state:'rechecking',measurement:saved.measurement,review:saved.review});
+  await expect(decide(held,'accept')).rejects.toMatchObject({code:'version_conflict'});
+  expect((await cycle(g)).state).toBe('rechecking');
+  db.run("UPDATE sandboxes SET state='released',released_at=? WHERE id='work'",stamp());
+  expect(await cycle(g)).toMatchObject({state:'achieved',measurement:saved.measurement,review:saved.review});
+  expect((await draft(galaxyBrief)).plan.lessons).toEqual([saved.review!.lesson]);
+  db.run("UPDATE sandboxes SET state='releasing',released_at=NULL WHERE id='work'");
+  expect((await cycle(g)).state).toBe('rechecking');
+  db.run("UPDATE sandboxes SET state='release_unconfirmed',released_at=NULL WHERE id='verify'");
+  expect(await cycle(g)).toMatchObject({state:'blocked',measurement:null,review:null});
 });
 
 it('distinguishes a retained work sandbox during review from an unreleased verifier',async()=>{

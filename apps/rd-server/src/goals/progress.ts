@@ -36,9 +36,12 @@ function assessment(g:DelegatedGoal, problem:string|null, now:number, same:boole
   const deadline = g.brief.dueAt ? Date.parse(g.brief.dueAt) : Infinity;
   const open = g.work.filter(w=>w.state!=='verified');
   const metric = metricNotice(g);
+  const retained=same && !problem && !metric && ['ready','achieved','rechecking'].includes(g.state);
+  if (retained && open.length && open.every(w=>w.state==='releasing'))
+    return ['rechecking','等待工作沙箱回收，保留原观测和复盘，暂不确认结果或复用经验。'];
   if (!problem && g.work.length && !open.length && !metric) {
-    if (same && g.state === 'achieved') return ['achieved','已验收，继续留意交付变化及重开。'];
-    if (now < deadline || (same && g.state === 'ready')) return ['ready',g.brief.galaxy ?
+    if (retained && g.review) return ['achieved','已验收，继续留意交付变化及重开。'];
+    if (now < deadline || retained) return ['ready',g.brief.galaxy ?
       '当前范围的修复均已通过核验，请确认可提测目标。' : '本版交付已验收，请核对目标结果。'];
   }
   if (now>=deadline) return ['expired','已到截止时间，停止派发。请核对未完成项后延期或结束。'];
@@ -46,7 +49,7 @@ function assessment(g:DelegatedGoal, problem:string|null, now:number, same:boole
   if (!g.work.length) return ['active','暂未发现符合范围的问题，继续观察，不计为达标。'];
   if (!open.length && metric) return ['blocked',metric];
   if (g.work.every(w=>finished(w,g))) return ['blocked','演练结束。模拟交付不计为实际目标达成。'];
-  const obstacle = open.find(w=>w.state==='unknown'||w.state==='blocked'||w.state==='review'||
+  const obstacle = open.find(w=>w.state==='unknown'||w.state==='blocked'||w.state==='review'||w.state==='releasing'||
     (w.state==='simulated' && !finished(w,g)));
   if (obstacle) return ['blocked',(obstacle.number || obstacle.title)+' · '+obstacle.reason];
   if (deadline-now<=day) return ['risk','距截止不足一天，还有 '+open.length+' 项待核对。请优先处理阻塞和审阅。'];
@@ -58,6 +61,8 @@ function assessment(g:DelegatedGoal, problem:string|null, now:number, same:boole
 const signature = (items:GoalWork[]) => requestHash([...items].sort((a,b)=>a.ref.localeCompare(b.ref)).map(w=>[w.ref,w.title,w.priority??null,w.taskId??null,
   w.state,w.delivery??null,w.commit??null,w.evidenceId??null,w.state==='verified' ? w.tests??0 : w.fingerprint??null]));
 export const sameWork = (a:GoalWork[], b:GoalWork[]) => signature(a)===signature(b);
+// For retention only. Permission checks and lesson reuse always compare the actual receipt state.
+const candidateSet = (items:GoalWork[]) => items.map(w=>w.state==='releasing'?{...w,state:'verified' as const}:w);
 function adjustments(before:GoalWork[], current:GoalWork[]) {
   const added = current.filter(item=>!before.some(w=>w.ref===item.ref));
   const reopened = added.filter(w => w.issue && (w.round??0)>1 && before.some(b=>b.issue===w.issue));
@@ -70,19 +75,22 @@ export function reconcile(context:GoalContext, job:RecordGoal, now:number) {
   const g = job.goal;
   const previous = g.work;
   const {current,problem} = currentWork(context,g,now);
-  const same = sameWork(previous,current);
+  const same = sameWork(candidateSet(previous),candidateSet(current));
   const change = adjustments(previous,current);
   if (!same && previous.length) g.measurement = null;
   g.work = current;
   const [state,message] = assessment(g,problem,now,same);
-  const lost = (g.state==='ready'||g.state==='achieved') && (state!==g.state || !same);
+  const lost = ['ready','achieved','rechecking'].includes(g.state) &&
+    (!same || !['ready','achieved','rechecking'].includes(state));
   const updated = !same || state!==g.state || message!==g.message || requestHash(previous)!==requestHash(current);
-  if (state!=='achieved') g.review=null;
+  if (state!=='achieved' && state!=='rechecking') g.review=null;
   g.state=state;
   g.message=message;
   const due = g.brief.dueAt ? Date.parse(g.brief.dueAt) : Infinity;
   g.checkedAt = iso(now);
-  g.nextAt = now>=due ? null : iso(Math.min(due,now+30000));
+  // Deadlines fence new work. A retained conclusion still needs evidence checks until stopped.
+  g.nextAt = now<due ? iso(Math.min(due,now+30000)) :
+    ['achieved','ready','rechecking'].includes(state) ? iso(now+30000) : null;
   const count = g.work.filter(w=>w.state==='verified').length+' / '+g.work.length+' 项已核验。';
   if (updated) {
     if (change && previous.length) g.revision++;

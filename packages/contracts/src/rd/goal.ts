@@ -38,17 +38,18 @@ export const GoalPlan = z.strictObject({
   '仅允许最后一个里程碑交付一份差异');
 export type GoalPlan = z.infer<typeof GoalPlan>;
 
-export const GoalState = z.enum(['draft','active','risk','blocked','ready','achieved','paused','expired','stopped','revoked']);
+export const GoalState = z.enum(['draft','active','risk','blocked','ready','achieved','rechecking','paused','expired','stopped','revoked']);
 export type GoalState = z.infer<typeof GoalState>;
 export const GoalWork = z.strictObject({
   ref: key, title: text(320), kind: z.enum(['analysis','code']), priority: z.enum(['P0','P1']).optional(),
   issue: issue.optional(), round: version.optional(),
   taskId: key.optional(), number: key.optional(), delivery: version.optional(), commit: GitCommitSha.optional(),
   evidenceId: key.optional(), tests: z.int().nonnegative().optional(), accepted: z.boolean().optional(),
-  state: z.enum(['planned','running','blocked','review','verified','simulated','unknown']),
+  state: z.enum(['planned','running','blocked','review','verified','releasing','simulated','unknown']),
   reason: text(600), fingerprint: key.optional(),
 }).refine(w => (w.issue === undefined) === (w.round === undefined))
-  .refine(w => w.state !== 'verified' || !!(w.taskId && w.delivery && w.commit && w.evidenceId &&
+  .refine(w => w.state !== 'releasing' || !!(w.accepted && w.kind==='code' && w.issue && w.round))
+  .refine(w => !['verified','releasing'].includes(w.state) || !!(w.taskId && w.delivery && w.commit && w.evidenceId &&
     (w.kind === 'analysis' ? w.accepted : w.tests)), '核验结果缺少本版交付证据');
 export type GoalWork = z.infer<typeof GoalWork>;
 export const GoalEvent = z.strictObject({
@@ -75,8 +76,15 @@ export const DelegatedGoal = z.strictObject({
   if (g.brief.mode === 'galaxy' ? last || !g.grant : g.grant || last?.kind !== (g.brief.mode === 'delivery' ? 'code' : 'analysis'))
     invalid('计划与授权类型不一致');
   if (g.state === 'achieved' && !g.review) invalid('达成目标后需要保留复盘');
-  if (g.state === 'ready' || g.state === 'achieved') {
-    if (g.simulated || !g.work.length || g.work.some(w => w.state !== 'verified')) invalid('缺少真实验证依据');
+  const rechecking = g.state === 'rechecking';
+  if (rechecking) {
+    if (!g.brief.galaxy || !g.work.some(w=>w.state==='releasing')) invalid('缺少待回收的工作沙箱');
+    const ids = new Set(g.review?.evidence);
+    if (g.review && (ids.size!==g.work.length || g.work.some(w=>!ids.has(w.evidenceId!)))) invalid('复盘与交付证据不匹配');
+  }
+  if (g.state === 'ready' || g.state === 'achieved' || rechecking) {
+    if (g.simulated || !g.work.length || g.work.some(w => w.state !== 'verified' && !(rechecking && w.state==='releasing')))
+      invalid('缺少真实验证依据');
     if (g.brief.mode === 'galaxy') {
       if (g.work.some(w => w.kind !== 'code' || !w.issue || !w.round)) invalid('缺少本轮缺陷交付');
     } else if (g.work.length !== g.plan.steps.length ||
@@ -85,7 +93,7 @@ export const DelegatedGoal = z.strictObject({
     }
     if (g.brief.metric && (!g.measurement || !goalMetricMet(g.brief.metric,g.measurement.value))) invalid('业务指标尚未达标');
   }
-  if (g.review && g.state !== 'achieved' && g.state !== 'stopped') invalid('复盘与当前目标状态不一致');
+  if (g.review && !rechecking && g.state !== 'achieved' && g.state !== 'stopped') invalid('复盘与当前目标状态不一致');
 });
 export type DelegatedGoal = z.infer<typeof DelegatedGoal>;
 export const GoalHistoryQuery = z.strictObject({

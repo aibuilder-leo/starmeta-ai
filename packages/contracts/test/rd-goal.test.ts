@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DelegatedGoal, GoalBrief, GoalCommand, GoalHistoryQuery, GoalMetric, GoalPlan, GoalSnapshot, GoalWork, IntakeRule, goalMetricMet } from '../src/rd';
+import { DelegatedGoal, DiscoveryView, GoalBrief, GoalCommand, GoalHistoryQuery, GoalMetric, GoalPlan, GoalSnapshot, GoalWork, IntakeRule, goalMetricMet } from '../src/rd';
 
 const id = '019416af-1111-4111-8111-123456789000';
 const brief = { projectId:'project',employeeId:'employee',objective:'本周修复重复导入',criterion:'第二次导入新增 0 行',
@@ -13,6 +13,24 @@ const goal = { id,brief,plan,version:1,revision:1,employee:'小林',employeeRevi
   nextAt:null,message:'请核对结果',unread:true,work:[work],events:[],measurement:null,review:null };
 
 describe('目标委托契约', () => {
+  it('does not promote a hidden report or allow a stale report to receive decisions',()=>{
+    const view={version:1,phase:'completed',projects:[],focus:'',cadence:'once',team:[],
+      nextCheckAt:null,lastCheckedAt:null,issue:null,reports:[]};
+    expect(DiscoveryView.safeParse(view).success).toBe(true);
+    expect(DiscoveryView.parse({...view,actionableReportId:null}).actionableReportId).toBeNull();
+    expect(DiscoveryView.safeParse({...view,actionableReportId:id}).success).toBe(false);
+  });
+  it('retains an earlier review while waiting for work sandbox release without marking it achieved',()=>{
+    const item={...work,issue:'33',round:1,state:'releasing'};
+    const pending={...goal,state:'rechecking',work:[item],brief:{...brief,mode:'galaxy',
+      galaxy:{requirement:'12',grantVersion:1,priorities:['P1']}},plan:{...plan,planner:'rules',steps:[]},
+      grant:{assignee:'dev',goalOnly:true,expiresAt:'2027-01-01T00:00:00Z',repairPaths:['src/**'],submitReview:false},
+      review:{at:goal.createdAt,summary:'此前已通过',lesson:'核对候选',evidence:['e1'],learnedAt:goal.createdAt}};
+    expect(DelegatedGoal.parse(pending).review?.evidence).toEqual(['e1']);
+    for(const change of [{state:'achieved'},{state:'ready'},{simulated:true},{work:[{...item,state:'verified'}]},
+      {work:[{...item,accepted:false}]},{work:[{...item,commit:undefined}]},{work:[{...item,evidenceId:'other'}]}])
+      expect(DelegatedGoal.safeParse({...pending,...change}).success).toBe(false);
+  });
   it('pins a historical view to one exact version without permitting writes',()=>{
     expect(GoalHistoryQuery.parse({id,version:'12'})).toEqual({id,version:12});
     for (const v of ['0','2.5','-1',1,'01','1e4']) expect(GoalHistoryQuery.safeParse({id,version:v}).success).toBe(false);

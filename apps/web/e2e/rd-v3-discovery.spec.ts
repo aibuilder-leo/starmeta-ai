@@ -73,6 +73,16 @@ async function setup(page: Page, view: DiscoveryView, preview = false, goals = f
   return state;
 }
 
+test('最新报告被撤回时，首个可见历史报告没有采纳、派工或委托入口',async ({page})=>{
+  const archived:DiscoveryReport={...previous,ideas:[{...opportunity,decision:{verdict:'adopt',at}}]};
+  const state=await setup(page,{...completed,actionableReportId:null,reports:[archived]},false,true);
+  await page.goto('/#/v3/explore?shell=3');
+  await expect(page.getByText('历史报告 · 只读')).toBeVisible();
+  await expect(page.getByRole('article',{name:opportunity.title})).toBeVisible();
+  await expect(page.getByRole('button',{name:/委托目标|修改决定|确认采纳|创建任务卡/})).toHaveCount(0);
+  expect(state.writes).toEqual([]);
+});
+
 test('采纳迭代机会后只预填引用的项目与验收条件，离开即清空，未确认不派工',async ({page})=>{
   const state=await setup(page,completed,false,true);
   await page.goto('/#/v3/explore?shell=3');
