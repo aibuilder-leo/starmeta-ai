@@ -62,5 +62,8 @@ export const DiscoveryView = z.strictObject({
   version, phase:z.enum(['idle','queued','collecting','researching','completed','unchanged','failed','paused']),
   projects:z.array(project), focus, cadence, team:z.array(DiscoveryStep), nextCheckAt:at.nullable(), lastCheckedAt:at.nullable(),
   issue:text(300).nullable(), reports:z.array(DiscoveryReport).max(5),
-});
+  // Old stored snapshots omit this projection. Null means all visible reports are historical.
+  actionableReportId:z.uuid().nullable().optional(),
+}).refine(v=>!v.actionableReportId || (v.reports[0]?.id===v.actionableReportId &&
+  !['paused','queued','collecting','researching'].includes(v.phase)), '仅允许处理当前可见的最新报告');
 export type DiscoveryView = z.infer<typeof DiscoveryView>;

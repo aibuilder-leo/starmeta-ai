@@ -1,4 +1,4 @@
-import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS } from '@starmeta-ai/contracts/rd';
+import { DEFAULT_PROJECT_COMMAND_TIMEOUT_MS, MAX_PROJECT_COMMAND_TIMEOUT_MS, optionalAcceptanceFailures } from '@starmeta-ai/contracts/rd';
 import type { AcceptanceCheck, CodingArtifacts, ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { captureCodingArtifacts } from '../coding-artifacts';
 import { sanitizeEvidenceText, unavailableEvidenceText } from '../evidence-text';
@@ -309,11 +309,15 @@ export async function runSandboxVerification(request: SandboxVerificationRequest
     try { released = (await provider.release(sandboxId)).confirmed; } catch { released = false; }
     request.hooks?.onReleased?.(sandboxId, released);
   }
+  const checks = acceptanceChecks(request, tests, source);
+  const optional = optionalAcceptanceFailures(request.acceptance, request.acceptanceChecks, request.commands, tests, checks);
   return {
     sandboxId, runner: runner.describe(), commitSha: request.candidateSha, baseSha: request.baseSha,
-    tests, changedPaths, rangeCheck, checks: acceptanceChecks(request, tests, source),
+    tests, changedPaths, rangeCheck, checks,
     replayCmd: tests.map((test) => test.cmd).join(' && ') || '(未配置测试命令)',
-    passed: !prepFailed && source === 'pass' && passed(request, tests, rangeCheck), codingArtifacts: codingArtifacts(request), released, unavailable: false,
+    passed: !prepFailed && source === 'pass' && passed(request, tests, rangeCheck) &&
+      !checks.some((check,i) => check.result === 'fail' && !optional.has(i)),
+    codingArtifacts: codingArtifacts(request), released, unavailable: false,
   };
 }
 

@@ -28,6 +28,7 @@ async function scenario() {
   const draft = reply({candidates:[rejected,retained]});
   const critic = reply({checks:[reject,keep]});
   const lead = reply(publish([idea]));
+  const instructions:string[]=[];
   const execute = () => runDiscovery({
     runId:randomUUID(), trigger:'manual', focus:'', previous:[], material, signal, active:()=>true,
     persist:vi.fn(), update:vi.fn(),
@@ -44,17 +45,31 @@ async function scenario() {
         const value = plan(input);
         return typeof value==='string' ? value : JSON.stringify(value);
       }
-      if (input.candidates) return JSON.stringify(system.includes('"checks"') ? critic(input) : lead(input));
+      if (input.candidates) {
+        if (!system.includes('"checks"')) instructions.push(system);
+        return JSON.stringify(system.includes('"checks"') ? critic(input) : lead(input));
+      }
       // The research worker alone has access to public signals. Never rely on parallel call order.
       if (input.signals.some(s=>s[1]==='外部')) return JSON.stringify(draft(input));
       return JSON.stringify({candidates:[]});
     } },
   });
-  return {execute,plan,draft,critic,lead};
+  return {execute,plan,draft,critic,lead,instructions};
 }
 
 beforeEach(() => { vi.stubEnv('STARMATE_LOG_LEVEL','silent'); });
 afterEach(() => { vi.unstubAllEnvs(); });
+
+it('corrects mixed citations using only the retained candidate identifiers, never the model text',async()=>{
+  const {execute,lead,instructions}=await scenario();
+  lead.mockReturnValueOnce(publish([{...idea,evidence:['S1','S4'],observation:'上一次回答的外部文本'}]));
+  const report=await execute();
+  expect(instructions).toHaveLength(2);
+  expect(instructions[1]).toContain('C2 → S2, S4');
+  expect(instructions[1]).not.toContain('C1 →');
+  expect(instructions[1]).not.toContain('上一次回答的外部文本');
+  expect(report.ideas[0]?.evidence).toEqual(['S2','S4']);
+});
 
 it('withholds rejected candidates from synthesis, retries an attempted resurrection and binds the actual counterpoint', async () => {
   const {execute,critic,lead} = await scenario();

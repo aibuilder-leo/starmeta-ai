@@ -45,3 +45,4 @@ export * from './employee-model';
 export * from './kstaff';
 export { ONBOARDING_SKILLS } from './employee';
 export * from './discovery';
+export * from './goal';

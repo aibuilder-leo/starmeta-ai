@@ -24,6 +24,7 @@ import { ScenarioBoard } from './ScenarioBoard';
 import { ExplorationPage } from '../exploration/ExplorationPage';
 import type { DiscoveryDraft } from '../assistant/Intake';
 import { AssistantNav, AssistantScope, AssistantSurface } from '../assistant/Entry';
+import { GoalHandoff, GoalNav, GoalSurface, type Seed } from '../goals/Entry';
 import { Daybreak, StarMark } from './Brand';
 import { Activity, Today, Team } from './Workday';
 import { Profile } from './Profile';
@@ -312,6 +313,11 @@ export function ShellApp() {
   const intakeProject = scopeReady && !overview?.preview && project && overview?.intakeProjectIds?.includes(project.id) ? project : null;
   const exploreProjects = scopeReady && !overview?.preview ? projects.filter(p => overview?.explorationProjectIds?.includes(p.id)) : [];
   const discovery = scopeReady && !overview?.preview && !!overview?.discovery;
+  const goals = scopeReady && !overview?.preview && !!overview?.goals;
+  const [goalDraft,delegate] = useState<{scope:string;seed:Seed}>();
+  const goalScope = JSON.stringify([userId,scopeKey,goals]);
+  const seed = route.name==='goals' && route.id==='new' && goalDraft?.scope===goalScope ? goalDraft.seed : undefined;
+  useEffect(()=>{ if (!seed) delegate(undefined); },[seed]);
   const discoveryScope = JSON.stringify([userId, scopeKey, discovery, overview?.personalAgent]);
   const [handoff, setHandoff] = useState<{ scope: string; draft: DiscoveryDraft }>();
   // No project evidence in URLs or browser storage. Discard the draft on navigation or a scope change.
@@ -328,6 +334,7 @@ export function ShellApp() {
     <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
       ? { user: identity.userId, projects, manageableProjectIds: overview?.manageableProjectIds ?? [], notify } : undefined}>
     <DraftActivity.Provider value={drafts}>
+    <GoalHandoff.Provider value={goals ? value=>{delegate({scope:goalScope,seed:value});go('/goals/new');} : undefined}>
     <div className="sm-shell">
       <div className="shell" style={style} data-route={route.name} data-admin={route.name === 'admin' ? 'true' : undefined}
         data-reading={reading || undefined} data-sheet={sheet} onKeyDown={event => {
@@ -337,11 +344,12 @@ export function ShellApp() {
         }
       }}>
         {narrow && <header className="mobile-head"><button ref={navToggle} type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><WorkspaceIcon name="menu" size={20}/></button>
-          <b><StarMark/>星伴</b>{route.name === 'brief' || route.name === 'assistant' || route.name === 'explore' ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
+          <b><StarMark/>星伴</b>{['brief','assistant','explore','goals'].includes(route.name) ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane go={go} onRemove={onRemove} collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           employees={employees} projects={projects} projectId={project?.id} meName={meName} inbox={inbox} closeSheet={() => show(undefined)}
-          exploration={<>{intakeProject && <button type="button" className="work-story"
+          exploration={<>{goals && <GoalNav key={goalScope} active={route.name==='goals'} go={go}/>}
+            {intakeProject && <button type="button" className="work-story"
             aria-current={route.name === 'admin' && route.tab === 'intake' ? 'page' : undefined}
             onClick={() => go('/admin/project/' + encodeURIComponent(intakeProject.id) + '/intake')}>
             <WorkspaceIcon name="inbox"/> 主动接单</button>}
@@ -355,7 +363,9 @@ export function ShellApp() {
           </button>}
           manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && groupProject ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
           onNewEmployee={scopeReady && !overview?.preview && (!oidcMode || identity?.features?.employeeRoles) ? () => openWizard() : undefined} />
-        {route.name === 'explore' && route.id ? <ExplorationPage key={JSON.stringify([identity?.userId,route.id,scopeKey])}
+        {route.name==='goals' ? <GoalSurface key={goalScope} overview={scopeReady?overview:null} id={route.id}
+          projectId={project?.id} seed={seed} failed={scopeError} shell/> :
+        route.name === 'explore' && route.id ? <ExplorationPage key={JSON.stringify([identity?.userId,route.id,scopeKey])}
           projectId={route.id} projects={exploreProjects} ready={scopeReady} onDraft={refreshChats} /> :
         route.name === 'explore' ? <Suspense fallback={<main className="pane mainpane empty" role="status">正在打开主动探索…</main>}>
           <DiscoveryPage key={discoveryScope} enabled={discovery} ready={scopeReady} preview={!!overview?.preview}
@@ -426,6 +436,7 @@ export function ShellApp() {
       {wizard && (!hireFor || hireProjects.length > 0) && <Wizard projects={hireProjects} initialProjectId={hireFor} onClose={closeModal}
         onCreated={(employee) => { setWizard(false); refreshOverview(); location.hash = shellLink('/dm/' + encodeURIComponent(employee.id)); }} />}
     </div>
+    </GoalHandoff.Provider>
     </DraftActivity.Provider>
     </GrowthScope.Provider>
     </AssistantScope>

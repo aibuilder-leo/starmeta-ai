@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Delegate } from '../goals/Entry';
 import type { DiscoveryCommand, DiscoveryIdea, DiscoveryReport, DiscoverySignal } from '@starmeta-ai/contracts/rd/browser';
 import type { DiscoveryDraft } from '../assistant/Intake';
 import type { Project } from '../types';
@@ -142,8 +143,8 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
       <div className="xp-meta">
         <h2><StarMark/>星伴的判断</h2>
         <span>{triggers[report.trigger]} · {time(report.createdAt)}</span>
-        {reports.length > 1 && <select aria-label="查看历史报告" value={current ? '' : report.id} onChange={e => select(e.target.value)}>
-          {reports.map((r,index) => <option key={r.id} value={index ? r.id : ''}>{index ? '历史 · ' + time(r.createdAt) : '最新报告'}</option>)}
+        {reports.length > 1 && <select aria-label="查看历史报告" value={report===reports[0] ? '' : report.id} onChange={e => select(e.target.value)}>
+          {reports.map((r,index) => <option key={r.id} value={index ? r.id : ''}>{index ? '历史 · ' + time(r.createdAt) : '最近可见报告'}</option>)}
         </select>}
       </div>
       {!current && <strong>历史报告 · 只读</strong>}
@@ -191,6 +192,10 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
             {cited.map(s => <Source key={s.id} signal={s} projects={report.projects}/>)}
           </details>
           <Feedback key={idea.decision?.at} idea={idea} {...props}/>
+          {current && !props.disabled && idea.decision?.verdict==='adopt' && <div className="xp-actions">
+            <Delegate seed={{origin:{kind:'discovery',reportId:report.id,ideaId:idea.id},projects:projects.map(p=>p.id),
+              objective:[idea.title,idea.proposal,idea.experiment].join('\n'),criterion:idea.measure}}/>
+          </div>}
           {current && !props.disabled && <TaskPrompt key={props.version} idea={idea} cited={cited} task={props.task}/>}
         </article>;
       })}

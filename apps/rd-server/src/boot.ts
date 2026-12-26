@@ -7,6 +7,7 @@ import { DshChatRuntime } from './chat/runtime';
 import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from './chat/service';
 import { PersonalAgent } from './personal/agent';
 import { GlobalDiscovery } from './discovery/agent';
+import { GoalService } from './goals/service';
 import { ProjectExplorations } from './exploration/agent';
 import { ProjectIntake } from './intake/service';
 import type { GalaxyCredential } from './intake/galaxy-api';
@@ -285,6 +286,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let meetingNotes: MeetingNotes | undefined;
   let personal: PersonalAgent | undefined;
   let discovery: GlobalDiscovery | undefined;
+  let goals: GoalService | undefined;
   let explorations: ProjectExplorations | undefined;
   const intake = new Map<string,ProjectIntake>();
   // Conversations are private account data and live outside the project preview snapshot.
@@ -342,6 +344,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
         if (feeds.size) explorations = new ProjectExplorations(chatDb, cp, discussion, dataDir, feeds, p1?.access,
           process.env.STARMATE_EXPLORATION_SNAPSHOT_FILE?.trim());
       }
+      if (discussion && personalIdentity && process.env.STARMATE_GOALS !== '0')
+        goals = new GoalService({cp,p1,intake,discovery,explorations},{
+          simulated:runtime.id!=='dsh' || discussion.simulated,run:discussion.run.bind(discussion),
+        });
       cards = new TaskCards(chatDb, chat, chatRuntime, store, chatRuntime instanceof FakeChatRuntime);
       cards.recover();
     }
@@ -366,6 +372,11 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     if (cards) scheduler.registerRecovery('taskCards', () => cards!.recover());
     if (personal) scheduler.registerRecovery('personalAgent', now => personal!.tick(now.getTime()));
     if (discovery) scheduler.registerRecovery('globalDiscovery', now => discovery!.tick(now.getTime()));
+    if (goals) scheduler.registerRecovery('goals', now => {
+      goals!.tick(now.getTime());
+      // A manually driven server has no subsequent background pass to await task binding.
+      if (!cp.background) return goals!.idle();
+    });
     if (explorations) scheduler.registerRecovery('projectExploration', now => explorations!.tick(now.getTime()));
     if (intake.size) scheduler.registerRecovery('galaxyIntake', now => { for (const agent of intake.values()) agent.tick(now.getTime()); });
     if (bridge) scheduler.registerRecovery('wps-notify', () => bridge!.notifications.poll());
@@ -394,6 +405,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(meetingNotes ? { meetingNotes } : {}),
     ...(personal ? { personal } : {}),
     ...(discovery ? { discovery } : {}),
+    ...(goals ? { goals } : {}),
     ...(explorations ? { explorations } : {}),
     ...(intake.size ? { intake } : {}),
     ...(cards ? { cards } : {}),
@@ -505,6 +517,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       const wpsStopped = bridge?.stop();
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       await scheduler.stop();
+      await goals?.close();
       await Promise.all([reporting?.stop(), ...Array.from(intake.values(), agent => agent.close())]);
       await discovery?.close();
       await explorations?.close();

@@ -59,3 +59,4 @@ export * from './employee-model';
 export * from './intake';
 export * from './kstaff';
 export * from './discovery';
+export * from './goal';

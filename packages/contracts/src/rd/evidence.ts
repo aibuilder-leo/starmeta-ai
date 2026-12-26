@@ -96,6 +96,34 @@ export const AcceptanceCheck = z.object({
 }).strict();
 export type AcceptanceCheck = z.infer<typeof AcceptanceCheck>;
 
+/** Only an unambiguously optional plan condition backed by a failed optional
+ * command may remain red on a passing delivery. Keep the raw rows for review.
+ * Appended platform checks, including source integrity, are outside the plan. */
+export function optionalAcceptanceFailures(
+  acceptance: readonly string[],
+  mappings: readonly AcceptanceCheck[] | undefined,
+  commands: readonly Pick<ProjectCommand, 'id' | 'required'>[],
+  tests: readonly { commandId: string; status: string }[],
+  results: readonly { text?: string; result: string }[],
+): ReadonlySet<number> {
+  const optional = new Set<number>();
+  if (!mappings?.length || !results.some(row => row.result === 'fail') ||
+    acceptance.some((text, i) => results[i]?.text !== text) ||
+    new Set(commands.map(c => c.id)).size !== commands.length ||
+    new Set(tests.map(t => t.commandId)).size !== tests.length) return optional;
+  acceptance.forEach((text, i) => {
+    // Unmapped manual rows are confirmed by index and may share a label.
+    if (results[i]?.result !== 'fail' || acceptance.indexOf(text) !== acceptance.lastIndexOf(text)) return;
+    const matches = mappings.filter(link => link.text === text);
+    const link = matches[0];
+    if (matches.length !== 1 || !link || link.required !== false ||
+      link.commandIds.some(id => !commands.some(c => c.id === id))) return;
+    if (link.commandIds.some(id => commands.some(c => c.id === id && c.required === false) &&
+      tests.some(t => t.commandId === id && t.status === 'fail'))) optional.add(i);
+  });
+  return optional;
+}
+
 export interface AcceptanceMappingIssue {
   index: number;
   text: string;

@@ -14,7 +14,7 @@ import { employeeProjectPermission } from '../p1/employee-project-permissions';
 import { assertPersonalTextSafe } from '../personal/discovery';
 import type { ProjectRow } from '../store';
 import { runDiscovery } from './analyst';
-import { galaxyReady, internalScopeStamp, internalSignals } from './internal';
+import { galaxyReady, internalScopeStamp, internalSignals, type SignalInput } from './internal';
 import { prepareMaterials, scrub, type DiscoveryProject } from './materials';
 import type { publicResearch } from './public';
 
@@ -22,6 +22,7 @@ type Row = { id:string; actor:string; scope:string; data:string; version:number;
 type Target = { project:ProjectRow; readers:string[]; galaxyReady:boolean };
 type Mandate = { actor:CardActor; id:string; scope:string; targets:Target[] };
 type Job = Mandate & { state:DiscoveryView; failures:number };
+type Outcomes = (actor:CardActor, project:string)=>SignalInput[];
 const iso = (now:number) => new Date(now).toISOString();
 const busy = (view:DiscoveryView) => ['queued','collecting','researching'].includes(view.phase);
 const conflict = ():never => {throw new RdError(ErrorCodes.version_conflict,'探索已更新，请刷新后重试。');};
@@ -33,6 +34,12 @@ export class GlobalDiscovery {
   private current?: {id:string; controller:AbortController};
   private pending?: Promise<void>;
   private closing = false;
+  private outcomes?:Outcomes;
+
+  connectOutcomes(read:Outcomes) {
+    this.outcomes=read;
+    return ()=>{if (this.outcomes===read) this.outcomes=undefined;};
+  }
 
   constructor(private db:Db, private cp:ControlPlane, private rounds:Pick<ReadOnlyRounds,'run'|'simulated'>,
     private home:string, private access?:P1HttpOptions['access'], private research?:typeof publicResearch) {
@@ -124,13 +131,31 @@ export class GlobalDiscovery {
   }
 
   private visibleReports(job:Job) {
-    return job.state.reports.filter(report=>!report.signals.some(s=>s.kind==='galaxy' &&
-      job.targets.some(t=>t.project.id===s.projectId && !t.galaxyReady)));
+    const current=new Map<string,Set<string>>();
+    return job.state.reports.filter(report=>!report.signals.some(s=>{
+      if (s.kind==='galaxy') return job.targets.some(t=>t.project.id===s.projectId && !t.galaxyReady);
+      if (s.kind!=='retrospective'||!s.projectId||!s.ref.startsWith('目标复盘 · ')) return false;
+      if (!current.has(s.projectId)) current.set(s.projectId,
+        new Set(this.outcomes?.(job.actor,s.projectId).map(r=>r.ref)));
+      return !current.get(s.projectId)!.has(s.ref);
+    }));
+  }
+
+  private actionable(job:Job, reports:DiscoveryView['reports']) {
+    const latest=job.state.reports[0];
+    return latest && job.state.phase!=='paused' && !busy(job.state) && reports[0]===latest
+      ? latest : undefined;
+  }
+
+  currentReport(actor:CardActor) {
+    const job=this.load(actor);
+    return this.actionable(job,this.visibleReports(job));
   }
 
   view(actor:CardActor) {
     const job=this.load(actor);
-    return {...job.state,reports:this.visibleReports(job)};
+    const reports=this.visibleReports(job);
+    return {...job.state,reports,actionableReportId:this.actionable(job,reports)?.id ?? null};
   }
 
   command(actor:CardActor,command:DiscoveryCommand) {
@@ -148,8 +173,8 @@ export class GlobalDiscovery {
     } else {
       if (busy(state) || this.cp.store.getSetting('kill_switch')===true) return conflict();
       if (command.action==='decide') {
-        const latest=state.reports[0];
-        if (!latest || latest.id!==command.reportId || state.phase==='paused' || !this.visibleReports(job).includes(latest)) return conflict();
+        const latest=this.actionable(job,this.visibleReports(job));
+        if (!latest || latest.id!==command.reportId) return conflict();
         const idea=latest.ideas.find(i=>i.id===command.ideaId)??conflict();
         if (command.reason) assertPersonalTextSafe(command.reason);
         idea.decision={verdict:command.verdict,reason:command.reason,at:iso(Date.now())};
@@ -196,11 +221,17 @@ export class GlobalDiscovery {
     await this.pending;
   }
 
-  private async collect(job:Job,signal:AbortSignal,active:()=>boolean) {
+  private async collect(job:Job,signal:AbortSignal,active:()=>boolean,used:Map<string,string[]>) {
     const projects:DiscoveryProject[]=[];
     for (const {project,readers,galaxyReady:includeGalaxy} of job.targets) {
       if (!active()) return denied();
       const records=internalSignals(this.cp.store,project.id,job.actor).filter(s=>includeGalaxy||s.kind!=='galaxy');
+      const outcomes=this.outcomes?.(job.actor,project.id).slice(0,3);
+      if (outcomes?.length) {
+        used.set(project.id,outcomes.map(r=>r.ref));
+        records.unshift(...outcomes);
+        records.splice(24);
+      }
       let reader:ProjectReader|undefined;
       for (const employee of readers) {
         try {
@@ -221,9 +252,15 @@ export class GlobalDiscovery {
     const {signal}=controller;
     this.current={id,controller};
     const healthChanged=()=>job.targets.some(t=>t.galaxyReady&&!galaxyReady(this.cp.store,t.project.id,actor));
+    const used=new Map<string,string[]>();
+    const withdrawn=()=>Array.from(used).some(([project,refs])=>{
+      const current=new Set(this.outcomes?.(actor,project).map(r=>r.ref));
+      return refs.some(ref=>!current.has(ref));
+    });
     const active=()=>{
       try {
-        return !signal.aborted && this.cp.store.getSetting('kill_switch')!==true && this.mandate(actor).scope===scope && !healthChanged();
+        return !signal.aborted && this.cp.store.getSetting('kill_switch')!==true && this.mandate(actor).scope===scope &&
+          !healthChanged() && !withdrawn();
       } catch {return false;}
     };
     const runId=randomUUID();
@@ -235,7 +272,7 @@ export class GlobalDiscovery {
       state.nextCheckAt=null;
       state.issue=null;
       update();
-      const material=await this.collect(job,signal,active);
+      const material=await this.collect(job,signal,active,used);
       if (!material.sources.length) throw Error('empty');
       state.phase='researching';
       update();

@@ -1,5 +1,6 @@
 import { IntakeBranch, IntakeView, requestHash, type IntakeIssue, type IntakeRule } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
+import { goalCoverage } from '../goals/guard';
 import { actionable, activeRule, autoSwitch, claimOf, recoveryOf, limitReason, ruleOf, withinLimit, type Binding, type Item } from './claims';
 import { bindingId, galaxyLinks, type Detail, type IntakeProfile, type readGalaxy } from './galaxy';
 
@@ -51,6 +52,7 @@ export class Inbox {
     this.db.tx(() => {
       const budget = withinLimit(this.db,this.id,rule);
       const paused = rule.mode==='auto' && !autoSwitch(this.db,this.id).enabled;
+      const covered = rule.goalOnly && goalCoverage(this.db,this.id,current.version);
       for (const detail of issues) {
         const { issue, updatedAt, seenAt, ...content } = detail;
         const digest = requestHash(content);
@@ -81,7 +83,9 @@ export class Inbox {
           : !reopened && (item?.decision === 'ignored' || item?.decision === 'transferred') ? item
           : decide(detail,rule,arrivalGrant ? null : since,budget);
         const choice: Choice = paused && eligible.decision==='ready'
-          ? {decision:'waiting',reason:pickupPaused} : eligible;
+          ? {decision:'waiting',reason:pickupPaused}
+          : covered && eligible.decision==='ready' && !covered(detail)
+            ? {decision:'waiting',reason:'等待已确认且范围相符的目标'} : eligible;
         const revision = !item || changed || item.round !== round || choice.decision !== item.decision || choice.reason !== item.reason;
         this.db.run('INSERT INTO intake_items(binding,issue,round,version,detail_json,digest,captured_at,decision,reason,updated_at) ' +
           'VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(binding,issue) DO UPDATE SET round=excluded.round, version=excluded.version,' +

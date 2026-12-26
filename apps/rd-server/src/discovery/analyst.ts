@@ -73,12 +73,12 @@ export async function runDiscovery(o:Options):Promise<DiscoveryReport> {
   const prior=last?.ideas.map(i=>({title:i.title,at:last.createdAt,
     refs:last.signals.filter(s=>i.evidence.includes(s.id)).map(s=>s.ref)}));
   const base={projects:m.projects,focus:o.focus||'主动探索，不限定方向',feedback,prior};
-  async function ask<T>(role:Role,data:object,check:(input:unknown)=>T):Promise<T>{
+  async function ask<T>(role:Role,data:object,check:(input:unknown)=>T,guide=''):Promise<T>{
     let correction='';
     for(let retry=0;retry<2;retry++){
       if(!active())throw Error('discovery inactive');
       const task=prompts[role]+(['product','engineering','research'].includes(role)?candidateFormat:'');
-      const text=await rounds.run('discovery',[common,task,correction].join('\n'),JSON.stringify({...base,...data}),active,()=>{
+      const text=await rounds.run('discovery',[common,task,guide,correction].filter(Boolean).join('\n'),JSON.stringify({...base,...data}),active,()=>{
         throw Error('real model required');
       });
       if(!active())throw Error('discovery inactive');
@@ -146,6 +146,10 @@ export async function runDiscovery(o:Options):Promise<DiscoveryReport> {
     });
     const accepted=new Set(retained.flatMap(c=>c.evidence));
     const signals=compact(m.sources.filter(s=>accepted.has(s.id)));
+    // Only platform-issued IDs from the validated slate belong in this guidance.
+    const guide=['标题至多 90 字。每条 evidence 只能从当前 candidate 右侧选择 2 到 8 个不同编号，不可混入其他候选的依据。',
+      '合并相似建议时只保留一个主张及其证据。机会需引用至少两种来源类型或项目。无法满足时舍弃该条。',
+      ...retained.map(c=>c.candidate+' → '+c.evidence.join(', '))].join('\n');
     return step('lead',()=>ask('lead',{questions:plan.questions,signals,gaps:m.gaps,candidates:retained},input=>{
       const {summary,ideas}=finalSchema.parse(input);
       const used=new Set<string>();
@@ -159,7 +163,7 @@ export async function runDiscovery(o:Options):Promise<DiscoveryReport> {
       });
       return DiscoveryReport.parse({id:o.runId,trigger:o.trigger,createdAt:new Date().toISOString(),summary,
         projects:m.projects,signals:m.sources,team:current,ideas:resolved,gaps:m.gaps});
-    }));
+    },guide));
   });
   return {...result,team:current};
 }

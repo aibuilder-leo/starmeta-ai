@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
-import { matchGlob } from '@starmeta-ai/contracts/rd';
+import { matchGlob, optionalAcceptanceFailures } from '@starmeta-ai/contracts/rd';
 import type { AcceptanceCheck, CodingArtifacts, ProjectCommand } from '@starmeta-ai/contracts/rd';
 import { executeProjectCommand, type TestRecord } from './commands';
 import { changedRepositoryPaths, git, gitOk } from './git';
@@ -97,10 +97,12 @@ export async function verifyCandidate(input: {
     .every((mapping) => input.acceptance.includes(mapping.text) && mapping.commandIds.length > 0 &&
       mapping.commandIds.every((id) => tests.find((test) => test.commandId === id)?.status === 'pass'));
   checks.push({ text: '固定提交源码保持不变', result: sourceIntegrity ? 'pass' : 'fail', basis: '操作系统禁止写入已跟踪源码；平台逐命令复核 Git 差异' });
+  const optional = optionalAcceptanceFailures(input.acceptance, input.acceptanceChecks, commands, tests, checks);
   const codingArtifacts = captureCodingArtifacts({ cwd: input.worktree, home: input.home, baseSha: input.baseSha, commitSha });
   return { commitSha, baseSha: input.baseSha, rangeCheck, changedPaths, tests, checks, dependencyCache, codingArtifacts,
     replayCmd: tests.map((test) => test.cmd).join(' && ') || '(未配置测试命令)',
-    passed: rangeCheck === 'pass' && testsOk && sourceIntegrity && requiredMappingsPass && !checks.some((check) => check.result === 'fail') };
+    passed: rangeCheck === 'pass' && testsOk && sourceIntegrity && requiredMappingsPass &&
+      !checks.some((check,i) => check.result === 'fail' && !optional.has(i)) };
 }
 
 export function commandCheck(text: string, mapping: AcceptanceCheck | undefined, tests: Pick<TestRecord, 'commandId' | 'status'>[]) {
