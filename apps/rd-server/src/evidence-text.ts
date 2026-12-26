@@ -13,8 +13,23 @@ export function persistedTestEvidence(value: unknown): Array<TestRecord & { log:
   });
 }
 
+type SanitizeOptions = { maxBytes: number; paths?: string[]; truncated?: boolean; startsMidLine?: boolean; balanced?: boolean; redactLocalPaths?: boolean };
+const sensitiveName = /(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|CREDENTIAL|PRIVATE_?KEY|COOKIE|AUTHORIZATION)/i;
+const sensitiveNames = () => Object.keys(process.env).filter(name => sensitiveName.test(name));
+
 /** Sanitize before persistence. Never emit or retain provider values as evidence metadata. */
-export function sanitizeEvidenceText(raw: string, options: { maxBytes: number; paths?: string[]; truncated?: boolean; startsMidLine?: boolean; balanced?: boolean; redactLocalPaths?: boolean }): EvidenceText {
+export function sanitizeEvidenceText(raw: string, options: SanitizeOptions): EvidenceText {
+  return sanitize(raw, options, sensitiveNames());
+}
+
+/** Scan environment names once per synchronous batch. Never cache secrets or names across requests. */
+export function sanitizeEvidenceBatch(values: readonly string[], options: SanitizeOptions): EvidenceText[] {
+  if (values.length === 0) return [];
+  const names = sensitiveNames();
+  return values.map(raw => sanitize(raw, options, names));
+}
+
+function sanitize(raw: string, options: SanitizeOptions, names: string[]): EvidenceText {
   let text = raw;
   let redacted = false;
   const replace = (pattern: string | RegExp, replacement: string) => {
@@ -31,8 +46,9 @@ export function sanitizeEvidenceText(raw: string, options: { maxBytes: number; p
   replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
   // eslint-disable-next-line no-control-regex -- Remove nonprinting controls from the retained evidence snapshot.
   replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!/(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|CREDENTIAL|PRIVATE_?KEY|COOKIE|AUTHORIZATION)/i.test(name) || !value || value.length < 4) continue;
+  for (const name of names) {
+    const value = process.env[name];
+    if (!value || value.length < 4) continue;
     replace(value, '[REDACTED]');
     if (encodeURIComponent(value) !== value) replace(encodeURIComponent(value), '[REDACTED]');
   }

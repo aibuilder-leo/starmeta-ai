@@ -520,6 +520,23 @@ describe('learning evidence lifecycle', () => {
     expect(decide(item.id, 1, 'ready', 'accept').items).toEqual([]);
   });
 
+  it('rechecks redaction when the environment changes between learning requests', () => {
+    const { task, decided, view } = harness();
+    const previous = process.env.RD_LEARNING_TEST_SECRET;
+    const phrase = 'deduplication sample/47';
+    try {
+      for (const id of ['a', 'b']) decided(task(id), 1, '补齐导入检查 ' + encodeURIComponent(phrase));
+      expect(view().items).toHaveLength(1);
+      process.env.RD_LEARNING_TEST_SECRET = phrase;
+      expect(view().items).toEqual([]);
+      process.env.RD_LEARNING_TEST_SECRET = 'another synthetic phrase';
+      expect(view().items).toHaveLength(1);
+    } finally {
+      if (previous === undefined) delete process.env.RD_LEARNING_TEST_SECRET;
+      else process.env.RD_LEARNING_TEST_SECRET = previous;
+    }
+  });
+
   it('bounds the candidate list and never groups unrelated redacted secrets as the same text', () => {
     const { task, decided, view, db } = harness();
     for (const id of ['first', 'second']) decided(task(id), 1, '不得记录 password=' + id);

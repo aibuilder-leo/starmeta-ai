@@ -3,7 +3,7 @@ import {
 } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
 import type { Db } from '../db';
-import { sanitizeEvidenceText } from '../evidence-text';
+import { sanitizeEvidenceBatch } from '../evidence-text';
 import { independentVerificationSql } from './growth-feedback';
 import { TRUSTED_MEMORY_SOURCE } from './growth-support';
 
@@ -45,7 +45,16 @@ const taskColumns = 't.id AS taskId,t.title AS example,t.public_number AS taskPu
 const parameters = (scope: LearningScope) => [scope.assignedAt > scope.since ? scope.assignedAt : scope.since,
   scope.until, scope.projectId, scope.employeeId, scope.templateId, sourceLimit + 1];
 const clipped = (text: string, size: number) => text.slice(0, size).replace(/[\uD800-\uDBFF]$/u, '').trim();
-const clean = (text: string) => sanitizeEvidenceText(text, { maxBytes: 2000 }).text.replace(/\s+/gu, ' ').trim();
+type Clean = (text: string) => string;
+
+// Evidence can repeat across hundreds of roots. Only retain this lookup for the current source query.
+function cleanSources(values: (string | null)[]): Clean {
+  const unique = [...new Set(values.filter(value => value !== null))];
+  const safe = sanitizeEvidenceBatch(unique, { maxBytes: 2000 });
+  const texts = new Map(unique.map((value, i) => [value, safe[i]!.text.replace(/\s+/gu, ' ').trim()]));
+  return text => texts.get(text) ?? '';
+}
+
 const normalize = (text: string) => text.normalize('NFKC').trim().replace(/[。！？,.!?]+$/u, '').toLowerCase();
 const infrastructure = /(?:沙箱|容器|运行器|服务器|基础设施|模型|外部服务|网络|代理|网关|依赖|环境|凭证).{0,8}(?:不可用|缺失|中断|未就绪|未配置|未安装|超时|过期|故障|停机|限流|不足|连接失败|安装失败)|runner_unavailable|provider_unavailable|rate.limit|command not found|ECONNREFUSED/iu;
 
@@ -64,7 +73,7 @@ function signalKey(signal: Signal, workKind: string, identity: unknown) {
   return requestHash([signal, workKind, identity]);
 }
 
-function fact(row: Review | Verification, source: GrowthLearningEvidence, signal: Signal, identity: unknown, subject: string,
+function fact(clean: Clean, row: Review | Verification, source: GrowthLearningEvidence, signal: Signal, identity: unknown, subject: string,
   binding: unknown, resolution?: GrowthLearningEvidence): Fact {
   return { key: signalKey(signal, row.workKind, identity), signal, subject, source, resolution,
     example: clean(row.example) || row.taskPublicNumber, workKind: row.workKind,
@@ -109,6 +118,7 @@ function reviewFacts(db: Db, scope: LearningScope) {
   const facts: Fact[] = [];
   const accepted = new Map<string, GrowthLearningEvidence>();
   const rowsInScope = rows.slice(0, sourceLimit);
+  const clean = cleanSources(rowsInScope.flatMap(row => [row.example, row.reason, row.rule, row.comment]));
   for (const row of rowsInScope) {
     if (row.decision !== 'accept' || row.falsePassVersion !== null || accepted.has(row.taskId)) continue;
     const proof = evidence(row, 'accepted', '后续交付已由审阅人验收');
@@ -119,7 +129,7 @@ function reviewFacts(db: Db, scope: LearningScope) {
       if (!row.reason) continue;
       const subject = clean(row.reason);
       const source = evidence(row, 'false_pass', '验收后登记假通过，' + subject);
-      if (source && subject) facts.push(fact(row, source, 'false_pass', normalize(subject), subject, row.falsePassVersion));
+      if (source && subject) facts.push(fact(clean, row, source, 'false_pass', normalize(subject), subject, row.falsePassVersion));
       continue;
     }
     if (row.decision !== 'reject') continue;
@@ -130,13 +140,13 @@ function reviewFacts(db: Db, scope: LearningScope) {
     if (row.feedback === 'same_cause' && row.ruleId && row.rule) {
       const source = evidence(row, 'rejected', '审阅已确认同因，' + comment);
       const subject = clean(row.rule);
-      if (source && subject) facts.push(fact(row, source, 'recurrence', [row.ruleId, row.ruleRevision], subject, comment, resolved));
+      if (source && subject) facts.push(fact(clean, row, source, 'recurrence', [row.ruleId, row.ruleRevision], subject, comment, resolved));
     } else if (row.feedback === null) {
       // Text equality is an observation only. It never changes the recurrence metric.
       const label = normalize(comment);
       const source = evidence(row, 'rejected', comment);
       if (source && label.length >= 6 && !label.includes('[redacted]')) {
-        facts.push(fact(row, source, 'review', label, comment, comment, resolved));
+        facts.push(fact(clean, row, source, 'review', label, comment, comment, resolved));
       }
     }
   }
@@ -201,9 +211,11 @@ function verificationFacts(db: Db, scope: LearningScope) {
   const facts: Fact[] = [];
   const controls = new Map<string, GrowthLearningEvidence[]>();
   const repairs = new Map<string, { event: GrowthLearningEvidence; commit: string }>();
+  const observed = rows.slice(0, sourceLimit).map(row => ({ row, results: checks(row) }));
+  const clean = cleanSources(observed.flatMap(({ row, results }) => [row.example, ...results.map(check => check.text)]));
   // Rows are newest first. A later pass counts as a repair only for the same task, plan, check and baseline.
-  for (const row of rows.slice(0, sourceLimit)) {
-    for (const check of checks(row)) {
+  for (const { row, results } of observed) {
+    for (const check of results) {
       const subject = clean(check.text);
       if (!subject || infrastructure.test(subject)) continue;
       const identity = [normalize(subject), [...check.commandIds].sort()];
@@ -225,7 +237,7 @@ function verificationFacts(db: Db, scope: LearningScope) {
         if (!source) continue;
         const after = repairs.get(pair);
         const repaired = after && after.commit !== row.commit ? after : undefined;
-        facts.push(fact(row, source, 'verification', identity, subject,
+        facts.push(fact(clean, row, source, 'verification', identity, subject,
           [row.base, row.planId, row.commit, repaired?.commit], repaired?.event));
       }
     }

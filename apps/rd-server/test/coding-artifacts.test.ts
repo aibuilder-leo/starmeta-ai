@@ -6,7 +6,7 @@ import { reviewAdditions, reviewContext } from '../src/control-plane/candidate-r
 import { reviewBuiltinImports } from '../src/control-plane/review-imports';
 import { captureCodingArtifacts, persistedCodingArtifacts } from '../src/coding-artifacts';
 import { executeProjectCommand } from '../src/commands';
-import { sanitizeEvidenceText } from '../src/evidence-text';
+import { sanitizeEvidenceBatch, sanitizeEvidenceText } from '../src/evidence-text';
 import { gitOk } from '../src/git';
 import { ensureSeedRepo } from '../src/workspace';
 
@@ -158,6 +158,25 @@ describe('bounded immutable coding artifacts', () => {
       expect(captureCodingArtifacts({ cwd: f.repo.path, home: f.home, baseSha: previous, commitSha: f.commit() }).patch.reason).toBe('binary_only');
       expect(captureCodingArtifacts({ cwd: f.repo.path, home: f.home, baseSha: f.repo.sha, commitSha: 'f'.repeat(40) })).toMatchObject({ status: 'unavailable', totals: null, patch: { status: 'unavailable' } });
     } finally { f.cleanup(); }
+  });
+
+  it('applies the same redaction and byte limits to a batch, including credentials rotated between reads', () => {
+    const previous = process.env.RD_ARTIFACT_API_KEY;
+    const options = { maxBytes: 50 };
+    try {
+      for (const token of ['sample/alpha value', 'sample/beta value']) {
+        process.env.RD_ARTIFACT_API_KEY = token;
+        const values = [token, encodeURIComponent(token), '检查 /home/demo/example', '边界'.repeat(20), ''];
+        const result = sanitizeEvidenceBatch(values, options);
+        expect(result).toEqual(values.map(value => sanitizeEvidenceText(value, options)));
+        expect(result.slice(0, 2).map(row => row.text)).toEqual(['[REDACTED]', '[REDACTED]']);
+        expect(result[2]?.text).not.toContain('/home/demo');
+        expect(result[3]?.truncated).toBe(true);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.RD_ARTIFACT_API_KEY;
+      else process.env.RD_ARTIFACT_API_KEY = previous;
+    }
   });
 
   it('removes credentials, host paths and terminal controls before retaining text', () => {
