@@ -203,7 +203,8 @@ export class GrowthTrials {
     const key = environment(provider);
     if (!key || !provider) return;
     const pending = db.all<{ id: string }>(`SELECT l.sandbox_id AS id FROM p1_trial_leases l JOIN p1_trial_runs r ON l.run_id=r.id
-      WHERE l.released_at IS NULL AND r.state='failed' AND l.provider_hash=? LIMIT 10`, key);
+      WHERE l.released_at IS NULL AND r.state='failed' AND l.provider_hash=? AND (l.verify_after IS NULL OR l.verify_after<=?)
+      ORDER BY l.last_check_at,l.acquired_at LIMIT 10`, key, now());
     for (const lease of pending) await releaseLease(db, provider, lease.id, now);
   }
 

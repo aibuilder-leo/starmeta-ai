@@ -303,6 +303,25 @@ describe('V13a Pod 沙箱提供方（合成运行时）', () => {
       .toThrow('沙箱镜像必须按摘要固定');
   });
 
+  it.each(['/networkpolicies', '/pods'])('finishes an in-flight %s write on cancellation without starting another operation', async resource => {
+    const cluster = fakeKubernetes();
+    const control = new AbortController();
+    let postAborted = false;
+    const sandbox = provider({ execChannel: fakeExec(), fetchImpl: async (url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith(resource)) {
+        control.abort();
+        postAborted = Boolean(init.signal?.aborted);
+      }
+      return cluster.fetchImpl(url, init);
+    } });
+    sandbox.setAdmission({ available: true });
+    await expect(sandbox.acquire({ taskId: 'trial_cancel-off', employeeId: 'emp_1', purpose: 'verify', epoch: 1,
+      egress: [], limits, signal: control.signal, onProvision: () => {} })).rejects.toThrow();
+    expect(postAborted).toBe(false);
+    expect(cluster.calls.at(-1)?.url.endsWith(resource)).toBe(true);
+    expect(cluster.calls.at(-1)?.method).toBe('POST');
+  });
+
   it('records identity before provisioning and reclaims only the matching verification resources', async () => {
     const cluster = fakeKubernetes();
     let provisioned = false;

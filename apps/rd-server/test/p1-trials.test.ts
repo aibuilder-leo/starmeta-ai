@@ -1,6 +1,8 @@
 import { ErrorCodes, GrowthTrialPage, type GrowthTrialAction, type TrialCheck } from '@starmeta-ai/contracts/rd';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
+import { P1Growth } from '../src/p1/growth';
+import { P1Learning } from '../src/p1/learning';
 import { registerP1LearningRoutes } from '../src/p1/learning-http';
 import { employeeId, harness, member, now, outsider, owner, projectId, viewer } from './learning-fixture';
 import { TrialTransport } from './trial-transport';
@@ -110,6 +112,37 @@ describe('independent shadow trials', () => {
     expect(result).toMatchObject({ state: 'completed', steps: 9, report: { result: 'inconclusive' } });
     expect(() => call({ ...scope, action: 'observe', runId: result.id, percent: 100, token: read().token })).toThrow();
   }, 45000);
+
+  it('preserves trials and observations when dispatch only changes the recency order', async () => {
+    const { db, access, feedback, task, provider, call, start, read, finish, move, scope } = setup({ full: true });
+    feedback('other', 'unrelated', [], '重复核对仓库阈值是否超过警戒线');
+    let selectedAt = now;
+    const growth = new P1Growth(db, access, () => selectedAt);
+    const order = () => growth.trialRanking(owner, { employeeId, projectId, goal: '核对重复导入' },
+      { memoryId: 'mem', revision: 1 }).ranked.map(([, size]) => Math.sign(size));
+    function dispatch(id: string, goal: string, at: string) {
+      task(id);
+      selectedAt = at;
+      move(at);
+      db.run("UPDATE tasks SET state='queued',goal=?,created_at=? WHERE id=?", goal, at, id);
+      return growth.freezeTaskContext(id).memories.map(m => m.id);
+    }
+    expect(order()).toEqual([-1, 1]);
+    let resume!: () => void;
+    provider.pauses = new Promise<void>(resolve => { resume = resolve; });
+    call(start());
+    await vi.waitFor(() => expect(provider.boxes.size).toBe(1));
+    try {
+      expect(dispatch('during', '仓库阈值', '2026-12-25T10:01:00.000Z')).toEqual(['other']);
+      expect(order()).toEqual([1, -1]);
+    } finally { resume(); }
+    const result = await finish();
+    expect(result).toMatchObject({ state: 'completed', report: { result: 'retain' } });
+    call({ ...scope, action: 'observe', token: read().token, runId: result.id, percent: 100 });
+    expect(dispatch('after', '同一文件', '2026-12-25T10:02:00.000Z')).toEqual(['mem']);
+    expect(order()).toEqual([-1, 1]);
+    expect(read().observation).toMatchObject({ state: 'watching', sampled: 1 });
+  });
 
   it('observes only new and eligible roots, cannot activate a method, and allows the owner to stop', async () => {
     const { read, start, call, finish, db, scope, move, task } = setup({ full: true });
@@ -275,8 +308,43 @@ describe('trial authority and recovery', () => {
     else expect(() => call(request)).toThrow();
   });
 
+  it('rechecks an uncertain creation after cancellation even when the initial cleanup saw two 404s', async () => {
+    const { db, access, resources, query, provider, start, call, read, finish, trials, move, scope } = setup({ full: true });
+    let resume!: () => void;
+    provider.pauses = new Promise<void>(resolve => { resume = resolve; });
+    provider.rejectAcquisition = true;
+    const pending = new Set<string>();
+    const seen: boolean[] = [];
+    const cleanup = vi.spyOn(provider, 'release').mockImplementation(async id => {
+      seen.push(pending.delete(id));
+      return { confirmed: true };
+    });
+    const run = call(start()).runs[0]!;
+    await vi.waitFor(() => expect(provider.boxes.size).toBe(1));
+    call({ ...scope, action: 'cancel', token: read().token, runId: run.id });
+    resume();
+    expect(await finish()).toMatchObject({ state: 'failed', failure: 'cancelled', steps: 0 });
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(read().blocked).toBe('capacity');
+    expect(db.get('SELECT released_at FROM p1_trial_leases')).toEqual({ released_at: null });
+    move('2026-12-25T10:00:45.000Z');
+    await trials.drain();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    await trials.close();
+    // The API server commits the timed-out write after the first readback and a restart.
+    pending.add('sbx_1');
+    const restarted = new P1Learning(db, access, () => '2026-12-25T10:02:05.000Z', resources).trials;
+    await restarted.drain();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(cleanup).toHaveBeenLastCalledWith('sbx_1', run.id + '-off');
+    expect(seen).toEqual([false, true]);
+    expect(pending.size).toBe(0);
+    expect(restarted.read(owner, query).blocked).toBe('retry');
+    await restarted.close();
+  });
+
   it('registers the lease before provisioning, including an unknown create outcome', async () => {
-    const { db, start, call, finish, provider } = setup({ full: true });
+    const { db, start, call, finish, provider, trials, move, read } = setup({ full: true });
     provider.rejectAcquisition = true;
     let resume!: () => void;
     provider.pauses = new Promise<void>(resolve => { resume = resolve; });
@@ -285,6 +353,10 @@ describe('trial authority and recovery', () => {
     resume();
     expect(await finish()).toMatchObject({ state: 'failed', failure: 'acquire', steps: 0 });
     expect(provider.released).toEqual(['sbx_1']);
+    expect(read().blocked).toBe('capacity');
+    move('2026-12-25T10:02:15.000Z');
+    await trials.drain();
+    expect(provider.released).toEqual(['sbx_1', 'sbx_1']);
     expect(db.get('SELECT 1 FROM p1_trial_leases WHERE released_at IS NULL')).toBeUndefined();
   });
 

@@ -78,8 +78,12 @@ export function develop(db: Db, access: ProjectAccess, caller: CallerContext, ta
   };
   const preview = examples.map(({ kind, goal }) => ({ q: input(goal), label: kind === 'positive' }));
   const current = preview.map(({ q }) => decision(rule, q, 'current'));
+  const choices = {
+    veto: preview.map(({ q }) => decision(rule, q, 'veto')),
+    contrast: preview.map(({ q }) => decision(rule, q, 'contrast')),
+  };
   const option = <T extends TrialPolicy>(policy: T) => {
-    const selections = preview.map(({ q }) => decision(rule, q, policy));
+    const selections = choices[policy];
     return {
       policy, fingerprint: fingerprint([program, item.id, item.version, policy, rule, dictionary, ref ?? null]),
       publicCorrect: selections.filter((value, i) => value === preview[i]!.label).length,
@@ -90,6 +94,8 @@ export function develop(db: Db, access: ProjectAccess, caller: CallerContext, ta
   const currentCorrect = current.filter((value, i) => value === preview[i]!.label).length;
   // A tie keeps the smaller intervention. Never pick the winner using held-out results.
   const chosen = options[1].publicCorrect > options[0].publicCorrect ? options[1] : options[0];
-  const publicProof = fingerprint([memory?.text ?? null, preview]);
+  // Dispatch updates last_used_at. Bind authorization to each public decision, not
+  // the incidental ordering of ranked records. Actual trial inputs stay frozen.
+  const publicProof = fingerprint([memory?.text ?? null, current, choices]);
   return { options, publicProof, currentCorrect, publicTotal: current.length, chosen, input, rule, ref };
 }

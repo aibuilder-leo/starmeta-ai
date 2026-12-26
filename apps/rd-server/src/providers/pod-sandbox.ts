@@ -358,16 +358,20 @@ export class PodSandboxProvider implements SandboxProvider {
     const policy = buildNetworkPolicy({ sandboxId, taskId: req.taskId, purpose: req.purpose, egress: req.egress });
     req.signal?.throwIfAborted();
     req.onProvision?.({ sandboxId, remoteRef: manifest.metadata.name });
-    const applied = await this.request(resource + '/networkpolicies', { method: 'POST', body: policy }, NETWORK_API, req.signal);
+    // Do not tear down an in-flight write on caller cancellation. Observe its
+    // response (or provider timeout), then stop before the next operation.
+    const applied = await this.request(resource + '/networkpolicies', { method: 'POST', body: policy }, NETWORK_API);
     if (!applied.ok) throw new PodSandboxError('pod_sandbox_rejected', '沙箱网络策略创建被拒绝');
     const podName = manifest.metadata.name;
     const podPath = resource + '/pods/' + encodeURIComponent(podName);
     this.pods.set(sandboxId, podName);
     try {
-      const created = await this.request(resource + '/pods', { method: 'POST', body: manifest }, CORE_API, req.signal);
+      req.signal?.throwIfAborted();
+      const created = await this.request(resource + '/pods', { method: 'POST', body: manifest }, CORE_API);
+      req.signal?.throwIfAborted();
       if (created.status === 409) {
         this.pods.delete(sandboxId);
-        await this.request(resource + '/networkpolicies/' + encodeURIComponent(podName), { method: 'DELETE' }, NETWORK_API);
+        if (!req.onProvision) await this.request(resource + '/networkpolicies/' + encodeURIComponent(podName), { method: 'DELETE' }, NETWORK_API);
         throw new PodSandboxError('pod_sandbox_rejected', '沙箱名称冲突，未创建沙箱');
       }
       if (!created.ok) throw new PodSandboxError('pod_sandbox_rejected', '沙箱创建被拒绝');

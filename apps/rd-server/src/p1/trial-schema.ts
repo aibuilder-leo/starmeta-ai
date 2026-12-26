@@ -52,7 +52,8 @@ export function migrateGrowthTrials(db: Db) {
     CREATE TABLE p1_trial_leases (
       run_id TEXT NOT NULL REFERENCES p1_trial_runs(id), arm TEXT NOT NULL,
       sandbox_id TEXT NOT NULL UNIQUE, remote_ref TEXT NOT NULL UNIQUE,
-      provider_hash TEXT NOT NULL, acquired_at TEXT NOT NULL, released_at TEXT,
+      provider_hash TEXT NOT NULL, acquired_at TEXT NOT NULL, ready_at TEXT,
+      verify_after TEXT, last_check_at TEXT, released_at TEXT,
       PRIMARY KEY(run_id,arm)
     );
     CREATE INDEX p1_trial_cleanup ON p1_trial_leases(released_at) WHERE released_at IS NULL;

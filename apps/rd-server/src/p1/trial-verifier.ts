@@ -103,14 +103,29 @@ async function repeat(job: Job, sandboxId: string, arm: TrialArm) {
   return { readings: readings!, elapsedMs };
 }
 
+// An interrupted CREATE may commit after a successful 404 readback. A lease is
+// uncertain from the pre-write reservation until the Pod has been acknowledged.
+// Recheck absence after the API write window, including after a process restart.
+const SETTLE_MS = 120_000;
 export async function releaseLease(db: Db, provider: SandboxProvider, id: string, now: () => string) {
-  const lease = db.get<{ task: string }>(`SELECT run_id || '-' || arm AS task FROM p1_trial_leases
+  const lease = db.get<{ task: string; ready_at: string | null; verify_after: string | null }>(`SELECT
+    run_id || '-' || arm AS task,ready_at,verify_after FROM p1_trial_leases
     WHERE sandbox_id=? AND provider_hash=? AND released_at IS NULL`, id, environment(provider) ?? null);
-  if (!lease) return false;
+  if (!lease) return 'unconfirmed';
+  if (lease.verify_after && lease.verify_after > now()) return 'waiting';
   const result = await provider.release(id, lease.task).catch(() => undefined);
-  if (!result?.confirmed) return false;
-  db.run('UPDATE p1_trial_leases SET released_at=? WHERE sandbox_id=? AND released_at IS NULL', now(), id);
-  return true;
+  const at = now();
+  if (!result?.confirmed) {
+    db.run('UPDATE p1_trial_leases SET last_check_at=? WHERE sandbox_id=?', at, id);
+    return 'unconfirmed';
+  }
+  if (!lease.ready_at && !lease.verify_after) {
+    db.run('UPDATE p1_trial_leases SET last_check_at=?,verify_after=? WHERE sandbox_id=?',
+      at, new Date(Date.parse(at) + SETTLE_MS).toISOString(), id);
+    return 'waiting';
+  }
+  db.run('UPDATE p1_trial_leases SET last_check_at=?,released_at=? WHERE sandbox_id=? AND released_at IS NULL', at, at, id);
+  return 'released';
 }
 
 async function armResults(job: Job, arm: TrialArm) {
@@ -135,9 +150,10 @@ async function armResults(job: Job, arm: TrialArm) {
         limits: { wallMs: job.remaining(), memoryMb: 256, cpus: 1 }, onProvision, signal: job.signal });
     } catch (e) { throw e instanceof TrialProblem ? e : new TrialProblem('acquire'); }
     if (reserved?.sandboxId !== lease.sandboxId || reserved?.remoteRef !== lease.remoteRef) throw new TrialProblem('invalid_receipt');
+    db.run('UPDATE p1_trial_leases SET ready_at=? WHERE sandbox_id=? AND run_id=? AND arm=?', now(), lease.sandboxId, runId, arm);
     outcome = await repeat(job, lease.sandboxId, arm);
   } catch (e) { failure = e; }
-  if (reserved && !await releaseLease(db, provider, reserved.sandboxId, now)) throw new TrialProblem('release');
+  if (reserved && await releaseLease(db, provider, reserved.sandboxId, now) === 'unconfirmed') throw new TrialProblem('release');
   if (!outcome) throw failure instanceof TrialProblem ? failure : new TrialProblem('execute');
   return outcome;
 }
