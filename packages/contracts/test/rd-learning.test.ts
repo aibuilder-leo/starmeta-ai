@@ -51,6 +51,24 @@ describe('employee learning contracts', () => {
     }
   });
 
+  it('requires separate rejected roots tied to one memory revision for confirmed recurrences', () => {
+    const a = { ...evidence, kind: 'rejected', memoryId: 'rule', memoryRevision: 1, summary: '网络超时后重复写入订单' };
+    const b = { ...a, taskId: 'other', taskPublicNumber: 'T-002', sourceId: 'another-review' };
+    const accepted = { ...evidence, kind: 'accepted', sourceId: 'fixed', deliveryVersion: 3 };
+    const check = (rows: unknown[], taskCount = 2) => ({
+      ...page, items: [{ ...item, taskCount, signal: 'recurrence', evidence: rows }],
+    });
+    expect(BrowserPage.parse(GrowthLearningPage.parse(check([a, b, accepted])))).toEqual(check([a, b, accepted]));
+    for (const invalid of [
+      check([a, accepted]), check([a, { ...b, taskId: a.taskId }]), check([a, b], 1),
+      check([a, { ...b, memoryId: 'other' }]), check([a, { ...b, memoryRevision: 2 }]),
+      check([a, { ...b, memoryId: undefined, memoryRevision: undefined }]),
+    ]) {
+      expect(GrowthLearningPage.safeParse(invalid).success).toBe(false);
+      expect(BrowserPage.safeParse(invalid).success).toBe(false);
+    }
+  });
+
   it('distinguishes independently verified controls from later passes on the original task', () => {
     const identity = { baseSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), planVersionId: 'v2' };
     const control = { ...evidence, ...identity, kind: 'control', taskId: 'other' };

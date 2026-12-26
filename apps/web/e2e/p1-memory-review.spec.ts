@@ -231,6 +231,8 @@ async function openLearning(page: Page, canManage = true) {
     evidence: [
       { taskId: 'tsk_1', taskPublicNumber: 'T-1', sourceId: 'review-1', at, kind: 'rejected',
         deliveryVersion: 1, summary: '同一文件重复写入', employeeRevisionId: 'revision-1', memoryId: 'm1', memoryRevision: 2 },
+      { taskId: 'tsk_2', taskPublicNumber: 'T-2', sourceId: 'review-3', at, kind: 'rejected',
+        deliveryVersion: 1, summary: '网络超时后重试导致订单重复', employeeRevisionId: 'revision-1', memoryId: 'm1', memoryRevision: 2 },
       { taskId: 'tsk_1', taskPublicNumber: 'T-1', sourceId: 'review-2', at, kind: 'accepted', deliveryVersion: 2, summary: '修复后通过审阅' },
     ],
     method: { trigger: '批量写入订单', exclude: '只读查询或导出', stopWhen: '允许重复创建时停止。', steps: ['先提交同一订单两次'], checks: ['只增加一笔记录'] },
@@ -305,6 +307,7 @@ test('按项目复核来源、编辑正反练习、确认与搁置，修改需�
   await expect(region).toContainText('允许重复创建时停止。');
   await region.getByText(/查看来源与后续结果/).click();
   await expect(region.getByRole('link', { name: 'T-1' }).first()).toHaveAttribute('href', /brief\/tsk_1/);
+  await expect(region.getByRole('link', { name: 'T-2' })).toHaveAttribute('href', /brief\/tsk_2/);
   await expect(region.getByText('修复后通过审阅')).toBeVisible();
   await region.getByText(/预览练习与预期结果/).click();
   await expect(region.getByText('导出已有订单', { exact: true })).toBeVisible();

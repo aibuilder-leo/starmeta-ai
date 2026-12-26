@@ -41,7 +41,7 @@ async function verifyLearning(server: OpenedServer, owner: Page, withMemory: boo
   // Historical reviews in this disposable project exercise both the SQL aggregation and the authenticated HTTP routes.
   const db = server.cp.store.database;
   const subject = db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', issuer, 'owner')!.id;
-  const reason = '相同文件重复导入会写入两笔订单';
+  const reason = withMemory ? '网络超时后重试导入会写入两笔订单' : '相同文件重复导入会写入两笔订单';
   const now = new Date().toISOString();
   db.tx(() => {
     if (withMemory) {
