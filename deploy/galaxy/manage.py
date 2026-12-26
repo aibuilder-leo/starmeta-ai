@@ -38,6 +38,21 @@ def script(name, *args, tsx=False):
     return NODE + (["--import", "tsx"] if tsx else []) + ["-e", (HERE / (name + ".mjs")).read_text(), *args]
 
 
+def target_schema(source):
+    marker = re.search(rb"^export const P1_SCHEMA_VERSION = (\d+);", source, re.M)
+    if marker:
+        return int(marker.group(1))
+    # Before v19, the batch runner used a literal upper bound.
+    require(b"if (applied < 10 || applied > 18)" in source, "Cannot identify the writable schema.")
+    return 18
+
+
+def check_schema(current, release):
+    target = release.get("schema", 18)
+    require(type(current) is int and current in (18, 19) and current <= target,
+            "Unsupported schema or downgrade. Check the paired backup and restoration plan.")
+
+
 def pin(args):
     git = ["git", "-C", str(HERE.parent.parent)]
     rev = run([*git, "rev-parse", "--verify", args.revision + "^{commit}"]).decode().strip()
@@ -46,8 +61,9 @@ def pin(args):
     tree = run([*git, "archive", rev, "--", *paths])
     with tarfile.open(fileobj=io.BytesIO(tree)) as tar:
         hashes = {e.name: hashlib.sha256(tar.extractfile(e).read()).hexdigest() for e in tar if e.isfile()}
+        schema = target_schema(tar.extractfile("apps/rd-server/src/p1/migrations.ts").read())
     source = "".join(f"{name} {hashes[name]}\n" for name in sorted(hashes)).encode()
-    manifest = dict(revision=rev, image=args.image, sandbox=args.sandbox, tree=hashlib.sha256(source).hexdigest())
+    manifest = dict(revision=rev, schema=schema, image=args.image, sandbox=args.sandbox, tree=hashlib.sha256(source).hexdigest())
     check_manifest(manifest)
     print(json.dumps(manifest, indent=2))
 
@@ -57,6 +73,8 @@ def check_manifest(m):
                        ("image", IMAGE), ("sandbox", IMAGE)]:
         require(re.fullmatch(regex, m.get(key, "")), f"Invalid {key}. Pin images by digest.")
     require(m["image"] != m["sandbox"], "Use separate control and sandbox images.")
+    schema = m.get("schema", 18)
+    require(type(schema) is int and schema in (18, 19), "Unsupported target schema.")
 
 
 def by_name(items, name):
@@ -145,7 +163,7 @@ def plan(deployment, release, args, signature):
         volumes.append({"name":"snapshot-temp","emptyDir":{}})
     tmp = mount("snapshot-temp", "/tmp")
     jobs = [
-        init("verify-release", image, script("verify", release["tree"], rev), []),
+        init("verify-release", image, script("verify", release["tree"], rev, str(release.get("schema", 18))), []),
         init("snapshot-before-upgrade", old, script("snapshot", "snapshot", backup, signature, tsx=True),
              [mount("data", "/data"), tmp]),
         init("intake-credentials", image, copy_keys,
@@ -189,7 +207,7 @@ def rollout(args):
         if state.get("registered"):
             require(by_name(before["spec"]["template"]["spec"]["containers"][0]["env"],
                             "STARMATE_INTAKE_FILE").get("value"), "Check the existing envFrom registration first.")
-        require(state["schema"] == 18, "Expected schema 18. Check migration and restoration compatibility.")
+        check_schema(state["schema"], release)
         busy = {k:v for k,v in state["busy"].items() if v}
         require(not busy, "Work in progress. Wait before rolling out: " + json.dumps(busy))
         return state["signature"]
@@ -230,7 +248,10 @@ def rollout(args):
     require(current["metadata"]["generation"] == generation and current["status"].get("readyReplicas")==1
             and main["image"] == release["image"] and by_name(main["env"],SB_IMAGE)["value"]==release["sandbox"],
             "Unexpected running revision.")
-    remote(script("verify",release["tree"],release["revision"]))
+    target = release.get("schema", 18)
+    remote(script("verify",release["tree"],release["revision"],str(target)))
+    require(json.loads(remote(script("snapshot","status",tsx=True)))["schema"] == target,
+            "Unexpected schema after rollout. Check startup and migration logs.")
     ready = ("const f=require('fs');const receipt=JSON.parse(f.readFileSync(process.argv[1]+'/receipt.json','utf8'));"
              "if(!receipt.drill||receipt.signature!==process.argv[2])process.exit(3);"
              "fetch('http://127.0.0.1:'+(process.env.STARMATE_PORT||4010)+'/readyz').then(r=>{if(!r.ok)process.exit(4)})")

@@ -25,7 +25,7 @@ extra=()
 
 - 还没有工作台时，先按[可写工作台部署说明](../README.md)准备 OIDC、路由、运行时 Secret、数据卷和沙箱 RBAC。用 [Helm 配置](../helm/starmeta/values.yaml)设置 `mode: writable`、`image`（取 release.json 的 image）、`writable.authSecret`、`writable.runtimeSecret`、`writable.dataClaim` 和 `writable.serviceAccountName`。可用 `helm install "$APP" "$KIT/../helm/starmeta" --kube-context "$CTX" -n "$NS" -f /private/team-values.yaml --wait` 安装新实例。已有实例跳过此命令。后续用脚本升级时，避免 Helm 或 GitOps 同时覆盖这个 Deployment 的镜像及挂载。
 - 工作台用 `writable.nodeSelector` 落在能经 EIP 访问 Galaxy、EzOne 和模型的节点。可选 GitHub 连接器用自己的 `githubConnector.nodeSelector` 选择公网 NAT 子网。逐节点确认 DNS、TLS 和目标 API 可达。不要把仓库或模型凭证交给沙箱。
-- 工作台须为单个就绪的 workbench 容器、单副本 Recreate、镜像按摘要固定、`/data` 独占可写 PVC、两库齐全且主库 schema 18。保留旧镜像、旧 Secret 和独立备份。检查 PVC 有备份、副本恢复演练和检出所需空间。应用入口的 `ORIGIN` 须等于 `STARMATE_P1_PUBLIC_ORIGIN`，只含协议、主机和可选端口，忽略路由前缀。
+- 工作台须为单个就绪的 workbench 容器、单副本 Recreate、镜像按摘要固定、`/data` 独占可写 PVC、两库齐全且主库为 v18 或 v19。`pin` 从指定提交读取目标版本。已有 v18 可升级到 v19，同版本可重新发布。旧发布清单没有 `schema` 字段时按 v18 处理，不能用于已升级至 v19 的数据库。保留旧镜像、旧 Secret 和独立备份。检查 PVC 有备份、副本恢复演练和检出所需空间。应用入口的 `ORIGIN` 须等于 `STARMATE_P1_PUBLIC_ORIGIN`，只含协议、主机和可选端口，忽略路由前缀。
 - 按 [env.example](../env.example) 配好真实 DSH、模型地址、密钥与名称。要求最高思考强度时，先核实网关支持，设置 `STARMATE_REASONING_MODELS` 为包含该模型名称的 JSON 数组，`STARMATE_MODEL_FIXED_EFFORT=max`。脚本只设置自动修复执行阶段的超时，默认 45 分钟。
 - 配好 `STARMATE_K8S_*` 的 API 地址、令牌文件、沙箱命名空间、账号、节点选择器和镜像。新环境用 release.json 的 sandbox，设置 `STARMATE_K8S_SANDBOX_REQUIRED=1`。先单独验证 Pod 提供方，获准后启用 `STARMATE_PROVIDER_PROBE_AUTHORIZED=1`。平台若另外保存了沙箱镜像，先核对并更新为同一摘要。
 - 由项目负责人在可写工作台接入 EzOne 仓库，登记能在独立沙箱执行的必需测试，分配有编码和评审能力的员工。先确认项目检出、基线分支和测试成功。
@@ -75,7 +75,7 @@ deploy=(python3 -B "$KIT/manage.py" rollout --context "$CTX" --namespace "$NS"
 2. 选「自动接单」、员工、期限和滚动额度。需要修复才勾选「分析并生成修复补丁」。获准创建真实评审后再勾选「独立验证通过后，推送修复分支并提交 EzOne 评审」，点击「授权自动接单」。已有授权只需恢复原开关。不会回写 Galaxy 或合入目标分支。
 3. 用授权后符合条件的新卡验收。核对只建一个任务，独立验证通过后只有一个任务分支、一条待审记录，目标分支未动。重启后检查同一任务 ID 和开关。若提交响应不确定，先查 EzOne 的分支和评审，避免重复提交。
 4. 关闭「自动接单」会保留同步、已接任务和原授权期限。重开时复查关闭期间符合条件的卡片。要停止同步并收回在途授权，用「撤销授权」。已推送的分支或评审需要单独处理。
-5. 部署未就绪时用 `"${K[@]}" get pods` 和初始化容器状态定位。确认没有后续变更、在途任务或不兼容的数据迁移，核对上一步保存的 PREV 和旧版授权行为，再用 `"${K[@]}" rollout undo "deployment/$APP" --to-revision="$PREV"` 并等待 `"${K[@]}" rollout status "deployment/$APP"`。**回退代码不会回退数据库或外部评审。** 若旧版不认识自动开关，先撤销授权。需要恢复数据时先停写并对账，按备份记录成对恢复两库，禁止覆盖运行中的 PVC。
+5. 部署未就绪时用 `"${K[@]}" get pods` 和初始化容器状态定位。确认没有后续变更、在途任务或不兼容的数据迁移，核对上一步保存的 PREV 和旧版授权行为，再用 `"${K[@]}" rollout undo "deployment/$APP" --to-revision="$PREV"` 并等待 `"${K[@]}" rollout status "deployment/$APP"`。**回退代码不会回退数据库或外部评审。** v19 不能直接切回 v18 镜像，先按[双库恢复说明](../README.md#双库升级和恢复)在隔离目录核验备份与新增记录。若旧版不认识自动开关，先撤销授权。需要恢复数据时先停写并对账，按备份记录成对恢复两库，禁止覆盖运行中的 PVC。
 
 ## 可选验收和构建
 

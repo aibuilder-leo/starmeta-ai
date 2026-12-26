@@ -9,7 +9,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from manage import SB_IMAGE, by_name, check_manifest, plan
+from manage import SB_IMAGE, by_name, check_manifest, check_schema, plan, target_schema
 from offline import stage
 
 
@@ -60,6 +60,25 @@ class RolloutTests(unittest.TestCase):
         self.d = dict(metadata=dict(generation=7, uid="deployment",resourceVersion="456"),
                       spec=dict(replicas=1,strategy={"type":"Recreate"},template=dict(metadata={},spec=spec)),
                       status=dict(readyReplicas=1))
+
+    def test_rejects_unknown_schemas_and_older_images_after_migration(self):
+        current = (Path(__file__).resolve().parents[2] / "apps/rd-server/src/p1/migrations.ts").read_bytes()
+        self.assertEqual(target_schema(current), 19)
+        self.assertEqual(target_schema(b"if (applied < 10 || applied > 18) throw Error()"), 18)
+        with self.assertRaises(SystemExit):
+            target_schema(b"// unsupported")
+        for release in (self.release, {**self.release, "schema": 18}):
+            check_schema(18, release)
+            with self.assertRaises(SystemExit):
+                check_schema(19, release)
+        release = {**self.release, "schema": 19}
+        check_schema(18, release)
+        check_schema(19, release)
+        for unsupported in [17, 20, "19", None]:
+            with self.assertRaises(SystemExit):
+                check_schema(unsupported, release)
+            with self.assertRaises(SystemExit):
+                check_manifest({**release, "schema": unsupported})
 
     def test_pin_and_upgrade_keep_environment_and_ownership(self):
         before = copy.deepcopy(self.d)

@@ -9,6 +9,7 @@ import { snapshotDatabases } from '../backup';
 import type { Db } from '../db';
 import { P1DeliveryDecisions } from './delivery-decisions';
 import { p1MigrationPlan } from './migration-plan';
+import { P1_SCHEMA_VERSION } from './migrations';
 import type { p1AuthConfigFromEnv } from './preview-auth-config';
 import { ProjectMemberships, recordP1Audit, SqliteProjectAccess, type ProjectOwnerClaim } from './project-access';
 import type { P1HttpOptions } from './http';
@@ -45,7 +46,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
     snapshotDatabases(db, dataDir, backups, `pre-p1-${label}-${randomUUID()}.sqlite`);
   };
   return {
-    migrationPlan: p1MigrationPlan(19, {
+    migrationPlan: p1MigrationPlan(P1_SCHEMA_VERSION, {
       11(db) {
         db.exec("CREATE INDEX IF NOT EXISTS rework_wake_by_run ON run_events(task_id,run_id) WHERE type='p1.rework.woken'");
       },
