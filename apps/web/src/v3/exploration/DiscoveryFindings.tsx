@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Delegate } from '../goals/Entry';
 import type { DiscoveryCommand, DiscoveryIdea, DiscoveryReport, DiscoverySignal } from '@starmeta-ai/contracts/rd/browser';
 import type { DiscoveryDraft } from '../assistant/Intake';
 import type { Project } from '../types';
@@ -191,6 +192,10 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
             {cited.map(s => <Source key={s.id} signal={s} projects={report.projects}/>)}
           </details>
           <Feedback key={idea.decision?.at} idea={idea} {...props}/>
+          {current && !props.disabled && idea.decision?.verdict==='adopt' && <div className="xp-actions">
+            <Delegate seed={{origin:{kind:'discovery',reportId:report.id,ideaId:idea.id},projects:projects.map(p=>p.id),
+              objective:[idea.title,idea.proposal,idea.experiment].join('\n'),criterion:idea.measure}}/>
+          </div>}
           {current && !props.disabled && <TaskPrompt key={props.version} idea={idea} cited={cited} task={props.task}/>}
         </article>;
       })}

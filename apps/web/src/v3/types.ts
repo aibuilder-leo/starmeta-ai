@@ -222,6 +222,7 @@ export interface Overview extends PersonalAvailability {
   dispatchableProjectIds?: string[];
   manageableProjectIds?: string[];
   explorationProjectIds?: string[];
+  goals?: true;
   intakeProjectIds?: string[];
   projectRegistration?: { allowed: boolean; issuer: string; selfService?: PersonalRepositoryPolicy };
   preview?: PreviewWorkbenchInfo;

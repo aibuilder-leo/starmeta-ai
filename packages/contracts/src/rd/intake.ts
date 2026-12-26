@@ -17,7 +17,10 @@ export const IntakeRule = z.strictObject({
   employeeId: id, dailyLimit: z.union([z.int().min(1).max(30), z.literal('unlimited')]),
   expiresAt: z.iso.datetime(), repairPaths: IntakeRepairPaths.optional(),
   repairTarget: z.literal('ezone-review').optional(),
-}).refine(rule => !rule.repairTarget || (rule.mode!=='observe' && !!rule.repairPaths));
+  /** Additional restriction on automatic pickup. Only an active, matching goal may trigger it. */
+  goalOnly: z.literal(true).optional(),
+}).refine(rule => !rule.repairTarget || (rule.mode!=='observe' && !!rule.repairPaths))
+  .refine(rule => !rule.goalOnly || ((rule.mode==='auto'||rule.mode==='off') && !!rule.repairPaths));
 export type IntakeRule = z.infer<typeof IntakeRule>;
 
 // Callers can supply links, never a trusted assignee, the service endpoint, or an execution identity.

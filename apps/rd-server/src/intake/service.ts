@@ -13,6 +13,7 @@ import type { PublishRequest } from '../publisher';
 import { readGalaxy, type Detail, type IntakeProfile } from './galaxy';
 import { GalaxyReadError, readGalaxyApi, type GalaxyCredential } from './galaxy-api';
 import { Inbox, pickupPaused } from './inbox';
+import { coversIssue } from '../goals/guard';
 import { IntakeTransfer, transferIntoEmptyBinding } from './transfer';
 
 type ProjectOptions = {
@@ -140,7 +141,7 @@ export class ProjectIntake extends Inbox {
         transferIntoEmptyBinding(this.db,this.id,this.profile,transfer);
         this.audit(requestHash(transfer),'rule:1','rule.transferred');
       }
-      const next = { ...rule,mode:off ? 'off' : rule.mode };
+      const next = { ...rule,mode:off ? 'off' : rule.mode,...(off ? {goalOnly:undefined} : {}) };
       this.db.run('UPDATE intake_bindings SET version=version+1,rule_json=?,grant_hash=?,armed_at=?,problem=NULL WHERE id=?',
         JSON.stringify(next),hash,since,this.id);
       this.db.run("UPDATE intake_items SET version=version+1 WHERE binding=?",this.id);
@@ -219,6 +220,7 @@ export class ProjectIntake extends Inbox {
       const next = this.candidate(item.issue,item.version);
       if (current.version !== version || !next.detail_json || !next.digest || rule.mode === 'observe' ||
           (next.decision !== 'ready' && (!viewer || next.decision !== 'pending')) || !withinLimit(db,id,rule)) return denied();
+      if (!viewer && rule.goalOnly && !coversIssue(db,id,version,JSON.parse(next.detail_json))) return denied();
     };
     check();
     let baseSha: string | undefined;

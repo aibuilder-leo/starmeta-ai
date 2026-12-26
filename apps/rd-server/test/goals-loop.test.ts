@@ -1,0 +1,363 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { type CreateSessionBody, type DelegatedGoal, type GoalBrief, type GoalCommand } from '@starmeta-ai/contracts/rd';
+import { openDatabase, type Db } from '../src/db';
+import { openChatDatabase } from '../src/chat/service';
+import { bindCardTeam, type CardSource } from '../src/chat/task-start';
+import type { ControlPlane } from '../src/control-plane';
+import { GlobalDiscovery } from '../src/discovery/agent';
+import { GoalService } from '../src/goals/service';
+import { workEvidence } from '../src/goals/evidence';
+import { Store } from '../src/store';
+import { ProjectIntake } from '../src/intake/service';
+import * as galaxy from '../src/intake/galaxy';
+
+// Synthetic ledger fixtures exercise evidence joins. No network, external issue or real delivery.
+const actor={kind:'local'} as const;
+const viewer={actor,active:()=>true};
+const stamp=(ms=0)=>new Date(Date.now()+ms).toISOString();
+const base='a'.repeat(40),sha='b'.repeat(40);
+const sample:GoalBrief={projectId:'p',employeeId:'e',objective:'修复订单重复导入',criterion:'再次导入新增 0 行',
+  report:'daily',mode:'delivery',dueAt:null};
+let db:Db,chat:Db,store:Store,cp:ControlPlane,goals:GoalService,agent:ProjectIntake,discovery:GlobalDiscovery;
+let clock=0;
+const history:string[]=[];
+const plan={title:'修复重复导入',approach:'先核实再生成差异',steps:[
+  {kind:'analysis',title:'追踪数据流',instruction:'核实来源',check:'列出行号'},
+  {kind:'code',title:'修复问题',instruction:'按报告修复',check:'回归测试通过'},
+]};
+const draft=(brief:GoalBrief)=>goals.command(actor,{action:'draft',requestId:randomUUID(),brief});
+function decide(g:DelegatedGoal,action:'confirm'|'pause'|'resume'|'check'|'accept'|'learn'|'forget'|'stop') {
+  return goals.command(actor,{action,id:g.id,expectedVersion:g.version});
+}
+function goal(id:string) {return goals.center(actor).goals.find(g=>g.id===id)!;}
+async function cycle(g:DelegatedGoal,delta=35000) {
+  clock+=delta;
+  goals.tick(clock);goals.tick(clock);
+  await goals.idle();
+  return goal(g.id);
+}
+
+function addTask(id:string,kind:string,title:string,source?:CardSource) {
+  const idx=db.get<{n:number}>('SELECT count(*) n FROM tasks')!.n+1;
+  db.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,revision_id,work_kind,task_kind,
+    state,branch,trace_id,budget_json,created_at,updated_at,base_sha,analysis_mode)
+    VALUES(?,?,?,?,'e','p','r',?,?,'running',?,?,'{}',?,?,?,?)`,
+  id,'T-'+idx,title,title,kind,kind==='analysis'?'review':'coding',id,id,stamp(),stamp(),base,kind==='analysis'?'code_only':null);
+  db.run("INSERT INTO runs(id,task_id,workflow_instance_id,seq,trigger,status,started_at) VALUES (?,?,?,1,'start','running',?)",
+    id,id,'flow-'+id,stamp());
+  if (source) bindCardTeam(store,store.mustTask(id),source);
+}
+
+function deliver(id:string,accept=true,simulated=false) {
+  const task=store.mustTask(id);
+  const report=task.work_kind==='analysis';
+  const planId='plan-'+id;
+  const commit=report?base:sha;
+  db.run(`INSERT INTO plan_versions(id,task_id,version,goal,context_json,stages_json,acceptance_json,allowed_paths_json,
+    forbidden_json,delivery,plan_hash,status) VALUES(?,?,1,'目标','{}','[]','[]','[]','[]',?,'digest','confirmed')`,
+  planId,id,report?'analysis_report':'diff');
+  db.run('UPDATE tasks SET state=?,plan_version_id=?,delivery_version=1 WHERE id=?',accept?'done':'review',planId,id);
+  const tests=report?[]:[{commandId:'test-1',exitCode:0,status:'pass',failed:0,unknown:0,notRun:0,...(simulated?{simulated:true}:{})}];
+  const ev=store.insertEvidence({taskId:id,deliveryVersion:1,planVersionId:planId,baseSha:base,commitSha:commit,tests,
+    checks:report?[]:[{text:'订单回归通过',result:'pass',basis:'test-1'}],rangeCheck:'pass',replayCmd:'test',passed:true});
+  store.putArtifact({taskId:id,deliveryVersion:1,evidenceId:ev.id,kind:report?'report':'coding_delivery',path:'fixture',
+    sha256:report?'c'.repeat(64):commit,baseSha:base,data:report?{conclusion:'导入标识会丢失',confidence:'low',recommendation:'复核标识',
+      claims:[{status:'unconfirmed',text:'需要复现',evidence:[]}],notRuledOut:[]}:{}});
+  if (!report) store.event({taskId:id,runId:id,type:'verify.finished',payload:{sha:commit,passed:true,evidenceId:ev.id}});
+  if (accept) db.run(`INSERT INTO reviews(id,task_id,delivery_version,evidence_id,decision,scope_change,decided_by,decided_at)
+    VALUES(?,?,1,?,'accept','none','owner',?)`,randomUUID(),id,ev.id,stamp());
+  return ev;
+}
+
+let items:galaxy.Detail[]=[];
+function issue(i:number,priority='P1'):galaxy.Detail {
+  return {issue:String(i),requirement:'91',title:'订单 '+i,priority,status:'new',assigned:true,
+    createdAt:stamp(-90000),updatedAt:stamp(-80000),seenAt:stamp(),description:'导入后重复'};
+}
+function openGoals() {
+  return new GoalService({cp,intake:new Map([['p',agent]]),discovery},{
+    simulated:false,run:async(_purpose,_system,text)=>{history.push(text);return JSON.stringify(plan);},
+  });
+}
+beforeEach(()=>{
+  db=openDatabase(':memory:');chat=openChatDatabase(':memory:');store=new Store(db);clock=Date.now();history.length=0;
+  db.run(`INSERT INTO projects(id,name,display_http_url,base_branch,repo_path,test_commands_json,protected_paths_json)
+    VALUES('p','订单','local://test','main','/fixture','[]','[]')`);
+  db.run(`INSERT INTO employees(id,name,template_id,active_revision_id,state,caps_json,skills_json,created_at,updated_at)
+    VALUES('e','小林','fullstack-engineer','r','ready','[]','["code","observe"]','now','now')`);
+  store.bindEmployeeProject('e','p');
+  cp={store,createSession:async(body:CreateSessionBody,_key:string,source:CardSource)=>{
+    history.push(body.goal);
+    const id=randomUUID();
+    db.tx(()=>addTask(id,source.stage==='analysis'?'analysis':'code',source.title,source));
+    return {body:{task:{id}}};
+  }} as unknown as ControlPlane;
+  const profile:galaxy.IntakeProfile={projectId:'p',owner:actor,repairPaths:['src/**'],galaxy:{
+    origin:'https://issues.example.test',project:'7',requirement:'91',assignee:'staff',snapshotFile:'offline',maxAgeMinutes:15}};
+  agent=new ProjectIntake(profile,{cp,home:'',repairRuntime:true});
+  let seq=0;
+  items=[1,2,3,4,5].map(i=>issue(i)).concat(issue(6,'P2'));
+  vi.spyOn(galaxy,'readGalaxy').mockImplementation(()=>({capturedAt:stamp(++seq),expires:Date.now()+3600000,
+    issues:items.map(d=>({...d,seenAt:stamp(seq)}))}));
+  const refs=['S1','S2'];
+  discovery=new GlobalDiscovery(chat,cp,{simulated:false,run:async(_,system)=>{
+    if (system.includes('无需等待')) return JSON.stringify({topics:['automation','evaluation'],questions:['什么值得优先治理'],selections:[]});
+    if (system.includes('你负责产品')) return JSON.stringify({candidates:[{title:'重复导入',hypothesis:'同一缺陷重复出现',evidence:refs}]});
+    if (system.includes('独立反方')) return JSON.stringify({checks:[{candidate:'C1',keep:true,reason:'仍需复核'}]});
+    if (system.includes('独立决定')) return JSON.stringify({summary:'先验证',ideas:[{candidate:'C1',kind:'opportunity',priority:'high',
+      horizon:'now',title:'重复导入',observation:'多处发生',impact:'重复行',proposal:'核实根因',experiment:'重复导入',measure:'零新增',evidence:refs}]});
+    return '{"candidates":[]}';
+  }},'',undefined,async()=>({signals:[],gaps:[]}));
+  goals=openGoals();
+});
+afterEach(async()=>{await goals.close();await agent.close();await discovery.close();db.raw.close();chat.raw.close();vi.restoreAllMocks();});
+
+const galaxyBrief:GoalBrief={...sample,mode:'galaxy',galaxy:{requirement:'91',priorities:['P0','P1'],grantVersion:1}};
+async function grant() {
+  return agent.command(viewer,{action:'configure',includeExisting:true,expectedVersion:0,rule:{
+    mode:'auto',employeeId:'e',dailyLimit:20,expiresAt:stamp(3600000),repairPaths:['src/**'],goalOnly:true}});
+}
+const sync=()=>agent.command(viewer,{action:'sync'});
+
+it('keeps 5/5 under watch, withdraws the result when one issue reopens and automatically takes exactly one new round',async()=>{
+  const view=await grant();
+  expect(view.items.every(item=>!item.taskId)).toBe(true);
+  const g=await draft(galaxyBrief);
+  expect(g.work).toHaveLength(5);
+  await sync();
+  expect(db.all('SELECT * FROM intake_claims')).toHaveLength(0);
+  await decide(g,'confirm');
+  const claimed=await sync();
+  expect(claimed.items.filter(i=>!!i.taskId)).toHaveLength(5);
+  expect(claimed.items.find(i=>i.priority==='P2')?.taskId).toBeNull();
+  for (const w of claimed.items) if (w.taskId) deliver(w.taskId,false);
+  const ready=await cycle(g);
+  expect(ready.work.map(w=>w.state)).toEqual(Array(5).fill('verified'));
+  expect(ready.state).toBe('ready');
+  const done=await decide(ready,'accept');
+  expect(done.review?.evidence).toHaveLength(5);
+  const learned=await decide(done,'learn');
+  expect(learned.review?.learnedAt).toBeTruthy();
+  expect((await draft(galaxyBrief)).plan.lessons).toEqual([learned.review!.lesson]);
+  const unchanged=ready.work[0]!;
+  db.run("UPDATE tasks SET state='done' WHERE id=?",unchanged.taskId!);
+  db.run(`INSERT INTO reviews(id,task_id,delivery_version,evidence_id,decision,scope_change,decided_by,decided_at)
+    VALUES(?,?,1,?,'accept','none','owner',?)`,randomUUID(),unchanged.taskId!,unchanged.evidenceId!,stamp());
+  expect((await cycle(g)).review?.learnedAt).toBe(learned.review!.learnedAt);
+  const original=items[0]!;
+  items[0]={...original,status:'resolved',updatedAt:stamp(-300)};
+  await sync();
+  expect((await cycle(g)).state).toBe('achieved');
+  await goals.close();
+  goals=openGoals();
+  items[0]={...original,status:'reopened',updatedAt:stamp(-100)};
+  await sync();await sync();
+  const newRound=await cycle(g);
+  expect(newRound.state).toBe('active');
+  expect(newRound.work.filter(w=>w.state==='verified')).toHaveLength(4);
+  expect(newRound.review).toBeNull();
+  expect(goals.history(actor,g.id,learned.version).goal).toEqual(learned);
+  expect(goals.history(actor,g.id,learned.version).goal.work.find(w=>w.issue==='1')?.round).toBe(1);
+  expect(newRound.events.some(e=>e.message.includes('重开')&&e.message.includes('撤回'))).toBe(true);
+  expect(newRound.unread).toBe(true);
+  expect((await draft(galaxyBrief)).plan.lessons).toHaveLength(0);
+  expect(db.all('SELECT task_id FROM intake_claims')).toHaveLength(6);
+  const next=newRound.work.find(w=>w.issue==='1')!;
+  expect(next.round).toBe(2);
+  expect(next.taskId).not.toBe(ready.work.find(w=>w.issue==='1')!.taskId);
+  deliver(next.taskId!,false);
+  expect((await cycle(g)).state).toBe('ready');
+  expect(db.all('SELECT * FROM goal_history WHERE goal=?',g.id).length).toBeGreaterThan(5);
+});
+
+it('honors pause, new P0, stale evidence, latest delivery, kill switch and revocation',async()=>{
+  await grant();
+  const g=await draft(galaxyBrief);
+  const paused=await decide(await decide(g,'confirm'),'pause');
+  await sync();
+  expect(db.all('SELECT * FROM intake_claims')).toHaveLength(0);
+  items.push(issue(8,'P0'));
+  await decide(paused,'resume');
+  const view=await sync();
+  const first=await cycle(g);
+  expect(first.work[0]).toMatchObject({issue:'8',priority:'P0'});
+  for (const item of view.items) if(item.taskId) deliver(item.taskId,false,item.issue==='8');
+  const simulated=await cycle(g);
+  expect(simulated.state).toBe('blocked');
+  expect(simulated.work[0]?.state).toBe('simulated');
+  db.run("UPDATE tasks SET delivery_version=2 WHERE id=?",simulated.work[1]!.taskId!);
+  expect((await cycle(g)).work[1]?.state).not.toBe('verified');
+  items=items.filter(i=>i.issue!=='2');
+  await sync();
+  expect((await cycle(g)).work.find(w=>w.issue==='2')?.state).toBe('unknown');
+  const beforeKill=goal(g.id);
+  db.run("INSERT OR REPLACE INTO settings(key,value_json) VALUES('kill_switch','true')");
+  await expect(decide(beforeKill,'check')).rejects.toMatchObject({code:'not_ready'});
+  db.run("DELETE FROM settings WHERE key='kill_switch'");
+  await agent.command(viewer,{action:'pause',expectedVersion:1});
+  expect(goals.center(actor).goals).toEqual([]);
+  await expect(decide(g,'check')).rejects.toMatchObject({code:'forbidden'});
+});
+
+it('goes from independent discovery and human adoption through ordered execution, measured outcomes, review and reuse',async()=>{
+  addTask('old1','code','重复导入问题');
+  addTask('old2','analysis','排查重复导入');
+  discovery.command(actor,{action:'start',cadence:'once',focus:'导入',expectedVersion:0});
+  await vi.waitFor(()=>expect(discovery.view(actor).phase).toBe('completed'),{interval:10,timeout:2000});
+  const view=discovery.view(actor);
+  const report=view.reports[0]!,idea=report.ideas[0]!;
+  expect(idea.kind).toBe('opportunity');
+  const origin={kind:'discovery' as const,reportId:report.id,ideaId:idea.id};
+  const brief:GoalBrief={...sample,origin,metric:{label:'每周客诉数',baseline:4,target:2,direction:'lte',unit:'次'}};
+  await expect(draft(brief)).rejects.toMatchObject({code:'forbidden'});
+  const vote=(verdict:'adopt'|'reject')=>discovery.command(actor,{...origin,action:'decide',expectedVersion:discovery.view(actor).version,verdict});
+  vote('adopt');
+  const g=await draft(brief);
+  expect(g.plan.steps).toHaveLength(2);
+  vote('reject');
+  await expect(decide(g,'confirm')).rejects.toMatchObject({code:'forbidden'});
+  vote('adopt');
+  expect(db.all('SELECT * FROM goal_tasks')).toHaveLength(0);
+  await decide(g,'confirm');
+  const duplicate=await draft(brief);
+  await expect(decide(duplicate,'confirm')).rejects.toMatchObject({code:'version_conflict'});
+  let current=await cycle(g);
+  expect(current.work[0]?.taskId,current.message).toBeTruthy();
+  expect(current.work[1]?.taskId).toBeUndefined();
+  expect(history.at(-1)).not.toContain(sample.criterion);
+  deliver(current.work[0]!.taskId!);
+  current=await cycle(g);
+  expect(current.work[1]?.taskId,current.message).toBeTruthy();
+  expect(history.at(-1)).toContain('导入标识会丢失');
+  expect(history.at(-1)).toContain(sample.criterion);
+  const evidence=deliver(current.work[1]!.taskId!);
+  current=await cycle(g);
+  expect(current.state).toBe('blocked');
+  expect(current.message).toContain('业务观测值');
+  const measure=(value:number):GoalCommand=>({action:'measure',id:g.id,expectedVersion:goal(g.id).version,value,source:'客服周报'});
+  expect((await goals.command(actor,measure(3))).state).toBe('blocked');
+  const met=await goals.command(actor,measure(2));
+  expect(met.state).toBe('ready');
+  const verified=await decide(met,'accept');
+  expect(verified.review?.summary).toContain('从 4 到 2');
+  expect((await draft(brief)).plan.lessons).toHaveLength(0);
+  const learned=await goals.command(actor,{action:'learn',id:g.id,expectedVersion:verified.version,lesson:'重复导入时检查跨批次的原始标识。'});
+  expect(learned.review?.lesson).toContain('跨批次');
+  expect((await draft(brief)).plan.lessons[0]).toBe(learned.review?.lesson);
+  expect(JSON.parse(history.at(-1)!).lessons).toEqual([learned.review!.lesson]);
+  discovery.command(actor,{action:'start',cadence:'once',focus:'后续迭代',expectedVersion:discovery.view(actor).version});
+  await vi.waitFor(()=>expect(discovery.view(actor).phase).toBe('completed'),{interval:10,timeout:2000});
+  const follow=discovery.currentReport(actor)!;
+  expect(follow.id).not.toBe(report.id);
+  const signal=follow.signals.find(s=>s.kind==='retrospective')!;
+  expect(signal.detail).toContain('业务指标由负责人登记为达标');
+  for (const field of [sample.objective,sample.criterion,'每周客诉数','客服周报',learned.review!.lesson])
+    expect(JSON.stringify(signal)).not.toContain(field);
+  const forgot=await decide(learned,'forget');
+  expect(discovery.view(actor).reports.map(r=>r.id)).not.toContain(follow.id);
+  expect(discovery.currentReport(actor)).toBeUndefined();
+  await expect(draft(brief)).rejects.toMatchObject({code:'forbidden'});
+  expect((await draft(sample)).plan.lessons).toEqual([]);
+  await decide(forgot,'learn');
+  db.run('UPDATE evidence SET stale=1 WHERE id=?',evidence.id);
+  expect((await draft(sample)).plan.lessons).toHaveLength(0);
+  expect((await cycle(g)).review).toBeNull();
+  expect(goal(g.id).measurement).toBeNull();
+  expect((await draft(sample)).plan.lessons).toHaveLength(0);
+});
+
+it('needs a released, independent verifier for enterprise evidence; a passing command alone cannot satisfy it',async()=>{
+  const g=await draft(sample);
+  addTask('work','code','待核验');
+  const proof=deliver('work');
+  const inspect=()=>workEvidence(db,g,g.work[1]!,'work',true);
+  expect(inspect().state).toBe('unknown');
+  for (const purpose of ['work','verify']) db.run(`INSERT INTO sandboxes
+    (id,task_id,employee_id,purpose,provider,state,created_at,base_sha,released_at,remote_ref)
+    VALUES(?,'work','e',?,'agentkit-e2b','released',?,?,?,?)`,purpose,purpose,stamp(-100),base,stamp(),purpose);
+  store.event({taskId:'work',runId:'work',type:'sandbox.verified',payload:{sandboxId:'verify',passed:true}});
+  expect(inspect().state).toBe('unknown');
+  store.event({taskId:'work',runId:'work',type:'verify.finished',payload:{sha,passed:true,evidenceId:proof.id}});
+  expect(inspect().state).toBe('verified');
+  db.run("UPDATE runs SET started_at=? WHERE id='work'",stamp(30000));
+  expect(inspect().state).toBe('unknown');
+  db.run("UPDATE runs SET started_at=? WHERE id='work'",stamp(-30000));
+  db.run("UPDATE sandboxes SET remote_ref='work' WHERE id='verify'");
+  expect(inspect().state).toBe('unknown');
+  db.run("UPDATE sandboxes SET remote_ref='verify' WHERE id='verify'");
+  db.run("UPDATE sandboxes SET released_at=NULL WHERE id='verify'");
+  expect(inspect().state).toBe('unknown');
+});
+
+it('checks the mandate at task insertion when an owner pauses during asynchronous preparation',async()=>{
+  const g=await draft(sample);
+  await decide(g,'confirm');
+  const start=cp.createSession;
+  let resume!:()=>void,started!:()=>void;
+  const gate=new Promise<void>(resolve=>{resume=resolve;});
+  const preparing=new Promise<void>(resolve=>{started=resolve;});
+  cp.createSession=async(...args)=>{
+    started();
+    await gate;
+    return start(...args);
+  };
+  goals.tick(clock+=30000);
+  await preparing;
+  const paused=await decide(goal(g.id),'pause');
+  resume();
+  await goals.idle();
+  expect(goal(g.id).state).toBe('paused');
+  expect(db.all('SELECT * FROM tasks')).toEqual([]);
+  expect(db.all('SELECT * FROM goal_tasks')).toEqual([]);
+  await decide(paused,'resume');
+  await cycle(g);
+  expect(db.all('SELECT task FROM goal_tasks')).toHaveLength(1);
+});
+
+it('reports once after downtime, stops scheduling at the deadline and waits for explicit resumption',async()=>{
+  const g=await draft({...sample,dueAt:stamp(4*86400000)});
+  await decide(g,'confirm');
+  const first=await cycle(g);
+  expect(first.work[0]?.taskId).toBeTruthy();
+  const reported=await cycle(g,2*86400000);
+  expect(reported.events.filter(e=>e.kind==='report')).toHaveLength(1);
+  expect((await cycle(g)).events.filter(e=>e.kind==='report')).toHaveLength(1);
+  deliver(first.work[0]!.taskId!);
+  const expired=await cycle(g,3*86400000);
+  expect(expired).toMatchObject({state:'expired',nextAt:null});
+  expect(db.all('SELECT * FROM goal_tasks')).toHaveLength(1);
+  const extended=await goals.command(actor,{action:'extend',id:g.id,expectedVersion:expired.version,dueAt:stamp(7*86400000)});
+  expect(extended.state).toBe('paused');
+  await cycle(g);
+  expect(db.all('SELECT * FROM goal_tasks')).toHaveLength(1);
+  await decide(extended,'resume');
+  expect((await cycle(g)).work[1]?.taskId).toBeTruthy();
+});
+
+it('fails closed on old goal-only grants when scheduling is disabled and removes the extension on shutdown of the grant',async()=>{
+  await grant();
+  const g=await draft(galaxyBrief);
+  await decide(g,'confirm');
+  await goals.close();
+  await sync();
+  expect(db.all('SELECT * FROM intake_claims')).toEqual([]);
+  await agent.command(viewer,{action:'pause',expectedVersion:1});
+  expect(JSON.parse(agent.binding().rule_json!)).not.toHaveProperty('goalOnly');
+});
+
+it('pauses after three failed dispatches and never counts an empty list or a synthetic report as a win',async()=>{
+  const job=await draft(sample);
+  await decide(job,'confirm');
+  const start=vi.spyOn(cp,'createSession').mockRejectedValue(Error('simulated unavailable'));
+  for (let i=0;i<3;i++) await cycle(job,90000);
+  expect(goal(job.id)).toMatchObject({state:'paused',nextAt:null});
+  await cycle(job,90000);
+  expect(start).toHaveBeenCalledTimes(3);
+  items=[];
+  await grant();
+  const g=await draft(galaxyBrief);
+  await decide(g,'confirm');
+  expect((await cycle(g)).state).toBe('active');
+  await expect(decide(goal(g.id),'accept')).rejects.toMatchObject({code:'version_conflict'});
+});

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ErrorCodes, IntakeRepairPaths, IntakeRule, RdError, requestHash, type IntakeIssue } from '@starmeta-ai/contracts/rd';
 import type { CardActor, CardSource } from '../chat/task-start';
 import type { Db } from '../db';
+import { coversIssue } from '../goals/guard';
 import type { TaskRow } from '../store';
 import type { Detail } from './galaxy';
 
@@ -106,6 +107,7 @@ function current(db: Db, project: string, employee: string, source: CardSource, 
 export function bindIntake(db: Db, task: TaskRow, source: CardSource, ref: Ref) {
   const { binding, item, rule } = current(db,task.project_id,task.employee_id,source,ref);
   if (ref.delegated && !autoSwitch(db,binding.id).enabled) return denied();
+  if (rule.goalOnly && ref.delegated && !coversIssue(db,binding.id,binding.version,JSON.parse(item.detail_json!))) return denied();
   if (item.version !== ref.version || item.captured_at !== binding.captured_at || binding.problem ||
       (item.decision !== 'ready' && (ref.delegated || item.decision !== 'pending')) ||
       (rule.repairPaths ? task.work_kind !== 'code' || task.task_kind !== 'coding'

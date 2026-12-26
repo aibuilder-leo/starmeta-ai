@@ -4,6 +4,7 @@ import type { Store, TaskRow } from '../store';
 import { sanitizeEvidenceText } from '../evidence-text';
 import { parseEmployeeSkills } from '../control-plane/shared';
 import { bindIntake, IntakeRef } from '../intake/claims';
+import { bindGoalStep } from '../goals/guard';
 import { assertGroupDispatch } from './group-dispatch';
 import { availableAction } from './meeting-notes';
 
@@ -87,6 +88,7 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
 
 /** Called inside the same transaction that freezes the work item, before a run is dispatched. */
 export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
+  bindGoalStep(store.database,task,source);
   if (source.intakeRef) bindIntake(store.database, task, source, source.intakeRef);
   const delegates = source.groupTeam?.delegates ?? [];
   // 同一行动项可能有多张任务卡，在建任务的事务里保证只启动一个。方案转开发沿用同一条。

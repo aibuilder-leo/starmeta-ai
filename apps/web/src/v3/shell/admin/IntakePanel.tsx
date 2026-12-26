@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
+import { GoalHandoff } from '../../goals/Entry';
 import type { IntakeCommand, IntakeIssue, IntakeRule, IntakeView } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../../http';
 import { userStateLabelOf } from '../../status';
@@ -12,6 +13,14 @@ const branchName = { preview:'待确认',pending:'正在核对',unknown:'结果�
 const date = (value: string) => new Date(value).toLocaleString('zh-CN',{ year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit' });
 type Send = (cmd: IntakeCommand) => Promise<boolean>;
 
+function GoalEntry({view}:{view:IntakeView}) {
+  const create=useContext(GoalHandoff);
+  return <p>{view.rule?.goalOnly && '仅在已确认的目标范围内自动接单。'}
+    {create && <button type="button" className="btn sm" onClick={()=>create({projects:[view.projectId],
+      objective:'持续跟进 Galaxy 需求 #'+view.requirement+' 下的 P0、P1 缺陷，包含新增和重开的问题。',
+      criterion:'每个问题的最新一轮均有通过独立验证的可提测修复，重开后重新核验。'})}>委托缺陷治理目标</button>}</p>;
+}
+
 function expiryFor(duration: string) {
   if (duration !== '6m') return new Date(Date.now()+Number(duration)*86400000).toISOString();
   // End-of-month grants expire on the last valid day if the target month is shorter.
@@ -22,12 +31,14 @@ function expiryFor(duration: string) {
 }
 
 function RuleForm({ view,busy,send }: { view:IntakeView; busy:boolean; send:Send }) {
+  const goals = useContext(GoalHandoff);
   const [existing,setExisting] = useState(false);
   const currentExpiry = view.rule && view.rule.mode!=='off' && Date.parse(view.rule.expiresAt)>Date.now() ? view.rule.expiresAt : null;
   const [unlimited,setUnlimited] = useState(!!currentExpiry && view.rule?.dailyLimit==='unlimited');
   const [employeeId,setEmployee] = useState(view.rule?.employeeId ?? view.employees[0]?.id);
   const [repair,setRepair] = useState(view.rule?.mode !== 'off' && !!view.rule?.repairPaths);
   const [review,setReview] = useState(repair && view.rule?.repairTarget === 'ezone-review');
+  const [goalOnly,setGoalOnly] = useState(!!view.rule?.goalOnly);
   const [mode,setMode] = useState<IntakeRule['mode']>(view.rule?.mode === 'off' ? 'observe' : view.rule?.mode ?? 'observe');
   const canRepair = mode !== 'observe' && !!view.repairPaths && view.employees.some(e=>e.id===employeeId && e.canRepair);
   return <form className="gi-settings" onSubmit={event => {
@@ -36,6 +47,7 @@ function RuleForm({ view,busy,send }: { view:IntakeView; busy:boolean; send:Send
     const duration = String(data.get('days'));
     const rule: IntakeRule = { mode,...(repair && canRepair ? {repairPaths:view.repairPaths} : {}),employeeId:String(data.get('employee')),
       ...(repair && canRepair && review && view.canRequestReview ? {repairTarget:'ezone-review' as const} : {}),
+      ...(repair && canRepair && mode==='auto' && goalOnly ? {goalOnly:true as const} : {}),
       dailyLimit:unlimited ? 'unlimited' : Number(data.get('limit')),
       expiresAt:duration==='current' && currentExpiry ? currentExpiry : expiryFor(duration) };
     void send({ action:'configure',expectedVersion:view.version,rule,includeExisting:mode==='auto' && existing });
@@ -60,6 +72,8 @@ function RuleForm({ view,busy,send }: { view:IntakeView; busy:boolean; send:Send
       onChange={e=>setReview(e.target.checked)}/>独立验证通过后，推送修复分支并提交 EzOne 评审</label>}
     {canRepair && repair && <p className="gi-existing">允许修改 {view.repairPaths!.join('、')}。
       {review && view.canRequestReview ? '提交后等待人工评审，不合并、不更新 Galaxy。' : '仅在隔离工作区验证，不推送、不合并、不更新 Galaxy。'}</p>}
+    {(goals||view.rule?.goalOnly) && mode==='auto' && canRepair && repair && <label className="gi-existing"><input type="checkbox" checked={goalOnly}
+      onChange={e=>setGoalOnly(e.target.checked)}/>仅自动接手已确认目标范围内的问题。目标暂停、到期或未开启时不接新单。</label>}
     {mode==='auto' && <p className="gi-existing">默认接启用后新建的问题。旧问题需在启用后两次核验，确认转给 {view.assignee} 或从已解决、已关闭变为重开。</p>}
     {mode==='auto' && <label className="gi-existing"><input type="checkbox" checked={existing}
       onChange={e=>setExisting(e.target.checked)}/>同时接手启用前符合条件的问题</label>}
@@ -180,6 +194,7 @@ export function IntakePanel({ projectId,onHire,refresh }: {projectId:string;onHi
         {rule && active && <span>{handler?.name ?? '员工不可用'} · {rule.mode!=='observe' && (rule.repairTarget ? '修复并提交 EzOne 评审，不合并 · ' : rule.repairPaths ? '生成修复补丁 · ' : '只读分析 · ')}
           {rule.dailyLimit==='unlimited' ? '不限接单量' : '每 24 小时最多 '+rule.dailyLimit+' 单'} · {date(rule.expiresAt)} 到期</span>}</div>
       {pickup && <p>{pickup.enabled ? '关闭后仍同步卡片，已接任务继续处理。' : '仍在同步卡片，已接任务继续处理。开启后会重新核验积压的新卡。'}</p>}
+      {pickup && rule?.repairPaths && <GoalEntry view={view}/>}
       {view.employees.length===0 ? <div className="gi-bar"><span>项目还没有能读代码并提交报告的员工。</span>
         <button className="btn sm" onClick={onHire}>添加员工</button></div> :
         <details key={view.version} open={!active}><summary>配置接单规则</summary>

@@ -34,7 +34,7 @@ const completed: DiscoveryView = {
   reports: [report, previous],
 };
 
-async function setup(page: Page, view: DiscoveryView, preview = false) {
+async function setup(page: Page, view: DiscoveryView, preview = false, goals = false) {
   const state = { view, dispatchable: projects.map(p => p.id), revoked: false, reads: 0, writes: [] as string[], commands: [] as DiscoveryCommand[] };
   await page.route('**/rd-api/api/**', route => {
     const req = route.request();
@@ -42,9 +42,17 @@ async function setup(page: Page, view: DiscoveryView, preview = false) {
     if (req.method() !== 'GET') state.writes.push(path);
     if (path.endsWith('/overview')) return route.fulfill({ json: {
       projects, employees: [], sessions: { inbox: [], active: [], recent: [] }, triggers: [], inbox: [], active: [], recent: [],
-      discovery: true, personalAgent: true, dispatchableProjectIds:state.dispatchable, explorationProjectIds: ['board'], ...(preview ? {preview:{readOnly:true}} : {}),
+      goals, discovery: true, personalAgent: true, dispatchableProjectIds:state.dispatchable, explorationProjectIds: ['board'], ...(preview ? {preview:{readOnly:true}} : {}),
     } });
     if (path.endsWith('/chats')) return route.fulfill({ json: {chats:[]} });
+    if (goals && path.endsWith('/goals/unread')) return route.fulfill({ json: {unread:0} });
+    if (goals && path.endsWith('/goals') && req.method()==='POST') return route.fulfill({
+      status:409,json:{error:{message:'建议版本已变更，请重新采纳。'}},
+    });
+    if (goals && path.endsWith('/goals') && req.method()==='GET') return route.fulfill({ json: {
+      simulated:false,goals:[],projects:projects.map(p=>({projectId:p.id,name:p.name,
+        employees:[{id:'dev',name:'小林',analyze:true,code:true}]})),
+    } });
     if (path.endsWith('/personal-agent/unread')) return route.fulfill({ json: {unread:0} });
     if (path.endsWith('/personal-agent')) return route.fulfill({ json: {items:[]} });
     if (!path.endsWith('/discovery')) return route.fulfill({ status: 404, json: {} });
@@ -64,6 +72,33 @@ async function setup(page: Page, view: DiscoveryView, preview = false) {
   });
   return state;
 }
+
+test('采纳迭代机会后只预填引用的项目与验收条件，离开即清空，未确认不派工',async ({page})=>{
+  const state=await setup(page,completed,false,true);
+  await page.goto('/#/v3/explore?shell=3');
+  const idea=page.getByRole('article',{name:opportunity.title});
+  await expect(idea).toBeVisible();
+  await expect(idea.getByRole('button',{name:'委托目标'})).toHaveCount(0);
+  await idea.getByRole('button',{name:'采纳',exact:true}).click();
+  await idea.getByRole('button',{name:'确认采纳'}).click();
+  await idea.getByRole('button',{name:'委托目标'}).click();
+  await expect(page).toHaveURL(/#\/v3\/goals\/new$/);
+  const text=page.getByLabel('希望员工负责什么');
+  await expect(text).toHaveValue([opportunity.title,opportunity.proposal,opportunity.experiment].join('\n'));
+  await expect(page.getByLabel('验收标准')).toHaveValue(opportunity.measure);
+  await expect(page.getByLabel('负责项目')).toHaveValue('board');
+  await expect(page.getByLabel('负责项目').locator('option[value="editor"]')).toHaveCount(0);
+  await expect(page.getByLabel('工作类型')).toHaveValue('analysis');
+  const draft=page.waitForRequest(r=>r.url().endsWith('/api/goals')&&r.method()==='POST');
+  await page.getByRole('button',{name:'生成工作计划'}).click();
+  expect((await draft).postDataJSON()).toMatchObject({action:'draft',brief:{projectId:'board',
+    origin:{kind:'discovery',reportId:report.id,ideaId:opportunity.id},criterion:opportunity.measure}});
+  await expect(page.getByRole('alert')).toContainText('建议版本已变更');
+  await expect(text).toHaveValue(/故障重放/);
+  await page.reload();
+  await expect(text).toHaveValue('');
+  expect(state.writes).toEqual(['/rd-api/api/discovery','/rd-api/api/goals']);
+});
 
 test('主动探索覆盖全部获准项目，不用指派员工，研究结束后可核对证据、采纳并预填个人草稿', async ({ page }) => {
   const state = await setup(page, initial);

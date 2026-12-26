@@ -4,13 +4,13 @@ const STATIC_ROUTES = new Set([
   'v2', 'v2/sessions', 'v2/employees', 'v2/projects', 'v2/auto', 'v2/knowledge', 'v2/knowledge/wiki', 'v2/settings',
   'v2/settings/engineers', 'v2/settings/runners', 'v2/settings/connections', 'v2/settings/gates', 'v2/settings/safety',
   'v3', 'v3/desk', 'v3/w', 'v3/duties', 'v3/proposals', 'v3/settings', 'v3/assistant',
-  'v3/brief', 'v3/releases', 'v3/team', 'v3/chat', 'v3/admin/settings',
+  'v3/brief', 'v3/releases', 'v3/team', 'v3/chat', 'v3/admin/settings', 'v3/goals',
   ...['account', 'notify', 'runtime', 'integrations', 'kstaff', 'budget', 'stop', 'audit']
     .flatMap(tab => ['v3/admin/settings/' + tab, 'v3/settings/' + tab]),
 ]);
 const RESOURCE_ROUTES = new Set([
   's', 'studio/tasks', 'studio/employees', 'v2/s', 'v2/e', 'v3/w', 'v3/e', 'v3/p', 'v3/releases', 'v3/team',
-  'v3/brief', 'v3/chat', 'v3/dm', 'v3/g', 'v3/groups', 'v3/meetings', 'v3/admin/project', 'v3/assistant', 'v3/explore',
+  'v3/brief', 'v3/chat', 'v3/dm', 'v3/g', 'v3/groups', 'v3/meetings', 'v3/admin/project', 'v3/assistant', 'v3/explore', 'v3/goals',
 ]);
 const PROJECT_TABS = new Set([
   'overview', 'intake', 'members', 'links', 'run', 'knowledge', 'duties', 'releases', 'integrations', 'conventions',

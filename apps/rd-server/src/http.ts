@@ -5,6 +5,8 @@ import { registerMeetings } from './chat/meetings';
 import type { PersonalAgent } from './personal/agent';
 import { registerPersonalAgent } from './personal/http';
 import type { GlobalDiscovery } from './discovery/agent';
+import type { GoalService } from './goals/service';
+import { registerGoals } from './goals/http';
 import { discoveryActor, registerDiscovery } from './discovery/http';
 import { registerIntake, intakeAvailability } from './intake/http';
 import type { ProjectIntake } from './intake/service';
@@ -166,6 +168,7 @@ export interface HttpOptions {
   meetingNotes?: MeetingNotes;
   personal?: PersonalAgent;
   discovery?: GlobalDiscovery;
+  goals?: GoalService;
   explorations?: ProjectExplorations;
   intake?: ReadonlyMap<string,ProjectIntake>;
   cards?: TaskCards;
@@ -269,6 +272,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   p1?.register(app);
   if (options.personal && !options.p1?.preview) registerPersonalAgent(app, options.personal, p1);
   if (options.discovery && !options.p1?.preview) registerDiscovery(app, options.discovery, p1);
+  if (options.goals && !options.p1?.preview) registerGoals(app, options.goals, p1);
   if (options.intake && !options.p1?.preview) registerIntake(app,options.intake,p1);
   if (options.explorations && !options.p1?.preview) registerExplorations(app, options.explorations, p1);
   registerEmployeeModels(app, cp, p1, options.modelProbe);
@@ -875,7 +879,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.addHook('onClose', async () => { await Promise.allSettled(pendingOverviews); });
   const readOverview = async (req: FastifyRequest) => {
     const value = await (p1 ? p1.overview(req, cp, options.repositories?.personalPolicy) : cp.overview());
-    const availability: PersonalAvailability & { intakeProjectIds?: string[] } = options.personal ? { personalAgent: true } : {};
+    const availability: PersonalAvailability & { intakeProjectIds?: string[]; goals?:true } = options.personal ? { personalAgent: true } : {};
+    if (options.goals && !options.p1?.preview && options.goals.available(discoveryActor(req,p1))) availability.goals=true;
     if (options.discovery && !options.p1?.preview && options.discovery.available(discoveryActor(req,p1))) availability.discovery = true;
     if (options.intake && !options.p1?.preview) availability.intakeProjectIds = intakeAvailability(req,value.projects ?? [],options.intake,p1);
     if (options.explorations && !options.p1?.preview) {

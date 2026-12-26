@@ -1,0 +1,110 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { DelegatedGoal, GoalCommand, GoalOptions } from '@starmeta-ai/contracts/rd/browser';
+import { goalIntent } from '../src/v3/goals/intent';
+
+const id='e48461c6-b74b-4b6e-8bd1-10d5de78c889';
+const at='2026-12-21T08:00:00Z';
+const employee={id:'dev',name:'小林',code:true,analyze:true};
+const project:GoalOptions={projectId:'board',name:'工作台',employees:[employee]};
+function data():DelegatedGoal {
+  const step={kind:'code',title:'消除重复导入',instruction:'修复导入并验证',check:'第二次新增零行'} as const;
+  return {id,revision:1,version:4,project:project.name,employee:employee.name,employeeRevision:'rev',
+    createdAt:at,confirmedAt:at,checkedAt:at,nextAt:null,unread:true,simulated:false,message:'请补充业务观测值',
+    state:'blocked',measurement:null,review:null,events:[],
+    brief:{projectId:'board',employeeId:employee.id,mode:'delivery',objective:step.title,criterion:step.check,report:'daily',dueAt:null,
+      metric:{label:'重复导入客诉',unit:'次',direction:'lte',baseline:4,target:2}},
+    plan:{title:'修复导入',planner:'model',approach:'按客户反馈复现',steps:[step],lessons:[]},
+    work:[{kind:'code',title:step.title,ref:'1',state:'verified',reason:'候选验证通过',taskId:'t1',number:'T-01',
+      accepted:true,delivery:2,commit:'b'.repeat(40),evidenceId:'e2',tests:3}]};
+}
+async function setup(page:Page) {
+  const g=data(),commands:GoalCommand[]=[];
+  const state={g,commands,allowed:true};
+  await page.route('**/rd-api/api/**',route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    if (path.endsWith('/overview')) return route.fulfill({json:{projects:[{id:'board',name:project.name}],
+      employees:[],inbox:[],active:[],recent:[],triggers:[],sessions:{inbox:[],active:[],recent:[]},goals:true}});
+    if (path.endsWith('/chats')) return route.fulfill({json:{chats:[]}});
+    if (path.endsWith('/goals/unread')) return route.fulfill({json:{unread:Number(g.unread)}});
+    if (!path.endsWith('/goals')) return route.fulfill({status:404,json:{}});
+    if (!state.allowed) return route.fulfill({status:403,json:{error:{message:'权限已变更'}}});
+    if (req.method()==='GET') return route.fulfill({json:{goals:[g],projects:[project],simulated:false}});
+    const cmd=req.postDataJSON() as GoalCommand;
+    commands.push(cmd);
+    if (cmd.action==='draft' || cmd.expectedVersion!==g.version || cmd.id!==g.id) return route.fulfill({status:409,json:{}});
+    if (cmd.action==='measure') {
+      g.measurement={value:cmd.value,source:cmd.source,at};
+      g.state=cmd.value<=2?'ready':'blocked';
+      g.message=g.state==='ready'?'请验收目标':'业务指标尚未达标';
+    }
+    if (cmd.action==='accept') {
+      g.state='achieved';g.review={at,summary:'核实本版交付',lesson:'检查导入标识。',evidence:['e2'],learnedAt:null};
+    }
+    if (cmd.action==='learn') {g.review!.learnedAt=at;g.review!.lesson=cmd.lesson!;}
+    if (cmd.action==='forget') g.review!.learnedAt=null;
+    g.version++;
+    return route.fulfill({json:g});
+  });
+  await page.goto('/#/v3/goals/'+id+'?shell=3');
+  return state;
+}
+
+test('识别业务目标和相对日期，汇报周期不会生成错误的截止时间',()=>{
+  const monday=new Date(2026,11,21,9,0).getTime();
+  expect(goalIntent('下周五前让 Galaxy 下 P0 和 P1 缺陷达到可提测，每天汇报',monday))
+    .toEqual({mode:'galaxy',priorities:['P0','P1'],deadline:'2027-01-01T17:00',report:'daily'});
+  expect(goalIntent('只分析 Galaxy 的 P0 缺陷，每周五汇报进度',monday))
+    .toMatchObject({mode:'analysis',report:'weekly',deadline:''});
+  expect(goalIntent('两周内修复重复写入',monday)).toMatchObject({mode:'delivery',deadline:'2027-01-04T17:00'});
+  expect(goalIntent('本周内跟进 P1 及以上问题',monday))
+    .toMatchObject({mode:'galaxy',priorities:['P0','P1'],deadline:'2026-12-27T17:00'});
+});
+
+test('当前版交付与业务结果分别核实，负责人二次确认后可修改复盘并停止复用',async({page})=>{
+  const {commands}=await setup(page);
+  const button=(name:string)=>page.getByRole('button',{name,exact:true});
+  const record=async(value:string)=>{
+    await page.getByLabel('实测值').fill(value);
+    await page.getByLabel('来源与统计周期').fill('本周客服统计');
+    await button('登记观测').click();
+  };
+  await expect(page.getByRole('link',{name:/查看任务与证据/})).toHaveAttribute('href','#/v3/g/t1');
+  await expect(page.locator('.goal-work')).toContainText('第 2 版');
+  await record('3');
+  await expect(page.getByText('业务指标尚未达标',{exact:true})).toBeVisible();
+  await expect(button('验收目标')).toHaveCount(0);
+  await record('2');
+  await button('验收目标').click();
+  expect(commands.map(c=>c.action)).toEqual(['measure','measure']);
+  await button('确认验收并复盘').click();
+  await expect(page.getByRole('heading',{name:'目标复盘'})).toBeVisible();
+  await page.getByLabel('可修改后确认').fill('核对请求编号的复用范围。');
+  await button('确认经验').click();
+  await expect(page.getByText('已确认经验',{exact:true})).toBeVisible();
+  await button('停止复用').click();
+  await expect(page.getByLabel('可修改后确认')).toHaveValue('核对请求编号的复用范围。');
+  expect(commands.slice(2)).toEqual([{id,action:'accept',expectedVersion:6},
+    {id,action:'learn',expectedVersion:7,lesson:'核对请求编号的复用范围。'},{id,action:'forget',expectedVersion:8}]);
+});
+
+test('刷新收到新证据时撤销旧确认框，失去访问权限后清空私人内容',async({page})=>{
+  const state=await setup(page);
+  const button=(name:string)=>page.getByRole('button',{name,exact:true});
+  await expect(page.getByLabel('实测值')).toBeVisible();
+  state.g.state='ready';state.g.measurement={at,value:1,source:'本周客服统计'};state.g.version++;
+  await button('刷新').click();
+  await button('验收目标').click();
+  await expect(button('确认验收并复盘')).toBeVisible();
+  state.g.state='blocked';state.g.version++;
+  state.g.work[0]!.state='unknown';state.g.measurement=null;
+  state.g.message='本版记录失效';
+  await button('刷新').click();
+  await expect(page.getByText('本版记录失效')).toBeVisible();
+  await expect(button('确认验收并复盘')).toHaveCount(0);
+  expect(state.commands).toEqual([]);
+  state.allowed=false;
+  await button('刷新').click();
+  await expect(page.getByRole('alert')).toContainText('目标暂时无法读取');
+  await expect(page.locator('.goal-work')).toHaveCount(0);
+  await expect(page.locator('.goal-center')).not.toContainText('消除重复导入');
+});

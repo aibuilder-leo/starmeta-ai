@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { Delegate } from '../goals/Entry';
 import type { ExplorationCommand, ExplorationIdea, ExplorationReport, ExplorationSignal } from '@starmeta-ai/contracts/rd/browser';
 import { chatApi } from '../chat/transport';
 import { cardApi } from '../shell/TaskCard';
@@ -94,6 +95,8 @@ function Respond({ idea, report, current, command, version, projectId, onDraft }
     {idea.decision && <p className="xp-record"><strong>{choices[idea.decision.choice]}</strong> · {idea.decision.reason}</p>}
     {current && !choice && draft === undefined && <div className="xp-actions">
       {idea.decision?.choice === 'adopt' && <button className="xp-primary" onClick={() => write(experiment(idea,report))}>起草任务</button>}
+      {idea.decision?.choice==='adopt' && <Delegate seed={{origin:{kind:'exploration',reportId:report.id,ideaId:idea.id},
+        projects:[projectId],objective:[idea.title,idea.recommendation].join('\n'),criterion:idea.measure}}/>}
       {(Object.keys(choices) as Choice[]).map(k => k !== idea.decision?.choice &&
         <button key={k} className={k === 'adopt' ? 'xp-primary' : ''} onClick={() => choose(k)}>{choices[k]}</button>)}
     </div>}

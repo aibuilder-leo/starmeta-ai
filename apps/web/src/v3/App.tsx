@@ -7,6 +7,7 @@ import { copy, v3Link } from './copy';
 import { CloseIcon, MenuIcon, NavIcon, PlusIcon, SearchIcon, SettingsIcon, ThemeIcon } from './icons';
 import { AccountCard } from './AccountCard';
 import { AssistantNav, AssistantScope, AssistantSurface } from './assistant/Entry';
+import { GoalNav, GoalSurface } from './goals/Entry';
 import { CommandPalette } from './CommandPalette';
 import { loadNotificationPrefs, newNotifications, notificationSupported, readNotificationPrefs } from './notifications';
 import { parseV3Route, type V3Route } from './router';
@@ -54,6 +55,7 @@ function applyTheme(theme: Theme): void {
 function routeTitle(route: V3Route, overview: Overview | null): string {
   switch (route.name) {
     case 'assistant': return '我的助理';
+    case 'goals': return '目标中心';
     case 'chat': return '对话';
     case 'work': return '工作项';
     case 'work-item': return `工作项 ${route.id}`;
@@ -201,6 +203,7 @@ export function V3App() {
   const page = (() => {
     switch (route.name) {
       case 'assistant': return <AssistantSurface route={route} overview={overview} />;
+      case 'goals': return <GoalSurface id={route.id} overview={overview} failed={overviewError==='failed'}/>;
       case 'chat': return readOnly ? <div className="v3-page"><p>只读预览暂不提供对话。</p></div>
         : overviewError === 'ready' ? <Suspense fallback={<p className="v3-page" role="status">正在打开对话…</p>}>
           <ChatPage id={route.id} onDraft={prepareWork} />
@@ -258,6 +261,7 @@ export function V3App() {
             <NavIcon name="desk" />工作台 {currency ? <ChipCount value={currency} /> : null}
           </NavLink>
           <AssistantNav active={route.name === 'assistant'} />
+          {!readOnly && overview?.goals && <GoalNav active={route.name==='goals'}/>}
           <NavLink path="/w" active={route.name === 'work' || route.name === 'work-item'} testId="nav-work"><NavIcon name="work" />工作项</NavLink>
           {overviewError === 'ready' && !readOnly && <NavLink path="/chat" active={route.name === 'chat'} testId="nav-chat"><NavIcon name="chat" />对话</NavLink>}
           {!readOnly && <NavLink path="/duties" active={route.name === 'duties'} testId="nav-duties"><NavIcon name="duties" />值守</NavLink>}
