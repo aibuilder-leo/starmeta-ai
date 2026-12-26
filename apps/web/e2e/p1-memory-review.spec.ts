@@ -103,10 +103,14 @@ test('档案先核对完整原文，按版本确认、刷新和遗忘，云端�
   expect(writes).toEqual([]);
   await page.getByRole('button', { name: '核对建议' }).click();
   const request = page.waitForRequest(decisionPath);
+  const refresh = page.waitForResponse(response => response.url().includes('/employees/emp_1/stats?'));
   await dialog.getByRole('button', { name: '确认生效' }).click();
   const headers = (await request).headers();
   expect(headers['x-csrf-token']).toBe('session-check');
   expect(headers['idempotency-key']).toBeTruthy();
+  // The failed background refresh must not replace the successful decision receipt.
+  expect((await refresh).status()).toBe(404);
+  await expect(page.getByRole('region', { name: '员工档案' })).toContainText('工作记录暂时无法读取');
   await expect(page.getByText('记忆已生效，已提交云端提取')).toBeVisible();
   await page.getByRole('button', { name: '管理记忆' }).click();
   await expect(dialog).toContainText('已启动的任务不受影响');

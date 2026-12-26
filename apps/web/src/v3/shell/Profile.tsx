@@ -7,7 +7,7 @@ import { rd, post } from '../http';
 import type { SkillReview, MetricsView } from '@starmeta-ai/contracts/rd';
 import { api } from '../api';
 import type { Overview, V3Employee } from '../types';
-import { shellApi, type EmployeeStats } from './api';
+import type { EmployeeStats } from './api';
 import { EmpAv } from './parts';
 import { EmployeeMemories } from './EmployeeMemories';
 import { useEmployeeStats, outcomeLabel, replayLink, type EmployeeRecordData } from './EmployeeRecord';
@@ -86,7 +86,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
   const tab = section ?? chosen;
   const scope = useContext(GrowthScope);
   const separate = useEmployeeStats(record ? undefined : initial.id, initial.state);
-  const { stats, failed, setStats } = record ?? separate;
+  const { stats, failed, refreshStats } = record ?? separate;
   const [metrics, setMetrics] = useState<MetricsView>();
   useEffect(() => {
     let cancelled = false;
@@ -99,9 +99,6 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
   const reviewed = stats?.growthEvidence?.reviewed ?? metrics?.sampleSize?.reviewed;
   const feed = (stats?.evolution ?? []).filter(item => item.type !== 'conflict'
     && (!item.memory || item.memory.state === 'active' || item.memory.state === 'proposed'));
-  function refreshStats() {
-    void shellApi.employeeStats(initial.id).then(setStats).catch(() => scope?.notify('记录更新失败，请重新打开员工档案。'));
-  }
   const working = employee.state === 'ready' && stats?.recent.find((item) => item.outcome === 'running');
   const weekly = metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs
     ? { used: metrics.weeklyWallMs, limit: metrics.weeklyWallLimitMs } : undefined;

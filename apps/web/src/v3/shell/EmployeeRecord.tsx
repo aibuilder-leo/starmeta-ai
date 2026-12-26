@@ -17,7 +17,8 @@ export const replayLink = (id: string) => shellLink('/brief/' + encodeURICompone
 type Snapshot = { key: string; stats?: EmployeeStats; failed?: boolean };
 /** One permission-scoped read for the private conversation and the profile beside it. */
 export function useEmployeeStats(id: string | undefined, scope = '') {
-  const key = JSON.stringify([id, scope]);
+  const [refresh, reload] = useState(0);
+  const key = JSON.stringify([id, scope, refresh]);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   useEffect(() => {
     if (!id) { setSnapshot(undefined); return; }
@@ -32,9 +33,8 @@ export function useEmployeeStats(id: string | undefined, scope = '') {
   const visible = snapshot?.key === key ? snapshot : undefined;
   return {
     stats: visible?.stats, failed: visible?.failed,
-    setStats(stats: EmployeeStats) {
-      setSnapshot(previous => previous?.key === key ? { key, stats } : previous);
-    },
+    // Keep read errors in the profile. A failed reread must not replace the receipt of a successful decision.
+    refreshStats() { reload(value => value + 1); },
   };
 }
 
