@@ -61,9 +61,30 @@ function addRoot(counts: Counts, row: Root): void {
   else counts.unlinked++;
 }
 
+// TestRecord has no required flag. Check contradictions against the frozen
+// commands and this exact plan, never the project's current configuration.
+// Authorization can narrow the command list, so only compare executed commands.
+const REQUIRED_COMMAND_IDS = `
+  WITH snapshot(commands) AS (
+    SELECT json_extract(iif(json_valid(project_snapshot_json),project_snapshot_json,NULL),'$.commands_json')
+    FROM tasks WHERE id=e.task_id
+  )
+  SELECT json_extract(cmd.value,'$.id')
+  FROM snapshot, json_each(iif(json_valid(commands),commands,'[]')) cmd
+  WHERE CASE WHEN cmd.type='object' THEN
+    json_extract(cmd.value,'$.required')=1 OR json_extract(cmd.value,'$.kind')='prepare' ELSE 0 END
+  UNION ALL
+  SELECT command.value FROM plan_versions p,
+    json_each(iif(json_valid(p.acceptance_checks_json),p.acceptance_checks_json,'[]')) mapping,
+    json_each(iif(mapping.type='object',mapping.value,NULL),'$.commandIds') command
+  WHERE p.id=e.plan_version_id AND p.task_id=e.task_id
+    AND json_extract(iif(mapping.type='object',mapping.value,NULL),'$.required')=1`;
+
 // Pair each verification result with its own immediately preceding sandbox
 // receipt. A passing summary alone (including simulated or stale runs) is
 // insufficient without the matching candidate, baseline and released verifier.
+// sandbox-verify allows optional failures. Require a real result matching the
+// paired verdict and reject any failed required command on a passing receipt.
 export function independentVerificationSql(result: 'pass' | 'fail' | 'either' = 'pass'): string {
   return `
   SELECT e.id FROM run_events v
@@ -90,9 +111,14 @@ export function independentVerificationSql(result: 'pass' | 'fail' | 'either' = 
       SELECT 1 FROM json_each(e.tests_json) test WHERE CASE WHEN test.type='object' THEN
         COALESCE(json_extract(test.value,'$.status'),'') NOT IN ('pass','fail')
         OR json_extract(test.value,'$.notRun') IS NOT 0 OR json_extract(test.value,'$.unknown') IS NOT 0
-        OR COALESCE(json_extract(test.value,'$.simulated'),0)<>0 ELSE 1 END
-    ) AND e.passed=NOT EXISTS (
-      SELECT 1 FROM json_each(e.tests_json) test WHERE json_extract(iif(test.type='object',test.value,NULL),'$.status')='fail'
+        OR COALESCE(json_extract(test.value,'$.simulated'),0)<>0
+        OR (e.passed=1 AND json_extract(test.value,'$.status')='fail' AND (
+          COALESCE(json_extract(test.value,'$.commandId'),'')=''
+          OR json_extract(test.value,'$.commandId') IN (${REQUIRED_COMMAND_IDS})
+        )) ELSE 1 END
+    ) AND EXISTS (
+      SELECT 1 FROM json_each(e.tests_json) test
+      WHERE json_extract(iif(test.type='object',test.value,NULL),'$.status')=CASE e.passed WHEN 1 THEN 'pass' ELSE 'fail' END
     ) ELSE 0 END`;
 }
 

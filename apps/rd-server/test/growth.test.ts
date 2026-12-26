@@ -612,8 +612,15 @@ describe('P1 A6 memory growth v13', () => {
     const { db } = harness();
     try {
       addReview(db, 'checked', { decision: 'accept' });
-      addEvent(db, 'checked-event', 'checked', 'delivery.accepted');
-      db.run('UPDATE tasks SET base_sha=? WHERE id=?', baseSha, task);
+      addEvent(db, 'checked-event', 'checked', 'delivery.accepted', { criterion: '验收核心流程' });
+      const commands = [
+        { id: 'install', kind: 'prepare', required: false },
+        { id: 'core', kind: 'test', required: true },
+        { id: 'check_1', kind: 'test', required: false }, // Required by the published acceptance check.
+        { id: 'compatibility', kind: 'test', required: false },
+      ];
+      db.run('UPDATE tasks SET base_sha=?,project_snapshot_json=? WHERE id=?',
+        baseSha, JSON.stringify({ commands_json: JSON.stringify(commands) }), task);
       db.run("INSERT INTO runs(id,task_id,workflow_instance_id,seq,trigger,status,started_at) VALUES ('run',?,'wf',1,'start','done',?)", task, earlier);
       const event = (type: string, data: object) => db.run(
         "INSERT INTO run_events(task_id,run_id,type,payload_json,at) VALUES (?,'run',?,?,?)", task, type, JSON.stringify(data), at);
@@ -626,28 +633,52 @@ describe('P1 A6 memory growth v13', () => {
         event('verify.finished', { evidenceId: 'evidence_checked', sha: commitSha, passed });
       };
       const verified = () => readGrowthEvidence(db, { employeeId, projectIds: [alpha], windowDays: 30, now: new Date(at) }).verified;
-      const pass = { status: 'pass', notRun: 0, unknown: 0 };
-      db.run('UPDATE evidence SET tests_json=?', JSON.stringify([pass]));
+      const pass = { commandId: 'core', status: 'pass', notRun: 0, unknown: 0, exitCode: 0, passed: 1, failed: 0 };
+      const prepared = { ...pass, commandId: 'install' };
+      const accepted = { ...pass, commandId: 'check_1' };
+      const optionalFail = { ...pass, commandId: 'compatibility', status: 'fail', exitCode: 1, passed: 0, failed: 1 };
+      const results = (...items: object[]) => db.run("UPDATE evidence SET tests_json=? WHERE id='evidence_checked'", JSON.stringify(items));
+      const receipts = (result: 'either' | 'fail') => db.all(`SELECT t.id FROM (SELECT *,created_at AS start,? AS through FROM tasks) t
+        WHERE EXISTS (${independentVerificationSql(result)})`, at);
+      results(prepared, pass, accepted);
       record(true);
       expect(verified()).toBe(0);
       db.run("UPDATE sandboxes SET provider='agentkit-e2b'");
       expect(verified()).toBe(1);
+      // The verifier allows a failed optional compatibility check alongside passing required work.
+      results(prepared, pass, accepted, optionalFail);
+      expect(verified()).toBe(1);
+      expect(receipts('either')).toEqual([{ id: task }]);
+      expect(receipts('fail')).toEqual([]);
+      db.run("UPDATE run_events SET payload_json=json_set(payload_json,'$.passed',0) WHERE type='sandbox.verified'");
+      expect(verified()).toBe(0);
+      db.run("UPDATE run_events SET payload_json=json_set(payload_json,'$.passed',1) WHERE type='sandbox.verified'");
       db.run("UPDATE sandboxes SET released_at=NULL WHERE purpose='verify'");
       expect(verified()).toBe(0);
       db.run("UPDATE sandboxes SET released_at=? WHERE purpose='verify'", at);
       db.run("UPDATE artifacts SET sha256='unrelated'");
       expect(verified()).toBe(0);
       db.run('UPDATE artifacts SET sha256=?', commitSha);
-      for (const invalid of [{ ...pass, simulated: true }, { ...pass, notRun: 1 }, { ...pass, unknown: 1 }, { status: 'pass' }]) {
-        db.run('UPDATE evidence SET tests_json=?', JSON.stringify([invalid]));
+      for (const invalid of [
+        [optionalFail], [accepted, { ...optionalFail, commandId: 'core' }], [pass, { ...optionalFail, commandId: 'check_1' }],
+        [pass, accepted, { ...optionalFail, commandId: 'install' }], [pass, accepted, { ...optionalFail, commandId: '' }],
+        [pass, accepted, { ...optionalFail, simulated: true }],
+        [{ ...pass, simulated: true }, accepted, optionalFail], [{ ...pass, notRun: 1 }, accepted, optionalFail],
+        [{ ...pass, unknown: 1 }, accepted, optionalFail], [{ status: 'pass' }], [],
+      ]) {
+        results(...invalid);
         expect(verified()).toBe(0);
+        expect(receipts('either')).toEqual([]);
       }
-      db.run("UPDATE evidence SET tests_json=?,passed=0,stale=1", JSON.stringify([{ ...pass, status: 'fail' }]));
+      results({ ...optionalFail, commandId: 'core' }, accepted);
+      db.run("UPDATE evidence SET passed=0,stale=1 WHERE id='evidence_checked'");
       db.run("UPDATE artifacts SET kind='coding_diff'");
       record(false);
       expect(verified()).toBe(0);
-      expect(db.all(`SELECT t.id FROM (SELECT *,created_at AS start,? AS through FROM tasks) t
-        WHERE EXISTS (${independentVerificationSql('either')})`, at)).toEqual([{ id: task }]);
+      expect(receipts('either')).toEqual([{ id: task }]);
+      expect(receipts('fail')).toEqual([{ id: task }]);
+      results(pass, accepted);
+      expect(receipts('either')).toEqual([]);
     } finally { db.raw.close(); }
   });
 
@@ -693,6 +724,10 @@ describe('P1 A6 memory growth v13', () => {
         total: 6, selected: 5, executed: 1, verified: 0, reviewed: 5, rejected: 5, firstPassRate: 0,
         sameCause: 1, unknown: 2, unrelated: 1, unlinked: 1, byProject: [{ projectId: alpha, total: 6 }],
       });
+      // Soft-deleted work remains auditable in historical totals, but is not a source for new learning proposals.
+      const history = readGrowthEvidence(db, scope);
+      db.run("UPDATE tasks SET deleted_at=? WHERE id='later'", at);
+      expect(readGrowthEvidence(db, scope)).toEqual(history);
       expect(readGrowthEvidence(db, { ...scope, projectIds: [] })).toMatchObject({ total: 0, byProject: [] });
       expect(readGrowthEvidence(db, { ...scope, employeeId: 'other' })).toMatchObject({ total: 0, byProject: [] });
       expect(growth.recurrence(member, { projectId: alpha, employeeId, ...rev })).toEqual({

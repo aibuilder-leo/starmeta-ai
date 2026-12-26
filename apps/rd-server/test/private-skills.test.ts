@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { compileEmployeeConfiguration, loadEmployeeConfiguration } from '../src/agent-config';
 import { KnowledgeStore } from '../src/knowledge-store';
 import { hasPurgedPrivateSkill } from '../src/private-skill-lineage';
+import { SCHEMA } from '../src/schema';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
 
 it('keeps the latest capability limits and old evidence but strips project guidance before reassignment', async () => {
@@ -137,6 +138,10 @@ it('retires corrected and forgotten guidance from actual employee bundles withou
     expect(JSON.stringify(clean.skills)).not.toContain(corrected);
     expect(JSON.stringify(clean.skills)).toContain(retained.text);
     expect((await bundle(frozen)).manifest).toEqual(old.manifest);
+    // Narrowing the employee's capabilities was a manual revision. Cleanup cannot reopen an older approval.
+    expect(await cp.privateSkills(id, owner)).toMatchObject({ canRollback: false });
+    await expect(cp.privateSkills(id, owner, { action: 'rollback', expectedVersion: current().version }))
+      .rejects.toMatchObject({ code: 'conflict' });
     await adopt(removed.id, 2);
     await cp.changeMemory(retained.id, { expectedVersion: retained.version }, 'forget', 'forget');
     await cp.privateSkills(id, owner, { action: 'rollback', expectedVersion: current().version });
@@ -168,5 +173,88 @@ it('retires corrected and forgotten guidance from actual employee bundles withou
     store.database.run('UPDATE employee_project_permissions SET can_read=0 WHERE employee_id=?', id);
     expect(() => cp.privateSkills(id, owner)).toThrow();
     await expect(start('forbidden')).rejects.toMatchObject({ code: 'unauthorized_action' });
+  } finally { await server.release(); removeTestDir(server.dir); }
+}, 180_000);
+
+it('rolls back surviving approvals on cleaned revisions without restoring retired skills or crossing manual edits', async () => {
+  const server = tempServer();
+  try {
+    await server.ready;
+    acknowledgeCloud(server);
+    server.runtime.run = async () => ({ type: 'ask', questions: [{ id: 'q', prompt: '确认样例', options: [{ id: 'ok', label: '确认' }] }] });
+    const { cp } = server;
+    const { store } = cp;
+    const projectId = 'prj_demo';
+    const { id } = (await cp.createEmployee({ name: '周工', responsibility: '核验交付', skills: ['code', 'review'],
+      projectIds: [projectId], requestId: 'employee' }, 'employee')).body.employee;
+    const current = () => store.mustEmployee(id);
+    await cp.updateEmployeeSkills(id, { expectedVersion: current().version, skills: ['code'] }, 'narrow');
+    const start = async (requestId: string) => store.mustTask((await cp.createSession({ requestId, employeeId: id, projectId,
+      workKind: 'code', goal: '核验交付 ' + requestId, runnerPref: 'auto' }, requestId)).body.task.id);
+    const source = await start('source');
+    const create = (text: string) => store.knowledge.createMemory({ scope: 'employee', scopeRef: id, state: 'active',
+      text, sourceKind: 'review_comment', sessionId: source.id });
+    const review = () => cp.privateSkills(id, () => 'local');
+    const checkLegacyReview = async (canRollback: boolean) => {
+      const db = store.database;
+      db.exec('SAVEPOINT legacy_review; ALTER TABLE employee_skill_derivations RENAME TO held_derivations; PRAGMA query_only=ON');
+      try {
+        expect(await review()).toMatchObject({ canRollback });
+        db.exec('PRAGMA query_only=OFF');
+        db.exec(SCHEMA);
+        expect(await review()).toMatchObject({ canRollback });
+      } finally {
+        db.exec('PRAGMA query_only=OFF; ROLLBACK TO legacy_review; RELEASE legacy_review');
+      }
+    };
+    const adopt = async (memoryId: string, revision = 1) => {
+      await cp.privateSkills(id, () => 'local', { action: 'adopt', expectedVersion: current().version, proposalId: memoryId + ':' + revision });
+      return current().active_revision_id!;
+    };
+    const rollback = (expectedVersion = current().version) => cp.privateSkills(id, () => 'local', { action: 'rollback', expectedVersion });
+    const bundle = (revision = current().active_revision_id!) => loadEmployeeConfiguration(store.revision(revision)!.bundle_path!);
+    const installed = async () => (await bundle()).skills.filter(item => item.manifest.source === 'employee-private')
+      .map(item => item.manifest.sourceRevision);
+    const a = create('仅验证主路径');
+    const b = create('核对发布记录');
+    const first = await adopt(a.id);
+    const second = await adopt(b.id);
+    const both = await bundle();
+    expect(await installed()).toEqual([first, second]);
+    await checkLegacyReview(true); // Direct adoptions still support rollback without the new table.
+    const before = current().version;
+    await cp.correctMemory(a.id, { expectedVersion: a.version, text: '改为验证异常路径' }, 'correct');
+    const cleaned = await start('filtered-ab');
+    const retained = await bundle(cleaned.revision_id!);
+    expect(await installed()).toEqual([second]);
+    await checkLegacyReview(false); // Never infer a link for an unmarked historical revision, even after upgrade.
+    expect(await review()).toMatchObject({ canRollback: true, inactiveCount: 0 });
+    await expect(rollback(before)).rejects.toMatchObject({ code: 'version_conflict' });
+    store.database.run('UPDATE employee_project_permissions SET can_read=0 WHERE employee_id=?', id);
+    await expect(rollback()).rejects.toMatchObject({ code: 'not_found' });
+    store.database.run('UPDATE employee_project_permissions SET can_read=1 WHERE employee_id=?', id);
+    expect(await rollback()).toMatchObject({ canRollback: false });
+    expect(await installed()).toEqual([]);
+    const rolled = await bundle();
+    expect(rolled.employee).toEqual(retained.employee);
+    expect(rolled.employee.skills).toEqual(['code']);
+    expect(rolled.template.capabilityCeiling).toEqual(retained.template.capabilityCeiling);
+    expect((await bundle(second)).manifest).toEqual(both.manifest);
+    expect((await bundle(store.mustTask(cleaned.id).revision_id!)).manifest).toEqual(retained.manifest);
+    expect(store.database.get("SELECT action FROM employee_skill_decisions WHERE adopted_id=?", second)).toEqual({ action: 'rollback' });
+    expect(store.database.get("SELECT action FROM employee_skill_decisions WHERE adopted_id=?", first)).toEqual({ action: 'adopt' });
+
+    // Another cleanup with two valid skills must retain the approval chain through successive rollbacks.
+    await adopt(a.id, 2);
+    const c = await adopt(create('核对归档字段').id);
+    const d = await adopt(create('确认重试边界').id);
+    await cp.changeMemory(a.id, { expectedVersion: store.knowledge.mustMemory(a.id).version }, 'forget', 'forget-a');
+    await start('filtered-cd');
+    expect(await installed()).toEqual([c, d]);
+    expect(await rollback()).toMatchObject({ canRollback: true });
+    expect(await installed()).toEqual([c]);
+    expect(await rollback()).toMatchObject({ canRollback: false });
+    expect(await installed()).toEqual([]);
+    await expect(rollback()).rejects.toMatchObject({ code: 'conflict' });
   } finally { await server.release(); removeTestDir(server.dir); }
 }, 180_000);

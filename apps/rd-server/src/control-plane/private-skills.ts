@@ -15,8 +15,37 @@ function revision(deps: ControlPlaneDeps, id: string, ref: string | null) {
   return { ...row, bundle_path: row.bundle_path };
 }
 
-function previous(deps: ControlPlaneDeps, id: string, active: string) {
-  return deps.store.database.get<{ previous_id: string }>("SELECT previous_id FROM employee_skill_decisions WHERE employee_id=? AND adopted_id=? AND action='adopt'", id, active);
+type Approval = { previous_id: string; adopted_id: string };
+
+function previous(deps: ControlPlaneDeps, id: string, active: string): Approval | undefined {
+  const db = deps.store.database;
+  const direct = db.get<Approval>("SELECT previous_id,adopted_id FROM employee_skill_decisions WHERE employee_id=? AND adopted_id=? AND action='adopt'", id, active);
+  if (direct || !db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='employee_skill_derivations'")) return direct;
+  return db.get<Approval>(`SELECT d.previous_id,d.adopted_id FROM employee_skill_derivations s
+    JOIN employee_skill_decisions d ON d.adopted_id=s.adopted_id AND d.action='adopt'
+    JOIN employee_revisions r ON r.id=s.revision_id AND r.employee_id=d.employee_id
+    WHERE d.employee_id=? AND s.revision_id=?`, id, active);
+}
+
+/** Carry only the newest surviving approval. A manual or unmarked revision ends the rollback chain. */
+function preserveRollback(deps: ControlPlaneDeps, from: string, configuration: CompiledEmployeeConfiguration) {
+  const retained = new Set(configuration.skills.filter(item => item.manifest.source === 'employee-private')
+    .map(item => item.manifest.sourceRevision));
+  if (!retained.size) return;
+  const { employeeId, revisionId } = configuration.manifest;
+  const visited = new Set<string>();
+  let cursor = from;
+  while (!visited.has(cursor)) {
+    visited.add(cursor);
+    const approval = previous(deps, employeeId, cursor);
+    if (!approval) return;
+    if (retained.has(approval.adopted_id)) {
+      deps.store.database.run('INSERT INTO employee_skill_derivations(revision_id,adopted_id) VALUES (?,?)', revisionId, approval.adopted_id);
+      return;
+    }
+    cursor = approval.previous_id;
+  }
+  throw new RdError(ErrorCodes.conflict, '员工技能采纳记录异常');
 }
 
 /** Bind new work to a real immutable bundle. Editing the in-memory prompt alone would leave the original file in the sandbox. */
@@ -45,6 +74,8 @@ export async function prepareTaskSkills(deps: ControlPlaneDeps, employee: Employ
       throw new RdError(ErrorCodes.version_conflict, '技能来源已变化，请重试');
     store.completeRevision(revisionId, { templateVersion: clean.manifest.templateVersion,
       bundlePath: clean.bundlePath, hash: clean.manifest.bundleHash, manifest: clean.manifest });
+    assertCurrentPrivateSkills(store, clean, projectId);
+    preserveRollback(deps, active.id, clean);
     const result = store.patchEmployee(employee.id, employee.version, { active_revision_id: revisionId });
     store.audit('employee.skill_retired', `移除 ${inactive.size} 项来源失效的员工技能，配置修订 ${revisionId}`, { employeeId: employee.id });
     return result;
@@ -115,11 +146,19 @@ export async function decideSkill(deps: ControlPlaneDeps, id: string, input: Ski
   const proposal = validate();
   const employee = store.mustEmployee(id);
   const active = revision(deps, id, employee.active_revision_id);
-  const source = input.action === 'rollback' ? revision(deps, id, previous(deps,id,active.id)!.previous_id) : active;
+  const approval = input.action === 'rollback' ? previous(deps, id, active.id) : undefined;
+  // Rebuild filtered revisions from the current bundle to preserve its permissions and prior exclusions.
+  const derived = approval && approval.adopted_id !== active.id;
+  const source = approval && !derived ? revision(deps, id, approval.previous_id) : active;
   const base = await loadEmployeeConfiguration(source.bundle_path);
   if (base.manifest.employeeId !== id || base.manifest.revisionId !== source.id || base.manifest.bundleHash !== source.files_sha256)
     throw new RdError(ErrorCodes.conflict, '配置完整性校验未通过');
   const omitPrivateSkills = inactivePrivateSkills(store, base);
+  if (derived) {
+    const retained = base.skills.filter(item => item.manifest.source === 'employee-private' && item.manifest.sourceRevision === approval.adopted_id);
+    if (retained.length !== 1) throw new RdError(ErrorCodes.conflict, '技能与采纳记录不符，请刷新配置');
+    omitPrivateSkills.add(retained[0]!.manifest.skillId);
+  }
   // The previous adoption may itself have been revoked since this decision. Never revive it on rollback.
   const compile = input.action === 'adopt' || (input.action === 'rollback' && omitPrivateSkills.size > 0);
   const target = compile ? await compileEmployeeConfiguration({ employeeId: id, revisionId: store.reserveRevision(id),
@@ -133,7 +172,11 @@ export async function decideSkill(deps: ControlPlaneDeps, id: string, input: Ski
     if (compile) store.completeRevision(manifest.revisionId, { templateVersion: manifest.templateVersion,
       bundlePath: target.bundlePath, hash: manifest.bundleHash, manifest });
     if (input.action === 'rollback') {
-      store.database.run("UPDATE employee_skill_decisions SET action='rollback' WHERE adopted_id=? AND employee_id=?", active.id, id);
+      const latest = previous(deps, id, active.id);
+      if (!approval || latest?.adopted_id !== approval.adopted_id || latest.previous_id !== approval.previous_id)
+        throw new RdError(ErrorCodes.version_conflict, '技能采纳记录已变化，请刷新');
+      store.database.run("UPDATE employee_skill_decisions SET action='rollback' WHERE adopted_id=? AND employee_id=?", approval.adopted_id, id);
+      if (compile) preserveRollback(deps, approval.previous_id, target);
     } else {
       store.database.run('INSERT INTO employee_skill_decisions VALUES(?,?,?,?,?,?,?)', id, input.proposalId, active.id,
         input.action === 'adopt' ? manifest.revisionId : null, input.action, actor, new Date().toISOString());

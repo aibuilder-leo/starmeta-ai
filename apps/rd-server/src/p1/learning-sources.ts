@@ -91,8 +91,10 @@ function reviewFacts(db: Db, scope: LearningScope) {
       AND f.acceptance_review_id=r.id AND f.active=1 AND r.decision='accept'
     LEFT JOIN p1_false_pass_history h ON h.task_id=t.id AND h.delivery_version=r.delivery_version AND h.version=f.version
       AND h.active=1 AND length(trim(h.evidence))>0
-    LEFT JOIN memory_recurrences a ON a.review_id=r.id AND a.project_id=t.project_id AND a.root_task_id=t.id AND a.actor_user_id=r.decided_by
-    LEFT JOIN memories m ON a.outcome='same_cause' AND m.id=a.memory_id AND m.revision=a.memory_revision
+    -- Only confirmed recurrences replace the text observation. Unrelated and unknown describe the memory's relevance.
+    LEFT JOIN memory_recurrences a ON a.review_id=r.id AND a.project_id=t.project_id AND a.root_task_id=t.id
+      AND a.actor_user_id=r.decided_by AND a.outcome='same_cause'
+    LEFT JOIN memories m ON m.id=a.memory_id AND m.revision=a.memory_revision
       AND m.origin_project_id=t.project_id AND m.state='active' AND m.purge_pending=0 AND ${TRUSTED_MEMORY_SOURCE}
       AND ((m.scope='employee' AND m.scope_ref=t.employee_id) OR (m.scope='project' AND m.scope_ref=t.project_id))
       AND EXISTS (SELECT 1 FROM memory_uses u
@@ -107,7 +109,6 @@ function reviewFacts(db: Db, scope: LearningScope) {
   const facts: Fact[] = [];
   const accepted = new Map<string, GrowthLearningEvidence>();
   const rowsInScope = rows.slice(0, sourceLimit);
-  const labelled = new Set(rowsInScope.filter(row => row.feedback === 'same_cause').map(row => row.sourceId));
   for (const row of rowsInScope) {
     if (row.decision !== 'accept' || row.falsePassVersion !== null || accepted.has(row.taskId)) continue;
     const proof = evidence(row, 'accepted', '后续交付已由审阅人验收');
@@ -130,7 +131,7 @@ function reviewFacts(db: Db, scope: LearningScope) {
       const source = evidence(row, 'rejected', '审阅已确认同因，' + comment);
       const subject = clean(row.rule);
       if (source && subject) facts.push(fact(row, source, 'recurrence', [row.ruleId, row.ruleRevision], subject, comment, resolved));
-    } else if (!labelled.has(row.sourceId) && (!row.feedback || row.feedback === 'unknown')) {
+    } else if (row.feedback === null) {
       // Text equality is an observation only. It never changes the recurrence metric.
       const label = normalize(comment);
       const source = evidence(row, 'rejected', comment);

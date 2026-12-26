@@ -409,6 +409,27 @@ describe('Versioned growth conflict decisions', () => {
     return { db, growth, store, calls, old, input, history, byText, clock };
   }
 
+  it('checks the employee assignment even for a direct memory ID or a repeated conflict decision', async () => {
+    const { db, growth, input, byText } = await pending();
+    try {
+      db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES ('prj_1',?,'approver')", reviewer);
+      const approver = { ...caller, subjectId: reviewer };
+      const ref = { projectId: input.projectId, memoryId: byText('我的提交信息写英文') };
+      const decision = { ...input, ...ref, choice: 'keep' } as const;
+      expect(growth.memoryDetails(approver, ref).requiresConflictReview).toBe(true);
+      db.run("UPDATE employee_projects SET status='suspended'");
+      expect(() => growth.memoryDetails(approver, ref)).toThrow();
+      expect(() => growth.recurrence(approver, { ...ref, revision: 1 })).toThrow();
+      expect(() => growth.decideMemory(approver, decision, 'scoped')).toThrow();
+      // Project-scoped guidance remains accessible independently of one employee's assignment.
+      expect(growth.memoryDetails(approver, input).scope).toBe('project');
+      db.run("UPDATE employee_projects SET status='ready'");
+      expect(growth.decideMemory(approver, decision, 'scoped').state).toBe('forgotten');
+      db.run("UPDATE employee_projects SET status='suspended'");
+      expect(() => growth.decideMemory(approver, decision, 'scoped')).toThrow();
+    } finally { db.raw.close(); }
+  });
+
   it('checks both versions and the original link before changing either memory, even during a retry', async () => {
     const { db, growth, store, input, old, history, calls, byText } = await pending();
     try {

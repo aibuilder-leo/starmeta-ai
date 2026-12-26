@@ -229,6 +229,19 @@ export class P1Growth {
     });
   }
 
+  /** A direct link and an idempotent retry must check the same assignment as the employee timeline. */
+  private visibleMemory(caller: CallerContext, projectId: string, memoryId: string, employeeId?: string) {
+    const row = growthMemory(this.db, projectId, memoryId);
+    if (row.scope === 'employee') {
+      if (!row.scope_ref || (employeeId !== undefined && row.scope_ref !== employeeId)) {
+        throw new RdError(ErrorCodes.not_found, '记忆不存在或不可见');
+      }
+      employeeId = row.scope_ref;
+    }
+    if (employeeId !== undefined) this.access.require(caller, 'read', { kind: 'employee', projectId, resourceId: employeeId });
+    return row;
+  }
+
   updateMemory(caller: CallerContext, input: MemoryChange): MemoryRecord {
     return this.db.tx(() => this.changeMemory(caller, input));
   }
@@ -243,7 +256,7 @@ export class P1Growth {
       const binding = cloud.bindingHash(input.projectId);
       const agentkit = await cloud.synchronize(input.projectId, previous, updated, () => {
         projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
-        const row = growthMemory(this.db, input.projectId, updated.id);
+        const row = this.visibleMemory(caller, input.projectId, updated.id);
         return row.version === updated.version && row.state === updated.state && !row.purge_pending &&
           this.cloudClient()?.bindingHash(input.projectId) === binding;
       });
@@ -259,7 +272,7 @@ export class P1Growth {
   decideMemory(caller: CallerContext, input: MemoryChange, key: string, effects?: CommitEffect[]): GrowthDecisionReceipt {
     return this.db.tx(() => {
       projectRole(this.access, caller, input.projectId, READ_ROLES);
-      growthMemory(this.db, input.projectId, input.memoryId);
+      this.visibleMemory(caller, input.projectId, input.memoryId);
       projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
       const scopedKey = 'p1_memory_decision:' + requestHash([caller.issuer, caller.subjectId, input.projectId, input.memoryId, key]);
       const fingerprint = requestHash(input);
@@ -314,7 +327,7 @@ export class P1Growth {
     const { projectId, memoryId, expectedVersion } = input;
     const current = () => {
       projectRole(this.access, caller, projectId, ['owner', 'approver']);
-      const row = growthMemory(this.db, projectId, memoryId);
+      const row = this.visibleMemory(caller, projectId, memoryId);
       if (row.version !== expectedVersion || row.state !== 'active' || row.purge_pending ||
           !this.db.get('SELECT 1 FROM memories m WHERE m.id=? AND ' + TRUSTED_MEMORY_SOURCE, memoryId)) {
         throw new RdError(ErrorCodes.version_conflict, '当前记忆已变化，请刷新后核对');
@@ -339,11 +352,7 @@ export class P1Growth {
 
   memoryDetails(caller: CallerContext, input: { projectId: string; memoryId: string; employeeId?: string; revision?: number }) {
     const role = projectRole(this.access, caller, input.projectId, READ_ROLES);
-    const row = growthMemory(this.db, input.projectId, input.memoryId);
-    if (input.employeeId) {
-      this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
-      if (row.scope === 'employee' && row.scope_ref !== input.employeeId) throw new RdError(ErrorCodes.not_found, '记忆不存在或不可见');
-    }
+    const row = this.visibleMemory(caller, input.projectId, input.memoryId, input.employeeId);
     const revision = input.revision ?? row.revision;
     const available = !row.purge_pending && row.state !== 'purged';
     const selectedRevision = this.db.get<GrowthRevisionContent>(`
@@ -377,7 +386,7 @@ export class P1Growth {
 
   private changeMemory(caller: CallerContext, input: MemoryChange, changes?: Array<{ previous: MemoryRecord; updated: MemoryRecord }>): MemoryRecord {
     projectRole(this.access, caller, input.projectId, READ_ROLES);
-    const memory = growthMemory(this.db, input.projectId, input.memoryId);
+    const memory = this.visibleMemory(caller, input.projectId, input.memoryId);
     projectRole(this.access, caller, input.projectId, ['owner', 'approver']);
     if (memory.version !== input.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '记忆已变化');
     if (input.action === 'resolve_conflict') {
@@ -389,9 +398,6 @@ export class P1Growth {
       if (input.choice === 'replace') {
         if (memory.scope !== old.scope || memory.scope_ref !== old.scope_ref) {
           throw new RdError(ErrorCodes.conflict, '两条经验的适用范围不同，不能直接替换');
-        }
-        if (memory.scope === 'employee') {
-          this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: memory.scope_ref! });
         }
         // Retire first. Any failed confirmation, audit or indexing operation rolls the entire transaction back.
         this.changeMemory(caller, { projectId: input.projectId, memoryId: old.id,
@@ -557,11 +563,7 @@ export class P1Growth {
 
   recurrence(caller: CallerContext, input: { projectId: string; employeeId?: string | undefined } & RecurringRevision): GrowthRecurrenceStats {
     projectRole(this.access, caller, input.projectId, READ_ROLES);
-    const row = growthMemory(this.db, input.projectId, input.memoryId);
-    if (input.employeeId !== undefined) {
-      this.access.require(caller, 'read', { kind: 'employee', projectId: input.projectId, resourceId: input.employeeId });
-      if (row.scope === 'employee' && row.scope_ref !== input.employeeId) throw new RdError(ErrorCodes.not_found, '记忆不存在或不可见');
-    }
+    this.visibleMemory(caller, input.projectId, input.memoryId, input.employeeId);
     if (!this.db.get('SELECT revision FROM memory_revisions WHERE memory_id=? AND revision=?', input.memoryId, input.revision)) {
       throw new RdError(ErrorCodes.not_found, '经验修订不存在');
     }

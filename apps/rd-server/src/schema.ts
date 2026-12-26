@@ -126,6 +126,13 @@ CREATE TABLE IF NOT EXISTS employee_revisions (
   compiled_at TEXT NOT NULL
 );
 
+-- A system-filtered revision can undo one surviving approval. Unmarked revisions receive no inferred link.
+CREATE TABLE IF NOT EXISTS employee_skill_derivations (
+  revision_id TEXT PRIMARY KEY NOT NULL REFERENCES employee_revisions(id),
+  adopted_id TEXT NOT NULL REFERENCES employee_skill_decisions(adopted_id),
+  CHECK (revision_id <> adopted_id)
+);
+
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   gitlab_id TEXT,

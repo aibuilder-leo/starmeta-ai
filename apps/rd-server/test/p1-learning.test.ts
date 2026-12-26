@@ -98,23 +98,26 @@ function harness() {
       });
     return id;
   }
-  function recurring(...tasks: string[]) {
+  function feedback(memory: string, outcome: 'same_cause' | 'unrelated' | 'unknown', tasks: string[], text = comment) {
     db.run(`INSERT INTO memories(id,scope,scope_ref,text,state,revision,version,source_kind,origin_project_id,created_at,updated_at)
-      VALUES ('mem','project',?,?,'active',1,1,'manual',?,?,?)`, projectId, comment, projectId, earlier, earlier);
+      VALUES (?,'project',?,?,'active',1,1,'manual',?,?,?)`, memory, projectId, text, projectId, earlier, earlier);
     db.run(`INSERT INTO memory_revisions(memory_id,revision,text,scope,scope_ref,reason,actor,at)
-      VALUES ('mem',1,?,'project',?,'test','owner',?)`, comment, projectId, earlier);
+      VALUES (?,1,?,'project',?,'test','owner',?)`, memory, text, projectId, earlier);
     for (const id of tasks) {
-      const review = decided(task(id), 1, '同一批订单二次处理再次出现异常 ' + id);
-      db.run(`INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES ('mem',1,?,?)`, id, created);
-      db.run(`INSERT INTO p1_growth_freezes(task_id,project_id,root_task_id) VALUES (?,?,?)`, id, projectId, id);
-      db.run(`INSERT INTO memory_recurrences(project_id,memory_id,memory_revision,root_task_id,review_id,actor_user_id)
-        VALUES (?,'mem',1,?,?,?)`, projectId, id, review, member.subjectId);
+      db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,1,?,?)', memory, id, created);
+      db.run('INSERT OR IGNORE INTO p1_growth_freezes(task_id,project_id,root_task_id) VALUES (?,?,?)', id, projectId, id);
+      db.run(`INSERT INTO memory_recurrences(project_id,memory_id,memory_revision,root_task_id,review_id,actor_user_id,outcome)
+        VALUES (?,?,1,?,?,?,?)`, projectId, memory, id, id + '-v1', member.subjectId, outcome);
     }
+  }
+  function recurring(...tasks: string[]) {
+    for (const id of tasks) decided(task(id), 1, '同一批订单二次处理再次出现异常 ' + id);
+    feedback('mem', 'same_cause', tasks);
   }
   const view = () => learning.page(owner, target);
   const decide = (id: string, version: number, action: Exclude<GrowthLearningDecision['action'], 'edit'>, key: string) =>
     learning.decide(owner, { employeeId, proposalId: id }, { projectId, expectedVersion: version, action }, key);
-  return { db, learning, access, falsePass, task, decided, recurring, view, decide };
+  return { db, learning, access, falsePass, task, decided, recurring, feedback, view, decide };
 }
 
 describe('live learning proposals', () => {
@@ -188,6 +191,25 @@ describe('attribution and source integrity', () => {
     expect(new Set(drafts.map(item => item.cases[0]!.goal)).size).toBe(4);
   });
 
+  it('keeps repeated rejections for review when selected memories are unrelated without double counting labels', () => {
+    const { db, feedback, view } = readyToReview();
+    db.run('UPDATE p1_delivery_decision_requests SET remediation_minutes=6');
+    const before = view();
+    feedback('first', 'unrelated', ['one', 'two']);
+    feedback('second', 'unrelated', ['one', 'two']);
+    const observed = view();
+    expect(observed).toEqual(before);
+    expect(observed.items).toMatchObject([{ signal: 'review', taskCount: 2, remediationMinutes: 12, remediationTaskCount: 2 }]);
+    expect(observed.items[0]!.evidence).toHaveLength(2);
+    expect(observed.items[0]!.evidence.every(row => !row.memoryId && !row.memoryRevision)).toBe(true);
+    db.run("UPDATE memory_recurrences SET outcome='unknown' WHERE memory_id='second'");
+    expect(view()).toEqual(before);
+    db.run("UPDATE memory_recurrences SET outcome='same_cause' WHERE memory_id='second'");
+    expect(view().items).toMatchObject([{ signal: 'recurrence', taskCount: 2, remediationMinutes: 12 }]);
+    db.run("UPDATE memories SET purge_pending=1 WHERE id='second'");
+    expect(view().items).toEqual([]);
+  });
+
   it('requires two current, explicitly confirmed memory revisions and drops removed sources, even on a retry', () => {
     const { db, recurring, view, decide } = harness();
     recurring('one', 'two', 'three', 'four');
@@ -226,7 +248,7 @@ describe('attribution and source integrity', () => {
 });
 
 function verified(db: Db, taskId: string, id: string, passed: boolean, options: {
-  at?: string; commit?: string; test?: Record<string, unknown>; noReceipt?: boolean;
+  at?: string; commit?: string; test?: Record<string, unknown>; extraTests?: Record<string, unknown>[]; noReceipt?: boolean;
 } = {}) {
   const at = options.at ?? (passed ? later : happened);
   const sha = options.commit ?? (passed ? 'c' : 'b').repeat(40);
@@ -242,7 +264,8 @@ function verified(db: Db, taskId: string, id: string, passed: boolean, options: 
     failed: passed ? 0 : 1, passed: passed ? 1 : 0, resultFormat: 'exit_code', log: { text: 'do-not-display-test-log' }, ...options.test };
   db.run(`INSERT INTO evidence(id,task_id,delivery_version,plan_version_id,commit_sha,base_sha,tests_json,
     range_check,checks_json,replay_cmd,passed,created_at) VALUES (?,?,1,?,?,?,?,'pass',?,'',?,?)`,
-  id, taskId, 'plan-' + taskId, sha, base, JSON.stringify([test]), JSON.stringify([{ text: comment, result: test.status }]), Number(passed), at);
+  id, taskId, 'plan-' + taskId, sha, base, JSON.stringify([test, ...(options.extraTests ?? [])]),
+  JSON.stringify([{ text: comment, result: test.status }]), Number(passed), at);
   db.run(`INSERT INTO artifacts(id,task_id,evidence_id,delivery_version,kind,path,sha256,base_sha)
     VALUES (?,?,?,1,?,'fixture',?,?)`, 'artifact-' + id, taskId, id, passed ? 'coding_delivery' : 'coding_diff', sha, base);
   const event = (type: string, payload: object) => db.run(
@@ -252,6 +275,26 @@ function verified(db: Db, taskId: string, id: string, passed: boolean, options: 
 }
 
 describe('automatic repair signals', () => {
+  it('keeps the passing repair despite an optional failure but never substitutes a pass for the failing bound check', () => {
+    const { db, task, view } = harness();
+    const optionalFailure = { commandId: 'optional-check', status: 'fail', exitCode: 1, unknown: 0, notRun: 0,
+      failed: 1, passed: 0, resultFormat: 'exit_code' };
+    const optionalPass = { ...optionalFailure, status: 'pass', exitCode: 0, failed: 0, passed: 1 };
+    for (const id of ['one', 'two']) verified(db, task(id), id + '-failed', false);
+    verified(db, 'one', 'valid-repair', true, { extraTests: [optionalFailure] });
+    verified(db, 'two', 'wrong-repair', true, {
+      test: { ...optionalFailure, commandId: 'check-1' }, extraTests: [optionalPass],
+    });
+    verified(db, task('peer'), 'valid-control', true, { extraTests: [optionalFailure] });
+    verified(db, task('unrelated'), 'optional-failure-only', false, {
+      test: { ...optionalPass, commandId: 'check-1' }, extraTests: [optionalFailure],
+    });
+    const { items } = view();
+    expect(items).toMatchObject([{ signal: 'verification', taskCount: 2, resolvedCount: 1 }]);
+    expect(items[0]!.evidence.filter(row => row.kind === 'passed')).toMatchObject([{ taskId: 'one', sourceId: 'valid-repair' }]);
+    expect(items[0]!.evidence.filter(row => row.kind === 'control')).toMatchObject([{ taskId: 'peer', sourceId: 'valid-control' }]);
+  });
+
   it('requires independent receipts, linked plan checks and different candidates for repairs', () => {
     const { db, task, view } = harness();
     verified(db, task('one'), 'v1', false);
@@ -498,7 +541,7 @@ describe('learning evidence lifecycle', () => {
 
 describe('learning priorities and stop conditions', () => {
   it('sums unique matching decisions, counts roots once, and keeps unknown estimates separate from recorded zero', () => {
-    const { db, task, decided, view, decide } = harness();
+    const { db, task, decided, feedback, view, decide } = harness();
     const minutes = (review: string, value: number) => db.run(
       'UPDATE p1_delivery_decision_requests SET remediation_minutes=? WHERE decision_id=?', value, review);
     const recorded = '必填字段未拦截全空格';
@@ -518,14 +561,7 @@ describe('learning priorities and stop conditions', () => {
     minutes('small1-v1', 8);
     minutes('small2-v1', 6);
     // The same rejection can carry feedback on multiple memories, without incurring multiple interventions.
-    for (const memory of ['m1', 'm2']) {
-      db.run(`INSERT INTO memories(id,scope,scope_ref,text,state,revision,version,source_kind,origin_project_id,created_at,updated_at)
-        VALUES (?,'project',?,?,'active',1,1,'manual',?,?,?)`, memory, projectId, recorded, projectId, earlier, earlier);
-      db.run(`INSERT INTO memory_revisions(memory_id,revision,text,scope,scope_ref,reason,actor,at)
-        VALUES (?,1,?,'project',?,'test','owner',?)`, memory, recorded, projectId, earlier);
-      db.run(`INSERT INTO memory_recurrences(project_id,memory_id,memory_revision,root_task_id,review_id,actor_user_id,outcome)
-         VALUES (?,?,1,'cost1','cost1-v1',?,'unknown')`, projectId, memory, member.subjectId);
-    }
+    for (const memory of ['m1', 'm2']) feedback(memory, 'unknown', ['cost1'], recorded);
     const { items } = view();
     expect(items.map(row => [row.taskCount, row.remediationMinutes, row.remediationTaskCount])).toEqual([
       [3, null, 0], [2, 21, 1], [2, 14, 2], [2, 0, 1], [2, null, 0],
