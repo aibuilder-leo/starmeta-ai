@@ -63,7 +63,7 @@ class RolloutTests(unittest.TestCase):
 
     def test_rejects_unknown_schemas_and_older_images_after_migration(self):
         current = (Path(__file__).resolve().parents[2] / "apps/rd-server/src/p1/migrations.ts").read_bytes()
-        self.assertEqual(target_schema(current), 19)
+        self.assertEqual(target_schema(current), 20)
         self.assertEqual(target_schema(b"if (applied < 10 || applied > 18) throw Error()"), 18)
         with self.assertRaises(SystemExit):
             target_schema(b"// unsupported")
@@ -74,7 +74,12 @@ class RolloutTests(unittest.TestCase):
         release = {**self.release, "schema": 19}
         check_schema(18, release)
         check_schema(19, release)
-        for unsupported in [17, 20, "19", None]:
+        with self.assertRaises(SystemExit):
+            check_schema(20, release)
+        release = {**self.release, "schema": 20}
+        for old in [18, 19, 20]:
+            check_schema(old, release)
+        for unsupported in [17, 21, "19", None]:
             with self.assertRaises(SystemExit):
                 check_schema(unsupported, release)
             with self.assertRaises(SystemExit):

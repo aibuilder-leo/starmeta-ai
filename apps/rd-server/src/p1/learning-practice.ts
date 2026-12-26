@@ -33,7 +33,7 @@ const kinds = ['positive', 'negative', 'regression'] as const;
 type Slot = PracticePreparation['slots'][number];
 type Target = { employeeId: string; projectId: string; proposalId: string; expectedVersion: number };
 const changed = () => new RdError(ErrorCodes.version_conflict, '提案、来源或检查题已变化，请重新核对');
-const goalHash = (goal: string) => requestHash(goal.normalize('NFKC').replace(/[\s。！？,.!?]/gu, '').toLowerCase());
+export const practiceGoalHash = (goal: string) => requestHash(goal.normalize('NFKC').replace(/[\s。！？,.!?]/gu, '').toLowerCase());
 
 /** Build only from independent verification results already matched to the same acceptance check.
  * Review decisions and passes on unrelated work are never a substitute for a failed / repaired pair. */
@@ -56,6 +56,12 @@ export function practicePairs(item: GrowthLearningProposal): PracticePair[] {
   return result;
 }
 
+export function practiceMemory(item: GrowthLearningProposal) {
+  if (item.signal !== 'recurrence') return;
+  const ref = item.evidence.find(row => row.kind === 'rejected' && row.memoryId && row.memoryRevision);
+  if (ref?.memoryId && ref.memoryRevision) return { memoryId: ref.memoryId, revision: ref.memoryRevision };
+}
+
 /** Owner-only holdouts. The discovery, prompt, draft and employee execution paths have no read API for check_json. */
 export class P1Practice {
   constructor(private readonly db: Db, private readonly access: ProjectAccess, private readonly learning: P1Learning,
@@ -64,10 +70,9 @@ export class P1Practice {
   // Match public goals against the same local selector used at dispatch. Do not load cloud hints,
   // expected answers or sealed exercises, and do not freeze any task or increment usage.
   private localRecall(caller: CallerContext, target: Target, item: GrowthLearningProposal): PracticePreparation['localRecall'] {
-    if (item.signal !== 'recurrence') return;
-    const ref = item.evidence.find(row => row.kind === 'rejected' && row.memoryId && row.memoryRevision);
-    if (!ref?.memoryId || !ref.memoryRevision) return;
-    const { memoryId, memoryRevision: revision } = ref;
+    const ref = practiceMemory(item);
+    if (!ref) return;
+    const { memoryId, revision } = ref;
     const growth = new P1Growth(this.db, this.access, this.now);
     const cases: NonNullable<PracticePreparation['localRecall']>['cases'] = [];
     for (const [index, { goal, kind }] of item.cases.entries()) {
@@ -79,7 +84,7 @@ export class P1Practice {
     return { memoryId, revision, cases };
   }
 
-  private current(caller: CallerContext, target: Target) {
+  current(caller: CallerContext, target: Target, includePreview = true) {
     const { projectId, employeeId, proposalId, expectedVersion } = target;
     this.access.require(caller, 'manage_project', { projectId, kind: 'project' });
     const page = this.learning.page(caller, { projectId, employeeId });
@@ -96,7 +101,7 @@ export class P1Practice {
       const slot = latest.find(entry => entry.kind === kind);
       return { kind, revision: slot?.revision ?? 0, updatedAt: slot?.at ?? null, sealed: Boolean(slot?.goal_hash) };
     });
-    const localRecall = this.localRecall(caller, target, item);
+    const localRecall = includePreview ? this.localRecall(caller, target, item) : undefined;
     const view = PracticePreparation.parse({ employeeId, projectId, proposalId, version: expectedVersion,
       pairs: practicePairs(item), slots, ...(localRecall ? { localRecall } : {}) });
     return { view, item, binding, latest };
@@ -128,8 +133,8 @@ export class P1Practice {
         if ([goal, expected].some(text => sanitizeEvidenceText(text, { maxBytes: 2000 }).text !== text)) {
           throw new RdError(ErrorCodes.validation, '请移除凭证、本机路径和控制字符');
         }
-        hash = goalHash(goal);
-        if (item.cases.some(row => goalHash(row.goal) === hash) || latest.some(row => row.kind !== kind && row.goal_hash === hash)) {
+        hash = practiceGoalHash(goal);
+        if (item.cases.some(row => practiceGoalHash(row.goal) === hash) || latest.some(row => row.kind !== kind && row.goal_hash === hash)) {
           throw new RdError(ErrorCodes.validation, '请另选未在公开练习和其他检查题中出现的任务');
         }
         sealed = JSON.stringify({ goal, expected });

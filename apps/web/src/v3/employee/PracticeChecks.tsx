@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { PracticePreparation, type PracticeCheckDecision, type GrowthLearningProposal } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../http';
+import { TrialPanel } from './TrialPanel';
 
 type Kind = PracticeCheckDecision['kind'];
 type Props = { projectId: string; employeeId: string; item: GrowthLearningProposal; refresh: () => void };
@@ -140,6 +141,8 @@ function CheckForm(target: Props) {
           {selected.sealed && <button type="button" disabled={busy} onClick={() => void submit('withdraw')}>撤下本题</button>}
         </div>
       </form>
+      <TrialPanel key={JSON.stringify([projectId, employeeId, proposalId, version, view.slots])}
+        projectId={projectId} employeeId={employeeId} proposalId={proposalId} version={version} refresh={refresh} />
     </>}
     {!view && !error && <p role="status">正在读取检查准备情况…</p>}
     {error && <div role="alert">{error} {!view && <button type="button" onClick={() => retry(value => value + 1)}>重试</button>}</div>}

@@ -46,6 +46,9 @@ export interface SandboxAcquireRequest {
   /** 出网白名单（origin 列表）；空数组表示完全不出网。 */
   egress: string[];
   limits: SandboxLimits;
+  /** Persist an isolated verifier identity synchronously, before the first provisioning request. */
+  onProvision?: (handle: SandboxHandle) => void;
+  signal?: AbortSignal;
 }
 
 export interface SandboxHandle {
@@ -76,6 +79,7 @@ export type SandboxSearchOptions = RuntimeSearchOptions;
 export interface SandboxWriteOptions {
   /** Existing file only. Verify this digest immediately before committing the edit. */
   expectedSha256?: string;
+  signal?: AbortSignal;
 }
 
 export interface SandboxExecRequest {
@@ -112,6 +116,8 @@ export interface SandboxProvider {
   readonly id: SandboxProviderId;
   /** A work-only backend may delegate verification to an independently admitted provider. */
   readonly verificationProvider?: SandboxProvider;
+  /** Stable environment identity for fixed-program, read-only shadow verification. */
+  trialEnvironment?(): string | undefined;
   readonly supportsShallowImport?: boolean;
   health(purpose?: SandboxPurpose): SandboxHealth;
   describe(): SandboxDescription;
@@ -124,7 +130,7 @@ export interface SandboxProvider {
   search(sandboxId: string, query: string, paths?: string[], options?: SandboxSearchOptions): Promise<SandboxSearchResults>;
   exec(sandboxId: string, req: SandboxExecRequest, onOutput: (chunk: SandboxExecChunk) => void): Promise<SandboxExecResult>;
   exportCandidate(sandboxId: string, baseSha: string): Promise<SandboxCandidate>;
-  release(sandboxId: string): Promise<{ confirmed: boolean }>;
+  release(sandboxId: string, verificationTask?: string): Promise<{ confirmed: boolean }>;
   reconcile(remoteRef: string): Promise<SandboxReconcileState>;
   listSandboxPods?(): Promise<Array<{ podName: string; sandboxId: string; taskId: string; purpose: string; phase: string }>>;
   /**

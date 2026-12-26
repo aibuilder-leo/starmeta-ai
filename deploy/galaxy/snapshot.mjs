@@ -25,6 +25,13 @@ function state(core = '/data/starmate.sqlite', chats = '/data/starmate-chats.sql
       turns:count("chat_turns WHERE state NOT IN ('failed','completed','cancelled','stopped','interrupted')",chat),
     };
     const schema=db.prepare('SELECT max(version) n FROM schema_migrations').get().n;
+    // This guard also runs in the previous image, before the v20 tables exist.
+    const trials=[];
+    if (schema>=20) {
+      busy.trials=count("p1_trial_runs WHERE state='running'");
+      busy.trialLeases=count("p1_trial_leases WHERE released_at IS NULL");
+      trials.push(count('p1_trial_runs'),count('p1_trial_actions'),count('p1_trial_receipts'));
+    }
     const savedImage=db.prepare("SELECT json_extract(value_json,'$.sandbox.image') image FROM settings WHERE key='platform.runtime.integrations'").get()?.image;
     const rows=db.prepare('SELECT id,state,stopping,delivery_version FROM tasks ORDER BY id').all();
     const pending=chat.prepare("SELECT id,at,expires_at,body FROM wps_minutes WHERE kind='meeting' AND state='proposed' ORDER BY id").all();
@@ -34,7 +41,7 @@ function state(core = '/data/starmate.sqlite', chats = '/data/starmate-chats.sql
       db.prepare('SELECT binding,issue,round,task_id FROM intake_claims ORDER BY binding,issue,round').all(),
       db.prepare("SELECT binding,event_key,kind FROM intake_events WHERE object_key='auto_switch' ORDER BY rowid").all(),
     ] : [];
-    const signature=createHash('sha256').update(JSON.stringify([schema,rows,cutoff,pending,intake,savedImage])).digest('hex');
+    const signature=createHash('sha256').update(JSON.stringify([schema,rows,cutoff,pending,intake,savedImage,...trials])).digest('hex');
     return {busy,schema,tasks:rows.length,signature,savedImage};
   } finally {db.close();chat.close();}
 }

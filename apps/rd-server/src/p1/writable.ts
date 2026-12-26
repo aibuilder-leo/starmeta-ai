@@ -64,6 +64,7 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
       17() { /* The A fragment owns employee assignments. */ },
       18() { /* The A fragment extends retrospective lineage to failed runs. */ },
       19() { /* Growth evidence and learning reviews are created in the A fragment. */ },
+      20() { /* Trial state and receipts are created in the A fragment. */ },
     }, (db, version) => backup(db, 'v' + version)),
     http(db, cp) {
       upgradeAuthDirectory(db, () => backup(db, 'owner-directory'));
@@ -87,6 +88,11 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         }
       };
       const growth = options.growthEnabled === false ? undefined : new P1Growth(db, access, undefined, memoryForCurrentConfig);
+      const learning = new P1Learning(db, access, undefined, {
+        provider: cp.sandboxProvider?.verificationProvider ?? cp.sandboxProvider,
+        canReserve: projectId => cp.canReserveTrial(projectId),
+        disabled: !growth || process.env.STARMATE_P1_DISABLE_TRIALS === '1',
+      });
       const retrospectiveRuntime = options.retrospectiveRuntime
         ?? (options.modelConfig ? new ChatRetrospectiveRuntime(new DshChatRuntime(dataDir, options.modelConfig)) : undefined);
       const retrospectives = new P1Retrospectives(db, retrospectiveRuntime, { emitEvent: (event) => cp.store.event(event) });
@@ -97,7 +103,8 @@ export function createWritableP1(dataDir: string, options: ReturnType<typeof p1A
         } : undefined), redirectUri: options.redirectUri, access,
         memberships, platformAdmins: options.platformAdmins ?? [],
         onMemberChange: (projectId, userId) => cp.stopSuspendedAssignments(projectId, userId),
-        ...(growth ? { growth: { growth, learning: new P1Learning(db, access) } } : {}),
+        trialOperations: learning.trials,
+        ...(growth ? { growth: { growth, learning } } : {}),
         retrospectives,
         falsePass: new P1FalsePass(db, access),
         observations: new P1WorkbenchObservations(db, access, { dataDir }),
