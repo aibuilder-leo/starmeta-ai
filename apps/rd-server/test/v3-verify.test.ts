@@ -132,6 +132,25 @@ describe('V5 sandbox-verify：候选导入、逐条执行、解析与回收', ()
     } finally { f.cleanup(); }
   });
 
+  it('preserves an optional failure for review and fails when the mapping is required or ambiguous', async () => {
+    const f = fixture();
+    try {
+      f.provider.setReplay({ 'exit 1': { exitCode: 1 } });
+      const commands = [command('test-1', 'node test/check.mjs'),
+        command('compat', 'exit 1', { resultFormat: 'exit_code', required: false })];
+      const input = request(f, commands);
+      const link = { text: '兼容性', commandIds: ['compat'], required: false };
+      const verify = (...links: typeof link[]) => runSandboxVerification({ ...input,
+        acceptance: [...input.acceptance, link.text, '人工核对'], acceptanceChecks: [...input.acceptanceChecks, ...links] });
+      const optional = await verify(link);
+      expect(optional).toMatchObject({ passed: true, released: true, rangeCheck: 'pass' });
+      expect(optional.tests.map(t => t.status)).toEqual(['pass', 'fail']);
+      expect(optional.checks.map(c => c.result)).toEqual(['pass', 'fail', 'unverified', 'pass']);
+      expect((await verify({ ...link, required: true })).passed).toBe(false);
+      expect((await verify(link, link)).passed).toBe(false);
+    } finally { f.cleanup(); }
+  });
+
   it('runs prepare before tests and records each effective timeout', async () => {
     const f = fixture();
     try {

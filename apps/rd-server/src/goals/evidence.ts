@@ -1,4 +1,4 @@
-import { GitCommitSha, requestHash, type DelegatedGoal, type GoalWork } from '@starmeta-ai/contracts/rd';
+import { GitCommitSha, optionalAcceptanceFailures, requestHash, type DelegatedGoal, type GoalWork } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
 import type { Db } from '../db';
 import { autoSwitch } from '../intake/claims';
@@ -32,29 +32,20 @@ function commandEvidence(proof:Candidate, tests:z.infer<typeof testRecords>, res
   if (!links || links.some(m=>m.required && (!m.commandIds.length || !m.commandIds.every(id=>passed.has(id))))) return 0;
   const allowed=proof.authorization===null ? null : authorized.safeParse(parse(proof.authorization)).data?.commands;
   if (allowed===undefined) return 0;
+  const frozen=proof.commands===null ? [] :
+    commands.safeParse(parse(proof.commands)).data?.filter(c=>!allowed || allowed.includes(c.id));
+  if (!frozen) return 0;
   if (proof.commands===null) {
     // Older local receipts without a command snapshot cannot establish optionality.
     if (tests.length!==passed.size) return 0;
   } else {
-    const frozen=commands.safeParse(parse(proof.commands)).data?.filter(c=>!allowed || allowed.includes(c.id));
-    if (!frozen?.some(c=>c.required && c.kind==='test') || frozen.some(c=>c.required && !passed.has(c.id)) ||
+    if (!frozen.some(c=>c.required && c.kind==='test') || frozen.some(c=>c.required && !passed.has(c.id)) ||
       tests.some(t=>!frozen.some(c=>c.id===t.commandId))) return 0;
   }
-  const failedChecks=new Set<number>();
-  if (result.some(c=>c.result==='fail')) {
-    // Both verifiers append a source-integrity row after the ordered plan conditions.
-    // Neither that row nor an ambiguous or reordered condition can be treated as optional.
-    const acceptance=z.array(z.string()).safeParse(parse(proof.acceptance)).data;
-    if (!acceptance || new Set(acceptance).size!==acceptance.length ||
-      acceptance.some((text,i)=>text!==result[i]?.text)) return 0;
-    for (const [index,c] of result.entries()) {
-      if (c.result!=='fail') continue;
-      const matches=links.filter(m=>m.text===c.text);
-      if (index>=acceptance.length || matches.length!==1 || matches[0]!.required ||
-        !matches[0]!.commandIds.some(id=>tests.some(t=>t.commandId===id && t.status==='fail'))) return 0;
-      failedChecks.add(index);
-    }
-  }
+  const acceptance=z.array(z.string()).safeParse(parse(proof.acceptance)).data;
+  if (!acceptance) return 0;
+  const failedChecks=optionalAcceptanceFailures(acceptance,links,frozen,tests,result);
+  if (result.some((c,i)=>c.result==='fail' && !failedChecks.has(i))) return 0;
   return {count:passed.size,failedChecks};
 }
 
