@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { GrowthLearningDecision, type GrowthLearningProposal } from '@starmeta-ai/contracts/rd/browser';
 import { employee, installRoutes, sessionView } from './fixtures/v3';
 import { checkWorkspaceAccess } from './shell-accessibility';
 
@@ -102,10 +103,14 @@ test('档案先核对完整原文，按版本确认、刷新和遗忘，云端�
   expect(writes).toEqual([]);
   await page.getByRole('button', { name: '核对建议' }).click();
   const request = page.waitForRequest(decisionPath);
+  const refresh = page.waitForResponse(response => response.url().includes('/employees/emp_1/stats?'));
   await dialog.getByRole('button', { name: '确认生效' }).click();
   const headers = (await request).headers();
   expect(headers['x-csrf-token']).toBe('session-check');
   expect(headers['idempotency-key']).toBeTruthy();
+  // The failed background refresh must not replace the successful decision receipt.
+  expect((await refresh).status()).toBe(404);
+  await expect(page.getByRole('region', { name: '员工档案' })).toContainText('工作记录暂时无法读取');
   await expect(page.getByText('记忆已生效，已提交云端提取')).toBeVisible();
   await page.getByRole('button', { name: '管理记忆' }).click();
   await expect(dialog).toContainText('已启动的任务不受影响');
@@ -196,4 +201,173 @@ test('复盘冲突需对照旧记忆，不能在单条核对中直接生效', as
   await expect(dialog).toContainText('对照新旧内容');
   await expect(dialog.getByRole('button')).toHaveCount(1);
   expect(writes).toEqual([]);
+});
+
+test('时间线直接核对冲突，保留原经验只提交一次并刷新', async ({ page }) => {
+  const { item, writes } = await setup(page, true);
+  Object.assign(item, { canConfirm: false, conflict: { id: 'm0', version: 7, text: '保留所有空白', candidateText: text, canReplace: true } });
+  await page.goto('/#/v3/dm/emp_1');
+  await page.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '记忆', exact: true }).click();
+  const conflict = page.getByRole('region', { name: '记忆冲突' });
+  await expect(conflict).toContainText('保留所有空白');
+  await expect(conflict).toContainText('后缀前的制表符必须拒绝。');
+  await expect(page.getByRole('button', { name: '核对建议' })).toHaveCount(0);
+  await conflict.getByRole('button', { name: '保留原来的' }).click();
+  await expect(conflict).toHaveCount(0);
+  expect(writes).toEqual([{ projectId, expectedVersion: 4, action: 'resolve_conflict', choice: 'keep',
+    previousMemoryId: 'm0', previousVersion: 7 }]);
+});
+
+const title = '重复导入时缺少幂等性检查';
+async function openLearning(page: Page, canManage = true) {
+  await setup(page, canManage);
+  await page.route('**/rd-api/api/employees/emp_1/skill-proposals', route => route.fulfill({
+    json: { version: 2, revision: 1, canRollback: false, proposals: [], inactiveCount: 1 },
+  }));
+  const at = '2026-12-12T10:00:00.000Z';
+  const proposal: GrowthLearningProposal = {
+    id: 'gl_' + 'a'.repeat(64), version: 1, state: 'draft', priority: 'urgent', signal: 'recurrence',
+    title, lastSeenAt: at, taskCount: 2, resolvedCount: 1, changed: false, remediationMinutes: 15, remediationTaskCount: 1,
+    evidence: [
+      { taskId: 'tsk_1', taskPublicNumber: 'T-1', sourceId: 'review-1', at, kind: 'rejected',
+        deliveryVersion: 1, summary: '同一文件重复写入', employeeRevisionId: 'revision-1', memoryId: 'm1', memoryRevision: 2 },
+      { taskId: 'tsk_1', taskPublicNumber: 'T-1', sourceId: 'review-2', at, kind: 'accepted', deliveryVersion: 2, summary: '修复后通过审阅' },
+    ],
+    method: { trigger: '批量写入订单', exclude: '只读查询或导出', stopWhen: '允许重复创建时停止。', steps: ['先提交同一订单两次'], checks: ['只增加一笔记录'] },
+    cases: [
+      { kind: 'positive', goal: '重试同一文件', expected: '不会重复写入' },
+      { kind: 'negative', goal: '导出已有订单', expected: '不提交写入请求' },
+      { kind: 'regression', goal: '导入新的订单', expected: '允许正常写入' },
+    ],
+  };
+  const writes: GrowthLearningDecision[] = [];
+  const keys: string[] = [];
+  const controls = { denied: false, stale: false };
+  await page.route('**/rd-api/api/overview', route => route.fulfill({ json: {
+    manageableProjectIds: canManage ? [projectId] : [],
+    projects: [{ id: projectId, name: '订单服务' }, { id: 'other', name: '库存服务' }, { id: 'paused', name: '停用项目' }],
+    employees: [{ ...employee('emp_1', '阿程'), projectIds: [projectId, 'other', 'paused'],
+      projectReadiness: [projectId, 'other', 'paused'].map(id => ({ projectId: id, status: id === 'paused' ? 'suspended' : 'ready' })) }],
+    inbox: [], active: [], recent: [],
+  } }));
+  await page.route('**/rd-api/api/employees/emp_1/growth/learning**', route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    let project = url.searchParams.get('projectId');
+    if (controls.denied) return route.fulfill({ status: 403, json: {} });
+    if (url.pathname.endsWith('/preparation')) {
+      expect(request.method()).toBe('GET');
+      expect(url.searchParams.get('expectedVersion')).toBe(String(proposal.version));
+      expect(project).toBe(projectId);
+      return route.fulfill({ json: {
+        projectId, employeeId: 'emp_1', proposalId: proposal.id, version: proposal.version, pairs: [],
+        slots: ['positive', 'negative', 'regression'].map(kind => ({ kind, revision: 0, updatedAt: null, sealed: false })),
+        localRecall: { memoryId: 'm1', revision: 2, cases: [
+          { caseNumber: 1, kind: 'positive', selected: false }, { caseNumber: 2, kind: 'negative', selected: true },
+        ] },
+      } });
+    }
+    if (request.method() === 'POST') {
+      const input = GrowthLearningDecision.parse(request.postDataJSON());
+      expect(url.pathname.endsWith('/' + proposal.id)).toBe(true);
+      expect(input).toMatchObject({ expectedVersion: proposal.version, projectId });
+      expect(request.headers()['x-csrf-token']).toBe('session-check');
+      expect(request.headers()['idempotency-key']).toBeTruthy();
+      keys.push(request.headers()['idempotency-key']!);
+      writes.push(input);
+      project = input.projectId;
+      if (controls.stale) {
+        Object.assign(proposal, { changed: true, id: 'gl_' + 'b'.repeat(64), title: '更新过的提案' });
+        return route.fulfill({ status: 409, json: {} });
+      }
+      if (input.action === 'edit') { proposal.method = input.method; proposal.cases = input.cases; }
+      proposal.state = input.action === 'ready' ? 'ready' : input.action === 'dismiss' ? 'dismissed' : 'draft';
+      proposal.version++;
+    }
+    return route.fulfill({ json: {
+      employeeId: 'emp_1', templateId: 'fullstack-engineer', projectId: project, since: '2026-11-12T10:00:00.000Z',
+      until: at, canManage, truncated: false, items: project === projectId ? [proposal] : [],
+    } });
+  });
+  await page.goto('/#/v3/dm/emp_1');
+  await page.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '成长', exact: true }).click();
+  const region = page.getByRole('region', { name: '工作方法与练习' });
+  await region.getByRole('button', { name: new RegExp(title) }).click();
+  return { region, controls, writes, keys };
+}
+
+test('按项目复核来源、编辑正反练习、确认与搁置，修改需重新确认', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1600 });
+  const { region, writes, keys } = await openLearning(page);
+  await expect(page.getByText(/1 项专属技能的来源已失效/)).toBeVisible();
+  await expect(region).toContainText('2 个主工作项 · 1 个后续通过');
+  await expect(region).toContainText('已记录 15 分钟，覆盖 1/2 个主工作项');
+  await expect(region).toContainText('允许重复创建时停止。');
+  await region.getByText(/查看来源与后续结果/).click();
+  await expect(region.getByRole('link', { name: 'T-1' }).first()).toHaveAttribute('href', /brief\/tsk_1/);
+  await expect(region.getByText('修复后通过审阅')).toBeVisible();
+  await region.getByText(/预览练习与预期结果/).click();
+  await expect(region.getByText('导出已有订单', { exact: true })).toBeVisible();
+  await expect(region.getByText('3 · 回归题')).toBeVisible();
+  const preview = info.outputPath('growth-proposal.png');
+  await region.scrollIntoViewIfNeeded();
+  await expect(region).toBeInViewport({ ratio: 0.99 });
+  await region.screenshot({ path: preview });
+  await info.attach('growth-proposal', { path: preview, contentType: 'image/png' });
+  await region.getByRole('button', { name: '标为待练习' }).click();
+  await expect(region.getByText('待练习', { exact: true })).toBeVisible();
+  await region.getByText('核对经验选入与封存检查').click();
+  const recall = region.getByRole('region', { name: '公开练习的本地检索' });
+  await expect(recall).toContainText('经验 v2');
+  await expect(recall).toContainText('2 题需核对');
+  await expect(recall).toContainText('漏选');
+  await expect(recall).toContainText('仍选入');
+  await expect(recall).not.toContainText('第 3 题');
+  await expect(recall).not.toContainText('不会重复写入');
+  await info.attach('recall-preview', { body: await recall.screenshot({ path: info.outputPath('recall-preview.png') }), contentType: 'image/png' });
+  await region.getByText('核对经验选入与封存检查').click();
+  await region.getByRole('button', { name: '编辑方法与练习' }).click();
+  await region.getByLabel('排除条件', { exact: true }).fill('仅变更导出格式');
+  await expect(region.getByLabel('练习 3 类型')).toHaveValue('regression');
+  await region.getByLabel('练习 2 类型').selectOption('positive');
+  await region.getByRole('button', { name: '保存草稿' }).click();
+  await expect(region.getByRole('alert')).toContainText('同时保留');
+  expect(writes).toHaveLength(1);
+  await region.getByLabel('练习 2 类型').selectOption('negative');
+  await region.getByRole('button', { name: /添加练习/ }).click();
+  await region.getByRole('button', { name: '删除练习 4' }).click();
+  await region.getByRole('button', { name: '保存草稿' }).click();
+  await expect(region.getByText('待评审', { exact: true })).toBeVisible();
+  await expect(region.getByText('仅变更导出格式', { exact: true })).toBeVisible();
+  await region.getByRole('button', { name: '搁置' }).click();
+  await region.getByRole('button', { name: '重新评审' }).click();
+  await expect(region.getByRole('button', { name: '标为待练习' })).toBeVisible();
+  expect(writes.map(item => [item.action, item.expectedVersion])).toEqual([['ready', 1], ['edit', 2], ['dismiss', 3], ['reopen', 4]]);
+  expect(new Set(keys).size).toBe(4);
+  await region.getByLabel('查看成长提案的项目').selectOption('other');
+  await expect(region).toContainText('暂无足够');
+  await expect(region.getByText(title)).toHaveCount(0);
+  await expect(region.getByRole('option')).toHaveCount(2);
+});
+
+test('只读成员可以核对方法与练习，撤权后不保留旧证据', async ({ page }) => {
+  const { region, controls, writes } = await openLearning(page, false);
+  await expect(region.getByText('批量写入订单')).toBeVisible();
+  await expect(region.getByRole('button')).toHaveCount(1);
+  await checkWorkspaceAccess(page, '只读成长提案');
+  controls.denied = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(region.getByRole('alert')).toContainText('无法查看');
+  await expect(region.getByText('批量写入订单')).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('证据变化时丢弃旧决定，读取新提案', async ({ page }) => {
+  const { region, controls, writes } = await openLearning(page);
+  controls.stale = true;
+  await region.getByRole('button', { name: '标为待练习' }).click();
+  await region.getByRole('button', { name: /更新过的提案/ }).click();
+  await expect(region).toContainText('原决定已失效');
+  await expect(region.getByText(title)).toHaveCount(0);
+  expect(writes).toHaveLength(1);
 });

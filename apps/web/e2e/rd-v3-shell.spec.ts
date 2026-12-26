@@ -430,7 +430,12 @@ test('任务级学习：成长页显示类别与对未来的帮助，记忆冲�
     if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
     if (path === '/api/employees/e1/stats') return route.fulfill({ json: { windowDays: 30, total: 2, completed: 2, completionRate: 1, leadTimeMedianMs: 60_000, recent: [], failureReasons: [], daily: [0, 0, 0, 0, 0, 1, 1], queue: [], evolution: evolution(), evaluations: {average:.85,items:[{id:'ev1',score:.85,source:'演练',note:'测试覆盖良好',dimensions:{testing:.95,custom:.75}}]} } });
     const decision = /^\/api\/memories\/([^/]+)\/growth\/decision$/.exec(path);
-    if (decision) { decisions.push({ id: decision[1]!, body: request.postDataJSON() }); if (decisions.length === 2) resolved = true; return route.fulfill({ json: {} }); }
+    if (decision) {
+      decisions.push({ id: decision[1]!, body: request.postDataJSON() });
+      resolved = true;
+      return route.fulfill({ json: { id: 'mem_new', revision: 1, version: 2, state: 'active',
+        replaced: { id: 'mem_old', revision: 1, version: 4, state: 'forgotten' } } });
+    }
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto('/#/v3/dm/e1');
@@ -452,8 +457,8 @@ test('任务级学习：成长页显示类别与对未来的帮助，记忆冲�
   await expect(page.locator('.need')).toContainText('原来：提交信息写中文并说明原因');
   await page.getByRole('button', { name: '用新的' }).click();
   await expect.poll(() => decisions).toEqual([
-    { id: 'mem_new', body: { projectId: 'p1', expectedVersion: 1, action: 'confirm' } },
-    { id: 'mem_old', body: { projectId: 'p1', expectedVersion: 3, action: 'forget' } }]);
+    { id: 'mem_new', body: { projectId: 'p1', expectedVersion: 1, action: 'resolve_conflict', choice: 'replace',
+      previousMemoryId: 'mem_old', previousVersion: 3 } }]);
   await expect(page.locator('.need')).toHaveCount(0);
 });
 

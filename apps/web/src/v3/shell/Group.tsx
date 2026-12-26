@@ -3,6 +3,7 @@ import { ProjectDraft } from './ProjectDraft';
 import { OriginTag } from './ScenarioBoard';
 import { AcceptDelivery } from '../work/ManualAcceptance';
 import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
+import { emptyFeedback, feedbackFor, GrowthFeedback, type FeedbackDraft, type FeedbackFields } from '../work/GrowthFeedback';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions';
 import { canApproveGate, focusGate, GateDecision, gateScope, pendingGate } from './GateDecision';
@@ -122,14 +123,14 @@ export function useGroup(id: string, onTaskChanged: () => void) {
     };
   }, [id, refresh]);
   // Every entry point uses the displayed revision and invalidates the same inbox after success.
-  const decide = async (result: {decision:'accept'; manualConfirmation?:ManualConfirmation} | {decision:'reject'; comment:string}) => {
+  const decide = async (result: {decision:'accept'; manualConfirmation?:ManualConfirmation} | ({decision:'reject'; comment:string} & FeedbackFields)) => {
     if (!session) return;
     const {id:taskId, version, deliveryVersion} = session.task;
     await api.decideDelivery(taskId, deliveryVersion, {expectedVersion:version, ...result});
     onTaskChanged();
   };
   const accept = (manualConfirmation?: ManualConfirmation) => decide({ decision:'accept', ...(manualConfirmation ? {manualConfirmation} : {}) });
-  const reject = (comment:string) => decide({decision:'reject', comment});
+  const reject = (comment: string, fields: FeedbackFields) => decide({ decision: 'reject', comment, ...fields });
   return { session, items, accept, reject, tasks: session?.session.team?.tasks ?? [], error, refresh, earlier, loadEarlier, timelineError, thread, jumpToLane };
 }
 
@@ -162,9 +163,10 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
   const participants = employees.filter(e => members.includes(e.id));
   const composer = useGroupMentions(participants.filter(e => !e.projectReadiness || readyForProject(e, session?.task.projectId)), 'task', busy || !session || Boolean(session?.task.groupDissolvedAt));
   const [actionError, setActionError] = useState('');
-  const [feedback, setFeedback] = useState<{version:number; draft:string}>();
+  const [feedback, setFeedback] = useState<{ taskId: string; version: number; draft: string; review: FeedbackDraft }>();
+  const fields = feedback && feedbackFor(session, feedback.review);
   const comment = feedback === undefined ? '' : reworkComment(composer.text, participants.map(e => e.name));
-  const canSubmitFeedback = !!comment && comment.length <= 2000 && !busy;
+  const canSubmitFeedback = !!fields && !!comment && comment.length <= 2000 && !busy;
   const [answerNote, setAnswerNote] = useState('');
   const [submittedGate, setSubmittedGate] = useState<string>();
   const questionKey = session?.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length
@@ -232,8 +234,8 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
     });
   };
   const startFeedback = () => {
-    if (!review || feedback || busy) return;
-    setFeedback({version:review.version, draft:composer.text});
+    if (!review || feedback || busy || !canDecide) return;
+    setFeedback({ taskId: session.task.id, version: review.version, draft: composer.text, review: emptyFeedback() });
     composer.reset(owner ? '@' + owner.name + ' ' : '', true);
   };
   const finishFeedback = () => {
@@ -245,11 +247,11 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
     const text = composer.text.trim();
     if (readOnlyPreview || session.task.groupDissolvedAt || !text || busy) return;
     if (feedback !== undefined) {
-      if (!canSubmitFeedback) return;
-      if (!review || feedback.version !== review.version || !canDecide) {
+      if (!canSubmitFeedback || !fields) return;
+      if (!review || feedback.taskId !== session.task.id || feedback.version !== review.version || !canDecide) {
         setActionError('交付版本或审阅权限已变更，请取消后重新选择操作'); return;
       }
-      void act(async () => { await group.reject(comment); finishFeedback(); });
+      void act(async () => { await group.reject(comment, fields); finishFeedback(); });
       return;
     }
     void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); composer.reset(); });
@@ -340,6 +342,9 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
       {readOnlyPreview ? <div className="task-preview">只读预览 · 无法发送消息或提交决定</div> :
       <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback.version} 提意见
         <button type="button" className="btn sm" disabled={busy} onClick={finishFeedback}>取消</button></div>}
+        {feedback && canDecide && feedback.taskId === session.task.id && feedback.version === review?.version &&
+          <GrowthFeedback session={session} disabled={busy} draft={feedback.review}
+            onChange={review => setFeedback({ ...feedback, review })} />}
         {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
         {feedback !== undefined ? <p className="mention-audience">

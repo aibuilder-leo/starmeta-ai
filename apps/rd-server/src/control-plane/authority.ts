@@ -11,7 +11,8 @@ import {
 import type { EvidenceRow, PlanRow, ProjectRow, TaskRow } from '../store';
 import { currentGatePolicy } from '../gates';
 import { p1RunAuthority } from '../p1/run-authority';
-import { employeeProjectPermission } from '../p1/employee-project-permissions';
+import { canReadEmployeeProject, employeeProjectPermission } from '../p1/employee-project-permissions';
+import { hasPurgedPrivateSkill } from '../private-skill-lineage';
 import * as shared from './shared';
 import { taskPosition } from './positions';
 import type { ControlPlaneDeps } from './deps';
@@ -175,8 +176,11 @@ export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: 
 
 export function assertCurrentTaskAuthorization(deps: ControlPlaneDeps, task: TaskRow): void {
   assertIntakeTask(deps.store.database, task);
-  if (!deps.store.readyEmployeeProjects(task.employee_id).includes(task.project_id))
+  if (!deps.store.readyEmployeeProjects(task.employee_id).includes(task.project_id) ||
+      !canReadEmployeeProject(deps.store.database, task.employee_id, task.project_id))
     throw new RdError(ErrorCodes.forbidden, '员工的项目授权已撤回或尚未就绪');
+  if (hasPurgedPrivateSkill(deps.store.database, task.revision_id))
+    throw new RdError(ErrorCodes.conflict, '任务配置引用了已清除或正在清除的技能来源，请新建工作项');
   if (task.parent_task_id && deps.store.database.get('SELECT 1 FROM parallel_lanes WHERE child_id=?', task.id)) {
     const member = deps.store.v3.teamMembers(task.parent_task_id).find(m => m.employee_id === task.employee_id && m.member_task_id === task.id);
     if (!member || member.state === 'left')

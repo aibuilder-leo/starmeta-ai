@@ -1,9 +1,11 @@
-import { ErrorCodes, GrowthCloudCheck, GrowthMemoryQuery, GrowthTimelinePage, ProjectMemoryReceipt, ProjectMemorySuggestion, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GrowthCloudCheck, GrowthDecisionReceipt, GrowthMemoryDecision, GrowthMemoryQuery, GrowthTimelinePage, ProjectMemoryReceipt, ProjectMemorySuggestion, RdError, sha256, type CallerContext } from '@starmeta-ai/contracts/rd';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { sanitizeEvidenceText } from '../evidence-text';
 import type { P1Growth } from './growth';
 import type { P1GrowthWriteback } from './growth-writeback';
+import type { P1Learning } from './learning';
+import { p1LearningReadRoutes, p1LearningWriteRoutes, registerP1LearningRoutes } from './learning-http';
 
 const growth = '/api/employees/:id/growth';
 const memory = '/api/memories/:id/growth';
@@ -11,12 +13,13 @@ const proposals = '/api/memories/:id/repository-proposals';
 const proposal = proposals + '/:proposalId';
 const preview = proposal + '/preview';
 
-export const p1GrowthReadRoutes = [growth, memory, proposals, proposal, preview] as const;
-export const p1GrowthWriteRoutes = ['POST ' + growth + '/suggestions', 'POST ' + memory + '/decision', 'POST ' + memory + '/verify', 'POST ' + proposals, 'POST ' + proposal + '/decision'] as const;
+export const p1GrowthReadRoutes = [growth, memory, proposals, proposal, preview, ...p1LearningReadRoutes] as const;
+export const p1GrowthWriteRoutes = ['POST ' + growth + '/suggestions', 'POST ' + memory + '/decision', 'POST ' + memory + '/verify', 'POST ' + proposals, 'POST ' + proposal + '/decision', ...p1LearningWriteRoutes] as const;
 
 interface PreviewRequest { projectId: string; memoryId: string; proposalId: string; previewRef: string; patchDigest: string }
 export interface P1GrowthHttpOptions {
   growth: P1Growth;
+  learning?: P1Learning;
   writeback?: P1GrowthWriteback;
   /** Read the retained preparation artifact. The returned patch must be the exact frozen, reviewable text. */
   readPreview?(request: PreviewRequest): Promise<string | undefined>;
@@ -32,10 +35,6 @@ const historyQuery = projectOnly.extend({
   limit: queryVersion.refine((value) => value <= 100).optional(),
 });
 const memoryDecisionFields = projectOnly.extend({ expectedVersion: version });
-const memoryDecision = z.discriminatedUnion('action', [
-  memoryDecisionFields.extend({ action: z.enum(['confirm', 'forget']) }),
-  memoryDecisionFields.extend({ action: z.literal('correct'), text: z.string().max(500).refine((value) => value.trim().length > 0) }),
-]);
 const proposalRequest = projectOnly.extend({ memoryRevision: version });
 const proposalDecision = projectOnly.extend({ expectedVersion: version, decision: z.enum(['approve', 'reject']) });
 const key = (req: FastifyRequest) => z.string().min(1).max(180).regex(/^\S+$/).parse(req.headers['idempotency-key']);
@@ -61,6 +60,7 @@ export function registerP1GrowthRoutes(
   options: P1GrowthHttpOptions,
   callerFor: (req: FastifyRequest) => CallerContext,
 ): void {
+  if (options.learning) registerP1LearningRoutes(app, options.learning, callerFor);
   type ProposalView = ReturnType<P1GrowthWriteback['read']>;
   function publicProposal(row: ProposalView) {
     const { previewRef, ...record } = row;
@@ -90,7 +90,8 @@ export function registerP1GrowthRoutes(
   });
   app.post(memory + '/decision', async (req, reply) => {
     noStore(reply);
-    return options.growth.decideAndSync(callerFor(req), { ...memoryDecision.parse(req.body), memoryId: memoryId(req) }, key(req));
+    return GrowthDecisionReceipt.parse(await options.growth.decideAndSync(callerFor(req),
+      { ...GrowthMemoryDecision.parse(req.body), memoryId: memoryId(req) }, key(req)));
   });
   app.post(memory + '/verify', async (req, reply) => {
     noStore(reply);

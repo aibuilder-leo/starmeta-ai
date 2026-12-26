@@ -62,6 +62,45 @@ describe('v6 knowledge migration', () => {
 });
 
 describe('curated memories', () => {
+  it('returns scoped selection counts only for the assigned employee, current revision and recent primary tasks', async () => {
+    const opened = tempServer();
+    try {
+      const employee = await hire(opened.cp);
+      const other = await hire(opened.cp, '小夏');
+      const project = await manual(opened, '账单核对', 'counter');
+      expect((await mutate(opened, project.id, 'correct', { expectedVersion: 1, text: '账单逐笔核对' }, 'correct')).statusCode).toBe(200);
+      const db = opened.cp.store.database;
+      const now = new Date().toISOString();
+      const earlier = new Date(Date.now() - 31 * 86_400_000).toISOString();
+      for (const id of ['root', 'child', 'old', 'elsewhere', 'other', 'trial', 'prior']) {
+        const at = id === 'old' ? earlier : now;
+        db.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,
+          created_at,updated_at,root_task_id,trial) VALUES (?,?,?, ?,?,?,'done',?,'trace','{}',?,?,?,?)`,
+        id, 'L-' + id, id, id, id === 'other' ? other.id : employee.id, id === 'elsewhere' ? 'different' : 'prj_demo',
+        'branch-' + id, at, at, id === 'child' ? 'root' : null, id === 'trial' ? 1 : 0);
+        db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,?,?,?)', project.id, id === 'prior' ? 1 : 2, id, at);
+      }
+      const personal = opened.cp.store.knowledge.createMemory({ scope: 'employee', scopeRef: employee.id, state: 'active',
+        text: '保留核对刷新的时间', sourceKind: 'review_comment', sessionId: 'root' });
+      opened.cp.store.knowledge.createMemory({ scope: 'employee', scopeRef: employee.id, state: 'active',
+        text: '其他员工的来源', sourceKind: 'review_comment', sessionId: 'other' });
+      db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,1,?,?)', personal.id, 'prior', now);
+      db.run('UPDATE memories SET use_count=7 WHERE id=?', project.id);
+      const get = (query: Record<string, string>) => opened.app.inject({ url: '/api/memories?' + new URLSearchParams(query), headers: headers('local-list') });
+      const scope = { scope: 'project', scopeRef: 'prj_demo', selectionEmployeeId: employee.id };
+      const list = await get(scope);
+      expect(list.statusCode, list.body).toBe(200);
+      expect(list.json()).toMatchObject({ selection: { employeeId: employee.id, windowDays: 30 },
+        memories: [{ id: project.id, revision: 2, useCount: 1, lastUsedAt: now }] });
+      expect((await get({ scope: 'employee', scopeRef: employee.id, selectionEmployeeId: employee.id })).json().memories)
+        .toMatchObject([{ id: personal.id, useCount: 1, lastUsedAt: now }]);
+      expect((await get({ scope: 'employee', scopeRef: other.id, selectionEmployeeId: employee.id })).statusCode).toBe(400);
+      expect((await get({ ...scope, scopeRef: 'different' })).statusCode).toBe(404);
+      expect((await get({ scope: 'project', scopeRef: 'prj_demo' })).json().memories[0].useCount).toBe(7);
+      db.run("UPDATE employee_projects SET status='suspended' WHERE employee_id=?", employee.id);
+      expect((await get(scope)).statusCode).toBe(404);
+    } finally { await opened.release(); removeTestDir(opened.dir); }
+  });
   it('freezes active memories across corrections, rework and forgetting, then scrubs all frozen sets on purge', async () => {
     const opened = tempServer();
     try {

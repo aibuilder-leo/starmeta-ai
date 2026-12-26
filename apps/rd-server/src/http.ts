@@ -1,4 +1,4 @@
-import { SkillDecision, type MetricsView, type PersonalAvailability } from '@starmeta-ai/contracts/rd';
+import { LocalMemoryListQuery, SkillDecision, type MetricsView, type PersonalAvailability } from '@starmeta-ai/contracts/rd';
 import { employeeRoleCatalog } from './agent-config';
 import { registerGroups } from './chat/groups';
 import { registerMeetings } from './chat/meetings';
@@ -375,8 +375,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       idem(req.headers['idempotency-key']), owner));
   });
   app.get('/api/runners', async () => cp.listRunners());
-  app.get('/api/memories', async (req) => cp.listMemories(z.object({ scope: z.string().optional(), scopeRef: z.string().optional(),
-    state: z.string().optional(), q: z.string().optional() }).parse(req.query)));
+  app.get('/api/memories', async (req) => cp.listMemories(parse(LocalMemoryListQuery, req.query)));
   app.get('/api/memories/export', async (req, reply) => {
     const query = z.object({ scope: z.string().optional(), scopeRef: z.string().optional(), format: z.enum(['json', 'md']).optional() }).parse(req.query);
     const output = cp.exportMemories(query);

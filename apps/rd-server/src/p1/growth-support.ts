@@ -4,16 +4,17 @@ import type { Db } from '../db';
 import { sanitizeEvidenceText } from '../evidence-text';
 import type { MemoryRow } from '../knowledge-store';
 import type { ProjectAccess } from './ports';
+import { canReadEmployeeProject } from './employee-project-permissions';
 
 export type GrowthMemoryRow = MemoryRow & { origin_project_id: string | null };
 
-/**
- * 来源可信：手写，或有审阅来源，或有复盘来源。`m` 为 memories 别名；v15 起使用，
- * 三处查询与 v15 的 FTS 触发器共用同一段条件。
- */
-export const TRUSTED_MEMORY_SOURCE = `(m.source_kind='manual'
-  OR EXISTS(SELECT 1 FROM memory_sources s WHERE s.memory_id=m.id AND s.project_id=m.origin_project_id)
-  OR EXISTS(SELECT 1 FROM p1_retrospective_sources rs WHERE rs.memory_id=m.id AND rs.project_id=m.origin_project_id))`;
+export function canUseGrowth(db: Db, projectId: string, employeeId: string) {
+  return canReadEmployeeProject(db, employeeId, projectId) && Boolean(db.get(`
+    SELECT 1 FROM employee_projects ep JOIN employees e ON e.id=ep.employee_id
+    WHERE ep.project_id=? AND e.id=? AND ep.status='ready' AND e.state='ready'`, projectId, employeeId));
+}
+
+export { TRUSTED_MEMORY_SOURCE } from '../knowledge-access';
 
 export function growthText(raw: string): string {
   return sanitizeEvidenceText(raw, { maxBytes: 2000 }).text.trim().slice(0, 500);

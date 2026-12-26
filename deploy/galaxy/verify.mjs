@@ -15,6 +15,12 @@ const digest=hash(files.sort().map(path=>{
   return path+' '+hash(readFileSync(source))+'\n';
 }).join(''));
 if (digest!==process.argv[1] || process.env.STARMATE_P1_WRITABLE_IMAGE!=='1') throw Error('release mismatch');
+if (process.argv[3]) {
+  const runner=readFileSync('apps/rd-server/src/p1/migrations.ts','utf8');
+  const schema=runner.match(/^export const P1_SCHEMA_VERSION = (\d+);/m)?.[1]
+    ?? (runner.includes('if (applied < 10 || applied > 18)') ? '18' : undefined);
+  if (schema!==process.argv[3]) throw Error('schema mismatch');
+}
 accessSync('apps/web/dist/index.html',constants.R_OK);
 accessSync('/opt/ezone/ezone-mcp',constants.X_OK);
 process.stdout.write('verified '+process.argv[2]+'\n');

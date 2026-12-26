@@ -1,4 +1,4 @@
-import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
+import type { GrowthFeedbackItem, ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import type { EmployeeProjectChange, UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
 import { EmployeeModelStatus, EmployeeModelView, type EmployeeModelChoice, PersonalProjectResult, type PersonalProjectInput, PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
@@ -44,7 +44,13 @@ export const api = {
     if (before) query.set('before', before);
     return rd<SessionListPage<SessionCard>>(`/api/sessions?${query}`);
   },
-  metrics: (employeeId?: string) => rd<MetricsView & { falsePass?: { workItemCount: number; deliveryVersionCount: number; deliveries: Array<{ taskId: string; deliveryVersion: number }>; truncated: boolean } }>(`/api/metrics${employeeId ? `?${new URLSearchParams({ employeeId })}` : ''}`),
+  metrics: (employeeId?: string, days?: number) => {
+    const query = new URLSearchParams();
+    if (employeeId) query.set('employeeId', employeeId);
+    if (days !== undefined) query.set('days', String(days));
+    return rd<MetricsView & { falsePass?: { workItemCount: number; deliveryVersionCount: number;
+      deliveries: Array<{ taskId: string; deliveryVersion: number }>; truncated: boolean } }>(`/api/metrics${query.size ? `?${query}` : ''}`);
+  },
   session: (id: string) => rd<V3Session>(`/api/sessions/${encodeURIComponent(id)}`),
   createSession: (body: Pick<CreateSessionBody, 'goal' | 'projectId' | 'employeeId' | 'workKind' | 'target' | 'mergeRequestIid' | 'reviewTarget' | 'memberEmployeeIds'>) =>
     post<{ task: { id: string; publicNumber: string } }>('/api/sessions', body, true),
@@ -64,7 +70,7 @@ export const api = {
   changeWorkKind: (id: string, body: { expectedVersion: number; workKind: 'code' | 'review' | 'analysis'; mergeRequestIid?: number }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/work-kind`, body),
   decideDelivery: (id: string, version: number, body: { expectedVersion: number; decision: 'accept' | 'reject' | 'partial'; manualConfirmation?: ManualConfirmation; comment?: string; commentIds?: string[];
-    recurringMemoryRevisionIds?: Array<{ memoryId: string; revision: number }> }) =>
+    remediationMinutes?: number; memoryFeedback?: GrowthFeedbackItem[]; recurringMemoryRevisionIds?: Array<{ memoryId: string; revision: number }> }) =>
     post<unknown>(`/api/sessions/${encodeURIComponent(id)}/deliveries/${version}/decision`, body),
   retry: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/retry`, body),
   archive: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/archive`, body),

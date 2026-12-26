@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitOk } from '../src/git';
-import { ParallelPlan } from '@starmeta-ai/contracts/rd';
+import { memorySetHash, ParallelPlan } from '@starmeta-ai/contracts/rd';
 import { checkLanes } from '../src/control-plane/parallel';
 import { FakeRuntime, RuntimeFailure, type AttemptContext, type RuntimeResult } from '../src/runtime';
 import type { TeamToolkit } from '../src/runtime-proxy';
@@ -35,25 +35,44 @@ it('publishes only rostered lanes with separate frozen employees, sandboxes, boa
       const created = await opened.cp.createEmployee({ requestId: 'hire-' + name, name, skills: ['code'], responsibility: '开发', projectIds: ['prj_demo'] }, name);
       employees.push((created.body.employee as { id: string }).id);
     }
+    const store = opened.cp.store;
+    const lead = store.mustEmployee(employees[0]!);
+    const source = store.insertTask({ id: 'source', public_number: 'T-9901', title: '准备经验', goal: '准备经验',
+      employee_id: lead.id, project_id: 'prj_demo', revision_id: lead.active_revision_id, state: 'done', wait_reason: null,
+      plan_version_id: null, delivery_version: 1, base_sha: null, branch: 'feat/source', trace_id: 'source', budget_json: '{}',
+      workspace_path: null, home_path: null });
+    const secret = store.knowledge.createMemory({ scope: 'employee', scopeRef: lead.id, state: 'active',
+      text: '只供牵头人使用的规范', sourceKind: 'review_comment', sessionId: source.id });
+    const shared = store.knowledge.createMemory({ scope: 'project', scopeRef: 'prj_demo', state: 'active',
+      text: '项目统一回归规范', sourceKind: 'manual' });
     const base = runtime.run.bind(runtime);
     let proposed: unknown;
+    const childInputs: AttemptContext['snapshot']['memories'][] = [];
     runtime.run = async (ctx: AttemptContext): Promise<RuntimeResult> => {
       if (ctx.snapshot.goal === '分工测试' && ctx.nodeType === 'understand') {
         proposed = await (ctx as AttemptContext & { team?: TeamToolkit }).team?.proposeParallel?.(split(employees[1]!,employees[2]!));
         return { type: 'plan', plan: { goal: ctx.snapshot.goal, context: {}, acceptance: ['各目录都有测试'], stages: [{ name: '实现', detail: '分别整理' }],
           allowedPaths: ['test/**'], forbidden: [], delivery: 'diff' } };
       }
-      if (ctx.nodeType === 'understand') return { type: 'ask', questions: [{ id: 'q', prompt: '请确认示例', options: [{ id: 'yes', label: '确认' }] }] };
+      if (ctx.nodeType === 'understand') {
+        childInputs.push(ctx.snapshot.memories);
+        return { type: 'ask', questions: [{ id: 'q', prompt: '请确认示例', options: [{ id: 'yes', label: '确认' }] }] };
+      }
       return base(ctx);
     };
     const { body } = await opened.cp.createSession({ requestId: 'parallel-test', goal: '分工测试', employeeId: employees[0]!, projectId: 'prj_demo',
       workKind: 'code', memberEmployeeIds: employees.slice(1), runnerPref: 'local' }, 'parallel-test');
     expect(proposed).toMatchObject({ accepted: true, estimatedSandboxes: 3 });
-    const store = opened.cp.store;
     const children = store.children(body.task.id);
+    expect(store.mustTask(body.task.id).memory_set_json).toContain(secret.text);
+    expect(childInputs).toHaveLength(2);
+    for (const input of childInputs) expect(input).toEqual([{ id: shared.id, revision: 1, text: shared.text }]);
+    expect(store.knowledge.uses(secret.id)).toHaveLength(1);
     expect(children.map(c => c.employee_id).sort()).toEqual(employees.slice(1).sort());
     expect(store.v3.teamTasks(body.task.id)).toHaveLength(2);
     const workspaces = children.map(c => {
+      expect(JSON.parse(c.memory_set_json)).toEqual([{ id: shared.id, revision: 1, scope: 'project', text: shared.text }]);
+      expect(c.memory_set_hash).toBe(memorySetHash([shared]));
       expect(c.revision_id).toBe(store.mustEmployee(c.employee_id).active_revision_id);
       expect(JSON.parse(c.runtime_binding_json!).workspaceBackend).toBe('sandbox');
       return store.v3.sandboxesForTask(c.id).find(s => s.purpose === 'work')?.id;
@@ -61,6 +80,12 @@ it('publishes only rostered lanes with separate frozen employees, sandboxes, boa
     expect(workspaces.every(Boolean)).toBe(true);
     expect(new Set(workspaces).size).toBe(2);
     expect(store.eventsAfter(body.task.id, 0).filter(e => e.type === 'parallel.started')).toHaveLength(1);
+    const delegated = children[0]!;
+    // Older installations may already contain a lead's entire snapshot in a child row.
+    store.systemPatch(delegated.id, { memory_set_json: store.mustTask(body.task.id).memory_set_json });
+    expect(opened.cp.getSession(delegated.id).session.memories).toEqual([{ id: shared.id, revision: 1, scope: 'project', text: shared.text }]);
+    store.database.run("UPDATE team_members SET state='left' WHERE root_task_id=? AND employee_id=?", body.task.id, delegated.employee_id);
+    expect(opened.cp.getSession(delegated.id).session.memories).toEqual([]);
   } finally { await opened.release(); removeTestDir(opened.dir); }
 }, 120_000);
 

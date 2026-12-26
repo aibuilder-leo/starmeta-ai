@@ -37,6 +37,83 @@ let opened: OpenedServer | undefined;
 let nextSubject = 'owner';
 const pending = new Map<string, { state: string; nonce: string; codeChallenge: string; subject: string }>();
 
+async function verifyLearning(server: OpenedServer, owner: Page, withMemory: boolean) {
+  // Historical reviews in this disposable project exercise both the SQL aggregation and the authenticated HTTP routes.
+  const db = server.cp.store.database;
+  const subject = db.get<{ id: string }>('SELECT id FROM auth_users WHERE issuer=? AND sub=?', issuer, 'owner')!.id;
+  const reason = '相同文件重复导入会写入两笔订单';
+  const now = new Date().toISOString();
+  db.tx(() => {
+    if (withMemory) {
+      db.run(`INSERT INTO memories(id,scope,scope_ref,text,state,revision,version,source_kind,origin_project_id,created_at,updated_at)
+        VALUES ('mem_order','project',?,?,'active',1,1,'manual',?,?,?)`, project, reason, project, now, now);
+      db.run(`INSERT INTO memory_revisions(memory_id,revision,text,scope,scope_ref,reason,actor,at)
+        VALUES ('mem_order',1,?,'project',?,'test','owner',?)`, reason, project, now);
+    }
+    for (const number of [9101, 9102]) {
+      const id = 'tsk_growth_' + number;
+      db.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,
+        created_at,updated_at,responsible_user_id,root_task_id,work_kind)
+        VALUES (?,?,?,?,?,?,'done',?,?,'{}',?,?,?,NULL,'code')`,
+      id, 'T-' + number, '检查订单导入', '检查重复导入', employee, project, 'review-' + number, id, now, now, subject);
+      db.run(`INSERT INTO reviews(id,task_id,delivery_version,decision,comment,scope_change,decided_by,decided_at)
+        VALUES (?,?,1,'reject',?,'none',?,?)`, 'review-' + number, id, reason, subject, now);
+      db.run(`INSERT INTO p1_delivery_decision_requests(actor_kind,actor_issuer,actor_subject,project_id,task_id,
+        delivery_version,idempotency_key,request_hash,decision_id,response_json,remediation_minutes)
+        VALUES ('user',?,?,?,?,1,?,'historical',?,'{}',?)`, issuer, subject, project, id, 'decision-' + number, 'review-' + number,
+      number === 9101 ? 18 : null);
+      if (withMemory) {
+        db.run("INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES ('mem_order',1,?,?)", id, now);
+        db.run('INSERT INTO p1_growth_freezes(task_id,project_id,root_task_id) VALUES (?,?,?)', id, project, id);
+        db.run(`INSERT INTO memory_recurrences(project_id,memory_id,memory_revision,root_task_id,review_id,actor_user_id,outcome)
+          VALUES (?,'mem_order',1,?,?,?,'same_cause')`, project, id, 'review-' + number, subject);
+      }
+    }
+  });
+  await owner.goto(entry + '/#/v3/dm/' + employee + '?shell=3');
+  const profile = owner.getByRole('region', { name: '员工档案' });
+  const tab = profile.getByRole('button', { name: '成长', exact: true });
+  await tab.click();
+  await expect(profile.getByRole('region', { name: '成长证据' })).toContainText(withMemory ? '同因 2' : '未关联经验 2');
+  const proposal = profile.getByRole('article').filter({ hasText: reason });
+  const inspect = proposal.getByRole('button', { name: new RegExp(reason) });
+  await inspect.click();
+  await expect(proposal).toContainText('2 个主工作项');
+  await expect(proposal).toContainText('已记录 18 分钟，覆盖 1/2 个主工作项');
+  await proposal.getByRole('button', { name: '标为待练习' }).click();
+  await expect(proposal.getByText('待练习', { exact: true })).toBeVisible();
+  const preparation = proposal.getByText(withMemory ? '核对经验选入与封存检查' : '配对回放与封存检查');
+  await preparation.click();
+  if (withMemory) {
+    const recall = proposal.getByRole('region', { name: '公开练习的本地检索' });
+    await expect(recall).toContainText('经验 v1');
+    await expect(recall).toContainText('第 2 题 · 排除题');
+    await expect(recall).toContainText('仍选入');
+  } else {
+    await expect(proposal).toContainText('暂无可配对的独立验证记录');
+  }
+  const form = proposal.getByRole('form', { name: '封存独立检查' });
+  const hidden = '同一租户弱网下重试整批上传';
+  await form.getByLabel('独立任务').fill(hidden);
+  await form.getByLabel('验收依据').fill('不重复创建已有记录，正常新记录可写入');
+  await form.getByRole('button', { name: '封存检查题' }).click();
+  await expect(proposal.getByText('已封存，仅供独立检查。')).toBeVisible();
+  await expect(form.getByLabel('独立任务')).toHaveValue('');
+  await owner.reload();
+  await tab.click();
+  await expect(inspect).toContainText('待练习');
+  await inspect.click();
+  await expect(proposal).not.toContainText(hidden);
+  await preparation.click();
+  await expect(form.getByRole('button', { name: '撤下本题' })).toBeVisible();
+  if (withMemory) {
+    expect(db.all("SELECT session_id FROM memory_uses WHERE memory_id='mem_order'")).toHaveLength(2);
+    await expect(proposal).not.toContainText(hidden);
+  }
+  expect(db.all('SELECT state,version FROM p1_learning_reviews WHERE employee_id=? AND project_id=?', employee, project))
+    .toEqual([{ state: 'ready', version: 2 }]);
+}
+
 async function login(page: Page) {
   await page.goto(entry);
   await expect(page.getByRole('heading', { name: '登录星伴', exact: true })).toBeVisible();
@@ -259,7 +336,7 @@ try {
   const ask = owner.getByTestId('ask-box');
   await ask.getByRole('textbox').fill(workGoal);
   await ask.getByRole('button', { name: '发送' }).click();
-  await expect(owner.getByRole('heading', { name: workGoal })).toBeVisible();
+  await expect(owner.getByRole('heading', { name: workGoal })).toBeVisible({ timeout: 35_000 });
   await expect(owner.getByText('成果 v1 待审')).toBeVisible({ timeout: 35_000 });
   await expect(owner.getByRole('tab', { name: '成果', exact: true })).toBeVisible();
   expect(failedRequests).toEqual([]);
@@ -321,16 +398,17 @@ try {
   const foreign = await visitor.evaluate(async ({ project, employee }) => {
     const paths = [`/projects/${project}/systems`, `/projects/${project}/deploy-targets`, `/employees/${employee}/connections`,
       `/employees/${employee}/kstaff?projectId=${project}&periodType=weekly&period=2026-01-01`,
+      `/employees/${employee}/growth/learning?projectId=${project}`,
       '/settings/kstaff?periodType=weekly&period=2026-01-01'];
     return Promise.all(paths.map(async (path) => (await fetch('./rd-api/api' + path)).status));
   }, { project, employee });
-  expect(foreign).toEqual([404, 404, 404, 404, 403]);
+  expect(foreign).toEqual([404, 404, 404, 404, 404, 403]);
   await visitor.getByTestId('nav-duties').click();
   await expect(visitor.getByTestId('duties-empty')).toBeVisible();
   await expect(visitor.getByText(dutyName, { exact: true })).toHaveCount(0);
 
   // Use the real writable routes and the already authorized, disposable project. No chat history is shared.
-  await owner.goto(entry + '/#/v3/dm/' + employee + '?shell=3');
+  await verifyLearning(opened, owner, Boolean(basePath));
   const privateInput = owner.getByRole('textbox', { name: '私聊输入' });
   await expect(owner.getByRole('button', { name: '自动组队' })).toBeVisible();
   await owner.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '设置', exact: true }).click();
@@ -425,7 +503,7 @@ try {
     expect(result.statusCode, link).toBe(303);
     expect(result.headers.location, link).toBe(returnTo);
   }
-  process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff, StarMate-wide reporting, foreign project access, automatic and manual team delivery passed.\n');
+  process.stdout.write('Writable HTTP OIDC: six navigation sections, verification settings, fake dispatch, native DSH handoff, StarMate-wide reporting, foreign project access, automatic and manual team delivery, growth evidence and reviewed practice drafts passed.\n');
 } finally {
   if (originalBindings === undefined) delete process.env.STARMATE_KNOWLEDGE_BINDINGS;
   else process.env.STARMATE_KNOWLEDGE_BINDINGS = originalBindings;

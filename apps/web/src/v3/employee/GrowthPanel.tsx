@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { decisionMessage, readGrowth, type ProjectHistory } from './growth-history';
 import { CloudSync } from './CloudSync';
-import type { GrowthCloudSync } from '@starmeta-ai/contracts/rd/browser';
+import { MemoryConflict } from './MemoryConflict';
+import type { GrowthCloudSync, GrowthRecurrenceStats } from '@starmeta-ai/contracts/rd/browser';
 import type { GrowthDecisionReceipt, GrowthRevisionContent, GrowthTimelineItem as GrowthItem } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd, RdApiError } from '../http';
 import { changeRequestTerm, v3Link, withTerm, type CodeHostKind } from '../copy';
@@ -13,7 +14,7 @@ interface MemoryDetail {
   id: string; text: string | null; state: GrowthItem['state']; revision: number;
   selectedRevision?: GrowthRevisionContent;
   scope: 'project' | 'employee'; purgePending: boolean; sourceTaskId: string | null; sourceDeliveryVersion: number | null;
-  stats: { numerator: number; denominator: number; rate: number | null; revision: number };
+  stats: Pick<GrowthRecurrenceStats, 'numerator' | 'denominator' | 'rate'> & Partial<GrowthRecurrenceStats> & { revision: number };
   canRequestWriteback: boolean; canReviewWriteback: boolean; currentActorId: string;
 }
 interface Proposal {
@@ -25,7 +26,7 @@ interface Proposal {
 
 const activityLabels: Record<string, string> = {
   'memory.proposed': '负责人提出项目约定',
-  'lesson.proposed': '从审阅提取经验', 'lesson.retrospective': '员工复盘提出经验', 'memory.confirm': '学到了经验', 'memory.used': '工作项引用经验',
+  'lesson.proposed': '从审阅提取经验', 'lesson.retrospective': '员工复盘提出经验', 'memory.confirm': '学到了经验', 'memory.used': '工作项选入经验',
   'memory.correct': '经验已纠正', 'memory.forget': '经验已遗忘', 'lesson.recurred': '登记同类返工',
   'proposal.requested': '发起仓库写回', 'proposal.awaiting_review': '写回待审阅',
   'proposal.rejected': '写回已退回', 'proposal.publishing': '写回发布中', 'proposal.published': '写回已发布',
@@ -165,11 +166,13 @@ function GrowthRow({ item, project, employeeId, expanded, toggle, notify, onChan
       {item.sourceTaskPublicNumber && <a href={taskLink(item.sourceTaskPublicNumber)}>来源工作项 {item.sourceTaskPublicNumber}</a>}
       {related && related !== item.sourceTaskPublicNumber && related !== item.lastUsedTaskPublicNumber &&
         <a href={taskLink(related)}>关联工作项{item.taskPublicNumber ? ' ' + item.taskPublicNumber : ''}</a>}
-      <span>使用 {item.useCount} 次</span>
-      {item.lastUsedTaskPublicNumber && <a href={taskLink(item.lastUsedTaskPublicNumber)}>最近使用 {item.lastUsedTaskPublicNumber}</a>}
+      <span>{item.selectedRootCount === undefined ? `历史选入 ${item.useCount} 次` : `近 30 天选入 ${item.selectedRootCount} 个主工作项`}</span>
+      {item.lastUsedTaskPublicNumber && <a href={taskLink(item.lastUsedTaskPublicNumber)}>最近选入 {item.lastUsedTaskPublicNumber}</a>}
       {item.canConfirm && <Button kind="primary" disabled={action.busy} onClick={() => decide('confirm')}>确认生效</Button>}
-      {item.canForget && <Button kind="ghost" disabled={action.busy} onClick={() => decide('forget')}>{item.state === 'proposed' ? '不采用' : '遗忘'}</Button>}
+      {item.canForget && !item.conflict && <Button kind="ghost" disabled={action.busy} onClick={() => decide('forget')}>{item.state === 'proposed' ? '不采用' : '遗忘'}</Button>}
     </div>
+    {item.conflict && <MemoryConflict projectId={project.id} memoryId={item.memoryId} version={item.version}
+      conflict={item.conflict} notify={notify} onChanged={onChanged} disabled={action.busy} />}
     <InlineError message={action.error} onDismiss={action.clear} />
     {expanded && <div id={detailsId}><GrowthMemory item={item} project={project} employeeId={employeeId} notify={notify} onChanged={onChanged} /></div>}
   </li>;
@@ -193,7 +196,7 @@ function GrowthMemory({ item, project, employeeId, notify, onChanged }: { item: 
   const refresh = () => setReload((value) => value + 1);
   if (typeof record === 'string') return <ListShell state={record === 'failed' ? 'failed' : 'loading'} onRetry={refresh}>{null}</ListShell>;
   const { memory } = record;
-  const { numerator, denominator, rate, revision } = memory.stats;
+  const { numerator, denominator, rate, revision, windowDays, selected, executed, verified, reviewed, unknown, unrelated } = memory.stats;
   const displayed = memory.selectedRevision ?? { revision: memory.revision, text: memory.text };
   return (
     <Section title="经验详情" actions={<Chip tone={memory.state === 'active' ? 'ok' : 'muted'}>{memory.purgePending ? '正在清除' : memoryStates[memory.state]}</Chip>}>
@@ -206,8 +209,14 @@ function GrowthMemory({ item, project, employeeId, notify, onChanged }: { item: 
         </a>}
         {memory.cloudSync && displayed.revision === memory.revision && <CloudSync key={memory.id + ':' + memory.version}
           sync={memory.cloudSync} projectId={projectId} memoryId={memory.id} version={memory.version} revision={memory.revision} />}
+        {windowDays !== undefined && <>
+          <p>近 {windowDays} 天选入本修订的 {selected} 个主工作项中，有工具操作 {executed} · 独立验证通过 {verified}</p>
+          <p>已审阅 {reviewed} · 未判定 {unknown} · 明确无关 {unrelated}</p>
+          <p className="v3-muted">选入只表示经验已加入工作上下文。工具操作和独立验证按工作项统计，无法证明是否采纳这条经验。</p>
+        </>}
         <p>修订 v{revision} 的同类返工 {numerator}/{denominator}
-          {rate === null ? ' · 少于 5 个已审阅工作项，暂不显示比例' : ` · ${new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(rate)}`}
+          {windowDays === undefined ? ' · 历史口径，未区分未判定的退回' : ' · 未判定不计入分母'}
+          {rate === null ? ' · 有效样本不足 5 个，暂不显示比例' : ` · ${new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(rate)}`}
         </p>
         {record.writebackAvailable && memory.scope === 'project' && (
           <>{memory.revision !== item.revision && <p className="v3-muted">仓库写回使用当前修订 v{memory.revision}。</p>}

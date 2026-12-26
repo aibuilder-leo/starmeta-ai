@@ -11,10 +11,12 @@ import { reviewLesson } from '../src/review-lesson';
 import { AgentkitMemory } from '../src/knowledge/agentkit-memory';
 import { KnowledgeStore } from '../src/knowledge-store';
 import { migrateP1DeliveryComments } from '../src/p1/delivery-comments';
-import { migrateP1DeliveryDecisions } from '../src/p1/delivery-decisions';
+import { migrateP1DeliveryDecisions, P1DeliveryDecisions } from '../src/p1/delivery-decisions';
 import { migrateP1Growth, P1Growth } from '../src/p1/growth';
+import { independentVerificationSql, migrateGrowthFeedback, readGrowthEvidence } from '../src/p1/growth-feedback';
 import { migrateP1Retrospective } from '../src/p1/retrospective-schema';
 import { registerP1GrowthRoutes } from '../src/p1/growth-http';
+import { ensureEmployeeProjectPermissions } from '../src/p1/employee-project-permissions';
 import { P1GrowthWriteback, type GrowthTargetBinding } from '../src/p1/growth-writeback';
 import type { ExecutionPort } from '../src/p1/ports';
 import { migrateProjectAccess, SqliteProjectAccess } from '../src/p1/project-access';
@@ -123,7 +125,7 @@ function addEvent(db: Db, eventId: string, id: string, kind: 'delivery.accepted'
 
 function harness(path?: string) {
   const seeded = seed(path);
-  seeded.db.tx(() => { migrateP1Growth(seeded.db); migrateP1Retrospective(seeded.db); });
+  seeded.db.tx(() => { migrateP1Growth(seeded.db); migrateP1Retrospective(seeded.db); migrateGrowthFeedback(seeded.db); });
   return { ...seeded, growth: new P1Growth(seeded.db, seeded.access, () => at) };
 }
 
@@ -244,6 +246,13 @@ describe('P1 A6 memory growth v13', () => {
       expect(await growth.decideAndSync(owner, confirm, 'm')).toEqual(receipt);
       expect(call).toHaveBeenCalledOnce();
       expect(saved).toContain(text);
+      ensureEmployeeProjectPermissions(db);
+      db.run('UPDATE employee_project_permissions SET can_read=0 WHERE employee_id=? AND project_id=?', employeeId, alpha);
+      expect(growth.prepareMemoryHints(alpha, '过载重试', employeeId)).toBeUndefined();
+      expect(growth.recall(owner, { projectId: alpha, employeeId, goal: text }).items).toEqual([]);
+      expect(call).toHaveBeenCalledOnce();
+      db.run('UPDATE employee_project_permissions SET can_read=1 WHERE employee_id=? AND project_id=?', employeeId, alpha);
+      expect(growth.recall(owner, { projectId: alpha, employeeId, goal: text }).items).toHaveLength(1);
       const hints = await growth.prepareMemoryHints(alpha, '过载重试', employeeId);
       expect(call).toHaveBeenCalledTimes(3);
       expect(call.mock.calls[0]![1].AgentUserId).toBe(call.mock.calls[1]![1].AgentUserId);
@@ -279,6 +288,96 @@ describe('P1 A6 memory growth v13', () => {
     } finally { db.raw.close(); }
   });
 
+  it('preserves ordinary same-employee revisions and installed skill snapshots before growth migration', () => {
+    const { db, knowledge } = seed();
+    try {
+      const context = { projectId: alpha, employeeId, templateId: 'fullstack-engineer' };
+      const local = knowledge.createMemory({ scope: 'project', scopeRef: alpha, text: '拆分前的项目规范', state: 'active', sourceKind: 'manual' });
+      const common = knowledge.createMemory({ scope: 'global', scopeRef: null, text: '通用测试规范', state: 'active', sourceKind: 'manual' });
+      knowledge.createMemory({ scope: 'project', scopeRef: beta, text: '不适用的其他项目规范', state: 'active', sourceKind: 'manual' });
+      const skill = knowledge.insertInstall({ skillId: 'frozen-check', version: '1.0.0', scope: 'global', scopeRef: null,
+        contentHash: sha256('skill'), source: 'catalog', requestId: 'frozen-check', requestHash: sha256('check') });
+      knowledge.freeze(task, context);
+      const snapshot = (id: string) => db.get('SELECT memory_set_hash,memory_set_json,skill_set_hash,skill_set_json FROM tasks WHERE id=?', id);
+      const original = snapshot(task);
+      knowledge.revise(local, { scope: 'project', scopeRef: alpha, text: '拆分后的项目规范' });
+      knowledge.removeInstall(skill.id);
+      addTask(db, 'ordinary-child', alpha, task);
+      knowledge.freeze('ordinary-child', { ...context, rootId: task });
+      expect(knowledge.frozenMemories('ordinary-child').map(item => item.text)).toEqual([local.text, common.text]);
+      expect(snapshot('ordinary-child')).toEqual(original);
+      knowledge.freeze(task, context);
+      expect(snapshot(task)).toEqual(original);
+      knowledge.finalizePurge(knowledge.mustMemory(local.id));
+      expect(knowledge.frozenMemories('ordinary-child').map(item => item.text)).toEqual(['[已清除]', common.text]);
+    } finally { db.raw.close(); }
+  });
+
+  it('applies the same project and employee restrictions to delegated growth work through both freeze paths', () => {
+    const { db, growth, knowledge } = harness();
+    try {
+      const worker = 'emp_delegate';
+      const templateId = 'review-engineer';
+      db.run("INSERT INTO employees(id,name,template_id,state,caps_json,created_at,updated_at) VALUES (?,?,?,'ready','{}',?,?)",
+        worker, worker, templateId, at, at);
+      db.run('INSERT INTO employee_projects(employee_id,project_id,created_at) VALUES (?,?,?)', worker, alpha, at);
+      const own = knowledge.createMemory({ scope: 'employee', scopeRef: employeeId, text: '超时重试仅牵头员工', state: 'active', sourceKind: 'manual' });
+      const shared = knowledge.createMemory({ scope: 'project', scopeRef: alpha, text: '超时重试项目经验', state: 'active', sourceKind: 'manual' });
+      db.run('UPDATE memories SET origin_project_id=? WHERE id IN (?,?)', alpha, own.id, shared.id);
+      const install = (skillId: string, scope: 'project' | 'engineer_config', scopeRef: string) => knowledge.insertInstall({
+        skillId, scope, scopeRef, version: '1.0.0', contentHash: sha256(skillId), source: 'catalog', requestId: skillId, requestHash: sha256(skillId),
+      });
+      install('lead-only', 'engineer_config', 'fullstack-engineer');
+      install('project-checks', 'project', alpha);
+      db.run("UPDATE tasks SET state='queued',goal='超时重试' WHERE id=?", task);
+      const root = growth.freezeTaskContext(task);
+      expect(root.memories).toHaveLength(2);
+      expect(root.skills).toHaveLength(2);
+      for (const name of ['delegated', 'direct', 'revoked', 'mismatch', 'disabled', 'denied', 'unowned']) {
+        addTask(db, name, alpha, task);
+        db.run("UPDATE tasks SET state='queued',employee_id=? WHERE id=?", worker, name);
+      }
+      const context = { projectId: alpha, employeeId: worker, templateId, rootId: task };
+      const expected = [{ id: shared.id, revision: 1, scope: 'project', text: shared.text }];
+      knowledge.freeze('delegated', context);
+      expect(growth.visibleTaskMemories('delegated')).toEqual(expected);
+      const direct = growth.freezeTaskContext('direct');
+      expect(direct.memories).toEqual(expected);
+      expect(direct.skills.map(item => item.skillId)).toEqual(['project-checks']);
+      expect(growth.freezeTaskContext('delegated')).toEqual(direct);
+      expect(knowledge.uses(own.id)).toHaveLength(1);
+      // A legacy root has no growth marker. It keeps its own selection format and the same delegation boundaries.
+      addTask(db, 'legacy-root');
+      addTask(db, 'legacy-child', alpha, 'legacy-root');
+      db.run("UPDATE tasks SET employee_id=? WHERE id='legacy-child'", worker);
+      knowledge.freeze('legacy-root', { projectId: alpha, employeeId, templateId: 'fullstack-engineer' });
+      knowledge.freeze('legacy-child', { ...context, rootId: 'legacy-root' });
+      expect(knowledge.frozenMemories('legacy-child')).toEqual(expected);
+      expect(growth.visibleTaskMemories('legacy-child')).toEqual([]);
+      expect(db.get("SELECT memory_set_hash,skill_set_hash FROM tasks WHERE id='legacy-child'"))
+        .toEqual({ memory_set_hash: direct.memorySetHash, skill_set_hash: direct.skillSetHash });
+      expect(() => knowledge.freeze('mismatch', { ...context, employeeId })).toThrow();
+      ensureEmployeeProjectPermissions(db);
+      db.run('UPDATE employee_project_permissions SET can_read=0 WHERE employee_id=?', worker);
+      expect(() => knowledge.freeze('denied', context)).toThrow();
+      expect(growth.visibleTaskMemories('delegated')).toEqual([]);
+      expect(knowledge.frozenMemories('delegated')).toEqual([]);
+      db.run('UPDATE employee_project_permissions SET can_read=1 WHERE employee_id=?', worker);
+      db.run('DELETE FROM p1_project_members WHERE project_id=? AND user_id=?', alpha, member.subjectId);
+      expect(() => growth.freezeTaskContext('unowned')).toThrow();
+      expect(growth.visibleTaskMemories('direct')).toEqual([]);
+      db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES (?,?,'member')", alpha, member.subjectId);
+      expect(growth.visibleTaskMemories('direct')).toEqual(expected);
+      db.run("UPDATE employees SET state='disabled' WHERE id=?", worker);
+      expect(() => knowledge.freeze('disabled', context)).toThrow();
+      expect(growth.visibleTaskMemories('delegated')).toEqual([]);
+      db.run("UPDATE employees SET state='ready' WHERE id=?", worker);
+      db.run("UPDATE employee_projects SET status='suspended' WHERE employee_id=?", worker);
+      expect(() => knowledge.freeze('revoked', context)).toThrow();
+      expect(growth.visibleTaskMemories('direct')).toEqual([]);
+    } finally { db.raw.close(); }
+  });
+
   it('freezes only attributable relevant memory and keeps root revisions stable for children', () => {
     const { db, growth, knowledge } = harness();
     try {
@@ -306,6 +405,8 @@ describe('P1 A6 memory growth v13', () => {
       expect(growth.visibleTaskMemories('child_freeze')).toEqual(root.memories);
       expect(growth.visibleTaskMemories('cross_freeze')).toEqual([]);
       expect(() => growth.freezeTaskContext('cross_freeze')).toThrow(expect.objectContaining({ code: 'not_found' }));
+      expect(() => knowledge.freeze('cross_freeze', { projectId: beta, employeeId, templateId: 'fullstack-engineer', rootId: task }))
+        .toThrow(expect.objectContaining({ code: 'not_found' }));
       expect(db.all('SELECT session_id,revision FROM memory_uses WHERE memory_id=? ORDER BY session_id', retained.id)).toEqual([
         { session_id: 'child_freeze', revision: 1 }, { session_id: task, revision: 1 },
       ]);
@@ -457,7 +558,188 @@ describe('P1 A6 memory growth v13', () => {
     } finally { db.raw.close(); }
   });
 
-  it('requires actual prior use and counts distinct reviewed roots with the sample threshold', () => {
+  it.each([undefined, 0, 25])('stores one optional remediation time per rejected review even without a selected memory (%s)', minutes => {
+    const { db, access } = harness();
+    try {
+      const decisions = new P1DeliveryDecisions(db, access, { audit: () => {}, now: () => at });
+      const submit = (remediationMinutes: number | undefined) =>
+        decisions.commit(db, member, 'remediation', { decision: 'reject', expectedVersion: 1, comment: '补测空结果', remediationMinutes },
+          () => ({ projectId: alpha, taskId: task, deliveryVersion: 1, evidenceId: 'ev_growth', responsibleUserId: member.subjectId }),
+          () => {
+            addReview(db, 'return', { evidenceId: 'ev_growth' });
+            return { decisionId: 'return', response: { ok: true } };
+          });
+      expect(submit(minutes)).toMatchObject({ replay: false, body: { ok: true } });
+      expect(submit(minutes)).toMatchObject({ replay: true, body: { ok: true } });
+      expect(() => submit(minutes === undefined ? 0 : undefined)).toThrow(expect.objectContaining({ code: 'idempotency_conflict' }));
+      expect(db.all('SELECT decision_id,remediation_minutes FROM p1_delivery_decision_requests')).toEqual([
+        { decision_id: 'return', remediation_minutes: minutes ?? null },
+      ]);
+      expect(db.all('SELECT * FROM memory_recurrences')).toEqual([]);
+      expect(db.get<{ command_json: string }>('SELECT command_json FROM p1_rework_commands')?.command_json).not.toContain('remediationMinutes');
+      expect(() => db.run('UPDATE p1_delivery_decision_requests SET remediation_minutes=1.5')).toThrow();
+    } finally { db.raw.close(); }
+  });
+
+  it('preserves historical positive labels, leaves unmarked rejections unknown and repairs inflated selection counters on upgrade', () => {
+    const { db, access, knowledge } = seed();
+    try {
+      db.tx(() => { migrateP1Growth(db); migrateP1Retrospective(db); });
+      const growth = new P1Growth(db, access, () => at);
+      const memory = learned(growth, db);
+      for (const id of ['positive', 'unmarked', 'inherited']) {
+        addTask(db, id, alpha, id === 'inherited' ? 'positive' : null);
+        db.run("UPDATE tasks SET state='queued',goal='超时重试' WHERE id=?", id);
+        growth.freezeTaskContext(id);
+        if (id !== 'inherited') addReview(db, 'old-' + id, { taskId: id });
+      }
+      db.run(`INSERT INTO memory_recurrences(project_id,memory_id,memory_revision,root_task_id,review_id,actor_user_id)
+        VALUES (?,?,1,'positive','old-positive',?)`, alpha, memory.id, member.subjectId);
+      db.run('UPDATE memories SET use_count=3 WHERE id=?', memory.id);
+      const before = growth.recurrence(member, { projectId: alpha, employeeId, memoryId: memory.id, revision: 1 });
+      expect(before).toMatchObject({ selected: 2, reviewed: 2, numerator: 1, denominator: 1, unknown: 1 });
+      expect(() => db.tx(() => { migrateGrowthFeedback(db); throw new Error('abort-upgrade'); })).toThrow('abort-upgrade');
+      expect(knowledge.mustMemory(memory.id).use_count).toBe(3);
+      db.tx(() => migrateGrowthFeedback(db));
+      expect(db.get('SELECT remediation_minutes FROM p1_delivery_decision_requests')).toEqual({ remediation_minutes: null });
+      expect(knowledge.mustMemory(memory.id).use_count).toBe(2);
+      expect(db.all('SELECT outcome FROM memory_recurrences')).toEqual([{ outcome: 'same_cause' }]);
+      expect(growth.recurrence(member, { projectId: alpha, employeeId, memoryId: memory.id, revision: 1 })).toEqual(before);
+    } finally { db.raw.close(); }
+  });
+
+  it('requires a released independent verifier tied to the exact run, baseline, candidate and test outcome', () => {
+    const { db } = harness();
+    try {
+      addReview(db, 'checked', { decision: 'accept' });
+      addEvent(db, 'checked-event', 'checked', 'delivery.accepted', { criterion: '验收核心流程' });
+      const commands = [
+        { id: 'install', kind: 'prepare', required: false },
+        { id: 'core', kind: 'test', required: true },
+        { id: 'check_1', kind: 'test', required: false }, // Required by the published acceptance check.
+        { id: 'compatibility', kind: 'test', required: false },
+      ];
+      db.run('UPDATE tasks SET base_sha=?,project_snapshot_json=? WHERE id=?',
+        baseSha, JSON.stringify({ commands_json: JSON.stringify(commands) }), task);
+      db.run("INSERT INTO runs(id,task_id,workflow_instance_id,seq,trigger,status,started_at) VALUES ('run',?,'wf',1,'start','done',?)", task, earlier);
+      const event = (type: string, data: object) => db.run(
+        "INSERT INTO run_events(task_id,run_id,type,payload_json,at) VALUES (?,'run',?,?,?)", task, type, JSON.stringify(data), at);
+      for (const purpose of ['verify', 'work']) {
+        db.run(`INSERT INTO sandboxes(id,task_id,employee_id,purpose,provider,state,base_sha,created_at,released_at)
+          VALUES (?,?,?,?,'fake','released',?,?,?)`, purpose, task, employeeId, purpose, baseSha, earlier, at);
+      }
+      const record = (passed: boolean) => {
+        event('sandbox.verified', { sandboxId: 'verify', passed });
+        event('verify.finished', { evidenceId: 'evidence_checked', sha: commitSha, passed });
+      };
+      const verified = () => readGrowthEvidence(db, { employeeId, projectIds: [alpha], windowDays: 30, now: new Date(at) }).verified;
+      const pass = { commandId: 'core', status: 'pass', notRun: 0, unknown: 0, exitCode: 0, passed: 1, failed: 0 };
+      const prepared = { ...pass, commandId: 'install' };
+      const accepted = { ...pass, commandId: 'check_1' };
+      const optionalFail = { ...pass, commandId: 'compatibility', status: 'fail', exitCode: 1, passed: 0, failed: 1 };
+      const results = (...items: object[]) => db.run("UPDATE evidence SET tests_json=? WHERE id='evidence_checked'", JSON.stringify(items));
+      const receipts = (result: 'either' | 'fail') => db.all(`SELECT t.id FROM (SELECT *,created_at AS start,? AS through FROM tasks) t
+        WHERE EXISTS (${independentVerificationSql(result)})`, at);
+      results(prepared, pass, accepted);
+      record(true);
+      expect(verified()).toBe(0);
+      db.run("UPDATE sandboxes SET provider='agentkit-e2b'");
+      expect(verified()).toBe(1);
+      // The verifier allows a failed optional compatibility check alongside passing required work.
+      results(prepared, pass, accepted, optionalFail);
+      expect(verified()).toBe(1);
+      expect(receipts('either')).toEqual([{ id: task }]);
+      expect(receipts('fail')).toEqual([]);
+      db.run("UPDATE run_events SET payload_json=json_set(payload_json,'$.passed',0) WHERE type='sandbox.verified'");
+      expect(verified()).toBe(0);
+      db.run("UPDATE run_events SET payload_json=json_set(payload_json,'$.passed',1) WHERE type='sandbox.verified'");
+      db.run("UPDATE sandboxes SET released_at=NULL WHERE purpose='verify'");
+      expect(verified()).toBe(0);
+      db.run("UPDATE sandboxes SET released_at=? WHERE purpose='verify'", at);
+      db.run("UPDATE artifacts SET sha256='unrelated'");
+      expect(verified()).toBe(0);
+      db.run('UPDATE artifacts SET sha256=?', commitSha);
+      for (const invalid of [
+        [optionalFail], [accepted, { ...optionalFail, commandId: 'core' }], [pass, { ...optionalFail, commandId: 'check_1' }],
+        [pass, accepted, { ...optionalFail, commandId: 'install' }], [pass, accepted, { ...optionalFail, commandId: '' }],
+        [pass, accepted, { ...optionalFail, simulated: true }],
+        [{ ...pass, simulated: true }, accepted, optionalFail], [{ ...pass, notRun: 1 }, accepted, optionalFail],
+        [{ ...pass, unknown: 1 }, accepted, optionalFail], [{ status: 'pass' }], [],
+      ]) {
+        results(...invalid);
+        expect(verified()).toBe(0);
+        expect(receipts('either')).toEqual([]);
+      }
+      results({ ...optionalFail, commandId: 'core' }, accepted);
+      db.run("UPDATE evidence SET passed=0,stale=1 WHERE id='evidence_checked'");
+      db.run("UPDATE artifacts SET kind='coding_diff'");
+      record(false);
+      expect(verified()).toBe(0);
+      expect(receipts('either')).toEqual([{ id: task }]);
+      expect(receipts('fail')).toEqual([{ id: task }]);
+      results(pass, accepted);
+      expect(receipts('either')).toEqual([]);
+    } finally { db.raw.close(); }
+  });
+
+  it('keeps unjudged rejections separate and scopes root evidence to the employee, project, revision and window', () => {
+    const { db, knowledge, growth } = harness();
+    try {
+      const memory = learned(growth, db);
+      const rev = { memoryId: memory.id, revision: 1 };
+      for (const id of ['explicit', 'legacy', 'different', 'later', 'pending']) {
+        addTask(db, id);
+        db.run("UPDATE tasks SET state='queued',goal='超时重试' WHERE id=?", id);
+        growth.freezeTaskContext(id);
+        if (id !== 'pending') {
+          addReview(db, id, { taskId: id });
+          addEvent(db, 'evt_' + id, id);
+        }
+      }
+      db.tx(() => {
+        growth.recordRecurrences(member, 'explicit', [{ ...rev, outcome: 'unknown' }]);
+        growth.recordRecurrences(member, 'different', [{ ...rev, outcome: 'unrelated' }]);
+        growth.recordRecurrences(member, 'later', [{ ...rev, outcome: 'same_cause' }]);
+      });
+      expect(() => db.tx(() => growth.recordRecurrences(member, 'different', [rev])))
+        .toThrow(expect.objectContaining({ code: 'conflict' }));
+      addReview(db, 'accepted', { taskId: 'later', decision: 'accept', version: 2 });
+      addTask(db, 'child', alpha, 'later');
+      db.run("UPDATE tasks SET state='queued',parent_task_id='later' WHERE id='child'");
+      growth.freezeTaskContext('child');
+      addReview(db, 'child_review', { taskId: 'child' });
+      expect(knowledge.mustMemory(memory.id).use_count).toBe(5);
+      addTask(db, 'elsewhere', beta);
+      addTask(db, 'expired');
+      db.run("UPDATE tasks SET created_at='2024-01-01T00:00:00Z' WHERE id='expired'");
+      addTask(db, 'future');
+      db.run("UPDATE tasks SET created_at='2028-01-01T00:00:00Z' WHERE id='future'");
+      db.run("INSERT INTO runs(id,task_id,workflow_instance_id,seq,trigger,status,started_at) VALUES ('run','later','wf',1,'start','running',?)", at);
+      for (const [id, payload] of [['pending', '{"tool":"read"}'], ['later', '{}'], ['later', '{"tool":"write"}'], ['later', '{"tool":"read"}']] as const) {
+        db.run("INSERT INTO run_events(task_id,run_id,type,payload_json,at) VALUES (?,'run','agent.action',?,?)", id, payload, at);
+      }
+      const scope = { employeeId, projectIds: [alpha], windowDays: 30, now: new Date(at) };
+      // The source task had a rejection without any selected revision.
+      expect(readGrowthEvidence(db, scope)).toMatchObject({
+        total: 6, selected: 5, executed: 1, verified: 0, reviewed: 5, rejected: 5, firstPassRate: 0,
+        sameCause: 1, unknown: 2, unrelated: 1, unlinked: 1, byProject: [{ projectId: alpha, total: 6 }],
+      });
+      // Soft-deleted work remains auditable in historical totals, but is not a source for new learning proposals.
+      const history = readGrowthEvidence(db, scope);
+      db.run("UPDATE tasks SET deleted_at=? WHERE id='later'", at);
+      expect(readGrowthEvidence(db, scope)).toEqual(history);
+      expect(readGrowthEvidence(db, { ...scope, projectIds: [] })).toMatchObject({ total: 0, byProject: [] });
+      expect(readGrowthEvidence(db, { ...scope, employeeId: 'other' })).toMatchObject({ total: 0, byProject: [] });
+      expect(growth.recurrence(member, { projectId: alpha, employeeId, ...rev })).toEqual({
+        windowDays: 30, selected: 5, executed: 1, verified: 0, reviewed: 4, unknown: 2, unrelated: 1,
+        numerator: 1, denominator: 2, rate: null,
+      });
+      expect(growth.growthHistory(member, { projectId: alpha, employeeId }).items.filter(item => item.kind === 'memory.used')).toHaveLength(5);
+      expect(growth.growthHistory(member, { projectId: alpha, employeeId }).items.filter(item => item.kind === 'lesson.recurred')).toHaveLength(1);
+    } finally { db.raw.close(); }
+  });
+
+  it('requires a prior selection and counts distinct reviewed roots with the sample threshold', () => {
     const { db, growth } = harness();
     try {
       const memory = learned(growth, db);
@@ -469,7 +751,8 @@ describe('P1 A6 memory growth v13', () => {
       db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,1,?,?)', memory.id, task, earlier);
       expect(() => db.tx(() => growth.recordRecurrences(member, 'unapplied', [rev])))
         .toThrow(expect.objectContaining({ code: 'validation' }));
-      expect(growth.recurrence(member, stats)).toEqual({ numerator: 0, denominator: 0, rate: null });
+      expect(growth.recurrence(member, stats)).toEqual({ windowDays: 30, selected: 0, executed: 0, verified: 0,
+        reviewed: 0, unknown: 0, unrelated: 0, numerator: 0, denominator: 0, rate: null });
       const frozen = (id: string, root?: string) => {
         addTask(db, id, alpha, root);
         db.run("UPDATE tasks SET state='queued',goal='超时重试' WHERE id=?", id);
@@ -484,12 +767,14 @@ describe('P1 A6 memory growth v13', () => {
       });
       frozen('child', 'first');
       addReview(db, 'child_review', { taskId: 'child' });
-      expect(growth.recurrence(member, stats)).toEqual({ numerator: 1, denominator: 1, rate: null });
+      expect(growth.recurrence(member, stats)).toEqual({ windowDays: 30, selected: 1, executed: 0, verified: 0,
+        reviewed: 1, unknown: 0, unrelated: 0, numerator: 1, denominator: 1, rate: null });
       for (const suffix of ['two', 'three', 'four', 'five']) {
         frozen(suffix);
         addReview(db, 'review_' + suffix, { taskId: suffix, decision: 'accept' });
       }
-      expect(growth.recurrence(member, stats)).toEqual({ numerator: 1, denominator: 5, rate: 0.2 });
+      expect(growth.recurrence(member, stats)).toEqual({ windowDays: 30, selected: 5, executed: 0, verified: 0,
+        reviewed: 5, unknown: 0, unrelated: 0, numerator: 1, denominator: 5, rate: 0.2 });
       expect(() => growth.recurrence(outsider, stats)).toThrow(expect.objectContaining({ code: 'not_found' }));
     } finally { db.raw.close(); }
   });
@@ -589,19 +874,21 @@ describe('P1 A6 growth HTTP plugin', () => {
         .toThrow(expect.objectContaining({ code: 'forbidden' }));
       growth.updateMemory(approver, { projectId: alpha, memoryId: id, action: 'confirm', expectedVersion: 1 });
       growth.updateMemory(approver, { projectId: alpha, memoryId: id, action: 'correct', expectedVersion: 2, text: '先检查请求边界，再验证结果。' });
-      for (const [taskId, project, usedAt] of [['first', alpha, earlier], ['last', alpha, at], ['private', beta, '2027-01-01T00:00:00Z']] as const) {
+      for (const [taskId, project, usedAt] of [['first', alpha, earlier], ['last', alpha, at], ['different-employee', alpha, at], ['private', beta, '2027-01-01T00:00:00Z']] as const) {
         addTask(db, taskId, project);
         db.run('INSERT INTO p1_growth_freezes(task_id,project_id,root_task_id) VALUES (?,?,?)', taskId, project, taskId);
         db.run('INSERT INTO memory_uses(memory_id,revision,session_id,at) VALUES (?,2,?,?)', id, taskId, usedAt);
       }
+      db.run("UPDATE tasks SET employee_id='other' WHERE id='different-employee'");
       const items = await history('approver');
+      expect(items.some(entry => entry.taskId === 'different-employee')).toBe(false);
       expect(items.find(entry => entry.kind === 'memory.used' && entry.taskId === 'first')).toMatchObject({
         taskPublicNumber: 'T-first', sourceTaskPublicNumber: 'T-' + task, lastUsedTaskPublicNumber: 'T-last',
       });
       expect(items.some(entry => entry.taskPublicNumber === 'T-private')).toBe(false);
       expect(items.find((entry) => entry.kind === 'memory.correct')).toMatchObject({ summary: '先检查请求边界，再验证结果。',
-        revision: 2, state: 'active', useCount: 2, lastUsedTaskPublicNumber: 'T-last', canConfirm: false, canForget: true });
-      expect(items.find((entry) => entry.kind === 'lesson.proposed')).toMatchObject({ revision: 1, version: 3,
+        revision: 2, state: 'active', useCount: 2, selectedRootCount: 2, lastUsedTaskPublicNumber: 'T-last', canConfirm: false, canForget: true });
+      expect(items.find((entry) => entry.kind === 'lesson.proposed')).toMatchObject({ revision: 1, version: 3, selectedRootCount: 0,
         summary: original.slice(0, 200), canConfirm: false, canForget: false });
       const historical = { projectId: alpha, memoryId: id, employeeId, revision: 1 };
       const detail = await app.inject({ url: '/api/memories/' + id + '/growth?projectId=' + alpha + '&employeeId=' + employeeId + '&revision=1' });

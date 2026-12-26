@@ -70,8 +70,9 @@ function requireConfirmation(body: DeliveryDecisionBody, evidence: EvidenceRow |
 
 export async function decide(deps: ControlPlaneDeps, ref: string, deliveryVersion: number, body: DeliveryDecisionBody, key: string | undefined, context?: P1DecisionContext) {
   if (context) return decideP1(deps, ref, deliveryVersion, body, key, context);
-  const { commentIds, recurringMemoryRevisionIds, ...legacyBody } = body;
-  if (commentIds?.length || recurringMemoryRevisionIds?.length) throw new RdError(ErrorCodes.validation, '此决定尚未启用批注或经验关联');
+  const { commentIds, recurringMemoryRevisionIds, memoryFeedback, remediationMinutes, ...legacyBody } = body;
+  if (remediationMinutes !== undefined) throw new RdError(ErrorCodes.validation, '此决定尚未启用人工补救时间记录');
+  if (commentIds?.length || recurringMemoryRevisionIds?.length || memoryFeedback?.length) throw new RdError(ErrorCodes.validation, '此决定尚未启用批注或经验关联');
   return shared.idempotent(deps, key, { op: 'decide', ref, ...legacyBody, deliveryVersion }, async () => {
     const task = deps.store.mustTaskByRef(ref);
     shared.assertVersion(task, body.expectedVersion);
@@ -177,9 +178,11 @@ async function decideP1(deps: ControlPlaneDeps, ref: string, deliveryVersion: nu
       taskId: task.id, deliveryVersion, evidenceId, decision: body.decision, manualConfirmation: body.manualConfirmation,
       comment: body.comment ?? '', scopeChange: body.scopeChange ?? 'none', decidedBy: context.caller.subjectId, decidedAt: at,
     });
-    if (body.recurringMemoryRevisionIds?.length) {
-      if (!context.growth || body.decision !== 'reject') throw new RdError(ErrorCodes.validation, '只有退回时可登记已应用的同类返工经验');
-      context.growth.recordRecurrences(context.caller, decisionId, body.recurringMemoryRevisionIds);
+    if (body.memoryFeedback && body.recurringMemoryRevisionIds) throw new RdError(ErrorCodes.validation, '不可重复提交退回原因');
+    const feedback = body.memoryFeedback ?? body.recurringMemoryRevisionIds;
+    if (feedback?.length) {
+      if (!context.growth || body.decision !== 'reject') throw new RdError(ErrorCodes.validation, '只有退回时可登记经验反馈');
+      context.growth.recordRecurrences(context.caller, decisionId, feedback);
     }
     deps.store.resolveHuman(task.id, 'review');
     if (body.decision === 'reject') {

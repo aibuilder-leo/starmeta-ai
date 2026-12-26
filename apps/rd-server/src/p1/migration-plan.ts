@@ -5,6 +5,8 @@ import { migrateP1DeliveryDecisions } from './delivery-decisions';
 import { migrateP1DeliveryComments } from './delivery-comments';
 import { migrateP1FalsePass } from './false-pass';
 import { migrateP1Growth } from './growth';
+import { migrateGrowthFeedback } from './growth-feedback';
+import { migrateP1Learning } from './learning';
 import { migrateP1Handoffs } from './handoffs';
 import { migrateP1FailureRetrospectives, migrateP1Retrospective, migrateP1TaskLearnings } from './retrospective-schema';
 import { migrateP1IntegrationRequests } from './integrations-http';
@@ -36,6 +38,16 @@ const aFragments: Record<P1BatchVersion, P1MigrationFragment> = {
     db.exec("UPDATE employees SET owner_user_id=NULL WHERE owner_user_id='local'");
   },
   18: migrateP1FailureRetrospectives,
+  19(db) {
+    migrateGrowthFeedback(db);
+    migrateP1Learning(db);
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS p1_conflicts_by_candidate ON p1_task_learnings(project_id, memory_id)
+        WHERE state='pending_conflict';
+      CREATE INDEX IF NOT EXISTS p1_conflicts_by_previous ON p1_task_learnings(project_id, conflict_memory_id)
+        WHERE state='pending_conflict';
+    `);
+  },
 };
 
 export interface P1MigrationPlan {
@@ -57,7 +69,7 @@ export function migrateP1PreviewA(db: Db): void {
 /** The integrated bootstrap supplies B's actual registered fragments and backup function. */
 export function p1MigrationPlan(through: P1BatchVersion, bFragments: Readonly<Partial<Record<P1BatchVersion, P1MigrationFragment>>>,
   beforeBatch: P1MigrationPlan['beforeBatch']): P1MigrationPlan {
-  const versions = ([11, 12, 13, 14, 15, 16, 17, 18] as const).filter((version) => version <= through);
+  const versions = ([11, 12, 13, 14, 15, 16, 17, 18, 19] as const).filter((version) => version <= through);
   if (versions.at(-1) !== through || typeof beforeBatch !== 'function') throw new Error('p1_migration_plan_invalid');
   const batches = versions.map((version) => {
     const b = bFragments[version];

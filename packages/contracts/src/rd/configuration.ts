@@ -14,9 +14,14 @@ export const PrivateSkillDraft = z.strictObject({
   requiredCapabilities: z.array(AgentCapability).max(10),
 });
 export type PrivateSkillDraft = z.infer<typeof PrivateSkillDraft>;
+/** Server-issued provenance. Decisions may only name the proposal and the employee version. */
+export const PrivateSkillSource = z.strictObject({
+  projectId: z.string().min(1).max(200), memoryId: z.string().min(1).max(128), revision: z.number().int().positive(),
+});
+export type PrivateSkillSource = z.infer<typeof PrivateSkillSource>;
 export const EmployeeSkillProposal = z.strictObject({
   title: z.string().min(1).max(100), rationale: z.string().min(1).max(500), evidence: z.string().min(1),
-  id: z.string().min(1), skillDraft: PrivateSkillDraft,
+  id: z.string().min(1), skillDraft: PrivateSkillDraft, sourceMemory: PrivateSkillSource.optional(),
 });
 export type EmployeeSkillProposal = z.infer<typeof EmployeeSkillProposal>;
 export const SkillDecision = z.discriminatedUnion('action', [
@@ -24,7 +29,11 @@ export const SkillDecision = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rollback'), expectedVersion: z.number().int().positive() }),
 ]);
 export type SkillDecision = z.infer<typeof SkillDecision>;
-export type SkillReview = { version: number; revision: number; canRollback: boolean; proposals: EmployeeSkillProposal[] };
+export type SkillReview = {
+  version: number; revision: number; canRollback: boolean; proposals: EmployeeSkillProposal[];
+  /** Private entries of the active configuration that are now excluded from new assignments. */
+  inactiveCount?: number;
+};
 
 const Version = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
 const Identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);

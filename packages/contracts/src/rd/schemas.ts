@@ -213,18 +213,36 @@ export function reworkComment(text = '', memberNames: readonly string[] = []): s
   return /[^\s\p{Cf}@＠,，、:：;；。.!！?？…]/u.test(body) ? body : '';
 }
 
+const RevisionRef = z.strictObject({ memoryId: z.string().trim().min(1).max(160), revision: z.number().int().positive() });
+export const GrowthFeedbackItem = RevisionRef.extend({ outcome: z.enum(['same_cause', 'unrelated', 'unknown']) });
+export type GrowthFeedbackItem = z.infer<typeof GrowthFeedbackItem>;
+export const REMEDIATION_MAX_MINUTES = 10_080;
+export const RemediationMinutes = z.number().int().min(0).max(REMEDIATION_MAX_MINUTES);
+
 export const DecisionBody = z.object({
   manualConfirmation: ManualConfirmation.optional(),
   expectedVersion: z.number().int().positive(),
   decision: z.enum(['accept', 'reject', 'partial']),
   comment: z.string().max(2000).optional(),
   commentIds: z.array(z.string().min(1).max(160)).max(100).optional(),
-  recurringMemoryRevisionIds: z.array(z.strictObject({ memoryId: z.string().min(1).max(160), revision: z.number().int().positive() })).max(20).optional(),
+  /** 兼容旧客户端，仅表示已明确关联同因的经验。 */
+  recurringMemoryRevisionIds: z.array(RevisionRef).max(20).optional(),
+  memoryFeedback: z.array(GrowthFeedbackItem).min(1).max(20).optional(),
+  /** 本次退回的人工补救分钟数。未填写不代表零。 */
+  remediationMinutes: RemediationMinutes.optional(),
   scopeChange: z.enum(['none', 'expand']).optional(),
 }).strict().refine(value => !value.manualConfirmation || value.decision === 'accept',
   { message: '只有验收通过时可提交人工核对结果' })
   .refine(value => value.decision !== 'reject' || !!reworkComment(value.comment),
-    { message: '请填写具体退回意见', path: ['comment'] });
+    { message: '请填写具体退回意见', path: ['comment'] })
+  .refine(value => value.remediationMinutes === undefined || value.decision === 'reject',
+    { message: '只有退回时可记录人工补救时间', path: ['remediationMinutes'] })
+  .refine(value => {
+    if (value.memoryFeedback && value.recurringMemoryRevisionIds) return false;
+    const items = value.memoryFeedback ?? value.recurringMemoryRevisionIds;
+    if (!items?.length) return true;
+    return value.decision === 'reject' && new Set(items.map(item => item.memoryId)).size === items.length;
+  }, { message: '只在退回时用一种格式提交经验判断，每条经验限一个修订' });
 
 export const KillSwitchBody = z.object({
   enabled: z.boolean(),

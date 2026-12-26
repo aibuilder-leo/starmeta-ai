@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 const employees = ['阿程', '小禾', 'Leo', '阿林', '小北', '未入群', '同名', '同名'].map((name, i) => ({
   id: 'e' + i, name, color: '#356355', state: i === 4 ? 'offline' : 'ready', projectIds: ['p1'], templateName: i === 1 ? '代码评审' : '开发',
 }));
-async function visit(page: Page, kind: 'group' | 'empty' | 'task' | 'review' | 'fail' = 'group') {
+async function visit(page: Page, kind: 'group' | 'empty' | 'task' | 'review' | 'fail' = 'group', growth: boolean | 'unselected' = false) {
   const taskGroup = kind === 'task' || kind === 'review';
   const posted: { path: string; body: unknown }[] = [];
   const group = { id: 'g1', projectId: 'p1', name: '讨论订单', userIds: ['local'], version: 2, canManage: kind !== 'empty',
@@ -21,7 +21,13 @@ async function visit(page: Page, kind: 'group' | 'empty' | 'task' | 'review' | '
       task: { id: 't1', publicNumber: 'T-1', title: '对账', employeeId: 'e1', projectName: '订单',
         state: kind === 'review' ? 'review' : 'running', version: 8, deliveryVersion: kind === 'review' ? 2 : 0 },
       plan: null, timeline: [], deliveries: kind === 'review' ? [{ version: 2, status: 'submitted', kind: 'coding' }] : [],
+      ...(growth ? { p1Features: { growth: true, canDecideDelivery: true } } : {}),
       questions: [], report: null, mr: null, evidence: null, session: { gates: [], sandboxes: [],
+        ...(growth === true ? { memories: [
+          { id: 'm1', revision: 2, scope: 'project', text: '覆盖边界条件' },
+          { id: 'm2', revision: 1, scope: 'employee', text: '日志格式' },
+          { id: 'm3', revision: 4, scope: 'employee', text: '输入校验' },
+        ] } : {}),
         taskCard: kind === 'review' ? { stage: 'build', reviewEmployeeId: 'e0' } : null },
     } });
     if (path === 'sessions/t1/team-timeline') return route.fulfill({ json: { items: [] } });
@@ -125,11 +131,57 @@ test('自动任务群仅标注当前任务成员，不触发独立回复或派�
   expect(posted[0]).toEqual({ path: 'sessions/t1/messages', body: { text: '@小禾 保留审计记录', expectedVersion: 8 } });
 });
 
+test('企业退回未选入经验也能填写补救分钟，空值和零分开', async ({ page }) => {
+  const { input, posted } = await visit(page, 'review', 'unselected');
+  const open = page.getByRole('button', { name: '要改…' });
+  await open.click();
+  const minutes = page.getByRole('textbox', { name: /本次人工补救/ });
+  const submit = page.getByRole('button', { name: '提交退回意见' });
+  await input.fill('补充对账测试');
+  await minutes.fill('10081');
+  await expect(submit).toBeDisabled();
+  await minutes.fill('1.5');
+  await input.press('Enter');
+  expect(posted).toEqual([]);
+  await minutes.fill('0');
+  await submit.click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0]?.body).toEqual({ expectedVersion: 8, decision: 'reject', comment: '补充对账测试', remediationMinutes: 0 });
+});
+
+test('三栏退回按经验修订分别记录同因、无关和未判定，取消后不复用旧判断', async ({ page }) => {
+  const { input, posted } = await visit(page, 'review', true);
+  const open = page.getByRole('button', { name: '要改…' });
+  await open.click();
+  const field = page.getByRole('group', { name: '退回原因与本次选入的经验有关吗？' });
+  const first = field.getByRole('combobox', { name: /边界条件/ });
+  await first.selectOption('same_cause');
+  const minutes = page.getByRole('textbox', { name: /本次人工补救/ });
+  await minutes.fill('30');
+  await page.locator('.composer-wrap').getByRole('button', { name: '取消' }).click();
+  await open.click();
+  await expect(first).toHaveValue('unknown');
+  await expect(minutes).toHaveValue('');
+  await first.selectOption('same_cause');
+  await field.getByRole('combobox', { name: /日志格式/ }).selectOption('unrelated');
+  await input.fill('补测边界');
+  await page.getByRole('button', { name: '提交退回意见' }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0]).toEqual({ path: 'sessions/t1/deliveries/2/decision', body: {
+    expectedVersion: 8, decision: 'reject', comment: '补测边界',
+    memoryFeedback: [
+      { memoryId: 'm1', revision: 2, outcome: 'same_cause' }, { memoryId: 'm2', revision: 1, outcome: 'unrelated' },
+      { memoryId: 'm3', revision: 4, outcome: 'unknown' },
+    ],
+  } });
+});
+
 test('退回交付必须填写意见，预填和多人标注不能提交，输入法确认也不会触发退回', async ({ page }) => {
   const { input, posted } = await visit(page, 'review');
   await page.getByRole('button', { name: '要改…' }).click();
   const submit = page.getByRole('button', { name: '提交退回意见' });
   await expect(input).toHaveValue('@小禾 ');
+  await expect(page.getByRole('textbox', { name: /本次人工补救/ })).toHaveCount(0);
   await expect(submit).toBeDisabled();
   await input.press('Enter');
   await input.fill(' ＠小禾、@阿程　\n\u200b');

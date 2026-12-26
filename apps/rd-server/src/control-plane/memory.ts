@@ -4,9 +4,10 @@ import { loadEmployeeConfiguration, TEMPLATE_ROOTS } from '../agent-config';
 import { sanitizeEvidenceText } from '../evidence-text';
 import { skillContentHash } from '../skill-catalog';
 import type { MemoryRow } from '../knowledge-store';
+import { canReadEmployeeProject } from '../p1/employee-project-permissions';
 import {
   ErrorCodes, canStartReplacementExecution, initialMemoryState, memoryToMarkdown, sha256, RdError,
-  requestHash, type CreateMemoryBody, type CorrectMemoryBody, type MemoryScope,
+  requestHash, type CreateMemoryBody, type CorrectMemoryBody, type MemoryScope, type LocalMemoryList, type LocalMemoryListQuery,
   type InstallSkillBody, type KnowledgeHit, type KnowledgeSnapshot, type RuntimeBinding,
 } from '@starmeta-ai/contracts/rd';
 import type { ProjectRow, TaskRow } from '../store';
@@ -55,11 +56,50 @@ function assertMemoryScope(deps: ControlPlaneDeps, scope: MemoryScope, scopeRef:
   if (scope === 'employee' && scopeRef) deps.store.mustEmployee(scopeRef);
 }
 
-export function listMemories(deps: ControlPlaneDeps, filter: { scope?: string; scopeRef?: string; state?: string; q?: string } = {}) {
-  return { memories: deps.store.knowledge.memories().filter((row) =>
+const selectionWindowDays = 30;
+
+/** Local-only employee profile. Leave the management list and durable lifetime counters untouched. */
+function profileMemories(deps: ControlPlaneDeps, employeeId: string, filter: LocalMemoryListQuery) {
+  const { scope, scopeRef } = filter;
+  const db = deps.store.database;
+  if (deps.state.p1Active || deps.store.getEmployee(employeeId)?.state !== 'ready' ||
+      !scopeRef || (scope !== 'project' && (scope !== 'employee' || employeeId !== scopeRef))) {
+    throw new RdError(ErrorCodes.not_found, '员工或项目不可见');
+  }
+  const projects = deps.store.readyEmployeeProjects(employeeId)
+    .filter(id => (scope === 'employee' || id === scopeRef) && canReadEmployeeProject(db, employeeId, id));
+  if (!projects.length) {
+    throw new RdError(ErrorCodes.not_found, '员工或项目不可见');
+  }
+  const now = new Date();
+  const since = new Date(now.getTime() - selectionWindowDays * 86_400_000).toISOString();
+  // Employee lessons require a matching source task. Personal notes without a
+  // project remain visible but cannot be credited to any project's work.
+  const rows = db.all<MemoryRow & { selected: number; latest: string | null }>(`
+    SELECT m.*,COUNT(t.id) AS selected,MAX(CASE WHEN t.id IS NOT NULL THEN u.at END) AS latest
+    FROM memories m
+    LEFT JOIN tasks src ON src.id=m.source_session_id AND src.project_id IN (SELECT value FROM json_each(?))
+      AND ((m.scope='employee' AND src.employee_id=m.scope_ref) OR (m.scope='project' AND src.project_id=m.scope_ref))
+    LEFT JOIN memory_uses u ON u.memory_id=m.id AND u.revision=m.revision
+    LEFT JOIN tasks t ON t.id=u.session_id AND t.employee_id=?
+      AND t.project_id=CASE WHEN m.scope='project' THEN m.scope_ref ELSE src.project_id END
+      AND t.parent_task_id IS NULL AND COALESCE(t.root_task_id,t.id)=t.id AND COALESCE(t.trial,0)=0
+      AND t.created_at BETWEEN ? AND ? AND u.at BETWEEN t.created_at AND ?
+    WHERE m.scope=? AND m.scope_ref=? AND m.state IN ('active','proposed') AND m.purge_pending=0
+      AND ((m.source_session_id IS NULL AND m.source_kind='manual') OR src.id IS NOT NULL)
+    GROUP BY m.id ORDER BY m.created_at DESC,m.id`,
+  JSON.stringify(projects), employeeId, since, now.toISOString(), now.toISOString(), scope, scopeRef);
+  return rows.map(row => ({ ...row, use_count: row.selected, last_used_at: row.latest }));
+}
+
+export function listMemories(deps: ControlPlaneDeps, filter: LocalMemoryListQuery = {}): LocalMemoryList {
+  const employeeId = filter.selectionEmployeeId;
+  const rows = employeeId === undefined ? deps.store.knowledge.memories() : profileMemories(deps, employeeId, filter);
+  const memories = rows.filter((row) =>
     (!filter.scope || row.scope === filter.scope) && (!filter.scopeRef || row.scope_ref === filter.scopeRef) &&
     (!filter.state || row.state === filter.state) && (!filter.q || row.text.toLowerCase().includes(filter.q.toLowerCase())))
-    .map((row) => deps.store.knowledge.memoryJson(row)) };
+    .map((row) => deps.store.knowledge.memoryJson(row));
+  return employeeId === undefined ? { memories } : { memories, selection: { employeeId, windowDays: selectionWindowDays } };
 }
 
 export function knowledgeView(deps: ControlPlaneDeps, taskId: string) {

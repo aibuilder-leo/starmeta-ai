@@ -43,6 +43,23 @@ export const MemoryRecord = z.object({
 }).strict().refine((value) => value.scope === 'global' ? value.scopeRef === null : value.scopeRef !== null, { path: ['scopeRef'], message: 'Scope reference must match scope' })
   .refine((value) => value.state === 'purged' ? value.text === '' : value.text.length > 0, { path: ['text'], message: 'Invalid memory text' });
 export type MemoryRecord = z.infer<typeof MemoryRecord>;
+
+/** The optional local profile view scopes useCount/lastUsedAt to this employee and the current revision. */
+export const LocalMemoryListQuery = z.object({
+  scope: z.string().optional(), scopeRef: z.string().optional(), state: z.string().optional(), q: z.string().optional(),
+  selectionEmployeeId: z.string().min(1).max(200).optional(),
+}).refine(({ selectionEmployeeId, scope, scopeRef }) => selectionEmployeeId === undefined ||
+  (Boolean(scopeRef?.trim()) && (scope === 'project' || (scope === 'employee' && scopeRef === selectionEmployeeId))),
+  { message: '查询选入记录时需指明所属项目或员工本人' });
+export type LocalMemoryListQuery = z.infer<typeof LocalMemoryListQuery>;
+export const LocalMemoryList = z.strictObject({
+  memories: z.array(MemoryRecord),
+  selection: z.strictObject({ employeeId: z.string().min(1), windowDays: z.literal(30) }).optional(),
+}).refine(({ selection, memories }) => !selection || memories.every(item =>
+  (item.scope === 'project' || (item.scope === 'employee' && item.scopeRef === selection.employeeId)) &&
+  (item.useCount === 0) === (item.lastUsedAt === null)));
+export type LocalMemoryList = z.infer<typeof LocalMemoryList>;
+
 export const CreateMemoryBody = z.object({
   requestId: z.string().min(1), scope: MemoryScope, scopeRef: z.string().min(1).optional(), text: z.string().min(1).max(500),
 }).strict().refine((value) => value.scope === 'global' ? !value.scopeRef : Boolean(value.scopeRef), { path: ['scopeRef'], message: 'Scope reference must match scope' });

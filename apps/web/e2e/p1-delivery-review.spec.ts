@@ -108,8 +108,11 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
     const base = sessionView();
     return route.fulfill({ json: sessionView({
       task: { ...base.task, state: accepted ? 'done' : 'review', waitReason: accepted ? null : 'review', version: reworked ? 9 : 7, deliveryVersion: reworked ? 2 : 1 },
-      session: { ...base.session, gates: [], sandboxes: [] },
-      p1Features: { deliveryComments: true, falsePass: false, observations: false, canDecideDelivery },
+      session: { ...base.session, gates: [], sandboxes: [], memories: [
+        { id: 'm-boundary', revision: 3, scope: 'project', text: '固定输入覆盖边界值' },
+        { id: 'm-other', revision: 1, scope: 'employee', text: '输出格式规范' },
+      ] },
+      p1Features: { deliveryComments: true, falsePass: false, observations: false, growth: true, canDecideDelivery },
       deliveries: [
         { version: 1, kind: 'coding', status: reworked ? 'rejected' : 'submitted', baseSha, commitSha, submittedAt: now,
           reworkComment: reworked ? rejectedWith : null, codingArtifacts: frozen },
@@ -200,6 +203,9 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
   await dock.getByRole('button', { name: '退回返工' }).click();
   await expect(dock.getByRole('button', { name: '确认退回' })).toBeDisabled();
   await dock.getByRole('textbox', { name: '返工理由' }).fill(rejectedWith);
+  await dock.getByRole('textbox', { name: /本次人工补救/ }).fill('15');
+  await dock.getByRole('combobox', { name: /固定输入覆盖边界值/ }).selectOption('same_cause');
+  await expect(dock.getByRole('combobox', { name: /输出格式规范/ })).toHaveValue('unknown');
   await dock.getByRole('button', { name: '确认退回' }).click();
   const versions = results.getByRole('navigation', { name: '成果版本' });
   await expect(versions.getByRole('link', { name: 'v2' })).toBeVisible();
@@ -207,7 +213,9 @@ test('A4 reviewer sends a frozen line anchor and selects only that version’s s
   await expect(savedRow.getByText('已提交返工', { exact: true })).toBeVisible();
   expect(writes).toHaveLength(2);
   expect(writes[1]).toMatchObject({ path: '/rd-api/api/sessions/tsk_1/deliveries/1/decision',
-    body: { expectedVersion: 7, decision: 'reject', comment: rejectedWith, commentIds: ['comment_selected'] } });
+    body: { expectedVersion: 7, decision: 'reject', comment: rejectedWith, remediationMinutes: 15, commentIds: ['comment_selected'],
+      memoryFeedback: [{ memoryId: 'm-boundary', revision: 3, outcome: 'same_cause' },
+        { memoryId: 'm-other', revision: 1, outcome: 'unknown' }] } });
   expect(writes[1]?.key).not.toBe(writes[0]?.key);
 
   await versions.getByRole('link', { name: 'v2' }).click();

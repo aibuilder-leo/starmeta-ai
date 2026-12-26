@@ -1,21 +1,26 @@
 import { projectStatus } from '../employee/assignments';
 import { useContext, useEffect, useState } from 'react';
 import { ProjectMemoryReceipt, ProjectMemorySuggestion, type GrowthTimelineItem } from '@starmeta-ai/contracts/rd/browser';
-import type { MemoryRecord } from '@starmeta-ai/contracts/rd';
+import type { LocalMemoryList, MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { oidcMode } from '../../rd-transport';
-import { api } from '../api';
 import { post, rd } from '../http';
 import { Dialog, useAction } from '../ui';
 import { readGrowth, type ProjectHistory } from '../employee/growth-history';
 import type { V3Employee } from '../types';
 import { replayLink } from './EmployeeRecord';
 import { GrowthScope, MemoryReview } from './MemoryReview';
+import { MemoryConflict } from '../employee/MemoryConflict';
 
 type Project = { id: string; name: string };
 
 export function EmployeeMemories({ employee, refreshStats }: { employee: V3Employee; refreshStats: () => void }) {
   const scope = useContext(GrowthScope);
-  if (!oidcMode) return <LocalMemories key={employee.id} employee={employee} />;
+  if (!oidcMode) {
+    const projects = employee.projectIds ?? (employee.projectId ? [employee.projectId] : []);
+    const assigned = projects.filter(id => projectStatus(employee, id)?.status !== 'suspended').join(',');
+    if (employee.state !== 'ready' || !assigned) return <div className="tip">没有可查看记忆的项目。</div>;
+    return <LocalMemories key={JSON.stringify([employee.id, employee.version, assigned])} employee={employee} assigned={assigned} />;
+  }
   if (!scope) return <div className="tip">当前工作台未开放项目记忆。</div>;
   const projectIds = employee.projectIds ?? (employee.projectId ? [employee.projectId] : []);
   const visible = scope.projects.filter(project => projectIds.includes(project.id) && projectStatus(employee, project.id)?.status !== 'suspended');
@@ -71,6 +76,7 @@ function SuggestMemory({ employeeId, projectId, reload }: { employeeId: string; 
 }
 
 function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: string; projectId: string; refreshStats: () => void }) {
+  const scope = useContext(GrowthScope);
   const [request, load] = useState<{ before?: ProjectHistory }>({});
   const [page, setPage] = useState<ProjectHistory>();
   useEffect(() => {
@@ -92,7 +98,7 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
     if (!prior || prior.version < item.version || (prior.version === item.version && prior.revision < item.revision)) latest.set(item.memoryId, item);
   }
   // 优先展示能回到引用任务的经验，同类保留时间顺序。
-  const rank = (item: GrowthTimelineItem) => item.state === 'proposed' ? 2 : item.useCount ? 0 : 1;
+  const rank = (item: GrowthTimelineItem) => item.conflict ? -1 : item.state === 'proposed' ? 2 : item.useCount ? 0 : 1;
   const records = [...latest.values()].filter(item => item.summary && (item.state === 'active' || item.state === 'proposed'))
     .sort((a, b) => rank(a) - rank(b));
   return <>
@@ -100,13 +106,15 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
     {records.length > 0 ? <div className="feed2">
       {records.map(item => <article key={item.memoryId} className={item.state === 'active' && item.useCount ? 'fi memory-used' : 'fi'}>
         <div className="fi-h">{item.state === 'active' ? <span className="chip ok">已生效</span> : <span className="chip warn">待确认</span>}
-          <span className="t">{item.useCount ? `已带入 ${item.useCount} 次` : '尚未带入任务'}</span></div>
-        <div className="fi-b">{item.summary}</div>
+          <span className="t">{item.selectedRootCount === undefined ? `历史选入 ${item.useCount} 次` :
+            item.selectedRootCount ? `近 30 天选入 ${item.selectedRootCount} 个主工作项` : '近 30 天未选入'}</span></div>
+        {item.conflict ? <MemoryConflict projectId={projectId} memoryId={item.memoryId} version={item.version} conflict={item.conflict}
+          disabled={page.loading} notify={scope?.notify} onChanged={() => { reload(); refreshStats(); }} /> : <div className="fi-b">{item.summary}</div>}
         <div className="fi-s">
           {item.sourceTaskPublicNumber && <span>来源 {item.sourceTaskPublicNumber}</span>}
-          {item.lastUsedTaskPublicNumber && <span>最近使用 {item.lastUsedTaskPublicNumber}</span>}
+          {item.lastUsedTaskPublicNumber && <span>最近选入 {item.lastUsedTaskPublicNumber}</span>}
           {item.taskId && item.taskPublicNumber && <a href={replayLink(item.taskId)}>回放 {item.taskPublicNumber}</a>}
-          {(item.canConfirm || item.canForget) && (item.state === 'active' || item.state === 'proposed') &&
+          {!item.conflict && (item.canConfirm || item.canForget) && (item.state === 'active' || item.state === 'proposed') &&
             <MemoryReview employeeId={employeeId} projectId={projectId} memoryId={item.memoryId} version={item.version}
               revision={item.revision} state={item.state} disabled={page.loading} onChanged={() => { reload(); refreshStats(); }} />}
         </div>
@@ -115,39 +123,43 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
     {page.nextBefore && <button type="button" className="btn sm" disabled={page.loading} onClick={() => {
       setPage({ ...page, loading: true }); load({ before: page });
     }}>{page.loading ? '正在读取…' : '查看更早的记忆'}</button>}
-    <div className="tip">待确认的建议不会带入新任务。使用次数来自这个项目的任务记录。</div>
+    <div className="tip">待确认的建议不会带入新任务。选入次数按本项目、本员工和当前修订统计，不能证明经验已被采纳。</div>
   </>;
 }
 
-type LocalGroup = { title: string; memories: MemoryRecord[] };
+type LocalGroup = { title: string; windowDays: number | undefined; memories: MemoryRecord[] };
 
 function lastUsed(at: string | null) {
   const minutes = at ? Math.floor((Date.now() - Date.parse(at)) / 60_000) : NaN;
   if (!Number.isFinite(minutes)) return '';
-  return minutes < 60 ? '最近 1 小时内使用' : minutes < 1440 ? `最近 ${Math.floor(minutes / 60)} 小时前使用` : `最近 ${Math.floor(minutes / 1440)} 天前使用`;
+  return minutes < 60 ? '最近 1 小时内选入' : minutes < 1440 ? `最近 ${Math.floor(minutes / 60)} 小时前选入` : `最近 ${Math.floor(minutes / 1440)} 天前选入`;
 }
 
-/** 本机模式的经验库：负责项目的项目约定 + 员工个人记忆，标出带入次数、最近使用和来源任务。 */
-function LocalMemories({ employee }: { employee: V3Employee }) {
+/** 本机模式按员工、项目和修订统计选入记录，不使用企业审阅接口。 */
+function LocalMemories({ employee, assigned }: { employee: V3Employee; assigned: string }) {
   const [groups, setGroups] = useState<LocalGroup[] | 'error'>();
-  const projects = employee.projectIds ?? (employee.projectId ? [employee.projectId] : []);
-  const key = projects.join(',');
   useEffect(() => {
     let current = true;
     const visible = (items: MemoryRecord[]) => items.filter(item => !item.purgePending && (item.state === 'active' || item.state === 'proposed'))
       .sort((a, b) => (a.state === 'proposed' ? 0 : 1) - (b.state === 'proposed' ? 0 : 1) || b.useCount - a.useCount);
+    const load = async (scope: 'project' | 'employee', scopeRef: string, title: string): Promise<LocalGroup> => {
+      const params = new URLSearchParams({ scope, scopeRef, selectionEmployeeId: employee.id });
+      const { memories, selection } = await rd<LocalMemoryList>('/api/memories?' + params);
+      if (selection && selection.employeeId !== employee.id) throw new Error('员工范围已变化');
+      return { title, windowDays: selection?.windowDays, memories: visible(memories.filter(item =>
+        item.scope === scope && item.scopeRef === scopeRef)) };
+    };
     // 某个来源读不到时仍展示其余来源；全部失败才报错。
     void Promise.allSettled([
-      ...key.split(',').filter(Boolean).map(projectId => rd<{ memories: MemoryRecord[] }>('/api/memories?' + new URLSearchParams({ scope: 'project', scopeRef: projectId }))
-        .then(value => ({ title: '项目约定', memories: visible(value.memories.filter(item => item.scope === 'project' && item.scopeRef === projectId)) }))),
-      api.employeeMemories(employee.id).then(value => ({ title: `${employee.name}的个人记忆`, memories: visible(value.memories) })),
+      ...assigned.split(',').filter(Boolean).map(projectId => load('project', projectId, '项目约定')),
+      load('employee', employee.id, `${employee.name}的个人记忆`),
     ]).then(results => {
       if (!current) return;
       const loaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       setGroups(loaded.length ? loaded : 'error');
     });
     return () => { current = false; };
-  }, [employee.id, employee.name, key]);
+  }, [employee.id, employee.name, assigned]);
   if (!groups) return <div className="tip" role="status">正在读取经验…</div>;
   if (groups === 'error') return <div className="tip" role="status">经验暂时无法读取。</div>;
   const total = groups.reduce((n, group) => n + group.memories.length, 0);
@@ -156,7 +168,8 @@ function LocalMemories({ employee }: { employee: V3Employee }) {
       <div className="grp-t">{group.title} <span>{group.memories.length}</span></div>
       <div className="feed2">{group.memories.map(memory => <article key={memory.id} className={memory.useCount ? 'fi memory-used' : 'fi'}>
         <div className="fi-h">{memory.state === 'active' ? <span className="chip ok">已生效</span> : <span className="chip warn">待确认</span>}
-          <span className="t">{memory.useCount ? `已带入 ${memory.useCount} 次` : '尚未带入任务'}</span></div>
+          <span className="t">{group.windowDays === undefined ? `历史累计选入 ${memory.useCount} 次` :
+            `近 ${group.windowDays} 天选入 ${memory.useCount} 个主工作项`}</span></div>
         <div className="fi-b">{memory.text}</div>
         <div className="fi-s">
           <span>版本 {memory.revision}</span>
@@ -166,6 +179,7 @@ function LocalMemories({ employee }: { employee: V3Employee }) {
       </article>)}</div>
     </div>)}
     {!total && <div className="empty">还没有经验。验收任务后，员工会提出可以记下的约定，经你确认后生效。</div>}
-    <div className="tip">待确认的建议不会带入新任务。带入次数来自实际任务记录。遇到冲突时由你决定保留哪一条。</div>
+    <div className="tip">待确认的建议不会带入新任务。{groups.some(group => group.windowDays === undefined)
+      ? '历史累计可能包含其他员工和旧修订。' : '选入记录按本员工和当前修订统计，无法证明是否采纳。'}</div>
   </section>;
 }
