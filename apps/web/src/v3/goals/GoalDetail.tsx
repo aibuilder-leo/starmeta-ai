@@ -8,9 +8,9 @@ import { goalLink } from './Entry';
 import { modes, reports } from './NewGoal';
 
 export const states:Record<GoalState,string>={draft:'待确认',active:'推进中',risk:'临近截止',blocked:'需处理',ready:'待验收',
-  achieved:'已达成',rechecking:'等待回收回执',paused:'已暂停',expired:'已到期',stopped:'已结束',revoked:'授权变化'};
+  achieved:'已达成',rechecking:'核对中',paused:'已暂停',expired:'已到期',stopped:'已结束',revoked:'授权变化'};
 const stages:Record<GoalWork['state'],string>={planned:'待推进',running:'执行中',blocked:'受阻',review:'待审阅',
-  verified:'已核验',releasing:'回收中',simulated:'模拟',unknown:'待核实'};
+  verified:'已核验',releasing:'回收中',refreshing:'等待同步',simulated:'模拟',unknown:'待核实'};
 const kinds={plan:'计划',progress:'进度',risk:'风险',report:'汇报',decision:'决定',review:'复盘',learning:'经验'};
 export const time=(value:string)=>new Date(value).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 export const count=(g:DelegatedGoal)=>g.work.filter(w=>w.state==='verified').length;
@@ -197,7 +197,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
         {state==='achieved'&&!g.review.learnedAt ? <label className="goal-form">可修改后确认
           <textarea value={lesson} rows={3} disabled={busy} maxLength={400} onChange={e=>writeLesson(e.target.value)}/>
         </label> : <p>{g.review.lesson}</p>}
-        {state==='rechecking'&&<p>待工作沙箱回收后再核对，期间不复用本次经验。</p>}
+        {state==='rechecking'&&<p>保留上次复盘，重新核对期间不复用本次经验。</p>}
         {(state==='achieved'||(state==='rechecking'&&g.review.learnedAt))&&<div className="goal-row">
           {g.review.learnedAt?<button disabled={busy} onClick={()=>void act('forget')}>停止复用</button>:
             <button disabled={busy||!lesson.trim()} onClick={()=>void send({action:'learn',...version(g),lesson})}>确认经验</button>}

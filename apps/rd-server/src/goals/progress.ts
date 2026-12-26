@@ -36,7 +36,10 @@ function assessment(g:DelegatedGoal, problem:string|null, now:number, same:boole
   const deadline = g.brief.dueAt ? Date.parse(g.brief.dueAt) : Infinity;
   const open = g.work.filter(w=>w.state!=='verified');
   const metric = metricNotice(g);
-  const retained=same && !problem && !metric && ['ready','achieved','rechecking'].includes(g.state);
+  const unchanged=same && !metric && ['ready','achieved','rechecking'].includes(g.state);
+  if (unchanged && problem && open.length && open.every(w=>w.state==='refreshing'))
+    return ['rechecking','Galaxy 快照缺失或过期，等待同步。暂不确认结果或复用经验。'];
+  const retained=unchanged && !problem;
   if (retained && open.length && open.every(w=>w.state==='releasing'))
     return ['rechecking','等待工作沙箱回收，保留原观测和复盘，暂不确认结果或复用经验。'];
   if (!problem && g.work.length && !open.length && !metric) {
@@ -62,7 +65,8 @@ const signature = (items:GoalWork[]) => requestHash([...items].sort((a,b)=>a.ref
   w.state,w.delivery??null,w.commit??null,w.evidenceId??null,w.state==='verified' ? w.tests??0 : w.fingerprint??null]));
 export const sameWork = (a:GoalWork[], b:GoalWork[]) => signature(a)===signature(b);
 // For retention only. Permission checks and lesson reuse always compare the actual receipt state.
-const candidateSet = (items:GoalWork[]) => items.map(w=>w.state==='releasing'?{...w,state:'verified' as const}:w);
+const candidateSet = (items:GoalWork[]) => items.map(w=>w.state==='releasing'||w.state==='refreshing'
+  ? {...w,state:'verified' as const} : w);
 function adjustments(before:GoalWork[], current:GoalWork[]) {
   const added = current.filter(item=>!before.some(w=>w.ref===item.ref));
   const reopened = added.filter(w => w.issue && (w.round??0)>1 && before.some(b=>b.issue===w.issue));

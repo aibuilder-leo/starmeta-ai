@@ -92,7 +92,10 @@ function disputeFor(db: Db, projectId: string, taskId: string, version: number) 
     WHERE m.project_id=? AND m.task_id=? AND m.delivery_version=? AND m.active=1`, projectId, taskId, version);
 }
 
-export function personalEvidence(db: Db, projectId: string, taskId: string): PersonalEvidence | undefined {
+// Only the goal verifier can supply failures classified from the frozen plan and command receipts.
+// Keep the normal personal evidence view conservative and leave every manual check in force.
+export function personalEvidence(db: Db, projectId: string, taskId: string,
+  optional?: { evidenceId: string; failedChecks: ReadonlySet<number> }): PersonalEvidence | undefined {
   const work = db.get<Work>(`SELECT public_number AS publicNumber, delivery_version AS version, state,
     wait_reason AS wait, work_kind AS kind FROM tasks
     WHERE project_id=? AND id=? AND parent_task_id IS NULL AND trial=0`, projectId, taskId);
@@ -118,7 +121,9 @@ export function personalEvidence(db: Db, projectId: string, taskId: string): Per
   const unverified = rows?.flatMap((row, i) => row.result === 'unverified' ? [i] : []) ?? [];
   const manual = review?.decision === 'accept' && review.evidenceId === delivery?.evidenceId &&
     unverified.length > 0 && manuallyChecked(db, taskId, review, unverified);
-  const open = rows?.filter(r => r.result === 'fail' || (r.result === 'unverified' && !manual)) ?? [];
+  const open = rows?.filter((r,i) => r.result === 'fail'
+    ? !(optional && delivery?.kind === 'coding_delivery' && optional.evidenceId === delivery.evidenceId && optional.failedChecks.has(i))
+    : r.result === 'unverified' && !manual) ?? [];
   const unresolved = new Set(open);
   const checks = [...open, ...(rows ?? []).filter(row => !unresolved.has(row))].slice(0, 16).map(row => {
     const label = row.result === 'pass' ? '通过' : row.result === 'fail' ? '未通过' : manual ? '已人工核对' : '未验证';

@@ -27,6 +27,11 @@ describe('目标委托契约', () => {
       grant:{assignee:'dev',goalOnly:true,expiresAt:'2027-01-01T00:00:00Z',repairPaths:['src/**'],submitReview:false},
       review:{at:goal.createdAt,summary:'此前已通过',lesson:'核对候选',evidence:['e1'],learnedAt:goal.createdAt}};
     expect(DelegatedGoal.parse(pending).review?.evidence).toEqual(['e1']);
+    const delayed={...pending,work:[{...item,state:'refreshing',accepted:false}]};
+    expect(DelegatedGoal.parse(delayed).state).toBe('rechecking');
+    expect(DelegatedGoal.safeParse({...delayed,state:'achieved'}).success).toBe(false);
+    expect(GoalWork.safeParse({...work,state:'refreshing'}).success).toBe(false);
+    expect(GoalWork.safeParse({...item,state:'refreshing',evidenceId:undefined}).success).toBe(false);
     for(const change of [{state:'achieved'},{state:'ready'},{simulated:true},{work:[{...item,state:'verified'}]},
       {work:[{...item,accepted:false}]},{work:[{...item,commit:undefined}]},{work:[{...item,evidenceId:'other'}]}])
       expect(DelegatedGoal.safeParse({...pending,...change}).success).toBe(false);

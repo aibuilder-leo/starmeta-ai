@@ -49,16 +49,18 @@ async function setup(page:Page,g=data()) {
   return state;
 }
 
-test('沙箱回收中保留既有复盘，只允许取消复用，不能新验收或更新指标',async({page})=>{
+for (const [state,label] of [['releasing','回收中'],['refreshing','等待同步']] as const)
+test(`${label}时保留既有复盘，只允许取消复用，不能新验收或更新指标`,async({page})=>{
   const g=data();
   g.brief={...g.brief,mode:'galaxy',galaxy:{requirement:'62',grantVersion:1,priorities:['P0']}};
   g.grant={assignee:'成员',goalOnly:true,expiresAt:at,repairPaths:['src/**'],submitReview:false};
   g.plan={...g.plan,planner:'rules',steps:[]};
-  g.work=[{...g.work[0]!,issue:'1',round:2,state:'releasing',reason:'等待工作沙箱回收'}];
-  g.state='rechecking';g.message='等待回收回执';
+  g.work=[{...g.work[0]!,issue:'1',round:2,state,reason:state==='releasing'?'等待工作沙箱回收':'Galaxy 快照过期'}];
+  g.state='rechecking';g.message='暂不确认结果';
   g.review={at,summary:'首次提交复核通过',lesson:'核对返回结果',evidence:['e2'],learnedAt:at};
   g.measurement={at,value:2,source:'本周客服统计'};
   const {commands}=await setup(page,g);
+  await expect(page.getByText(label,{exact:true})).toBeVisible();
   await expect(page.getByText('首次提交复核通过')).toBeVisible();
   await expect(page.getByText(/期间不复用本次经验/)).toBeVisible();
   await expect(page.getByRole('button',{name:/验收目标|登记观测|确认经验|暂停跟进/})).toHaveCount(0);

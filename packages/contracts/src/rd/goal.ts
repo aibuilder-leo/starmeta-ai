@@ -45,11 +45,12 @@ export const GoalWork = z.strictObject({
   issue: issue.optional(), round: version.optional(),
   taskId: key.optional(), number: key.optional(), delivery: version.optional(), commit: GitCommitSha.optional(),
   evidenceId: key.optional(), tests: z.int().nonnegative().optional(), accepted: z.boolean().optional(),
-  state: z.enum(['planned','running','blocked','review','verified','releasing','simulated','unknown']),
+  state: z.enum(['planned','running','blocked','review','verified','releasing','refreshing','simulated','unknown']),
   reason: text(600), fingerprint: key.optional(),
 }).refine(w => (w.issue === undefined) === (w.round === undefined))
   .refine(w => w.state !== 'releasing' || !!(w.accepted && w.kind==='code' && w.issue && w.round))
-  .refine(w => !['verified','releasing'].includes(w.state) || !!(w.taskId && w.delivery && w.commit && w.evidenceId &&
+  .refine(w => w.state !== 'refreshing' || !!(w.kind==='code' && w.issue && w.round))
+  .refine(w => !['verified','releasing','refreshing'].includes(w.state) || !!(w.taskId && w.delivery && w.commit && w.evidenceId &&
     (w.kind === 'analysis' ? w.accepted : w.tests)), '核验结果缺少本版交付证据');
 export type GoalWork = z.infer<typeof GoalWork>;
 export const GoalEvent = z.strictObject({
@@ -78,12 +79,13 @@ export const DelegatedGoal = z.strictObject({
   if (g.state === 'achieved' && !g.review) invalid('达成目标后需要保留复盘');
   const rechecking = g.state === 'rechecking';
   if (rechecking) {
-    if (!g.brief.galaxy || !g.work.some(w=>w.state==='releasing')) invalid('缺少待回收的工作沙箱');
+    if (!g.brief.galaxy || !g.work.some(w=>w.state==='releasing'||w.state==='refreshing')) invalid('缺少待核实的交付');
     const ids = new Set(g.review?.evidence);
     if (g.review && (ids.size!==g.work.length || g.work.some(w=>!ids.has(w.evidenceId!)))) invalid('复盘与交付证据不匹配');
   }
   if (g.state === 'ready' || g.state === 'achieved' || rechecking) {
-    if (g.simulated || !g.work.length || g.work.some(w => w.state !== 'verified' && !(rechecking && w.state==='releasing')))
+    if (g.simulated || !g.work.length || g.work.some(w => w.state !== 'verified' &&
+      !(rechecking && (w.state==='releasing'||w.state==='refreshing'))))
       invalid('缺少真实验证依据');
     if (g.brief.mode === 'galaxy') {
       if (g.work.some(w => w.kind !== 'code' || !w.issue || !w.round)) invalid('缺少本轮缺陷交付');

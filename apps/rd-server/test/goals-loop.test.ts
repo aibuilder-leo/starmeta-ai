@@ -8,6 +8,7 @@ import type { ControlPlane } from '../src/control-plane';
 import { GlobalDiscovery } from '../src/discovery/agent';
 import { GoalService } from '../src/goals/service';
 import { workEvidence } from '../src/goals/evidence';
+import { personalEvidence } from '../src/personal/evidence';
 import { Store } from '../src/store';
 import { ProjectIntake } from '../src/intake/service';
 import * as galaxy from '../src/intake/galaxy';
@@ -155,6 +156,44 @@ it('continues to check achieved evidence after the deadline without admitting a 
     expect(withdrawn).toMatchObject({state:'expired',review:null,nextAt:null});
     expect(withdrawn.work.filter(w=>w.state==='verified')).toHaveLength(4);
     expect(db.all('SELECT * FROM intake_claims')).toHaveLength(5);
+  } finally {vi.useRealTimers();}
+});
+
+it.each(['same','stale','reopened'] as const)('waits out stale Galaxy data past the deadline, then checks %s evidence',async(next)=>{
+  vi.useFakeTimers({toFake:['Date']});
+  try {
+    items=[issue(1)];
+    await grant();
+    const brief={...galaxyBrief,dueAt:stamp(90000),metric:{label:'客诉',unit:'次',baseline:5,target:2,direction:'lte' as const}};
+    const g=await decide(await draft(brief),'confirm');
+    const proof=deliver((await sync()).items[0]!.taskId!,false);
+    const pending=await cycle(g);
+    const measured=await goals.command(actor,{action:'measure',id:g.id,expectedVersion:pending.version,value:2,source:'周报'});
+    const saved=await decide(await decide(measured,'accept'),'learn');
+    vi.setSystemTime(clock+70000);
+    db.run('UPDATE intake_bindings SET valid_until=? WHERE id=?',stamp(-10),agent.id);
+    const held=await cycle(g,70000);
+    expect(held).toMatchObject({state:'rechecking',work:[{state:'refreshing',evidenceId:proof.id}],
+      review:saved.review,measurement:saved.measurement});
+    expect(held.nextAt).toBeTruthy();
+    expect((await draft(galaxyBrief)).plan.lessons).toEqual([]);
+    await expect(decide(held,'accept')).rejects.toMatchObject({code:'version_conflict'});
+    expect((await cycle(g)).state).toBe('rechecking');
+    if (next==='stale') db.run('UPDATE evidence SET stale=1 WHERE id=?',proof.id);
+    else {
+      if (next==='reopened') {
+        items[0]={...items[0]!,status:'resolved',updatedAt:stamp(-500)};
+        await sync();
+        items[0]={...items[0]!,status:'reopened',updatedAt:stamp(-100)};
+      }
+      await sync();
+    }
+    const checked=await cycle(g);
+    if (next==='same') {
+      expect(checked).toMatchObject({state:'achieved',review:saved.review,measurement:saved.measurement});
+      expect((await draft(galaxyBrief)).plan.lessons).toEqual([saved.review!.lesson]);
+    } else expect(checked).toMatchObject({state:'expired',review:null,measurement:null,nextAt:null});
+    expect(db.all('SELECT * FROM intake_claims')).toHaveLength(1);
   } finally {vi.useRealTimers();}
 });
 
@@ -358,6 +397,48 @@ it('uses frozen required tests and acceptance mappings while counting only passi
   expect(check().state).toBe('unknown');
   results(pass,{...fail,simulated:true});
   expect(check().state).toBe('simulated');
+});
+
+it('allows a failed optional mapping only on the accepted candidate alongside exact manual confirmation',async()=>{
+  const g=await draft(sample);
+  addTask('work','code','含可选检查的修复');
+  const proof=deliver('work',false);
+  const check=()=>workEvidence(db,g,g.work[1]!,'work',false);
+  const optional={text:'兼容检查',required:false,commandIds:['compat']};
+  const manual={text:'对照人工样本',result:'unverified',basis:'人工核对'};
+  const failure={text:optional.text,result:'fail',basis:'固定提交上的命令证据：compat'};
+  const fixed={text:'固定提交源码保持不变',result:'pass',basis:'平台核对'};
+  const pass={commandId:'test-1',exitCode:0,status:'pass',failed:0,unknown:0,notRun:0};
+  db.run('UPDATE tasks SET project_snapshot_json=? WHERE id=?',JSON.stringify({commands_json:JSON.stringify([
+    {id:'test-1',kind:'test',required:true},{id:'compat',kind:'test',required:false}])}),'work');
+  db.run('UPDATE plan_versions SET acceptance_checks_json=?,acceptance_json=? WHERE id=?',
+    JSON.stringify([optional]),JSON.stringify([optional.text,manual.text]),'plan-work');
+  db.run('UPDATE evidence SET checks_json=?,tests_json=? WHERE id=?',JSON.stringify([failure,manual,fixed]),
+    JSON.stringify([pass,{...pass,commandId:'compat',failed:1,exitCode:1,status:'fail'}]),proof.id);
+  expect(check().state).toBe('review');
+  db.run("UPDATE tasks SET state='done' WHERE id='work'");
+  const reviewId=randomUUID();
+  db.run(`INSERT INTO reviews(id,task_id,delivery_version,evidence_id,decision,scope_change,decided_by,decided_at)
+    VALUES(?,'work',1,?,'accept','none','owner',?)`,reviewId,proof.id,stamp());
+  expect(check().state).not.toBe('verified');
+  store.event({taskId:'work',runId:'work',type:'delivery.manual_checked',payload:{reviewId,deliveryVersion:1,
+    confirmation:{evidenceId:proof.id,checkIndexes:[1]}}});
+  expect(check()).toMatchObject({state:'verified',accepted:true,tests:1,reason:expect.stringContaining('可选')});
+  expect(personalEvidence(db,'p','work')!.status).toBe('unknown');
+  for (const mappings of [[{...optional,required:true}],[optional,optional],[{...optional,commandIds:['test-1']}]]) {
+    db.run('UPDATE plan_versions SET acceptance_checks_json=? WHERE id=?',JSON.stringify(mappings),'plan-work');
+    expect(check().state).not.toBe('verified');
+  }
+  db.run('UPDATE plan_versions SET acceptance_checks_json=? WHERE id=?',JSON.stringify([optional]),'plan-work');
+  db.run('UPDATE evidence SET checks_json=? WHERE id=?',JSON.stringify([failure,manual,{...fixed,result:'fail'}]),proof.id);
+  expect(check().state).not.toBe('verified');
+  db.run('UPDATE evidence SET checks_json=? WHERE id=?',JSON.stringify([failure,manual,fixed]),proof.id);
+  db.run('UPDATE plan_versions SET acceptance_json=? WHERE id=?',JSON.stringify([manual.text,optional.text]),'plan-work');
+  expect(check().state).not.toBe('verified');
+  db.run('UPDATE plan_versions SET acceptance_json=? WHERE id=?',JSON.stringify([optional.text,manual.text]),'plan-work');
+  expect(check().state).toBe('verified');
+  db.run("UPDATE reviews SET decision='reject' WHERE id=?",reviewId);
+  expect(check().state).not.toBe('verified');
 });
 
 it('holds an accepted Galaxy result during work release and resumes it only on the same verified evidence',async()=>{

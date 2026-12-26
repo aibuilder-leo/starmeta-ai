@@ -10,7 +10,7 @@ import { inGoalScope } from './guard';
 
 type Candidate = {
   evidence: string; sha: string; tests: string; checks: string; sandbox: number; delivery: number;
-  commands:string|null; mappings:string; authorization:string|null;
+  commands:string|null; mappings:string; acceptance:string; authorization:string|null;
 };
 const testRecords = z.array(z.object({
   commandId:z.string().min(1), simulated:z.boolean().optional(),status:z.string(),exitCode:z.number().nullable(),
@@ -40,16 +40,29 @@ function commandEvidence(proof:Candidate, tests:z.infer<typeof testRecords>, res
     if (!frozen?.some(c=>c.required && c.kind==='test') || frozen.some(c=>c.required && !passed.has(c.id)) ||
       tests.some(t=>!frozen.some(c=>c.id===t.commandId))) return 0;
   }
-  if (result.some(c=>c.result==='fail' && !links.some(m=>m.text===c.text && !m.required &&
-    m.commandIds.some(id=>tests.some(t=>t.commandId===id && t.status==='fail'))))) return 0;
-  return passed.size;
+  const failedChecks=new Set<number>();
+  if (result.some(c=>c.result==='fail')) {
+    // Both verifiers append a source-integrity row after the ordered plan conditions.
+    // Neither that row nor an ambiguous or reordered condition can be treated as optional.
+    const acceptance=z.array(z.string()).safeParse(parse(proof.acceptance)).data;
+    if (!acceptance || new Set(acceptance).size!==acceptance.length ||
+      acceptance.some((text,i)=>text!==result[i]?.text)) return 0;
+    for (const [index,c] of result.entries()) {
+      if (c.result!=='fail') continue;
+      const matches=links.filter(m=>m.text===c.text);
+      if (index>=acceptance.length || matches.length!==1 || matches[0]!.required ||
+        !matches[0]!.commandIds.some(id=>tests.some(t=>t.commandId===id && t.status==='fail'))) return 0;
+      failedChecks.add(index);
+    }
+  }
+  return {count:passed.size,failedChecks};
 }
 
 // The report, plan and candidate must belong to the current delivery. A previous green run cannot stand in.
 function candidate(db:Db, g:DelegatedGoal, task:string, kind:GoalWork['kind']) {
   return db.get<Candidate>(`SELECT e.id evidence,e.commit_sha sha,e.tests_json tests,e.checks_json checks,
     e.delivery_version delivery,json_extract(t.runtime_binding_json,'$.workspaceBackend')='sandbox' sandbox,
-    json_extract(t.project_snapshot_json,'$.commands_json') commands,p.acceptance_checks_json mappings,
+    json_extract(t.project_snapshot_json,'$.commands_json') commands,p.acceptance_checks_json mappings,p.acceptance_json acceptance,
     CASE WHEN t.autonomy_policy='v2_publish' THEN p.authorization_json END authorization
     FROM tasks t JOIN artifacts a ON a.task_id=t.id AND a.delivery_version=t.delivery_version AND a.base_sha=t.base_sha
     JOIN evidence e ON e.id=a.evidence_id AND e.task_id=t.id AND e.delivery_version=t.delivery_version
@@ -57,6 +70,8 @@ function candidate(db:Db, g:DelegatedGoal, task:string, kind:GoalWork['kind']) {
     JOIN plan_versions p ON p.id=t.plan_version_id AND p.task_id=t.id
     WHERE t.project_id=? AND t.employee_id=? AND t.revision_id=? AND t.work_kind=? AND t.id=?
       AND t.delivery_version>0 AND t.parent_task_id IS NULL AND t.trial=0
+      AND a.rowid=(SELECT MAX(rowid) FROM artifacts WHERE task_id=t.id AND delivery_version=t.delivery_version
+        AND kind IN ('coding_delivery','report'))
       AND ((t.work_kind='analysis' AND a.kind='report' AND e.commit_sha=t.base_sha AND p.delivery='analysis_report')
         OR (t.work_kind='code' AND a.kind='coding_delivery' AND a.sha256=e.commit_sha AND e.commit_sha<>e.base_sha))
     ORDER BY a.rowid DESC LIMIT 1`,g.brief.projectId,g.brief.employeeId,g.employeeRevision,kind,task);
@@ -91,7 +106,13 @@ function verifiedRun(db:Db, task:string, proof:Candidate, requireSandbox:boolean
 }
 
 export function workEvidence(db:Db, g:DelegatedGoal, item:GoalWork, task:string, enterprise:boolean):GoalWork {
-  const current = personalEvidence(db,g.brief.projectId,task);
+  const proof = candidate(db,g,task,item.kind);
+  const tests = proof && testRecords.safeParse(parse(proof.tests)).data;
+  const result = proof && checks.safeParse(parse(proof.checks)).data;
+  const commands = item.kind==='code' && proof && tests && result?.length ? commandEvidence(proof,tests,result) : 0;
+  const optional = proof && commands && commands.failedChecks.size && !g.simulated && !tests?.some(t=>t.simulated)
+    ? {evidenceId:proof.evidence,failedChecks:commands.failedChecks} : undefined;
+  const current = personalEvidence(db,g.brief.projectId,task,optional);
   if (!current) return {...item,state:'unknown',reason:'当前项目找不到对应主任务。'};
   const status = current.status;
   const accepted = status==='accepted';
@@ -100,28 +121,26 @@ export function workEvidence(db:Db, g:DelegatedGoal, item:GoalWork, task:string,
     state:status==='in_progress' ? 'running' : status==='needs_review' ? 'review' : 'blocked',
     reason:current.summary.slice(0,580)};
   if (!accepted && status!=='needs_review') return work;
-  const proof = candidate(db,g,task,item.kind);
   if (!proof || !GitCommitSha.safeParse(proof.sha).success || proof.delivery!==current.deliveryVersion)
     return {...work,state:'unknown',reason:'本版计划、交付和验证记录不完整或已失效。'};
-  const tests = testRecords.safeParse(parse(proof.tests)).data;
-  const result = checks.safeParse(parse(proof.checks)).data;
   work.evidenceId = proof.evidence;
   work.commit = proof.sha;
   if (g.simulated || tests?.some(t => t.simulated) ||
     db.get("SELECT 1 FROM sandboxes WHERE task_id=? AND provider='fake'",task))
     return {...work,state:'simulated',reason:'模拟运行，仅用于演练，不能证明实际达标。'};
   if (item.kind === 'code') {
-    work.tests=tests && result?.length ? commandEvidence(proof,tests,result) : 0;
+    work.tests=commands ? commands.count : 0;
     const receipt=verifiedRun(db,task,proof,enterprise || !!proof.sandbox);
     if (work.tests && receipt==='releasing' && accepted && g.brief.galaxy && item.issue && item.round)
       return {...work,state:'releasing',reason:'原工作项已验收，等待工作沙箱回收回执。'};
     if (!work.tests || !result?.length || receipt!=='verified')
       return {...work,state:'unknown',reason:'缺少本候选真实通过的命令、验收依据或独立验证回执。'};
     if (!accepted && result.some(r=>r.result!=='pass'))
-      return {...work,state:'review',reason:'命令已通过，仍有验收条件需要人工复核。'};
+      return {...work,state:'review',reason:'必需命令已通过，仍有验收条件需要人工复核。'};
   }
   if (!accepted && g.brief.mode!=='galaxy') return {...work,state:'review',reason:'交付已就绪，等待原工作项人工验收。'};
   return {...work,state:'verified',reason:item.kind==='analysis' ? '本版分析报告已验收，未执行代码测试。' :
+    optional ? '必需命令已通过，存在未通过的可选检查，已人工验收。' :
     accepted ? '本版候选验证通过，且已人工验收。' : '本版修复已验证，可提测，尚未人工验收。'};
 }
 
@@ -163,14 +182,18 @@ export function galaxyWork(agent:ProjectIntake, g:DelegatedGoal, now:number, ent
     const item:GoalWork = {ref:row.issue+'-'+row.round,kind:'code',issue:row.issue,round:row.round,
       title:d.title||'Galaxy #'+row.issue,priority:d.priority==='P0'||d.priority==='P1'?d.priority:undefined,
       state:'planned',reason:row.reason||'等待接单'};
-    if (!fresh || !row.captured_at || row.captured_at!==binding.captured_at) {
+    const retained = previous && previous.taskId && row.task_id===previous.taskId && row.round===previous.round &&
+      ['verified','releasing','refreshing'].includes(previous.state);
+    if ((!fresh && !retained) || !row.captured_at || row.captured_at!==binding.captured_at) {
       current.push({...item,state:'unknown',reason:'快照缺失或过期，等待重新核对。'});
     } else if (!inGoalScope(g.brief,d) || d.status==='unknown') {
       current.push({...item,state:'unknown',reason:'经办人、优先级或状态已变化，需核对范围。'});
     } else if (row.task_id) {
-      current.push(row.grant_version===binding.version && matchesClaim(row,d)
+      const checked:GoalWork=row.grant_version===binding.version && matchesClaim(row,d)
         ? workEvidence(db,g,item,row.task_id,enterprise)
-        : {...item,state:'unknown',reason:'接单后授权或内容已变化，原交付不能证明本轮结果。'});
+        : {...item,state:'unknown',reason:'接单后授权或内容已变化，原交付不能证明本轮结果。'};
+      current.push(!fresh && (checked.state==='verified' || checked.state==='releasing')
+        ? {...checked,state:'refreshing',reason:'交付证据仍有效，等待同步 Galaxy 后核对范围和轮次。'} : checked);
     } else current.push({...item,state:row.decision==='ready' ? 'planned':'blocked'});
   }
   for (const w of old.values()) current.push({...w,state:'unknown',reason:'此问题未出现在最新核对结果中。'});
