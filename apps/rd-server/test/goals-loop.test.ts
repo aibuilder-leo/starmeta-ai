@@ -267,6 +267,34 @@ it('goes from independent discovery and human adoption through ordered execution
   expect((await draft(sample)).plan.lessons).toHaveLength(0);
 });
 
+it('distinguishes a retained work sandbox during review from an unreleased verifier',async()=>{
+  const g=await draft(sample), item=g.work[1]!;
+  addTask('work','code','待审修复');
+  const proof=deliver('work',false);
+  for (const purpose of ['work','verify']) db.run(`INSERT INTO sandboxes
+    (id,task_id,employee_id,purpose,provider,state,created_at,base_sha,released_at,remote_ref)
+    VALUES(?,'work','e',?,'agentkit-e2b',?,?,?,?,?)`,purpose,purpose,
+  purpose==='work'?'ready':'released',stamp(-100),base,purpose==='work'?null:stamp(),purpose);
+  store.event({taskId:'work',runId:'work',type:'sandbox.verified',payload:{sandboxId:'verify',passed:true}});
+  store.event({taskId:'work',runId:'work',type:'verify.finished',payload:{sha,passed:true,evidenceId:proof.id}});
+  const inspect=()=>workEvidence(db,g,item,'work',true);
+  const fix=()=>workEvidence(db,{...g,brief:galaxyBrief},{...item,issue:'321',round:1},'work',true);
+  expect(inspect()).toMatchObject({state:'review',accepted:false,evidenceId:proof.id});
+  expect(fix()).toMatchObject({state:'verified',accepted:false});
+  db.run("UPDATE sandboxes SET state='ready',released_at=NULL WHERE id='verify'");
+  expect(fix().state).toBe('unknown');
+  db.run("UPDATE sandboxes SET state='released',released_at=? WHERE id='verify'",stamp());
+  db.run("UPDATE sandboxes SET state='release_unconfirmed' WHERE id='work'");
+  expect(fix().state).toBe('unknown');
+  db.run("UPDATE sandboxes SET state='ready' WHERE id='work'");
+  db.run("UPDATE tasks SET state='done' WHERE id='work'");
+  db.run(`INSERT INTO reviews(id,task_id,delivery_version,evidence_id,decision,scope_change,decided_by,decided_at)
+    VALUES(?,'work',1,?,'accept','none','owner',?)`,randomUUID(),proof.id,stamp());
+  expect(inspect().state).toBe('unknown');
+  db.run("UPDATE sandboxes SET state='released',released_at=? WHERE id='work'",stamp());
+  expect(inspect()).toMatchObject({state:'verified',accepted:true});
+});
+
 it('needs a released, independent verifier for enterprise evidence; a passing command alone cannot satisfy it',async()=>{
   const g=await draft(sample);
   addTask('work','code','待核验');

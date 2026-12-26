@@ -77,6 +77,12 @@ export const DelegatedGoal = z.strictObject({
   if (g.state === 'achieved' && !g.review) invalid('达成目标后需要保留复盘');
   if (g.state === 'ready' || g.state === 'achieved') {
     if (g.simulated || !g.work.length || g.work.some(w => w.state !== 'verified')) invalid('缺少真实验证依据');
+    if (g.brief.mode === 'galaxy') {
+      if (g.work.some(w => w.kind !== 'code' || !w.issue || !w.round)) invalid('缺少本轮缺陷交付');
+    } else if (g.work.length !== g.plan.steps.length ||
+      g.work.some((w,i) => w.kind !== g.plan.steps[i]?.kind || w.accepted !== true)) {
+      invalid('需要逐项验收计划中的当前交付');
+    }
     if (g.brief.metric && (!g.measurement || !goalMetricMet(g.brief.metric,g.measurement.value))) invalid('业务指标尚未达标');
   }
   if (g.review && g.state !== 'achieved' && g.state !== 'stopped') invalid('复盘与当前目标状态不一致');

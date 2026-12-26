@@ -34,7 +34,8 @@ function candidate(db:Db, g:DelegatedGoal, task:string, kind:GoalWork['kind']) {
 }
 
 // Match the same verify.finished event and immediately preceding verifier as P1's start receipt,
-// including after rework. A simulated provider can never substantiate an actual outcome.
+// including after rework. The verifier must be released. The work sandbox stays available for
+// rework during review. Once accepted, require its release receipt as well.
 function verifiedRun(db:Db, task:string, proof:Candidate, requireSandbox:boolean) {
   return !!db.get(`SELECT 1 FROM run_events v JOIN tasks t ON t.id=v.task_id
     JOIN runs r ON r.task_id=t.id AND r.id=v.run_id AND r.started_at<=v.at
@@ -47,7 +48,10 @@ function verifiedRun(db:Db, task:string, proof:Candidate, requireSandbox:boolean
           AND s.state='released' AND s.released_at>=s.created_at
         JOIN sandboxes w ON w.id=(SELECT id FROM sandboxes WHERE task_id=t.id AND employee_id=t.employee_id
           AND purpose='work' AND base_sha=t.base_sha AND created_at<=s.created_at ORDER BY created_at DESC LIMIT 1)
-          AND w.state='released' AND w.released_at>=w.created_at AND w.remote_ref<>s.remote_ref
+          AND w.remote_ref<>s.remote_ref AND length(w.remote_ref)>0 AND length(s.remote_ref)>0
+          AND ((w.state='released' AND w.released_at>=w.created_at)
+            OR (w.state='ready' AND w.released_at IS NULL
+              AND (t.state='review' OR (t.state='waiting' AND t.wait_reason='review'))))
           AND ${VERIFIED_SANDBOX_PAIR}
         WHERE q.id=(SELECT MAX(id) FROM run_events WHERE task_id=t.id AND run_id=v.run_id AND id<v.id
           AND type IN ('verify.finished','sandbox.verified')) AND q.type='sandbox.verified'
