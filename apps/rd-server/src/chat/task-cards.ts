@@ -73,7 +73,17 @@ export class TaskCards {
   private readonly closeSignal = new AbortController();
 
   constructor(private readonly db: Db, private readonly chat: ChatService, private readonly runtime: ChatRuntime,
-    private readonly store: Store, private readonly simulated: boolean) { db.exec(cardSchema); }
+    private readonly store: Store, private readonly simulated: boolean) {
+    db.exec(cardSchema);
+    if (!db.get("SELECT 1 FROM pragma_table_info('chat_discovery_links') WHERE name='card_id'")) db.tx(()=>{
+      db.exec('ALTER TABLE chat_discovery_links ADD COLUMN card_id TEXT');
+      db.exec(`UPDATE chat_discovery_links SET card_id=(
+        SELECT id FROM chat_task_cards k WHERE k.chat_id=chat_discovery_links.chat_id
+          AND k.rowid=(SELECT MIN(rowid) FROM chat_task_cards WHERE chat_id=k.chat_id)
+          AND k.request_text IS NOT NULL AND (k.turn_seq=0 OR json_extract(k.card_json,'$.lastFollowUp') IS NOT NULL)
+      )`);
+    });
+  }
 
   checkDiscoveryDraft(owner:string,project:string,source:DiscoverySource) {
     const exists=this.discoveryCards(owner,[source.reportId]).some(row=>
@@ -81,16 +91,28 @@ export class TaskCards {
     if (exists) throw new RdError(ErrorCodes.version_conflict,'已有对应的任务卡，请刷新后从建议查看。');
   }
 
-  // The link belongs to the first draft only. A later, unrelated turn in the same chat must never replace it.
+  // turn_seq advances when a user amends the proposal. Follow its ID, not the chat cursor.
   private discoveryCards(owner:string,reports:string[]) {
     if (!reports.length) return [];
     return this.db.all<DiscoverySource & {projectId:string;card_json:string}>(`
       SELECT d.report_id reportId,d.idea_id ideaId,k.project_id projectId,k.card_json
       FROM chat_discovery_links d JOIN chats c ON c.id=d.chat_id
-      JOIN chat_task_cards k ON k.rowid=(SELECT MIN(rowid) FROM chat_task_cards WHERE chat_id=c.id)
+      JOIN chat_task_cards k ON k.id=d.card_id AND k.chat_id=c.id
       WHERE d.report_id IN (SELECT value FROM json_each(?)) AND c.owner=? AND NOT c.deleting
-        AND k.owner=c.owner AND k.project_id=c.project_id AND k.turn_seq=0 AND k.request_text IS NOT NULL
-        AND k.state!='dismissed'`,JSON.stringify(reports),owner);
+        AND k.owner=c.owner AND k.project_id=c.project_id AND k.state!='dismissed'`,JSON.stringify(reports),owner);
+  }
+
+  // Only the initial request or its immediate retry can claim the suggestion. A later task in this
+  // chat must not inherit the link. Both the cross-tab check and the binding run in the insert transaction.
+  private bindDiscovery(ctx:CardContext,projectId:string,cardId:string,text:string) {
+    const origin=this.db.get<DiscoverySource & {cardId:string|null}>(`
+      SELECT d.report_id reportId,d.idea_id ideaId,d.card_id cardId
+      FROM chat_discovery_links d LEFT JOIN chat_task_cards k
+        ON k.rowid=(SELECT MAX(rowid) FROM chat_task_cards WHERE chat_id=d.chat_id)
+      WHERE d.chat_id=? AND (k.id IS NULL OR (k.id=d.card_id AND k.state='paused' AND k.request_text=?))`,ctx.chatId,text);
+    if (!origin) return;
+    if (!origin.cardId) this.checkDiscoveryDraft(ctx.owner,projectId,origin);
+    this.db.run('UPDATE chat_discovery_links SET card_id=? WHERE chat_id=?',cardId,ctx.chatId);
   }
 
   discoveryLinks(owner:string,reports:string[],readable:(taskId:string)=>boolean):DiscoveryLink[] {
@@ -333,10 +355,7 @@ export class TaskCards {
         paused: output ? null : { reason, at, ...(preferred ? { preferredEmployeeId: preferred } : {}), ...(body.designFirst ? { designFirst: true } : {}) }, startedTaskId: null, startedPlan: null, designHandoff: null,
         requestText, simulated: this.simulated, createdAt: at, updatedAt: at });
       this.db.tx(() => {
-        // Two tabs can both enter generation before either chat has a card.
-        const origin=this.db.get<DiscoverySource>(`SELECT report_id reportId,idea_id ideaId FROM chat_discovery_links
-          WHERE chat_id=? AND NOT EXISTS(SELECT 1 FROM chat_task_cards WHERE chat_id=?)`,ctx.chatId,ctx.chatId);
-        if (origin && !seq && requestText) this.checkDiscoveryDraft(ctx.owner,projectId,origin);
+        if (!seq && requestText) this.bindDiscovery(ctx,projectId,card.id,requestText);
         this.db.run('INSERT INTO chat_task_cards(id,chat_id,owner,project_id,request_id,turn_seq,request_text,version,state,card_json,input_hash,prompt_version,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
           card.id, ctx.chatId, ctx.owner, projectId, body.requestId, seq, requestText, card.version, card.state, JSON.stringify(card), hash, TASK_CARD_PROMPT_VERSION, at);
         this.db.run('INSERT INTO chat_card_requests VALUES(?,?,?,?)', ctx.chatId, body.requestId, card.id, digest);

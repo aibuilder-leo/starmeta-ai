@@ -535,6 +535,15 @@ describe('project chat task cards', () => {
     await expect(generate(two)).rejects.toMatchObject({code:'version_conflict'});
     const links=(who=owner,visible=true)=>cards.discoveryLinks(who,[source.reportId],()=>visible);
     expect(links()).toEqual([{...source,projectId,chatId:one.chatId,kind:'card',state:'proposed'}]);
+    db.exec('ALTER TABLE chat_discovery_links DROP COLUMN card_id');
+    const upgraded=new TaskCards(db,chat,runtime,cp.store,true);
+    await upgraded.close();
+    expect(links()).toMatchObject([{kind:'card',chatId:one.chatId}]);
+    // Updates to a proposal advance the chat cursor, without changing which draft the user adopted.
+    db.run("UPDATE chat_task_cards SET turn_seq=1,version=2,card_json=? WHERE id=?",
+      JSON.stringify({...card,version:2,acceptance:[...card.acceptance,'只检查导入重试']}),card.id);
+    expect(links()).toMatchObject([{kind:'card',chatId:one.chatId,state:'proposed'}]);
+    await expect(generate(two)).rejects.toMatchObject({code:'version_conflict'});
     expect(links('bob')).toEqual([]);
     expect(cards.discoveryLinks(owner,[crypto.randomUUID()],()=>true)).toEqual([]);
     const now=new Date().toISOString();
@@ -547,6 +556,27 @@ describe('project chat task cards', () => {
     await chat.remove(owner,one.chatId);
     expect(links()).toEqual([]);
     expect((await generate(two)).chatId).toBe(two.chatId);
+  });
+
+  it('follows a retry of a paused discovery draft without switching to unrelated work in the same chat',async()=>{
+    const {cp}=await fixture();
+    const db=openChatDatabase(':memory:');
+    const runtime:ChatRuntime={async run(){throw Error('offline');}};
+    const chat=new ChatService(db,runtime,()=>false);
+    const cards=new TaskCards(db,chat,runtime,cp.store,false);
+    cleanup.push(async()=>{await cards.close();await chat.close();db.raw.close();});
+    const source={reportId:crypto.randomUUID(),ideaId:crypto.randomUUID()};
+    const owner='alice',chatId=chat.createFromDiscovery(owner,'prj_demo',source).id;
+    const ctx={owner,chatId,authorize:()=>{}};
+    const links=()=>cards.discoveryLinks(owner,[source.reportId],()=>true);
+    const text='核对导入重试记录';
+    await cards.generate(ctx,{requestId:'first',text});
+    expect(links()).toMatchObject([{kind:'card',state:'paused',chatId}]);
+    const retry=await cards.generate(ctx,{requestId:'retry',text,repositoryAnalysis:true});
+    expect(links()).toMatchObject([{kind:'card',state:'proposed',chatId}]);
+    await cards.dismiss(ctx,retry.id,retry.version);
+    await cards.generate(ctx,{requestId:'different',text:'检查文件名',repositoryAnalysis:true});
+    expect(links()).toEqual([]);
   });
 
   it('regenerates after a prompt change but keeps the original receipt for idempotent retries', async () => {

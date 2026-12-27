@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS chats (
 CREATE INDEX IF NOT EXISTS chats_owner_updated ON chats(owner, updated_at);
 CREATE TABLE IF NOT EXISTS chat_discovery_links (
   chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
-  report_id TEXT NOT NULL, idea_id TEXT NOT NULL
+  report_id TEXT NOT NULL, idea_id TEXT NOT NULL, card_id TEXT
 );
 CREATE INDEX IF NOT EXISTS discovery_chats_by_report ON chat_discovery_links(report_id,idea_id);
 
