@@ -1,6 +1,6 @@
 import { isIndependentWorkspace } from '../repositories/independent-workspace';
 import { randomUUID } from 'node:crypto';
-import { projectRules, ErrorCodes, RdError, TaskCard, requestHash, requestsDiffOnly, type TaskCardAdjust, type TaskCardGenerate,
+import { projectRules, ErrorCodes, RdError, TaskCard, TASK_CARD_QUESTION_LIMIT, TaskCardAcceptance, requestHash, requestsDiffOnly, requestsLatestBranch, requestsReadOnly, type TaskCardAdjust, type TaskCardGenerate,
   type ChatSummary, type DeliveryBaseline, type DeliveryBaselineRef, type TaskCardModelOutput, type TaskCardStage, type TaskCardStart } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime, ChatService } from './service';
 import type { Db } from '../db';
@@ -112,6 +112,48 @@ export class TaskCards {
   // A dispatched task may still be waiting for its link to be saved in the chat database.
   isProcessing(chatId: string) { return this.queues.has(chatId); }
 
+  isDraftSupplement(chatId: string, text: string) {
+    const card = this.db.get<{state:string; start_request_id:string|null}>(
+      "SELECT state,start_request_id FROM chat_task_cards WHERE chat_id=? AND state!='dismissed' ORDER BY rowid DESC LIMIT 1", chatId);
+    if (card?.state !== 'proposed') return false;
+    if (card.start_request_id) throw new RdError(ErrorCodes.conflict, '任务正在启动，请稍后到任务群补充');
+    if (/^(?:只聊|讨论|请问)|[?？]$/u.test(text)) return false;
+    return /^(?:请|再|还要|另外)?(?:补充|补一下|只查|只看|只改|改成|范围改|验收条件|加一条)/u.test(text)
+      || requestsLatestBranch(text) || requestsReadOnly(text) || requestsDiffOnly(text);
+  }
+
+  /** Keep only limit references. Private messages never become shared acceptance text without approval. */
+  private priorLimits(chatId: string, text: string, through: number) {
+    const fresh = /^(?:另开|新建|换|开始)(?:一个|一件)?(?:新)?(?:任务|需求|话题)/u;
+    if (fresh.test(text)) return {};
+    const previous = this.db.all<{ id: string; seq: number; text: string }>(
+      `SELECT id,seq,text FROM chat_turns WHERE chat_id=? AND seq<=?
+       AND seq>COALESCE((SELECT MAX(turn_seq) FROM chat_task_cards WHERE chat_id=? AND state IN ('started','dismissed')),0)
+       AND NOT EXISTS (SELECT 1 FROM chat_review_links WHERE turn_id=chat_turns.id)
+       ORDER BY seq DESC`, chatId, through, chatId);
+    const boundary = previous.findIndex(turn => fresh.test(turn.text));
+    const turns = boundary === -1 ? previous : previous.slice(0,boundary+1);
+    const recent = turns[0];
+    return {
+      diffOnly: turns.find(turn => requestsDiffOnly(turn.text))?.id,
+      readOnly: turns.find(turn => requestsReadOnly(turn.text))?.id,
+      latest: turns.find(turn => requestsLatestBranch(turn.text))?.id,
+      // Ask before copying a prior scope restriction, even when the model summarized it.
+      scope: recent && !text.includes(recent.text) && /只(?:查|看|检查|核查|处理|改)|排除|不(?:用|要)?(?:看|检查|处理|涉及|改动)|先不看/u.test(recent.text)
+        ? recent : undefined,
+    };
+  }
+
+  private pending(chatId: string, seq: number) {
+    return this.db.get<{ id: string; seq: number; text: string; state: string }>(
+      `SELECT id,seq,text,state FROM chat_turns WHERE chat_id=? AND seq>?
+       AND NOT EXISTS (SELECT 1 FROM chat_review_links WHERE turn_id=chat_turns.id) ORDER BY seq LIMIT 1`, chatId, seq);
+  }
+
+  private covered(chatId: string, seq: number) {
+    return this.db.get<{ id: string }>('SELECT id FROM chat_turns WHERE chat_id=? AND seq=?', chatId, seq)?.id ?? null;
+  }
+
   private async serial<T>(id: string, work: () => Promise<T>): Promise<T> {
     const next = (this.queues.get(id) ?? Promise.resolve()).catch(() => undefined).then(work);
     this.queues.set(id, next);
@@ -191,9 +233,9 @@ export class TaskCards {
     // Reload permissions and the latest card after reading the revision bundles. A read
     // must not overwrite edits in another tab or mutate an already dispatched team.
     const employees = await this.roster(card.projectId, card.assignments.map(a => a.employeeId));
-    const current = this.read(ctx).card;
+    const {card: current, row} = this.read(ctx);
     if (current.state !== 'proposed' || current.projectId !== card.projectId) return currentCard(this.store, current);
-    return { ...current, eligibleEmployeeIds: eligibleIds(employees, current.workType) };
+    return { ...current, coveredThrough: this.covered(ctx.chatId, row.turn_seq), eligibleEmployeeIds: eligibleIds(employees, current.workType) };
   }
 
   /** Card-only conversations have no first turn. Never persist project data in the unscoped chat title. */
@@ -239,7 +281,15 @@ export class TaskCards {
         ? e.stages.includes('design') : e.stages.includes('build') || e.stages.includes('design'))))
         throw new RdError(ErrorCodes.assignment_invalid, '这名员工暂时无法接手，请检查项目和岗位。');
       if (!input.turns.length && !requestText) throw new RdError(ErrorCodes.text_required, '先说说要做什么，或者写成 /do <需求描述>');
-      const seq = this.db.get<{ seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND state='completed'", ctx.chatId)!.seq;
+      const through = this.db.get<{seq: number}>("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND state!='running'", ctx.chatId)!.seq;
+      const direct = requestText ?? input.turns.at(-1)?.text ?? '';
+      const prior = source || meetingAction ? {} : this.priorLimits(ctx.chatId, direct, through);
+      const readOnly = body.repositoryAnalysis || requestsReadOnly(direct) || !!prior.readOnly;
+      const seq = prior.scope && requestText
+        ? this.db.get<{seq: number}>('SELECT COALESCE(MAX(seq),0) AS seq FROM chat_turns WHERE chat_id=? AND seq<?',ctx.chatId,prior.scope.seq)!.seq
+        : through;
+      if (readOnly && (source || body.designFirst || direct.length > TASK_CARD_QUESTION_LIMIT))
+        throw new RdError(ErrorCodes.validation, '只读分析请单独整理，问题最多 2000 字，不能同时安排开发。');
       const prompt = taskCardPrompt(input);
       const inputHash = requestHash(source ? [prompt, source.baseline] : body.repositoryAnalysis ? [prompt, 'repository_analysis'] : body.designFirst ? [prompt, 'design_first'] : prompt);
       const hash = preferred ? requestHash([inputHash, 'employee', preferred]) : meetingAction ? requestHash([inputHash, meetingAction.id]) : inputHash;
@@ -262,8 +312,9 @@ export class TaskCards {
           output = { title: requestText.split('\n')[0]!.slice(0, 80), acceptance: ['完成本次需求并通过项目必需测试'],
             workType: 'feature', needsDesign: false, signals: [], reasons: ['从指定的已验收交付继续开发'],
             assignments: developer ? [{ stage: 'build', employeeId: developer.id }] : [] };
-        } else output = body.repositoryAnalysis && requestText ? repositoryAnalysis(input, requestText)
+        } else output = readOnly && requestText ? repositoryAnalysis(input, requestText)
           : this.simulated ? syntheticTaskCard(input) : await measureCall(this.store.database, 'task_card', () => modelTaskCard(this.runtime, prompt, signal));
+        if (readOnly && !requestText && output?.workType !== 'analysis') output = repositoryAnalysis(input, direct);
         signal.throwIfAborted();
       } catch { output = null; reason = timeout.aborted ? 'runtime_timeout' : 'runtime_failed'; }
       if (output?.workType === 'analysis') output.needsDesign = false;
@@ -286,9 +337,15 @@ export class TaskCards {
       this.project(ctx);
       if (this.closeSignal.signal.aborted || this.store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.forbidden, '任务整理已停止');
       const at = new Date().toISOString();
-      const restrict = requestsDiffOnly(requestText ?? input.turns.at(-1)?.text ?? '');
+      const restrict = !!prior.diffOnly || requestsDiffOnly(direct);
+      const inherited = output?.workType === 'analysis'
+        ? (!requestsReadOnly(direct) && prior.readOnly) || (!requestsLatestBranch(direct) && prior.latest)
+        : !requestsDiffOnly(direct) && prior.diffOnly;
       const card = TaskCard.parse({ title: '', acceptance: [], workType: 'feature', signals: [], needsDesign: false, reasons: [], ...output,
-        ...(body.repositoryAnalysis && output ? { repositoryAnalysis: true } : {}),
+        coveredThrough: this.covered(ctx.chatId, seq),
+        ...(readOnly && requestText && output ? { repositoryAnalysis: true } : {}),
+        ...(output?.workType === 'analysis' && (requestsLatestBranch(direct) || prior.latest) ? { latestBranch: true } : {}),
+        ...(inherited && output ? { limitTurnId: inherited } : {}),
         ...(source && output ? { baseline: source.baseline } : {}),
         ...(meetingAction ? { meetingAction } : {}),
         ...(output && output.workType !== 'analysis' && (source || isIndependentWorkspace(this.store, projectId))
@@ -321,6 +378,32 @@ export class TaskCards {
     return next;
   }
 
+  private applyFollowUp(card: TaskCard, row: Stored, decision: NonNullable<TaskCardAdjust['followUp']>, input: CardInput) {
+    const turn = this.pending(card.chatId, row.turn_seq);
+    if (turn?.id !== decision.turnId || turn.state === 'running')
+      throw new RdError(ErrorCodes.version_conflict, '补充内容已变化，请刷新后重新核对');
+    const change: Partial<TaskCard> = { coveredThrough: turn.id, lastFollowUp: decision.action };
+    if (decision.action === 'apply') {
+      const acceptance = TaskCardAcceptance.safeParse([...card.acceptance, decision.criterion]);
+      if (!acceptance.success) throw new RdError(ErrorCodes.validation, '验收条件最多六条，请先合并已有条件');
+      change.acceptance = acceptance.data;
+      const limit = turn.text + '\n' + decision.criterion;
+      if (card.workType !== 'analysis' && requestsReadOnly(limit)) {
+        if (card.baseline) throw new RdError(ErrorCodes.validation, '指定交付版本不能转为只读分析，请另建只读任务');
+        const analyst = repositoryAnalysis(input,card.title);
+        Object.assign(change, { workType: 'analysis', needsDesign: false, diffOnly: undefined,
+          limitTurnId: undefined, diffOnlyRequired: undefined, assignments: assignments(input,false,analyst.assignments,'analysis'),
+          eligibleEmployeeIds: eligibleIds(input.employees,'analysis'), reasons: analyst.reasons });
+      } else if (card.workType !== 'analysis' && requestsDiffOnly(limit)) change.diffOnly = true;
+      if ((change.workType ?? card.workType) === 'analysis' && requestsLatestBranch(limit)) change.latestBranch = true;
+    }
+    return this.db.tx(() => {
+      const updated = this.save(card,change);
+      this.db.run('UPDATE chat_task_cards SET turn_seq=? WHERE id=?',turn.seq,card.id);
+      return updated;
+    });
+  }
+
   adjust(ctx: CardContext, id: string, body: TaskCardAdjust) {
     return this.serial(ctx.chatId, async () => {
       const { card, row } = this.read(ctx, id);
@@ -335,6 +418,7 @@ export class TaskCards {
       const choices = body.assignments ?? card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);
       const input = await this.input(card.projectId, ctx, card.requestText, choices.map(a => a.employeeId));
       this.project(ctx);
+      if (body.followUp) return this.applyFollowUp(card,row,body.followUp,input);
       // Editing criteria must not silently drop an offline reviewer. Start revalidates the entire team.
       const reassign = body.assignments !== undefined || needsDesign !== card.needsDesign;
       const next = this.save(card, {
@@ -342,6 +426,7 @@ export class TaskCards {
         ...(reassign ? { assignments: assignments(input, needsDesign, choices, card.workType) } : {}),
         ...(body.acceptance !== undefined ? { acceptance: body.acceptance } : {}),
         ...(body.diffOnly !== undefined ? { diffOnly: body.diffOnly } : {}),
+        ...(body.diffOnly === false ? {limitTurnId: undefined} : {}),
       });
       this.store.audit('task_card.adjusted', card.id, {});
       return next;
@@ -368,6 +453,8 @@ export class TaskCards {
       const input = await this.input(card.projectId, ctx, card.requestText, card.assignments.map(a => a.employeeId));
       this.project(ctx);
       authorizeDispatch(card);
+      if (this.pending(ctx.chatId,row.turn_seq))
+        throw new RdError(ErrorCodes.version_conflict, '有新补充尚未核对，请先更新任务卡或选择只讨论');
       const choices = card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);
       const checked = assignments(input, card.needsDesign, choices, card.workType);
       if (checked.some(a => !a.employeeId && (a.stage !== 'review' || choices.some(choice => choice.stage === 'review'))))

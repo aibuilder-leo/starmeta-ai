@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { analysisThenBuild, suggestsCodeAnalysis } from '@starmeta-ai/contracts/rd/browser';
 import { WorkspaceIcon } from './WorkspaceIcon';
 
 type Mode = 'chat' | 'analysis' | 'task';
@@ -8,7 +9,9 @@ export function suggestedMode(value: string): Mode {
   const text = value.replace(/\s+/gu, '');
   if (!text || /只聊|仅聊天|只讨论|先讨论|先不做|(?:别|不用|不要)(?:派活|建任务|创建任务|读代码|读取代码)/u.test(text)) return 'chat';
   const request = text.replace(/^(?:请|麻烦)?你?(?:帮我|给我|帮忙)?/u, '');
+  if (suggestsCodeAnalysis(text)) return 'analysis';
   if (/^(?:不要|不用|别|无需|先别|不必)/u.test(request)) return 'chat';
+  if (analysisThenBuild(request)) return 'task';
   if (/^(?:只读)?(?:分析|梳理|看看|介绍|解读|看|排查|定位)(?:一下|下)?(?:当前|这个|该|本|咱们|我们|的)*(?:代码库|代码仓库|仓库|项目代码|项目)(?:[，,。！!？?吧、：:]|的|中|里|代码结构|结构|架构|入口|主要模块|目录结构|$)/u.test(request)
       || /^只读(?:排查|分析|检查|查看)/u.test(request)
       || (request !== text && /^(?:排查|定位)(?:一下|下)?.+/u.test(request))) return 'analysis';

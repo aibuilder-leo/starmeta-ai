@@ -1,4 +1,5 @@
-import { createPersonalProject, type AnonymousCheckout } from './personal-project';
+import { createPersonalProject, verifyPublic, type AnonymousCheckout } from './personal-project';
+import type { ProjectRow } from '../store';
 import type { PersonalProjectInput } from '@starmeta-ai/contracts/rd';
 import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
@@ -14,7 +15,7 @@ import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
 import { GithubPublisher, type Publisher } from '../publisher';
 import { brokeredGithubPublisher, readGithubDeliveryBinding, type GithubDeliveryBinding } from './github-delivery';
 import { GithubCodeHost } from '../codehost';
-import { githubCheckoutTimeoutMs, githubConnectorActor, githubConnectorFromEnv, githubItems, type GithubConnector } from './github-connector';
+import { githubCheckoutTimeoutMs, githubConnectorActor, githubConnectorFromEnv, githubItems, githubRepository, type GithubConnector } from './github-connector';
 import { setGithubSource } from './github-source';
 
 const githubApi = 'https://api.github.com';
@@ -240,6 +241,60 @@ export class RepositoryConnections {
 
   connection(id: string): ConnectionRow | undefined {
     return this.db.get<ConnectionRow>('SELECT * FROM repository_connections WHERE project_id=?', id);
+  }
+
+  /** Only for confirmed read-only work. Keep the checkout and every running task on their original refs. */
+  async analysisHead(project: ProjectRow) {
+    const row = this.connection(project.id);
+    const origin = git(project.repo_path, ['remote','get-url','origin'], this.documents).stdout.trim();
+    const unavailable = () => new RdError(ErrorCodes.not_ready, '无法核实 GitHub 最新主分支，请核对项目绑定和分支后重试。未使用旧版本。');
+    const has = (sha:string) => git(project.repo_path, ['cat-file','-e',sha+'^{commit}'], this.documents).status===0;
+    if (!row && this.local) {
+      // A mounted repository is read only. Never use a platform credential or change its refs.
+      const name = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/i.exec(origin)?.[1];
+      if (!name) throw unavailable();
+      const head = await verifyPublic(this.fetchImpl,name);
+      if (head.branch !== project.base_branch) throw unavailable();
+      if (!has(head.sha)) throw new RdError(ErrorCodes.not_ready, '远端有新提交，请先在挂载仓库取回主分支再重试。未使用旧版本。');
+      return head.sha;
+    }
+    if (!row || row.source==='ezone-token' || personalCheckout(row) || !row.provider_repo_id ||
+        row.remote!==origin || origin!==githubWeb+'/'+routeRepo(row.repository)+'.git' || project.gitlab_id!==row.repository)
+      throw unavailable();
+    const connector = row.actor === githubConnectorActor ? this.options.connector : undefined;
+    if (row.actor === githubConnectorActor && !connector) throw unavailable();
+    const token = connector ? '' : await this.githubToken(row);
+    const headers = { authorization:'Bearer '+token, accept:'application/vnd.github+json' };
+    const repoUrl = githubApi + '/repos/' + routeRepo(row.repository);
+    const repo = connector ? await connector.repositoryInfo() : githubRepository.parse(await this.request(repoUrl,{headers}));
+    if (repo.full_name!==row.repository || String(repo.id)!==row.provider_repo_id || repo.default_branch!==project.base_branch ||
+        ('installation_id' in repo && repo.installation_id!==row.installation_id)) throw unavailable();
+    const branch = repo.default_branch;
+    const ref = 'refs/heads/'+branch;
+    if (git(project.repo_path,['check-ref-format',ref],this.documents).status!==0) throw unavailable();
+    let expected: string | undefined;
+    if (!connector) {
+      const version = await this.request<{commit?:{sha?:string}}>(repoUrl+'/branches/'+encodeURIComponent(branch),{headers});
+      expected = version?.commit?.sha;
+      if (!expected || !/^[a-f0-9]{40}$/.test(expected)) throw unavailable();
+      if (has(expected)) return expected;
+    }
+    // Credentials are available only inside a fresh, platform-owned clone, never in the project's Git config.
+    const home = mkdtempSync(join(this.documents,'verify-'));
+    const destination = join(home,'source.git');
+    try {
+      if (connector) await cloneRepository({home,destination,remote:connector.gitRemote,branch},
+        'Authorization: '+connector.authorization,{timeout:githubCheckoutTimeoutMs});
+      else await (this.options.checkout ?? checkoutRepository)({home,destination,branch,remote:origin,username:'x-access-token',token});
+      const sha = git(destination,['rev-parse','--verify','--end-of-options',ref+'^{commit}'],home).stdout.trim();
+      if (!/^[a-f0-9]{40}$/.test(sha) || (expected && expected!==sha)) throw unavailable();
+      if (!has(sha)) await exec('git',['-c','core.hooksPath=/dev/null','fetch','--no-tags','--no-recurse-submodules',
+        '--no-write-fetch-head','--no-auto-maintenance','--',destination,ref],
+        {cwd:project.repo_path,env:gitEnv(home),timeout:30_000,maxBuffer:128_000});
+      if (!has(sha)) throw unavailable();
+      return sha;
+    } catch { throw unavailable(); }
+    finally { rmSync(home,{force:true,recursive:true}); }
   }
 
   ezoneWebUrls(projectIds: readonly string[]): ReadonlyMap<string, string> {

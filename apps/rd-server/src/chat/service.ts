@@ -164,7 +164,7 @@ export class ChatService {
     this.publish(id, { type: 'turn', data: turn });
   }
 
-  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void): ChatTurn {
+  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void, supplement = false): ChatTurn {
     this.requireChat(owner, id);
     if (this.db.get<{ deleting: number }>('SELECT deleting FROM chats WHERE id = ?', id)?.deleting === 1) {
       throw new RdError(ErrorCodes.conflict, '此对话正在删除，请重试删除操作');
@@ -181,7 +181,10 @@ export class ChatService {
     if (this.active.has(id)) throw new RdError(ErrorCodes.conflict, '请等待当前回复完成');
 
     admit?.();
-    const turn: ChatTurn = { id: randomUUID(), text: request.text, reply: '', state: 'running', createdAt: new Date().toISOString() };
+    // A draft correction belongs to the confirmation flow. The chat model has neither the card nor repository access.
+    const turn: ChatTurn = { id: randomUUID(), text: request.text, createdAt: new Date().toISOString(),
+      reply: supplement ? '收到补充。请在任务卡上核对要加入的文字，再点「更新这张卡」。' : '',
+      state: supplement ? 'completed' : 'running' };
     this.db.tx(() => {
       this.db.run(`UPDATE chats SET
         title = CASE WHEN EXISTS (SELECT 1 FROM chat_turns WHERE chat_id = ?) THEN title ELSE ? END,
@@ -190,6 +193,10 @@ export class ChatService {
         turn.id, id, request.requestId, turn.text, turn.reply, turn.state, turn.createdAt);
     });
 
+    if (supplement) {
+      this.publish(id, { type: 'turn', data: turn });
+      return { ...turn };
+    }
     const controller = new AbortController();
     // Start after installing the active record, including for synchronous test runtimes.
     const done = Promise.resolve().then(() => this.run(id, turn, controller, authorized, handoff));

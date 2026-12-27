@@ -331,6 +331,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
         {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>已提交{review.report ? '报告' : '成果'}，请审阅。</div>
           <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+session.task.title}</h2>
+            {review.report && session.task.baseSha && <div className="tiny">本次检查的提交 <code title={session.task.baseSha}>{session.task.baseSha.slice(0,12)}</code></div>}
             {review.report ? <div className="report-preview">{excerpt('conclusion' in review.report ? review.report.conclusion : review.report.summary, 156)}</div> :
               <div className="sub">{changeSummary(session,review.version)}</div>}
             {review.report && 'unreadSystems' in review.report && review.report.unreadSystems.length > 0 &&

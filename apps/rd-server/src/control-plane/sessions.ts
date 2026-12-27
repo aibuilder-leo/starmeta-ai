@@ -4,7 +4,7 @@ import {
   bindP1Child, bindP1ChildRetry, childReady, p1ChildBinding, rebindP1ChildParent,
 } from '../p1/child-execution';
 import type { CallerContext, EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
-import { WorkTarget } from '@starmeta-ai/contracts/rd';
+import { requestedMainBranch, WorkTarget } from '@starmeta-ai/contracts/rd';
 import type { P1TaskActions } from '../p1/task-actions';
 import type { WorkRequest } from '../p1/start-requests';
 import { randomUUID } from 'node:crypto';
@@ -675,7 +675,16 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     const inherited = selectedBaseline ? resolveDeliveryBaseline(deps.store, deps.workspace, project.id, selectedBaseline) : undefined;
     if (inherited && inherited.baseline.commitSha !== selectedBaseline?.commitSha)
       throw new RdError(ErrorCodes.version_conflict, '所选交付版本已变化，请重新打开任务卡');
-    const baseSha = inherited?.baseline.commitSha ?? (body.workKind === 'review'
+    let verifiedHead: string | undefined;
+    if (session?.cardSource?.latestBranch) {
+      const named = requestedMainBranch(body.goal);
+      if (workKind!=='analysis' || session.cardSource.stage!=='analysis' || !deps.repositoryConnections ||
+          (named && named!==project.base_branch))
+        throw new RdError(ErrorCodes.not_ready,'无法核实指定的最新主分支，请核对 GitHub 连接和项目分支。未使用旧版本。');
+      verifiedHead = await deps.repositoryConnections.analysisHead(project);
+      if (deps.store.mustProject(project.id).version!==project.version) throw new RdError(ErrorCodes.version_conflict,'项目配置已变化，请重新核对');
+    }
+    const baseSha = verifiedHead ?? inherited?.baseline.commitSha ?? (body.workKind === 'review'
       ? await freezeReviewHead(deps, project, shared.parseReviewTarget(body.mergeRequestIid ? { iid: body.mergeRequestIid } : body.target))
       : deps.workspace.resolveBaseline(project.repo_path, project.base_branch));
     // K1 只读知识：绑定与快照在创建时冻结，之后的绑定变化只影响新会话。

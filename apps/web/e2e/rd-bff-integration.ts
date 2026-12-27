@@ -251,6 +251,24 @@ try {
   await expect(page.getByRole('region', { name: '私聊记录' })).toContainText('聊聊如何整理需求');
   expect(responses.filter(item => item.path.startsWith('/api/employees/' + employeeId + '/projects/')).map(item => item.method))
     .toEqual(['PUT', 'DELETE']);
+  await page.goto(frontend + '/#/v3?shell=3');
+  await message.fill('帮我分析这个项目的登录逻辑，只给修复建议，不要修改代码');
+  await expect(page.getByRole('button',{name:'分析代码库'})).toHaveAttribute('aria-pressed','true');
+  await message.press('Enter');
+  const startReport = page.getByRole('button',{name:'开始只读分析'});
+  await expect(startReport).toBeEnabled();
+  await message.fill('补充一下，只查 iOS 端，安卓端先不要看。');
+  await message.press('Enter');
+  await expect(page.getByRole('button',{name:'更新这张卡'})).toBeEnabled();
+  await expect(startReport).toBeDisabled();
+  await page.reload();
+  await expect(startReport).toBeDisabled();
+  await page.getByRole('button',{name:'更新这张卡'}).click();
+  await expect(startReport).toBeEnabled();
+  await startReport.click();
+  await expect(page.getByRole('heading',{name:'分析报告 · v1'})).toBeVisible({timeout:30000});
+  expect(opened.cp.store.database.all("SELECT goal FROM tasks WHERE work_kind='analysis' AND goal LIKE '%只查 iOS%'")).toHaveLength(1);
+  await page.screenshot({path:join(artifacts,'analysis-confirmed-scope.png')});
   expect(scriptErrors).toEqual([]);
   expect(responses.filter((item) => item.status >= 500)).toEqual([]);
   writeFileSync(join(artifacts, 'result.json'), `${JSON.stringify({ passed: true, runtime: 'FakeRuntime', realHttp: true, routeMocks: false, publicNumber, responses: responses.length }, null, 2)}\n`);

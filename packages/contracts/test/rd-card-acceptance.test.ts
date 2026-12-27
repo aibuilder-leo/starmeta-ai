@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { requestsReadOnly, suggestsCodeAnalysis, analysisThenBuild, requestsLatestBranch } from '../src/rd/browser';
 import { requestsDiffOnly, TaskCard, TaskCardGenerate, TaskCardAdjust, TaskCardModelOutput, TaskCardStart } from '../src/rd/browser';
 
 it('recognizes explicit limits on delivery without treating ordinary PR requests as limits', () => {
@@ -9,6 +10,33 @@ it('recognizes explicit limits on delivery without treating ordinary PR requests
 });
 
 const original = { expectedVersion: 2, assignments: [{ stage: 'build', employeeId: 'dev' }] };
+
+it('distinguishes explicit work limits, version requests and a two-stage handoff', () => {
+  for (const text of ['只给修复建议，不要修改代码', '先看看项目，别动代码', '只分析为什么登录失败']) {
+    expect(requestsReadOnly(text)).toBe(true);
+    expect(suggestsCodeAnalysis(text)).toBe(true);
+  }
+  expect(requestsReadOnly('修复导入，不要修改代码格式')).toBe(false);
+  expect(requestsReadOnly('修改日志提示，不要修改登录逻辑')).toBe(false);
+  expect(requestsReadOnly('先分析登录故障原因，再修复并补上回归测试')).toBe(false);
+  expect(analysisThenBuild('先分析登录故障原因，再修复并补上回归测试')).toBe(true);
+  expect(requestsLatestBranch('要看最新版本的 GitHub 主分支代码')).toBe(true);
+  expect(requestsLatestBranch('请核对 GitHub main 上的代码')).toBe(true);
+  expect(requestsLatestBranch('请看上游 src/main.ts')).toBe(false);
+  expect(suggestsCodeAnalysis('你看看这个项目还有哪些需要提升的？')).toBe(true);
+  expect(suggestsCodeAnalysis('从 main 最新提交开始实现功能')).toBe(false);
+  expect(requestsDiffOnly('按第二个方案做，别推到远端')).toBe(true);
+});
+
+it('binds one follow-up to a draft revision and never accepts a bulk change or implicit copy', () => {
+  const turnId = '23cdb279-7743-413e-a55f-f392c7665d03';
+  const apply = { expectedVersion: 1, followUp: {turnId, action:'apply', criterion:'只检查 iOS 端'} };
+  expect(TaskCardAdjust.parse(apply)).toEqual(apply);
+  expect(TaskCardAdjust.safeParse({ ...apply, diffOnly: false }).success).toBe(false);
+  expect(TaskCardAdjust.safeParse({ ...apply, followUp: {turnId, action:'apply'} }).success).toBe(false);
+  expect(TaskCardAdjust.safeParse({ ...apply, followUp: {turnId, action:'discuss'} }).success).toBe(true);
+  expect(TaskCardAdjust.safeParse({ ...apply, followUp: {turnId:'unknown', action:'discuss'} }).success).toBe(false);
+});
 const model = { title: '汇总退款', acceptance: ['空数组为 0'], workType: 'feature', signals: [],
   needsDesign: false, reasons: ['无需改接口'], assignments: original.assignments };
 

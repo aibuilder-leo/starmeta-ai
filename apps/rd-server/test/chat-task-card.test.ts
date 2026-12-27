@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { gitOk } from '../src/git';
 import { markIndependentWorkspace } from '../src/repositories/independent-workspace';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +25,82 @@ async function fixture() {
   const path = '/api/chats/' + chat.id + '/task-card';
   return { ...server, path, post, headers };
 }
+
+async function say({post,path,app,headers}:Awaited<ReturnType<typeof fixture>>, text:string) {
+  const url = path.replace('/task-card','');
+  const result = await post(url+'/messages', {text,requestId:randomUUID()});
+  expect(result.statusCode,result.body).toBe(202);
+  let id='';
+  await vi.waitFor(async()=>{
+    const turn=(await app.inject({method:'GET',url,headers})).json().turns.at(-1);
+    expect(turn).toMatchObject({state:'completed',text});
+    id=turn.id;
+  });
+  return id;
+}
+
+it('honors a previous no-push limit in the current work without sharing a private conversation or affecting a different chat',async()=>{
+  const f=await fixture();
+  await say(f,'这次只交付代码差异，不要推送，也不要创建 PR。这个内部讨论不进任务。');
+  const text='帮我实现刚才的清空功能，清空后回到第一页。';
+  const card=TaskCard.parse((await f.post(f.path,{text,requestId:'make'})).json());
+  expect(card).toMatchObject({diffOnly:true,limitTurnId:expect.any(String),requestText:text});
+  expect(JSON.stringify(card)).not.toContain('这个内部讨论');
+  const id=(await f.post('/api/chats',{projectId:'prj_demo'})).json().id;
+  const other=(await f.post('/api/chats/'+id+'/task-card',{text,requestId:'make'})).json();
+  expect(other.diffOnly).toBeUndefined();
+});
+
+it('keeps read-only constraints, asks before carrying a scope and starts a fresh task without the previous restriction', async () => {
+  const f = await fixture();
+  const previous = await say(f,'只给建议，不要修改代码，只查 iOS 端。内部细节不要转发。');
+  const card = TaskCard.parse((await f.post(f.path, {text:'继续看刚才的登录问题',requestId:'check'})).json());
+  expect(card).toMatchObject({workType:'analysis',limitTurnId:previous,coveredThrough:null});
+  expect(JSON.stringify(card)).not.toContain('内部细节');
+  const url = f.path+'/'+card.id;
+  const result = await f.post(url+'/adjust',{expectedVersion:1,followUp:{turnId:previous,action:'apply',criterion:'只查 iOS 端'}});
+  expect(result.statusCode,result.body).toBe(200);
+  expect(result.json().acceptance.at(-1)).toBe('只查 iOS 端');
+  expect((await f.post(url+'/dismiss',{expectedVersion:2})).statusCode).toBe(200);
+  const fresh = TaskCard.parse((await f.post(f.path,{text:'新建任务，修复导入功能',requestId:'fresh'})).json());
+  expect(fresh.workType).toBe('bugfix');
+  expect(fresh.limitTurnId).toBeUndefined();
+});
+
+it('requires a decision on each post-draft message, then shares only confirmed criteria with the same task',async()=>{
+  const f=await fixture();
+  await f.cp.createEmployee({requestId:'analyst',templateId:'architect',name:'分析员',skills:['observe'],
+    responsibility:'排查原因',projectIds:['prj_demo']}, 'analyst');
+  const text='帮我分析这个项目的登录逻辑，只给修复建议，不要修改代码';
+  const card=TaskCard.parse((await f.post(f.path,{text,requestId:'draft'})).json());
+  expect(card.workType).toBe('analysis');
+  const url=f.path+'/'+card.id;
+  const first=await say(f,'只查 iOS 端。这个内部说明别转发。');
+  const after=(await f.app.inject({method:'GET',url:f.path.replace('/task-card',''),headers:f.headers})).json();
+  expect(after.turns.at(-1).reply).toContain('更新这张卡');
+  const second=await say(f,'顺便问一句，你怎么看这个方案？');
+  const start=(expectedVersion:number)=>f.post(url+'/start',{expectedVersion,requestId:'launch'});
+  expect((await start(1)).statusCode).toBe(409);
+  const discuss={turnId:second,action:'discuss'};
+  expect((await f.post(url+'/adjust',{expectedVersion:1,followUp:discuss})).statusCode).toBe(409);
+  const criterion='只查 iOS 端，安卓先不看。';
+  const change={expectedVersion:1,followUp:{turnId:first,action:'apply',criterion}};
+  const applied=TaskCard.parse((await f.post(url+'/adjust',change)).json());
+  expect(applied.acceptance.at(-1)).toBe(criterion);
+  expect((await f.post(url+'/adjust',change)).statusCode).toBe(409);
+  expect((await start(2)).statusCode).toBe(409);
+  const saved=TaskCard.parse((await f.post(url+'/adjust',{expectedVersion:2,followUp:discuss})).json());
+  expect(saved.acceptance).toEqual(applied.acceptance);
+  expect((await f.app.inject({method:'GET',url:f.path,headers:f.headers})).json().coveredThrough).toBe(second);
+  const res=await start(3);
+  expect(res.statusCode,res.body).toBe(200);
+  expect((await start(3)).json().taskId).toBe(res.json().taskId);
+  const task=f.cp.store.mustTask(res.json().taskId);
+  expect(task.work_kind).toBe('analysis');
+  expect(task.goal).toContain(criterion);
+  expect(task.goal+task.source_ref_json).not.toMatch(/内部说明|顺便问/);
+  expect(f.cp.teamTimeline(task.id).items).toContainEqual(expect.objectContaining({kind:'request',text:expect.stringContaining(criterion)}));
+});
 
 describe('project chat task cards', () => {
   it('binds generation to project and input, coalesces requests and rejects stale changes', async () => {
