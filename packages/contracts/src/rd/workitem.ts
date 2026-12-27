@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { requestsReadOnly } from './task-intent';
 
 export function hasTestIntent(goal: string): boolean {
   return /补测试|单测|单元测试|测试用例|覆盖率|集成测试|端到端|\b(?:e2e|tests?|spec)\b/iu.test(goal);
@@ -47,12 +48,30 @@ const WRITE_WORDS_EN = /\b(?:fix|implement|add|refactor|update|change|create|wri
 
 const includesAny = (text: string, words: readonly string[]): boolean => words.some((word) => text.includes(word));
 
+/** A filename such as src/main.ts is not a request for a particular branch. */
+export function requestedMainBranch(value: string) {
+  return /(?:^|origin\/|[^\w./-])(main|master)(?![\w./-])/iu.exec(value)?.[1]?.toLowerCase();
+}
+
+export function requestsLatestBranch(value: string) {
+  const text = value.replace(/(?:^|origin\/|[^\w./-])(?:main|master)(?![\w./-])/giu, s => s+'主分支').replace(/\s+/gu, '');
+  return /(?:最新|远端|上游|github|origin\/).{0,28}(?:主分支|主干|默认分支)|(?:主分支|主干|默认分支).{0,18}最新/iu.test(text);
+}
+
+export function suggestsCodeAnalysis(value: string) {
+  const text = value.replace(/\s+/gu,'');
+  return requestsReadOnly(text) || (requestsLatestBranch(text) && /(?:看|分析|核对|查|评估|检查|读|基于|根据)/u.test(text)
+    && !/(?:修复|开发|实现|提交|推送|合并|修改代码)/u.test(text.replace(/(?:最新|当前)?提交(?:号|版本)?/g,''))) ||
+    /(?:看|检查|评估|分析|审视).{0,20}(?:项目|代码库|仓库).{0,60}(?:需要提升|需要改进|不够好|不好用|不顺|不够聪明|有什么问题)/u.test(text);
+}
+
 /**
  * 默认推断（PRD FR-5.4）：评审、分析要求不含修改类词语，发布不要求；
  * 调用方可以用显式 `workKind` 覆盖推断结果。
  */
 export function inferWorkKind(goal: string): WorkKind {
   const text = goal.toLowerCase();
+  if (requestsReadOnly(text)) return 'analysis';
   const modifying = includesAny(text, WRITE_WORDS) || WRITE_WORDS_EN.test(text);
   if (!modifying && (includesAny(text, REVIEW_WORDS) || REVIEW_QUESTION.test(text))) return 'review';
   if (!modifying && (includesAny(text, ANALYSIS_WORDS) || ANALYSIS_WORDS_EN.test(text))) return 'analysis';

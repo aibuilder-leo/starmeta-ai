@@ -1,4 +1,4 @@
-import type { GoalBrief } from '@starmeta-ai/contracts/rd/browser';
+import { analysisThenBuild, requestsReadOnly, type GoalBrief } from '@starmeta-ai/contracts/rd/browser';
 
 const week = '日一二三四五六';
 export function localDate(time:number) {
@@ -8,7 +8,8 @@ export function localDate(time:number) {
 /** Present suggestions before the owner confirms. Never treat text as authority to change permissions. */
 export function goalIntent(text:string, now=Date.now()) {
   const input=text.trim();
-  const mode:GoalBrief['mode']=/只读|只分析|调研|不要改|不改代码|不(?:要)?修复|先分析/.test(input) ? 'analysis' :
+  const mode:GoalBrief['mode']=requestsReadOnly(input) ? 'analysis' : analysisThenBuild(input) ? 'delivery' :
+    /只读|只分析|调研|不要改|不改代码|不(?:要)?修复|先分析/.test(input) ? 'analysis' :
     /Galaxy|缺陷治理|[Pp][01].*(?:问题|缺陷|修复|提测)/i.test(input) ? 'galaxy' :
       /修复|开发|新增|修改|实现|重构|补充测试/.test(input) ? 'delivery' : 'analysis';
   const p0=/P0/i.test(input),p1=/P1/i.test(input);

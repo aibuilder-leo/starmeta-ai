@@ -11,7 +11,7 @@ export const TASK_CARD_CRITERION_LENGTH = 200;
 export const TASK_CARD_QUESTION_LIMIT = 2000;
 /** 仅对用户原话收紧交付范围。模型输出不能决定是否推送。 */
 export function requestsDiffOnly(text: string) {
-  return /(?:只|仅)(?:交付|提供|给|保留|输出|需要)?(?:代码)?(?:差异|补丁|diff|patch)|(?:不要|禁止|不允许|别|不)(?:推送|push|提(?:交)?pr|创建(?:合并请求|pr))/iu
+  return /(?:只|仅)(?:交付|提供|给|保留|输出|需要)?(?:代码)?(?:差异|补丁|diff|patch)|(?:不要|禁止|不允许|别|不用|不)(?:再|往远端|直接|自动)?(?:推送|推到远端|push|提(?:交)?pr|创建(?:合并请求|pr))/iu
     .test(text.replace(/\s+/gu, ''));
 }
 
@@ -55,6 +55,11 @@ export const TaskCard = z.strictObject({
   diffOnly: z.boolean().optional(),
   /** 由服务端根据独立工作区设置，客户端不能解除。 */
   diffOnlyRequired: z.literal(true).optional(),
+  /** Last user message accounted for by this draft. null means no previous turn. */
+  coveredThrough: z.uuid().nullable().optional(),
+  limitTurnId: z.uuid().optional(),
+  lastFollowUp: z.enum(['apply','discuss']).optional(),
+  latestBranch: z.literal(true).optional(),
   baseline: DeliveryBaseline.optional(),
   /** 从会议行动项整理出的任务卡，启动后写入任务来源。 */
   meetingAction: MeetingActionRef.optional(),
@@ -90,7 +95,11 @@ export const TaskCardAdjust = z.strictObject({
   assignments: choices.optional(),
   acceptance: TaskCardAcceptance.optional(),
   diffOnly: z.boolean().optional(),
-});
+  followUp: z.discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('apply'), turnId: z.uuid(), criterion: TaskCardAcceptance.element }),
+    z.strictObject({ action: z.literal('discuss'), turnId: z.uuid() }),
+  ]).optional(),
+}).refine(edit => !edit.followUp || Object.keys(edit).length === 2);
 /** 只读问题保留全文，标题单独限长。指定员工只能用于明确提供正文的项目草稿。 */
 export const TaskCardGenerate = z.strictObject({
   baseline: DeliveryBaselineRef.optional(),

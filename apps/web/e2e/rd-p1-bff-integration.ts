@@ -363,6 +363,15 @@ try {
   await expect(owner.getByRole('switch', { name: '紧急停用' })).toHaveCount(0);
   await owner.getByTestId('nav-desk').click();
   const ask = owner.getByTestId('ask-box');
+  const readOnlyGoal = '帮我分析这个项目的登录逻辑，只给修复建议，不要修改代码';
+  const beforeDraft = opened.cp.store.database.all('SELECT id FROM tasks');
+  await ask.getByRole('textbox').fill(readOnlyGoal);
+  await ask.getByRole('button',{name:'起草只读分析'}).click();
+  const analysis = owner.getByRole('dialog',{name:'确认任务范围'});
+  await expect(analysis.getByRole('button',{name:'开始只读分析'})).toBeEnabled();
+  expect(opened.cp.store.database.all('SELECT id FROM tasks')).toEqual(beforeDraft);
+  await analysis.getByRole('button',{name:'返回修改'}).click();
+  await expect(ask.getByRole('textbox')).toHaveValue(readOnlyGoal);
   await ask.getByRole('textbox').fill(workGoal);
   await ask.getByRole('button', { name: '发送' }).click();
   await expect(owner.getByRole('heading', { name: workGoal })).toBeVisible({ timeout: 35_000 });

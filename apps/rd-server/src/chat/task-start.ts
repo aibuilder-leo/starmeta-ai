@@ -16,6 +16,7 @@ export const CardSource = z.strictObject({
   baseline: DeliveryBaseline.optional(), designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(), groupTeam: GroupTeam.optional(),
   meetingAction: MeetingActionRef.optional(), intakeRef: IntakeRef.optional(),
   repositoryQuestion: z.string().min(1).max(TASK_CARD_QUESTION_LIMIT).optional(),
+  latestBranch: z.literal(true).optional(),
 });
 export type CardSource = z.infer<typeof CardSource>;
 
@@ -66,6 +67,7 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
     if (!design || card.needsDesign || build || review) throw new RdError(ErrorCodes.assignment_invalid, '请重新选择只读分析员工');
     const question = card.repositoryAnalysis ? card.requestText! : card.title;
     const source: CardSource = { cardId: card.id, stage: 'analysis', buildEmployeeId: null, designEmployeeId: design,
+      ...(card.latestBranch ? {latestBranch:true} : {}),
       ...(question !== card.title ? { repositoryQuestion: question } : {}),
       reviewEmployeeId: null, startedBy, title: card.title, acceptance: card.acceptance, ...(card.meetingAction ? { meetingAction: card.meetingAction } : {}) };
     const result = await dispatch({ requestId: 'card:' + card.id + ':analysis', goal: question + '\n\n验收：\n' + card.acceptance.join('\n'),
@@ -138,6 +140,6 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
     ...(revisions.length ? { delegateRevisions: revisions } : {}),
     ...(reviewer && reviewer.active_revision_id ? { reviewRevisionId: reviewer.active_revision_id } : {}),
     summary: source.groupTeam ? '群内任务已启动，主 Agent 负责分工和交付' :
-      '⚡ 任务启动，已自动建群 · 共享上下文：需求对话、项目约定、' + store.mustProject(task.project_id).name + ' 代码库',
+      '⚡ 任务启动，已自动建群 · 共享上下文：已确认的需求与验收条件、项目约定、' + store.mustProject(task.project_id).name + ' 代码库',
   } });
 }

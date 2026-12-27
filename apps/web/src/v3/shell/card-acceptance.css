@@ -1,4 +1,11 @@
 .sm-shell .card.task-proposal { overflow-wrap: anywhere; }
+.sm-shell .card-followup { color: var(--fg-2); }
+.sm-shell .card-followup b { color: var(--fg); }
+.sm-shell .card-followup p { margin: 4px 0 8px; }
+.sm-shell .card-followup textarea {
+  width: 100%; min-height: 56px; box-sizing: border-box; resize: vertical; font: inherit;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--fg); background: var(--surface);
+}
 .sm-shell .card.task-proposal dl { grid-template-columns: 3em minmax(0, 1fr); row-gap: 10px; }
 .sm-shell .criteria-list { margin: 0; padding-left: 1.55em; }
 .sm-shell .criteria-list li { white-space: pre-wrap; }

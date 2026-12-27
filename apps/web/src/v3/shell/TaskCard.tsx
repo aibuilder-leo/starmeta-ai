@@ -1,7 +1,7 @@
 import { readyForProject, projectStatus } from '../employee/assignments';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { CardAcceptance } from './CardAcceptance';
-import type { DeliveryBaselineRef, TaskCard, TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
+import { requestsDiffOnly, requestsReadOnly, TASK_CARD_CRITERION_LENGTH, TASK_CARD_MAX_CRITERIA, type ChatTurn, type DeliveryBaselineRef, type TaskCard, type TaskCardAdjust, type TaskCardStage } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 import { adminLink, shellLink } from './route';
 import { AssistantMark, EmpAv, employeeRole } from './parts';
@@ -24,6 +24,8 @@ export const cardApi = {
     post<TaskCard>(action(card, 'adjust'), { expectedVersion: card.version, needsDesign, assignments }),
   updateAcceptance: (card: TaskCard, acceptance: string[], diffOnly?: boolean) =>
     post<TaskCard>(action(card, 'adjust'), { expectedVersion: card.version, acceptance, diffOnly }),
+  followUp: (card: TaskCard, followUp: TaskCardAdjust['followUp']) =>
+    post<TaskCard>(action(card, 'adjust'), { expectedVersion: card.version, followUp }),
   start: (card: TaskCard) => post<{ card: TaskCard; taskId: string }>(action(card, 'start'), { expectedVersion: card.version }, true),
 };
 const workLabels = { feature: '新功能', bugfix: '缺陷修复', test: '测试补全', analysis: '分析', refactor: '重构' };
@@ -34,7 +36,31 @@ const pausedText = {
 };
 const labels = { design: '方案设计', build: '开发', review: '交叉检查' };
 
-export function TaskCardMessage({ card, project, projectName, employees, repeated, canAssign, refreshEmployees, onHire, onUpdate, onRetry }: {
+function FollowUp({card,turn,busy,decide}:{
+  card:TaskCard;turn:ChatTurn;busy:boolean;decide:(value:NonNullable<TaskCardAdjust['followUp']>)=>void;
+}) {
+  const [value,setValue]=useState(turn.text);
+  const criterion=value.trim();
+  const full=card.acceptance.length >= TASK_CARD_MAX_CRITERIA;
+  const limit=turn.text+'\n'+criterion;
+  const read=card.workType!=='analysis' && requestsReadOnly(limit);
+  return <section className="card-criteria card-followup" aria-label="待确认的补充">
+    <b>这条补充还没有写进任务卡</b>
+    <p>只把下方确认的文字加入验收条件。{read ? '同时改为只读分析。' :
+      card.workType!=='analysis' && requestsDiffOnly(limit) ? '同时限制为仅交付代码差异。' : ''}</p>
+    <textarea aria-label="补充验收条件" rows={2} value={value} disabled={busy} onChange={e=>setValue(e.target.value)} />
+    {full ? <p>已有六条验收条件，请先通过修改验收合并已有条目。</p> :
+      criterion.length>TASK_CARD_CRITERION_LENGTH && <p>请将补充缩短至 {TASK_CARD_CRITERION_LENGTH} 字以内。</p>}
+    <div className="acts">
+      <button type="button" className="btn ink" disabled={busy || full || !criterion || criterion.length>TASK_CARD_CRITERION_LENGTH}
+        onClick={()=>decide({turnId:turn.id,action:'apply',criterion})}>更新这张卡</button>
+      <button type="button" className="btn" disabled={busy} onClick={()=>decide({turnId:turn.id,action:'discuss'})}>只讨论，不修改任务</button>
+    </div>
+  </section>;
+}
+
+export function TaskCardMessage({ card, project, projectName, employees, repeated, canAssign, refreshEmployees, onHire, onUpdate, onRetry, limitSource, followUp, waiting }: {
+  limitSource?: string | undefined; followUp?: ChatTurn | undefined; waiting?: boolean;
   project: Project | undefined;
   card: TaskCard; projectName: string | undefined; employees: V3Employee[]; repeated:boolean; canAssign:boolean;
   refreshEmployees: () => Promise<boolean>;
@@ -101,6 +127,9 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
     <div className="m"><AssistantMark/><div className="body"><div className="who">星伴<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
         <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，员工会查看项目代码并提交分析报告。' : '任务卡已整理好，请核对验收条件和分工。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : card.title}</h2>
+          {card.latestBranch && <p>启动时核对 GitHub 最新主分支 {project?.baseBranch}，无法确认时暂停，不使用旧版本代替。</p>}
+          {limitSource && <details><summary>{analysis ? '沿用本次对话的分析范围' : '沿用本次对话中「不要推送」的要求'}</summary><p>{limitSource}</p></details>}
+          {!followUp && card.lastFollowUp && <p role="status">{card.lastFollowUp==='apply' ? '已将补充加入验收条件。' : '上一条仅用于讨论，任务要求未变。'}</p>}
           <dl>{card.baseline && <><dt>开发基线</dt><dd>{card.baseline.taskNumber} · v{card.baseline.deliveryVersion} · <code>{card.baseline.commitSha.slice(0,12)}</code></dd></>}
             {analysis ? <><dt>范围</dt><dd>{projectName} · <b>只读分析，不修改代码</b></dd></> : <><dt>项目</dt><dd>{projectName}</dd>
               <dt>安排</dt><dd>{workLabels[card.workType]} · <b>{card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>
@@ -136,6 +165,10 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
             <p className="tiny" role="status">暂无其他在线员工可交叉检查。添加本项目的评审员工后，点击「刷新名单」。</p>}
           {editing && !analysis && !card.baseline && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
           {card.state === 'proposed' && !noAnalyst && <div className="task-disclosure">{'开始后会自动建一个任务群，' + team + '都在群里。群内可见任务和项目上下文，私聊仍仅本人可见。'}</div>}
+          {followUp && !editing && !editingCriteria && <FollowUp key={followUp.id} card={card} turn={followUp}
+            busy={busy || !!waiting || followUp.state==='running'} decide={value=>void update(async()=>{
+              onUpdate(await cardApi.followUp(card,value));
+            })}/>}
           {checkout && canAssign && !editing && !noAnalyst && <div className="setup-reason">
             <b>还需项目负责人确认代码检出</b>
             <p>草稿已保留。确认检出后，仍需单独开始任务。</p>
@@ -163,7 +196,7 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
             : editing ? <><button className="btn ink" disabled={busy || stages.some(unavailable) || editing.version !== card.version}
               onClick={() => void update(async () => { onUpdate(await cardApi.adjust(editing, needsDesign, stages.flatMap(stage => selected[stage] ? [{ stage, employeeId: selected[stage]! }] : []))); edit(null); })}>确认分工</button>
               <button className="btn" disabled={busy} onClick={refreshTeam}>刷新名单</button>
-              <button className="btn" disabled={busy} onClick={() => { edit(null); setError(''); }}>取消</button></> : <><button className="btn ink" disabled={busy || checkout || stages.some(stale) || (!analysis && !assigned('build')) || ((analysis || card.needsDesign) && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>{analysis ? '开始只读分析' : '开始任务'}</button>
+              <button className="btn" disabled={busy} onClick={() => { edit(null); setError(''); }}>取消</button></> : <><button className="btn ink" disabled={busy || waiting || !!followUp || checkout || stages.some(stale) || (!analysis && !assigned('build')) || ((analysis || card.needsDesign) && !assigned('design'))} onClick={() => void update(async () => { const result = await cardApi.start(card); onUpdate(result.card); location.hash = shellLink('/g/' + result.taskId); })}>{analysis ? '开始只读分析' : '开始任务'}</button>
               <button ref={editButton} className="btn" disabled={busy} onClick={() => { setError(''); setCriteria(card); }}>{analysis ? '修改验收' : '修改验收与交付'}</button>
               <button className="btn" disabled={busy} onClick={refreshTeam}>调整分工</button></>}</div></>}</div></>}
       {error && <div role="alert" className="tiny">{error}</div>}</div></div></>;

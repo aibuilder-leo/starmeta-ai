@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import type { GroupSummary, ChatSummary, ChatTurn, ChatView } from '@starmeta-ai/contracts/rd/browser';
+import { analysisThenBuild, requestsLatestBranch, TASK_CARD_QUESTION_LIMIT, type GroupSummary, type ChatSummary, type ChatTurn, type ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { ProjectDraft } from './ProjectDraft';
 import { DraftActivity, DraftProgress, DraftShelf, useDraftActivity, useDrafts } from './DraftActivity';
 import { DraftMode, suggestedMode, useDraftMode } from './DraftMode';
@@ -690,6 +690,11 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const showModes = canAssign && !shortcut && (!visibleCard || visibleCard.state === 'started');
   const activeMode = showModes ? mode : 'chat';
   const last = activeView?.turns.at(-1);
+  const turns = activeView?.turns ?? [];
+  const covered = visibleCard?.coveredThrough;
+  const nextTurn = visibleCard?.state === 'proposed' && covered !== undefined
+    ? turns.slice(covered === null ? 0 : turns.findIndex(t=>t.id===covered)+1)
+      .find(t=>!t.reviewTaskId) : undefined;
   const followUp = last?.state==='completed' && !last.reviewTaskId && canAssign && !visibleCard && suggestedMode(last.text) === 'analysis';
   const generate = async (text?: string, options: Parameters<typeof cardApi.generate>[2] = {}, fromComposer?: string) => {
     if (sending || running || connection === 'unavailable') return;
@@ -718,7 +723,19 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
     const text = draft.value.trim();
     if (!text || sending || running || connection === 'unavailable') return;
     if (team.active) { await team.start(); return; }
-    if (activeMode !== 'chat') { await generate(text, {repositoryAnalysis:activeMode === 'analysis'}, text); return; }
+    if (activeMode !== 'chat') {
+      const analysis = activeMode === 'analysis';
+      const carry = analysis && !visibleCard && requestsLatestBranch(text) && last?.state==='completed' &&
+        !last.reviewTaskId && suggestedMode(last.text)==='analysis' && last.text !== text &&
+        /^(?:请|要|记得|帮我)?(?:看|基于|根据|用|查)/u.test(text) && text.length <= 60;
+      const question = carry ? last.text + '\n' + text : text;
+      if (analysis && question.length > TASK_CARD_QUESTION_LIMIT) {
+        setCardError('连同上一个问题超过 2000 字，请把本次要分析的内容写在一条消息里。');
+        return;
+      }
+      await generate(question, {repositoryAnalysis:analysis,designFirst:!analysis && analysisThenBuild(text)}, text);
+      return;
+    }
     if (/^\/do(?:\s|$)/iu.test(text)) { await generate(text.slice(3).trim() || undefined, {}, text); return; }
     setSending(true);
     try {
@@ -796,7 +813,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
           {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}
           {(activeView?.turns ?? []).map((turn) => <Turn key={turn.id} turn={turn} draft={draft} />)}
           {connection !== 'unavailable' && visibleCard && <TaskCardMessage project={overview?.projects?.find(p => p.id === visibleCard.projectId)} projectName={boundName} canAssign={canAssign} refreshEmployees={refreshEmployees}
-            repeated={last?.text === visibleCard.requestText} onHire={canManage ? () => onHire(visibleCard.projectId) : undefined} key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
+            repeated={turns.some(t=>t.text===visibleCard.requestText)} limitSource={turns.find(t=>t.id===visibleCard.limitTurnId)?.text} followUp={nextTurn} waiting={sending || !!running} onHire={canManage ? () => onHire(visibleCard.projectId) : undefined} key={visibleCard.id} card={visibleCard} employees={employees} onUpdate={setCard}
             onRetry={() => void generate(visibleCard.requestText ?? undefined, {designFirst:visibleCard.paused?.designFirst,
               meetingActionId:visibleCard.meetingAction?.id, preferredEmployeeId:visibleCard.paused?.preferredEmployeeId})} />}
           {connection !== 'unavailable' && !visibleCard && canAssign && last?.state === 'completed' && !last.reviewTaskId &&

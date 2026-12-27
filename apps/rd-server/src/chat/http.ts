@@ -76,8 +76,10 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
     const { owner, active, handoff } = identity(request);
     const chatId = id(request);
     const { employeeId, allowed } = liveAccess(request, owner, active, chatId);
-    return reply.code(202).send(service.send(owner, chatId, ChatSend.parse(request.body), allowed, handoff?.(),
-      employeeId ? () => privateLimit.take(owner) : undefined));
+    const body = ChatSend.parse(request.body);
+    const supplement = !employeeId && cards?.isDraftSupplement(chatId, body.text);
+    return reply.code(202).send(service.send(owner, chatId, body, allowed, handoff?.(),
+      employeeId ? () => privateLimit.take(owner) : undefined, supplement));
   });
   app.post(cancel, async (request, reply) => {
     service.cancel(identity(request).owner, id(request), ChatCancel.parse(request.body).turnId);

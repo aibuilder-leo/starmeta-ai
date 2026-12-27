@@ -23,6 +23,7 @@ export { AutonomyPolicy } from './session';
 // v3 浏览器安全增量：这些模块只依赖 zod，不含 node: 导入。
 export * from './budget';
 export * from './publish';
+export * from './task-intent';
 export * from './workitem';
 export * from './observation';
 export * from './audit';

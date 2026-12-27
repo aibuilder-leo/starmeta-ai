@@ -96,10 +96,56 @@ function fixture(fetchImpl: typeof fetch, options?: Partial<RepositoryOptions>) 
   const post = (url: string, payload: Record<string, unknown>, key = randomUUID()) => opened.app.inject({
     method: 'POST', url, headers: { ...header, 'idempotency-key': key }, payload,
   });
-  return { ...opened, db, checkout, config, post };
+  return { ...opened, db, checkout, config, post, upstream:fixture.path };
 }
 
 describe('repository onboarding', () => {
+  it('checks the registered remote at analysis start, imports missing objects and never advances the checkout', async () => {
+    let sha = '';
+    let repoId = 72;
+    const fetch = vi.fn<typeof globalThis.fetch>(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/user') return Response.json({login:'fixture-account'});
+      if (path === repoPath+'/branches/main') return Response.json({commit:{sha}});
+      expect(path).toBe(repoPath);
+      return Response.json({id:repoId, full_name:'acme/widget', default_branch:'main'});
+    });
+    const {cp,post,upstream,checkout,config,db,dataDir}=fixture(fetch);
+    const linked=await post(optionsPath, {source:'github-token', repository:'acme/widget',token});
+    const id=linked.json().project.id;
+    const project=cp.store.mustProject(id);
+    cp.store.updateProject(id,project.version,{settings:{...JSON.parse(project.settings_json),cloudAllowed:true,cloudFirstApproved:true}});
+    await cp.createEmployee({requestId:'read',name:'项目分析员',skills:['observe'],templateId:'architect',
+      responsibility:'只读分析',projectIds:[id]}, 'read');
+    const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+    const original=git(project.repo_path,'rev-parse','main');
+    const chat=(await post('/api/chats',{projectId:id})).json();
+    const path='/api/chats/'+chat.id+'/task-card';
+    const card=(await post(path,{requestId:'question',text:'要看最新版本的GitHub主分支代码',repositoryAnalysis:true})).json();
+    expect(card.latestBranch).toBe(true);
+    writeFileSync(join(upstream,'current.txt'),'new default branch');
+    git(upstream,'add','current.txt');
+    git(upstream,'-c','user.email=fixture@example.invalid','-c','user.name=Fixture','-c','commit.gpgsign=false','commit','-m','advance');
+    sha=git(upstream,'rev-parse','main');
+    expect(sha).not.toBe(original);
+    const start=()=>post(path+'/'+card.id+'/start',{requestId:'start',expectedVersion:card.version});
+    repoId=73;
+    const failed=await start();
+    expect(failed.body).toContain('未使用旧版本');
+    expect(db.all('SELECT * FROM tasks')).toHaveLength(0);
+    repoId=72;
+    const started=await start();
+    expect(started.statusCode,started.body).toBe(200);
+    const task=cp.store.mustTask(started.json().taskId);
+    expect(task).toMatchObject({base_sha:sha,work_kind:'analysis'});
+    expect(git(project.repo_path,'rev-parse','main')).toBe(original);
+    expect(git(project.repo_path,'show',sha+':current.txt')).toBe('new default branch');
+    const connections=new RepositoryConnections(db,dataDir,config);
+    expect(await connections.analysisHead(cp.store.mustProject(id))).toBe(sha);
+    expect(checkout).toHaveBeenCalledTimes(2);
+    expect(readFileSync(join(project.repo_path,'config'),'utf8')).not.toContain(token);
+  });
+
   it('validates a GitHub Token, registers an actual managed checkout and keeps the secret out of responses and git config', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + token);

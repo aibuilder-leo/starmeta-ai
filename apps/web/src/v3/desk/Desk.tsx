@@ -1,6 +1,8 @@
 import { hasReadyProject, readyForProject } from '../employee/assignments';
 import { useRef, useState } from 'react';
-import { inferWorkKind, matchesReviewRepository, registeredReviewRepository, type HandoffInboxItem, type ReviewTarget } from '@starmeta-ai/contracts/rd/browser';
+import { analysisThenBuild, inferWorkKind, matchesReviewRepository, registeredReviewRepository, requestsDiffOnly, suggestsCodeAnalysis, type HandoffInboxItem, type ReviewTarget, type TaskCard } from '@starmeta-ai/contracts/rd/browser';
+import { chatApi } from '../chat/transport';
+import { cardApi } from '../shell/TaskCard';
 import { api } from '../api';
 import { shellMode } from '../shell/route';
 import { MetricsLine, MetricsPanel } from '../MetricsPanel';
@@ -8,7 +10,7 @@ import { projectReady, ReadinessChecklist } from './ReadinessChecklist';
 import { changeRequestTerm, copy, LONG_WAIT_MS, v3Link, withTerm } from '../copy';
 import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { toneOf, userStateLabelOf, attentionText } from '../status';
-import { Avatar, Button, Chip, Dot, InlineError, ListShell, Status, Time, useAction, useNow, waitText } from '../ui';
+import { Avatar, Button, Chip, Dialog, Dot, InlineError, ListShell, Status, Time, useAction, useNow, waitText } from '../ui';
 import { PublishedDeliveryStatus } from '../work/DeliveryReview';
 
 interface DeskProps {
@@ -260,6 +262,7 @@ function AskBox({ initialGoal, initialProjectId, projects, requireProject, emplo
   preparationNeeded: boolean;
 }) {
   const [goal, setGoal] = useState(initialGoal ?? '');
+  const [proposal, setProposal] = useState<TaskCard>();
   const [selectedIds, setSelected] = useState<string[]>([]);
   const [chosenProject, setProject] = useState(initialProjectId ?? '');
   const { run, busy, error: actionError, clear } = useAction('派活失败');
@@ -271,7 +274,10 @@ function AskBox({ initialGoal, initialProjectId, projects, requireProject, emplo
   const iids = [...new Set(parsed?.targets.map((target) => target.iid) ?? [])];
   const reference = parsed && iids.length ? { iid: iids[0]!, instruction: parsed.instruction } : undefined;
   const instruction = reference?.instruction ?? goal.trim();
-  const workKind = requireProject ? 'code' : reference && !instruction ? 'review' : inferWorkKind(instruction);
+  const onlyRead = suggestsCodeAnalysis(instruction);
+  const staged = analysisThenBuild(instruction);
+  const draft = onlyRead || requestsDiffOnly(instruction) || staged;
+  const workKind = onlyRead ? 'analysis' : requireProject ? 'code' : reference && !instruction ? 'review' : inferWorkKind(instruction);
   const term = changeRequestTerm(project?.codeHostKind);
   const links = parsed?.targets.flatMap(reference => reference.link ? [reference.link] : []) ?? [];
   const provider = project?.codeHostKind;
@@ -286,13 +292,21 @@ function AskBox({ initialGoal, initialProjectId, projects, requireProject, emplo
   const ready = employees.filter((employee) => projectId ? readyForProject(employee, projectId) : !requireProject && hasReadyProject(employee));
   const selected = selectedIds.filter((id) => ready.some((employee) => employee.id === id));
   const disabled = Boolean(disabledReason);
-  const needsCheckoutConfirmation = project?.cloudAllowed === false && (requireProject || workKind === 'code' || workKind === 'review');
+  const needsCheckoutConfirmation = project?.cloudAllowed === false && (draft || requireProject || workKind === 'code' || workKind === 'review');
   const reviewReady = workKind !== 'review' || !reviewProblem;
-  const canSend = goal.trim().length > 0 && !busy && !disabled && !preparationNeeded && !needsCheckoutConfirmation && reviewReady && (!requireProject || Boolean(projectId));
+  const incompatible = draft && (selected.length>1 || (staged && !onlyRead && selected.length>0));
+  const canSend = goal.trim().length > 0 && !busy && !disabled && !preparationNeeded && !needsCheckoutConfirmation && reviewReady && (!(requireProject || draft) || Boolean(projectId)) && !incompatible;
 
   const send = async () => {
     if (!canSend) return;
     await run(async () => {
+      if (draft) {
+        const { id } = await chatApi.create(projectId);
+        const card = await cardApi.generate(id, goal.trim(), { repositoryAnalysis: onlyRead, designFirst: staged && !onlyRead, preferredEmployeeId: selected[0] });
+        if (card.state !== 'proposed') throw new Error('暂时没有整理好任务卡，请稍后重试。未启动任务。');
+        setProposal(card);
+        return;
+      }
       const mergeRequestIid = workKind === 'review' ? reference?.iid : undefined;
       const result = await api.createSession({
         goal: goal.trim(), ...(projectId ? { projectId } : {}),
@@ -309,6 +323,13 @@ function AskBox({ initialGoal, initialProjectId, projects, requireProject, emplo
       onChanged();
     });
   };
+
+  const start = async (card:TaskCard) => run(async()=>{
+    const result = await cardApi.start(card);
+    setProposal(undefined); setGoal(''); setSelected([]);
+    location.hash = v3Link('/w/' + encodeURIComponent(result.taskId));
+    onChanged();
+  });
 
   return (
     <div className={`v3-ask${disabled ? ' v3-ask-disabled' : ''}`} data-testid="ask-box">
@@ -334,11 +355,28 @@ function AskBox({ initialGoal, initialProjectId, projects, requireProject, emplo
           {projects.length !== 1 && <option value="">选择项目</option>}
           {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select>
-        <Button kind="primary" onClick={() => void send()} disabled={!canSend}>{selected.length > 1 ? '交给他们' : '发送'}</Button>
-        <InlineError message={actionError} onRetry={canSend ? send : undefined} onDismiss={clear} />
+        <Button kind="primary" onClick={() => void send()} disabled={!canSend}>{draft ? onlyRead ? '起草只读分析' : '生成任务卡' : selected.length > 1 ? '交给他们' : '发送'}</Button>
+        {!proposal && <InlineError message={actionError} onRetry={canSend ? send : undefined} onDismiss={clear} />}
       </div>
+      {proposal && <Dialog open size="md" title="确认任务范围" onClose={()=>{ if (!busy) {setProposal(undefined); clear();} }}>
+        <p>{project?.name} · <strong>{proposal.workType==='analysis' ? '只读分析，不修改代码' :
+          proposal.diffOnly ? '仅交付代码差异，不推送' : '按项目权限和执行计划，可能推送分支或创建合并请求'}</strong></p>
+        {proposal.latestBranch && <p>开工时核对 GitHub 最新主分支 {project?.baseBranch}。无法确认时暂停。</p>}
+        <p>{proposal.requestText}</p>
+        <ol>{proposal.acceptance.map((item,i)=><li key={i}>{item}</li>)}</ol>
+        {proposal.assignments.filter(a=>a.employeeId || a.problem).map(a=><p key={a.stage}>
+          {a.stage==='design' ? proposal.workType==='analysis'?'分析':'先出方案' : a.stage==='build'?'开发':'交叉检查'} · {a.problem ?? employees.find(e=>e.id===a.employeeId)?.name}</p>)}
+        <InlineError message={actionError} onDismiss={clear}/>
+        <div className="v3-hstack">
+          <Button disabled={busy} onClick={()=>{setProposal(undefined);clear();}}>返回修改</Button>
+          <Button kind="primary" disabled={busy || proposal.projectId!==project?.id || proposal.assignments.some(a=>!!a.problem)}
+            onClick={()=>void start(proposal)}>{proposal.workType==='analysis'?'开始只读分析':'开始任务'}</Button>
+        </div>
+      </Dialog>}
       {workKind === 'review' && <div className="v3-ask-hint" role="status">{reviewProblem ?? withTerm(`已识别 ${term} 编号 ${reference!.iid}`)}</div>}
-      <div className="v3-ask-hint">{disabledReason ?? (needsCheckoutConfirmation ? <a href={v3Link(`/p/${encodeURIComponent(projectId)}/run`)}>派活前，请由项目负责人确认代码检出</a>
+      <div className="v3-ask-hint">{disabledReason ?? (draft && !needsCheckoutConfirmation ? !projectId ? '请先选择项目' : incompatible ? '请切换到自动指派，在任务卡里核对分工。' :
+        onlyRead ? '只读分析，不修改代码。确认任务卡后才会查看代码。' : '先核对任务范围与交付方式，确认后才会开工。'
+        : needsCheckoutConfirmation ? <a href={v3Link(`/p/${encodeURIComponent(projectId)}/run`)}>派活前，请由项目负责人确认代码检出</a>
         : requireProject ? '选择项目后，可自动指派或指定一名员工完成开发任务。' : selected.length > 1 ? `多选组队协作（${selected.length} 名成员：主责 ${ready.find((e) => e.id === selected[0])?.name ?? ''}，各自独立沙箱）。` : selected.length === 1 ? `交给 ${ready.find((employee) => employee.id === selected[0])?.name ?? ''}；继续点选其他员工可组队协作。` : '不选人时由平台按能力、项目和在线状态自动指派；多选可组队协作。')}</div>
     </div>
   );

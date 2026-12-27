@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { TaskCardModelOutput, type ChatTurn, type EmployeeSkill, type TaskCardStage } from '@starmeta-ai/contracts/rd';
+import { analysisThenBuild, TaskCardModelOutput, type ChatTurn, type EmployeeSkill, type TaskCardStage } from '@starmeta-ai/contracts/rd';
 import type { ChatRuntime } from './service';
 
 export const TASK_CARD_PROMPT_VERSION = '5';
@@ -51,7 +51,7 @@ export function syntheticTaskCard(input: CardInput): TaskCardModelOutput {
   const matches = input.designSignals
     ? input.designSignals.filter(signal => goal.toLowerCase().includes(signal.toLowerCase())).slice(0, 4)
     : signals.filter(([, pattern]) => pattern.test(goal)).map(([label]) => label);
-  const workType = /排查|分析.{0,16}原因|只读|只分析|不要改.{0,3}代码/u.test(goal) ? 'analysis' : /修复|乱码|缺陷/u.test(goal) ? 'bugfix' : /补测试|单测|用例/u.test(goal) ? 'test' : /重构/u.test(goal) ? 'refactor' : 'feature';
+  const workType = analysisThenBuild(goal) ? (/修复/.test(goal) ? 'bugfix' : 'feature') : /排查|分析.{0,16}原因|只读|只分析|不要改.{0,3}代码/u.test(goal) ? 'analysis' : /修复|乱码|缺陷/u.test(goal) ? 'bugfix' : /补测试|单测|用例/u.test(goal) ? 'test' : /重构/u.test(goal) ? 'refactor' : 'feature';
   const needsDesign = workType !== 'analysis' && matches.length > 0;
   const eligible = input.employees.filter(employee => eligibleForStage(employee, 'build'));
   const build = (workType === 'test' ? eligible.find(e => e.templateId === 'test-engineer') : undefined) ?? eligible.find(e => e.templateId !== 'test-engineer');
