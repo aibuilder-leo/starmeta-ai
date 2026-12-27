@@ -113,7 +113,8 @@ it('keeps caller identity and destination out of external text and replies', () 
 });
 
 it('recognizes only whole progress queries, including older dispatch-prefixed replies', () => {
-  for (const text of ['T-1001 的修复进度怎么样了？','这个问题修复了吗？','请问 T-1001 完成了吗？','t-1001 现在进展如何？']) {
+  for (const text of ['T-1001 的修复进度怎么样了？','这个问题修复了吗？','请问 T-1001 完成了吗？','t-1001 现在进展如何？',
+    '这个任务现在做到哪一步了？','T-1001 处理得怎么样了？','现在进展到哪里了？']) {
     expect(wpsGroupProgress(text),text).toBe(true);
     expect(wpsMentionIntent(text)).toBe('question');
   }
@@ -122,6 +123,7 @@ it('recognizes only whole progress queries, including older dispatch-prefixed re
   expect(wpsGroupSupplement('另开任务，补一下验收条件。')).toBe(false);
   expect(wpsGroupSupplement('派活 修复结算，补充验收条件。')).toBe(false);
   expect(wpsGroupSupplement('请给 T-1003 补充要求，限定北区。')).toBe(true);
+  expect(wpsGroupSupplement('请再补充一条验收条件，空订单为零。')).toBe(true);
   for (const text of ['查看进度', '派活 查看进度', ' /do 查询进展 ', '进度如何？', '现在进展怎么样?', '安排开发：进展'])
     expect(wpsGroupProgress(text), text).toBe(true);
   for (const text of ['派活 查看进度页面加个筛选', '进度条', '开发查看进度功能', '派活 修复订单', '整理纪要', ''])

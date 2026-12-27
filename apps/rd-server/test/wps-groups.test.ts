@@ -145,8 +145,8 @@ it('freezes read-only group delivery at approval and completes the P1 report on 
     supplement:'pending_scope',text:change.text}));
   const conflict=await conversation.handle({...change,requestId:'conflict',text:'T-99998 补充验收条件，不要覆盖。'});
   expect(conflict[0]!.text).toContain('未找到唯一');
-  for (const text of [task().public_number+' 的修复进度怎么样了？','这个问题修复了吗？']) {
-    const replies=await conversation.handle({...request,text,requestId:'query-'+text.length,sourceMessageId:'state-'+text.length});
+  for (const [index,text] of [task().public_number+' 的修复进度怎么样了？','这个问题修复了吗？','这个任务现在做到哪一步了？'].entries()) {
+    const replies=await conversation.handle({...request,text,requestId:'query-'+index,sourceMessageId:'state-'+index});
     expect(replies[0]!.text).toContain(task().public_number+' 等待验收');
     expect(replies[0]!.card).toBeUndefined();
   }

@@ -45,27 +45,59 @@ type Timing = Pick<GoalBrief,'report'|'reportTime'|'reportWeekday'> & {
   deadline:string; chooseReport?:boolean; chooseDeadline?:boolean;
 };
 
-function goalTiming(input:string,now:number):Timing {
-  const hint:Timing = {report:'changes',deadline:''};
-  let schedule=input.replace(/明早/g,'明天早上').replace(/明晚/g,'明天晚上').replace(/今晚/g,'今天晚上');
-  const cycle = /每(?:个?星期|周)\s*([一二三四五六日天])?|每天|每日|日报|周报/u.exec(schedule);
-  if (cycle) {
-    hint.report=/每天|每日|日报/.test(cycle[0])?'daily':'weekly';
+// Consume reporting dates and clocks together. In particular, a second reporting weekday
+// must never become the deadline, even when the cadence needs manual confirmation.
+function separateReports(input:string,hint:Timing) {
+  let schedule=input.replace(/明早/g,'明天早上').replace(/明晚/g,'明天晚上').replace(/今晚/g,'今天晚上')
+    .replace(/早(?=[\d一二两三四五六七八九十])/gu,'早上').replace(/晚(?=[\d一二两三四五六七八九十])/gu,'晚上')
+    .replace(/每个?(?:周|星期)\s*(?:固定(?:在)?(?:周|星期)?)?/gu,'每周')
+    .replace(/每周([1-7])(?![\d:：点时])/gu,(_,n:string)=>'每周'+week[Number(n)%7]);
+  const cycles=/每周([一二三四五六日天])?|每天|每日|日报|周报|每月(?:[\d一二三四五六七八九十]+[号日])?|每个?工作日|隔周[一二三四五六日天]?|每[两二三四五六七八九十\d]+(?:周[一二三四五六日天]?|天|日)/gu;
+  // A report name can describe an already specified cadence (“每周一发周报”).
+  const matches=[...schedule.matchAll(cycles)].filter(part=>
+    !(part[0]==='周报' && schedule.includes('每周')) && !(part[0]==='日报' && /每天|每日/.test(schedule)));
+  if (matches.length>1) hint.chooseReport=true;
+  for (const cycle of matches.reverse()) {
+    const daily=/每天|每日|日报/.test(cycle[0]);
+    if (!daily && !/每周|周报/.test(cycle[0])) hint.chooseReport=true;
+    hint.report=daily?'daily':'weekly';
     if (cycle[1]) hint.reportWeekday=weekdayIndex(cycle[1]);
-    const rest=schedule.slice(cycle.index+cycle[0].length);
-    const match=clock.exec(rest);
     let end=cycle.index+cycle[0].length;
+    const more=cycle[1] && /^(?:(?:\s*[、和至到~-]\s*(?:周|星期)?[一二三四五六日天])|[一二三四五六日天](?![点时十]))+/u.exec(schedule.slice(end));
+    if (more) {hint.chooseReport=true;end+=more[0].length;}
+    const rest=schedule.slice(end);
+    const match=clock.exec(rest);
     if (match && /^\s*(?:(?:的|在|于|北京时间|汇报|同步|报告)\s*)*$/.test(rest.slice(0,match.index))) {
       const value=readClock(match);
       if(value) hint.reportTime=value;
       else hint.chooseReport=true;
       end+=match.index+match[0].length;
-    }
+    } else if (/^\s*(?:上午|下午|早上|中午|晚上|凌晨)/u.test(rest)) hint.chooseReport=true;
     schedule=schedule.slice(0,cycle.index)+' '+schedule.slice(end);
   }
-  if (/每月|每个?工作日|隔周|每[两二三四五六七八九十\d]+[周天日]|每(?:个?星期|周)[一二三四五六日天]\s*[、和至到~-]\s*(?:周)?[一二三四五六日天]/u.test(input)
-      || /每(?:个?星期|周)|每天|每日/u.test(schedule)) hint.chooseReport=true;
+  // “周一汇报” can be prefilled. A one-off date has no equivalent recurring schedule.
+  const dated=new RegExp('((?:本|下|这)?(?:周|星期)([一二三四五六日天])|[今明后]天)\\s*(?:'+clock.source+
+    ')?\\s*(?:向我|给我|跟我)?(?:汇报|同步进度|同步进展)(一次)?','gu');
+  return schedule.replace(dated,(phrase:string,day:string,weekday?:string)=>{
+    if (matches.length || hint.report!=='changes' || !weekday || /^(?:本|下|这)/.test(day) || phrase.endsWith('一次'))
+      hint.chooseReport=true;
+    else {
+      hint.report='weekly';
+      hint.reportWeekday=weekdayIndex(weekday);
+      const match=clock.exec(phrase.slice(day.length));
+      if (match) {
+        const value=readClock(match);
+        if (value) hint.reportTime=value;
+        else hint.chooseReport=true;
+      }
+    }
+    return ' ';
+  });
+}
 
+function goalTiming(input:string,now:number):Timing {
+  const hint:Timing = {report:'changes',deadline:''};
+  const schedule=separateReports(input,hint);
   const count=/(?<![\d一二三四五六七八九十])([1-9]\d?|一|两|二|三|四|五|六|七|八|九|十)\s*(个?星期|周|天)/.exec(schedule);
   const weekday=/(本|这|下)?(?:周|星期)([一二三四五六日天])/.exec(schedule);
   const calendar=/(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})(?:日|号)?/u.exec(schedule);

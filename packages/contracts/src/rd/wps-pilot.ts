@@ -33,7 +33,7 @@ export function wpsTaskNumbers(text:string) {
 export function wpsGroupSupplement(text:string) {
   const body = text.trim().replace(wpsDispatchPrefix,'');
   if (wpsNewTask.test(body)) return false;
-  const request=body.replace(taskNumber,'').replace(/^[，,：:\s]*(?:请|麻烦|帮我)?(?:给|对|为)?(?:这(?:个|条)?(?:任务|工作项|问题))?[，,：:\s]*/u,'');
+  const request=body.replace(taskNumber,'').replace(/^[，,：:\s]*(?:请|麻烦|帮我)?(?:给|对|为)?(?:这(?:个|条)?(?:任务|工作项|问题))?[，,：:\s]*(?:再|还要)?/u,'');
   return /^(?:补(?:充|一下|上)?(?:一条|一下)?(?:验收|条件|要求|说明|范围|约束)|补充(?:一下)?[，,:：]|追加|增加验收|(?:调整|变更|修改)(?:一下)?(?:范围|验收|要求)|顺便|改为只|按.+重出报告)/u.test(request);
 }
 
@@ -43,6 +43,8 @@ export function wpsGroupProgress(text: string) {
     .replace(/^(?:请问|麻烦|帮我|请)?(?:查看|查询|查一下|看看|现在|目前)?(?:这(?:个|条)?(?:问题|缺陷|任务|工作项))?(?:的|[，,:：])?(?:现在|目前)?/u,'')
     .replace(/[。?？!！]+$/u,'');
   return /^(?:修复|处理|开发)?(?:进度|进展|状态)(?:如何|怎么样|怎样|到哪了|是什么)?(?:了|呢)?$/u.test(body) ||
+    /^(?:做|进展|进行|开发|处理|推进)?到哪(?:一?步|里)?了(?:呢|吗)?$/u.test(body) ||
+    /^(?:修|做|处理|进展|修复)得(?:怎么样|如何|怎样)了?$/u.test(body) ||
     /^(?:已(?:经)?)?(?:修复|修好|解决|处理完|完成|做完|上线|交付)(?:了|好)?(?:吗|没|没有|了没)$/u.test(body);
 }
 
