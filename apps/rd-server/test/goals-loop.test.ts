@@ -363,6 +363,10 @@ it('only passes an approved check to the final task and distinguishes a mapped t
     review:{...learned.review!,lesson:'核对主题对比度。'}};
   expect(relevantLessons(sample,[other,other,other,learned,{...learned,simulated:true},
     {...learned,brief:{...sample,employeeId:'another'}}])).toEqual([learned]);
+  const criterion='交付修复差异和覆盖原问题的回归测试，本版验证通过并经人工验收。';
+  const saved={...learned,brief:{...sample,criterion}};
+  expect(relevantLessons({...other.brief,criterion},[saved])).toEqual([]);
+  expect(relevantLessons({...sample,objective:'防止同一批订单再次导入',criterion},[saved])).toEqual([saved]);
   expect((await draft(other.brief)).plan.lessons).toEqual([]);
   const g=await draft(sample);
   expect(g.plan.recheck).toMatchObject({source:learned.id,previous:sample.criterion,delivery:1});

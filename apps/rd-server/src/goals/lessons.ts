@@ -10,14 +10,16 @@ function terms(text:string) {
 // Input has already been filtered by owner, current grants, and the validity of the last evidence.
 // Preserve reverse confirmation order for ties. Never retrieve an unrelated lesson just to fill a slot.
 export function relevantLessons(brief:GoalBrief, history:DelegatedGoal[]) {
-  const wanted=terms(brief.objective+' '+brief.criterion+' '+(brief.metric?.label??''));
+  // The form pre-fills the same acceptance text for unrelated work in each mode.
+  // Match the new subject, never the presence of that shared text.
+  const wanted=terms(brief.objective+' '+(brief.metric?.label??''));
   return history.flatMap(goal=>{
     const b=goal.brief;
     if (!goal.review?.learnedAt || goal.state!=='achieved' || goal.simulated || b.employeeId!==brief.employeeId ||
       b.projectId!==brief.projectId || b.mode!==brief.mode) return [];
-    const relevant=terms([b.objective,b.criterion,b.metric?.label,goal.review.lesson].join(' '));
+    const relevant=terms([b.objective,b.metric?.label,goal.review.lesson].join(' '));
     const hits=[...wanted].filter(word=>relevant.has(word));
-    const exact=brief.objective===b.objective || (brief.criterion===b.criterion && terms(brief.criterion).size>=2) ||
+    const exact=brief.objective===b.objective ||
       (brief.galaxy && brief.galaxy.requirement===b.galaxy?.requirement);
     if (!exact && hits.length<2 && !hits.some(word=>word.length>=4)) return [];
     return [{goal,score:(exact?100:0)+hits.length}];
