@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { PersonalCommand, PersonalEvidence, PersonalFinding, PersonalItem } from '@starmeta-ai/contracts/rd/browser';
 import { v3Link } from '../copy';
 import { TaskPicker, type Projects } from './Intake';
-import type { TaskRef } from './route';
+import { localTime, type TaskRef } from './route';
 
 type Payload<T> = T extends PersonalCommand ? Omit<T, 'expectedVersion'> : never;
 export type Command = (payload: Payload<PersonalCommand> | { action: 'delete' }) => Promise<boolean>;
@@ -127,10 +127,6 @@ type Action = 'watch' | 'link' | 'append' | 'resolve' | 'stop' | 'unlink' | 'del
 const confirms = { watch: '确认跟进', link: '确认关联', append: '保存并核对', resolve: '确认解决',
   stop: '确认停止', unlink: '确认解除', delete: '确认删除' };
 
-function localTime(value: number) {
-  const time = new Date(value);
-  return new Date(value - time.getTimezoneOffset() * 60_000).toISOString().slice(0,16);
-}
 const future = (value: string | null) => value && Date.parse(value) > Date.now() ? localTime(Date.parse(value)) : '';
 
 function ActionForm({ item, projects, run, action, close, paused, busy }: DetailProps & { action: Action; close: () => void }) {

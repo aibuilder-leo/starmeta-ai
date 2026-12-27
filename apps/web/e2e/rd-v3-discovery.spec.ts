@@ -191,6 +191,32 @@ test('只读预览不拉取个人探索记录，也不能启动研究', async ({
   expect(state.writes).toEqual([]);
 });
 
+test('采纳后按依据和观测周期推荐下一步，刷新后直接查看本人已有的任务和目标',async({page})=>{
+  const decision={verdict:'adopt',at} as const;
+  const monitor={...example,id:'889b41b8-9a25-4d7b-acd6-7ae1446c258e',title:'跟踪提交失败率',decision,measure:'连续两周记录失败率'};
+  const current={...report,ideas:[{...example,decision},{...opportunity,decision},monitor]};
+  const state=await setup(page,{...completed,reports:[current]},false,true);
+  await page.goto('/#/v3/explore?shell=3');
+  const actions=(title:string)=>page.getByRole('article',{name:title}).locator('.discovery-next');
+  await expect(actions(example.title).getByRole('button').first()).toHaveText('创建任务卡');
+  await expect(actions(opportunity.title)).toContainText('推荐先补证据');
+  await expect(actions(opportunity.title).getByRole('button').first()).toHaveText('交给助理核对');
+  await expect(actions(monitor.title).getByRole('button').first()).toHaveText('委托目标');
+  const common={reportId:report.id,projectId:'board'};
+  const goalId='119b41b8-9a25-4d7b-acd6-7ae1446c258e';
+  state.view={...state.view,links:[
+    {...common,ideaId:monitor.id,kind:'goal',goalId,state:'active'},
+    {...common,ideaId:example.id,kind:'task',taskId:'t1',state:'review'},
+    {...common,ideaId:opportunity.id,kind:'card',chatId:goalId,state:'proposed'},
+  ]};
+  await page.reload();
+  await expect(actions(example.title).getByRole('link',{name:/成果待审/})).toHaveAttribute('href','#/v3/g/t1');
+  await expect(actions(monitor.title).getByRole('link',{name:/目标 · 推进中/})).toHaveAttribute('href',new RegExp(goalId));
+  await expect(actions(opportunity.title).getByRole('link',{name:/尚未开工/})).toHaveAttribute('href','#/v3/chat/'+goalId);
+  await expect(page.getByRole('button',{name:/创建任务卡|委托目标/})).toHaveCount(0);
+  expect(state.writes).toEqual([]);
+});
+
 test('可验证的跨项目建议需选项目，确认只生成一次任务卡，返回复用同一草稿', async ({ page }) => {
   const state = await setup(page, completed);
   const chat = { id:'22345678-1234-4234-9234-123456789abc', title:'重复交付', projectId:'editor', createdAt:at, updatedAt:at };
@@ -226,7 +252,8 @@ test('可验证的跨项目建议需选项目，确认只生成一次任务卡�
   await page.getByRole('button',{name:'主动探索',exact:true}).click();
   await expect(idea.getByRole('link',{name:/查看已生成的任务卡/})).toHaveAttribute('href','#/v3/chat/' + chat.id);
   await expect(create).toHaveCount(0);
-  expect(requests).toEqual([{projectId:'editor'},{text:'验证重试',requestId:expect.any(String)}]);
+  expect(requests).toEqual([{projectId:'editor',discovery:{reportId:report.id,ideaId:example.id}},
+    {text:'验证重试',requestId:expect.any(String)}]);
   expect(state.writes).toEqual([]);
 });
 

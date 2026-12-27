@@ -11,6 +11,7 @@
   font-size: 13px; white-space: nowrap; padding: 4px 0;
 }
 .sm-shell .brief-meta .pa-brief-link:hover { text-decoration: underline; }
+.pa-stop-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:16px; }
 @media (max-width: 650px), (min-width: 901px) and (max-width: 1180px) {
   .sm-shell .main-head:has([data-testid="watch-task"]) { flex-wrap: wrap; }
   .sm-shell .main-head:has([data-testid="watch-task"]) .title { flex-basis: calc(100% - 48px); }

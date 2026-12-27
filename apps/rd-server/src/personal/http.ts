@@ -18,13 +18,26 @@ export function registerPersonalAgent(app: FastifyInstance, agent: PersonalAgent
     routes.addHook('onRequest', async (_req, reply) => { reply.header('Cache-Control', 'private, no-store'); });
     routes.get(root, async req => ({ items: agent.list(viewer(req)) }));
     routes.get(root + '/unread', async req => ({ unread: agent.unread(viewer(req)) }));
+    routes.get(root+'/watch',async req=>{
+      const key=z.string().min(1).max(200);
+      const {projectId,taskId}=z.strictObject({projectId:key,taskId:key}).parse(req.query);
+      return {watch:agent.watch(viewer(req),projectId,taskId)};
+    });
     routes.get(root + '/tasks', async req => {
       const key = z.string().min(1).max(200);
       const { projectId, taskId } = z.strictObject({ projectId: key, taskId: key.optional() }).parse(req.query);
       return { tasks: agent.tasks(viewer(req), projectId, taskId) };
     });
-    routes.post(root, async req => agent.create(viewer(req), PersonalCreate.parse(req.body)));
-    routes.post(root + '/:id', async req => agent.command(viewer(req), id(req), PersonalCommand.parse(req.body)));
+    routes.post(root, async req => {
+      const owner=viewer(req);
+      const input=PersonalCreate.safeParse(req.body);
+      if (!input.success) throw new RdError(ErrorCodes.validation,'请核对材料、工作项和跟进时间。');
+      return agent.create(owner,input.data);
+    });
+    routes.post(root + '/:id', async req => {
+      const result=await agent.command(viewer(req), id(req), PersonalCommand.parse(req.body));
+      return (req.query as {ack?:string}).ack==='1' ? {state:result.state} : result;
+    });
     routes.delete(root + '/:id', async req => {
       const { expectedVersion } = z.strictObject({ expectedVersion: z.coerce.number().int().positive() }).parse(req.query);
       agent.delete(viewer(req), id(req), expectedVersion);

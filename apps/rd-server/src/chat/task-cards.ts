@@ -13,6 +13,7 @@ import { currentCard } from '../control-plane/design-stage';
 import { eligibleForStage, modelTaskCard, recentCardTurns, syntheticTaskCard, taskCardPrompt, TASK_CARD_PROMPT_VERSION, type CardInput } from './task-card-prompt';
 import { loadEmployeeConfiguration } from '../agent-config';
 import { parseEmployeeSkills } from '../control-plane/shared';
+import type { DiscoveryLink, DiscoverySource } from '@starmeta-ai/contracts/rd';
 
 export const cardSchema = `
 CREATE TABLE IF NOT EXISTS chat_task_cards (
@@ -73,6 +74,39 @@ export class TaskCards {
 
   constructor(private readonly db: Db, private readonly chat: ChatService, private readonly runtime: ChatRuntime,
     private readonly store: Store, private readonly simulated: boolean) { db.exec(cardSchema); }
+
+  checkDiscoveryDraft(owner:string,project:string,source:DiscoverySource) {
+    const exists=this.discoveryCards(owner,[source.reportId]).some(row=>
+      row.projectId===project && row.ideaId===source.ideaId);
+    if (exists) throw new RdError(ErrorCodes.version_conflict,'已有对应的任务卡，请刷新后从建议查看。');
+  }
+
+  // The link belongs to the first draft only. A later, unrelated turn in the same chat must never replace it.
+  private discoveryCards(owner:string,reports:string[]) {
+    if (!reports.length) return [];
+    return this.db.all<DiscoverySource & {projectId:string;card_json:string}>(`
+      SELECT d.report_id reportId,d.idea_id ideaId,k.project_id projectId,k.card_json
+      FROM chat_discovery_links d JOIN chats c ON c.id=d.chat_id
+      JOIN chat_task_cards k ON k.rowid=(SELECT MIN(rowid) FROM chat_task_cards WHERE chat_id=c.id)
+      WHERE d.report_id IN (SELECT value FROM json_each(?)) AND c.owner=? AND NOT c.deleting
+        AND k.owner=c.owner AND k.project_id=c.project_id AND k.turn_seq=0 AND k.request_text IS NOT NULL
+        AND k.state!='dismissed'`,JSON.stringify(reports),owner);
+  }
+
+  discoveryLinks(owner:string,reports:string[],readable:(taskId:string)=>boolean):DiscoveryLink[] {
+    return this.discoveryCards(owner,reports).flatMap<DiscoveryLink>(({reportId,ideaId,card_json})=>{
+      const saved=TaskCard.parse(JSON.parse(card_json));
+      const ref={reportId,ideaId,projectId:saved.projectId};
+      if (saved.state==='proposed'||saved.state==='paused')
+        return [{...ref,kind:'card',chatId:saved.chatId,state:saved.state}];
+      if (!saved.startedTaskId || !readable(saved.startedTaskId)) return [];
+      const card=currentCard(this.store,saved);
+      const id=card.startedPlan?.buildTaskId??saved.startedTaskId;
+      if (id!==saved.startedTaskId && !readable(id)) return [];
+      const task=this.store.getTask(id);
+      return task?.project_id===ref.projectId ? [{...ref,kind:'task',taskId:id,state:task.state}] : [];
+    });
+  }
 
   /** Reconcile the crash gap between committing a work item and saving its chat card. Never dispatch here. */
   recover() {
@@ -299,6 +333,10 @@ export class TaskCards {
         paused: output ? null : { reason, at, ...(preferred ? { preferredEmployeeId: preferred } : {}), ...(body.designFirst ? { designFirst: true } : {}) }, startedTaskId: null, startedPlan: null, designHandoff: null,
         requestText, simulated: this.simulated, createdAt: at, updatedAt: at });
       this.db.tx(() => {
+        // Two tabs can both enter generation before either chat has a card.
+        const origin=this.db.get<DiscoverySource>(`SELECT report_id reportId,idea_id ideaId FROM chat_discovery_links
+          WHERE chat_id=? AND NOT EXISTS(SELECT 1 FROM chat_task_cards WHERE chat_id=?)`,ctx.chatId,ctx.chatId);
+        if (origin && !seq && requestText) this.checkDiscoveryDraft(ctx.owner,projectId,origin);
         this.db.run('INSERT INTO chat_task_cards(id,chat_id,owner,project_id,request_id,turn_seq,request_text,version,state,card_json,input_hash,prompt_version,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
           card.id, ctx.chatId, ctx.owner, projectId, body.requestId, seq, requestText, card.version, card.state, JSON.stringify(card), hash, TASK_CARD_PROMPT_VERSION, at);
         this.db.run('INSERT INTO chat_card_requests VALUES(?,?,?,?)', ctx.chatId, body.requestId, card.id, digest);

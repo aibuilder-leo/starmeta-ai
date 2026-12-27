@@ -13,6 +13,16 @@ const goal = { id,brief,plan,version:1,revision:1,employee:'小林',employeeRevi
   nextAt:null,message:'请核对结果',unread:true,work:[work],events:[],measurement:null,review:null };
 
 describe('目标委托契约', () => {
+  it('keeps a private lesson distinct from an approved check and requires current test evidence',()=>{
+    const recheck={source:id,learnedAt:goal.createdAt,previous:'检查空值',check:'空渠道不产生重复订单'};
+    const linked={...plan,recheck,lessons:['上次未检查渠道缺失']};
+    const proof={...work,recheckCommands:['same-file']};
+    expect(GoalPlan.safeParse({...plan,recheck}).success).toBe(false);
+    expect(DelegatedGoal.safeParse({...goal,plan:linked,work:[proof]}).success).toBe(true);
+    expect(DelegatedGoal.safeParse({...goal,work:[proof]}).success).toBe(false);
+    expect(GoalWork.safeParse({...proof,state:'simulated'}).success).toBe(false);
+    expect(GoalCommand.safeParse({action:'revise',id,expectedVersion:1,steps:plan.steps,recheck:'x'.repeat(201)}).success).toBe(false);
+  });
   it('does not promote a hidden report or allow a stale report to receive decisions',()=>{
     const view={version:1,phase:'completed',projects:[],focus:'',cadence:'once',team:[],
       nextCheckAt:null,lastCheckedAt:null,issue:null,reports:[]};

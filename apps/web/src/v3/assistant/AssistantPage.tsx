@@ -108,6 +108,11 @@ export default function AssistantPage({ overview, route, refreshCount, draft }: 
     void change(() => post<PersonalItem>(assistantApi, data, true), 'create');
   }
 
+  function resume(item:PersonalItem,dueAt:string) {
+    void change(()=>post<PersonalItem>(assistantApi+'/'+encodeURIComponent(item.id),
+      {action:'watch',expectedVersion:item.version,dueAt}),'create');
+  }
+
   const command: Command = async value => {
     if (!selected) return false;
     const path = assistantApi + '/' + encodeURIComponent(selected.id);
@@ -139,7 +144,7 @@ export default function AssistantPage({ overview, route, refreshCount, draft }: 
       {paused && <p className="pa-alert">紧急停用中，暂时无法发起新核对。</p>}
       {!visible ? !failed && <p role="status">正在读取个人事项…</p>
         : creating ? <Intake key={JSON.stringify([route.task, !!draft])} draft={draft} projects={ownerProjects} initial={route.task} existing={visible.filter(item => !finished(item))}
-            busy={busy || paused} submit={create} error={error}/>
+            busy={busy || paused} submit={create} resume={resume} error={error}/>
         : !route.id ? <Inbox items={visible}/>
         : selected ? <Detail key={selected.id} item={selected} projects={ownerProjects} busy={busy} paused={paused} error={error} run={command}/>
         : <p role="status">找不到这条跟进记录，可能已删除或权限已变更。</p>}

@@ -62,7 +62,8 @@ function assessment(g:DelegatedGoal, problem:string|null, now:number, same:boole
 
 // An upstream status update can change sort order without changing the accepted set of candidates.
 const signature = (items:GoalWork[]) => requestHash([...items].sort((a,b)=>a.ref.localeCompare(b.ref)).map(w=>[w.ref,w.title,w.priority??null,w.taskId??null,
-  w.state,w.delivery??null,w.commit??null,w.evidenceId??null,w.state==='verified' ? w.tests??0 : w.fingerprint??null]));
+  w.state,w.delivery??null,w.commit??null,w.evidenceId??null,w.state==='verified' ? w.tests??0 : w.fingerprint??null,
+  w.recheckCommands??null]));
 export const sameWork = (a:GoalWork[], b:GoalWork[]) => signature(a)===signature(b);
 // For retention only. Permission checks and lesson reuse always compare the actual receipt state.
 const candidateSet = (items:GoalWork[]) => items.map(w=>w.state==='releasing'||w.state==='refreshing'

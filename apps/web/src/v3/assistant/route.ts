@@ -13,3 +13,8 @@ export function assistantRoute(id: string | undefined, hash: string): AssistantR
 
 export const assistantLink = (id?: string) => v3Link('/assistant' + (id ? '/' + encodeURIComponent(id) : ''));
 export const assistantApi = '/api/personal-agent';
+
+export function localTime(value: number) {
+  const time = new Date(value);
+  return new Date(value - time.getTimezoneOffset() * 60_000).toISOString().slice(0,16);
+}

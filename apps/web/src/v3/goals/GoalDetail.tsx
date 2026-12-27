@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { GoalSnapshot, goalMetricMet, type DelegatedGoal, type GoalCommand, type GoalState, type GoalStep, type GoalWork } from '@starmeta-ai/contracts/rd/browser';
+import { GoalSnapshot, goalMetricMet, type DelegatedGoal, type GoalCommand, type GoalStep, type GoalWork } from '@starmeta-ai/contracts/rd/browser';
 import { rd } from '../http';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import { adminLink, shellLink } from '../shell/route';
@@ -7,8 +7,8 @@ import { v3Link } from '../copy';
 import { goalLink } from './Entry';
 import { modes, reports } from './NewGoal';
 
-export const states:Record<GoalState,string>={draft:'待确认',active:'推进中',risk:'临近截止',blocked:'需处理',ready:'待验收',
-  achieved:'已达成',rechecking:'核对中',paused:'已暂停',expired:'已到期',stopped:'已结束',revoked:'授权变化'};
+import { states } from './labels';
+export { states };
 const stages:Record<GoalWork['state'],string>={planned:'待推进',running:'执行中',blocked:'受阻',review:'待审阅',
   verified:'已核验',releasing:'回收中',refreshing:'等待同步',simulated:'模拟',unknown:'待核实'};
 const kinds={plan:'计划',progress:'进度',risk:'风险',report:'汇报',decision:'决定',review:'复盘',learning:'经验'};
@@ -41,6 +41,36 @@ function PlanEditor({g,send,cancel,busy,canAnalyze}:Omit<Props,'shell'>&{cancel:
     <div className="goal-row">{canAnalyze&&steps.length<4&&<button type="button" onClick={()=>set([{kind:'analysis',title:'',instruction:'',check:''},...steps])}>添加前置分析</button>}
       <button className="goal-primary">保存计划</button><button type="button" onClick={cancel}>取消</button></div>
   </fieldset></form>;
+}
+
+function Recheck({g,send,busy}:Pick<Props,'g'|'send'|'busy'>) {
+  const source=g.plan.recheck!;
+  const [text,set]=useState(source.check??'');
+  const save=(recheck:string|null)=>send({action:'revise',...version(g),steps:g.plan.steps,recheck});
+  const work=g.work.at(-1);
+  return <div className="goal-note">
+    <div className="goal-row"><strong>从上次经验到本次自检</strong>
+      <a href={goalLink(source.source)}>查看或更正原经验</a></div>
+    <p>上次验收{source.delivery?' · 第 '+source.delivery+' 版':''} · {source.previous}</p>
+    <p>已确认的经验 · {g.plan.lessons[0]}</p>
+    {source.check&&<p>本次自检 · {source.check}</p>}
+    {g.state==='draft'?<>
+      <label className="goal-form">本次要额外核对什么？
+        <textarea rows={2} maxLength={200} value={text} disabled={busy} onChange={e=>set(e.target.value)}
+          placeholder="写下可验证的条件，例如重复导入同一批次时不新增记录"/>
+      </label>
+      <small>纳入后，这条条件会随最后一步发到任务群。请先去掉私密信息。</small>
+      <div className="goal-row">
+        <button disabled={busy||!text.trim()||text.trim()===source.check} onClick={()=>void save(text.trim())}>
+          {source.check?'更新自检项':'纳入本次自检'}</button>
+        {source.check&&<button disabled={busy} onClick={()=>void save(null)}>移除自检项</button>}
+      </div>
+    </>:!source.check?<small>本次仅作规划参考，未追加自检条件。</small>:
+      g.simulated||work?.state==='simulated'?<small>模拟结果，尚无实际自检证据。</small>:
+      work?.recheckCommands?.length?<p>第 {work.delivery} 版 · <code>{work.commit?.slice(0,12)}</code> · 对应测试已通过 · {work.recheckCommands.join('、')}</p>:
+      work?.kind==='analysis'?<small>只读分析不运行测试，请在报告中核对这条条件。</small>:
+      <small>{work?.delivery?'本版未找到对应的通过测试，仍需核实。':'交付后将核对这条条件对应的测试。'}</small>}
+  </div>;
 }
 
 function WorkList({g,shell}:{g:DelegatedGoal;shell:boolean}) {
@@ -187,7 +217,9 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
     <section>
       <div className="goal-row"><h2>工作计划</h2><small>第 {g.revision} 版 · {g.plan.planner==='rules'?'按接单规则规划':g.plan.planner==='model'?'员工规划':'模拟规划'}</small></div>
       <p>{g.plan.approach}</p>
-      {!!g.plan.lessons.length&&<details><summary>参考了 {g.plan.lessons.length} 条已确认经验</summary>{g.plan.lessons.map((text,i)=><p key={i}>{text}</p>)}</details>}
+      {g.plan.recheck&&<Recheck key={g.revision} g={g} busy={busy||editing} send={send}/>}
+      {!!g.plan.lessons.length&&(!g.plan.recheck||g.plan.lessons.length>1)&&<details>
+        <summary>参考了 {g.plan.lessons.length} 条已确认经验</summary>{g.plan.lessons.map((text,i)=><p key={i}>{text}</p>)}</details>}
       {editing&&draft?<PlanEditor g={g} busy={busy} send={send} canAnalyze={canAnalyze} cancel={()=>edit(false)}/>:<WorkList g={g} shell={shell}/>}
       {!g.work.length&&<p className="goal-muted">等待匹配问题。没有可核实的问题时，目标不会自动达标。</p>}
     </section>

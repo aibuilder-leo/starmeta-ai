@@ -519,6 +519,36 @@ describe('project chat task cards', () => {
     expect(rules).toContain('test-engineer');
   });
 
+  it('tracks one discovery draft across tabs and only links to tasks the caller can still read',async()=>{
+    const {cp}=await fixture();
+    const db=openChatDatabase(':memory:');
+    const runtime:ChatRuntime={async run(){throw Error('unexpected runtime');}};
+    const chat=new ChatService(db,runtime,()=>false);
+    const cards=new TaskCards(db,chat,runtime,cp.store,true);
+    cleanup.push(async()=>{await cards.close();await chat.close();db.raw.close();});
+    const source={reportId:crypto.randomUUID(),ideaId:crypto.randomUUID()};
+    const owner='alice',projectId='prj_demo';
+    const make=()=>({owner,chatId:chat.createFromDiscovery(owner,projectId,source).id,authorize:()=>{}});
+    const one=make(),two=make();
+    const generate=(ctx:typeof one)=>cards.generate(ctx,{requestId:'draft',text:'修复导入时的重复记录'});
+    const card=await generate(one);
+    await expect(generate(two)).rejects.toMatchObject({code:'version_conflict'});
+    const links=(who=owner,visible=true)=>cards.discoveryLinks(who,[source.reportId],()=>visible);
+    expect(links()).toEqual([{...source,projectId,chatId:one.chatId,kind:'card',state:'proposed'}]);
+    expect(links('bob')).toEqual([]);
+    expect(cards.discoveryLinks(owner,[crypto.randomUUID()],()=>true)).toEqual([]);
+    const now=new Date().toISOString();
+    cp.store.database.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,created_at,updated_at)
+      VALUES('linked','T-9031','导入','修复','dev','prj_demo','review','fixture','trace','{}',?,?)`,now,now);
+    db.run("UPDATE chat_task_cards SET state='started',card_json=? WHERE id=?",
+      JSON.stringify({...card,state:'started',startedTaskId:'linked'}),card.id);
+    expect(links()).toEqual([{...source,projectId,kind:'task',taskId:'linked',state:'review'}]);
+    expect(links(owner,false)).toEqual([]);
+    await chat.remove(owner,one.chatId);
+    expect(links()).toEqual([]);
+    expect((await generate(two)).chatId).toBe(two.chatId);
+  });
+
   it('regenerates after a prompt change but keeps the original receipt for idempotent retries', async () => {
     const { cp } = await fixture();
     const db = openChatDatabase(':memory:');

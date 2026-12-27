@@ -109,6 +109,34 @@ try {
   await page.goto(frontend + '/#/v3/desk?shell=0');
   await page.getByTestId('nav-assistant').click();
   await expect(button('填入示例')).toBeVisible();
+
+  // From the task, a single confirmation schedules real background checks. No extra one-off item.
+  const group=frontend+'/#/v3/g/work-pa-1?shell=3';
+  await page.goto(group);
+  await page.getByTestId('watch-task').click();
+  await expect(page.getByRole('combobox',{name:'工作项',exact:true})).toHaveValue('work-pa-1');
+  await expect(button('核对一次')).toBeEnabled();
+  await expect(button('确认持续跟进')).toBeEnabled();
+  await page.screenshot({path:join(artifacts,'direct-watch.png')});
+  await click('确认持续跟进');
+  await expect(button('暂停跟进')).toBeVisible();
+  const list=()=>page!.evaluate(async()=> (await (await fetch('/rd-api/api/personal-agent',
+    {headers:{authorization:'Bearer dev-session'}})).json()).items);
+  expect(await list()).toMatchObject([{state:'watching',task:{id:'work-pa-1'},version:1}]);
+  await page.goto(group);
+  await expect(page.getByTestId('watch-task')).toContainText('跟进至');
+  await page.screenshot({path:join(artifacts,'watch-status.png')});
+  await click('停止跟进');
+  await click('确认停止');
+  await expect(page.getByTestId('watch-task')).toContainText('帮我盯住');
+  store.systemPatch('work-pa-1',{delivery_version:3});
+  await opened.scheduler.tick(new Date(Date.now()+60*60_000));
+  expect(await list()).toMatchObject([{state:'stopped',nextCheckAt:null,notice:null}]);
+  await page.getByTestId('watch-task').click();
+  await expect(button('确认持续跟进')).toBeEnabled();
+  await click('核对一次');
+  await expect(button('帮我盯住')).toBeVisible();
+  expect(await list()).toMatchObject([{state:'once',nextCheckAt:null},{state:'stopped'}]);
   expect(scriptErrors).toEqual([]);
   expect(store.database.all('SELECT id FROM meeting_notes')).toHaveLength(0);
   expect(store.database.all('SELECT id FROM tasks')).toHaveLength(1);

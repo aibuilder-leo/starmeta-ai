@@ -37,16 +37,10 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
   const projects = access.projects.filter(project => 'projectId' in binding ? project.id === binding.projectId :
     lead && lead.canChat !== false && (!lead.position || lead.position === 'engineer') &&
     (!lead.skills || lead.skills.includes('code')) && readyForProject(lead, project.id));
-  const [chosen, setChosen] = useState('');
+  const chosen=draft.current?.project??'';
   // Match the composer's draft scope so switching projects cannot silently drop a diff-only choice.
-  const [options, setOptions] = useState<Map<string, { enabled: boolean; diffOnly: boolean }>>(() => new Map());
-  const { enabled, diffOnly: selectedDiff } = options.get(scope) ?? { enabled: false, diffOnly: false };
-  const update = (next?: { enabled: boolean; diffOnly: boolean }) => setOptions(previous => {
-    const copy = new Map(previous);
-    if (next) copy.set(scope, next);
-    else copy.delete(scope);
-    return copy;
-  });
+  const { enabled, diffOnly: selectedDiff } = draft.current?.team ?? { enabled: false, diffOnly: false };
+  const update = (team?: { enabled: boolean; diffOnly: boolean }) => draft.patch({team});
   const [error, setError] = useState('');
   const pending = useRef(false);
   const current = useRef<string | undefined>(undefined);
@@ -64,8 +58,8 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
     return () => { current.current = undefined; };
   }, [scope]);
   useLayoutEffect(() => {
-    if (lead && active && !chosen && project) setChosen(project.id);
-  }, [lead, active, chosen, project]);
+    if (lead && active && !chosen && project) draft.patch({project:project.id});
+  }, [lead, active, chosen, project, draft]);
   useLayoutEffect(() => { setError(''); }, [scope, project?.id, raw, diffOnly]);
 
   const start = async () => {
@@ -79,7 +73,6 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
       }, true));
       if (!result.success || !result.data.taskId) throw Error('尚未确认任务启动，请在群组里核对进度。');
       draft.clearSent(raw);
-      update();
       if (current.current !== scope || location.hash !== origin) return;
       location.hash = shellLink('/groups/' + encodeURIComponent(result.data.groupId));
     } catch (e) {
@@ -94,7 +87,7 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
     <div className="draft-purpose" data-active>
       <strong>{lead ? lead.name + ' 牵头' : '自动匹配主 Agent'}</strong>
       {lead && (projects.length > 1 || !project) && available ? <select aria-label="组队项目" disabled={sending}
-        value={project?.id ?? ''} onChange={e => setChosen(e.target.value)}>
+        value={project?.id ?? ''} onChange={e => draft.patch({project:e.target.value})}>
         <option value="" disabled>选择项目</option>
         {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select> : project && <span>{project.name}</span>}

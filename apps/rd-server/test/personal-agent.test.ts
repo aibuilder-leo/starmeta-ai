@@ -164,16 +164,57 @@ it('keeps private notes apart under enterprise login and invalidates earlier sub
     const watcher = await bob.write('POST', url + '/' + item.id,
       { action: 'watch', dueAt: minutes(120).toISOString(), expectedVersion: 1 }, 'watch');
     expect(watcher.json().state).toBe('watching');
+    const watchUrl=url+'/watch?projectId='+projectId+'&taskId='+ref.id;
+    expect((await alice.read(watchUrl)).json()).toEqual({watch:null});
+    expect((await bob.read(watchUrl)).json()).toEqual({watch:{id:item.id,version:watcher.json().version,
+      dueAt:watcher.json().dueAt,nextCheckAt:watcher.json().nextCheckAt}});
     const version = async () => (await alice.read(project + '/members')).json().version;
     const member = project + '/members/' + bob.userId;
     const removed = await alice.write('DELETE', member, { expectedVersion: await version() }, 'revoke');
     expect(removed.statusCode, removed.body).toBe(200);
     expect((await bob.read(url + '/tasks?projectId=' + projectId)).statusCode).toBe(404);
+    expect((await bob.read(watchUrl)).statusCode).toBe(404);
     const added = await alice.write('PUT', member, { expectedVersion: await version(), role: 'member' }, 're-admit');
     expect(added.statusCode, added.body).toBe(200);
     const list = (await bob.read(url)).json().items;
     expect(list[0]).toMatchObject({ state:'revoked', task:null, evidence:null, nextCheckAt:null, source:{ text:sample.text } });
     expect(JSON.stringify(list)).not.toContain(ref.id);
+    expect((await bob.read(watchUrl)).json()).toEqual({watch:null});
     expect(pair.server.cp.store.database.all('SELECT id FROM meeting_notes')).toHaveLength(0);
   } finally { await pair.server.release(); removeTestDir(pair.dir); }
 }, 90000);
+
+it('saves a scheduled task watch atomically, rejects duplicates and removes it from the task on stop', async () => {
+  const server=tempServer({backgroundTasks:false});
+  try {
+    await server.ready;
+    const time=new Date().toISOString();
+    server.cp.store.database.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,
+      created_at,updated_at) VALUES (?,'W-317','批量导入','核对重复行','employee',?,'running',?,'trace','{}',?,?)`,
+      task.id,task.projectId,task.id,time,time);
+    const post=(payload:object,id='')=>server.app.inject({method:'POST',url:root+id,headers,payload});
+    const read=async ()=>(await server.app.inject({url:root,headers})).json().items;
+    const status=async ()=>(await server.app.inject({url:root+'/watch?projectId='+task.projectId+'&taskId='+task.id,headers})).json().watch;
+    const body={...sample,task,watch:{dueAt:minutes(120).toISOString()}};
+    expect((await post({...body,watch:{dueAt:minutes(-1).toISOString()}})).statusCode).toBe(400);
+    expect(await read()).toEqual([]);
+    const first=PersonalItem.parse((await post(body)).json());
+    expect(first).toMatchObject({state:'watching',version:1,dueAt:body.watch.dueAt});
+    expect(await status()).toMatchObject({id:first.id,nextCheckAt:first.nextCheckAt});
+    expect((await post(body)).json().id).toBe(first.id);
+    expect((await post({...body,requestId:'again'})).statusCode).toBe(409);
+    expect(await read()).toHaveLength(1);
+    server.cp.store.database.run("UPDATE tasks SET state='review',delivery_version=1 WHERE id=?",task.id);
+    await server.scheduler.tick(minutes(31));
+    const updated=await status();
+    expect(updated.version).toBeGreaterThan(first.version);
+    const eventCount=(await read())[0].events.length;
+    await server.scheduler.tick(minutes(62));
+    expect((await read())[0].events).toHaveLength(eventCount);
+    expect((await post({action:'stop',expectedVersion:first.version},'/'+first.id)).statusCode).toBe(409);
+    expect((await post({action:'stop',expectedVersion:updated.version},'/'+first.id)).json().state).toBe('stopped');
+    expect(await status()).toBeNull();
+    await server.scheduler.tick(minutes(125));
+    expect(await read()).toMatchObject([{state:'stopped',notice:null,nextCheckAt:null}]);
+  } finally { await server.release(); removeTestDir(server.dir); }
+},30000);

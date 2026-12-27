@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ErrorCodes, GoalCenter, RdError, requestHash, type DelegatedGoal, type GoalBrief, type GoalCommand } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GoalCenter, RdError, requestHash, type DelegatedGoal, type DiscoveryLink, type GoalBrief, type GoalCommand } from '@starmeta-ai/contracts/rd';
 import type { CardActor } from '../chat/task-start';
 import { MinuteLimit } from '../limits';
 import { assertPersonalTextSafe } from '../personal/discovery';
@@ -7,6 +7,7 @@ import { GoalAccess, type GoalContext } from './access';
 import { dispatchStep } from './dispatch';
 import { registerGoalGuard } from './guard';
 import { outcomeSignal } from './feedback';
+import { relevantLessons } from './lessons';
 import { planGoal, validateSteps, type PlanningRounds } from './planner';
 import { currentWork, nextStep, reconcile, reportAfter, retrospective, sameWork } from './progress';
 import { activeStates, conflict, deny, GoalStore, iso, record, watching, type RecordGoal } from './store';
@@ -60,6 +61,13 @@ export class GoalService {
       return !problem && sameWork(g.work,current) ? [g] : [];
     });
   }
+  discoveryLinks(actor:CardActor,reports:string[]) {
+    return this.owned(actor).flatMap<DiscoveryLink>(({goal:g})=>{
+      const {origin,projectId}=g.brief;
+      if (origin?.kind!=='discovery'||!reports.includes(origin.reportId)||g.state==='revoked'||g.state==='stopped') return [];
+      return [{kind:'goal',goalId:g.id,state:g.state,reportId:origin.reportId,ideaId:origin.ideaId,projectId}];
+    });
+  }
   center(actor:CardActor) {
     const projects = this.access.options(actor);
     const goals = this.owned(actor).map(j=>j.goal);
@@ -109,10 +117,18 @@ export class GoalService {
         return active() && this.enabled() && fresh.stamp===grant.stamp && fresh.binding===grant.binding;
       } catch {return false;}
     };
-    const lessons = this.learned(actor,brief.projectId).filter(g=>
-      g.brief.employeeId===brief.employeeId && g.brief.mode===brief.mode).slice(0,3).map(g=>g.review!.lesson);
+    const prior = relevantLessons(brief,this.learned(actor,brief.projectId));
+    const lessons = prior.map(g=>g.review!.lesson);
     const plan = await planGoal(brief,grant.employee.analyze,lessons,this.rounds,stillAllowed);
     if (!stillAllowed()) return deny();
+    if (prior.length) {
+      const fresh=this.learned(actor,brief.projectId);
+      if (prior.some(g=>!fresh.some(p=>p.id===g.id && p.review?.learnedAt===g.review?.learnedAt &&
+        p.review?.lesson===g.review?.lesson))) return conflict('参考经验已变化，请重新生成计划。');
+      const first=prior[0]!;
+      if (!brief.galaxy) plan.recheck={source:first.id,learnedAt:first.review!.learnedAt!,
+        previous:first.brief.criterion,delivery:first.work.at(-1)?.delivery};
+    }
     this.access.adoption(actor,brief);
     const now = Date.now();
     deadline(brief,now);
@@ -153,6 +169,11 @@ export class GoalService {
         requireState('draft');
         if (g.brief.galaxy) return deny();
         const grant = this.access.authorize(actor,g.brief);
+        if (command.recheck!==undefined) {
+          if (!g.plan.recheck) return conflict('本计划没有可复用的经验。');
+          if (command.recheck) assertPersonalTextSafe(command.recheck);
+          g.plan.recheck.check=command.recheck??undefined;
+        }
         g.plan=validateSteps(g.brief,{...g.plan,steps:command.steps},grant.employee.analyze);
         g.work=currentWork(this.context,g,now).current;
         g.revision++;
@@ -175,6 +196,10 @@ export class GoalService {
         requireState(command.action==='confirm'?'draft':'paused');
         if (command.action==='confirm') {
           this.access.adoption(actor,g.brief);
+          const check=g.plan.recheck;
+          if (check?.check && !this.learned(actor,g.brief.projectId).some(p=>p.id===check.source &&
+              p.review?.learnedAt===check.learnedAt && p.review.lesson===g.plan.lessons[0]))
+            return conflict('来源经验已失效。请移除自检项或重新规划。');
           const origin=g.brief.origin;
           if (origin && this.owned(actor).some(({goal:other})=>other.id!==g.id &&
             !['draft','stopped','revoked'].includes(other.state) && other.brief.projectId===g.brief.projectId &&

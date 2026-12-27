@@ -8,6 +8,7 @@ import type { ControlPlane } from '../src/control-plane';
 import { GlobalDiscovery } from '../src/discovery/agent';
 import { GoalService } from '../src/goals/service';
 import { workEvidence } from '../src/goals/evidence';
+import { relevantLessons } from '../src/goals/lessons';
 import { personalEvidence } from '../src/personal/evidence';
 import { Store } from '../src/store';
 import { ProjectIntake } from '../src/intake/service';
@@ -292,12 +293,15 @@ it('goes from independent discovery and human adoption through ordered execution
   vote('adopt');
   const g=await draft(brief);
   expect(g.plan.steps).toHaveLength(2);
+  expect(goals.discoveryLinks(actor,[report.id])).toEqual([{...origin,kind:'goal',projectId:'p',goalId:g.id,state:'draft'}]);
+  expect(goals.discoveryLinks(actor,[])).toEqual([]);
   vote('reject');
   await expect(decide(g,'confirm')).rejects.toMatchObject({code:'forbidden'});
   vote('adopt');
   expect(db.all('SELECT * FROM goal_tasks')).toHaveLength(0);
   await decide(g,'confirm');
   const duplicate=await draft(brief);
+  expect(goals.discoveryLinks(actor,[report.id])).toContainEqual({...origin,kind:'goal',projectId:'p',goalId:g.id,state:'active'});
   await expect(decide(duplicate,'confirm')).rejects.toMatchObject({code:'version_conflict'});
   let current=await cycle(g);
   expect(current.work[0]?.taskId,current.message).toBeTruthy();
@@ -345,6 +349,53 @@ it('goes from independent discovery and human adoption through ordered execution
   expect((await cycle(g)).review).toBeNull();
   expect(goal(g.id).measurement).toBeNull();
   expect((await draft(sample)).plan.lessons).toHaveLength(0);
+});
+
+it('only passes an approved check to the final task and distinguishes a mapped test from a green suite',async()=>{
+  let original=await cycle(await decide(await draft(sample),'confirm'));
+  deliver(original.work[0]!.taskId!);
+  original=await cycle(original);
+  deliver(original.work[1]!.taskId!);
+  const accepted=await decide(await cycle(original),'accept');
+  const lesson='重复导入时检查跨批次的原始标识。';
+  const learned=await goals.command(actor,{action:'learn',id:accepted.id,expectedVersion:accepted.version,lesson});
+  const other={...learned,brief:{...sample,objective:'修正看板主题颜色',criterion:'暗色文字清晰'},
+    review:{...learned.review!,lesson:'核对主题对比度。'}};
+  expect(relevantLessons(sample,[other,other,other,learned,{...learned,simulated:true},
+    {...learned,brief:{...sample,employeeId:'another'}}])).toEqual([learned]);
+  expect((await draft(other.brief)).plan.lessons).toEqual([]);
+  const g=await draft(sample);
+  expect(g.plan.recheck).toMatchObject({source:learned.id,previous:sample.criterion,delivery:1});
+  expect(g.plan.recheck?.check).toBeUndefined();
+  const revise=(g:DelegatedGoal,recheck:string|null)=>goals.command(actor,
+    {action:'revise',id:g.id,expectedVersion:g.version,steps:g.plan.steps,recheck});
+  const text='订单回归通过';
+  const updated=await revise(g,text);
+  let current=await cycle(await decide(updated,'confirm'));
+  expect(history.at(-1)).not.toContain(text);
+  deliver(current.work[0]!.taskId!);
+  current=await cycle(g);
+  expect(history.at(-1)).toContain(text);
+  expect(history.at(-1)).not.toContain(lesson);
+  const id=current.work[1]!.taskId!;
+  deliver(id);
+  db.run('UPDATE tasks SET project_snapshot_json=? WHERE id=?',
+    JSON.stringify({commands_json:JSON.stringify([{id:'test-1',kind:'test',required:true}])}),id);
+  const inspect=()=>workEvidence(db,current,current.work[1]!,id,false);
+  expect(inspect().state).toBe('verified');
+  expect(inspect().recheckCommands).toBeUndefined();
+  const mapping={text,required:true,commandIds:['test-1']};
+  db.run('UPDATE plan_versions SET acceptance_checks_json=?,acceptance_json=? WHERE id=?',
+    JSON.stringify([mapping,mapping]),JSON.stringify([text]),'plan-'+id);
+  expect(inspect().recheckCommands).toBeUndefined();
+  db.run('UPDATE plan_versions SET acceptance_checks_json=? WHERE id=?',JSON.stringify([mapping]),'plan-'+id);
+  current=await cycle(g);
+  expect(current.work[1]?.recheckCommands).toEqual(['test-1']);
+  const later=await revise(await draft(sample),text);
+  await decide(learned,'forget');
+  await expect(decide(later,'confirm')).rejects.toMatchObject({code:'version_conflict'});
+  const without=await revise(later,null);
+  expect((await decide(without,'confirm')).plan.recheck?.check).toBeUndefined();
 });
 
 it('preserves all three report identities and valid JSON even when their summaries require escaping',async()=>{

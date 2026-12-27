@@ -33,6 +33,13 @@ export function coversIssue(db: Db, binding: string, version: number, detail: De
 }
 export const goalCard = (g: DelegatedGoal, position: number) => 'milestone-' + g.id + '-' + position;
 
+export function stepChecks(g:DelegatedGoal, position:number) {
+  const step=g.plan.steps[position]!;
+  if (position!==g.plan.steps.length-1) return [step.check];
+  const extra=g.plan.recheck?.check;
+  return [...new Set([step.check,g.brief.criterion,...(extra?[extra]:[])])];
+}
+
 // Run at the last synchronous boundary, including after repository and model preparation.
 export function bindGoalStep(db: Db, task: TaskRow, source: CardSource) {
   if (!source.cardId.startsWith('milestone-')) return;
@@ -46,8 +53,7 @@ export function bindGoalStep(db: Db, task: TaskRow, source: CardSource) {
     g.brief.employeeId !== task.employee_id || g.employeeRevision !== task.revision_id ||
     requestHash(source.startedBy) !== requestHash(job.actor) || source.groupTeam || source.intakeRef ||
     source.title!==step.title || source.baseline || source.designTaskId || source.repositoryQuestion ||
-    requestHash(source.acceptance)!==requestHash(position===g.plan.steps.length-1
-      ? [...new Set([step.check,g.brief.criterion])] : [step.check]) ||
+    requestHash(source.acceptance)!==requestHash(stepChecks(g,position)) ||
     source.meetingAction || source.reviewEmployeeId || task.work_kind !== step.kind ||
     (step.kind === 'code' ? source.stage !== 'build' || !source.diffOnly : source.stage !== 'analysis') ||
     g.work.slice(0,position).some(w => w.state !== 'verified' && !(g.simulated && w.state === 'simulated' && w.accepted)) ||

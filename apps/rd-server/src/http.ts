@@ -271,7 +271,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
 
   p1?.register(app);
   if (options.personal && !options.p1?.preview) registerPersonalAgent(app, options.personal, p1);
-  if (options.discovery && !options.p1?.preview) registerDiscovery(app, options.discovery, p1);
+  if (options.discovery && !options.p1?.preview) registerDiscovery(app, options.discovery, p1, options.cards, options.goals);
   if (options.goals && !options.p1?.preview) registerGoals(app, options.goals, p1);
   if (options.intake && !options.p1?.preview) registerIntake(app,options.intake,p1);
   if (options.explorations && !options.p1?.preview) registerExplorations(app, options.explorations, p1);
@@ -296,7 +296,13 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   if (options.chat) registerChat(app, options.chat, (req) => p1?.chatIdentity(req) ?? { owner: 'local', active: () => true }, undefined,
     (req, projectId) => p1 ? p1.projectScope(req).includes(projectId) : Boolean(cp.store.getProject(projectId)),
     (req, employeeId) => employeeAccess(req, employeeId)?.canChat === true,
-    (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }), options.p1?.preview ? undefined : options.cards);
+    (employeeId, chatId) => cp.store.audit('private_chat.created', chatId, { employeeId }), options.p1?.preview ? undefined : options.cards,
+    (req,projectId,source)=>{
+      const report=options.discovery?.currentReport(discoveryActor(req,p1));
+      const idea=report?.ideas.find(i=>i.id===source.ideaId);
+      return report?.id===source.reportId && !!idea && (!idea.decision || idea.decision.verdict==='adopt') &&
+        report.signals.some(s=>s.projectId===projectId && idea.evidence.includes(s.id));
+    });
   const mentions = p1 && !options.p1?.preview && options.repositories && process.env.STARMATE_GITHUB_MENTIONS === '1';
   if (mentions) registerGithubMentions(app, cp, p1!, options.repositories!);
   if (options.cards && !options.p1?.preview) registerTaskCards(app, options.cards, cp, p1);

@@ -107,3 +107,10 @@
 .discovery-task > div:first-child { flex: 1 1 230px; min-width: 0; }
 .discovery-task p { font-size: 13px; color: var(--fg-2); margin-top: 3px; }
 .discovery-task .project-draft-button { border-color: var(--xp-edge); color: var(--brand); }
+.discovery-next {
+  display:grid; gap:9px; min-width:0; padding:14px 16px; background:var(--xp-tint); border-radius:12px;
+}
+.discovery-next p, .discovery-next small { color:var(--fg-2); line-height:1.6; }
+.discovery-next .xp-actions { flex-wrap:wrap; }
+.discovery-next .xp-actions[data-recommended=true] > button:first-child { border-color:var(--xp-edge); color:var(--brand); font-weight:600; }
+.discovery-next a { overflow-wrap:anywhere; color:var(--brand); }

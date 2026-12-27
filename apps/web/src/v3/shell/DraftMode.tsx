@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import type { useChatDraft } from './ChatComposer';
 import { WorkspaceIcon } from './WorkspaceIcon';
 
 type Mode = 'chat' | 'analysis' | 'task';
@@ -18,15 +18,9 @@ export function suggestedMode(value: string): Mode {
   return request !== text && /^(?:实现|开发(?!票|者)|新增).+/u.test(action) ? 'task' : 'chat';
 }
 
-export function useDraftMode(scope: string, text: string, suggest: boolean) {
-  const [choices, setChoices] = useState<Map<string,Mode>>(() => new Map());
-  const choose = (choice?: Mode) => setChoices(previous => {
-    const next = new Map(previous);
-    if (choice) next.set(scope, choice);
-    else next.delete(scope);
-    return next;
-  });
-  const mode = choices.get(scope) ?? (suggest ? suggestedMode(text) : 'chat');
+export function useDraftMode(draft: ReturnType<typeof useChatDraft>, suggest: boolean) {
+  const choose = (mode?:Mode) => draft.patch({mode});
+  const mode = draft.current?.mode ?? (suggest ? suggestedMode(draft.value) : 'chat');
   return {mode, choose};
 }
 

@@ -264,7 +264,10 @@ export function ShellApp() {
   const employees = (overview?.employees ?? []).filter(employee => employee.state !== 'disabled' || employee.canManage);
   const profile = route.name === 'dm' ? employees.find(item => item.id === route.id) : undefined;
   const profileScope = JSON.stringify([scopeKey, profile?.id, profile?.projectIds, profile?.canChat, profile?.canManage]);
-  const drafts = useDraftActivity(JSON.stringify([userId,scopeKey]),route.name === 'chat' ? route.id : undefined,removed?.id,notify);
+  const drafts = useDraftActivity(JSON.stringify([userId,scopeKey]),route.name === 'chat' ? route.id : undefined,removed,notify);
+  useLayoutEffect(()=>{
+    if (!overview?.employeesFailed) drafts.memory.pruneEmployees(new Set(employees.filter(e=>e.canChat!==false).map(e=>e.id)));
+  },[overview, drafts.memory]);
   const groups = useMemo(() => {
     const cards = [...(overview?.sessions?.inbox ?? overview?.inbox ?? []), ...(overview?.sessions?.active ?? overview?.active ?? [])];
     const visible = new Set(overview?.projects?.map(project => project.id));
@@ -666,12 +669,12 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
       }),
       disconnected: error => {
         if (controller.signal.aborted) return;
-        if (error !== undefined) { setView(undefined); setCard(undefined); onChatContext(undefined); }
+        if (error !== undefined) { activity.memory.forget(scope); setView(undefined); setCard(undefined); onChatContext(undefined); }
         setConnection(error === undefined ? 'retrying' : 'unavailable');
       },
     });
     return () => { controller.abort(); onChatContext(undefined); };
-  }, [chatId, onChatContext]);
+  }, [chatId, onChatContext, activity.memory, scope]);
 
   const boundProject = chatId ? (view?.chat.id === chatId ? view.chat.projectId : chats.find(c => c.id === chatId)?.projectId) : projectId;
   const visibleCard = card && card.chatId === chatId && (!boundProject || card.projectId === boundProject)
@@ -680,7 +683,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   const running = activeView?.turns.find(t => t.state === 'running');
   const showIntro = route.name === 'home' || (route.name === 'chat' && activeView?.turns.length === 0 && !visibleCard);
   const scroll = useChatScroll(chatId, route.name === 'chat' && !showIntro);
-  const {mode, choose} = useDraftMode(scope, draft.value, !visibleCard || visibleCard.state === 'started');
+  const {mode, choose} = useDraftMode(draft, !visibleCard || visibleCard.state === 'started');
   const team = useAutoTeam(teamAccess, draft, scope, sending, setSending, { projectId: boundProject ?? undefined },
     !!running || connection === 'unavailable', () => choose('chat'));
   const canAssign = Boolean(boundProject && !overview?.preview && (!oidcMode || overview?.dispatchableProjectIds?.includes(boundProject)));
@@ -702,7 +705,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
       if (!chatId) created = id;
       setOpening(current => current === scope ? undefined : current);
       const next = await activity.track(id, boundProject, () => cardApi.generate(id, text, options), () => currentScope.current === scope, scope);
-      if (fromComposer) { draft.clearSent(fromComposer); choose(); }
+      if (fromComposer) draft.clearSent(fromComposer);
       if (currentScope.current !== scope) { onChatsChanged(); return; }
       setCard(next);
       scroll.latest();
@@ -725,7 +728,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
       const id = chatId ?? (await chatApi.create(projectId)).id;
       if (/^\/review(?:\s|$)/iu.test(text)) await cardApi.review(id, text);
       else await chatApi.send(id, text);
-      draft.clearSent(text); choose();
+      draft.clearSent(text);
       scroll.latest();
       if (currentScope.current !== scope) { onChatsChanged(); return; }
       setCardError('');
@@ -869,12 +872,12 @@ function DmMain({ projects, teamAccess, speech, employee, chats, onChatsChanged,
       turn: (turn: ChatTurn) => setView((current) => current && { ...current, turns: current.turns.some((item) => item.id === turn.id) ? current.turns.map((item) => item.id === turn.id ? turn : item) : [...current.turns, turn] }),
       disconnected: error => {
         if (controller.signal.aborted) return;
-        if (error !== undefined) setView(undefined);
+        if (error !== undefined) { draft.memory.forget(scope); setView(undefined); }
         setConnection(error === undefined ? 'retrying' : 'unavailable');
       },
     });
     return () => controller.abort();
-  }, [existing?.id]);
+  }, [existing?.id, draft.memory, scope]);
   const hasTurns = Boolean(view?.turns.length);
   const running = view?.turns.find(t => t.state === 'running');
   const showMessages = hasTurns && !showRecord;
