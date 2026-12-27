@@ -194,7 +194,8 @@ test('只读预览不拉取个人探索记录，也不能启动研究', async ({
 test('采纳后按依据和观测周期推荐下一步，刷新后直接查看本人已有的任务和目标',async({page})=>{
   const decision={verdict:'adopt',at} as const;
   const monitor={...example,id:'889b41b8-9a25-4d7b-acd6-7ae1446c258e',title:'跟踪提交失败率',decision,measure:'连续两周记录失败率'};
-  const current={...report,ideas:[{...example,decision},{...opportunity,decision},monitor]};
+  const current={...report,ideas:[{...example,decision,experiment:'离线重放连续三次失败的请求，核对暂停条件。'},
+    {...opportunity,decision},monitor]};
   const state=await setup(page,{...completed,reports:[current]},false,true);
   await page.goto('/#/v3/explore?shell=3');
   const actions=(title:string)=>page.getByRole('article',{name:title}).locator('.discovery-next');
