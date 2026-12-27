@@ -62,7 +62,8 @@ function repositoryAnalysis(input: CardInput, question: string): TaskCardModelOu
   return {
     title, workType: 'analysis', needsDesign: false, signals: [],
     reasons: ['只读查看当前项目的代码，交付分析报告'],
-    acceptance: ['回答原问题，说明相关入口、关键逻辑和调用路径', '给出关键文件和行号，注明未核实的部分'],
+    acceptance: ['以用户补充的范围为准。明确限定了文件或目录时，只读取和引用指定范围内的代码',
+      '回答原问题，给出文件与行号，说明能核实的入口、逻辑和调用关系。范围外的部分标为未核实'],
     assignments: analyst ? [{ stage: 'design', employeeId: analyst.id }] : [],
   };
 }
