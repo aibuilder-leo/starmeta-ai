@@ -1768,7 +1768,7 @@ test('私聊转交只提交确认的文字，指定项目和员工，取消不�
 
 test('已验收的只读报告可选择性带入建议，生成修复草稿前不写入项目', async ({page}) => {
   const sent = await mock(page);
-  const report = {conclusion:'定位到重复写入', recommendation:'按渠道与订单号判断是否已存在', notRuledOut:[], unreadSystems:[]};
+  const report = {conclusion:'定位到重复写入', recommendation:'建议（只给建议，不改代码）：按渠道与订单号判断是否已存在', notRuledOut:['只分析了首笔订单'], unreadSystems:[]};
   await page.route('**/api/sessions/job', route => route.fulfill({json:{
     ...groupData,task:{...groupData.task,projectId:'p1',state:'done',workKind:'analysis'},
     deliveries:[{version:1, kind:'report', status:'accepted', reportHash:'accepted-document', baseSha:'a'.repeat(40), report}],
@@ -1782,7 +1782,21 @@ test('已验收的只读报告可选择性带入建议，生成修复草稿前�
   await page.getByRole('button',{name:'按建议修复'}).click();
   await expect(dialog.getByRole('combobox')).toHaveValue('p1');
   const content = dialog.getByRole('textbox');
-  await expect(content).toHaveValue(/T-7.*只交付代码差异[\s\S]*按渠道与订单号/);
+  await expect(content).toHaveValue(/T-7.*只交付代码差异/);
+  await expect(content).not.toHaveValue(/只给建议/);
+  const submit=dialog.getByRole('button',{name:'生成任务卡'});
+  await expect(submit).toBeEnabled();
+  const attachment=dialog.getByRole('checkbox',{name:'附上原报告建议与依据'});
+  await expect(attachment).toBeChecked();
+  await expect(dialog).toContainText('按渠道与订单号');
+  await attachment.uncheck();
+  await expect(submit).toBeEnabled();
+  await attachment.check();
+  await content.fill('这次只给建议，不改代码');
+  await expect(submit).toBeDisabled();
+  await expect(dialog.getByRole('alert')).toContainText('本次要求');
+  await content.fill('修复重复订单');
+  await expect(submit).toBeEnabled();
   await content.fill('');
   await expect(dialog.getByRole('button',{name:'生成任务卡'})).toBeDisabled();
   await dialog.getByRole('button',{name:'取消'}).click();

@@ -217,7 +217,7 @@ describe('project chat task cards', () => {
     const task=cp.store.mustTask((await start(draft)).json().taskId);
     const report=cp.store.artifacts(task.id).find(a=>a.kind==='report')!;
     const ref={taskId:task.id,deliveryVersion:task.delivery_version,reportHash:report.sha256};
-    const repair={requestId:'repair',text:'核实后修复重复导入，保留按渠道汇总。',report:{...ref,action:'repair'}};
+    const repair={requestId:'repair',text:'核实后修复重复导入，保留按渠道汇总。',report:{...ref,action:'repair',attachAdvice:true}};
     expect((await post(path,repair)).statusCode).toBe(409);
     await cp.decide(task.id, task.delivery_version, {expectedVersion:task.version,decision:'accept'},'approve');
     const verify={requestId:'verify',text:'只核实金额为空的情况',repositoryAnalysis:true,report:{...ref,action:'verify'}};
@@ -232,6 +232,10 @@ describe('project chat task cards', () => {
     expect((await post(path+'/'+fix.id+'/adjust',{expectedVersion:1,diffOnly:false})).json().error.code).toBe('forbidden');
     const build=cp.store.mustTask((await start(fix)).json().taskId);
     expect(build.goal).toContain('保留按渠道汇总');
+    const reference=JSON.parse(cp.store.inputs(build.id).find(i=>i.kind==='source_report')!.text);
+    expect(reference.referenceOnly).toContain(JSON.parse(report.data_json).recommendation);
+    expect(reference.referenceOnly).not.toContain(repair.text);
+    expect(build.goal).not.toContain(reference.referenceOnly);
     expect(isDiffOnlyCard(build)).toBe(true);
     expect(cp.teamTimeline(build.id).items.some(i=>i.text.includes(task.public_number!+' · v1') &&
       i.text.includes('保留按渠道汇总'))).toBe(true);

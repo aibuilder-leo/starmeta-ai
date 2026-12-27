@@ -111,7 +111,8 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
               {!analysis && <><dt>交付</dt><dd>{card.diffOnly ? <span className="scope-note">仅交付代码差异</span> :
                 '按项目权限和执行计划，可能推送分支或创建合并请求。'}</dd></>}</>}</dl>
           {card.reportSource && <p className="tiny">来源报告 <a href={shellLink('/brief/'+encodeURIComponent(card.reportSource.taskId))}>
-            {card.reportSource.publicNumber} · v{card.reportSource.deliveryVersion} · {card.reportSource.baseSha.slice(0,12)}</a></p>}
+            {card.reportSource.publicNumber} · v{card.reportSource.deliveryVersion} · {card.reportSource.baseSha.slice(0,12)}</a>
+            {card.reportSource.attachAdvice && ' · 已附上原建议与依据，仅供参考'}</p>}
           {editingCriteria ? <CardAcceptance initial={editingCriteria} busy={busy} onCancel={closeCriteria}
             stale={editingCriteria.version !== card.version || card.state !== 'proposed'}
             onSave={(criteria, diffOnly) => void update(async () => {

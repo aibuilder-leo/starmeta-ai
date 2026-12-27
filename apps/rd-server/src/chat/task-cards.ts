@@ -222,7 +222,7 @@ export class TaskCards {
     return this.serial(ctx.chatId, async () => {
       const projectId = this.project(ctx);
       const requestText = body.text ?? null;
-      const report = body.report && acceptedReport(this.store, projectId, body.report);
+      const report = body.report && acceptedReport(this.store, projectId, body.report).source;
       const preferred = body.preferredEmployeeId;
       const source = body.baseline && resolveBaseline?.(projectId, body.baseline);
       if (body.baseline && !source) throw new RdError(ErrorCodes.validation, '无法选择开发基线');

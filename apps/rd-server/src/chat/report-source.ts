@@ -1,4 +1,4 @@
-import { ErrorCodes, RdError, ReportSource, type ReportReference } from '@starmeta-ai/contracts/rd';
+import { AnalysisReport, ErrorCodes, RdError, reportAdviceExcerpt, ReportSource, type ReportReference } from '@starmeta-ai/contracts/rd';
 import type { Store } from '../store';
 
 export function acceptedReport(store:Store, projectId:string, ref:ReportReference) {
@@ -9,5 +9,8 @@ export function acceptedReport(store:Store, projectId:string, ref:ReportReferenc
       ref.deliveryVersion!==task.delivery_version || latest?.sha256!==ref.reportHash ||
       review?.decision!=='accept' || (review.evidence_id && review.evidence_id!==latest.evidence_id))
     throw new RdError(ErrorCodes.version_conflict,'来源报告已变化或未验收，请在原项目重新打开最新报告。');
-  return ReportSource.parse({...ref,publicNumber:task.public_number,baseSha:latest.base_sha});
+  const source=ReportSource.parse({...ref,publicNumber:task.public_number,baseSha:latest.base_sha});
+  const referenceOnly=source.action==='repair' && source.attachAdvice
+    ? reportAdviceExcerpt(AnalysisReport.parse(JSON.parse(latest.data_json))) : undefined;
+  return {source,referenceOnly};
 }

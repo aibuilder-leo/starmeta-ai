@@ -97,10 +97,10 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
 /** Called inside the same transaction that freezes the work item, before a run is dispatched. */
 export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
   if (source.reportSource) {
-    const report=acceptedReport(store,task.project_id,source.reportSource);
+    const {source:report,referenceOnly}=acceptedReport(store,task.project_id,source.reportSource);
     if (report.baseSha!==source.reportSource.baseSha || (report.action==='verify' ? source.stage!=='analysis'
       : source.stage!=='build' || !source.diffOnly)) throw new RdError(ErrorCodes.conflict,'跟进方式与来源报告不符');
-    store.addInput(task.id,'source_report',JSON.stringify(report));
+    store.addInput(task.id,'source_report',JSON.stringify({...report,referenceOnly}));
   }
   bindGoalStep(store.database,task,source);
   if (source.intakeRef) bindIntake(store.database, task, source, source.intakeRef);
