@@ -80,6 +80,17 @@ test('识别业务目标和相对日期，汇报周期不会生成错误的截�
     .toMatchObject({mode:'galaxy',priorities:['P0','P1'],deadline:'2026-12-27T17:00'});
 });
 
+test('研究或取消一种汇报规则时，只采纳另外明确要求的时间',()=>{
+  const sunday=new Date(2026,11,27,12,0).getTime();
+  for (const text of ['只分析 intent.ts 如何识别每周一汇报，不修改代码。','核对周一上午九点汇报的解析逻辑',
+    '排查“每周一汇报”未生效的问题','不用每周一上午九点汇报，进展有变化再说'])
+    expect(goalIntent(text,sunday),text).toEqual({mode:'analysis',priorities:['P0','P1'],report:'changes',deadline:''});
+  expect(goalIntent('明早十点前修复每周一汇报的识别问题，每天中午十二点向我汇报',sunday))
+    .toEqual({mode:'delivery',priorities:['P0','P1'],report:'daily',reportTime:'12:00',deadline:'2026-12-28T10:00'});
+  expect(goalIntent('只分析识别逻辑，每周一汇报问题数量',sunday))
+    .toMatchObject({mode:'analysis',report:'weekly',reportWeekday:1,deadline:''});
+});
+
 test('分开识别本地截止时间、北京时间汇报周期和无法自动安排的日期',()=>{
   const sunday=new Date(2026,11,27,23,20).getTime();
   expect(goalIntent('明天上午十点前修复重复导入，每周一汇报。',sunday)).toMatchObject({

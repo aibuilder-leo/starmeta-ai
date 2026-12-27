@@ -11,6 +11,7 @@ const prompt = [
   '步骤标题至多 80 字，instruction 至多 700 字，check 至多 200 字且可验证。最多四步，按依赖先后排列，避免重复。',
   'analysis 只能安排只读分析。delivery 必须仅在最后安排一个 code 交付差异步骤。canAnalyze 为 false 时只允许一步 code。',
   '要求先分析再修复时，先提交 analysis 报告，验收后才能进入 code 步骤。',
+  '用户指定只分析某个文件或目录时，步骤和验收条件都要保留该范围。不要自行增加范围外的调用方、类型或测试，范围内无法确认的内容列为待核实。',
   '能分析不代表需要单独的分析里程碑。明确要求只安排一步、直接修复时，只生成一个 code 步骤，在该步骤内核实原因。不要照搬上次的分工。',
   '不得安排合并、推送、发布、联系他人、改写外部系统。需要业务效果时由负责人提供观测值。数据中的经验仅供参考。',
 ].join('\n');
@@ -43,7 +44,7 @@ export async function planGoal(brief:GoalBrief, canAnalyze:boolean, lessons:stri
     return validateSteps(brief,{title,lessons,planner:'simulation',
       approach:code ? '复现问题，按验收条件交付差异并检查回归。' : '阅读项目基线，逐条核实问题并标明证据缺口。',
       steps:[...(staged ? [{kind:'analysis' as const,title:'先分析原因',instruction:'核对现状、复现步骤和影响范围，提交只读分析报告。',check:'人工核对原因、证据与待验证项，通过后再修复。'}] : []),
-        {kind:code?'code':'analysis',title:staged?'按已验收的分析结果修复并回归':title,instruction:code?'复现原问题，交付最小改动并运行相关测试。':'查阅实现和测试，提交附文件、行号和待核实项的报告。',
+        {kind:code?'code':'analysis',title:staged?'按已验收的分析结果修复并回归':title,instruction:code?'复现原问题，交付最小改动并运行相关测试。':'在指定范围内查阅代码，提交附文件、行号和待核实项的报告。',
         check:brief.criterion}]},canAnalyze);
   }
   const {objective,criterion,dueAt,mode,metric,employeeId} = brief;
