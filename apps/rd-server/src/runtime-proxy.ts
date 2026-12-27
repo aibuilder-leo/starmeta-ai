@@ -435,8 +435,9 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         const ruleIds = classifyCommand(argv);
         if (ctx.gate) ctx.gate({ action: { kind: 'command', commandId: command.id, argv }, ruleIds });
         const input = { cwd: ctx.cwd, home: ctx.home, signal, writeRoots: [] };
-        if (executingRepair && ctx.workspaceBackend && !ctx.sandbox) throw new Error('工作沙箱未就绪，不能自测');
-        const result = executingRepair && ctx.sandbox
+        // 沙箱中的编辑在提交候选前尚未导回控制面。自测必须读取和文件工具相同的工作区。
+        if (ctx.workspaceBackend && !ctx.sandbox) throw new Error('工作沙箱未就绪，不能自测');
+        const result = ctx.sandbox
           ? await runWorkSandboxTest(ProjectCommand.parse(command), input, ctx.sandbox)
           : await executeProjectCommand(ProjectCommand.parse(command), input);
         guard(); return result;
