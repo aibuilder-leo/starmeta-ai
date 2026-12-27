@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { analysisThenBuild, suggestsCodeAnalysis } from '@starmeta-ai/contracts/rd/browser';
 import { WorkspaceIcon } from './WorkspaceIcon';
+import { analysisThenBuild, suggestsCodeAnalysis } from '@starmeta-ai/contracts/rd/browser';
 
 type Mode = 'chat' | 'analysis' | 'task';
 

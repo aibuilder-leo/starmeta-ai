@@ -317,6 +317,8 @@ export class TaskCards {
         if (readOnly && !requestText && output?.workType !== 'analysis') output = repositoryAnalysis(input, direct);
         signal.throwIfAborted();
       } catch { output = null; reason = timeout.aborted ? 'runtime_timeout' : 'runtime_failed'; }
+      if (readOnly && output && output.workType!=='analysis')
+        throw new RdError(ErrorCodes.validation,'本次交办包含只读要求，请选择只读分析。');
       if (output?.workType === 'analysis') output.needsDesign = false;
       const current = output ? await this.input(projectId, ctx, requestText, selected) : input;
       if (output && preferred) {
