@@ -1771,12 +1771,15 @@ test('已验收的只读报告可选择性带入建议，生成修复草稿前�
   const report = {conclusion:'定位到重复写入', recommendation:'按渠道与订单号判断是否已存在', notRuledOut:[], unreadSystems:[]};
   await page.route('**/api/sessions/job', route => route.fulfill({json:{
     ...groupData,task:{...groupData.task,projectId:'p1',state:'done',workKind:'analysis'},
-    deliveries:[{version:1, kind:'report', status:'accepted', report}],
+    deliveries:[{version:1, kind:'report', status:'accepted', reportHash:'accepted-document', baseSha:'a'.repeat(40), report}],
   }}));
   await page.route('**/api/sessions/job/team-timeline', route => route.fulfill({json:{items:[]}}));
   await page.goto('/#/v3/g/job?shell=3');
-  await page.getByRole('button',{name:'按报告安排修复'}).click();
+  await page.getByRole('button',{name:'先核实证据'}).click();
   const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('textbox')).toHaveValue(/T-7 · v1 · a{12}.*只读分析，不修改代码/);
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await page.getByRole('button',{name:'按建议修复'}).click();
   await expect(dialog.getByRole('combobox')).toHaveValue('p1');
   const content = dialog.getByRole('textbox');
   await expect(content).toHaveValue(/T-7.*只交付代码差异[\s\S]*按渠道与订单号/);

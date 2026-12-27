@@ -54,6 +54,7 @@ import {
   GitlabConnectionBody,
   KillSwitchBody,
   MessageBody,
+  TaskNoteBody,
   RdError,
   ResumeBody,
   RetryBody,
@@ -659,7 +660,11 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
     return p1 ? p1.taskAction(req, id, body) : send(reply, cp.retry(id, body, idem(req.headers['idempotency-key'])));
   };
   app.post('/api/sessions/:id/answers', answerQuestions);
-  app.post('/api/sessions/:id/messages', async (req, reply) => send(reply, cp.message((req.params as { id: string }).id, parse(MessageBody, req.body), idem(req.headers['idempotency-key']))));
+  app.post('/api/sessions/:id/messages', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return p1 ? p1.taskMessage(req,id,parse(TaskNoteBody,req.body))
+      : send(reply, cp.message(id,parse(MessageBody,req.body),idem(req.headers['idempotency-key'])));
+  });
   app.post('/api/sessions/:id/stop', async (req, reply) => send(reply, cp.stop((req.params as { id: string }).id, parse(StopBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/resume', async (req, reply) => send(reply, cp.resume((req.params as { id: string }).id, parse(ResumeBody, req.body), idem(req.headers['idempotency-key']))));
   app.post('/api/sessions/:id/runner', async (req, reply) => send(reply, cp.setSessionRunner((req.params as { id: string }).id, parse(SetSessionRunnerBody, req.body), idem(req.headers['idempotency-key']))));

@@ -15,7 +15,7 @@ import { acceptanceMappingProblem } from '../acceptance-mapping';
 import { gitOk } from '../git';
 import type { FrozenMemory, FrozenSkill } from '../knowledge-store';
 import {
-  ErrorCodes, AnswersBody, type ExecutionCommand, AuthorizationSnapshot, degradeSnapshotReadOnly,
+  ErrorCodes, requestsScopeChange, AnswersBody, type ExecutionCommand, AuthorizationSnapshot, degradeSnapshotReadOnly,
   chooseRunner, validateChildSessions, aggregateChildren, pathWithin, inferTaskKind, taskKindOf,
   parseMention, resolveAssignee, snapshotCapabilities, canStartReplacementExecution, budgetExceeded,
   deletionGateRules, deletionStats, nextBudgetLimit, sha256, RdError, SINGLE_NODE_TYPES,
@@ -78,7 +78,6 @@ import { capacityReason, hasRoom, projectSandboxLimit, verifyInProject } from '.
 import type { ControlPlaneDeps } from './deps';
 import { errorSummary, log } from '../log';
 
-const SCOPE_RE = /顺便|另外再|再加一个|另外做/;
 
 export async function dispatch(deps: ControlPlaneDeps, taskId: string, epoch: number): Promise<void> {
   const task = deps.store.mustTask(taskId);
@@ -986,7 +985,7 @@ export async function message(deps: ControlPlaneDeps, ref: string, body: { expec
   return shared.idempotent(deps, key, { op: 'message', ref, ...body }, async () => {
     const task = deps.store.mustTaskByRef(ref);
     shared.assertVersion(task, body.expectedVersion);
-    const expand = SCOPE_RE.test(body.text);
+    const expand = requestsScopeChange(body.text);
     if (body.forceContinue) {
       deps.store.audit('task.force_continue_rejected', '真实模式拒绝未经升级的扩范围执行', { taskId: task.id });
       throw new RdError(ErrorCodes.unauthorized_action, '真实模式拒绝在未升级计划时强制扩大范围');

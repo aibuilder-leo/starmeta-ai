@@ -43,7 +43,7 @@ async function playback(page:Page, deliveries:Version[], options:PlaybackOptions
     if (path === 'tsk_story' && options.reports) return route.fulfill({json:{
       task:{id:'tsk_story',publicNumber:'T-10',projectId:'p1',title:'梳理结算规则',workKind:'analysis',state:'done',deliveryVersion:1},
       deliveries:['结算方案修订稿','结算方案初稿'].map((text,i)=>({
-        kind:'report', version:1, status:'accepted', reportHash:'id-'+i, report:{
+        kind:'report', version:1, status:'accepted', reportHash:'id-'+i, baseSha, report:{
           conclusion:text,recommendation:'完善回归测试', confidence:'medium', unreadSystems:['log'],notRuledOut:['未核实历史订单'],
           claims:[{status:'confirmed', text:i?'初稿按流水号汇总':'修订后按订单号汇总',
             evidence:[{type:'code',path:'src/settle.ts',startLine:4,endLine:6,sha:baseSha}]}],
@@ -403,12 +403,17 @@ test('同一版再次交回报告，保留各次正文，只为最新一份提�
   await expect(page.getByRole('button',{name:'下载补丁'})).toHaveCount(0);
   const old = page.getByRole('button',{name:'v1 · 记录 1 · 历史'});
   const latest = page.getByRole('button',{name:'v1 · 记录 2 · 已通过'});
-  const follow = page.getByRole('button',{name:'从建议生成任务草稿'});
+  const follow = page.getByRole('button',{name:'按建议修复'});
+  const verify = page.getByRole('button',{name:'先核实证据'});
   await expect(latest).toHaveAttribute('aria-pressed','true',{timeout:3000});
   await expect(follow).toBeVisible();
   await expect(page.getByText('修订后按订单号汇总')).toBeVisible();
   await expect(page.getByText('src/settle.ts:4–6')).toBeVisible();
   await expect(page.getByText('未核实历史订单')).toBeVisible();
+  await verify.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('textbox')).toHaveValue(/T-10 · v1.*只读分析[\s\S]*src\/settle.ts:4–6[\s\S]*未核实历史订单/);
+  await dialog.getByRole('button',{name:'取消'}).click();
   await old.click();
   await expect(old).toHaveAttribute('aria-pressed','true');
   await expect(latest).toHaveAttribute('aria-pressed','false');
@@ -416,6 +421,7 @@ test('同一版再次交回报告，保留各次正文，只为最新一份提�
   await expect(page.getByText('初稿按流水号汇总')).toBeVisible();
   await expect(page.getByText('修订后按订单号汇总')).toHaveCount(0);
   await expect(follow).toHaveCount(0);
+  await expect(verify).toHaveCount(0);
   await page.getByRole('button',{name:'任务小结'}).click();
   const screen = page.getByRole('dialog',{name:'任务小结'});
   await expect(screen).toContainText('1 版交付');

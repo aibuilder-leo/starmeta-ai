@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { GoalBrief, type GoalCenter, type GoalCommand, type GoalMetric } from '@starmeta-ai/contracts/rd/browser';
+import { GoalBrief, stagedGoal, type GoalCenter, type GoalCommand, type GoalMetric } from '@starmeta-ai/contracts/rd/browser';
 import { browserRequestId } from '../../browser-request-id';
 import { adminLink } from '../shell/route';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
@@ -7,7 +7,13 @@ import type { Seed } from './Entry';
 import { goalIntent } from './intent';
 
 export const modes={analysis:'只读分析',delivery:'开发交付',galaxy:'Galaxy 缺陷治理'};
-export const reports={changes:'有变化时',daily:'每天 17:00',weekly:'每周五 17:00'};
+const reports={changes:'有变化时',daily:'每天',weekly:'每周'};
+const weekdays='日一二三四五六';
+export function reportLabel(brief:GoalBrief) {
+  if (brief.report==='changes') return reports.changes;
+  const cycle=brief.report==='weekly'?'每周'+weekdays[brief.reportWeekday??5]:reports.daily;
+  return cycle+' '+(brief.reportTime??'17:00')+'（北京时间）';
+}
 const criteria={
   analysis:'提交可复核的分析报告，列出代码依据、反例和待验证项，经人工验收。',
   delivery:'交付修复差异和覆盖原问题的回归测试，本版验证通过并经人工验收。',
@@ -32,6 +38,10 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
   const [criterion,define]=useState(seed?.criterion??criteria[mode]);
   const [date,when]=useState('');
   const [report,frequency]=useState<GoalBrief['report']>('changes');
+  const [weekday,setWeekday]=useState(5);
+  const [clock,setClock]=useState('17:00');
+  const [chooseReport,askReport]=useState(false);
+  const [chooseDeadline,askDeadline]=useState(false);
   const [priorities,include]=useState<Priority[]>(['P0','P1']);
   const [track,metric]=useState(false);
   const [problem,error]=useState('');
@@ -39,7 +49,8 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
   const [manual,touched]=useState(false);
   const last=useRef<{text:string;id:string}|null>(null);
   const galaxy=project?.galaxy;
-  const staff=project?.employees.filter(e=>mode==='analysis'?e.analyze:e.code&&(mode!=='galaxy'||galaxy?.employeeId===e.id))??[];
+  const staged=mode==='delivery' && stagedGoal(text);
+  const staff=project?.employees.filter(e=>mode==='analysis'?e.analyze:e.code&&(!staged||e.analyze)&&(mode!=='galaxy'||galaxy?.employeeId===e.id))??[];
   const employeeId=staff.find(e=>e.id===employee)?.id??staff[0]?.id??'';
   function changeMode(next:GoalBrief['mode']) {
     if (criterion===criteria[mode] || !criterion.trim()) define(criteria[next]);
@@ -51,6 +62,10 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
     changeMode(hint.mode);
     include(hint.priorities);
     frequency(hint.report);
+    setClock(hint.reportTime??'17:00');
+    setWeekday(hint.reportWeekday??5);
+    askReport(!!hint.chooseReport);
+    askDeadline(!!hint.chooseDeadline);
     when(hint.deadline);
     suggest(true);
     error('');
@@ -65,6 +80,7 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
     if (date && new Date(date).getTime()<=Date.now()) return error('请设置未来的截止时间，或清空后持续跟进。');
     const result=GoalBrief.safeParse({projectId:selected,employeeId,objective:text,mode,criterion,
       dueAt:date?new Date(date).toISOString():null,report,origin:seed?.origin,metric:outcome,
+      reportTime:report==='changes'?undefined:clock,reportWeekday:report==='weekly'?weekday:undefined,
       galaxy:mode==='galaxy'&&galaxy ? {requirement:galaxy.requirement,grantVersion:galaxy.grantVersion,priorities}:undefined});
     if (!result.success) return error(criterion.length>200?'请将验收标准整理到 200 字以内。':
       text.length>1200?'请将目标整理到 1200 字以内。':track?'请核对指标、基线和改善方向。':'请补齐目标、验收条件和授权范围。');
@@ -79,7 +95,7 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
     <fieldset disabled={busy||!projects.length}>
       <label>希望员工负责什么？
         <textarea value={text} rows={3} maxLength={1200} required autoFocus placeholder="例如，下周五前修复订单重复导入，每天同步进展。"
-          onChange={e=>write(e.target.value)} onBlur={()=>{if(!manual&&!seed&&!suggested)infer(text);}}/>
+          onChange={e=>{write(e.target.value);suggest(false);}} onBlur={()=>{if(!manual&&!seed&&!suggested)infer(text);}}/>
       </label>
       <div className="goal-row">
         {text?<button type="button" className="goal-link" onClick={()=>infer(text)}>从描述识别类型和周期</button>:
@@ -98,10 +114,18 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
           {!staff.length&&<option value="">暂无符合条件的员工</option>}
           {staff.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}
         </select></label>
-        <label>进展汇报（北京时间）<select value={report} onChange={e=>{touched(true);frequency(e.target.value as GoalBrief['report']);}}>
+        <label>进展汇报（北京时间）<select required value={chooseReport?'':report} onChange={e=>{touched(true);askReport(false);frequency(e.target.value as GoalBrief['report']);}}>
+          {chooseReport&&<option disabled value="">请选择周期</option>}
           {Object.entries(reports).map(([key,label])=><option key={key} value={key}>{label}</option>)}
         </select></label>
+        {!chooseReport&&report==='weekly'&&<label>汇报日<select value={weekday} onChange={e=>{touched(true);setWeekday(Number(e.target.value));}}>
+          {[1,2,3,4,5,6,0].map(day=><option value={day} key={day}>星期{weekdays[day]}</option>)}
+        </select></label>}
+        {!chooseReport&&report!=='changes'&&<label>汇报时间（北京时间）<input type="time" required value={clock}
+          onChange={e=>{touched(true);setClock(e.target.value);}}/></label>}
       </div>
+      {chooseReport&&<p role="alert">暂时只能按变化、每天或每周固定一天汇报，请选择可用周期。</p>}
+      {staged&&<p className="goal-note">先提交只读分析报告。报告验收通过后才修复并交付差异。{!staff.length&&'请安排同时有分析和开发能力的员工。'}</p>}
       {mode==='galaxy' ? <div className="goal-note">
         {galaxy?.enabled ? <><b>需求 #{galaxy.requirement} · 经办人 {galaxy.assignee}</b>
           <div className="goal-row">优先级 {(['P0','P1'] as const).map(p=><label key={p} className="goal-inline">
@@ -111,7 +135,10 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
           : <p>请在已绑定的项目打开「主动接单」，授权员工自动生成修复补丁。可限定为仅接目标范围内的问题。</p>}
         {shell&&selected&&<a href={adminLink('project','intake',selected)}>查看接单授权</a>}
       </div> : selected&&!staff.length&&<p className="goal-note">请先为这个项目分配已就绪且有{mode==='analysis'?'代码读取和分析':'开发和测试'}权限的员工。</p>}
-      <label>截止时间（本地时间，留空持续跟进）<input type="datetime-local" value={date} onChange={e=>{touched(true);when(e.target.value);}}/></label>
+      <label>截止时间（本地时间，留空持续跟进）<input type="datetime-local" value={date} required={chooseDeadline}
+        onChange={e=>{touched(true);when(e.target.value);askDeadline(false);}}/></label>
+      {chooseDeadline&&<p role="alert">无法确定准确的截止时间，请手动填写或<button type="button" className="goal-link"
+        onClick={()=>{touched(true);askDeadline(false);}}>改为持续跟进</button>。</p>}
       <label>验收标准<textarea value={criterion} required rows={2} maxLength={200} onChange={e=>define(e.target.value)}/></label>
       {criterion.length>200&&<small role="alert">建议中的标准超过 200 字，请精简后再生成计划。</small>}
       <label className="goal-inline"><input type="checkbox" checked={track} onChange={e=>metric(e.target.checked)}/>同时核对业务指标</label>

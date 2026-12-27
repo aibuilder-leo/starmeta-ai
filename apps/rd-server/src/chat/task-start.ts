@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { ReportSource } from '@starmeta-ai/contracts/rd';
+import { acceptedReport } from './report-source';
 import { DeliveryBaseline, ErrorCodes, GroupTeam, MeetingActionRef, ONBOARDING_GOAL, ONBOARDING_SKILLS, requestHash, RdError, TASK_CARD_QUESTION_LIMIT, type CreateSessionBody, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { sanitizeEvidenceText } from '../evidence-text';
@@ -11,6 +13,7 @@ import { availableAction } from './meeting-notes';
 const actor = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('local') }),
   z.strictObject({ kind: z.literal('user'), issuer: z.string().min(1), subjectId: z.string().min(1) })]);
 export const CardSource = z.strictObject({
+  reportSource: ReportSource.optional(),
   cardId: z.string().min(1), stage: z.enum(['design','build','analysis']), buildEmployeeId: z.string().nullable(), designEmployeeId: z.string().nullable(),
   reviewEmployeeId: z.string().nullable(), startedBy: actor, title: z.string().max(80), acceptance: z.array(z.string().max(200)).max(6),
   baseline: DeliveryBaseline.optional(), designTaskId: z.string().optional(), diffOnly: z.literal(true).optional(), groupTeam: GroupTeam.optional(),
@@ -68,6 +71,7 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
     const source: CardSource = { cardId: card.id, stage: 'analysis', buildEmployeeId: null, designEmployeeId: design,
       ...(question !== card.title ? { repositoryQuestion: question } : {}),
       reviewEmployeeId: null, startedBy, title: card.title, acceptance: card.acceptance, ...(card.meetingAction ? { meetingAction: card.meetingAction } : {}) };
+    if (card.reportSource) source.reportSource=card.reportSource;
     const result = await dispatch({ requestId: 'card:' + card.id + ':analysis', goal: question + '\n\n验收：\n' + card.acceptance.join('\n'),
       projectId: card.projectId, workKind: 'analysis', employeeId: design, memberEmployeeIds: [], runnerPref: 'auto' }, source);
     return { startedTaskId: result.task.id, startedPlan: { mode: 'analysis' as const, designTaskId: null, buildTaskId: null, pending: null } };
@@ -76,9 +80,13 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
   const stage = card.needsDesign ? 'design' : 'build';
   const source: CardSource = { cardId: card.id, stage, buildEmployeeId: build, designEmployeeId: design, reviewEmployeeId: review,
     startedBy, title: card.title, acceptance: card.acceptance, ...(card.meetingAction ? { meetingAction: card.meetingAction } : {}), ...(card.baseline ? { baseline: card.baseline } : {}), ...(card.diffOnly ? { diffOnly: true as const } : {}) };
-  const goal = (card.needsDesign ? '方案设计：' + card.title + '\n请只读阅读代码与项目约定，给出数据与接口变更、影响范围、迁移与回滚、风险及验收建议。在报告结论与建议中按实际涉及的内容分行标注数据、接口、前端、迁移、回滚、验收，标注后用中文冒号，代码用反引号。方案通过后交由开发员工实施。' : card.baseline ? card.requestText ?? card.title : card.title) +
+  const goal = (card.needsDesign ? '方案设计：' + card.title + '\n请只读阅读代码与项目约定，给出数据与接口变更、影响范围、迁移与回滚、风险及验收建议。在报告结论与建议中按实际涉及的内容分行标注数据、接口、前端、迁移、回滚、验收，标注后用中文冒号，代码用反引号。方案通过后交由开发员工实施。' : card.baseline || card.reportSource ? card.requestText ?? card.title : card.title) +
     '\n\n验收：\n' + card.acceptance.map(text => '- ' + text).join('\n');
   const members = [...new Set([...(card.needsDesign ? [build] : []), ...(review ? [review] : [])])];
+  if (card.reportSource) {
+    source.reportSource=card.reportSource;
+    source.repositoryQuestion=card.requestText!;
+  }
   const result = await dispatch({ requestId: 'card:' + card.id + ':' + stage, goal, projectId: card.projectId,
     workKind: card.needsDesign ? 'analysis' : 'code', employeeId: card.needsDesign ? design! : build, memberEmployeeIds: members, runnerPref: 'auto' }, source);
   const id = result.task.id;
@@ -88,6 +96,12 @@ export async function startFromCard(card: TaskCard, startedBy: CardActor, dispat
 
 /** Called inside the same transaction that freezes the work item, before a run is dispatched. */
 export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
+  if (source.reportSource) {
+    const report=acceptedReport(store,task.project_id,source.reportSource);
+    if (report.baseSha!==source.reportSource.baseSha || (report.action==='verify' ? source.stage!=='analysis'
+      : source.stage!=='build' || !source.diffOnly)) throw new RdError(ErrorCodes.conflict,'跟进方式与来源报告不符');
+    store.addInput(task.id,'source_report',JSON.stringify(report));
+  }
   bindGoalStep(store.database,task,source);
   if (source.intakeRef) bindIntake(store.database, task, source, source.intakeRef);
   const delegates = source.groupTeam?.delegates ?? [];

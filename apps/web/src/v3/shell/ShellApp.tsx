@@ -377,7 +377,7 @@ export function ShellApp() {
         route.name === 'assistant' ? <main className="pane mainpane assistant-pane">
           <AssistantSurface key={userId} route={route} overview={overview} draft={assistantDraft}/>
         </main> : route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
-          <Brief id={route.id} overview={overview} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
+          <Brief id={route.id} overview={overview} refreshChats={refreshChats} refreshOverview={()=>void refreshOverview()} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}
           groupProjects={groupProjects} meetings={Boolean(features?.meetings)} userId={userId} edit={setGroupDialog} {...side}
           latestGroup={manual.find(row => row.id === route.id)}
@@ -401,7 +401,7 @@ export function ShellApp() {
                 overview={overview} onHire={openWizard} refreshEmployees={refreshOverview}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 briefing={route.name==='home' && briefingReady && project && overview && <>
-                  <WorkdayBriefing key={project.id} projectId={project.id} overview={overview}/>
+                  <WorkdayBriefing key={project.id} projectId={project.id} overview={overview} reload={()=>void refreshOverview()}/>
                   <ScenarioBoard key={'scenarios:' + project.id} overview={overview} projectId={project.id} meetings={Boolean(features?.meetings)}
                     canManage={!overview.preview && (!oidcMode || Boolean(overview.manageableProjectIds?.includes(project.id)))}/>
                 </>}
@@ -464,7 +464,7 @@ function NavSection({ label, count, searching, action, children }: {
 
 function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, inbox, closeSheet, employees, projects, projectId, meName, onNewEmployee }: {
   exploration: ReactNode;
-  inbox: V3SessionCard[]; closeSheet: () => void;
+  inbox: ReturnType<typeof myInbox>; closeSheet: () => void;
   go: (path: string) => void; onRemove: ((chat: ChatSummary) => void) | undefined;
   projectEntry: ReactNode; manual: GroupSummary[]; createGroup: (() => void) | undefined; meetings: boolean;
   collapsed: boolean; onToggle: () => void; route: ShellRoute; chats: ChatSummary[]; groups: V3SessionCard[];
@@ -527,14 +527,14 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
         <button type="button" className="inbox-back" onClick={() => {setShowInbox(false); inboxButton.current?.focus();}}>
           <WorkspaceIcon name="chevron" size={14}/>返回全部
         </button>
-        {inbox.map(task => {
-          const item = {task,kind:'mine' as const};
+        {inbox.map(item => {
+          const {task,kind}=item;
           return <a key={task.id} className="inbox-task" href={taskLink(item)} onClick={event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             setShowInbox(false);
             closeSheet();
-            if (location.hash === taskLink(item) && task.waitReason === 'gate') window.dispatchEvent(new Event('sm-locate-gate'));
-            if (location.hash === taskLink(item) && task.state === 'review') window.dispatchEvent(new CustomEvent('sm-focus', {detail:{kind:'diff'}}));
+            if (kind!=='handoff' && location.hash === taskLink(item) && task.waitReason === 'gate') window.dispatchEvent(new Event('sm-locate-gate'));
+            if (kind!=='handoff' && location.hash === taskLink(item) && task.state === 'review') window.dispatchEvent(new CustomEvent('sm-focus', {detail:{kind:'diff'}}));
           }}>
             <small>{projects.find(project => project.id === task.projectId)?.name} · {task.publicNumber}</small><b>{task.title}</b>
             <span>{callToAction(item)}<WorkspaceIcon name="chevron" size={13}/></span>

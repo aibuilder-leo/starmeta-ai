@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ChatId } from './chat';
 import { MeetingActionRef } from './collaboration';
+import { requestsReadOnly } from './task-intent';
 
 export const TaskCardStage = z.enum(['design', 'build', 'review']);
 export const TaskCardWorkType = z.enum(['feature', 'bugfix', 'refactor', 'test', 'analysis']);
@@ -43,8 +44,17 @@ export const DeliveryBaseline = DeliveryBaselineRef.extend({
 });
 export type DeliveryBaseline = z.infer<typeof DeliveryBaseline>;
 
+/** A delivery can have multiple report records. Bind to one accepted document, not just its version. */
+export const ReportReference = z.strictObject({
+  taskId:z.string().min(1).max(200),deliveryVersion:z.int().positive(),reportHash:z.string().min(1).max(128),
+  action:z.enum(['verify','repair']),
+});
+export type ReportReference = z.infer<typeof ReportReference>;
+export const ReportSource = ReportReference.extend({publicNumber:z.string().min(1),baseSha:z.string().min(1)});
+
 /** 返回给界面的任务卡。 */
 export const TaskCard = z.strictObject({
+  reportSource: ReportSource.optional(),
   id: z.string().min(1),                       // 'tcard_' + uuid
   chatId: ChatId,
   projectId: z.string().min(1),
@@ -82,7 +92,9 @@ export const TaskCard = z.strictObject({
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).refine(c => !c.diffOnlyRequired || (c.diffOnly && c.workType !== 'analysis'))
   .refine(c => !c.repositoryAnalysis || (c.workType === 'analysis' && !c.needsDesign && !!c.requestText?.trim() && c.requestText.length <= TASK_CARD_QUESTION_LIMIT))
-  .refine(c => !c.baseline || (c.diffOnlyRequired && !c.needsDesign && c.workType !== 'analysis'));
+  .refine(c => !c.baseline || (c.diffOnlyRequired && !c.needsDesign && c.workType !== 'analysis'))
+  .refine(c => !c.reportSource || (!c.baseline && !c.needsDesign && !!c.requestText &&
+    (c.reportSource.action==='verify' ? c.repositoryAnalysis : c.diffOnlyRequired && c.workType==='bugfix')));
 
 export const TaskCardAdjust = z.strictObject({
   expectedVersion: z.number().int().positive(),
@@ -93,6 +105,7 @@ export const TaskCardAdjust = z.strictObject({
 });
 /** 只读问题保留全文，标题单独限长。指定员工只能用于明确提供正文的项目草稿。 */
 export const TaskCardGenerate = z.strictObject({
+  report: ReportReference.optional(),
   baseline: DeliveryBaselineRef.optional(),
   repositoryAnalysis: z.literal(true).optional(),
   preferredEmployeeId: z.string().trim().min(1).max(200).optional(),
@@ -102,7 +115,10 @@ export const TaskCardGenerate = z.strictObject({
   text: z.string().trim().min(1).max(4000).optional(),
 }).refine(body => !body.repositoryAnalysis || (!body.designFirst && !!body.text && body.text.length <= TASK_CARD_QUESTION_LIMIT))
   .refine(body => !body.preferredEmployeeId || (!!body.text && !body.baseline && !body.meetingActionId && !body.designFirst))
-  .refine(body => !body.baseline || (body.text && !body.repositoryAnalysis && !body.designFirst));
+  .refine(body => !body.baseline || (body.text && !body.repositoryAnalysis && !body.designFirst))
+  .refine(body => !body.report || (!body.baseline && !body.designFirst && !body.preferredEmployeeId && !body.meetingActionId &&
+    !!body.text && body.text.length<=TASK_CARD_QUESTION_LIMIT && !!body.repositoryAnalysis===(body.report.action==='verify')))
+  .refine(body => body.report?.action!=='repair' || !requestsReadOnly(body.text??''),'包含只读要求，请选择先核实证据');
 export const TaskCardStart = z.strictObject({ expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(120) });
 
 export type TaskCardStage = z.infer<typeof TaskCardStage>;

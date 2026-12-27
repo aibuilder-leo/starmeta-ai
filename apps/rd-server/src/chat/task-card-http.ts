@@ -24,8 +24,11 @@ export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: Co
   const cardId = (req: FastifyRequest) => (req.params as { cardId: string }).cardId;
   app.get(collection, async (req, reply) => reply.header('Cache-Control', 'private, no-store').send(await cards.latest(context(req))));
   app.post(collection, async (req, reply) => {
-    const body = TaskCardGenerate.parse(req.body);
-    return reply.code(202).send(await cards.generate(context(req, !!body.preferredEmployeeId), body, (projectId, baseline) => {
+    const parsed = TaskCardGenerate.safeParse(req.body);
+    if (!parsed.success) throw new RdError(ErrorCodes.validation,'请核对任务内容、来源和交付方式。只读要求请选择「先核实证据」。');
+    const body = parsed.data;
+    if (body.report) p1?.requireTaskRead(req,body.report.taskId);
+    return reply.code(202).send(await cards.generate(context(req, !!body.preferredEmployeeId || !!body.report), body, (projectId, baseline) => {
       p1?.cardDispatcher(req, projectId);
       p1?.requireTaskRead(req, baseline.taskId);
       return cp.deliveryBaseline(projectId, baseline);
@@ -49,6 +52,7 @@ export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: Co
       async (body, source) => p1 ? p1.start(req, body, source) : (await cp.createSession(body, body.requestId, source)).body),
     card => {
       actor(card.projectId);
+      if (card.reportSource) p1?.requireTaskRead(req,card.reportSource.taskId);
       if (card.baseline) p1?.requireTaskRead(req, card.baseline.taskId);
     });
   });

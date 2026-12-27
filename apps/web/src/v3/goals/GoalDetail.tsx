@@ -5,7 +5,7 @@ import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import { adminLink, shellLink } from '../shell/route';
 import { v3Link } from '../copy';
 import { goalLink } from './Entry';
-import { modes, reports } from './NewGoal';
+import { modes, reportLabel } from './NewGoal';
 
 export const states:Record<GoalState,string>={draft:'待确认',active:'推进中',risk:'临近截止',blocked:'需处理',ready:'待验收',
   achieved:'已达成',rechecking:'核对中',paused:'已暂停',expired:'已到期',stopped:'已结束',revoked:'授权变化'};
@@ -154,7 +154,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
     <div className="goal-summary">
       <p>{b.objective}</p>
       <dl><dt>验收标准</dt><dd>{b.criterion}</dd>
-        <dt>跟进周期</dt><dd>{b.dueAt?time(b.dueAt)+' 截止':'持续跟进'} · {reports[b.report]}汇报</dd>
+        <dt>跟进周期</dt><dd>{b.dueAt?time(b.dueAt)+' 截止':'持续跟进'} · {reportLabel(b)}汇报</dd>
         {b.galaxy&&g.grant&&<><dt>接单范围</dt><dd>需求 #{b.galaxy.requirement} · {g.grant.assignee} · {b.galaxy.priorities.join('、')}，含新增和重开
           <br/>可修改 {g.grant.repairPaths.join('、')}，{g.grant.submitReview?'独立验证后可提交 EzOne 评审':'仅交付差异'}。
           {g.grant.goalOnly?'仅自动接目标范围内的问题。':'另有项目自动接单授权。'}

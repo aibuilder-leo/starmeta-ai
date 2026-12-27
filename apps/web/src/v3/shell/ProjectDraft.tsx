@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { TASK_CARD_QUESTION_LIMIT, TaskCardGenerate } from '@starmeta-ai/contracts/rd/browser';
+import { requestsReadOnly, TASK_CARD_QUESTION_LIMIT, TaskCardGenerate, type ReportReference } from '@starmeta-ai/contracts/rd/browser';
 import { chatApi } from '../chat/transport';
-import type { Project, V3Employee } from '../types';
+import type { DeliveryView, Project, V3Employee, V3Session } from '../types';
 import { readyForProject } from '../employee/assignments';
 import { Dialog, useAction } from '../ui';
 import { cardApi } from './TaskCard';
@@ -10,8 +10,7 @@ import { WorkspaceIcon } from './WorkspaceIcon';
 import { DraftProgress, useDrafts } from './DraftActivity';
 
 type DiscoveryTask = { sourceId: string; text: string; requireChoice: boolean; verify: (projectId:string) => Promise<void> };
-type Source = { discovery: DiscoveryTask } | { employee: V3Employee; draft: string; previous?: string | undefined } |
-  { taskNumber: string; recommendation: string };
+type Source = { discovery: DiscoveryTask } | { employee: V3Employee; draft: string; previous?: string | undefined };
 
 export function ProjectDraft({ source, projects, disabled, refresh }: {
   source: Source; projects: Project[]; disabled?: boolean; refresh: () => void;
@@ -23,18 +22,45 @@ export function ProjectDraft({ source, projects, disabled, refresh }: {
   const analyze = !!employee && (employee.templateId === 'architect' || !!employee.skills?.includes('observe'));
   const develop = !employee || !!employee.skills?.includes('code');
   if (!eligible.length || (!analyze && !develop)) return null;
-  const begin = () => open('discovery' in source ? source.discovery.text : 'employee' in source ? source.draft.trim() || source.previous || '' :
-    '请按报告 ' + source.taskNumber + ' 核实并修复问题，补充回归测试。只交付代码差异。\n\n报告建议\n' + source.recommendation);
+  const begin = () => open('discovery' in source ? source.discovery.text : source.draft.trim() || source.previous || '');
   return <>
     {employee && <span>回车只发送私聊</span>}
     <button type="button" className="btn sm project-draft-button" disabled={disabled} onClick={begin} aria-haspopup="dialog">
-      <WorkspaceIcon name="task" size={15}/>{discovery ? '创建任务卡' : employee ? '交给这位员工' : '按报告安排修复'}</button>
+      <WorkspaceIcon name="task" size={15}/>{discovery ? '创建任务卡' : '交给这位员工'}</button>
     {initial !== undefined && <DraftDialog discovery={discovery} projects={eligible} employee={employee} initial={initial}
       analyze={analyze} develop={develop} close={() => open(undefined)} refresh={refresh}/>}
   </>;
 }
 
-function DraftDialog({ projects, employee, initial, analyze, develop, close, refresh, discovery }: {
+export function ReportFollowUp({session,delivery,project,refresh}:{
+  session:V3Session;delivery:DeliveryView|undefined;project:Project|undefined;refresh:()=>void;
+}) {
+  const [action,open]=useState<ReportReference['action']>();
+  const report=delivery?.report;
+  if (!project || session.p1Features?.readOnlyPreview || project.id!==session.task.projectId ||
+      session.task.workKind!=='analysis' || session.task.state!=='done' || session.task.deletedAt || session.task.archivedAt ||
+      !delivery || delivery.status!=='accepted' || delivery.version!==session.task.deliveryVersion ||
+      !report || !('conclusion' in report)) return null;
+  if (!delivery.reportHash) return <span>缺少报告版本凭据，请重新打开最新报告。</span>;
+  const verify=action==='verify';
+  const source=session.task.publicNumber+' · v'+delivery.version+(delivery.baseSha?' · '+delivery.baseSha.slice(0,12):'');
+  const pending=[...(report.notRuledOut??[]),...(report.claims??[]).filter(c=>c.status==='unconfirmed').map(c=>c.text),
+    ...(report.unreadSystems??[]).map(system=>'未读取的系统 '+system)];
+  const evidence=(report.claims??[]).flatMap(c=>c.evidence.filter(e=>e.type==='code').map(e=>e.path+':'+e.startLine+'–'+e.endLine));
+  const brief=[(verify?'请先核实报告 ':'请按报告 ')+source+(verify?' 的证据，只读分析，不修改代码。':' 核实并修复问题，补充回归测试。只交付代码差异。'),
+    '报告建议',report.recommendation || report.conclusion,...(evidence.length?['报告引用',...new Set(evidence)]:[]),
+    ...(pending.length?['待核实（不能视为结论）',...pending]:[])].join('\n');
+  return <>
+    <button type="button" className="btn sm" aria-haspopup="dialog" onClick={()=>open('verify')}>先核实证据</button>
+    {report.recommendation.trim() && <button type="button" className="btn sm" aria-haspopup="dialog" onClick={()=>open('repair')}>按建议修复</button>}
+    {action && <DraftDialog projects={[project]} employee={undefined} initial={brief} analyze={verify} develop={!verify}
+      report={{taskId:session.task.id,deliveryVersion:delivery.version,reportHash:delivery.reportHash,action}}
+      close={()=>open(undefined)} refresh={refresh}/>}
+  </>;
+}
+
+function DraftDialog({ projects, employee, initial, analyze, develop, close, refresh, discovery, report }: {
+  report?: ReportReference;
   discovery?: DiscoveryTask;
   projects: Project[]; employee: V3Employee | undefined; initial: string; analyze: boolean; develop: boolean;
   close: () => void; refresh: () => void;
@@ -45,8 +71,9 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
   const [value, change] = useState(initial);
   const {busy, run, error, clear} = useAction('未能生成任务卡，请稍后重试。');
   const text = value.trim();
-  const limit = readOnly ? TASK_CARD_QUESTION_LIMIT : TaskCardGenerate.shape.text.unwrap().maxLength!;
-  const valid = !!project && !!text && text.length <= limit && (readOnly ? analyze : develop);
+  const limit = readOnly || report ? TASK_CARD_QUESTION_LIMIT : TaskCardGenerate.shape.text.unwrap().maxLength!;
+  const conflict=report?.action==='repair' && requestsReadOnly(text);
+  const valid = !!project && !!text && !conflict && text.length <= limit && (readOnly ? analyze : develop);
   const active = useRef<string | undefined>(undefined);
   const chat = useRef<{projectId:string; id:string} | null>(null);
   const activity = useDrafts();
@@ -70,7 +97,7 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
       if (chat.current?.projectId !== project.id) chat.current = { projectId:project.id, id:(await chatApi.create(project.id)).id };
       if (active.current !== project.id) return;
       const id = chat.current.id;
-      await activity.track(id,project.id,() => cardApi.generate(id, text, { repositoryAnalysis:readOnly, preferredEmployeeId:employee?.id }),
+      await activity.track(id,project.id,() => cardApi.generate(id, text, { repositoryAnalysis:readOnly, report, preferredEmployeeId:employee?.id }),
         () => active.current === project.id, discovery?.sourceId);
       refresh();
       if (active.current !== project.id) return;
@@ -78,9 +105,9 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
     });
   };
   return <div className="project-draft" onKeyDown={event => event.stopPropagation()}>
-    <Dialog open title={discovery ? '从探索建议创建任务卡' : employee ? '交给' + employee.name : '按报告安排修复'} onClose={leave}>
+    <Dialog open title={discovery ? '从探索建议创建任务卡' : employee ? '交给' + employee.name : readOnly?'先核实证据':'按建议修复'} onClose={leave}>
       <p>{discovery ? '请核对建议和目标项目，删去无关内容。生成后只在新对话中整理任务卡，不发送群消息。' :
-        employee ? '只把下方文字带入项目。私聊历史和员工回复不会附上。' : '已带入报告建议。请删去本次不需要的内容。'}确认任务卡后才会开工。</p>
+        employee ? '只把下方文字带入项目。私聊历史和员工回复不会附上。' : readOnly?'只读核对证据，交付分析报告。请保留需要核实的条目。':'核实后修复，仅交付差异。请删去不需要的建议，不会推送或创建合并请求。'}确认任务卡后才会开工。</p>
       <label>目标项目
         <select value={project ? selected : ''} disabled={busy || (!discovery?.requireChoice && projects.length === 1 && !!project)}
           onChange={e => { select(e.target.value); clear(); }}>
@@ -97,6 +124,7 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
           placeholder="写清需要解决的问题和验收条件" />
       </label>
       {text.length > limit && <p role="alert">超出 {text.length - limit} 字，请精简后再提交。</p>}
+      {conflict && <p role="alert">内容含只读要求。请返回选择「先核实证据」，或删去与本次修复无关的引文。</p>}
       {error && <p role="alert">{error}</p>}
       {preparing && <DraftProgress since={preparing.since}/>}
       <div className="acts">

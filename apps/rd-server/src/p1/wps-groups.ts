@@ -1,5 +1,6 @@
+import { recordTaskNote } from './task-notes';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, GroupSummary, GroupWorkPlan, RdError, requestHash, wpsGroupProgress, wpsGroupUsers, type CallerContext, type GroupRecommendation, type TaskState, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, GroupSummary, GroupWorkPlan, RdError, requestHash, TaskNoteBody, wpsGroupProgress, wpsGroupSupplement, wpsNewTask, wpsTaskNumbers, wpsGroupUsers, type CallerContext, type GroupRecommendation, type TaskState, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import type { WpsTransport } from '../wps-gateway-client';
@@ -199,26 +200,59 @@ export class WpsGroupBridge {
     return { groupText, privateText };
   }
 
-  async propose(input: Input, scope: Scope): Promise<WpsGroupResult> {
-    this.authorize(input);
-    if (input.chatType !== 'group') throw new RdError(ErrorCodes.forbidden, '请在已接入的 WPS 群中派活');
-    const existing = this.readGroup(input);
-    if (input.quoteMsgId) {
-      const mapped = this.db.get<{ work_id: string }>('SELECT work_id FROM wps_group_message_map WHERE message_id=? AND chat_id=?', input.quoteMsgId, input.chatId);
-      if (mapped && existing) {
-        const work = workById(this.options.store, existing.id, mapped.work_id);
-        const task = work.task_id ? this.options.store.mustTask(work.task_id) : undefined;
-        const number = task?.public_number || task?.id;
-        const proposal = this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE work_id=?', mapped.work_id);
-        const version = task && task.delivery_version > 0 ? `，交付版本 v${task.delivery_version}` : '';
-        const status = task ? `工作项 ${number} ${progressLabels[task.state]}${version}。详情请在星伴工作台查看。` :
-          proposal?.state === 'cancelled' ? '该群协作草稿已取消，未启动工作项。' :
-          !proposal || proposal.expires_at <= Date.now() ? '该群协作草稿已过期，未启动工作项。' :
-          '该群协作草稿仍待发起人私聊确认，尚未启动工作项。';
-        return { privateText: status, groupText: status, groupId: input.chatId };
-      }
+  /** Resolve within the currently authorized group. Never fall back to a project-wide search. */
+  private async follow(input: Input, groupId: string | undefined, scope: Scope): Promise<WpsGroupResult> {
+    const missing = {privateText:'未找到唯一的群任务。请回复原派活消息，或写明本群工作项编号，例如「T-1001 查看进度」。'};
+    const numbers = wpsTaskNumbers(input.text);
+    if (!groupId || numbers.length>1) return missing;
+    const quoted = input.quoteMsgId && this.db.get<{work_id:string}>(
+      'SELECT work_id FROM wps_group_message_map WHERE message_id=? AND chat_id=?',input.quoteMsgId,input.chatId);
+    if (input.quoteMsgId && !quoted) return missing;
+    const rows = this.db.all<{id:string}>(`SELECT w.id FROM group_works w LEFT JOIN tasks t ON t.id=w.task_id
+      WHERE w.group_id=? AND (? IS NULL OR w.id=?) AND (? IS NULL OR t.public_number=?)
+      AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.group_dissolved_at IS NULL LIMIT 2`,
+      groupId,quoted?quoted.work_id:null,quoted?quoted.work_id:null,numbers[0]??null,numbers[0]??null);
+    if (rows.length!==1) return missing;
+    const work=workById(this.options.store,groupId,rows[0]!.id);
+    const task=work.task_id ? this.options.store.mustTask(work.task_id) : undefined;
+    if (task) {
+      if (task.project_id!==input.projectId) return missing;
+      this.options.access.require(input.caller,'read',{kind:'task',projectId:input.projectId,taskId:task.id});
     }
-    if (wpsGroupProgress(input.text)) return { privateText: '未找到对应的群任务。请回复原派活消息，发送「@星伴 查看进度」。' };
+    const number=task?.public_number || task?.id;
+    if (wpsGroupSupplement(input.text)) {
+      if (!quoted && !numbers.length) return missing;
+      if (!task) return {privateText:'原任务还未启动。请先取消原草稿，再把补充条件和完整要求一起发来。'};
+      const body=TaskNoteBody.safeParse({expectedVersion:task.version,text:input.text});
+      if (!body.success) return {privateText:'请将变更建议整理到 2000 字内，再引用原任务补充。'};
+      await recordTaskNote(this.options.store,this.options.access,input.caller,task.id,body.data,'wps',
+        requestHash([scope.origin,input.sourceMessageId??input.requestId]));
+      const link=this.options.publicOrigin ? '\n'+this.options.publicOrigin.replace(/\/$/u,'')+'/#/v3/g/'+encodeURIComponent(task.id)+'?shell=3' : '';
+      const status=`工作项 ${number} 已收到变更建议，尚未修改计划或启动返工。`;
+      return {privateText:status+'\n本次补充：'+safe(body.data.text)+'\n请在任务群核对，待审时可将它用作退回意见。'+link,
+        groupText:status,groupId:input.chatId};
+    }
+    if (!wpsGroupProgress(input.text)) return {privateText:'请说明要「查看进度」「补充验收条件」还是「另开任务」。未新建任务。'};
+    const proposal=this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE work_id=?',work.id);
+    const version=task && task.delivery_version>0 ? `，交付版本 v${task.delivery_version}` : '';
+    const status=task ? `工作项 ${number} ${progressLabels[task.state]}${version}。详情请在星伴工作台查看。` :
+      proposal?.state==='cancelled' ? '该群协作草稿已取消，未启动工作项。' :
+      !proposal || proposal.expires_at<=Date.now() ? '该群协作草稿已过期，未启动工作项。' :
+      '该群协作草稿仍待发起人私聊确认，尚未启动工作项。';
+    return {privateText:status,groupText:status,groupId:input.chatId};
+  }
+
+  async propose(input: Input, scope: Scope): Promise<WpsGroupResult> {
+    if (input.chatType !== 'group') throw new RdError(ErrorCodes.forbidden, '请在已接入的 WPS 群中派活');
+    if (input.caller.kind!=='user' || input.projectId!==this.options.pilot.projectId || !input.active())
+      throw new RdError(ErrorCodes.forbidden, 'WPS 身份或项目权限已变化');
+    this.options.access.require(input.caller,'read',{projectId:input.projectId,kind:'project'});
+    const existing = this.readGroup(input);
+    if (!wpsNewTask.test(input.text) && (input.quoteMsgId || wpsTaskNumbers(input.text).length ||
+      wpsGroupProgress(input.text) || wpsGroupSupplement(input.text))) return this.follow(input,existing?.id,scope);
+    this.authorize(input);
+    input = {...input,text:input.text.replace(wpsNewTask,'').trim()};
+    if (!input.text) return {privateText:'请在「另开任务」之后写明需求和验收条件。'};
     const hash = requestHash({ projectId: input.projectId, chatId: input.chatId, requestId: input.requestId, text: input.text });
     const prior = this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE account_key=? AND request_id=?', scope.account, input.requestId);
     if (prior) {

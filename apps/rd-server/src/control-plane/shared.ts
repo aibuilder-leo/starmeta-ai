@@ -232,7 +232,7 @@ export function storeId(): string {
   return `tsk_${randomUUID().slice(0, 8)}`;
 }
 
-export async function idempotent<T>(deps: ControlPlaneDeps, key: string | undefined, body: unknown, fn: () => Promise<{ status: number; body: T }>, persisted: (value: T) => unknown = (value) => value): Promise<{ status: number; body: T }> {
+export async function idempotent<T>(deps: Pick<ControlPlaneDeps,'store'>, key: string | undefined, body: unknown, fn: () => Promise<{ status: number; body: T }>, persisted: (value: T) => unknown = (value) => value): Promise<{ status: number; body: T }> {
   if (!key) throw new RdError(ErrorCodes.validation, '缺少 Idempotency-Key');
   const hash = requestHash(body);
   const existing = deps.store.getIdem(key);

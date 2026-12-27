@@ -1,5 +1,6 @@
 import { readyForProject } from '../employee/assignments';
-import { ProjectDraft } from './ProjectDraft';
+import { ReportFollowUp } from './ProjectDraft';
+import { HandoffPrompt, myHandoff } from '../work/PendingHandoff';
 import { OriginTag } from './ScenarioBoard';
 import { AcceptDelivery } from '../work/ManualAcceptance';
 import { reworkComment, type ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
@@ -198,7 +199,13 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
   const review = session.task.state === 'review' ? versionOf(session) : undefined;
   const design = session.session.taskCard?.stage === 'design' ? session.session.taskCard : null;
   const readOnlyPreview = session.p1Features?.readOnlyPreview;
-  const canDecide = !readOnlyPreview && session.p1Features?.canDecideDelivery !== false;
+  const handoff = myHandoff(session);
+  const reworked=new Map<string,number>();
+  items.forEach((item,index)=>{
+    if (item.taskId===session.task.id && item.supplement==='rework') reworked.set(item.text,index);
+  });
+  const canDecide = !handoff && !readOnlyPreview && session.p1Features?.canDecideDelivery !== false;
+  const canMessage = !readOnlyPreview && session.p1Features?.canMessage !== false && !session.task.groupDissolvedAt && !session.task.archivedAt && !session.task.deletedAt;
   const failure = session.failure ?? session.task.failure;
   const report = versionOf(session)?.report;
   const showDelivery = () => window.dispatchEvent(new CustomEvent('sm-focus', { detail: { kind: 'diff' } }));
@@ -233,10 +240,10 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
       onTaskChanged?.();
     });
   };
-  const startFeedback = () => {
+  const startFeedback = (suggestion?:string) => {
     if (!review || feedback || busy || !canDecide) return;
     setFeedback({ taskId: session.task.id, version: review.version, draft: composer.text, review: emptyFeedback() });
-    composer.reset(owner ? '@' + owner.name + ' ' : '', true);
+    composer.reset(suggestion ?? (owner ? '@' + owner.name + ' ' : ''), true);
   };
   const finishFeedback = () => {
     setFeedback(undefined);
@@ -251,10 +258,16 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
       if (!review || feedback.taskId !== session.task.id || feedback.version !== review.version || !canDecide) {
         setActionError('交付版本或审阅权限已变更，请取消后重新选择操作'); return;
       }
-      void act(async () => { await group.reject(comment, fields); finishFeedback(); });
+      void act(async () => { await group.reject(comment, fields); finishFeedback(); setAnswerNote('已提交返工，请关注下一版交付。'); });
       return;
     }
-    void act(async () => { await api.message(session.task.id, { expectedVersion: session.task.version, text }); composer.reset(); });
+    if (!canMessage || text.length>2000) return;
+    void act(async () => {
+      const response = await api.message(session.task.id, {expectedVersion:session.task.version,text});
+      composer.reset();
+      const change=response?.requires==='plan_upgrade';
+      setAnswerNote(change ? '已记录变更建议，尚未修改计划。' : '已记为备注，不会自动返工。');
+    });
   };
   return (
     <main className="pane mainpane task-room">
@@ -285,7 +298,11 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
         {group.timelineError && <div role="alert" className="tiny">消息读取失败 <button className="btn sm" onClick={refresh}>重试</button></div>}
         {items.map((item,index) => <Fragment key={item.id}>
           <TimelineDay at={item.at} previous={items[index-1]?.at} />
-          <Item item={item} employees={employees} submittedAt={review?.submittedAt} />
+          <Item item={item} employees={employees} submittedAt={review?.submittedAt}
+            submitted={item.taskId===session.task.id && (reworked.get(item.text)??-1)>index}/>
+          {item.taskId===session.task.id && item.supplement==='pending_scope' && (reworked.get(item.text)??-1)<index && review && canDecide &&
+            <div className="quick"><button type="button" disabled={busy||!!feedback}
+              onClick={()=>startFeedback(item.text)}>用作 v{review.version} 退回意见</button></div>}
         </Fragment>)}
         {answerNote && <div className="task-receipt" role="status"><WorkspaceIcon name="task"/>{answerNote}</div>}
         {questionKey && <section className="task-questions" aria-label="任务澄清">
@@ -305,7 +322,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
             <DesignSummary report={report} />
             {report.unreadSystems.length > 0 && <div className="fi-s">{'未读取：' + report.unreadSystems.map(s => s === 'monitor' ? '监控' : s === 'log' ? '日志' : s).join('、')}</div>}
             {review && canDecide && <div className="acts"><AcceptDelivery session={session} className="btn ink" disabled={busy} label="确认方案" accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>
-              <button className="btn" disabled={busy || !!feedback} onClick={startFeedback}>提意见</button></div>}</div></div></div>}
+              <button className="btn" disabled={busy || !!feedback} onClick={()=>startFeedback()}>提意见</button></div>}</div></div></div>}
         {design?.handoff?.state === 'paused' && <div className="sys">{'方案已确认，但还不能转交开发：' + ({ dispatch_denied: '派活权限已失效', employee_not_ready: '员工不可用', derive_failed: '创建开发工作项失败' }[design.handoff.pausedReason ?? ''] ?? '请查看工作项')}
           {session.p1Features?.canRetryDesignHandoff !== false && <div className="quick"><button disabled={busy} onClick={() => void act(() => post('/api/sessions/' + encodeURIComponent(session.task.id) + '/design-handoff/retry', {}))}>重新转交</button></div>}</div>}
         {design?.buildTaskId && <div className="sys"><a className="btn" href={shellLink('/g/' + design.buildTaskId)}>{design.continuedIn ? '已转交开发，进入 ' + design.continuedIn.publicNumber : '查看开发工作项'}</a></div>}
@@ -324,9 +341,8 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
           <div className="sys report-actions"><button type="button" className="btn sm" onClick={showDelivery}>
             <WorkspaceIcon name="note" size={15}/>查看分析报告
           </button>
-          {!readOnlyPreview && session.task.workKind === 'analysis' && report.recommendation && <ProjectDraft
-            projects={projects.filter(p => p.id === session.task.projectId)} refresh={refreshChats}
-            source={{taskNumber:session.task.publicNumber, recommendation:report.recommendation}}/>}
+          <ReportFollowUp key={versionOf(session)?.reportHash} session={session} delivery={versionOf(session)}
+            project={projects.find(p=>p.id===session.task.projectId)} refresh={refreshChats}/>
           </div>}
         {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
           <div>已提交{review.report ? '报告' : '成果'}，请审阅。</div>
@@ -337,25 +353,31 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
             <div className="acts"><button type="button" className="btn ink" onClick={showDelivery}>{review.report ? '查看报告' : '看改动'}</button>
               {canDecide && <><AcceptDelivery session={session} className="btn" disabled={busy} accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>
-              <button type="button" className="btn" disabled={busy || !!feedback} onClick={startFeedback}>要改…</button></>}</div></div></div></div>}
+              <button type="button" className="btn" disabled={busy || !!feedback} onClick={()=>startFeedback()}>要改…</button></>}</div></div></div></div>}
+        {handoff && <HandoffPrompt key={handoff.id} taskId={session.task.id} handoff={handoff}
+          reload={()=>{ refresh(); onTaskChanged?.(); }}/>}
       </div></div>
       {readOnlyPreview ? <div className="task-preview">只读预览 · 无法发送消息或提交决定</div> :
-      <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback.version} 提意见
+      !canMessage && !feedback ? <div className="task-preview">{session.task.groupDissolvedAt || session.task.archivedAt ? '任务群已关闭' :
+        '仅项目负责人或当前任务负责人可以补充消息。'}</div> : <div className="composer-wrap">{feedback !== undefined && <div className="hint">正在给成果 v{feedback.version} 提意见
         <button type="button" className="btn sm" disabled={busy} onClick={finishFeedback}>取消</button></div>}
         {feedback && canDecide && feedback.taskId === session.task.id && feedback.version === review?.version &&
           <GrowthFeedback session={session} disabled={busy} draft={feedback.review}
             onChange={review => setFeedback({ ...feedback, review })} />}
         {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
-        {feedback !== undefined ? <p className="mention-audience">
+        {!feedback && <p className="mention-audience">{composer.text.trim().length>2000 ? '补充内容不能超过 2000 字。' :
+          composer.mentionIds.length ? '仅补充到当前任务，独立讨论请使用普通群聊。' :
+          review && canDecide ? '普通消息不会触发返工。需要修改本版时，请点「要改…」提交退回意见。' : '补充将保留在本任务群，不会自动改变计划。'}</p>}
+        {feedback !== undefined && <p className="mention-audience">
           {comment.length > 2000 ? '退回意见不能超过 2000 字。' : '请写明需要修改的内容，提交后将退回当前交付。'}
           意见仅用于本轮返工。要建议长期规则，请另起一行写「项目约定：…」。
-        </p> : composer.mentionIds.length > 0 && <p className="mention-audience">仅补充到当前任务，独立讨论请使用普通群聊</p>}
+        </p>}
         <div className="cbar">{composer.button}{session.task.projectName && <span className="bind"><WorkspaceIcon name="folder" size={14}/>{session.task.projectName}</span>}<span className="grow" />
           <Voice enabled={speech} onText={composer.append} />
           {feedback !== undefined
             ? <button type="button" className="btn ink" disabled={!canSubmitFeedback} onClick={send}>提交退回意见</button>
-            : <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy || !composer.text.trim()} onClick={send}><WorkspaceIcon name="send" size={19}/></button>}
+            : <button type="button" className="send" title="发送（Enter）" aria-label="发送（Enter）" disabled={busy || !composer.text.trim() || composer.text.trim().length>2000} onClick={send}><WorkspaceIcon name="send" size={19}/></button>}
         </div></div></div>}
     </main>
   );
@@ -370,11 +392,13 @@ function TimelineDay({at, previous}: {at:string; previous:string | undefined}) {
   return <time className="task-day" dateTime={at}>{messageDate.format(time)}</time>;
 }
 
-function Item({ item, employees, submittedAt }: { item: TeamTimelineItem; employees: V3Employee[]; submittedAt: string | null | undefined }) {
+function Item({ item, employees, submittedAt, submitted }: { item: TeamTimelineItem; employees: V3Employee[]; submittedAt: string | null | undefined; submitted:boolean }) {
   const anchor = { 'data-task-id': item.taskId, tabIndex: -1 };
   const time = Number.isFinite(Date.parse(item.at)) && <time dateTime={item.at}>{messageTime.format(new Date(item.at))}</time>;
   if (item.actor.kind === 'user') return <div className="m me" {...anchor}>
-    <div className="task-byline">{item.kind === 'request' ? '任务需求' : null}{time}</div>
+    <div className="task-byline">{item.kind === 'request' ? '任务需求' : item.supplement==='note' ? '已记备注' :
+      item.supplement==='pending_scope' ? (submitted?'变更建议 · 已提交返工':'变更建议 · 尚未修改计划') :
+      item.supplement==='rework' ? '已提交返工' : item.supplement==='approved_scope' ? '已确认调整范围' : null}{time}</div>
     <div className="bubble">{item.text}</div>
   </div>;
   if (item.actor.kind === 'platform') return <div className="sys" {...anchor}>
@@ -492,13 +516,21 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   const owner = employeeOf(employees, session.task.employeeId);
   const members = memberIds(session, employees).map((id) => employeeOf(employees, id)!).filter(Boolean);
   const review = session.task.state === 'review' ? versionOf(session) : undefined;
-  const canDecide = !session.p1Features?.readOnlyPreview && session.p1Features?.canDecideDelivery !== false;
+  const handoff = myHandoff(session);
+  const canDecide = !handoff && !session.p1Features?.readOnlyPreview && session.p1Features?.canDecideDelivery !== false;
   const canApprove = gate && canApproveGate(session, gate);
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true); setActionError('');
     try { await fn(); refresh(); } catch (error) { setActionError(error instanceof Error ? error.message : '操作失败'); } finally { setBusy(false); }
   };
-  const need = gate ? { title: gate.summary.what, desc: gateScope(gate).join(' · '),
+  const need = handoff ? {title:'待接手',desc:handoff.sender.displayName+' 发起了交接，请先查看说明。',
+    acts:<button type="button" className="btn sm" onClick={()=>{
+      if (matchMedia('(max-width: 900px)').matches) onToggle();
+      if (conversation !== group) { location.hash=shellLink('/g/'+encodeURIComponent(session.task.id)); return; }
+      const details=group.thread.current?.querySelector<HTMLDetailsElement>('.brief-need details');
+      if (details) { details.open=true; details.scrollIntoView({block:'center'}); }
+    }}>查看交接</button>}
+    : gate ? { title: gate.summary.what, desc: gateScope(gate).join(' · '),
     acts: <button type="button" className="btn sm gate-locate" onClick={() => {
       if (matchMedia('(max-width: 900px)').matches) onToggle();
       if (conversation !== group) location.hash = shellLink('/g/' + encodeURIComponent(session.task.id) + '?focus=gate');
@@ -542,8 +574,8 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
     activeOwners.add(reviewerId);
   }
   const { state, waitReason } = session.task;
-  const myAction = gate ? canApprove : review ? canDecide : !!need && canAnswerQuestions(session);
-  const status = split?.state === 'conflict' ? '合并冲突，等待处理' : split?.state === 'paused' ? '并行开发已暂停'
+  const myAction = handoff || (gate ? canApprove : review ? canDecide : !!need && canAnswerQuestions(session));
+  const status = handoff ? '待接手' : split?.state === 'conflict' ? '合并冲突，等待处理' : split?.state === 'paused' ? '并行开发已暂停'
     : designStage && state === 'done' ? (session.session.taskCard?.handoff?.state === 'paused' ? '转交开发已暂停' : '方案已确认')
     : gate ? (canApprove ? '等你审批' : '等待审批') : state === 'cancelled' ? '已取消'
     : state === 'waiting' && waitReason !== 'publish' ? (waitReason === 'resource' ? '等待资源' : '等待确认')

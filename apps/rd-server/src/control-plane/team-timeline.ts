@@ -38,18 +38,22 @@ const eventKinds: Record<string, { kind: TeamTimelineItem['kind']; by: 'employee
 // The decision and its input are appended together. Use their insertion order
 // rather than timestamps, which can coincide across consecutive decisions.
 function decisionLabels(store: Store, taskId: string, inputs: ReturnType<Store['inputs']>) {
-  const labels = new Map<number, string>();
+  const labels = new Map<number, Pick<TeamTimelineItem, 'text'|'supplement'>>();
   const notes = inputs.filter(i => i.kind === 'review');
-  if (!notes.some(i => ['accept', 'reject', 'partial'].includes(i.text))) return labels;
+  if (!notes.length) return labels;
   const reviews = store.reviews(taskId).reverse();
   if (reviews.length !== notes.length) return labels;
   for (const [index, review] of reviews.entries()) {
     const note = notes[index]!;
-    if (review.comment || note.text !== review.decision) continue;
+    if (review.comment) {
+      if (review.decision==='reject' && note.text===review.comment) labels.set(note.id,{text:note.text,supplement:'rework'});
+      continue;
+    }
+    if (note.text !== review.decision) continue;
     const version = '第 ' + review.delivery_version + ' 版';
-    if (review.decision === 'accept') labels.set(note.id, version + '已验收');
-    if (review.decision === 'reject') labels.set(note.id, version + '已退回修改');
-    if (review.decision === 'partial') labels.set(note.id, version + '部分完成');
+    if (review.decision === 'accept') labels.set(note.id, {text:version + '已验收'});
+    if (review.decision === 'reject') labels.set(note.id, {text:version + '已退回修改'});
+    if (review.decision === 'partial') labels.set(note.id, {text:version + '部分完成'});
   }
   return labels;
 }
@@ -89,7 +93,7 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
     const source = item.source_kind === 'task_card' ? CardSource.safeParse(JSON.parse(item.source_ref_json)) : null;
     const card = source?.success ? source.data : undefined;
     const derived = card?.stage === 'build' && card.designTaskId && item.derived_from === card.designTaskId;
-    const text = card ? (derived ? '按已确认方案开发：' : '') + (card.repositoryQuestion ?? card.title) +
+    const text = card ? (derived ? '按已确认方案开发：' : '') + (card.reportSource ? '来自分析报告 '+card.reportSource.publicNumber+' · v'+card.reportSource.deliveryVersion+' · '+card.reportSource.baseSha.slice(0,12)+'\n' : '') + (card.repositoryQuestion ?? card.title) +
       (card.acceptance.length ? '\n验收：\n' + card.acceptance.map((text,index) => (index + 1) + '. ' + text).join('\n') : '') +
       (card.diffOnly ? '\n仅交付代码差异，不推送分支或创建合并请求。' : '') : item.goal;
     items.push({ id: 'request:' + item.id, at: item.created_at, actor: { kind: derived ? 'platform' : 'user' }, kind: 'request', text, ...base(item) });
@@ -103,7 +107,8 @@ export function teamTimeline(deps: ControlPlaneDeps, ref: string, after?: string
         (input.kind === 'source_report' && task.source_kind === 'task_card')) continue;
       const decision = decisions.get(input.id);
       items.push({ id: `input:${input.id}`, at: input.at, actor: { kind: 'user' },
-        kind: decision ? 'decision' : 'message', text: decision ?? input.text, ...base(task) });
+        ...(input.kind==='note' || input.kind==='pending_scope' || input.kind==='approved_scope' ? {supplement:input.kind} : {}),
+        kind: decision && !decision.supplement ? 'decision' : 'message', text: input.text, ...decision, ...base(task) });
     }
     for (const event of deps.store.eventsAfter(task.id, 0)) {
       const mapped = view === 'work' && workEvents.has(event.type)

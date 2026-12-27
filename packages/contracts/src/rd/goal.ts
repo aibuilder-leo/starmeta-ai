@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { GitCommitSha } from './evidence';
+import { analysisThenBuild, requestsReadOnly } from './task-intent';
 
 const text = (limit: number) => z.string().trim().min(1).max(limit);
 const key = text(200);
@@ -20,12 +21,21 @@ export const GoalBrief = z.strictObject({
   projectId: key, employeeId: key, objective: text(1200), criterion: text(200),
   mode: z.enum(['analysis','delivery','galaxy']), dueAt: instant.nullable(),
   report: z.enum(['changes','daily','weekly']), origin: GoalOrigin.optional(), metric: GoalMetric.optional(),
+  /** Beijing wall clock. Older goals default to 17:00 and Friday (0 = Sunday). */
+  reportTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+  reportWeekday: z.int().min(0).max(6).optional(),
   galaxy: z.strictObject({
     requirement: issue, grantVersion: version, priorities: z.array(z.enum(['P0','P1'])).min(1).max(2)
       .refine(p => new Set(p).size === p.length),
   }).optional(),
-}).refine(b => (b.mode === 'galaxy') === !!b.galaxy, '缺陷治理目标必须绑定需求和接单授权');
+}).refine(b => (b.mode === 'galaxy') === !!b.galaxy, '缺陷治理目标必须绑定需求和接单授权')
+  .refine(b => (b.report==='weekly' || b.reportWeekday===undefined) && (b.report!=='changes' || !b.reportTime),
+    '请按汇报周期设置星期和时间');
 export type GoalBrief = z.infer<typeof GoalBrief>;
+
+export function stagedGoal(objective:string) {
+  return analysisThenBuild(objective) && !requestsReadOnly(objective);
+}
 
 export const GoalStep = z.strictObject({
   kind: z.enum(['analysis','code']), title: text(80), instruction: text(700), check: text(200),

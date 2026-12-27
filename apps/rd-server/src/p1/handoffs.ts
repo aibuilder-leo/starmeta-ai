@@ -79,8 +79,8 @@ export class P1Handoffs {
   }
 
   inbox(caller: CallerContext): HandoffInboxItem[] {
-    const rows = this.db.all<{ taskId: string; publicNumber: string; title: string; projectId: string; userId: string; displayName: string; createdAt: string }>(
-      'SELECT t.id AS taskId,t.public_number AS publicNumber,t.title,t.project_id AS projectId,' +
+    const rows = this.db.all<{ taskId: string; handoffId:string; publicNumber: string; title: string; projectId: string; userId: string; displayName: string; createdAt: string }>(
+      'SELECT t.id AS taskId,h.id AS handoffId,t.public_number AS publicNumber,t.title,t.project_id AS projectId,' +
       ' u.id AS userId,u.display_name AS displayName,h.created_at AS createdAt' +
       ' FROM p1_work_handoffs h JOIN tasks t ON t.id=h.task_id JOIN auth_users u ON u.id=h.sender_id' +
       ' JOIN p1_project_members s ON s.project_id=t.project_id AND s.user_id=h.sender_id' +
@@ -88,8 +88,8 @@ export class P1Handoffs {
       " WHERE h.state='pending' AND h.recipient_id=? AND s.role='owner' AND r.role!='viewer'" +
       ' AND t.responsible_user_id IS h.previous_owner_id ORDER BY h.created_at DESC,h.id DESC LIMIT 100', caller.subjectId);
     return rows.filter(row => this.access.allows(caller, 'read', { projectId: row.projectId, kind: 'task', taskId: row.taskId }))
-      .map(({ taskId, publicNumber, title, userId, displayName, createdAt }) => ({
-        taskId, publicNumber, title, sender: { userId, displayName }, createdAt,
+      .map(({ taskId, projectId, handoffId, publicNumber, title, userId, displayName, createdAt }) => ({
+        taskId, projectId, handoffId, publicNumber, title, sender: { userId, displayName }, createdAt,
       }));
   }
 

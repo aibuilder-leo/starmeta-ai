@@ -81,6 +81,23 @@ it('dispatches as the owner and lets another approver return and accept two veri
     await approve(await waitFor(hasGate));
     const v1 = await waitFor(state => state.task.state === 'review');
     expect(v1.p1Features.canDecideDelivery).toBe(true);
+    expect(v1.p1Features.canMessage).toBe(false);
+    expect((await alice.read(path)).json().p1Features.canMessage).toBe(true);
+    const note = {expectedVersion:v1.task.version,text:'补充背景，昨天也出现过。'};
+    const messages = path + '/messages';
+    expect((await bob.write('POST',messages,note,'no-role')).statusCode).toBe(403);
+    expect((await alice.write('POST',messages,{...note,upgrade:true},'no-upgrade')).statusCode).toBe(400);
+    expect((await alice.write('POST',messages,{...note,expectedVersion:1},'stale-note')).statusCode).toBe(409);
+    expect((await alice.write('POST',messages,note,'note')).json()).toEqual({recorded:'note'});
+    expect((await alice.write('POST',messages,note,'note')).json()).toEqual({recorded:'note'});
+    const change={...note,text:'顺便把安卓端的扫码登录也查一下。'};
+    const pendingChange=await alice.write('POST',messages,change,'change');
+    expect(pendingChange.json()).toEqual({requires:'plan_upgrade',recorded:'pending_scope'});
+    expect((await alice.write('POST',messages,change,'note')).statusCode).toBe(409);
+    const messagesView=(await alice.read(path+'/team-timeline')).json().items;
+    expect(messagesView.filter((item:{supplement?:string})=>item.supplement)).toMatchObject([
+      {text:note.text,supplement:'note'},{text:change.text,supplement:'pending_scope'}]);
+    expect((await view()).task).toMatchObject({version:v1.task.version,state:'review',deliveryVersion:1});
     expect(v1.mr).toMatchObject({ sha: v1.evidence.commitSha });
     const feedback = '增加对空结果的验证，并保留原有证据。';
     expect(v1.session.memories).toContainEqual(expect.objectContaining({ id: memoryId, revision }));
@@ -103,6 +120,8 @@ it('dispatches as the owner and lets another approver return and accept two veri
     const next = await waitFor(state => ready(state) || hasGate(state));
     if (hasGate(next)) await approve(next);
     const v2 = await waitFor(ready);
+    const decisions=(await alice.read(path+'/team-timeline')).json().items;
+    expect(decisions).toContainEqual(expect.objectContaining({text:feedback,supplement:'rework'}));
     expect(v2.evidence.commitSha).not.toBe(v1.evidence.commitSha);
     expect(reviewRework(server.cp.store,server.cp.store.latestEvidence(id)!,true)).toEqual([{fromVersion:1,request:feedback}]);
     expect(v2.mr).toMatchObject({ iid: v1.mr.iid, url: v1.mr.url, sha: v2.evidence.commitSha });
