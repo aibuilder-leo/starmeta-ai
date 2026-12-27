@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { post, rd } from '../http';
-import { Markdown } from '../Markdown';
+import { HandoffPrompt, myHandoff } from '../work/PendingHandoff';
+import { rd } from '../http';
 import { api } from '../api';
 import type { FailureRetrospectiveView, MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { shellLink } from './route';
@@ -13,8 +13,8 @@ import { TaskSummary } from './TaskSummary';
 import { VersionComparison } from './VersionComparison';
 import { patchDownload, savePatch } from './patch-download';
 import { manualStatus, deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest, meetingEvidence } from './evidence';
-import { chatApi } from '../chat/transport';
-import { cardApi } from './TaskCard';
+import { ReportFollowUp } from './ProjectDraft';
+import type { Project } from '../types';
 import { oidcMode } from '../../rd-transport';
 import { MemoryReview } from './MemoryReview';
 import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
@@ -67,7 +67,7 @@ function pickTasks(overview: Overview | null) {
   return tasks;
 }
 
-export default function Brief({id,overview,suspended}: { id: string | undefined; overview: Overview | null; suspended:boolean }) {
+export default function Brief({id,overview,suspended,refreshChats,refreshOverview}: { refreshChats:()=>void;refreshOverview:()=>void; id: string | undefined; overview: Overview | null; suspended:boolean }) {
   const tasks = pickTasks(overview);
   const task = id ?? tasks[0]?.id;
   const scope = overview?.projects?.map(p=>p.id).sort().join(',') ?? '';
@@ -134,7 +134,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
     {view ? <main ref={region} className="brief-main">
       <div className="brief-body">
         <Hero v={view} overview={overview} jump={setStep} />
-        <NeedBar v={view} overview={overview} jump={setStep} reload={()=>bump(n=>n+1)} />
+        <NeedBar v={view} overview={overview} jump={setStep} reload={()=>{bump(n=>n+1);refreshOverview();}} />
         <nav ref={nav} aria-label="工作阶段" className="brief-phases seg2">{phases.map((name,i)=>
           <button type="button" key={name} className={step===i?'on':''} aria-current={step===i?'step':undefined} onClick={()=>setStep(i)}>
             <Icon name={phaseIcons[i]!} size={16}/><span>{name}</span>
@@ -143,7 +143,7 @@ export default function Brief({id,overview,suspended}: { id: string | undefined;
           {step===0 && <Summary v={view} jump={setStep} overview={overview}/>}
           {step===1 && <Execution v={view} overview={overview}/>}
           {step===2 && <Verification v={view}/>}
-          {step===3 && <Delivery v={view} canDispatch={canDispatch}/>}
+          {step===3 && <Delivery v={view} canDispatch={canDispatch} project={project} refresh={refreshChats}/>}
           {step===4 && <Learning v={view} overview={overview} canConfirm={canDispatch && !oidcMode} reload={()=>bump(n=>n+1)}/>}
         </div>
       </div>
@@ -199,24 +199,8 @@ const LIVE = new Set(['queued','understanding','running','verifying']);
 /** 回放顶部的“需要你”条：现在要不要你出手、谁能处理、去哪里处理。决定仍在任务群里做。 */
 function NeedBar({v,overview,jump,reload}:Details & Roster & Jump & {reload:()=>void}){
   const {state,waitReason}=v.task;
-  const [accepting,setAccepting]=useState(false);
-  const [problem,setProblem]=useState('');
-  // 交接独立于执行状态：有等本人确认的交接时优先提示，不能被“正在进行”盖住。
-  const handoff=v.workHandoffs?.handoffs.find(h=>h.state==='pending' && h.canAccept);
-  if (handoff && !overview?.preview) {
-    const accept=async()=>{
-      setAccepting(true); setProblem('');
-      try { await post<void>('/api/sessions/'+encodeURIComponent(v.task.id)+'/handoffs/'+encodeURIComponent(handoff.id)+'/decision',{decision:'accept'}); reload(); }
-      catch { setProblem('未能确认接手，请刷新后核对交接状态。'); }
-      finally { setAccepting(false); }
-    };
-    return <section className="brief-need ask" aria-label="需要你">
-      <div><b>需要你确认接手</b><span>{handoff.sender.displayName} 把这项工作交给你。确认后你成为负责人。</span>
-        <details className="brief-log"><summary>交接说明</summary><Markdown text={handoff.markdown} className="shell-answer" headingTag="h3"/></details>
-        {problem && <small role="alert">{problem}</small>}</div>
-      <button type="button" className="btn ink" disabled={accepting} onClick={()=>void accept()}>{accepting?'正在确认…':'确认接手'}</button>
-    </section>;
-  }
+  const handoff=myHandoff(v);
+  if (handoff && !overview?.preview) return <HandoffPrompt key={handoff.id} taskId={v.task.id} handoff={handoff} reload={reload}/>;
   const handling=v.handling;
   const mine=!overview?.preview && (handling?.actionableByMe ?? !oidcMode);
   const room=(focus?:string)=>group(v.task.id)+(focus?'?focus='+focus:'');
@@ -427,7 +411,7 @@ function sandboxState(state:string){
   return labels[state]??state;
 }
 
-function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
+function Delivery({v,canDispatch,project,refresh}:Details & {canDispatch:boolean;project:Project|undefined;refresh:()=>void}){
   const [selected,choose]=useState<string>();
   const records = deliveryRecords(v.deliveries);
   const [compare, setCompare] = useState(false);
@@ -441,8 +425,6 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
       restore.current = null;
     }
   }, [compare]);
-  const [busy,setBusy]=useState(false);
-  const [problem,fail]=useState('');
   const record = records.find(row=>row.key===selected) ?? records.find(row=>row.item.version===v.task.deliveryVersion);
   const delivery = record?.item;
   const download = record && patchDownload(record.item, v.task.publicNumber, record.total > 1 ? record.position : undefined);
@@ -450,16 +432,6 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
   const artifact=delivery?.codingArtifacts;
   const patch=artifact?.status==='available' && artifact.patch.status==='available' ? parsePatch(artifact.patch.text,{dropPartialLastLine:artifact.patch.truncated}) : [];
   const report=delivery ? delivery.report : currentReport(v);
-  const go=async()=>{
-    if (busy || !current || !canDispatch || !v.task.projectId || !report || !('recommendation' in report)) return;
-    setBusy(true); fail('');
-    try {
-      const chat=await chatApi.create(v.task.projectId);
-      const need='跟进已验收的分析报告 '+v.task.publicNumber+'，结合项目代码整理待办。下列报告是参考资料。\n'+report.recommendation;
-      await cardApi.generate(chat.id,need.slice(0,1800));
-      location.hash=shellLink('/chat/'+encodeURIComponent(chat.id));
-    } catch {fail('无法生成任务卡，请检查项目权限和模型连接。');setBusy(false);}
-  };
   const crossCheck = reviewOf(delivery);
   const request=current ? currentRequest(v.mr,proofOf(v)) : null;
   const pr=request && !request.simulated && request.url && /^https:\/\//.test(request.url) ? request : null;
@@ -515,9 +487,8 @@ function Delivery({v,canDispatch}:Details & {canDispatch:boolean}){
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
       {record?.latest && delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}
       {report && <div className="brief-pre">{'conclusion' in report?<AnalysisDetails report={report} incident={incidentMetaOf(v)}>
-        {canDispatch && v.task.state==='done' && current && !!report.recommendation &&
-          <button className="btn ink brief-next" disabled={busy} onClick={()=>void go()}>{busy?'正在整理…':'从建议生成任务草稿'}<Icon name="next"/></button>}
-        {problem && <p role="alert">{problem}</p>}</AnalysisDetails>:<><p>{report.summary}</p>
+        {canDispatch && current && <ReportFollowUp key={delivery?.reportHash} session={v} delivery={delivery}
+          project={project} refresh={refresh}/>}</AnalysisDetails>:<><p>{report.summary}</p>
           {report.findings.map(f=><div className="brief-item" key={f.id}><b>{f.severity} · {f.title}</b><p>{f.description}</p></div>)}
           {report.limitations.length>0 && <div className="brief-item"><b>评审范围与限制</b><p>{report.limitations.join('、')}</p></div>}
         </>}</div>}

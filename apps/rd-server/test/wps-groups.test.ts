@@ -130,6 +130,27 @@ it('freezes read-only group delivery at approval and completes the P1 report on 
   expect(options.store.getPlan(task().plan_version_id!)?.delivery).toBe('analysis_report');
   expect(options.store.artifacts(row.id).some(a => a.kind === 'report')).toBe(true);
   const path = '/sessions/' + row.id;
+  const original=task();
+  const change={...request,requestId:'more',sourceMessageId:'more-wps',quoteMsgId:request.sourceMessageId,
+    text:'补一下验收条件，空订单显示为零，金额保留两位。'};
+  const update=await conversation.handle(change);
+  expect(update[0]!.text).toContain('尚未修改计划');
+  expect(update[0]!.text).toContain('空订单');
+  expect(update[1]!.text).not.toContain('空订单');
+  expect(update[0]!.card).toBeUndefined();
+  await conversation.handle({...change,requestId:'redelivery'});
+  expect(options.store.inputs(row.id).filter(i=>i.kind==='pending_scope')).toMatchObject([{text:change.text}]);
+  expect(task()).toMatchObject({version:original.version,plan_version_id:original.plan_version_id,state:'review'});
+  expect((await alice.read(path+'/team-timeline')).json().items).toContainEqual(expect.objectContaining({
+    supplement:'pending_scope',text:change.text}));
+  const conflict=await conversation.handle({...change,requestId:'conflict',text:'T-99998 补充验收条件，不要覆盖。'});
+  expect(conflict[0]!.text).toContain('未找到唯一');
+  for (const [index,text] of [task().public_number+' 的修复进度怎么样了？','这个问题修复了吗？','这个任务现在做到哪一步了？'].entries()) {
+    const replies=await conversation.handle({...request,text,requestId:'query-'+index,sourceMessageId:'state-'+index});
+    expect(replies[0]!.text).toContain(task().public_number+' 等待验收');
+    expect(replies[0]!.card).toBeUndefined();
+  }
+  expect(db.all('SELECT id FROM group_works')).toHaveLength(1);
   const { deliveries, mr } = (await alice.read(path)).json();
   expect(mr).toBeFalsy();
   const accepted = await alice.write('POST', path + '/deliveries/1/decision', {
@@ -143,6 +164,10 @@ it('freezes read-only group delivery at approval and completes the P1 report on 
   expect(progress[0]!.card).toBeUndefined();
   await conversation.handle({ ...decision, requestId: 'decide-2' });
   expect(db.all('SELECT id FROM group_works')).toHaveLength(1);
+  expect(db.all('SELECT id FROM tasks')).toHaveLength(1);
+  const next=await conversation.handle({...change,requestId:'another',sourceMessageId:'new-wps',text:'另开任务，分析退款流程'});
+  expect(next[0]!.card).toBeDefined();
+  expect(db.all('SELECT id FROM group_works')).toHaveLength(2);
   expect(db.all('SELECT id FROM tasks')).toHaveLength(1);
 }, 90_000);
 

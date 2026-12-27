@@ -12,6 +12,7 @@ import type { Overview, Project, V3Employee, V3SessionCard } from '../types';
 import { toneOf, userStateLabelOf, attentionText } from '../status';
 import { Avatar, Button, Chip, Dialog, Dot, InlineError, ListShell, Status, Time, useAction, useNow, waitText } from '../ui';
 import { PublishedDeliveryStatus } from '../work/DeliveryReview';
+import { HandoffInboxAction, pendingHandoffs } from '../work/PendingHandoff';
 
 interface DeskProps {
   initialGoal?: string;
@@ -29,8 +30,9 @@ interface DeskProps {
 
 /** 工作台：概况一行、派活输入框、等你处理、员工现在在做什么、最近成果。 */
 export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, onNewProject, onNewEmployee, initialGoal, initialProjectId, onDispatched }: DeskProps) {
-  const inbox = overview?.inbox ?? [];
-  const handoffs = overview?.handoffInbox ?? [];
+  const handoffs = pendingHandoffs(overview);
+  const inbox = (overview?.inbox ?? []).filter(task=>!handoffs.some(item=>item.taskId===task.id));
+  const waiting = handoffs.length + inbox.filter(task=>task.handling?.actionableByMe!==false).length;
   const active = overview?.active ?? [];
   const recent = overview?.recent ?? [];
   const preview = overview?.preview;
@@ -57,7 +59,7 @@ export function Desk({ overview, refreshKey, state, onRetry, onChanged, notify, 
       <header className="v3-page-head">
         <h1>工作台</h1>
         {state === 'ready' && <span className="v3-muted" data-testid="desk-summary">
-          {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {inbox.length + handoffs.length} 件等你
+          {overview?.employeesFailed || preview ? '' : `${online} 名在线 · `}{active.length} 件进行中 · {waiting} 件等你
         </span>}
         {state === 'ready' && !preview && shellMode() === 'opt-in' &&
           <a className="v3-btn v3-try-workspace" href="#/v3?shell=3" target="_blank" rel="noopener"
@@ -162,7 +164,7 @@ function InboxSections({ inbox, handoffs, state, onRetry }: {
       <ListShell state={loading ? 'loading' : state === 'failed' ? 'failed' : waitingForMe ? 'ready' : 'empty'}
         error={undefined} onRetry={onRetry} empty={copy.empty.inbox} testId="desk-inbox">
         <ul className="v3-rows" data-testid="desk-inbox-mine">
-          {handoffs.map(item => <li key={'handoff-' + item.taskId}>
+          {handoffs.map(item => <li key={'handoff-' + (item.handoffId??item.taskId)}>
             <a className="v3-row" href={v3Link('/w/' + encodeURIComponent(item.publicNumber) + '?handoff=1')}>
               <Dot tone="warn" />
               <span className="v3-grow v3-ellipsis">
@@ -171,6 +173,7 @@ function InboxSections({ inbox, handoffs, state, onRetry }: {
               </span>
               <Time value={item.createdAt} />
             </a>
+            <HandoffInboxAction item={item} reload={onRetry}/>
           </li>)}
           {mine.map(row)}
         </ul>

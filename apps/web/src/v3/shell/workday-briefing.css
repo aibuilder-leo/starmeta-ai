@@ -56,3 +56,8 @@
   .sm-shell .briefing-info { gap:10px; }
   .sm-shell .briefing-row { padding-block:14px; }
 }
+
+.handoff-inbox-action { padding: 6px 12px 10px; overflow-wrap: anywhere; }
+.handoff-inbox-action .brief-need { margin: 10px 0 0; flex-wrap: wrap; }
+.handoff-inbox-action .brief-need > div { min-width: 0; max-width: 100%; }
+.briefing-handoff { min-width: 0; }

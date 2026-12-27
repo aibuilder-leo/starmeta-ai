@@ -157,6 +157,17 @@ export const StartBody = z.object({
   planVersionId: z.string().min(1),
 }).strict();
 
+/** A task-group message is never an approval to run, expand scope or restart work. */
+export const TaskNoteBody = z.strictObject({
+  expectedVersion: z.int().positive(),
+  text: z.string().trim().min(1).max(2000),
+});
+export type TaskNoteBody = z.infer<typeof TaskNoteBody>;
+export type TaskNoteReceipt = { recorded: 'note' | 'pending_scope'; requires?: 'plan_upgrade' };
+export function requestsScopeChange(text: string) {
+  return /顺便|另外再|再加一个|另外做|补(?:充|一下|上)?(?:一条)?验收|新增(?:范围|条件)|(?:调整|修改|变更)(?:一下)?(?:要求|范围|计划|验收)|(?:按|根据).{0,24}(?:重出|重做|重写|重新(?:生成|提交|出))|(?:请|需要)(?:重出|返工|重做)/u.test(text);
+}
+
 export const MessageBody = z.object({
   expectedVersion: z.number().int().positive(),
   text: z.string().min(1).max(2000),

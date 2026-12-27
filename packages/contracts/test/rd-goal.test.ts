@@ -5,6 +5,13 @@ const id = '019416af-1111-4111-8111-123456789000';
 const brief = { projectId:'project',employeeId:'employee',objective:'本周修复重复导入',criterion:'第二次导入新增 0 行',
   mode:'delivery',report:'daily',dueAt:null };
 const step = { kind:'code',title:'修复',instruction:'修改并复验',check:'回归通过' };
+it('accepts an explicit Beijing report time and weekday without changing old schedules',()=>{
+  expect(GoalBrief.parse(brief)).toEqual(brief);
+  expect(GoalBrief.parse({...brief,report:'weekly',reportWeekday:0,reportTime:'00:05'}).reportWeekday).toBe(0);
+  for(const timing of [{report:'daily',reportWeekday:1},{report:'weekly',reportWeekday:7},
+    {report:'changes',reportTime:'17:00'},{reportTime:'24:00'},{reportTime:'08:60'}])
+    expect(GoalBrief.safeParse({...brief,...timing}).success).toBe(false);
+});
 const plan = { title:'交付',approach:'复现后修复',steps:[step],planner:'model',lessons:[] };
 const work = { ref:'1',title:'修复',kind:'code',state:'verified',taskId:'task',delivery:1,commit:'b'.repeat(40),
   evidenceId:'e1',tests:1,accepted:true,reason:'平台核验通过' };

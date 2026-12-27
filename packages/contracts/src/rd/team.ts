@@ -78,6 +78,7 @@ export const TeamTimelineQuery = z.object({
 export type TeamTimelineActor = { kind: 'user' } | { kind: 'employee'; id: string; name: string } | { kind: 'platform' };
 export interface TeamTimelineItem {
   id: string; at: string; actor: TeamTimelineActor;
+  supplement?: 'note' | 'pending_scope' | 'approved_scope' | 'rework';
   kind: 'request' | 'message' | 'plan' | 'gate' | 'decision' | 'delivery' | 'review' | 'question' | 'handoff' | 'failure' | 'status' | 'activity';
   text: string; taskId: string; publicNumber: string;
   /** Only a recorded point-to-point handoff has a recipient. */

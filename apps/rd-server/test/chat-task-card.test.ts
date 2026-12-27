@@ -285,6 +285,44 @@ describe('project chat task cards', () => {
     } finally { chats.raw.close(); }
   });
 
+  it('separates report verification from repair and rechecks the latest accepted document at launch', async () => {
+    const {cp,path,post}=await fixture();
+    await cp.createEmployee({requestId:'both',templateId:'fullstack-engineer',name:'全栈',skills:['observe','code'],
+      responsibility:'分析和开发',projectIds:['prj_demo']},'both');
+    const draft=TaskCard.parse((await post(path,{requestId:'analysis',text:'核对重复导入',repositoryAnalysis:true})).json());
+    const start=(card:Card)=>post(path+'/'+card.id+'/start',{requestId:'start-'+card.id,expectedVersion:card.version});
+    const task=cp.store.mustTask((await start(draft)).json().taskId);
+    const report=cp.store.artifacts(task.id).find(a=>a.kind==='report')!;
+    const ref={taskId:task.id,deliveryVersion:task.delivery_version,reportHash:report.sha256};
+    const repair={requestId:'repair',text:'核实后修复重复导入，保留按渠道汇总。',report:{...ref,action:'repair',attachAdvice:true}};
+    expect((await post(path,repair)).statusCode).toBe(409);
+    await cp.decide(task.id, task.delivery_version, {expectedVersion:task.version,decision:'accept'},'approve');
+    const verify={requestId:'verify',text:'只核实金额为空的情况',repositoryAnalysis:true,report:{...ref,action:'verify'}};
+    const read=TaskCard.parse((await post(path,verify)).json());
+    expect(read).toMatchObject({workType:'analysis',repositoryAnalysis:true,reportSource:{...ref,action:'verify'}});
+    const checked=cp.store.mustTask((await start(read)).json().taskId);
+    expect(checked.work_kind).toBe('analysis');
+    expect(cp.store.inputs(checked.id).find(i=>i.kind==='source_report')?.text).toContain(report.sha256);
+    const fix=TaskCard.parse((await post(path,repair)).json());
+    expect(fix).toMatchObject({workType:'bugfix',diffOnlyRequired:true,diffOnly:true,reportSource:{...ref,action:'repair'}});
+    expect((await post(path,{...repair,requestId:'limit',text:'只给修复建议，不要修改代码'})).statusCode).toBe(400);
+    expect((await post(path+'/'+fix.id+'/adjust',{expectedVersion:1,diffOnly:false})).json().error.code).toBe('forbidden');
+    const build=cp.store.mustTask((await start(fix)).json().taskId);
+    expect(build.goal).toContain('保留按渠道汇总');
+    const reference=JSON.parse(cp.store.inputs(build.id).find(i=>i.kind==='source_report')!.text);
+    expect(reference.referenceOnly).toContain(JSON.parse(report.data_json).recommendation);
+    expect(reference.referenceOnly).not.toContain(repair.text);
+    expect(build.goal).not.toContain(reference.referenceOnly);
+    expect(isDiffOnlyCard(build)).toBe(true);
+    expect(cp.teamTimeline(build.id).items.some(i=>i.text.includes(task.public_number!+' · v1') &&
+      i.text.includes('保留按渠道汇总'))).toBe(true);
+    const stale=TaskCard.parse((await post(path,{...verify,text:'只核实另一条记录',requestId:'stale'})).json());
+    cp.store.database.run('UPDATE artifacts SET sha256=? WHERE id=?','0'.repeat(64),report.id);
+    expect((await start(stale)).statusCode).toBe(409);
+    expect((await post(path,{...repair,requestId:'stale-repair'})).statusCode).toBe(409);
+    expect(cp.store.database.all('SELECT id FROM tasks')).toHaveLength(3);
+  });
+
   it('locks independent workspaces to diff delivery on the server and rejects widening the scope', async () => {
     const { cp, path, post } = await fixture();
     markIndependentWorkspace(cp.store, cp.store.mustProject('prj_demo'));

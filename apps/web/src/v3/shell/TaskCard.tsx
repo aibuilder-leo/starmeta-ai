@@ -1,3 +1,4 @@
+import type { ReportReference } from '@starmeta-ai/contracts/rd/browser';
 import { readyForProject, projectStatus } from '../employee/assignments';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { CardAcceptance } from './CardAcceptance';
@@ -14,7 +15,8 @@ export const cardApi = {
   review: (id: string, text: string) => post<{ taskId: string }>('/api/chats/' + encodeURIComponent(id) + '/review', { text }, true),
   latest: (id: string, signal: AbortSignal) => rd<TaskCard>(path(id), { signal }),
   generate: (id: string, text?: string, options: { designFirst?: boolean | undefined; repositoryAnalysis?: boolean | undefined;
-    meetingActionId?: string | undefined; preferredEmployeeId?: string | undefined } = {}) => post<TaskCard>(path(id), {
+    report?: ReportReference | undefined; meetingActionId?: string | undefined; preferredEmployeeId?: string | undefined } = {}) => post<TaskCard>(path(id), {
+      ...(options.report ? {report:options.report} : {}),
       ...(text ? { text } : {}), ...(options.meetingActionId ? { meetingActionId: options.meetingActionId } : {}),
       ...(options.designFirst ? { designFirst: true } : {}), ...(options.repositoryAnalysis ? { repositoryAnalysis: true } : {}),
       ...(options.preferredEmployeeId ? { preferredEmployeeId: options.preferredEmployeeId } : {}),
@@ -137,6 +139,9 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
             {!editingCriteria && <><dt>验收</dt><dd><ol className="criteria-list">{card.acceptance.map((t, i) => <li key={i}>{t}</li>)}</ol></dd>
               {!analysis && <><dt>交付</dt><dd>{card.diffOnly ? <span className="scope-note">仅交付代码差异</span> :
                 '按项目权限和执行计划，可能推送分支或创建合并请求。'}</dd></>}</>}</dl>
+          {card.reportSource && <p className="tiny">来源报告 <a href={shellLink('/brief/'+encodeURIComponent(card.reportSource.taskId))}>
+            {card.reportSource.publicNumber} · v{card.reportSource.deliveryVersion} · {card.reportSource.baseSha.slice(0,12)}</a>
+            {card.reportSource.attachAdvice && ' · 已附上原建议与依据，仅供参考'}</p>}
           {editingCriteria ? <CardAcceptance initial={editingCriteria} busy={busy} onCancel={closeCriteria}
             stale={editingCriteria.version !== card.version || card.state !== 'proposed'}
             onSave={(criteria, diffOnly) => void update(async () => {
@@ -163,7 +168,7 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
           })}</div>}
           {editing && !analysis && !employees.some(e => valid(e,'review')) &&
             <p className="tiny" role="status">暂无其他在线员工可交叉检查。添加本项目的评审员工后，点击「刷新名单」。</p>}
-          {editing && !analysis && !card.baseline && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
+          {editing && !analysis && !card.baseline && !card.reportSource && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
           {card.state === 'proposed' && !noAnalyst && <div className="task-disclosure">{'开始后会自动建一个任务群，' + team + '都在群里。群内可见任务和项目上下文，私聊仍仅本人可见。'}</div>}
           {followUp && !editing && !editingCriteria && <FollowUp key={followUp.id} card={card} turn={followUp}
             busy={busy || !!waiting || followUp.state==='running'} decide={value=>void update(async()=>{

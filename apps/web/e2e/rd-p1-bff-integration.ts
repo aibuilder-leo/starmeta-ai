@@ -416,6 +416,15 @@ try {
   await expect(owner.getByText('待接手', { exact: true })).toBeVisible();
   await expect(owner.locator('.v3-handoff-owner')).toHaveText('负责人 owner');
 
+  // The shell preference lives in localStorage. Keep it independent of the legacy work page.
+  const shell = await browser.newPage({ storageState: await colleague.context().storageState() });
+  await shell.goto(entry + '/#/v3?shell=3');
+  const inbox = shell.getByRole('region', { name: '项目交接' });
+  await inbox.getByRole('button', { name: '查看交接并接手' }).click();
+  await expect(inbox.getByText('把这个任务交给 colleague', { exact: true })).toBeVisible();
+  await expect(inbox.getByRole('button', { name: '确认接手' })).toBeVisible();
+  await shell.close();
+
   await colleague.reload();
   await colleague.getByTestId('desk-inbox-mine').getByRole('link', { name: /待接手/ }).click();
   expect(new URL(colleague.url()).hash.split('?')[0]).toBe(workHash);

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { DelegatedGoal, GoalCommand, GoalOptions } from '@starmeta-ai/contracts/rd/browser';
-import { goalIntent } from '../src/v3/goals/intent';
+import { goalIntent, localDate } from '../src/v3/goals/intent';
 
 const id='e48461c6-b74b-4b6e-8bd1-10d5de78c889';
 const at='2026-12-21T08:00:00Z';
@@ -78,6 +78,45 @@ test('识别业务目标和相对日期，汇报周期不会生成错误的截�
   expect(goalIntent('两周内修复重复写入',monday)).toMatchObject({mode:'delivery',deadline:'2027-01-04T17:00'});
   expect(goalIntent('本周内跟进 P1 及以上问题',monday))
     .toMatchObject({mode:'galaxy',priorities:['P0','P1'],deadline:'2026-12-27T17:00'});
+});
+
+test('研究或取消一种汇报规则时，只采纳另外明确要求的时间',()=>{
+  const sunday=new Date(2026,11,27,12,0).getTime();
+  for (const text of ['只分析 intent.ts 如何识别每周一汇报，不修改代码。','核对周一上午九点汇报的解析逻辑',
+    '排查“每周一汇报”未生效的问题','不用每周一上午九点汇报，进展有变化再说'])
+    expect(goalIntent(text,sunday),text).toEqual({mode:'analysis',priorities:['P0','P1'],report:'changes',deadline:''});
+  expect(goalIntent('明早十点前修复每周一汇报的识别问题，每天中午十二点向我汇报',sunday))
+    .toEqual({mode:'delivery',priorities:['P0','P1'],report:'daily',reportTime:'12:00',deadline:'2026-12-28T10:00'});
+  expect(goalIntent('只分析识别逻辑，每周一汇报问题数量',sunday))
+    .toMatchObject({mode:'analysis',report:'weekly',reportWeekday:1,deadline:''});
+});
+
+test('分开识别本地截止时间、北京时间汇报周期和无法自动安排的日期',()=>{
+  const sunday=new Date(2026,11,27,23,20).getTime();
+  expect(goalIntent('明天上午十点前修复重复导入，每周一汇报。',sunday)).toMatchObject({
+    deadline:'2026-12-28T10:00',report:'weekly',reportWeekday:1,mode:'delivery'});
+  expect(goalIntent('每天早上八点半汇报，下周五 22:05 前完成',sunday))
+    .toMatchObject({deadline:'2027-01-01T22:05',report:'daily',reportTime:'08:30'});
+  expect(goalIntent('明天下午三点前完成，每周日上午九点十五分汇报',sunday))
+    .toMatchObject({deadline:'2026-12-28T15:00',reportWeekday:0,reportTime:'09:15'});
+  expect(goalIntent('本周日晚上十一点四十五分前交付，每周一、周三汇报',sunday))
+    .toMatchObject({deadline:'2026-12-27T23:45',chooseReport:true});
+  expect(goalIntent('明早十点完成，每月汇报',new Date(2026,11,31).getTime()))
+    .toMatchObject({deadline:'2027-01-01T10:00',chooseReport:true});
+  expect(goalIntent('北京时间 2027年1月1日凌晨一点前完成',sunday).deadline)
+    .toBe(localDate(Date.parse('2026-12-31T17:00:00Z')));
+  expect(goalIntent('明天25:10前完成',sunday)).toMatchObject({deadline:'',chooseDeadline:true});
+  expect(goalIntent('周一上午十点汇报，周五下午三点前完成',sunday))
+    .toMatchObject({deadline:'2027-01-01T15:00',report:'weekly',reportWeekday:1,reportTime:'10:00'});
+  expect(goalIntent('每周一、周四上午九点汇报，周五中午十二点交付',sunday))
+    .toMatchObject({deadline:'2027-01-01T12:00',chooseReport:true});
+  for (const description of ['每周一和周五汇报','每周一三五汇报','每两周一汇报','每天早八点和每周三晚上九点汇报',
+    '明早十点汇报一次','下周一上午九点向我汇报','每月三号汇报'])
+    expect(goalIntent(description,sunday),description).toMatchObject({deadline:'',chooseReport:true});
+  expect(goalIntent('明天下午五点前交付，每周1早九点汇报',sunday))
+    .toMatchObject({deadline:'2026-12-28T17:00',reportWeekday:1,reportTime:'09:00'});
+  expect(goalIntent('每周一早九点发周报',sunday))
+    .toEqual({mode:'analysis',priorities:['P0','P1'],deadline:'',report:'weekly',reportWeekday:1,reportTime:'09:00'});
 });
 
 test('当前版交付与业务结果分别核实，负责人二次确认后可修改复盘并停止复用',async({page})=>{

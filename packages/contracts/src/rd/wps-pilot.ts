@@ -25,10 +25,27 @@ export type WpsSharedApp = z.infer<typeof WpsSharedApp>;
 export const wpsDecision = /^(确认|取消|撤销)\s*([a-f0-9]{8})$/iu;
 export const wpsDispatchPrefix = /^(?:\/do|派活|安排开发)(?:[\s:：]+|$)/iu;
 
-/** 只识别整句查进度，避免把“开发查看进度页面”等真实需求拦成查询。 */
+export const wpsNewTask = /^(?:另开|新建|另建|再开)(?:一个|一条)?(?:新)?(?:任务|工作项|需求)[\s，,：:]*/u;
+const taskNumber = /\bT-\d{1,16}\b/giu;
+export function wpsTaskNumbers(text:string) {
+  return [...new Set((text.match(taskNumber)??[]).map(n=>n.toUpperCase()))];
+}
+export function wpsGroupSupplement(text:string) {
+  const body = text.trim().replace(wpsDispatchPrefix,'');
+  if (wpsNewTask.test(body)) return false;
+  const request=body.replace(taskNumber,'').replace(/^[，,：:\s]*(?:请|麻烦|帮我)?(?:给|对|为)?(?:这(?:个|条)?(?:任务|工作项|问题))?[，,：:\s]*(?:再|还要)?/u,'');
+  return /^(?:补(?:充|一下|上)?(?:一条|一下)?(?:验收|条件|要求|说明|范围|约束)|补充(?:一下)?[，,:：]|追加|增加验收|(?:调整|变更|修改)(?:一下)?(?:范围|验收|要求)|顺便|改为只|按.+重出报告)/u.test(request);
+}
+
+/** Only whole progress questions. "开发查看进度页面" still starts a draft. */
 export function wpsGroupProgress(text: string) {
-  const body = text.trim().replace(wpsDispatchPrefix, '');
-  return /^(?:查看|查询|现在)?(?:进度|进展)(?:如何|怎么样)?[。?？!！]*$/u.test(body);
+  const body = text.trim().replace(wpsDispatchPrefix, '').replace(taskNumber,'').replace(/\s+/gu,'')
+    .replace(/^(?:请问|麻烦|帮我|请)?(?:查看|查询|查一下|看看|现在|目前)?(?:这(?:个|条)?(?:问题|缺陷|任务|工作项))?(?:的|[，,:：])?(?:现在|目前)?/u,'')
+    .replace(/[。?？!！]+$/u,'');
+  return /^(?:修复|处理|开发)?(?:进度|进展|状态)(?:如何|怎么样|怎样|到哪了|是什么)?(?:了|呢)?$/u.test(body) ||
+    /^(?:做|进展|进行|开发|处理|推进)?到哪(?:一?步|里)?了(?:呢|吗)?$/u.test(body) ||
+    /^(?:修|做|处理|进展|修复)得(?:怎么样|如何|怎样)了?$/u.test(body) ||
+    /^(?:已(?:经)?)?(?:修复|修好|解决|处理完|完成|做完|上线|交付)(?:了|好)?(?:吗|没|没有|了没)$/u.test(body);
 }
 
 const WpsCardActionKey = z.string().regex(/^(?:confirm|cancel):[A-F0-9]{8}$/);
@@ -220,6 +237,7 @@ const REQUEST_WORDS = /帮我|帮忙|麻烦|派活|安排|需要|实现|新增|�
  */
 export function wpsMentionIntent(text: string): 'question' | 'request' {
   const value = text.trim();
+  if (wpsGroupProgress(value) && !wpsDispatchPrefix.test(value)) return 'question';
   if (!value || REQUEST_WORDS.test(value)) return 'request';
   return QUESTION_START.test(value) || QUESTION_END.test(value) ? 'question' : 'request';
 }

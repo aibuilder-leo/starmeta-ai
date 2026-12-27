@@ -25,7 +25,7 @@ const prior = item('9','对账流水单','done',125);
 const other = {...item('8','南区回调登记','done',12),projectId:second.id};
 const live = item('15','复核交易记录','verifying',5);
 
-type State = {inbox:unknown[]; active:unknown[]; recent:unknown[]; preview?:boolean; revoke?:boolean; offline?:boolean};
+type State = {inbox:unknown[]; active:unknown[]; recent:unknown[]; handoffInbox?:unknown[]; preview?:boolean; revoke?:boolean; offline?:boolean};
 async function openHome(page:Page, records:State){
   const writes:string[]=[];
   await page.route('**/rd-api/api/**',r=>{
@@ -35,6 +35,7 @@ async function openHome(page:Page, records:State){
     if(path.endsWith('/overview'))return r.fulfill({json:{
       projects:records.revoke?[second]:[project,second],employees:records.revoke?[]:[staff],
       sessions:{inbox:records.inbox,active:records.active,recent:records.recent},
+      handoffInbox:records.handoffInbox??[],
       ...(records.preview ? {preview:{readOnly:true}} : {}),
       explorationProjectIds: [project.id],
       inbox:[{...review,title:'被替换的历史待办'}], active:[],recent:[],triggers:[],
@@ -47,6 +48,23 @@ async function openHome(page:Page, records:State){
   await expect(page.getByRole('combobox',{name:'新对话关联项目'})).toBeVisible();
   return {box,writes};
 }
+
+test('首页把待接手和同一项审阅合并，交接撤回后不能确认旧邀请',async({page})=>{
+  const invitation={taskId:review.id,projectId:project.id,title:review.title,publicNumber:review.publicNumber,
+    handoffId:'old',createdAt:started(4),sender:{displayName:'沈工'}};
+  const records={inbox:[review],active:[review],recent:[],handoffInbox:[invitation]};
+  const {box,writes}=await openHome(page,records);
+  await expect(box).toContainText('1 项等你处理');
+  await expect(box.getByRole('link',{name:/去审阅/})).toHaveCount(0);
+  await page.route('**/api/sessions/13',r=>r.fulfill({json:{workHandoffs:{handoffs:[]}}}));
+  await box.getByRole('button',{name:'查看交接并接手'}).click();
+  await expect(box).toContainText('交接已变化');
+  await expect(box.getByRole('button',{name:'确认接手',exact:true})).toHaveCount(0);
+  records.handoffInbox=[];
+  await box.getByRole('button',{name:'刷新'}).click();
+  await expect(box.getByRole('link',{name:/去审阅/})).toBeVisible();
+  expect(writes).toEqual([]);
+});
 
 test('首页先显示我能处理的最早待办，分清同事的权限，切换项目不会混入旧记录',async({page})=>{
   const {box,writes}=await openHome(page,{inbox:[decision,review,answer],active:[answer,live],recent:[review,prior,other]});

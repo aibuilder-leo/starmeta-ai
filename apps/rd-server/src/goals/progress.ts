@@ -6,11 +6,14 @@ import { iso, record, type RecordGoal } from './store';
 const day = 86_400_000;
 export function reportAfter(g:DelegatedGoal, now:number) {
   if (g.brief.report === 'changes') return null;
-  // Beijing 17:00, or Friday at the same time for weekly summaries.
-  let next = Math.floor(now/day)*day + 9*3600000;
-  if (next <= now) next += day;
-  if (g.brief.report === 'weekly') next += ((5-new Date(next).getUTCDay()+7)%7)*day;
-  return next;
+  // Work in Beijing calendar days, including times before 08:00 on the next local day.
+  const beijing = 8*3600000;
+  const clock = g.brief.reportTime ?? '17:00';
+  const minute = Number(clock.slice(0,2))*60 + Number(clock.slice(3));
+  let next = Math.floor((now+beijing)/day)*day + minute*60000;
+  if (next <= now+beijing) next += day;
+  if (g.brief.report === 'weekly') next += (((g.brief.reportWeekday??5)-new Date(next).getUTCDay()+7)%7)*day;
+  return next-beijing;
 }
 export function finished(w:GoalWork, g:DelegatedGoal) {
   return w.state === 'verified' || !!(g.simulated && w.state === 'simulated' && w.accepted);

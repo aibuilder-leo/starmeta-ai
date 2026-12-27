@@ -5,7 +5,7 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
-import { P1IntegrationId, requestHash, wpsDecision, WpsGatewayRpc, wpsGroupProgress, wpsGroupSyncConfig, wpsGroupUsers, wpsPendingMeetings, WpsPilot, WpsRobotMessage,
+import { P1IntegrationId, requestHash, wpsDecision, WpsGatewayRpc, wpsGroupProgress, wpsGroupSupplement, wpsGroupSyncConfig, wpsGroupUsers, wpsPendingMeetings, WpsPilot, WpsRobotMessage,
   type WpsGroupSyncConfig, type WpsMeetingOffer, type WpsSharedApp } from '@starmeta-ai/contracts/rd';
 import { acquireDataDirLock } from './lock';
 import { log } from './log';
@@ -50,7 +50,7 @@ function inbox(db: DatabaseSync, scope: string, syncGroups?: WpsGroupSyncConfig)
   const existing = db.prepare('SELECT body FROM inbox WHERE chat_id=? AND message_id=?');
   const complete = db.prepare('UPDATE inbox SET body=? WHERE chat_id=? AND message_id=? AND body IS NOT NULL');
   const needsQuote = (m: WpsRobotMessage) => m.chatType === 'group' && !m.quoteMsgId &&
-    syncGroups?.groups.includes(m.chatId) && wpsGroupProgress(m.text);
+    syncGroups?.groups.includes(m.chatId) && (wpsGroupProgress(m.text) || wpsGroupSupplement(m.text));
   const count = db.prepare('SELECT count(*) AS n FROM inbox WHERE body IS NOT NULL');
   const put = db.prepare('INSERT INTO inbox (scope, chat_id, message_id, received, body) VALUES (?,?,?,?,?)');
   const pending = db.prepare('SELECT received,body FROM inbox WHERE body IS NOT NULL ORDER BY rowid');

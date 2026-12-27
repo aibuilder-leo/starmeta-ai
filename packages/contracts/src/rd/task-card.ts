@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { ChatId } from './chat';
 import { MeetingActionRef } from './collaboration';
+import type { AnalysisReport } from './observation';
+import { requestsReadOnly } from './task-intent';
 
 export const TaskCardStage = z.enum(['design', 'build', 'review']);
 export const TaskCardWorkType = z.enum(['feature', 'bugfix', 'refactor', 'test', 'analysis']);
@@ -43,8 +45,35 @@ export const DeliveryBaseline = DeliveryBaselineRef.extend({
 });
 export type DeliveryBaseline = z.infer<typeof DeliveryBaseline>;
 
+/** A delivery can have multiple report records. Bind to one accepted document, not just its version. */
+export const ReportReference = z.strictObject({
+  taskId:z.string().min(1).max(200),deliveryVersion:z.int().positive(),reportHash:z.string().min(1).max(128),
+  action:z.enum(['verify','repair']),
+  // The server derives this attachment from the bound report, never from the current instruction.
+  attachAdvice:z.literal(true).optional(),
+});
+export type ReportReference = z.infer<typeof ReportReference>;
+export const ReportSource = ReportReference.extend({publicNumber:z.string().min(1),baseSha:z.string().min(1)});
+
+/** Show exactly which report text will be attached. The source is reference material, not a new request. */
+export function reportFollowUpText(report:AnalysisReport) {
+  const pending=[...(report.notRuledOut??[]),...(report.claims??[]).filter(c=>c.status==='unconfirmed').map(c=>c.text),
+    ...(report.unreadSystems??[]).map(system=>'未读取的系统 '+system)];
+  const evidence=(report.claims??[]).flatMap(c=>c.evidence.filter(e=>e.type==='code').map(e=>e.path+':'+e.startLine+'–'+e.endLine));
+  return ['报告建议',report.recommendation || report.conclusion,...(evidence.length?['报告引用',...new Set(evidence)]:[]),
+    ...(pending.length?['待核实（不能视为结论）',...pending]:[])].join('\n');
+}
+
+export function reportAdviceExcerpt(report:AnalysisReport) {
+  const text=reportFollowUpText(report);
+  if (text.length<=TASK_CARD_QUESTION_LIMIT) return text;
+  const more='\n其余引用和待核实项见原报告。';
+  return text.slice(0,text.lastIndexOf('\n',TASK_CARD_QUESTION_LIMIT-more.length))+more;
+}
+
 /** 返回给界面的任务卡。 */
 export const TaskCard = z.strictObject({
+  reportSource: ReportSource.optional(),
   id: z.string().min(1),                       // 'tcard_' + uuid
   chatId: ChatId,
   projectId: z.string().min(1),
@@ -87,7 +116,9 @@ export const TaskCard = z.strictObject({
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).refine(c => !c.diffOnlyRequired || (c.diffOnly && c.workType !== 'analysis'))
   .refine(c => !c.repositoryAnalysis || (c.workType === 'analysis' && !c.needsDesign && !!c.requestText?.trim() && c.requestText.length <= TASK_CARD_QUESTION_LIMIT))
-  .refine(c => !c.baseline || (c.diffOnlyRequired && !c.needsDesign && c.workType !== 'analysis'));
+  .refine(c => !c.baseline || (c.diffOnlyRequired && !c.needsDesign && c.workType !== 'analysis'))
+  .refine(c => !c.reportSource || (!c.baseline && !c.needsDesign && !!c.requestText &&
+    (c.reportSource.action==='verify' ? c.repositoryAnalysis : c.diffOnlyRequired && c.workType==='bugfix')));
 
 export const TaskCardAdjust = z.strictObject({
   expectedVersion: z.number().int().positive(),
@@ -102,6 +133,7 @@ export const TaskCardAdjust = z.strictObject({
 }).refine(edit => !edit.followUp || Object.keys(edit).length === 2);
 /** 只读问题保留全文，标题单独限长。指定员工只能用于明确提供正文的项目草稿。 */
 export const TaskCardGenerate = z.strictObject({
+  report: ReportReference.optional(),
   baseline: DeliveryBaselineRef.optional(),
   repositoryAnalysis: z.literal(true).optional(),
   preferredEmployeeId: z.string().trim().min(1).max(200).optional(),
@@ -111,7 +143,11 @@ export const TaskCardGenerate = z.strictObject({
   text: z.string().trim().min(1).max(4000).optional(),
 }).refine(body => !body.repositoryAnalysis || (!body.designFirst && !!body.text && body.text.length <= TASK_CARD_QUESTION_LIMIT))
   .refine(body => !body.preferredEmployeeId || (!!body.text && !body.baseline && !body.meetingActionId && !body.designFirst))
-  .refine(body => !body.baseline || (body.text && !body.repositoryAnalysis && !body.designFirst));
+  .refine(body => !body.baseline || (body.text && !body.repositoryAnalysis && !body.designFirst))
+  .refine(body => !body.report || (!body.baseline && !body.designFirst && !body.preferredEmployeeId && !body.meetingActionId &&
+    !!body.text && body.text.length<=TASK_CARD_QUESTION_LIMIT && !!body.repositoryAnalysis===(body.report.action==='verify')))
+  .refine(body => !body.report?.attachAdvice || body.report.action==='repair')
+  .refine(body => body.report?.action!=='repair' || !requestsReadOnly(body.text??''),'包含只读要求，请选择先核实证据');
 export const TaskCardStart = z.strictObject({ expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(120) });
 
 export type TaskCardStage = z.infer<typeof TaskCardStage>;

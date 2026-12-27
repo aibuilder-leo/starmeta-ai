@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsDecision, wpsDiscussionOnly, wpsDispatchPrefix as command, wpsGroupProgress, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
+import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsDecision, wpsDiscussionOnly, wpsDispatchPrefix as command, wpsGroupProgress, wpsGroupSupplement, wpsTaskNumbers, wpsNewTask, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
   type CallerContext, type ChatTurn, type TaskCard } from '@starmeta-ai/contracts/rd';
 import type { ChatService } from '../chat/service';
 import type { TaskCards } from '../chat/task-cards';
@@ -138,7 +138,6 @@ export class WpsConversation {
       const status = { confirmed: '该草稿已确认，不会重复启动工作项。', cancelled: '该草稿已取消，未启动工作项。', expired: expiredDraft };
       return [{ target: 'user', text: status[delivered.outcome] }];
     }
-    const hints = !match && !(input.chatType === 'group' && wpsDiscussionOnly(input.text)) && this.options.intake?.get(input.projectId)?.wps(caller,turnId(origin,input.requestId),input.text,active);
     let text: string;
     let card: WpsReply['card'];
     let groupResult: WpsGroupResult | undefined;
@@ -146,7 +145,11 @@ export class WpsConversation {
     const { minutes } = this.options;
     const summarize = minutes && !match ? wpsMinutesCommand(input.text) : null;
     const progress = input.chatType === 'group' && wpsGroupProgress(input.text);
-    const question = input.chatType === 'group' && !match && !progress && !command.test(input.text) && wpsMentionIntent(input.text) === 'question';
+    const follow = input.chatType==='group' && !wpsNewTask.test(input.text) &&
+      (progress || wpsGroupSupplement(input.text) || !!input.quoteMsgId || !!wpsTaskNumbers(input.text).length);
+    const hints = !match && !follow && !(input.chatType === 'group' && wpsDiscussionOnly(input.text)) &&
+      this.options.intake?.get(input.projectId)?.wps(caller,turnId(origin,input.requestId),input.text,active);
+    const question = input.chatType === 'group' && !match && !follow && !command.test(input.text) && wpsMentionIntent(input.text) === 'question';
     if (minutes && wpsPendingMeetings(input)) {
       this.messages.take(scope.owner);
       text = minutes.pending(input, account);
@@ -171,14 +174,14 @@ export class WpsConversation {
     else if (input.chatType === 'group' && wpsDiscussionOnly(input.text)) {
       text = '仅私聊答复，未创建工作项。\n' + await this.discuss(input, scope);
     }
-    else if (hints && !command.test(input.text) && wpsMentionIntent(input.text) !== 'question') {
+    else if (hints && !follow && !command.test(input.text) && wpsMentionIntent(input.text) !== 'question') {
       this.messages.take(scope.owner);
       text = '已识别 ' + hints + ' 条 Galaxy 链接。仅登记线索，核验后按项目规则接单。';
     }
     else if (minutes && question) {
       text = await minutes.answer(input, input.text, () => this.messages.take(scope.owner)) ?? await this.discuss(input, scope);
     }
-    else if (progress && !this.options.groups) text = '请在星伴工作台查看任务进度。';
+    else if (follow && !this.options.groups) text = '请在星伴工作台查看任务进度。';
     else if (!question && input.chatType === 'group' && this.options.groups) {
       const body = input.text.replace(command, '').trim();
       if (!body) text = '请发送「派活 需求与验收条件」生成群协作任务草稿。';

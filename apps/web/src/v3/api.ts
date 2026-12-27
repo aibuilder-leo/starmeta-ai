@@ -1,4 +1,4 @@
-import type { GrowthFeedbackItem, ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
+import type { TaskNoteBody, TaskNoteReceipt, GrowthFeedbackItem, ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import type { EmployeeProjectChange, UpdateProjectKnowledgeBody } from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../browser-request-id';
 import { EmployeeModelStatus, EmployeeModelView, type EmployeeModelChoice, PersonalProjectResult, type PersonalProjectInput, PersonalRepositoryList, PendingRepository, DirectoryAccounts, type FirstProjectOwner, type GithubAppConnection, type RepositoryConnectionOptions,
@@ -54,7 +54,7 @@ export const api = {
   session: (id: string) => rd<V3Session>(`/api/sessions/${encodeURIComponent(id)}`),
   createSession: (body: Pick<CreateSessionBody, 'goal' | 'projectId' | 'employeeId' | 'workKind' | 'target' | 'mergeRequestIid' | 'reviewTarget' | 'memberEmployeeIds'>) =>
     post<{ task: { id: string; publicNumber: string } }>('/api/sessions', body, true),
-  message: (id: string, body: { expectedVersion: number; text: string }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/messages`, body),
+  message: (id: string, body: TaskNoteBody) => post<Partial<TaskNoteReceipt>>(`/api/sessions/${encodeURIComponent(id)}/messages`, body),
   stop: (id: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, body),
   start: (id: string, body: { expectedVersion: number; planVersionId: string }) => post<unknown>(`/api/tasks/${encodeURIComponent(id)}/start`, body),
   resume: (id: string, body: { expectedVersion: number }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/resume`, body),

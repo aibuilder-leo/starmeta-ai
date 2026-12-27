@@ -1,3 +1,4 @@
+import { HandoffInboxAction, pendingHandoffs } from '../work/PendingHandoff';
 import { useState } from 'react';
 import { oidcMode } from '../../rd-transport';
 import { attentionReasonText } from '../copy';
@@ -8,7 +9,8 @@ import { shellLink } from './route';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import './workday-briefing.css';
 
-type Focus = { task:V3SessionCard; kind:'mine'|'other'|'work'|'done' };
+type Focus = { task:V3SessionCard; kind:'mine'|'other'|'work'|'done' }
+  | { task:ReturnType<typeof pendingHandoffs>[number]; kind:'handoff' };
 function validTime(time?:string) {
   const value = Date.parse(time ?? '');
   return Number.isFinite(value) ? value : 0;
@@ -25,6 +27,11 @@ function waitingItems(overview: Overview, projects: Set<string>): Focus[] {
     return true;
   };
   const mine:Focus[] = [], other:Focus[] = [];
+  for (const task of pendingHandoffs(overview)) {
+    if (!projects.has(task.projectId)) continue;
+    ids.add(task.id);
+    mine.push({task,kind:'handoff'});
+  }
   const waiting = (lists.inbox ?? []).filter(t=>!['done','stopped','cancelled'].includes(t.state) && take(t))
     .sort((a,b)=>(since(a)||Infinity)-(since(b)||Infinity));
   for (const task of waiting) {
@@ -35,9 +42,9 @@ function waitingItems(overview: Overview, projects: Set<string>): Focus[] {
   return [...mine,...other];
 }
 
-export function myInbox(overview: Overview): V3SessionCard[] {
+export function myInbox(overview: Overview): Focus[] {
   return waitingItems(overview, new Set(overview.projects?.map(p => p.id)))
-    .filter(row => row.kind === 'mine').map(row => row.task);
+    .filter(row => row.kind === 'mine' || row.kind==='handoff');
 }
 
 function select(overview: Overview, projectId:string):Focus[] {
@@ -60,6 +67,7 @@ function otherPeople(task:V3SessionCard) {
 }
 
 export function callToAction({task,kind}:Focus) {
+  if (kind==='handoff') return '查看交接';
   if (kind==='done') return '回看成果';
   if (kind==='work') return '查看进度';
   if (kind==='other') return '查看任务';
@@ -78,9 +86,19 @@ export function taskLink({task,kind}:Focus) {
   return shellLink((kind==='done' ? '/brief/' : '/g/') + id + focus);
 }
 
-function Row({item,now}:{item:Focus;now:number}){
+function Row({item,now,reload}:{item:Focus;now:number;reload:()=>void}){
   const {task,kind}=item;
   const id=encodeURIComponent(task.id);
+  if (kind==='handoff') return <article className="briefing-handoff">
+    <div className="briefing-row" data-state="mine">
+      <div className="briefing-info">
+        <span className="briefing-icon"><WorkspaceIcon name="inbox" size={19}/></span>
+        <div><strong>{task.title}</strong><p>{task.publicNumber} · 待接手 · {task.sender.displayName} 发起</p></div>
+      </div>
+      <div className="briefing-links"><a href={taskLink(item)} aria-label={'打开任务群 '+task.publicNumber}>打开任务群</a></div>
+    </div>
+    <HandoffInboxAction item={task} reload={reload}/>
+  </article>;
   const waiting=kind==='mine'||kind==='other';
   const employee=task.employee?.name || task.employeeName;
   const remark=kind==='other' ? otherPeople(task)
@@ -107,14 +125,14 @@ function Row({item,now}:{item:Focus;now:number}){
   </article>;
 }
 
-export function WorkdayBriefing({overview,projectId}:{overview:Overview;projectId:string}) {
+export function WorkdayBriefing({overview,projectId,reload}:{overview:Overview;projectId:string;reload:()=>void}) {
   const [more,setMore] = useState(false);
   const now=useNow();
   const list=select(overview,projectId);
   const first=list[0];
   if (!first) return null;
   const limit = 2;
-  const mine=list.filter(row=>row.kind==='mine').length;
+  const mine=list.filter(row=>row.kind==='mine'||row.kind==='handoff').length;
   const heading=mine ? mine+' 项等你处理' : first.kind==='other' ? '等待处理' : first.kind==='work' ? '正在推进' : '最近完成';
   return <section className="work-briefing" aria-label="项目交接" data-kind={first.kind}>
     <div className="briefing-title">
@@ -123,7 +141,7 @@ export function WorkdayBriefing({overview,projectId}:{overview:Overview;projectI
         {more?'收起':'查看其余 '+(list.length-limit)+' 项'}</button>}
     </div>
     <div className="briefing-list">
-      {(more?list:list.slice(0,limit)).map(row=><Row item={row} key={row.task.id} now={now}/>)}
+      {(more?list:list.slice(0,limit)).map(row=><Row item={row} key={row.kind==='handoff'?row.task.handoffId??row.task.id:row.task.id} now={now} reload={reload}/>)}
     </div>
   </section>;
 }

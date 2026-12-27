@@ -1,5 +1,7 @@
 import { githubMentionRead, githubMentionWrites } from './github-mentions';
 import { onboardingSession, type CardSource } from '../chat/task-start';
+import { recordTaskNote } from './task-notes';
+import type { TaskNoteBody } from '@starmeta-ai/contracts/rd';
 import { chatRoutes, registerChat } from '../chat/http';
 import type { ChatService } from '../chat/service';
 import type { P1Handoffs } from './handoffs';
@@ -178,6 +180,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/employees/:id/setup/retry',
   'POST /api/sessions/:id/gates/:gateId/decision',
   'POST /api/sessions/:id/answers',
+  'POST /api/sessions/:id/messages',
   'POST /api/tasks/:id/answers',
   'POST /api/sessions/:id/retry',
   'POST /api/sessions/:id/archive', 'POST /api/sessions/:id/delete', 'POST /api/sessions/:id/dissolve',
@@ -359,6 +362,14 @@ export class P1Http {
     return receipt;
   }
 
+  taskMessage(req: FastifyRequest, ref: string, body: TaskNoteBody) {
+    const { caller, session } = this.identity(req);
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
+    if (this.options.preview || !this.options.controlPlane) throw new ProjectAccessError('not_found');
+    const taskId = this.authorizeTask(caller,ref);
+    return recordTaskNote(this.options.controlPlane.store,this.options.access,caller,taskId,body,'web',requestKey(req));
+  }
+
   async taskAction(req: FastifyRequest, ref: string, body: { expectedVersion: number; answers?: AnswersBody['answers'] }) {
     const actions = this.options.taskActions;
     if (!actions) throw new ProjectAccessError('not_found');
@@ -427,7 +438,9 @@ export class P1Http {
     const handling = this.options.preview ? undefined : this.options.attention?.().forTask(caller, taskId);
     const canRemind = Boolean(handling && !handling.actionableByMe && handling.handlers.length && this.reminders?.available(task.project_id));
     const handoffs = this.options.handoffs?.view(caller, task, Boolean(this.chat));
-    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canDecideDelivery, canRetryDesignHandoff, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    const canMessage = !!this.options.controlPlane && !this.options.preview && !value.task.archivedAt && !value.task.deletedAt &&
+      !value.task.groupDissolvedAt && this.options.access.allows(caller,'operate_task',{projectId:task.project_id,kind:'task',taskId});
+    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canMessage, canDecideDelivery, canRetryDesignHandoff, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memoryTrails: this.options.preview ? [] : growth?.visibleMemoryTrails(caller, taskId) ?? [],
       memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };

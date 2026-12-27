@@ -8,6 +8,7 @@ import type { Store } from '../store';
 import { measureCall } from '../operations-metrics';
 import { log } from '../log';
 import { CardSource } from './task-start';
+import { acceptedReport } from './report-source';
 import { availableAction } from './meeting-notes';
 import { currentCard } from '../control-plane/design-stage';
 import { eligibleForStage, modelTaskCard, recentCardTurns, syntheticTaskCard, taskCardPrompt, TASK_CARD_PROMPT_VERSION, type CardInput } from './task-card-prompt';
@@ -264,10 +265,11 @@ export class TaskCards {
     return this.serial(ctx.chatId, async () => {
       const projectId = this.project(ctx);
       const requestText = body.text ?? null;
+      const report = body.report && acceptedReport(this.store, projectId, body.report).source;
       const preferred = body.preferredEmployeeId;
       const source = body.baseline && resolveBaseline?.(projectId, body.baseline);
       if (body.baseline && !source) throw new RdError(ErrorCodes.validation, '无法选择开发基线');
-      const digest = requestHash({ requestText, ...(preferred ? { preferredEmployeeId: preferred } : {}), ...(body.meetingActionId ? { meetingActionId: body.meetingActionId } : {}), ...(source ? { baseline: source.baseline } : {}), ...(body.repositoryAnalysis ? { repositoryAnalysis: true } : {}), ...(body.designFirst ? { designFirst: true } : {}) });
+      const digest = requestHash({ requestText, ...(report ? {report} : {}), ...(preferred ? { preferredEmployeeId: preferred } : {}), ...(body.meetingActionId ? { meetingActionId: body.meetingActionId } : {}), ...(source ? { baseline: source.baseline } : {}), ...(body.repositoryAnalysis ? { repositoryAnalysis: true } : {}), ...(body.designFirst ? { designFirst: true } : {}) });
       const known = this.db.get<{ card_id: string; request_hash: string }>('SELECT card_id,request_hash FROM chat_card_requests WHERE chat_id=? AND request_id=?', ctx.chatId, body.requestId);
       if (known) {
         if (known.request_hash !== digest) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已用于另一需求');
@@ -293,7 +295,7 @@ export class TaskCards {
         throw new RdError(ErrorCodes.validation, '只读分析请单独整理，问题最多 2000 字，不能同时安排开发。');
       const prompt = taskCardPrompt(input);
       const inputHash = requestHash(source ? [prompt, source.baseline] : body.repositoryAnalysis ? [prompt, 'repository_analysis'] : body.designFirst ? [prompt, 'design_first'] : prompt);
-      const hash = preferred ? requestHash([inputHash, 'employee', preferred]) : meetingAction ? requestHash([inputHash, meetingAction.id]) : inputHash;
+      const hash = report ? requestHash([inputHash,report]) : preferred ? requestHash([inputHash, 'employee', preferred]) : meetingAction ? requestHash([inputHash, meetingAction.id]) : inputHash;
       const cached = this.db.get<Stored>("SELECT * FROM chat_task_cards WHERE chat_id=? AND state='proposed' AND turn_seq=? AND input_hash=? AND prompt_version=? AND created_at>? ORDER BY rowid DESC LIMIT 1", ctx.chatId, seq, hash, TASK_CARD_PROMPT_VERSION, new Date(Date.now() - 60_000).toISOString());
       if (cached) {
         const card = TaskCard.parse(JSON.parse(cached.card_json));
@@ -307,7 +309,13 @@ export class TaskCards {
       let output: TaskCardModelOutput | null;
       let reason: NonNullable<TaskCard['paused']>['reason'] = 'invalid_output';
       try {
-        if (source && requestText) {
+        if (report?.action==='repair' && requestText) {
+          const developer=input.employees.find(employee=>eligible(employee,'build','bugfix'));
+          output={title:'按 '+report.publicNumber+' · v'+report.deliveryVersion+' 核实并修复问题',workType:'bugfix',needsDesign:false,
+            signals:[],reasons:['按已验收报告跟进，仅交付差异'],
+            acceptance:['先核对报告依据，注明未复现和未验证的部分','交付最小修复和回归测试，不推送分支或创建合并请求'],
+            assignments:developer?[{stage:'build',employeeId:developer.id}]:[]};
+        } else if (source && requestText) {
           const developers = input.employees.filter(employee => eligible(employee, 'build', 'feature'));
           const developer = developers.find(employee => employee.id === source.employeeId) ?? developers[0];
           output = { title: requestText.split('\n')[0]!.slice(0, 80), acceptance: ['完成本次需求并通过项目必需测试'],
@@ -357,6 +365,7 @@ export class TaskCards {
         eligibleEmployeeIds: eligibleIds(current.employees, output?.workType ?? 'feature'),
         id: 'tcard_' + randomUUID(), chatId: ctx.chatId, projectId, state: output ? 'proposed' : 'paused', version: 1,
         paused: output ? null : { reason, at, ...(preferred ? { preferredEmployeeId: preferred } : {}), ...(body.designFirst ? { designFirst: true } : {}) }, startedTaskId: null, startedPlan: null, designHandoff: null,
+        ...(report && output ? {reportSource:report,...(report.action==='repair'?{diffOnly:true,diffOnlyRequired:true}:{})} : {}),
         requestText, simulated: this.simulated, createdAt: at, updatedAt: at });
       this.db.tx(() => {
         this.db.run('INSERT INTO chat_task_cards(id,chat_id,owner,project_id,request_id,turn_seq,request_text,version,state,card_json,input_hash,prompt_version,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -375,6 +384,9 @@ export class TaskCards {
   }
 
   private save(card: TaskCard, update: Partial<TaskCard>) {
+    // Narrowing a repair must also change its provenance, instructions and acceptance criteria.
+    if (card.reportSource?.action==='repair' && update.workType==='analysis')
+      throw new RdError(ErrorCodes.validation,'这张卡绑定了修复建议，请返回来源报告，选择「先核实证据」。');
     const next = TaskCard.parse({ ...card, ...update, version: card.version + 1, updatedAt: new Date().toISOString() });
     if (!this.db.run('UPDATE chat_task_cards SET state=?,version=?,card_json=? WHERE id=? AND version=?', next.state, next.version, JSON.stringify(next), card.id, card.version).changes)
       throw new RdError(ErrorCodes.version_conflict, '任务卡已更新');
@@ -415,7 +427,8 @@ export class TaskCards {
       if (card.workType === 'analysis' && (body.diffOnly || body.needsDesign || body.assignments?.some(a => a.stage !== 'design')))
         throw new RdError(ErrorCodes.validation, '只读分析不能变更为开发任务');
       if (body.diffOnly === false && (card.diffOnlyRequired || isIndependentWorkspace(this.store, card.projectId)))
-        throw new RdError(ErrorCodes.forbidden, '独立工作区仅交付代码差异');
+        throw new RdError(ErrorCodes.forbidden, card.reportSource ? '报告跟进仅交付代码差异' : '独立工作区仅交付代码差异');
+      if (card.reportSource && body.needsDesign) throw new RdError(ErrorCodes.validation, '报告跟进请按已选择的方式启动');
       if (card.baseline && body.needsDesign) throw new RdError(ErrorCodes.validation, '续做任务请直接安排开发');
       const needsDesign = body.needsDesign ?? card.needsDesign;
       const choices = body.assignments ?? card.assignments.flatMap(a => a.employeeId ? [{ stage: a.stage, employeeId: a.employeeId }] : []);
@@ -462,6 +475,7 @@ export class TaskCards {
       const checked = assignments(input, card.needsDesign, choices, card.workType);
       if (checked.some(a => !a.employeeId && (a.stage !== 'review' || choices.some(choice => choice.stage === 'review'))))
         throw new RdError(ErrorCodes.assignment_invalid, '分工已失效，请调整分工', { assignments: checked });
+      if (card.reportSource) acceptedReport(this.store,card.projectId,card.reportSource);
       this.db.run('UPDATE chat_task_cards SET start_request_id=? WHERE id=?', body.requestId, id);
       let started: Awaited<ReturnType<Launch>>;
       try { started = await launch(card); }
