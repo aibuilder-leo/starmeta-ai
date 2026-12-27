@@ -6,6 +6,7 @@ import { readyForProject } from '../employee/assignments';
 import { Dialog, useAction } from '../ui';
 import { cardApi } from './TaskCard';
 import { shellLink } from './route';
+import { draftSource } from '../exploration/next';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { DraftProgress, useDrafts } from './DraftActivity';
 
@@ -93,7 +94,10 @@ function DraftDialog({ projects, employee, initial, analyze, develop, close, ref
         await discovery.verify(project.id);
         if (active.current !== project.id) return;
       }
-      if (chat.current?.projectId !== project.id) chat.current = { projectId:project.id, id:(await chatApi.create(project.id)).id };
+      if (chat.current?.projectId !== project.id) {
+        const created=discovery?await chatApi.fromDiscovery(project.id,draftSource(discovery.sourceId)):await chatApi.create(project.id);
+        chat.current={projectId:project.id,id:created.id};
+      }
       if (active.current !== project.id) return;
       const id = chat.current.id;
       const source=report && advice && attach ? {...report,attachAdvice:true as const}:report;

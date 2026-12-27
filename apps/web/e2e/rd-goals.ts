@@ -45,6 +45,17 @@ try {
   const button=(name:string)=>p.getByRole('button',{name,exact:true});
   const capture=(name:string)=>p.screenshot({path:join(output,name+'.png')});
   await p.goto(root+'/#/v3?shell=3');
+  const draft=p.getByRole('textbox',{name:'输入消息'});
+  const question='核对上次退回的重复导入，先查一下失败原因';
+  await draft.fill(question);
+  await button('分析代码库').click();
+  await button('目标中心').click();
+  await expect(draft).toHaveCount(0);
+  await button('新对话').click();
+  await expect(draft).toHaveValue(question);
+  await expect(button('分析代码库')).toHaveAttribute('aria-pressed','true');
+  await capture('restored-draft');
+  await draft.fill('');
   await button('目标中心').click();
   await p.getByRole('link',{name:'委托目标'}).click();
   await button('交付修复').click();

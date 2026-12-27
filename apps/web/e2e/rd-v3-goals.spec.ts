@@ -42,6 +42,10 @@ async function setup(page:Page,g=data()) {
     }
     if (cmd.action==='learn') {g.review!.learnedAt=at;g.review!.lesson=cmd.lesson!;}
     if (cmd.action==='forget') g.review!.learnedAt=null;
+    if (cmd.action==='revise'&&g.plan.recheck) {
+      g.plan.recheck.check=cmd.recheck??undefined;
+      g.revision++;
+    }
     g.version++;
     return route.fulfill({json:g});
   });
@@ -144,6 +148,30 @@ test('当前版交付与业务结果分别核实，负责人二次确认后可�
   await expect(page.getByLabel('可修改后确认')).toHaveValue('核对请求编号的复用范围。');
   expect(commands.slice(2)).toEqual([{id,action:'accept',expectedVersion:6},
     {id,action:'learn',expectedVersion:7,lesson:'核对请求编号的复用范围。'},{id,action:'forget',expectedVersion:8}]);
+});
+
+test('参考经验由本人选择自检项，本版只有匹配到通过的命令才显示对应测试',async({page})=>{
+  const g=data();
+  g.state='draft';g.confirmedAt=null;g.work=[{kind:'code',title:'消除重复导入',ref:'1',state:'planned',reason:'待推进'}];
+  const source='e48461c6-b74b-4b6e-8bd1-10d5de78c888';
+  g.plan.lessons=['上次漏掉了跨批次重试。'];
+  g.plan.recheck={source,learnedAt:at,previous:'同批次内去重',delivery:1};
+  const {commands}=await setup(page,g);
+  await expect(page.getByText(/上次漏掉了跨批次/)).toBeVisible();
+  await expect(page.getByRole('link',{name:'查看或更正原经验'})).toHaveAttribute('href',new RegExp(source));
+  expect(commands).toEqual([]);
+  await page.getByLabel('本次要额外核对什么？').fill('跨批次重试不新增记录');
+  await page.getByRole('button',{name:'纳入本次自检'}).click();
+  await expect(page.getByText('本次自检 · 跨批次重试不新增记录')).toBeVisible();
+  expect(commands).toEqual([{id,action:'revise',expectedVersion:4,steps:g.plan.steps,recheck:'跨批次重试不新增记录'}]);
+  g.state='blocked';g.confirmedAt=at;g.work=data().work;g.version++;
+  const refresh=()=>page.getByRole('button',{name:'刷新',exact:true}).click();
+  await refresh();
+  await expect(page.getByText(/本版未找到对应/)).toBeVisible();
+  g.work[0]!.recheckCommands=['batch-retry'];g.version++;
+  await refresh();
+  await expect(page.getByText(/对应测试已通过.*batch-retry/)).toBeVisible();
+  await expect(page.getByText(/本版未找到对应/)).toHaveCount(0);
 });
 
 test('刷新收到新证据时撤销旧确认框，失去访问权限后清空私人内容',async({page})=>{

@@ -46,7 +46,17 @@ function commandEvidence(proof:Candidate, tests:z.infer<typeof testRecords>, res
   if (!acceptance) return 0;
   const failedChecks=optionalAcceptanceFailures(acceptance,links,frozen,tests,result);
   if (result.some((c,i)=>c.result==='fail' && !failedChecks.has(i))) return 0;
-  return {count:passed.size,failedChecks};
+  const covering=(text:string)=>{
+    // A passing suite alone does not prove it includes the new check.
+    const index=acceptance.indexOf(text);
+    if (index<0 || index!==acceptance.lastIndexOf(text) || result[index]?.text!==text || result[index].result!=='pass') return;
+    const matches=links.filter(m=>m.text===text);
+    const ids=matches[0]?.commandIds;
+    if (matches.length!==1 || !ids?.length || !ids.every(id=>passed.has(id) &&
+        frozen.some(c=>c.id===id && c.kind==='test'))) return;
+    return [...new Set(ids)];
+  };
+  return {count:passed.size,failedChecks,covering};
 }
 
 // The report, plan and candidate must belong to the current delivery. A previous green run cannot stand in.
@@ -126,6 +136,7 @@ export function workEvidence(db:Db, g:DelegatedGoal, item:GoalWork, task:string,
       return {...work,state:'releasing',reason:'原工作项已验收，等待工作沙箱回收回执。'};
     if (!work.tests || !result?.length || receipt!=='verified')
       return {...work,state:'unknown',reason:'缺少本候选真实通过的命令、验收依据或独立验证回执。'};
+    if (commands && g.plan.recheck?.check) work.recheckCommands=commands.covering(g.plan.recheck.check);
     if (!accepted && result.some(r=>r.result!=='pass'))
       return {...work,state:'review',reason:'必需命令已通过，仍有验收条件需要人工复核。'};
   }

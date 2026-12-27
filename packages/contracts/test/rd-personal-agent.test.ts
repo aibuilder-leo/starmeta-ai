@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { PersonalAvailability, PersonalCommand, PersonalCreate, PersonalDiscovery, PersonalUnread } from '../src/rd/browser';
+import { PersonalAvailability, PersonalCommand, PersonalCreate, PersonalDiscovery, PersonalUnread, PersonalWatchSummary } from '../src/rd/browser';
 
 it('概览仅声明入口，私人提醒计数不带原文', () => {
   expect(PersonalAvailability.safeParse({}).success).toBe(true);
@@ -21,4 +21,15 @@ it('长期读取必须有截止，提醒点早于截止，变更必须指明事�
   expect(PersonalCommand.parse(watch)).toEqual(watch);
   for (const extra of [{ dueAt: undefined }, { remindAt: watch.dueAt }, { expectedVersion: undefined }, { action: 'send' }])
     expect(PersonalCommand.safeParse({ ...watch, ...extra }).success).toBe(false);
+});
+
+it('从工作项开启跟进必须明确关联任务和时限，工作页只读跟进状态', () => {
+  const dueAt='2026-12-28T12:00:00Z';
+  const request={requestId:'n1',title:'等复测',text:'核对修复',task:{id:'a',projectId:'p'},watch:{dueAt}};
+  expect(PersonalCreate.parse(request)).toEqual(request);
+  for (const extra of [{task:undefined},{watch:{}},{watch:{dueAt,remindAt:dueAt}},{watch:{dueAt,owner:'bob'}}])
+    expect(PersonalCreate.safeParse({...request,...extra}).success).toBe(false);
+  const summary={id:'12345678-1234-4567-9123-123456789123',version:1,dueAt,nextCheckAt:dueAt};
+  expect(PersonalWatchSummary.parse(summary)).toEqual(summary);
+  expect(PersonalWatchSummary.safeParse({...summary,source:request.text}).success).toBe(false);
 });

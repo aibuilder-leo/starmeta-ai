@@ -17,9 +17,18 @@ export const PersonalSource = z.strictObject({
   text: line(32000), previous: line(4000).optional(), goal: line(1000).optional(),
 });
 export type PersonalSource = z.infer<typeof PersonalSource>;
+export const PersonalWatch = z.strictObject({ dueAt: time, remindAt: time.optional() })
+  .refine(w => !w.remindAt || Date.parse(w.remindAt) < Date.parse(w.dueAt), '提醒时间应早于截止时间');
+export type PersonalWatch = z.infer<typeof PersonalWatch>;
+// A work page must never receive the assistant's personal notes or findings.
+export const PersonalWatchSummary = z.strictObject({
+  id: z.uuid(), version: z.int().positive(), dueAt: time, nextCheckAt: time,
+});
+export type PersonalWatchSummary = z.infer<typeof PersonalWatchSummary>;
 export const PersonalCreate = PersonalSource.extend({
   requestId: key, title: line(120), task: PersonalTask.pick({ id: true, projectId: true }).optional(),
-});
+  watch: PersonalWatch.optional(),
+}).refine(body => !body.watch || !!body.task, '持续跟进需要明确选择一个工作项');
 export type PersonalCreate = z.infer<typeof PersonalCreate>;
 
 export const PersonalFinding = z.strictObject({
@@ -42,7 +51,7 @@ export type PersonalEvidence = z.infer<typeof PersonalEvidence>;
 
 const changed = { expectedVersion: z.int().positive() };
 export const PersonalCommand = z.discriminatedUnion('action', [
-  z.strictObject({ ...changed, action: z.literal('watch'), dueAt: time, remindAt: time.optional() }),
+  z.strictObject({ ...changed, action: z.literal('watch'), ...PersonalWatch.shape }),
   z.strictObject({ ...changed, action: z.literal('append'), text: line(16000) }),
   z.strictObject({ ...changed, action: z.literal('link'), task: PersonalTask.pick({ id: true, projectId: true }) }),
   z.strictObject({ ...changed, action: z.literal('resolve'), outcome: line(1000) }),

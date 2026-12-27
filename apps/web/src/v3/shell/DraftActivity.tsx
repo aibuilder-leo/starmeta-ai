@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { TaskCard } from '@starmeta-ai/contracts/rd/browser';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { ChatSummary, TaskCard } from '@starmeta-ai/contracts/rd/browser';
 import { shellLink } from './route';
 
 type Activity = {
@@ -7,8 +7,47 @@ type Activity = {
   state:'preparing'|'ready'|'paused'|'failed';
 };
 
+type Composer = {
+  text?:string;
+  mode?:'chat'|'analysis'|'task'|undefined;
+  team?:{enabled:boolean;diffOnly:boolean}|undefined;
+  project?:string;
+};
+
+// Keep private input in the current tab. Only the open composer subscribes to keystrokes.
+function composerMemory() {
+  const values=new Map<string,Composer>();
+  const listeners=new Set<()=>void>();
+  const change=(key:string,next?:Composer)=>{
+    if (next && (next.text || next.mode || next.team || next.project)) values.set(key,next);
+    else if (!values.delete(key)) return;
+    listeners.forEach(notify=>notify());
+  };
+  return {
+    read:(key:string)=>values.get(key), change,
+    subscribe:(notify:()=>void)=>{listeners.add(notify);return ()=>{listeners.delete(notify);};},
+    forget:(key:string)=>change(key),
+    pruneEmployees:(allowed:Set<string>)=>{
+      for (const key of values.keys()) if (key.startsWith('dm:') && !allowed.has(key.slice(3))) change(key);
+    },
+  };
+}
+
+export function useComposer(scope:string) {
+  const {memory}=useDrafts();
+  const value=useSyncExternalStore(memory.subscribe,()=>memory.read(scope));
+  const patch=(next:Partial<Composer>)=>memory.change(scope,{...memory.read(scope),...next});
+  return {memory,value,patch};
+}
+
 // The POST still belongs to this tab. Never store the request, private text or result in navigation.
-export function useDraftActivity(owner:string, activeChat:string | undefined, removed:string | undefined, notify:(message:string)=>void) {
+export function useDraftActivity(owner:string, activeChat:string | undefined, removed:Pick<ChatSummary,'id'|'employeeId'> | undefined, notify:(message:string)=>void) {
+  const memory=useMemo(()=>composerMemory(),[owner]);
+  useLayoutEffect(()=>{
+    if (!removed) return;
+    memory.forget('chat:'+removed.id);
+    if (removed.employeeId) memory.forget('dm:'+removed.employeeId);
+  },[memory,removed]);
   const [items, setItems] = useState<Activity[]>([]);
   // Keep only IDs for completed discovery drafts so returning to a report opens the original card.
   const [linked, setLinked] = useState<Map<string, Pick<Activity,'chatId'|'projectId'>>>(() => new Map());
@@ -31,8 +70,8 @@ export function useDraftActivity(owner:string, activeChat:string | undefined, re
   const dismiss = (chatId:string) => setItems(list => list.filter(row => row.chatId !== chatId));
   useEffect(() => {
     if (!removed) return;
-    dismiss(removed);
-    setLinked(previous => new Map([...previous].filter(([,row]) => row.chatId !== removed)));
+    dismiss(removed.id);
+    setLinked(previous => new Map([...previous].filter(([,row]) => row.chatId !== removed.id)));
   },[removed]);
   useEffect(() => {
     if (activeChat && items.some(row => row.chatId === activeChat && row.state !== 'preparing')) dismiss(activeChat);
@@ -60,7 +99,7 @@ export function useDraftActivity(owner:string, activeChat:string | undefined, re
       throw error;
     }
   };
-  return {items, linked, track, dismiss, homeScope, startAnother};
+  return {items, linked, track, dismiss, homeScope, startAnother, memory};
 }
 
 export const DraftActivity = createContext<ReturnType<typeof useDraftActivity> | null>(null);

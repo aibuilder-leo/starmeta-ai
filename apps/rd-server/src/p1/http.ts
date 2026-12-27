@@ -97,7 +97,7 @@ const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 const protectedReadRoutes = new Set([
   '/api/wps/meeting-entry',
   '/api/wps/meeting-grant',
-  '/api/personal-agent', '/api/personal-agent/unread', '/api/personal-agent/tasks',
+  '/api/personal-agent', '/api/personal-agent/unread', '/api/personal-agent/tasks', '/api/personal-agent/watch',
   '/api/discovery',
   '/api/goals', '/api/goals/unread', '/api/goals/history',
   '/api/projects/:id/exploration',

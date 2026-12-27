@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  ErrorCodes, PersonalItem, PersonalSource, RdError, requestHash,
+  ErrorCodes, PersonalItem, PersonalSource, PersonalWatchSummary, RdError, requestHash, type PersonalWatch,
   type CallerContext, type PersonalCommand, type PersonalCreate, type PersonalTask,
 } from '@starmeta-ai/contracts/rd';
 import type { ReadOnlyRounds } from '../chat/discussion';
@@ -32,6 +32,12 @@ function schedule(item: PersonalItem, now: number) {
   if (item.state !== 'watching' || !item.dueAt) { item.nextCheckAt = null; return; }
   item.nextCheckAt = iso(Math.min(Date.parse(item.dueAt), item.remindAt ? Date.parse(item.remindAt) : Infinity,
     item.task ? now + interval : Infinity));
+}
+
+function validateWatch(watch:PersonalWatch, now:number) {
+  const end=Date.parse(watch.dueAt);
+  if (end<=now || end>now+366*86400000 || (watch.remindAt && Date.parse(watch.remindAt)<=now))
+    throw new RdError(ErrorCodes.validation,'请设置未来一年内的截止和提醒时间');
 }
 
 function detach(item: PersonalItem, at: string, revoked: boolean) {
@@ -126,6 +132,30 @@ export class PersonalAgent {
       owner.issuer, owner.user)!.unread;
   }
 
+  watch(owner:Owner, projectId:string, taskId:string) {
+    if (this.grant(owner,projectId,taskId)===undefined || !personalTask(this.main,projectId,taskId)) return missing();
+    const rows=this.db.all<RecordRow>(`SELECT * FROM personal_followups WHERE issuer=? AND user=? AND next_at IS NOT NULL
+      AND json_extract(data,'$.task.id')=? ORDER BY updated_at DESC`,owner.issuer,owner.user,taskId);
+    for (const row of rows) {
+      const {item}=this.load(row);
+      if (item.state==='watching' && item.task?.projectId===projectId)
+        return PersonalWatchSummary.parse({id:item.id,version:item.version,dueAt:item.dueAt,nextCheckAt:item.nextCheckAt});
+    }
+    return null;
+  }
+
+  private startWatch(owner:Owner, item:PersonalItem, watch:PersonalWatch, now:number) {
+    validateWatch(watch,now);
+    const reschedule=item.state==='watching';
+    if (item.task && !reschedule && this.watch(owner,item.task.projectId,item.task.id))
+      throw new RdError(ErrorCodes.version_conflict,'已在跟进这个工作项，请打开原事项查看或改期。');
+    item.state='watching';
+    item.dueAt=iso(Date.parse(watch.dueAt));
+    item.remindAt=watch.remindAt ? iso(Date.parse(watch.remindAt)) : null;
+    schedule(item,now);
+    record(item,iso(now),reschedule ? '已更新跟进时间' : item.task ? '已开始定期核对工作项' : '已设站内提醒，不读取项目');
+  }
+
   private link(owner: Owner, entry: Entry, task: Pick<PersonalTask, 'id' | 'projectId'>, now: number) {
     const { item } = entry;
     entry.grant = this.grant(owner, task.projectId, task.id) ?? missing();
@@ -156,7 +186,8 @@ export class PersonalAgent {
     };
     const existing = replay();
     if (existing) return existing;
-    const { task, requestId, title, ...source } = body;
+    const { task, requestId, title, watch, ...source } = body;
+    if (watch) validateWatch(watch,Date.now());
     assertPersonalTextSafe(title);
     const grant = task ? this.grant(viewer, task.projectId, task.id) ?? missing() : 0;
     const discovery = await this.analyze(viewer, source, () => !task || this.grant(viewer, task.projectId, task.id) === grant);
@@ -170,8 +201,10 @@ export class PersonalAgent {
     });
     record(item, iso(now), '已整理私人材料，未分享或派活');
     if (task) this.link(viewer, { item, grant, failures: 0 }, task, now);
-    this.db.run(`INSERT INTO personal_followups(id,issuer,user,request_id,input_hash,data,version,grant_version,updated_at,unread)
-      VALUES(?,?,?,?,?,?,1,?,?,0)`, item.id, viewer.issuer, viewer.user, requestId, hash, JSON.stringify(item), grant, item.updatedAt);
+    // No await after checking the active watch. A retry or another tab cannot schedule the task twice.
+    if (watch) this.startWatch(viewer,item,watch,now);
+    this.db.run(`INSERT INTO personal_followups(id,issuer,user,request_id,input_hash,data,version,grant_version,updated_at,unread,next_at)
+      VALUES(?,?,?,?,?,?,1,?,?,0,?)`, item.id, viewer.issuer, viewer.user, requestId, hash, JSON.stringify(item), grant, item.updatedAt, item.nextCheckAt);
     return item;
   }
 
@@ -215,19 +248,11 @@ export class PersonalAgent {
         this.check(entry, now, false);
         break;
       case 'watch': {
-        const end = Date.parse(command.dueAt), reminder = command.remindAt ? Date.parse(command.remindAt) : undefined;
-        if (end <= now || end > now + 366 * 86400000 || (reminder !== undefined && reminder <= now))
-          throw new RdError(ErrorCodes.validation, '请设置未来一年内的截止和提醒时间');
-        const reschedule = item.state === 'watching';
         if (item.task) {
           this.check(entry, now, false);
           if (!item.task) return stale();
         }
-        item.state = 'watching';
-        item.dueAt = iso(end);
-        item.remindAt = reminder ? iso(reminder) : null;
-        schedule(item, now);
-        record(item, at, reschedule ? '已更新跟进时间' : item.task ? '已开始定期核对工作项' : '已设站内提醒，不读取项目');
+        this.startWatch(viewer,item,command,now);
         break;
       }
       case 'append': {

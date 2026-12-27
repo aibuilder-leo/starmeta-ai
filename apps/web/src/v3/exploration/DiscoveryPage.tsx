@@ -206,7 +206,7 @@ function Workspace({ onDraft, specialProjects, overview, refreshChats }: Pick<Pr
               </div>
             </div>}
             {!report && !running && !settings && <p>暂无已完成的报告。</p>}
-            {report && <DiscoveryFindings key={report.id} report={report} reports={view.reports} select={select}
+            {report && <DiscoveryFindings key={report.id} report={report} reports={view.reports} select={select} links={view.links??[]}
               task={{projects:taskProjects(overview,view),verify:verifyTask,refresh:refreshChats}}
               version={view.version} current={current} disabled={blocked || running || settings || view.phase === 'paused'} command={command} onDraft={onDraft}/>}
           </>}

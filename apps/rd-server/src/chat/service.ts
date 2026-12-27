@@ -1,7 +1,7 @@
 import { measureCall } from '../operations-metrics';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ErrorCodes, RdError, type ChatSend, type ChatSummary, type ChatTurn, type ChatView } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, type ChatSend, type ChatSummary, type ChatTurn, type ChatView, type DiscoverySource } from '@starmeta-ai/contracts/rd';
 import { Db } from '../db';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync } from 'node:fs';
@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS chats (
   deleting INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chats_owner_updated ON chats(owner, updated_at);
+CREATE TABLE IF NOT EXISTS chat_discovery_links (
+  chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+  report_id TEXT NOT NULL, idea_id TEXT NOT NULL, card_id TEXT
+);
+CREATE INDEX IF NOT EXISTS discovery_chats_by_report ON chat_discovery_links(report_id,idea_id);
 
 CREATE TABLE IF NOT EXISTS chat_turns (
   seq INTEGER PRIMARY KEY,
@@ -111,6 +116,14 @@ export class ChatService {
     this.db.run('INSERT INTO chats (id, owner, title, created_at, updated_at, project_id, employee_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
       chat.id, owner, chat.title, now, now, projectId, employeeId);
     return chat;
+  }
+
+  createFromDiscovery(owner:string,projectId:string,source:DiscoverySource) {
+    return this.db.tx(()=>{
+      const chat=this.create(owner,projectId);
+      this.db.run('INSERT INTO chat_discovery_links(chat_id,report_id,idea_id) VALUES(?,?,?)',chat.id,source.reportId,source.ideaId);
+      return chat;
+    });
   }
 
   list(owner: string): ChatSummary[] {

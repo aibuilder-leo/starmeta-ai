@@ -1,4 +1,4 @@
-import { ChatTurn, ChatView, type ChatSummary } from '@starmeta-ai/contracts/rd/browser';
+import { ChatTurn, ChatView, type ChatSummary, type DiscoverySource } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../../rd-transport';
 import { post, rd, RdApiError } from '../http';
 
@@ -15,6 +15,7 @@ export function createChatApi(collection = defaultCollection) {
 }
 export const chatApi = {
   ...createChatApi(),
+  fromDiscovery:(projectId:string,discovery:DiscoverySource)=>post<ChatSummary>(defaultCollection,{projectId,discovery}),
   remove: (id: string) => rd<void>(chatPath(defaultCollection, id), { method: 'DELETE' }),
 };
 

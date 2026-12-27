@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DiscoveryCommand, DiscoveryReport, DiscoverySignal, type DiscoveryIdea } from '../src/rd';
+import { ChatCreate, DiscoveryCommand, DiscoveryLink, DiscoveryReport, DiscoverySignal, type DiscoveryIdea } from '../src/rd';
 import { DiscoveryView } from '../src/rd/browser';
 
 const at = '2026-12-23T08:00:00Z';
@@ -21,6 +21,15 @@ const report: DiscoveryReport = {
 };
 
 describe('星伴全局探索', () => {
+  it('仅把来源绑定到项目对话，关联工作仅含跳转入口和进度',()=>{
+    const discovery={reportId:report.id,ideaId:idea.id};
+    expect(ChatCreate.safeParse({discovery}).success).toBe(false);
+    expect(ChatCreate.safeParse({discovery,projectId:'studio'}).success).toBe(true);
+    const link={...discovery,projectId:'studio',kind:'task',taskId:'task-1',state:'review'};
+    expect(DiscoveryLink.parse(link)).toEqual(link);
+    expect(DiscoveryLink.safeParse({...link,lesson:'不显示'}).success).toBe(false);
+    expect(DiscoveryLink.safeParse({...link,state:'draft'}).success).toBe(false);
+  });
   it('可以不设方向直接开启，命令无法指定项目、员工、工具或额外数据源', () => {
     const start = { action: 'start', expectedVersion: 0, cadence: 'weekly' };
     expect(DiscoveryCommand.parse(start)).toEqual({ ...start, focus: '' });

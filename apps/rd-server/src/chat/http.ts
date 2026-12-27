@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { ChatCancel, ChatCreate, ChatId, ChatSend, ErrorCodes, RdError } from '@starmeta-ai/contracts/rd';
+import { ChatCancel, ChatCreate, ChatId, ChatSend, ErrorCodes, RdError, type DiscoverySource } from '@starmeta-ai/contracts/rd';
 import { MinuteLimit } from '../limits';
 import type { TaskCards } from './task-cards';
 import type { ChatService } from './service';
@@ -31,7 +31,8 @@ type ProjectAllowed = (request: FastifyRequest, projectId: string) => boolean;
 type EmployeeAllowed = (request: FastifyRequest, employeeId: string) => boolean;
 
 export function registerChat(app: FastifyInstance, service: ChatService, identity: ChatIdentity, collection = defaultCollection, projectAllowed?: ProjectAllowed, employeeAllowed?: EmployeeAllowed,
-  audit?: (employeeId: string, chatId: string) => void, cards?: TaskCards): void {
+  audit?: (employeeId: string, chatId: string) => void, cards?: TaskCards,
+  discoveryAllowed?:(request:FastifyRequest,project:string,source:DiscoverySource)=>boolean): void {
   const privateLimit = new MinuteLimit(20);
   const { chat, stream, messages, cancel } = endpoints(collection);
   const streams = new Set<() => void>();
@@ -59,9 +60,15 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
     const owner = identity(request).owner;
     const parsed = ChatCreate.safeParse(request.body ?? {});
     if (!parsed.success) throw new RdError(ErrorCodes.validation, '请分别创建项目对话和员工私聊');
-    const { projectId, employeeId } = parsed.data;
+    const { projectId, employeeId, discovery } = parsed.data;
     if (projectId && !projectAllowed?.(request, projectId)) throw new RdError(ErrorCodes.not_found, '项目不存在');
     if (employeeId && !employeeAllowed?.(request, employeeId)) throw new RdError(ErrorCodes.not_found, '员工不存在');
+    if (discovery && projectId) {
+      if (!cards || !discoveryAllowed?.(request,projectId,discovery))
+        throw new RdError(ErrorCodes.version_conflict,'探索建议或项目权限已变化，请刷新后再试。');
+      cards.checkDiscoveryDraft(owner,projectId,discovery);
+      return reply.code(201).send(service.createFromDiscovery(owner,projectId,discovery));
+    }
     const created = service.create(owner, projectId ?? null, employeeId ?? null);
     if (employeeId) audit?.(employeeId, created.id);
     return reply.code(201).send(created);

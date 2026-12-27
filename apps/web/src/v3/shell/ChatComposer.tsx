@@ -4,6 +4,7 @@ import { Markdown } from '../Markdown';
 import { MarkdownCopy } from '../MarkdownCopy';
 import { chatApi } from '../chat/transport';
 import { Voice } from './Voice';
+import { useComposer } from './DraftActivity';
 
 const icons = {
   code: 'm8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16',
@@ -21,32 +22,18 @@ function Glyph({ name }: { name: keyof typeof icons }) {
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill={name === 'stop' ? 'currentColor' : 'none'}><path d={icons[name]} /></svg>;
 }
 
-// Keep drafts in memory only. The parent unmounts on identity and permission changes.
+// The working copy survives navigation. Selection and preview belong to this view.
 export function useChatDraft(scope: string, removed?: Pick<ChatSummary, 'id' | 'employeeId'>) {
-  const [drafts, setDrafts] = useState<Map<string,string>>(() => new Map());
+  const {memory,value:current,patch}=useComposer(scope);
   const input = useRef<HTMLTextAreaElement>(null);
   const [previewFor, setPreview] = useState<string>();
   useLayoutEffect(() => {
     if (!removed) return;
     const key = removed.employeeId ? 'dm:' + removed.employeeId : 'chat:' + removed.id;
-    setDrafts(previous => {
-      if (!previous.has(key)) return previous;
-      const next = new Map(previous);
-      next.delete(key);
-      return next;
-    });
     setPreview(previous => previous === key ? undefined : previous);
   }, [removed]);
-  const value = drafts.get(scope) ?? '';
-  const update = (next: string, expected?: string) => {
-    setDrafts(previous => {
-      if (expected !== undefined && previous.get(scope)?.trim() !== expected) return previous;
-      const copy = new Map(previous);
-      copy.delete(scope);
-      if (next) copy.set(scope, next);
-      return copy;
-    });
-  };
+  const value = current?.text ?? '';
+  const update = (text:string) => patch({text});
   const selection = useRef<{ scope: string; text: string; start: number; end: number } | null>(null);
   // Apply a programmatic selection with the value update. A later frame could overwrite a user's selection.
   useLayoutEffect(() => {
@@ -56,23 +43,25 @@ export function useChatDraft(scope: string, removed?: Pick<ChatSummary, 'id' | '
     if (!requested || requested.scope !== scope || requested.text !== value || !field || field.hidden) return;
     field.focus();
     field.setSelectionRange(requested.start, requested.end);
-  }, [drafts, scope, value]);
+  }, [current, scope, value]);
   const insert = (text: string, start = text.length, end = start) => {
     selection.current = { scope, text, start, end };
     update(text);
     setPreview(undefined);
   };
   return {
-    input, value, update, insert, preview: previewFor === scope && Boolean(value),
+    input, value, update, insert, memory, current, patch, preview: previewFor === scope && Boolean(value),
     togglePreview: () => { if (previewFor === scope) insert(value); else setPreview(scope); },
-    clearSent: (sent: string) => { update('', sent); setPreview(previous => previous === scope ? undefined : previous); },
+    clearSent: (sent: string) => {
+      if (memory.read(scope)?.text?.trim()===sent) memory.forget(scope);
+      setPreview(previous => previous === scope ? undefined : previous);
+    },
     // A failed background request can be reopened in its new, private chat.
-    recoverIn: (chatId:string, sent:string) => setDrafts(previous => {
+    recoverIn: (chatId:string, sent:string) => {
       const target = 'chat:' + chatId;
-      const original = previous.get(scope);
-      if (original?.trim() !== sent || previous.has(target)) return previous;
-      return new Map(previous).set(target, original);
-    }),
+      const original = memory.read(scope);
+      if (original?.text?.trim() === sent && !memory.read(target)) memory.change(target,original);
+    },
     command: (prefix: string) => insert(prefix + value.replace(/^\s*\/(?:do|review|team)?(?:\s+|$)/iu,'')),
     quote: (reply: string) => insert((value ? value + '\n\n' : '') + reply.split('\n').map(line => '> ' + line).join('\n') + '\n\n'),
   };

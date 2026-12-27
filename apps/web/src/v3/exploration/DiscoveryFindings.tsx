@@ -1,6 +1,9 @@
-import { useState } from 'react';
-import { Delegate } from '../goals/Entry';
-import type { DiscoveryCommand, DiscoveryIdea, DiscoveryReport, DiscoverySignal } from '@starmeta-ai/contracts/rd/browser';
+import { useContext, useState } from 'react';
+import { states } from '../goals/labels';
+import { userStateLabelOf } from '../status';
+import { draftKey, nextStep } from './next';
+import { Delegate, goalLink, GoalHandoff } from '../goals/Entry';
+import type { DiscoveryCommand, DiscoveryIdea, DiscoveryLink, DiscoveryReport, DiscoverySignal } from '@starmeta-ai/contracts/rd/browser';
 import type { DiscoveryDraft } from '../assistant/Intake';
 import type { Project } from '../types';
 import { useDrafts } from '../shell/DraftActivity';
@@ -11,7 +14,7 @@ import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import { time } from './format';
 
 type Props = {
-  report: DiscoveryReport; reports: DiscoveryReport[]; select: (id: string) => void;
+  links: DiscoveryLink[]; report: DiscoveryReport; reports: DiscoveryReport[]; select: (id: string) => void;
   version: number; current: boolean; disabled: boolean; command: (cmd: DiscoveryCommand) => Promise<boolean>;
   task: { projects: Project[]; verify: (id:string) => Promise<void>; refresh: () => void };
   onDraft?: (draft: DiscoveryDraft) => void;
@@ -65,30 +68,65 @@ function SourceList({ report }: Pick<Props, 'report'>) {
   </section>;
 }
 
-function TaskPrompt({ idea, cited, task }: { idea: DiscoveryIdea; cited: DiscoverySignal[]; task: Props['task'] }) {
-  const { items, linked } = useDrafts();
-  const projectIds = new Set(cited.flatMap(s => s.projectId ? [s.projectId] : []));
-  const targets = task.projects.filter(p => projectIds.has(p.id));
-  const actionable = idea.priority !== 'low' && idea.horizon !== 'later' &&
-    cited.some(s => s.projectId && ['task','review','galaxy','delivery','metric','retrospective','code','commit'].includes(s.kind));
-  if (!targets.length || (idea.decision ? idea.decision.verdict !== 'adopt' : !actionable)) return null;
-  const sourceId = 'discovery:' + idea.id;
-  const existing = linked.get(sourceId);
-  if (existing) return targets.some(p => p.id === existing.projectId) ?
-    <a href={shellLink('/chat/' + encodeURIComponent(existing.chatId))}>查看已生成的任务卡 →</a> : null;
-  const pending = items.some(row => row.source === sourceId && row.state === 'preparing');
-  const text = [idea.title, '待核实的现象 · ' + idea.observation, '建议 · ' + idea.proposal,
-    '先排除反例 · ' + idea.counterpoint, '验证方法 · ' + idea.experiment, '验收标准 · ' + idea.measure].join('\n\n');
-  return <div className="discovery-task">
-    <div><strong>{idea.decision ? '建议已采纳' : '这条建议可以安排验证'}</strong>
-      <p>{projectIds.size > 1 ? '涉及多个项目，请选择一个目标项目。' : '可在「' + targets[0]!.name + '」整理任务草稿。'}确认任务卡后才会开工。</p>
+function LinkedWork({link,project}:{link:DiscoveryLink;project:string}) {
+  const [href,label]=link.kind==='goal'?[goalLink(link.goalId),'目标 · '+states[link.state]]:
+    link.kind==='task'?[shellLink('/g/'+encodeURIComponent(link.taskId)),'任务 · '+userStateLabelOf(link.state,null)]:
+      [shellLink('/chat/'+encodeURIComponent(link.chatId)),'任务卡 · '+(link.state==='paused'?'整理暂停':'待确认，尚未开工')];
+  return <a href={href}>{project} · {label} →</a>;
+}
+
+type IdeaProps=Omit<Props,'reports'|'select'> & { idea: DiscoveryIdea };
+function Next({idea,report,cited,task,onDraft,links,current,disabled}:IdeaProps & {cited:DiscoverySignal[]}) {
+  const {items,linked}=useDrafts();
+  const canDelegate=!!useContext(GoalHandoff);
+  const projectIds=new Set(cited.flatMap(s=>s.projectId?[s.projectId]:[]));
+  const targets=task.projects.filter(p=>projectIds.has(p.id));
+  const origin={reportId:report.id,ideaId:idea.id};
+  const sourceId=draftKey(origin);
+  const work=links.filter(l=>l.reportId===report.id&&l.ideaId===idea.id&&projectIds.has(l.projectId));
+  if (work.length) return <div className="discovery-next">
+    <strong>已有关联工作</strong>
+    {work.map((link,i)=><LinkedWork key={i} link={link} project={report.projects.find(p=>p.id===link.projectId)!.name}/>)}
+  </div>;
+  const adopted=idea.decision?.verdict==='adopt';
+  if (!current || disabled || (idea.decision && !adopted)) return null;
+  const existing=linked.get(sourceId);
+  if (existing && targets.some(p=>p.id===existing.projectId))
+    return <a href={shellLink('/chat/'+encodeURIComponent(existing.chatId))}>查看已生成的任务卡 →</a>;
+  const pending=items.some(row=>row.source===sourceId&&row.state==='preparing');
+  const actionable=idea.priority!=='low' && idea.horizon!=='later' &&
+    cited.some(s=>s.projectId&&['task','review','galaxy','delivery','metric','retrospective','code','commit'].includes(s.kind));
+  if (!adopted&&(!actionable||!targets.length)) return null;
+  const text=[idea.title,'待核实的现象 · '+idea.observation,'建议 · '+idea.proposal,
+    '先排除反例 · '+idea.counterpoint,'验证方法 · '+idea.experiment,'验收标准 · '+idea.measure].join('\n\n');
+  const draft=targets.length>0&&<ProjectDraft key={JSON.stringify(targets.map(p=>p.id).sort())} projects={targets} refresh={task.refresh} disabled={pending}
+    source={{discovery:{sourceId,text,requireChoice:projectIds.size>1,verify:task.verify}}}/>;
+  if (!adopted) return <div className="discovery-task">
+    <div><strong>这条建议可以安排验证</strong>
+      <p>{projectIds.size>1?'涉及多个项目，请选择一个目标项目。':'可在「'+targets[0]!.name+'」整理任务草稿。'}确认任务卡后才会开工。</p></div>
+    {draft}
+  </div>;
+  const goal=canDelegate&&targets.length>0&&<Delegate seed={{origin:{kind:'discovery',...origin},projects:targets.map(p=>p.id),
+    objective:[idea.title,idea.proposal,idea.experiment].join('\n'),criterion:idea.measure}}/>;
+  const verify=onDraft&&<button onClick={()=>onDraft({title:idea.title,
+    text:['请核对以下探索建议的依据与验证方案。',idea.observation,idea.proposal,'待确认 · '+idea.counterpoint,
+      '验证方法 · '+idea.experiment,'衡量标准 · '+idea.measure].join('\n\n')})}>
+    <WorkspaceIcon name="write"/>交给助理核对</button>;
+  const {action,reason}=nextStep(idea,cited,!!draft,!!goal);
+  const options={verify,goal,task:draft};
+  const title=action==='goal'?'委托目标':action==='task'?'创建任务卡':'先补证据';
+  return <div className="discovery-next">
+    <strong>建议已采纳 · 推荐{title}</strong>
+    <p>{reason}</p>
+    <div className="xp-actions" data-recommended={!!options[action]}>
+      {options[action]}
+      {action!=='verify'&&verify}{action!=='goal'&&goal}{action!=='task'&&draft}
     </div>
-    <ProjectDraft key={JSON.stringify(targets.map(p => p.id).sort())} projects={targets} refresh={task.refresh} disabled={pending}
-      source={{ discovery: {sourceId,text,requireChoice:projectIds.size > 1,verify:task.verify} }}/>
+    <small>{!verify&&action==='verify'?'可展开上方的证据和反例进行核对。':''}采纳不会派工，选择后仍需确认。</small>
   </div>;
 }
 
-function Feedback({ idea, report, version, current, disabled, command, onDraft }: Omit<Props,'reports'|'select'> & { idea: DiscoveryIdea }) {
+function Feedback({ idea, report, version, current, disabled, command }: IdeaProps) {
   const [choice, choose] = useState<Verdict>();
   const [editing, edit] = useState(false);
   const [reason, change] = useState(idea.decision?.reason ?? '');
@@ -99,13 +137,6 @@ function Feedback({ idea, report, version, current, disabled, command, onDraft }
     </p>
     {current && <div className="xp-actions">
       <button disabled={disabled} onClick={() => edit(true)}>修改决定</button>
-      {decision.verdict === 'adopt' && onDraft && <>
-        <button disabled={disabled} onClick={() => onDraft({
-          title: idea.title, text: ['请核对以下探索建议的依据与验证方案。', idea.observation, idea.proposal,
-            '待确认 · ' + idea.counterpoint, '验证方法 · ' + idea.experiment, '衡量标准 · ' + idea.measure].join('\n\n'),
-        })}><WorkspaceIcon name="write"/>交给助理核对</button>
-        <small>只填入个人草稿，不自动提交。</small>
-      </>}
     </div>}
   </div>;
   if (!current) return null;
@@ -192,11 +223,7 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
             {cited.map(s => <Source key={s.id} signal={s} projects={report.projects}/>)}
           </details>
           <Feedback key={idea.decision?.at} idea={idea} {...props}/>
-          {current && !props.disabled && idea.decision?.verdict==='adopt' && <div className="xp-actions">
-            <Delegate seed={{origin:{kind:'discovery',reportId:report.id,ideaId:idea.id},projects:projects.map(p=>p.id),
-              objective:[idea.title,idea.proposal,idea.experiment].join('\n'),criterion:idea.measure}}/>
-          </div>}
-          {current && !props.disabled && <TaskPrompt key={props.version} idea={idea} cited={cited} task={props.task}/>}
+          <Next key={props.version} idea={idea} cited={cited} {...props}/>
         </article>;
       })}
   </>;

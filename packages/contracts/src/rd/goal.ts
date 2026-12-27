@@ -41,10 +41,16 @@ export const GoalStep = z.strictObject({
   kind: z.enum(['analysis','code']), title: text(80), instruction: text(700), check: text(200),
 });
 export type GoalStep = z.infer<typeof GoalStep>;
+// The previous lesson stays in the private goal. Only an explicitly chosen check enters the task.
+const GoalRecheck = z.strictObject({
+  source:z.uuid(), learnedAt:instant, previous:text(200), delivery:version.optional(), check:text(200).optional(),
+});
 export const GoalPlan = z.strictObject({
   title: text(80), approach: text(500), steps: z.array(GoalStep).max(4),
   planner: z.enum(['model','rules','simulation']), lessons: z.array(text(400)).max(3),
-}).refine(p => p.steps.every((s,i) => s.kind === 'analysis' || i === p.steps.length-1),
+  recheck: GoalRecheck.optional(),
+}).refine(p=> !p.recheck || (!!p.lessons.length && !!p.steps.length),'自检需要有来源的经验和里程碑')
+  .refine(p => p.steps.every((s,i) => s.kind === 'analysis' || i === p.steps.length-1),
   '仅允许最后一个里程碑交付一份差异');
 export type GoalPlan = z.infer<typeof GoalPlan>;
 
@@ -55,9 +61,12 @@ export const GoalWork = z.strictObject({
   issue: issue.optional(), round: version.optional(),
   taskId: key.optional(), number: key.optional(), delivery: version.optional(), commit: GitCommitSha.optional(),
   evidenceId: key.optional(), tests: z.int().nonnegative().optional(), accepted: z.boolean().optional(),
+  recheckCommands:z.array(key).min(1).optional(),
   state: z.enum(['planned','running','blocked','review','verified','releasing','refreshing','simulated','unknown']),
   reason: text(600), fingerprint: key.optional(),
 }).refine(w => (w.issue === undefined) === (w.round === undefined))
+  .refine(w=>!w.recheckCommands || (w.kind==='code' && ['verified','review'].includes(w.state) &&
+    !!w.delivery && !!w.commit && !!w.evidenceId && w.recheckCommands.length<=(w.tests??0)))
   .refine(w => w.state !== 'releasing' || !!(w.accepted && w.kind==='code' && w.issue && w.round))
   .refine(w => w.state !== 'refreshing' || !!(w.kind==='code' && w.issue && w.round))
   .refine(w => !['verified','releasing','refreshing'].includes(w.state) || !!(w.taskId && w.delivery && w.commit && w.evidenceId &&
@@ -84,6 +93,8 @@ export const DelegatedGoal = z.strictObject({
 }).superRefine((g,ctx) => {
   const invalid = (message: string) => ctx.addIssue({ code:'custom', message });
   const last = g.plan.steps.at(-1);
+  if (g.work.some((w,i)=>w.recheckCommands && (g.simulated || !g.plan.recheck?.check || i!==g.plan.steps.length-1)))
+    invalid('自检证据不属于本次实际交付');
   if (g.brief.mode === 'galaxy' ? last || !g.grant : g.grant || last?.kind !== (g.brief.mode === 'delivery' ? 'code' : 'analysis'))
     invalid('计划与授权类型不一致');
   if (g.state === 'achieved' && !g.review) invalid('达成目标后需要保留复盘');
@@ -133,6 +144,6 @@ export const GoalCommand = z.discriminatedUnion('action', [
   z.strictObject({ action:z.literal('learn'), ...update, lesson:text(400).optional() }),
   z.strictObject({ action:z.literal('extend'), ...update, dueAt:instant }),
   z.strictObject({ action:z.literal('measure'), ...update, value:z.number(), source:text(400) }),
-  z.strictObject({ action:z.literal('revise'), ...update, steps:z.array(GoalStep).min(1).max(4) }),
+  z.strictObject({ action:z.literal('revise'), ...update, steps:z.array(GoalStep).min(1).max(4), recheck:text(200).nullable().optional() }),
 ]);
 export type GoalCommand = z.infer<typeof GoalCommand>;

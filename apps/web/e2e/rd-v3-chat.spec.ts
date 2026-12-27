@@ -300,6 +300,33 @@ test('历史对话的工作动态按实际绑定展示，未绑定时不借用�
   await expect(activity).not.toContainText('默认项目');
 });
 
+test('切出对话再回来保留文字和仅聊天选择，发送后不会恢复，其他输入框不串稿', async ({page}) => {
+  const writes=await conversation(page);
+  const draft='帮我修复渠道对账的回调，覆盖空渠道';
+  const box=page.getByRole('textbox',{name:'输入消息'});
+  const nav=page.getByRole('complementary',{name:'工作台导航'});
+  await box.fill(draft);
+  await page.getByRole('button',{name:'仅聊天',exact:true}).click();
+  await page.goto('/#/v3/assistant');
+  await expect(box).toHaveCount(0);
+  await nav.getByRole('button',{name:'新对话',exact:true}).click();
+  await expect(box).toHaveValue('');
+  await box.fill('另一条草稿');
+  await nav.getByRole('button',{name:chat.title,exact:true}).click();
+  await expect(box).toHaveValue(draft);
+  await expect(page.getByRole('button',{name:'聊天',exact:true})).toHaveAttribute('aria-pressed','true');
+  const stored=await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]));
+  expect(stored).not.toContain(draft);
+  expect(writes).toEqual([]);
+  await page.route('**/api/chats/'+chat.id+'/messages',r=>r.fulfill({json:{id:turnId,text:draft,reply:'',createdAt,state:'running'}}));
+  await box.press('Enter');
+  await expect(box).toHaveValue('');
+  await nav.getByRole('button',{name:'新对话',exact:true}).click();
+  await expect(box).toHaveValue('另一条草稿');
+  await nav.getByRole('button',{name:chat.title,exact:true}).click();
+  await expect(box).toHaveValue('');
+});
+
 test('生成中的对话删除被拒绝，取消后仍可在新旧对话间切换草稿', async ({page}) => {
   await conversation(page);
   const field = page.getByRole('textbox', { name:'输入消息' });

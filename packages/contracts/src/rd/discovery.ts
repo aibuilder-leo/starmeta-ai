@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { SignalLink } from './exploration';
+import { GoalState } from './goal';
+import { TaskStates } from './states';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const id = text(128);
@@ -58,12 +60,23 @@ export const DiscoveryCommand = z.discriminatedUnion('action', [
   z.strictObject({action:z.literal('decide'),expectedVersion:version,reportId:z.uuid(),ideaId:z.uuid(),verdict,reason:text(400).optional()}),
 ]);
 export type DiscoveryCommand = z.infer<typeof DiscoveryCommand>;
+export const DiscoverySource = z.strictObject({reportId:z.uuid(),ideaId:z.uuid()});
+export type DiscoverySource = z.infer<typeof DiscoverySource>;
+const linked = DiscoverySource.extend({projectId:id});
+export const DiscoveryLink = z.discriminatedUnion('kind',[
+  linked.extend({kind:z.literal('card'),chatId:z.uuid(),state:z.enum(['proposed','paused'])}),
+  linked.extend({kind:z.literal('task'),taskId:text(200),state:z.enum(TaskStates)}),
+  linked.extend({kind:z.literal('goal'),goalId:z.uuid(),state:GoalState}),
+]);
+export type DiscoveryLink = z.infer<typeof DiscoveryLink>;
 export const DiscoveryView = z.strictObject({
   version, phase:z.enum(['idle','queued','collecting','researching','completed','unchanged','failed','paused']),
   projects:z.array(project), focus, cadence, team:z.array(DiscoveryStep), nextCheckAt:at.nullable(), lastCheckedAt:at.nullable(),
   issue:text(300).nullable(), reports:z.array(DiscoveryReport).max(5),
   // Old stored snapshots omit this projection. Null means all visible reports are historical.
   actionableReportId:z.uuid().nullable().optional(),
+  // A private projection, never persisted in the report or sent to the exploration model.
+  links:z.array(DiscoveryLink).optional(),
 }).refine(v=>!v.actionableReportId || (v.reports[0]?.id===v.actionableReportId &&
   !['paused','queued','collecting','researching'].includes(v.phase)), '仅允许处理当前可见的最新报告');
 export type DiscoveryView = z.infer<typeof DiscoveryView>;

@@ -177,6 +177,24 @@ it('只读搜索遇到不支持的语法时，能按工具提示改正并在原�
   } finally { await proxy.close(); }
 });
 
+it('开发员工在当前工作沙箱只读自测，拿到修改后的结果，沙箱失联不改跑旧副本', async () => {
+  const command = 'node test/check.mjs';
+  const f = await fixture({ replay: { [command]: { stdout: ['STARMATE_RESULT passed=6 failed=0'], exitCode: 0 } } });
+  const ctx = context(f, { nodeType: 'execute', planConfirmed: true });
+  ctx.snapshot.commands = [{ id: 'clock-sample', kind: 'test', command, required: true, cwd: '.', timeoutMs: 5000, resultFormat: 'starmate' }];
+  attachSandbox(f, ctx);
+  const proxy = await openRuntimeProxy(ctx, configuration, { baseUrl: 'http://127.0.0.1:1', model: 'unused' }, fetch);
+  const test = () => toolCall(proxy, 'starmate_run_command', { commandId: 'clock-sample' });
+  try {
+    expect(outputOf(await test())).toMatchObject({ status: 'pass', exitCode: 0, passed: 6, failed: 0 });
+    f.provider.setFaults({ unreachable: true });
+    expect(outputOf(await test())).toMatchObject({ status: 'unknown', notRun: 1, exitCode: null });
+    delete ctx.sandbox;
+    expect((await test()).result.isError).toBe(true);
+    expect(f.provider.execLog()).toEqual([{ command, readOnly: true, cwd: '.' }]);
+  } finally { await proxy.close(); }
+});
+
 it('Galaxy 自测只在本次工作沙箱只读运行已批准的测试，不能回到控制面或改用任意命令', async () => {
   const command = 'node --test sample.test.mjs';
   const f = await fixture({ replay: { [command]: { stdout: ['sample failed'], exitCode: 1 } } });

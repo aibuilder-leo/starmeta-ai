@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DiscoveryView } from '@starmeta-ai/contracts/rd';
+import { DiscoveryReport, DiscoveryView } from '@starmeta-ai/contracts/rd';
+import { GlobalDiscovery } from '../src/discovery/agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_LOGIN_COOKIE, AUTH_SESSION_COOKIE, createAuthService } from '../src/auth';
 import { openServer, type OpenedServer } from '../src/boot';
@@ -82,6 +83,38 @@ async function fixture(mode: 'company'|'preview'|'local'|'proxy'|'fake') {
 }
 
 describe('global discovery HTTP',()=>{
+  it('rechecks the cited project and restores the original private draft from a fresh read',async()=>{
+    const {app}=await fixture('local');
+    const headers={authorization:'Bearer dev-session'};
+    const post=(url:string,payload:object)=>app.inject({method:'POST',url:root+url,headers,payload});
+    const get=async()=>DiscoveryView.parse((await app.inject({url:path,headers})).json());
+    const view=await get();
+    const projectId='prj_demo',at=new Date().toISOString();
+    const discovery={ideaId:crypto.randomUUID(),reportId:crypto.randomUUID()};
+    const report=DiscoveryReport.parse({id:discovery.reportId,createdAt:at,trigger:'manual',summary:'检查重试',
+      projects:[{id:projectId,name:'示例'}],team:[],gaps:[],
+      signals:[{id:'S1',kind:'task',projectId,ref:'T-1',title:'导入重试',detail:'观察记录'},
+        {id:'S2',kind:'review',projectId,ref:'T-2',title:'校验',detail:'有待复核'}],
+      ideas:[{id:discovery.ideaId,kind:'problem',priority:'high',horizon:'now',title:'重复导入',observation:'重试',
+        proposal:'回归验证',impact:'产生重复行',counterpoint:'界面重复',experiment:'重试',measure:'零新增',
+        evidence:['S1','S2'],decision:{verdict:'adopt',at}}]});
+    vi.spyOn(GlobalDiscovery.prototype,'view').mockReturnValue({...view,phase:'completed',reports:[report],actionableReportId:report.id});
+    const current=vi.spyOn(GlobalDiscovery.prototype,'currentReport').mockReturnValue(report);
+    vi.spyOn(DshChatRuntime.prototype,'run').mockImplementation(async input=>{input.emit('{}');});
+    const original={projectId,discovery};
+    expect((await post('/chats',{projectId,discovery:{...discovery,ideaId:crypto.randomUUID()}})).statusCode).toBe(409);
+    const created=await post('/chats',original);
+    expect(created.statusCode).toBe(201);
+    const chatId=created.json().id;
+    expect((await get()).links).toBeUndefined();
+    const draft=await post('/chats/'+chatId+'/task-card',{requestId:'one',text:'隔离的任务草稿'});
+    expect(draft.statusCode).toBe(202);
+    expect((await get()).links).toEqual([{...discovery,projectId,kind:'card',state:'paused',chatId}]);
+    expect((await post('/chats',original)).statusCode).toBe(409);
+    current.mockReturnValue(undefined);
+    expect((await post('/chats',original)).statusCode).toBe(409);
+  });
+
   it('runs a complete owner-authorized check through boot, retaining history without a write to the project',async()=>{
     vi.stubEnv('STARMATE_DISCOVERY_SNAPSHOT_FILE','');
     const {app,login}=await fixture('company');
