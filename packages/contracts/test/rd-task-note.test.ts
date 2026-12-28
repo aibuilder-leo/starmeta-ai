@@ -32,6 +32,7 @@ it('records background separately from proposed changes and rejects embedded exe
   expect(TaskNoteBody.parse(note)).toEqual(note);
   for (const partial of [{upgrade:true},{openRelated:true},{forceContinue:true},{text:' '},{text:'a'.repeat(2001)}])
     expect(TaskNoteBody.safeParse({...note,...partial}).success).toBe(false);
-  for (const text of ['补一下验收条件，空订单显示为零','只核查 iOS，按这个范围重出报告','顺便把安卓也查一下'])
+  for (const text of ['补充要求：请把整数 0 也作为周日处理，其他无效输入仍返回空字符串。', '再补充一个要求，支持负数。',
+    '补充一下需求：周末也支持。','补一下验收条件，空订单显示为零','只核查 iOS，按这个范围重出报告','顺便把安卓也查一下'])
     expect(requestsScopeChange(text)).toBe(true);
 });

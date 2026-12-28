@@ -266,7 +266,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
       const response = await api.message(session.task.id, {expectedVersion:session.task.version,text});
       composer.reset();
       const change=response?.requires==='plan_upgrade';
-      setAnswerNote(change ? '已记录变更建议，尚未修改计划。' : '已记为备注，不会自动返工。');
+      setAnswerNote(change ? '已记录变更建议，尚未修改计划。' : '已记为备注，仅供群内查看。');
     });
   };
   return (
@@ -300,7 +300,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
           <TimelineDay at={item.at} previous={items[index-1]?.at} />
           <Item item={item} employees={employees} submittedAt={review?.submittedAt}
             submitted={item.taskId===session.task.id && (reworked.get(item.text)??-1)>index}/>
-          {item.taskId===session.task.id && item.supplement==='pending_scope' && (reworked.get(item.text)??-1)<index && review && canDecide &&
+          {item.taskId===session.task.id && (item.supplement==='pending_scope' || item.supplement==='note') && (reworked.get(item.text)??-1)<index && review && canDecide &&
             <div className="quick"><button type="button" disabled={busy||!!feedback}
               onClick={()=>startFeedback(item.text)}>用作 v{review.version} 退回意见</button></div>}
         </Fragment>)}
@@ -365,11 +365,11 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
         {feedback && canDecide && feedback.taskId === session.task.id && feedback.version === review?.version &&
           <GrowthFeedback session={session} disabled={busy} draft={feedback.review}
             onChange={review => setFeedback({ ...feedback, review })} />}
-        {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息只用来补充背景。</p>}
+        {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息不会作为回答。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
         {!feedback && <p className="mention-audience">{composer.text.trim().length>2000 ? '补充内容不能超过 2000 字。' :
           composer.mentionIds.length ? '仅补充到当前任务，独立讨论请使用普通群聊。' :
-          review && canDecide ? '普通消息不会触发返工。需要修改本版时，请点「要改…」提交退回意见。' : '补充将保留在本任务群，不会自动改变计划。'}</p>}
+          review && canDecide ? '普通消息不会触发返工。需要修改本版时，请点「要改…」提交退回意见。' : '群消息仅作记录。交付后可选为退回意见，提交后才会返工。'}</p>}
         {feedback !== undefined && <p className="mention-audience">
           {comment.length > 2000 ? '退回意见不能超过 2000 字。' : '请写明需要修改的内容，提交后将退回当前交付。'}
           意见仅用于本轮返工。要建议长期规则，请另起一行写「项目约定：…」。
@@ -397,7 +397,7 @@ function Item({ item, employees, submittedAt, submitted }: { item: TeamTimelineI
   const anchor = { 'data-task-id': item.taskId, tabIndex: -1 };
   const time = Number.isFinite(Date.parse(item.at)) && <time dateTime={item.at}>{messageTime.format(new Date(item.at))}</time>;
   if (item.actor.kind === 'user') return <div className="m me" {...anchor}>
-    <div className="task-byline">{item.kind === 'request' ? '任务需求' : item.supplement==='note' ? '已记备注' :
+    <div className="task-byline">{item.kind === 'request' ? '任务需求' : item.supplement==='note' ? (submitted?'备注 · 已提交返工':'已记备注') :
       item.supplement==='pending_scope' ? (submitted?'变更建议 · 已提交返工':'变更建议 · 尚未修改计划') :
       item.supplement==='rework' ? '已提交返工' : item.supplement==='approved_scope' ? '已确认调整范围' : null}{time}</div>
     <div className="bubble">{item.text}</div>

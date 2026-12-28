@@ -1634,7 +1634,9 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
   const position = taskPosition(deps.store, task);
   const previousReport = task.task_kind === 'review' ? deps.store.artifacts(task.id).find((item) => item.kind === 'report' && item.base_sha === task.base_sha && item.delivery_version < task.delivery_version) : undefined;
   const inputs = deps.store.inputs(task.id);
-  const notes: unknown[] = inputs.filter(item => ['note', 'approved_scope', 'source_report', 'gate_rejected', 'parallel_conflict', 'parallel_context'].includes(item.kind));
+  // Group notes (including old rows) and proposed changes stay on the timeline.
+  // Only an explicit decision can put user feedback into a new attempt.
+  const notes: unknown[] = inputs.filter(item => ['gate_approved', 'approved_scope', 'source_report', 'gate_rejected', 'parallel_conflict', 'parallel_context'].includes(item.kind));
   const requirement = groupRequirementOf(task);
   const goal = plan?.goal ?? requirement?.goal.text ?? task.goal;
   if (requirement) notes.push({ kind: 'group_requirement', acceptance: requirement.acceptance,
