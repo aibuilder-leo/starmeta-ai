@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorCodes, KstaffPreview, KstaffReceipt, KstaffUpload, RdError, requestHash, type KstaffQuery } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, KstaffPreview, KstaffReceipt, KstaffUpload, RdError, kstaffBeijingDay, requestHash, type KstaffQuery } from '@starmeta-ai/contracts/rd';
 import type { KstaffOptions } from './kstaff-client';
 import { collectKstaff, reportPeriod } from './kstaff-reports';
 import type { Store } from './store';
@@ -20,8 +20,8 @@ export function prepareKstaff(store: Store, query: KstaffQuery, options?: Kstaff
   const range = reportPeriod(query, now);
   const { dataStart, reports, summary } = collectKstaff(store.database, query, range, product);
   const blocked = !product ? '仅预览。星伴正式上岗后，由管理员在服务端配置星伴工号和三个指标 ID。'
-    : dataStart > range.end ? '该周期早于上岗日期，不能报送。'
-    : range.until > now.toISOString() ? '当前周期尚未结束，仅可预览。' : null;
+    : dataStart > range.end ? `该周期早于上岗日期 ${dataStart}，不能报送。`
+    : range.until > now.toISOString() ? `当前周期尚未结束，仅可预览。${kstaffBeijingDay(new Date(range.until))} 起可上报。` : null;
   const scope = 'starmate';
   // Legacy keys included the local assignment. Each write recorded it in the same audit transaction.
   const legacyScopes = product && store.database.get(`SELECT 1 FROM settings

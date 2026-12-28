@@ -2017,3 +2017,28 @@ test('星伴的临时分工归入主任务，异常、单独可见和搜索命�
   await expect(nav.getByText(sub.title)).toBeVisible();
   await expect(nav.getByText(root.title)).toHaveCount(0);
 });
+
+test('星伴报告首周默认预览本周，手动切到上岗前仍保留所选周期', async ({ page }) => {
+  await mock(page);
+  await page.clock.setFixedTime(new Date('2025-01-01T02:00:00Z'));
+  await page.route('**/rd-api/api/settings/kstaff/schedule', route =>
+    route.fulfill({ json: { employeeCode: 'demo', stopped: false, schedule: null } }));
+  await page.route('**/rd-api/api/settings/kstaff?*', route => {
+    const current = new URL(route.request().url()).searchParams.get('period') === '2025-01-01';
+    return route.fulfill({ json: {
+      subject: '星伴', employeeCode: 'demo', dataStart: '2025-01-01', reports: [],
+      start: current ? '2024-12-30' : '2024-12-23', end: current ? '2025-01-05' : '2024-12-29',
+      blocked: current ? '2025-01-06 起可上报。' : '该周期早于上岗日期，不能报送。',
+      summary: { projects: 0, received: 0, children: 0, verified: 0, reviewed: 0, accepted: 0, firstPassRate: null, activity: [] },
+    } });
+  });
+  await page.goto('/#/v3/admin/settings/kstaff?shell=3');
+  const reports = page.getByRole('region', { name: '星伴工作报告' });
+  const date = reports.getByLabel('周期内任一天');
+  await expect(date).toHaveValue('2025-01-01');
+  await expect(reports).toContainText('从上岗日 2025-01-01 开始统计');
+  await expect(reports).toContainText('2025-01-06 起可上报');
+  await date.fill('2024-12-25');
+  await expect(reports).toContainText('早于上岗日期');
+  await expect(date).toHaveValue('2024-12-25');
+});

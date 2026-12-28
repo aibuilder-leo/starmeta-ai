@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { ErrorCodes, KstaffDay, KstaffEmployeeCode, KstaffKind, KstaffPeriod, kstaffNextAction, previousKstaffPeriod, RdError } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, KstaffDay, KstaffEmployeeCode, KstaffKind, KstaffPeriod, kstaffBeijingDay, kstaffNextAction, previousKstaffPeriod, RdError } from '@starmeta-ai/contracts/rd';
 import { Db } from './db';
 import { kstaffFromEnv, type KstaffOptions } from './kstaff-client';
 import { prepareKstaff } from './kstaff-preview';
@@ -51,6 +51,7 @@ export function checkKstaff(env: NodeJS.ProcessEnv, now = new Date()) {
 
 const page = z.object({ items: z.array(z.unknown()), total: z.int().nonnegative() });
 const row = z.record(z.string(), z.unknown());
+const platformKinds = new Map([['工作记录', 'work-report'], ['核心指标', 'metric'], ['成长', 'growth']]);
 const omission = z.object({ employeeCode: KstaffEmployeeCode, kind: KstaffKind, periodType: KstaffPeriod, period: KstaffDay })
   .refine(item => item.periodType !== 'daily' || item.kind === 'work-report');
 
@@ -66,18 +67,30 @@ export function scopedOmissions(data: unknown, product: KstaffProduct, dates: { 
     const fields = row.safeParse(input);
     if (!fields.success) throw invalid('无法核实漏报明细的格式。');
     const r = fields.data;
-    const employeeCode = r.employee_code ?? r.employeeCode;
-    if (!KstaffEmployeeCode.safeParse(employeeCode).success) throw invalid('无法核实漏报明细的工号。');
+    const platform = r.empCode !== undefined;
+    const employeeCode = r.empCode ?? r.employee_code ?? r.employeeCode;
+    if (!KstaffEmployeeCode.safeParse(employeeCode).success ||
+      [r.empCode, r.employee_code, r.employeeCode].some(code => code !== undefined && code !== employeeCode))
+      throw invalid('无法核实漏报明细的工号。');
     if (employeeCode !== product.employeeCode) continue;
-    if (r.status !== undefined && r.status !== 'failed' && r.status !== 'missing')
+    if ((platform || r.status !== undefined) && r.status !== 'failed' && r.status !== 'missing')
       throw invalid('该记录的状态无法确认为漏报，请先在 KStaff 核对回执。');
     const kind = r.kind ?? r.data_type ?? r.dataType ?? r.report_type ?? r.reportType;
-    const item = omission.safeParse({ employeeCode, kind: kind === 'work_report' ? 'work-report' : kind,
+    const item = omission.safeParse(platform ? {
+      employeeCode, kind: typeof r.kind === 'string' ? platformKinds.get(r.kind) : undefined,
+      periodType: r.periodType, period: r.startDate,
+    } : { employeeCode, kind: kind === 'work_report' ? 'work-report' : kind,
       periodType: r.period_type ?? r.periodType, period: r.period ?? r.period_start ?? r.periodStart });
     if (!item.success) throw invalid('无法核实漏报类型或周期，请到 KStaff 查看明细。');
     const range = reportPeriod(item.data, now);
-    if (range.until > now.toISOString()) throw invalid('返回的周期尚未结束，请到 KStaff 核对。');
+    if (platform && (r.startDate !== range.start || r.endDate !== range.end))
+      throw invalid('漏报明细的起止日期与周期不符，请到 KStaff 核对。');
     if (range.end < dates.startDate || range.start > dates.endDate) throw invalid('返回的周期与查询日期不符，请到 KStaff 核对。');
+    // KStaff lists reports due today before the Beijing calendar day has closed.
+    if (range.until > now.toISOString()) {
+      if (platform && range.end === kstaffBeijingDay(now)) continue;
+      throw invalid('返回的周期尚未结束，请到 KStaff 核对。');
+    }
     if (product.startDate && range.end < product.startDate) continue;
     const key = [item.data.periodType, range.start, item.data.kind].join('/');
     if (seen.has(key)) continue;

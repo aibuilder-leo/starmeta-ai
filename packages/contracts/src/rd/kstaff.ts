@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 export const KstaffPeriod = z.enum(['daily', 'weekly', 'monthly']);
 export type KstaffPeriod = z.infer<typeof KstaffPeriod>;
+export function kstaffBeijingDay(now = new Date()): string {
+  return new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+}
 /** A date in the last completed Beijing calendar period. */
 export function previousKstaffPeriod(type: KstaffPeriod, now = new Date()): string {
   const date = new Date(now.getTime() + 8 * 3600_000);
