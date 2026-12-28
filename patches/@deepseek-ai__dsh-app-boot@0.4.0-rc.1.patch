@@ -1,8 +1,8 @@
 diff --git a/lib/index.js b/lib/index.js
-index c4e550d9f23f72ffb41c93c873821aae509d2db0..c3c4be6d2076fc15bb2f580891b6669c7e133273 100644
+index 2a07d0deb0f913fdd9176e7e8b29dd2df038436d..3e20bf0557e7f71b1c8158f1782039b2e96a0c0a 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -3003,7 +3003,17 @@
+@@ -2988,7 +2988,17 @@
  function packageDirFromAnchor(anchor, packageName) {
 -	/* v8 ignore next */
 -	for (const searchPath of createRequire(anchor).resolve.paths(packageName) ?? []) {
