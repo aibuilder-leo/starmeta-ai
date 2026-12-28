@@ -45,6 +45,21 @@ type Timing = Pick<GoalBrief,'report'|'reportTime'|'reportWeekday'> & {
   deadline:string; chooseReport?:boolean; chooseDeadline?:boolean;
 };
 
+function isReportRequest(before:string, phrase:string, after:string) {
+  const quoted=/[“「"‘]$/u.test(before) && /^[”」"’]/u.test(after);
+  const declined=/(?:不用|无需|不需要|不要|别再?|取消掉?|停止)$/u.test(before);
+  const topic=/(?:识别|解析|匹配|什么是|为什么要?|是否(?:需要|要)?|请问(?:一下)?|(?:如何|怎么)(?:设置|开启|安排)?)$/u.test(before);
+  const subject=/^的(?:识别|解析|匹配|逻辑|规则|功能|要求|规定|含义|设置|流程|格式|模板)/u.test(after);
+  const request=/(?:请|请你|麻烦|记得|改成|安排)$/u.test(before);
+  const question=/^(?:(?:是|有|要|应该|需要)?(?:什么|怎么|如何|哪些|为什么)|[^，,。；;？！!?]{0,16}(?:吗|呢|[?？]))/u.test(after);
+  if (quoted || declined || topic || subject || (!request && question)) return false;
+  // For a bare cycle such as “每周一” look for a report verb in the same clause.
+  const report=/汇报|报告|[日周]报|同步|报进度|上报/u;
+  if (report.test(phrase)) return true;
+  const punctuation=/[，,。；;？！!?]/u;
+  return report.test(before.split(punctuation).at(-1)!) || report.test(after.split(punctuation,1)[0]!);
+}
+
 // Consume reporting dates and clocks together. In particular, a second reporting weekday
 // must never become the deadline, even when the cadence needs manual confirmation.
 function separateReports(input:string,hint:Timing) {
@@ -57,10 +72,16 @@ function separateReports(input:string,hint:Timing) {
   const action='\\s*(?:'+clock.source+')?\\s*(?:向我|给我|跟我)?(?:汇报|同步进度|同步进展)(一次)?';
   // A schedule being discussed or declined is neither a subscription nor a deadline.
   // Remove only that phrase so a separate instruction in the same sentence still applies.
-  const phrase='(?:'+cycles.source+'|'+reportDay.source+')'+action;
-  schedule=schedule.replace(new RegExp('[“「"]\\s*'+phrase+'\\s*[”」"]','gu'),' ')
-    .replace(new RegExp('(?:识别|解析|匹配|不用|无需|不需要|不要|取消|停止)\\s*'+phrase,'gu'),' ')
-    .replace(new RegExp(phrase+'的(?:识别|解析|匹配|逻辑|规则|功能)','gu'),' ');
+  const time='\\s*(?:'+clock.source+')?\\s*';
+  const when='(?:'+cycles.source+'|'+reportDay.source+')'+time;
+  const mention='(?:的|需要|要不要|需不需要|要|是否|应该|会|没有|没)?(?:自动)?(?:向我|给我|跟我)?'+
+    '(?:汇报(?:进展|进度)?|同步进度|同步进展|(?:发|发送|收到|没收到|没有收到)?[日周]报)(?:一次)?';
+  const phrase='(?:'+when+mention+'|日报|周报)';
+  const references=new RegExp(phrase+'(?:\\s*[和与跟]\\s*'+phrase+')?|(?:'+cycles.source+')'+time,'gu');
+  for (const part of [...schedule.matchAll(references)].reverse()) {
+    const left=schedule.slice(0,part.index), right=schedule.slice(part.index+part[0].length);
+    if (!isReportRequest(left.trimEnd(),part[0],right.trimStart())) schedule=left+' '+right;
+  }
   // A report name can describe an already specified cadence (“每周一发周报”).
   const matches=[...schedule.matchAll(cycles)].filter(part=>
     !(part[0]==='周报' && schedule.includes('每周')) && !(part[0]==='日报' && /每天|每日/.test(schedule)));
