@@ -352,7 +352,9 @@ it('goes from independent discovery and human adoption through ordered execution
 });
 
 it('only passes an approved check to the final task and distinguishes a mapped test from a green suite',async()=>{
-  let original=await cycle(await decide(await draft(sample),'confirm'));
+  // Schedule a report between learning the lesson and withdrawing it, independent of the wall clock.
+  const reportTime=new Date(clock+8*3600000+180000).toISOString().slice(11,16);
+  let original=await cycle(await decide(await draft({...sample,reportTime}),'confirm'));
   deliver(original.work[0]!.taskId!);
   original=await cycle(original);
   deliver(original.work[1]!.taskId!);
@@ -396,7 +398,10 @@ it('only passes an approved check to the final task and distinguishes a mapped t
   current=await cycle(g);
   expect(current.work[1]?.recheckCommands).toEqual(['test-1']);
   const later=await revise(await draft(sample),text);
-  await decide(learned,'forget');
+  const latest=goal(learned.id);
+  expect(latest.events.some(e=>e.kind==='report')).toBe(true);
+  await expect(decide(learned,'forget')).rejects.toMatchObject({code:'version_conflict'});
+  await decide(latest,'forget');
   await expect(decide(later,'confirm')).rejects.toMatchObject({code:'version_conflict'});
   const without=await revise(later,null);
   expect((await decide(without,'confirm')).plan.recheck?.check).toBeUndefined();
