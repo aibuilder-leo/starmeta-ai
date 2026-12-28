@@ -157,9 +157,11 @@ function simulatedDiscovery(source: PersonalSource, turns: Turn[]): PersonalDisc
   };
 }
 
-export async function discoverPersonal(rounds: ReadOnlyRounds, source: PersonalSource, active: () => boolean): Promise<PersonalDiscovery> {
+export async function discoverPersonal(rounds: ReadOnlyRounds, source: PersonalSource, active: () => boolean, linked = false): Promise<PersonalDiscovery> {
   const { text, previous, goal } = source;
   assertPersonalTextSafe([text, previous, goal].join('\n'));
+  // Only routing context goes to the model. Do not copy project evidence into the material analysis.
+  const prompt = linked ? instructions + '\n用户已选定工作项，系统会单独展示其版本、交付和验收依据。只整理材料本身的主张和待核对事项，不要追问工作项、编号或当前交付版本，不代替系统判断交付结果。' : instructions;
   const data = JSON.stringify({ text, previous, goal });
   const turns = readTurns(text);
   const checkAccess = () => { if (!active()) throw new RdError(ErrorCodes.forbidden, '当前无法整理这份记录。'); };
@@ -167,7 +169,7 @@ export async function discoverPersonal(rounds: ReadOnlyRounds, source: PersonalS
     checkAccess();
     let raw: string;
     try {
-      raw = await rounds.run('meeting', instructions + (attempt ? '\n请纠正格式、逐字引用和承诺归属。没有明确依据的项直接省略。' : ''),
+      raw = await rounds.run('meeting', prompt + (attempt ? '\n请纠正格式、逐字引用和承诺归属。没有明确依据的项直接省略。' : ''),
         data, active, () => JSON.stringify(simulatedDiscovery(source, turns)));
     } catch {
       checkAccess();

@@ -1,7 +1,7 @@
 import { measureCall } from '../operations-metrics';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ErrorCodes, RdError, type ChatSend, type ChatSummary, type ChatTurn, type ChatView, type DiscoverySource } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, type ChatSend, type ChatSummary, type ChatTurn, type ChatView, type DiscoverySource, type TaskCard } from '@starmeta-ai/contracts/rd';
 import { Db } from '../db';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync } from 'node:fs';
@@ -66,6 +66,7 @@ export interface ChatRun {
   signal: AbortSignal;
   /** 覆盖默认对话人设；复盘回合用它要求“只输出一个 JSON 对象”。 */
   system?: string;
+  draft?: Pick<TaskCard, 'title' | 'requestText' | 'acceptance' | 'workType' | 'latestBranch' | 'diffOnly'>;
   handoff?: HandoffDraftContext;
   emit: (delta: string) => void;
 }
@@ -177,7 +178,7 @@ export class ChatService {
     this.publish(id, { type: 'turn', data: turn });
   }
 
-  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void, supplement = false): ChatTurn {
+  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void, draft?: ChatRun['draft'] | 'supplement'): ChatTurn {
     this.requireChat(owner, id);
     if (this.db.get<{ deleting: number }>('SELECT deleting FROM chats WHERE id = ?', id)?.deleting === 1) {
       throw new RdError(ErrorCodes.conflict, '此对话正在删除，请重试删除操作');
@@ -194,7 +195,8 @@ export class ChatService {
     if (this.active.has(id)) throw new RdError(ErrorCodes.conflict, '请等待当前回复完成');
 
     admit?.();
-    // A draft correction belongs to the confirmation flow. The chat model has neither the card nor repository access.
+    // Corrections wait for the owner's decision on the card. Questions can discuss the draft.
+    const supplement = draft === 'supplement';
     const turn: ChatTurn = { id: randomUUID(), text: request.text, createdAt: new Date().toISOString(),
       reply: supplement ? '收到补充。请在任务卡上核对要加入的文字，再点「更新这张卡」。' : '',
       state: supplement ? 'completed' : 'running' };
@@ -212,7 +214,7 @@ export class ChatService {
     }
     const controller = new AbortController();
     // Start after installing the active record, including for synchronous test runtimes.
-    const done = Promise.resolve().then(() => this.run(id, turn, controller, authorized, handoff));
+    const done = Promise.resolve().then(() => this.run(id, turn, controller, authorized, handoff, draft));
     this.active.set(id, { turn, controller, done });
     this.publish(id, { type: 'turn', data: turn });
     return { ...turn };
@@ -254,7 +256,7 @@ export class ChatService {
     for (const listener of this.listeners.get(id) ?? []) listener(event);
   }
 
-  private async run(id: string, turn: ChatTurn, controller: AbortController, authorized: () => boolean, handoff?: HandoffDraftContext): Promise<void> {
+  private async run(id: string, turn: ChatTurn, controller: AbortController, authorized: () => boolean, handoff?: HandoffDraftContext, draft?: ChatRun['draft']): Promise<void> {
     const signal = controller.signal;
     const allowed = () => !this.stopped() && authorized();
     let update: ReturnType<typeof setTimeout> | undefined;
@@ -273,6 +275,7 @@ export class ChatService {
         text: turn.text,
         signal,
         ...(system ? { system } : {}),
+        ...(draft ? { draft } : {}),
         ...(handoff ? { handoff } : {}),
         emit: (delta) => {
           if (signal.aborted || !allowed()) {

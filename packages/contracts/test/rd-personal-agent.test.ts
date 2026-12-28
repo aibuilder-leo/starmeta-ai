@@ -16,6 +16,14 @@ it('个人摘录不能指定其他所有者或扩大读取范围', () => {
   expect(PersonalDiscovery.safeParse({ summary: 'x', findings: [{ issue: '没引用' }], checklist: [], replyDraft: 'x' }).success).toBe(false);
 });
 
+it('只选工作项时无须虚构会议材料，空白请求仍须校验', () => {
+  const request = { requestId: 'check', title: '核对工作项', task: { id: 'a', projectId: 'p' } };
+  expect(PersonalCreate.parse(request)).toEqual({ ...request, text: '' });
+  expect(PersonalCreate.parse({ ...request, text: '  ' }).text).toBe('');
+  expect(PersonalCreate.safeParse({ ...request, task: undefined }).success).toBe(false);
+  expect(PersonalCreate.safeParse({ ...request, task: { id: 'a' } }).success).toBe(false);
+});
+
 it('长期读取必须有截止，提醒点早于截止，变更必须指明事项版本', () => {
   const watch = { action: 'watch', expectedVersion: 1, dueAt: '2026-12-18T03:00:00Z' };
   expect(PersonalCommand.parse(watch)).toEqual(watch);

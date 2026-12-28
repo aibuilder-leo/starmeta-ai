@@ -82,6 +82,40 @@ it('uses the current delivery only, keeps the mandate across restart, and does n
   } finally { await server.release(); removeTestDir(dir); }
 }, 60000);
 
+it('can check the selected task without inventing meeting material',async()=>{
+  const server=tempServer({backgroundTasks:false});
+  try {
+    await server.ready;
+    const now=new Date().toISOString();
+    server.cp.store.database.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,
+      created_at,updated_at) VALUES (?,'W-317','批量导入','核对重复行','employee',?,'running',?,'pa-trace','{}',?,?)`,
+      task.id,task.projectId,task.id,now,now);
+    const res=await server.app.inject({method:'POST',url:root,headers,payload:{title:'跟进批量导入',requestId:'only',text:'请核对所选工作项的交付、验收情况和仍需确认的内容。',task}});
+    expect(res.statusCode,res.body).toBe(200);
+    const item=PersonalItem.parse(res.json());
+    expect(item.evidence?.publicNumber).toBe('W-317');
+    expect(item.discovery.replyDraft).toBe(item.evidence?.replyDraft);
+    expect(item.source.text).toBe('');
+    const create=await server.app.inject({method:'POST',url:root,headers,payload:{title:'直接查看',requestId:'new',task}});
+    expect(create.statusCode,create.body).toBe(200);
+    const direct=PersonalItem.parse(create.json());
+    expect(direct.discovery).toEqual(item.discovery);
+    server.cp.store.database.run("UPDATE tasks SET state='review',delivery_version=1 WHERE id=?",task.id);
+    const change=async (payload:object)=>PersonalItem.parse((await server.app.inject({
+      method:'POST',url:root+'/'+direct.id,headers,payload})).json());
+    const next=await change({action:'check',expectedVersion:direct.version});
+    expect(next.evidence?.deliveryVersion).toBe(1);
+    expect(next.discovery.summary).toBe(next.evidence?.summary);
+    expect(next.discovery.replyDraft).toBe(next.evidence?.replyDraft);
+    expect(next.discovery.summary).not.toBe(item.discovery.summary);
+    const removed=await change({action:'unlink',expectedVersion:next.version});
+    expect(JSON.stringify(removed)).not.toContain('W-317');
+    const appended=await change({action:'append',expectedVersion:removed.version,text:sample.text});
+    expect(appended.source.text).toBe(sample.text);
+    expect(appended.discovery.findings.length).toBeGreaterThan(0);
+  } finally {await server.release();removeTestDir(server.dir);}
+});
+
 it('keeps reminder-only notes honest and stops old reminders on edits, expiry, pause and delete', async () => {
   const server = tempServer({ backgroundTasks: false });
   try {
@@ -168,6 +202,10 @@ it('keeps private notes apart under enterprise login and invalidates earlier sub
     expect((await alice.read(watchUrl)).json()).toEqual({watch:null});
     expect((await bob.read(watchUrl)).json()).toEqual({watch:{id:item.id,version:watcher.json().version,
       dueAt:watcher.json().dueAt,nextCheckAt:watcher.json().nextCheckAt}});
+    const direct = PersonalItem.parse((await bob.write('POST', url, {
+      requestId:'task-only', title:'核对工作项', task:ref,
+    }, 'task-only')).json());
+    expect(direct.discovery.replyDraft).toBe(direct.evidence?.replyDraft);
     const version = async () => (await alice.read(project + '/members')).json().version;
     const member = project + '/members/' + bob.userId;
     const removed = await alice.write('DELETE', member, { expectedVersion: await version() }, 'revoke');
@@ -177,7 +215,10 @@ it('keeps private notes apart under enterprise login and invalidates earlier sub
     const added = await alice.write('PUT', member, { expectedVersion: await version(), role: 'member' }, 're-admit');
     expect(added.statusCode, added.body).toBe(200);
     const list = (await bob.read(url)).json().items;
-    expect(list[0]).toMatchObject({ state:'revoked', task:null, evidence:null, nextCheckAt:null, source:{ text:sample.text } });
+    const lookup = (id:string) => list.find((row:PersonalItem)=>row.id===id);
+    expect(lookup(item.id)).toMatchObject({ state:'revoked', task:null, evidence:null, nextCheckAt:null, source:{ text:sample.text } });
+    expect(lookup(direct.id)).toMatchObject({ state:'revoked', task:null, evidence:null });
+    expect(JSON.stringify(lookup(direct.id))).not.toContain(direct.evidence!.publicNumber);
     expect(JSON.stringify(list)).not.toContain(ref.id);
     expect((await bob.read(watchUrl)).json()).toEqual({watch:null});
     expect(pair.server.cp.store.database.all('SELECT id FROM meeting_notes')).toHaveLength(0);

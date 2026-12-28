@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  ErrorCodes, PersonalItem, PersonalSource, PersonalWatchSummary, RdError, requestHash, type PersonalWatch,
+  ErrorCodes, hasPersonalMaterial, PersonalItem, PersonalSource, PersonalWatchSummary, RdError, requestHash, type PersonalWatch,
   type CallerContext, type PersonalCommand, type PersonalCreate, type PersonalTask,
 } from '@starmeta-ai/contracts/rd';
 import type { ReadOnlyRounds } from '../chat/discussion';
@@ -38,6 +38,23 @@ function validateWatch(watch:PersonalWatch, now:number) {
   const end=Date.parse(watch.dueAt);
   if (end<=now || end>now+366*86400000 || (watch.remindAt && Date.parse(watch.remindAt)<=now))
     throw new RdError(ErrorCodes.validation,'请设置未来一年内的截止和提醒时间');
+}
+
+// Old work pages supplied this sentence when the user did not provide any material.
+const legacyTaskRequest = '请核对所选工作项的交付、验收情况和仍需确认的内容。';
+
+function taskSummary(evidence: PersonalItem['evidence']) {
+  return {
+    summary: evidence?.summary ?? '当前没有关联工作项。',
+    replyDraft: evidence?.replyDraft ?? '请先关联工作项或补充个人材料。',
+    findings: [], checklist: [],
+  };
+}
+
+// Keep the existing response shape. Never store a second copy of task evidence in private notes.
+function present(item: PersonalItem): PersonalItem {
+  if (hasPersonalMaterial(item.source)) return item;
+  return { ...item, discovery: taskSummary(item.evidence) };
 }
 
 function detach(item: PersonalItem, at: string, revoked: boolean) {
@@ -104,11 +121,15 @@ export class PersonalAgent {
       WHERE id=? AND issuer=? AND user=? AND version=?`, JSON.stringify(PersonalItem.parse(item)), item.version, entry.grant,
       entry.failures, item.nextCheckAt, item.updatedAt, Number(Boolean(item.notice)), item.id, owner.issuer, owner.user, version);
     if (!changed.changes) return stale();
-    return item;
+    return present(item);
   }
 
   private load(row: RecordRow): Entry {
     const item = PersonalItem.parse(JSON.parse(row.data));
+    if (item.task && item.source.text === legacyTaskRequest && !item.source.previous && !item.source.goal) {
+      item.source.text = '';
+      item.discovery = taskSummary(null);
+    }
     const entry = { item, grant: row.grant_version, failures: row.failures };
     if (item.task && this.grant(row, item.task.projectId, item.task.id) !== entry.grant) {
       detach(item, iso(Date.now()), true);
@@ -124,7 +145,7 @@ export class PersonalAgent {
 
   list(owner: Owner) {
     return this.db.all<RecordRow>('SELECT * FROM personal_followups WHERE issuer=? AND user=? ORDER BY unread DESC, updated_at DESC',
-      owner.issuer, owner.user).map(row => this.load(row).item);
+      owner.issuer, owner.user).map(row => present(this.load(row).item));
   }
 
   unread(owner: Owner) {
@@ -167,11 +188,12 @@ export class PersonalAgent {
     record(item, iso(now), '已按本次授权核对工作项');
   }
 
-  private async analyze(viewer: PersonalViewer, source: PersonalSource, allowed: () => boolean) {
+  private async analyze(viewer: PersonalViewer, source: PersonalSource, allowed: () => boolean, linked: boolean) {
     const active = () => viewer.active() && this.enabled() && allowed();
     if (!active()) return missing();
     this.quota.take(requestHash([viewer.issuer, viewer.user]));
-    const result = await discoverPersonal(this.rounds, source, active);
+    if (!hasPersonalMaterial(source)) return taskSummary(null);
+    const result = await discoverPersonal(this.rounds, source, active, linked);
     if (!active()) return missing();
     return result;
   }
@@ -182,15 +204,16 @@ export class PersonalAgent {
       const row = this.db.get<RecordRow>('SELECT * FROM personal_followups WHERE issuer=? AND user=? AND request_id=?',
         viewer.issuer, viewer.user, body.requestId);
       if (row && row.input_hash !== hash) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已使用');
-      return row && this.load(row).item;
+      return row && present(this.load(row).item);
     };
     const existing = replay();
     if (existing) return existing;
     const { task, requestId, title, watch, ...source } = body;
+    if (task && source.text === legacyTaskRequest) source.text = '';
     if (watch) validateWatch(watch,Date.now());
     assertPersonalTextSafe(title);
     const grant = task ? this.grant(viewer, task.projectId, task.id) ?? missing() : 0;
-    const discovery = await this.analyze(viewer, source, () => !task || this.grant(viewer, task.projectId, task.id) === grant);
+    const discovery = await this.analyze(viewer, source, () => !task || this.grant(viewer, task.projectId, task.id) === grant, !!task);
     const concurrent = replay();
     if (concurrent) return concurrent;
     const now = Date.now();
@@ -199,13 +222,13 @@ export class PersonalAgent {
       task: null, evidence: null, state: 'once', createdAt: iso(now), updatedAt: iso(now), checkedAt: null,
       nextCheckAt: null, dueAt: null, remindAt: null, notice: null, outcome: null, events: [],
     });
-    record(item, iso(now), '已整理私人材料，未分享或派活');
+    if (hasPersonalMaterial(source)) record(item, iso(now), '已整理私人材料，未分享或派活');
     if (task) this.link(viewer, { item, grant, failures: 0 }, task, now);
     // No await after checking the active watch. A retry or another tab cannot schedule the task twice.
     if (watch) this.startWatch(viewer,item,watch,now);
     this.db.run(`INSERT INTO personal_followups(id,issuer,user,request_id,input_hash,data,version,grant_version,updated_at,unread,next_at)
       VALUES(?,?,?,?,?,?,1,?,?,0,?)`, item.id, viewer.issuer, viewer.user, requestId, hash, JSON.stringify(item), grant, item.updatedAt, item.nextCheckAt);
-    return item;
+    return present(item);
   }
 
   private check(entry: Entry, now: number, automatic: boolean) {
@@ -256,10 +279,10 @@ export class PersonalAgent {
         break;
       }
       case 'append': {
-        if (item.source.text === command.text || item.source.text.endsWith('\n\n' + command.text)) return this.one(viewer, id).item;
-        const source = PersonalSource.parse({ ...item.source, text: item.source.text + '\n\n' + command.text });
+        if (item.source.text === command.text || item.source.text.endsWith('\n\n' + command.text)) return present(this.one(viewer, id).item);
+        const source = PersonalSource.parse({ ...item.source, text: [item.source.text, command.text].filter(Boolean).join('\n\n') });
         const result = await this.analyze(viewer, source, () => this.db.get<{ version: number }>(
-          'SELECT version FROM personal_followups WHERE id=?', id)?.version === item.version);
+          'SELECT version FROM personal_followups WHERE id=?', id)?.version === item.version, !!item.task);
         const fresh = this.one(viewer, id);
         if (fresh.item.version !== item.version) return stale();
         // A silent check may have advanced the clock without changing the visible version.

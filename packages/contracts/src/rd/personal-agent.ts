@@ -14,9 +14,12 @@ export type PersonalUnread = z.infer<typeof PersonalUnread>;
 export const PersonalTask = z.strictObject({ id: key, projectId: key, publicNumber: line(), title: line(4000) });
 export type PersonalTask = z.infer<typeof PersonalTask>;
 export const PersonalSource = z.strictObject({
-  text: line(32000), previous: line(4000).optional(), goal: line(1000).optional(),
+  text: z.string().trim().max(32000), previous: line(4000).optional(), goal: line(1000).optional(),
 });
 export type PersonalSource = z.infer<typeof PersonalSource>;
+export function hasPersonalMaterial(source: PersonalSource) {
+  return !!(source.text || source.previous || source.goal);
+}
 export const PersonalWatch = z.strictObject({ dueAt: time, remindAt: time.optional() })
   .refine(w => !w.remindAt || Date.parse(w.remindAt) < Date.parse(w.dueAt), '提醒时间应早于截止时间');
 export type PersonalWatch = z.infer<typeof PersonalWatch>;
@@ -26,9 +29,11 @@ export const PersonalWatchSummary = z.strictObject({
 });
 export type PersonalWatchSummary = z.infer<typeof PersonalWatchSummary>;
 export const PersonalCreate = PersonalSource.extend({
+  text: PersonalSource.shape.text.default(''),
   requestId: key, title: line(120), task: PersonalTask.pick({ id: true, projectId: true }).optional(),
   watch: PersonalWatch.optional(),
-}).refine(body => !body.watch || !!body.task, '持续跟进需要明确选择一个工作项');
+}).refine(body => !!body.text || !!body.task, '请填写材料或选择工作项')
+  .refine(body => !body.watch || !!body.task, '持续跟进需要明确选择一个工作项');
 export type PersonalCreate = z.infer<typeof PersonalCreate>;
 
 export const PersonalFinding = z.strictObject({

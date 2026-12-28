@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { PersonalCommand, PersonalEvidence, PersonalFinding, PersonalItem } from '@starmeta-ai/contracts/rd/browser';
+import { hasPersonalMaterial, type PersonalCommand, type PersonalEvidence, type PersonalFinding, type PersonalItem } from '@starmeta-ai/contracts/rd/browser';
 import { v3Link } from '../copy';
 import { TaskPicker, type Projects } from './Intake';
 import { localTime, type TaskRef } from './route';
@@ -47,7 +47,7 @@ function Briefing({ item }: { item: PersonalItem }) {
     : '未开启持续检查或提醒，需要时重新设置。';
   const recap = [
     '本次结果　' + (outcome || (state === 'stopped' ? '本人停止了跟进。' : '尚未记录最终决定。')),
-    evidence ? '工作项　' + evidence.summary : '核对范围　仅个人材料，未读取项目。',
+    evidence ? '工作项　' + evidence.summary : hasPersonalMaterial(item.source) ? '核对范围　仅个人材料，未读取项目。' : '当前没有关联工作项。',
     withdrawal ? '安排有变　请先确认是否继续。' : commitment ? '本人承诺　需核对约定的期限、交付物与实际答复。' : '',
     waiting ? '等他人　确认对方是否已提供约定的材料。' : '',
     !finished(item) && !withdrawal && (gap || claim?.next || discovery.checklist[0])
@@ -258,12 +258,13 @@ function Controls(props: DetailProps) {
 export function Detail(props: DetailProps) {
   const { item, busy, run } = props;
   const { source, discovery } = item;
+  const material = hasPersonalMaterial(source);
   return <>
     <div className="pa-title">
       <h2>{item.title}</h2>
       <div className="pa-row pa-small">
         <span className="pa-tag">{statusLabel(item)}</span>
-        {item.simulated && <span>模拟整理</span>}
+        {item.simulated && material && <span>模拟整理</span>}
         <span>更新于 {stamp(item.updatedAt)}</span>
       </div>
     </div>
@@ -277,8 +278,9 @@ export function Detail(props: DetailProps) {
       <div className="pa-report">
         <Briefing item={item}/>
         {item.evidence && <Evidence key={item.evidence.fingerprint} evidence={item.evidence}/>}
-        <section className="pa-section">
+        {material && <section className="pa-section">
           <h3>材料核对</h3>
+          {item.evidence && <p className="pa-small">以下只整理你提供的材料。交付和验收状态以上方工作项依据为准。</p>}
           {(item.evidence || discovery.findings.some(f => f.kind === 'withdrawal')) && <p className="pa-pre">{discovery.summary}</p>}
           <details>
             <summary>查看原始材料</summary>
@@ -295,8 +297,8 @@ export function Detail(props: DetailProps) {
             <h3>核对清单</h3>
             <ol>{discovery.checklist.map((c,i) => <li key={i}>{c}</li>)}</ol>
           </div>}
-          <Draft label="答复草稿" text={discovery.replyDraft}/>
-        </section>
+          <Draft label={item.evidence ? '材料答复草稿' : '答复草稿'} text={discovery.replyDraft}/>
+        </section>}
       </div>
     </div>
   </>;
