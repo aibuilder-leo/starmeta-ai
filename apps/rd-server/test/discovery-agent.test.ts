@@ -6,7 +6,9 @@ import { openChatDatabase } from '../src/chat/service';
 import { GlobalDiscovery } from '../src/discovery/agent';
 import { migrateProjectAccess, SqliteProjectAccess } from '../src/p1/project-access';
 import { Store } from '../src/store';
-import { assertP1DiscoveryRead, assertP1StartEnvironment } from '../src/control-plane/authority';
+import type { CardSource } from '../src/chat/task-start';
+import { githubConnectorActor } from '../src/repositories/github-connector';
+import { assertP1DiscoveryRead, assertP1StartEnvironment, assertP1WorkEnvironment } from '../src/control-plane/authority';
 import type { ControlPlaneDeps } from '../src/control-plane/deps';
 import { ensureEmployeeProjectPermissions } from '../src/p1/employee-project-permissions';
 import { grantHash } from '../src/intake/claims';
@@ -54,6 +56,29 @@ function reader() {
   cp.store.bindEmployeeProject('emp','a');
   ensureEmployeeProjectPermissions(db);
 }
+
+it('allows the GitHub read connector only for confirmed latest-branch analysis with current project access', () => {
+  reader();
+  const row = { source: 'github-app', actor: githubConnectorActor, repository: 'org/repo', remote: 'https://github.com/org/repo.git' };
+  const deps = {store:cp.store, state:{p1Active:true}, runtime:{id:'dsh'}, workspace:{dataDir:''},
+    sandboxProvider:{id:'pod', health:()=>({available:true})},
+    repositoryConnections:{connection:()=>row, intakePublisher:()=>undefined, githubPublisher:()=>{throw Error('no publisher');}}} as unknown as ControlPlaneDeps;
+  const project = {...cp.store.mustProject('a'), gitlab_id:row.repository, settings_json:JSON.stringify({
+    cloudAllowed:true, remoteProjectRef:row.repository, codeHostKind:'github'})};
+  const source: CardSource = {cardId:'card', stage:'analysis', latestBranch:true, startedBy:{kind:'local'}, title:'读取最新主分支',
+    designEmployeeId:'emp', buildEmployeeId:null, reviewEmployeeId:null, acceptance:[]};
+  const read = () => assertP1WorkEnvironment(deps,project,'emp','analysis',source);
+  const remote = vi.spyOn(git,'git').mockReturnValue({status:0,stdout:row.remote,stderr:''});
+  try {
+    expect(read).not.toThrow();
+    expect(()=>assertP1WorkEnvironment(deps,project,'emp','code',source)).toThrow('no publisher');
+    expect(()=>assertP1WorkEnvironment(deps,project,'emp','analysis',{...source,latestBranch:undefined})).toThrow('no publisher');
+    remote.mockReturnValueOnce({status:0,stdout:'other',stderr:''});
+    expect(read).toThrow('不匹配');
+    db.run('UPDATE employee_project_permissions SET can_read=0');
+    expect(read).toThrow('未获准');
+  } finally { remote.mockRestore(); }
+});
 
 it('checks cloud admission, original EzOne repository and read permission independently of publishing',()=>{
   reader();

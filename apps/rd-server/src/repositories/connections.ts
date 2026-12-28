@@ -1,4 +1,4 @@
-import { createPersonalProject, verifyPublic, type AnonymousCheckout } from './personal-project';
+import { anonymousCheckout, createPersonalProject, inspectPublic, type AnonymousCheckout } from './personal-project';
 import type { ProjectRow } from '../store';
 import type { PersonalProjectInput } from '@starmeta-ai/contracts/rd';
 import { execFile } from 'node:child_process';
@@ -6,10 +6,10 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import { CreateProjectBody, ErrorCodes, RdError, RepositoryTokenConnection, requestHash, type FirstProjectOwner, type GithubAppConnection,
+import { CreateProjectBody, ErrorCodes, RdError, personalRepositoryAddress, RepositoryTokenConnection, requestHash, type FirstProjectOwner, type GithubAppConnection,
   type PersonalRepositoryPolicy, type RepositoryConnectionOptions } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
-import { git, gitEnv } from '../git';
+import { git, gitEnv, gitOk } from '../git';
 import { workbenchPath } from '../workbench-path';
 import { githubAppFromEnv, type GithubAppInstallation } from '../github-app';
 import { GithubPublisher, type Publisher } from '../publisher';
@@ -243,20 +243,59 @@ export class RepositoryConnections {
     return this.db.get<ConnectionRow>('SELECT * FROM repository_connections WHERE project_id=?', id);
   }
 
+  private async mountedHead(project: ProjectRow, origin: string) {
+    const address = personalRepositoryAddress(origin, null);
+    const settings = JSON.parse(project.settings_json) as { codeHostKind?: string; remoteProjectRef?: string };
+    if (!isAbsolute(project.repo_path) || address?.provider !== 'github' || (settings.codeHostKind && !['fake', 'github'].includes(settings.codeHostKind)) ||
+        [project.gitlab_id, settings.remoteProjectRef].some(value => value && value !== address.repository))
+      throw new RdError(ErrorCodes.not_ready, '挂载仓库与项目登记的 GitHub 地址不匹配');
+    const inspect = () => inspectPublic(address.repository, this.fetchImpl, this.options.connector);
+    const head = await inspect();
+    if (head.branch !== project.base_branch) throw new RdError(ErrorCodes.conflict, '默认分支与项目不匹配');
+
+    // A mounted checkout may be stale or read-only. Pin immutable refs outside it, including
+    // when its objects already exist, so exports and later retries never write to the mount.
+    const key = createHash('sha256').update(JSON.stringify([project.id, head.repository, head.providerId])).digest('hex');
+    const repoPath = join(this.documents, 'analysis-repos', key + '.git');
+    const ref = 'refs/starmate/analysis/' + head.sha;
+    const pinned = () => git(repoPath, ['rev-parse', '--verify', ref + '^{commit}'], this.documents).stdout.trim() === head.sha;
+    if (!pinned()) {
+      const home = mkdtempSync(join(this.documents, 'verify-'));
+      try {
+        let source = project.repo_path;
+        if (gitOk(source, ['rev-parse', '--is-shallow-repository'], home) !== 'false' ||
+            git(source, ['cat-file', '-e', head.sha + '^{commit}'], home).status !== 0) {
+          source = join(home, 'source.git');
+          const checkout = this.options.anonymousCheckout ?? anonymousCheckout;
+          await checkout(home, source, head, this.options.connector);
+          const sha = gitOk(source, ['rev-parse', '--verify', 'refs/heads/' + head.branch + '^{commit}'], home);
+          const live = await inspect();
+          if (sha !== head.sha || live.providerId !== head.providerId || live.branch !== head.branch || live.sha !== head.sha)
+            throw new RdError(ErrorCodes.conflict, '公开仓库或默认分支已变化');
+        }
+        gitOk(home, ['init', '--quiet', '--bare', repoPath], home);
+        await exec('git', ['-c', 'core.hooksPath=/dev/null', 'fetch', '--no-tags', '--no-recurse-submodules',
+          '--no-write-fetch-head', '--no-auto-maintenance', '--', source, head.sha + ':' + ref],
+          { cwd: repoPath, env: gitEnv(home), timeout: 30_000, maxBuffer: 128_000 });
+        if (!pinned()) throw new RdError(ErrorCodes.not_ready, '提交不可用');
+      } finally { rmSync(home, { recursive: true, force: true }); }
+    }
+    if (this.connection(project.id) || gitOk(project.repo_path, ['remote', 'get-url', 'origin'], this.documents) !== origin)
+      throw new RdError(ErrorCodes.conflict, '项目绑定已变化');
+    return { sha: head.sha, repoPath };
+  }
+
   /** Only for confirmed read-only work. Keep the checkout and every running task on their original refs. */
   async analysisHead(project: ProjectRow) {
     const row = this.connection(project.id);
-    const origin = git(project.repo_path, ['remote','get-url','origin'], this.documents).stdout.trim();
+    const remote = git(project.repo_path, ['remote','get-url','origin'], this.documents);
+    const origin = remote.stdout.trim();
     const unavailable = () => new RdError(ErrorCodes.not_ready, '无法核实 GitHub 最新主分支，请核对项目绑定和分支后重试。未使用旧版本。');
+    if (remote.status !== 0 || !origin) throw unavailable();
     const has = (sha:string) => git(project.repo_path, ['cat-file','-e',sha+'^{commit}'], this.documents).status===0;
-    if (!row && this.local) {
-      // A mounted repository is read only. Never use a platform credential or change its refs.
-      const name = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/i.exec(origin)?.[1];
-      if (!name) throw unavailable();
-      const head = await verifyPublic(this.fetchImpl,name);
-      if (head.branch !== project.base_branch) throw unavailable();
-      if (!has(head.sha)) throw new RdError(ErrorCodes.not_ready, '远端有新提交，请先在挂载仓库取回主分支再重试。未使用旧版本。');
-      return head.sha;
+    if (!row) {
+      try { return await this.mountedHead(project, origin); }
+      catch { throw unavailable(); }
     }
     if (!row || row.source==='ezone-token' || personalCheckout(row) || !row.provider_repo_id ||
         row.remote!==origin || origin!==githubWeb+'/'+routeRepo(row.repository)+'.git' || project.gitlab_id!==row.repository)
@@ -277,7 +316,7 @@ export class RepositoryConnections {
       const version = await this.request<{commit?:{sha?:string}}>(repoUrl+'/branches/'+encodeURIComponent(branch),{headers});
       expected = version?.commit?.sha;
       if (!expected || !/^[a-f0-9]{40}$/.test(expected)) throw unavailable();
-      if (has(expected)) return expected;
+      if (has(expected)) return { sha: expected, repoPath: project.repo_path };
     }
     // Credentials are available only inside a fresh, platform-owned clone, never in the project's Git config.
     const home = mkdtempSync(join(this.documents,'verify-'));
@@ -292,7 +331,7 @@ export class RepositoryConnections {
         '--no-write-fetch-head','--no-auto-maintenance','--',destination,ref],
         {cwd:project.repo_path,env:gitEnv(home),timeout:30_000,maxBuffer:128_000});
       if (!has(sha)) throw unavailable();
-      return sha;
+      return { sha, repoPath: project.repo_path };
     } catch { throw unavailable(); }
     finally { rmSync(home,{force:true,recursive:true}); }
   }

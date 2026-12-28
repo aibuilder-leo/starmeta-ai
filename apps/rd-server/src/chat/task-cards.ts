@@ -322,6 +322,8 @@ export class TaskCards {
       const projectId = this.project(ctx);
       const requestText = body.text ?? null;
       const report = body.report && acceptedReport(this.store, projectId, body.report).source;
+      const original = report?.action === 'verify' ? this.store.mustTask(report.taskId) : undefined;
+      const verifyLatest = original?.source_kind === 'task_card' && CardSource.parse(JSON.parse(original.source_ref_json)).latestBranch;
       const preferred = body.preferredEmployeeId;
       const source = body.baseline && resolveBaseline?.(projectId, body.baseline);
       if (body.baseline && !source) throw new RdError(ErrorCodes.validation, '无法选择开发基线');
@@ -411,7 +413,7 @@ export class TaskCards {
       const card = TaskCard.parse({ title: '', acceptance: [], workType: 'feature', signals: [], needsDesign: false, reasons: [], ...output,
         coveredThrough: this.covered(ctx.chatId, seq),
         ...(readOnly && requestText && output ? { repositoryAnalysis: true } : {}),
-        ...(output?.workType === 'analysis' && (requestsLatestBranch(direct) || prior.latest) ? { latestBranch: true } : {}),
+        ...(output?.workType === 'analysis' && (requestsLatestBranch(direct) || prior.latest || verifyLatest) ? { latestBranch: true } : {}),
         ...(inherited && output ? { limitTurnId: inherited } : {}),
         ...(source && output ? { baseline: source.baseline } : {}),
         ...(meetingAction ? { meetingAction } : {}),

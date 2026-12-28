@@ -39,8 +39,14 @@ export async function verifyPublic(fetchImpl: typeof fetch, name: string): Promi
   return { repository: name, branch: repo.data.default_branch, sha: ref.data.commit.sha, providerId: repo.data.id };
 }
 
-// No shared connector, credential helper, redirect, worktree checkout, hook or project command.
-async function anonymousCheckout(home: string, dir: string, head: PublicHead, connector?: GithubConnector) {
+export async function inspectPublic(name: string, fetchImpl: typeof fetch, connector?: GithubConnector) {
+  const result = connector ? publicHead.parse(await connector.publicInfo(name)) : await verifyPublic(fetchImpl, name);
+  if (result.repository !== name) throw new RdError(ErrorCodes.forbidden, '公开仓库不匹配');
+  return result;
+}
+
+// Use only the public endpoint, without credential helpers, redirects or a worktree checkout.
+export async function anonymousCheckout(home: string, dir: string, head: PublicHead, connector?: GithubConnector) {
   const remote = connector?.publicRemote(head.repository) ?? 'https://github.com/' + head.repository + '.git';
   const env = gitEnv(home);
   if (connector) {
@@ -100,12 +106,7 @@ export async function createPersonalProject(documents: string, input: PersonalPr
   guard();
   const address = input.source === 'public-github' ? personalRepositoryAddress(input.url, null) : undefined;
   if (input.source === 'public-github' && address?.provider !== 'github') throw new RdError(ErrorCodes.validation, '请填写公开 GitHub 地址');
-  const inspect = async (name: string) => {
-    const result = connector ? publicHead.parse(await connector.publicInfo(name)) : await verifyPublic(fetchImpl, name);
-    if (result.repository !== name) throw new RdError(ErrorCodes.forbidden, '公开仓库不匹配');
-    return result;
-  };
-  const head = address ? await inspect(address.repository) : undefined;
+  const head = address ? await inspectPublic(address.repository, fetchImpl, connector) : undefined;
   guard();
   const parent = join(documents, 'personal-projects');
   mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -121,7 +122,7 @@ export async function createPersonalProject(documents: string, input: PersonalPr
       if (gitOk(dir, ['symbolic-ref', 'HEAD'], home) !== ref || gitOk(dir, ['rev-parse', '--verify', ref + '^{commit}'], home) !== head.sha)
         throw new RdError(ErrorCodes.conflict, '仓库基线已变化，请重新接入');
       gitOk(dir, ['config', '--remove-section', 'remote.origin'], home);
-      const live = await inspect(address.repository);
+      const live = await inspectPublic(address.repository, fetchImpl, connector);
       if (live.providerId !== head.providerId || live.branch !== head.branch || live.sha !== head.sha)
         throw new RdError(ErrorCodes.conflict, '仓库或默认分支发生了变化，请重新接入');
     } else if (input.source === 'new') initialize(home, dir, input.name);
