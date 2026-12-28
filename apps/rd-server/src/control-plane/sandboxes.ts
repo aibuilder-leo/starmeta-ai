@@ -134,6 +134,8 @@ function exportBaselineBundle(deps: ControlPlaneDeps, repoPath: string, baseSha:
 export function childInputRepository(deps: ControlPlaneDeps, task: TaskRow, project: ProjectRow): string {
   if (task.source_kind === 'task_card') {
     const source = CardSource.parse(JSON.parse(task.source_ref_json));
+    if (source.latestBranch && source.stage === 'analysis' && task.work_kind === 'analysis')
+      return shared.projectSnapshot(deps, task).repo_path;
     if (source.baseline) return deliveryBaselineRepo(deps.workspace, source.baseline, task.base_sha);
   }
   if (deps.state.p1Active) return (task.parent_task_id ? p1ChildSource(deps.store.database, task) : undefined) ?? project.repo_path;

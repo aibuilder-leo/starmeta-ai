@@ -8,6 +8,7 @@ import { createAuthService } from '../src/auth';
 import { openServer } from '../src/boot';
 import { createWritableP1 } from '../src/p1/writable';
 import { ezoneEnrollmentActor, RepositoryConnections, repositoryOptionsFromEnv, type RepositoryOptions } from '../src/repositories/connections';
+import { GithubConnector } from '../src/repositories/github-connector';
 import { setGithubSource } from '../src/repositories/github-source';
 import { ensureSeedRepo } from '../src/workspace';
 import { removeTestDir } from './helpers';
@@ -90,7 +91,7 @@ function fixture(fetchImpl: typeof fetch, options?: Partial<RepositoryOptions>) 
     execFileSync('git', ['remote', 'set-url', 'origin', input.remote], { cwd: input.destination });
   });
   const config = { origin, local: true, key: Buffer.alloc(32, 11), fetchImpl, checkout, ...options };
-  const opened = openServer(join(dir, 'data'), { repositories: config });
+  const opened = openServer(join(dir, 'data'), { repositories: config, githubConnectorAutoEnroll: false });
   const db = opened.cp.store.database;
   release.push(async () => { await opened.release(); removeTestDir(dir); });
   const post = (url: string, payload: Record<string, unknown>, key = randomUUID()) => opened.app.inject({
@@ -98,6 +99,78 @@ function fixture(fetchImpl: typeof fetch, options?: Partial<RepositoryOptions>) 
   });
   return { ...opened, db, checkout, config, post, upstream:fixture.path };
 }
+
+it('checks a mounted public repository in an enterprise workbench without using a platform credential',async()=>{
+  const {cp,db,dataDir}=fixture(vi.fn());
+  const project=cp.store.mustProject('prj_demo');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:project.repo_path,encoding:'utf8'}).trim();
+  git('remote','add','origin','https://github.com/acme/widget.git');
+  const sha=git('rev-parse','HEAD');
+  const fetchImpl=vi.fn<typeof fetch>(async input=>Response.json(String(input).endsWith('/branches/main')
+    ? {commit:{sha}} : {id:81,private:false,visibility:'public',full_name:'acme/widget',size:1,default_branch:'main'}));
+  const connections=new RepositoryConnections(db,dataDir,{origin:'https://workbench.example.test',local:false,fetchImpl});
+  const head=await connections.analysisHead(project);
+  expect(head.sha).toBe(sha);
+  expect(head.repoPath).not.toBe(project.repo_path);
+  expect(git('-C',head.repoPath,'rev-parse','refs/starmate/analysis/'+sha)).toBe(sha);
+  expect(git('-C',head.repoPath,'remote')).toBe('');
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  for(const [,options] of fetchImpl.mock.calls) expect(new Headers(options?.headers).has('authorization')).toBe(false);
+});
+
+it('pins a missing public head for the analysis and rejects stale, private or unrelated lookups', async () => {
+  const connector = new GithubConnector('another/installation', 'https://connector.invalid', 'fixture-only');
+  const inspect = vi.spyOn(connector, 'publicInfo');
+  const installed = vi.spyOn(connector, 'repositoryInfo');
+  const checkout = vi.fn<NonNullable<RepositoryOptions['anonymousCheckout']>>(async (_home, dir) => {
+    execFileSync('git', ['clone', '-q', '--bare', upstream, dir]);
+  });
+  const { cp, post, upstream, db, dataDir, config } = fixture(vi.fn(), { connector, local: false, anonymousCheckout: checkout });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const project = cp.store.mustProject('prj_demo');
+  git(project.repo_path, 'remote', 'add', 'origin', 'https://github.com/acme/widget.git');
+  const before = git(project.repo_path, 'show-ref');
+  writeFileSync(join(upstream, 'new-file'), 'current');
+  git(upstream, 'add', 'new-file');
+  git(upstream, '-c', 'user.email=test@example.invalid', '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', 'commit', '-m', 'advance');
+  const sha = git(upstream, 'rev-parse', 'main');
+  const live = { repository: 'acme/widget', providerId: 51, branch: 'main', sha };
+  const connections = new RepositoryConnections(db, dataDir, config);
+  inspect.mockResolvedValueOnce({ ...live, branch: 'other' }).mockResolvedValueOnce({ ...live, repository: 'another/installation' })
+    .mockResolvedValueOnce(live).mockResolvedValueOnce({ ...live, providerId: 52 }).mockResolvedValue(live);
+  for (let i = 0; i < 3; i++) await expect(connections.analysisHead(project)).rejects.toThrow('未使用旧版本');
+  expect(checkout).toHaveBeenCalledTimes(1);
+  cp.store.updateProject(project.id, project.version, {settings:{...JSON.parse(project.settings_json), cloudAllowed:true, cloudFirstApproved:true}});
+  await cp.createEmployee({ requestId:'read', name:'项目分析员', skills:['observe'], templateId:'architect',
+    responsibility:'只读分析', projectIds:[project.id] }, 'read');
+  const chat = (await post('/api/chats', {projectId:project.id})).json();
+  const path = '/api/chats/' + chat.id + '/task-card';
+  const card = (await post(path, {requestId:'question', text:'只读核对 GitHub 最新主分支', repositoryAnalysis:true})).json();
+  expect(card.latestBranch).toBe(true);
+  const started = await post(path + '/' + card.id + '/start', {requestId:'start', expectedVersion:card.version});
+  expect(started.statusCode, started.body).toBe(200);
+  const task = cp.store.mustTask(started.json().taskId);
+  expect(task).toMatchObject({base_sha:sha, work_kind:'analysis'});
+  const snapshot = JSON.parse(task.project_snapshot_json!);
+  expect(snapshot.repo_path).not.toBe(project.repo_path);
+  expect(git(snapshot.repo_path, 'show', sha + ':new-file')).toBe('current');
+  expect(git(project.repo_path, 'show-ref')).toBe(before);
+  expect(() => execFileSync('git',['cat-file','-e',sha+'^{commit}'],{cwd:project.repo_path,stdio:'ignore'})).toThrow();
+  const report = cp.store.artifacts(task.id).find(a=>a.kind==='report')!;
+  await cp.decide(task.id,task.delivery_version,{expectedVersion:task.version,decision:'accept'},'approve');
+  const check = (await post(path,{requestId:'verify', text:'继续只读核实证据', repositoryAnalysis:true,
+    report:{taskId:task.id, deliveryVersion:task.delivery_version, reportHash:report.sha256, action:'verify'}})).json();
+  expect(check.latestBranch).toBe(true);
+  expect(await connections.analysisHead(project)).toEqual({sha, repoPath:snapshot.repo_path});
+  inspect.mockRejectedValueOnce(new Error('no longer public'));
+  await expect(connections.analysisHead(project)).rejects.toThrow('未使用旧版本');
+  await expect(connections.analysisHead({...project, gitlab_id:'another/installation'})).rejects.toThrow('未使用旧版本');
+  expect(installed).not.toHaveBeenCalled();
+  const continued = await post(path + '/' + check.id + '/start', {requestId:'continue', expectedVersion:check.version});
+  expect(continued.statusCode,continued.body).toBe(200);
+  expect(cp.store.mustTask(continued.json().taskId).base_sha).toBe(sha);
+  expect(checkout).toHaveBeenCalledTimes(2);
+});
 
 describe('repository onboarding', () => {
   it('checks the registered remote at analysis start, imports missing objects and never advances the checkout', async () => {
@@ -141,7 +214,7 @@ describe('repository onboarding', () => {
     expect(git(project.repo_path,'rev-parse','main')).toBe(original);
     expect(git(project.repo_path,'show',sha+':current.txt')).toBe('new default branch');
     const connections=new RepositoryConnections(db,dataDir,config);
-    expect(await connections.analysisHead(cp.store.mustProject(id))).toBe(sha);
+    expect(await connections.analysisHead(cp.store.mustProject(id))).toEqual({sha, repoPath:project.repo_path});
     expect(checkout).toHaveBeenCalledTimes(2);
     expect(readFileSync(join(project.repo_path,'config'),'utf8')).not.toContain(token);
   });

@@ -1,4 +1,5 @@
 import { assertIndependentWorkspace, isIndependentWorkspace } from '../repositories/independent-workspace';
+import { githubConnectorActor } from '../repositories/github-connector';
 import { personalCheckout } from '../repositories/connections';
 import { isModelPause } from './parallel';
 import { assertIntakeTask } from '../intake/claims';
@@ -32,7 +33,7 @@ function checkedSandbox(deps: ControlPlaneDeps, project: ProjectRow) {
   return deps.sandboxProvider;
 }
 
-/** Only for the global Git object reader. Does not grant a checkout, task or publishing capability. */
+/** Validate source access independently of publishing. Does not grant a task or a write capability. */
 export function assertP1DiscoveryRead(deps: ControlPlaneDeps, project: ProjectRow, employeeId: string) {
   const sandbox = checkedSandbox(deps,project);
   if (!deps.state.p1Active || deps.runtime.id!=='dsh' || sandbox.id==='fake' ||
@@ -47,6 +48,20 @@ export function assertP1DiscoveryRead(deps: ControlPlaneDeps, project: ProjectRo
       settings.remoteProjectRef!==connection.repository || origin.status!==0 || origin.stdout.trim()!==connection.remote ||
       (connection.source==='ezone-token' ? !!settings.codeHostKind : settings.codeHostKind!=='github'))
     throw new RdError(ErrorCodes.unauthorized_action,'项目与只读仓库连接不匹配');
+}
+
+export function assertP1WorkEnvironment(deps: ControlPlaneDeps, project: ProjectRow, employeeId: string,
+  workKind: TaskRow['work_kind'], source?: CardSource) {
+  // Only the verified, read-only analysis path may use the connector without a publisher.
+  if (workKind === 'analysis' && source?.stage === 'analysis' && source.latestBranch && !source.intakeRef &&
+      deps.repositoryConnections?.connection(project.id)?.actor === githubConnectorActor)
+    return assertP1DiscoveryRead(deps, project, employeeId);
+  assertP1StartEnvironment(deps, project, source?.intakeRef);
+}
+
+export function assertP1TaskEnvironment(deps: ControlPlaneDeps, task: TaskRow) {
+  const source = task.source_kind === 'task_card' ? CardSource.parse(JSON.parse(task.source_ref_json)) : undefined;
+  assertP1WorkEnvironment(deps, deps.store.mustProject(task.project_id), task.employee_id, task.work_kind, source);
 }
 
 export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: ProjectRow, intake?: CardSource['intakeRef']): void {

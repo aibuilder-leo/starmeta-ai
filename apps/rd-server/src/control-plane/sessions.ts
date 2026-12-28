@@ -550,7 +550,7 @@ export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, 
     if (isIndependentWorkspace(deps.store, project.id) &&
         (!body.cardSource || linkedReview || (workKind === 'code' && !body.cardSource.diffOnly)))
       throw new RdError(ErrorCodes.unauthorized_action, '请从项目对话发起任务，独立工作区仅交付代码差异');
-    authority.assertP1StartEnvironment(deps, project, body.cardSource?.intakeRef);
+    authority.assertP1WorkEnvironment(deps, project, employee.id, workKind, body.cardSource);
     const task = insertPreparedSession(deps, { ...assignedBody, requestId: internalRequestId }, body, prepared, session);
     const runId = deps.store.openRun(task.id).id;
     deps.store.event({ taskId: task.id, runId, type: 'p1.start.spec', payload: { epoch: task.lease_epoch,
@@ -571,7 +571,7 @@ export async function wakeP1Start(deps: ControlPlaneDeps, command: Extract<Execu
   task.id, run.id, task.lease_epoch, task.base_sha, task.revision_id, task.employee_id);
   if (!spec) throw new RdError(ErrorCodes.conflict, '派活运行与冻结执行规格不符');
   if (task.state !== 'queued' && (task.state !== 'understanding' || db.get('SELECT 1 FROM attempts WHERE run_id=?', run.id))) return;
-  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id), authority.intakeForTask(task));
+  authority.assertP1TaskEnvironment(deps, task);
   authority.assertEpoch(deps, task.id, task.lease_epoch);
   await dispatch(deps, task.id, task.lease_epoch);
 }
@@ -634,7 +634,8 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     if (employee.state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工尚未就绪，不能派代码任务', { state: employee.state });
     const registeredProject = deps.store.mustProject(body.projectId);
     if (!deps.store.readyEmployeeProjects(employee.id).includes(registeredProject.id)) throw new RdError(ErrorCodes.unauthorized_action, '员工未绑定该项目');
-    const project = bindReviewRepository(registeredProject, body.reviewTarget, authority.codeHostForProject(deps, registeredProject.id)?.mode);
+    const project = session?.cardSource?.latestBranch && !body.reviewTarget ? registeredProject
+      : bindReviewRepository(registeredProject, body.reviewTarget, authority.codeHostForProject(deps, registeredProject.id)?.mode);
     const environment = shared.environment(deps);
     // v3 分析类工作项需要观察系统的能力；评审只读，编码需要写入与测试能力；发布需要触发流水线。
     const workKind = body.workKind ?? (body.taskKind === 'review' ? 'review' : 'code');
@@ -674,7 +675,7 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
     const inherited = selectedBaseline ? resolveDeliveryBaseline(deps.store, deps.workspace, project.id, selectedBaseline) : undefined;
     if (inherited && inherited.baseline.commitSha !== selectedBaseline?.commitSha)
       throw new RdError(ErrorCodes.version_conflict, '所选交付版本已变化，请重新打开任务卡');
-    let verifiedHead: string | undefined;
+    let verifiedHead: { sha: string; repoPath: string } | undefined;
     if (session?.cardSource?.latestBranch) {
       const named = requestedMainBranch(body.goal);
       if (workKind!=='analysis' || session.cardSource.stage!=='analysis' || !deps.repositoryConnections ||
@@ -683,13 +684,14 @@ export async function prepareSession(deps: ControlPlaneDeps, body: shared.Insert
       verifiedHead = await deps.repositoryConnections.analysisHead(project);
       if (deps.store.mustProject(project.id).version!==project.version) throw new RdError(ErrorCodes.version_conflict,'项目配置已变化，请重新核对');
     }
-    const baseSha = verifiedHead ?? inherited?.baseline.commitSha ?? (body.workKind === 'review'
+    const baseSha = verifiedHead?.sha ?? inherited?.baseline.commitSha ?? (body.workKind === 'review'
       ? await freezeReviewHead(deps, project, shared.parseReviewTarget(body.mergeRequestIid ? { iid: body.mergeRequestIid } : body.target))
       : deps.workspace.resolveBaseline(project.repo_path, project.base_branch));
     // K1 只读知识：绑定与快照在创建时冻结，之后的绑定变化只影响新会话。
     const knowledge = await memory.knowledgeForSession(deps, project, body, session);
     const prepared = await prepareTaskSkills(deps, employee, project.id, configuration);
-    return { ...prepared, project, environment, baseSha, knowledge, analysisMode,
+    return { ...prepared, project: verifiedHead ? { ...project, repo_path: verifiedHead.repoPath } : project,
+      environment, baseSha, knowledge, analysisMode,
       ...(inherited ? { baselineRepo: inherited.repo } : {}) };
 }
 
@@ -1214,7 +1216,7 @@ export function applyP1Retry(deps: ControlPlaneDeps, task: TaskRow, previous: Ru
     throw new RdError(ErrorCodes.conflict, '当前工作项不能重试，请先核对原执行');
   }
   authority.assertCurrentTaskAuthorization(deps, task);
-  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id), authority.intakeForTask(task));
+  authority.assertP1TaskEnvironment(deps, task);
   const failure = JSON.parse(task.failure_json!) as { code: string };
   const source = sandboxes.failedP1Candidate(deps, task, previous.id);
   if (failure.code === 'verification_failed' && !source) throw new RdError(ErrorCodes.fenced, '未找到该运行的失败候选');
@@ -1249,7 +1251,7 @@ export async function wakeP1TaskAction(deps: ControlPlaneDeps, taskId: string, r
   const task = deps.store.mustTask(taskId);
   if (deps.state.shuttingDown || deps.drives.has(task.id) || task.stopping || task.lease_epoch !== epoch ||
       !p1ActionReadyToResume(deps.store.database, taskId, runId, operationId)) return;
-  authority.assertP1StartEnvironment(deps, deps.store.mustProject(task.project_id), authority.intakeForTask(task));
+  authority.assertP1TaskEnvironment(deps, task);
   authority.assertEpoch(deps, task.id, epoch);
   if (task.queue_reason && task.state !== 'queued') deps.store.systemPatch(task.id, { queue_reason: null });
   if (task.state === 'queued' && task.resume_node !== 'understand' && task.workspace_path && task.home_path &&
