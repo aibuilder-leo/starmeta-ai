@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { kstaffNextAction, previousKstaffPeriod, type KstaffKind, type KstaffPeriod, type KstaffPreview,
+import { kstaffBeijingDay, kstaffNextAction, previousKstaffPeriod, type KstaffKind, type KstaffPeriod, type KstaffPreview,
   type KstaffScheduleInfo } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 import { StarMark } from '../shell/Brand';
@@ -14,9 +14,13 @@ const icons = { 'work-report': 'note', metric: 'activity', growth: 'tools' } as 
 const statuses = { pending: '等待回执', failed: '上报失败', success: '已入库', unknown: '上次结果未知' };
 type Report = KstaffPreview['reports'][number];
 
+function defaultPeriod(periodType: KstaffPeriod) {
+  return { periodType, period: previousKstaffPeriod(periodType), initial: true };
+}
+
 export function KstaffReports() {
-  const [periodType, setType] = useState<KstaffPeriod>('weekly');
-  const [period, setDate] = useState(() => previousKstaffPeriod('weekly'));
+  const [{ periodType, period, initial }, select] = useState(() => defaultPeriod('weekly'));
+  const setDate = (date: string) => select({ periodType, period: date, initial: false });
   const [preview, setPreview] = useState<KstaffPreview>();
   const [revision, refresh] = useState(0);
   const [busy, setBusy] = useState<'preview' | 'submit' | 'replace' | 'receipt'>();
@@ -47,11 +51,17 @@ export function KstaffReports() {
     if (!period) { setBusy(undefined); return; }
     setBusy('preview');
     void rd<KstaffPreview>(path + '?' + new URLSearchParams({ periodType, period }), { signal })
-      .then(result => { if (!signal.aborted) setPreview(result); })
+      .then(result => {
+        if (signal.aborted) return;
+        // Don't strand new employees on a pre-employment period or override a manual choice.
+        if (initial && result.dataStart > result.end && result.dataStart <= kstaffBeijingDay()) {
+          select({ periodType, period: result.dataStart, initial: false });
+        } else setPreview(result);
+      })
       .catch(e => { if (!signal.aborted) setError(e instanceof Error ? e.message : '读取失败。'); })
       .finally(() => { if (!signal.aborted) setBusy(undefined); });
     return () => controller.abort();
-  }, [periodType, period, revision]);
+  }, [periodType, period, initial, revision]);
 
   const send = async (report: Report) => {
     const action = preview && kstaffNextAction(report, preview.blocked);
@@ -78,10 +88,7 @@ export function KstaffReports() {
       onSaved={next => setControls({ ...controls, schedule: next })} onClose={() => { setTiming(false); refresh(n => n + 1); }} /> :
     <>
       <div className="kstaff-period">
-        <label>周期<select value={periodType} disabled={sending} onChange={e => {
-          const next = e.target.value as KstaffPeriod;
-          setType(next); setDate(previousKstaffPeriod(next));
-        }}>
+        <label>周期<select value={periodType} disabled={sending} onChange={e => select(defaultPeriod(e.target.value as KstaffPeriod))}>
           <option value="daily">日报</option><option value="weekly">周报</option><option value="monthly">月报</option>
         </select></label>
         <label>周期内任一天<input type="date" value={period} disabled={sending} onChange={e => setDate(e.target.value)} /></label>

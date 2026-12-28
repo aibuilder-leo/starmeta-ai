@@ -1,9 +1,11 @@
 import { expect, it } from 'vitest';
-import { KstaffAction, KstaffPreview, KstaffQuery, KstaffReceipt, KstaffScheduleInfo, KstaffScheduleUpdate,
+import { kstaffBeijingDay, KstaffAction, KstaffPreview, KstaffQuery, KstaffReceipt, KstaffScheduleInfo, KstaffScheduleUpdate,
   KstaffUpload, kstaffNextAction, previousKstaffPeriod } from '../src/rd';
 
 it('preselects closed periods across Beijing midnight, week and month boundaries', () => {
   const monday = new Date('2024-03-31T16:00:00Z');
+  expect(kstaffBeijingDay(new Date('2024-12-31T15:59:59Z'))).toBe('2024-12-31');
+  expect(kstaffBeijingDay(new Date('2024-12-31T16:00:00Z'))).toBe('2025-01-01');
   expect(previousKstaffPeriod('daily', monday)).toBe('2024-03-31');
   expect(previousKstaffPeriod('weekly', monday)).toBe('2024-03-25');
   expect(previousKstaffPeriod('monthly', monday)).toBe('2024-03-31');

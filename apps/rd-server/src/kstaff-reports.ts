@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorCodes, KstaffDay, KstaffEmployeeCode, METRICS_MIN_RATIO_SAMPLE, ONBOARDING_GOAL, RdError,
+import { ErrorCodes, KstaffDay, KstaffEmployeeCode, METRICS_MIN_RATIO_SAMPLE, ONBOARDING_GOAL, RdError, kstaffBeijingDay,
   type KstaffKind, type KstaffQuery, type KstaffSummary } from '@starmeta-ai/contracts/rd';
 import { legacyOnboardingGoal, onboardingQuery } from './control-plane/employee-stats';
 import type { Db } from './db';
@@ -28,7 +28,7 @@ export function reportPeriod({ periodType, period }: KstaffQuery, now: Date) {
   const since = beijingMidnight(start);
   const until = new Date(next.getTime() - 8 * 3_600_000).toISOString();
   if (since > now.toISOString()) throw new RdError(ErrorCodes.validation, '请选择已开始的周期');
-  const today = new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+  const today = kstaffBeijingDay(now);
   return { start, end, since, until, through: today < end ? today : end };
 }
 

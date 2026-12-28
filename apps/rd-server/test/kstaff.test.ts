@@ -278,6 +278,27 @@ it('allows only scoped, ended, complete omission records and never prints arbitr
   }
 });
 
+it('reads KStaff upload-status with localized kinds, omitting other accounts, pre-employment periods and the open day', () => {
+  const now = new Date('2025-01-06T15:59:59Z');
+  const dates = { startDate: '2024-12-23', endDate: '2025-01-06' };
+  const staff = { ...product, startDate: '2025-01-01' };
+  const week = { empCode: 'v1', deName: 'private', kind: '工作记录', periodType: 'weekly', status: 'missing',
+    startDate: '2024-12-30', endDate: '2025-01-05' };
+  const today = { ...week, periodType: 'daily', startDate: '2025-01-06', endDate: '2025-01-06' };
+  const items = [week, { ...week, kind: '核心指标' }, { ...week, kind: '成长', status: 'failed' }, today,
+    { ...week, empCode: 'other' }, { ...week, startDate: '2024-12-23', endDate: '2024-12-29' }];
+  const data = { items, total: items.length };
+  const result = scopedOmissions(data, staff, dates, now);
+  expect(result.items).toEqual(['work-report', 'metric', 'growth'].map(kind => ({ periodType: 'weekly', period: week.startDate, kind })));
+  expect(JSON.stringify(result)).not.toMatch(/private|other|v1/);
+  expect(scopedOmissions(data, staff, dates, new Date('2025-01-06T16:00:00Z')).items.at(-1))
+    .toEqual({ periodType: 'daily', period: today.startDate, kind: 'work-report' });
+  for (const bad of [{ kind: '未知' }, { endDate: '2025-01-04' }, { startDate: '2024-12-31' },
+    { employeeCode: 'other' }, { status: 'pending' }, { status: 'success' }]) {
+    expect(() => scopedOmissions({ items: [{ ...week, ...bad }], total: 1 }, staff, dates, now)).toThrow();
+  }
+});
+
 it('checks receipt identity, retries only safe reads and stops immediately when rate limited', async () => {
   const read = vi.fn(async () => Response.json({ code: 500 }));
   const delay = vi.fn(async (_ms: number) => {});
@@ -350,6 +371,9 @@ it('checks a writable database read-only, blocks pre-onboarding dates, and refle
     const store = pair.server.cp.store;
     const now = new Date('2025-01-06T00:00:00Z');
     const { items, preview } = prepareKstaff(store, weekly, options, now);
+    const first = prepareKstaff(store, weekly, options, new Date('2025-01-05T15:59:59Z'));
+    expect(first.preview.blocked).toContain('2025-01-06');
+    expect(preview.blocked).toBeNull();
     expect(preview.dataStart).toBe('2025-01-01');
     expect(preview.start).toBe('2024-12-30');
     const metric = items[1]!;
