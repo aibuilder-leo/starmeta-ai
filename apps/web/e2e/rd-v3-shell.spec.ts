@@ -75,6 +75,102 @@ async function mock(page: Page) {
   return sent;
 }
 
+test('我的助理默认与星伴对话，个人跟进按需加载，切换保留两边的草稿', async ({ page }) => {
+  const sent = await mock(page);
+  const reads: string[] = [];
+  await page.route('**/api/overview', r => r.fulfill({json:{
+    personalAgent:true, projects:[{id:'p1',name:'结算服务'}], employees:[], inbox:[], active:[], recent:[],
+  }}));
+  await page.route('**/api/personal-agent/unread', r => r.fulfill({json:{unread:2}}));
+  await page.route('**/api/personal-agent', r => {
+    reads.push(r.request().method());
+    return r.fulfill({json:{items:[]}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const nav = page.getByRole('complementary', {name:'工作台导航'});
+  const home = nav.getByRole('button', {name:/我的助理/});
+  const hub = page.getByRole('navigation', {name:'我的助理'});
+  const chat = hub.getByRole('link', {name:'星伴对话'});
+  const follow = hub.getByRole('link', {name:/个人跟进/});
+  const message = page.getByRole('textbox', {name:'输入消息'});
+  const notes = page.getByRole('textbox', {name:'会议摘录'});
+  await expect(home).toContainText('2');
+  await expect(nav.getByText(/数字员工|主 Agent/)).toHaveCount(0);
+  await expect(chat).toHaveAttribute('aria-current','page');
+  await expect(follow).toContainText('2');
+  await message.fill('保留这段对话草稿');
+  expect(reads).toEqual([]);
+  await follow.click();
+  await expect(follow).toHaveAttribute('aria-current','page');
+  await expect(home).toHaveAttribute('aria-current','page');
+  await expect(message).toHaveCount(0);
+  await expect(notes).toHaveValue('');
+  await notes.fill('只给自己看的会议摘录');
+  await home.click();
+  await expect(message).toHaveValue('保留这段对话草稿');
+  await expect(notes).toHaveCount(0);
+  await page.setViewportSize({width:360,height:780});
+  await follow.click();
+  await expect(notes).toHaveValue('只给自己看的会议摘录');
+  await expect(chat).toBeInViewport();
+  await expect(follow).toBeInViewport();
+  await chat.click();
+  await expect(message).toHaveValue('保留这段对话草稿');
+  const storage = await page.evaluate(() => JSON.stringify([localStorage,sessionStorage,location.href]));
+  expect(storage).not.toMatch(/对话草稿|会议摘录/);
+  expect(reads).not.toContain('POST');
+  expect(sent).toEqual([]);
+});
+
+test('工作项直达不混入私人摘录，撤权后清除草稿和提醒', async ({ page }) => {
+  await mock(page);
+  let allowed = true;
+  await page.route('**/api/overview', r => r.fulfill({json:{
+    personalAgent:true, projects:[{id:'p1',name:'结算服务'}], employees:[], inbox:[], active:[], recent:[],
+  }}));
+  await page.route('**/api/personal-agent/unread', r => allowed
+    ? r.fulfill({json:{unread:101}}) : r.fulfill({status:403,json:{}}));
+  await page.route('**/api/personal-agent', r => r.fulfill({json:{items:[]}}));
+  await page.route('**/api/personal-agent/tasks?*', r => r.fulfill({json:{
+    tasks:[{id:'t1',projectId:'p1',publicNumber:'T-1',title:'检查结算记录'}],
+  }}));
+  await page.setViewportSize({width:320,height:740});
+  await page.goto('/#/v3/assistant?shell=3');
+  const notes = page.getByRole('textbox', {name:'会议摘录'});
+  const follow = page.getByRole('link', {name:/个人跟进/});
+  await expect(follow).toContainText('99+');
+  await expect(follow).toBeInViewport({ratio:1});
+  await notes.fill('这段是另一个会议的材料');
+  await page.goto('/#/v3/assistant/new?project=p1&task=t1');
+  await expect(page.getByRole('button', {name:'确认持续跟进'})).toBeEnabled();
+  await expect(notes).toHaveValue('');
+  await follow.click();
+  await expect(notes).toHaveValue('这段是另一个会议的材料');
+  allowed = false;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('当前账号暂时无法使用个人助理。')).toBeVisible();
+  await expect(follow).toHaveCount(0);
+  await expect(notes).toHaveCount(0);
+  allowed = true;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(notes).toHaveValue('');
+});
+
+test('未开启个人跟进仍可从我的助理回到对话，收起搜索和移动导航', async ({ page }) => {
+  await mock(page);
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/#/v3/assistant?shell=3');
+  await expect(page.getByText('当前账号暂时无法使用个人助理。')).toBeVisible();
+  await page.getByRole('button', {name:'打开导航'}).click();
+  await page.getByRole('button', {name:'搜索工作台'}).click();
+  await page.getByRole('textbox', {name:'搜索工作台'}).fill('星伴');
+  await page.getByRole('button', {name:'我的助理'}).click();
+  await expect(page.getByRole('textbox', {name:'输入消息'})).toBeVisible();
+  await expect(page.getByRole('link', {name:/个人跟进/})).toHaveCount(0);
+  await page.getByRole('button', {name:'打开导航'}).click();
+  await expect(page.getByRole('textbox', {name:'搜索工作台'})).toHaveCount(0);
+});
+
 test('三栏外壳默认关闭，shell=3 打开后可折叠两侧并在主对话发消息', async ({ page }) => {
   const sent = await mock(page);
   await page.goto('/#/v3');

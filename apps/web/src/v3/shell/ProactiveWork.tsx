@@ -25,7 +25,7 @@ export default function ProactiveWork({ route,ready,discovery,specialProjects,in
     aria-label={intake ? '星伴主动接单' : '星伴主动探索'}>
     <header className="proactive-head">
       <strong><WorkspaceIcon name="compass" size={19}/>主动工作</strong>
-      <nav aria-label="主动工作">
+      <nav className="workspace-tabs" aria-label="主动工作">
         {(discovery || specialProjects.length > 0) && <a href={shellLink('/explore')} aria-current={!intake ? 'page' : undefined}>主动探索</a>}
         {!!intakeProjects.length && <a href={shellLink(intakePath)} aria-current={intake ? 'page' : undefined}>主动接单</a>}
       </nav>

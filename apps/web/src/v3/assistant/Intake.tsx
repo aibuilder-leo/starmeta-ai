@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import type { PersonalCreate, PersonalItem, PersonalSource, PersonalTask } from '@starmeta-ai/contracts/rd/browser';
 import { rd } from '../http';
 import type { Overview } from '../types';
@@ -19,8 +19,9 @@ const sample: PersonalSource & { title: string } = {
   goal: '本季度全量用户批量导入成功率从 97% 提至 99%。',
 };
 
-export function TaskPicker({ projects, initial, onPick }: {
+export function TaskPicker({ projects, initial, onPick, onSelection }: {
   projects: Projects; initial?: TaskRef; onPick: (task: TaskRef | undefined) => void;
+  onSelection?: (task: TaskRef | undefined) => void;
 }) {
   const [project, setProject] = useState(initial?.projectId ?? '');
   const [id, setId] = useState(initial?.id ?? '');
@@ -30,6 +31,10 @@ export function TaskPicker({ projects, initial, onPick }: {
   const available = projects.some(p => p.id === project);
   const preset = project === initial?.projectId ? initial?.id : undefined;
   const selected = available && tasks?.find(row => row.projectId === project && row.id === id);
+  // Keep the choice across navigation, but only allow a freshly verified task in a submission.
+  useEffect(() => {
+    onSelection?.(project && id ? { projectId: project, id } : undefined);
+  }, [project, id, onSelection]);
   useEffect(() => {
     if (!available) return;
     const controller = new AbortController();
@@ -70,13 +75,21 @@ export function TaskPicker({ projects, initial, onPick }: {
 const blank = { title: '', text: '', previous: '', goal: '' };
 
 export type DiscoveryDraft = Pick<typeof blank, 'title' | 'text'>;
+export type FollowupDraft = { source: typeof blank; selection?: TaskRef };
+export type FollowupMemory = RefObject<FollowupDraft | null>;
 
-export function Intake({ projects, initial, existing, submit, resume, busy, error, draft }: {
+export function Intake({ projects, initial, existing, submit, resume, busy, error, draft, memory }: {
   draft?: DiscoveryDraft;
+  memory?: FollowupMemory;
   resume: (item:PersonalItem,dueAt:string) => void;
   projects: Projects; initial?: TaskRef; existing: PersonalItem[]; submit: (value: NewItem) => void; busy: boolean; error: string;
 }) {
-  const [source, setSource] = useState(() => ({ ...blank, ...draft }));
+  const [saved] = useState(() => memory?.current);
+  const [source, setSource] = useState(() => saved?.source ?? { ...blank, ...draft });
+  const [selection, select] = useState(saved?.selection);
+  useEffect(() => {
+    if (memory) memory.current = selection || Object.values(source).some(Boolean) ? { source, selection } : null;
+  }, [source, selection, memory]);
   const [task, pick] = useState<TaskRef>();
   const [confirmed, setConfirmed] = useState<string>();
   const [due,setDue]=useState(()=>localTime(Date.now()+86_400_000));
@@ -93,7 +106,7 @@ export function Intake({ projects, initial, existing, submit, resume, busy, erro
   const needsChoice = matches.length > 0 && confirmed !== matchKey;
   // Let people fix oversized pasted notes. Native maxlength silently loses the end of a transcript.
   const tooLong = source.text.length > 32000 || source.previous.length > 4000 || source.goal.length > 1000;
-  const ready = !!(text || useTask) && !tooLong && !needsChoice;
+  const ready = !!(text || useTask) && (!selection || useTask) && !tooLong && !needsChoice;
   const quick=initial && useTask;
   const linked=useTask ? matches.filter(item=>item.task?.id===task.id && item.task.projectId===task.projectId) : [];
   const watching=linked.find(item=>item.state==='watching');
@@ -152,9 +165,9 @@ export function Intake({ projects, initial, existing, submit, resume, busy, erro
         <label>上次结论（选填）<textarea {...field('previous')} rows={2} placeholder="上次约定的前提、验收条件…"/></label>
         <label>关联目标 KR（选填）<textarea {...field('goal')} rows={2} placeholder="目标值、周期、统计范围…"/></label>
       </div>
-      {!initial && projects.length > 0 && <details className="pa-pick">
+      {!initial && projects.length > 0 && <details className="pa-pick" open={saved?.selection ? true : undefined}>
         <summary>关联工作项（选填）</summary>
-        <TaskPicker projects={projects} onPick={pick}/>
+        <TaskPicker projects={projects} initial={saved?.selection} onSelection={select} onPick={pick}/>
       </details>}
       {needsChoice && <section className="pa-draft">
         <div className="pa-row pa-between">

@@ -5,7 +5,7 @@ import { post, rd, RdApiError } from '../http';
 import type { Overview } from '../types';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import { assistantApi, assistantLink, type AssistantRoute } from './route';
-import { Intake, type NewItem, type DiscoveryDraft } from './Intake';
+import { Intake, type NewItem, type DiscoveryDraft, type FollowupMemory } from './Intake';
 import { Detail, statusLabel, stamp, finished, type Command } from './Detail';
 import './assistant.css';
 
@@ -18,8 +18,9 @@ function errorText(reason: unknown) {
   return '暂时无法连接助理，请稍后重试。';
 }
 
-export default function AssistantPage({ overview, route, refreshCount, draft }: {
+export default function AssistantPage({ overview, route, refreshCount, draft, memory }: {
   draft?: DiscoveryDraft;
+  memory?: FollowupMemory;
   overview: Overview; route: AssistantRoute; refreshCount: () => void;
 }) {
   const [items, setItems] = useState<PersonalItem[]>();
@@ -37,6 +38,7 @@ export default function AssistantPage({ overview, route, refreshCount, draft }: 
   const visible = items?.filter(item => !item.task || projects.has(item.task.projectId));
   const selected = visible?.find(item => item.id === route.id);
   const creating = route.id === 'new' || (!route.id && !items?.length);
+  const manual = draft || route.task ? undefined : memory;
   const paused = Boolean(overview.killSwitch ?? overview.connections?.killSwitch);
   const load = useCallback(async () => {
     if (pending.current || reader.current) return;
@@ -47,12 +49,15 @@ export default function AssistantPage({ overview, route, refreshCount, draft }: 
       if (!controller.signal.aborted) { setItems(data.items); setFailed(false); }
     } catch (e) {
       if (controller.signal.aborted) return;
-      if (e instanceof RdApiError && [401, 403, 404].includes(e.status)) setItems(undefined);
+      if (e instanceof RdApiError && [401, 403, 404].includes(e.status)) {
+        if (memory) memory.current = null;
+        setItems(undefined);
+      }
       setFailed(true);
     } finally {
       if (reader.current === controller) reader.current = null;
     }
-  }, []);
+  }, [memory]);
   useEffect(() => {
     mounted.current = true;
     void load();
@@ -105,7 +110,12 @@ export default function AssistantPage({ overview, route, refreshCount, draft }: 
   }
 
   function create(data: NewItem) {
-    void change(() => post<PersonalItem>(assistantApi, data, true), 'create');
+    const submitted = manual?.current;
+    void change(async () => {
+      const item = await post<PersonalItem>(assistantApi, data, true);
+      if (manual && manual.current === submitted) manual.current = null;
+      return item;
+    }, 'create');
   }
 
   function resume(item:PersonalItem,dueAt:string) {
@@ -131,19 +141,19 @@ export default function AssistantPage({ overview, route, refreshCount, draft }: 
     <div className="pa-inner">
       <header className="pa-row pa-between pa-head">
         <div className="pa-row">
-          <h1 ref={top}>我的助理</h1>
+          <h1 ref={top}>跟进事项</h1>
           <span className="pa-private"><svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5">
             <path d="M6 8V6a4 4 0 0 1 8 0v2M10 11v3"/><rect x="3.5" y="8" width="13" height="9" rx="2.5"/>
           </svg>{oidcMode ? '仅本人可见' : '仅本机开发会话'}</span>
         </div>
         {route.id ? <a className="pa-text" href={assistantLink()}>返回全部事项</a>
-          : !!items?.length && !paused && <a className="pa-btn pa-primary" href={assistantLink('new')}><WorkspaceIcon name="write"/>新建跟进</a>}
+          : !!items?.length && !paused && <a className="pa-btn pa-primary" href={assistantLink('new')}><WorkspaceIcon name="write"/>{manual?.current ? '继续填写' : '新建跟进'}</a>}
       </header>
       {failed && <p className="pa-alert" role="alert">读取个人事项失败，信息可能已过期。<button type="button" className="pa-text" onClick={() => void load()}>重新加载</button></p>}
       {saved && <p role="status" className="pa-saved">{saved}</p>}
       {paused && <p className="pa-alert">紧急停用中，暂时无法发起新核对。</p>}
       {!visible ? !failed && <p role="status">正在读取个人事项…</p>
-        : creating ? <Intake key={JSON.stringify([route.task, !!draft])} draft={draft} projects={ownerProjects} initial={route.task} existing={visible.filter(item => !finished(item))}
+        : creating ? <Intake key={JSON.stringify([route.task, !!draft])} draft={draft} memory={manual} projects={ownerProjects} initial={route.task} existing={visible.filter(item => !finished(item))}
             busy={busy || paused} submit={create} resume={resume} error={error}/>
         : !route.id ? <Inbox items={visible}/>
         : selected ? <Detail key={selected.id} item={selected} projects={ownerProjects} busy={busy} paused={paused} error={error} run={command}/>
