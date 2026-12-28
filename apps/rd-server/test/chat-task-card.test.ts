@@ -3,7 +3,7 @@ import { gitOk } from '../src/git';
 import { markIndependentWorkspace } from '../src/repositories/independent-workspace';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TaskCard, type TaskCard as Card } from '@starmeta-ai/contracts/rd';
-import { ChatService, openChatDatabase, type ChatRuntime } from '../src/chat/service';
+import { ChatService, FakeChatRuntime, openChatDatabase, type ChatRuntime } from '../src/chat/service';
 import { TaskCards } from '../src/chat/task-cards';
 import { acceptedDesignInput } from '../src/control-plane/design-stage';
 import { CardSource, isDiffOnlyCard } from '../src/chat/task-start';
@@ -65,6 +65,37 @@ it('keeps read-only constraints, asks before carrying a scope and starts a fresh
   const fresh = TaskCard.parse((await f.post(f.path,{text:'新建任务，修复导入功能',requestId:'fresh'})).json());
   expect(fresh.workType).toBe('bugfix');
   expect(fresh.limitTurnId).toBeUndefined();
+});
+
+it('acknowledges concrete extra deliverables after a read-only draft without asking for them again',async()=>{
+  const f=await fixture();
+  const text='只读分析当前项目。只检查 apps/web/src/v3/goals/intent.ts 中的汇报规则。';
+  const card=TaskCard.parse((await f.post(f.path,{text,requestId:'draft',repositoryAnalysis:true})).json());
+  await say(f,'请同时给出两句话，分别说明何时会和不会预填周报。');
+  const after=(await f.app.inject({url:f.path.replace('/task-card',''),headers:f.headers})).json();
+  expect(after.turns.at(-1).reply).toContain('更新这张卡');
+  expect((await f.post(f.path+'/'+card.id+'/start',{expectedVersion:card.version,requestId:'start'})).statusCode).toBe(409);
+});
+
+it('answers questions with the current private draft only while it is open', async () => {
+  const f = await fixture();
+  const text = '只读分析当前项目。只检查 apps/web/src/v3/goals/intent.ts 中的汇报规则。';
+  const card = TaskCard.parse((await f.post(f.path, {text, requestId:'draft', repositoryAnalysis:true})).json());
+  const model = vi.spyOn(FakeChatRuntime.prototype, 'run');
+  try {
+    const question = '请问刚才说的范围是哪些文件？';
+    await say(f, question);
+    const turn = model.mock.calls.at(-1)?.[0];
+    expect(turn?.text).toBe(question);
+    expect(turn?.draft).toMatchObject({requestText:text, acceptance:card.acceptance});
+    expect(turn?.draft).not.toHaveProperty('assignments');
+    await say(f, '再帮我列出两个相反的例子');
+    expect(model).toHaveBeenCalledTimes(1);
+    expect((await f.post(f.path+'/'+card.id+'/dismiss',{expectedVersion:card.version})).statusCode).toBe(200);
+    await say(f, '请问接下来可以做什么？');
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(model.mock.calls.at(-1)?.[0].draft).toBeUndefined();
+  } finally { model.mockRestore(); }
 });
 
 it('requires a decision on each post-draft message, then shares only confirmed criteria with the same task',async()=>{

@@ -170,14 +170,24 @@ export class TaskCards {
   // A dispatched task may still be waiting for its link to be saved in the chat database.
   isProcessing(chatId: string) { return this.queues.has(chatId); }
 
-  isDraftSupplement(chatId: string, text: string) {
-    const card = this.db.get<{state:string; start_request_id:string|null}>(
-      "SELECT state,start_request_id FROM chat_task_cards WHERE chat_id=? AND state!='dismissed' ORDER BY rowid DESC LIMIT 1", chatId);
-    if (card?.state !== 'proposed') return false;
-    if (card.start_request_id) throw new RdError(ErrorCodes.conflict, '任务正在启动，请稍后到任务群补充');
-    if (/^(?:只聊|讨论|请问)|[?？]$/u.test(text)) return false;
-    return /^(?:请|再|还要|另外)?(?:补充|补一下|只查|只看|只改|改成|范围改|验收条件|加一条)/u.test(text)
-      || requestsLatestBranch(text) || requestsReadOnly(text) || requestsDiffOnly(text);
+  draftTurn(owner: string, chatId: string, text: string) {
+    const row = this.db.get<Stored & {state: string}>(
+      "SELECT state,card_json,start_request_id FROM chat_task_cards WHERE chat_id=? AND owner=? AND state!='dismissed' ORDER BY rowid DESC LIMIT 1",
+      chatId, owner);
+    if (row?.state !== 'proposed') return;
+    if (row.start_request_id) throw new RdError(ErrorCodes.conflict, '任务正在启动，请稍后到任务群补充');
+    if (/^(?:另开|新建|换|开始)(?:一个|一件)?(?:新)?(?:任务|需求|话题)/u.test(text)) return;
+
+    const question = /^(?:只聊|讨论|请问)|[?？]$/u.test(text);
+    const deliverable = /^(?:请|麻烦)?\s*(?:同时|一并|另外|顺便|还要|也|再|并且?)\s*(?:请|再|也|帮我)?\s*(?:给出|提供|附上|补充|列出|说明|标明|标注|加上|包含|写明|输出|增加)/u;
+    if (!question && (deliverable.test(text) ||
+        /^(?:请|再|还要|另外)?(?:补充|补一下|只查|只看|只改|改成|范围改|验收条件|加一条)/u.test(text) ||
+        requestsLatestBranch(text) || requestsReadOnly(text) || requestsDiffOnly(text))) return 'supplement' as const;
+
+    // Cards created from the composer need not have a corresponding model turn.
+    // Pass just this owner's visible draft, without employee bindings or project data.
+    const { title, requestText, acceptance, workType, latestBranch, diffOnly } = TaskCard.parse(JSON.parse(row.card_json));
+    return { title, requestText, acceptance, workType, latestBranch, diffOnly };
   }
 
   /** Keep only limit references. Private messages never become shared acceptance text without approval. */

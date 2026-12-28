@@ -120,6 +120,9 @@ try {
   await page.screenshot({path:join(artifacts,'direct-watch.png')});
   await click('确认持续跟进');
   await expect(button('暂停跟进')).toBeVisible();
+  await expect(button('复制工作项答复草稿')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'材料核对'})).toHaveCount(0);
+  await expect(page.getByText('请核对所选工作项的交付、验收情况和仍需确认的内容。')).toHaveCount(0);
   const list=()=>page!.evaluate(async()=> (await (await fetch('/rd-api/api/personal-agent',
     {headers:{authorization:'Bearer dev-session'}})).json()).items);
   expect(await list()).toMatchObject([{state:'watching',task:{id:'work-pa-1'},version:1}]);

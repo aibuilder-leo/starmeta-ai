@@ -106,7 +106,7 @@ export function Intake({ projects, initial, existing, submit, resume, busy, erro
     if (!ready) return;
     submit({
       title: title || (watch?'跟进工作项交付情况':'核对工作项交付情况'),
-      text: text || '请核对所选工作项的交付、验收情况和仍需确认的内容。',
+      text,
       ...(watch?{watch:{dueAt:new Date(end).toISOString()}}:{}),
       previous: source.previous.trim() || undefined,
       goal: source.goal.trim() || undefined,

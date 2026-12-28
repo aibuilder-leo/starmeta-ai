@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PersonalCommand, PersonalItem } from '@starmeta-ai/contracts/rd/browser';
+import { hasPersonalMaterial, type PersonalCommand, type PersonalItem } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode } from '../../rd-transport';
 import { post, rd, RdApiError } from '../http';
 import type { Overview } from '../types';
@@ -11,7 +11,7 @@ import './assistant.css';
 
 function errorText(reason: unknown) {
   if (reason instanceof RdApiError) {
-    if (reason.status === 409) return '记录已更新，请核对最新内容后重试。';
+    if (reason.code === 'version_conflict') return '记录已更新，请核对最新内容后重试。';
     if (reason.status === 403 || reason.status === 404) return '记录或关联的工作项已不可访问，请核对当前权限。';
     return reason.message;
   }
@@ -188,13 +188,13 @@ function Inbox({ items }: { items: PersonalItem[] }) {
       {review && <div className="pa-recap">
         {x.source.previous && <p><b>上次结论</b> {x.source.previous}</p>}
         {x.source.goal && <p><b>关联目标</b> {x.source.goal}</p>}
-        {(x.outcome || x.evidence) && <p><b>本次核对</b> {x.discovery.summary}</p>}
+        {(x.outcome || (x.evidence && hasPersonalMaterial(x.source))) && <p><b>本次核对</b> {x.discovery.summary}</p>}
         {x.evidence?.reason && <p><b>工作项依据</b> {x.evidence.reason}</p>}
         {!finished(x) && x.discovery.checklist.length > 0 && <p><b>会前待确认</b> {x.discovery.checklist.join(' / ')}</p>}
       </div>}
       <div className="pa-row pa-small">
         {x.task && <span>{x.task.publicNumber}</span>}
-        {x.simulated && <span>模拟整理</span>}
+        {x.simulated && hasPersonalMaterial(x.source) && <span>模拟整理</span>}
         <span>{x.state === 'watching' ? '跟进至 ' + stamp(x.dueAt) : '更新于 ' + stamp(x.updatedAt)}</span>
       </div>
     </a>)}</div>
