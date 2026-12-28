@@ -38,7 +38,8 @@ test('only shows configured intake and approves the exact preview after an expli
     return route.fulfill({json:view});
   });
   await page.goto('/#/v3?shell=3');
-  await page.getByRole('button',{name:'主动接单'}).click();
+  await page.getByRole('button',{name:'主动工作'}).click();
+  await expect(page.getByRole('link',{name:'主动探索'})).toHaveCount(0);
   const mode=page.getByLabel('接单方式');
   await expect(mode).toHaveValue('observe');
   await mode.selectOption('auto');
@@ -94,32 +95,32 @@ test('makes patch generation an explicit scoped choice and shows the current res
   });
   await page.goto('/#/v3/admin/project/app/intake?shell=3');
   const patch=page.getByRole('checkbox',{name:/分析并生成/});
-  const owner=page.getByLabel('负责员工');
+  await expect(page.getByLabel('负责员工')).toHaveCount(0);
   await page.getByLabel('接单方式').selectOption('auto');
   await expect(page.getByText(/直连 Galaxy/)).toContainText('无需打开卡片或保持浏览器登录');
   await expect(page.getByText(/上次读取/)).toBeVisible();
   await expect(page.getByText(/已过期，等待/)).toHaveCount(0);
-  await expect(patch).toHaveCount(0);
-  await owner.selectOption('dev');
+  await expect(patch).toBeVisible();
   await expect(patch).not.toBeChecked();
   await patch.check();
   const unlimited=page.getByRole('checkbox',{name:/不限接单量/});
   await expect(unlimited).not.toBeChecked();
   await unlimited.check();
   await expect(page.getByText(/允许修改/)).toContainText(paths.join('、'));
-  await owner.selectOption('reader');
-  await owner.selectOption('dev');
+  await page.getByLabel('接单方式').selectOption('observe');
+  await expect(patch).toHaveCount(0);
+  await page.getByLabel('接单方式').selectOption('auto');
   await expect(patch).not.toBeChecked();
   await expect(unlimited).not.toBeChecked();
-  await unlimited.check();
   await patch.check();
+  await unlimited.check();
   await page.clock.setFixedTime(new Date('2026-08-31T09:00:00Z'));
   await page.getByLabel('授权时长').selectOption('6m');
   await page.getByRole('button',{name:'授权自动接单'}).click();
   await expect(page.getByText('成果待审',{exact:true})).toBeVisible();
   expect(requests).toMatchObject([{action:'configure',includeExisting:false,rule:{employeeId:'dev',mode:'auto',repairPaths:paths,
     dailyLimit:'unlimited',expiresAt:'2027-02-28T09:00:00.000Z'}}]);
-  await expect(page.getByText(/研发 · 生成修复补丁/)).toContainText('不限接单量');
+  await expect(page.getByText(/星伴 · 生成修复补丁/)).toContainText('不限接单量');
   const pickup=page.getByRole('switch',{name:'自动接单'});
   await expect(pickup).toBeChecked();
   await pickup.click();
@@ -133,4 +134,59 @@ test('makes patch generation an explicit scoped choice and shows the current res
     {action:'set_auto',expectedVersion:1,expectedSwitch:'62bca9be-f6af-4afe-a07b-7fa61611a171',enabled:true},
   ]);
   await expect(page.getByRole('button',{name:'核对 EzOne 基线'})).toHaveCount(0);
+});
+
+test('主动工作入口按单列显示，切换项目和探索不产生授权，找不到的项目不能借用其他项目', async ({page})=>{
+  const projects=[{id:'east',name:'东区结算'},{id:'west',name:'西区结算'},{id:'locked',name:'只读项目'}];
+  const staff=['小研','小审','全栈研发'].map((name,i)=>({id:'e'+i,name,state:'ready',projectIds:['east']}));
+  const reads:string[]=[], writes:string[]=[];
+  await page.route('**/rd-api/api/**',async route=>{
+    const req=route.request(), path=new URL(req.url()).pathname.split('/api/').at(-1)!;
+    if(req.method()!=='GET') writes.push(path);
+    if(path==='overview')return route.fulfill({json:{projects,employees:staff,goals:true,personalAgent:true,
+      intakeProjectIds:['east','west'],explorationProjectIds:['east'],sessions:{inbox:[],active:[],recent:[]},errors:[],triggers:[]}});
+    if(path==='chats')return route.fulfill({json:{chats:[]}});
+    if(path.endsWith('/unread'))return route.fulfill({json:{unread:3}});
+    if(path.endsWith('/intake')){
+      reads.push(path);
+      return route.fulfill({json:{projectId:path.split('/')[1],galaxyProject:'7',requirement:'9',assignee:'owner',
+        version:0,rule:null,items:[],employees:staff,requirements:['9']}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/#/v3?shell=3');
+  const sidebar=page.getByRole('complementary',{name:'工作台导航'});
+  const entry=sidebar.getByRole('button',{name:'主动工作',exact:true});
+  await expect(entry).toBeVisible();
+  await expect(sidebar.getByText(/主动探索|主动接单|小研|小审|全栈研发/)).toHaveCount(0);
+  await expect(sidebar.getByRole('button',{name:'星伴 主 Agent'})).toBeVisible();
+  await expect(sidebar.getByRole('button',{name:'新建员工'})).toHaveCount(0);
+  const items=sidebar.getByRole('button',{name:/我的助理|工作回放|目标中心|主动工作/});
+  await expect(items).toHaveCount(4);
+  const rects=await items.evaluateAll(els=>els.map(el=>el.getBoundingClientRect().toJSON()));
+  expect(rects.every((r,i)=>r.x===rects[0].x && r.width===rects[0].width && (!i||r.top>=rects[i-1].bottom))).toBe(true);
+  await entry.click();
+  const nav=page.getByRole('navigation',{name:'主动工作'});
+  await expect(nav.getByRole('link',{name:'主动探索'})).toHaveAttribute('aria-current','page');
+  expect(reads).toEqual([]);
+  await nav.getByRole('link',{name:'主动接单'}).click();
+  await expect(entry).toHaveAttribute('aria-current','page');
+  await expect(page.getByRole('region',{name:'Galaxy 主动接单'})).toBeVisible();
+  const project=page.getByLabel('接单项目');
+  await expect(project).toHaveValue('east');
+  await expect(project.locator('option')).toHaveText(['东区结算','西区结算']);
+  await page.getByLabel('接单方式').selectOption('auto');
+  await project.selectOption('west');
+  await expect(page.getByLabel('接单方式')).toHaveValue('observe');
+  expect([...new Set(reads)]).toEqual(['projects/east/intake','projects/west/intake']);
+  const readCount=reads.length;
+  await page.setViewportSize({width:360,height:740});
+  await expect(nav.getByRole('link',{name:'主动接单'})).toHaveAttribute('aria-current','page');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await nav.getByRole('link',{name:'主动探索'}).click();
+  await expect(page).toHaveURL(/#\/v3\/explore$/);
+  await page.goto('/#/v3/intake/locked');
+  await expect(page.getByText(/该项目未开放接单/)).toBeVisible();
+  expect(reads).toHaveLength(readCount);
+  expect(writes).toEqual([]);
 });

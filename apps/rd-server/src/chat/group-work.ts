@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   ErrorCodes, GroupAutoRequest, GroupCandidate, GroupCandidateQuery, GroupRecommend, GroupWorkRequest, GroupWorkStart,
-  RdError, requestHash, requestsDiffOnly, type GroupSummary,
+  RdError, projectRules, requestHash, requestsDiffOnly, type GroupSummary,
 } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
+import { projectSandboxLimit } from '../control-plane/sandbox-budget';
 import type { Store } from '../store';
 import type { P1Http } from '../p1/http';
 import { MinuteLimit } from '../limits';
@@ -121,12 +122,16 @@ export function registerGroupWork(app: FastifyInstance, cp: ControlPlane, rounds
     const roster = await candidates(store, projectId);
     const active = () => available(() => !store.getSetting('kill_switch') &&
       dispatch(req, projectId).userId === userId && currentRoster(store, projectId, roster));
-    const team = await recommend(rounds, roster, text, active, { leadEmployeeId: body.leadEmployeeId });
+    const parallel = projectRules(store.mustProject(projectId).settings_json).parallel;
+    const team = await recommend(rounds, roster, text, active, {
+      leadEmployeeId: body.leadEmployeeId, maxDelegates: parallel.enabled ? parallel.maxLanes : 0,
+    });
     const group: GroupSummary = {
       id: randomUUID(), name: team.name, projectId, version: 1, updatedAt: new Date().toISOString(), canManage: true,
       team: { mode: 'smart', leadEmployeeId: team.leadEmployeeId }, employeeIds: team.employeeIds, userIds: [userId],
     };
-    const draft = await propose(store, rounds, group, roster.filter(e => group.employeeIds.includes(e.employeeId)), text, active);
+    const draft = await propose(store, rounds, group, roster.filter(e => group.employeeIds.includes(e.employeeId)), text, active,
+      { allowAssistant: projectSandboxLimit() >= 3 });
     if (!active()) throw new RdError(ErrorCodes.version_conflict, '项目权限或员工已变更');
     const replay = existing();
     if (replay) return replay;

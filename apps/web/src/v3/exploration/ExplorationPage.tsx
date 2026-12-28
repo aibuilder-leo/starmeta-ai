@@ -13,7 +13,7 @@ type Project = { id: string; name: string };
 type Commands = (cmd: ExplorationCommand) => Promise<boolean>;
 const endpoint = (id: string) => '/api/projects/' + encodeURIComponent(id) + '/exploration';
 const phaseTitle: Record<ExplorationPhase, string> = {
-  idle: '尚未开始', queued: '等待员工接手', collecting: '核对迭代记录和公开资料', reading: '员工正在选择和阅读源码',
+  idle: '尚未开始', queued: '等待星伴接手', collecting: '核对迭代记录和公开资料', reading: '星伴正在选择和阅读源码',
   reviewing: '整理建议并核对引用', checking: '补读上下文，检查反例', completed: '已完成', failed: '本轮未完成', paused: '已暂停', unchanged: '依据没有变化，已跳过重复分析',
 };
 const cadenceLabel = { once: '仅本次', daily: '每天', weekly: '每周' };
@@ -23,29 +23,25 @@ function Config({ view, busy, command, cancel }: {
 }) {
   const [goal,setGoal] = useState(view.settings?.goal ?? '');
   const [cadence,setCadence] = useState<ExplorationSettings['cadence']>(view.settings?.cadence ?? 'once');
-  const [employee,setEmployee] = useState(view.settings?.employeeId ?? view.employees[0]?.id ?? '');
-  const selected = view.employees.find(e => e.id === employee);
+  const selected = view.employees.find(e => e.id === view.settings?.employeeId) ?? view.employees[0];
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (selected && goal.trim()) void command({ action:'start', expectedVersion:view.version, goal:goal.trim(), cadence, employeeId:employee });
+    if (selected && goal.trim()) void command({ action:'start', expectedVersion:view.version, goal:goal.trim(), cadence, employeeId:selected.id });
   };
   return <form onSubmit={submit} className="xp-config">
     <div className="xp-kicker"><WorkspaceIcon name="compass" size={20}/>项目目标</div>
-    <h1>你希望员工持续关注什么？</h1>
-    <p>员工会回看项目迭代，对照公开资料，再回到代码里找依据。每条建议都会带上验证方法。</p>
+    <h1>你希望星伴持续关注什么？</h1>
+    <p>星伴会回看项目迭代，对照公开资料，再回到代码里找依据。每条建议都会带上验证方法。</p>
     <textarea aria-label="探索目标" maxLength={600} value={goal} onChange={e => setGoal(e.target.value)}
       placeholder="例如，找出新用户从接入项目到拿到首次交付时最容易卡住的地方。" rows={4} required />
     <div className="xp-pair">
-      <label>负责员工<select value={employee} onChange={e => setEmployee(e.target.value)} required>
-        {!selected && <option value="">选择可用员工</option>}
-        {view.employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-      </select></label>
+      {!selected && <p role="status">星伴暂时没有可在该项目执行分析的岗位。</p>}
       <label>检查频率<select value={cadence} onChange={e => setCadence(e.target.value as ExplorationSettings['cadence'])}>
         {Object.entries(cadenceLabel).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
       </select></label>
     </div>
     <p className="xp-note">{cadence !== 'once' && '立即检查一次。之后按频率复查，并每 15 分钟查看基线是否有新提交，可随时暂停。'}
-      仅读取授权分支的提交和代码片段。{view.fromSnapshot ? '公开资料来自已采集的快照，报告会标明采集时间。' : '公开资料由服务端单独获取。'}分析会使用员工的模型额度，不会自动改代码、派活或发布。</p>
+      仅读取授权分支的提交和代码片段。{view.fromSnapshot ? '公开资料来自已采集的快照，报告会标明采集时间。' : '公开资料由服务端单独获取。'}分析会使用模型额度，不会自动改代码、派活或发布。</p>
     <details><summary>已配置的公开资料 · {view.feeds.length}</summary>
       <ul className="xp-links">{view.feeds.map(f => <li key={f.url}><span>{signalName[f.kind]}</span>
         <a href={f.url} target="_blank" rel="noreferrer">{f.title} ↗</a></li>)}</ul>
@@ -65,7 +61,7 @@ function Progress({ phase }: {phase: ExplorationPhase}) {
     <h2>{phaseTitle[phase]}</h2>
     <ol>{stages.map((k,i) => <li key={k} data-current={step === i} data-finished={step > i}>
       <span>{step > i ? '✓' : i+1}</span>{['接手目标','收集依据','核对代码','准备建议','检查反例'][i]}</li>)}</ol>
-    <p>可以离开本页，员工会在后台继续。完成后在「主动探索」查看结果。</p>
+    <p>可以离开本页，星伴会在后台继续。完成后在「主动探索」查看结果。</p>
   </div>;
 }
 
@@ -116,7 +112,7 @@ function Workspace({ projectId, onDraft }: {projectId:string; onDraft:()=>void})
         <div className="xp-mandate">
           <div className="xp-stack">
             <div className="xp-meta">
-              <b>{view.employees.find(e => e.id === settings.employeeId)?.name ?? '员工不可用'}</b>
+              <b>{view.employees.some(e => e.id === settings.employeeId) ? '星伴' : '执行岗位不可用'}</b>
               <span>{cadenceLabel[settings.cadence]}</span>
               <span role="status" className="xp-status">{phaseTitle[view.phase]}</span>
               {view.nextCheckAt && <span>下次复查 {time(view.nextCheckAt)}</span>}
@@ -154,16 +150,14 @@ export function ExplorationPage({ projects, projectId, ready, onDraft }:{
   projects: Project[]; projectId:string; ready:boolean; onDraft:()=>void;
 }) {
   const project = projects.find(p => p.id === projectId);
-  return <main className="pane mainpane xp-page">
-    <header className="xp-header"><WorkspaceIcon name="compass" size={20}/><a href={shellLink('/explore')}>主动探索</a><strong>项目专项</strong>
+  return <>
+    <header className="xp-header"><WorkspaceIcon name="compass" size={20}/><a href={shellLink('/explore')}>返回探索首页</a><strong>项目专项</strong>
       {project && (projects.length > 1 ? <select aria-label="探索项目" value={projectId}
         onChange={e => { location.hash = shellLink('/explore/' + encodeURIComponent(e.target.value)); }}>
         {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select> : <span>{project.name}</span>)}
     </header>
-    <div className="xp-scroll"><div className="xp-content">
       {project ? <Workspace projectId={project.id} onDraft={onDraft}/> :
         <p role="status">{ready ? '该项目未开启探索，或你没有管理权限。' : '正在核对项目权限…'}</p>}
-    </div></div>
-  </main>;
+  </>;
 }

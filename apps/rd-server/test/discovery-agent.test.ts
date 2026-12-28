@@ -18,7 +18,7 @@ const actor={kind:'user',issuer:'https://auth.example.invalid',subjectId:'owner'
 const start={action:'start',expectedVersion:0,cadence:'daily',focus:''} as const;
 let db:Db, chat:Db, cp:ControlPlane, agent:GlobalDiscovery;
 const evidence=['S1','S2'];
-const plan={topics:['desktop','automation'],questions:['哪些项目可以共享能力'],selections:[]};
+const plan={topics:['desktop','automation'],assignments:['product','engineering','research'].map(role=>({role,question:'哪些项目可以共享能力'})),selections:[]};
 const answer=vi.fn(async (system:string, _text:string) => {
   if (system.includes('无需等待')) return JSON.stringify(plan);
   if (system.includes('你负责产品')) return JSON.stringify({candidates:[{title:'验收等待',hypothesis:'评审积压',evidence}]});

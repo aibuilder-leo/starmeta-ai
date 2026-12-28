@@ -85,7 +85,7 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
   }}><WorkspaceIcon name="tools"/>自动组队</button>;
   const panel = active && <div className="team-launch">
     <div className="draft-purpose" data-active>
-      <strong>{lead ? lead.name + ' 牵头' : '自动匹配主 Agent'}</strong>
+      <strong>{lead ? lead.name + ' 牵头' : '星伴牵头，按需分工'}</strong>
       {lead && (projects.length > 1 || !project) && available ? <select aria-label="组队项目" disabled={sending}
         value={project?.id ?? ''} onChange={e => draft.patch({project:e.target.value})}>
         <option value="" disabled>选择项目</option>
@@ -96,7 +96,7 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
       }}>仅聊天</button>
     </div>
     <div role="status">{!available ? (lead ? '这名员工暂无你可派活的就绪开发项目。' : '请选择可派活且已启用群组的项目。')
-      : sending ? '主 Agent 正在选人、建群和分工，启动后将打开开发群…'
+      : sending ? '星伴正在建群和分工，启动后将打开开发群…'
       : <>发送后自动建群并开工。仅本条需求会带入群，项目成员可按权限查看任务。{teamDelivery(project, diffOnly)}</>}</div>
     {available && <label className="group-diff"><input type="checkbox" disabled={sending || restricted} checked={diffOnly}
       onChange={e => update({ enabled, diffOnly: e.target.checked })} />仅交付代码差异{restricted && '（按本条要求）'}</label>}

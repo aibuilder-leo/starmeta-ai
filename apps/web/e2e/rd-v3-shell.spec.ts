@@ -479,8 +479,8 @@ test('新建员工向导：选岗位、改信息、开启试用后创建员工�
     if (path === '/api/employees/e9/onboarding' && request.method() === 'POST') { sessions.push(request.postDataJSON()); return route.fulfill({ status: 201, json: { task: { id: 't9' } } }); }
     return route.fulfill({ status: 404, json: {} });
   });
-  await page.goto('/#/v3');
-  await page.getByTitle('新建员工').click();
+  await page.goto('/#/v3/admin/settings/runtime?shell=3');
+  await page.getByRole('button',{name:'配置新岗位'}).click();
   await expect(page.locator('.tpl', { hasText: '后端研发' })).toBeDisabled();
   await expect(page.locator('.tpl', { hasText: '测试工程师' })).toBeDisabled();
   await expect(page.locator('.tpl', { hasText: '测试工程师' })).toContainText('当前不可用');
@@ -515,8 +515,8 @@ test('没有项目也能创建个人员工，创建后进入私聊，不发起�
     }
     return route.fulfill({ status: 404, json: {} });
   });
-  await page.goto('/#/v3?shell=3');
-  await page.getByTitle('新建员工').click();
+  await page.goto('/#/v3/admin/settings/runtime?shell=3');
+  await page.getByRole('button',{name:'配置新岗位'}).click();
   const wizard = page.getByRole('dialog');
   await wizard.getByRole('button', { name: '下一步' }).click();
   await wizard.getByRole('button', { name: '下一步' }).click();
@@ -585,8 +585,8 @@ test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修�
     payload = route.request().postDataJSON();
     return route.fulfill({status:201,json:{employee:{id:'tester',name:'测试员工',projectIds:['p1'],state:'ready'}}});
   });
-  await page.goto('/#/v3?shell=3');
-  await page.getByTitle('新建员工').click();
+  await page.goto('/#/v3/admin/settings/runtime?shell=3');
+  await page.getByRole('button',{name:'配置新岗位'}).click();
   await page.getByRole('button',{name:/测试工程师/}).click();
   await page.getByRole('button',{name:'下一步'}).click();
   await expect(page.getByRole('button',{name:'写测试',exact:true})).toHaveAttribute('aria-pressed','true');
@@ -661,6 +661,10 @@ test('任务卡从快捷指令生成，允许调整分工，启动后连接任�
   await page.getByLabel('输入消息').press('Enter');
   const panel=page.locator('.thread .card.blue');
   await expect(panel).toContainText('支持分页');
+  await expect(panel.getByText(/阿程/)).toBeHidden();
+  await panel.getByText('查看星伴的分工',{exact:false}).click();
+  await expect(panel.getByText(/阿程/)).toBeVisible();
+  await expect(panel.getByText(/小睿/)).toBeVisible();
   await panel.getByRole('button',{name:'调整分工'}).click();
   await panel.getByRole('switch').click();
   await panel.getByRole('button',{name:'确认分工'}).click();
@@ -841,7 +845,8 @@ test('独立键盘访问与 axe 检查覆盖首页、员工向导和移动导航
   await page.goto('/#/v3?shell=3');
   await expect(page.getByText('今天要做什么？')).toBeVisible();
   await checkWorkspaceAccess(page,'首页');
-  const hire = page.getByTitle('新建员工');
+  await page.goto('/#/v3/admin/settings/runtime?shell=3');
+  const hire = page.getByRole('button',{name:'配置新岗位'});
   await hire.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toBeVisible();
@@ -1990,4 +1995,25 @@ test('交付详情定位文件、长行换行并把测试输出绑定到本版�
   await open.click();
   await expect(reader).toContainText('暂无与本版改动匹配的验证记录');
   await expect(page.getByText(/8 项测试通过/)).toHaveCount(0);
+});
+
+test('星伴的临时分工归入主任务，异常、单独可见和搜索命中的子任务仍可直达', async({page})=>{
+  await mock(page);
+  const root={projectId:'p1',id:'r',title:'核对结算规则',state:'running',employee:{id:'e1',name:'阿程'}};
+  const sub={...root,id:'c',parentId:'r',title:'核查样例边界'};
+  const gate={...sub,id:'a',title:'授权访问样例数据',state:'waiting',waitReason:'gate'};
+  const failed={...sub,id:'f',title:'回归未通过',state:'failed'};
+  await page.route('**/api/overview',route=>route.fulfill({json:{
+    projects:[{id:'p1',name:'pay-service'}],employees:[],triggers:[],errors:[],
+    sessions:{active:[root,sub,{...sub,id:'u',parentId:'other',title:'独立分工'}],inbox:[gate,failed],recent:[]},
+  }}));
+  await page.goto('/#/v3?shell=3');
+  const nav=page.getByRole('complementary',{name:'工作台导航'});
+  await expect(nav.getByText(root.title)).toBeVisible();
+  await expect(nav.getByText(sub.title)).toHaveCount(0);
+  for(const text of [gate.title,failed.title,'独立分工']) await expect(nav.getByText(text)).toBeVisible();
+  await nav.getByRole('button',{name:'搜索工作台'}).click();
+  await nav.getByRole('textbox',{name:'搜索工作台'}).fill('样例边界');
+  await expect(nav.getByText(sub.title)).toBeVisible();
+  await expect(nav.getByText(root.title)).toHaveCount(0);
 });

@@ -93,6 +93,7 @@ test('智能组队可调整人选，保留需求，确认分工后才启动并�
   await page.getByRole('checkbox', { name: '先确认分工' }).check();
   await page.getByRole('button', { name: '发送需求' }).click();
   const card = page.getByRole('article', { name: '群内分工' });
+  await expect(card).toContainText('星伴主 Agent');
   await expect(card).toContainText('阿星 · 实现筛选与回归测试');
   await expect(card).toContainText('小言 · 交叉检查');
   expect(writes).toHaveLength(3);
@@ -197,7 +198,8 @@ test('私聊只把本条明确要求自动组队的需求带进群，由该员�
 });
 
 test('新对话可自动选主 Agent，网络错误重试复用原请求，并保留差异交付限制', async ({ page }) => {
-  const { writes } = await setup(page, false, 'home');
+  const { writes, work } = await setup(page, false, 'home');
+  work.plan = { ...work.plan, delegates: [], assistantTask: '隔离实现筛选', reviewEmployeeId: null };
   const input = page.getByRole('textbox', { name: '输入消息' });
   await page.getByRole('button', { name: '自动组队' }).click();
   await input.fill(request);
@@ -210,6 +212,7 @@ test('新对话可自动选主 Agent，网络错误重试复用原请求，并�
   await expect(input).toHaveValue(request);
   await page.getByRole('alert').getByRole('button', { name: '重试' }).click();
   await expect(page.getByRole('article')).toContainText('仅交付代码差异');
+  await expect(page.getByRole('article')).toContainText('临时开发助手 · 隔离实现筛选');
   expect(writes).toEqual([{ path: 'groups/auto', body: { projectId: 'p1', text: request, requestId: key, diffOnly: true } }]);
 });
 

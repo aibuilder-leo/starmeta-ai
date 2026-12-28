@@ -93,7 +93,7 @@ test('采纳迭代机会后只预填引用的项目与验收条件，离开即�
   await idea.getByRole('button',{name:'确认采纳'}).click();
   await idea.getByRole('button',{name:'委托目标'}).click();
   await expect(page).toHaveURL(/#\/v3\/goals\/new$/);
-  const text=page.getByLabel('希望员工负责什么');
+  const text=page.getByLabel('希望星伴负责什么');
   await expect(text).toHaveValue([opportunity.title,opportunity.proposal,opportunity.experiment].join('\n'));
   await expect(page.getByLabel('验收标准')).toHaveValue(opportunity.measure);
   await expect(page.getByLabel('负责项目')).toHaveValue('board');
@@ -114,7 +114,7 @@ test('主动探索覆盖全部获准项目，不用指派员工，研究结束�
   const state = await setup(page, initial);
   await page.goto('/#/v3?shell=3');
   await page.getByRole('combobox',{name:'新对话关联项目'}).selectOption('editor');
-  await page.getByRole('button', {name:'主动探索',exact:true}).click();
+  await page.getByRole('button', {name:'主动工作',exact:true}).click();
   await expect(page).toHaveURL(/#\/v3\/explore$/);
   const scope = page.getByRole('region',{name:'探索范围'});
   await expect(scope).toContainText('编排工具');
@@ -250,7 +250,7 @@ test('可验证的跨项目建议需选项目，确认只生成一次任务卡�
   expect(requests).toEqual([]);
   await submit.evaluate(el => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
   await expect(page.getByRole('button',{name:'开始任务'})).toBeVisible();
-  await page.getByRole('button',{name:'主动探索',exact:true}).click();
+  await page.getByRole('button',{name:'主动工作',exact:true}).click();
   await expect(idea.getByRole('link',{name:/查看已生成的任务卡/})).toHaveAttribute('href','#/v3/chat/' + chat.id);
   await expect(create).toHaveCount(0);
   expect(requests).toEqual([{projectId:'editor',discovery:{reportId:report.id,ideaId:example.id}},

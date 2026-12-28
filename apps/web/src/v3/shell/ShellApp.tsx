@@ -21,14 +21,12 @@ import { GroupMain, TaskRight, useGroup } from './Group';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { callToAction, myInbox, taskLink, WorkdayBriefing } from './WorkdayBriefing';
 import { ScenarioBoard } from './ScenarioBoard';
-import { ExplorationPage } from '../exploration/ExplorationPage';
 import type { DiscoveryDraft } from '../assistant/Intake';
 import { AssistantNav, AssistantScope, AssistantSurface } from '../assistant/Entry';
 import { GoalHandoff, GoalNav, GoalSurface, type Seed } from '../goals/Entry';
 import { Daybreak, StarMark } from './Brand';
-import { Activity, Today, Team } from './Workday';
+import { Activity, Today } from './Workday';
 import { Profile } from './Profile';
-import { employeeGroups, projectCountLabel } from '../employee/assignments';
 import { GrowthScope } from './MemoryReview';
 import { EmployeeRecord, useEmployeeStats, type EmployeeRecordData } from './EmployeeRecord';
 
@@ -43,7 +41,7 @@ import './workspace.css';
 import './visual-refresh.css';
 
 const ProjectEntry = lazy(() => import('./ProjectEntry'));
-const DiscoveryPage = lazy(() => import('../exploration/DiscoveryPage'));
+const ProactiveWork = lazy(() => import('./ProactiveWork'));
 const Brief = lazy(() => import('./Brief'));
 const GroupDialog = lazy(() => import('./GroupDialog'));
 const ManualGroup = lazy(() => import('./Collaboration').then(m => ({ default: m.ManualGroup })));
@@ -236,7 +234,7 @@ export function ShellApp() {
     ? (chatContext?.id === route.id ? chatContext : chats.find(chat => chat.id === route.id)) : undefined;
   // Explicit project pages own the current scope, including on reload and back/forward.
   // Never fall back to a different project's meetings while the route is inaccessible.
-  const routeProjectId = route.name === 'meetings' || route.name === 'explore' || (route.name === 'admin' && route.section === 'project')
+  const routeProjectId = route.name === 'meetings' || route.name === 'explore' || route.name === 'intake' || (route.name === 'admin' && route.section === 'project')
     ? route.id : activeChat?.projectId;
   const project = routeProjectId ? projects.find(p => p.id === routeProjectId)
     : projects.find(p => p.id === projectId) ?? projects[0];
@@ -313,9 +311,14 @@ export function ShellApp() {
   const teamAccess = { projects: features?.groups ? groupProjects : [], refresh: refreshGroups };
 
   const conversations = route.name === 'home' || route.name === 'chat';
-  const intakeProject = scopeReady && !overview?.preview && project && overview?.intakeProjectIds?.includes(project.id) ? project : null;
-  const exploreProjects = scopeReady && !overview?.preview ? projects.filter(p => overview?.explorationProjectIds?.includes(p.id)) : [];
-  const discovery = scopeReady && !overview?.preview && !!overview?.discovery;
+  const available = scopeReady && !overview?.preview;
+  const intakeProjects = available ? projects.filter(p => overview?.intakeProjectIds?.includes(p.id) &&
+    (!oidcMode || overview.manageableProjectIds?.includes(p.id))) : [];
+  const intakePath = '/intake' + (project && intakeProjects.some(p => p.id === project.id) ? '/' + encodeURIComponent(project.id) : '');
+  const exploreProjects = available ? projects.filter(p => overview?.explorationProjectIds?.includes(p.id)) : [];
+  const discovery = available && !!overview?.discovery;
+  const canExplore = discovery || exploreProjects.length > 0;
+  const proactive = route.name === 'explore' || route.name === 'intake';
   const goals = scopeReady && !overview?.preview && !!overview?.goals;
   const [goalDraft,delegate] = useState<{scope:string;seed:Seed}>();
   const goalScope = JSON.stringify([userId,scopeKey,goals]);
@@ -347,32 +350,29 @@ export function ShellApp() {
         }
       }}>
         {narrow && <header className="mobile-head"><button ref={navToggle} type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><WorkspaceIcon name="menu" size={20}/></button>
-          <b><StarMark/>星伴</b>{['brief','assistant','explore','goals'].includes(route.name) ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
+          <b><StarMark/>星伴</b>{['brief','assistant','explore','intake','goals'].includes(route.name) ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane go={go} onRemove={onRemove} collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
-          employees={employees} projects={projects} projectId={project?.id} meName={meName} inbox={inbox} closeSheet={() => show(undefined)}
+          projects={projects} projectId={project?.id} meName={meName} inbox={inbox} closeSheet={() => show(undefined)}
           exploration={<>{goals && <GoalNav key={goalScope} active={route.name==='goals'} go={go}/>}
-            {intakeProject && <button type="button" className="work-story"
-            aria-current={route.name === 'admin' && route.tab === 'intake' ? 'page' : undefined}
-            onClick={() => go('/admin/project/' + encodeURIComponent(intakeProject.id) + '/intake')}>
-            <WorkspaceIcon name="inbox"/> 主动接单</button>}
-            {(discovery || exploreProjects.length > 0) && <button type="button" className="work-story"
-              aria-current={route.name === 'explore' ? 'page' : undefined} onClick={() => go('/explore')}>
-              <WorkspaceIcon name="compass"/> 主动探索</button>}</>}
+            {(canExplore || intakeProjects.length > 0) && <button type="button" className="work-story"
+              aria-current={proactive ? 'page' : undefined}
+              onClick={() => proactive ? show(undefined) : go(canExplore ? '/explore' : intakePath)}>
+              <WorkspaceIcon name="compass"/>主动工作</button>}</>}
           projectEntry={registration.available && <button type="button" className="entry-project"
             aria-label={registration.allowed ? '接入项目' : '项目接入说明'} aria-haspopup="dialog"
             onClick={() => { show(undefined); if (registration.allowed) registration.show(); else setEntryHelp(true); }}>
             <span aria-hidden="true">{registration.allowed ? '＋' : 'ⓘ'}</span>{registration.allowed ? '接入项目' : '项目接入'}
           </button>}
           manual={manual} meetings={Boolean(features?.meetings)} createGroup={features?.groups && groupProject ? () => { modalTrigger.current = document.activeElement as HTMLElement; show(undefined); setGroupDialog('new'); } : undefined}
-          onNewEmployee={scopeReady && !overview?.preview && (!oidcMode || identity?.features?.employeeRoles) ? () => openWizard() : undefined} />
+        />
         {route.name==='goals' ? <GoalSurface key={goalScope} overview={scopeReady?overview:null} id={route.id}
           projectId={project?.id} seed={seed} failed={scopeError} shell/> :
-        route.name === 'explore' && route.id ? <ExplorationPage key={JSON.stringify([identity?.userId,route.id,scopeKey])}
-          projectId={route.id} projects={exploreProjects} ready={scopeReady} onDraft={refreshChats} /> :
-        route.name === 'explore' ? <Suspense fallback={<main className="pane mainpane empty" role="status">正在打开主动探索…</main>}>
-          <DiscoveryPage key={discoveryScope} enabled={discovery} ready={scopeReady} preview={!!overview?.preview}
-            specialProjects={exploreProjects} overview={overview} refreshChats={refreshChats} onDraft={overview?.personalAgent ? draft => {
+        proactive ? <Suspense fallback={<main className="pane mainpane empty" role="status">正在打开主动工作…</main>}>
+          <ProactiveWork key={discoveryScope} route={route} discovery={discovery} ready={scopeReady}
+            specialProjects={exploreProjects} intakeProjects={intakeProjects} intakePath={intakePath}
+            onHire={openWizard} refresh={() => void refreshOverview()} overview={overview} refreshChats={refreshChats}
+            onDraft={overview?.personalAgent ? draft => {
               setHandoff({ scope: discoveryScope, draft });
               go('/assistant/new');
             } : undefined} />
@@ -411,7 +411,7 @@ export function ShellApp() {
                 onProjectChange={setProjectId} onChatContext={setChatContext}
                 onChatsChanged={refreshChats} />}
             <RightPane items={activity} projectName={activityProject?.name} collapsed={!conversations && !narrow && collapsed.c3}
-              onToggle={() => conversations && !narrow ? setActivityOpen(false) : toggle('c3')} employees={employees.slice(0, 3)}
+              onToggle={() => conversations && !narrow ? setActivityOpen(false) : toggle('c3')}
               key={'profile:' + profileScope} profile={profile} record={record}
               overview={overview} refresh={() => { refreshOverview(); if (features?.groups) refreshGroups(); }}
               canManage={Boolean(!overview?.preview && profile && (profile.canManage ?? (!oidcMode || profile.projectIds?.some(id => overview?.manageableProjectIds?.includes(id)))))} />
@@ -465,13 +465,13 @@ function NavSection({ label, count, searching, action, children }: {
   </>;
 }
 
-function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, inbox, closeSheet, employees, projects, projectId, meName, onNewEmployee }: {
+function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup, meetings, collapsed, onToggle, route, chats, groups, inbox, closeSheet, projects, projectId, meName }: {
   exploration: ReactNode;
   inbox: ReturnType<typeof myInbox>; closeSheet: () => void;
   go: (path: string) => void; onRemove: ((chat: ChatSummary) => void) | undefined;
   projectEntry: ReactNode; manual: GroupSummary[]; createGroup: (() => void) | undefined; meetings: boolean;
   collapsed: boolean; onToggle: () => void; route: ShellRoute; chats: ChatSummary[]; groups: V3SessionCard[];
-  employees: V3Employee[]; projects: NonNullable<Overview['projects']>; projectId?: string | undefined; meName: string; onNewEmployee?: (() => void) | undefined;
+  projects: NonNullable<Overview['projects']>; projectId?: string | undefined; meName: string;
 }) {
   const [showAll, setShowAll] = useState(false);
   const drafts = useDrafts();
@@ -487,11 +487,15 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
   const matches = (value:string) => value.toLocaleLowerCase().includes(query);
   const history = chats.filter(chat => !chat.employeeId && matches(chat.title));
   const teams = manual.filter(item => matches(item.name) || item.wps && matches('WPS'));
-  const tasks = groups.filter(item => !item.groupDissolvedAt && (matches(item.title) || matches(item.publicNumber ?? '')));
-  const people = employees.filter(item=>matches(item.name));
-  const staff = employeeGroups(people).flatMap(section => section.people);
-  const hasOthers = staff.some(employee => employee.ownership !== 'mine');
-  const hasMine = staff.some(employee => employee.ownership === 'mine');
+  const open = groups.filter(item => !item.groupDissolvedAt);
+  const visibleIds = new Set(open.map(item => item.id));
+  const tasks = open.filter(item => {
+    if (query) return matches(item.title) || matches(item.publicNumber ?? '');
+    if (!item.parentId || !visibleIds.has(item.parentId) || (route.name === 'group' && item.id === route.id)) return true;
+    // Routine sub-tasks are already on the parent board. Keep gates, failures and paused work directly reachable.
+    return !['queued', 'understanding', 'running', 'verifying'].includes(item.state);
+  });
+  const lead = matches('星伴');
   const folders = projects.filter(item=>matches(item.name));
   const closeSearch = () => { setSearch(undefined); searchButton.current?.focus(); };
 
@@ -512,7 +516,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
           onClick={()=> { setShowInbox(false); if (search===undefined) setSearch(''); else closeSearch(); }}><WorkspaceIcon name="search" size={18}/></button>
       </div>
       {search!==undefined && <div className="nav-search">
-        <input autoFocus aria-label="搜索工作台" placeholder="搜索对话、群、任务或员工" value={search}
+        <input autoFocus aria-label="搜索工作台" placeholder="搜索对话、群、任务或项目" value={search}
           onKeyDown={e=>{if(e.key==='Escape' && !e.nativeEvent.isComposing) {e.stopPropagation(); closeSearch();}}}
           onChange={e=>setSearch(e.target.value)}/>
         <button className="icon" type="button" aria-label="关闭搜索" onClick={closeSearch}><WorkspaceIcon name="close"/></button>
@@ -546,7 +550,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
       </section>}
       <div className="pb nav-list" hidden={inboxOpen}>
         {!query && <DraftShelf projects={projects}/>}
-        {query && !history.length && !teams.length && !tasks.length && !people.length && !folders.length &&
+        {query && !history.length && !teams.length && !tasks.length && !lead && !folders.length &&
           !(meetings && projectId && matches('会议纪要')) && <p className="empty" role="status">没有找到匹配的内容</p>}
         {history.length > 0 && <NavSection label={query ? '对话' : '最近对话'} count={history.length} searching={!!query}>
         {recent.map(chat => {
@@ -588,19 +592,12 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
           </div>
         ))}
         </NavSection>}
-        {(staff.length > 0 || !query && onNewEmployee) && <NavSection searching={!!query} count={staff.length}
-          label={hasOthers ? hasMine ? '员工' : '项目员工' : '我的员工'}
-          action={onNewEmployee && <button type="button" className="icon" title="新建员工" aria-label="新建员工"
-            onClick={onNewEmployee}><WorkspaceIcon name="plus" size={16}/></button>}>
-          {staff.map(employee => (
-            <div key={employee.id} className={route.name === 'dm' && route.id === employee.id ? 'li on' : 'li'} role="button" tabIndex={0} onClick={() => go('/dm/' + encodeURIComponent(employee.id))}>
-              <EmpAv employee={employee}/><span className="t" title={employee.name}>{employee.name}</span>
-              <span className="tiny employee-role" title={projectCountLabel(employee)}>
-                {hasMine && employee.ownership !== 'mine' && '项目 · '}
-                {employee.projectIds?.length === 1 && employee.skillLabel || projectCountLabel(employee)}
-              </span>
-            </div>
-          ))}
+        {lead && <NavSection label="数字员工" searching={!!query} count={1}>
+          <button type="button" className={'li nav-group star-lead' + (route.name === 'home' ? ' on' : '')}
+            aria-current={route.name === 'home' ? 'page' : undefined}
+            onClick={() => { setSearch(undefined); go('/'); }}>
+            <StarMark/><span className="t">星伴</span><span className="tiny">主 Agent</span>
+          </button>
         </NavSection>}
         {(!query || folders.length>0 || (meetings && projectId && matches('会议纪要'))) &&
           <NavSection label="项目" count={folders.length} searching={!!query} action={projectEntry}>
@@ -769,8 +766,8 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
           draft.insert(example, 0, example.length);
         } else draft.input.current?.focus();
       }}/>}
-      placeholder={activeMode === 'task' ? '描述希望员工完成的工作和验收条件…' :
-        activeMode === 'analysis' ? '想查哪段代码、哪个问题？员工会附上文件和行号…' : placeholder}
+      placeholder={activeMode === 'task' ? '描述希望星伴完成的工作和验收条件…' :
+        activeMode === 'analysis' ? '想查哪段代码、哪个问题？星伴会附上文件和行号…' : placeholder}
       busy={sending} send={() => void send()} chatId={chatId} running={running} unavailable={connection === 'unavailable'}>
       {!chatId && (projectId ? <label className="pick-project"><WorkspaceIcon name="folder" size={16}/><select className="bind project-choice" aria-label="新对话关联项目" title={projectName}
         value={projectId} disabled={posting || opening === scope} onChange={event => { setCardError(''); onProjectChange(event.target.value); }}>
@@ -790,7 +787,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
               <Daybreak/>
               <Today/>
               <h1>今天要做什么？</h1>
-              {!boundProject && <p>先聊想法，接入项目后就能请员工查看代码。</p>}
+              {!boundProject && <p>先聊想法，接入项目后就能请星伴查看代码。</p>}
             </div>
             {composer(canAssign ? '提个问题，或说“帮我修复…”起草任务' : '输入想讨论的问题…', true)}
             {canAssign && !shortcut && activeMode !== 'analysis' && <div className="work-actions">
@@ -799,7 +796,6 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
                 <WorkspaceIcon name="review"/>评审 PR</button>}
             </div>}
             {briefing}
-            <Team employees={employees} projectId={boundProject??undefined}/>
           </div>
         </div>
       </main>
@@ -964,7 +960,7 @@ function DmMain({ projects, teamAccess, speech, employee, chats, onChatsChanged,
   );
 }
 
-function RightPane({ items, projectName, collapsed, onToggle, employees, profile, canManage = false, record, overview, refresh }: { overview: Overview | null; refresh: () => void; record: EmployeeRecordData; items:V3SessionCard[]; projectName:string|undefined; collapsed: boolean; onToggle: () => void; employees: V3Employee[]; profile?: V3Employee | undefined; canManage?: boolean }) {
+function RightPane({ items, projectName, collapsed, onToggle, profile, canManage = false, record, overview, refresh }: { overview: Overview | null; refresh: () => void; record: EmployeeRecordData; items:V3SessionCard[]; projectName:string|undefined; collapsed: boolean; onToggle: () => void; profile?: V3Employee | undefined; canManage?: boolean }) {
   if (profile) return (
     <section aria-label="员工档案" className={collapsed ? 'pane employee-profile collapsed' : 'pane employee-profile'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button><div className="rail-stack"><span><EmpAv employee={profile} /></span></div></div>
@@ -975,7 +971,7 @@ function RightPane({ items, projectName, collapsed, onToggle, employees, profile
   return (
     <section aria-label="工作动态" className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开" onClick={onToggle}>◫</button>
-        <div className="rail-stack">{employees.map((employee) => <span key={employee.id}><EmpAv employee={employee}/></span>)}</div></div>
+        <div className="rail-stack"><StarMark/></div></div>
       <div className="ph"><h2>工作动态</h2><button type="button" className="icon" aria-label="收起工作动态" title="收起" onClick={onToggle}>⟩</button></div>
       <FadePb fadeKey={projectName??'empty'}>
         <Activity items={items} project={projectName} />

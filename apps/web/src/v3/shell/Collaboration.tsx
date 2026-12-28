@@ -13,7 +13,7 @@ import { chatApi } from '../chat/transport';
 import { cardApi } from './TaskCard';
 import { meetingLink, shellLink } from './route';
 import { PersonalMeetingLink } from '../assistant/Entry';
-import { Av, EmpAv, employeeRole, meColor } from './parts';
+import { AssistantMark, Av, EmpAv, employeeRole, meColor } from './parts';
 import { useGroupMentions } from './GroupMentions';
 import { transcribe, Voice } from './Voice';
 import { browserRequestId } from '../../browser-request-id';
@@ -140,6 +140,8 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
   const managedProject = group?.canManage ? dispatchProject : undefined;
   const members = employees.filter(e => group?.employeeIds.includes(e.id));
   const lead = members.find(e => e.id === group?.team?.leadEmployeeId);
+  const smart = group?.team?.mode === 'smart';
+  const organizer = smart ? '星伴' : lead?.name ?? '待确认';
   const canPrepare = group && !!dispatchProject;
   const canDispatch = !!canPrepare && !!group.team;
   const label = (id: string) => id === userId ? '我' : (group?.people?.find(p => p.userId === id)?.displayName || '项目成员');
@@ -174,7 +176,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
   }
   const ready = project && group && !items.some(m=>m.state==='running') ? minutesDraft(group,items,members) : undefined;
   return <><main className="pane mainpane discussion-pane"><div className="main-head"><span className="grp"><WorkspaceIcon name="hash"/></span><div className="title"><h1><b title={group?.name}>{group?.name ?? '群聊'}</b></h1>
-    <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{group?.wps === 'history' ? 'WPS 历史群 · 已停止同步 · ' : group?.wps === 'linked' ? 'WPS 协作群 · ' : ''}{groupProjects.find(item=>item.id===group?.projectId)?.name ?? '群聊'} · {group?.team ? '主 Agent ' + (lead?.name ?? '待确认') : '输入 @ 邀请员工'}</div></div>
+    <div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{group?.wps === 'history' ? 'WPS 历史群 · 已停止同步 · ' : group?.wps === 'linked' ? 'WPS 协作群 · ' : ''}{groupProjects.find(item=>item.id===group?.projectId)?.name ?? '群聊'} · {group?.team ? '主 Agent ' + organizer : '输入 @ 邀请员工'}</div></div>
     {group && side.reveal && <button type="button" className="open-activity" onClick={side.reveal} aria-label="群组成员">
       <span className="members">{members.slice(0,3).map(e=><EmpAv employee={e} key={e.id}/>)}</span>
       群成员</button>}
@@ -188,8 +190,8 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
       }}>解散群组</button></>}</div>
     <div className="thread" ref={thread} role="region" aria-label="群聊记录" tabIndex={0}><div className="thread-inner">
       {!items.length && (canDispatch && lead ? <div className="group-welcome">
-        <EmpAv employee={lead} lg />
-        <h2>{lead.name} 负责协调开发和交付</h2>
+        {smart ? <AssistantMark/> : <EmpAv employee={lead} lg />}
+        <h2>{organizer}负责协调开发和交付</h2>
         <p>点「提需求」或输入 /do，发送后由主 Agent 自动分工、开发和交付。普通消息只用于讨论。</p>
       </div> : <div className="empty">{group ? '在这里讨论需求，点名邀请员工发言。' : error || '正在读取…'}</div>)}
       {group && !!previous.length &&
@@ -258,7 +260,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
       <div className="grp-t">点名讨论 <span>{members.length}</span></div>
       {group && !members.length && <div className="mention-guide">{composer.empty}</div>}
       {members.map(e => <div key={e.id} className="done-i"><EmpAv employee={e} /><span className="grow">{e.name}</span>
-        {lead?.id === e.id && <span className="chip run">主 Agent</span>}
+        {lead?.id === e.id && <span className="chip run">{smart ? '牵头岗位' : '主 Agent'}</span>}
         <button className="btn sm" disabled={busy || demand || !!composer.reason(e)} onClick={() => { composer.insert(e); if (matchMedia('(max-width: 900px)').matches) side.onToggle(); }}>{composer.reason(e) || '@ 提问'}</button></div>)}
       {!!group?.userIds.length && <><div className="grp-t">群内同事 <span>{group.userIds.length}</span></div>
         {group.userIds.map(id => <div key={id} className="done-i"><Av name={label(id)} color={meColor} /><span className="grow">{label(id)}</span></div>)}</>}

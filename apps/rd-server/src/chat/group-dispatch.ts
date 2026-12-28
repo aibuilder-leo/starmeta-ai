@@ -42,7 +42,7 @@ export function workCommand(group: GroupSummary, row: WorkRow, startedBy: CardAc
     buildEmployeeId: analysis ? null : row.lead_id, designEmployeeId: analysis ? row.lead_id : null,
     reviewEmployeeId: plan.reviewEmployeeId, startedBy, title: plan.summary, acceptance: plan.acceptance,
     ...(row.diff_only ? { diffOnly: true as const } : {}),
-    groupTeam: { groupId: group.id, groupVersion: group.version, workId: row.id, delegates: plan.delegates },
+    groupTeam: { groupId: group.id, groupVersion: group.version, workId: row.id, delegates: plan.delegates, assistantTask: plan.assistantTask },
   };
   const body: CreateSessionBody = {
     projectId: group.projectId, requestId: source.cardId, employeeId: row.lead_id, workKind: plan.workKind ?? 'code', runnerPref: 'auto',
@@ -70,7 +70,8 @@ export function assertGroupDispatch(store: Store, source: CardSource, taskId: st
     task.work_kind !== (plan.workKind ?? 'code') || source.stage !== (analysis ? 'analysis' : 'build') ||
     row.lead_id !== task.employee_id || row.lead_id !== (analysis ? source.designEmployeeId : source.buildEmployeeId) ||
     plan.reviewEmployeeId !== source.reviewEmployeeId ||
-    requestHash(plan.delegates) !== requestHash(team.delegates) || Boolean(source.diffOnly) !== Boolean(row.diff_only) ||
+    plan.assistantTask !== team.assistantTask || requestHash(plan.delegates) !== requestHash(team.delegates) ||
+    Boolean(source.diffOnly) !== Boolean(row.diff_only) ||
     (analysis ? Boolean(row.diff_only) : !row.diff_only && isIndependentWorkspace(store, task.project_id))) {
     throw new RdError(ErrorCodes.version_conflict, '群组或需求已更新，请重新确认');
   }

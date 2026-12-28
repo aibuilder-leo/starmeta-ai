@@ -3,7 +3,7 @@ import { GroupWork, TaskStates, type GroupSummary } from '@starmeta-ai/contracts
 import { post, rd } from '../http';
 import { toneOf, userStateLabelOf } from '../status';
 import type { V3Employee } from '../types';
-import { EmpAv } from './parts';
+import { AssistantMark, EmpAv } from './parts';
 import { shellLink } from './route';
 import './group-team.css';
 
@@ -65,6 +65,7 @@ export function GroupWorkCard({ work: snapshot, group, employees, canDispatch, r
   const [started, setStarted] = useState<GroupWork>();
   const work = !snapshot.taskId && started?.taskId && started.id === snapshot.id ? started : snapshot;
   const { plan, taskId } = work;
+  const smart = group.team?.mode === 'smart';
   const lead = employees.find(e => e.id === work.leadEmployeeId);
   const name = (id: string) => employees.find(e => e.id === id)?.name ?? '原群员工';
   const stale = group.version !== work.groupVersion || group.team?.leadEmployeeId !== work.leadEmployeeId;
@@ -80,15 +81,16 @@ export function GroupWorkCard({ work: snapshot, group, employees, canDispatch, r
     finally { await refresh(); setBusy(false); }
   };
   return <article className="m group-work" aria-label="群内分工">
-    {lead && <EmpAv employee={lead} lg />}
+    {smart ? <AssistantMark/> : lead && <EmpAv employee={lead} lg />}
     <div className="body">
-      <div className="who">{name(work.leadEmployeeId)}<small>主 Agent</small>
+      <div className="who">{smart ? '星伴' : name(work.leadEmployeeId)}<small>主 Agent</small>
         <span className={'chip ' + state.tone} role="status">{state.text}</span>
       </div>
       <div className="card task-proposal">
         <h2>{plan.summary}</h2>
         <dl>
-          <dt>牵头</dt><dd>{name(work.leadEmployeeId)} · {plan.workKind === 'analysis' ? '只读分析' : plan.delegates.length ? '调度、集成与交付' : '开发与交付'}</dd>
+          <dt>{smart ? '岗位' : '牵头'}</dt><dd>{name(work.leadEmployeeId)} · {plan.workKind === 'analysis' ? '只读分析' : plan.delegates.length || plan.assistantTask ? '调度、集成与交付' : '开发与交付'}</dd>
+          {plan.assistantTask && <><dt>协作</dt><dd>临时开发助手 · {plan.assistantTask}</dd></>}
           {plan.delegates.map(d => <Fragment key={d.employeeId}>
             <dt>协作</dt><dd>{name(d.employeeId)} · {d.subject}</dd></Fragment>)}
           {plan.reviewEmployeeId && <><dt>评审</dt><dd>{name(plan.reviewEmployeeId)} · 交叉检查</dd></>}

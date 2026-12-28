@@ -101,7 +101,7 @@ test('侧栏只汇总可见项目内本人能处理的事项，查看审批定�
   const target = '#/v3/g/tsk_1?focus=gate';
   await expect(box.getByRole('link', { name: /查看审批/ })).toHaveAttribute('href', target);
   const button = page.getByRole('button', { name: '等你处理 2', exact: true });
-  const exploration = page.getByRole('button', { name: '主动探索', exact: true });
+  const exploration = page.getByRole('button', { name: '主动工作', exact: true });
   const idleBackground = await exploration.evaluate(element => getComputedStyle(element).backgroundColor);
   await expect(page.getByRole('complementary', { name: '工作台导航' })).not.toContainText(revoked.title);
   await button.click();

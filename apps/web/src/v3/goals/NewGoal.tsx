@@ -34,7 +34,6 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
   const project=projects.find(p=>p.projectId===selected);
   const [text,write]=useState(seed?.objective??'');
   const [mode,setMode]=useState<GoalBrief['mode']>(seed && !seed.origin?'galaxy':'analysis');
-  const [employee,setEmployee]=useState('');
   const [criterion,define]=useState(seed?.criterion??criteria[mode]);
   const [date,when]=useState('');
   const [report,frequency]=useState<GoalBrief['report']>('changes');
@@ -51,7 +50,8 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
   const galaxy=project?.galaxy;
   const staged=mode==='delivery' && stagedGoal(text);
   const staff=project?.employees.filter(e=>mode==='analysis'?e.analyze:e.code&&(!staged||e.analyze)&&(mode!=='galaxy'||galaxy?.employeeId===e.id))??[];
-  const employeeId=staff.find(e=>e.id===employee)?.id??staff[0]?.id??'';
+  // Keep Galaxy's grant pinned. For analysis prefer a read-only role when available.
+  const employeeId=(mode==='analysis' ? staff.find(e=>!e.code) ?? staff[0] : staff[0])?.id??'';
   function changeMode(next:GoalBrief['mode']) {
     if (criterion===criteria[mode] || !criterion.trim()) define(criteria[next]);
     setMode(next);
@@ -90,10 +90,10 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
     await send({action:'draft',requestId:last.current.id,brief:result.data});
   }
   return <form onSubmit={submit} className="goal-form">
-    <div className="goal-heading"><div><h1>委托目标</h1><p>{seed?.origin?'来自已采纳建议。请只保留适合目标项目的内容。':'写下要解决的问题和预期结果，先看工作计划。'}</p></div></div>
+    <div className="goal-heading"><div><h1>委托目标</h1><p>{seed?.origin?'来自已采纳建议。请只保留适合目标项目的内容。':'星伴会按项目权限安排分工。先查看工作计划，确认后再开工。'}</p></div></div>
     {!projects.length&&<p role="status">暂无可委托的项目。请先确认项目的云端检出授权及本人派工权限。</p>}
     <fieldset disabled={busy||!projects.length}>
-      <label>希望员工负责什么？
+      <label>希望星伴负责什么？
         <textarea value={text} rows={3} maxLength={1200} required autoFocus placeholder="例如，下周五前修复订单重复导入，每天同步进展。"
           onChange={e=>{write(e.target.value);suggest(false);}} onBlur={()=>{if(!manual&&!seed&&!suggested)infer(text);}}/>
       </label>
@@ -103,16 +103,12 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
         {suggested&&<small>已预填建议，请核对范围和时间。</small>}
       </div>
       <div className="goal-grid">
-        <label>负责项目<select required value={selected} onChange={e=>{choose(e.target.value);setEmployee('');}}>
+        <label>负责项目<select required value={selected} onChange={e=>choose(e.target.value)}>
           <option value="" disabled>选择一个项目</option>
           {projects.map(p=><option key={p.projectId} value={p.projectId}>{p.name}</option>)}
         </select></label>
         <label>工作类型<select value={mode} onChange={e=>{touched(true);changeMode(e.target.value as GoalBrief['mode']);}}>
           {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-        </select></label>
-        <label>责任员工<select required value={employeeId} onChange={e=>setEmployee(e.target.value)}>
-          {!staff.length&&<option value="">暂无符合条件的员工</option>}
-          {staff.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}
         </select></label>
         <label>进展汇报（北京时间）<select required value={chooseReport?'':report} onChange={e=>{touched(true);askReport(false);frequency(e.target.value as GoalBrief['report']);}}>
           {chooseReport&&<option disabled value="">请选择周期</option>}
@@ -125,16 +121,16 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
           onChange={e=>{touched(true);setClock(e.target.value);}}/></label>}
       </div>
       {chooseReport&&<p role="alert">暂时只能按变化、每天或每周固定一天汇报，请选择可用周期。</p>}
-      {staged&&<p className="goal-note">先提交只读分析报告。报告验收通过后才修复并交付差异。{!staff.length&&'请安排同时有分析和开发能力的员工。'}</p>}
+      {staged&&<p className="goal-note">先提交只读分析报告。报告验收通过后才修复并交付差异。{!staff.length&&'请先配置同时具备分析和开发能力的岗位。'}</p>}
       {mode==='galaxy' ? <div className="goal-note">
         {galaxy?.enabled ? <><b>需求 #{galaxy.requirement} · 经办人 {galaxy.assignee}</b>
           <div className="goal-row">优先级 {(['P0','P1'] as const).map(p=><label key={p} className="goal-inline">
             <input type="checkbox" checked={priorities.includes(p)} onChange={e=>include(e.target.checked?[...priorities,p]:priorities.filter(x=>x!==p))}/>{p}</label>)}</div>
           <p>{galaxy.goalOnly?'目标生效后才自动接手对应问题。':'项目已有独立自动接单规则，目标不会缩小原授权。'}
             授权至 {new Date(galaxy.expiresAt).toLocaleString('zh-CN')}，历史问题沿用接单设置。</p></>
-          : <p>请在已绑定的项目打开「主动接单」，授权员工自动生成修复补丁。可限定为仅接目标范围内的问题。</p>}
+          : <p>请在已绑定的项目打开「主动工作」里的「主动接单」，授权星伴自动生成修复补丁。可限定为仅接目标范围内的问题。</p>}
         {shell&&selected&&<a href={adminLink('project','intake',selected)}>查看接单授权</a>}
-      </div> : selected&&!staff.length&&<p className="goal-note">请先为这个项目分配已就绪且有{mode==='analysis'?'代码读取和分析':'开发和测试'}权限的员工。</p>}
+      </div> : selected&&!staff.length&&<p className="goal-note">请先为这个项目配置有{mode==='analysis'?'代码读取和分析':'开发和测试'}权限的执行岗位。</p>}
       <label>截止时间（本地时间，留空持续跟进）<input type="datetime-local" value={date} required={chooseDeadline}
         onChange={e=>{touched(true);when(e.target.value);askDeadline(false);}}/></label>
       {chooseDeadline&&<p role="alert">无法确定准确的截止时间，请手动填写或<button type="button" className="goal-link"

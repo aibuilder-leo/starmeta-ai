@@ -1,6 +1,4 @@
-import { readyForProject } from '../employee/assignments';
-import type { V3Employee, V3SessionCard } from '../types';
-import { EmpAv } from './parts';
+import type { V3SessionCard } from '../types';
 import { shellLink } from './route';
 
 const labels: Record<string,string> = {
@@ -14,23 +12,12 @@ export function Today() {
   return <time className="today" dateTime={now.toISOString()}>{day}</time>;
 }
 
-export function Team({employees,projectId}:{employees:V3Employee[];projectId:string|undefined}){
-  const ready=employees.filter(e=>readyForProject(e, projectId));
-  if (!ready.length) return null;
-  return <section className="work-team" aria-label="项目员工">
-    <h2>项目成员 <span>{ready.length}</span></h2>
-    <div>{ready.map(e=><a key={e.id} href={shellLink('/dm/'+encodeURIComponent(e.id))} title={'与'+e.name+'私聊'}>
-      <EmpAv employee={e} lg/><span><b>{e.name}</b><small>{e.positionName || e.templateName || e.skillLabel}</small></span>
-    </a>)}</div>
-  </section>;
-}
-
 export function Activity({items,project}:{items:V3SessionCard[];project:string|undefined}){
   const shown=items.slice(0,8);
-  if (!project) return <div className="empty">选择项目后，可在这里查看员工的工作。</div>;
+  if (!project) return <div className="empty">选择项目后，可在这里查看星伴的工作。</div>;
   return <section className="work-activity" aria-label="项目进展">
     <div className="project-line"><b>{project}</b></div>
-    {!shown.length && <p>暂无工作记录。整理好需求后，员工的计划和执行进度会显示在这里。</p>}
+    {!shown.length && <p>暂无工作记录。整理好需求后，星伴的计划和执行进度会显示在这里。</p>}
     {shown.map(item=>{
       const pending = ['waiting','review','failed','partial'].includes(item.state);
       const time=Date.parse(item.updatedAt??'');

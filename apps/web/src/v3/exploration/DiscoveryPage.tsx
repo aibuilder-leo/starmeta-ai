@@ -85,6 +85,7 @@ function Settings({ view, disabled, submit, cancel }: {
     e.preventDefault();
     if (!disabled) void submit({ action: 'start', expectedVersion: view.version, focus: focus.trim(), cadence });
   }}>
+    <p className="xp-note">星伴会根据关注方向分配临时助手。完成核对后，助手退出，星伴汇总建议。</p>
     <div className="discovery-method">
       <div><WorkspaceIcon name="inbox"/><strong>需求与反馈</strong><small>任务、Galaxy 卡片、复盘</small></div>
       <div><WorkspaceIcon name="review"/><strong>工程与交付</strong><small>提交、源码、评审和交付指标</small></div>
@@ -116,7 +117,8 @@ function Team({ steps, running }: { steps: DiscoveryStep[]; running: boolean }) 
     <ol>{steps.map(step => <li key={step.id} data-state={step.state}>
       <span aria-hidden="true"/>{step.title}<small>{stepLabel[step.state]}</small>
     </li>)}</ol>
-    {running && <p className="xp-note">可以离开此页，研究将在后台继续。</p>}
+    {running ? <p className="xp-note">星伴正在协调本轮工作，可以离开此页。</p> :
+      complete === steps.length && <p className="xp-note">本轮已结束，仅保留分工记录。</p>}
   </section>;
 }
 
@@ -133,7 +135,7 @@ function Specials({ projects }: { projects: Props['specialProjects'] }) {
   if (!projects.length) return null;
   return <section className="discovery-special">
     <h2><WorkspaceIcon name="analyze"/>项目专项</h2>
-    <p className="xp-note">查看按项目委托给员工的源码检查与历史报告。</p>
+    <p className="xp-note">查看星伴对单个项目的源码检查与历史报告。</p>
     {projects.map(p => <a key={p.id} href={shellLink('/explore/' + encodeURIComponent(p.id))}>{p.name} →</a>)}
   </section>;
 }
@@ -195,7 +197,7 @@ function Workspace({ onDraft, specialProjects, overview, refreshChats }: Pick<Pr
               <div className="discovery-lead">
                 <Daybreak/>
                 <h1>{editing ? '调整探索方向' : '让星伴主动发现问题和机会'}</h1>
-                <p>星伴会对照项目进展和外部变化，组织团队查找依据、质疑假设，再给出值得验证的迭代建议。</p>
+                <p>从项目进展、用户反馈和外部变化中找线索，给出有依据的改进建议。</p>
               </div>
               <Settings key={JSON.stringify([view.cadence,view.focus])} view={view} disabled={blocked} submit={command} cancel={editing ? () => edit(false) : undefined}/>
             </div>}
@@ -223,13 +225,10 @@ function Workspace({ onDraft, specialProjects, overview, refreshChats }: Pick<Pr
 }
 
 export default function DiscoveryPage({ enabled, ready, preview, specialProjects, onDraft, overview, refreshChats }: Props) {
-  return <main className="pane mainpane xp-page discovery" aria-label="星伴主动探索">
-    <header className="xp-header"><WorkspaceIcon name="compass" size={20}/><strong>主动探索</strong><span>星伴 · 全局</span></header>
-    <div className="xp-scroll"><div className="xp-content">
-      {enabled ? <Workspace overview={overview} refreshChats={refreshChats} onDraft={onDraft} specialProjects={specialProjects}/> :
-        <><p role="status">{!ready ? '正在核对探索权限…' : preview ? '只读预览不提供主动探索。' :
-          '当前账号暂时无法使用全局探索，请核对项目权限和模型配置。'}</p>
-          <Specials projects={specialProjects}/></>}
-    </div></div>
-  </main>;
+  if (enabled) return <Workspace overview={overview} refreshChats={refreshChats} onDraft={onDraft} specialProjects={specialProjects}/>;
+  return <>
+    <p role="status">{!ready ? '正在核对探索权限…' : preview ? '只读预览不提供主动探索。' :
+      '当前账号暂时无法使用全局探索，请核对项目权限和模型配置。'}</p>
+    <Specials projects={specialProjects}/>
+  </>;
 }

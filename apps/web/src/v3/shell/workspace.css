@@ -64,17 +64,17 @@
 }
 .sm-shell .nav-search .icon { position: absolute; right: 4px; top: 5px; }
 .sm-shell .entry-actions {
-  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 3px 4px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px;
   margin: 0 12px; padding-bottom: 9px; border-bottom: 1px solid var(--line);
 }
 .sm-shell .entry-actions .work-story {
   background: transparent; color: var(--fg-2); justify-content: flex-start;
-  border: 0; font-size: 13px; font-weight: 500; padding: 8px; gap: 7px; min-height: 36px;
+  border: 0; font-size: 13px; font-weight: 500; padding: 8px 11px; gap: 10px; min-height: 36px;
 }
 .sm-shell .entry-actions .work-story svg { flex: none; }
-.sm-shell .entry-actions .work-story:only-child, .sm-shell .entry-actions .nav-pending { grid-column: 1 / -1; }
-.sm-shell .entry-actions .work-story:has(.pa-count) { padding-right: 1px; gap: 5px; }
-.sm-shell .entry-actions .work-story .pa-count { margin-inline-start: 0; padding: 0 3px; min-width: 16px; font-size: 10px; }
+.sm-shell .entry-actions .work-story .pa-count { margin-inline-start: auto; }
+.sm-shell aside .star-lead > svg { color: var(--brand); width: 22px; height: 22px; }
+.sm-shell aside .star-lead .tiny { margin-inline-start: auto; white-space: nowrap; }
 .sm-shell .entry-actions .work-story:hover { background: var(--hover); color: var(--fg); }
 .sm-shell .work-story .inbox-count {
   margin-left: auto; font-size: 12px; line-height: 20px; padding: 0 7px; color: var(--warn);
@@ -218,13 +218,6 @@
 .sm-shell .work-actions .auto-team svg { color: #9963e5; }
 .sm-shell .work-actions .send-hint { align-self: center; font-size: 12px; color: var(--fg-3); }
 .sm-shell .work-actions button:hover { background: var(--panel-2); border-color: var(--line-2); color: var(--fg); box-shadow: 0 2px 5px #1918460a; }
-.sm-shell .work-home .work-team { margin: 34px auto 0; max-width: none; }
-.sm-shell .work-home .work-team h2 { font-size: 14px; font-weight: 550; color: var(--fg-2); }
-.sm-shell .work-team h2 span { color: var(--fg-3); font: 12px var(--mono); margin-left: 4px; }
-.sm-shell .work-home .work-team > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px,100%),1fr)); gap: 10px; }
-.sm-shell .work-home .work-team a { border: 1px solid var(--line); padding: 11px 13px; gap: 11px; border-radius: 12px; text-decoration: none; }
-.sm-shell .work-home .work-team a:hover { background: var(--panel-2); border-color: var(--line-2); }
-.sm-shell .work-team .av { position: relative; }
 .sm-shell .task-interrupted { padding: 15px; background: var(--panel-2); border-radius: 12px; }
 .sm-shell .task-interrupted p { color: var(--fg-2); margin: 4px 0 10px; }
 .sm-shell .btn { border-radius: 9px; }
@@ -332,7 +325,6 @@
   .sm-shell .welcome h1 { font-size: 24px; }
   .sm-shell .welcome .daybreak { width: 54%; }
   .sm-shell .welcome .today { font-size: 12px; }
-  .sm-shell .work-home .work-team > div { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .sm-shell .work-actions button { padding: 7px 8px; }
   .sm-shell .shell .main-head .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sm-shell .m.me .bubble { max-width: 93%; }
@@ -356,7 +348,6 @@
   .sm-shell .discussion-options, .sm-shell .draft-purpose[data-active] { animation: sm-reveal .16s ease-out; }
   .sm-shell .welcome .daybreak { animation: sm-arrive .52s ease-out; }
   .sm-shell .av.robot svg { transition: transform .22s ease-out; }
-  .sm-shell :is(.work-team a, .li):hover .av.robot svg { transform: translateY(-1px) rotate(-7deg); }
   .sm-shell .composer .send:active:enabled { transform: scale(.94); }
   @keyframes sm-reveal { from { opacity: 0; transform: translateY(4px); } }
   @keyframes sm-arrive { from { opacity: 0; transform: translateY(5px); } }
@@ -378,4 +369,3 @@
 .sm-shell .report-detail h3 { margin: 18px 0 6px; font-size: 15px; }
 .sm-shell .report-detail .shell-answer { font-size: 14px; }
 .sm-shell aside .li.on > .tiny { color: inherit; }
-.sm-shell .nav-list .employee-role { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
