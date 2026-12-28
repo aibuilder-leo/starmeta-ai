@@ -131,6 +131,21 @@ test('自动任务群仅标注当前任务成员，不触发独立回复或派�
   expect(posted[0]).toEqual({ path: 'sessions/t1/messages', body: { text: '@小禾 保留审计记录', expectedVersion: 8 } });
 });
 
+test('从群备注填写返工意见后仍需确认，取消会还原未发的消息',async({page})=>{
+  const {input,posted}=await visit(page,'review');
+  const text='输入 0 返回周日，这是之前的做法。';
+  await page.route('**/sessions/t1/team-timeline*',route=>route.fulfill({json:{items:[
+    {id:'note1',taskId:'t1',at:'2026-01-01T00:00:00Z',kind:'message',actor:{kind:'user'},supplement:'note',text},
+  ]}}));
+  await page.reload();
+  await input.fill('未发的想法');
+  await page.getByRole('button',{name:'用作 v2 退回意见'}).click();
+  await expect(input).toHaveValue(text);
+  await page.locator('.composer-wrap').getByRole('button',{name:'取消'}).click();
+  await expect(input).toHaveValue('未发的想法');
+  expect(posted).toEqual([]);
+});
+
 test('企业退回未选入经验也能填写补救分钟，空值和零分开', async ({ page }) => {
   const { input, posted } = await visit(page, 'review', 'unselected');
   const open = page.getByRole('button', { name: '要改…' });

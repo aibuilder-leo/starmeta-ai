@@ -381,7 +381,7 @@ describe('RD reliability through the actual control plane and Git fixtures', () 
     } finally { await opened.release(); removeTestDir(opened.dir); }
   });
 
-  it('persists notes and passes the confirmed full plan into the execution snapshot', async () => {
+  it('keeps ordinary remarks on the timeline and passes only the confirmed plan into execution', async () => {
     const runtime = new CaptureRuntime();
     const opened = tempServer({ runtime });
     try {
@@ -391,7 +391,8 @@ describe('RD reliability through the actual control plane and Git fixtures', () 
       const saved = await opened.cp.savePlan(created.body.task.id, { expectedVersion: note.body.task.version, acceptance: ['必须验证兼容接口'] }, 'save-acceptance');
       await opened.cp.start(created.body.task.id, { expectedVersion: saved.body.task.version, planVersionId: saved.body.plan!.id }, 'start-notes');
       const executed = runtime.calls.find((call) => call.nodeType === 'execute')!;
-      expect(JSON.stringify(executed.snapshot.notes)).toContain('保留兼容接口与中文错误提示');
+      expect(note.body.notes).toContainEqual(expect.objectContaining({kind:'note',text:'保留兼容接口与中文错误提示'}));
+      expect(JSON.stringify(executed.snapshot)).not.toContain('保留兼容接口与中文错误提示');
       expect(executed.snapshot.plan?.acceptance).toEqual(['必须验证兼容接口']);
       expect(executed.snapshot.plan?.forbidden).toContain('部署');
     } finally { await opened.release(); removeTestDir(opened.dir); }

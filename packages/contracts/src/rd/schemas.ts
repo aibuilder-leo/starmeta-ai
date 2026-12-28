@@ -165,7 +165,8 @@ export const TaskNoteBody = z.strictObject({
 export type TaskNoteBody = z.infer<typeof TaskNoteBody>;
 export type TaskNoteReceipt = { recorded: 'note' | 'pending_scope'; requires?: 'plan_upgrade' };
 export function requestsScopeChange(text: string) {
-  return /顺便|另外再|再加一个|另外做|补(?:充|一下|上)?(?:一条)?验收|新增(?:范围|条件)|(?:调整|修改|变更)(?:一下)?(?:要求|范围|计划|验收)|(?:按|根据).{0,24}(?:重出|重做|重写|重新(?:生成|提交|出))|(?:请|需要)(?:重出|返工|重做)/u.test(text);
+  // This only labels a suggestion for review. A missed match must never authorize execution.
+  return /补(?:充|上)?(?:一下)?\s*(?:一[条个项])?\s*(?:要求|需求|条件)|顺便|另外再|再加一个|另外做|补(?:充|一下|上)?(?:一条)?验收|新增(?:范围|条件)|(?:调整|修改|变更)(?:一下)?(?:要求|范围|计划|验收)|(?:按|根据).{0,24}(?:重出|重做|重写|重新(?:生成|提交|出))|(?:请|需要)(?:重出|返工|重做)/u.test(text);
 }
 
 export const MessageBody = z.object({

@@ -90,7 +90,7 @@ it('dispatches as the owner and lets another approver return and accept two veri
     expect((await alice.write('POST',messages,{...note,expectedVersion:1},'stale-note')).statusCode).toBe(409);
     expect((await alice.write('POST',messages,note,'note')).json()).toEqual({recorded:'note'});
     expect((await alice.write('POST',messages,note,'note')).json()).toEqual({recorded:'note'});
-    const change={...note,text:'顺便把安卓端的扫码登录也查一下。'};
+    const change={...note,text:'补充要求：请把整数 0 也作为周日处理。'};
     const pendingChange=await alice.write('POST',messages,change,'change');
     expect(pendingChange.json()).toEqual({requires:'plan_upgrade',recorded:'pending_scope'});
     expect((await alice.write('POST',messages,change,'note')).statusCode).toBe(409);

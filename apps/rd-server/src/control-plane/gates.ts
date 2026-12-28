@@ -159,7 +159,7 @@ function applyWorkflowGate(deps: ControlPlaneDeps, ref: string, gateId: string, 
     deps.store.event({ taskId: task.id, runId: run.id, type: 'plan.revised',
       payload: { fromPlanId: plan.id, toPlanId: revised.id, planHash: hash, reason: 'gate_approved', gateId: gate.id } });
   }
-  if (body.note) deps.store.addInput(task.id, approved ? 'note' : 'gate_rejected', body.note);
+  if (body.note) deps.store.addInput(task.id, approved ? 'gate_approved' : 'gate_rejected', body.note);
   if (action.kind === 'budget' && !approved) {
     const stopped = transitionTask(task.state, task.wait_reason, 'budget_stop', task.autonomy_policy);
     const reason = budgetCapReason ?? '预算追加被拒绝';
