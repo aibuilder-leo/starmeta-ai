@@ -1110,7 +1110,7 @@ test.describe('工作项操作失败的行内反馈', () => {
     expect(requests).toEqual(['analysis', 'analysis']);
     await select.selectOption('code');
     await expect(error).toBeVisible();
-    await page.getByPlaceholder(/补充要求/).fill('刷新工作项');
+    await page.getByPlaceholder(/添加任务备注/).fill('刷新工作项');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(select).toHaveCount(0);
     await expect(error).toHaveCount(0);
@@ -1149,13 +1149,13 @@ test.describe('工作项操作失败的行内反馈', () => {
     await expect(page.getByRole('status').filter({ hasText: '已批准' })).toBeVisible();
   });
 
-  test('审批和补充要求同时失败时可以分别关闭', async ({ page }) => {
+  test('审批和发送备注同时失败时可以分别关闭', async ({ page }) => {
     await installRoutes(page);
     await page.route(gateApi, route => route.fulfill(failure('审批未成功')));
     await page.route('**/rd-api/api/sessions/*/messages', route => route.fulfill(failure('发送未成功')));
     await page.goto('/#/v3/w/tsk_1');
     await page.getByTestId('dock').getByRole('button', { name: '批准', exact: true }).click();
-    await page.getByPlaceholder(/补充要求/).fill('请核对变更');
+    await page.getByPlaceholder(/添加任务备注/).fill('请核对变更');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     const gateError = page.getByRole('alert').filter({ hasText: '审批未成功' });
     const sendError = page.getByRole('alert').filter({ hasText: '发送未成功' });
@@ -1164,7 +1164,7 @@ test.describe('工作项操作失败的行内反馈', () => {
     await gateError.getByRole('button', { name: '关闭' }).click();
     await expect(gateError).toHaveCount(0);
     await expect(sendError).toBeVisible();
-    await expect(page.getByPlaceholder(/补充要求/)).toHaveValue('请核对变更');
+    await expect(page.getByPlaceholder(/添加任务备注/)).toHaveValue('请核对变更');
     await sendError.getByRole('button', { name: '关闭' }).click();
     await expect(sendError).toHaveCount(0);
   });
