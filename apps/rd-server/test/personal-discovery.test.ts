@@ -92,6 +92,43 @@ const answer = {
 };
 
 describe('只读模型边界', () => {
+  it('保留要交付的建议和同事汇报状态后认领的工作，分清承诺与完成', async () => {
+    const mine = '我：周四上午我会给出演示建议。';
+    const other = '小李：重复导入已修好，我周三发第二次导入的复测报告。';
+    const input = { text: mine + other };
+    const reply = { ...answer, findings: [
+      { ...answer.findings[0], quote: mine, kind: 'commitment' },
+      { ...answer.findings[0], quote: other, kind: 'waiting' },
+      { ...answer.findings[0], quote: '小李：重复导入已修好', kind: 'claim' },
+    ] };
+    const { model } = rounds(async ({emit}) => emit(JSON.stringify(reply)));
+    await expect(discoverPersonal(model, input, active)).resolves.toEqual(reply);
+    const result = await mock(input);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'commitment', quote: mine }),
+      expect.objectContaining({ kind: 'waiting', quote: other }),
+    ]));
+  });
+
+  it('不把提议、假设、否定、转述或单独的进度描述当成承诺', async () => {
+    const examples = [
+      '我：我建议周五提交报告。', '我：我不会给出评审建议。', '我：我不提交建议。',
+      '我：要是验证通过，我来提交修改建议。', '我：据小李说已修好，我负责复测。',
+      '我：如果已经合并，我来提交建议。', '小李：已发布，我已发报告。',
+      '小李：更新已部署，我不发报告。', '我：我没打算提交评审建议。',
+      '小李：已经修好，我周三发报告吗？', '小李：已经合并，我没有答应复测。',
+      '小李：已经合并，按原计划由小陈负责复测。', '说话人1：已经合并，我来提交报告。',
+    ];
+    const result = await mock({ text: examples.join('\n') });
+    expect(result.findings.filter(f => f.kind === 'commitment' || f.kind === 'waiting')).toEqual([]);
+    const progress = '小李：更新已经发布';
+    for (const [kind, quote] of [['waiting', progress], ['commitment', '我来复测']]) {
+      const partial = { ...answer.findings[0], quote, kind };
+      const { model } = rounds(async ({emit}) => emit(JSON.stringify({ ...answer, findings: [partial] })));
+      await expect(discoverPersonal(model, {text: progress + '，我来复测。'}, active)).rejects.toMatchObject({code: 'not_ready'});
+    }
+  });
+
   it('发往模型前拒绝中文凭据、Cookie 赋值和对象存储签名，包括标题或结果字段单独调用', async () => {
     const { model, runtime } = rounds();
     for (const value of [

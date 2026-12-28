@@ -8,6 +8,7 @@ const instructions = [
   '每项 finding 只写 kind、source、quote、issue、next。source 只能是实际提供的 text、previous 或 goal。quote 必须是该字段内逐字连续的原文，保留否定和发言人，最多300字，不拼接或省略。issue 写问题和缺口，next 写具体下一步，各不超过200字。',
   'kind 只能是 claim 待核实主张、commitment 本人明确承诺、waiting 等别人兑现、research 待调研、conflict 新旧矛盾、goal 目标线索、decision 决定、withdrawal 本人明确撤回此次跟进。',
   '以完整上下文为准。承诺、等待与撤回只引 text。只有“我：”“本人：”等本人标记或“本人负责”才认作本人。同事说“我来”属于同事。缺发言人、疑问、建议或尚未接受的要求不能判为承诺。无法确认时用 claim 询问负责人，不虚构时限。',
+  '区分提议和明确承诺交付的建议。发言人先汇报进展再承诺后续交付时，将进展按 claim 核实，另用含发言人和交付动作的完整原句记录 commitment 或 waiting。缺少版本、渠道等细节不改变已明确的归属。答复草稿优先问影响下一步的关键信息。',
   '保留最新有效决定。已取消事项不再催办，其他人的撤回、取消聚餐等无关决定不能作为本人撤回。冲突时说明新旧说法，提示核对版本、范围和时间，不臆断结论。',
   '区分已合并、已部署与验收通过。指标需核对人群、周期、分子分母和因果证据。与目标有关不代表已达标。调研要列出可比较的维度、来源和交付物。不要声称已查资料、完成验证或变更 OKR。',
   '合并重复事项，无依据时 findings 与 checklist 可以为空。replyDraft 是可直接使用的提问或答复草稿，不代替本人作出新承诺。',
@@ -15,10 +16,26 @@ const instructions = [
 
 const cancelled = /取消|作废|撤回|撤销|暂停|暂缓|不用再|不再|先不|先别|不需要|无需/u;
 const tentative = /[?？]|要不|能否|是否|可以吗|建议|如果|可能|暂不|不要|不会|不负责|不承诺|假如|没答应|没有承诺|没说|不打算|不必|不想|尚未|还没|希望|请|转述|他说|她说/u;
-const promise = /负责|承诺|我来|我会|我把|跟进|核对|核实|提交|交付|给出|提供|整理|发给|补充|交报告|复测|确认口径/u;
+const promise = /负责|承诺|我来|我会|我把|跟进|核对|核实|提交|交付|给出|提供|整理|发给|补充|交报告|复测|确认口径|发(?:送)?(?:报告|清单|结果)/u;
 const release = /上线|上生产|发布|全量(?!用户)|投产|部署|验收|合并|修复|回归|测试通过|修好了/u;
 const metric = /[%％]|百分点|转化率|导入率|增长|下降|提升|达标/u;
 const investigation = /调研|竞品|调查|对比.{0,12}方案|横向比较/u;
+
+function actionAfterUpdate(body: string) {
+  const [progress = '', action = '', extra] = body.split(/[，,]/u);
+  if (extra !== undefined || !/已|完成|好了/u.test(progress)) return;
+  const next = action.trim().replace(/[。！!；;]+$/u, '');
+  if (/^(?:我(?!们)|本人)/u.test(next)) return next;
+}
+
+function acceptsWork(body: string, action: string) {
+  // Strip only the noun in “提交评审建议”. A proposal such as “我建议提交” stays tentative.
+  const intent = body.replace(/((?:提交|给出|提供|整理|交付|补充)[\p{L}\d]{0,16})建议(?=[，,。！!；;]|$)/gu, '$1');
+  if (cancelled.test(body) || tentative.test(intent) || /要是|假设|若|一旦|的话|说(?!明)|转达|原话|[“”"]/u.test(body)) return false;
+  const verb = promise.exec(action);
+  if (!verb || /不|没|未|无法|拒绝/u.test(action.slice(0, verb.index))) return false;
+  return !/^(?:我|本人)(?:已|刚|曾经|昨天|上周)/u.test(action);
+}
 
 function turn(quote: string) {
   const raw = quote.replace(/^\[?\d\d?[:：]\d\d(?::\d\d)?\]?\s*/u, '');
@@ -33,9 +50,13 @@ function turn(quote: string) {
   const scope = body.replace(/^(?:本人|我|这件事|此事|本次|此次|这次|这条|决定|现在|[，, ])+/u, '');
   const retract = !tentative.test(body) &&
     /^(?:(?:取消|停止|暂停|不再|不用再|先不|撤销|撤回)(?:此次|这次|这条|本次|我的|刚才的|继续)?(?:跟进|跟踪|追踪|承诺)(?:了|此事|这件事|这个问题)?|(?:跟进|承诺)(?:取消|撤回|作废))(?=[，,。；;！!]|$)/u.test(scope);
-  const subject = /^(?:由?我(?!们)|本人|负责|承诺|答应|明天|今天|下?周|星期|这次我|这件事我|[0-9])/u.test(body);
-  const agreed = (subject || (!speaker && other)) && promise.test(body) && !cancelled.test(body) && !tentative.test(body);
-  return { quote, body, mine, other, speaker: mine ? '本人' : speaker, withdrawal: mine && retract, retract, agreed };
+  // A signed status update can be followed by a separate first-person undertaking.
+  // Check uncertainty against the entire utterance, even if the model quotes just the action.
+  const followup = speaker ? actionAfterUpdate(body) : undefined;
+  const action = followup ?? body;
+  const subject = /^(?:由?我(?!们)|本人|负责|承诺|答应|明天|今天|下?周|星期|这次我|这件事我|[0-9])/u.test(action);
+  const agreed = (subject || (!speaker && other)) && acceptsWork(body, action);
+  return { quote, body, mine, other, speaker: mine ? '本人' : speaker, withdrawal: mine && retract, retract, agreed, followup };
 }
 type Turn = ReturnType<typeof turn>;
 
@@ -89,7 +110,8 @@ function checkedDiscovery(raw: string, source: PersonalSource, turns: Turn[]) {
     if (kind === 'commitment' || kind === 'withdrawal' || kind === 'waiting') {
       // Validate against the whole utterance. A shorter quote could omit a speaker or negation.
       const matching = turns.filter(t => t.quote.includes(quote));
-      if (field !== 'text' || !matching.length || !matching.every(t => attribution(t) === kind)) throw Error('unsupported_owner');
+      if (field !== 'text' || !matching.length || !matching.every(t =>
+        attribution(t) === kind && (!t.followup || quote.includes(t.followup)))) throw Error('unsupported_owner');
     }
   }
   return result;
