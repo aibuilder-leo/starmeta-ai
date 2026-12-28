@@ -2,7 +2,6 @@
   container:briefing / inline-size; margin:36px 0 0; overflow-wrap:anywhere;
   color:var(--fg);
 }
-.sm-shell .work-briefing+.work-team { margin-top:clamp(20px,3.8vh,40px); }
 .sm-shell .work-briefing :is(.briefing-title,.briefing-row,.briefing-links,h2),
 .sm-shell .work-briefing .briefing-links a {
   display:flex; align-items:center; justify-content:space-between; gap:10px;

@@ -109,11 +109,16 @@ export function parallelProposal(deps: ControlPlaneDeps, root: TaskRow) {
  * Validate in the tool gateway for an in-turn correction, then again at plan publication. */
 export async function attachGroupPlanning(deps: ControlPlaneDeps, root: TaskRow, ctx: AttemptContext) {
   const group = groupTeamOf(root);
-  if (!group?.delegates.length || root.parent_task_id || root.read_only_reason) return;
+  if (!group || root.parent_task_id || root.read_only_reason) return;
+  // This is a separate child session, never a new employee or an independent reviewer.
+  // Resolve the role only from the frozen root, not from model output.
+  const delegates = group.assistantTask
+    ? [{ employeeId: root.employee_id, subject: group.assistantTask }] : group.delegates;
+  if (!delegates.length) return;
   const rules = projectRules(projectSnapshot(deps, root).settings_json).parallel;
-  if (!rules.enabled || group.delegates.length > rules.maxLanes || root.selected_runner !== 'local')
+  if (!rules.enabled || delegates.length > rules.maxLanes || root.selected_runner !== 'local')
     invalid('项目暂不支持已确认的分工，请检查并行设置和运行器');
-  const assignments = await Promise.all(group.delegates.map(async (item, index) => {
+  const assignments = await Promise.all(delegates.map(async (item, index) => {
     const employee = member(deps.store, root, item.employeeId);
     const config = await configuration(deps, employee);
     return { ...item, childKey: 'work' + (index + 1), config };
@@ -169,7 +174,7 @@ export function recordPlan(store: Store, root: TaskRow, plan: ParallelPlan, hash
   }
   const n = plan.lanes.length;
   const group = groupTeamOf(root);
-  const ownersText = plan.lanes.map(l => '@' + (group ? store.mustEmployee(l.ownerEmployeeId).name : l.key)).join('、');
+  const ownersText = group?.assistantTask ? '星伴的临时开发助手' : plan.lanes.map(l => '@' + (group ? store.mustEmployee(l.ownerEmployeeId).name : l.key)).join('、');
   const assignment = n === 1 ? '已委派给 ' : plan.lanes.some(l => l.dependsOn.length)
     ? '按依赖调度 ' + n + ' 项任务，负责人为 ' : '拆成 ' + n + ' 路并行：';
   log.info('parallel.started', { rootTaskId: root.id, lanes: n });
@@ -198,7 +203,7 @@ export function isModelPause(code: string | undefined) {
 
 export function canSplit(store: Store, task: TaskRow) {
   const group = groupTeamOf(task);
-  if (group) return group.delegates.length > 0;
+  if (group) return !!group.assistantTask || group.delegates.length > 0;
   return !task.parent_task_id && task.work_kind === 'code' && task.autonomy_policy === 'v2_publish'
     && store.v3.teamMembers(task.id).filter(m => m.role === 'member' && m.state !== 'left').length >= 2;
 }

@@ -104,7 +104,7 @@ beforeEach(()=>{
     issues:items.map(d=>({...d,seenAt:stamp(seq)}))}));
   const refs=['S1','S2'];
   discovery=new GlobalDiscovery(chat,cp,{simulated:false,run:async(_,system)=>{
-    if (system.includes('无需等待')) return JSON.stringify({topics:['automation','evaluation'],questions:['什么值得优先治理'],selections:[]});
+    if (system.includes('无需等待')) return JSON.stringify({topics:[],assignments:[{role:'product',question:'什么值得优先治理'}],selections:[]});
     if (system.includes('你负责产品')) return JSON.stringify({candidates:[{title:'重复导入',hypothesis:'同一缺陷重复出现',evidence:refs}]});
     if (system.includes('独立反方')) return JSON.stringify({checks:[{candidate:'C1',keep:true,reason:'仍需复核'}]});
     if (system.includes('独立决定')) return JSON.stringify({summary:'先验证',ideas:[{candidate:'C1',kind:'opportunity',priority:'high',

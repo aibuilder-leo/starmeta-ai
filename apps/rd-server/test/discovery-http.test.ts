@@ -126,7 +126,7 @@ describe('global discovery HTTP',()=>{
     const previous=db.get('SELECT count(*) AS n FROM tasks');
     const mock=vi.spyOn(DshChatRuntime.prototype,'run').mockImplementation(async input=>{
       const {files,candidates}=JSON.parse(input.text);
-      const result=files ? {topics:['desktop','evaluation'],questions:['有什么新机会'],selections:files.length?[{file:files[0][0],terms:['setup']}]:[]} :
+      const result=files ? {topics:['desktop','evaluation'],assignments:['product','engineering','research'].map(role=>({role,question:'有什么新机会'})),selections:files.length?[{file:files[0][0],terms:['setup']}]:[]} :
         candidates ? input.system?.includes('"checks"') ? {checks:[]} : {summary:'材料不足',ideas:[]} : {candidates:[]};
       input.emit(JSON.stringify(result));
     });

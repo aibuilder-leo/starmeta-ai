@@ -35,26 +35,26 @@ function RuleForm({ view,busy,send }: { view:IntakeView; busy:boolean; send:Send
   const [existing,setExisting] = useState(false);
   const currentExpiry = view.rule && view.rule.mode!=='off' && Date.parse(view.rule.expiresAt)>Date.now() ? view.rule.expiresAt : null;
   const [unlimited,setUnlimited] = useState(!!currentExpiry && view.rule?.dailyLimit==='unlimited');
-  const [employeeId,setEmployee] = useState(view.rule?.employeeId ?? view.employees[0]?.id);
   const [repair,setRepair] = useState(view.rule?.mode !== 'off' && !!view.rule?.repairPaths);
   const [review,setReview] = useState(repair && view.rule?.repairTarget === 'ezone-review');
   const [goalOnly,setGoalOnly] = useState(!!view.rule?.goalOnly);
   const [mode,setMode] = useState<IntakeRule['mode']>(view.rule?.mode === 'off' ? 'observe' : view.rule?.mode ?? 'observe');
-  const canRepair = mode !== 'observe' && !!view.repairPaths && view.employees.some(e=>e.id===employeeId && e.canRepair);
+  const assigned = view.employees.find(e=>e.id===view.rule?.employeeId);
+  const developer = assigned?.canRepair ? assigned : view.employees.find(e=>e.canRepair);
+  const canRepair = mode !== 'observe' && !!view.repairPaths && !!developer;
+  const handler = repair && canRepair ? developer : assigned ?? view.employees.find(e=>!e.canRepair) ?? view.employees[0];
   return <form className="gi-settings" onSubmit={event => {
     event.preventDefault();
+    if (!handler || (repair && !canRepair)) return;
     const data = new FormData(event.currentTarget);
     const duration = String(data.get('days'));
-    const rule: IntakeRule = { mode,...(repair && canRepair ? {repairPaths:view.repairPaths} : {}),employeeId:String(data.get('employee')),
+    const rule: IntakeRule = { mode,...(repair && canRepair ? {repairPaths:view.repairPaths} : {}),employeeId:handler.id,
       ...(repair && canRepair && review && view.canRequestReview ? {repairTarget:'ezone-review' as const} : {}),
       ...(repair && canRepair && mode==='auto' && goalOnly ? {goalOnly:true as const} : {}),
       dailyLimit:unlimited ? 'unlimited' : Number(data.get('limit')),
       expiresAt:duration==='current' && currentExpiry ? currentExpiry : expiryFor(duration) };
     void send({ action:'configure',expectedVersion:view.version,rule,includeExisting:mode==='auto' && existing });
   }}>
-    <label>负责员工<select required name="employee" value={employeeId}
-      onChange={e=>{setEmployee(e.target.value);setRepair(false);setReview(false);setUnlimited(false);}}>
-      {view.employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>
     <label>接单方式<select value={mode} onChange={e => { setMode(e.target.value as IntakeRule['mode']); setExisting(false); setRepair(false); setReview(false); setUnlimited(false); }}>
       <option value="observe">仅观察</option><option value="confirm">逐条确认</option><option value="auto">自动接单</option>
     </select></label>
@@ -67,7 +67,7 @@ function RuleForm({ view,busy,send }: { view:IntakeView; busy:boolean; send:Send
     {mode!=='observe' && <label className="gi-existing"><input type="checkbox" checked={unlimited}
       onChange={e=>setUnlimited(e.target.checked)}/>不限接单量，按实际使用消耗模型额度</label>}
     {canRepair && <label className="gi-existing"><input type="checkbox" checked={repair}
-      onChange={e=>{setRepair(e.target.checked);setReview(false);}}/>分析并生成修复补丁</label>}
+      onChange={e=>{setRepair(e.target.checked);setReview(false);setUnlimited(false);setGoalOnly(false);}}/>分析并生成修复补丁</label>}
     {canRepair && repair && view.canRequestReview && <label className="gi-existing"><input type="checkbox" checked={review}
       onChange={e=>setReview(e.target.checked)}/>独立验证通过后，推送修复分支并提交 EzOne 评审</label>}
     {canRepair && repair && <p className="gi-existing">允许修改 {view.repairPaths!.join('、')}。
@@ -77,9 +77,10 @@ function RuleForm({ view,busy,send }: { view:IntakeView; busy:boolean; send:Send
     {mode==='auto' && <p className="gi-existing">默认接启用后新建的问题。旧问题需在启用后两次核验，确认转给 {view.assignee} 或从已解决、已关闭变为重开。</p>}
     {mode==='auto' && <label className="gi-existing"><input type="checkbox" checked={existing}
       onChange={e=>setExisting(e.target.checked)}/>同时接手启用前符合条件的问题</label>}
+    {repair && !canRepair && <p role="alert">修复权限已变化，请重新选择接单方式并核对授权。</p>}
     <div className="gi-bar"><span>{mode==='observe' ? '只登记问题，不创建任务。' : canRepair && repair
-      ? '修复使用员工的模型额度，完成后可在任务中查看差异。' : '只读分析会使用员工的模型额度。创建分支需再次确认。'}</span>
-      <button className="btn ink sm" disabled={busy}>{mode==='auto' ? '授权自动接单' : '保存并检查'}</button></div>
+      ? '修复使用模型额度，完成后可在任务中查看差异。' : '只读分析会使用模型额度。创建分支需再次确认。'}</span>
+      <button className="btn ink sm" disabled={busy || !handler || repair && !canRepair}>{mode==='auto' ? '授权自动接单' : '保存并检查'}</button></div>
   </form>;
 }
 
@@ -191,12 +192,12 @@ export function IntakePanel({ projectId,onHire,refresh }: {projectId:string;onHi
           expectedVersion:view.version,expectedSwitch:pickup.revision,enabled:!pickup.enabled})}/>
         <b>自动接单已{pickup.enabled ? '开启' : '关闭'}</b></div> :
         <b>{!rule ? '未启用' : expired ? '授权已到期' : modeName[rule.mode]}</b>}
-        {rule && active && <span>{handler?.name ?? '员工不可用'} · {rule.mode!=='observe' && (rule.repairTarget ? '修复并提交 EzOne 评审，不合并 · ' : rule.repairPaths ? '生成修复补丁 · ' : '只读分析 · ')}
+        {rule && active && <span>{handler ? '星伴' : '岗位不可用'} · {rule.mode!=='observe' && (rule.repairTarget ? '修复并提交 EzOne 评审，不合并 · ' : rule.repairPaths ? '生成修复补丁 · ' : '只读分析 · ')}
           {rule.dailyLimit==='unlimited' ? '不限接单量' : '每 24 小时最多 '+rule.dailyLimit+' 单'} · {date(rule.expiresAt)} 到期</span>}</div>
       {pickup && <p>{pickup.enabled ? '关闭后仍同步卡片，已接任务继续处理。' : '仍在同步卡片，已接任务继续处理。开启后会重新核验积压的新卡。'}</p>}
       {pickup && rule?.repairPaths && <GoalEntry view={view}/>}
-      {view.employees.length===0 ? <div className="gi-bar"><span>项目还没有能读代码并提交报告的员工。</span>
-        <button className="btn sm" onClick={onHire}>添加员工</button></div> :
+      {view.employees.length===0 ? <div className="gi-bar"><span>星伴还没有该项目的代码读取与报告权限。</span>
+        <button className="btn sm" onClick={onHire}>配置执行岗位</button></div> :
         <details key={view.version} open={!active}><summary>配置接单规则</summary>
           <RuleForm view={view} busy={busy} send={send}/></details>}
     </div>

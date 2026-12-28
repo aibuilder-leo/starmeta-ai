@@ -176,7 +176,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
   return <>
     <div className="goal-heading">
       <div><div className="goal-row"><span className="goal-badge" data-tone={state}>{states[state]}</span>
-        <small>{g.project} · {g.employee} · {modes[b.mode]}</small>
+        <small>{g.project} · 星伴 · {modes[b.mode]}</small>
         {b.origin&&<small>来自{b.origin.kind==='discovery'?'主动探索':'项目专项'} · 已采纳</small>}</div>
         <h1>{g.plan.title}</h1></div>
       {g.unread&&<button disabled={busy} onClick={()=>void act('read')}>标记已读</button>}
@@ -215,7 +215,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
         </div></details>}
     </div>
     <section>
-      <div className="goal-row"><h2>工作计划</h2><small>第 {g.revision} 版 · {g.plan.planner==='rules'?'按接单规则规划':g.plan.planner==='model'?'员工规划':'模拟规划'}</small></div>
+      <div className="goal-row"><h2>工作计划</h2><small>第 {g.revision} 版 · {g.plan.planner==='rules'?'按接单规则规划':g.plan.planner==='model'?'星伴规划':'模拟规划'}</small></div>
       <p>{g.plan.approach}</p>
       {g.plan.recheck&&<Recheck key={g.revision} g={g} busy={busy||editing} send={send}/>}
       {!!g.plan.lessons.length&&(!g.plan.recheck||g.plan.lessons.length>1)&&<details>
@@ -233,7 +233,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
         {(state==='achieved'||(state==='rechecking'&&g.review.learnedAt))&&<div className="goal-row">
           {g.review.learnedAt?<button disabled={busy} onClick={()=>void act('forget')}>停止复用</button>:
             <button disabled={busy||!lesson.trim()} onClick={()=>void send({action:'learn',...version(g),lesson})}>确认经验</button>}
-          <small>经验仅用于本人在同项目委托给同一员工的同类目标。个人主动探索可参考核验数量、重开次数和指标达标情况，不读取目标原文或观测来源。</small>
+          <small>经验仅用于本人在同项目由同一岗位执行的同类目标。个人主动探索可参考核验数量、重开次数和指标达标情况，不读取目标原文或观测来源。</small>
         </div>}</div></section>}
     <section><h2>跟进记录</h2>
       <ol className="goal-timeline">{g.events.map((e,i)=><li key={e.at+i} data-tone={e.kind}>

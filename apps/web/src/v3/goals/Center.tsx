@@ -21,7 +21,7 @@ function List({center}:{center:GoalCenter}) {
   const visible=all.filter(filter[tab].test).sort((a,b)=>Number(b.unread)-Number(a.unread));
   return <>
     <div className="goal-heading">
-      <div><h1>我的目标</h1><p>{all.length ? '按最新一轮的交付证据核对进度。' : '交给一位员工持续负责，关键变化会在这里提醒你。'}</p></div>
+      <div><h1>我的目标</h1><p>{all.length ? '按最新一轮的交付证据核对进度。' : '交给星伴持续跟进，关键变化会在这里提醒你。'}</p></div>
       <a className="goal-primary" href={goalLink('new')}><WorkspaceIcon name="plus"/>委托目标</a>
     </div>
     {center.goals.length>0&&<div className="goal-filters">
@@ -35,7 +35,7 @@ function List({center}:{center:GoalCenter}) {
     {!center.goals.length?<div className="goal-empty">
       <div className="goal-orbit"><WorkspaceIcon name="goal" size={40}/></div>
       <h2>先交办一个有明确结果的目标</h2>
-      <p>例如，跟进本周所有高优先级缺陷，逐一核对候选修复。问题重开时，员工会重新排期。</p>
+      <p>例如，跟进本周所有高优先级缺陷，逐一核对候选修复。问题重开时，星伴会重新排期。</p>
       <a href={goalLink('new')}>开始规划 →</a>
     </div>:!visible.length?<p className="goal-empty">当前范围内没有目标。</p>:
     <ul className="goal-cards">{visible.map(g=><li key={g.id}><a href={goalLink(g.id)} className="goal-card">

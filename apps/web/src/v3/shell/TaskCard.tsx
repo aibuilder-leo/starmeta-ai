@@ -88,8 +88,6 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
   const [selected, select] = useState<Partial<Record<TaskCardStage,string>>>({});
   const [error, setError] = useState('');
   const analysis = card.workType === 'analysis';
-  const count = new Set(card.assignments.flatMap(a => a.employeeId ? [a.employeeId] : [])).size;
-  const team = count ? new Intl.NumberFormat('zh-Hans-CN-u-nu-hanidec').format(count) + '位员工和你' : '你和后续加入的员工';
   const label = (stage: TaskCardStage) => analysis ? '只读分析' : labels[stage];
   const stages: TaskCardStage[] = analysis ? ['design'] : (editing ? needsDesign : card.needsDesign) ? ['design','build','review'] : ['build','review'];
   const update = async (fn: () => Promise<void>) => {
@@ -122,13 +120,18 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
     const employee = employees.find(e => e.id === assigned(stage));
     return employee?.projectReadiness !== undefined && !readyForProject(employee, card.projectId);
   };
+  const checkRoles = stages.some(stage => {
+    const id = assigned(stage);
+    if (card.assignments.some(a => a.stage === stage && a.problem)) return true;
+    return id ? !employees.some(e => e.id === id) || stale(stage) : stage !== 'review';
+  });
   const noAnalyst = analysis && card.state==='proposed' && !assigned('design') && !card.eligibleEmployeeIds?.design.length;
   const available = employees.filter(e => readyForProject(e, card.projectId) && (e.templateId==='architect' || e.skills?.includes('observe')));
   const pending = employees.find(e => e.projectIds?.includes(card.projectId) && (e.state==='needs_setup' || projectStatus(e, card.projectId)?.status === 'needs_setup'));
   return <>{card.requestText && !repeated && <div className="m me"><div className="bubble">{card.requestText}</div></div>}
     <div className="m"><AssistantMark/><div className="body"><div className="who">星伴<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
-        <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，员工会查看项目代码并提交分析报告。' : '任务卡已整理好，请核对验收条件和分工。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : card.title}</h2>
+        <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，星伴会查看项目代码并提交分析报告。' : '星伴已整理好任务卡，请核对验收条件和交付方式。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : card.title}</h2>
           {card.latestBranch && <p>启动时核对 GitHub 最新主分支 {project?.baseBranch}，无法确认时暂停，不使用旧版本代替。</p>}
           {limitSource && <details><summary>{analysis ? '沿用本次对话的分析范围' : '沿用本次对话中「不要推送」的要求'}</summary><p>{limitSource}</p></details>}
           {!followUp && card.lastFollowUp && <p role="status">{card.lastFollowUp==='apply' ? '已将补充加入验收条件。' : '上一条仅用于讨论，任务要求未变。'}</p>}
@@ -153,7 +156,11 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
               {onHire ? '请选择具备问题分析能力的员工。' : '请项目负责人配置具备问题分析能力的员工。'}</p>
             {onHire && <div className="acts"><a className="btn" href={adminLink('project','run',card.projectId)}>检查项目配置</a>
               <button type="button" className="btn" onClick={onHire}>新建员工</button></div>}
-          </div> : <div className="assign">{stages.map(stage => {
+          </div> : <details className="task-roles" open={!!editing || checkRoles}>
+            <summary>{editing ? '调整执行岗位' : checkRoles ? '分工需要确认' : '查看星伴的分工'}
+              {!analysis && !editing && !checkRoles && <span> · {assigned('review') ? '含交叉检查' : '未安排交叉检查'}</span>}
+            </summary>
+            <div className="assign">{stages.map(stage => {
             const e = employees.find(e => e.id === assigned(stage));
             const role = e && employeeRole(e);
             const problem = card.assignments.find(a => a.stage === stage)?.problem;
@@ -165,11 +172,11 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
                 {employees.filter(e => valid(e, stage)).map(e => <option value={e.id} key={e.id}>{e.name}</option>)}</select>
                 : e ? ' · ' + e.name + (role && role !== e.name ? '（' + role + '）' : '') : optional ? ' · 未安排，可选' : ' · 待分配'}</span>
               {!editing && !optional && (!e || stale(stage) ? <span className="chip warn">{problem ?? '请重新选择员工'}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
-          })}</div>}
+          })}</div></details>}
           {editing && !analysis && !employees.some(e => valid(e,'review')) &&
             <p className="tiny" role="status">暂无其他在线员工可交叉检查。添加本项目的评审员工后，点击「刷新名单」。</p>}
           {editing && !analysis && !card.baseline && !card.reportSource && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
-          {card.state === 'proposed' && !noAnalyst && <div className="task-disclosure">{'开始后会自动建一个任务群，' + team + '都在群里。群内可见任务和项目上下文，私聊仍仅本人可见。'}</div>}
+          {card.state === 'proposed' && !noAnalyst && <div className="task-disclosure">开始后将创建任务群。你和参与分工的岗位可见任务和项目上下文，私聊仍仅本人可见。</div>}
           {followUp && !editing && !editingCriteria && <FollowUp key={followUp.id} card={card} turn={followUp}
             busy={busy || !!waiting || followUp.state==='running'} decide={value=>void update(async()=>{
               onUpdate(await cardApi.followUp(card,value));
@@ -179,7 +186,7 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
             <p>草稿已保留。确认检出后，仍需单独开始任务。</p>
             {onHire && <button type="button" className="btn sm" disabled={busy} onClick={() => setAuthorize(true)}>确认检出</button>}
             {authorize && onHire && <div className="project-draft"><Dialog open title="确认代码检出到云端沙箱" onClose={() => { if (!busy) setAuthorize(false); }}>
-              <p>允许「{project.name}」在本次及后续任务中检出到云端沙箱。员工读取的代码会发送给已配置的模型服务。可在项目运行设置中撤销。</p>
+              <p>允许「{project.name}」在本次及后续任务中检出到云端沙箱。星伴读取的代码会发送给已配置的模型服务。可在项目运行设置中撤销。</p>
               <div className="acts">
                 <button type="button" className="btn" disabled={busy} onClick={() => setAuthorize(false)}>取消</button>
                 <button type="button" className="btn ink" disabled={busy} onClick={() => void update(async () => {

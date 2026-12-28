@@ -4,6 +4,7 @@ import { assistantRoute, type AssistantRoute } from '../assistant/route';
 export type ShellRoute =
   | AssistantRoute
   | { name: 'home' }
+  | { name: 'intake'; id?: string }
   | { name: 'explore'; id?: string }
   | { name: 'goals'; id?: string }
   | { name: 'brief'; id?: string }
@@ -27,6 +28,7 @@ export function parseShellRoute(rawHash: string): ShellRoute {
     if (parts[0] === 'admin' && id === 'project' && parts[2]) return { name: 'admin', section: 'project', id: decodeURIComponent(parts[2]), tab: projectTab(parts[3]) };
     if (parts[0] === 'admin' && id === 'settings') return { name: 'admin', section: 'settings', tab: settingsTab(parts[2]) };
     if (parts[0] === 'p' && id) return { name: 'admin', section: 'project', id, tab: projectTab(parts[2]) };
+    if (parts[0] === 'intake') return { name: 'intake', id };
     if (parts[0] === 'explore') return { name: 'explore', id };
     if (parts[0] === 'goals') return { name:'goals', id };
     if (parts[0] === 'settings') return { name: 'admin', section: 'settings', tab: settingsTab(id) };

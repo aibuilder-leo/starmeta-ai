@@ -58,14 +58,17 @@ export const GroupWorkRequest = z.strictObject({ ...workFields, expectedVersion:
 export const GroupWorkStart = z.strictObject({ expectedVersion: groupVersion, requestId: id.optional() });
 const delegates = z.array(z.strictObject({ employeeId: id, subject: z.string().trim().min(1).max(80) }))
   .max(3).refine(rows => unique(rows.map(r => r.employeeId)));
-export const GroupTeam = z.strictObject({ groupId: id, groupVersion, workId: id, delegates });
-export const GroupWorkPlan = z.strictObject({
+// A temporary worker inherits the lead's execution role. It cannot name an identity or grant itself permissions.
+const delegation = z.strictObject({ delegates, assistantTask: z.string().trim().min(1).max(80).optional() })
+  .refine(row => !row.assistantTask || !row.delegates.length);
+export const GroupTeam = delegation.safeExtend({ groupId: id, groupVersion, workId: id });
+export const GroupWorkPlan = delegation.safeExtend({
   // Existing group drafts predate read-only dispatch and always describe development.
   workKind: z.enum(['analysis', 'code']).optional(),
   summary: z.string().trim().min(1).max(80), acceptance: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
-  delegates, reviewEmployeeId: id.nullable(),
+  reviewEmployeeId: id.nullable(),
 }).refine(row => !row.delegates.some(d => d.employeeId === row.reviewEmployeeId))
-  .refine(row => row.workKind !== 'analysis' || (!row.delegates.length && row.reviewEmployeeId === null));
+  .refine(row => row.workKind !== 'analysis' || (!row.assistantTask && !row.delegates.length && row.reviewEmployeeId === null));
 export const GroupWork = z.strictObject({
   id, groupId: id, groupVersion, messageId: id, text: demand, createdAt: z.string(), authorId: id, canStart: z.boolean(),
   leadEmployeeId: id, plan: GroupWorkPlan, taskId: id.nullable(), state: z.string().min(1),

@@ -15,8 +15,8 @@ import { Av, meColor } from '../parts';
 import { adminLink } from '../route';
 import { Confirm, Row, Toggle } from './parts';
 
-export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: string; overview: Overview | null;
-  identity: RdIdentity | undefined; refresh: () => void }) {
+export function SettingsAdmin({ tab, overview, identity, refresh, onHire }: { tab: string; overview: Overview | null;
+  identity: RdIdentity | undefined; refresh: () => void; onHire: () => void }) {
   const [employeeId, setEmployeeId] = useState('');
   const [prefs, setPrefs] = useState(readNotificationPrefs);
   const [metrics, setMetrics] = useState<MetricsView>();
@@ -71,6 +71,9 @@ export function SettingsAdmin({ tab, overview, identity, refresh }: { tab: strin
     {tab === 'runtime' && <RuntimeCapabilityEntries overview={overview} />}
     {tab === 'integrations' && identity?.platformAdmin && <RuntimeIntegrationsAdmin overview={overview} />}
     {tab === 'kstaff' && !readOnly && (!oidcMode || identity?.platformAdmin) && <KstaffReports />}
+    {tab === 'runtime' && !readOnly && overview && (!oidcMode || identity?.features?.employeeRoles) &&
+      <section className="admin-card"><Row label="星伴的执行岗位"><button type="button" className="btn sm" onClick={onHire}>配置新岗位</button></Row>
+        <p className="tiny admin-card-note">岗位限定项目权限、工具和模型。星伴根据任务选择岗位，统一汇总工作成果。</p></section>}
     {tab === 'runtime' && !readOnly && !!overview?.employees?.length && <>
       <section className="admin-card admin-employee-model"><div className="admin-card-heading"><div><strong>员工模型</strong><span className="tiny">为特定员工覆盖平台默认模型</span></div><select className="btn sm emp-model-picker" aria-label="选择员工配置模型" value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
           <option value="">选择员工</option>

@@ -6,12 +6,12 @@ import { assertPersonalTextSafe } from '../personal/discovery';
 import { log } from '../log';
 import { Topic, publicResearch } from './public';
 import type { Materials } from './materials';
-import { withDiscoveryTeam, type Role } from './team';
+import { perspectives, withDiscoveryTeam, type Role } from './team';
 
 const line = (max:number) => z.string().trim().min(1).max(max);
 const planSchema=z.strictObject({
-  questions:z.array(line(180)).min(1).max(10).transform(xs=>xs.length<=5?xs:[...xs.slice(0,4),xs.at(-1)!]),
-  topics:z.array(Topic).min(2).max(6),
+  assignments:z.array(z.strictObject({role:z.enum(perspectives),question:line(90)})).min(1).max(perspectives.length),
+  topics:z.array(Topic).max(6),
   selections:z.array(z.strictObject({file:line(26),terms:z.array(line(64)).min(1).max(10).transform(xs=>xs.slice(0,5))})).max(8),
 });
 const draftSchema=z.strictObject({
@@ -42,9 +42,13 @@ const common = [
   '仅输出指定 JSON，简洁中文，不加解释或 Markdown。所有证据引用使用给出的 S 编号。建议必须有内部证据，允许明确说证据不足。',
 ].join('\n');
 const prompts: Record<Role,string> = {
-  plan: '你是星伴主 Agent。无需等待用户指定任务，综合项目迭代和用户反馈，主动提出最值得追查的问题和未来机会，跨项目寻找遗漏。提出一到五个问题，每个不超过 180 字，其中包含用户下一版的工作方式可以如何改变。'
-    +'从 automation、desktop、evaluation、collaboration、memory、tooling 选择 2 到 6 个相关公开研究方向。选择最多 8 个实际可读的文件，兼顾不同项目，每个给出 1 到 5 个可能命中关键逻辑的具体短词，单词最多 64 字符，不要泛用 import 或 export。没有文件可返回空。'
-    +'输出 {"questions":["问题"],"topics":["automation","evaluation"],"selections":[{"file":"P1:F1","terms":["词"]}]}。',
+  plan: '你是星伴主 Agent。无需等待用户指定任务，综合项目证据、反馈和关注方向，决定本轮需要哪些临时助手。'
+    +'按需选 1 到 3 个不同角色，每人分配一个具体问题，限 90 字。product 核对用户体验，engineering 核查工程交付和源码，research 研究外部变化。'
+    +'不限定方向时兼顾当前痛点和未来机会。聚焦单一问题时只安排必要角色。独立复核和最终判断另有安排。'
+    +'包含 research 时从 automation、desktop、evaluation、collaboration、memory、tooling 选择 2 到 6 个不同主题，否则 topics 填 []。'
+    +'包含 engineering 且 files 不为空时，selections 选 1 至 8 项。每项只含 file（清单中的文件编号）与 terms（1 到 5 个短词的数组，每词最多 64 字符），'
+    +'例如 {"file":"P1:F1","terms":["status","待处理"]}。其余情况 selections 填 []。'
+    +'仅产品体验的输出示例 {"assignments":[{"role":"product","question":"哪个操作让用户重复输入？"}],"topics":[],"selections":[]}。',
   product:'你负责产品与用户体验。从任务、反馈、验收、卡片和文档还原具体障碍，寻找没有人提单的重复劳动或未满足需求。',
   engineering:'你负责工程与交付。核实状态、代码片段、失败及验收证据。不要凭变更标题或缺失片段断言存在代码缺陷。找出可复验的风险或可复用能力。',
   research:'你负责技术、市场和竞品研究。只提新的产品实验。把真实内部痛点与公开研究、社区反馈、工具演进结合，每项都要引用内部和外部两类材料。设想新增能力如何让用户少做一个操作或少一次失败，并提出可以低成本证伪的小实验。解释启发和差异，不照搬竞品，若外部材料不可用可返回空。',
@@ -65,14 +69,16 @@ function requireEvidence(keys:string[],sources:DiscoverySignal[],crossCheck=fals
 }
 
 export async function runDiscovery(o:Options):Promise<DiscoveryReport> {
-  const {material:m,rounds,active,signal}=o;
-  if(rounds.simulated || !active())throw Error('discovery unavailable');
+  const {material:m,rounds}=o;
+  if(rounds.simulated || !o.active())throw Error('discovery unavailable');
   const feedback=o.previous.flatMap(r=>r.ideas.filter(i=>i.decision)
     .map(i=>({title:i.title,decision:i.decision}))).slice(0,16);
   const last=o.previous[0];
   const prior=last?.ideas.map(i=>({title:i.title,at:last.createdAt,
     refs:last.signals.filter(s=>i.evidence.includes(s.id)).map(s=>s.ref)}));
   const base={projects:m.projects,focus:o.focus||'主动探索，不限定方向',feedback,prior};
+  let signal = o.signal;
+  const active=()=>!signal.aborted && o.active();
   async function ask<T>(role:Role,data:object,check:(input:unknown)=>T,guide=''):Promise<T>{
     let correction='';
     for(let retry=0;retry<2;retry++){
@@ -100,41 +106,44 @@ export async function runDiscovery(o:Options):Promise<DiscoveryReport> {
   }
 
   let current:DiscoveryStep[]=[];
-  const result=await withDiscoveryTeam(o.runId,active,o.persist,team=>{current=team;o.update(team);},async step=>{
+  const result=await withDiscoveryTeam(o.runId,active,o.persist,team=>{current=team;o.update(team);},async (step,assign,lifetime)=>{
+    signal=AbortSignal.any([o.signal,lifetime]);
     const plan=await step('plan',()=>ask('plan',{
       signals:compact(m.sources),files:m.files.map(f=>[f.id,f.path]),gaps:m.gaps,
     },input=>{
       const p=planSchema.parse(input);
-      if(new Set(p.topics).size<2 || p.selections.some(f=>!m.files.some(x=>x.id===f.file)) ||
-        (m.files.length && !p.selections.length))throw Error('selection');
+      const roles=new Set(p.assignments.map(a=>a.role));
+      if(roles.size!==p.assignments.length ||
+        (roles.has('research') ? new Set(p.topics).size<2 : p.topics.length>0) ||
+        (roles.has('engineering') && m.files.length ? !p.selections.length : p.selections.length>0) ||
+        p.selections.some(f=>!m.files.some(x=>x.id===f.file)))throw Error('selection');
       return p;
     }));
+    await assign(plan.assignments);
+    const questions=plan.assignments.map(a=>a.question);
     const internal=m.sources.slice();
-    async function propose(role:'product'|'engineering'|'research',sources:DiscoverySignal[]) {
-      return ask(role,{questions:plan.questions,signals:compact(sources),gaps:m.gaps},input=>{
+    const groups=await Promise.all(plan.assignments.map(({role,question})=>step(role,async()=>{
+      let sources=internal;
+      if(role==='engineering'){
+        await m.inspect(plan.selections);
+        sources=m.sources.filter(s=>s.projectId!==null);
+      } else if(role==='research'){
+        const external=await (o.research??publicResearch)(plan.topics,signal);
+        if(!active())throw Error('discovery inactive');
+        m.gaps.push(...external.gaps);
+        for(const source of external.signals)m.add(null,source);
+        sources=m.sources.filter(s=>s.kind!=='code');
+      }
+      return ask(role,{questions:[question],signals:compact(sources),gaps:m.gaps},input=>{
         const {candidates}=draftSchema.parse(input);
         const external=role==='research' && sources.some(s=>s.projectId===null);
         for(const c of candidates)requireEvidence(c.evidence,sources,external);
         return candidates.map(c=>({...c,perspective:role==='research'?'未来迭代实验':role==='product'?'用户工作流程':'工程交付'}));
       });
-    }
-    const groups=await Promise.all([
-      step('product',()=>propose('product',internal)),
-      step('engineering',async()=>{
-        await m.inspect(plan.selections);
-        return propose('engineering',m.sources.filter(s=>s.projectId!==null));
-      }),
-      step('research',async()=>{
-        const external=await (o.research??publicResearch)(plan.topics,signal);
-        if(!active())throw Error('discovery inactive');
-        m.gaps.push(...external.gaps);
-        for (const source of external.signals)m.add(null,source);
-        return propose('research',m.sources.filter(s=>s.kind!=='code'));
-      }),
-    ]);
+    })));
     const candidates=groups.flat().map((c,i)=>({...c,candidate:'C'+(i+1)}));
     const cited=new Set(candidates.flatMap(c=>c.evidence));
-    const payload={questions:plan.questions,signals:compact(m.sources.filter(s=>cited.has(s.id))),gaps:m.gaps};
+    const payload={questions,signals:compact(m.sources.filter(s=>cited.has(s.id))),gaps:m.gaps};
     const checks=await step('critic',()=>ask('critic',{...payload,candidates},input=>{
       const {checks}=reviewSchema.parse(input);
       if(checks.length!==candidates.length||candidates.some(c=>checks.filter(v=>v.candidate===c.candidate).length!==1))throw Error('review');
@@ -150,7 +159,7 @@ export async function runDiscovery(o:Options):Promise<DiscoveryReport> {
     const guide=['标题至多 90 字。每条 evidence 只能从当前 candidate 右侧选择 2 到 8 个不同编号，不可混入其他候选的依据。',
       '合并相似建议时只保留一个主张及其证据。机会需引用至少两种来源类型或项目。无法满足时舍弃该条。',
       ...retained.map(c=>c.candidate+' → '+c.evidence.join(', '))].join('\n');
-    return step('lead',()=>ask('lead',{questions:plan.questions,signals,gaps:m.gaps,candidates:retained},input=>{
+    return step('lead',()=>ask('lead',{questions,signals,gaps:m.gaps,candidates:retained},input=>{
       const {summary,ideas}=finalSchema.parse(input);
       const used=new Set<string>();
       const resolved=ideas.map(({candidate,...idea})=>{

@@ -24,11 +24,12 @@ async function scenario() {
     {id:'a', name:'项目甲', records:[{kind:'task', title:'下载统计', ref:'A1', detail:'需要了解更新采用情况。'}]},
     {id:'b', name:'项目乙', records:[{kind:'review', title:'离线验收', ref:'B1', detail:'断网后更新失败。'}]},
   ], signal);
-  const plan = reply({questions:['更新体验如何验证？'], topics:['desktop','evaluation'], selections:[]});
+  const plan = reply({assignments:['product','engineering','research'].map(role=>({role,question:'更新体验如何验证？'})), topics:['desktop','evaluation'], selections:[]});
   const draft = reply({candidates:[rejected,retained]});
   const critic = reply({checks:[reject,keep]});
   const lead = reply(publish([idea]));
   const instructions:string[]=[];
+  const requests: {system:string;input:Request}[]=[];
   const execute = () => runDiscovery({
     runId:randomUUID(), trigger:'manual', focus:'', previous:[], material, signal, active:()=>true,
     persist:vi.fn(), update:vi.fn(),
@@ -41,6 +42,7 @@ async function scenario() {
     }),
     rounds:{ simulated:false, async run(_purpose,system,text) {
       const input:Request = JSON.parse(text);
+      requests.push({system,input});
       if (input.files) {
         const value = plan(input);
         return typeof value==='string' ? value : JSON.stringify(value);
@@ -54,7 +56,7 @@ async function scenario() {
       return JSON.stringify({candidates:[]});
     } },
   });
-  return {execute,plan,draft,critic,lead,instructions};
+  return {execute,plan,draft,critic,lead,instructions,requests};
 }
 
 beforeEach(() => { vi.stubEnv('STARMATE_LOG_LEVEL','silent'); });
@@ -134,10 +136,30 @@ it.each([false,true])('allows an empty report when no candidate survives (has dr
 it('shares a single correction budget between malformed JSON and a selection outside the file inventory', async () => {
   const {execute,plan,draft} = await scenario();
   plan.mockReturnValueOnce('{').mockReturnValueOnce({
-    questions:['定位更新失败。'], topics:['desktop','evaluation'],
+    assignments:['product','engineering','research'].map(role=>({role,question:'定位更新失败。'})), topics:['desktop','evaluation'],
     selections:[{file:'P1:F99',terms:['retry']}],
   });
   await expect(execute()).rejects.toThrow(/plan/);
   expect(plan).toHaveBeenCalledTimes(2);
   expect(draft).not.toHaveBeenCalled();
+});
+
+it('lets the lead choose one internal perspective without invoking research or inspecting files',async()=>{
+  const {execute,plan,critic,lead,requests}=await scenario();
+  plan.mockReturnValue({assignments:[{role:'product',question:'谁在等待验收？'}],topics:[],selections:[]});
+  critic.mockReturnValue({checks:[]});
+  lead.mockReturnValue(publish([]));
+  const report=await execute();
+  expect(report.team.map(s=>s.id)).toEqual(['plan','product','critic','lead']);
+  expect(requests).toHaveLength(4);
+  expect(requests[1]?.input).toMatchObject({questions:['谁在等待验收？']});
+  expect(report.gaps).not.toContain('尚无连续一周的统计。');
+  expect(report.signals.every(s=>s.projectId!==null)).toBe(true);
+});
+
+it.each([['unknown'],['engineering','engineering'],['lead'],[]])('rejects unsupported or repeated assignments %s before starting workers',async(...roles)=>{
+  const {execute,plan,requests}=await scenario();
+  plan.mockReturnValue({assignments:roles.map(role=>({role,question:'有什么问题？'})),topics:[],selections:[]});
+  await expect(execute()).rejects.toThrow(/plan/);
+  expect(requests).toHaveLength(2);
 });

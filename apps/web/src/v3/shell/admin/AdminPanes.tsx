@@ -13,7 +13,7 @@ import '../project-entry.css';
 export function AdminPanes({ section, tab, projectId, overview, identity, meetings, onHire, onChanged, collapsed, onToggle }: {
   section: 'settings' | 'project'; tab: string; projectId: string | undefined; overview: Overview | null; identity: RdIdentity | undefined;
   meetings: boolean;
-  onHire: (id: string) => void; onChanged: () => void; collapsed: boolean; onToggle: () => void;
+  onHire: (id?: string) => void; onChanged: () => void; collapsed: boolean; onToggle: () => void;
 }) {
   const [selectedRelease, select] = useState<ReleaseView>();
   const [notice, setNotice] = useState('');
@@ -39,7 +39,7 @@ export function AdminPanes({ section, tab, projectId, overview, identity, meetin
           if (collapsed) onToggle();
           window.dispatchEvent(new Event('sm-open-right'));
         }} /> : <div className="admin-project-content"><ProjectAdmin tab={selected} project={project} onHire={() => onHire(project.id)} overview={overview} canManage={canManage} identity={identity} refresh={onChanged} notify={setNotice} /></div> :
-        <SettingsAdmin tab={selected} overview={overview} identity={identity} refresh={onChanged} />}
+        <SettingsAdmin onHire={() => onHire()} tab={selected} overview={overview} identity={identity} refresh={onChanged} />}
       {notice && <p className="tiny" role="status">{notice}</p>}</div></div></main>
     <section aria-label={selectedRelease ? '发布详情' : '说明'} className={'pane admin-help-pane' + (collapsed ? ' collapsed' : '')}><div className="rail"><button className="icon" title="展开" onClick={onToggle}>◫</button></div>
       {selectedRelease ? <ReleaseDetail key={selectedRelease.id} release={selectedRelease} back={() => select(undefined)} /> :

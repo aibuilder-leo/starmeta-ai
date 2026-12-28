@@ -4,26 +4,22 @@ import { emptyTeamState, type teamProjectionDefinition } from '@deepseek-ai/dsh-
 import { SessionId, SessionSeq, type SessionEvent, type SessionEventMap } from '@deepseek-ai/dsh-session';
 import type { DiscoveryStep } from '@starmeta-ai/contracts/rd';
 
-export type Role = 'plan' | 'product' | 'engineering' | 'research' | 'critic' | 'lead';
+export const perspectives = ['product','engineering','research'] as const;
+type Perspective = typeof perspectives[number];
+type Assignment = { role: Perspective; question: string };
+export type Role = 'plan' | Perspective | 'critic' | 'lead';
 type Step = <R>(id: Role, work: () => Promise<R>) => Promise<R>;
 type Agent = Parameters<TeamService['createTask']>[0];
-const tasks: [Role, string, Role[]][] = [
-  ['plan', '星伴确定研究方向', []],
-  ['product', '梳理用户需求和产品体验', ['plan']],
-  ['engineering', '核对工程与交付证据', ['plan']],
-  ['research', '研究技术趋势和外部机会', ['plan']],
-  ['critic', '独立查找反例和证据缺口', ['product', 'engineering', 'research']],
-  ['lead', '星伴综合判断迭代优先级', ['critic']],
-];
+const labels = { product:'产品体验', engineering:'工程交付', research:'外部研究' };
 
 /**
- * Host one DSH TeamService per run. StarMate supplies a closed roster of read-only
- * workers and a synchronous journal. DSH owns the DAG, CAS, claims and projection.
- * Only the Lead session is journaled. No model receives a mutable board handle.
+ * StarMate owns one board. Only the planning task exists before the lead decides
+ * which perspectives to delegate. Each worker exists for the duration of its
+ * read-only round. The lead's DSH journal outlives those sessions for replay.
  */
 export async function withDiscoveryTeam<T>(runId: string, active: () => boolean,
   persist: (event: unknown) => void, update: (steps: DiscoveryStep[]) => void,
-  run: (step: Step) => Promise<T>): Promise<T> {
+  run: (step: Step, assign: (jobs: readonly Assignment[]) => Promise<void>, signal: AbortSignal) => Promise<T>): Promise<T> {
   const rootId = SessionId(runId);
   let state = emptyTeamState(rootId);
   let projection: typeof teamProjectionDefinition;
@@ -51,15 +47,14 @@ export async function withDiscoveryTeam<T>(runId: string, active: () => boolean,
     },
   };
   const lead = { id: rootId, session } as Agent;
-  const roster = new Map<Role, Agent>(tasks.map(([role]) => [role,
-    role === 'plan' || role === 'lead' ? lead : { id: SessionId(runId + '/' + role) } as Agent,
-  ]));
+  const roster = new Map([[rootId, lead]]);
+  const lifetime = new AbortController();
   const ctx = new Context();
   ctx.provide('agents', roster);
   ctx.provide('subagents', {
     rootOf(caller: Agent) {
       check();
-      if (![...roster.values()].includes(caller)) throw Error('未知探索成员。');
+      if (roster.get(caller.id) !== caller) throw Error('未知探索成员。');
       return lead;
     },
     namesOf: (caller: Agent) => ({ self: caller === lead ? 'lead' : caller.id.slice(runId.length + 1) }),
@@ -75,33 +70,56 @@ export async function withDiscoveryTeam<T>(runId: string, active: () => boolean,
       } };
     },
   });
-  const fiber = await ctx.plugin(TeamService, { maxTasks: tasks.length });
+  const fiber = await ctx.plugin(TeamService, { maxTasks: perspectives.length + 3 });
   const board = ctx.agentTeams;
   const created = new Map<Role, TeamTaskView>();
   const pending = new Set<Promise<unknown>>();
   function publish(failure = false) {
     if (!active()) return;
-    update(tasks.map(([id, title], index): DiscoveryStep => {
+    update([...created].map(([id, { subject: title }], index): DiscoveryStep => {
       const status = state.tasks[index]?.status;
       if (status === 'completed') return { id, title, state: 'done' };
       if (failure && (id === failed || status === 'in_progress')) return { id, title, state: 'failed' };
       return { id, title, state: status === 'in_progress' ? 'running' : 'pending' };
     }));
   }
+  async function create(role: Role, title: string, blockers: Role[]) {
+    check();
+    created.set(role, await board.createTask(lead, {
+      subject: title, description: title, blockedBy: blockers.map(id => created.get(id)!.id),
+    }));
+  }
+  async function assign(jobs: readonly Assignment[]) {
+    const roles = jobs.map(job => job.role);
+    if (created.size !== 1 || state.tasks[0]?.status !== 'completed' || !roles.length ||
+        new Set(roles).size !== roles.length || roles.some(role => !perspectives.includes(role)))
+      throw Error('探索分工无效。');
+    for (const {role,question} of jobs) await create(role, labels[role]+' · '+question, ['plan']);
+    await create('critic', '独立查找反例和证据缺口', roles);
+    await create('lead', '星伴综合判断迭代优先级', ['critic']);
+    publish();
+  }
   async function execute<R>(role: Role, work: () => Promise<R>) {
     check();
-    const task = created.get(role), member = roster.get(role);
-    if (!task || !member) throw Error('未知探索角色。');
-    const claimed = await board.updateTask(member, { action: 'claim', taskId: task.id, expectedRevision: task.revision });
-    check();
-    publish();
-    check();
-    const result = await work();
-    check();
-    await board.updateTask(member, { action: 'complete', taskId: task.id, expectedRevision: claimed.revision });
-    check();
-    publish();
-    return result;
+    const task = created.get(role);
+    if (!task) throw Error('未知探索角色。');
+    const member = role === 'plan' || role === 'lead' ? lead : { id: SessionId(runId + '/' + role) } as Agent;
+    if (member !== lead && roster.has(member.id)) throw Error('探索角色已在执行。');
+    roster.set(member.id,member);
+    try {
+      const claimed = await board.updateTask(member, { action: 'claim', taskId: task.id, expectedRevision: task.revision });
+      check();
+      publish();
+      check();
+      const result = await work();
+      check();
+      await board.updateTask(member, { action: 'complete', taskId: task.id, expectedRevision: claimed.revision });
+      check();
+      publish();
+      return result;
+    } finally {
+      if (member !== lead) roster.delete(member.id);
+    }
   }
   const step: Step = (role, work) => {
     const request = execute(role, work);
@@ -115,16 +133,12 @@ export async function withDiscoveryTeam<T>(runId: string, active: () => boolean,
   };
   try {
     await board.setEnabled(lead, true);
-    for (const [role, title, blockers] of tasks) {
-      created.set(role, await board.createTask(lead, {
-        subject: title, description: title, blockedBy: blockers.map(id => created.get(id)!.id),
-      }));
-    }
+    await create('plan', '星伴确定方向与分工', []);
     publish();
     check();
-    const result = await run(step);
+    const result = await run(step, assign, lifetime.signal);
     check();
-    if (pending.size || board.listTasks(lead).some(task => task.status !== 'completed'))
+    if (!created.has('lead') || pending.size || board.listTasks(lead).some(task => task.status !== 'completed'))
       throw Error('探索团队仍有未完成的研究。');
     return result;
   } catch (err) {
@@ -133,7 +147,9 @@ export async function withDiscoveryTeam<T>(runId: string, active: () => boolean,
     throw err;
   } finally {
     closed = true;
+    lifetime.abort();
     await Promise.allSettled(pending);
+    roster.clear();
     await fiber.dispose();
   }
 }

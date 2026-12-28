@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  GroupAutoRequest, GroupCreate, GroupDelegationPlan, GroupPatch, GroupRecommendation, GroupWorkPlan, GroupWorkRequest, GroupWorkStart, ParallelPlan,
+  GroupAutoRequest, GroupCreate, GroupDelegationPlan, GroupPatch, GroupRecommendation, GroupTeam, GroupWorkPlan, GroupWorkRequest, GroupWorkStart, ParallelPlan,
 } from '../src/rd/browser';
 
 describe('group work contracts', () => {
@@ -31,6 +31,19 @@ describe('group work contracts', () => {
     expect(GroupWorkRequest.parse(demand).autoStart).toBeUndefined();
     expect(GroupWorkRequest.parse({ ...demand, autoStart: true }).autoStart).toBe(true);
     expect(GroupWorkRequest.safeParse({ ...demand, autoStart: 'yes' }).success).toBe(false);
+  });
+  it('keeps a temporary coding assistant separate from named delegates and read-only analysis', () => {
+    const helper = { assistantTask:'修复导出', delegates:[] };
+    const plan = { ...helper, summary:'导出', acceptance:['回归通过'], reviewEmployeeId:null };
+    expect(GroupWorkPlan.parse(plan)).toEqual(plan);
+    expect(GroupWorkPlan.safeParse({ ...plan, workKind:'analysis' }).success).toBe(false);
+    expect(GroupWorkPlan.safeParse({ ...plan, assistantTask:' ' }).success).toBe(false);
+    const group = { groupId:'g', groupVersion:1, workId:'w', ...helper };
+    expect(GroupTeam.parse(group)).toEqual(group);
+    const delegates = [{ employeeId:'b', subject:'实现' }];
+    expect(GroupTeam.safeParse({ ...group, delegates }).success).toBe(false);
+    expect(GroupWorkPlan.safeParse({ ...plan, delegates }).success).toBe(false);
+    expect(GroupAutoRequest.safeParse({ projectId:'p', text:'实现', requestId:'r', assistantTask:'越过分工' }).success).toBe(false);
   });
   it('allows a single group delegate without weakening other teams or mixing reviewer duties', () => {
     const one = { reason: '协同', lanes: [{ key: 'ui', ownerEmployeeId: 'b', writeScopes: ['app'], subject: '实现' }] };
