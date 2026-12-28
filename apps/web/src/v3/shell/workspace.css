@@ -73,8 +73,6 @@
 }
 .sm-shell .entry-actions .work-story svg { flex: none; }
 .sm-shell .entry-actions .work-story .pa-count { margin-inline-start: auto; }
-.sm-shell aside .star-lead > svg { color: var(--brand); width: 22px; height: 22px; }
-.sm-shell aside .star-lead .tiny { margin-inline-start: auto; white-space: nowrap; }
 .sm-shell .entry-actions .work-story:hover { background: var(--hover); color: var(--fg); }
 .sm-shell .work-story .inbox-count {
   margin-left: auto; font-size: 12px; line-height: 20px; padding: 0 7px; color: var(--warn);
@@ -196,8 +194,28 @@
 .sm-shell .open-activity:hover { border-color: var(--line-2); background: var(--panel-2); }
 .sm-shell .home-tools {
   display: flex; align-items: center; justify-content: space-between; flex: none;
-  height: 70px; padding: 0 30px; font-weight: 600; font-size: 17px;
+  height: 64px; padding: 0 24px; font-weight: 600; font-size: 16px;
 }
+.sm-shell .workspace-tabs {
+  display: flex; align-items: center; gap: 2px; background: var(--panel-2); border-radius: 10px; padding: 3px;
+}
+.sm-shell .workspace-tabs:empty { display: none; }
+.sm-shell .workspace-tabs a {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 520; color: var(--fg-2); border-radius: 7px;
+  line-height: 22px; padding: 5px 14px; text-decoration: none; white-space: nowrap;
+}
+.sm-shell .workspace-tabs a:hover { color: var(--accent); }
+.sm-shell .workspace-tabs a[aria-current] {
+  color: var(--accent); background: var(--panel); font-weight: 600;
+  box-shadow: 0 1px 4px #13204314,0 0 0 1px var(--line);
+}
+.sm-shell .workspace-tabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sm-shell .pa-chat { display: inline-flex; gap: 7px; align-items: center; white-space: nowrap; }
+.sm-shell .pa-chat > svg { width: 19px; height: 19px; color: var(--brand); }
+.sm-shell .pa-tabs-nav a { font-size: 14px; }
+.sm-shell .mobile-head .pa-tabs-nav a { font-size: 13px; padding: 6px clamp(4px, 3vw - 4px, 12px); }
+.sm-shell .mobile-spacer { width: 40px; }
 .sm-shell .home-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 24px 28px; }
 .sm-shell .work-home .composer-wrap { max-width: var(--reading-width); padding: 0; margin: clamp(12px,calc(18vh - 110px),114px) auto 0; }
 .sm-shell .welcome {
@@ -308,7 +326,6 @@
 @media (max-width: 900px) {
   .sm-shell .shell .main-head { min-height: 50px; padding: 10px 16px; gap: 8px; }
   .sm-shell .shell .composer-wrap { padding: 6px 14px max(12px,env(safe-area-inset-bottom)); }
-  .sm-shell .home-tools { display: none; }
   .sm-shell .home-scroll { padding-inline: 18px; }
   .sm-shell .shell .work-home .composer-wrap { padding-inline: 0; }
   .sm-shell .work-home .welcome { min-height: 110px; }

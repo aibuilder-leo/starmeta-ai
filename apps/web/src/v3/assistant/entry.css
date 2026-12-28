@@ -1,4 +1,4 @@
-.sm-shell .entry-actions .work-story .pa-count, .v3-app .pa-count {
+.sm-shell .entry-actions .work-story .pa-count, .sm-shell .pa-tabs-nav .pa-count, .v3-app .pa-count {
   padding: 1px 7px; background: var(--accent-bg); color: var(--accent);
   margin-inline-start: auto; border-radius: 20px; font-size: 12px; line-height: 1.55;
   font-variant-numeric: tabular-nums; font-weight: 600;

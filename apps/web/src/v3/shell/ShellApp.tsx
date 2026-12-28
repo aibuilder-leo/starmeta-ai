@@ -22,7 +22,7 @@ import { WorkspaceIcon } from './WorkspaceIcon';
 import { callToAction, myInbox, taskLink, WorkdayBriefing } from './WorkdayBriefing';
 import { ScenarioBoard } from './ScenarioBoard';
 import type { DiscoveryDraft } from '../assistant/Intake';
-import { AssistantNav, AssistantScope, AssistantSurface } from '../assistant/Entry';
+import { AssistantNav, AssistantScope, AssistantSurface, AssistantTabs } from '../assistant/Entry';
 import { GoalHandoff, GoalNav, GoalSurface, type Seed } from '../goals/Entry';
 import { Daybreak, StarMark } from './Brand';
 import { Activity, Today } from './Workday';
@@ -336,7 +336,7 @@ export function ShellApp() {
   const style = { '--c1': collapsed.c1 ? '48px' : 'clamp(202px, 21vw, 252px)', '--c3': reading ? '0px' : !conversations && !discussion && rightCollapsed ? '44px' : 'clamp(272px, 27vw, 328px)' } as CSSProperties;
   if (route.name === 'legacy') return <Suspense fallback={null}><LegacyApp /></Suspense>;
   return (
-    <AssistantScope enabled={scopeReady && !overview?.preview && Boolean(overview?.personalAgent)}>
+    <AssistantScope owner={discoveryScope} enabled={scopeReady && !overview?.preview && Boolean(overview?.personalAgent)}>
     <GrowthScope.Provider value={scopeReady && identity?.features?.growth && !overview?.preview
       ? { user: identity.userId, projects, manageableProjectIds: overview?.manageableProjectIds ?? [], notify } : undefined}>
     <DraftActivity.Provider value={drafts}>
@@ -350,7 +350,10 @@ export function ShellApp() {
         }
       }}>
         {narrow && <header className="mobile-head"><button ref={navToggle} type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><WorkspaceIcon name="menu" size={20}/></button>
-          <b><StarMark/>星伴</b>{['brief','assistant','explore','intake','goals'].includes(route.name) ? <a className="brief-home" href={shellLink('/')}>工作台</a> : <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
+          {route.name === 'home' || route.name === 'assistant' ? <AssistantTabs following={route.name === 'assistant'}/> : <b><StarMark/>星伴</b>}
+          {route.name === 'assistant' ? <span className="mobile-spacer"/> :
+            ['brief','explore','intake','goals'].includes(route.name) ? <a className="brief-home" href={shellLink('/')}>工作台</a> :
+              <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane go={go} onRemove={onRemove} collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           projects={projects} projectId={project?.id} meName={meName} inbox={inbox} closeSheet={() => show(undefined)}
@@ -378,7 +381,8 @@ export function ShellApp() {
             } : undefined} />
         </Suspense> :
         route.name === 'assistant' ? <main className="pane mainpane assistant-pane">
-          <AssistantSurface key={userId} route={route} overview={overview} draft={assistantDraft}/>
+          {!narrow && <div className="home-tools"><AssistantTabs following/></div>}
+          <AssistantSurface key={discoveryScope} route={route} overview={overview} draft={assistantDraft}/>
         </main> : route.name === 'brief' ? <Suspense fallback={<div className="pane mainpane empty" role="status">正在读取工作记录…</div>}>
           <Brief id={route.id} overview={overview} refreshChats={refreshChats} refreshOverview={()=>void refreshOverview()} suspended={!!sheet || wizard || !!groupDialog || entryOpen} />
         </Suspense> : route.name === 'discussion' ? <ManualGroup key={JSON.stringify([identity?.userId, route.id])} id={route.id} employees={employees}
@@ -400,7 +404,7 @@ export function ShellApp() {
               {scopeError ? <>暂时无法读取账号或项目。<button type="button" className="btn" onClick={() => location.reload()}>重新加载</button></> : '正在读取工作台…'}
             </div></main> : route.name === 'dm' ? <DmMain projects={groupProjects} teamAccess={teamAccess} onRemove={onRemove} removed={removed} key={JSON.stringify([identity?.userId, profileScope])} record={record} speech={Boolean(features?.speech)} employee={profile} chats={chats} onChatsChanged={refreshChats} />
               : <MainPane teamAccess={teamAccess} removed={removed} key={JSON.stringify([identity?.userId, scopeKey])} speech={Boolean(features?.speech)} employees={employees} route={route} chats={chats} projectName={project?.name} projectId={project?.id}
-                openActivity={reading ? () => setActivityOpen(true) : undefined}
+                narrow={narrow} openActivity={reading ? () => setActivityOpen(true) : undefined}
                 overview={overview} onHire={openWizard} refreshEmployees={refreshOverview}
                 projectNames={Object.fromEntries(projects.map((item) => [item.id, item.name]))}
                 briefing={route.name==='home' && briefingReady && project && overview && <>
@@ -495,7 +499,6 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
     // Routine sub-tasks are already on the parent board. Keep gates, failures and paused work directly reachable.
     return !['queued', 'understanding', 'running', 'verifying'].includes(item.state);
   });
-  const lead = matches('星伴');
   const folders = projects.filter(item=>matches(item.name));
   const closeSearch = () => { setSearch(undefined); searchButton.current?.focus(); };
 
@@ -522,7 +525,8 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
         <button className="icon" type="button" aria-label="关闭搜索" onClick={closeSearch}><WorkspaceIcon name="close"/></button>
       </div>}
       <div className="entry-actions">
-        <AssistantNav shell go={go} active={route.name === 'assistant'} />
+        <AssistantNav active={route.name === 'home' || route.name === 'assistant'}
+          openHome={() => { setShowInbox(false); setSearch(undefined); go('/'); }}/>
         <button type="button" className="work-story" aria-current={route.name === 'brief' ? 'page' : undefined} onClick={() => go('/brief')}><WorkspaceIcon name="history"/> 工作回放</button>
         {exploration}
         {inbox.length > 0 && <button ref={inboxButton} type="button" className="work-story nav-pending" aria-expanded={inboxOpen}
@@ -550,7 +554,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
       </section>}
       <div className="pb nav-list" hidden={inboxOpen}>
         {!query && <DraftShelf projects={projects}/>}
-        {query && !history.length && !teams.length && !tasks.length && !lead && !folders.length &&
+        {query && !history.length && !teams.length && !tasks.length && !folders.length &&
           !(meetings && projectId && matches('会议纪要')) && <p className="empty" role="status">没有找到匹配的内容</p>}
         {history.length > 0 && <NavSection label={query ? '对话' : '最近对话'} count={history.length} searching={!!query}>
         {recent.map(chat => {
@@ -592,13 +596,6 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
           </div>
         ))}
         </NavSection>}
-        {lead && <NavSection label="数字员工" searching={!!query} count={1}>
-          <button type="button" className={'li nav-group star-lead' + (route.name === 'home' ? ' on' : '')}
-            aria-current={route.name === 'home' ? 'page' : undefined}
-            onClick={() => { setSearch(undefined); go('/'); }}>
-            <StarMark/><span className="t">星伴</span><span className="tiny">主 Agent</span>
-          </button>
-        </NavSection>}
         {(!query || folders.length>0 || (meetings && projectId && matches('会议纪要'))) &&
           <NavSection label="项目" count={folders.length} searching={!!query} action={projectEntry}>
         {folders.map(item => <div key={item.id} title={item.name}
@@ -617,7 +614,8 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
     </aside>
   );
 }
-function MainPane({ teamAccess, removed, speech, briefing, openActivity, overview, onHire, refreshEmployees, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
+function MainPane({ teamAccess, removed, speech, briefing, narrow, openActivity, overview, onHire, refreshEmployees, employees, route, chats, projectName, projectId, projectNames, onProjectChange, onChatContext, onChatsChanged }: {
+  narrow: boolean;
   teamAccess: TeamAccess;
   removed: Pick<ChatSummary, 'id' | 'employeeId'> | undefined;
   speech: boolean; briefing: ReactNode; openActivity:(()=>void)|undefined; overview:Overview|null; onHire:(id:string)=>void;
@@ -780,7 +778,7 @@ function MainPane({ teamAccess, removed, speech, briefing, openActivity, overvie
   if (showIntro) {
     return (
       <main className="pane mainpane work-home" data-project={boundProject}>
-        <div className="home-tools"><span>工作台</span>{activityButton}</div>
+        {!narrow && <div className="home-tools">{route.name === 'home' ? <AssistantTabs/> : <span>工作台</span>}{activityButton}</div>}
         <div className="home-scroll">
           <div className="composer-wrap">
             <div className="welcome">

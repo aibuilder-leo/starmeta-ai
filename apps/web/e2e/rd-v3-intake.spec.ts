@@ -159,7 +159,8 @@ test('主动工作入口按单列显示，切换项目和探索不产生授权�
   const entry=sidebar.getByRole('button',{name:'主动工作',exact:true});
   await expect(entry).toBeVisible();
   await expect(sidebar.getByText(/主动探索|主动接单|小研|小审|全栈研发/)).toHaveCount(0);
-  await expect(sidebar.getByRole('button',{name:'星伴 主 Agent'})).toBeVisible();
+  await expect(sidebar.getByRole('button',{name:/数字员工|星伴 主 Agent/})).toHaveCount(0);
+  await expect(sidebar.getByRole('button',{name:/我的助理/})).toHaveAttribute('aria-current','page');
   await expect(sidebar.getByRole('button',{name:'新建员工'})).toHaveCount(0);
   const items=sidebar.getByRole('button',{name:/我的助理|工作回放|目标中心|主动工作/});
   await expect(items).toHaveCount(4);
