@@ -92,6 +92,20 @@ const answer = {
 };
 
 describe('只读模型边界', () => {
+  it('整理结果面向用户显示中文字段名，保留原话中的英文标识', async () => {
+    const input = { text: '小陈：我来核对接口里的 goal 字段。' };
+    const raw = { ...answer, summary: '根据 text 核对 goal，未提供 previous。', checklist: ['对照 previous'],
+      findings: [{ ...answer.findings[0], quote: input.text, issue: '缺少 previous', next: '核实 text 中的 goal' }],
+      replyDraft: '请补充 previous。' };
+    const { model } = rounds(async ({emit}) => emit(JSON.stringify(raw)));
+    const result = await discoverPersonal(model, input, active);
+    expect(result).toMatchObject({ summary: '根据会议摘录核对 goal，未提供上次结论。', checklist: ['对照上次结论'],
+      findings: [{ source: 'text', quote: input.text, issue: '缺少上次结论', next: '核实会议摘录中的 goal' }],
+      replyDraft: '请补充上次结论。' });
+    const plain = rounds(async ({emit}) => emit(JSON.stringify({ ...answer, summary: '未提供 previous 或 goal。' })));
+    expect((await discoverPersonal(plain.model, source, active)).summary).toBe('未提供上次结论或关联目标。');
+  });
+
   it('保留要交付的建议和同事汇报状态后认领的工作，分清承诺与完成', async () => {
     const mine = '我：周四上午我会给出演示建议。';
     const other = '小李：重复导入已修好，我周三发第二次导入的复测报告。';
