@@ -607,6 +607,34 @@ it('checks the mandate at task insertion when an owner pauses during asynchronou
   expect(db.all('SELECT task FROM goal_tasks')).toHaveLength(1);
 });
 
+it('does not repeat an identical deadline warning when a task advances normally',async()=>{
+  const g=await draft({...sample,dueAt:stamp(4*3600000),report:'changes'});
+  const confirmed=await decide(g,'confirm');
+  expect(confirmed.state).toBe('risk');
+  await goals.command(actor,{action:'read',id:g.id,expectedVersion:confirmed.version});
+  const first=await cycle(g);
+  expect(first.work[0]?.taskId).toBeTruthy();
+  expect(first.unread).toBe(false);
+  expect(first.events.filter(e=>e.kind==='risk')).toHaveLength(1);
+  deliver(first.work[0]!.taskId!,false);
+  const reviewed=await cycle(g);
+  expect(reviewed.state).toBe('blocked');
+  expect(reviewed.events.filter(e=>e.kind==='risk')).toHaveLength(2);
+  expect(reviewed.unread).toBe(true);
+});
+
+it('keeps an explicit report and expiry when the outstanding work has not changed',async()=>{
+  const reportTime=new Date(clock+8*3600000+120000).toISOString().slice(11,16);
+  const g=await draft({...sample,dueAt:stamp(4*3600000),report:'daily',reportTime});
+  await decide(g,'confirm');
+  const reported=await cycle(g,180000);
+  expect(reported.events.filter(e=>e.kind==='risk')).toHaveLength(1);
+  expect(reported.events.filter(e=>e.kind==='report')).toHaveLength(1);
+  const expired=await cycle(g,4*3600000);
+  expect(expired.state).toBe('expired');
+  expect(expired.events.filter(e=>e.kind==='risk')).toHaveLength(2);
+});
+
 it('reports once after downtime, stops scheduling at the deadline and waits for explicit resumption',async()=>{
   const g=await draft({...sample,dueAt:stamp(4*86400000)});
   await decide(g,'confirm');

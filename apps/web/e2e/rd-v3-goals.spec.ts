@@ -87,10 +87,20 @@ test('识别业务目标和相对日期，汇报周期不会生成错误的截�
 test('研究或取消一种汇报规则时，只采纳另外明确要求的时间',()=>{
   const sunday=new Date(2026,11,27,12,0).getTime();
   for (const text of ['只分析 intent.ts 如何识别每周一汇报，不修改代码。','核对周一上午九点汇报的解析逻辑',
-    '排查“每周一汇报”未生效的问题','不用每周一上午九点汇报，进展有变化再说'])
+    '每周一上午九点汇报的要求是什么？','周一九点汇报什么内容？','为什么要每天早八点同步进度？',
+    '每周一上午九点的汇报有什么要求？','每周一上午九点需要汇报吗？','每周一早九点发周报的要求是什么？',
+    '每周一上午9点汇报有哪些要求？','为什么每周一没有收到周报？','每周一汇报和每天汇报有什么区别？',
+    '周一要不要汇报？','每周一的周报怎么写？',
+    '每周三上午十点汇报吗？','每周一上午九点汇报怎么设置','周报的格式是什么？','排查“每周一汇报”未生效的问题','不用每周一上午九点汇报，进展有变化再说'])
     expect(goalIntent(text,sunday),text).toEqual({mode:'analysis',priorities:['P0','P1'],report:'changes',deadline:''});
   expect(goalIntent('明早十点前修复每周一汇报的识别问题，每天中午十二点向我汇报',sunday))
     .toEqual({mode:'delivery',priorities:['P0','P1'],report:'daily',reportTime:'12:00',deadline:'2026-12-28T10:00'});
+  expect(goalIntent('每周一上午九点汇报的要求是什么？请每天早八点给我汇报，周五下午三点前完成',sunday))
+    .toMatchObject({report:'daily',reportTime:'08:00',deadline:'2027-01-01T15:00'});
+  expect(goalIntent('请每周一上午九点汇报本周的要求和风险，今天的缺陷有哪些？',sunday))
+    .toMatchObject({report:'weekly',reportWeekday:1,reportTime:'09:00'});
+  expect(goalIntent('请每周一上午九点汇报进展，是否需要我授权？',sunday))
+    .toMatchObject({report:'weekly',reportWeekday:1,reportTime:'09:00',deadline:''});
   expect(goalIntent('只分析识别逻辑，每周一汇报问题数量',sunday))
     .toMatchObject({mode:'analysis',report:'weekly',reportWeekday:1,deadline:''});
 });

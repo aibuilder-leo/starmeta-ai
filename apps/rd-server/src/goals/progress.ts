@@ -90,6 +90,10 @@ export function reconcile(context:GoalContext, job:RecordGoal, now:number) {
   const [state,message] = assessment(g,problem,now,same);
   const lost = ['ready','achieved','rechecking'].includes(g.state) &&
     (!same || !['ready','achieved','rechecking'].includes(state));
+  // Planning, queueing and running can all describe the same outstanding work.
+  // Still persist the new task state and keep scheduled reports independent.
+  const repeatedDeadline = state==='risk' && g.state===state && g.message===message &&
+    previous.length===current.length && !change;
   const updated = !same || state!==g.state || message!==g.message || requestHash(previous)!==requestHash(current);
   if (state!=='achieved' && state!=='rechecking') g.review=null;
   g.state=state;
@@ -100,7 +104,7 @@ export function reconcile(context:GoalContext, job:RecordGoal, now:number) {
   g.nextAt = now<due ? iso(Math.min(due,now+30000)) :
     ['achieved','ready','rechecking'].includes(state) ? iso(now+30000) : null;
   const count = g.work.filter(w=>w.state==='verified').length+' / '+g.work.length+' 项已核验。';
-  if (updated) {
+  if (updated && !repeatedDeadline) {
     if (change && previous.length) g.revision++;
     const risk = lost || ['blocked','expired','risk'].includes(state);
     record(g,risk?'risk':change?'plan':'progress',

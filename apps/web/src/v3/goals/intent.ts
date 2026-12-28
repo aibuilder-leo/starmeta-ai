@@ -57,10 +57,16 @@ function separateReports(input:string,hint:Timing) {
   const action='\\s*(?:'+clock.source+')?\\s*(?:向我|给我|跟我)?(?:汇报|同步进度|同步进展)(一次)?';
   // A schedule being discussed or declined is neither a subscription nor a deadline.
   // Remove only that phrase so a separate instruction in the same sentence still applies.
-  const phrase='(?:'+cycles.source+'|'+reportDay.source+')'+action;
-  schedule=schedule.replace(new RegExp('[“「"]\\s*'+phrase+'\\s*[”」"]','gu'),' ')
-    .replace(new RegExp('(?:识别|解析|匹配|不用|无需|不需要|不要|取消|停止)\\s*'+phrase,'gu'),' ')
-    .replace(new RegExp(phrase+'的(?:识别|解析|匹配|逻辑|规则|功能)','gu'),' ');
+  const when='(?:'+cycles.source+'|'+reportDay.source+')\\s*(?:'+clock.source+')?\\s*';
+  const mention='(?:的|需要|要不要|需不需要|要|是否|应该)?(?:向我|给我|跟我)?'+
+    '(?:汇报|同步进度|同步进展|(?:发|发送|收到|没收到|没有收到)?[日周]报)(?:一次)?';
+  const phrase='(?:'+when+mention+'|日报|周报)';
+  const prefix='(?:识别|解析|匹配|不用|无需|不需要|不要|取消|停止|什么是|为什么(?:要)?|是否(?:需要|要)?)';
+  const subject='的(?:识别|解析|匹配|逻辑|规则|功能|要求|规定|含义|设置|流程|格式|模板)';
+  const question='(?:是|有|要|应该|需要)?(?:什么|怎么|如何|哪些|为什么|吗|[?？])';
+  schedule=schedule.replace(new RegExp('[“「"‘]\\s*'+phrase+'\\s*[”」"’]','gu'),' ')
+    .replace(new RegExp(prefix+'\\s*'+phrase,'gu'),' ')
+    .replace(new RegExp(phrase+'(?:\\s*[和与跟]\\s*'+phrase+')?(?=\\s*(?:'+subject+'|'+question+'))','gu'),' ');
   // A report name can describe an already specified cadence (“每周一发周报”).
   const matches=[...schedule.matchAll(cycles)].filter(part=>
     !(part[0]==='周报' && schedule.includes('每周')) && !(part[0]==='日报' && /每天|每日/.test(schedule)));
