@@ -1,5 +1,7 @@
+import type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client';
 import type {} from '@deepseek-ai/dsh-api-workspace-files/client';
-import type { WorkspaceByteReadOptions, WorkspaceFileRange, WorkspaceFileStat } from '@deepseek-ai/dsh-api-workspace-files/types';
+import type {} from '@deepseek-ai/dsh-api-workspace-files/remote';
+import type { WorkspaceByteReadOptions, WorkspaceFileRange, WorkspaceFileStat, WorkspaceLocation } from '@deepseek-ai/dsh-api-workspace-files/types';
 import type { ResourceProvider } from '@deepseek-ai/dsh-client-resources/client';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path';
@@ -61,8 +63,8 @@ export function createPreviewFiles(sessionId: SessionId) {
     return file;
   }
 
-  function find(id: SessionId, path: string) {
-    return id === sessionId ? filesByPath.get(path) : undefined;
+  function find(id: SessionId, location: WorkspaceLocation) {
+    return id === sessionId && location.hostId === undefined ? filesByPath.get(location.path) : undefined;
   }
 
   const provider: ResourceProvider<'file'> = {
@@ -97,30 +99,30 @@ export function createPreviewFiles(sessionId: SessionId) {
     latest: () => latest,
     ready: markReady,
     workspaceFiles: {
-      async stat(id: SessionId, path: string) {
+      async stat(id: SessionId, location: WorkspaceLocation) {
         await ready;
-        const file = find(id, path);
-        return file ? { ok: true, value: file.stat } as const : notFound(path);
+        const file = find(id, location);
+        return file ? { ok: true, value: file.stat } as const : notFound(location.path);
       },
-      async read(id: SessionId, path: string, range: WorkspaceFileRange = {}, signal?: AbortSignal) {
+      async read(id: SessionId, location: WorkspaceLocation, range: WorkspaceFileRange = {}, signal?: AbortSignal) {
         await ready;
-        const file = find(id, path);
-        if (!file || signal?.aborted) return notFound(path);
+        const file = find(id, location);
+        if (!file || signal?.aborted) return notFound(location.path);
         const text = file.text.split('\n');
         if (text.at(-1) === '') text.pop();
         const offset = range.offset ?? 1;
         const page = text.slice(offset - 1, offset - 1 + (range.limit ?? 500));
         return { ok: true, value: { ...file.stat, offset, lines: page.length, eof: offset - 1 + page.length >= text.length, text: page.join('\n') } } as const;
       },
-      async readBytes(id: SessionId, path: string, options: WorkspaceByteReadOptions = {}, signal?: AbortSignal) {
+      async readBytes(id: SessionId, location: WorkspaceLocation, options: WorkspaceByteReadOptions = {}, signal?: AbortSignal) {
         await ready;
-        const file = find(id, path);
-        if (!file || options.baseFile !== undefined || signal?.aborted) return notFound(path);
+        const file = find(id, location);
+        if (!file || options.baseFile !== undefined || signal?.aborted) return notFound(location.path);
         const bytes = new TextEncoder().encode(file.text);
         const offset = options.range?.offset ?? 0;
         const data = bytes.slice(offset, offset + (options.range?.length ?? bytes.length));
         return { ok: true, value: { ...file.stat, offset, data, eof: offset + data.length >= bytes.length } } as const;
       },
-    },
+    } satisfies Pick<ClientRemote['workspaceFiles'], 'stat' | 'read' | 'readBytes'>,
   };
 }
