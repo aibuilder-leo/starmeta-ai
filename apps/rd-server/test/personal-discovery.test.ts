@@ -160,6 +160,22 @@ describe('只读模型边界', () => {
     expect(runtime.run).toHaveBeenCalledTimes(2);
   });
 
+  it('已有工作项时仍按材料归属承诺，不把计划或撤回说成新承诺', async () => {
+    for (const quote of ['我：我明天要拿两条例子去开评审会。', '我：我停止本次跟进。']) {
+      const { model, runtime } = rounds(async ({ emit }) => {
+        const invalid = { ...answer.findings[0], quote, kind: 'commitment' };
+        emit(JSON.stringify(runtime.run.mock.calls.length === 1 ? { ...answer, findings: [invalid] } : answer));
+      });
+      const input = { text: quote + source.text };
+      expect(await discoverPersonal(model, input, active, true)).toEqual(answer);
+      expect(runtime.run).toHaveBeenCalledTimes(2);
+      for (const [call] of runtime.run.mock.calls) {
+        expect(JSON.parse(call.text)).toEqual(input);
+        expect(call.system).not.toContain(quote);
+      }
+    }
+  });
+
   it('不发送含凭据的材料，模型异常不回显原文，撤权后丢弃正在返回的响应', async () => {
     const failing = rounds(async () => { throw Error(source.text); });
     await expect(discoverPersonal(failing.model, { ...source, goal: 'password=' + 'example' }, active)).rejects.toMatchObject({ code: 'validation' });

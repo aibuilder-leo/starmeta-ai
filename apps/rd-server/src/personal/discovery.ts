@@ -39,6 +39,13 @@ function turn(quote: string) {
 }
 type Turn = ReturnType<typeof turn>;
 
+function attribution(t: Turn) {
+  if (t.withdrawal) return 'withdrawal';
+  if (!t.agreed) return;
+  if (t.mine) return 'commitment';
+  if (t.other) return 'waiting';
+}
+
 function readTurns(text: string) {
   const turns = (text.match(/[^\r\n。！？!?；;]+[。！？!?；;]*/gu) ?? []).map(s => turn(s.trim()));
   // Appended text can invalidate an earlier promise. Keep the evidence in the submitted text.
@@ -82,8 +89,7 @@ function checkedDiscovery(raw: string, source: PersonalSource, turns: Turn[]) {
     if (kind === 'commitment' || kind === 'withdrawal' || kind === 'waiting') {
       // Validate against the whole utterance. A shorter quote could omit a speaker or negation.
       const matching = turns.filter(t => t.quote.includes(quote));
-      if (field !== 'text' || !matching.length || !matching.every(t => kind === 'withdrawal' ? t.withdrawal :
-        t.agreed && (kind === 'commitment' ? t.mine : t.other))) throw Error('unsupported_owner');
+      if (field !== 'text' || !matching.length || !matching.every(t => attribution(t) === kind)) throw Error('unsupported_owner');
     }
   }
   return result;
@@ -160,10 +166,16 @@ function simulatedDiscovery(source: PersonalSource, turns: Turn[]): PersonalDisc
 export async function discoverPersonal(rounds: ReadOnlyRounds, source: PersonalSource, active: () => boolean, linked = false): Promise<PersonalDiscovery> {
   const { text, previous, goal } = source;
   assertPersonalTextSafe([text, previous, goal].join('\n'));
-  // Only routing context goes to the model. Do not copy project evidence into the material analysis.
-  const prompt = linked ? instructions + '\n用户已选定工作项，系统会单独展示其版本、交付和验收依据。只整理材料本身的主张和待核对事项，不要追问工作项、编号或当前交付版本，不代替系统判断交付结果。' : instructions;
   const data = JSON.stringify({ text, previous, goal });
   const turns = readTurns(text);
+  // Give the model the same attribution limits the quote validator will enforce.
+  // Neither meeting text nor task evidence belongs in the system prompt.
+  const supported = new Set(turns.map(attribution));
+  const unsupported = (['commitment', 'waiting', 'withdrawal'] as const).filter(kind => !supported.has(kind));
+  let prompt = instructions;
+  if (linked) prompt += '\n用户已选定工作项，系统会单独展示其版本、交付和验收依据。只整理材料本身的主张和待核对事项，不要追问工作项、编号或当前交付版本，不代替系统判断交付结果。';
+  if (unsupported.length) prompt += '\n当前材料没有足够的归属依据，禁止使用以下 kind：' + unsupported.join('、') +
+    '。意向、计划可以标为 claim，摘要和草稿中也不要将其写成承诺。';
   const checkAccess = () => { if (!active()) throw new RdError(ErrorCodes.forbidden, '当前无法整理这份记录。'); };
   for (let attempt = 0; attempt < 2; attempt++) {
     checkAccess();

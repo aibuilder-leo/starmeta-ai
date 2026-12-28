@@ -11,7 +11,7 @@ import './assistant.css';
 
 function errorText(reason: unknown) {
   if (reason instanceof RdApiError) {
-    if (reason.status === 409) return '记录已更新，请核对最新内容后重试。';
+    if (reason.code === 'version_conflict') return '记录已更新，请核对最新内容后重试。';
     if (reason.status === 403 || reason.status === 404) return '记录或关联的工作项已不可访问，请核对当前权限。';
     return reason.message;
   }
