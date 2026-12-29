@@ -50,7 +50,7 @@ export function searchMeetingKnowledge(db: Db, projectId: string, query: string,
     `SELECT n.id,n.title,k.chunk,k.locator,k.body FROM meeting_knowledge_terms t
      JOIN meeting_knowledge k ON k.note_id=t.note_id AND k.chunk=t.chunk
      JOIN meeting_notes n ON n.id=k.note_id AND n.project_id=t.project_id
-     JOIN meeting_note_sources s ON s.note_id=n.id AND s.kind='wps_meeting'
+     JOIN meeting_note_sources s ON s.note_id=n.id AND s.kind IN ('wps_meeting','wps_host_import')
      WHERE t.project_id=? AND n.created_by=? AND t.term IN (SELECT value FROM json_each(?))
      GROUP BY n.id,k.chunk
      ORDER BY count(*) DESC, k.chunk LIKE 'decisions-%' DESC, n.created_at DESC, n.id,k.chunk LIMIT 3`,

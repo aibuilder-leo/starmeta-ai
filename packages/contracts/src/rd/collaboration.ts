@@ -94,7 +94,7 @@ export const MeetingListQuery = z.strictObject({ projectId: id, noteId: z.uuid()
 const bullets = z.array(z.string().trim().min(1).max(500)).max(16);
 export const MeetingSummary = z.strictObject({ discussion: bullets, decisions: bullets, todos: bullets, candidates: bullets });
 /** 纪要原文的来源：人工提供、WPS 协作群讨论，或 WPS 会议转写。 */
-export const MeetingSource = z.enum(['manual', 'wps_group', 'wps_meeting']);
+export const MeetingSource = z.enum(['manual', 'wps_group', 'wps_meeting', 'wps_host_import']);
 export const MeetingActionOwner = z.string().trim().min(1).max(40);
 export const MeetingFollow = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('assign'), userId: id, deadline: z.iso.datetime() }),

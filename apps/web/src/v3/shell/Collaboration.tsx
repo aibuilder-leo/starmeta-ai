@@ -342,7 +342,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
         onChanged={() => load()} onTask={() => {}} />}
     {wps && !fromGroup && !selected && noteId === undefined && canEdit &&
       (wps === 'grant' ? <WpsMeetingGrantCard key={project.id} project={project} onSaved={load} /> :
-        <WpsMeetingEntryCard key={project.id} projectId={project.id} />)}
+        <WpsMeetingEntryCard key={project.id} projectId={project.id} onSaved={load} />)}
     {!selected && noteId !== undefined ? (error ? <a className="back" href={meetingLink(project.id)}>‹ 返回我的纪要</a>
       : <div className="empty" role="status">正在读取纪要…</div>) : !selected ? <div className="card"><h2>整理这次讨论</h2>
       {!fromGroup && <PersonalMeetingLink/>}
@@ -357,7 +357,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
       {text.length > 32000 && <p role="alert">原文超过 32000 字，请精简后再整理。</p>}
       {!fromGroup && <div className="tip">正文和整理结果仅你可见。录音只用于转写，请确认文字后再提交。</div>}</div> :
       <>{!fromGroup && <button className="back" onClick={() => select()}>‹ 新纪要</button>}
-      <h2>{selected.title}</h2>{selected.source && selected.source !== 'manual' && <span className="chip">{selected.source === 'wps_group' ? '来自 WPS 群讨论' : '来自 WPS 会议'}</span>}{selected.simulated && <div className="tiny">本地模拟整理</div>}
+      <h2>{selected.title}</h2>{selected.source && selected.source !== 'manual' && <span className="chip">{selected.source === 'wps_group' ? '来自 WPS 群讨论' : selected.source === 'wps_host_import' ? 'WPS 会议 · 主持人导入' : '来自 WPS 会议'}</span>}{selected.simulated && <div className="tiny">本地模拟整理</div>}
       {selected.knowledgeIndexed === true && <span className="chip ok">已建立个人纪要索引</span>}
       {selected.actions && <MeetingActions viewerId={access.viewerId} members={access.members} key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={saved => {
         // 旧纪要全部完成后不再出现在列表里，详情直接用保存结果更新。

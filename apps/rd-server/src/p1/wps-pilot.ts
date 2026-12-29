@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { requestHash, wpsDecision, wpsGroupUsers, wpsPendingMeetings, WpsReply,
-  type CallerContext, type WpsMeetingGrant, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+  type CallerContext, type WpsMeetingGrant, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import { OutboxCancelledError, OutboxRetryableError, type OutboxChannel } from '../outbox';
@@ -166,6 +166,26 @@ export class WpsPilotBridge {
     const bound = pair && this.current(pair);
     if (!bound || bound.caller.issuer !== caller.issuer) return false;
     return minutes.pendingGrants(wpsAccountKey(caller, projectId, bound.bindingKey), caller) > 0;
+  }
+
+  async importMeeting(caller: CallerContext, form: WpsMeetingImport, valid: () => boolean) {
+    const { pilot, minutes, gateway } = this.opts;
+    const pair = pilot.users.find(p => p.userId === caller.subjectId);
+    const bound = pair && this.current(pair);
+    if (!minutes || !pair || !bound || !valid() || !this.hasMeetingGrant(caller, form.projectId) || !await this.check(pair, bound.bindingKey)) return;
+    const active = () => valid() && this.current(pair)?.bindingKey === bound.bindingKey;
+    if (!active()) return;
+    const result = await minutes.grant({ projectId: form.projectId, caller, chatType: 'p2p', chatId: pair.wpsUserId,
+      requestId: randomUUID(), active }, wpsAccountKey(caller, form.projectId, bound.bindingKey), form);
+    if (!active()) return;
+    if (result.saved) {
+      const link = result.message.split('\n').at(-1);
+      if (link?.startsWith(this.opts.origin + '/#/v3/meetings/')) {
+        await gateway.send({ target: 'user', id: pair.wpsUserId, text: '已整理你导入的本场转写，仅本人可见。\n' + link })
+          .catch(() => log.warn('wps_meeting_receipt_unconfirmed', {}));
+      }
+    }
+    return result;
   }
 
   /** A webview can prove control of a provisioned account, never create or rebind one. */

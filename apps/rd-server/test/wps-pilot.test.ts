@@ -102,6 +102,28 @@ async function enterpriseSession(app: FastifyInstance, code: 'alice' | 'bob', ba
   return Object.fromEntries(callback.cookies.filter(c => c.value).map(c => [c.name, c.value]));
 }
 
+it('主持人可用本场私信码导入个人转写，拒绝跨人、错场、重复和夹带凭证', async () => {
+  const { app, service, projectId, meeting, send, hostTranscript } = await webFixture(true);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10000 });
+  const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(send.mock.calls[0]![0].text)?.[1];
+  const bob = await enterpriseSession(app, 'bob'), alice = await enterpriseSession(app, 'alice');
+  const payload = { projectId, confirmation, meetingId: meeting.meetingId, text: '主持人：决定周五复核导出。' };
+  const write = async (cookies: typeof bob, changes: object = {}) => {
+    const csrf = (await app.inject({ url: '/rd-api/api/auth/me', cookies })).json().csrfToken;
+    return app.inject({ method: 'POST', url: '/rd-api/api/wps/meeting-import', cookies, payload: { ...payload, ...changes },
+      headers: { 'x-csrf-token': csrf, 'idempotency-key': randomUUID(), origin: 'https://rd.example.test' } });
+  };
+  expect((await write(alice)).statusCode).toBe(403);
+  expect((await write(bob, { token: 'not-allowed' })).statusCode).toBe(400);
+  expect((await write(bob, { meetingId: 'another' })).json()).toMatchObject({ saved: false });
+  expect((await write(bob)).json()).toMatchObject({ saved: true, message: expect.stringContaining('noteId=') });
+  expect((await write(bob)).statusCode).toBe(403);
+  const db = service.cp.store.database;
+  expect(db.all("SELECT kind FROM meeting_note_sources")).toEqual([{ kind: 'wps_host_import' }]);
+  expect(hostTranscript).not.toHaveBeenCalled();
+  expect(send.mock.calls.at(-1)![0]).toMatchObject({ target: 'user', id: meeting.hostId, text: expect.stringContaining('noteId=') });
+});
+
 async function webFixture(withMeetings = false, basePath = '') {
   const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId, meetings, send, pull } = await fixture();
   const headers = { host: 'wps.example.test', 'x-forwarded-proto': 'https', 'x-starmate-wps': '1',

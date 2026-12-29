@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsMeetingImport, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { MeetingNotes } from '../chat/meeting-notes';
 import { meetingKnowledgeEnabled } from '../knowledge/meetings';
 import { knowledgeRedactor } from '../knowledge/redaction';
@@ -11,6 +11,7 @@ import type { WpsTransport } from '../wps-gateway-client';
 import type { ProjectAccess } from './ports';
 import type { WpsGroupResult } from './wps-groups';
 
+type Grant = WpsMeetingGrant | WpsMeetingImport;
 type Input = { projectId: string; chatId: string; chatType: 'p2p' | 'group'; requestId: string; caller: CallerContext; active: (originGroup?: string) => boolean };
 type Row = { id: string; kind: 'group' | 'meeting'; title: string; chat_id: string | null; body: string | null; preview: string; code: string; at: number; expires_at: number };
 
@@ -171,19 +172,19 @@ export class WpsMinutes {
     const includeInKnowledge = meetingKnowledgeEnabled();
     return this.save({ kind: 'meeting', title: meeting.subject, chat_id: null, body: JSON.stringify({ ...meeting, includeInKnowledge }), at: meeting.endedAt * 1000,
       preview: (!meeting.resource
-        ? `你主持的会议「${meeting.subject}」已于 ${clock(meeting.endedAt * 1000)} 结束。星伴应用无权查看会后资料，还没有读取会议内容。如果已生成转写，可授权星伴以你的身份仅整理本场所选资料，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`
+        ? `你主持的会议「${meeting.subject}」已于 ${clock(meeting.endedAt * 1000)} 结束。星伴应用无权查看会后资料，还没有读取会议内容。如果已生成转写，可授权星伴以你的身份仅整理本场所选资料，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。也可以在下方工作台链接用确认码导入本人导出的转写。`
         : `你主持的会议「${meeting.subject}」已有会后资料，要整理成个人纪要吗？\n结束时间 · ${clock(meeting.endedAt * 1000)}\n还没有读取会议内容。确认后读取已就绪的${meeting.resource.kind === 'minutes' ? '纪要' : '录制'}转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`) +
         (includeInKnowledge ? '整理结果仅供你本人检索。' : ''),
       expires_at: Date.now() + 86400_000 }, account, requestId);
   }
 
-  async grant(input: Input, account: string, form: WpsMeetingGrant) {
+  async grant(input: Input, account: string, form: Grant) {
     this.grantLimit.take(account);
     const result = await this.decide(input, account, form.confirmation, true, form);
     return { saved: result?.saved === true, message: result?.privateText ?? expired };
   }
 
-  async decide(input: Input, account: string, code: string, confirm: boolean, grant?: WpsMeetingGrant): Promise<(WpsGroupResult & { saved?: boolean }) | undefined> {
+  async decide(input: Input, account: string, code: string, confirm: boolean, grant?: Grant): Promise<(WpsGroupResult & { saved?: boolean }) | undefined> {
     this.expire();
     const row = this.db.get<Row & { request_id: string }>("SELECT * FROM wps_minutes WHERE account_key=? AND code=? AND state='proposed'", account, code);
     if (!row?.body || (grant && (row.kind !== 'meeting' || input.projectId !== grant.projectId || !confirm))) return;
@@ -199,7 +200,7 @@ export class WpsMinutes {
     finally { this.processing.delete(row.id); }
   }
 
-  private async process(input: Input, row: Row & { request_id: string }, code: string, grant?: WpsMeetingGrant) {
+  private async process(input: Input, row: Row & { request_id: string }, code: string, grant?: Grant) {
     const finish = (state: string) => this.db.run("UPDATE wps_minutes SET state=?,body=NULL,preview='' WHERE id=?", state, row.id);
     if (row.kind === 'group') {
       const scope = row.chat_id && this.groupScope(row.chat_id, input.caller);
@@ -214,9 +215,11 @@ export class WpsMinutes {
       includeInKnowledge = offered === true;
       if (resource && grant) return;
       if (!resource && !grant) return { privateText: `星伴需要你的个人授权。请${grantPath}。本场确认码为 ${code}。` };
-      const result = resource
+      const copy = grant && 'meetingId' in grant ? grant : undefined;
+      if (copy && copy.meetingId !== meetingId) return { privateText: '转写与本场确认码不匹配，请核对会议。' };
+      const result = copy ? { text: copy.text, truncated: false } : resource
         ? await this.options.gateway.transcript({ meetingId, hostId, resource }).catch(() => undefined)
-        : await this.options.gateway.hostTranscript?.({ meetingId, hostId, endedAt, code: grant!.code, kind: grant!.kind }).catch(() => undefined);
+        : grant && 'code' in grant ? await this.options.gateway.hostTranscript?.({ meetingId, hostId, endedAt, code: grant.code, kind: grant.kind }).catch(() => undefined) : undefined;
       if (!result) return { privateText: '暂时读不到会议转写，请稍后用同一个确认码重试。如果一直失败，请管理员核对会议内容读取权限和企业导出策略。' };
       if (!('text' in result)) return { privateText: grantErrors[result.status] };
       if (!result.text) return { privateText: '会议转写还在生成，请稍后用同一个确认码重试。' };
@@ -236,7 +239,7 @@ export class WpsMinutes {
     let note: MeetingNote;
     try {
       ({ note } = await this.options.notes.create({ projectId: input.projectId, title: redact(row.title).slice(0, 100).trim() || 'WPS 会议', text, userId: input.caller.subjectId,
-        requestId: 'wps-minutes:' + row.id, source: row.kind === 'group' ? 'wps_group' : 'wps_meeting', includeInKnowledge, at: new Date(row.at) }, allowed));
+        requestId: 'wps-minutes:' + row.id, source: row.kind === 'group' ? 'wps_group' : grant && 'meetingId' in grant ? 'wps_host_import' : 'wps_meeting', includeInKnowledge, at: new Date(row.at) }, allowed));
     } catch (error) {
       if (error instanceof RdError && error.code === ErrorCodes.not_ready) return { privateText: '纪要暂时没有整理成功，请稍后用同一个确认码重试。' };
       if (!(error instanceof RdError)) {

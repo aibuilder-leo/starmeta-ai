@@ -24,11 +24,15 @@ export class WpsWebAuth {
   private readonly sessions = new Map<string, Entry>();
   private readonly host: string;
 
-  constructor(private readonly web: { origin: string; appId: string }, private readonly bridge: Pick<WpsPilotBridge, 'webLogin' | 'hasMeetingGrant'>,
+  constructor(private readonly web: { origin: string; appId: string }, private readonly bridge: Pick<WpsPilotBridge, 'webLogin' | 'hasMeetingGrant' | 'importMeeting'>,
     private readonly basePath: string) {
     const url = new URL(web.origin);
     if (url.protocol !== 'https:' || url.origin !== web.origin) throw new Error('wps_web_origin_invalid');
     this.host = url.host;
+  }
+
+  importMeeting(...args: Parameters<WpsPilotBridge['importMeeting']>) {
+    return this.bridge.importMeeting(...args);
   }
 
   meetingEntry(caller: CallerContext, projectId: string) {

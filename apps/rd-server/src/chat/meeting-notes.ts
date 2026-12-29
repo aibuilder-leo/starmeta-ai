@@ -177,7 +177,7 @@ export class MeetingNotes {
         id, projectId, title, text, JSON.stringify(summary), userId, at, Number(this.rounds.simulated), requestId, hash);
       if (input.source && input.source !== 'manual') this.db.run('INSERT INTO meeting_note_sources(note_id,kind) VALUES(?,?)', id, input.source);
       this.insertActions(id, projectId, summary, details, at);
-      if (input.source === 'wps_meeting' && input.includeInKnowledge && meetingKnowledgeEnabled())
+      if ((input.source === 'wps_meeting' || input.source === 'wps_host_import') && input.includeInKnowledge && meetingKnowledgeEnabled())
         indexMeeting(this.db, projectId, id, title, summary, input.at ?? new Date(at));
       this.store.audit('meeting.created', id, {});
     });

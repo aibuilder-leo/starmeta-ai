@@ -479,6 +479,23 @@ HTTP 入口会明文传输授权码和会话 Cookie，身份提供方和服务�
 
 若应用查询资源列表收到 WPS 的 `403000001` 且没有可用的另一类资源，已接入 WPS 工作台登录的试点可以让主持人单场授权。应用管理员须另行开通并发布用户授权 `kso.meeting_minutes.read`、`kso.meeting_minutes_content.read`、`kso.meeting_recording.read` 和 `kso.meeting_recording_content.read`。这条提醒只表示会议结束，资料是否存在、能否导出仍以 WPS 为准。主持人需在工作台用本人账号输入私信确认码并授权，普通登录不会请求会议权限。每次只请求基础身份和所选类别的两项只读权限，核对企业、主持人、项目绑定和会议结束时间，使用后不保存 WPS 令牌。失败时可在有效期内用原确认码重新授权。有待授权提议（`resource: null`）时旧版无法解析，暂停时应保留新版读取路径，直到待办处理或过期。
 
+当 WPS 应用无权列出会后资料且无法打开授权页时，已登录企业工作台的主持人可以在待确认入口选择「导入本人导出的转写」。使用本人获准导出的普通纪要，UTF-8 JSON 只含两个字符串字段 `meetingId`（对应本场 WPS 会议 ID）和 `text`（最多 32000 字转写）。例如，已通过 WPS 用户授权在本机取得本场转写后，可以在本地转换。不要把令牌写入文件。
+
+```python
+import json
+# meeting_id 和 transcript 分别来自本人主持的会议和该场 /minutes/{id}/transcript 返回的 data
+lines = []
+for part in transcript["paragraphs"]:
+    text = "".join(s["text"] for s in part["sentenses"]).strip()
+    name = (part.get("speaker") or {}).get("name")
+    if text:
+        lines.append((name + "：" if name else "") + text)
+with open("meeting.json", "x", encoding="utf-8") as out:
+    json.dump({"meetingId": meeting_id, "text": "\n".join(lines)}, out, ensure_ascii=False)
+```
+
+选择文件并输入私信确认码。服务端核对企业身份、当前 WPS 绑定、主持人、项目、会议 ID、有效期和未处理状态。文件正文由本人提供，无法验证原文真实性，保存时单独标为「主持人导入」。不得将此项计作 WPS 原生授权成功。
+
 纪要按项目和创建人隔离，包括历史纪要、手工录入、群聊整理和 WPS 会议。主持人确认后，转写、整理结果、行动项和可选的个人索引在同一事务保存。WPS 提问只在本人范围内检索，结果只私信本人。项目群和项目任务不再自动召回个人纪要。已经主动共享、派发的任务及其历史证据无法追溯撤回。
 
 发起人可以单独指派一条行动项给已绑定 WPS 的同事。对方只能看到该项、期限与反馈。负责人认领、改期并提交依据后，由发起人退回或验收。临期和到期分别提醒一次，逾期一天后提醒发起人。通知以版本和收件人去重，外发前复查成员身份。验收时核对同项目其他账号不能列出、直链查看、引用或修改纪要。

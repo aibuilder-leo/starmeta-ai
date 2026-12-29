@@ -160,6 +160,10 @@ export type WpsMeetingGrant = z.infer<typeof WpsMeetingGrant>;
 export const WpsMeetingGrantResult = z.strictObject({ saved: z.boolean(), message: z.string().min(1).max(6000) });
 export const WPS_MINUTES_CHARS = 32000;
 const WpsTranscript = z.string().trim().min(1).max(WPS_MINUTES_CHARS);
+// This is a host-supplied copy, not a WPS OAuth assertion. Never accept credentials in the file.
+export const WpsMeetingCopy = z.strictObject({ meetingId: WpsResourceId, text: WpsTranscript });
+export const WpsMeetingImport = WpsMeetingGrant.pick({ projectId: true, confirmation: true }).extend(WpsMeetingCopy.shape);
+export type WpsMeetingImport = z.infer<typeof WpsMeetingImport>;
 
 // Private mutually authenticated gateway protocol. No arbitrary API forwarding.
 export const WpsGatewayRpc = {
