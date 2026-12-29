@@ -516,7 +516,7 @@ it('filters pre-activation meetings before reading their resources and handles b
   const query = { known: [], sinceMs };
   const expected = { meetingId: 'review', subject: '评审', hostId: 'u1', endedAt: hostGrant.endedAt };
   expect(await client.meetings(query)).toEqual({ meetings: [{ ...expected, resource: null }] });
-  // A legacy control plane or deployment with no configured WPS web origin must never receive null.
+  // Legacy clients without a cutoff must never receive an offer without resources.
   await expect(client.meetings({ known: [] })).rejects.toThrow();
   recordings = () => ({ items: [{ id: 'allowed' }] });
   expect(await client.meetings(query)).toEqual({ meetings: [{ ...expected, resource: { kind: 'recordings', id: 'allowed' } }] });
@@ -532,6 +532,8 @@ it('filters pre-activation meetings before reading their resources and handles b
   await service!.close();
   const noWeb = await start(pilot, undefined, true);
   await expect(noWeb.meetings(query)).rejects.toThrow();
+  await expect(noWeb.meetings({known:[],personalConfirmation:true})).rejects.toThrow();
+  expect(await noWeb.meetings({...query,personalConfirmation:true})).toEqual({meetings:[{...expected,resource:null}]});
   expect(calls.some(path => path.endsWith('/transcript'))).toBe(false);
   expect(grants).toHaveLength(0);
 });
