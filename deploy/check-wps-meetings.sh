@@ -20,7 +20,13 @@ if (env.STARMATE_WPS_APP_ID && role === 'secondary') {
 const ids = [...new Set(config.meetingHosts ?? pilot.users.map(p => p.userId))].sort();
 if (!config.meetings || ids.length !== Number(process.argv[2] || pilot.users.length)) throw Error('unexpected meeting scope');
 console.error('WPS meetings enabled, hosts: ' + ids.length);
-console.log(requestHash([env.STARMATE_WPS_COMPANY_ID, env.STARMATE_WPS_WEB_APP_ID || env.STARMATE_WPS_APP_ID, pilot, ids, role]));
+const origin = env.STARMATE_WPS_WEB_ORIGIN;
+const webId = env.STARMATE_WPS_APP_ID
+  ? env.STARMATE_WPS_PERSONAL_APP_ID || env.STARMATE_WPS_APP_ID
+  : env.STARMATE_WPS_WEB_APP_ID;
+if (origin && (!webId || !origin.startsWith('https://') || new URL(origin).origin !== origin))
+  throw Error('invalid WPS web configuration');
+console.log(requestHash([env.STARMATE_WPS_COMPANY_ID, origin || null, origin ? webId : null, pilot, ids, role]));
 NODE
 }
 # The gateway keeps no durable login state. Require a persistent workbench store.

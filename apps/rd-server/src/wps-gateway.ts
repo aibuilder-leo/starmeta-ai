@@ -145,12 +145,12 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     key: readFileSync(join(proxyDir, 'tls.key')),
     servername: opts.proxyServerName || new URL(opts.httpProxy).hostname,
   } : undefined;
-  const client = new OfficialWpsClient({ appId, appSecret, companyId, cliPath: opts.cliPath, webOrigin: opts.webOrigin, ...(proxy ? { proxy } : {}) });
+  const client = new OfficialWpsClient({ appId, appSecret, companyId, cliPath: opts.cliPath, webOrigin: opts.sharedApp==='secondary' || opts.personalApp ? undefined : opts.webOrigin, ...(proxy ? { proxy } : {}) });
   // In a secondary installation the robot's OAuth grant belongs to the primary.
   // Never fall back to it, even if the personal Secret was missed in a rollout.
   const oauth = opts.personalApp ?? (opts.sharedApp === 'secondary' ? undefined : { appId, appSecret });
   const personal = opts.personalApp ? new OfficialWpsClient({
-    ...opts.personalApp, companyId, cliPath: opts.cliPath, organization: client, ...(proxy ? { proxy } : {}),
+    ...opts.personalApp, companyId, cliPath: opts.cliPath, webOrigin:opts.webOrigin, organization: client, ...(proxy ? { proxy } : {}),
   }) : client;
   // 每次收发或读取历史都向 WPS 核对该群的完整成员名单。
   async function verifiedGroup(chatId: string) {
@@ -158,7 +158,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     if (members?.size && await client.chatRestrictedTo(chatId, members)) return members;
   }
   // 免登和单次会议授权必须绑定同一应用和 HTTPS 入口。
-  const loginScope = client.webOrigin ? requestHash([companyId, pilot, client.webOrigin, appId]) : undefined;
+  const loginScope = oauth && personal.webOrigin ? requestHash([companyId, pilot, personal.webOrigin, oauth.appId]) : undefined;
   let stream: ReturnType<typeof startWpsStream> | undefined;
   let historySync: WpsHistorySync | undefined;
   const server = createServer({
@@ -206,7 +206,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
         case '/login': {
           const input = WpsGatewayRpc.login.input.safeParse(raw).data;
           if (!input) return respond(res, 400);
-          const account = await client.login(input.code);
+          const account = await personal.login(input.code);
           if (!account || !users.has(account.wpsUserId)) return respond(res, 403);
           return respond(res, 200, account);
         }
@@ -370,7 +370,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           const input = WpsGatewayRpc.hostTranscript.input.safeParse(raw).data;
           if (!input) return respond(res, 400);
           if (!hosts.has(input.hostId)) return respond(res, 403);
-          return respond(res, 200, WpsGatewayRpc.hostTranscript.output.parse(await client.hostTranscript(input)));
+          return respond(res, 200, WpsGatewayRpc.hostTranscript.output.parse(await personal.hostTranscript(input)));
         }
         case '/transcript': {
           const input = WpsGatewayRpc.transcript.input.safeParse(raw).data;

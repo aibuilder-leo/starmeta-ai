@@ -605,13 +605,38 @@ it('uses a separate OAuth client for personal grants while keeping the shared ro
   expect((await rawPost('/pull','{}')).status).toBe(200);
 });
 
+it('uses the secondary identity for web login and one-off host grants, including when the bot is shared', async () => {
+  const personalApp = {appId:'secondary-id',appSecret:'secondary-secret'};
+  const scope = requestHash([app.companyId,pilot,webOrigin,personalApp.appId]);
+  const exchanges: string[] = [];
+  const original = globalThis.fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (new URL(url).pathname === '/oauth2/token') {
+      const form = new URLSearchParams(String(init.body));
+      if (form.get('grant_type')==='authorization_code') exchanges.push(form.get('client_id')!);
+    }
+    return original(url,init);
+  });
+  service = await launchWpsGateway({...app,dataDir,pilot,webOrigin,meetings:true,sharedApp:'secondary',personalApp});
+  nextUser='u1';
+  upstream = url => url.pathname==='/v7/meetings/review' ? review : {items:[]};
+  const body=JSON.stringify({code:'temporary'});
+  expect((await rawPost('/login',body,true,loginScope)).status).toBe(403);
+  expect((await rawPost('/login',body,true,scope)).status).toBe(200);
+  const reply=await rawPost('/hostTranscript',JSON.stringify(hostGrant),true,scope);
+  expect(JSON.parse(reply.body)).toEqual({status:'empty'});
+  expect(exchanges).toEqual([personalApp.appId,personalApp.appId]);
+});
+
 it('rejects secondary OAuth configured with the primary robot identity',async()=>{
   await expect(launchWpsGateway({...app,dataDir,pilot,sharedApp:'secondary',
     personalApp:{appId:app.appId,appSecret:app.appSecret}}).then(g=>g.close())).rejects.toThrow('wps_personal_app_conflict');
 });
 
 it('keeps the robot available without issuing personal grants on a secondary missing its own app',async()=>{
-  service=await launchWpsGateway({...app,dataDir,pilot,sharedApp:'secondary'});
+  service=await launchWpsGateway({...app,dataDir,pilot,webOrigin,sharedApp:'secondary'});
+  expect((await rawPost('/login','{"code":"x"}',true,loginScope)).status).toBe(404);
+  expect(grants).toHaveLength(0);
   const res=await rawPost('/meetingAccess',JSON.stringify({account:requestHash(['u1']),hostId:'u1',command:{op:'start'}}));
   expect(JSON.parse(res.body).result.status).toBe('unavailable');
   expect((await rawPost('/pull','{}')).status).toBe(200);

@@ -479,7 +479,7 @@ HTTP 入口会明文传输授权码和会话 Cookie，身份提供方和服务�
 
 ### 个人授权与环境隔离
 
-同一企业账号先后在两个环境对同一应用授权，旧环境可能在访问令牌到期时收到 `invalid_grant`。分开存储密文不能避免 WPS 使旧刷新凭据失效。每个环境应有唯一的个人 OAuth 应用。共用机器人时保留原有消息、组织成员、主持人和免登配置，按以下方式配置网关。
+同一企业账号先后在两个环境对同一应用授权，旧环境可能在访问令牌到期时收到 `invalid_grant`。分开存储密文不能避免 WPS 使旧刷新凭据失效。每个环境应有唯一的个人 OAuth 应用。共用机器人时，消息、组织成员及主持人核验仍使用原应用。设备授权、网页免登和单场授权均使用本环境的个人授权应用。
 
 - 主环境沿用机器人应用作为个人授权应用，不改变已保存凭据的加密上下文。
 - 次环境在网关设置独立的 `STARMATE_WPS_PERSONAL_APP_ID` 和 `STARMATE_WPS_PERSONAL_APP_SECRET_FILE`，密钥文件以只读 Secret 挂载。新应用只在同一企业内开通下述用户只读权限，无需再开通机器人、群聊或云盘权限。网关在启动时核对应用企业。次环境配置缺失时机器人仍可用，但无法发起个人授权或使用旧连接，部署检查失败。两项只配一项、配置相同应用 ID 或租户不匹配时网关拒绝启动。
@@ -533,7 +533,7 @@ with open("meeting.json", "x", encoding="utf-8") as out:
 此功能默认关闭，依赖上面的协作试点和企业版 Web。试点成员必须已有公司账号和有效的项目绑定。WPS 登录后按本人在星伴的已有权限访问工作台，包括个人对话和获准访问的其他项目。试点项目用于核对身份，登录不会增加任何项目权限。
 
 1. 准备独立于公司登录入口的 HTTPS 源，例如 `https://work.example.org`。所有试点终端都要能解析并信任其证书。仅允许受管反向代理访问后端，保留 Host，覆盖 X-Forwarded-Proto，关闭登录请求体和 Cookie 日志。保留原入口和 OIDC 回调。
-2. 网关和控制面设置相同的 `STARMATE_WPS_WEB_ORIGIN`，取上述 HTTPS 源，不加末尾斜杠。会议授权入口自动附加工作台的 `STARMATE_P1_BASE_PATH`。例如设置为 `/starmeta` 时，WPS 网页应用也需要在同一前缀提供服务。控制面另设公开应用标识 `STARMATE_WPS_WEB_APP_ID`，须与网关应用一致。应用密钥仅挂载在网关。以 `VITE_RD_AUTH_MODE=oidc` 构建 Web。先部署网关，后部署控制面，核对原有机器人和公司登录。
+2. 网关和控制面设置相同的 `STARMATE_WPS_WEB_ORIGIN`，取上述 HTTPS 源，不加末尾斜杠。会议授权入口自动附加工作台的 `STARMATE_P1_BASE_PATH`。例如设置为 `/starmeta` 时，WPS 网页应用也需要在同一前缀提供服务。控制面另设公开应用标识 `STARMATE_WPS_WEB_APP_ID`，须与网关实际使用的个人授权应用一致。在该应用登记网页回调。仅使用 OIDC 工作台的环境无需配置网页源。应用密钥仅挂载在网关。以 `VITE_RD_AUTH_MODE=oidc` 构建 Web。先部署网关，后部署控制面，核对原有机器人和公司登录。
 3. 在原应用中核对用户基础信息权限 `kso.user_base.read`，登记 H5 可信域名和换码用的固定回调 `https://work.example.org/`，保留其他回调。仅将桌面端主页改成 `https://work.example.org/?wps=1#/v3`，选客户端内标签页，核对试点成员范围再发布。客户端需支持 [requestAccess](https://open.wps.cn/documents/app-integration-dev/wps365/client/web-jsapi/business/login/requestAccess)，首次使用可能需要本人授权。
 4. 成员分别从 WPS 工作台进入，核对本人身份、私聊隔离和项目权限。检查换号、退出、取消授权和成员撤权。登录失败时可重试或回到原工作台。别把授权码放入地址、截图或工单。
 

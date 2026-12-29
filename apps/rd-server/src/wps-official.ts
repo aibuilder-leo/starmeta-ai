@@ -399,7 +399,7 @@ export class OfficialWpsClient implements WpsClient {
   async hostTranscript(input: z.infer<typeof WpsGatewayRpc.hostTranscript.input>): Promise<z.infer<typeof WpsGatewayRpc.hostTranscript.output>> {
     const { meetingId, hostId, endedAt, kind, code } = input;
     try {
-      const meeting = await this.endedMeeting(meetingId, new Set([hostId]));
+      const meeting = await (this.opts.organization ?? this).endedMeeting(meetingId, new Set([hostId]));
       if (!meeting || meeting.endedAt !== endedAt) return { status: 'forbidden' };
       const user = await this.exchangeUserCode(code);
       if (!user?.active || user.account.wpsUserId !== hostId) return { status: 'identity' };
