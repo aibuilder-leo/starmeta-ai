@@ -140,6 +140,8 @@ export type WpsMeetingOffer = z.infer<typeof WpsMeetingOffer>;
 export const WpsMeetingGrantInfo = z.strictObject({ appId: id, pending: z.number().int().nonnegative() });
 // The project overview may open the configured WPS app. No confirmation or OAuth code travels in the link.
 export const WpsMeetingEntry = z.strictObject({
+  // No external redirect for workbench confirmation. The browser builds a same-origin link.
+  personal: z.literal(true).optional(),
   launch: z.string().max(2048).refine(value => {
     try {
       const link = new URL(value);
@@ -153,7 +155,7 @@ export const WpsMeetingEntry = z.strictObject({
         /^#\/v3\/meetings\/(?!\.{1,2}\?)[\w.-]{1,160}\?shell=3$/.test(url.hash);
     } catch { return false; }
   }).nullable(),
-});
+}).refine(value => !value.personal || !value.launch);
 export const WpsMeetingGrant = WpsWebCode.extend({
   projectId: id, confirmation: z.string().trim().toUpperCase().regex(/^[0-9A-F]{8}$/),
   kind: WpsMeetingResource.shape.kind,
@@ -164,7 +166,9 @@ export const WPS_MINUTES_CHARS = 32000;
 const WpsTranscript = z.string().trim().min(1).max(WPS_MINUTES_CHARS);
 // This is a host-supplied copy, not a WPS OAuth assertion. Never accept credentials in the file.
 export const WpsMeetingCopy = z.strictObject({ meetingId: WpsResourceId, text: WpsTranscript });
-export const WpsMeetingImport = WpsMeetingGrant.pick({ projectId: true, confirmation: true }).extend(WpsMeetingCopy.shape);
+export const WpsMeetingConfirmation = WpsMeetingGrant.pick({ projectId: true, confirmation: true });
+export type WpsMeetingConfirmation = z.infer<typeof WpsMeetingConfirmation>;
+export const WpsMeetingImport = WpsMeetingConfirmation.extend(WpsMeetingCopy.shape);
 export type WpsMeetingImport = z.infer<typeof WpsMeetingImport>;
 
 // Private mutually authenticated gateway protocol. No arbitrary API forwarding.
@@ -198,6 +202,14 @@ export const WpsReadRequest=z.discriminatedUnion('kind',[
 ]);
 export type WpsReadRequest=z.infer<typeof WpsReadRequest>;
 export type WpsReadResult={text?:string;groups?:{key:string;name:string}[];message?:string};
+
+export const WpsCliRead = z.discriminatedUnion('kind', [
+  z.strictObject({kind:z.literal('me')}),
+  z.strictObject({kind:z.literal('document'),fileId:WpsResourceId}),
+  z.strictObject({kind:z.literal('meetings'),days:z.int().min(1).max(60)}),
+  z.strictObject({kind:z.literal('transcript'),meetingId:WpsResourceId}),
+]);
+export type WpsCliRead = z.infer<typeof WpsCliRead>;
 
 const transcriptResult = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), text: WpsTranscript, truncated: z.boolean() }),
@@ -242,6 +254,7 @@ export const WpsGatewayRpc = {
     output: transcriptResult,
   },
   meetingAccess: {input:personal.extend({command:WpsConnect}),output:z.strictObject({result:WpsConnection,...update})},
+  cliRead:{input:personal.extend({operation:WpsCliRead}),output:z.strictObject({result:transcriptResult,...update})},
   document:{input:personal.extend(documentIds),output:z.strictObject({result:transcriptResult,...update})},
   personalTranscript: {
     input:binding.extend({meetingId:WpsResourceId, endedAt:WpsMeeting.shape.endedAt}),

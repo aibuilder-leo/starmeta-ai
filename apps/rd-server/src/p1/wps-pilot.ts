@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { requestHash, wpsDecision, wpsGroupUsers, wpsPendingMeetings, WpsReply,
-  type WpsReadRequest, type WpsReadResult, type WpsConnectionRequest, type WpsHostedRequest, type CallerContext, type WpsMeetingGrant, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+  type WpsCliRead, type WpsConnectionRequest, type WpsHostedRequest, type CallerContext, type WpsMeetingGrant, type WpsMeetingConfirmation, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import { OutboxCancelledError, OutboxRetryableError, type OutboxChannel } from '../outbox';
@@ -161,7 +161,7 @@ export class WpsPilotBridge {
 
   hasMeetingGrant(caller: CallerContext, projectId: string) {
     const { pilot, minutes, gateway } = this.opts;
-    if (!minutes || !this.canHost(caller.subjectId) || !gateway.hostTranscript || projectId !== pilot.projectId) return false;
+    if (!minutes || !this.canHost(caller.subjectId) || !(gateway.hostTranscript || gateway.personalTranscript) || projectId !== pilot.projectId) return false;
     const pair = pilot.users.find(p => p.userId === caller.subjectId);
     const bound = pair && this.current(pair);
     if (!bound || bound.caller.issuer !== caller.issuer) return false;
@@ -212,50 +212,25 @@ export class WpsPilotBridge {
     if(valid()&&requestHash(this.principal(caller)??null)===requestHash(actor))return result;
   }
 
-  async readPersonal(caller:CallerContext,form:WpsReadRequest,valid:()=>boolean):Promise<WpsReadResult|undefined>{
-    const actor=this.principal(caller),{gateway,pilot}=this.opts;
+  async cliRead(caller:CallerContext,operation:WpsCliRead,valid:()=>boolean){
+    const actor=this.principal(caller);
     const active=()=>valid()&&!this.opts.paused()&&requestHash(this.principal(caller)??null)===requestHash(actor);
     if(!actor||!active())return;
-    if(form.kind==='document'){
-      const result=await gateway.document?.({...actor,fileId:form.fileId});
-      if(!active())return;
-      return result?.status==='ready'?{text:result.text,...(result.truncated?{message:'仅显示前 32000 字'}:{})}:
-        {message:result?.status==='forbidden'?'请先在连接器中授权读取智能文档。':'无法读取，请核对智能文档 ID 和个人权限。'};
-    }
-    const eligible=(id:string)=>{
-      const members=wpsGroupUsers(pilot,id);
-      return members.some(u=>u.userId===caller.subjectId)&&members.every(p=>!!this.current(p));
-    };
-    const key=(id:string)=>requestHash([actor.account,id]);
-    const ids=pilot.groups.filter(eligible);
-    if(form.kind==='groups'){
-      const groups=[];
-      for(const id of ids){
-        const group=await gateway.groupName?.({chatId:id}).catch(()=>undefined);
-        if(group&&active()&&eligible(id))groups.push({key:key(id),name:group.name});
-      }
-      if(active())return {groups};
-      return;
-    }
-    const chatId=ids.find(id=>key(id)===form.group);
-    if(!chatId)return;
-    const until=Math.floor(Date.now()/1000);
-    const page=await gateway.history({chatId,since:until-86400,until});
-    if(!eligible(chatId)||!active())return;
-    return {text:page.messages.map(m=>new Date(m.at*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'})+'  '+m.text).join('\n')||'暂无文本消息'};
+    const result=await this.opts.gateway.cliRead?.({...actor,operation});
+    if(active())return result;
   }
 
-  async importMeeting(caller: CallerContext, form: WpsMeetingImport, valid: () => boolean) {
+  async importMeeting(caller: CallerContext, form: WpsMeetingImport | WpsMeetingConfirmation, valid: () => boolean) {
     const { pilot, minutes, gateway } = this.opts;
     const pair = pilot.users.find(p => p.userId === caller.subjectId);
     const bound = pair && this.current(pair);
     if (!minutes || !pair || !bound || !valid() || !this.hasMeetingGrant(caller, form.projectId) || !await this.check(pair, bound.bindingKey)) return;
-    const active = () => valid() && this.current(pair)?.bindingKey === bound.bindingKey;
+    const active = () => valid() && !this.opts.paused() && this.current(pair)?.bindingKey === bound.bindingKey;
     if (!active()) return;
     const result = await minutes.grant({ projectId: form.projectId, caller, chatType: 'p2p', chatId: pair.wpsUserId,
       requestId: randomUUID(), active }, wpsAccountKey(caller, form.projectId, bound.bindingKey), form);
     if (!active()) return;
-    if (result.saved) {
+    if (result.saved && 'meetingId' in form) {
       const link = result.message.split('\n').at(-1);
       if (link?.startsWith(this.opts.origin + '/#/v3/meetings/')) {
         await gateway.send({ target: 'user', id: pair.wpsUserId, text: '已整理你导入的本场转写，仅本人可见。\n' + link })

@@ -9,13 +9,13 @@ import type { z } from 'zod';
 import { OutboxUnknownError } from './outbox';
 
 type Rpc = typeof WpsGatewayRpc;
-type PersonalRoute='meetingAccess'|'document'|'personalTranscript';
+type PersonalRoute='cliRead'|'meetingAccess'|'document'|'personalTranscript';
 type GatewayMethods = {
   [K in keyof Rpc]: K extends PersonalRoute
     ? (input:Omit<z.infer<Rpc[K]['input']>,'grant'>)=>Promise<z.infer<Rpc[K]['output']>['result']>
     : (input: z.infer<Rpc[K]['input']>) => Promise<z.infer<Rpc[K]['output']>>;
 };
-type OptionalMethods = 'document' | 'personalTranscript' | 'meetingAccess' | 'hostTranscript' | 'groupName';
+type OptionalMethods = 'cliRead' | 'document' | 'personalTranscript' | 'meetingAccess' | 'hostTranscript' | 'groupName';
 export type WpsTransport = Omit<GatewayMethods, OptionalMethods> & Partial<Pick<GatewayMethods, OptionalMethods>>;
 // Keep only opaque gateway envelopes on the existing durable chat volume.
 // Serialize exchanges per account so a late refresh cannot undo a disconnect.
@@ -46,6 +46,7 @@ export interface WpsPilotOptions {
   companyId: string;
   pilot: WpsPilot;
   sharedApp?: WpsSharedApp;
+  workbenchEntry?: boolean;
   web?: { origin: string; appId: string };
   /** 会后提醒主持人把会议整理成个人纪要。网关侧也要开启。 */
   meetings?: boolean;
@@ -81,7 +82,7 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       const routeScope = route === 'login' || route === 'hostTranscript' ? loginScope : scope;
       if (!routeScope) return failed();
       // 群消息和会议转写体积较大，且网关要向 WPS 查询多次。
-      const bulk = route === 'document' || route === 'personalTranscript' || route === 'meetingAccess' || route === 'history' || route === 'meetings' || route === 'transcript' || route === 'hostTranscript';
+      const bulk = route === 'cliRead' || route === 'document' || route === 'personalTranscript' || route === 'meetingAccess' || route === 'history' || route === 'meetings' || route === 'transcript' || route === 'hostTranscript';
       const limit = bulk ? 256 * 1024 : 65536;
       const req = request(new URL('/' + route, origin), {
         ...tls, method: 'POST', signal: AbortSignal.timeout(bulk ? 60_000 : 10_000),
@@ -109,7 +110,7 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
     if (meetingStart !== undefined && (!Number.isFinite(meetingStart) || meetingStart <= 0 || meetingStart > Date.now()))
       throw new Error('invalid_meeting_start');
     let store:WpsGrantStore;
-    return {bindGrantStore:db=>{store=new WpsGrantStore(db);}, companyId, pilot, sharedApp, ...(meetingStart ? { meetingStart } : {}), ...(web ? { web } : {}), ...meetingConfig(env, pilot), gateway: {
+    return {workbenchEntry:env.STARMATE_WPS_MEETING_ENTRY==='workbench',bindGrantStore:db=>{store=new WpsGrantStore(db);}, companyId, pilot, sharedApp, ...(meetingStart ? { meetingStart } : {}), ...(web ? { web } : {}), ...meetingConfig(env, pilot), gateway: {
       login: async input => WpsGatewayRpc.login.output.parse(await post('login', input)),
       pull: async input => WpsGatewayRpc.pull.output.parse(await post('pull', input)),
       ack: async input => WpsGatewayRpc.ack.output.parse(await post('ack', input)),
@@ -118,6 +119,8 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       meetings: async input => WpsGatewayRpc.meetings.output.parse(await post('meetings', input)),
       meetingAccess:input=>store.exchange(input,async grant=>
         WpsGatewayRpc.meetingAccess.output.parse(await post('meetingAccess',{...input,grant}))),
+      cliRead:input=>store.exchange(input,async grant=>
+        WpsGatewayRpc.cliRead.output.parse(await post('cliRead',{...input,grant}))),
       document:input=>store.exchange(input,async grant=>
         WpsGatewayRpc.document.output.parse(await post('document',{...input,grant}))),
       personalTranscript:input=>store.exchange(input,async grant=>

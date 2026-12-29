@@ -164,7 +164,7 @@ test('WPS login preserves only the local project meeting entry', async ({ page, 
 });
 
 async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', pending: number,
-  options: { launch?: string; fromOverview?: boolean; preview?: boolean } = {}) {
+  options: { personal?: boolean; launch?: string; fromOverview?: boolean; preview?: boolean } = {}) {
   const { scripts } = await fixture(page, baseURL);
   const entries: Request[] = [];
   const grants: Request[] = [];
@@ -188,7 +188,7 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
     ] : [] } });
     if (path === '/api/wps/meeting-entry') {
       entries.push(request);
-      return route.fulfill({ json: { launch: options.launch ?? null } });
+      return route.fulfill({ json: { launch: options.launch ?? null, personal:options.personal } });
     }
     if (path === '/api/wps/meeting-grant') {
       grants.push(request);
@@ -225,6 +225,31 @@ test('ordinary OIDC skips the meeting grant lookup', async ({ page, baseURL }) =
   await expect(page.getByRole('heading', { name: /待确认的 WPS 会议/ })).toHaveCount(0);
   expect(ordinary.grants).toEqual([]);
   expect(ordinary.scripts).toEqual([]);
+});
+
+test('the linked WPS connector offers account management without manual document or group readers',async({page,baseURL})=>{
+  await meetings(page,baseURL!,'oidc',1);
+  await page.route('**/rd-api/api/overview',route=>route.fulfill({json:{
+    projects:[],employees:[],inbox:[],active:[],recent:[],sessions:{inbox:[],active:[],recent:[]},
+    projectRegistration:{allowed:false,issuer:'https://id.example.test',wpsConnector:true},triggers:[],errors:[],
+  }}));
+  await page.route('**/rd-api/api/wps/connection',route=>route.fulfill({json:{status:'connected',documents:true}}));
+  await page.goto(portal+'/?settings=1#/v3/admin/settings/connectors?shell=3');
+  const card=page.getByRole('region',{name:'WPS 个人连接器'});
+  await expect(card.getByText('已连接')).toBeVisible();
+  await expect(card.getByRole('button',{name:/重新授权/})).toBeVisible();
+  await expect(card.getByRole('button',{name:'断开连接'})).toBeVisible();
+  await expect(card.getByRole('textbox')).toHaveCount(0);
+  await expect(card.getByText(/预览文本|选择群聊|群消息/)).toHaveCount(0);
+});
+
+test('personal meeting confirmation stays on this workbench and opens without sending a code',async({page,baseURL})=>{
+  await meetings(page,baseURL!,'oidc',1,{personal:true});
+  const link=page.getByRole('link',{name:'确认本场 WPS 会议'});
+  await expect(link).toHaveAttribute('href',portal+'/#/v3/meetings/p1?shell=3&confirm=1');
+  await link.click();
+  await expect(page.getByRole('textbox',{name:'本场确认码'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'确认读取并整理'})).toBeDisabled();
 });
 
 test('project overview links to notes and offers a user-initiated launch in the correct WPS app', async ({ page, baseURL }) => {

@@ -1,3 +1,4 @@
+import { asksWps, type PersonalWps } from './wps-tool';
 import { measureCall } from '../operations-metrics';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -57,6 +58,7 @@ export function openChatDatabase(path: string): Db {
 }
 
 export interface ChatRun {
+  wps?: PersonalWps;
   /** Server-side, extended read-only research turn. */
   discovery?: boolean;
   employeeId?: string;
@@ -178,7 +180,7 @@ export class ChatService {
     this.publish(id, { type: 'turn', data: turn });
   }
 
-  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void, draft?: ChatRun['draft'] | 'supplement'): ChatTurn {
+  send(owner: string, id: string, request: ChatSend, authorized: () => boolean, handoff?: HandoffDraftContext, admit?: () => void, draft?: ChatRun['draft'] | 'supplement', wps?: PersonalWps): ChatTurn {
     this.requireChat(owner, id);
     if (this.db.get<{ deleting: number }>('SELECT deleting FROM chats WHERE id = ?', id)?.deleting === 1) {
       throw new RdError(ErrorCodes.conflict, '此对话正在删除，请重试删除操作');
@@ -214,7 +216,7 @@ export class ChatService {
     }
     const controller = new AbortController();
     // Start after installing the active record, including for synchronous test runtimes.
-    const done = Promise.resolve().then(() => this.run(id, turn, controller, authorized, handoff, draft));
+    const done = Promise.resolve().then(() => this.run(id, turn, controller, authorized, handoff, draft,wps));
     this.active.set(id, { turn, controller, done });
     this.publish(id, { type: 'turn', data: turn });
     return { ...turn };
@@ -256,7 +258,7 @@ export class ChatService {
     for (const listener of this.listeners.get(id) ?? []) listener(event);
   }
 
-  private async run(id: string, turn: ChatTurn, controller: AbortController, authorized: () => boolean, handoff?: HandoffDraftContext, draft?: ChatRun['draft']): Promise<void> {
+  private async run(id: string, turn: ChatTurn, controller: AbortController, authorized: () => boolean, handoff?: HandoffDraftContext, draft?: ChatRun['draft'],wps?:PersonalWps): Promise<void> {
     const signal = controller.signal;
     const allowed = () => !this.stopped() && authorized();
     let update: ReturnType<typeof setTimeout> | undefined;
@@ -272,6 +274,8 @@ export class ChatService {
       await measureCall(this.db, employeeId ? 'private_chat' : 'chat', () => this.runtime.run({
         chatId: id,
         ...(employeeId ? { employeeId } : {}),
+        ...(wps && !employeeId && !draft && !handoff && asksWps(turn.text)
+          ? {wps:async (op)=>{ signal.throwIfAborted(); return allowed()?wps(op):undefined; }} : {}),
         text: turn.text,
         signal,
         ...(system ? { system } : {}),
