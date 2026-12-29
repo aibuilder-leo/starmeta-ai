@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { ConnectorProvider, ConnectorsView, MyConnector, GalaxyScope, ProjectDelegations } from '@starmeta-ai/contracts/rd';
+import type {
+  CheckoutProgress,
+  ConnectorChallenge,
+  ConnectorProvider,
+  ConnectorsView,
+  MyConnector,
+  GalaxyScope,
+  ProjectDelegations,
+} from '@starmeta-ai/contracts/rd';
 import { browserRequestId } from '../../../browser-request-id';
 import { rd } from '../../http';
 import { adminLink } from '../route';
@@ -35,16 +43,33 @@ function Scope({ scope }: { scope?: GalaxyScope }) {
       ).map(([key, label]) => (
         <label key={key}>
           {label}
-          <input required name={key} defaultValue={scope?.[key]} pattern={key === 'assignee' ? undefined : '[1-9][0-9]*'} />
+          <input
+            required
+            name={key}
+            defaultValue={scope?.[key]}
+            pattern={key === 'assignee' ? undefined : '[1-9][0-9]*'}
+          />
         </label>
       ))}
     </div>
   );
 }
 
+const phases = {
+  checking: '正在核验 GitHub 权限和分支',
+  downloading: '正在下载完整分支历史',
+  retrying: '连接中断，正在重新连接 GitHub',
+  cached: '正在从本地缓存检出',
+  verifying: '正在核对提交和访问权限',
+};
 function useConnections(refresh: () => void, id?: string) {
   const [user, setUser] = useState<ConnectorsView>();
   const [project, setProject] = useState<ProjectDelegations>();
+  const onRefresh = useRef(refresh);
+  useEffect(() => {
+    onRefresh.current = refresh;
+  }, [refresh]);
+  const [checkout, setCheckout] = useState<CheckoutProgress>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -58,6 +83,7 @@ function useConnections(refresh: () => void, id?: string) {
       .then(([account, details]) => {
         if (!signal.aborted) {
           setUser(account);
+          if (!id && account.checkout) setCheckout(account.checkout);
           setProject(details);
         }
       })
@@ -66,6 +92,35 @@ function useConnections(refresh: () => void, id?: string) {
       });
     return () => controller.abort();
   }, [tick, path]);
+  useEffect(() => {
+    if (!checkout) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const status = await rd<{ project?: { id: string }; checkout?: CheckoutProgress }>(
+          mine + '?checkout=' + encodeURIComponent(checkout.key),
+          { signal: controller.signal }
+        );
+        if (controller.signal.aborted) return;
+        if (status.checkout) return setCheckout(status.checkout);
+        setCheckout(undefined);
+        if (status.project) {
+          requestKey.current = undefined;
+          onRefresh.current();
+          location.hash = adminLink('project', 'links', status.project.id);
+        }
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        setCheckout(undefined);
+        requestKey.current = undefined;
+        setError(e instanceof Error ? e.message : '请刷新查看检出状态');
+      }
+    }, 2000);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [checkout]);
   async function send(body: Record<string, unknown>, text: string, finish?: () => void) {
     if (busy) return;
     setError('');
@@ -78,11 +133,31 @@ function useConnections(refresh: () => void, id?: string) {
         if (requestKey.current?.body === payload) key = requestKey.current.key;
         requestKey.current = { body: payload, key };
       }
-      const result = await rd<{ account?: string; count?: number; project?: { id: string } }>(path, {
+      if (body.action === 'bind' && location.protocol !== 'https:') {
+        if (!user?.sealedBinding) throw new Error('当前入口未开启加密提交');
+        const { sealBinding } = await import('./credential-box');
+        const info = await rd<ConnectorChallenge>(path, {
+          method: 'POST',
+          body: { action: 'prepare' },
+          idempotencyKey: browserRequestId(),
+        });
+        body = sealBinding(body, info);
+      }
+      const result = await rd<{
+        checkout?: CheckoutProgress;
+        account?: string;
+        count?: number;
+        project?: { id: string };
+      }>(path, {
         method: 'POST',
         body,
         idempotencyKey: key,
       });
+      if (result.checkout) {
+        setCheckout(result.checkout);
+        finish?.();
+        return;
+      }
       requestKey.current = undefined;
       setMessage(
         text +
@@ -111,14 +186,31 @@ function useConnections(refresh: () => void, id?: string) {
           {message}
         </p>
       )}
+      {checkout && (
+        <p role="status" className="tip">
+          {phases[checkout.phase]}。可离开此页，稍后回到「我的连接器」查看进度。
+        </p>
+      )}
       {(busy || (!user && !error)) && <p role="status">正在核对连接和权限…</p>}
     </>
   );
-  return { user, project, send, busy, notice };
+  return { user, project, send, busy, notice, checkout };
 }
 
 type Send = ReturnType<typeof useConnections>['send'];
-function ConnectorCard({ item, secure, send, busy }: { item: MyConnector; secure: boolean; send: Send; busy: boolean }) {
+function ConnectorCard({
+  item,
+  canBind,
+  send,
+  busy,
+  checking,
+}: {
+  item: MyConnector;
+  canBind: boolean;
+  checking: boolean;
+  send: Send;
+  busy: boolean;
+}) {
   const { provider, bound, importReady } = item;
   const [form, setForm] = useState<'bind' | 'create' | 'remove'>();
   const name = labels[provider];
@@ -132,6 +224,7 @@ function ConnectorCard({ item, secure, send, busy }: { item: MyConnector; secure
       act(
         'create',
         {
+          ...(provider === 'github' ? { background: true } : {}),
           repository: field(data, 'repository'),
           name: field(data, 'name') || undefined,
           baseBranch: field(data, 'branch') || undefined,
@@ -170,7 +263,7 @@ function ConnectorCard({ item, secure, send, busy }: { item: MyConnector; secure
         {!form && (
           <div className="acts">
             {bound && provider !== 'galaxy' && (
-              <button className="btn sm ink" onClick={() => setForm('create')}>
+              <button className="btn sm ink" disabled={checking} onClick={() => setForm('create')}>
                 接入项目
               </button>
             )}
@@ -179,7 +272,7 @@ function ConnectorCard({ item, secure, send, busy }: { item: MyConnector; secure
                 测试连接
               </button>
             )}
-            {secure && (
+            {canBind && (
               <button className="btn sm" onClick={() => setForm('bind')}>
                 {bound ? '更换凭据' : '绑定账号'}
               </button>
@@ -199,7 +292,7 @@ function ConnectorCard({ item, secure, send, busy }: { item: MyConnector; secure
                 解绑
               </button>
             )}
-            {!secure && !importReady && !bound && <span className="tiny">等待本人安全导入</span>}
+            {!canBind && !importReady && !bound && <span className="tiny">等待本人安全导入</span>}
           </div>
         )}
         {form === 'remove' && (
@@ -242,6 +335,9 @@ function ConnectorCard({ item, secure, send, busy }: { item: MyConnector; secure
               </>
             ) : (
               <>
+                {provider === 'github' && (
+                  <p className="tiny">完整检出最长 600 秒。网络中断时自动重试，已缓存的提交可直接复用。</p>
+                )}
                 <label>
                   HTTPS 克隆地址或完整仓库路径
                   <input
@@ -277,18 +373,31 @@ function ConnectorCard({ item, secure, send, busy }: { item: MyConnector; secure
 }
 
 export function MyConnectors({ refresh }: { refresh: () => void }) {
-  const { user, notice, busy, send } = useConnections(refresh);
+  const { user, notice, busy, send, checkout } = useConnections(refresh);
   const secure = !!user?.secure && location.protocol === 'https:';
+  const canBind = secure || (!!user?.sealedBinding && !!globalThis.crypto?.getRandomValues);
   return (
     <div className="cx-stack">
       <h2>我的连接器</h2>
       <p>每个平台绑定一个个人账号，可供多个项目使用。分享项目不会分享个人凭据。</p>
-      {user && !secure && (
+      {user && !secure && canBind && (
+        <div className="tip">
+          仅在可信内网操作。凭据在浏览器加密后提交，HTTP 页面本身仍可能被篡改。保存后只能更换，不能查看原文。
+        </div>
+      )}
+      {user && !canBind && (
         <div className="tip">当前入口仅能领取通过安全通道为你准备的凭据。直接填写 Token 需要 HTTPS 工作台。</div>
       )}
       {notice}
       {user?.connectors.map((item) => (
-        <ConnectorCard key={item.provider} item={item} secure={secure} send={send} busy={busy} />
+        <ConnectorCard
+          key={item.provider}
+          item={item}
+          canBind={canBind}
+          send={send}
+          busy={busy}
+          checking={item.provider === 'github' && !!checkout}
+        />
       ))}
     </div>
   );
@@ -313,7 +422,12 @@ export function Delegations({ id, canManage, refresh }: { id: string; canManage:
         .map((s) => s.trim())
         .filter(Boolean);
       const command = galaxy
-        ? { action: 'galaxy', scope: scopeOf(data), repairPaths: paths.length ? paths : undefined, review: data.has('publish') }
+        ? {
+            action: 'galaxy',
+            scope: scopeOf(data),
+            repairPaths: paths.length ? paths : undefined,
+            review: data.has('publish'),
+          }
         : { action: 'repository', publish: data.has('publish') };
       void send(
         { ...command, credential: bound?.version, version: current?.version ?? null, days: Number(data.get('days')) },
@@ -338,8 +452,8 @@ export function Delegations({ id, canManage, refresh }: { id: string; canManage:
         {current && (
           <>
             <p>
-              {current.owner} 委托 · {current.publish ? '允许提交评审' : '只读'} · {new Date(current.expiresAt).toLocaleString()}{' '}
-              到期
+              {current.owner} 委托 · {current.publish ? '允许提交评审' : '只读'} ·{' '}
+              {new Date(current.expiresAt).toLocaleString()} 到期
             </p>
             {current.scope && (
               <p>
@@ -362,7 +476,11 @@ export function Delegations({ id, canManage, refresh }: { id: string; canManage:
                   <Scope scope={current?.scope ?? bound.scope} />
                   <label>
                     可修复路径（可选，逗号分隔）
-                    <input name="paths" placeholder="src/**, tests/**" defaultValue={current?.repairPaths?.join(', ')} />
+                    <input
+                      name="paths"
+                      placeholder="src/**, tests/**"
+                      defaultValue={current?.repairPaths?.join(', ')}
+                    />
                   </label>
                 </>
               )}
@@ -373,7 +491,9 @@ export function Delegations({ id, canManage, refresh }: { id: string; canManage:
               {(!galaxy || (repo?.provider === 'ezone' && grant('ezone')?.publish)) && (
                 <label className="cx-check">
                   <input type="checkbox" name="publish" />
-                  {provider === 'github' ? '允许星伴推送任务分支并创建 PR' : '允许星伴推送 Galaxy 修复分支并提交 EzOne 评审'}
+                  {provider === 'github'
+                    ? '允许星伴推送任务分支并创建 PR'
+                    : '允许星伴推送 Galaxy 修复分支并提交 EzOne 评审'}
                   ，不自动合并
                 </label>
               )}
@@ -430,7 +550,10 @@ export function Delegations({ id, canManage, refresh }: { id: string; canManage:
       {project && user && (
         <>
           {repo && panel(repo.provider)}
-          {!project.intakeManaged && canManage && user.connectors.some((c) => c.provider === 'galaxy') && panel('galaxy')}
+          {!project.intakeManaged &&
+            canManage &&
+            user.connectors.some((c) => c.provider === 'galaxy') &&
+            panel('galaxy')}
           {canManage && (
             <a className="btn sm" href={adminLink('project', 'members', id)}>
               分享项目

@@ -196,7 +196,10 @@ try {
     kstaff: { client, wait: async () => {}, product: { employeeCode: 'demo', metricIds: { reviewed: 4, accepted: 5, firstPassRate: 6 } } },
     knowledgeClient: { id: 'agentkit-http', configured: true, async search() { return { ok: true, hits: [] }; } },
     staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true,
-    repositories: { origin, basePath, local: false },
+    repositories: { origin, basePath, local: false, key: randomBytes(32), personalEnrollment: true,
+      sealedBinding: true, ezoneOrigin: 'https://code.example.test', galaxyOrigin: 'https://issues.example.test',
+      fetchImpl: async input => String(input) === 'https://api.github.com/user'
+        ? Response.json({ login: 'fixture-owner' }) : new Response(null, {status: 404}) },
   });
   await opened.ready;
   await opened.cp.createTrigger(CreateTriggerBody.parse({ requestId: 'project-duty', name: dutyName,
@@ -230,6 +233,30 @@ try {
   }
   await login(owner);
   expect(await owner.evaluate(() => ({ secure: isSecureContext, uuid: typeof crypto.randomUUID }))).toEqual({ secure: false, uuid: 'undefined' });
+  // No WebCrypto subtle API on this HTTP origin. Inspect the requests, not just the confirmation message.
+  const payloads: string[] = [];
+  const connectors = await browser.newPage({ storageState: await owner.context().storageState() });
+  connectors.on('request',req => {
+    if (req.method()==='POST' && new URL(req.url()).pathname===basePath+'/rd-api/api/me/connectors')
+      payloads.push(req.postData() || '');
+  });
+  await connectors.goto(entry + '/#/v3/admin/settings/connectors?shell=3');
+  const bind = connectors.getByRole('button',{name:'绑定账号',exact:true});
+  await expect(bind).toHaveCount(3);
+  const fixture = randomBytes(24).toString('hex');
+  for (const first of [true,false]) {
+    if (first) await bind.first().click();
+    else await connectors.getByRole('button',{name:'更换凭据'}).click();
+    const token = connectors.getByLabel('GitHub 个人 Token');
+    await expect(token).toHaveValue('');
+    await token.fill(fixture + String(first));
+    await connectors.getByRole('button',{name:'验证并保存'}).click();
+    await expect(connectors.getByRole('button',{name:'更换凭据'})).toBeEnabled();
+    await expect(connectors.getByText('fixture-owner',{exact:false})).toBeVisible();
+  }
+  expect(payloads.join('')).not.toContain(fixture);
+  expect(payloads.map(body=>JSON.parse(body).action)).toEqual(['prepare','sealed','prepare','sealed']);
+  await connectors.close();
   const session = async () => (await owner.context().cookies(entry + '/rd-api/api/auth/me')).find(c => c.name.endsWith('-session'));
   expect(await session()).toMatchObject({ httpOnly: true, secure: false, path: basePath || '/' });
   if (basePath) {
