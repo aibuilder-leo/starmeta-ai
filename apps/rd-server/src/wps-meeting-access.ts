@@ -117,21 +117,21 @@ export class MeetingAccess {
     try {
       const grant=this.load(owner,input.grant);
       if (!grant&&input.grant) update.grant=null;
-      if (!grant || ('driveId' in input && !grant.documents)) return {status:'forbidden'};
+      if (!grant || ('fileId' in input && !grant.documents)) return {status:'forbidden'};
       let token=grant.access;
       if (grant.expires<Date.now()+60_000 && grant.refresh) {
         const response=await this.client.meetingAuthorization('refresh',grant.refresh);
         if (response.error==='invalid_grant') { update.grant=null; return {status:'forbidden'}; }
         const data=tokens.parse(response);
-        if (!await this.client.sameHost(data.access_token,input.hostId,'driveId' in input?input:undefined)) { update.grant=null; return {status:'identity'}; }
+        if (!await this.client.sameHost(data.access_token,input.hostId,'fileId' in input?input:undefined)) { update.grant=null; return {status:'identity'}; }
         update.grant=this.seal(owner,{...data,refresh_token:data.refresh_token??grant.refresh},grant.until,grant.documents);
         token=data.access_token;
       }
-      if('driveId' in input){
+      if('fileId' in input){
         if(!this.client.personalDocument||!await this.client.sameHost(token,input.hostId,input)){
           update.grant=null;return {status:'identity'};
         }
-        return await this.client.personalDocument(token,input.driveId,input.fileId);
+        return await this.client.personalDocument(token,input.fileId);
       }
       const result=await this.client.personalMinutes(token,input.hostId,input.meetingId,input.endedAt);
       if (result.status==='identity') update.grant=null;

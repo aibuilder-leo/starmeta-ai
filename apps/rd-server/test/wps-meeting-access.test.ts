@@ -83,7 +83,7 @@ it('keeps document scope optional and isolates OIDC users',async()=>{
   const actor=user;
   expect(await access.connect({...actor,command:{op:'status'}})).toMatchObject({status:'connected'});
   expect(await access.read(read)).toMatchObject({status:'ready'});
-  expect(await access.read({...actor,driveId:'drive',fileId:'file'})).toMatchObject({status:'forbidden'});
+  expect(await access.read({...actor,fileId:'file'})).toMatchObject({status:'forbidden'});
   client.meetingAuthorization.mockResolvedValueOnce({error:'invalid_scope'});
   expect(await access.connect({...actor,command:{op:'start',documents:true}})).toMatchObject({status:'scope'});
   expect(await access.connect({...actor,command:{op:'status'}})).toMatchObject({status:'connected'});
@@ -102,4 +102,25 @@ it('rejects a modified expiry after gateway replacement and cannot refresh anoth
   expect(client.personalMinutes).not.toHaveBeenCalled();
   expect(db.prepare('SELECT 1 FROM wps_personal_grants').get()).toBeUndefined();
   db.close();
+});
+
+it('requests delegated smart document access and previews only text from the selected AirPage',async()=>{
+  const body={type:'doc',content:[{type:'heading',content:[{type:'text',text:'标题'}]},
+    {type:'paragraph',attrs:{url:'hidden'},content:[{type:'text',text:'第一'},{type:'text',text:'段'}]}]};
+  const calls:{url:string;init:RequestInit|undefined}[]=[];
+  let content:unknown=body;
+  const client=new OfficialWpsClient({appId:'unit',companyId:'test',appSecret:'example',fetch:async(url,init)=>{
+    calls.push({url:String(url),init});
+    return Response.json({code:0,data:{content,attachment_list:[{text:'hidden'}]}});
+  }});
+  await client.meetingAuthorization('device','',true);
+  const scopes=new URLSearchParams(String(calls[0]?.init?.body)).get('scope')?.split(' ');
+  expect(scopes).toContain('kso.airpage.read');
+  expect(scopes).not.toContain('kso.file.read');
+  for(const data of [body,JSON.stringify(body),Buffer.from(JSON.stringify(body)).toString('base64')]){
+    content=data;
+    expect(await client.personalDocument('test-delegated','123')).toEqual({status:'ready',text:'标题\n第一段',truncated:false});
+    expect(calls.at(-1)).toMatchObject({url:'https://openapi.wps.cn/v7/airpage/123/export_to_json',init:{method:'POST',headers:{authorization:'Bearer test-delegated'}}});
+  }
+  expect(calls).toHaveLength(4);
 });

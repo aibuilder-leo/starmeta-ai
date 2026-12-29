@@ -120,7 +120,7 @@ export class OfficialWpsClient implements WpsClient {
     const params = new URLSearchParams({client_id:this.opts.appId});
     if (device) {
       params.set('scope', ['kso.meeting_minutes.read','kso.meeting_minutes_content.read',
-        'kso.meeting_recording.read','kso.meeting_recording_content.read','kso.user_base.read',...(documents?['kso.file.read']:[])].join(' '));
+        'kso.meeting_recording.read','kso.meeting_recording_content.read','kso.user_base.read',...(documents?['kso.airpage.read']:[])].join(' '));
     } else {
       params.set('client_secret',this.opts.appSecret);
       params.set('grant_type',flow==='poll'?'urn:ietf:params:oauth:grant-type:device_code':'refresh_token');
@@ -140,10 +140,10 @@ export class OfficialWpsClient implements WpsClient {
       !!profile.externalIdHash && profile.externalIdHash===proof.externalHash);
   }
 
-  async personalDocument(token:string,driveId:string,fileId:string){
-    const path='/v7/drives/'+encodeURIComponent(WpsResourceId.parse(driveId))+'/files/'+encodeURIComponent(WpsResourceId.parse(fileId))+'/content?format=plain&mode=sync';
-    const data=await this.get(path,token,'resource');
-    const text=typeof data?.plain==='string'? data.plain.trim():'';
+  async personalDocument(token:string,fileId:string){
+    const path='/v7/airpage/'+encodeURIComponent(WpsResourceId.parse(fileId))+'/export_to_json';
+    const response=await this.request(path,{method:'POST',headers:this.headers(token,'POST',path)},'resource');
+    const text=airpageText(object(response.data)?.content);
     return text?{status:'ready' as const,text:text.slice(0,WPS_MINUTES_CHARS),truncated:text.length>WPS_MINUTES_CHARS}:{status:'empty' as const};
   }
 
@@ -502,4 +502,26 @@ export function officialWpsClientFromEnv(env: NodeJS.ProcessEnv): OfficialWpsCli
     ...(env.STARMATE_P1_PUBLIC_ORIGIN ? {
       publicOrigin: env.STARMATE_P1_PUBLIC_ORIGIN.replace(/\/$/, '') + workbenchPath(env.STARMATE_P1_BASE_PATH),
     } : {}) });
+}
+
+// AirPage binary JSON can be returned inline or base64 encoded. Ignore attachments,
+// attributes and links. Only descend through document nodes, never fetch their URLs.
+function airpageText(value:unknown):string {
+  if(typeof value==='string'){
+    const trimmed=value.trim();
+    if(!trimmed)return '';
+    const json=trimmed.startsWith('[')||trimmed.startsWith('{')?trimmed:Buffer.from(trimmed,'base64').toString('utf8');
+    value=JSON.parse(json);
+  }
+  function render(node:unknown,depth:number):string {
+    if(depth>64)throw new Error('wps_airpage_depth');
+    if(Array.isArray(node))return node.map(item=>render(item,depth+1)).join('');
+    if(typeof node==='string')return node;
+    const item=object(node);
+    if(!item)return '';
+    if(item.type==='hardBreak'||item.type==='hard_break')return '\n';
+    const text=typeof item.text==='string'?item.text:render(item.content??item.children,depth+1);
+    return ['paragraph','heading','title','p','tableRow','listItem','codeBlock'].includes(String(item.type))?text+'\n':text;
+  }
+  return render(value,0).trim();
 }

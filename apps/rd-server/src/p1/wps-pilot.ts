@@ -217,10 +217,10 @@ export class WpsPilotBridge {
     const active=()=>valid()&&!this.opts.paused()&&requestHash(this.principal(caller)??null)===requestHash(actor);
     if(!actor||!active())return;
     if(form.kind==='document'){
-      const result=await gateway.document?.({...actor,driveId:form.driveId,fileId:form.fileId});
+      const result=await gateway.document?.({...actor,fileId:form.fileId});
       if(!active())return;
       return result?.status==='ready'?{text:result.text,...(result.truncated?{message:'仅显示前 32000 字'}:{})}:
-        {message:result?.status==='forbidden'?'请先在连接器中授权读取文档。':'无法读取，请核对文档标识、格式和个人权限。'};
+        {message:result?.status==='forbidden'?'请先在连接器中授权读取智能文档。':'无法读取，请核对智能文档 ID 和个人权限。'};
     }
     const eligible=(id:string)=>{
       const members=wpsGroupUsers(pilot,id);

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { WpsMeetingEntry, WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
+import { WpsReadRequest, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
 import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings, WpsResourceId } from '../src/rd';
 
 it('binds host authorization to an existing private confirmation, never a browser-selected resource', () => {
@@ -90,4 +90,11 @@ it('keeps meeting identity and imported text out of native selection', async () 
   expect(MeetingEdit.safeParse(edit).success).toBe(false);
   expect(MeetingEdit.safeParse({...edit, decisions:[{text:'ok',state:'active'}]}).success).toBe(true);
   expect(MeetingWatch.safeParse({...selection,actionId:'1234',text:'made up'}).success).toBe(false);
+});
+
+it('only accepts a smart document id from the connector, not an account or a storage path',()=>{
+  const request={kind:'document',fileId:'12345'};
+  expect(WpsReadRequest.parse(request)).toEqual(request);
+  for(const diff of [{fileId:'..'},{fileId:'a/b'},{driveId:'drive'},{account:'another'},{grant:'private'}])
+    expect(WpsReadRequest.safeParse({...request,...diff}).success).toBe(false);
 });

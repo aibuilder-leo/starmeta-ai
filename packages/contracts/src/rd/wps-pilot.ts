@@ -190,7 +190,7 @@ export type WpsSealedGrant=z.infer<typeof WpsSealedGrant>;
 const binding=z.strictObject({hostId:id,account:digest,grant:WpsSealedGrant.optional()});
 const update={grant:WpsSealedGrant.nullable().optional()};
 const personal=binding.extend({emailHash:digest.optional(),externalHash:z.string().regex(/^[a-f0-9]{64}$/).optional()});
-const documentIds={driveId:WpsResourceId,fileId:WpsResourceId};
+const documentIds={fileId:WpsResourceId};
 export const WpsReadRequest=z.discriminatedUnion('kind',[
   z.strictObject({kind:z.literal('document'),...documentIds}),
   z.strictObject({kind:z.literal('groups')}),
