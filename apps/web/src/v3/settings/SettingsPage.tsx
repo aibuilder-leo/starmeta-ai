@@ -12,7 +12,7 @@ import { NotificationSettings } from './NotificationSettings';
 
 type SettingsTab = 'account' | 'runtime' | 'kstaff' | 'budget' | 'stop' | 'audit';
 const tabs: Array<{ id: SettingsTab; label: string }> = [
-  { id: 'account', label: '账号' }, { id: 'runtime', label: '运行' }, { id: 'kstaff', label: '星伴报告' }, { id: 'budget', label: '预算' },
+  { id: 'account', label: '账号' }, { id: 'runtime', label: '运行' }, { id: 'kstaff', label: 'SkyCoder 报告' }, { id: 'budget', label: '预算' },
   { id: 'stop', label: '紧急停用' }, { id: 'audit', label: '审计' },
 ];
 

@@ -125,11 +125,11 @@ function HandoffDraft({ taskId, work, refresh, notify, fresh, onSent }: Workspac
   const introduction = <div className="v3-handoff-intro">
     <h2>交接这项工作</h2>
     <p>{noCandidates ? '请先在项目成员中添加一位可以接手的同事。'
-      : '说说要交给谁、已经做到哪、接下来需要做什么。星伴会把这些内容整理成可预览的交接草稿。'}</p>
+      : '说说要交给谁、已经做到哪、接下来需要做什么。SkyCoder 会把这些内容整理成可预览的交接草稿。'}</p>
   </div>;
   return <section className="v3-chat v3-handoff-workspace" aria-label="工作项交接对话">
     <DshConversation turns={visibleTurns}
-      documentPreview={{ document }} placeholder="告诉星伴要交接的内容…"
+      documentPreview={{ document }} placeholder="告诉 SkyCoder 要交接的内容…"
       panel={turns.length ? undefined : introduction} disabled={!ready || noCandidates || submit.busy}
       send={send} stop={async () => { if (chatId && running) await chat.stop(chatId, running.id); }}
       header={preview => <div className="v3-handoff-toolbar">

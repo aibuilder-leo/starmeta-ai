@@ -75,7 +75,7 @@ async function mock(page: Page) {
   return sent;
 }
 
-test('我的助理默认与星伴对话，个人跟进按需加载，切换保留两边的草稿', async ({ page }) => {
+test('我的助理默认与 SkyCoder 对话，个人跟进按需加载，切换保留两边的草稿', async ({ page }) => {
   const sent = await mock(page);
   const reads: string[] = [];
   await page.route('**/api/overview', r => r.fulfill({json:{
@@ -90,7 +90,7 @@ test('我的助理默认与星伴对话，个人跟进按需加载，切换保�
   const nav = page.getByRole('complementary', {name:'工作台导航'});
   const home = nav.getByRole('button', {name:/我的助理/});
   const hub = page.getByRole('navigation', {name:'我的助理'});
-  const chat = hub.getByRole('link', {name:'星伴对话'});
+  const chat = hub.getByRole('link', {name:'SkyCoder 对话'});
   const follow = hub.getByRole('link', {name:/个人跟进/});
   const message = page.getByRole('textbox', {name:'输入消息'});
   const notes = page.getByRole('textbox', {name:'会议摘录'});
@@ -163,7 +163,7 @@ test('未开启个人跟进仍可从我的助理回到对话，收起搜索和�
   await expect(page.getByText('当前账号暂时无法使用个人助理。')).toBeVisible();
   await page.getByRole('button', {name:'打开导航'}).click();
   await page.getByRole('button', {name:'搜索工作台'}).click();
-  await page.getByRole('textbox', {name:'搜索工作台'}).fill('星伴');
+  await page.getByRole('textbox', {name:'搜索工作台'}).fill('SkyCoder');
   await page.getByRole('button', {name:'我的助理'}).click();
   await expect(page.getByRole('textbox', {name:'输入消息'})).toBeVisible();
   await expect(page.getByRole('link', {name:/个人跟进/})).toHaveCount(0);
@@ -758,7 +758,7 @@ test('任务卡从快捷指令生成，允许调整分工，启动后连接任�
   const panel=page.locator('.thread .card.blue');
   await expect(panel).toContainText('支持分页');
   await expect(panel.getByText(/阿程/)).toBeHidden();
-  await panel.getByText('查看星伴的分工',{exact:false}).click();
+  await panel.getByText('查看 SkyCoder 的分工',{exact:false}).click();
   await expect(panel.getByText(/阿程/)).toBeVisible();
   await expect(panel.getByText(/小睿/)).toBeVisible();
   await panel.getByRole('button',{name:'调整分工'}).click();
@@ -1453,7 +1453,7 @@ test('项目连接只为确有单仓令牌约束的 GitHub App 显示单仓范�
   await expect(page.getByText('GitHub · 只授权这一个仓库')).toHaveAttribute('title', /单仓令牌/);
 });
 
-test('员工私聊展示排版，用户文本、非标准围栏与 HTML 保持原文', async ({page}) => {
+test('员工私聊双向排版并可核对原文，非标准围栏与 HTML 按文本显示', async ({page}) => {
   const chat = {id:chatId,title:'核对订单',employeeId:'e1',createdAt:now,updatedAt:now};
   const reply = ['## 核对订单','1. **金额**用 `cents`','2. 检查退款','[说明](https://example.org/)','<b>原样显示</b>',
     '```ts 含说明','# ','```js','const x = 1;','```','[禁止](javascript:void(0))'].join('\n');
@@ -1464,8 +1464,11 @@ test('员工私聊展示排版，用户文本、非标准围栏与 HTML 保持�
     contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({chat,turns})+'\n\n',
   }));
   await page.goto('/#/v3/dm/e1?shell=3');
+  const question = page.locator('.m.me .bubble');
+  await expect(question.locator('strong')).toHaveText('我的提问');
+  await question.getByRole('button',{name:'查看原文'}).click();
+  await expect(question).toContainText('**我的提问**');
   const answer = page.locator('.shell-answer');
-  await expect(page.locator('.m.me .bubble')).toHaveText('**我的提问**');
   await expect(answer.getByRole('heading',{name:'核对订单',level:2})).toBeVisible();
   await expect(answer.getByRole('listitem')).toHaveCount(2);
   await expect(answer.locator('strong')).toHaveText('金额');
@@ -2093,7 +2096,7 @@ test('交付详情定位文件、长行换行并把测试输出绑定到本版�
   await expect(page.getByText(/8 项测试通过/)).toHaveCount(0);
 });
 
-test('星伴的临时分工归入主任务，异常、单独可见和搜索命中的子任务仍可直达', async({page})=>{
+test('SkyCoder 的临时分工归入主任务，异常、单独可见和搜索命中的子任务仍可直达', async({page})=>{
   await mock(page);
   const root={projectId:'p1',id:'r',title:'核对结算规则',state:'running',employee:{id:'e1',name:'阿程'}};
   const sub={...root,id:'c',parentId:'r',title:'核查样例边界'};
@@ -2114,7 +2117,7 @@ test('星伴的临时分工归入主任务，异常、单独可见和搜索命�
   await expect(nav.getByText(root.title)).toHaveCount(0);
 });
 
-test('星伴报告首周默认预览本周，手动切到上岗前仍保留所选周期', async ({ page }) => {
+test('SkyCoder 报告首周默认预览本周，手动切到上岗前仍保留所选周期', async ({ page }) => {
   await mock(page);
   await page.clock.setFixedTime(new Date('2025-01-01T02:00:00Z'));
   await page.route('**/rd-api/api/settings/kstaff/schedule', route =>
@@ -2129,7 +2132,7 @@ test('星伴报告首周默认预览本周，手动切到上岗前仍保留所�
     } });
   });
   await page.goto('/#/v3/admin/settings/kstaff?shell=3');
-  const reports = page.getByRole('region', { name: '星伴工作报告' });
+  const reports = page.getByRole('region', { name: 'SkyCoder 工作报告' });
   const date = reports.getByLabel('周期内任一天');
   await expect(date).toHaveValue('2025-01-01');
   await expect(reports).toContainText('从上岗日 2025-01-01 开始统计');
@@ -2137,4 +2140,77 @@ test('星伴报告首周默认预览本周，手动切到上岗前仍保留所�
   await date.fill('2024-12-25');
   await expect(reports).toContainText('早于上岗日期');
   await expect(date).toHaveValue('2024-12-25');
+});
+
+test('从任务需求查看排版、原文和计划，按实际记录追溯自动接单和经验', async ({ page }) => {
+  await mock(page);
+  await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));
+  const source = ['## 导入规则', '**按订单号去重**，保留 `source_id`。', '',
+    '- [x] 首次导入', '- [ ] 重复导入', '', '[不可跳转](javascript:alert(1))', '![私有图](https://example.invalid/leak.png)'].join('\n');
+  const code = 'const id = "' + 'unique-key'.repeat(18) + '";';
+  const detail = ['### 验证示例', '```ts',code,'```','','| 批次 | 新增 |','| --- | ---: |','| 第二次 | 0 |'].join('\n');
+  const task = { id:'intake', publicNumber:'T-24', title:'修复 **订单导入**', goal:source, projectId:'p1', projectName:'pay-service',
+    employeeId:'e1', employeeName:'阿程', state:'done', workKind:'code', deliveryVersion:1, version:4, createdAt:now };
+  const session = { gates:[], sandboxes:[], sourceKind:'task_card', sourceRef:{intakeRef:{issue:'81002', delegated:true}},
+    memories:[{id:'prior',scope:'project',revision:2,text:'每次交付都要验证 **重复导入**。'}],
+    memoryTrails:[
+      {memoryId:'prior',revision:1,source:{taskId:'wrong',publicNumber:'T-17'},recent:[]},
+      {memoryId:'prior',revision:2,source:{taskId:'first',publicNumber:'T-18'},recent:[]},
+      ...['a','b'].map(memoryId=>({memoryId,revision:1,source:{taskId:'intake',publicNumber:'T-24'},
+        recent:[{taskId:'last',publicNumber:'T-30',title:'补齐导入校验'}]})),
+    ],
+    proposedMemories:[{id:'next',scope:'project',version:1,text:'保留 **原始批次号**'}] };
+  const items = [{id:'q',actor:{kind:'user'},kind:'request',text:source,taskId:task.id,publicNumber:task.publicNumber,at:now}];
+  await page.route('**/rd-api/api/sessions/intake**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/team-timeline')) return route.fulfill({json:{rootTaskId:task.id,items}});
+    if (!path.endsWith('/intake')) return route.fulfill({status:404,json:{}});
+    return route.fulfill({json:{task,session,plan:{version:1,stages:[{name:'检查导入结果',detail}],acceptance:['第二次新增 **0 行**']},
+      timeline:[{eventId:1,type:'timeline.step',at:now,summary:'读取导入规则',activity:{tool:'read'}},
+        {eventId:2,type:'timeline.step',at:now,summary:'测试失败',activity:{tool:'command',exitCode:1}}],
+      deliveries:[],questions:[],report:null,mr:null,evidence:null}});
+  });
+  await page.goto('/#/v3/g/intake?shell=3');
+  const thread = page.getByRole('region',{name:'任务时间线'});
+  await expect(page.getByRole('heading',{name:'修复 订单导入',exact:true})).toBeVisible();
+  await expect(thread).toContainText('SkyCoder 自动接单');
+  await expect(thread.getByRole('heading',{name:'导入规则'})).toBeVisible();
+  await expect(thread.locator('strong')).toHaveText('按订单号去重');
+  await expect(thread.locator('a, img')).toHaveCount(0);
+  await thread.getByRole('button',{name:'查看原文'}).click();
+  await expect(thread).toContainText('**按订单号去重**');
+  await thread.getByRole('button',{name:'查看排版'}).click();
+  const rail = page.getByRole('region',{name:'任务详情'});
+  const trace = rail.getByRole('region',{name:'SkyCoder 工作与成长'});
+  await expect(trace).toContainText('按授权自动接单 · Galaxy #81002');
+  await expect(trace).toContainText('查阅 1 次 · 失败 1 次');
+  await expect(trace).not.toContainText('执行命令 1 次');
+  await expect(trace).toContainText('来自 T-18');
+  await expect(trace).not.toContainText('T-17');
+  await expect(trace).toContainText('近期有 1 个后续任务带入约定');
+  await expect(trace).toContainText('1 条建议待确认');
+  await rail.getByRole('button',{name:/开发计划/}).click();
+  await expect(rail.getByRole('table').getByRole('cell',{name:'第二次'})).toBeVisible();
+  const block = rail.getByRole('group',{name:'ts 代码'});
+  await expect(block).toHaveText(code);
+  await rail.getByRole('button',{name:'自动换行'}).click();
+  expect(await block.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  await rail.getByRole('button',{name:'‹ 任务',exact:true}).click();
+  await trace.getByRole('link',{name:/成长记录/}).click();
+  await expect(page.getByRole('link',{name:/补齐导入校验/})).toHaveCount(1);
+  await expect(page.getByRole('link',{name:/经验来源 · T-18/})).toHaveAttribute('href','#/v3/brief/first');
+  await page.getByRole('button',{name:'任务简报',exact:true}).click();
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('button',{name:/自主工作/}).click();
+  await expect(page.getByRole('heading',{name:'验证示例'})).toBeVisible();
+  const main = page.getByRole('main');
+  expect(await main.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  await main.getByRole('group',{name:'ts 代码'}).press('ArrowRight');
+  await expect(page.getByRole('heading',{name:'验证示例'})).toBeVisible();
+  session.sourceRef.intakeRef.delegated = false;
+  await page.goto('/#/v3/g/intake?shell=3');
+  await page.setViewportSize({width:1440,height:900});
+  await expect(trace).toContainText('人工确认接单');
+  await expect(thread).not.toContainText('自动接单');
+  await expect(trace).not.toContainText('自动接单');
 });

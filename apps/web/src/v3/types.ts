@@ -115,6 +115,7 @@ export interface V3Session {
     autonomyPolicy?: 'v1_confirm' | 'v2_publish';
     /** 工作从哪里来（WPS 群、定时、事件、提议…），场景标签用。 */
     sourceKind?: SourceKind; triggerName?: string | null;
+    sourceRef?: { intakeRef?: { issue: string; delegated: boolean } } | null;
     parallel?: ParallelView | null;
     team?: TeamView;
     taskCard?: { continuedIn?: { taskId: string; publicNumber: string } | null; stage: 'design' | 'build' | 'analysis'; designTaskId: string | null; buildTaskId: string | null; buildEmployeeId: string | null;

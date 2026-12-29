@@ -74,10 +74,10 @@ export function KstaffReports() {
       setError((problem instanceof Error ? problem.message : '请求失败。') + ' 请刷新预览，核对回执后再操作。');
     } finally { setBusy(undefined); }
   };
-  return <section className="admin-card kstaff" aria-label="星伴工作报告">
+  return <section className="admin-card kstaff" aria-label="SkyCoder 工作报告">
     <div className="kstaff-head">
-      <div className="kr-title"><StarMark /><div><h2>星伴工作报告</h2>
-        <small>全部项目 · {controls?.employeeCode ? '星伴工号 ' + controls.employeeCode : controls ? '仅预览' : 'KStaff'}</small></div>
+      <div className="kr-title"><StarMark /><div><h2>SkyCoder 工作报告</h2>
+        <small>全部项目 · {controls?.employeeCode ? 'SkyCoder 工号 ' + controls.employeeCode : controls ? '仅预览' : 'KStaff'}</small></div>
       </div>
       {!timing && <button type="button" className="kr-config" disabled={!controls || !!busy}
         data-active={!!enabled && !schedule?.paused && !controls?.stopped} onClick={() => { setConfirm(undefined); setTiming(true); }}>
@@ -110,7 +110,7 @@ export function KstaffReports() {
           <small>从上岗日 {preview.dataStart} 开始统计。</small>}
         <KstaffOverview data={preview.summary} daily={periodType === 'daily'} />
         <small className="kr-info">{preview.blocked ?? (schedule?.times[periodType] && !schedule.paused
-          ? '已开启本类报告的自动上报。手动上报后，星伴会跳过同一笔记录。' : '请核对报告内容和星伴工号，再逐项确认上报。')}</small>
+          ? '已开启本类报告的自动上报。手动上报后，SkyCoder 会跳过同一笔记录。' : '请核对报告内容和 SkyCoder 工号，再逐项确认上报。')}</small>
         {preview.reports.map(report => {
           const { kind, receipt } = report;
           const action = kstaffNextAction(report, preview.blocked);

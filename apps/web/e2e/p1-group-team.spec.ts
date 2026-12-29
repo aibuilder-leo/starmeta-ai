@@ -93,7 +93,7 @@ test('智能组队可调整人选，保留需求，确认分工后才启动并�
   await page.getByRole('checkbox', { name: '先确认分工' }).check();
   await page.getByRole('button', { name: '发送需求' }).click();
   const card = page.getByRole('article', { name: '群内分工' });
-  await expect(card).toContainText('星伴主 Agent');
+  await expect(card).toContainText('SkyCoder主 Agent');
   await expect(card).toContainText('阿星 · 实现筛选与回归测试');
   await expect(card).toContainText('小言 · 交叉检查');
   expect(writes).toHaveLength(3);

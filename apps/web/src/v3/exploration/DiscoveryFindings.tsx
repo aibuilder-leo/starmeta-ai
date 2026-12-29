@@ -1,3 +1,4 @@
+import { SourceCode, TaskText, markdownText } from '../Markdown';
 import { useContext, useState } from 'react';
 import { states } from '../goals/labels';
 import { userStateLabelOf } from '../status';
@@ -41,7 +42,7 @@ function Source({ signal, projects }: { signal: DiscoverySignal; projects: Disco
     </div>
     {signal.url?.startsWith('https://') ?
       <a href={signal.url} target="_blank" rel="noreferrer">{signal.title} ↗</a> : <strong>{signal.title}</strong>}
-    {signal.kind === 'code' ? <pre>{signal.detail}</pre> : <p>{signal.detail}</p>}
+    {signal.kind === 'code' ? <SourceCode code={signal.detail}/> : <TaskText text={signal.detail} />}
     <small>{signal.ref}</small>
   </div>;
 }
@@ -172,21 +173,21 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
   return <>
     <section className="discovery-overview" aria-label="探索报告">
       <div className="xp-meta">
-        <h2><StarMark/>星伴的判断</h2>
+        <h2><StarMark/>SkyCoder 的判断</h2>
         <span>{triggers[report.trigger]} · {time(report.createdAt)}</span>
         {reports.length > 1 && <select aria-label="查看历史报告" value={report===reports[0] ? '' : report.id} onChange={e => select(e.target.value)}>
           {reports.map((r,index) => <option key={r.id} value={index ? r.id : ''}>{index ? '历史 · ' + time(r.createdAt) : '最近可见报告'}</option>)}
         </select>}
       </div>
       {!current && <strong>历史报告 · 只读</strong>}
-      <p>{report.summary}</p>
+      <TaskText text={report.summary} />
       <div className="xp-meta">
         <span>{report.projects.length} 个项目</span><span>{new Set(report.signals.map(s => s.kind)).size} 类来源</span>
         <span>{signals.size} 条线索</span><span>{report.ideas.length} 条建议</span>
       </div>
       {!!report.gaps.length && <details>
         <summary>信息缺口 · {report.gaps.length}</summary>
-        <ul>{report.gaps.map((gap,i) => <li key={i}>{gap}</li>)}</ul>
+        <ul>{report.gaps.map((gap,i) => <li key={i}><TaskText text={gap}/></li>)}</ul>
       </details>}
     </section>
     <div className="xp-tabs" role="group" aria-label="筛选发现">
@@ -204,18 +205,18 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
             <strong>{priorities[idea.priority]}</strong><span>{horizons[idea.horizon]}</span>
             <span>{projects.map(p => p.name).join('、')}</span>
           </div>
-          <h2>{idea.title}</h2>
-          <p>{idea.observation}</p>
+          <h2>{markdownText(idea.title)}</h2>
+          <TaskText text={idea.observation} />
           <dl>
-            <dt>影响</dt><dd>{idea.impact}</dd>
-            <dt>建议</dt><dd>{idea.proposal}</dd>
+            <dt>影响</dt><dd><TaskText text={idea.impact} /></dd>
+            <dt>建议</dt><dd><TaskText text={idea.proposal} /></dd>
           </dl>
           <details className="xp-tests">
             <summary>反例与验证方案</summary>
             <dl>
-              <dt>可能的反例</dt><dd>{idea.counterpoint}</dd>
-              <dt>如何验证</dt><dd>{idea.experiment}</dd>
-              <dt>衡量标准</dt><dd>{idea.measure}</dd>
+              <dt>可能的反例</dt><dd><TaskText text={idea.counterpoint} /></dd>
+              <dt>如何验证</dt><dd><TaskText text={idea.experiment} /></dd>
+              <dt>衡量标准</dt><dd><TaskText text={idea.measure} /></dd>
             </dl>
           </details>
           <details className="xp-evidence">

@@ -1,3 +1,4 @@
+import { markdownText } from '../../Markdown';
 import { useContext, useEffect, useState } from 'react';
 import { GoalHandoff } from '../../goals/Entry';
 import type { IntakeCommand, IntakeIssue, IntakeRule, IntakeView } from '@starmeta-ai/contracts/rd/browser';
@@ -97,8 +98,8 @@ function Card({ item,send,busy,view,active }: {item:IntakeIssue;send:Send;busy:b
       {item.taskNumber && <span className="chip">已接单</span>}
       {item.decision==='transferred' && <span className="chip">迁移前已接单</span>}
       {item.taskState && <span>{userStateLabelOf(item.taskState,null)}</span>}</div>
-    <h3>{item.title}</h3>
-    <div className="gi-bar"><span>{item.reason}</span>
+    <h3>{markdownText(item.title)}</h3>
+    <div className="gi-bar"><span>{markdownText(item.reason)}</span>
       <div className="gi-actions">
         {taskLink && <a href={taskLink} className="btn sm">查看任务 {item.taskNumber}</a>}
         {eligible && item.decision==='pending' && <button className="btn sm ink" disabled={busy}
@@ -183,8 +184,8 @@ export function IntakePanel({ projectId,onHire,refresh }: {projectId:string;onHi
         void send({action:'pause',expectedVersion:view.version});
       }}>将停止同步，已接任务也不能继续使用此授权。{pickup && '只想停止接新单，请关闭自动接单开关。'}</Confirm>}
     <p>项目 #{view.galaxyProject} · 需求 #{view.requirement} · 经办人 {view.assignee}</p>
-    <p>{direct ? '星伴直连 Galaxy，启用后每分钟检查一次。无需打开卡片或保持浏览器登录。读取失败时暂停接单，恢复后自动继续。'
-      : view.watch ? '采集器在浏览器登录期间后台检查项目列表，无需打开卡片。星伴每分钟核对一次，数据过期后暂停接单。'
+    <p>{direct ? 'SkyCoder 直连 Galaxy，启用后每分钟检查一次。无需打开卡片或保持浏览器登录。读取失败时暂停接单，恢复后自动继续。'
+      : view.watch ? '采集器在浏览器登录期间后台检查项目列表，无需打开卡片。SkyCoder 每分钟核对一次，数据过期后暂停接单。'
       : '每分钟核对已采集的问题。WPS 链接只登记线索，打开对应的 Galaxy 详情页后由已配置的采集器核验。'}</p>
     <div className="gi-rule">
       <div className="gi-bar">{pickup ? <div className="gi-actions"><Toggle label="自动接单" checked={pickup.enabled}
@@ -192,11 +193,11 @@ export function IntakePanel({ projectId,onHire,refresh }: {projectId:string;onHi
           expectedVersion:view.version,expectedSwitch:pickup.revision,enabled:!pickup.enabled})}/>
         <b>自动接单已{pickup.enabled ? '开启' : '关闭'}</b></div> :
         <b>{!rule ? '未启用' : expired ? '授权已到期' : modeName[rule.mode]}</b>}
-        {rule && active && <span>{handler ? '星伴' : '岗位不可用'} · {rule.mode!=='observe' && (rule.repairTarget ? '修复并提交 EzOne 评审，不合并 · ' : rule.repairPaths ? '生成修复补丁 · ' : '只读分析 · ')}
+        {rule && active && <span>{handler ? 'SkyCoder' : '岗位不可用'} · {rule.mode!=='observe' && (rule.repairTarget ? '修复并提交 EzOne 评审，不合并 · ' : rule.repairPaths ? '生成修复补丁 · ' : '只读分析 · ')}
           {rule.dailyLimit==='unlimited' ? '不限接单量' : '每 24 小时最多 '+rule.dailyLimit+' 单'} · {date(rule.expiresAt)} 到期</span>}</div>
       {pickup && <p>{pickup.enabled ? '关闭后仍同步卡片，已接任务继续处理。' : '仍在同步卡片，已接任务继续处理。开启后会重新核验积压的新卡。'}</p>}
       {pickup && rule?.repairPaths && <GoalEntry view={view}/>}
-      {view.employees.length===0 ? <div className="gi-bar"><span>星伴还没有该项目的代码读取与报告权限。</span>
+      {view.employees.length===0 ? <div className="gi-bar"><span>SkyCoder 还没有该项目的代码读取与报告权限。</span>
         <button className="btn sm" onClick={onHire}>配置执行岗位</button></div> :
         <details key={view.version} open={!active}><summary>配置接单规则</summary>
           <RuleForm view={view} busy={busy} send={send}/></details>}

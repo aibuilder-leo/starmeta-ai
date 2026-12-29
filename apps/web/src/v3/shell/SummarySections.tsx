@@ -1,3 +1,6 @@
+import { agentName } from './parts';
+import { experienceOf } from './WorkTrace';
+import { markdownText } from '../Markdown';
 import type { ReactNode } from 'react';
 import type { DeliveryView, Overview, V3Session } from '../types';
 import { planReplies } from './plan-replies';
@@ -31,7 +34,7 @@ function Section({title, note, caption, children, foot}: {
 function List({items, empty}:{items:string[]; empty:string}) {
   if (!items.length) return <p>{empty}</p>;
   return <ol className="summary-list">{items.slice(0,3).map((item,i)=>
-    <li key={i}>{excerpt(item,80)}</li>)}</ol>;
+    <li key={i}>{excerpt(markdownText(item),80)}</li>)}</ol>;
 }
 
 function Assignment({v, overview, status}: Details) {
@@ -40,9 +43,9 @@ function Assignment({v, overview, status}: Details) {
   const handoff = card?.stage === 'build' && card.handoff?.state === 'done' && card.designTaskId;
   const from = handoff && overview?.employees?.find(e=>e.id===card.designEmployeeId)?.name;
   const route = handoff ? (from ? from+' 的方案已交给' : '通过的方案已交给') + (name || '开发员工')
-    : name ? name + (v.session.parallel ? ' 牵头' : ' 接手') : '待指派';
+    : name ? agentName(name) + (v.session.parallel ? ' 牵头' : ' 接手') : '待指派';
   return <div className="summary-title">
-    <h2>{excerpt(replayTitle(v.task,card?.stage),80)}</h2>
+    <h2>{excerpt(markdownText(replayTitle(v.task,card?.stage)),80)}</h2>
     <p>{v.task.projectName && v.task.projectName+' · '}{route} · {status}</p>
   </div>;
 }
@@ -102,7 +105,7 @@ function Iterations({v,status}: Details) {
   const title = returns.length ? versions.length+' 版交付，'+returns.length+' 次退回'
     : versions.length+' 版交付';
   const range = versions.length > 5 ? [versions[0]!, ...versions.slice(-4)] : versions;
-  return <Section title={title} note={note ? '最近退回意见　'+excerpt(note,84) : '当前进度 · '+action}
+  return <Section title={title} note={note ? '最近退回意见　'+excerpt(markdownText(note),84) : '当前进度 · '+action}
     caption={versions.length>5 ? '首版与最近四版' : '逐版审阅记录'} foot={foot}>
     <ol className="summary-versions">{range.map(d=><li key={d.version} data-state={d.status}>
       <span>第 {d.version} 版</span>
@@ -124,7 +127,7 @@ function Evidence({v, status}:Details) {
     <p>请返回交付成果，核对验证版本、基线和提交。</p>
   </Section>;
   if (report) return <Section title={'conclusion' in report ? '分析报告' : '评审报告'} note={decision} caption="报告摘要">
-    <p>{excerpt('conclusion' in report ? report.conclusion : report.summary,320)}</p>
+    <p>{excerpt(markdownText('conclusion' in report ? report.conclusion : report.summary),320)}</p>
   </Section>;
   if (!proof) return <Section title="暂无本版验证记录" note={decision} caption="版本范围">
     <p>本版的验证结果会在员工提交后更新。</p>
@@ -155,13 +158,7 @@ function Evidence({v, status}:Details) {
 }
 
 function Experience({v}:Details) {
-  const prior = v.session.memories ?? [];
-  const trails = v.session.memoryTrails ?? [];
-  const origins = new Set(prior.flatMap(m=>trails.filter(t=>t.memoryId===m.id && t.revision===m.revision &&
-    t.source.taskId!==v.task.id).map(t=>t.source.publicNumber)));
-  const created = trails.filter(t=>t.source.taskId===v.task.id);
-  const later = new Set(created.flatMap(t=>t.recent.map(r=>r.publicNumber)));
-  const pending = v.session.proposedMemories?.filter(m=>!created.some(t=>t.memoryId===m.id)).length ?? 0;
+  const {prior, origins, created, later, pending} = experienceOf(v);
   if (!prior.length && !created.length && !pending) return null;
   const title = later.size ? '项目约定已带入后续任务' : prior.length ? '带着 '+prior.length+' 条经验开工'
     : created.length ? '新增 '+created.length+' 条项目约定' : '有新建议等待确认';

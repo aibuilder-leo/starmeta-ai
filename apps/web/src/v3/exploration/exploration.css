@@ -101,7 +101,7 @@
 .xp-evidence,.xp-tests { border-radius: 10px; background: var(--panel-2); padding: 1px 14px; }
 .xp-evidence[open], .xp-tests[open] {padding-bottom:14px;}
 .xp-code { font:12px/1.65 var(--mono); padding:10px 0 6px; color:var(--fg-2); }
-.xp-code pre { white-space:pre-wrap; word-break:break-word; font:inherit; padding:8px 12px; margin-top:5px; border-radius:6px; background:var(--panel); }
+.xp-code .v3-md-pre-wrap { margin-top: 6px; }
 .xp-commit {font-size:13px; padding:5px 0;}
 .xp-case {padding-block:12px; border-top:1px solid var(--line-2);}
 .xp-case small {display:block; margin-bottom:5px;}

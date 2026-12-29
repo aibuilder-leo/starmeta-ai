@@ -57,7 +57,7 @@ try {
   await page.getByTestId('nav-assistant').click();
   const hub = page.getByRole('navigation', { name: '我的助理' });
   const followups = hub.getByRole('link', { name: /个人跟进/ });
-  const chat = hub.getByRole('link', { name: '星伴对话' });
+  const chat = hub.getByRole('link', { name: 'SkyCoder 对话' });
   await expect(chat).toHaveAttribute('aria-current', 'page');
   await page.screenshot({ path: join(artifacts, 'assistant.png') });
   await followups.click();

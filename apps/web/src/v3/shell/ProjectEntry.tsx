@@ -5,7 +5,7 @@ import { Button, Dialog } from '../ui';
 import './project-entry.css';
 
 const request = [
-  '请帮我在星伴接入以下项目。',
+  '请帮我在 SkyCoder 接入以下项目。',
   '仓库地址（不含凭证）',
   '基线分支',
   '首任负责人',

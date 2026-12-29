@@ -1,3 +1,4 @@
+import { markdownText } from '../Markdown';
 import { useState } from 'react';
 import { oidcMode } from '../../rd-transport';
 import { api } from '../api';
@@ -60,7 +61,7 @@ export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify, han
         <div className="v3-breadcrumb"><a href={v3Link('/w')}>工作项</a> /
           {parent && <> <a href={v3Link(`/w/${encodeURIComponent(parent.id)}`)}>父任务 {parent.publicNumber}</a> /</>}
           {' '}<span className="v3-mono">{task.publicNumber}</span></div>
-        <h1 className="v3-work-title">{task.title}</h1>
+        <h1 className="v3-work-title">{markdownText(task.title)}</h1>
         <div className="v3-work-meta">
           <Avatar name={task.employeeName ?? '员工'} id={task.employeeId} />
           <span>{task.employeeName}</span>

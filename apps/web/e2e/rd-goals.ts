@@ -106,7 +106,7 @@ try {
   await expect(p.getByRole('heading',{name:'我的目标'})).toBeVisible({timeout:15000});
   await capture('legacy');
   await p.getByRole('link',{name:'委托目标'}).click();
-  const goal=p.getByLabel('希望星伴负责什么');
+  const goal=p.getByLabel('希望 SkyCoder 负责什么');
   await goal.fill('先分析登录故障原因，再修复并补上回归测试，明天下午三点前完成，每周一上午十点汇报。');
   await button('从描述识别类型和周期').click();
   await expect(p.getByLabel('工作类型')).toHaveValue('delivery');

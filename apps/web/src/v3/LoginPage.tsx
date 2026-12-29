@@ -39,10 +39,10 @@ export function WpsLoginPage() {
       <Daybreak/>
       <div className="rd-login-content">
         <StarMark/>
-        <h1 id="rd-login-heading">登录星伴</h1>
+        <h1 id="rd-login-heading">登录 SkyCoder</h1>
         {secure && !failed ? <p role="status">正在确认你的 WPS 协作身份…</p> : <>
-          <p role="alert">{secure ? 'WPS 登录未完成，请确认当前账号有权访问星伴。'
-            : '当前连接不安全，请从 WPS 协作打开星伴的 HTTPS 入口。'}</p>
+          <p role="alert">{secure ? 'WPS 登录未完成，请确认当前账号有权访问 SkyCoder。'
+            : '当前连接不安全，请从 WPS 协作打开 SkyCoder 的 HTTPS 入口。'}</p>
           {secure && <button className="rd-login-action" type="button" onClick={() => setFailed(false)}>重新登录</button>}
           <small>你也可以在原工作台使用公司账号登录。</small>
         </>}
@@ -58,7 +58,7 @@ export function LoginPage() {
       <Daybreak/>
       <div className="rd-login-content">
         <StarMark/>
-        <h1 id="rd-login-heading">登录星伴</h1>
+        <h1 id="rd-login-heading">登录 SkyCoder</h1>
         <p>和数字员工一起开发、评审和交付代码</p>
         <a className="rd-login-action" href={href}>
           使用公司账号登录

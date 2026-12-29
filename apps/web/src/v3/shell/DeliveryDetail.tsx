@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { ManualConfirmation } from '@starmeta-ai/contracts/rd/browser';
 import type { V3Session } from '../types';
-import { Markdown } from '../Markdown';
+import { Markdown, TaskText, markdownText } from '../Markdown';
 import { AcceptDelivery } from '../work/ManualAcceptance';
 import { parsePatch } from '../work/diff';
 import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
@@ -18,8 +18,8 @@ export function DeliveryDetail({ session, onAccept }: { session: V3Session; onAc
   if (report) return <div className="report-detail">
     {'conclusion' in report ? <AnalysisDetails report={report} incident={incidentMetaOf(session)} /> : <>
       <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
-      {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {item.title}</h3><p>{item.description}</p></section>)}
-      {!!report.limitations.length && <><h3>评审限制</h3><p>{report.limitations.join('、')}</p></>}
+      {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {markdownText(item.title)}</h3><TaskText text={item.description} /></section>)}
+      {!!report.limitations.length && <><h3>评审限制</h3><TaskText text={report.limitations.join('、')} /></>}
     </>}
     {accept}
   </div>;
@@ -55,7 +55,7 @@ export function DeliveryDetail({ session, onAccept }: { session: V3Session; onAc
       </div>)}
       {!tests.some(t => t.simulated) && proof.checks?.map((c,i) => <div className="verification" key={i}>
         <strong>{c.result === 'pass' ? '通过' : c.result === 'fail' ? '未通过' : manualStatus(delivery, proof, i)}</strong>
-        {c.text}{c.basis && <small>{c.basis}</small>}
+        <TaskText text={c.text}/>{c.basis && <TaskText text={c.basis}/>}
       </div>)}
     </details> : <p className="tiny" role="status">暂无与本版改动匹配的验证记录。</p>}
     {(diff?.truncated || artifacts.filesTruncated) && <p role="status">差异已截断，仅显示记录到的部分。</p>}

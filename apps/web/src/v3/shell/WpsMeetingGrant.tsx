@@ -22,7 +22,7 @@ export function WpsMeetingEntryCard({ projectId }: { projectId: string }) {
   if (!href) return null;
   return <section className="card blue wps-grant" aria-label="WPS 会议确认">
     <h2>待确认的 WPS 会议</h2>
-    <p>请用主持人账号登录电脑端 WPS 协作。打开后，在本项目的会议纪要页输入星伴私信中的 8 位确认码，选择转写来源并授权整理。</p>
+    <p>请用主持人账号登录电脑端 WPS 协作。打开后，在本项目的会议纪要页输入 WPS 私信中的 8 位确认码，选择转写来源并授权整理。</p>
     <div className="acts"><a className="btn ink" href={href} rel="noreferrer">在 WPS 中确认本场会议</a></div>
   </section>;
 }
@@ -81,8 +81,8 @@ export function WpsMeetingGrantCard({ project, onSaved }: { project: Project; on
   return <section className="card blue wps-grant" aria-label="WPS 会议授权">
     {info && <>
       <h2>待确认的 WPS 会议 <span className="chip">{info.pending} 场</span></h2>
-      <p>请先告知参会人。确认后，星伴将读取这场会议的转写，原文与纪要对「{project.name}」项目全员可见。私信注明收录时，整理结果会用于项目知识库。</p>
-      <p>星伴仅在本次整理时使用你的 WPS 授权，不保存个人令牌。</p>
+      <p>请先告知参会人。确认后，SkyCoder 将读取这场会议的转写，原文与纪要对「{project.name}」项目全员可见。私信注明收录时，整理结果会用于项目知识库。</p>
+      <p>SkyCoder 仅在本次整理时使用你的 WPS 授权，不保存个人令牌。</p>
       <div className="acts" role="radiogroup" aria-label="转写来源">
         <label><input type="radio" name="wps-source" checked={kind === 'minutes'} disabled={busy}
           onChange={() => setKind('minutes')} />普通纪要</label>
@@ -90,7 +90,7 @@ export function WpsMeetingGrantCard({ project, onSaved }: { project: Project; on
           onChange={() => setKind('recordings')} />云录制</label>
       </div>
       <div className="acts">
-        <label className="minutes-title">星伴私信确认码<input type="text" maxLength={8} autoComplete="off" spellCheck={false}
+        <label className="minutes-title">WPS 私信确认码<input type="text" maxLength={8} autoComplete="off" spellCheck={false}
           placeholder="8 位确认码" disabled={busy} value={confirmation}
           onChange={event => setConfirmation(event.target.value.trim().toUpperCase())} /></label>
         <button className="btn ink" type="button" disabled={busy || !valid} onClick={() => void submit()}>

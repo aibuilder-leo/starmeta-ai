@@ -1,3 +1,5 @@
+import { Question } from './ChatComposer';
+import { TaskText, markdownText } from '../Markdown';
 import type { ReportReference } from '@starmeta-ai/contracts/rd/browser';
 import { readyForProject, projectStatus } from '../employee/assignments';
 import { useLayoutEffect, useRef, useState } from 'react';
@@ -128,18 +130,18 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
   const noAnalyst = analysis && card.state==='proposed' && !assigned('design') && !card.eligibleEmployeeIds?.design.length;
   const available = employees.filter(e => readyForProject(e, card.projectId) && (e.templateId==='architect' || e.skills?.includes('observe')));
   const pending = employees.find(e => e.projectIds?.includes(card.projectId) && (e.state==='needs_setup' || projectStatus(e, card.projectId)?.status === 'needs_setup'));
-  return <>{card.requestText && !repeated && <div className="m me"><div className="bubble">{card.requestText}</div></div>}
-    <div className="m"><AssistantMark/><div className="body"><div className="who">星伴<small>助手</small></div>
+  return <>{card.requestText && !repeated && <div className="m me"><Question text={card.requestText}/></div>}
+    <div className="m"><AssistantMark/><div className="body"><div className="who">SkyCoder<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
-        <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，星伴会查看项目代码并提交分析报告。' : '星伴已整理好任务卡，请核对验收条件和交付方式。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : card.title}</h2>
+        <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，SkyCoder 会查看项目代码并提交分析报告。' : 'SkyCoder 已整理好任务卡，请核对验收条件和交付方式。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : markdownText(card.title)}</h2>
           {card.latestBranch && <p>启动时核对 GitHub 最新主分支 {project?.baseBranch}，无法确认时暂停，不使用旧版本代替。</p>}
-          {limitSource && <details><summary>{analysis ? '沿用本次对话的分析范围' : '沿用本次对话中「不要推送」的要求'}</summary><p>{limitSource}</p></details>}
+          {limitSource && <details><summary>{analysis ? '沿用本次对话的分析范围' : '沿用本次对话中「不要推送」的要求'}</summary><TaskText text={limitSource} /></details>}
           {!followUp && card.lastFollowUp && <p role="status">{card.lastFollowUp==='apply' ? '已将补充加入验收条件。' : '上一条仅用于讨论，任务要求未变。'}</p>}
           <dl>{card.baseline && <><dt>开发基线</dt><dd>{card.baseline.taskNumber} · v{card.baseline.deliveryVersion} · <code>{card.baseline.commitSha.slice(0,12)}</code></dd></>}
             {analysis ? <><dt>范围</dt><dd>{projectName} · <b>只读分析，不修改代码</b></dd></> : <><dt>项目</dt><dd>{projectName}</dd>
               <dt>安排</dt><dd>{workLabels[card.workType]} · <b>{card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>
               {card.needsDesign ? '，再制定开发计划' : ''}</dd></>}
-            {!editingCriteria && <><dt>验收</dt><dd><ol className="criteria-list">{card.acceptance.map((t, i) => <li key={i}>{t}</li>)}</ol></dd>
+            {!editingCriteria && <><dt>验收</dt><dd><ol className="criteria-list">{card.acceptance.map((t, i) => <li key={i}><TaskText text={t}/></li>)}</ol></dd>
               {!analysis && <><dt>交付</dt><dd>{card.diffOnly ? <span className="scope-note">仅交付代码差异</span> :
                 '按项目权限和执行计划，可能推送分支或创建合并请求。'}</dd></>}</>}</dl>
           {card.reportSource && <p className="tiny">来源报告 <a href={shellLink('/brief/'+encodeURIComponent(card.reportSource.taskId))}>
@@ -157,7 +159,7 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
             {onHire && <div className="acts"><a className="btn" href={adminLink('project','run',card.projectId)}>检查项目配置</a>
               <button type="button" className="btn" onClick={onHire}>新建员工</button></div>}
           </div> : <details className="task-roles" open={!!editing || checkRoles}>
-            <summary>{editing ? '调整执行岗位' : checkRoles ? '分工需要确认' : '查看星伴的分工'}
+            <summary>{editing ? '调整执行岗位' : checkRoles ? '分工需要确认' : '查看 SkyCoder 的分工'}
               {!analysis && !editing && !checkRoles && <span> · {assigned('review') ? '含交叉检查' : '未安排交叉检查'}</span>}
             </summary>
             <div className="assign">{stages.map(stage => {
@@ -186,7 +188,7 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
             <p>草稿已保留。确认检出后，仍需单独开始任务。</p>
             {onHire && <button type="button" className="btn sm" disabled={busy} onClick={() => setAuthorize(true)}>确认检出</button>}
             {authorize && onHire && <div className="project-draft"><Dialog open title="确认代码检出到云端沙箱" onClose={() => { if (!busy) setAuthorize(false); }}>
-              <p>允许「{project.name}」在本次及后续任务中检出到云端沙箱。星伴读取的代码会发送给已配置的模型服务。可在项目运行设置中撤销。</p>
+              <p>允许「{project.name}」在本次及后续任务中检出到云端沙箱。SkyCoder 读取的代码会发送给已配置的模型服务。可在项目运行设置中撤销。</p>
               <div className="acts">
                 <button type="button" className="btn" disabled={busy} onClick={() => setAuthorize(false)}>取消</button>
                 <button type="button" className="btn ink" disabled={busy} onClick={() => void update(async () => {

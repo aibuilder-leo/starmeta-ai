@@ -59,7 +59,7 @@ export function VerificationSettings({ project, onClose, onSaved }: {
               <label>超时（秒）<input type="number" required min={0.001} max={MAX_PROJECT_COMMAND_TIMEOUT_MS / 1000} step={0.001}
                 value={Number.isNaN(command.timeoutMs) ? '' : command.timeoutMs / 1000} onChange={(e) => change(command.id, { timeoutMs: Math.round(e.target.valueAsNumber * 1000) })} /></label>
               <label>结果格式<select value={command.resultFormat} onChange={(e) => change(command.id, { resultFormat: e.target.value as ProjectCommand['resultFormat'] })}>
-                <option value="exit_code">退出码</option><option value="starmate">StarMate 结果行</option>
+                <option value="exit_code">退出码</option><option value="starmate">结构化结果行</option>
                 <option value="junit" disabled>JUnit</option><option value="vitest_json" disabled>Vitest JSON</option>
               </select></label>
               <div className="v3-hstack">

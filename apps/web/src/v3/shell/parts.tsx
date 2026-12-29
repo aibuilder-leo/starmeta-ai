@@ -6,6 +6,11 @@ import type { V3Employee } from '../types';
 const palette = ['#7972ef', '#5d9bff', '#fe8758', '#aa7ce6', '#f3b642', '#ef7b9c', '#5dbac3'];
 export const meColor = '#444556';
 
+// Display alias only. Mentions and saved employee names retain their original spelling.
+export function agentName(name: string) {
+  return name === '星伴' ? 'SkyCoder' : name;
+}
+
 export function AssistantMark() {
   return <span aria-hidden="true" className="av lg assistant-mark"><StarMark/></span>;
 }

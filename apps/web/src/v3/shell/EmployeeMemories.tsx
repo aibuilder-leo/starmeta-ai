@@ -1,3 +1,4 @@
+import { TaskText } from '../Markdown';
 import { projectStatus } from '../employee/assignments';
 import { useContext, useEffect, useState } from 'react';
 import { ProjectMemoryReceipt, ProjectMemorySuggestion, type GrowthTimelineItem } from '@starmeta-ai/contracts/rd/browser';
@@ -109,7 +110,7 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
           <span className="t">{item.selectedRootCount === undefined ? `历史选入 ${item.useCount} 次` :
             item.selectedRootCount ? `近 30 天选入 ${item.selectedRootCount} 个主工作项` : '近 30 天未选入'}</span></div>
         {item.conflict ? <MemoryConflict projectId={projectId} memoryId={item.memoryId} version={item.version} conflict={item.conflict}
-          disabled={page.loading} notify={scope?.notify} onChanged={() => { reload(); refreshStats(); }} /> : <div className="fi-b">{item.summary}</div>}
+          disabled={page.loading} notify={scope?.notify} onChanged={() => { reload(); refreshStats(); }} /> : <div className="fi-b">{item.summary && <TaskText text={item.summary}/>}</div>}
         <div className="fi-s">
           {item.sourceTaskPublicNumber && <span>来源 {item.sourceTaskPublicNumber}</span>}
           {item.lastUsedTaskPublicNumber && <span>最近选入 {item.lastUsedTaskPublicNumber}</span>}
@@ -170,7 +171,7 @@ function LocalMemories({ employee, assigned }: { employee: V3Employee; assigned:
         <div className="fi-h">{memory.state === 'active' ? <span className="chip ok">已生效</span> : <span className="chip warn">待确认</span>}
           <span className="t">{group.windowDays === undefined ? `历史累计选入 ${memory.useCount} 次` :
             `近 ${group.windowDays} 天选入 ${memory.useCount} 个主工作项`}</span></div>
-        <div className="fi-b">{memory.text}</div>
+        <div className="fi-b"><TaskText text={memory.text}/></div>
         <div className="fi-s">
           <span>版本 {memory.revision}</span>
           {memory.lastUsedAt && <span>{lastUsed(memory.lastUsedAt)}</span>}

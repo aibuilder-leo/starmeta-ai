@@ -1,3 +1,4 @@
+import { SourceCode, TaskText, markdownText } from '../Markdown';
 import { useState, type FormEvent } from 'react';
 import { Delegate } from '../goals/Entry';
 import type { ExplorationCommand, ExplorationIdea, ExplorationReport, ExplorationSignal } from '@starmeta-ai/contracts/rd/browser';
@@ -53,10 +54,10 @@ function Evidence({ idea, report }: { idea: ExplorationIdea; report: Exploration
       return <div className="xp-code" key={i}>
         {repo ? <a href={repo + '/blob/' + report.base + '/' + p.path.split('/').map(encodeURIComponent).join('/') + '#L' + p.line}
           target="_blank" rel="noreferrer">{label} ↗</a> : <span>{label}</span>}
-        <pre>{p.text}</pre></div>;
+        <SourceCode path={p.path} code={p.text}/></div>;
     })}
-    {checked && <div className="xp-counter"><strong>核对反例</strong><p>{checked.reason}</p>
-      {checked.context.map((p,i) => <div className="xp-code" key={i}>{p.path} · 第 {p.line} 行<pre>{p.text}</pre></div>)}</div>}
+    {checked && <div className="xp-counter"><strong>核对反例</strong><TaskText text={checked.reason}/>
+      {checked.context.map((p,i) => <div className="xp-code" key={i}>{p.path} · 第 {p.line} 行<SourceCode path={p.path} code={p.text}/></div>)}</div>}
     {report.history.filter(h => idea.commits.includes(h.sha)).map(h => <p key={h.sha} className="xp-commit">
       {repo ? <a href={repo+'/commit/'+h.sha} target="_blank" rel="noreferrer">{h.sha.slice(0,8)} ↗</a> : <code>{h.sha.slice(0,8)}</code>} {h.subject}
     </p>)}
@@ -126,7 +127,7 @@ export function Report(props: Props) {
       <div className="xp-meta"><strong>{report.employee}</strong><span>{time(report.createdAt)}</span>
         <span>{triggers[report.triggeredBy]}</span><code>{report.branch} · {report.base.slice(0,8)}</code>
         <button type="button" onClick={() => downloadReport(report)}>导出报告</button></div>
-      <p>{report.summary}</p>
+      <TaskText text={report.summary} />
       <div className="xp-steps">
         <span>{report.history.length} 条迭代</span><span>{report.signals.length} 份资料</span><span>{report.inspected.length} 个文件</span>
         {report.review && <span>{report.review.length} 项反证复核</span>}<span>{cases} 条待验用例</span>
@@ -135,24 +136,24 @@ export function Report(props: Props) {
     </div>
     {dismissed.length > 0 && <details className="xp-dismissed"><summary>排除了 {dismissed.length} 个假设</summary>
       {dismissed.map(item => <div key={item.id} className="xp-counter">
-        <strong>{item.title}</strong><p>{item.reason}</p>
-        {item.context.map((p,i) => <div key={i} className="xp-code">{p.path} · 第 {p.line} 行<pre>{p.text}</pre></div>)}
+        <strong>{item.title}</strong><TaskText text={item.reason} />
+        {item.context.map((p,i) => <div key={i} className="xp-code">{p.path} · 第 {p.line} 行<SourceCode path={p.path} code={p.text}/></div>)}
       </div>)}</details>}
     {report.ideas.map((idea,i) => <article className="xp-idea" key={idea.id} aria-label={idea.title}>
       <div className="xp-ordinal"><span>{String(i+1).padStart(2,'0')}</span>{i===0 ? '优先建议' : '后续建议'}</div>
-      <h2>{idea.title}</h2>
-      <p>{idea.problem}</p>
-      <p className="xp-impact">{idea.impact}</p>
+      <h2>{markdownText(idea.title)}</h2>
+      <TaskText text={idea.problem} />
+      <div className="xp-impact"><TaskText text={idea.impact}/></div>
       <Evidence idea={idea} report={report}/>
       <dl>
-        <dt>建议怎么做</dt><dd>{idea.recommendation}</dd>
-        <dt>还有哪些疑点</dt><dd>{idea.uncertainty}</dd>
-        <dt>如何判断有效</dt><dd>{idea.measure}</dd>
+        <dt>建议怎么做</dt><dd><TaskText text={idea.recommendation} /></dd>
+        <dt>还有哪些疑点</dt><dd><TaskText text={idea.uncertainty} /></dd>
+        <dt>如何判断有效</dt><dd><TaskText text={idea.measure} /></dd>
       </dl>
       <details className="xp-tests">
         <summary>已准备 {idea.cases.length} 条验收用例 <small>待执行</small></summary>
         {idea.cases.map((c,index) => <div className="xp-case" key={index}>
-          <div><small>输入与操作</small><p>{c.input}</p></div><div><small>期望结果</small><p>{c.expected}</p></div>
+          <div><small>输入与操作</small><TaskText text={c.input} /></div><div><small>期望结果</small><TaskText text={c.expected} /></div>
         </div>)}
       </details>
       <Respond {...props} idea={idea} />

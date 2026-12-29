@@ -41,16 +41,20 @@ async function conversation(page: Page, initial: 'completed' | 'running' = 'comp
     return route.fulfill({status:404, json:{error:{code:'not_found',message:'任务卡不存在'}}});
   });
   await page.goto('/#/v3/chat/'+chat.id+'?shell=3');
-  await expect(page.locator('.shell-answer').first()).toBeVisible();
+  await expect(page.locator('.body .shell-answer').first()).toBeVisible();
   return writes;
 }
 
-test('多渠道表格、嵌套列表、引用和围栏可读，用户输入与外部 HTML 保持原文', async ({page}) => {
+test('多渠道表格、嵌套列表、引用和围栏可读，可核对用户原文且外部 HTML 保持文本', async ({page}) => {
   const external:string[] = [];
   await page.route('https://example.org/**', route => { external.push(route.request().url());return route.abort(); });
   const writes = await conversation(page);
-  const body = page.locator('.thread .shell-answer');
-  await expect(page.locator('.bubble')).toHaveText('**核对**\n金额');
+  const body = page.locator('.thread .body .shell-answer');
+  const question = page.locator('.bubble');
+  await expect(question.locator('strong')).toHaveText('核对');
+  await question.getByRole('button',{name:'查看原文'}).click();
+  await expect(question).toContainText('**核对**\n金额');
+  await question.getByRole('button',{name:'查看排版'}).click();
   await expect(body.getByRole('row')).toHaveCount(4);
   await expect(body.getByRole('columnheader')).toHaveCount(4);
   await expect(body.getByRole('cell', {name:'4,520'})).toHaveCSS('text-align','right');
@@ -136,7 +140,7 @@ test('停止生成只取消当前回合，流更新后保留现有回答和下�
   await input.press('Enter');
   await page.getByRole('button',{name:'停止生成'}).click();
   await expect(page.getByText('已停止生成')).toBeVisible();
-  await expect(page.locator('.shell-answer')).toHaveText('已检查第一笔');
+  await expect(page.locator('.body .shell-answer')).toHaveText('已检查第一笔');
   await expect(input).toHaveValue('补充说明');
   await expect(page.getByRole('button',{name:'发送（Enter）'})).toBeEnabled();
   expect(writes).toEqual([{path:'chats/'+chat.id+'/cancel',body:{turnId}}]);
@@ -231,7 +235,7 @@ test('旧回复的列表段落正常排版，原文、引用和输入框保持�
     '~~~html', '<p>代码中的示例</p>', '~~~',
   ].join('\n');
   const writes = await conversation(page, 'completed', content);
-  const body = page.locator('.thread .shell-answer');
+  const body = page.locator('.thread .body .shell-answer');
   const draft = page.getByRole('textbox', {name:'输入消息'});
   await expect(body.getByRole('listitem').first()).toHaveText('解释技术问题、概念或代码逻辑');
   await expect(body.locator('li p').first()).toHaveText('解释技术问题、概念或代码逻辑');
@@ -260,7 +264,7 @@ test('回复原文只显示文本，切换窄屏和排版均不会请求远端�
   const content = '- <p><img src="https://example.org/" alt="示例"></p>\n- <p>没有结束标签\n\n'+answer+'\n\n'+'长行'.repeat(512);
   const writes = await conversation(page, 'completed', content);
   await page.setViewportSize({width:320,height:710});
-  await expect(page.locator('.shell-answer')).toContainText('<p>没有结束标签');
+  await expect(page.locator('.body .shell-answer')).toContainText('<p>没有结束标签');
   await page.getByRole('button',{name:'查看回复原文'}).click();
   const raw = page.locator('.answer-source');
   expect(await raw.textContent()).toBe(content);

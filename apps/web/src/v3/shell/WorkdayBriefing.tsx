@@ -1,3 +1,4 @@
+import { markdownText } from '../Markdown';
 import { HandoffInboxAction, pendingHandoffs } from '../work/PendingHandoff';
 import { useState } from 'react';
 import { oidcMode } from '../../rd-transport';
@@ -93,7 +94,7 @@ function Row({item,now,reload}:{item:Focus;now:number;reload:()=>void}){
     <div className="briefing-row" data-state="mine">
       <div className="briefing-info">
         <span className="briefing-icon"><WorkspaceIcon name="inbox" size={19}/></span>
-        <div><strong>{task.title}</strong><p>{task.publicNumber} · 待接手 · {task.sender.displayName} 发起</p></div>
+        <div><strong>{markdownText(task.title)}</strong><p>{task.publicNumber} · 待接手 · {task.sender.displayName} 发起</p></div>
       </div>
       <div className="briefing-links"><a href={taskLink(item)} aria-label={'打开任务群 '+task.publicNumber}>打开任务群</a></div>
     </div>
@@ -111,7 +112,7 @@ function Row({item,now,reload}:{item:Focus;now:number;reload:()=>void}){
     <div className="briefing-info">
       <span className="briefing-icon"><WorkspaceIcon name={icon} size={19}/></span>
       <div>
-      <strong>{task.title}</strong>
+      <strong>{markdownText(task.title)}</strong>
       <p>{[task.publicNumber,employee,remark,time].filter(Boolean).join(' · ')}</p>
       </div>
     </div>

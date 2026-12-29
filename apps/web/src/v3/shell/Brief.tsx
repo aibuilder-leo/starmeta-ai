@@ -1,3 +1,6 @@
+import { Question } from './ChatComposer';
+import { TaskText, markdownText } from '../Markdown';
+import { WorkTrace, experienceOf } from './WorkTrace';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { HandoffPrompt, myHandoff } from '../work/PendingHandoff';
@@ -5,7 +8,7 @@ import { rd } from '../http';
 import { api } from '../api';
 import type { FailureRetrospectiveView, MemoryRecord } from '@starmeta-ai/contracts/rd';
 import { shellLink } from './route';
-import { EmpAv } from './parts';
+import { agentName, employeeRole, EmpAv } from './parts';
 import { parsePatch, LARGE_FILE_ROWS } from '../work/diff';
 import type { Overview, V3Session, V3SessionCard } from '../types';
 import { planReplies } from './plan-replies';
@@ -80,7 +83,11 @@ export default function Brief({id,overview,suspended,refreshChats,refreshOvervie
   const root = useRef<HTMLDivElement>(null);
   const region = useRef<HTMLElement>(null);
   const view = data?.task === task && data?.scope === scope ? data?.view : undefined;
-  useEffect(()=>{setStep(0); setError(false);},[task]);
+  useEffect(()=>{
+    const phase = new URLSearchParams(location.hash.split('?')[1]).get('phase');
+    setStep(phase === 'learning' ? 4 : phase === 'execution' ? 1 : 0);
+    setError(false);
+  },[task]);
   useEffect(() => {
     if (!scope || !task) return;
     const controller = new AbortController();
@@ -102,7 +109,7 @@ export default function Brief({id,overview,suspended,refreshChats,refreshOvervie
   },[task,scope,revision]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (suspended || !task || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || (e.target instanceof Element && e.target.closest('aside,select,input,textarea,[contenteditable],.brief-diff,.brief-log pre,dialog,[role=dialog]'))) return;
+      if (suspended || !task || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || (e.target instanceof Element && e.target.closest('aside,select,input,textarea,[contenteditable],.brief-diff,.brief-log pre,.v3-md-pre,.v3-md-table,dialog,[role=dialog]'))) return;
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault(); setStep(s => Math.max(0, Math.min(phases.length - 1, s + (e.key === 'ArrowRight' ? 1 : -1))));
       }
@@ -124,8 +131,8 @@ export default function Brief({id,overview,suspended,refreshChats,refreshOvervie
       {(tasks.length > 0 || view) && <label className="brief-picker">
         <span>{view?.task.publicNumber ?? '切换任务'}</span><Icon name="down" size={14}/>
         <select aria-label="切换工作项" value={task} onChange={e=>{location.hash=brief(e.target.value);}}>
-          {view && !tasks.some(t=>t.id===view.task.id) && <option value={view.task.id}>{view.task.publicNumber} · {view.task.title}</option>}
-          {tasks.map(t=><option key={t.id} value={t.id}>{t.publicNumber} · {t.title}</option>)}
+          {view && !tasks.some(t=>t.id===view.task.id) && <option value={view.task.id}>{view.task.publicNumber} · {markdownText(view.task.title)}</option>}
+          {tasks.map(t=><option key={t.id} value={t.id}>{t.publicNumber} · {markdownText(t.title)}</option>)}
         </select></label>}
       {view && <TaskSummary key={view.task.id} v={view} overview={overview} status={statusOf(view)} suspended={suspended}/>}
       {document.fullscreenEnabled && <button type="button" className="icon brief-square" aria-label={full?'退出全屏':'全屏查看'} title={full?'退出全屏':'全屏查看'} onClick={()=>void (full ? document.exitFullscreen() : root.current?.requestFullscreen())?.catch(()=>undefined)}><Icon name={full?'close':'expand'} size={16}/></button>}
@@ -158,7 +165,7 @@ function Person({overview,id,name,role}:{id?:string|undefined;name?:string|undef
   const employee=overview?.employees?.find(e=>e.id===id);
   return <span className="brief-person">
     {employee && <span aria-hidden="true"><EmpAv employee={employee}/></span>}
-    <b>{name || employee?.name || '未指派'}</b><small>{role}</small>
+    <b>{agentName(name || employee?.name || '未指派')}</b><small>{role}</small>
   </span>;
 }
 
@@ -170,7 +177,7 @@ function Hero({v,overview,jump}:Details & Roster & Jump){
   const reviewer = reviewOf(versionOf(v));
   const design = card?.stage==='build' && card.handoff?.state==='done' && card.designTaskId;
   const role = card?.stage==='design'?'方案设计':v.session.parallel?'牵头':v.task.workKind==='review'?'代码评审':
-    v.task.workKind==='analysis'?'只读分析':design?'开发':employee?.positionName ?? employee?.templateName ?? '执行';
+    v.task.workKind==='analysis'?'只读分析':design?'开发':employee?.positionName ?? (employee?.templateName ? employeeRole(employee) : '执行');
   const simulated = overview?.runtime?.simulated;
   return <section className="brief-hero">
     <div className="brief-meta">
@@ -181,7 +188,7 @@ function Hero({v,overview,jump}:Details & Roster & Jump){
       {!overview?.preview && <WatchTask task={v.task} className="pa-brief-link"/>}
       <span className="brief-env">{simulated ? '模拟运行' : simulated===false && overview?.runtime?.id==='dsh' ? 'DSH' : '运行信息未提供'}{!!hasPod && ' · Pod 沙箱'}</span>
     </div>
-    <h1>{replayTitle(v.task,card?.stage)}</h1>
+    <h1>{markdownText(replayTitle(v.task,card?.stage))}</h1>
     <div className="brief-team" aria-label="参与员工">
       {design && <><a href={brief(design)} title="查看已通过的方案"><Person id={card.designEmployeeId??undefined} role="方案设计" overview={overview} /></a><Icon name="next" size={14}/></>}
       <button type="button" onClick={()=>jump(1)}><Person id={v.task.employeeId} name={v.task.employeeName} role={role} overview={overview}/></button>
@@ -256,7 +263,7 @@ function Lanes({v,overview}: Details & Roster){
     {plan.lanes.map(lane=>{
       const name=overview?.employees?.find(e=>e.id===lane.ownerEmployeeId)?.name;
       const subject=name && lane.subject.startsWith(name+'：') ? lane.subject.slice(name.length+1) : lane.subject;
-      const content=<><Person id={lane.ownerEmployeeId} role={labels[lane.state]} overview={overview}/><span>{subject}</span></>;
+      const content=<><Person id={lane.ownerEmployeeId} role={labels[lane.state]} overview={overview}/><span>{markdownText(subject)}</span></>;
       return lane.childTaskId ? <a key={lane.key} href={brief(lane.childTaskId)}>{content}<Icon name="link" size={15}/></a>
         : <div key={lane.key}>{content}</div>;
     })}
@@ -277,10 +284,10 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   const report = currentReport(v);
   const checked = proof && v.timeline.filter(t=>t.type==='verify.finished' && t.deliveryVersion===v.task.deliveryVersion).at(-1);
   const manual = proof?.checks?.filter(c=>c.result==='unverified').length??0;
-  const used = v.session.memories?.length??0;
+  const {prior,sources,created:learned,later} = experienceOf(v);
+  const used = prior.length;
   const meetings = meetingEvidence(v);
-  const learned = v.session.memoryTrails?.filter(m=>m.source.taskId===v.task.id) ?? [];
-  const followups = new Set(learned.flatMap(m=>m.recent.map(t=>t.taskId))).size;
+  const followups = later.size;
   const published = v.timeline.filter(e=>e.type==='review.published').at(-1);
   const request=currentRequest(v.mr,proof);
   const requestStatus=request?.changeRequest?.state;
@@ -291,7 +298,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   const posted=delivery && v.timeline.filter(t=>t.type===(request?'mr.updated':'request.opened') && (!checked || t.eventId>=checked.eventId)).at(-1);
   const replies=planReplies(v.plan);
   const steps = [
-    [first?.at ?? v.task.createdAt, '接收任务', v.task.employeeName ? v.task.employeeName+' 接手' : v.task.publicNumber],
+    [first?.at ?? v.task.createdAt, '接收任务', v.task.employeeName ? agentName(v.task.employeeName)+' 接手' : v.task.publicNumber],
     ...(replies ? [[replies.answeredAt, '澄清需求', '收到 '+replies.count+' 项答复']] : []),
     [replies?.publishedAt ?? v.timeline.find(t=>t.type==='plan.published')?.at, '制定计划', v.plan ? v.plan.stages.length+' 个步骤' : '尚未公示'],
     [lanes?v.timeline.filter(t=>t.type==='children.integrated').at(-1)?.at:actions.at(-1)?.at,
@@ -304,6 +311,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
     : card?.stage==='build' && card.designTaskId ? <a className="brief-tail" href={brief(card.designTaskId)}><Icon name="plan" size={16}/><span>查看本次开发依据的设计方案</span><Icon name="next" size={14}/></a>
     : null;
   return <div className="brief-columns">
+    <WorkTrace v={v} jump={jump}/>
     <Panel title={lanes?'团队分工':'工作过程'} aside={<button className="brief-text" onClick={()=>jump(1)}>查看执行记录 <Icon name="link" size={14}/></button>}>
       {lanes ? <Lanes v={v} overview={overview}/> : <ol className="brief-events">{steps.map(([at,label,detail],i)=><li key={label} className={at?'has':''}>
         <i>{at?<Icon name="check" size={12}/>:i+1}</i><b>{label}</b><span>{detail}</span><time>{stamp(at??undefined)}</time>
@@ -314,7 +322,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
     </Panel>
     <Panel title="成果一览" aside={delivery && <code>v{delivery.version}</code>}>
       <div className="brief-result">
-        {report ? <p className="brief-cut">{'conclusion' in report ? report.conclusion : report.findings.length+' 条评审意见 · '+(report.findings[0]?.title??'未列出问题')}</p> : <>
+        {report ? <p className="brief-cut">{'conclusion' in report ? markdownText(report.conclusion) : report.findings.length+' 条评审意见 · '+(report.findings[0]?.title??'未列出问题')}</p> : <>
           <div><strong>{files.length || '—'}</strong><span>改动文件</span></div>
           <div><strong>{tests.total ?? '—'}</strong><span>{tests.label ?? '测试通过'}</span></div>
           {checker && <div><strong>{checker.observations.length}</strong><span>评审标注</span></div>}
@@ -326,23 +334,23 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
     </Panel>
     {checker && <button className="brief-note" type="button" onClick={()=>jump(3)}>
       <Person id={checker.reviewerId} name={checker.reviewerName} role="交叉检查" overview={overview}/>
-      <span>{checker.summary}</span><Icon name="next" size={16}/>
+      <span>{markdownText(checker.summary)}</span><Icon name="next" size={16}/>
     </button>}
     {!!meetings.length && <Panel title="开工时检索到的项目纪要" aside={<code>{meetings.length} 段</code>}>
       {meetings.map(hit => <div className="brief-item" key={hit.id}>
         <a className="brief-text" href={hit.href}>{hit.title} <Icon name="link" size={14}/></a>
-        <p>{hit.text}</p>
+        <TaskText text={hit.text} />
       </div>)}
     </Panel>}
     {used>0 && <Panel title="开工带上的经验" aside={<button className="brief-text" onClick={()=>jump(4)}>全部 {used} 条 <Icon name="link" size={14}/></button>}>
       {(v.session.memories??[]).slice(0,3).map(m=>{
-        const origin=v.session.memoryTrails?.find(t=>t.memoryId===m.id && t.revision===m.revision)?.source;
-        return <div className="brief-item brief-used" key={m.id}><p>{m.text}</p>
+        const origin=m.scope==='project' && sources.find(t=>t.memoryId===m.id && t.revision===m.revision)?.source;
+        return <div className="brief-item brief-used" key={m.id}><TaskText text={m.text} />
           <small>{m.scope==='project'?'项目约定':m.scope==='global'?'通用经验':'员工记忆'} · 版本 {m.revision}
             {origin && origin.taskId!==v.task.id && <> · 来自 <a href={brief(origin.taskId)}>{origin.publicNumber}</a></>}</small></div>;
       })}
     </Panel>}
-    <details className="brief-original"><summary>原始需求</summary><p className="brief-pre">{v.task.goal ?? v.task.title}</p></details>
+    <details className="brief-original"><summary>原始需求</summary><Question text={v.task.goal ?? v.task.title}/></details>
   </div>;
 }
 function Execution({v,overview}:Details & Roster){
@@ -359,7 +367,7 @@ function Execution({v,overview}:Details & Roster){
       {LIVE.has(v.task.state) && <Panel title="实时进展" aside={<span className="brief-live"><i aria-hidden="true"/>实时</span>}>
         <div className="brief-terminal"><WorkTerminal session={v}/></div>
       </Panel>}
-      {v.session.parallel && <Panel title="团队分工"><p>{v.session.parallel.reason}</p><Lanes v={v} overview={overview}/></Panel>}
+      {v.session.parallel && <Panel title="团队分工"><TaskText text={v.session.parallel.reason} /><Lanes v={v} overview={overview}/></Panel>}
       {replies && <Panel title="计划前的澄清" aside={<code>{replies.count} 项答复</code>}>
         <ol className="brief-activity" aria-label="计划公示前的澄清">
           <li><time dateTime={replies.askedAt}>{replyTime(replies.askedAt)}</time><i/><span>提出问题</span></li>
@@ -368,9 +376,9 @@ function Execution({v,overview}:Details & Roster){
         </ol>
       </Panel>}
       <Panel title="工作计划" aside={v.plan && <code>v{v.plan.version}</code>}>
-        {v.plan?.stages.map((s,i)=><div className="brief-item" key={i}><b>{i+1}. {s.name}</b><p>{s.detail}</p></div>) ?? <Empty>计划尚未公示</Empty>}
+        {v.plan?.stages.map((s,i)=><div className="brief-item" key={i}><b>{i+1}. {markdownText(s.name)}</b>{s.detail && <TaskText text={s.detail}/>}</div>) ?? <Empty>计划尚未公示</Empty>}
       </Panel>
-      <Panel title="人工把关">{v.session.gates.length?v.session.gates.map(g=><div className="brief-item" key={g.id}><b>{g.summary.what}</b><p>{g.summary.why}</p></div>):<Empty>本次任务没有触发待审批操作。</Empty>}</Panel>
+      <Panel title="人工把关">{v.session.gates.length?v.session.gates.map(g=><div className="brief-item" key={g.id}><b>{g.summary.what}</b><TaskText text={g.summary.why} /></div>):<Empty>本次任务没有触发待审批操作。</Empty>}</Panel>
     </div>
   </div>;
 }
@@ -388,11 +396,11 @@ function Verification({v}:Details){
       {!tests.length&&<Empty>此版本暂无测试命令记录。</Empty>}
       {proof?.checks?.map((c,i)=>{
         const status=c.result==='unverified' ? manualStatus(delivery,proof,i) : undefined;
-        return <div key={i} className="brief-item"><b>{c.text}</b>
+        return <div key={i} className="brief-item"><TaskText text={c.text}/>
           {status && status!=='需人工核对' ? <>
             <p>{status}</p>
-            {c.basis && <details className="brief-log"><summary>原始自动验证说明</summary><p>{c.basis}</p></details>}
-          </> : <p className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':'需人工核对'}{c.basis?' · '+c.basis:''}</p>}
+            {c.basis && <details className="brief-log"><summary>原始自动验证说明</summary><TaskText text={c.basis} /></details>}
+          </> : <div className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':'需人工核对'}{c.basis && <TaskText text={c.basis}/>}</div>}
         </div>;
       })}
       {report && 'unreadSystems' in report && <div className="brief-item">未读取的系统 · {report.unreadSystems.join('、')||'未列出'}</div>}
@@ -485,12 +493,12 @@ function Delivery({v,canDispatch,project,refresh}:Details & {canDispatch:boolean
         deliveryVersion={delivery.version} evidenceId={delivery.continuationEvidenceId}/>}
       {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
-      {record?.latest && delivery?.reworkComment && <blockquote>{delivery.reworkComment}</blockquote>}
+      {record?.latest && delivery?.reworkComment && <blockquote><TaskText text={delivery.reworkComment}/></blockquote>}
       {report && <div className="brief-pre">{'conclusion' in report?<AnalysisDetails report={report} incident={incidentMetaOf(v)}>
         {canDispatch && current && <ReportFollowUp key={delivery?.reportHash} session={v} delivery={delivery}
-          project={project} refresh={refresh}/>}</AnalysisDetails>:<><p>{report.summary}</p>
-          {report.findings.map(f=><div className="brief-item" key={f.id}><b>{f.severity} · {f.title}</b><p>{f.description}</p></div>)}
-          {report.limitations.length>0 && <div className="brief-item"><b>评审范围与限制</b><p>{report.limitations.join('、')}</p></div>}
+          project={project} refresh={refresh}/>}</AnalysisDetails>:<><TaskText text={report.summary} />
+          {report.findings.map(f=><div className="brief-item" key={f.id}><b>{f.severity} · {markdownText(f.title)}</b><TaskText text={f.description} /></div>)}
+          {report.limitations.length>0 && <div className="brief-item"><b>评审范围与限制</b><TaskText text={report.limitations.join('、')} /></div>}
         </>}</div>}
       <div ref={changes} key={record?.key}>
         {patch.map((file,index)=><details key={file.path} data-file={index} className="brief-diff" open={file.rows.length<=LARGE_FILE_ROWS}>
@@ -507,7 +515,7 @@ function Delivery({v,canDispatch,project,refresh}:Details & {canDispatch:boolean
     </Panel>
     {crossCheck && <Panel title={crossCheck.reviewerName+' · 交叉检查'} aside={<code>v{crossCheck.deliveryVersion}</code>}>
       <p className="brief-muted">评审只看本版差异和随附材料，未读完整仓库。</p>
-      <p>{crossCheck.summary}</p>
+      <TaskText text={crossCheck.summary} />
       {crossCheck.needsAttention && <p className="brief-danger">有需要人工核对的细节</p>}
       {crossCheck.observations.map((item,i)=>{
         const canJump=exact && patch.some(f=>f.path===item.path && f.rows.some(r=>r.newLine===item.line));
@@ -520,7 +528,7 @@ function Delivery({v,canDispatch,project,refresh}:Details & {canDispatch:boolean
               <code>{label}</code><Icon name="link" size={14}/>
             </button>:<code>{label}</code>}
           </div>
-          <p>{item.note}</p>
+          <TaskText text={item.note} />
         </div>;
       })}
     </Panel>}
@@ -533,14 +541,15 @@ function FailureReview({review}:{review:FailureRetrospectiveView}) {
   const skipped=review.skipReason==='disabled'?'项目未启用复盘':review.skipReason==='runtime_unavailable'?'复盘模型不可用':review.skipReason==='insufficient_failure_evidence'?'缺少可归因的研发失败证据，不生成经验':'未满足复盘条件';
   const status=review.state==='queued'?'等待复盘':review.state==='running'?'正在分析失败证据':review.state==='failed'?'复盘未完成':review.state==='skipped'?skipped:review.proposedCount?`已生成 ${review.proposedCount} 条经验建议`:'已完成复盘，未生成新的待确认经验';
   return <div className="brief-item"><b>{status}</b><p>{review.reasonCode} · {stamp(review.occurredAt)}</p>
-    {analysis && <><b>{failureCategory[analysis.category]} · 归因可信度 {Math.round(analysis.confidence*100)}%</b><p>错误现象：{analysis.symptom}</p><p>可能原因：{analysis.possibleCause}</p>
-      {analysis.hypothesis && <p>待验证假设（不是已掌握的经验）：{analysis.hypothesis}</p>}
+    {analysis && <><b>{failureCategory[analysis.category]} · 归因可信度 {Math.round(analysis.confidence*100)}%</b><TaskText text={'错误现象：'+analysis.symptom}/><TaskText text={'可能原因：'+analysis.possibleCause}/>
+      {analysis.hypothesis && <TaskText text={'待验证假设（不是已掌握的经验）：'+analysis.hypothesis}/>}
       {!!review.facts.length && <details className="brief-log"><summary>查看引用证据（{review.facts.length}）</summary>{review.facts.map(fact=><div key={fact.ref} className="brief-item"><b>{fact.ref}</b><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{fact.text}</p></div>)}</details>}
     </>}
   </div>;
 }
 function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:boolean;reload:()=>void}){
-  const prior=v.session.memories??[], pending=v.session.proposedMemories??[];
+  const {prior,sources,created}=experienceOf(v);
+  const pending=v.session.proposedMemories??[];
   const employee=v.task.employeeId, project=v.task.projectId;
   const [records,setRecords]=useState<MemoryRecord[]>([]);
   const [saving,setSaving]=useState('');
@@ -555,7 +564,7 @@ function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:
     return ()=>controller.abort();
   },[project,v.task.version,pending.length,once,v.task.id,v.session.memoryTrails?.length]);
   const active=records.filter(m=>m.source.sessionId===v.task.id);
-  const proposals=pending.filter(m=>!active.some(a=>a.id===m.id));
+  const proposals=pending.filter(m=>!active.some(a=>a.id===m.id) && !created.some(t=>t.memoryId===m.id));
   const confirm=async(id:string,version:number)=>{
     if (!canConfirm || saving) return;
     setSaving(id);fail('');
@@ -563,33 +572,32 @@ function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:
     catch { fail('未能确认，请回到任务核对权限和约定版本。'); }
     finally {setSaving('');}
   };
-  const trails=v.session.memoryTrails??[];
-  const created=trails.filter(m=>m.source.taskId===v.task.id);
-  const followups=trails.filter(t=>t.recent.some(row=>row.taskId!==v.task.id));
+  const followups = new Map((created.length ? created : sources)
+    .flatMap(t=>t.recent.filter(row=>row.taskId!==v.task.id).map(row=>[row.taskId,row] as const)));
   const reviewed=latestDeliveries(v.deliveries).filter(d=>d.reworkComment);
   return <div className="brief-columns">
     <Panel title="启动时带入的经验" aside={<code>{prior.length} 条</code>}>
       {prior.map(m=>{
-        const origin=trails.find(t=>t.memoryId===m.id && t.revision===m.revision)?.source;
-        return <div className="brief-item" key={m.id}><b>{m.scope==='project'?'项目约定':m.scope==='global'?'通用经验':'员工记忆'} · 版本 {m.revision}</b><p>{m.text}</p>
+        const origin=m.scope==='project' && sources.find(t=>t.memoryId===m.id && t.revision===m.revision)?.source;
+        return <div className="brief-item" key={m.id}><b>{m.scope==='project'?'项目约定':m.scope==='global'?'通用经验':'员工记忆'} · 版本 {m.revision}</b><TaskText text={m.text} />
           {origin && origin.taskId!==v.task.id && <a className="brief-tail" href={brief(origin.taskId)}>
-            <Icon name="grow" size={16}/><span>经验来源 · {origin.publicNumber} {origin.title}</span><Icon name="link" size={15}/></a>}
+            <Icon name="grow" size={16}/><span>经验来源 · {origin.publicNumber} {markdownText(origin.title)}</span><Icon name="link" size={15}/></a>}
         </div>;
       })}
       {!prior.length && <Empty>任务启动时未带入历史经验。</Empty>}
-      {reviewed.map(d=><div key={d.version} className="brief-item"><b>第 {d.version} 版审阅意见</b><p>{d.reworkComment}</p></div>)}
+      {reviewed.map(d=><div key={d.version} className="brief-item"><b>第 {d.version} 版审阅意见</b><TaskText text={d.reworkComment ?? ''} /></div>)}
     </Panel>
     <div className="brief-stack">
       {!!v.session.failureRetrospectives?.length && <Panel title="失败复盘">{v.session.failureRetrospectives.map(review=><FailureReview key={review.runId} review={review}/>)}</Panel>}
-      {(!!created.length || !!proposals.length || !followups.length) && <Panel title="本次沉淀" aside={employee && <a className="brief-text" href={shellLink('/dm/'+encodeURIComponent(employee))}>员工档案 <Icon name="link" size={15}/></a>}>
+      {(!!created.length || !!proposals.length || !followups.size) && <Panel title="本次沉淀" aside={employee && <a className="brief-text" href={shellLink('/dm/'+encodeURIComponent(employee))}>员工档案 <Icon name="link" size={15}/></a>}>
         {created.map(m=>{
           const record=active.find(a=>a.id===m.memoryId && a.revision===m.revision);
-          return <div className="brief-item" key={m.memoryId}><b>已生效 · 项目约定 v{m.revision}</b>{record && <p>{record.text}</p>}
+          return <div className="brief-item" key={m.memoryId}><b>已生效 · 项目约定 v{m.revision}</b>{record && <TaskText text={record.text} />}
             {oidcMode && employee && project && <MemoryReview projectId={project} employeeId={employee}
               memoryId={m.memoryId} revision={m.revision} state="active" sourceTaskId={v.task.id} onChanged={reload} />}
           </div>;
         })}
-        {proposals.length>0 && <details open={!created.length} className="brief-log"><summary>待确认的建议（{proposals.length}）</summary>{proposals.map(m=><div className="brief-item" key={m.id}><b>{m.scope==='project'?'项目约定':'员工记忆'} · 待确认</b><p>{m.text}</p>
+        {proposals.length>0 && <details open={!created.length} className="brief-log"><summary>待确认的建议（{proposals.length}）</summary>{proposals.map(m=><div className="brief-item" key={m.id}><b>{m.scope==='project'?'项目约定':'员工记忆'} · 待确认</b><TaskText text={m.text} />
           {oidcMode && m.scope==='project' && employee && project && <MemoryReview projectId={project} employeeId={employee}
             memoryId={m.id} version={m.version} state="proposed" sourceTaskId={v.task.id} onChanged={reload} />}
           {canConfirm && m.scope==='project' && <button className="brief-text" disabled={!!saving} onClick={()=>void confirm(m.id,m.version)}>{saving===m.id?'保存中…':'确认为项目约定'} <Icon name="check" size={15}/></button>}
@@ -598,14 +606,13 @@ function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:
         {proposals.length>0 && <Empty>确认后供新任务使用。当前任务沿用启动时的记录。</Empty>}
         {error && <p role="alert">{error}</p>}
       </Panel>}
-      {!!followups.length && <Panel title={created.length?'带入经验的后续任务':'也带入了这条经验的任务'}>
-        {followups.map(t=><div className="brief-uses" key={t.memoryId}>
-          {followups.length>1 && <small>{t.source.publicNumber} · 项目约定 v{t.revision}</small>}
-          {t.recent.filter(row=>row.taskId!==v.task.id).map(row=>
+      {!!followups.size && <Panel title={created.length?'带入经验的后续任务':'也带入了这条经验的任务'}>
+        <div className="brief-uses">
+          {[...followups.values()].map(row=>
             <a className="brief-use" key={row.taskId} href={brief(row.taskId)}>
-              <Person id={row.employeeId} role={row.publicNumber} overview={overview}/><span>{row.title}</span><Icon name="link" size={14}/>
+              <Person id={row.employeeId} role={row.publicNumber} overview={overview}/><span>{markdownText(row.title)}</span><Icon name="link" size={14}/>
             </a>)}
-        </div>)}
+        </div>
         <Empty>只列出启动时带入同一版本约定的近期任务。可打开任务，核对具体改动和测试结果。</Empty>
       </Panel>}
     </div>
