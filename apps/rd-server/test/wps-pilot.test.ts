@@ -19,6 +19,7 @@ import { createWritableP1 } from '../src/p1/writable';
 import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
 import { WpsGroupBridge } from '../src/p1/wps-groups';
 import { WpsPilotBridge } from '../src/p1/wps-pilot';
+import { WpsConversation } from '../src/p1/wps-conversation';
 import { WpsMinutes } from '../src/p1/wps-minutes';
 import { ReadOnlyRounds } from '../src/chat/discussion';
 import { MeetingNotes } from '../src/chat/meeting-notes';
@@ -31,11 +32,11 @@ const companyId = 'pilot-company';
 const group = { chatId: 'team', chatType: 'group' as const };
 const hash = (name: string) => createHash('sha256').update(name).digest('hex');
 
-async function fixture(sharedApp?: 'primary' | 'secondary') {
+async function fixture(sharedApp?: 'primary' | 'secondary', discovery = false) {
   const pair = await openWpsPair();
   // Drive the bridge and outbox explicitly. The ordinary P1 start worker still executes the real task flow.
   await pair.server.scheduler.stop();
-  const { alice, bob, projectId, conversation, options: { chatDb, store } } = pair;
+  const { alice, bob, projectId, options: { chatDb, store, access } } = pair;
   const db = store.database;
   const pilot: WpsPilot = { projectId, groups: [group.chatId], users: [
     { userId: alice.userId, wpsUserId: 'wps-alice' }, { userId: bob.userId, wpsUserId: 'wps-bob' },
@@ -56,7 +57,10 @@ async function fixture(sharedApp?: 'primary' | 'secondary') {
     history: async () => ({ messages: [] }), transcript: async () => ({ text: null, truncated: false }) };
   const port = new WpsIntegrationPort(db, { companyId, pilot, gateway });
   const control = { paused: false };
-  const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation, sharedApp,
+  const minutes = discovery ? new WpsMinutes({ chatDb, store, access, pilot, gateway, publicOrigin: pair.options.publicOrigin,
+    notes: new MeetingNotes(store, new ReadOnlyRounds(store, { run: async () => undefined }, true, () => undefined)) }) : undefined;
+  const conversation = minutes ? new WpsConversation({ ...pair.options, minutes }) : pair.conversation;
+  const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation, sharedApp, ...(minutes ? { minutes, meetings: true } : {}),
     pilot, gateway, paused: () => control.paused, origin: 'https://rd.example.test' });
   let bridge = create();
   cleanup.push(() => bridge.stop());
@@ -71,7 +75,7 @@ async function fixture(sharedApp?: 'primary' | 'secondary') {
     return send.mock.calls.slice(offset).map(([reply]) => reply);
   };
   const binding = () => port.readBinding(db, { kind: 'wps', projectId })?.view.state;
-  return { ...pair, pilot, db, profiles, deliver, binding, send, restart, pull, ack, gateway, login, meetings, port, control, get bridge() { return bridge; } };
+  return { ...pair, minutes, pilot, db, profiles, deliver, binding, send, restart, pull, ack, gateway, login, meetings, port, control, get bridge() { return bridge; } };
 }
 
 const entryPath = (projectId: string) => '/rd-api/api/wps/meeting-entry?projectId=' + encodeURIComponent(projectId);
@@ -646,6 +650,24 @@ it('syncs an existing group on an idle poll and keeps polling while a single nam
   await enabled.poll();
   expect(groupName).toHaveBeenCalledTimes(1);
   expect(send).not.toHaveBeenCalled();
+});
+
+it('discovers on both workbenches, sends a single host prompt and routes recovery to the requested installation', async () => {
+  const primary = await fixture('primary', true), secondary = await fixture('secondary', true);
+  for (const app of [primary, secondary]) {
+    app.meetings.mockResolvedValue({ meetings: [{ meetingId: 'm1', hostId: 'wps-bob', subject: '导出评审',
+      endedAt: Math.floor(Date.now() / 1000) + 5, resource: { kind: 'minutes', id: 'r' } }] });
+    await app.bridge.poll();
+    await vi.waitFor(() => expect(app.minutes!.knownMeetings()).toEqual(['m1']));
+  }
+  expect(primary.send).toHaveBeenCalledTimes(1);
+  expect(secondary.send).not.toHaveBeenCalled();
+  expect(await secondary.deliver('待确认会议')).toEqual([]);
+  expect(await primary.deliver('预发待确认会议')).toEqual([]);
+  const saved = await secondary.deliver('预发待确认会议');
+  expect(saved[0]?.text).toContain('/#/v3/meetings/' + secondary.projectId);
+  expect(await primary.deliver('取消 ' + confirmationCode(saved))).toEqual([]);
+  expect((await primary.deliver('待确认会议'))[0]?.text).toContain('/#/v3/meetings/' + primary.projectId);
 });
 
 it('privately tells only the verified host about a finished meeting, and only when meetings are enabled', async () => {

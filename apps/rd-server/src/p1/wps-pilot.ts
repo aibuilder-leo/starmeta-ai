@@ -247,7 +247,7 @@ export class WpsPilotBridge {
     if (this.opts.sharedApp && m.chatType === 'p2p') {
       const code = wpsDecision.exec(m.text)?.[2];
       if (code ? !conversation.ownsCode(account, code.toUpperCase()) :
-        wpsPendingMeetings(m) ? !this.canHost(pair.userId) : this.opts.sharedApp === 'secondary') return;
+        wpsPendingMeetings(m) ? !this.canHost(pair.userId) || !wpsPendingMeetings(m, this.opts.sharedApp) : this.opts.sharedApp === 'secondary') return;
     }
     if (!await this.check(pair, bindingKey)) return;
     const active = (originGroup?: string) => this.current(pair)?.bindingKey === bindingKey &&
@@ -303,7 +303,8 @@ export class WpsPilotBridge {
       const pair = pilot.users.find(user => user.wpsUserId === meeting.hostId), bound = pair && this.current(pair);
       if (!pair || !this.canHost(pair.userId) || !bound || this.stopped || !await this.check(pair, bound.bindingKey)) continue;
       const text = minutes.announce(meeting, bound.caller, wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey));
-      if (text) await gateway.send({ target: 'user', id: pair.wpsUserId, text: text +
+      // Both installations discover the meeting. Only the primary sends unsolicited prompts.
+      if (text && this.opts.sharedApp !== 'secondary') await gateway.send({ target: 'user', id: pair.wpsUserId, text: text +
         (this.opts.origin ? '\n' + this.opts.origin + '/#/v3/meetings/' + encodeURIComponent(pilot.projectId) + '?shell=3' : '') }).catch(() => { log.warn('wps_meeting_notice_unconfirmed', {}); });
     }
   }

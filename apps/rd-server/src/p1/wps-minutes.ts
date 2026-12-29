@@ -83,8 +83,10 @@ export class WpsMinutes {
     const offers = this.db.all<Row>(`SELECT * FROM wps_minutes WHERE account_key=? AND kind='meeting'
       AND state='proposed' AND expires_at>? ORDER BY expires_at LIMIT 6`, account, Date.now());
     if (!offers.length) return '目前没有待确认的会议。';
+    const link = this.options.publicOrigin ? '\n' + this.options.publicOrigin.replace(/\/$/u, '') +
+      '/#/v3/meetings/' + encodeURIComponent(this.options.pilot.projectId) + '?shell=3' : '';
     return offers.slice(0, 5).map(row => this.prompt({ ...row, preview: redact(row.preview) })).join('\n\n') +
-      (offers.length > 5 ? '\n还有其他会议，处理后请再次查询。' : '');
+      (offers.length > 5 ? '\n还有其他会议，处理后请再次查询。' : '') + link;
   }
 
   private groupScope(chatId: string, caller: CallerContext) {

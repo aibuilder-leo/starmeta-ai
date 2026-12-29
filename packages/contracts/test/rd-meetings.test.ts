@@ -53,6 +53,11 @@ it('counts closure without dropped items and treats only past due dates as overd
 
 it('recognises only a whole minutes command, never a request about the minutes feature', () => {
   expect(wpsPendingMeetings({ chatType: 'p2p', text: '待确认会议' })).toBe(true);
+  for (const role of ['primary', 'secondary'] as const) {
+    expect(wpsPendingMeetings({ chatType: 'p2p', text: '待确认会议' }, role)).toBe(role === 'primary');
+    expect(wpsPendingMeetings({ chatType: 'p2p', text: '预发待确认会议' }, role)).toBe(role === 'secondary');
+    expect(wpsPendingMeetings({ chatType: 'group', text: '预发待确认会议' }, role)).toBe(false);
+  }
   expect(wpsPendingMeetings({ chatType: 'group', text: '待确认会议' })).toBe(false);
   expect(wpsPendingMeetings({ chatType: 'p2p', text: '待确认会议有哪些功能？' })).toBe(false);
   for (const [text, hours] of [['整理纪要', 2], ['帮我整理一下纪要', 2], ['生成会议纪要。', 2], ['整理最近4小时的讨论纪要', 4],

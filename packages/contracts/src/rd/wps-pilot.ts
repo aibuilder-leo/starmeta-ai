@@ -17,8 +17,10 @@ export const WpsTurn = WpsRobotMessage.pick({ chatId: true, chatType: true, text
 });
 export type WpsTurn = z.infer<typeof WpsTurn>;
 /** A private recovery command never reissues a code or reads a transcript. */
-export function wpsPendingMeetings(turn: Pick<WpsTurn, 'text' | 'chatType'>) {
-  return turn.chatType === 'p2p' && turn.text.trim() === '待确认会议';
+export function wpsPendingMeetings(turn: Pick<WpsTurn, 'text' | 'chatType'>, role?: WpsSharedApp) {
+  if (turn.chatType !== 'p2p') return false;
+  const command = turn.text.trim();
+  return command === '待确认会议' ? role !== 'secondary' : command === '预发待确认会议' && role !== 'primary';
 }
 export const WpsSharedApp = z.enum(['primary', 'secondary']);
 export type WpsSharedApp = z.infer<typeof WpsSharedApp>;

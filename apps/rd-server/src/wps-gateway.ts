@@ -28,7 +28,7 @@ export interface WpsGatewayOptions {
   sharedApp?: WpsSharedApp;
   syncPrivate?: boolean;
   syncGroups?: WpsGroupSyncConfig;
-  /** 读取试点成员主持的会议。需要另外申请会议权限，默认关闭。 */
+  /** 读取试点成员主持的会议。需要另外申请会议权限，部署入口默认开启。 */
   meetings?: boolean;
   meetingHosts?: string[];
   webOrigin?: string;
@@ -127,7 +127,8 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     chatId, new Set(wpsGroupUsers(pilot, chatId).map(user => user.wpsUserId)),
   ]));
   const permitted = (m: WpsRobotMessage) => m.companyId === companyId &&
-    (opts.sharedApp !== 'secondary' || m.chatType !== 'p2p' || wpsDecision.test(m.text) || wpsPendingMeetings(m)) &&
+    (wpsPendingMeetings(m) ? !!opts.meetings && wpsPendingMeetings(m, opts.sharedApp)
+      : opts.sharedApp !== 'secondary' || m.chatType !== 'p2p' || wpsDecision.test(m.text)) &&
     (m.chatType === 'p2p' ? users : groupUsers.get(m.chatId))?.has(m.senderId);
   const proxyDir = opts.proxyTlsDir ?? tlsDir;
   const proxy = opts.httpProxy ? {

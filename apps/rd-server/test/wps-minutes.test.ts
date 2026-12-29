@@ -118,7 +118,7 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   expect(text).toContain('还没有读取会议内容');
   expect(text).toContain('仅供你本人检索');
   const recovery = await conversation.handle(input('待确认会议'));
-  expect(recovery).toEqual([{ target: 'user', text }]);
+  expect(recovery).toEqual([{ target: 'user', text: text + '\nhttps://rd.example.test/#/v3/meetings/' + projectId + '?shell=3' }]);
   expect((await conversation.handle({ ...input('待确认会议'), caller: actor(alice.userId) }))[0]!.text).toBe('目前没有待确认的会议。');
   expect(searchMeetingKnowledge(store.database, projectId, '导出', bob.userId)).toEqual([]);
   expect(minutes.announce(meeting, caller, account)).toBeUndefined();
@@ -157,7 +157,7 @@ it('requires a private host grant for a restricted offer and indexes and cites t
   expect(text).toContain('还没有读取会议内容');
   expect(text).toContain('仅供你本人检索');
   expect(text).not.toContain('已有会后资料');
-  expect(await conversation.handle(input('待确认会议'))).toEqual([{ target: 'user', text }]);
+  expect(await conversation.handle(input('待确认会议'))).toEqual([{ target: 'user', text: text + '\nhttps://rd.example.test/#/v3/meetings/' + projectId + '?shell=3' }]);
   expect((await conversation.handle(input('确认 ' + form.confirmation)))[0]!.text).toContain('个人授权');
   expect(minutes.pendingGrants(account, request.caller)).toBe(1);
   expect(minutes.announce(meeting, request.caller, account)).toBeUndefined();
