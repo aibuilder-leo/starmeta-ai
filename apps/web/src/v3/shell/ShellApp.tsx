@@ -1,3 +1,4 @@
+import { markdownText } from '../Markdown';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { analysisThenBuild, requestsLatestBranch, TASK_CARD_QUESTION_LIMIT, type GroupSummary, type ChatSummary, type ChatTurn, type ChatView } from '@starmeta-ai/contracts/rd/browser';
 import { ProjectDraft } from './ProjectDraft';
@@ -547,7 +548,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
             if (kind!=='handoff' && location.hash === taskLink(item) && task.waitReason === 'gate') window.dispatchEvent(new Event('sm-locate-gate'));
             if (kind!=='handoff' && location.hash === taskLink(item) && task.state === 'review') window.dispatchEvent(new CustomEvent('sm-focus', {detail:{kind:'diff'}}));
           }}>
-            <small>{projects.find(project => project.id === task.projectId)?.name} · {task.publicNumber}</small><b>{task.title}</b>
+            <small>{projects.find(project => project.id === task.projectId)?.name} · {task.publicNumber}</small><b>{markdownText(task.title)}</b>
             <span>{callToAction(item)}<WorkspaceIcon name="chevron" size={13}/></span>
           </a>;
         })}
@@ -563,7 +564,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
             ? new Date(chat.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}) : '';
           return <div key={chat.id} className={'li chat-row' + (active ? ' on' : '')}>
             <button type="button" className="open-chat" aria-current={active ? 'page' : undefined} onClick={() => go('/chat/' + encodeURIComponent(chat.id))}>
-              <WorkspaceIcon name="chat" size={15}/><span className="t" title={chat.title}>{chat.title}</span>
+              <WorkspaceIcon name="chat" size={15}/><span className="t" title={chat.title}>{markdownText(chat.title)}</span>
               {timestamp && <small className="untitled-time">{timestamp}</small>}
             </button>
             {onRemove && <button type="button" className="icon remove-chat" aria-haspopup="dialog" title="删除对话"
@@ -589,7 +590,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
         })}
         {tasks.map((card) => (
           <div key={card.id} className={route.name === 'group' && route.id === card.id ? 'li on' : 'li'} role="button" tabIndex={0} aria-current={route.name === 'group' && route.id === card.id ? 'page' : undefined} onClick={() => go('/g/' + encodeURIComponent(card.id))}>
-            <WorkspaceIcon name="task"/><span className="t" title={[card.publicNumber,card.title].filter(Boolean).join(' · ')}>{card.title}</span>
+            <WorkspaceIcon name="task"/><span className="t" title={[card.publicNumber,card.title].filter(Boolean).join(' · ')}>{markdownText(card.title)}</span>
             {card.state==='waiting' && <small className="nav-indicator waiting">{card.waitReason==='gate'?'待审批':card.waitReason==='question'?'待回答':'待确认'}</small>}
             {card.state==='review' && <small className="nav-indicator">待审阅</small>}
             {card.state==='failed' && <small className="nav-indicator interrupted">失败</small>}
@@ -804,7 +805,7 @@ function MainPane({ teamAccess, removed, speech, briefing, narrow, openActivity,
       : activeView?.chat.title ?? chats.find((chat) => chat.id === route.id)?.title ?? '对话';
     return (
       <main className="pane mainpane">
-        <div className="main-head chat-heading"><div className="title"><h1><b className="conversation-title" title={title}>{title}</b></h1></div><span className="bind"><WorkspaceIcon name="folder" size={15}/>{boundName ?? '未绑定项目'}</span>{activityButton}</div>
+        <div className="main-head chat-heading"><div className="title"><h1><b className="conversation-title" title={title}>{markdownText(title)}</b></h1></div><span className="bind"><WorkspaceIcon name="folder" size={15}/>{boundName ?? '未绑定项目'}</span>{activityButton}</div>
         <div className="thread" ref={scroll.ref} role="region" aria-label="对话记录" tabIndex={0}><div className="thread-inner">
           {connection === 'retrying' && <div role="status" className="sys">当前对话已断开，正在重新连接。</div>}
           {connection === 'unavailable' && <div role="status" className="sys">当前对话已不可用，请刷新后核对访问权限。</div>}

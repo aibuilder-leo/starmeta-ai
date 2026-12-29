@@ -1,3 +1,4 @@
+import { markdownText } from '../Markdown';
 import { useState } from 'react';
 import type { QuestionAnswer } from '@starmeta-ai/contracts/rd';
 import { oidcMode } from '../../rd-transport';
@@ -41,12 +42,12 @@ export function BlockingQuestions({ session, refresh, notify }: {
         const answer = drafts.get(question.id);
         const writing = answer !== undefined && 'text' in answer;
         return <fieldset key={question.id} disabled={!canAnswer || busy || submitted} className="v3-form">
-          <legend><strong>{question.prompt}</strong></legend>
+          <legend><strong>{markdownText(question.prompt)}</strong></legend>
           <div className="v3-dock-actions">
             {question.options.map((option) => {
               const active = answer !== undefined && 'optionId' in answer && answer.optionId === option.id;
               return <button type="button" key={option.id} aria-pressed={active} className={active ? 'v3-btn v3-btn-primary' : 'v3-btn v3-btn-default'}
-                onClick={() => select({ questionId: question.id, optionId: option.id })}>{option.label}{option.recommended ? '（推荐）' : ''}</button>;
+                onClick={() => select({ questionId: question.id, optionId: option.id })}>{markdownText(option.label)}{option.recommended ? '（推荐）' : ''}</button>;
             })}
             <button type="button" aria-pressed={writing} className={writing ? 'v3-btn v3-btn-primary' : 'v3-btn v3-btn-default'}
               onClick={() => { if (!writing) select({ questionId: question.id, text: '' }); }}>自己写</button>

@@ -110,7 +110,7 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
           <span className="t">{item.selectedRootCount === undefined ? `历史选入 ${item.useCount} 次` :
             item.selectedRootCount ? `近 30 天选入 ${item.selectedRootCount} 个主工作项` : '近 30 天未选入'}</span></div>
         {item.conflict ? <MemoryConflict projectId={projectId} memoryId={item.memoryId} version={item.version} conflict={item.conflict}
-          disabled={page.loading} notify={scope?.notify} onChanged={() => { reload(); refreshStats(); }} /> : <div className="fi-b">{item.summary}</div>}
+          disabled={page.loading} notify={scope?.notify} onChanged={() => { reload(); refreshStats(); }} /> : <div className="fi-b">{item.summary && <TaskText text={item.summary}/>}</div>}
         <div className="fi-s">
           {item.sourceTaskPublicNumber && <span>来源 {item.sourceTaskPublicNumber}</span>}
           {item.lastUsedTaskPublicNumber && <span>最近选入 {item.lastUsedTaskPublicNumber}</span>}

@@ -662,7 +662,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
               {group.tasks.map(task => {
                 const employee = employees.find(row => row.id === task.ownerEmployeeId);
                 return <div className="done-i" key={task.id}><b className="mono">{task.key}</b>{employee && <EmpAv employee={employee} />}
-                  <span className="grow" title={task.subject}>{task.subject}</span><span className="chip">{({ todo: '待开始', doing: '进行中', done: '已完成' })[task.state]}</span></div>;
+                  <span className="grow" title={task.subject}>{markdownText(task.subject)}</span><span className="chip">{({ todo: '待开始', doing: '进行中', done: '已完成' })[task.state]}</span></div>;
               })}
             </details>}
           </section>
@@ -674,7 +674,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
                 <button type="button" className="lane-overview" disabled={!lane.id} onClick={() => go({ kind: 'lane', id: lane.id })}
                   aria-label={lane.label + ' ' + lane.title + (lane.id ? '，查看实况' : '')}>
                   <span className="live-h">{lane.employee && <EmpAv employee={lane.employee} />}<b className="mono">{lane.label}</b>
-                    <span className="grow muted" title={markdownText(lane.title)}>{markdownText(lane.title)}</span>
+                    <span className="grow muted" title={lane.title}>{markdownText(lane.title)}</span>
                     {lane.waitReason === 'gate' ? <span className="chip warn">待审批</span>
                       : lane.state === 'waiting' ? <span className="chip">等待中</span>
                       : lane.state === 'running' ? <Typing /> : <span className="chip">{userStateLabelOf(lane.state, lane.waitReason)}</span>}

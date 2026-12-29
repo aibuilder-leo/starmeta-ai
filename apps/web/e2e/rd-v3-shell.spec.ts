@@ -2172,6 +2172,7 @@ test('从任务需求查看排版、原文和计划，按实际记录追溯自�
   });
   await page.goto('/#/v3/g/intake?shell=3');
   const thread = page.getByRole('region',{name:'任务时间线'});
+  await expect(page.getByRole('heading',{name:'修复 订单导入',exact:true})).toBeVisible();
   await expect(thread).toContainText('SkyCoder 自动接单');
   await expect(thread.getByRole('heading',{name:'导入规则'})).toBeVisible();
   await expect(thread.locator('strong')).toHaveText('按订单号去重');

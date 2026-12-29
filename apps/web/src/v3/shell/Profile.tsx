@@ -1,4 +1,4 @@
-import { TaskText } from '../Markdown';
+import { TaskText, markdownText } from '../Markdown';
 import { EmployeeModelSettings } from '../employee/EmployeeModelSettings';
 import { EmployeeAvailability, EmployeeProjects } from '../employee/ProjectAssignments';
 import { useContext, useEffect, useState } from 'react';
@@ -129,11 +129,11 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       {stats?.daily && <><div className="grp-t">近 7 天完成</div><div className="spark big" role="img" aria-label={`每天完成 ${stats.daily.join('、')} 件`}>{stats.daily.map((count, i) => <i key={i} title={`${count} 件`} style={{ height: `${Math.round(count / Math.max(1, ...stats.daily!) * 100)}%` }} />)}</div></>}
       {stats && <><div className="grp-t">现在</div>
         <div className="now-box">{working ? <span>{`在做：${working.title}`}</span> : <span className="muted">{employee.state === 'ready' ? hasReadyProject(employee) ? '空闲，可以接活' : '尚无就绪项目' : status}</span>}</div></>}
-      {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">{`· ${item.publicNumber} ${item.title}`}</div>)}</> : null}
+      {stats?.queue?.length ? <><div className="grp-t">排队中 <span>{stats.queue.length}</span></div>{stats.queue.map((item) => <div key={item.taskId} className="done-i">{`· ${item.publicNumber} ${markdownText(item.title)}`}</div>)}</> : null}
     </>}
     {tab === 'work' && stats && <>
       <div className="grp-t">最近任务</div>
-      {stats?.recent.length ? stats.recent.map((item) => <a href={replayLink(item.taskId)} key={item.taskId} className="task-i"><span className="mono muted">{item.publicNumber}</span><span className="grow">{item.title}</span>
+      {stats?.recent.length ? stats.recent.map((item) => <a href={replayLink(item.taskId)} key={item.taskId} className="task-i"><span className="mono muted">{item.publicNumber}</span><span className="grow">{markdownText(item.title)}</span>
         <span className={'chip ' + outcomeLabel[item.outcome][1]}>{outcomeLabel[item.outcome][0]}</span></a>) : <div className="empty">还没有任务。</div>}
       <div className="grp-t">没完成或返工的原因</div>
       {reasonsTotal ? stats!.failureReasons.map((item) => <div key={item.code} className="fail-r"><span>{reasonLabel[item.code] ?? item.code}</span>
@@ -260,7 +260,7 @@ function PrivateSkills({ id, settings, onVersion, emptyHint }: { id: string; set
     {!!data.inactiveCount && <div className="tip">有 {data.inactiveCount} 项专属技能的来源已失效，新任务不再加载。</div>}
     {showProposals && !data.proposals.length && emptyHint && <div className="tiny">{emptyHint}</div>}
     {showProposals && data.proposals.map(item => <div className="mi" key={item.id}>
-      <b>技能提议 · {item.title}</b><p>{item.skillDraft.entrypoint}</p><div className="tiny">{item.rationale}</div>
+      <b>技能提议 · {markdownText(item.title)}</b><p>{item.skillDraft.entrypoint}</p><div className="tiny"><TaskText text={item.rationale}/></div>
       {item.sourceMemory && <div className="tiny">来自经验第 {item.sourceMemory.revision} 版。来源被纠正、遗忘或清除后，这项技能将退出新任务。</div>}
       <div className="acts"><a className="btn sm" href={'#/v3/g/' + encodeURIComponent(item.evidence)}>查看来源</a>
         <button type="button" className="btn sm ink" disabled={busy} onClick={() => void decide('adopt',item.id)}>采纳</button>

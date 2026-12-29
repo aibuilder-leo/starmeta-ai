@@ -24,7 +24,7 @@
 .sm-shell .work-trace > :is(a,button):is(:hover,:focus-visible) { border-color: var(--trace); }
 .sm-shell .trace-icon { display: grid; place-items: center; width: 32px; height: 32px; color: var(--trace); background: color-mix(in srgb,var(--trace) 10%,var(--panel)); border-radius: 10px; }
 .sm-shell .work-trace strong { font-size: 14px; font-weight: 600; color: var(--fg); }
-.sm-shell .work-trace span > span { display: block; font-size: 13px; line-height: 1.65; margin-top: 3px; text-wrap: balance; overflow-wrap: anywhere; }
+.sm-shell .work-trace span > span { display: block; font-size: 13px; line-height: 1.65; margin-top: 3px; text-wrap: balance; word-break: keep-all; overflow-wrap: anywhere; }
 .sm-shell .work-trace > * > svg { transform: rotate(-90deg); align-self: center; color: var(--fg-3); }
 
 .sm-shell .intake-request {

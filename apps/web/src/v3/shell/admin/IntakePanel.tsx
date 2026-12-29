@@ -1,3 +1,4 @@
+import { markdownText } from '../../Markdown';
 import { useContext, useEffect, useState } from 'react';
 import { GoalHandoff } from '../../goals/Entry';
 import type { IntakeCommand, IntakeIssue, IntakeRule, IntakeView } from '@starmeta-ai/contracts/rd/browser';
@@ -97,8 +98,8 @@ function Card({ item,send,busy,view,active }: {item:IntakeIssue;send:Send;busy:b
       {item.taskNumber && <span className="chip">已接单</span>}
       {item.decision==='transferred' && <span className="chip">迁移前已接单</span>}
       {item.taskState && <span>{userStateLabelOf(item.taskState,null)}</span>}</div>
-    <h3>{item.title}</h3>
-    <div className="gi-bar"><span>{item.reason}</span>
+    <h3>{markdownText(item.title)}</h3>
+    <div className="gi-bar"><span>{markdownText(item.reason)}</span>
       <div className="gi-actions">
         {taskLink && <a href={taskLink} className="btn sm">查看任务 {item.taskNumber}</a>}
         {eligible && item.decision==='pending' && <button className="btn sm ink" disabled={busy}

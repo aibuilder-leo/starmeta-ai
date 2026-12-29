@@ -1,3 +1,4 @@
+import { markdownText } from '../Markdown';
 import { useEffect, useMemo, useState } from 'react';
 import { sourceCategory } from '@starmeta-ai/contracts/rd/browser';
 import { api } from '../api';
@@ -86,7 +87,7 @@ export function WorkList({ kind, overview, onChanged }: {
               }}
                 data-testid={`work-row-${item.publicNumber}`}>
                 <td className="v3-mono v3-work-number">{item.publicNumber}</td>
-                <td className="v3-work-subject"><a href={href}>{item.title}</a></td>
+                <td className="v3-work-subject"><a href={href}>{markdownText(item.title)}</a></td>
                 <td data-label="类型">{workKindLabel[kindOf(item)]}</td>
                 <td data-label="来源">{sourceCategoryLabel[source] ?? '—'}</td>
                 <td data-label="员工">{item.employee.name}</td>

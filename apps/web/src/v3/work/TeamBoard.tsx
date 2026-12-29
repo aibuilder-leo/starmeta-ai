@@ -1,3 +1,4 @@
+import { Markdown, markdownText } from '../Markdown';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { v3Link } from '../copy';
@@ -88,11 +89,11 @@ export function TeamBoard({ id, notify }: { id: string; notify: (message: string
                       <div className="v3-stack v3-grow">
                         <div className="v3-hstack">
                           <span className="v3-mono v3-tiny">{task.key}</span>
-                          <strong className="v3-ellipsis">{task.subject}</strong>
+                          <strong className="v3-ellipsis">{markdownText(task.subject)}</strong>
                           <Chip tone={task.state === 'done' ? 'ok' : task.state === 'doing' ? 'run' : 'muted'}>{taskStateLabel[task.state]}</Chip>
                           <Chip tone="muted">{kindLabel[task.kind]}</Chip>
                         </div>
-                        <div className="v3-tiny">{task.description}</div>
+                        <div className="v3-tiny"><Markdown text={task.description}/></div>
                         <div className="v3-hstack v3-tiny">
                           <span>负责人：{nameOf(task.ownerEmployeeId)}</span>
                           <span>写入范围：{task.writeScopes.length ? task.writeScopes.join('、') : '无'}</span>

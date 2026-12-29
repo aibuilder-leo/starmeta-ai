@@ -179,7 +179,7 @@ function Room({ data, employees, close }: { data: V3Session; employees: V3Employ
                 {(member ? member.assigned : board).map(t => {
                   const p = crew.find(m => t.ownerEmployeeId === m.id);
                   return <div className="tr-job" key={t.id} style={colorOf(p)}>
-                    <span><b>{t.key} · {p?.name ?? '待分配'}</b><small>{workLabel(t, board)}</small></span><p>{t.subject}</p>
+                    <span><b>{t.key} · {p?.name ?? '待分配'}</b><small>{workLabel(t, board)}</small></span><p>{markdownText(t.subject)}</p>
                     {t.blockedBy.length > 0 && <small>依赖 {t.blockedBy.map(id => board.find(job => job.id === id)?.key ?? '前置任务').join('、')}</small>}
                     {t.writeScopes.length > 0 && <code>{t.writeScopes.join(' · ')}</code>}
                     {!!t.writeScopeWarnings?.length && <small>写入范围与其他分工重叠</small>}

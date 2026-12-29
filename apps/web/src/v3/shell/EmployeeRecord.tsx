@@ -1,4 +1,4 @@
-import { TaskText } from '../Markdown';
+import { TaskText, markdownText } from '../Markdown';
 import { useEffect, useState } from 'react';
 import { evaluationLabel, type EmployeeTaskOutcome } from '@starmeta-ai/contracts/rd/browser';
 import { shellApi, type EmployeeStats } from './api';
@@ -65,7 +65,7 @@ export function EmployeeRecord({ stats }: { stats: EmployeeStats }) {
       <div className="record-list">{recent.map(item => {
         const [label, tone] = outcomeLabel[item.outcome];
         return <a key={item.taskId} href={replayLink(item.taskId)}>
-          <span className="mono">{item.publicNumber}</span><b>{item.title}</b>
+          <span className="mono">{item.publicNumber}</span><b>{markdownText(item.title)}</b>
           <span className={'chip ' + tone}>{label}</span>
           <span className="record-action">回放 <span aria-hidden="true">↗</span></span>
         </a>;
