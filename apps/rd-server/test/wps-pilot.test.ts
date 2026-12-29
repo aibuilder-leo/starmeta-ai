@@ -244,13 +244,13 @@ it('keeps the deployed workbench prefix when the host opens a meeting from compa
 });
 
 it('grants one host-only transcript after a private reminder, then indexes a single searchable project note', async () => {
-  const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, pull, hostTranscript } = await webFixture(true);
+  const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, pull, hostTranscript, bob: hostUser, alice: otherUser } = await webFixture(true);
   const db = service.cp.store.database;
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(meetings).toHaveBeenCalledWith({ known: [], sinceMs: expect.any(Number) });
   const [notice] = send.mock.calls[0]!;
   expect(notice).toMatchObject({ target: 'user', id: meeting.hostId, text: expect.stringContaining('你主持的会议「导出评审」') });
-  expect(notice.text).toContain('项目知识库');
+  expect(notice.text).toContain('仅供你本人检索');
   const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(notice.text)?.[1];
   expect(confirmation).toBeDefined();
   const entry = entryPath(projectId);
@@ -296,7 +296,7 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
   const otherCsrf = (await me(other.cookie)).json().csrfToken as string;
   expect((await write({ ...form, code: randomUUID() }, { cookie: other.cookie, 'x-csrf-token': otherCsrf })).json()).toMatchObject({ saved: false });
   expect(hostTranscript).not.toHaveBeenCalled();
-  expect(searchMeetingKnowledge(db, projectId, '导出超时')).toEqual([]);
+  expect(searchMeetingKnowledge(db, projectId, '导出超时', hostUser.userId)).toEqual([]);
 
   hostTranscript.mockResolvedValueOnce({ status: 'pending' });
   const first = await write(form);
@@ -307,7 +307,7 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
   expect((await read(cookie)).json().pending).toBe(1);
   const retry = { ...form, kind: 'recordings', code: randomUUID() };
   const done = await write(retry);
-  expect(done.json()).toMatchObject({ saved: true, message: expect.stringContaining('已收录到项目知识库') });
+  expect(done.json()).toMatchObject({ saved: true, message: expect.stringContaining('已收录到个人纪要') });
   expect(done.headers['cache-control']).toContain('no-store');
   expect(done.body).not.toContain(retry.code);
   expect(hostTranscript).toHaveBeenLastCalledWith({ meetingId: meeting.meetingId, hostId: meeting.hostId,
@@ -316,20 +316,23 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
   expect((await app.inject({ url: entry, cookies: bob })).json()).toEqual({ launch: null });
   expect((await write({ ...form, code: randomUUID() })).json()).toMatchObject({ saved: false });
   expect(hostTranscript).toHaveBeenCalledTimes(2);
-  const list = await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie: other.cookie } });
+  const list = await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie } });
+  const hidden = await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie: other.cookie } });
+  expect(hidden.json().notes).toEqual([]);
+  expect(searchMeetingKnowledge(db, projectId, '导出超时', otherUser.userId)).toEqual([]);
   const { notes } = list.json();
   expect(notes).toMatchObject([{ projectId, title: meeting.subject, source: 'wps_meeting', knowledgeIndexed: true }]);
   expect(list.body).not.toContain(retry.code);
-  expect(searchMeetingKnowledge(db, projectId, '导出超时怎么解决？')[0]).toMatchObject({
+  expect(searchMeetingKnowledge(db, projectId, '导出超时怎么解决？', hostUser.userId)[0]).toMatchObject({
     documentId: notes[0].id, title: meeting.subject, text: '林岚：需要修复导出超时',
   });
-  expect(searchMeetingKnowledge(db, 'other', '导出超时')).toEqual([]);
+  expect(searchMeetingKnowledge(db, 'other', '导出超时', hostUser.userId)).toEqual([]);
   pull.mockResolvedValueOnce({ companyId, connected: true, message: {
-    ...group, companyId, senderId: 'wps-alice', messageId: randomUUID(), sendTime: Math.floor(Date.now() / 1000), text: '导出超时怎么解决？',
+    ...group, companyId, senderId: 'wps-bob', messageId: randomUUID(), sendTime: Math.floor(Date.now() / 1000), text: '导出超时怎么解决？',
   } });
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3), { timeout: 10_000 });
   const [answer] = send.mock.calls[1]!;
-  expect(answer).toMatchObject({ target: 'user', id: 'wps-alice', text: expect.stringContaining('[纪要1] 导出评审') });
+  expect(answer).toMatchObject({ target: 'user', id: 'wps-bob', text: expect.stringContaining('[纪要1] 导出评审') });
   expect(answer.text).toContain('noteId=' + notes[0].id);
   expect(answer.text).not.toContain(retry.code);
   expect(send.mock.calls[2]![0]).toMatchObject({ target: 'chat', id: group.chatId, text: '已在私聊中回复你的问题。' });
@@ -647,3 +650,57 @@ it('privately tells only the verified host about a finished meeting, and only wh
   expect(chatDb.get('SELECT body,preview,state FROM wps_minutes')).toEqual({ body: null, preview: '', state: 'expired' });
   expect(meetings).toHaveBeenCalledTimes(1);
 });
+
+it('delivers only an assigned action, reminds once per deadline and requires host acceptance', async () => {
+  const { app, service, headers, projectId, signIn, login, me, alice, send, profiles } = await webFixture();
+  const host = (await signIn()).cookie;
+  login.mockResolvedValueOnce({ companyId, wpsUserId: 'wps-alice', expiresIn: 600 });
+  const owner = (await signIn()).cookie;
+  const execute = async (cookie: string, path: string, payload: object) => app.inject({
+    method: 'POST', url: '/rd-api/api/meetings' + path, payload,
+    headers: { ...headers, cookie, 'x-csrf-token': (await me(cookie)).json().csrfToken, 'idempotency-key': randomUUID() },
+  });
+  const list = async (cookie: string) => (await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie } })).json();
+  const note = await execute(host, '', { projectId, title: '私人标题', text: '仅主持人可见的背景。需要检查导出。', requestId: randomUUID() });
+  expect(note.statusCode, note.body).toBe(201);
+  const action = note.json().actions[0];
+  const edit = (cookie: string, expectedVersion: number, follow: object) => execute(cookie, '/actions/' + action.id, { expectedVersion, follow });
+  const tick = async (offset = 0) => service.scheduler.tick(new Date(Date.now() + offset));
+  const deadline = new Date(Date.now() + 120_000).toISOString();
+  const assignment = { op: 'assign', userId: alice.userId, deadline };
+  expect((await edit(host, 1, { ...assignment, userId: 'unknown' })).statusCode).toBe(403);
+  expect((await edit(host, 1, assignment)).json()).toMatchObject({ tracking: { phase: 'offered' } });
+  const inbox = await list(owner);
+  expect(inbox.notes).toEqual([]);
+  expect(inbox.assigned).toMatchObject([{ id: action.id, text: '需要检查导出' }]);
+  expect(JSON.stringify(inbox)).not.toMatch(/私人标题|仅主持人可见/);
+  await tick();
+  expect(send.mock.calls[0]?.[0]).toMatchObject({ target: 'user', id: 'wps-alice', text: expect.stringContaining('请认领') });
+  expect(send.mock.calls[0]?.[0].text).not.toMatch(/私人标题|仅主持人可见|noteId/);
+  expect((await edit(host, 2, { op: 'claim' })).statusCode).toBe(403);
+  expect((await edit(owner, 2, { op: 'claim' })).statusCode).toBe(200);
+  expect((await edit(owner, 2, { op: 'claim' })).statusCode).toBe(409);
+  await tick();
+  expect(send.mock.calls.at(-1)?.[0].id).toBe('wps-bob');
+  await tick(70_000);
+  await tick(80_000);
+  await tick(160_000);
+  await tick(90_000_000);
+  const output = () => send.mock.calls.map(([m]) => m.text);
+  for (const label of ['即将到期','已逾期','逾期未完成']) expect(output().filter(t => t.includes(label))).toHaveLength(1);
+  expect((await edit(owner, 3, { op: 'reschedule', deadline: new Date(Date.now() + 300_000).toISOString() })).statusCode).toBe(200);
+  expect((await edit(owner, 4, { op: 'submit', evidence: '验收编号 99' })).statusCode).toBe(200);
+  expect((await edit(owner, 5, { op: 'accept' })).statusCode).toBe(403);
+  expect((await edit(host, 5, { op: 'return', reason: '请补日志' })).statusCode).toBe(200);
+  expect((await edit(owner, 6, { op: 'submit', evidence: '补充日志 99' })).statusCode).toBe(200);
+  expect((await edit(host, 7, { op: 'accept' })).json()).toMatchObject({ state: 'done', tracking: { phase: 'accepted' } });
+  profiles.delete('wps-alice');
+  const before = output().length;
+  await tick(100_000_000);
+  expect(output()).toHaveLength(before);
+  expect((await list(host)).notes[0].actions[0].tracking.delivery).toBe('pending');
+  profiles.set('wps-alice', { active: false, email: null });
+  await tick(200_000_000);
+  expect(output()).toHaveLength(before);
+  expect((await list(host)).notes[0].actions[0].tracking.delivery).toBe('failed');
+}, 60_000);

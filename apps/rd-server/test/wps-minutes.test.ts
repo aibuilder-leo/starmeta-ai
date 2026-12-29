@@ -22,7 +22,7 @@ async function fixture() {
   const notes = new MeetingNotes(store, new ReadOnlyRounds(store, { run: pair.run }, true, () => undefined));
   const minutes = new WpsMinutes({ chatDb, store, notes, access: options.access, gateway: { history, transcript, hostTranscript }, pilot, publicOrigin: 'https://rd.example.test' });
   const conversation = new WpsConversation({ ...options, minutes });
-  const saved = () => notes.list(projectId);
+  const saved = () => notes.list(projectId, bob.userId);
   return { ...pair, pilot, conversation, minutes, history, transcript, hostTranscript, saved, store, chatDb, now };
 }
 const group = { chatId: 'team', chatType: 'group' as const };
@@ -60,8 +60,7 @@ it('previews a group discussion privately and shares it with the project only af
   expect((await conversation.handle(input(code, { bindingKey: 'v2' })))[0]!.text).toContain('确认码无效');
   expect(saved()).toHaveLength(0);
   const done = await conversation.handle(input(code));
-  expect(done).toEqual([{ target: 'user', text: expect.stringContaining('需要补充导出测试') },
-    { target: 'chat', targetId: 'team', text: expect.stringContaining('决定 1 项，行动项 1 项') }]);
+  expect(done).toEqual([{ target: 'user', text: expect.stringContaining('需要补充导出测试') }]);
   expect(saved()).toMatchObject([{ source: 'wps_group', actions: [{ state: 'open' }] }]);
   expect(saved()[0]!.text).toMatch(/：决定先做异步导出\n.+：需要补充导出测试$/u);
   expect(chatDb.get('SELECT body,state FROM wps_minutes')).toEqual({ body: null, state: 'confirmed' });
@@ -117,11 +116,11 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   expect(minutes.announce({ ...meeting, meetingId: 'old', endedAt: now - 3600 }, caller, account)).toBeUndefined();
   const text = minutes.announce(meeting, caller, account)!;
   expect(text).toContain('还没有读取会议内容');
-  expect(text).toContain('项目知识库');
+  expect(text).toContain('仅供你本人检索');
   const recovery = await conversation.handle(input('待确认会议'));
   expect(recovery).toEqual([{ target: 'user', text }]);
   expect((await conversation.handle({ ...input('待确认会议'), caller: actor(alice.userId) }))[0]!.text).toBe('目前没有待确认的会议。');
-  expect(searchMeetingKnowledge(store.database, projectId, '导出')).toEqual([]);
+  expect(searchMeetingKnowledge(store.database, projectId, '导出', bob.userId)).toEqual([]);
   expect(minutes.announce(meeting, caller, account)).toBeUndefined();
   expect(minutes.knownMeetings()).toEqual(['meeting-1']);
   expect(transcript).not.toHaveBeenCalled();
@@ -136,12 +135,12 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   expect(done).toEqual([{ target: 'user', text: expect.stringContaining('需要修复导出超时') }]);
   expect(transcript).toHaveBeenLastCalledWith({ meetingId: 'meeting-1', hostId: meeting.hostId, resource: meeting.resource });
   expect(saved()).toMatchObject([{ title: '导出评审', source: 'wps_meeting', knowledgeIndexed: true }]);
-  expect(done[0]?.text).toContain('已收录到项目知识库');
+  expect(done[0]?.text).toContain('已收录到个人纪要');
   expect((await conversation.handle(input('待确认会议')))[0]!.text).toBe('目前没有待确认的会议。');
-  const [hit] = searchMeetingKnowledge(store.database, projectId, '导出超时怎么解决？');
+  const [hit] = searchMeetingKnowledge(store.database, projectId, '导出超时怎么解决？', bob.userId);
   expect(hit).toMatchObject({ documentId: saved()[0]!.id, title: '导出评审', text: '林岚：需要修复导出超时' });
-  expect(searchMeetingKnowledge(store.database, 'another', '导出')).toEqual([]);
-  expect(searchMeetingKnowledge(store.database, projectId, '无关事项')).toEqual([]);
+  expect(searchMeetingKnowledge(store.database, 'another', '导出', bob.userId)).toEqual([]);
+  expect(searchMeetingKnowledge(store.database, projectId, '无关事项', bob.userId)).toEqual([]);
   const answer = await conversation.handle(input('导出超时怎么解决？', group));
   expect(answer[0]).toMatchObject({ target: 'user', text: expect.stringContaining('[纪要1] 导出评审') });
   expect(answer[0]!.text).toContain('noteId=' + hit!.documentId);
@@ -156,7 +155,7 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
 it('requires a private host grant for a restricted offer and indexes and cites the selected transcript only once', async () => {
   const { minutes, projectId, input, conversation, store, saved, chatDb, hostTranscript, transcript, request, account, meeting, text, form } = await hostOffer();
   expect(text).toContain('还没有读取会议内容');
-  expect(text).toContain('项目知识库');
+  expect(text).toContain('仅供你本人检索');
   expect(text).not.toContain('已有会后资料');
   expect(await conversation.handle(input('待确认会议'))).toEqual([{ target: 'user', text }]);
   expect((await conversation.handle(input('确认 ' + form.confirmation)))[0]!.text).toContain('个人授权');
@@ -170,7 +169,7 @@ it('requires a private host grant for a restricted offer and indexes and cites t
     saved: false, message: expect.stringContaining('正在处理'),
   });
   const done = await first;
-  expect(done).toEqual({ saved: true, message: expect.stringContaining('已收录到项目知识库') });
+  expect(done).toEqual({ saved: true, message: expect.stringContaining('已收录到个人纪要') });
   expect(done.message).not.toContain(form.code);
   expect(await minutes.grant(request, account, { ...form, code: 'after-save' })).toMatchObject({ saved: false });
   expect(hostTranscript).toHaveBeenCalledOnce();
@@ -179,7 +178,7 @@ it('requires a private host grant for a restricted offer and indexes and cites t
   expect(chatDb.get('SELECT state,body,preview FROM wps_minutes')).toEqual({ state: 'confirmed', body: null, preview: '' });
   expect(saved()).toMatchObject([{ title: meeting.subject, source: 'wps_meeting', knowledgeIndexed: true }]);
   const noteId = saved()[0]!.id;
-  expect(searchMeetingKnowledge(store.database, projectId, '导出超时')).toMatchObject([{ documentId: noteId }]);
+  expect(searchMeetingKnowledge(store.database, projectId, '导出超时', request.caller.subjectId)).toMatchObject([{ documentId: noteId }]);
   const [answer] = await conversation.handle(input('导出超时怎么解决？', group));
   expect(answer!.text).toContain('[纪要1] 导出评审');
   expect(answer!.text).toContain('noteId=' + noteId);
@@ -242,12 +241,12 @@ it('does not add indexing to a host grant when it was disabled at notification t
   vi.stubEnv('STARMATE_MEETING_KNOWLEDGE', '0');
   try {
     const { minutes, request, account, form, text, store, saved, projectId } = await hostOffer();
-    expect(text).not.toContain('项目知识库');
+    expect(text).not.toContain('仅供你本人检索');
     vi.stubEnv('STARMATE_MEETING_KNOWLEDGE', '1');
     expect(await minutes.grant(request, account, form)).toMatchObject({ saved: true });
     expect(saved()).toHaveLength(1);
     expect(saved()[0]!.knowledgeIndexed).toBeUndefined();
-    expect(searchMeetingKnowledge(store.database, projectId, '导出超时')).toEqual([]);
+    expect(searchMeetingKnowledge(store.database, projectId, '导出超时', request.caller.subjectId)).toEqual([]);
   } finally { vi.unstubAllEnvs(); }
 });
 
@@ -267,4 +266,13 @@ it('rolls back a failed index with the note and retries the same offer without d
   db.exec('DROP TRIGGER reject_terms');
   expect((await conversation.handle(input(command)))[0]!.text).toContain('已收录');
   expect(saved()).toMatchObject([{ knowledgeIndexed: true, actions: [{ text: '林岚：需要修复导出超时' }] }]);
+});
+
+it('defaults configured WPS deployments to meetings on and rejects an invalid pilot scope', async () => {
+  const { meetingConfig } = await import('../src/wps-meeting-config');
+  const pilot = { projectId: 'p', users: [{ userId: 'one', wpsUserId: 'wps-one' }], groups: [] };
+  expect(meetingConfig({}, pilot).meetings).toBe(true);
+  expect(meetingConfig({ STARMATE_WPS_MEETINGS: '0' }, pilot).meetings).toBe(false);
+  expect(() => meetingConfig({ STARMATE_WPS_MEETINGS: 'false' }, pilot)).toThrow();
+  expect(() => meetingConfig({ STARMATE_WPS_MEETING_HOSTS: 'someone-else' }, pilot)).toThrow();
 });

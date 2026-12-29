@@ -1341,10 +1341,10 @@ test('群聊引用按项目打开历史纪要，支持前进后退，失去访�
   await inline.click();
   const heading = page.getByRole('heading', { name: archived.title });
   await expect(heading).toBeVisible();
-  await expect(page.getByText('已收录到项目知识库')).toBeVisible();
+  await expect(page.getByText('已建立个人纪要索引')).toBeVisible();
   await page.getByRole('button', { name: /本周需求会/ }).click();
   await expect(page.getByRole('heading', { name: recent.title })).toBeVisible();
-  await expect(page.getByText('已收录到项目知识库')).toHaveCount(0);
+  await expect(page.getByText('已建立个人纪要索引')).toHaveCount(0);
   await page.goBack();
   await expect(heading).toBeVisible();
   await page.goBack();
@@ -1360,7 +1360,7 @@ test('群聊引用按项目打开历史纪要，支持前进后退，失去访�
   await expect(page.getByText('项目不可见')).toBeVisible();
 });
 
-test('群聊转项目纪要先核对可见范围，提交只发送确认过的内容并复查群权限', async({page})=>{
+test('群聊转个人纪要先核对可见范围，提交只发送确认过的内容并复查群权限', async({page})=>{
   await mock(page);
   const group={id:'g1',name:'支付小组',projectId:'p1',employeeIds:['e1'],userIds:['local'],canManage:true,version:1};
   let manager=true;
@@ -1391,13 +1391,13 @@ test('群聊转项目纪要先核对可见范围，提交只发送确认过的�
   const body=page.getByRole('textbox',{name:'会议原文'});
   await expect(body).toHaveValue(/核对渠道订单退款[\s\S]*阿程[\s\S]*需要覆盖负数金额/);
   await expect(body).not.toHaveValue(/失败消息/);
-  await expect(page.getByText(/项目的所有成员/)).toBeVisible();
+  await expect(page.getByText(/只有你可以查看原文和纪要/)).toBeVisible();
   expect(published).toEqual([]);
   await page.getByRole('button',{name:'返回群聊'}).click();
   await organize.click();
   await prepare.click();
   manager=false;
-  const share=page.getByRole('button',{name:'确认并整理为项目纪要'});
+  const share=page.getByRole('button',{name:'确认并整理为个人纪要'});
   await share.click();
   await expect(page.getByRole('alert')).toContainText('群组权限已变更');
   expect(published).toEqual([]);

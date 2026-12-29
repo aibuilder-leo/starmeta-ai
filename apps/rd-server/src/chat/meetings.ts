@@ -51,13 +51,15 @@ export function registerMeetings(app: FastifyInstance, store: Store, rounds: Rea
       return reply.code(502).send({ error: { code: 'speech_failed', message: '识别失败，请重试或改用文字输入' } });
     } finally { log.info('speech.transcribe', { ms: Date.now() - start, ok }); }
   });
-  app.get('/api/meetings', async req => {
+  app.get('/api/meetings', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const { projectId, noteId } = MeetingListQuery.parse(req.query);
     const who = memberContext(req, store, p1);
     if (!who.active() || !who.canRead(projectId)) throw new RdError(ErrorCodes.not_found, '项目不存在');
     let canEdit = true;
     try { p1?.cardDispatcher(req, projectId); } catch { canEdit = false; }
-    return { notes: notes.list(projectId, noteId), canEdit };
+    return { notes: notes.list(projectId, who.userId, noteId), assigned: notes.assigned(projectId, who.userId), canEdit, viewerId: who.userId,
+      members: canEdit ? notes.directory(projectId) : [] };
   });
   app.post('/api/meetings', async (req, reply) => {
     const who = memberContext(req, store, p1);
@@ -76,7 +78,12 @@ export function registerMeetings(app: FastifyInstance, store: Store, rounds: Rea
     const patch = MeetingActionPatch.parse(req.body);
     const who = memberContext(req, store, p1), projectId = notes.actionProject(id);
     if (!projectId || !who.active() || !who.canRead(projectId)) throw new RdError(ErrorCodes.not_found, '会议行动项不存在');
-    p1?.cardDispatcher(req, projectId);
-    return notes.update(id, patch);
+    if (store.getSetting('kill_switch')) throw new RdError(ErrorCodes.forbidden, '紧急停用期间无法更新行动项');
+    let canEdit = true;
+    try { p1?.cardDispatcher(req, projectId); } catch (error) {
+      if (!patch.follow) throw error;
+      canEdit = false;
+    }
+    return notes.update(id, patch, { userId: who.userId, canEdit });
   });
 }

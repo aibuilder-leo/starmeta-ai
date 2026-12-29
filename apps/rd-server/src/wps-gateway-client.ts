@@ -1,3 +1,4 @@
+import { meetingConfig } from './wps-meeting-config';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { join } from 'node:path';
@@ -17,8 +18,9 @@ export interface WpsPilotOptions {
   pilot: WpsPilot;
   sharedApp?: WpsSharedApp;
   web?: { origin: string; appId: string };
-  /** 会后提醒主持人把会议整理成项目纪要。网关侧也要开启。 */
+  /** 会后提醒主持人把会议整理成个人纪要。网关侧也要开启。 */
   meetings?: boolean;
+  meetingHosts?: string[];
 }
 
 /** Dedicated CA and client identity. Never forward browser cookies or use system trust. */
@@ -72,7 +74,7 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       req.end(body);
     });
     const sharedApp = WpsSharedApp.optional().parse(env.STARMATE_WPS_SHARED_APP);
-    return { companyId, pilot, sharedApp, ...(web ? { web } : {}), ...(env.STARMATE_WPS_MEETINGS === '1' ? { meetings: true } : {}), gateway: {
+    return { companyId, pilot, sharedApp, ...(web ? { web } : {}), ...meetingConfig(env, pilot), gateway: {
       login: async input => WpsGatewayRpc.login.output.parse(await post('login', input)),
       pull: async input => WpsGatewayRpc.pull.output.parse(await post('pull', input)),
       ack: async input => WpsGatewayRpc.ack.output.parse(await post('ack', input)),

@@ -96,21 +96,41 @@ export const MeetingSummary = z.strictObject({ discussion: bullets, decisions: b
 /** 纪要原文的来源：人工提供、WPS 协作群讨论，或 WPS 会议转写。 */
 export const MeetingSource = z.enum(['manual', 'wps_group', 'wps_meeting']);
 export const MeetingActionOwner = z.string().trim().min(1).max(40);
+export const MeetingFollow = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('assign'), userId: id, deadline: z.iso.datetime() }),
+  z.strictObject({ op: z.literal('claim') }),
+  z.strictObject({ op: z.literal('reschedule'), deadline: z.iso.datetime() }),
+  z.strictObject({ op: z.literal('submit'), evidence: z.string().trim().min(1).max(1000) }),
+  z.strictObject({ op: z.literal('return'), reason: z.string().trim().min(1).max(500) }),
+  z.strictObject({ op: z.literal('accept') }),
+  z.strictObject({ op: z.literal('withdraw') }),
+]);
+export type MeetingFollow = z.infer<typeof MeetingFollow>;
+export const MeetingTracking = z.strictObject({
+  userId: id, phase: z.enum(['offered', 'claimed', 'submitted', 'accepted', 'withdrawn']),
+  deadline: z.iso.datetime(), evidence: z.string().nullable(), reason: z.string().nullable(),
+  updatedAt: z.iso.datetime(), delivery: z.enum(['pending','sent','unknown','failed']).optional(),
+});
+export type MeetingTracking = z.infer<typeof MeetingTracking>;
+export type MeetingMember = { userId: string; displayName: string };
 /** 纪要里的一条行动项。关联任务后，状态由任务推导，不能手动改写。 */
 export const MeetingAction = z.strictObject({
   id, text: z.string().min(1).max(500), kind: z.enum(['todo', 'development']),
   owner: MeetingActionOwner.nullable(), due: z.iso.date().nullable(),
   state: z.enum(['open', 'doing', 'done', 'dropped']), version: z.number().int().positive(),
+  tracking: MeetingTracking.optional(),
   task: z.strictObject({ id, publicNumber: z.string(), state: z.string() }).nullable(),
 });
 export const MeetingActionPatch = z.strictObject({
+  follow: MeetingFollow.optional(),
   expectedVersion: z.number().int().positive(), state: z.enum(['open', 'done', 'dropped']).optional(),
   owner: MeetingActionOwner.nullable().optional(), due: z.iso.date().nullable().optional(),
-}).refine(patch => patch.state !== undefined || patch.owner !== undefined || patch.due !== undefined, '没有要修改的内容');
+}).refine(patch => Boolean(patch.follow) !== (patch.state !== undefined || patch.owner !== undefined || patch.due !== undefined),
+  '请选择一种行动项操作');
 /** 任务卡和任务记录的来源行动项。 */
 export const MeetingActionRef = z.strictObject({ id, noteId: id, noteTitle: z.string().min(1).max(100) });
 export const MeetingNote = MeetingInput.omit({ requestId: true }).extend({ id, summary: MeetingSummary, createdAt: z.string(), simulated: z.boolean(),
-  knowledgeIndexed: z.boolean().optional(),
+  createdBy: id.optional(), knowledgeIndexed: z.boolean().optional(),
   source: MeetingSource.optional(), actions: z.array(MeetingAction).max(32).optional() });
 export type MeetingAction = z.infer<typeof MeetingAction>;
 export type MeetingActionPatch = z.infer<typeof MeetingActionPatch>;
@@ -118,10 +138,10 @@ export type MeetingActionRef = z.infer<typeof MeetingActionRef>;
 export type MeetingSource = z.infer<typeof MeetingSource>;
 
 /** 行动项闭环进度。放弃的不计入总数；today 为本地日期 YYYY-MM-DD，当天到期不算逾期。 */
-export function meetingProgress(actions: readonly Pick<MeetingAction, 'state' | 'due'>[], today: string) {
+export function meetingProgress(actions: readonly Pick<MeetingAction, 'state' | 'due' | 'tracking'>[], today: string, now = Date.now()) {
   const kept = actions.filter(action => action.state !== 'dropped');
   return { total: kept.length, done: kept.filter(action => action.state === 'done').length,
-    overdue: kept.filter(action => action.state !== 'done' && action.due !== null && action.due < today).length };
+    overdue: kept.filter(action => action.state !== 'done' && (action.tracking ? Date.parse(action.tracking.deadline) < now : action.due !== null && action.due < today)).length };
 }
 export type GroupSummary = z.infer<typeof GroupSummary>;
 export type GroupMessage = z.infer<typeof GroupMessage>;

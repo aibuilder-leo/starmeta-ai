@@ -1,5 +1,6 @@
+import { meetingConfig } from './wps-meeting-config';
 import { readFileSync } from 'node:fs';
-import { WpsSharedApp } from '@starmeta-ai/contracts/rd';
+import { WpsSharedApp, WpsPilot } from '@starmeta-ai/contracts/rd';
 import { launchWpsGateway } from './wps-gateway';
 
 function required(name: string): string {
@@ -9,15 +10,16 @@ function required(name: string): string {
 }
 
 try {
+  const pilot = WpsPilot.parse(JSON.parse(required('PILOT')));
   const gateway = await launchWpsGateway({
     host: process.env.STARMATE_WPS_GATEWAY_HOST?.trim() || '127.0.0.1',
     port: Number(process.env.STARMATE_WPS_GATEWAY_PORT ?? '8443'),
-    tlsDir: required('TLS_DIR'), dataDir: required('DATA_DIR'), pilot: JSON.parse(required('PILOT')),
+    tlsDir: required('TLS_DIR'), dataDir: required('DATA_DIR'), pilot,
     appId: required('APP_ID'), companyId: required('COMPANY_ID'),
     syncPrivate: process.env.STARMATE_WPS_PRIVATE_SYNC === '1',
     syncGroups: process.env.STARMATE_WPS_GROUP_SYNC ? JSON.parse(process.env.STARMATE_WPS_GROUP_SYNC) : undefined,
     sharedApp: WpsSharedApp.optional().parse(process.env.STARMATE_WPS_SHARED_APP),
-    meetings: process.env.STARMATE_WPS_MEETINGS === '1',
+    ...meetingConfig(process.env, pilot),
     webOrigin: process.env.STARMATE_WPS_WEB_ORIGIN,
     httpProxy: process.env.STARMATE_WPS_HTTP_PROXY?.trim(),
     proxyServerName: process.env.STARMATE_WPS_PROXY_SERVER_NAME?.trim(),

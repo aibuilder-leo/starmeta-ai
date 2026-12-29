@@ -104,16 +104,18 @@ describe('session knowledge lifecycle', () => {
         source: 'wps_meeting' as const, requestId: 'meeting-one', at: new Date('2026-12-22T17:00:00Z') };
       await notes.create({ ...input, requestId: 'older-offer' }, () => true);
       await notes.create({ ...input, source: 'manual', requestId: 'pasted', includeInKnowledge: true }, () => true);
-      expect(searchMeetingKnowledge(store.database, input.projectId, 'CSV')).toEqual([]);
+      expect(searchMeetingKnowledge(store.database, input.projectId, 'CSV', input.userId)).toEqual([]);
       const { note } = await notes.create({ ...input, includeInKnowledge: true }, () => true);
-      expect(searchMeetingKnowledge(store.database, input.projectId, '原文标记')).toEqual([]);
+      expect(searchMeetingKnowledge(store.database, input.projectId, '原文标记', input.userId)).toEqual([]);
       const created = await opened.cp.createSession({ requestId: 'task-with-meeting', goal: '实现文件导出和 csv 测试',
         employeeId: employee.id, projectId: input.projectId, runnerPref: 'auto' }, 'task-with-meeting');
       const snapshot = store.knowledgeSnapshots.forTask(created.body.task.id)!.snapshot;
-      expect(snapshot.meetings?.hits).toMatchObject([{ title: input.title, documentId: note.id, locator: '2026-12-23 · 决定 1',
+      expect(snapshot.meetings).toBeUndefined();
+      expect(searchMeetingKnowledge(store.database, input.projectId, 'CSV', 'unrelated')).toEqual([]);
+      expect(searchMeetingKnowledge(store.database, input.projectId, 'CSV', input.userId)).toMatchObject([{ title: input.title, documentId: note.id, locator: '2026-12-23 · 决定 1',
         text: '文件导出使用 CSV 格式', sourceUri: expect.stringContaining('noteId=' + note.id) }]);
       expect(attempts.length).toBeGreaterThan(0);
-      expect(attempts.every(attempt => attempt.snapshot.knowledge?.[0]?.documentId === note.id)).toBe(true);
+      expect(attempts.every(attempt => !attempt.snapshot.knowledge?.some(hit => hit.documentId === note.id))).toBe(true);
       expect(client.calls).toHaveLength(0);
       await notes.create({ ...input, requestId: 'newer', includeInKnowledge: true }, () => true);
       expect(store.knowledgeSnapshots.forTask(created.body.task.id)?.snapshot).toEqual(snapshot);

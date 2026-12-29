@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS chat_card_requests (
 
 type Stored = { card_json: string; turn_seq: number; start_request_id: string | null };
 type Launch = (card: TaskCard) => Promise<Pick<TaskCard, 'startedTaskId' | 'startedPlan'>>;
-type CardContext = { admit?: () => void; owner: string; chatId: string; authorize: (project: string) => void };
+type CardContext = { userId?: string; admit?: () => void; owner: string; chatId: string; authorize: (project: string) => void };
 const stages: TaskCardStage[] = ['design', 'build', 'review'];
 
 const eligible = (employee: CardInput['employees'][number], stage: TaskCardStage, workType: TaskCard['workType']) =>
@@ -344,7 +344,8 @@ export class TaskCards {
         return this.read(ctx, known.card_id).card;
       }
       if (this.store.getSetting('kill_switch') === true) throw new RdError(ErrorCodes.forbidden, '紧急停用中');
-      const meetingAction = body.meetingActionId ? availableAction(this.store.database, projectId, body.meetingActionId) : undefined;
+      const meetingAction = body.meetingActionId ? availableAction(this.store.database, projectId, body.meetingActionId, ctx.userId ?? ctx.owner) : undefined;
+      if (meetingAction && !requestText) throw new RdError(ErrorCodes.validation, '请核对要转交的行动项内容');
       const selected = preferred ? [preferred] : [];
       const input = await this.input(projectId, ctx, requestText, selected);
       this.project(ctx);

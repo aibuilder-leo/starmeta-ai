@@ -362,12 +362,13 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
         publicOrigin: origin, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}) });
       bridge = new WpsPilotBridge({ ...opts.wpsPilot, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}), chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
+      if (meetingNotes) meetingNotes.directory = projectId => bridge!.meetingMembers(projectId);
       if (opts.wpsPilot.web) {
         if (opts.wpsPilot.web.origin === p1.redirectUri.origin) throw new Error('wps_web_requires_separate_origin');
         p1.wpsWeb = new WpsWebAuth(opts.wpsPilot.web, bridge, p1.auth.basePath);
       }
     }
-    const channels = bridge ? [bridge.reminders, bridge.notifications] : [new WpsOutboxChannel(wpsClient)];
+    const channels = bridge ? [bridge.reminders, bridge.notifications, bridge.actions] : [new WpsOutboxChannel(wpsClient)];
     scheduler = new Scheduler(cp, opts.questionTimeoutMs, [...channels, ...(opts.outboxChannels ?? [])], opts.outboxTimeoutMs, p1);
     if (cards) scheduler.registerRecovery('taskCards', () => cards!.recover());
     if (personal) scheduler.registerRecovery('personalAgent', now => personal!.tick(now.getTime()));
@@ -379,7 +380,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     });
     if (explorations) scheduler.registerRecovery('projectExploration', now => explorations!.tick(now.getTime()));
     if (intake.size) scheduler.registerRecovery('galaxyIntake', now => { for (const agent of intake.values()) agent.tick(now.getTime()); });
-    if (bridge) scheduler.registerRecovery('wps-notify', () => bridge!.notifications.poll());
+    if (bridge) scheduler.registerRecovery('wps-notify', now => {
+      bridge!.notifications.poll();
+      if (meetingNotes && !store.getSetting('kill_switch')) bridge!.actions.poll(now);
+    });
     scheduler.registerRecovery('designHandoffs', () => cp.designHandoffs.recover());
     if (p1?.operations && !p1.preview) {
       const operations = p1.operations;

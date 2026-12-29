@@ -2,16 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { ErrorCodes, MeetingAction, MeetingActionOwner, MeetingNote, MeetingSummary, RdError, requestHash,
   type MeetingActionPatch, type MeetingActionRef, type MeetingSource } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
+import { changeTracking, tracking, visibleTracking, type MeetingActor, type MeetingDirectory } from './meeting-tracking';
 import type { Db } from '../db';
 import type { Store } from '../store';
 import type { ReadOnlyRounds } from './discussion';
 import { groupMeetingContext, indexMeeting, meetingKnowledgeEnabled, searchMeetingKnowledge } from '../knowledge/meetings';
 
-type NoteRow = { id: string; title: string; text: string; project_id: string; summary_json: string; created_at: string; simulated: number;
+type NoteRow = { created_by: string; id: string; title: string; text: string; project_id: string; summary_json: string; created_at: string; simulated: number;
   input_hash: string; source: MeetingSource | null; indexed: number };
 type ActionRow = { id: string; note_id: string; project_id: string; text: string; kind: MeetingAction['kind']; owner: string | null; due: string | null;
   state: 'open' | 'done' | 'dropped'; version: number };
-type LinkedTask = { id: string; public_number: string; state: string; action_id: string; stage: string };
+type LinkedTask = { delivery_version: number | null; id: string; public_number: string; state: string; action_id: string; stage: string };
 type Detail = { text: string; owner: string | null; due: string | null };
 export type NewNote = { projectId: string; title: string; text: string; userId: string; requestId: string; source?: MeetingSource;
   /** 会议发生的时间，用来换算“周五前”这类相对日期。 */
@@ -46,7 +47,7 @@ function detailsOf(value: unknown, original: string) {
 
 /** 以最新的任务为准：它被取消或删除后行动项重新可派，不会退回到更早的方案任务。 */
 function linkedTasks(db: Db, projectId: string) {
-  const rows = db.all<LinkedTask & { gone: number }>(`SELECT id,public_number,state,json_extract(source_ref_json,'$.meetingAction.id') AS action_id,
+  const rows = db.all<LinkedTask & { gone: number }>(`SELECT id,public_number,state,delivery_version,json_extract(source_ref_json,'$.meetingAction.id') AS action_id,
       json_extract(source_ref_json,'$.stage') AS stage,
       (state='cancelled' OR deleted_at IS NOT NULL) AS gone FROM tasks
     WHERE project_id=? AND source_kind='task_card' AND json_extract(source_ref_json,'$.meetingAction.id') IS NOT NULL ORDER BY created_at,rowid`, projectId);
@@ -55,27 +56,31 @@ function linkedTasks(db: Db, projectId: string) {
   return latest;
 }
 
-function view(row: ActionRow, task: LinkedTask | undefined): MeetingAction {
+function view(db: Db, row: ActionRow, task: LinkedTask | undefined): MeetingAction {
   // 方案完成只是中间阶段，后续开发任务完成才算闭环。
-  const state = task ? task.state === 'done' && task.stage !== 'design' ? 'done' : 'doing' : row.state;
-  return MeetingAction.parse({ id: row.id, text: row.text, kind: row.kind, owner: row.owner, due: row.due, state, version: row.version,
+  const follow = visibleTracking(db, row.id);
+  const state = follow ? (row.state === 'open' && (task || follow.phase !== 'offered') ? 'doing' : row.state) : task ? task.state === 'done' && task.stage !== 'design' ? 'done' : 'doing' : row.state;
+  return MeetingAction.parse({ id: row.id, ...(follow ? { tracking: follow } : {}), text: row.text, kind: row.kind, owner: row.owner, due: row.due, state, version: row.version,
     task: task ? { id: task.id, publicNumber: task.public_number, state: task.state } : null });
 }
 
 /** 行动项可以整理成任务：属于当前项目、没有关闭，也没有正在进行或已完成的任务。 */
-export function availableAction(db: Db, projectId: string, id: string): MeetingActionRef {
+export function availableAction(db: Db, projectId: string, id: string, userId: string): MeetingActionRef {
   const row = db.get<ActionRow & { title: string }>(
-    'SELECT a.*,n.title FROM meeting_actions a JOIN meeting_notes n ON n.id=a.note_id WHERE a.id=? AND a.project_id=?', id, projectId);
+    'SELECT a.*,n.title FROM meeting_actions a JOIN meeting_notes n ON n.id=a.note_id WHERE a.id=? AND a.project_id=? AND n.created_by=?', id, projectId, userId);
   if (!row) throw new RdError(ErrorCodes.not_found, '会议行动项不存在');
   const task = linkedTasks(db, projectId).get(id);
   if (task) throw new RdError(ErrorCodes.conflict, `这条行动项已有任务 ${task.public_number}`);
   if (row.state !== 'open') throw new RdError(ErrorCodes.conflict, '这条行动项已关闭，请先重新打开');
-  return { id: row.id, noteId: row.note_id, noteTitle: row.title };
+  const follow = tracking(db, id);
+  if (follow && follow.phase !== 'claimed') throw new RdError(ErrorCodes.conflict, '请先认领行动项，提交结果后不能再派发');
+  return { id: row.id, noteId: row.note_id, noteTitle: '个人纪要' };
 }
 
 /** 项目会议纪要与行动项。网页和 WPS 共用；调用方负责校验身份和项目权限。 */
 export class MeetingNotes {
   private readonly db: Db;
+  directory: MeetingDirectory = () => [];
 
   constructor(private readonly store: Store, private readonly rounds: ReadOnlyRounds) {
     this.db = store.database;
@@ -83,9 +88,9 @@ export class MeetingNotes {
   }
 
   /** Use an isolated group turn, so WPS project evidence never enters a personal thread. */
-  async answer(projectId: string, question: string, active: () => boolean, admit: () => void) {
+  async answer(projectId: string, userId: string, question: string, active: () => boolean, admit: () => void) {
     if (!active()) throw new RdError(ErrorCodes.forbidden, '无法查看项目资料');
-    const hits = searchMeetingKnowledge(this.db, projectId, question);
+    const hits = searchMeetingKnowledge(this.db, projectId, question, userId);
     if (!hits.length) return;
     admit();
     const text = await this.rounds.run('group', '简短回答项目群中提出的问题。' + groupMeetingContext(hits),
@@ -115,20 +120,28 @@ export class MeetingNotes {
     if (!first) return [];
     const tasks = linkedTasks(this.db, first.project_id);
     return rows.map(row => MeetingNote.parse({ id: row.id, title: row.title, text: row.text, projectId: row.project_id, summary: JSON.parse(row.summary_json),
-      createdAt: row.created_at, simulated: Boolean(row.simulated), source: row.source ?? 'manual',
+      createdBy: row.created_by, createdAt: row.created_at, simulated: Boolean(row.simulated), source: row.source ?? 'manual',
       ...(row.indexed && meetingKnowledgeEnabled() ? { knowledgeIndexed: true } : {}),
-      actions: this.db.all<ActionRow>('SELECT * FROM meeting_actions WHERE note_id=? ORDER BY position', row.id).map(action => view(action, tasks.get(action.id))) }));
+      actions: this.db.all<ActionRow>('SELECT * FROM meeting_actions WHERE note_id=? ORDER BY position', row.id).map(action => view(this.db, action, tasks.get(action.id))) }));
   }
 
-  /** 最近 30 份，加上更早但还有未完成行动项的纪要，避免旧待办没有入口。 */
-  list(projectId: string, noteId?: string) {
-    const recent = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? ORDER BY n.created_at DESC,n.rowid DESC LIMIT 30`, projectId);
+  /** 只向被指派人返回这一条，不能通过行动项读取纪要或其他条目。 */
+  assigned(projectId: string, userId: string) {
+    const tasks = linkedTasks(this.db, projectId);
+    return this.db.all<ActionRow>(`SELECT a.* FROM meeting_actions a JOIN meeting_tracking t ON a.id=t.action_id
+      JOIN meeting_notes n ON n.id=a.note_id WHERE a.project_id=? AND t.user_id=? AND n.created_by<>? AND t.phase<>'withdrawn'
+      ORDER BY a.state='open' DESC,t.deadline`, projectId, userId, userId).map(a => view(this.db, a, tasks.get(a.id)));
+  }
+
+  /** 我的最近 30 份及更早的未结事项，直链同样校验本人。 */
+  list(projectId: string, userId: string, noteId?: string) {
+    const recent = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.created_by=? ORDER BY n.created_at DESC,n.rowid DESC LIMIT 30`, projectId, userId);
     const extra = noteId && !recent.some(n => n.id === noteId);
-    const selected = extra ? this.db.get<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.id=?`, projectId, noteId) : undefined;
+    const selected = extra ? this.db.get<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.created_by=? AND n.id=?`, projectId, userId, noteId) : undefined;
     if (extra && !selected) throw new RdError(ErrorCodes.not_found, '纪要不存在或无权查看');
     if (recent.length < 30) return this.present(recent);
-    const older = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.id NOT IN (SELECT id FROM meeting_notes WHERE project_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30)
-      AND EXISTS(SELECT 1 FROM meeting_actions a WHERE a.note_id=n.id AND a.state='open') ORDER BY n.created_at DESC,n.rowid DESC`, projectId, projectId);
+    const older = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.created_by=? AND n.id NOT IN (SELECT id FROM meeting_notes WHERE project_id=? AND created_by=? ORDER BY created_at DESC,rowid DESC LIMIT 30)
+      AND EXISTS(SELECT 1 FROM meeting_actions a WHERE a.note_id=n.id AND a.state='open') ORDER BY n.created_at DESC,n.rowid DESC`, projectId, userId, projectId, userId);
     const listed = [...this.present(recent), ...this.present(older).filter(note => note.actions?.some(action => action.state === 'open' || action.state === 'doing'))];
     if (selected && !listed.some(note => note.id === selected.id)) listed.push(...this.present([selected]));
     return listed;
@@ -175,19 +188,29 @@ export class MeetingNotes {
     return this.db.get<{ project_id: string }>('SELECT project_id FROM meeting_actions WHERE id=?', id)?.project_id;
   }
 
-  update(id: string, patch: MeetingActionPatch): MeetingAction {
+  update(id: string, patch: MeetingActionPatch, actor: MeetingActor): MeetingAction {
     return this.db.tx(() => {
       const row = this.db.get<ActionRow>('SELECT * FROM meeting_actions WHERE id=?', id);
       if (!row) throw new RdError(ErrorCodes.not_found, '会议行动项不存在');
+      const own = this.db.get('SELECT 1 FROM meeting_notes WHERE id=? AND created_by=?', row.note_id, actor.userId);
+      if (!own && (!patch.follow || tracking(this.db, id)?.userId !== actor.userId))
+        throw new RdError(ErrorCodes.not_found, '会议行动项不存在');
       const task = linkedTasks(this.db, row.project_id).get(id);
       if (row.version !== patch.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '行动项已被更新，请刷新后重试');
+      if (patch.follow) {
+        changeTracking(this.db, id, patch.follow, actor, this.directory(row.project_id), task);
+        this.store.audit('meeting.action_' + patch.follow.op, id, {});
+        return view(this.db, this.db.get<ActionRow>('SELECT * FROM meeting_actions WHERE id=?', id)!, task);
+      }
+      if (!actor.canEdit) throw new RdError(ErrorCodes.forbidden, '需要项目派活权限');
+      if (tracking(this.db, id)) throw new RdError(ErrorCodes.conflict, '已指派的行动项请通过认领、提交和验收更新');
       if (task && patch.state !== undefined) throw new RdError(ErrorCodes.conflict, `状态随任务 ${task.public_number} 更新，请在任务里处理`);
       const next = { ...row, state: patch.state ?? row.state, version: row.version + 1,
         owner: patch.owner === undefined ? row.owner : patch.owner, due: patch.due === undefined ? row.due : patch.due };
       this.db.run('UPDATE meeting_actions SET state=?,owner=?,due=?,version=?,updated_at=? WHERE id=?',
         next.state, next.owner, next.due, next.version, new Date().toISOString(), id);
       this.store.audit('meeting.action_updated', id, {});
-      return view(next, task);
+      return view(this.db, next, task);
     });
   }
 }

@@ -12,6 +12,7 @@ import { wpsAccountKey, type WpsConversation } from './wps-conversation';
 import type { WpsGroupBridge } from './wps-groups';
 import type { WpsMinutes } from './wps-minutes';
 import { verifyPilotUser } from './wps-integration-port';
+import { MeetingNotifications } from '../chat/meeting-tracking';
 import { WpsNotifications } from './wps-notify';
 import { approvalCard } from './wps-native-card';
 
@@ -28,6 +29,7 @@ type Pair = WpsPilotOptions['pilot']['users'][number];
 export class WpsPilotBridge {
   private readonly access: SqliteProjectAccess;
   readonly notifications: WpsNotifications;
+  readonly actions: MeetingNotifications;
   readonly reminders: OutboxChannel;
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
@@ -47,7 +49,14 @@ export class WpsPilotBridge {
       id TEXT PRIMARY KEY, received_at INTEGER NOT NULL, status TEXT NOT NULL
     ); CREATE INDEX IF NOT EXISTS wps_receipt_age ON wps_receipts(received_at)`);
     chatDb.run("UPDATE wps_receipts SET status='interrupted' WHERE status='processing'");
-    db.run("UPDATE outbox SET state='unknown',last_error='interrupted' WHERE channel IN ('wps_notify','im_wps') AND state='sending'");
+    db.run("UPDATE outbox SET state='unknown',last_error='interrupted' WHERE channel IN ('wps_notify','im_wps','meeting_followup') AND state='sending'");
+    this.actions = new MeetingNotifications(db, pilot.projectId, projectId => this.meetingMembers(projectId),
+      (id, summary, path, allowed) => {
+        const pair = pilot.users.find(p => p.userId === id);
+        const caller = pair && this.current(pair)?.caller;
+        if (!caller) throw new OutboxCancelledError();
+        return this.notify(caller, { summary, path }, allowed);
+      });
     this.notifications = new WpsNotifications(db, pilot.projectId,
       () => pilot.users.flatMap(p => this.current(p)?.caller ?? []),
       (caller, card, allowed) => this.notify(caller, card, allowed));
@@ -69,6 +78,17 @@ export class WpsPilotBridge {
       },
       reconcile: async () => { throw new Error('wps_delivery_unknown'); },
     };
+  }
+
+  meetingMembers(projectId: string) {
+    if (projectId !== this.opts.pilot.projectId) return [];
+    return this.opts.pilot.users.flatMap(pair => {
+      const bound = this.current(pair);
+      if (!bound || !this.access.allows(bound.caller, 'read', { kind: 'project', projectId })) return [];
+      const profile = this.opts.db.get<{ name: string }>('SELECT display_name AS name FROM auth_users WHERE id=?', pair.userId);
+      const displayName = profile?.name.trim().slice(0, 40);
+      return displayName ? [{ userId: pair.userId, displayName }] : [];
+    });
   }
 
   private account(pair: Pair) {
@@ -135,9 +155,13 @@ export class WpsPilotBridge {
   }
 
   /** Only disclose a pending launch to its bound enterprise account. No WPS exchange here. */
+  private canHost(id: string) {
+    return this.opts.meetings && (!this.opts.meetingHosts || this.opts.meetingHosts.includes(id));
+  }
+
   hasMeetingGrant(caller: CallerContext, projectId: string) {
     const { pilot, minutes, gateway } = this.opts;
-    if (!minutes || !this.opts.meetings || !gateway.hostTranscript || projectId !== pilot.projectId) return false;
+    if (!minutes || !this.canHost(caller.subjectId) || !gateway.hostTranscript || projectId !== pilot.projectId) return false;
     const pair = pilot.users.find(p => p.userId === caller.subjectId);
     const bound = pair && this.current(pair);
     if (!bound || bound.caller.issuer !== caller.issuer) return false;
@@ -158,7 +182,7 @@ export class WpsPilotBridge {
     const active = () => this.current(pair)?.bindingKey === bound.bindingKey;
     const account = wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey);
     const minutes = this.opts.minutes;
-    const grants = minutes && this.opts.meetings && gateway.hostTranscript ? {
+    const grants = minutes && this.canHost(pair.userId) && gateway.hostTranscript ? {
       pending: (projectId: string) => projectId === pilot.projectId && active() ? minutes.pendingGrants(account, bound.caller) : 0,
       submit: async (form: WpsMeetingGrant, valid: () => boolean) => {
         if (form.projectId !== pilot.projectId || !valid() || !await this.check(pair, bound.bindingKey) || !valid()) return;
@@ -178,7 +202,7 @@ export class WpsPilotBridge {
     const bound = pair && this.current(pair);
     if (!pair || !bound || bound.caller.issuer !== caller.issuer || !allowed()) throw new OutboxCancelledError();
     const ok = await this.check(pair, bound.bindingKey).catch(() => { throw new OutboxRetryableError('wps_member_unavailable'); });
-    if (!ok || !allowed() || !card.path.startsWith('/#/v3/w/')) throw new OutboxCancelledError();
+    if (!ok || !allowed() || !(card.path.startsWith('/#/v3/w/') || card.path.startsWith('/#/v3/meetings/' + encodeURIComponent(this.opts.pilot.projectId) + '?shell=3'))) throw new OutboxCancelledError();
     return this.opts.gateway.send({ target: 'user', id: pair.wpsUserId, text: card.summary + '\n' + this.opts.origin + card.path });
   }
 
@@ -203,7 +227,7 @@ export class WpsPilotBridge {
     if (this.opts.sharedApp && m.chatType === 'p2p') {
       const code = wpsDecision.exec(m.text)?.[2];
       if (code ? !conversation.ownsCode(account, code.toUpperCase()) :
-        wpsPendingMeetings(m) ? !this.opts.meetings : this.opts.sharedApp === 'secondary') return;
+        wpsPendingMeetings(m) ? !this.canHost(pair.userId) : this.opts.sharedApp === 'secondary') return;
     }
     if (!await this.check(pair, bindingKey)) return;
     const active = (originGroup?: string) => this.current(pair)?.bindingKey === bindingKey &&
@@ -256,9 +280,10 @@ export class WpsPilotBridge {
     for (const meeting of result.meetings) {
       if (!meeting.resource && !sinceMs) continue;
       const pair = pilot.users.find(user => user.wpsUserId === meeting.hostId), bound = pair && this.current(pair);
-      if (!pair || !bound || this.stopped || !await this.check(pair, bound.bindingKey)) continue;
+      if (!pair || !this.canHost(pair.userId) || !bound || this.stopped || !await this.check(pair, bound.bindingKey)) continue;
       const text = minutes.announce(meeting, bound.caller, wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey));
-      if (text) await gateway.send({ target: 'user', id: pair.wpsUserId, text }).catch(() => { log.warn('wps_meeting_notice_unconfirmed', {}); });
+      if (text) await gateway.send({ target: 'user', id: pair.wpsUserId, text: text +
+        (this.opts.origin ? '\n' + this.opts.origin + '/#/v3/meetings/' + encodeURIComponent(pilot.projectId) + '?shell=3' : '') }).catch(() => { log.warn('wps_meeting_notice_unconfirmed', {}); });
     }
   }
 

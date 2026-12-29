@@ -28,7 +28,7 @@ const oneline = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
 const clock = (at: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(at);
 
 /**
- * WPS 群讨论和会议整理成项目纪要。纪要对项目全体成员可见，所以先私信发起人或主持人，
+ * WPS 群讨论和会议整理成个人纪要。先私信发起人或主持人，
  * 本人确认后才保存。群消息草稿保留 30 分钟，会议在确认前不读取转写。
  */
 export class WpsMinutes {
@@ -71,7 +71,7 @@ export class WpsMinutes {
     const deadline = row.kind === 'group' ? ' 30 分钟内' : row.expires_at ? ' ' + clock(row.expires_at) + '（北京时间）前' : ' 24 小时内';
     const next = row.kind === 'meeting' && row.body && JSON.parse(row.body).resource === null
       ? `${grantPath}。确认码为 ${row.code}` : `私聊回复「确认 ${row.code}」`;
-    return `${row.preview}\n确认后整理为项目纪要，「${project}」的所有成员都能看到原文和纪要。\n请在${deadline}${next}，或私聊回复「取消 ${row.code}」放弃。`;
+    return `${row.preview}\n确认后保存到「${project}」的个人纪要，只有你能查看原文和纪要。\n请在${deadline}${next}，或私聊回复「取消 ${row.code}」放弃。`;
   }
 
   /** Recover a missed private notification without redelivery, new codes or extended consent. */
@@ -102,7 +102,7 @@ export class WpsMinutes {
         return true;
       } catch { return false; }
     };
-    const result = await this.options.notes.answer(input.projectId, question, active, admit);
+    const result = await this.options.notes.answer(input.projectId, input.caller.subjectId, question, active, admit);
     if (!result) return;
     const origin = this.options.publicOrigin?.replace(/\/$/u, '');
     const sources = result.hits.map((hit, i) => `[纪要${i + 1}] ${hit.title} · ${hit.locator}` +
@@ -172,8 +172,8 @@ export class WpsMinutes {
     return this.save({ kind: 'meeting', title: meeting.subject, chat_id: null, body: JSON.stringify({ ...meeting, includeInKnowledge }), at: meeting.endedAt * 1000,
       preview: (!meeting.resource
         ? `你主持的会议「${meeting.subject}」已于 ${clock(meeting.endedAt * 1000)} 结束。星伴应用无权查看会后资料，还没有读取会议内容。如果已生成转写，可授权星伴以你的身份仅整理本场所选资料，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`
-        : `你主持的会议「${meeting.subject}」已有会后资料，要整理成项目纪要吗？\n结束时间 · ${clock(meeting.endedAt * 1000)}\n还没有读取会议内容。确认后读取已就绪的${meeting.resource.kind === 'minutes' ? '纪要' : '录制'}转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`) +
-        (includeInKnowledge ? '整理出的讨论要点、决定、待办和候选需求将收录到项目知识库，供本项目数字员工检索和引用。' : ''),
+        : `你主持的会议「${meeting.subject}」已有会后资料，要整理成个人纪要吗？\n结束时间 · ${clock(meeting.endedAt * 1000)}\n还没有读取会议内容。确认后读取已就绪的${meeting.resource.kind === 'minutes' ? '纪要' : '录制'}转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`) +
+        (includeInKnowledge ? '整理结果仅供你本人检索。' : ''),
       expires_at: Date.now() + 86400_000 }, account, requestId);
   }
 
@@ -191,9 +191,9 @@ export class WpsMinutes {
     if (input.chatType !== 'p2p') return { privateText: '请在与星伴的私聊中确认或取消纪要。' };
     if (!confirm) {
       this.db.run("UPDATE wps_minutes SET state='cancelled',body=NULL,preview='' WHERE id=?", row.id);
-      return { privateText: '已取消，未生成项目纪要。' };
+      return { privateText: '已取消，未生成个人纪要。' };
     }
-    if (this.processing.has(row.id)) return { privateText: '正在处理这场会议，请稍后查看项目纪要。' };
+    if (this.processing.has(row.id)) return { privateText: '正在处理这场会议，请稍后查看个人纪要。' };
     this.processing.add(row.id);
     try { return await this.process(input, row, code, grant); }
     finally { this.processing.delete(row.id); }
@@ -249,9 +249,8 @@ export class WpsMinutes {
     const actions = note.actions ?? [], count = `决定 ${note.summary.decisions.length} 项，行动项 ${actions.length} 项`;
     const link = this.options.publicOrigin ? `\n${this.options.publicOrigin.replace(/\/$/u, '')}/#/v3/meetings/${encodeURIComponent(note.projectId)}?shell=3&noteId=${note.id}` : '';
     const list = actions.slice(0, 10).map((action, index) => `${index + 1}. ${oneline(action.text).slice(0, 120)}${action.owner ? ' · ' + action.owner : ''}${action.due ? ' · ' + action.due : ''}`);
-    return { ...(grant ? { saved: true } : {}), privateText: [`已生成项目纪要「${oneline(note.title)}」：${count}。`, ...list, ...(actions.length > 10 ? ['其余请在星伴查看。'] : []),
-      ...(includeInKnowledge ? [note.knowledgeIndexed ? '已收录到项目知识库，可在项目群里询问数字员工。' : '未收录到项目知识库，请核对纪要内容或收录设置。'] : []),
-      ...(truncated ? [`转写超过 8 段或 ${WPS_MINUTES_CHARS} 字，仅整理了部分内容。`] : [])].join('\n') + link,
-      ...(row.chat_id ? { groupText: `群讨论已整理为项目纪要：${count}。` + link, groupId: row.chat_id } : {}) };
+    return { ...(grant ? { saved: true } : {}), privateText: [`已生成个人纪要「${oneline(note.title)}」：${count}。`, ...list, ...(actions.length > 10 ? ['其余请在星伴查看。'] : []),
+      ...(includeInKnowledge ? [note.knowledgeIndexed ? '已收录到个人纪要，可由你本人检索。' : '未建立个人纪要索引，请核对纪要内容或收录设置。'] : []),
+      ...(truncated ? [`转写超过 8 段或 ${WPS_MINUTES_CHARS} 字，仅整理了部分内容。`] : [])].join('\n') + link };
   }
 }

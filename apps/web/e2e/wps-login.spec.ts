@@ -195,7 +195,7 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
       if (request.method() === 'GET') return route.fulfill({ json: { appId: 'app-1', pending: saved ? 0 : pending } });
       posts.push(request);
       saved = posts.length > 1;
-      return route.fulfill({ json: { saved, message: saved ? '已收录到项目知识库' : '暂未找到转写，请使用原确认码重试' } });
+      return route.fulfill({ json: { saved, message: saved ? '已建立个人纪要索引' : '暂未找到转写，请使用原确认码重试' } });
     }
     return route.fulfill({ status: 404, json: {} });
   });
@@ -272,7 +272,7 @@ test('refusing WPS meeting access does not submit a code or expose SDK diagnosti
 test('a host chooses one source per click, retries the same confirmation and refreshes project notes', async ({ page, baseURL }) => {
   const { scripts, grants, posts } = await meetings(page, baseURL!, 'wps', 1);
   const panel = page.getByRole('region', { name: 'WPS 会议授权' });
-  await expect(panel).toContainText('原文与纪要对「订单项目」项目全员可见');
+  await expect(panel).toContainText('原文与纪要仅你本人可见');
   await expect(panel).toContainText('不保存个人令牌');
   expect(grants[0]!.url()).toBe(portal + '/rd-api/api/wps/meeting-grant?projectId=p1');
   await expect(panel.getByRole('radio', { name: '普通纪要' })).toBeChecked();
@@ -299,7 +299,7 @@ test('a host chooses one source per click, retries the same confirmation and ref
     app_id: 'app-1', scope_list: ['kso.user_base.read', 'kso.meeting_recording.read', 'kso.meeting_recording_content.read'],
   });
   await page.evaluate(() => window.testWpsAccess[1]!.onSuccess({ code: 'synthetic-second' }));
-  await expect(page.getByText('已收录到项目知识库')).toBeVisible();
+  await expect(page.getByText('已建立个人纪要索引')).toBeVisible();
   await expect(input).toHaveCount(0);
   await expect(page.getByText('本周交付会议')).toBeVisible();
   expect(posts.map(p => p.postDataJSON())).toEqual([

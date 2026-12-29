@@ -152,7 +152,9 @@ describe('project collaboration', () => {
       const note = await alice.write('POST', '/meetings', { title: '迭代会', text: '决定周三上线。需要修复缺陷。', requestId: 'm1', projectId }, 'm1');
       expect(note.statusCode, note.body).toBe(201);
       expect(note.json()).toMatchObject({ simulated: true, summary: { decisions: ['决定周三上线'], candidates: ['需要修复缺陷'] } });
-      expect((await bob.read('/meetings?projectId=' + projectId)).json().notes).toHaveLength(1);
+      expect((await bob.read('/meetings?projectId=' + projectId)).json().notes).toEqual([]);
+      expect((await bob.read('/meetings?projectId=' + projectId + '&noteId=' + note.json().id)).statusCode).toBe(404);
+      expect((await alice.read('/meetings?projectId=' + projectId)).json().notes).toHaveLength(1);
       expect((await mallory.read('/meetings?projectId=' + projectId)).statusCode).toBe(404);
       expect((await mallory.read('/projects/' + projectId + '/releases')).statusCode).toBe(404);
       expect((await bob.read('/metrics')).json()).not.toHaveProperty('operations');

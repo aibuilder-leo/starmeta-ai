@@ -56,7 +56,7 @@ it('links a started task to its action, follows the task state and allows only o
   const first = await draft(action.id, action.text), second = await draft(action.id, action.text);
   expect(first.statusCode, first.body).toBe(202);
   const card = first.json() as TaskCard;
-  expect(card.meetingAction).toEqual({ id: action.id, noteId: note.id, noteTitle: '导出评审' });
+  expect(card.meetingAction).toEqual({ id: action.id, noteId: note.id, noteTitle: '个人纪要' });
   // 生成任务卡还不算开工。
   expect((await notes())[0]!.actions![0]!.state).toBe('open');
   const started = await start(card);
@@ -113,7 +113,7 @@ it('backfills action items for notes saved before this version', async () => {
   expect(notes[0].actions).toMatchObject([{ text: '需要补充发布说明', state: 'open' }]);
 });
 
-it('lets project members read items but requires dispatch permission to change them', async () => {
+it('keeps minutes private even when colleagues have project access', async () => {
   const { dir, server, signIn } = openPair();
   cleanup.push(async () => { await server.release(); removeTestDir(dir); });
   await server.ready;
@@ -125,7 +125,7 @@ it('lets project members read items but requires dispatch permission to change t
   await alice.write('PUT', members + '/' + bob.userId, { role: 'viewer', expectedVersion: (await alice.read(members)).json().version }, 'viewer');
   const note = (await alice.write('POST', '/meetings', { title: '例会', text: '需要修复缺陷', requestId: 'm', projectId }, 'm')).json() as MeetingNote;
   const path = '/meetings/actions/' + note.actions![0]!.id, patch = { expectedVersion: 1, state: 'done' };
-  expect((await bob.read('/meetings?projectId=' + projectId)).json()).toMatchObject({ canEdit: false, notes: [{ actions: [{ state: 'open' }] }] });
+  expect((await bob.read('/meetings?projectId=' + projectId)).json()).toMatchObject({ canEdit: false, notes: [], assigned: [] });
   expect((await bob.write('POST', path, patch, 'bob')).statusCode).toBe(403);
   expect((await mallory.write('POST', path, patch, 'mallory')).statusCode).toBe(404);
   expect((await alice.write('POST', path, patch, 'alice')).json()).toMatchObject({ state: 'done' });

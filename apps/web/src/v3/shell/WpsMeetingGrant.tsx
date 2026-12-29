@@ -81,7 +81,7 @@ export function WpsMeetingGrantCard({ project, onSaved }: { project: Project; on
   return <section className="card blue wps-grant" aria-label="WPS 会议授权">
     {info && <>
       <h2>待确认的 WPS 会议 <span className="chip">{info.pending} 场</span></h2>
-      <p>请先告知参会人。确认后，SkyCoder 将读取这场会议的转写，原文与纪要对「{project.name}」项目全员可见。私信注明收录时，整理结果会用于项目知识库。</p>
+      <p>请先告知参会人。确认后，SkyCoder 将读取这场会议的转写，原文与纪要仅你本人可见，保存在「{project.name}」的个人纪要中。</p>
       <p>SkyCoder 仅在本次整理时使用你的 WPS 授权，不保存个人令牌。</p>
       <div className="acts" role="radiogroup" aria-label="转写来源">
         <label><input type="radio" name="wps-source" checked={kind === 'minutes'} disabled={busy}

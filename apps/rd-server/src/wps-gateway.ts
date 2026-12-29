@@ -30,6 +30,7 @@ export interface WpsGatewayOptions {
   syncGroups?: WpsGroupSyncConfig;
   /** 读取试点成员主持的会议。需要另外申请会议权限，默认关闭。 */
   meetings?: boolean;
+  meetingHosts?: string[];
   webOrigin?: string;
   httpProxy?: string;
   proxyServerName?: string;
@@ -120,6 +121,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
   const syncGroups = wpsGroupSyncConfig(pilot).optional().parse(opts.syncGroups);
   const scope = requestHash([companyId, pilot]);
   const users = new Set(pilot.users.map(user => user.wpsUserId));
+  const hosts = new Set(pilot.users.filter(p => !opts.meetingHosts || opts.meetingHosts.includes(p.userId)).map(p => p.wpsUserId));
   let meetingCursor = 0;
   const groupUsers = new Map(pilot.groups.map(chatId => [
     chatId, new Set(wpsGroupUsers(pilot, chatId).map(user => user.wpsUserId)),
@@ -272,7 +274,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           if (!opts.meetings) return respond(res, 404);
           if (!input) return respond(res, 400);
           const known = new Set(input.known), found: WpsMeetingOffer[] = [];
-          const lists = await Promise.allSettled([...users].map(user => client.meetingIds(user)));
+          const lists = await Promise.allSettled([...hosts].map(user => client.meetingIds(user)));
           if (lists.every(list => list.status === 'rejected')) return respond(res, 503);
           const ids = [...new Set(lists.flatMap(list => list.status === 'fulfilled' ? list.value : []))].filter(id => !known.has(id));
           // Rotate the bounded probe so guest meetings and pending transcripts cannot starve later meetings.
@@ -282,7 +284,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           let failures = 0;
           for (const id of page) {
             try {
-              const meeting = await client.endedMeeting(id, users);
+              const meeting = await client.endedMeeting(id, hosts);
               if (!meeting || (input.sinceMs !== undefined && meeting.endedAt * 1000 < input.sinceMs)) continue;
               const resource = await client.meetingResource(id);
               if (resource === undefined) continue;
@@ -298,7 +300,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           if (!opts.meetings) return respond(res, 404);
           const input = WpsGatewayRpc.hostTranscript.input.safeParse(raw).data;
           if (!input) return respond(res, 400);
-          if (!users.has(input.hostId)) return respond(res, 403);
+          if (!hosts.has(input.hostId)) return respond(res, 403);
           return respond(res, 200, WpsGatewayRpc.hostTranscript.output.parse(await client.hostTranscript(input)));
         }
         case '/transcript': {
@@ -306,7 +308,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           if (!opts.meetings) return respond(res, 404);
           if (!input) return respond(res, 400);
           // 不信任请求里的归属，读取正文前重新核对主持人。
-          const meeting = await client.endedMeeting(input.meetingId, users);
+          const meeting = await client.endedMeeting(input.meetingId, hosts);
           if (!meeting || meeting.hostId !== input.hostId) return respond(res, 403);
           return respond(res, 200, WpsGatewayRpc.transcript.output.parse(await client.meetingTranscript(input.meetingId, input.resource)));
         }
