@@ -46,12 +46,12 @@ it('cites a host-confirmed WPS decision in its project group and keeps it out of
       endedAt: Math.floor(Date.now() / 1000) - 10, resource: { kind: 'minutes', id: 'test-minutes' } };
     const prompt = minutes.announce({ ...meeting, subject: meeting.subject + ' token=syntheticOnly' }, caller, account)!;
     expect(prompt).not.toContain('syntheticOnly');
-    expect(prompt).toContain('项目知识库');
+    expect(prompt).toContain('仅供你本人检索');
     expect(transcript).not.toHaveBeenCalled();
     const code = /「确认 ([A-F0-9]{8})」/u.exec(prompt)![1]!;
     await minutes.decide({ projectId, caller, active: () => true, requestId: randomUUID(), chatType: 'p2p', chatId: 'private' }, account, code, true);
     expect(transcript).toHaveBeenCalledOnce();
-    const [note] = notes.list(projectId);
+    const [note] = notes.list(projectId, caller.subjectId);
     expect(note).toMatchObject({ source: 'wps_meeting', knowledgeIndexed: true });
     expect(requests[0]).toContain('[REDACTED]');
     expect(JSON.stringify([note, requests])).not.toContain('syntheticOnly');
@@ -69,9 +69,11 @@ it('cites a host-confirmed WPS decision in its project group and keeps it out of
       return latest();
     };
     const reply = await askGroup(projectId);
-    expect(reply).toMatchObject({ authorId: employeeId, text: 'LY3742 [纪要1]',
-      meetingSources: [{ noteId: note!.id, title: note!.title, locator: expect.stringContaining('决定') }] });
-    expect(prompts[0]!.system).toContain('[纪要1]');
+    expect(reply).toMatchObject({ authorId: employeeId, text: '没有相关资料。' });
+    expect(reply.meetingSources).toBeUndefined();
+    expect(prompts[0]!.system).not.toContain(decision);
+    const hidden = await server.app.inject({ url: '/api/meetings?projectId=' + projectId + '&noteId=' + note!.id, headers });
+    expect(hidden.statusCode).toBe(404);
     expect(prompts[0]!.system).not.toContain('未收录的开场白');
     expect((await askGroup(other)).meetingSources).toBeUndefined();
     const denied = await server.app.inject({ url: '/api/meetings?projectId=' + other + '&noteId=' + note!.id, headers });

@@ -30,7 +30,7 @@ export function DiscussionActions({taskCount, truncated, minutesCount, busy, onM
       </button>}
       {minutesCount>0 && <button type="button" onClick={() => { close(); onMinutes(); }}>
         <WorkspaceIcon name="note" size={20}/><span><b>起草纪要</b>
-          <small>最近 {minutesCount} 条发言，编辑后再共享给项目成员</small></span>
+          <small>最近 {minutesCount} 条发言，整理为仅自己可见的纪要</small></span>
       </button>}
     </div>}
   </div>;

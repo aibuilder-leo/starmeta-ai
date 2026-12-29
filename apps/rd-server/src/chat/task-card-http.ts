@@ -14,7 +14,7 @@ export function registerTaskCards(app: FastifyInstance, cards: TaskCards, cp: Co
   const limit = new MinuteLimit(6);
   const context = (req: FastifyRequest, requireDispatch = false) => {
     const { owner, active } = p1?.chatIdentity(req) ?? { owner: 'local', active: () => true };
-    return { owner, admit: () => limit.take(owner), chatId: ChatId.parse((req.params as { id: string }).id), authorize(project: string) {
+    return { owner, userId: p1?.collaborationIdentity(req).userId ?? 'local', admit: () => limit.take(owner), chatId: ChatId.parse((req.params as { id: string }).id), authorize(project: string) {
       if (!active()) throw new RdError(ErrorCodes.auth_required, '请重新登录');
       p1?.requireProjectRead(req, project);
       if (requireDispatch) p1?.cardDispatcher(req, project);

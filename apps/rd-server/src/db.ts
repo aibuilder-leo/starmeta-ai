@@ -58,6 +58,7 @@ export function openDatabase(path: string, options: { p1?: P1MigrationPlan } = {
     migrateRdConfiguration(db);
     migrateV2Sessions(db);
     migrateV3Triggers(db);
+    db.exec('CREATE INDEX IF NOT EXISTS outbox_session_channel ON outbox(channel,session_id)');
     migrateV4Runners(db);
     migrateV5Knowledge(db);
     migrateV6KnowledgeSnapshots(db);

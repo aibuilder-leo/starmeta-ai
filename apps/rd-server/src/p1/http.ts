@@ -8,7 +8,7 @@ import type { P1Handoffs } from './handoffs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { WpsMeetingEntry, WpsMeetingGrant } from '@starmeta-ai/contracts/rd';
+import { WpsMeetingEntry, WpsMeetingGrant, WpsMeetingImport, WpsMeetingGrantResult } from '@starmeta-ai/contracts/rd';
 import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { WpsWebAuth } from './wps-web';
@@ -145,7 +145,7 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
-  'POST /api/wps/meeting-grant',
+  'POST /api/wps/meeting-grant', 'POST /api/wps/meeting-import',
   'POST /api/personal-agent', 'POST /api/personal-agent/:id', 'DELETE /api/personal-agent/:id',
   'POST /api/discovery',
   'POST /api/goals',
@@ -716,6 +716,17 @@ export class P1Http {
       const sessionToken = readAuthCookie(req.headers.cookie, this.options.auth.cookies.session);
       const result = await this.options.auth.callback({ url, ...(transactionToken ? { transactionToken } : {}), ...(sessionToken ? { sessionToken } : {}) });
       return reply.header('Set-Cookie', result.cookies).header('Location', result.location).code(303).send();
+    });
+    app.post('/api/wps/meeting-import', { bodyLimit: 192 * 1024 }, async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const { caller, session } = this.identity(req);
+      if (!this.options.wpsWeb || session.provider === 'wps') throw new AuthError('forbidden');
+      const form = WpsMeetingImport.safeParse(req.body).data;
+      if (!form || req.url.includes('?')) throw new AuthError('validation');
+      this.cardDispatcher(req, form.projectId);
+      const result = await this.options.wpsWeb.importMeeting(caller, form, () => this.sessionActive(session));
+      if (!result) throw new AuthError('forbidden');
+      return WpsMeetingGrantResult.parse(result);
     });
     app.get('/api/wps/meeting-entry', async (req, reply) => {
       reply.header('Cache-Control', 'no-store');

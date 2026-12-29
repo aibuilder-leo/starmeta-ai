@@ -17,8 +17,10 @@ export const WpsTurn = WpsRobotMessage.pick({ chatId: true, chatType: true, text
 });
 export type WpsTurn = z.infer<typeof WpsTurn>;
 /** A private recovery command never reissues a code or reads a transcript. */
-export function wpsPendingMeetings(turn: Pick<WpsTurn, 'text' | 'chatType'>) {
-  return turn.chatType === 'p2p' && turn.text.trim() === '待确认会议';
+export function wpsPendingMeetings(turn: Pick<WpsTurn, 'text' | 'chatType'>, role?: WpsSharedApp) {
+  if (turn.chatType !== 'p2p') return false;
+  const command = turn.text.trim();
+  return command === '待确认会议' ? role !== 'secondary' : command === '预发待确认会议' && role !== 'primary';
 }
 export const WpsSharedApp = z.enum(['primary', 'secondary']);
 export type WpsSharedApp = z.infer<typeof WpsSharedApp>;
@@ -160,6 +162,10 @@ export type WpsMeetingGrant = z.infer<typeof WpsMeetingGrant>;
 export const WpsMeetingGrantResult = z.strictObject({ saved: z.boolean(), message: z.string().min(1).max(6000) });
 export const WPS_MINUTES_CHARS = 32000;
 const WpsTranscript = z.string().trim().min(1).max(WPS_MINUTES_CHARS);
+// This is a host-supplied copy, not a WPS OAuth assertion. Never accept credentials in the file.
+export const WpsMeetingCopy = z.strictObject({ meetingId: WpsResourceId, text: WpsTranscript });
+export const WpsMeetingImport = WpsMeetingGrant.pick({ projectId: true, confirmation: true }).extend(WpsMeetingCopy.shape);
+export type WpsMeetingImport = z.infer<typeof WpsMeetingImport>;
 
 // Private mutually authenticated gateway protocol. No arbitrary API forwarding.
 export const WpsGatewayRpc = {

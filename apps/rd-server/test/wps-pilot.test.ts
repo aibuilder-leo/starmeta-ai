@@ -19,6 +19,7 @@ import { createWritableP1 } from '../src/p1/writable';
 import { WpsIntegrationPort } from '../src/p1/wps-integration-port';
 import { WpsGroupBridge } from '../src/p1/wps-groups';
 import { WpsPilotBridge } from '../src/p1/wps-pilot';
+import { WpsConversation } from '../src/p1/wps-conversation';
 import { WpsMinutes } from '../src/p1/wps-minutes';
 import { ReadOnlyRounds } from '../src/chat/discussion';
 import { MeetingNotes } from '../src/chat/meeting-notes';
@@ -31,11 +32,11 @@ const companyId = 'pilot-company';
 const group = { chatId: 'team', chatType: 'group' as const };
 const hash = (name: string) => createHash('sha256').update(name).digest('hex');
 
-async function fixture(sharedApp?: 'primary' | 'secondary') {
+async function fixture(sharedApp?: 'primary' | 'secondary', discovery = false) {
   const pair = await openWpsPair();
   // Drive the bridge and outbox explicitly. The ordinary P1 start worker still executes the real task flow.
   await pair.server.scheduler.stop();
-  const { alice, bob, projectId, conversation, options: { chatDb, store } } = pair;
+  const { alice, bob, projectId, options: { chatDb, store, access } } = pair;
   const db = store.database;
   const pilot: WpsPilot = { projectId, groups: [group.chatId], users: [
     { userId: alice.userId, wpsUserId: 'wps-alice' }, { userId: bob.userId, wpsUserId: 'wps-bob' },
@@ -56,7 +57,10 @@ async function fixture(sharedApp?: 'primary' | 'secondary') {
     history: async () => ({ messages: [] }), transcript: async () => ({ text: null, truncated: false }) };
   const port = new WpsIntegrationPort(db, { companyId, pilot, gateway });
   const control = { paused: false };
-  const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation, sharedApp,
+  const minutes = discovery ? new WpsMinutes({ chatDb, store, access, pilot, gateway, publicOrigin: pair.options.publicOrigin,
+    notes: new MeetingNotes(store, new ReadOnlyRounds(store, { run: async () => undefined }, true, () => undefined)) }) : undefined;
+  const conversation = minutes ? new WpsConversation({ ...pair.options, minutes }) : pair.conversation;
+  const create = () => new WpsPilotBridge({ db, chatDb, companyId, port, conversation, sharedApp, ...(minutes ? { minutes, meetings: true } : {}),
     pilot, gateway, paused: () => control.paused, origin: 'https://rd.example.test' });
   let bridge = create();
   cleanup.push(() => bridge.stop());
@@ -71,7 +75,7 @@ async function fixture(sharedApp?: 'primary' | 'secondary') {
     return send.mock.calls.slice(offset).map(([reply]) => reply);
   };
   const binding = () => port.readBinding(db, { kind: 'wps', projectId })?.view.state;
-  return { ...pair, pilot, db, profiles, deliver, binding, send, restart, pull, ack, gateway, login, meetings, port, control, get bridge() { return bridge; } };
+  return { ...pair, minutes, pilot, db, profiles, deliver, binding, send, restart, pull, ack, gateway, login, meetings, port, control, get bridge() { return bridge; } };
 }
 
 const entryPath = (projectId: string) => '/rd-api/api/wps/meeting-entry?projectId=' + encodeURIComponent(projectId);
@@ -101,6 +105,28 @@ async function enterpriseSession(app: FastifyInstance, code: 'alice' | 'bob', ba
   expect(callback.statusCode).toBe(303);
   return Object.fromEntries(callback.cookies.filter(c => c.value).map(c => [c.name, c.value]));
 }
+
+it('主持人可用本场私信码导入个人转写，拒绝跨人、错场、重复和夹带凭证', async () => {
+  const { app, service, projectId, meeting, send, hostTranscript } = await webFixture(true);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10000 });
+  const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(send.mock.calls[0]![0].text)?.[1];
+  const bob = await enterpriseSession(app, 'bob'), alice = await enterpriseSession(app, 'alice');
+  const payload = { projectId, confirmation, meetingId: meeting.meetingId, text: '主持人：决定周五复核导出。' };
+  const write = async (cookies: typeof bob, changes: object = {}) => {
+    const csrf = (await app.inject({ url: '/rd-api/api/auth/me', cookies })).json().csrfToken;
+    return app.inject({ method: 'POST', url: '/rd-api/api/wps/meeting-import', cookies, payload: { ...payload, ...changes },
+      headers: { 'x-csrf-token': csrf, 'idempotency-key': randomUUID(), origin: 'https://rd.example.test' } });
+  };
+  expect((await write(alice)).statusCode).toBe(403);
+  expect((await write(bob, { token: 'not-allowed' })).statusCode).toBe(400);
+  expect((await write(bob, { meetingId: 'another' })).json()).toMatchObject({ saved: false });
+  expect((await write(bob)).json()).toMatchObject({ saved: true, message: expect.stringContaining('noteId=') });
+  expect((await write(bob)).statusCode).toBe(403);
+  const db = service.cp.store.database;
+  expect(db.all("SELECT kind FROM meeting_note_sources")).toEqual([{ kind: 'wps_host_import' }]);
+  expect(hostTranscript).not.toHaveBeenCalled();
+  expect(send.mock.calls.at(-1)![0]).toMatchObject({ target: 'user', id: meeting.hostId, text: expect.stringContaining('noteId=') });
+});
 
 async function webFixture(withMeetings = false, basePath = '') {
   const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId, meetings, send, pull } = await fixture();
@@ -243,14 +269,14 @@ it('keeps the deployed workbench prefix when the host opens a meeting from compa
   expect(destination).toBe('https://wps.example.test/starmeta/?wps=1#/v3/meetings/' + projectId + '?shell=3');
 });
 
-it('grants one host-only transcript after a private reminder, then indexes a single searchable project note', async () => {
-  const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, pull, hostTranscript } = await webFixture(true);
+it('grants one host-only transcript after a private reminder, then indexes a single searchable personal note', async () => {
+  const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, pull, hostTranscript, bob: hostUser, alice: otherUser } = await webFixture(true);
   const db = service.cp.store.database;
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(meetings).toHaveBeenCalledWith({ known: [], sinceMs: expect.any(Number) });
   const [notice] = send.mock.calls[0]!;
   expect(notice).toMatchObject({ target: 'user', id: meeting.hostId, text: expect.stringContaining('你主持的会议「导出评审」') });
-  expect(notice.text).toContain('项目知识库');
+  expect(notice.text).toContain('仅供你本人检索');
   const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(notice.text)?.[1];
   expect(confirmation).toBeDefined();
   const entry = entryPath(projectId);
@@ -296,7 +322,7 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
   const otherCsrf = (await me(other.cookie)).json().csrfToken as string;
   expect((await write({ ...form, code: randomUUID() }, { cookie: other.cookie, 'x-csrf-token': otherCsrf })).json()).toMatchObject({ saved: false });
   expect(hostTranscript).not.toHaveBeenCalled();
-  expect(searchMeetingKnowledge(db, projectId, '导出超时')).toEqual([]);
+  expect(searchMeetingKnowledge(db, projectId, '导出超时', hostUser.userId)).toEqual([]);
 
   hostTranscript.mockResolvedValueOnce({ status: 'pending' });
   const first = await write(form);
@@ -307,7 +333,7 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
   expect((await read(cookie)).json().pending).toBe(1);
   const retry = { ...form, kind: 'recordings', code: randomUUID() };
   const done = await write(retry);
-  expect(done.json()).toMatchObject({ saved: true, message: expect.stringContaining('已收录到项目知识库') });
+  expect(done.json()).toMatchObject({ saved: true, message: expect.stringContaining('已收录到个人纪要') });
   expect(done.headers['cache-control']).toContain('no-store');
   expect(done.body).not.toContain(retry.code);
   expect(hostTranscript).toHaveBeenLastCalledWith({ meetingId: meeting.meetingId, hostId: meeting.hostId,
@@ -316,20 +342,23 @@ it('grants one host-only transcript after a private reminder, then indexes a sin
   expect((await app.inject({ url: entry, cookies: bob })).json()).toEqual({ launch: null });
   expect((await write({ ...form, code: randomUUID() })).json()).toMatchObject({ saved: false });
   expect(hostTranscript).toHaveBeenCalledTimes(2);
-  const list = await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie: other.cookie } });
+  const list = await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie } });
+  const hidden = await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie: other.cookie } });
+  expect(hidden.json().notes).toEqual([]);
+  expect(searchMeetingKnowledge(db, projectId, '导出超时', otherUser.userId)).toEqual([]);
   const { notes } = list.json();
   expect(notes).toMatchObject([{ projectId, title: meeting.subject, source: 'wps_meeting', knowledgeIndexed: true }]);
   expect(list.body).not.toContain(retry.code);
-  expect(searchMeetingKnowledge(db, projectId, '导出超时怎么解决？')[0]).toMatchObject({
+  expect(searchMeetingKnowledge(db, projectId, '导出超时怎么解决？', hostUser.userId)[0]).toMatchObject({
     documentId: notes[0].id, title: meeting.subject, text: '林岚：需要修复导出超时',
   });
-  expect(searchMeetingKnowledge(db, 'other', '导出超时')).toEqual([]);
+  expect(searchMeetingKnowledge(db, 'other', '导出超时', hostUser.userId)).toEqual([]);
   pull.mockResolvedValueOnce({ companyId, connected: true, message: {
-    ...group, companyId, senderId: 'wps-alice', messageId: randomUUID(), sendTime: Math.floor(Date.now() / 1000), text: '导出超时怎么解决？',
+    ...group, companyId, senderId: 'wps-bob', messageId: randomUUID(), sendTime: Math.floor(Date.now() / 1000), text: '导出超时怎么解决？',
   } });
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3), { timeout: 10_000 });
   const [answer] = send.mock.calls[1]!;
-  expect(answer).toMatchObject({ target: 'user', id: 'wps-alice', text: expect.stringContaining('[纪要1] 导出评审') });
+  expect(answer).toMatchObject({ target: 'user', id: 'wps-bob', text: expect.stringContaining('[纪要1] 导出评审') });
   expect(answer.text).toContain('noteId=' + notes[0].id);
   expect(answer.text).not.toContain(retry.code);
   expect(send.mock.calls[2]![0]).toMatchObject({ target: 'chat', id: group.chatId, text: '已在私聊中回复你的问题。' });
@@ -623,6 +652,24 @@ it('syncs an existing group on an idle poll and keeps polling while a single nam
   expect(send).not.toHaveBeenCalled();
 });
 
+it('discovers on both workbenches, sends a single host prompt and routes recovery to the requested installation', async () => {
+  const primary = await fixture('primary', true), secondary = await fixture('secondary', true);
+  for (const app of [primary, secondary]) {
+    app.meetings.mockResolvedValue({ meetings: [{ meetingId: 'm1', hostId: 'wps-bob', subject: '导出评审',
+      endedAt: Math.floor(Date.now() / 1000) + 5, resource: { kind: 'minutes', id: 'r' } }] });
+    await app.bridge.poll();
+    await vi.waitFor(() => expect(app.minutes!.knownMeetings()).toEqual(['m1']));
+  }
+  expect(primary.send).toHaveBeenCalledTimes(1);
+  expect(secondary.send).not.toHaveBeenCalled();
+  expect(await secondary.deliver('待确认会议')).toEqual([]);
+  expect(await primary.deliver('预发待确认会议')).toEqual([]);
+  const saved = await secondary.deliver('预发待确认会议');
+  expect(saved[0]?.text).toContain('/#/v3/meetings/' + secondary.projectId);
+  expect(await primary.deliver('取消 ' + confirmationCode(saved))).toEqual([]);
+  expect((await primary.deliver('待确认会议'))[0]?.text).toContain('/#/v3/meetings/' + primary.projectId);
+});
+
 it('privately tells only the verified host about a finished meeting, and only when meetings are enabled', async () => {
   const { bridge, db, port, pilot, gateway, conversation, meetings, send, options: { chatDb, store, access }, profiles } = await fixture();
   await bridge.poll();
@@ -647,3 +694,61 @@ it('privately tells only the verified host about a finished meeting, and only wh
   expect(chatDb.get('SELECT body,preview,state FROM wps_minutes')).toEqual({ body: null, preview: '', state: 'expired' });
   expect(meetings).toHaveBeenCalledTimes(1);
 });
+
+it('delivers only an assigned action, reminds once per deadline and requires host acceptance', async () => {
+  const { app, service, headers, projectId, signIn, login, me, alice, send, profiles } = await webFixture();
+  const host = (await signIn()).cookie;
+  login.mockResolvedValueOnce({ companyId, wpsUserId: 'wps-alice', expiresIn: 600 });
+  const owner = (await signIn()).cookie;
+  const execute = async (cookie: string, path: string, payload: object) => app.inject({
+    method: 'POST', url: '/rd-api/api/meetings' + path, payload,
+    headers: { ...headers, cookie, 'x-csrf-token': (await me(cookie)).json().csrfToken, 'idempotency-key': randomUUID() },
+  });
+  const list = async (cookie: string) => (await app.inject({ url: '/rd-api/api/meetings?projectId=' + projectId, headers: { ...headers, cookie } })).json();
+  const note = await execute(host, '', { projectId, title: '私人标题', text: '仅主持人可见的背景。需要检查导出。', requestId: randomUUID() });
+  expect(note.statusCode, note.body).toBe(201);
+  const action = note.json().actions[0];
+  const edit = (cookie: string, expectedVersion: number, follow: object) => execute(cookie, '/actions/' + action.id, { expectedVersion, follow });
+  const tick = async (offset = 0) => service.scheduler.tick(new Date(Date.now() + offset));
+  const deadline = new Date(Date.now() + 120_000).toISOString();
+  const assignment = { op: 'assign', userId: alice.userId, deadline };
+  expect((await edit(host, 1, { ...assignment, userId: 'unknown' })).statusCode).toBe(403);
+  expect((await edit(host, 1, assignment)).json()).toMatchObject({ tracking: { phase: 'offered' } });
+  const inbox = await list(owner);
+  expect(inbox.notes).toEqual([]);
+  expect(inbox.assigned).toMatchObject([{ id: action.id, text: '需要检查导出' }]);
+  expect(JSON.stringify(inbox)).not.toMatch(/私人标题|仅主持人可见/);
+  await tick();
+  expect(send.mock.calls[0]?.[0]).toMatchObject({ target: 'user', id: 'wps-alice', text: expect.stringContaining('请认领') });
+  expect(send.mock.calls[0]?.[0].text).not.toMatch(/私人标题|仅主持人可见|noteId/);
+  expect((await edit(host, 2, { op: 'claim' })).statusCode).toBe(403);
+  expect((await edit(owner, 2, { op: 'claim' })).statusCode).toBe(200);
+  expect((await edit(owner, 2, { op: 'claim' })).statusCode).toBe(409);
+  await tick();
+  expect(send.mock.calls.at(-1)?.[0].id).toBe('wps-bob');
+  await tick(70_000);
+  await tick(80_000);
+  await tick(160_000);
+  await tick(90_000_000);
+  const output = () => send.mock.calls.map(([m]) => m.text);
+  for (const label of ['即将到期','已逾期','逾期未完成']) expect(output().filter(t => t.includes(label))).toHaveLength(1);
+  expect((await edit(owner, 3, { op: 'reschedule', deadline: new Date(Date.now() + 300_000).toISOString() })).statusCode).toBe(200);
+  await tick(400_000);
+  expect(output().filter(t => t.includes('已逾期'))).toHaveLength(2);
+  expect((await edit(owner, 4, { op: 'submit', evidence: '验收编号 99' })).statusCode).toBe(200);
+  expect((await edit(owner, 5, { op: 'accept' })).statusCode).toBe(403);
+  expect((await edit(host, 5, { op: 'return', reason: '请补日志' })).statusCode).toBe(200);
+  await tick(500_000);
+  expect(output().filter(t => t.includes('已逾期'))).toHaveLength(2);
+  expect((await edit(owner, 6, { op: 'submit', evidence: '补充日志 99' })).statusCode).toBe(200);
+  expect((await edit(host, 7, { op: 'accept' })).json()).toMatchObject({ state: 'done', tracking: { phase: 'accepted' } });
+  profiles.delete('wps-alice');
+  const before = output().length;
+  await tick(100_000_000);
+  expect(output()).toHaveLength(before);
+  expect((await list(host)).notes[0].actions[0].tracking.delivery).toBe('pending');
+  profiles.set('wps-alice', { active: false, email: null });
+  await tick(200_000_000);
+  expect(output()).toHaveLength(before);
+  expect((await list(host)).notes[0].actions[0].tracking.delivery).toBe('failed');
+}, 60_000);
