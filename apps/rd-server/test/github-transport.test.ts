@@ -106,16 +106,21 @@ it('only retries transient API reads and respects throttling', async () => {
   expect((await get()).status).toBe(401);
 });
 
-it('ranks live DNS answers by TLS time, avoids failed addresses and drops expired records', async () => {
+it('ranks routes by response time and only reuses recently rotated DNS answers after a fresh check', async () => {
   const { endpoints } = await import(new URL('../../../deploy/github-egress.mjs', import.meta.url).href);
   let now = 1;
   const slow = '192.0.2.1',
     fast = '192.0.2.2';
   let answers = [slow, fast];
+  const probes: string[] = [];
+  let stalled = false;
   const pool = endpoints(
     'github.com',
     async () => answers.map((address) => ({ address, ttl: 30 })),
-    async (_host: string, ip: string) => (ip === fast ? 30 : 550),
+    async (_host: string, ip: string) => {
+      probes.push(ip);
+      return ip === fast ? (stalled ? Infinity : 30) : 550;
+    },
     () => now
   );
   expect(await pool.candidates()).toEqual([fast, slow]);
@@ -125,5 +130,21 @@ it('ranks live DNS answers by TLS time, avoids failed addresses and drops expire
   expect(await pool.candidates()).toEqual([fast, slow]);
   answers = [slow];
   now += 10000;
+  probes.length = 0;
+  expect(await pool.candidates()).toEqual([fast, slow]);
+  expect(probes).toContain(fast);
+  stalled = true;
   expect(await pool.candidates()).toEqual([slow]);
+  now += 300000;
+  probes.length = 0;
+  expect(await pool.candidates()).toEqual([slow]);
+  expect(probes).not.toContain(fast);
+});
+
+it('checks the sole route again when the first probe fails', async () => {
+  const { endpoints } = await import(new URL('../../../deploy/github-egress.mjs', import.meta.url).href);
+  const costs = [Infinity, 42];
+  const pool = endpoints('github.com', async () => [{ address: '192.0.2.1', ttl: 20 }], async () => costs.shift());
+  expect(await pool.candidates()).toEqual([]);
+  expect(await pool.candidates()).toEqual(['192.0.2.1']);
 });

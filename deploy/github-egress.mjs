@@ -2,11 +2,39 @@
 import { Resolver } from 'node:dns/promises';
 import net from 'node:net';
 import tls from 'node:tls';
+import https from 'node:https';
 import { pathToFileURL } from 'node:url';
 
 export const idleMs = 660_000;
 
-function handshake(host, ip) {
+// Some routes accept TCP and TLS but stall on the first HTTP request. This
+// anonymous check sends no repository, identity, or user request to the origin.
+function measure(host, ip) {
+  if (host === 'github.com')
+    return new Promise((resolve) => {
+      const start = performance.now();
+      const req = https.request({
+        hostname: ip,
+        servername: host,
+        port: 443,
+        rejectUnauthorized: true,
+        agent: false,
+        method: 'HEAD',
+        path: '/robots.txt',
+        headers: { host, 'user-agent': 'starmate-egress' },
+      });
+      const deadline = setTimeout(() => req.destroy(), 3500);
+      req.once('response', (res) => {
+        if (res.statusCode === 200) resolve(performance.now() - start);
+        res.resume();
+      });
+      req.on('error', () => resolve(Infinity));
+      req.once('close', () => {
+        clearTimeout(deadline);
+        resolve(Infinity);
+      });
+      req.end();
+    });
   return new Promise((resolve) => {
     const start = performance.now();
     const s = tls.connect({ host: ip, port: 443, servername: host, rejectUnauthorized: true });
@@ -23,11 +51,11 @@ function handshake(host, ip) {
 }
 
 const resolver = new Resolver({ timeout: 1500, tries: 2 });
-export function endpoints(host, lookup = resolver.resolve4.bind(resolver), probe = handshake, now = Date.now) {
+export function endpoints(host, lookup = resolver.resolve4.bind(resolver), probe = measure, now = Date.now) {
   const entries = new Map();
   let refresh;
   const live = () => {
-    for (const [ip, row] of entries) if (row.until <= now()) entries.delete(ip);
+    for (const [ip, row] of entries) if (row.expires <= now()) entries.delete(ip);
     return [...entries.values()];
   };
   async function update() {
@@ -37,6 +65,9 @@ export function endpoints(host, lookup = resolver.resolve4.bind(resolver), probe
       if (!net.isIPv4(address)) continue;
       const row = entries.get(address) ?? { ip: address, cost: Infinity, checked: 0, retryAt: 0 };
       row.until = now() + Math.max(1, Math.min(ttl, 60)) * 1000;
+      // The resolver may rotate a single answer. Keep recent Git candidates
+      // briefly, but require a fresh authenticated HTTPS check beyond DNS TTL.
+      row.expires = host === 'github.com' ? now() + 300000 : row.until;
       entries.set(address, row);
     }
   }
@@ -50,17 +81,18 @@ export function endpoints(host, lookup = resolver.resolve4.bind(resolver), probe
       return refresh;
     },
     async candidates() {
-      if (!live().length) await this.refresh();
+      if (!live().some((row) => row.until > now())) await this.refresh();
       const rows = live()
-        .sort((a, b) => a.retryAt - b.retryAt)
+        .sort((a, b) => a.retryAt - b.retryAt || b.until - a.until)
         .slice(0, 6);
       const valid = rows.filter((row) => row.retryAt <= now());
       const choices = valid.length ? valid : rows;
       await Promise.all(
         choices.map(async (row) => {
-          if (row.checked && now() - row.checked < 12000) return;
+          if (Number.isFinite(row.cost) && row.checked && row.until > now() && now() - row.checked < 12000) return;
           row.pending ??= probe(host, row.ip).then((cost) => {
             row.cost = cost;
+            row.retryAt = Number.isFinite(cost) ? 0 : now() + 20000;
             row.checked = now();
             row.pending = undefined;
           });
@@ -68,7 +100,7 @@ export function endpoints(host, lookup = resolver.resolve4.bind(resolver), probe
         })
       );
       return choices
-        .filter((row) => row.until > now())
+        .filter((row) => row.expires > now() && Number.isFinite(row.cost))
         .sort((a, b) => a.cost - b.cost || a.retryAt - b.retryAt)
         .map((row) => row.ip);
     },
@@ -102,7 +134,7 @@ function dial(ip) {
 }
 
 async function relay(client, pool) {
-  client.setTimeout(idleMs, () => client.destroy());
+  client.setKeepAlive(true, 20000).setTimeout(idleMs, () => client.destroy());
   const addresses = await pool.candidates();
   for (const ip of addresses) {
     if (client.destroyed) return;
@@ -116,12 +148,18 @@ async function relay(client, pool) {
       return;
     }
     // Never replay a TLS stream. Once connected only a new, authorized read can retry.
+    let lastRead = Date.now();
+    peer.setKeepAlive(true, 20000).on('data', () => {
+      lastRead = Date.now();
+    });
+    let closing = false;
     const close = () => {
-      if (!peer.bytesRead || (peer.bytesRead < 6000 && Date.now() - begin > 10000)) pool.failed(ip);
+      if (closing) return;
+      closing = true;
+      if (!peer.bytesRead || Date.now() - lastRead > 10000) pool.failed(ip);
       peer.destroy();
       client.destroy();
     };
-    const begin = Date.now();
     const hello = setTimeout(() => {
       pool.failed(ip);
       close();
