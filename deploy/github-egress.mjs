@@ -1,6 +1,7 @@
 // Dedicated ClusterIP relay. Keep TLS and authentication end-to-end at the Git/API clients.
 import { Resolver } from 'node:dns/promises';
 import net from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import tls from 'node:tls';
 import https from 'node:https';
 import { pathToFileURL } from 'node:url';
@@ -104,6 +105,19 @@ export function endpoints(host, lookup = resolver.resolve4.bind(resolver), probe
         .sort((a, b) => a.cost - b.cost || a.retryAt - b.retryAt)
         .map((row) => row.ip);
     },
+    // A cold resolver can return a single unreachable address for an entire TTL.
+    // Wait through DNS rotation before spending a Git retry. No client bytes
+    // have been forwarded. API calls retain their own short response budget.
+    async ready(closed, wait = delay) {
+      let addresses = await this.candidates();
+      if (host !== 'github.com') return addresses;
+      for (let i = 0; i < 7 && !addresses.length && !closed(); i++) {
+        await wait(6500);
+        if (closed()) return [];
+        addresses = await this.candidates();
+      }
+      return addresses;
+    },
     failed(ip) {
       const row = entries.get(ip);
       if (row) {
@@ -135,7 +149,7 @@ function dial(ip) {
 
 async function relay(client, pool) {
   client.setKeepAlive(true, 20000).setTimeout(idleMs, () => client.destroy());
-  const addresses = await pool.candidates();
+  const addresses = await pool.ready(() => client.destroyed);
   for (const ip of addresses) {
     if (client.destroyed) return;
     const peer = await dial(ip);

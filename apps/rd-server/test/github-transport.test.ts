@@ -148,3 +148,17 @@ it('checks the sole route again when the first probe fails', async () => {
   expect(await pool.candidates()).toEqual([]);
   expect(await pool.candidates()).toEqual(['192.0.2.1']);
 });
+
+it('waits for Git DNS rotation before giving up, without delaying the API or a closed connection', async () => {
+  const { endpoints } = await import(new URL('../../../deploy/github-egress.mjs', import.meta.url).href);
+  let now = 1;
+  const lookup = async () => [{ address: now >= 12000 ? '192.0.2.2' : '192.0.2.1', ttl: 10 }];
+  const measure = async (_host: string, ip: string) => (ip === '192.0.2.1' ? Infinity : 80);
+  const pause = async (ms: number) => { now += ms; };
+  const git = endpoints('github.com', lookup, measure, () => now);
+  const api = endpoints('api.github.com', lookup, measure, () => now);
+  expect(await api.ready(() => false, pause)).toEqual([]);
+  expect(await git.ready(() => true, pause)).toEqual([]);
+  expect(now).toBe(1);
+  expect(await git.ready(() => false, pause)).toEqual(['192.0.2.2']);
+});
