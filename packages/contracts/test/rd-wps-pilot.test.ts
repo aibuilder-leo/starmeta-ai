@@ -3,6 +3,14 @@ import {
   WpsGatewayRpc, wpsGroupProgress, wpsGroupSupplement, wpsTaskNumbers, wpsGroupSyncConfig, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
 } from '../src/rd';
 
+it('accepts only bounded personal WPS reads with no caller-selected CLI arguments or credentials', () => {
+  const command = WpsGatewayRpc.cliRead.input.shape.operation;
+  expect(command.parse({kind:'me'})).toEqual({kind:'me'});
+  for(const op of [{kind:'send'}, {kind:'me',token:'extra'}, {kind:'document',fileId:'../x'},
+    {kind:'meetings',days:61}, {kind:'transcript',meetingId:'abc',args:['--token-type','app']}])
+    expect(command.safeParse(op).success).toBe(false);
+});
+
 it('keeps WPS web login identity, tokens and redirect targets off the browser protocol', () => {
   const challenge = 'a'.repeat(43);
   const request = { challenge, code: 'temporary' };

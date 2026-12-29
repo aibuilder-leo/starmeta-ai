@@ -32,6 +32,7 @@ export interface WpsGatewayOptions {
   /** 读取试点成员主持的会议。需要另外申请会议权限，部署入口默认开启。 */
   meetings?: boolean;
   meetingHosts?: string[];
+  cliPath?: string | undefined;
   webOrigin?: string;
   httpProxy?: string;
   proxyServerName?: string;
@@ -139,7 +140,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     key: readFileSync(join(proxyDir, 'tls.key')),
     servername: opts.proxyServerName || new URL(opts.httpProxy).hostname,
   } : undefined;
-  const client = new OfficialWpsClient({ appId, appSecret, companyId, webOrigin: opts.webOrigin, ...(proxy ? { proxy } : {}) });
+  const client = new OfficialWpsClient({ appId, appSecret, companyId, cliPath: opts.cliPath, webOrigin: opts.webOrigin, ...(proxy ? { proxy } : {}) });
   // 每次收发或读取历史都向 WPS 核对该群的完整成员名单。
   async function verifiedGroup(chatId: string) {
     const members = groupUsers.get(chatId);
@@ -321,6 +322,14 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           if (!input) return respond(res,400);
           if (!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId)) return respond(res,403);
           return respond(res,200,WpsGatewayRpc.meetingAccess.output.parse(await grants.connect(input)));
+        }
+        case '/cliRead': {
+          const input=WpsGatewayRpc.cliRead.input.safeParse(raw).data;
+          if(!input)return respond(res,400);
+          if(!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId))return respond(res,403);
+          const reply=WpsGatewayRpc.cliRead.output.parse(await grants.read(input));
+          log.info('wps_cli_read',{operation:input.operation.kind,status:reply.result.status});
+          return respond(res,200,reply);
         }
         case '/document': {
           const input=WpsGatewayRpc.document.input.safeParse(raw).data;

@@ -1,5 +1,6 @@
+import { runWpsCli } from './wps-cli';
 import { createHash, createHmac } from 'node:crypto';
-import { P1IntegrationId, requestHash, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
+import { type WpsCliRead, P1IntegrationId, requestHash, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
 import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import type { z } from 'zod';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
@@ -11,6 +12,7 @@ import { workbenchPath } from './workbench-path';
  * 应用凭证换取令牌、KSO-1 签名、确认应用所属租户后才收发。凭证与上游响应不进入错误或日志。
  */
 export interface OfficialWpsOptions {
+  cliPath?: string | undefined;
   baseUrl?: string; appId: string; appSecret: string; companyId: string;
   /** 卡片里的工作项链接前缀，例如企业工作台的公开地址。 */
   publicOrigin?: string;
@@ -119,7 +121,7 @@ export class OfficialWpsClient implements WpsClient {
     const device = flow === 'device';
     const params = new URLSearchParams({client_id:this.opts.appId});
     if (device) {
-      params.set('scope', ['kso.meeting_minutes.read','kso.meeting_minutes_content.read',
+      params.set('scope', ['kso.meeting.read','kso.meeting_minutes.read','kso.meeting_minutes_content.read',
         'kso.meeting_recording.read','kso.meeting_recording_content.read','kso.user_base.read',...(documents?['kso.airpage.read']:[])].join(' '));
     } else {
       params.set('client_secret',this.opts.appSecret);
@@ -140,10 +142,48 @@ export class OfficialWpsClient implements WpsClient {
       !!profile.externalIdHash && profile.externalIdHash===proof.externalHash);
   }
 
-  async personalDocument(token:string,fileId:string){
+  private cli(token:string,method:'GET'|'POST',path:string,args:string[]) {
+    return runWpsCli(this.opts.cliPath??'',args,method,path,()=>
+      this.request(path,{method,headers:this.headers(token,method,path)},'resource'));
+  }
+
+  async personalCli(token:string,op:WpsCliRead):Promise<z.infer<typeof WpsGatewayRpc.cliRead.output>['result']> {
+    try {
+      if(op.kind==='document')return await this.personalDocument(token,op.fileId,true);
+      if(op.kind==='me'){
+        const me=await this.cli(token,'GET','/v7/users/current',['user','me']);
+        const display=me.user_name??me.name;
+        const name=typeof display==='string'?display.trim().slice(0,128):'';
+        return name?{status:'ready',text:name,truncated:false}:{status:'empty'};
+      }
+      if(op.kind==='meetings'){
+        const end=Math.floor(this.now()/1000),start=end-op.days*86400;
+        const page=await this.cli(token,'GET',`/v7/meetings?end_time=${end}&page_size=20&start_time=${start}`,
+          ['meeting','list','--start',String(start),'--end',String(end)]);
+        if(!Array.isArray(page.items))return {status:'unavailable'};
+        const rows=page.items.slice(0,20).flatMap(item=>{
+          const m=object(item),id=WpsResourceId.safeParse(m?.id).data;
+          return id?[{id,title:typeof m?.subject==='string'?m.subject.slice(0,160):'',end:Number(m?.end_time)||null}]:[];
+        });
+        return rows.length?{status:'ready',text:JSON.stringify(rows),truncated:!!page.next_page_token}:{status:'empty'};
+      }
+      for(const kind of ['minutes','recordings'] as const){
+        const ids=await this.meetingParts(op.meetingId,kind,token,true);
+        if(!ids.length)continue;
+        const {text,truncated}=await this.joinTranscript(op.meetingId,kind,ids,token,true);
+        if(text)return {status:'ready',text,truncated};
+      }
+      return {status:'empty'};
+    } catch(error) {
+      return {status:error instanceof MeetingPermissionError?'forbidden':'unavailable'};
+    }
+  }
+
+  async personalDocument(token:string,fileId:string,cli=false){
     const path='/v7/airpage/'+encodeURIComponent(WpsResourceId.parse(fileId))+'/export_to_json';
-    const response=await this.request(path,{method:'POST',headers:this.headers(token,'POST',path)},'resource');
-    const text=airpageText(object(response.data)?.content);
+    const data=cli?await this.cli(token,'POST',path,['api','post',path]):
+      object((await this.request(path,{method:'POST',headers:this.headers(token,'POST',path)},'resource')).data);
+    const text=airpageText(data?.content);
     return text?{status:'ready' as const,text:text.slice(0,WPS_MINUTES_CHARS),truncated:text.length>WPS_MINUTES_CHARS}:{status:'empty' as const};
   }
 
@@ -325,8 +365,8 @@ export class OfficialWpsClient implements WpsClient {
     return WpsMeeting.omit({ resource: true }).safeParse({ meetingId, subject: subject || 'WPS 会议', hostId: host.user_id, endedAt }).data;
   }
 
-  private async meetingParts(meetingId: string, kind: WpsMeeting['resource']['kind'], userToken?: string) {
-    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`, userToken, 'resource');
+  private async meetingParts(meetingId: string, kind: WpsMeeting['resource']['kind'], userToken?: string, cli=false) {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`, userToken, 'resource',cli);
     if (!Array.isArray(data?.items)) throw new OutboxRetryableError('wps_meeting_parts_invalid');
     const parts = data.items.map(item => {
       const part = object(item);
@@ -377,10 +417,10 @@ export class OfficialWpsClient implements WpsClient {
     return this.joinTranscript(meetingId, resource.kind, ids);
   }
 
-  private async joinTranscript(meetingId: string, kind: WpsMeeting['resource']['kind'], ids: string[], userToken?: string) {
+  private async joinTranscript(meetingId: string, kind: WpsMeeting['resource']['kind'], ids: string[], userToken?: string,cli=false) {
     let text = '';
     for (const id of ids.slice(0, 8)) {
-      const part = await this.transcriptPart(meetingId, { kind, id }, userToken);
+      const part = await this.transcriptPart(meetingId, { kind, id }, userToken,cli);
       if (!part) return { text: null, truncated: false };
       text += (text ? '\n' : '') + part;
       if (text.length > WPS_MINUTES_CHARS) break;
@@ -389,8 +429,8 @@ export class OfficialWpsClient implements WpsClient {
   }
 
   /** 转写可能晚于会后资源就绪。官方字段名为 sentenses。 */
-  private async transcriptPart(meetingId: string, resource: WpsMeeting['resource'], userToken?: string) {
-    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`, userToken, 'resource');
+  private async transcriptPart(meetingId: string, resource: WpsMeeting['resource'], userToken?: string,cli=false) {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`, userToken, 'resource',cli);
     const lines = (Array.isArray(data?.paragraphs) ? data.paragraphs : []).flatMap(item => {
       const paragraph = object(item), name = object(paragraph?.speaker)?.name;
       const text = (Array.isArray(paragraph?.sentenses) ? paragraph.sentenses : []).map(sentence => object(sentence)?.text).filter(value => typeof value === 'string').join('').trim();
@@ -399,7 +439,11 @@ export class OfficialWpsClient implements WpsClient {
     return lines.join('\n').trim();
   }
 
-  private async get(path: string, userToken?: string, mode: 'history' | 'resource' = 'history') {
+  private async get(path: string, userToken?: string, mode: 'history' | 'resource' = 'history',cli=false) {
+    if(cli){
+      if(!userToken)throw new Error('wps_personal_token_required');
+      return this.cli(userToken,'GET',path,['api','get',path]);
+    }
     const token = userToken ?? await this.credentials();
     return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, mode)).data);
   }

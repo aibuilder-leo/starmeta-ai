@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { WpsPilotBridge } from './wps-pilot';
-import { WpsReadRequest, WpsConnection, WpsConnectionRequest, WpsHostedRequest, WpsHostedResult, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingImport, WpsMeetingGrantResult } from '@starmeta-ai/contracts/rd';
+import { type WpsCliRead, WpsConnection, WpsConnectionRequest, WpsHostedRequest, WpsHostedResult, WpsMeetingEntry, WpsMeetingConfirmation, WpsMeetingGrant, WpsMeetingImport, WpsMeetingGrantResult } from '@starmeta-ai/contracts/rd';
 import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { WpsWebAuth } from './wps-web';
@@ -49,9 +49,10 @@ export interface P1HttpOptions {
   controlPlane?: ControlPlane;
   platformAdmins?: readonly PlatformAdmin[];
   auth: AuthService;
-  readPersonal?: WpsPilotBridge['readPersonal'];
+  cliRead?: WpsPilotBridge['cliRead'];
   meetingAccess?: WpsPilotBridge['meetingAccess'];
   hosted?: WpsPilotBridge['hosted'];
+  wpsMeeting?: Pick<WpsPilotBridge,'hasMeetingGrant'|'importMeeting'>;
   wpsWeb?: WpsWebAuth;
   redirectUri: URL;
   access: SqliteProjectAccess;
@@ -149,7 +150,7 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
-  'POST /api/wps/read', 'POST /api/wps/connection', 'POST /api/wps/hosted', 'POST /api/wps/meeting-grant', 'POST /api/wps/meeting-import',
+  'POST /api/wps/connection', 'POST /api/wps/hosted', 'POST /api/wps/meeting-grant', 'POST /api/wps/meeting-import',
   'POST /api/personal-agent', 'POST /api/personal-agent/:id', 'DELETE /api/personal-agent/:id',
   'POST /api/discovery',
   'POST /api/goals',
@@ -471,8 +472,12 @@ export class P1Http {
   }
 
   chatIdentity(req: FastifyRequest) {
-    const { session } = this.identity(req);
-    return { owner: this.userKey(req), active: () => this.sessionActive(session) };
+    const { caller,session } = this.identity(req);
+    const active=()=>this.sessionActive(session);
+    const {cliRead,preview}=this.options;
+    const wps=cliRead && !preview && session.provider!=='wps' && caller.kind==='user'
+      ? (operation:WpsCliRead)=>cliRead(caller,operation,active) : undefined;
+    return { owner: this.userKey(req), active, ...(wps?{wps}:{}) };
   }
 
   private handoffChat(req: FastifyRequest, handoffs: P1Handoffs, taskRef: string) {
@@ -732,16 +737,6 @@ export class P1Http {
       if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
       return WpsConnection.parse(result);
     });
-    app.post('/api/wps/read',async(req,reply)=>{
-      reply.header('Cache-Control','private, no-store');
-      const {caller,guard}=this.personalRepositorySession(req,true);
-      const form=WpsReadRequest.safeParse(req.body).data;
-      if(!form||req.url.includes('?'))throw new AuthError('validation');
-      const result=await this.options.readPersonal?.(caller,form,()=>{guard();return true;});
-      guard();
-      if(!result)throw new AuthError('forbidden');
-      return result;
-    });
     app.post('/api/wps/hosted', async (req, reply) => {
       reply.header('Cache-Control', 'private, no-store');
       const { caller, session } = this.identity(req);
@@ -755,11 +750,13 @@ export class P1Http {
     app.post('/api/wps/meeting-import', { bodyLimit: 192 * 1024 }, async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
       const { caller, session } = this.identity(req);
-      if (!this.options.wpsWeb || session.provider === 'wps') throw new AuthError('forbidden');
-      const form = WpsMeetingImport.safeParse(req.body).data;
+      const meetings=this.options.wpsMeeting??this.options.wpsWeb;
+      if (!meetings || session.provider === 'wps' || this.options.preview) throw new AuthError('forbidden');
+      const form = WpsMeetingImport.safeParse(req.body).data ??
+        (this.options.wpsMeeting && WpsMeetingConfirmation.safeParse(req.body).data);
       if (!form || req.url.includes('?')) throw new AuthError('validation');
       this.cardDispatcher(req, form.projectId);
-      const result = await this.options.wpsWeb.importMeeting(caller, form, () => this.sessionActive(session));
+      const result = await meetings.importMeeting(caller, form, () => this.sessionActive(session));
       if (!result) throw new AuthError('forbidden');
       return WpsMeetingGrantResult.parse(result);
     });
@@ -768,7 +765,11 @@ export class P1Http {
       const { caller, session } = this.identity(req);
       const query = WpsMeetingGrant.pick({ projectId: true }).safeParse(req.query).data;
       if (!query) throw new AuthError('validation');
-      const launch = session.provider === 'wps' ? null : this.options.wpsWeb?.meetingEntry(caller, query.projectId) ?? null;
+      if(session.provider==='wps'||this.options.preview)return {launch:null};
+      if(this.options.wpsMeeting){
+        return this.options.wpsMeeting.hasMeetingGrant(caller,query.projectId) ? {launch:null,personal:true} : {launch:null};
+      }
+      const launch = this.options.wpsWeb?.meetingEntry(caller, query.projectId) ?? null;
       return WpsMeetingEntry.parse({ launch });
     });
     app.get('/api/auth/me', async (req, reply) => {

@@ -11,6 +11,7 @@ import type { DshModelConfig } from '../dsh-coding';
 import { DSH_ENGINE_VERSION, disabledSdkPlugins, dshSourceRoot, launchDsh } from '../dsh-process';
 import { authorized, body, json, openRuntimeListener } from '../runtime-http';
 import type { ChatRun, ChatRuntime } from './service';
+import { wpsContext } from './wps-tool';
 import { handoffPrompt } from './handoff-prompt';
 
 const profile = 'starmate-chat-v1';
@@ -68,9 +69,20 @@ export class DshChatRuntime implements ChatRuntime {
       try {
         const requested = await body(request) as { messages?: unknown[] };
         if (!Array.isArray(requested.messages)) return json(response, 400, { error: 'invalid_prompt' });
-        const result = await this.fetchImpl(`${config.baseUrl}/chat/completions`, {
+        const endpoint=`${config.baseUrl}/chat/completions`;
+        const headers={ 'content-type':'application/json', ...(config.apiKey?{authorization:`Bearer ${config.apiKey}`}:{}) };
+        if(input.wps) {
+          const context=await wpsContext(text,input.wps,async body=>{
+            const res=await this.fetchImpl(endpoint,{method:'POST',redirect:'error',signal,headers,
+              body:JSON.stringify({model:config.model,...body,...modelLimits(config)})});
+            if(!res.ok){await res.body?.cancel();throw new Error('wps_plan_failed');}
+            return res.json();
+          },signal);
+          requested.messages.push(...context);
+        }
+        const result = await this.fetchImpl(endpoint, {
           method: 'POST', redirect: 'error', signal,
-          headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) },
+          headers: { ...headers, accept: 'text/event-stream' },
           body: JSON.stringify({ model: config.model, stream: true, messages: requested.messages, ...modelLimits(config) }),
         });
         if (!result.ok || !result.body || !result.headers.get('content-type')?.includes('text/event-stream')) {
@@ -93,7 +105,7 @@ export class DshChatRuntime implements ChatRuntime {
         ...disabled.map((id) => ({ id, disabled: true })),
         { id: 'system-prompt', config: { includeHarnessIdentity: false, includeRuntimeContext: false } },
         { id: 'sessions', config: { root: join(home, 'sessions'), compression: 'none' } },
-        { insert: [{ id: 'starmate-chat', name: join(dshSourceRoot, 'chat/worker.ts'), config: { port: proxy.port, token, home, chatId, ...(system ? { system } : {}) } }] },
+        { insert: [{ id: 'starmate-chat', name: join(dshSourceRoot, 'chat/worker.ts'), config: { port: proxy.port, token, home, chatId, ...(input.wps ? {system:'你是星伴，可以按用户本轮要求查询本人授权的 WPS 资料。'} : system ? { system } : {}) } }] },
       ]), { mode: 0o600 });
       worker = await launchDsh({ home, profile, proxy, signal });
       let completed = false;

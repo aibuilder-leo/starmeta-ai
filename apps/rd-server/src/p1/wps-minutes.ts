@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsHostedRequest, type WpsHostedResult, type WpsMeetingImport, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsHostedRequest, type WpsHostedResult, type WpsMeetingConfirmation, type WpsMeetingImport, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { MeetingNotes } from '../chat/meeting-notes';
 import { meetingKnowledgeEnabled } from '../knowledge/meetings';
 import { knowledgeRedactor } from '../knowledge/redaction';
@@ -11,7 +11,7 @@ import type { WpsTransport } from '../wps-gateway-client';
 import type { ProjectAccess } from './ports';
 import type { WpsGroupResult } from './wps-groups';
 
-type Grant = WpsMeetingGrant | WpsMeetingImport;
+type Grant = WpsMeetingGrant | WpsMeetingImport | WpsMeetingConfirmation;
 type Input = { projectId: string; chatId: string; chatType: 'p2p' | 'group'; requestId: string; caller: CallerContext; active: (originGroup?: string) => boolean };
 type Row = { id: string; kind: 'group' | 'meeting'; title: string; chat_id: string | null; body: string | null; preview: string; code: string; at: number; expires_at: number };
 
@@ -306,9 +306,10 @@ export class WpsMinutes {
       const primary = copy ? { text: copy.text, truncated: false } : resource
         ? await this.options.gateway.transcript({ meetingId, hostId, resource }).catch(() => undefined)
         : grant && 'code' in grant ? await this.options.gateway.hostTranscript?.({ meetingId, hostId, endedAt, code: grant.code, kind: grant.kind }).catch(() => undefined) : undefined;
-      const result = primary ?? (!grant && input.active()
+      const personal = !grant || (!('code' in grant) && !copy);
+      const result = primary ?? (personal && input.active()
         ? await this.options.gateway.personalTranscript?.({account:requestHash([input.caller.issuer,input.caller.subjectId]),hostId,meetingId,endedAt}).catch(()=>undefined) : undefined);
-      if (result && 'status' in result && result.status==='forbidden' && !grant)
+      if (result && 'status' in result && result.status==='forbidden' && personal)
         return {privateText:'请先在工作台「会议纪要」连接本人 WPS 完成个人授权，再用原确认码重试。'};
       if (!result) return { privateText: '暂时读不到会议转写，请稍后用同一个确认码重试。如果一直失败，请管理员核对会议内容读取权限和企业导出策略。' };
       if (!('text' in result)) return { privateText: grantErrors[result.status] };

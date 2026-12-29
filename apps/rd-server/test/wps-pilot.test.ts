@@ -106,6 +106,27 @@ async function enterpriseSession(app: FastifyInstance, code: 'alice' | 'bob', ba
   return Object.fromEntries(callback.cookies.filter(c => c.value).map(c => [c.name, c.value]));
 }
 
+it('workbench confirmation keeps the project on this origin and uses only the host grant',async()=>{
+  const {app,projectId,send,personalTranscript,hostTranscript}=await webFixture(true,'',true);
+  await vi.waitFor(()=>expect(send).toHaveBeenCalledTimes(1),{timeout:10000});
+  const confirmation=/确认码为 ([A-F0-9]{8})/u.exec(send.mock.calls[0]![0].text)?.[1];
+  const bob=await enterpriseSession(app,'bob'),alice=await enterpriseSession(app,'alice');
+  const entry=async(cookies:typeof bob)=>(await app.inject({url:entryPath(projectId),cookies})).json();
+  expect(await entry(alice)).toEqual({launch:null});
+  expect(await entry(bob)).toEqual({launch:null,personal:true});
+  const write=async(cookies:typeof bob)=>{
+    const csrf=(await app.inject({url:'/rd-api/api/auth/me',cookies})).json().csrfToken;
+    return app.inject({method:'POST',url:'/rd-api/api/wps/meeting-import',cookies,payload:{projectId,confirmation},
+      headers:{'x-csrf-token':csrf,'idempotency-key':randomUUID(),origin:'https://rd.example.test'}});
+  };
+  expect((await write(alice)).statusCode).toBe(403);
+  expect(personalTranscript).not.toHaveBeenCalled();
+  expect((await write(bob)).json()).toMatchObject({saved:true});
+  expect(personalTranscript).toHaveBeenCalledWith(expect.objectContaining({hostId:'wps-bob',meetingId:'m1'}));
+  expect(hostTranscript).not.toHaveBeenCalled();
+  expect(await entry(bob)).toEqual({launch:null});
+});
+
 it('主持人可用本场私信码导入个人转写，拒绝跨人、错场、重复和夹带凭证', async () => {
   const { app, service, projectId, meeting, send, hostTranscript } = await webFixture(true);
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10000 });
@@ -128,7 +149,7 @@ it('主持人可用本场私信码导入个人转写，拒绝跨人、错场、�
   expect(send.mock.calls.at(-1)![0]).toMatchObject({ target: 'user', id: meeting.hostId, text: expect.stringContaining('noteId=') });
 });
 
-async function webFixture(withMeetings = false, basePath = '') {
+async function webFixture(withMeetings = false, basePath = '', workbenchEntry=false) {
   const { server, bridge, pilot, gateway, login, bob, alice, profiles, projectId, meetings, send, pull } = await fixture();
   const headers = { host: 'wps.example.test', 'x-forwarded-proto': 'https', 'x-starmate-wps': '1',
     origin: 'https://wps.example.test', 'content-type': 'application/json' };
@@ -147,7 +168,10 @@ async function webFixture(withMeetings = false, basePath = '') {
     gateway.hostTranscript = hostTranscript;
     meetings.mockResolvedValue({ meetings: [meeting] });
   }
-  const wps = { companyId, pilot, gateway, web, meetings: withMeetings };
+  const personalTranscript=vi.fn<NonNullable<WpsTransport['personalTranscript']>>(async()=>
+    ({status:'ready',text:'主持人：周五复核。',truncated:false}));
+  if(workbenchEntry)gateway.personalTranscript=personalTranscript;
+  const wps = { companyId, pilot, gateway, web, meetings: withMeetings,workbenchEntry };
   const service = openServer(server.dataDir, { backgroundTasks: withMeetings,
     p1: createWritableP1(server.dataDir, { ...auth, wps }), wpsPilot: wps });
   cleanup.push(() => service.release());
@@ -177,7 +201,7 @@ async function webFixture(withMeetings = false, basePath = '') {
   };
   const me = (cookie: string, override = {}) => app.inject({ url: prefix + '/me', headers: { ...headers, cookie, ...override } });
   return { service, app, headers, auth, start, prefix, post, me, begin, redeem, signIn, login, bob, alice, profiles, projectId,
-    meeting, meetings, hostTranscript, send, pull };
+    meeting, meetings, hostTranscript,personalTranscript, send, pull };
 }
 
 it('rejects the meeting entry in a read-only preview even with a signed-in enterprise account', async () => {

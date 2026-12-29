@@ -4,9 +4,9 @@ import { z } from 'zod';
 import type { OfficialWpsClient } from './wps-official';
 
 type Access = z.infer<typeof WpsGatewayRpc.meetingAccess.input>;
-type Read = z.infer<typeof WpsGatewayRpc.personalTranscript.input>|z.infer<typeof WpsGatewayRpc.document.input>;
+type Read = z.infer<typeof WpsGatewayRpc.cliRead.input>|z.infer<typeof WpsGatewayRpc.personalTranscript.input>|z.infer<typeof WpsGatewayRpc.document.input>;
 type Pending = { documents:boolean; challenge:string; code:string; expires:number; next:number; interval:number };
-type Client = Pick<OfficialWpsClient,'meetingAuthorization'|'sameHost'|'personalMinutes'> & Partial<Pick<OfficialWpsClient,'personalDocument'>>;
+type Client = Pick<OfficialWpsClient,'meetingAuthorization'|'sameHost'|'personalMinutes'> & Partial<Pick<OfficialWpsClient,'personalDocument'|'personalCli'>>;
 const secret = z.string().min(1).max(8192).regex(/^[!-~]+$/);
 const tokens = z.object({access_token:secret,refresh_token:secret.optional(),expires_in:z.int().positive()});
 const device = z.object({verification_uri:z.literal('https://openapi.wps.cn/view/oauth/device/verify'),
@@ -117,15 +117,23 @@ export class MeetingAccess {
     try {
       const grant=this.load(owner,input.grant);
       if (!grant&&input.grant) update.grant=null;
-      if (!grant || ('fileId' in input && !grant.documents)) return {status:'forbidden'};
+      if (!grant || (('fileId' in input || ('operation' in input && input.operation.kind==='document')) && !grant.documents)) return {status:'forbidden'};
       let token=grant.access;
       if (grant.expires<Date.now()+60_000 && grant.refresh) {
         const response=await this.client.meetingAuthorization('refresh',grant.refresh);
         if (response.error==='invalid_grant') { update.grant=null; return {status:'forbidden'}; }
         const data=tokens.parse(response);
-        if (!await this.client.sameHost(data.access_token,input.hostId,'fileId' in input?input:undefined)) { update.grant=null; return {status:'identity'}; }
+        if (!await this.client.sameHost(data.access_token,input.hostId,'meetingId' in input?undefined:input)) { update.grant=null; return {status:'identity'}; }
         update.grant=this.seal(owner,{...data,refresh_token:data.refresh_token??grant.refresh},grant.until,grant.documents);
         token=data.access_token;
+      }
+      if('operation' in input) {
+        if(!this.client.personalCli)return {status:'unavailable'};
+        if(!await this.client.sameHost(token,input.hostId,input)) {
+          update.grant=null;
+          return {status:'identity'};
+        }
+        return await this.client.personalCli(token,input.operation);
       }
       if('fileId' in input){
         if(!this.client.personalDocument||!await this.client.sameHost(token,input.hostId,input)){

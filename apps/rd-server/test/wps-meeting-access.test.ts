@@ -26,6 +26,7 @@ function setup(){
   const client={
     meetingAuthorization:vi.fn<OfficialWpsClient['meetingAuthorization']>().mockResolvedValueOnce(device).mockResolvedValue(grant),
     sameHost:vi.fn<OfficialWpsClient['sameHost']>().mockResolvedValue(true),
+    personalCli:vi.fn<OfficialWpsClient['personalCli']>().mockResolvedValue({status:'ready',text:'甲',truncated:false}),
     personalMinutes:vi.fn<OfficialWpsClient['personalMinutes']>().mockResolvedValue({status:'ready',text:'纪要',truncated:false}),
   };
   const access=persistent(db,client);
@@ -75,6 +76,22 @@ it('keeps tokens encrypted across a restart, refreshes only for the bound host a
   db.close();
 });
 
+it('binds CLI operations to the connected user, scope and current grant',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  await access.connect(poll);
+  const operation={kind:'me' as const};
+  expect(await access.read({...user,account:requestHash(['bob']),operation})).toEqual({status:'forbidden'});
+  expect(await access.read({...user,operation:{kind:'document',fileId:'a'}})).toEqual({status:'forbidden'});
+  expect(await access.read({...user,operation})).toMatchObject({text:'甲'});
+  expect(client.personalCli).toHaveBeenCalledWith(grant.access_token,operation);
+  await access.connect({...user,command:{op:'disconnect'}});
+  expect(await access.read({...user,operation})).toEqual({status:'forbidden'});
+  expect(client.personalCli).toHaveBeenCalledTimes(1);
+  db.close();
+});
+
 it('keeps document scope optional and isolates OIDC users',async()=>{
   const {access,client,db}=setup();
   const poll=await challenge(access);
@@ -115,6 +132,7 @@ it('requests delegated smart document access and previews only text from the sel
   }});
   await client.meetingAuthorization('device','',true);
   const scopes=new URLSearchParams(String(calls[0]?.init?.body)).get('scope')?.split(' ');
+  expect(scopes).toContain('kso.meeting.read');
   expect(scopes).toContain('kso.airpage.read');
   expect(scopes).not.toContain('kso.file.read');
   for(const data of [body,JSON.stringify(body),Buffer.from(JSON.stringify(body)).toString('base64')]){

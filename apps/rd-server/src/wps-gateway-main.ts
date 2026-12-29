@@ -20,6 +20,7 @@ try {
     syncGroups: process.env.STARMATE_WPS_GROUP_SYNC ? JSON.parse(process.env.STARMATE_WPS_GROUP_SYNC) : undefined,
     sharedApp: WpsSharedApp.optional().parse(process.env.STARMATE_WPS_SHARED_APP),
     ...meetingConfig(process.env, pilot),
+    cliPath: process.env.STARMATE_WPS_CLI_PATH,
     webOrigin: process.env.STARMATE_WPS_WEB_ORIGIN,
     httpProxy: process.env.STARMATE_WPS_HTTP_PROXY?.trim(),
     proxyServerName: process.env.STARMATE_WPS_PROXY_SERVER_NAME?.trim(),

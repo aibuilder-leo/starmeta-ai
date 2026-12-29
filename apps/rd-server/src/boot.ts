@@ -372,8 +372,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (minutes && opts.wpsPilot.meetings) p1.hosted = bridge.hosted.bind(bridge);
       if(opts.wpsPilot.gateway.meetingAccess){
         p1.meetingAccess = bridge.meetingAccess.bind(bridge);
-        p1.readPersonal = bridge.readPersonal.bind(bridge);
+        p1.cliRead = bridge.cliRead.bind(bridge);
+        conversation.cliRead = p1.cliRead;
       }
+      if(opts.wpsPilot.workbenchEntry || !opts.wpsPilot.web) p1.wpsMeeting=bridge;
       if (meetingNotes) meetingNotes.directory = projectId => bridge!.meetingMembers(projectId);
       if (opts.wpsPilot.web) {
         if (opts.wpsPilot.web.origin === p1.redirectUri.origin) throw new Error('wps_web_requires_separate_origin');

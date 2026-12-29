@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { ChatSend, requestHash, TaskCardAcceptance, TaskCardGenerate, WpsReply, WpsTurn, wpsDecision, wpsDiscussionOnly, wpsDispatchPrefix as command, wpsGroupProgress, wpsGroupSupplement, wpsTaskNumbers, wpsNewTask, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings,
   type CallerContext, type ChatTurn, type TaskCard } from '@starmeta-ai/contracts/rd';
+import type { WpsPilotBridge } from './wps-pilot';
 import type { ChatService } from '../chat/service';
 import type { TaskCards } from '../chat/task-cards';
 import { startFromCard } from '../chat/task-start';
@@ -46,6 +47,7 @@ export function wpsAccountKey(caller: CallerContext, projectId: string, bindingK
 
 /** Only normalized, authenticated mentions or private messages reach this boundary. */
 export class WpsConversation {
+  cliRead?: WpsPilotBridge['cliRead'];
   private readonly messages = new MinuteLimit(20);
   private readonly drafts = new MinuteLimit(6);
 
@@ -230,7 +232,8 @@ export class WpsConversation {
       try { this.authorize(input, 'read'); return true; } catch { return false; }
     };
     const turn = chat.send(scope.owner, id, ChatSend.parse({ text: input.text, requestId: turnId(scope.origin, input.requestId) }),
-      allowed, undefined, () => this.messages.take(scope.owner));
+      allowed, undefined, () => this.messages.take(scope.owner), undefined,
+      input.chatType==='p2p' && this.cliRead ? op=>this.cliRead!(input.caller,op,allowed) : undefined);
     const result = turn.state !== 'running' ? turn : await new Promise<ChatTurn>(resolve => {
       const stop = chat.watch(scope.owner, id, event => {
         if (event.type !== 'turn' || event.data.id !== turn.id || event.data.state === 'running') return;
