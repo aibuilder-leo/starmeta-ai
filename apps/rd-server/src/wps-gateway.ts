@@ -325,7 +325,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
               const resource = await client.meetingResource(id);
               if (resource === undefined) continue;
               // 缺少本人授权时，只有支持此流程的新控制面才能接收无资源的提醒。
-              if (resource === null && !input.hostId && (!loginScope || input.sinceMs === undefined)) { failures++; continue; }
+              if (resource === null && !input.hostId && (input.sinceMs === undefined || (!loginScope && !input.personalConfirmation))) { failures++; continue; }
               found.push({ ...meeting, resource });
             } catch { failures++; }
           }

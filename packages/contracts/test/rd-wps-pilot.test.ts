@@ -145,3 +145,9 @@ it('answers only clear questions in a group and treats everything else as a draf
   for (const text of ['能不能帮我加个导出按钮？', '修复订单显示', '发布到 staging 吗？', '导出要支持按日期筛选', '为什么不直接修复这个问题？', '', '  '])
     expect(wpsMentionIntent(text), text).toBe('request');
 });
+
+it('allows the workbench to advertise personal meeting confirmation without sending credentials',()=>{
+  const query={known:[],sinceMs:123,personalConfirmation:true};
+  expect(WpsGatewayRpc.meetings.input.parse(query)).toEqual(query);
+  expect(WpsGatewayRpc.meetings.input.safeParse({...query,token:'extra'}).success).toBe(false);
+});

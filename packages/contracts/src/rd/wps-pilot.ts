@@ -243,7 +243,7 @@ export const WpsGatewayRpc = {
     output: z.strictObject({ messages: z.array(z.strictObject({ senderId: id, at: z.number().int().positive(), text: z.string().trim().min(1).max(5000) })).max(50) }),
   },
   meetings: {
-    input: z.strictObject({ known: z.array(WpsResourceId).max(200), hostId: id.optional(), window:z.strictObject({from:z.int().positive(),to:z.int().positive(),page:z.string().max(4096).optional()})
+    input: z.strictObject({ known: z.array(WpsResourceId).max(200), personalConfirmation:z.literal(true).optional(), hostId: id.optional(), window:z.strictObject({from:z.int().positive(),to:z.int().positive(),page:z.string().max(4096).optional()})
       .refine(r=>r.from<r.to&&r.to-r.from<=60*86400).optional(), sinceMs: z.number().int().positive().optional() }),
     output: z.strictObject({ meetings: z.array(WpsMeetingOffer).max(20),nextPage:z.string().max(4096).optional() }),
   },
