@@ -1,0 +1,86 @@
+import { z } from 'zod';
+import { IntakeRepairPaths } from './intake';
+
+export const ConnectorProvider = z.enum(['github', 'ezone', 'galaxy']);
+export type ConnectorProvider = z.infer<typeof ConnectorProvider>;
+const code = z.string().regex(/^[1-9]\d{0,15}$/);
+const account = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$/);
+export const GalaxyScope = z.strictObject({
+  spaceId: z.int().positive(),
+  project: code,
+  requirement: code,
+  processorId: z.int().positive(),
+  assignee: account,
+});
+export type GalaxyScope = z.infer<typeof GalaxyScope>;
+const token = z
+  .string()
+  .trim()
+  .regex(/^[!-~]{8,4096}$/);
+export const ConnectorSecret = z.discriminatedUnion('provider', [
+  z.strictObject({ provider: z.literal('github'), token }),
+  z.strictObject({ provider: z.literal('ezone'), token, username: account, company: account }),
+  z.strictObject({ provider: z.literal('galaxy'), token: z.string().regex(/^glx_[A-Za-z0-9_-]{12,256}$/), scope: GalaxyScope }),
+]);
+export type ConnectorSecret = z.infer<typeof ConnectorSecret>;
+const version = z.uuid().nullable();
+export const ConnectorCommand = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('bind'), secret: ConnectorSecret, version }),
+  z.strictObject({ action: z.literal('import'), provider: ConnectorProvider, version }),
+  z.strictObject({ action: z.literal('test'), provider: ConnectorProvider, version: z.uuid() }),
+  z.strictObject({ action: z.literal('remove'), provider: ConnectorProvider, version: z.uuid() }),
+  z.strictObject({
+    action: z.literal('create'),
+    provider: ConnectorProvider.exclude(['galaxy']),
+    version: z.uuid(),
+    repository: z.string().trim().min(3).max(512),
+    name: z.string().trim().min(1).max(80).optional(),
+    baseBranch: z
+      .string()
+      .trim()
+      .regex(/^[\w][\w./-]{0,118}$/)
+      .refine((v) => !v.includes('..'))
+      .optional(),
+  }),
+]);
+export type ConnectorCommand = z.infer<typeof ConnectorCommand>;
+const grant = { version, credential: z.uuid(), days: z.int().min(1).max(90) };
+export const DelegationCommand = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('repository'), ...grant, publish: z.boolean() }),
+  z.strictObject({
+    action: z.literal('galaxy'),
+    ...grant,
+    scope: GalaxyScope,
+    repairPaths: IntakeRepairPaths.optional(),
+    review: z.boolean(),
+  }),
+  z.strictObject({ action: z.literal('revoke'), provider: ConnectorProvider, version: z.uuid() }),
+  z.strictObject({ action: z.literal('verify') }),
+]);
+export type DelegationCommand = z.infer<typeof DelegationCommand>;
+export interface MyConnector {
+  provider: ConnectorProvider;
+  origin: string;
+  importReady: boolean;
+  bound: null | { version: string; account: string; verifiedAt: string; scope?: GalaxyScope; projects: string[] };
+}
+export interface ConnectorsView {
+  secure: boolean;
+  connectors: MyConnector[];
+}
+export interface ProjectDelegations {
+  repository?: { provider: 'ezone' | 'github'; name: string; base: string };
+  grants: {
+    provider: ConnectorProvider;
+    version: string;
+    owner: string;
+    expiresAt: string;
+    publish: boolean;
+    scope?: GalaxyScope;
+    repairPaths?: string[];
+  }[];
+  intakeManaged: boolean;
+}

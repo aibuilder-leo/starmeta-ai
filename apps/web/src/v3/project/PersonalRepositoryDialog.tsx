@@ -87,6 +87,7 @@ export function PersonalRepositoryDialog({ policy, onClose, onCreated, notify, a
   };
 
   return <Dialog open title="接入项目" size="md" onClose={action.busy ? () => undefined : onClose} testId="personal-repository-dialog">
+    {policy.connectors&&<p className="access-note"><a href="#/v3/admin/settings/connectors" onClick={onClose}>从我的连接器接入 GitHub 或 EzOne 项目</a></p>}
     <div className="personal-repo">
       <div className="personal-privacy">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">

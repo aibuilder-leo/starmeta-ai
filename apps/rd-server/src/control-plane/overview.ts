@@ -431,6 +431,10 @@ function projectPublisherStatus(deps:ControlPlaneDeps, project?:ProjectRow) {
   const blocked = { configured:false, simulated:false, label:'当前项目尚无可用的交付连接' };
   if (!project) return blocked;
   try {
+    if (deps.repositoryConnections?.connected(project.id)) {
+      const grant=deps.repositoryConnections.requireRead(project.id);
+      if(!grant?.publish) return {...blocked,label:'仓库只读 · 仅交付差异'};
+    }
     const publisher=publisherForProject(deps,project.id);
     const settings=JSON.parse(project.settings_json) as {codeHostKind?:string;remoteProjectRef?:string};
     if (publisher.mode==='fake') return settings.remoteProjectRef ? blocked : {configured:false,simulated:true,label:'当前使用模拟交付'};

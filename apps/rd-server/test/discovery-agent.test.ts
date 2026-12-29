@@ -62,7 +62,7 @@ it('allows the GitHub read connector only for confirmed latest-branch analysis w
   const row = { source: 'github-app', actor: githubConnectorActor, repository: 'org/repo', remote: 'https://github.com/org/repo.git' };
   const deps = {store:cp.store, state:{p1Active:true}, runtime:{id:'dsh'}, workspace:{dataDir:''},
     sandboxProvider:{id:'pod', health:()=>({available:true})},
-    repositoryConnections:{connection:()=>row, intakePublisher:()=>undefined, githubPublisher:()=>{throw Error('no publisher');}}} as unknown as ControlPlaneDeps;
+    repositoryConnections:{connection:()=>row, connected:()=>undefined, requireRead:()=>undefined, intakePublisher:()=>undefined, githubPublisher:()=>{throw Error('no publisher');}}} as unknown as ControlPlaneDeps;
   const project = {...cp.store.mustProject('a'), gitlab_id:row.repository, settings_json:JSON.stringify({
     cloudAllowed:true, remoteProjectRef:row.repository, codeHostKind:'github'})};
   const source: CardSource = {cardId:'card', stage:'analysis', latestBranch:true, startedBy:{kind:'local'}, title:'读取最新主分支',
@@ -85,7 +85,7 @@ it('checks cloud admission, original EzOne repository and read permission indepe
   const row={source:'ezone-token',actor:'service',repository:'org/repo',remote:'https://example.invalid/org/repo.git'};
   const deps={store:cp.store,state:{p1Active:true},runtime:{id:'dsh'},workspace:{dataDir:''},
     sandboxProvider:{id:'pod',health:()=>({available:true})},
-    repositoryConnections:{connection:()=>row,intakePublisher:()=>({mode:'ezone'})}} as unknown as ControlPlaneDeps;
+    repositoryConnections:{connection:()=>row, connected:()=>undefined, requireRead:()=>undefined,intakePublisher:()=>({mode:'ezone'})}} as unknown as ControlPlaneDeps;
   const project={...cp.store.mustProject('a'),gitlab_id:row.repository};
   const read=()=>assertP1DiscoveryRead(deps,project,'emp');
   expect(read).toThrow(/云端沙箱/);

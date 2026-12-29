@@ -66,7 +66,7 @@ pnpm exec tsx apps/rd-server/scripts/capture-exploration.ts > public-sources.jso
 三栏工作台在「工作回放」旁提供项目入口。个人接入默认关闭。可写 OIDC 环境显式设置 `STARMATE_P1_SELF_ENROLLMENT=1` 或 Helm 的 `writable.selfEnrollment=true` 后，个人和管理员默认打开同一个单地址表单。只读预览、本机开发和平台管理权限保持原状。
 
 - 仅接受 GitHub 或已配置的 `STARMATE_EZONE_ORIGIN` 上不含凭证的 HTTPS 克隆地址。按登录身份保存待授权记录，当前账号可查看和移除。它们不会出现在项目或派活列表中。关闭功能可隐藏入口和停用个人接口，已有待授权记录会保留。
-- HTTP 入口只保存地址。Ezone 尚未提供个人权限核验。个人流程不会使用后台凭证、接受服务器路径或指定他人作为负责人。
+- HTTP 入口只保存地址。此地址表单不核验 EzOne 账号，个人令牌请在「我的连接器」单独绑定。个人流程不会使用后台凭证、接受服务器路径或指定他人作为负责人。
 - 个人 GitHub 检出要求部署为 HTTPS、已配置下述 GitHub App 用户授权且仓库与配置匹配。用户登录的 OIDC 邮箱和 GitHub 已验证邮箱必须匹配。服务端使用 [GitHub 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) 核对[本人已验证邮箱](https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user)、仓库读取权限和[默认分支基线](https://docs.github.com/en/rest/branches/branches#get-a-branch)。条件不足时保留待授权状态。授权绑定当前登录会话和仓库，不调用安装令牌，不保留个人令牌，不开放自动接收和发布。检出完成后仅当前用户成为首任负责人。
 
 #### 平台管理员登记
@@ -692,3 +692,11 @@ node --import tsx apps/rd-server/scripts/agentkit-skill.ts install
 看到 `installed` 或 `unchanged` 后重启工作台。在目标项目新建任务，检查技能快照中的名称和版本，并确认另一项目的新任务未继承该技能。可运行 `pnpm exec vitest run apps/rd-server/test/agentkit-skill.test.ts` 验证模拟目录下的校验、隔离、锁和回退。
 
 回退时按相同停服步骤，保留原项目和版本配置，运行 `node --import tsx apps/rd-server/scripts/agentkit-skill.ts remove`，再重启。移除无需连接云端，后续新任务停止使用该技能，旧任务保留已冻结的材料。更新内容时先移除旧绑定，用新版本重新发布、核对和安装。
+
+### 个人连接器配置
+
+可写 OIDC 工作台启用 `STARMATE_P1_SELF_ENROLLMENT=1`，将独立生成的 32 字节随机密钥以无填充 Base64URL 编码放入服务端 Secret `STARMATE_REPOSITORY_CREDENTIAL_KEY`。已有密钥必须保留。只在已配置该密钥的企业环境开放。需要 EzOne 或 Galaxy 时分别配置 `STARMATE_EZONE_ORIGIN` 和 `STARMATE_GALAXY_ORIGIN`，仅接受 HTTPS 源。确认控制面能校验证书并访问这两个源、GitHub API 和 Git HTTPS 服务。GitHub 使用 PAT，已有的单仓 GitHub App 登录检出流程不变。请优先签发限定仓库、权限和有效期的凭据。
+
+浏览器直接绑定要求 HTTPS。仅在需要离线导入时设置 `STARMATE_CONNECTOR_INBOX` 为服务进程私有的绝对目录，建议使用内存卷。通过受信任通道将 `{issuer,sub,expiresAt,secret}` 写入仅服务用户可读的文件。文件名是 `requestHash([issuer, userId, provider])` 加 `.json`，userId 是星伴内部 ID。sub 必须为本人已登录 OIDC 标识。expiresAt 是不超过 15 分钟的 UTC 到期时间。secret 遵循共享契约 ConnectorSecret。本人在「我的连接器」点击导入时服务校验身份、读取并删除文件，再向上游验证。导入失败需重新准备。请清理未领取或已过期的文件。HTTP 入口不接受直接填写令牌，也不建议作为日常入口。
+
+首次启用前备份控制库与对话库，保留密钥的独立备份。控制库新增 personal_connectors、project_connector_grants、connector_task_grants 以及成员撤权触发器。凭据密文绑定用户、平台、站点和修订。备份按敏感资料保护，不把密钥放入数据库、日志、Git 或员工沙箱。手工配置的接单来源优先，不能被用户委托覆盖。停用前先在工作台撤销委托，确认没有在途工作后再回退镜像。回退时保留新增表，避免恢复旧委托，确需恢复双库时先核对升级后写入。

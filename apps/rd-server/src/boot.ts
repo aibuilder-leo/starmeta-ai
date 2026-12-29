@@ -9,6 +9,7 @@ import { PersonalAgent } from './personal/agent';
 import { GlobalDiscovery } from './discovery/agent';
 import { GoalService } from './goals/service';
 import { ProjectExplorations } from './exploration/agent';
+import { ConnectorIntake } from './connectors/intake';
 import { ProjectIntake } from './intake/service';
 import type { GalaxyCredential } from './intake/galaxy-api';
 import { intakeForWorkbench, readProfiles, type IntakeProfile } from './intake/galaxy';
@@ -288,6 +289,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   let discovery: GlobalDiscovery | undefined;
   let goals: GoalService | undefined;
   let explorations: ProjectExplorations | undefined;
+  let connectorIntake:ConnectorIntake|undefined;
   const intake = new Map<string,ProjectIntake>();
   // Conversations are private account data and live outside the project preview snapshot.
   // 私聊只使用员工身份和职责。项目群仅检索来源可核对的本项目经验。
@@ -319,6 +321,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
             if (!repositories) throw new Error('intake_repository_required');
             repositories.bindIntakePublisher(profile.projectId,publisher);
           }
+        }
+        if(p1 && repositories?.enablePersonalConnectors()) {
+          connectorIntake=new ConnectorIntake(repositories,intake,cp,p1,dataDir,runtime.id==='dsh');
+          connectorIntake.sync();
         }
         // Removing a profile revokes its mandate. Restoring a file must never re-arm it.
         db.run('UPDATE intake_bindings SET enabled=0,version=version+1,rule_json=NULL,grant_hash=NULL,valid_until=NULL ' +
@@ -379,11 +385,11 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (!cp.background) return goals!.idle();
     });
     if (explorations) scheduler.registerRecovery('projectExploration', now => explorations!.tick(now.getTime()));
-    if (intake.size) scheduler.registerRecovery('galaxyIntake', now => { for (const agent of intake.values()) agent.tick(now.getTime()); });
     if (bridge) scheduler.registerRecovery('wps-notify', now => {
       bridge!.notifications.poll();
       if (meetingNotes && !store.getSetting('kill_switch')) bridge!.actions.poll(now);
     });
+    if (intake.size || connectorIntake) scheduler.registerRecovery('galaxyIntake', now => { connectorIntake?.sync(); for (const agent of intake.values()) agent.tick(now.getTime()); });
     scheduler.registerRecovery('designHandoffs', () => cp.designHandoffs.recover());
     if (p1?.operations && !p1.preview) {
       const operations = p1.operations;
@@ -411,7 +417,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     ...(discovery ? { discovery } : {}),
     ...(goals ? { goals } : {}),
     ...(explorations ? { explorations } : {}),
-    ...(intake.size ? { intake } : {}),
+    ...(intake.size || connectorIntake ? { intake,connectorIntake } : {}),
     ...(cards ? { cards } : {}),
     ...(repositories ? { repositories } : {}),
     ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),

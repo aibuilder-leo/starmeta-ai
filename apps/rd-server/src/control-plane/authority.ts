@@ -40,6 +40,7 @@ export function assertP1DiscoveryRead(deps: ControlPlaneDeps, project: ProjectRo
       !deps.store.readyEmployeeProjects(employeeId).includes(project.id) ||
       !employeeProjectPermission(deps.store.database,employeeId,project.id).read)
     throw new RdError(ErrorCodes.unauthorized_action,'当前环境或员工未获准读取项目源码');
+  deps.repositoryConnections?.requireRead(project.id);
   const connection = deps.repositoryConnections?.connection(project.id);
   if (!connection || isIndependentWorkspace(deps.store,project.id)) return assertP1StartEnvironment(deps,project);
   const settings = JSON.parse(project.settings_json) as { codeHostKind?:string; remoteProjectRef?:string };
@@ -72,6 +73,16 @@ export function assertP1StartEnvironment(deps: ControlPlaneDeps, project: Projec
     assertIndependentWorkspace(deps.store, project, deps.workspace.dataDir);
     return;
   }
+  if (deps.repositoryConnections?.connected(project.id)) {
+    deps.repositoryConnections.requireRead(project.id);
+    if (!intake?.baseSha) {
+      const row=deps.repositoryConnections.connected(project.id)!;
+      const remote=git(project.repo_path,['remote','get-url','origin'],deps.workspace.dataDir);
+      if (deps.runtime.id!=='dsh'||sandbox.id==='fake'||remote.status!==0||remote.stdout.trim()!==row.remote||project.gitlab_id!==row.repository)
+        throw new RdError(ErrorCodes.unauthorized_action,'受托项目检出与登记仓库不匹配');
+      return;
+    }
+  }
   if (intake?.baseSha) {
     const row = deps.repositoryConnections?.connection(project.id);
     const origin = git(project.repo_path, ['remote','get-url','origin'], deps.workspace.dataDir);
@@ -103,6 +114,7 @@ export function codeHostForProject(deps: ControlPlaneDeps, projectId: string) {
 
 export function assertP1Repository(deps: ControlPlaneDeps, project: ProjectRow, task?: TaskRow): void {
   const settings = JSON.parse(project.settings_json) as { codeHostKind?: string; remoteProjectRef?: string };
+  deps.repositoryConnections?.requireRead(project.id,true,task?.id);
   const publisher = publisherForProject(deps, project.id);
   if (publisher.mode === 'fake') {
     if (settings.codeHostKind === 'github' || settings.codeHostKind === 'gitlab' || settings.remoteProjectRef) {
@@ -170,6 +182,7 @@ export function fenceTreeRoot(deps: ControlPlaneDeps, rootId: string): void {
 }
 
 export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: DeliveryKind): void {
+  if (delivery==='push'||delivery==='merge_request') deps.repositoryConnections?.requireRead(task.project_id,true,task.id);
   if (delivery !== 'diff' && task.task_kind === 'coding' &&
     (isIndependentWorkspace(deps.store, task.project_id) || isDiffOnlyCard(task) || (task.parent_task_id && isDiffOnlyCard(deps.store.mustTask(task.parent_task_id)))))
     throw new RdError(ErrorCodes.unauthorized_action, '任务卡限定仅交付代码差异');
@@ -190,6 +203,7 @@ export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: 
 }
 
 export function assertCurrentTaskAuthorization(deps: ControlPlaneDeps, task: TaskRow): void {
+  deps.repositoryConnections?.requireRead(task.project_id,false,task.id);
   assertIntakeTask(deps.store.database, task);
   if (!deps.store.readyEmployeeProjects(task.employee_id).includes(task.project_id) ||
       !canReadEmployeeProject(deps.store.database, task.employee_id, task.project_id))

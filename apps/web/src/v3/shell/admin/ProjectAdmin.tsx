@@ -12,6 +12,7 @@ import { adminLink } from '../route';
 import { useRepositorySource } from '../../project/RepositorySource';
 import type { P1WpsBindingView } from '@starmeta-ai/contracts/rd';
 import { ProjectIntegrationsPanel, useIntegrationRead } from '../../settings/ProjectIntegrationsPanel';
+import { Delegations } from './Connectors';
 import { ProjectMembersPanel } from '../../settings/ProjectMembersPanel';
 import type { DutyView, Overview, Project, ProjectSystemView } from '../../types';
 import { Dialog, useAction } from '../../ui';
@@ -67,7 +68,7 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
               <a className="btn sm" href={adminLink('project', item.id === 'tests' ? 'run' : 'members', project.id)}>{item.action}</a> :
               <span className="chip">{item.blocking ? '待处理' : '建议'}</span>}
         </div>)}
-        <div className="task-i"><span className="grow">Ezone 评审发布</span><span className="chip">尚未接入</span></div>
+        <div className="task-i"><span className="grow">Ezone 评审发布</span>{overview.projectRegistration?.selfService?.connectors?<a href={adminLink('project','links',project.id)}>查看授权</a>:<span className="chip">尚未接入</span>}</div>
       </>}
       <div className="grp-t">{ezone ? '分析与分工' : '就绪情况'}</div>{[
         ...(connection?.checkoutOnly ? [['个人检出', '未授权自动接收和发布']] : ezone ? [] : [['仓库' + (connected ? '已连接' : ''), connected ? '就绪' : connection?.github?.pollFailed ? '同步失败' : project.displayHttpUrl ? '已登记' : '未登记'], ['验证命令（测试）', project.commands?.some(c => c.kind === 'test' && c.required) ? '就绪' : '未登记']]),
@@ -79,7 +80,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
       <ProjectEmployees shell overview={overview} project={project} refresh={refresh} onHire={onHire} /></>}
     {tab === 'members' && (canManage && identity?.features?.projectMembers ? <ProjectMembersPanel compact project={project} currentUserId={identity.userId} notify={notify} /> : <p>只有项目负责人可以管理成员。</p>)}
     {tab === 'links' && <><Row label={host + ' 代码托管'}><span className={'chip' + (connected ? ' ok' : '')}>{connection?.checkoutOnly ? '仅本人检出' : ezone ? '已检出' : connected ? '已连接' : connection?.github?.pollFailed ? '同步失败' : '待确认'}</span></Row>
-      {ezone && <Row label="Ezone 评审发布"><span className="chip">尚未接入</span></Row>}
+      {ezone&&!overview.projectRegistration?.selfService?.connectors&&<Row label="Ezone 评审发布"><span className="chip">尚未接入</span></Row>}
+      {identity?.provider!=='wps'&&overview.projectRegistration?.selfService?.connectors&&<Delegations key={project.id+identity?.userId} id={project.id} canManage={canManage} refresh={saved}/>}
       {integrationOwner ? <WpsConnection projectId={project.id} onManage={() => setDialog('integrations')} /> :
         <Row label="WPS 提醒"><span className="chip">{oidcMode ? '由项目负责人管理' : '本地未开放'}</span></Row>}
       {connection?.github && <Row label="自动接收 GitHub Issue 和 PR"><Toggle label="自动接收 GitHub Issue 和 PR" checked={connection.github.enabled}

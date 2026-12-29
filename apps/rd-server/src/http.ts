@@ -8,6 +8,8 @@ import type { GlobalDiscovery } from './discovery/agent';
 import type { GoalService } from './goals/service';
 import { registerGoals } from './goals/http';
 import { discoveryActor, registerDiscovery } from './discovery/http';
+import { registerConnectors } from './connectors/http';
+import type { ConnectorIntake } from './connectors/intake';
 import { registerIntake, intakeAvailability } from './intake/http';
 import type { ProjectIntake } from './intake/service';
 import type { ProjectExplorations } from './exploration/agent';
@@ -171,6 +173,7 @@ export interface HttpOptions {
   discovery?: GlobalDiscovery;
   goals?: GoalService;
   explorations?: ProjectExplorations;
+  connectorIntake?:ConnectorIntake;
   intake?: ReadonlyMap<string,ProjectIntake>;
   cards?: TaskCards;
   repositories?: RepositoryConnections;
@@ -277,6 +280,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   if (options.intake && !options.p1?.preview) registerIntake(app,options.intake,p1);
   if (options.explorations && !options.p1?.preview) registerExplorations(app, options.explorations, p1);
   registerEmployeeModels(app, cp, p1, options.modelProbe);
+  if(p1 && options.repositories && options.connectorIntake && !options.p1?.preview) registerConnectors(app,cp,p1,options.repositories,options.connectorIntake);
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.discussion && !options.p1?.preview) {
     registerGroups(app, cp, options.discussion, p1, options.wpsGroups);
