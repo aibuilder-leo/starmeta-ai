@@ -12,6 +12,8 @@ import { workbenchPath } from './workbench-path';
  * 应用凭证换取令牌、KSO-1 签名、确认应用所属租户后才收发。凭证与上游响应不进入错误或日志。
  */
 export interface OfficialWpsOptions {
+  /** Use the verified bot for directory and host checks. Never send it a personal token. */
+  organization?: Pick<OfficialWpsClient,'activeUser'|'endedMeeting'>;
   cliPath?: string | undefined;
   baseUrl?: string; appId: string; appSecret: string; companyId: string;
   /** 卡片里的工作项链接前缀，例如企业工作台的公开地址。 */
@@ -137,7 +139,7 @@ export class OfficialWpsClient implements WpsClient {
     const user = await this.get('/v7/users/current', token);
     if(user?.company_id!==this.opts.companyId||!boundedId(user.id,128)||(user.status!==undefined&&user.status!=='active'))return false;
     if(!proof?.emailHash)return user.id===hostId;
-    const profile=await this.activeUser(user.id);
+    const profile=await (this.opts.organization ?? this).activeUser(user.id);
     return profile.active && (profile.email ? requestHash(profile.email)===proof.emailHash :
       !!profile.externalIdHash && profile.externalIdHash===proof.externalHash);
   }
@@ -189,7 +191,7 @@ export class OfficialWpsClient implements WpsClient {
 
   async personalMinutes(token: string, hostId: string, meetingId: string, endedAt: number):
     Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>['result']> {
-    const meeting = await this.endedMeeting(meetingId,new Set([hostId]));
+    const meeting = await (this.opts.organization ?? this).endedMeeting(meetingId,new Set([hostId]));
     if (!meeting || meeting.endedAt!==endedAt || !await this.sameHost(token,hostId)) return {status:'identity'};
     let forbidden=false, pending=false;
     for (const kind of ['minutes','recordings'] as const) {
@@ -566,6 +568,10 @@ function airpageText(value:unknown):string {
     if(item.type==='hardBreak'||item.type==='hard_break')return '\n';
     const text=typeof item.text==='string'?item.text:render(item.content??item.children,depth+1);
     return ['paragraph','heading','title','p','tableRow','listItem','codeBlock'].includes(String(item.type))?text+'\n':text;
+  }
+  const page=object(object(value)?.data);
+  if(Array.isArray(page?.mainBody)){
+    return [render(page.title,0).trim(),render(page.mainBody,0).trim()].filter(Boolean).join('\n');
   }
   return render(value,0).trim();
 }

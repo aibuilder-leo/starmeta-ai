@@ -34,8 +34,16 @@ export class WpsGrantStore {
     try {
       const saved=this.db.get<WpsSealedGrant>('SELECT blob,until_ms AS until FROM wps_personal_grants WHERE owner=?',owner);
       const {result,grant}=await run(saved);
-      if(grant===null)this.db.run('DELETE FROM wps_personal_grants WHERE owner=?',owner);
-      else if(grant)this.db.run('INSERT OR REPLACE INTO wps_personal_grants VALUES(?,?,?)',owner,grant.blob,grant.until);
+      // Other workers may have disconnected or reauthorized while the RPC was in flight.
+      if (grant === null && saved) {
+        this.db.run('DELETE FROM wps_personal_grants WHERE owner=? AND blob=?',owner,saved.blob);
+      } else if (grant) {
+        const written = saved
+          ? this.db.run('UPDATE wps_personal_grants SET blob=?,until_ms=? WHERE owner=? AND blob=?',
+            grant.blob,grant.until,owner,saved.blob)
+          : this.db.run('INSERT OR IGNORE INTO wps_personal_grants VALUES(?,?,?)',owner,grant.blob,grant.until);
+        if (!written.changes) throw new Error('wps_grant_changed');
+      }
       return result;
     }finally{this.busy.delete(owner);}
   }

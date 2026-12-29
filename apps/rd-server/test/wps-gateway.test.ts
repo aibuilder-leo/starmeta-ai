@@ -586,3 +586,33 @@ it('keeps the host token local to the requested resource and joins only that mee
     ['/v7/meetings/review', 'Bearer test-token'], ['/v7/meetings/review/recordings', 'Bearer user-token'],
   ]);
 });
+
+it('uses a separate OAuth client for personal grants while keeping the shared robot', async () => {
+  const calls: string[] = [];
+  const upstreamFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (new URL(url).pathname === '/oauth2/device/authorize') {
+      calls.push(new URLSearchParams(String(init.body)).get('client_id')!);
+      return Response.json({device_code:'test',user_code:'ABCD-1234',verification_uri:'https://openapi.wps.cn/view/oauth/device/verify',expires_in:600,interval:5});
+    }
+    return upstreamFetch(url,init);
+  });
+  const personalApp = {appId:'secondary-id',appSecret:'secondary-secret'};
+  service = await launchWpsGateway({ ...app, dataDir, pilot, sharedApp:'secondary', personalApp });
+  const res = await rawPost('/meetingAccess',JSON.stringify({account:requestHash(['u1']),hostId:'u1',command:{op:'start'}}));
+  expect(JSON.parse(res.body).result.status).toBe('challenge');
+  expect(calls).toEqual([personalApp.appId]);
+  expect((await rawPost('/pull','{}')).status).toBe(200);
+});
+
+it('rejects secondary OAuth configured with the primary robot identity',async()=>{
+  await expect(launchWpsGateway({...app,dataDir,pilot,sharedApp:'secondary',
+    personalApp:{appId:app.appId,appSecret:app.appSecret}}).then(g=>g.close())).rejects.toThrow('wps_personal_app_conflict');
+});
+
+it('keeps the robot available without issuing personal grants on a secondary missing its own app',async()=>{
+  service=await launchWpsGateway({...app,dataDir,pilot,sharedApp:'secondary'});
+  const res=await rawPost('/meetingAccess',JSON.stringify({account:requestHash(['u1']),hostId:'u1',command:{op:'start'}}));
+  expect(JSON.parse(res.body).result.status).toBe('unavailable');
+  expect((await rawPost('/pull','{}')).status).toBe(200);
+});

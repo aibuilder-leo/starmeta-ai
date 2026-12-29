@@ -12,6 +12,11 @@ const { WpsPilot, requestHash } = require('node:module').createRequire(process.c
 const pilot = WpsPilot.parse(JSON.parse(env.STARMATE_WPS_PILOT));
 const config = meetingConfig(env, pilot);
 const role = env.STARMATE_WPS_SHARED_APP;
+if (env.STARMATE_WPS_APP_ID && role === 'secondary') {
+  const id = env.STARMATE_WPS_PERSONAL_APP_ID?.trim();
+  if (!id || id.toLowerCase() === env.STARMATE_WPS_APP_ID.trim().toLowerCase() ||
+      !env.STARMATE_WPS_PERSONAL_APP_SECRET_FILE?.trim()) throw Error('secondary needs independent personal OAuth');
+}
 const ids = [...new Set(config.meetingHosts ?? pilot.users.map(p => p.userId))].sort();
 if (!config.meetings || ids.length !== Number(process.argv[2] || pilot.users.length)) throw Error('unexpected meeting scope');
 console.error('WPS meetings enabled, hosts: ' + ids.length);

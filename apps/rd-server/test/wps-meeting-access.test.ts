@@ -142,3 +142,65 @@ it('requests delegated smart document access and previews only text from the sel
   }
   expect(calls).toHaveLength(4);
 });
+
+it('does not let a stale refresh rejection erase a replacement grant from a different worker',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const a=new WpsGrantStore(new Db(db)),b=new WpsGrantStore(new Db(db));
+  const initial={blob:'old',until:Date.now()+86400000},replacement={...initial,blob:'new'};
+  await a.exchange(user,async()=>({result:true,grant:initial}));
+  await a.exchange(user,async saved=>{
+    expect(saved).toEqual(initial);
+    await b.exchange(user,async()=>({result:true,grant:replacement}));
+    return {result:false,grant:null};
+  });
+  expect(await b.exchange(user,async grant=>({result:grant}))).toEqual(replacement);
+  db.close();
+});
+
+it('does not restore access after disconnect while another worker refreshes',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const a=new WpsGrantStore(new Db(db)),b=new WpsGrantStore(new Db(db));
+  const grant={blob:'old',until:Date.now()+86400000};
+  await a.exchange(user,async()=>({result:true,grant}));
+  await expect(a.exchange(user,async()=>{
+    await b.exchange(user,async()=>({result:true,grant:null}));
+    return {result:true,grant:{...grant,blob:'new'}};
+  })).rejects.toThrow();
+  expect(await b.exchange(user,async saved=>({result:saved}))).toBeUndefined();
+  db.close();
+});
+
+it('reads the exported AirPage title and body without including attachments and metadata',async()=>{
+  const data={title:[{type:'text',content:'会议回顾'}],mainBody:[
+    {type:'paragraph',content:[{type:'text',content:'第一'},{type:'text',content:'段'}],attrs:{link:'private'}},
+    {type:'paragraph',content:[{type:'text',content:'第二段'}]},
+  ],comments:[{text:'private'}]};
+  const content=Buffer.from(JSON.stringify({data})).toString('base64');
+  const client=new OfficialWpsClient({appId:'unit',companyId:'test',appSecret:'unit-only',
+    fetch:async()=>Response.json({data:{content,attachment_list:[{text:'private'}]}})});
+  expect(await client.personalDocument('test-delegated','123')).toEqual({
+    status:'ready',text:'会议回顾\n第一段\n第二段',truncated:false,
+  });
+});
+
+it('keeps the rotated envelope across an identity lookup outage without releasing user data',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  await access.connect(poll);
+  vi.advanceTimersByTime(100000);
+  const op={...user,operation:{kind:'me' as const}};
+  client.meetingAuthorization.mockResolvedValueOnce({...grant,access_token:'second',refresh_token:'replacement'});
+  client.sameHost.mockRejectedValueOnce(new Error('upstream unavailable'));
+  expect(await access.read(op)).toEqual({status:'unavailable'});
+  expect(client.personalCli).not.toHaveBeenCalled();
+  const next=persistent(db,client);
+  expect(await next.read(op)).toMatchObject({status:'ready'});
+  expect(client.personalCli).toHaveBeenCalledWith('second',op.operation);
+  vi.advanceTimersByTime(100000);
+  client.meetingAuthorization.mockResolvedValueOnce({error:'invalid_grant'});
+  expect(await next.read(op)).toEqual({status:'forbidden'});
+  expect(client.meetingAuthorization).toHaveBeenLastCalledWith('refresh','replacement');
+  expect(await next.connect({...user,command:{op:'status'}})).toEqual({status:'disconnected'});
+  db.close();
+});
