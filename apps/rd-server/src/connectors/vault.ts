@@ -15,6 +15,7 @@ import {
 } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { recordP1Audit } from '../p1/project-access';
+import { githubRead } from '../repositories/github-transport';
 import { readGalaxyApi } from '../intake/galaxy-api';
 import { readBoundedJson } from '../bounded-json';
 
@@ -211,7 +212,9 @@ export class ConnectorVault {
   }
   private async json(url: string, headers: Record<string, string>) {
     try {
-      const response = await this.request(url, {
+      const response = url.startsWith('https://api.github.com/')
+        ? await githubRead(this.request, url, { headers, credentials: 'omit' })
+        : await this.request(url, {
         headers,
         redirect: 'error',
         credentials: 'omit',

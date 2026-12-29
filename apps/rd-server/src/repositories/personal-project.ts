@@ -1,14 +1,12 @@
-import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { githubRead, checkoutGithub } from './github-transport';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import { CreateProjectBody, ErrorCodes, RdError, personalRepositoryAddress, type PersonalProjectInput } from '@starmeta-ai/contracts/rd';
-import { gitEnv, gitOk } from '../git';
-import { githubCheckoutTimeoutMs, type GithubConnector } from './github-connector';
+import { gitOk } from '../git';
+import { type GithubConnector } from './github-connector';
 import type { RegisterRepository } from './connections';
 
-const exec = promisify(execFile);
 const branch = z.string().min(1).max(120).regex(/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/)
   .refine(s => !s.includes('..') && !s.includes('//') && !s.endsWith('/') && !s.endsWith('.'));
 const repository = z.object({ id: z.number().int().positive(), private: z.literal(false), visibility: z.literal('public'),
@@ -24,8 +22,8 @@ export async function verifyPublic(fetchImpl: typeof fetch, name: string): Promi
   const url = 'https://api.github.com/repos/' + name;
   async function read(path: string): Promise<unknown> {
     try {
-      const response = await fetchImpl(path, { redirect: 'error', credentials: 'omit',
-        headers: { accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(12000) });
+      const response = await githubRead(fetchImpl, path, { credentials: 'omit',
+        headers: { accept: 'application/vnd.github+json' } });
       if (response.ok) return await response.json() as unknown;
     } catch { /* Never expose provider errors, URLs or request bodies. */ }
     throw new RdError(ErrorCodes.not_ready, '无法确认仓库公开可读，请核对地址。私有仓库请先保存地址并授权。');
@@ -46,41 +44,11 @@ export async function inspectPublic(name: string, fetchImpl: typeof fetch, conne
 }
 
 // Use only the public endpoint, without credential helpers, redirects or a worktree checkout.
-export async function anonymousCheckout(home: string, dir: string, head: PublicHead, connector?: GithubConnector) {
+export async function anonymousCheckout(home: string, dir: string, head: PublicHead, connector?: GithubConnector, documents = home) {
   const remote = connector?.publicRemote(head.repository) ?? 'https://github.com/' + head.repository + '.git';
-  const env = gitEnv(home);
-  if (connector) {
-    env.GIT_CONFIG_COUNT = '4';
-    env.GIT_CONFIG_KEY_3 = 'http.extraHeader';
-    env.GIT_CONFIG_VALUE_3 = 'Authorization: ' + connector.authorization;
-  }
-  const attempts = connector ? 3 : 1;
-  let lastFailure: unknown;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    const staging = join(home, `.source-full-${attempt}`);
-    rmSync(staging, { recursive: true, force: true });
-    try {
-      await exec('git', ['-c', 'protocol.version=0', '-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'protocol.allow=never',
-        '-c', 'protocol.' + new URL(remote).protocol.slice(0, -1) + '.allow=always', 'clone',
-        // Public projects are later used for independent workspaces and verification.
-        // Keep the complete history of the selected default branch. A shallow clone
-        // looks successful while silently dropping history required by review and
-        // recovery, and it cannot be repaired after the origin is removed below.
-        '--quiet', '--bare', '--no-tags', '--single-branch', '--branch=' + head.branch,
-        '--', remote, staging], { env, timeout: connector ? githubCheckoutTimeoutMs : 60000, maxBuffer: 128000 });
-      if (gitOk(staging, ['rev-parse', '--is-shallow-repository'], home) === 'true') {
-        throw new RdError(ErrorCodes.not_ready, '公开仓库未完成完整检出，请稍后重试');
-      }
-      renameSync(staging, dir);
-      return;
-    } catch (error) {
-      lastFailure = error;
-      rmSync(staging, { recursive: true, force: true });
-      if (attempt < attempts) await new Promise(resolve => setTimeout(resolve, attempt * 1000));
-    }
-  }
-  if (lastFailure instanceof RdError) throw lastFailure;
-  throw new RdError(ErrorCodes.not_ready, '公开仓库完整检出失败，请稍后重试');
+  await checkoutGithub({ root:join(documents,'github-cache'), actor:'public', repositoryId:String(head.providerId),
+    branch:head.branch, sha:head.sha, remote, home, destination:dir,
+    authorization: connector && 'Authorization: ' + connector.authorization });
 }
 
 function initialize(home: string, dir: string, name: string) {
@@ -116,7 +84,7 @@ export async function createPersonalProject(documents: string, input: PersonalPr
   try {
     if (head && address) {
       if (checkout) await checkout(home, dir, head);
-      else await anonymousCheckout(home, dir, head, connector);
+      else await anonymousCheckout(home, dir, head, connector, documents);
       guard();
       const ref = 'refs/heads/' + head.branch;
       if (gitOk(dir, ['symbolic-ref', 'HEAD'], home) !== ref || gitOk(dir, ['rev-parse', '--verify', ref + '^{commit}'], home) !== head.sha)

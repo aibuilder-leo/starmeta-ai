@@ -1,5 +1,6 @@
 import { ConnectorVault, connectedActor, denied } from '../connectors/vault';
-import type { ConnectorCommand, CallerContext } from '@starmeta-ai/contracts/rd';
+import { checkoutGithub, githubRead, githubTransferMs } from './github-transport';
+import type { CheckoutProgress, ConnectorCommand, CallerContext } from '@starmeta-ai/contracts/rd';
 import { anonymousCheckout, createPersonalProject, inspectPublic, type AnonymousCheckout } from './personal-project';
 import type { ProjectRow } from '../store';
 import type { PersonalProjectInput } from '@starmeta-ai/contracts/rd';
@@ -55,6 +56,7 @@ interface ConnectionContext {
   installation?: number;
   personalEmail?: string;
   connectedId?: string;
+  progress?: (phase: CheckoutProgress['phase']) => void;
   signal?: AbortSignal;
 }
 
@@ -67,6 +69,7 @@ export interface RepositoryOptions {
   ezoneOrigin?: string;
   galaxyOrigin?: string;
   credentialInbox?: string;
+  sealedBinding?: boolean;
   ezoneEnrollment?: EzoneEnrollment;
   authorization?: GithubAuthorization;
   connector?: GithubConnector;
@@ -130,6 +133,7 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
   return { origin, local, basePath: local ? '' : workbenchPath(env.STARMATE_P1_BASE_PATH),
     ...(!local && env.STARMATE_P1_SELF_ENROLLMENT === '1' ? { personalEnrollment: true } : {}),
     ...(env.STARMATE_GALAXY_ORIGIN ? { galaxyOrigin:checkedOrigin(env.STARMATE_GALAXY_ORIGIN) } : {}),
+    ...(env.STARMATE_CONNECTOR_WEB_ENCRYPTION === '1' && !local ? { sealedBinding: true } : {}),
     ...(env.STARMATE_CONNECTOR_INBOX && isAbsolute(env.STARMATE_CONNECTOR_INBOX) ? { credentialInbox:env.STARMATE_CONNECTOR_INBOX } : {}),
     ...(delivery ? { delivery: readGithubDeliveryBinding(delivery) } : {}),
     ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin } : {}), ...(ezoneEnrollment ? { ezoneEnrollment } : {}),
@@ -174,7 +178,8 @@ export function repositoryWebUrl(source: Source, remote: string): string {
 
 async function checkoutRepository(input: { home: string; destination: string; remote: string; branch?: string; username: string; token: string; signal?: AbortSignal }) {
   const authorization = 'Authorization: Basic ' + Buffer.from(input.username + ':' + input.token).toString('base64');
-  await cloneRepository(input, authorization, { signal: input.signal });
+  await cloneRepository(input, authorization, { signal: input.signal,
+    ...(input.remote.startsWith(githubWeb + '/') ? { timeout: githubTransferMs } : {}) });
 }
 
 async function cloneRepository(input: { home: string; destination: string; remote: string; branch?: string }, authorization: string,
@@ -220,6 +225,7 @@ export class RepositoryConnections {
     return this.vault;
   }
 
+  get sealedBinding() { return this.options.sealedBinding === true && !this.local && this.origin.startsWith('http://'); }
   get origin() { return this.options.origin; }
   get basePath() { return this.options.basePath ?? ''; }
   get local() { return this.options.local; }
@@ -242,7 +248,7 @@ export class RepositoryConnections {
   }
 
   async createConnected(c: CallerContext, cmd: Extract<ConnectorCommand,{action:'create'}>, key:string,
-    guard:()=>void, register:RegisterRepository) {
+    guard:()=>void, register:RegisterRepository, progress?: ConnectionContext['progress']) {
     const vault=this.vault??denied();
     const {provider,version,baseBranch,name}=cmd;
     const secret=vault.secret(c.subjectId,provider,version);
@@ -254,7 +260,7 @@ export class RepositoryConnections {
     const actor=connectedActor+requestHash([c.issuer,c.subjectId]);
     const source=secret.provider==='ezone'?{source:'ezone-token' as const,username:secret.username}:{source:'github-token' as const};
     const input=RepositoryTokenConnection.parse({...source,repository,name,baseBranch,token:secret.token});
-    const created=await this.connectRepository(input,{actor,key,remoteOrigin,guard:check,connectedId:result.repoId,
+    const created=await this.connectRepository(input,{actor,key,remoteOrigin,guard:check,progress,connectedId:result.repoId,
       register:(body,save)=>register(body,id=>{save(id);vault.audit(c,provider,'checkout',id);})});
     check();
     if(!this.db.get("SELECT 1 FROM p1_project_members WHERE user_id=? AND project_id=? AND role='owner'",c.subjectId,created.id)) return denied();
@@ -320,7 +326,7 @@ export class RepositoryConnections {
             git(source, ['cat-file', '-e', head.sha + '^{commit}'], home).status !== 0) {
           source = join(home, 'source.git');
           const checkout = this.options.anonymousCheckout ?? anonymousCheckout;
-          await checkout(home, source, head, this.options.connector);
+          await checkout(home, source, head, this.options.connector, this.documents);
           const sha = gitOk(source, ['rev-parse', '--verify', 'refs/heads/' + head.branch + '^{commit}'], home);
           const live = await inspect();
           if (sha !== head.sha || live.providerId !== head.providerId || live.branch !== head.branch || live.sha !== head.sha)
@@ -696,6 +702,7 @@ export class RepositoryConnections {
       let providerRepoId: string | null = context.connectedId??null;
       let defaultBranch: string | undefined;
       let checkedHead: string | undefined;
+      let verifyHead: (() => Promise<string>) | undefined;
       if (!ezone) {
         const headers = { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json' };
         if (input.source === 'github-token') {
@@ -718,6 +725,19 @@ export class RepositoryConnections {
         if(context.connectedId && (context.connectedId!==String(repo.id)||!repo.permissions?.pull)) return denied();
         providerRepoId = String(repo.id);
         defaultBranch = repo.default_branch;
+        if (context.connectedId && !this.options.checkout) {
+          const ref = input.baseBranch ?? defaultBranch;
+          if (!ref || ref === '.' || ref === '..') return denied();
+          const path = githubApi + '/repos/' + routeRepo(repository);
+          verifyHead = async () => {
+            const data = await this.request<{ commit?: { sha?: string } }>(
+              path + '/branches/' + encodeURIComponent(ref), { headers });
+            const sha = data.commit?.sha;
+            if (!sha || !/^[a-f0-9]{40}$/.test(sha)) throw new RdError(ErrorCodes.not_ready, '无法核实 GitHub 分支');
+            return sha;
+          };
+          checkedHead = await verifyHead();
+        }
         if (context.personalEmail) {
           if (repo.permissions?.pull !== true || !defaultBranch || defaultBranch === '.' || defaultBranch === '..') {
             throw new RdError(ErrorCodes.unauthorized_action, '暂时无法确认本人仓库读取权限');
@@ -735,7 +755,14 @@ export class RepositoryConnections {
       directory = mkdtempSync(join(parent, 'repo-'));
       const destination = join(directory, 'checkout.git');
       const branch = input.baseBranch ?? defaultBranch;
-      await (this.options.checkout ?? checkoutRepository)({ home: directory, destination, remote,
+      if (verifyHead && context.connectedId && branch && checkedHead) {
+        await checkoutGithub({ root:join(this.documents,'github-cache'), actor, repositoryId:context.connectedId, branch,
+          sha:checkedHead, remote, home:directory, destination, guard, signal, progress:context.progress,
+          authorization:'Authorization: Basic '+Buffer.from('x-access-token:'+token).toString('base64') });
+        context.progress?.('verifying');
+        guard?.();
+        if (await verifyHead() !== checkedHead) throw new RdError(ErrorCodes.conflict,'GitHub 基线已变化，请重新接入');
+      } else await (this.options.checkout ?? checkoutRepository)({ home: directory, destination, remote,
         ...(branch ? { branch } : {}), username: input.source === 'ezone-token' ? input.username : 'x-access-token', token,
         ...(signal ? { signal } : {}) });
       signal?.throwIfAborted();
@@ -778,7 +805,9 @@ export class RepositoryConnections {
   private async request<T>(url: string, init: RequestInit): Promise<T> {
     let response: Response;
     const timeout = AbortSignal.timeout(12_000);
-    try { response = await this.fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout, redirect: 'error' }); }
+    try { response = url.startsWith(githubApi + '/') && (!init.method || init.method === 'GET')
+      ? await githubRead(this.fetchImpl, url, init)
+      : await this.fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout, redirect: 'error' }); }
     catch { throw new RdError(ErrorCodes.not_ready, '代码托管平台暂不可达'); }
     if ([401, 403, 404].includes(response.status)) throw new RdError(ErrorCodes.unauthorized_action, '账号或 Token 无权访问该仓库');
     if (!response.ok) throw new RdError(ErrorCodes.not_ready, '仓库授权暂不可验证');
