@@ -8,7 +8,7 @@ check() {
   kubectl --kubeconfig "$config" -n "$1" exec -i "deployment/$2" -c "$3" -- node --require tsx/cjs - "$expected" <<'NODE'
 const env = process.env;
 const { meetingConfig } = require('./apps/rd-server/src/wps-meeting-config.ts');
-const { WpsPilot, requestHash } = require('@starmeta-ai/contracts/rd');
+const { WpsPilot, requestHash } = require('node:module').createRequire(process.cwd() + '/apps/rd-server/package.json')('@starmeta-ai/contracts/rd');
 const pilot = WpsPilot.parse(JSON.parse(env.STARMATE_WPS_PILOT));
 const config = meetingConfig(env, pilot);
 const ids = [...new Set(config.meetingHosts ?? pilot.users.map(p => p.userId))].sort();
