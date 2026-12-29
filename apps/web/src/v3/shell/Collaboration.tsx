@@ -279,6 +279,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
   const [notes, setNotes] = useState<MeetingNote[]>([]);
   const [canEdit, setCanEdit] = useState(true);
   const [title, setTitle] = useState(fromGroup?.title ?? ''), [text, setText] = useState(fromGroup?.text ?? '');
+  const [manualOpen,setManualOpen]=useState(Boolean(fromGroup));
   const [selection, setSelected] = useState<MeetingNote>();
   const selected = noteId === undefined || selection?.id === noteId ? selection : undefined;
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -341,7 +342,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
         }
       }
       const note = await post<MeetingNote>('/api/meetings', { title, text, projectId: project.id }, true);
-      setSelected(note); setTitle(''); setText(''); load();
+      setSelected(note); setTitle(''); setText(''); setManualOpen(Boolean(fromGroup)); load();
     } catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
   return <><main className="pane mainpane"><div className="main-head">
@@ -359,18 +360,26 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
       (wps === 'grant' ? <WpsMeetingGrantCard key={project.id} project={project} onSaved={load} /> :
         <WpsMeetingEntryCard key={project.id} projectId={project.id} onSaved={load} />)}
     {!selected && noteId !== undefined ? (error ? <a className="back" href={meetingLink(project.id)}>‹ 返回我的纪要</a>
-      : <div className="empty" role="status">正在读取纪要…</div>) : !selected ? <div className="card"><h2>整理这次讨论</h2>
-      {!fromGroup && <PersonalMeetingLink/>}
+      : <div className="empty" role="status">正在读取纪要…</div>) : !selected ? <section className="notes-manual">
+      {fromGroup ? <h2>整理这次讨论</h2> :
+        <button type="button" className="notes-manual-toggle" aria-controls="manual-minutes" aria-expanded={manualOpen}
+          disabled={busy} onClick={()=>setManualOpen(open=>!open)}>
+          <WorkspaceIcon name="write" size={16}/>手动整理
+          <small>{text||title?'有未提交的草稿':side.speech?'粘贴记录或上传录音':'粘贴会议记录'}</small>
+          <WorkspaceIcon name="chevron" size={16}/>
+        </button>}
+      <div id="manual-minutes" hidden={!manualOpen}>
       {fromGroup && <p className="group-minute-notice">已选取「{fromGroup.title}」最近 {fromGroup.count} 条完整消息。只有你可以查看原文和纪要。</p>}
       <label className="fl minutes-title">会议主题<input type="text" maxLength={100} value={title} onChange={e => setTitle(e.target.value)} placeholder="例如，订单筛选方案讨论" /></label>
-      <div className="composer minutes-body"><textarea rows={9} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />
+      <div className="composer minutes-body"><textarea rows={5} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />
         <div className="cbar">{side.speech && <label className="btn sm">上传录音<input type="file" accept="audio/webm,audio/wav,audio/mp4,audio/ogg,audio/mpeg" disabled={busy} hidden onChange={e => {
           const file = e.target.files?.[0]; if (!file) return;
           setBusy(true); void transcribe(file, controller.current!.signal).then(t => setText(current => current + t)).catch(e => setError(message(e))).finally(() => setBusy(false));
         }} /></label>}<span className="grow" /><Voice enabled={side.speech} onText={value => setText(t => t + value)} />
         <button className="btn ink" disabled={busy || !title.trim() || !text.trim() || text.length > 32000} onClick={() => void organize()}>{busy ? '整理中…' : fromGroup ? '确认并整理为个人纪要' : '整理纪要'}</button></div></div>
       {text.length > 32000 && <p role="alert">原文超过 32000 字，请精简后再整理。</p>}
-      {!fromGroup && <div className="tip">正文和整理结果仅你可见。录音只用于转写，请确认文字后再提交。</div>}</div> :
+      {!fromGroup && <div className="notes-manual-foot"><span>仅本人可见</span><PersonalMeetingLink/></div>}
+      </div></section> :
       <MeetingReader key={selected.id} note={selected}>
       {MeetingListQuery.safeParse({projectId:project.id,noteId:selected.id}).success && <ReviewTools note={selected} members={extra.recipients} edit={canEdit} reload={load}/>}
       {selected.summary.decisions.length > 0 && <section className="notes-decisions">
@@ -397,7 +406,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
     </div></div></main>
     <SidePanel {...side} title="我的纪要">
       {!fromGroup && <button type="button" className="notes-new" onClick={() => {
-        select(); if (matchMedia('(max-width: 900px)').matches) side.onToggle();
+        setManualOpen(true); select(); if (matchMedia('(max-width: 900px)').matches) side.onToggle();
       }}><WorkspaceIcon name="plus" size={16}/>新纪要</button>}
       {fromGroup && !selected && <div className="tip">核对选取内容后再整理，也可以直接返回群聊。</div>}
       {!notes.length && !fromGroup && noteId === undefined && <div className="empty">暂无纪要</div>}

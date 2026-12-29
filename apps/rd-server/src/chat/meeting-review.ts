@@ -20,15 +20,16 @@ const initial=(note:MeetingNote):MeetingReview=>({title:note.title,topic:note.ti
 const active=(review:MeetingReview)=>review.decisions.filter(d=>d.state==='active').map(d=>d.text);
 const topicKey=(topic:string)=>topic.normalize('NFKC').trim().toLowerCase();
 function differences(rows:MeetingRecap[]) {
-  const decisions=new Map<string,string>();
+  const decisions=new Map<string,{text:string;negative:boolean}>();
   const conflicts=new Set<string>();
   for (const row of rows) for (const d of row.decisions) {
     if (d.state==='conflict') conflicts.add(d.text);
     if (d.state!=='active') continue;
     const key=d.text.replace(/(?:决定|同意|不再|暂不|不要|停止|取消|继续|禁止|允许|不|未|否|[，。、\s])/gu,'');
     const old=decisions.get(key);
-    if (key.length>=2 && old && old!==d.text) conflicts.add(old+' ↔ '+d.text);
-    decisions.set(key,d.text);
+    const negative=/(?:不|停止|取消|禁止|未|否)/u.test(d.text);
+    if (key.length>=2 && old && old.negative!==negative) conflicts.add(old.text+' ↔ '+d.text);
+    decisions.set(key,{text:d.text,negative});
   }
   return [...conflicts].slice(0,8);
 }

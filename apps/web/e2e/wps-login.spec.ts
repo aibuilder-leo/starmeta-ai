@@ -207,12 +207,21 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
     expect(entries).toEqual([]);
     await link.click();
   } else await page.goto(portal + '/' + meetingRoute);
-  await expect(page.getByRole('heading', { name: '整理这次讨论' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^手动整理/ })).toHaveAttribute('aria-expanded','false');
+  await expect(page.getByRole('textbox',{name:'会议原文'})).toBeHidden();
   return { scripts, grants, posts, entries };
 }
 
 test('ordinary OIDC skips the meeting grant lookup', async ({ page, baseURL }) => {
   const ordinary = await meetings(page, baseURL!, 'oidc', 1);
+  const manual=page.getByRole('button',{name:/^手动整理/});
+  const body=page.getByRole('textbox',{name:'会议原文'});
+  await manual.click();
+  await body.fill('核对两份材料');
+  await manual.click();
+  await expect(body).toBeHidden();
+  await page.getByRole('button',{name:'新纪要'}).click();
+  await expect(body).toHaveValue('核对两份材料');
   await expect.poll(() => ordinary.entries.length).toBeGreaterThan(0);
   await expect(page.getByRole('heading', { name: /待确认的 WPS 会议/ })).toHaveCount(0);
   expect(ordinary.grants).toEqual([]);

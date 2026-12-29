@@ -220,14 +220,14 @@ function Controls(props: DetailProps) {
     {item.state === 'watching' ? <div>
       <p>跟进至 {stamp(item.dueAt)}</p>
       {item.remindAt && <p>提前提醒 {stamp(item.remindAt)}</p>}
-      <p className="pa-small">{item.task ? '下次检查或提醒 ' + stamp(item.nextCheckAt) : '只作站内提醒，等待你补充材料。'}</p>
+      <p className="pa-small">{item.task || item.meeting ? '下次检查或提醒 ' + stamp(item.nextCheckAt) : '只作站内提醒，等待你补充材料。'}</p>
     </div> : <p className="pa-muted">{{
       once: item.task ? '仅核对了这一次，尚未开启持续跟进。' : '尚未关联工作项，可设置提醒或补充材料。',
       paused: '已暂停检查和提醒，恢复前请确认截止时间。',
       expired: '已到截止时间，需要继续时请重新设置。',
       revoked: '原工作项授权已失效，相关依据已移除。',
       stopped: '已停止检查和提醒，未改动原工作项。',
-      resolved: '你已确认结果，跟进已结束。',
+      resolved: item.meeting ? '跟进已结束，请查看行动项结果。' : '你已确认结果，跟进已结束。',
     }[item.state]}</p>}
     <fieldset disabled={busy}>
       {action ? <ActionForm {...props} action={action} close={() => setAction(undefined)}/> : <>
@@ -235,7 +235,7 @@ function Controls(props: DetailProps) {
           <div className="pa-row">
             <button type="button" className="pa-btn pa-primary" disabled={paused} onClick={() => setAction('watch')}>{watch}</button>
             {active && <button type="button" className="pa-btn" onClick={() => void run({ action: 'pause' })}>暂停跟进</button>}
-            {item.task && <button type="button" className="pa-btn" disabled={paused} onClick={() => void run({ action: 'check' })}>立即核对</button>}
+            {(item.task || item.meeting) && <button type="button" className="pa-btn" disabled={paused} onClick={() => void run({ action: 'check' })}>立即核对</button>}
             <button type="button" className="pa-btn" disabled={paused} onClick={() => setAction('append')}>补充材料</button>
             {!item.task && projects.length > 0 && <button type="button" className="pa-btn" disabled={paused} onClick={() => setAction('link')}>关联工作项</button>}
             <button type="button" className="pa-btn" disabled={paused} onClick={() => setAction('resolve')}>记录结果</button>

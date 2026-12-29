@@ -48,6 +48,7 @@ export function deliveryReceipt(db:Db, projectId:string, taskId:string):MeetingR
     FROM tasks t JOIN artifacts a ON a.task_id=t.id AND a.delivery_version=t.delivery_version AND a.kind='coding_delivery'
     JOIN evidence e ON e.id=a.evidence_id AND e.task_id=t.id AND e.delivery_version=a.delivery_version
       AND e.base_sha=a.base_sha AND e.commit_sha=a.sha256 AND e.stale=0
+      AND a.rowid=(SELECT max(x.rowid) FROM artifacts x WHERE x.task_id=t.id AND x.delivery_version=t.delivery_version AND x.kind IN ('coding_delivery','report'))
     WHERE t.id=? AND t.project_id=? AND t.deleted_at IS NULL AND t.trial=0 AND t.delivery_version>0
     ORDER BY a.rowid DESC LIMIT 1`,taskId,projectId);
   if (!row || !sha.safeParse(row.sha).success) return;
@@ -62,12 +63,14 @@ export function deliveryReceipt(db:Db, projectId:string, taskId:string):MeetingR
   const releases=db.all<MeetingReceipt['releases'][number]>(`SELECT target.name AS environment,r.state,r.updated_at AS at,r.id AS reference
     FROM releases r JOIN deploy_targets target ON r.target_id=target.id AND target.project_id=?
     JOIN tasks t ON t.id=r.task_id AND t.project_id=target.project_id AND t.trial=0 AND t.deleted_at IS NULL
-    WHERE r.sha IN (?,?) AND r.created_at>=? ORDER BY r.updated_at DESC LIMIT 10`,
-    projectId,row.sha,merged?.reference??row.sha,row.at);
+    WHERE t.id=? AND r.sha IN (?,?) AND r.created_at>=? ORDER BY r.updated_at DESC LIMIT 10`,
+    projectId,taskId,row.sha,merged?.reference??row.sha,row.at);
   releases.push(...db.all<MeetingReceipt['releases'][number]>('SELECT d.label AS environment,d.state,d.at,d.reference'+signals+
     " AND d.kind='deploy' AND d.sha IN (?,?) ORDER BY d.at DESC LIMIT 10",projectId,row.at,row.sha,merged?.reference??row.sha));
+  let records:unknown;
+  try {records=JSON.parse(row.tests);} catch { /* Keep the current receipt unverified. */ }
   const tests=z.array(z.object({status:z.string(),simulated:z.boolean().optional(),exitCode:z.number().nullable(),
-    failed:z.number(),unknown:z.number(),notRun:z.number()})).safeParse(JSON.parse(row.tests)).data;
+    failed:z.number(),unknown:z.number(),notRun:z.number()})).safeParse(records).data;
   const real=tests?.filter(t=>!t.simulated)??[];
   const passed=row.passed===1 && real.length===tests?.length && real.every(t=>t.status==='pass' && t.exitCode===0 &&
     !t.failed && !t.unknown && !t.notRun);

@@ -139,8 +139,7 @@ function TaskWatch({projectId,taskId,className}:{projectId:string; taskId:string
 export function PersonalMeetingLink() {
   const { count } = useContext(Entry);
   if (typeof count !== 'number') return null;
-  return <p className="tip">只想自己核对？<a className="btn sm" target="_blank" rel="noopener" href={assistantLink('new')}>打开个人跟进</a>
-    在新页面粘贴摘录，当前内容不会自动带入。</p>;
+  return <a target="_blank" rel="noopener" title="新页面打开，不带入当前内容" href={assistantLink('new')}>打开个人跟进 ↗</a>;
 }
 
 export function AssistantSurface({ overview, route, draft }: { overview: Overview | null; route: AssistantRoute; draft?: DiscoveryDraft }) {

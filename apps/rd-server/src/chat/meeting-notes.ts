@@ -57,10 +57,10 @@ function linkedTasks(db: Db, projectId: string) {
   return latest;
 }
 
-function view(db: Db, row: ActionRow, task: LinkedTask | undefined): MeetingAction {
+function view(db: Db, row: ActionRow, task: LinkedTask | undefined, owner=true): MeetingAction {
   // 方案完成只是中间阶段，后续开发任务完成才算闭环。
   const follow = visibleTracking(db, row.id);
-  const receipt = task && deliveryReceipt(db,row.project_id,task.id);
+  const receipt = owner && task && deliveryReceipt(db,row.project_id,task.id);
   const state = follow ? (row.state === 'open' && (task || follow.phase !== 'offered') ? 'doing' : row.state) : task ? task.state === 'done' && task.stage !== 'design' ? 'done' : 'doing' : row.state;
   return MeetingAction.parse({ id: row.id, ...(receipt ? {receipt} : {}), ...(follow ? { tracking: follow } : {}), text: row.text, kind: row.kind, owner: row.owner, due: row.due, state, version: row.version,
     task: task ? { id: task.id, publicNumber: task.public_number, state: task.state } : null });
@@ -138,7 +138,7 @@ export class MeetingNotes {
     const tasks = linkedTasks(this.db, projectId);
     return this.db.all<ActionRow>(`SELECT a.* FROM meeting_actions a JOIN meeting_tracking t ON a.id=t.action_id
       JOIN meeting_notes n ON n.id=a.note_id WHERE a.project_id=? AND t.user_id=? AND n.created_by<>? AND t.phase<>'withdrawn'
-      ORDER BY a.state='open' DESC,t.deadline`, projectId, userId, userId).map(a => view(this.db, a, tasks.get(a.id)));
+      ORDER BY a.state='open' DESC,t.deadline`, projectId, userId, userId).map(a => view(this.db, a, tasks.get(a.id),false));
   }
 
   /** 我的最近 30 份及更早的未结事项，直链同样校验本人。 */
@@ -208,7 +208,7 @@ export class MeetingNotes {
       if (patch.follow) {
         changeTracking(this.db, id, patch.follow, actor, this.directory(row.project_id), task);
         this.store.audit('meeting.action_' + patch.follow.op, id, {});
-        return view(this.db, this.db.get<ActionRow>('SELECT * FROM meeting_actions WHERE id=?', id)!, task);
+        return view(this.db, this.db.get<ActionRow>('SELECT * FROM meeting_actions WHERE id=?', id)!, task,Boolean(own));
       }
       if (!actor.canEdit) throw new RdError(ErrorCodes.forbidden, '需要项目派活权限');
       if (tracking(this.db, id)) throw new RdError(ErrorCodes.conflict, '已指派的行动项请通过认领、提交和验收更新');
