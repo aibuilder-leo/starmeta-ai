@@ -173,7 +173,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     // client.tenant 在获取令牌后比对 /v7/developer/applications/current 返回的企业 ID。
     await client.tenant();
     db = new DatabaseSync(join(dataDir, 'wps-gateway.sqlite'));
-    const grants = new MeetingAccess(db,client,requestHash([companyId, appId, pilot.projectId, opts.sharedApp]),appSecret);
+    const grants = new MeetingAccess(client,requestHash([companyId, appId, pilot.projectId, opts.sharedApp]),appSecret);
     const queue = inbox(db, requestHash([companyId, appId, pilot, opts.sharedApp, ...(syncGroups ? [syncGroups] : [])]), syncGroups);
     // 核心区断开、没有新消息时也定期清理过期内容。
     cleanup = setInterval(() => {

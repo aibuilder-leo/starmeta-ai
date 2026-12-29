@@ -194,7 +194,7 @@ export class WpsPilotBridge {
     if(pair){
       const bound=this.current(pair);
       if(bound?.caller.issuer!==caller.issuer)return;
-      return {account,hostId:pair.wpsUserId,legacy:wpsAccountKey(caller,pilot.projectId,bound.bindingKey)};
+      return {account,hostId:pair.wpsUserId};
     }
     const match=db.get<{email:string}>(`SELECT lower(e.email) AS email FROM auth_users u JOIN auth_directory_emails e ON e.user_id=u.id
       WHERE u.id=? AND u.issuer=? AND (SELECT COUNT(*) FROM auth_directory_emails WHERE lower(email)=lower(e.email))=1`,caller.subjectId,caller.issuer);

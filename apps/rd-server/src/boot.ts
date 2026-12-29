@@ -360,6 +360,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     if (opts.wpsPilot) {
       if (!p1?.start || p1.preview || !p1.integrations || !chatDb || !chat || !cards || opts.wpsClient) throw new Error('wps_pilot_requires_writable');
       const origin = p1.redirectUri.origin + p1.auth.basePath;
+      opts.wpsPilot.bindGrantStore?.(chatDb);
       if (discussion) wpsGroups = new WpsGroupBridge({ db, chatDb, store, rounds: discussion, access: p1.access,
         start: p1.start, pilot: opts.wpsPilot.pilot, companyId: opts.wpsPilot.companyId, publicOrigin: origin });
       const minutes = meetingNotes && new WpsMinutes({ chatDb, store, notes: meetingNotes, access: p1.access,

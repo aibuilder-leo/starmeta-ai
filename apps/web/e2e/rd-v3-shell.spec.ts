@@ -1426,7 +1426,7 @@ test('会议候选转方案先生成可重试草稿，不直接启动工作项',
       meetingAction:{id:'a1',noteId:'n',noteTitle:'订单评审会'}}});
   });
   await page.goto('/#/v3/meetings/p1?shell=3');
-  await page.getByRole('button',{name:/订单评审会/}).click();
+  await page.getByRole('button',{name:/^订单评审会/}).click();
   await page.getByRole('button',{name:'生成技术方案草稿'}).click();
   await expect(page.locator('.thread').getByRole('button',{name:'重新整理'})).toBeVisible();
   expect(drafts).toHaveLength(1);

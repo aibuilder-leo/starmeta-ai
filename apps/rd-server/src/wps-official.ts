@@ -148,7 +148,7 @@ export class OfficialWpsClient implements WpsClient {
   }
 
   async personalMinutes(token: string, hostId: string, meetingId: string, endedAt: number):
-    Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>> {
+    Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>['result']> {
     const meeting = await this.endedMeeting(meetingId,new Set([hostId]));
     if (!meeting || meeting.endedAt!==endedAt || !await this.sameHost(token,hostId)) return {status:'identity'};
     let forbidden=false, pending=false;

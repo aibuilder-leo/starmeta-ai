@@ -1,6 +1,8 @@
 import {DatabaseSync} from 'node:sqlite';
 import {afterEach,expect,it,vi} from 'vitest';
 import {requestHash} from '@starmeta-ai/contracts/rd';
+import {Db} from '../src/db';
+import {WpsGrantStore} from '../src/wps-gateway-client';
 import {MeetingAccess} from '../src/wps-meeting-access';
 import {OfficialWpsClient} from '../src/wps-official';
 
@@ -10,6 +12,14 @@ const read={...user,meetingId:'one',endedAt:1720000000};
 const start={...user,command:{op:'start' as const}};
 const device={device_code:'private-challenge',user_code:'ABCD-1234',verification_uri:'https://openapi.wps.cn/view/oauth/device/verify',expires_in:600,interval:5};
 const grant={access_token:'private-access',refresh_token:'private-refresh',expires_in:120};
+function persistent(db:DatabaseSync,client:ConstructorParameters<typeof MeetingAccess>[0]){
+  const store=new WpsGrantStore(new Db(db));
+  const gateway=new MeetingAccess(client,'tenant','unit-only');
+  return {
+    connect:(input:Parameters<MeetingAccess['connect']>[0])=>store.exchange(input,async grant=>gateway.connect({...input,grant})),
+    read:(input:Parameters<MeetingAccess['read']>[0])=>store.exchange(input,async grant=>gateway.read({...input,grant})),
+  };
+}
 function setup(){
   vi.useFakeTimers();
   const db=new DatabaseSync(':memory:');
@@ -18,10 +28,10 @@ function setup(){
     sameHost:vi.fn<OfficialWpsClient['sameHost']>().mockResolvedValue(true),
     personalMinutes:vi.fn<OfficialWpsClient['personalMinutes']>().mockResolvedValue({status:'ready',text:'纪要',truncated:false}),
   };
-  const access=new MeetingAccess(db,client,'tenant','unit-only');
+  const access=persistent(db,client);
   return {client,access,db};
 }
-async function challenge(access:MeetingAccess) {
+async function challenge(access:ReturnType<typeof persistent>) {
   const result=await access.connect(start);
   expect(JSON.stringify(result)).not.toContain(device.device_code);
   if(result.status!=='challenge')throw Error(result.status);
@@ -50,9 +60,9 @@ it('keeps tokens encrypted across a restart, refreshes only for the bound host a
   const poll=await challenge(access);
   vi.advanceTimersByTime(5000);
   expect(await access.connect(poll)).toEqual({status:'connected'});
-  const raw=db.prepare('SELECT grant_blob FROM wps_meeting_access').get()!;
-  expect(Buffer.from(raw.grant_blob as Uint8Array).toString()).not.toContain('private-');
-  const next=new MeetingAccess(db,client,'tenant','unit-only');
+  const raw=db.prepare('SELECT blob FROM wps_personal_grants').get()!;
+  expect(Buffer.from(raw.blob as string,'base64url').toString()).not.toContain('private-');
+  const next=persistent(db,client);
   expect(await next.read({...read,hostId:'other'})).toEqual({status:'forbidden'});
   expect(await next.read({...read,account:'b'.repeat(64)})).toEqual({status:'forbidden'});
   vi.advanceTimersByTime(100000);
@@ -65,19 +75,31 @@ it('keeps tokens encrypted across a restart, refreshes only for the bound host a
   db.close();
 });
 
-it('migrates the bound pilot login once, keeps document scope optional and isolates OIDC users',async()=>{
+it('keeps document scope optional and isolates OIDC users',async()=>{
   const {access,client,db}=setup();
   const poll=await challenge(access);
   vi.advanceTimersByTime(5000);
   await access.connect(poll);
-  const actor={hostId:user.hostId,account:requestHash(['issuer','alice']),legacy:user.account};
+  const actor=user;
   expect(await access.connect({...actor,command:{op:'status'}})).toMatchObject({status:'connected'});
-  expect(await access.read(read)).toMatchObject({status:'forbidden'});
-  expect(await access.read({...read,account:actor.account})).toMatchObject({status:'ready'});
+  expect(await access.read(read)).toMatchObject({status:'ready'});
   expect(await access.read({...actor,driveId:'drive',fileId:'file'})).toMatchObject({status:'forbidden'});
   client.meetingAuthorization.mockResolvedValueOnce({error:'invalid_scope'});
   expect(await access.connect({...actor,command:{op:'start',documents:true}})).toMatchObject({status:'scope'});
   expect(await access.connect({...actor,command:{op:'status'}})).toMatchObject({status:'connected'});
   expect(await access.connect({...actor,account:requestHash(['issuer','bob']),command:{op:'status'}})).toMatchObject({status:'disconnected'});
+  db.close();
+});
+
+it('rejects a modified expiry after gateway replacement and cannot refresh another user',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  await access.connect(poll);
+  db.exec('UPDATE wps_personal_grants SET until_ms=until_ms+1');
+  const next=persistent(db,client);
+  expect(await next.read(read)).toEqual({status:'forbidden'});
+  expect(client.personalMinutes).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT 1 FROM wps_personal_grants').get()).toBeUndefined();
   db.close();
 });

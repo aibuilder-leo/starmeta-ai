@@ -184,8 +184,12 @@ export type WpsConnection = z.infer<typeof WpsConnection>;
 export const WpsConnectionRequest = z.strictObject({ projectId:id.optional(), command:WpsConnect });
 export type WpsConnectionRequest = z.infer<typeof WpsConnectionRequest>;
 const digest=z.string().regex(/^sha256:[a-f0-9]{64}$/);
-const binding=z.strictObject({hostId:id,account:digest});
-const personal=binding.extend({legacy:digest.optional(),emailHash:digest.optional(),externalHash:z.string().regex(/^[a-f0-9]{64}$/).optional()});
+// Gateway RPC only. The browser and the model never receive even the sealed grant.
+export const WpsSealedGrant=z.strictObject({blob:z.string().min(40).max(24576).regex(/^[A-Za-z0-9_-]+$/),until:z.int().positive()});
+export type WpsSealedGrant=z.infer<typeof WpsSealedGrant>;
+const binding=z.strictObject({hostId:id,account:digest,grant:WpsSealedGrant.optional()});
+const update={grant:WpsSealedGrant.nullable().optional()};
+const personal=binding.extend({emailHash:digest.optional(),externalHash:z.string().regex(/^[a-f0-9]{64}$/).optional()});
 const documentIds={driveId:WpsResourceId,fileId:WpsResourceId};
 export const WpsReadRequest=z.discriminatedUnion('kind',[
   z.strictObject({kind:z.literal('document'),...documentIds}),
@@ -237,11 +241,11 @@ export const WpsGatewayRpc = {
     }),
     output: transcriptResult,
   },
-  meetingAccess: {input:personal.extend({command:WpsConnect}),output:WpsConnection},
-  document:{input:personal.extend(documentIds),output:transcriptResult},
+  meetingAccess: {input:personal.extend({command:WpsConnect}),output:z.strictObject({result:WpsConnection,...update})},
+  document:{input:personal.extend(documentIds),output:z.strictObject({result:transcriptResult,...update})},
   personalTranscript: {
     input:binding.extend({meetingId:WpsResourceId, endedAt:WpsMeeting.shape.endedAt}),
-    output:transcriptResult,
+    output:z.strictObject({result:transcriptResult,...update}),
   },
   transcript: {
     input: z.strictObject({ meetingId: WpsResourceId, hostId: id, resource: WpsMeetingResource }),

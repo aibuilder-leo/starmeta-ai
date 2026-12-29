@@ -18,6 +18,20 @@ console.error('WPS meetings enabled, hosts: ' + ids.length);
 console.log(requestHash([env.STARMATE_WPS_COMPANY_ID, env.STARMATE_WPS_WEB_APP_ID || env.STARMATE_WPS_APP_ID, pilot, ids, role]));
 NODE
 }
+# The gateway keeps no durable login state. Require a persistent workbench store.
+kubectl --kubeconfig "$config" -n "$2" get deployment "$3" -o json |
+  jq -e --arg container "$4" '
+    .spec.template.spec as $pod |
+    $pod.containers[] | select(.name==$container) |
+    (.env[] | select(.name=="STARMATE_DATA_DIR") | .value) as $data |
+    .volumeMounts[] | select(.mountPath==$data and .readOnly!=true) | .name as $volume |
+    $pod.volumes[] | select(.name==$volume) | .persistentVolumeClaim.claimName | strings | length>0
+  ' >/dev/null || { echo 'Missing persistent workbench data volume' >&2; exit 1; }
+kubectl --kubeconfig "$config" -n "$2" exec "deployment/$3" -c "$4" -- node -e '
+  const db=new (require("node:sqlite").DatabaseSync)(require("node:path").join(process.env.STARMATE_DATA_DIR,"starmate-chats.sqlite"),{readOnly:true});
+  db.prepare("SELECT owner,blob,until_ms FROM wps_personal_grants LIMIT 0").all();
+  db.close();
+'
 workbench=$(check "$2" "$3" "$4")
 gateway=$(check "$5" "$6" "$7")
 [[ -n $workbench && $workbench == "$gateway" ]] || { echo 'WPS pilot mismatch' >&2; exit 1; }
