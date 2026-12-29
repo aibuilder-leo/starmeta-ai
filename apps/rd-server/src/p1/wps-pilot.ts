@@ -347,8 +347,10 @@ export class WpsPilotBridge {
     if (!minutes || !meetings) return;
     const known = minutes.knownMeetings();
     const start = Math.max(minutes.sinceMs() ?? 0, this.opts.meetingStart ?? 0);
-    const sinceMs = this.opts.web && gateway.hostTranscript ? start : undefined;
-    const result = await gateway.meetings({ known, ...(sinceMs ? { sinceMs } : {}) });
+    const personal = (this.opts.workbenchEntry || !this.opts.web) && !!gateway.personalTranscript;
+    const sinceMs = personal || (this.opts.web && gateway.hostTranscript) ? start : undefined;
+    const result = await gateway.meetings({ known, ...(sinceMs ? { sinceMs } : {}),
+      ...(personal && sinceMs ? { personalConfirmation:true } : {}) });
     if (this.stopped) return;
     for (const meeting of result.meetings) {
       if ((!meeting.resource && !sinceMs) || meeting.endedAt * 1000 < start) continue;

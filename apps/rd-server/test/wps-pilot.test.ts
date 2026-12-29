@@ -107,8 +107,9 @@ async function enterpriseSession(app: FastifyInstance, code: 'alice' | 'bob', ba
 }
 
 it('workbench confirmation keeps the project on this origin and uses only the host grant',async()=>{
-  const {app,projectId,send,personalTranscript,hostTranscript}=await webFixture(true,'',true);
+  const {app,projectId,send,personalTranscript,hostTranscript,meetings}=await webFixture(true,'',true);
   await vi.waitFor(()=>expect(send).toHaveBeenCalledTimes(1),{timeout:10000});
+  expect(meetings).toHaveBeenCalledWith({known:[],sinceMs:expect.any(Number),personalConfirmation:true});
   const confirmation=/确认码为 ([A-F0-9]{8})/u.exec(send.mock.calls[0]![0].text)?.[1];
   const bob=await enterpriseSession(app,'bob'),alice=await enterpriseSession(app,'alice');
   const entry=async(cookies:typeof bob)=>(await app.inject({url:entryPath(projectId),cookies})).json();
@@ -171,7 +172,7 @@ async function webFixture(withMeetings = false, basePath = '', workbenchEntry=fa
   const personalTranscript=vi.fn<NonNullable<WpsTransport['personalTranscript']>>(async()=>
     ({status:'ready',text:'主持人：周五复核。',truncated:false}));
   if(workbenchEntry)gateway.personalTranscript=personalTranscript;
-  const wps = { companyId, pilot, gateway, web, meetings: withMeetings,workbenchEntry };
+  const wps = { companyId, pilot, gateway, ...(workbenchEntry?{}:{web}), meetings: withMeetings,workbenchEntry };
   const service = openServer(server.dataDir, { backgroundTasks: withMeetings,
     p1: createWritableP1(server.dataDir, { ...auth, wps }), wpsPilot: wps });
   cleanup.push(() => service.release());
