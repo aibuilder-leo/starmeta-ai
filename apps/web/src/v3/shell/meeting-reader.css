@@ -21,12 +21,12 @@
 .sm-shell .notes-info .late { color: var(--err); }
 .sm-shell :is(.notes-new,.notes-row,.notes-tabs button):focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 
-.sm-shell .thread-inner.notes-layout { width: 100%; max-width: 920px; padding-bottom: 48px; }
+.sm-shell .thread-inner.notes-layout { width: 100%; max-width: 920px; padding-top: 22px; padding-bottom: 48px; }
 .sm-shell .notes-reader { padding-top: 10px; font-size: 14px; line-height: 1.8; color: var(--fg); overflow-wrap: anywhere; }
 .sm-shell .notes-reader h2 { margin: 0; font-size: clamp(22px, 2vw, 28px); line-height: 1.45; font-weight: 660; letter-spacing: -.02em; }
 .sm-shell .notes-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; color: var(--muted-ink); margin: 10px 0 18px; font-size: 12.5px; }
 .sm-shell .notes-meta span { display: inline-flex; align-items: center; gap: 5px; }
-.sm-shell .notes-thread { scroll-padding-top: 56px; }
+.sm-shell .thread.notes-thread { padding-top: 0; scroll-padding-top: 56px; }
 .sm-shell .notes-tabs {
   position: sticky; top: 0; z-index: 2; background: var(--panel);
   display: flex; gap: 26px; margin-bottom: 22px; border-bottom: 1px solid var(--line);
