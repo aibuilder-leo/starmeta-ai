@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# bash deploy/check-wps-meetings.sh KUBECONFIG WB_NAMESPACE WB_DEPLOYMENT WB_CONTAINER GW_NAMESPACE GW_DEPLOYMENT GW_CONTAINER [expected-host-count]
+# bash deploy/check-wps-meetings.sh KUBECONFIG WB_NAMESPACE WB_DEPLOYMENT WB_CONTAINER GW_NAMESPACE GW_DEPLOYMENT GW_CONTAINER [expected-host-count] [expected-role]
 set -euo pipefail
-[[ $# == 7 || $# == 8 ]] || { head -n 2 "$0" >&2; exit 2; }
+[[ $# -ge 7 && $# -le 9 ]] || { head -n 2 "$0" >&2; exit 2; }
 config=$1
 expected=${8:-}
+expected_role=${9:-}
 check() {
-  kubectl --kubeconfig "$config" -n "$1" exec -i "deployment/$2" -c "$3" -- node --require tsx/cjs - "$expected" <<'NODE'
+  kubectl --kubeconfig "$config" -n "$1" exec -i "deployment/$2" -c "$3" -- node --require tsx/cjs - "$expected" "$expected_role" <<'NODE'
 const env = process.env;
 const { meetingConfig } = require('./apps/rd-server/src/wps-meeting-config.ts');
 const { WpsPilot, requestHash } = require('node:module').createRequire(process.cwd() + '/apps/rd-server/package.json')('@starmeta-ai/contracts/rd');
 const pilot = WpsPilot.parse(JSON.parse(env.STARMATE_WPS_PILOT));
 const config = meetingConfig(env, pilot);
 const role = env.STARMATE_WPS_SHARED_APP;
+if (process.argv[3] && role!==process.argv[3]) throw Error('unexpected WPS shared app role');
 const ids = [...new Set(config.meetingHosts ?? pilot.users.map(p => p.userId))].sort();
 if (!config.meetings || ids.length !== Number(process.argv[2] || pilot.users.length)) throw Error('unexpected meeting scope');
 console.error('WPS meetings enabled, hosts: ' + ids.length);
-console.log(requestHash([env.STARMATE_WPS_COMPANY_ID, env.STARMATE_WPS_WEB_APP_ID || env.STARMATE_WPS_APP_ID, pilot, ids, role]));
+if (role==='secondary' && (env.STARMATE_WPS_WEB_ORIGIN || env.STARMATE_WPS_WEB_APP_ID)) throw Error('remove secondary WPS web OAuth configuration');
+const origin = env.STARMATE_WPS_WEB_ORIGIN;
+const webId = env.STARMATE_WPS_APP_ID || env.STARMATE_WPS_WEB_APP_ID;
+if (origin && (!webId || !origin.startsWith('https://') || new URL(origin).origin !== origin))
+  throw Error('invalid WPS web configuration');
+console.log(requestHash([env.STARMATE_WPS_COMPANY_ID, origin || null, origin ? webId : null, pilot, ids, role]));
 NODE
 }
 # The gateway keeps no durable login state. Require a persistent workbench store.

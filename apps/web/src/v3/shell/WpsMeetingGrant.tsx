@@ -75,7 +75,7 @@ function PersonalConfirmation({projectId,onSaved}:{projectId:string;onSaved:()=>
 export function WpsMeetingEntryCard({ projectId, onSaved }: { projectId: string; onSaved: () => void }) {
   const [saved, setSaved] = useState(false);
   const [href, setHref] = useState<string>();
-  const [personal,setPersonal]=useState(false);
+  const [personal,setPersonal]=useState<boolean|'import_only'>(false);
   const [open,setOpen]=useState(location.hash.endsWith('?shell=3&confirm=1'));
   const target=new URL(location.href);
   target.search='';
@@ -87,7 +87,7 @@ export function WpsMeetingEntryCard({ projectId, onSaved }: { projectId: string;
     }).then(async response => {
       if (!response.ok) return;
       const { launch,personal } = WpsMeetingEntry.parse(await response.json());
-      if(personal&&!request.signal.aborted){setPersonal(true);return;}
+      if(personal&&!request.signal.aborted){setPersonal(personal);return;}
       if (!launch || request.signal.aborted) return;
       const destination = new URL(new URL(launch).searchParams.get('url')!);
       if (destination.hash === meetingLink(projectId) + '?shell=3') setHref(launch);
@@ -98,8 +98,8 @@ export function WpsMeetingEntryCard({ projectId, onSaved }: { projectId: string;
   if(personal){
     const done=()=>{setSaved(true);onSaved();};
     return <section className="card blue wps-grant" aria-label="WPS 会议确认">
-      <a className="btn ink" href={target.href} onClick={()=>setOpen(true)}>确认本场 WPS 会议</a>
-      {open&&<PersonalConfirmation projectId={projectId} onSaved={done}/>}
+      {personal===true&&<a className="btn ink" href={target.href} onClick={()=>setOpen(true)}>确认本场 WPS 会议</a>}
+      {personal===true&&open&&<PersonalConfirmation projectId={projectId} onSaved={done}/>}
       <HostImport projectId={projectId} onSaved={done}/>
     </section>;
   }

@@ -18,6 +18,7 @@ type Row = { id: string; kind: 'group' | 'meeting'; title: string; chat_id: stri
 const expired = '确认码无效、已过期或纪要草稿已处理。请重新整理。';
 const grantPath = '在电脑端 WPS 协作的工作台打开「星伴」，进入对应项目的「会议纪要」，输入本场确认码，选择普通纪要或云录制，确认并授权整理';
 const grantErrors = {
+  primary_only: 'WPS 个人授权仅在线上开放。请在线上工作台的会议纪要中选择本场。',
   identity: '请使用主持人本人的 WPS 账号重新授权。',
   forbidden: 'WPS 拒绝了本次访问。请核对会议归属、所选资料的访问权限和企业导出策略。',
   pending: '转写还在生成，请稍后用同一确认码重新授权。',

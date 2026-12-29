@@ -34,8 +34,16 @@ export class WpsGrantStore {
     try {
       const saved=this.db.get<WpsSealedGrant>('SELECT blob,until_ms AS until FROM wps_personal_grants WHERE owner=?',owner);
       const {result,grant}=await run(saved);
-      if(grant===null)this.db.run('DELETE FROM wps_personal_grants WHERE owner=?',owner);
-      else if(grant)this.db.run('INSERT OR REPLACE INTO wps_personal_grants VALUES(?,?,?)',owner,grant.blob,grant.until);
+      // Other workers may have disconnected or reauthorized while the RPC was in flight.
+      if (grant === null && saved) {
+        this.db.run('DELETE FROM wps_personal_grants WHERE owner=? AND blob=?',owner,saved.blob);
+      } else if (grant) {
+        const written = saved
+          ? this.db.run('UPDATE wps_personal_grants SET blob=?,until_ms=? WHERE owner=? AND blob=?',
+            grant.blob,grant.until,owner,saved.blob)
+          : this.db.run('INSERT OR IGNORE INTO wps_personal_grants VALUES(?,?,?)',owner,grant.blob,grant.until);
+        if (!written.changes) throw new Error('wps_grant_changed');
+      }
       return result;
     }finally{this.busy.delete(owner);}
   }
@@ -68,7 +76,8 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
     const companyId = P1IntegrationId.parse(env.STARMATE_WPS_COMPANY_ID);
     const pilot = WpsPilot.parse(JSON.parse(env.STARMATE_WPS_PILOT ?? ''));
     const scope = requestHash([companyId, pilot]);
-    const webOrigin = env.STARMATE_WPS_WEB_ORIGIN;
+    const sharedApp = WpsSharedApp.optional().parse(env.STARMATE_WPS_SHARED_APP);
+    const webOrigin = sharedApp==='secondary' ? undefined : env.STARMATE_WPS_WEB_ORIGIN;
     const appId = env.STARMATE_WPS_WEB_APP_ID;
     const web = webOrigin && webOrigin.startsWith('https://') && URL.canParse(webOrigin) &&
       new URL(webOrigin).origin === webOrigin && appId && P1IntegrationId.safeParse(appId).success
@@ -104,7 +113,6 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       req.on('error', failed);
       req.end(body);
     });
-    const sharedApp = WpsSharedApp.optional().parse(env.STARMATE_WPS_SHARED_APP);
     const start = env.STARMATE_WPS_MEETING_START;
     const meetingStart = start === undefined ? undefined : Date.parse(start);
     if (meetingStart !== undefined && (!Number.isFinite(meetingStart) || meetingStart <= 0 || meetingStart > Date.now()))
@@ -117,13 +125,14 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       groupName: async input => WpsGatewayRpc.groupName.output.parse(await post('groupName', input)),
       history: async input => WpsGatewayRpc.history.output.parse(await post('history', input)),
       meetings: async input => WpsGatewayRpc.meetings.output.parse(await post('meetings', input)),
-      meetingAccess:input=>store.exchange(input,async grant=>
+      meetingAccess:input=>sharedApp==='secondary' && input.command.op!=='disconnect'
+        ? Promise.resolve({status:'primary_only' as const}) : store.exchange(input,async grant=>
         WpsGatewayRpc.meetingAccess.output.parse(await post('meetingAccess',{...input,grant}))),
-      cliRead:input=>store.exchange(input,async grant=>
+      cliRead:input=>sharedApp==='secondary' ? Promise.resolve({status:'primary_only' as const}) : store.exchange(input,async grant=>
         WpsGatewayRpc.cliRead.output.parse(await post('cliRead',{...input,grant}))),
-      document:input=>store.exchange(input,async grant=>
+      document:input=>sharedApp==='secondary' ? Promise.resolve({status:'primary_only' as const}) : store.exchange(input,async grant=>
         WpsGatewayRpc.document.output.parse(await post('document',{...input,grant}))),
-      personalTranscript:input=>store.exchange(input,async grant=>
+      personalTranscript:input=>sharedApp==='secondary' ? Promise.resolve({status:'primary_only' as const}) : store.exchange(input,async grant=>
         WpsGatewayRpc.personalTranscript.output.parse(await post('personalTranscript',{...input,grant}))),
       hostTranscript: async input => WpsGatewayRpc.hostTranscript.output.parse(await post('hostTranscript', input)),
       transcript: async input => WpsGatewayRpc.transcript.output.parse(await post('transcript', input)),

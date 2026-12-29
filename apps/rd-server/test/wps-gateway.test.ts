@@ -588,3 +588,20 @@ it('keeps the host token local to the requested resource and joins only that mee
     ['/v7/meetings/review', 'Bearer test-token'], ['/v7/meetings/review/recordings', 'Bearer user-token'],
   ]);
 });
+
+it('blocks all personal grants on a shared secondary, including legacy web login, and keeps the bot available',async()=>{
+  service=await launchWpsGateway({...app,dataDir,pilot,webOrigin,meetings:true,sharedApp:'secondary'});
+  expect((await rawPost('/login','{"code":"x"}',true,loginScope)).status).toBe(404);
+  expect((await rawPost('/hostTranscript',JSON.stringify(hostGrant),true,loginScope)).status).toBe(404);
+  const who={account:requestHash(['u1']),hostId:'u1',grant:{blob:'x'.repeat(48),until:Date.now()+60000}};
+  const blocked={result:{status:'primary_only'}};
+  for(const command of [{op:'status'},{op:'start',documents:true},{op:'poll',challenge:'d5ecb13d-facd-4d78-b522-6207d9622870'}]){
+    expect(JSON.parse((await rawPost('/meetingAccess',JSON.stringify({...who,command}))).body)).toEqual(blocked);
+  }
+  for(const [path,op] of [['/cliRead',{operation:{kind:'me'}}],['/document',{fileId:'one'}],
+    ['/personalTranscript',{meetingId:hostGrant.meetingId,endedAt:hostGrant.endedAt}]] as const){
+    expect(JSON.parse((await rawPost(path,JSON.stringify({...who,...op}))).body)).toEqual(blocked);
+  }
+  expect(grants).toHaveLength(0);
+  expect((await rawPost('/pull','{}')).status).toBe(200);
+});

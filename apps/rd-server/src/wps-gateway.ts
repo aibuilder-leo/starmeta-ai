@@ -140,7 +140,9 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     key: readFileSync(join(proxyDir, 'tls.key')),
     servername: opts.proxyServerName || new URL(opts.httpProxy).hostname,
   } : undefined;
-  const client = new OfficialWpsClient({ appId, appSecret, companyId, cliPath: opts.cliPath, webOrigin: opts.webOrigin, ...(proxy ? { proxy } : {}) });
+  // Device, web and one-off login all issue user tokens for the same app.
+  const primary = opts.sharedApp !== 'secondary';
+  const client = new OfficialWpsClient({ appId, appSecret, companyId, cliPath: opts.cliPath, webOrigin: primary ? opts.webOrigin : undefined, ...(proxy ? { proxy } : {}) });
   // 每次收发或读取历史都向 WPS 核对该群的完整成员名单。
   async function verifiedGroup(chatId: string) {
     const members = groupUsers.get(chatId);
@@ -174,7 +176,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     // client.tenant 在获取令牌后比对 /v7/developer/applications/current 返回的企业 ID。
     await client.tenant();
     db = new DatabaseSync(join(dataDir, 'wps-gateway.sqlite'));
-    const grants = new MeetingAccess(client,requestHash([companyId, appId, pilot.projectId, opts.sharedApp]),appSecret);
+    const grants = primary && new MeetingAccess(client,requestHash([companyId, appId, pilot.projectId, opts.sharedApp]),appSecret);
     const queue = inbox(db, requestHash([companyId, appId, pilot, opts.sharedApp, ...(syncGroups ? [syncGroups] : [])]), syncGroups);
     // 核心区断开、没有新消息时也定期清理过期内容。
     cleanup = setInterval(() => {
@@ -321,12 +323,17 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           const input=WpsGatewayRpc.meetingAccess.input.safeParse(raw).data;
           if (!input) return respond(res,400);
           if (!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId)) return respond(res,403);
+          if (!grants) {
+            if (input.command.op==='disconnect') return respond(res,200,{result:{status:'disconnected'},grant:null});
+            return respond(res,200,{result:{status:'primary_only'}});
+          }
           return respond(res,200,WpsGatewayRpc.meetingAccess.output.parse(await grants.connect(input)));
         }
         case '/cliRead': {
           const input=WpsGatewayRpc.cliRead.input.safeParse(raw).data;
           if(!input)return respond(res,400);
           if(!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId))return respond(res,403);
+          if (!grants) return respond(res,200,{result:{status:'primary_only'}});
           const reply=WpsGatewayRpc.cliRead.output.parse(await grants.read(input));
           log.info('wps_cli_read',{operation:input.operation.kind,status:reply.result.status});
           return respond(res,200,reply);
@@ -335,12 +342,14 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           const input=WpsGatewayRpc.document.input.safeParse(raw).data;
           if(!input)return respond(res,400);
           if(!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId))return respond(res,403);
+          if (!grants) return respond(res,200,{result:{status:'primary_only'}});
           return respond(res,200,WpsGatewayRpc.document.output.parse(await grants.read(input)));
         }
         case '/personalTranscript': {
           const input=WpsGatewayRpc.personalTranscript.input.safeParse(raw).data;
           if (!input) return respond(res,400);
           if (!opts.meetings || !hosts.has(input.hostId)) return respond(res,403);
+          if (!grants) return respond(res,200,{result:{status:'primary_only'}});
           return respond(res,200,WpsGatewayRpc.personalTranscript.output.parse(await grants.read(input)));
         }
         case '/hostTranscript': {

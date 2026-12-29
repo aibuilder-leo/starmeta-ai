@@ -52,7 +52,7 @@ export interface P1HttpOptions {
   cliRead?: WpsPilotBridge['cliRead'];
   meetingAccess?: WpsPilotBridge['meetingAccess'];
   hosted?: WpsPilotBridge['hosted'];
-  wpsMeeting?: Pick<WpsPilotBridge,'hasMeetingGrant'|'importMeeting'>;
+  wpsMeeting?: Pick<WpsPilotBridge,'hasMeetingGrant'|'importMeeting'> & {readonly importOnly?:boolean};
   wpsWeb?: WpsWebAuth;
   redirectUri: URL;
   access: SqliteProjectAccess;
@@ -767,7 +767,7 @@ export class P1Http {
       if (!query) throw new AuthError('validation');
       if(session.provider==='wps'||this.options.preview)return {launch:null};
       if(this.options.wpsMeeting){
-        return this.options.wpsMeeting.hasMeetingGrant(caller,query.projectId) ? {launch:null,personal:true} : {launch:null};
+        return this.options.wpsMeeting.hasMeetingGrant(caller,query.projectId) ? {launch:null,personal:this.options.wpsMeeting.importOnly?'import_only':true} : {launch:null};
       }
       const launch = this.options.wpsWeb?.meetingEntry(caller, query.projectId) ?? null;
       return WpsMeetingEntry.parse({ launch });

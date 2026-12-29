@@ -567,5 +567,9 @@ function airpageText(value:unknown):string {
     const text=typeof item.text==='string'?item.text:render(item.content??item.children,depth+1);
     return ['paragraph','heading','title','p','tableRow','listItem','codeBlock'].includes(String(item.type))?text+'\n':text;
   }
+  const page=object(object(value)?.data);
+  if(Array.isArray(page?.mainBody)){
+    return [render(page.title,0).trim(),render(page.mainBody,0).trim()].filter(Boolean).join('\n');
+  }
   return render(value,0).trim();
 }

@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { requestHash, type WpsConnection, type WpsSealedGrant, type WpsGatewayRpc } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
+import { log } from './log';
 import type { OfficialWpsClient } from './wps-official';
 
 type Access = z.infer<typeof WpsGatewayRpc.meetingAccess.input>;
@@ -121,10 +122,21 @@ export class MeetingAccess {
       let token=grant.access;
       if (grant.expires<Date.now()+60_000 && grant.refresh) {
         const response=await this.client.meetingAuthorization('refresh',grant.refresh);
-        if (response.error==='invalid_grant') { update.grant=null; return {status:'forbidden'}; }
+        if (response.error==='invalid_grant') {
+          log.warn('wps_personal_refresh',{outcome:'invalid_grant'});
+          update.grant=null;
+          return {status:'forbidden'};
+        }
         const data=tokens.parse(response);
-        if (!await this.client.sameHost(data.access_token,input.hostId,'meetingId' in input?undefined:input)) { update.grant=null; return {status:'identity'}; }
+        // WPS has already retired the previous refresh token. Keep the new envelope
+        // on a transient identity lookup failure. Every read still verifies identity.
         update.grant=this.seal(owner,{...data,refresh_token:data.refresh_token??grant.refresh},grant.until,grant.documents);
+        if (!await this.client.sameHost(data.access_token,input.hostId,'meetingId' in input?undefined:input)) {
+          update.grant=null;
+          log.warn('wps_personal_refresh',{outcome:'identity_mismatch'});
+          return {status:'identity'};
+        }
+        log.info('wps_personal_refresh',{outcome:'rotated'});
         token=data.access_token;
       }
       if('operation' in input) {

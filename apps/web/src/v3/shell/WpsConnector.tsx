@@ -10,8 +10,10 @@ const messages={
 };
 type Command=WpsConnectionRequest['command'];
 const verify=(code:string)=>'https://openapi.wps.cn/view/oauth/device/verify?user_code='+encodeURIComponent(code);
-export function WpsConnector({compact=false,onStatus}:{compact?:boolean;onStatus?:(value:boolean)=>void}){
-  const [linked,setLinked]=useState<boolean>();
+export type ConnectionState = 'connected' | 'disconnected' | 'primary_only';
+export function WpsConnector({compact=false,onStatus}:{compact?:boolean;onStatus?:(value:ConnectionState)=>void}){
+  const [state,setState]=useState<ConnectionState>();
+  const linked=state===undefined?undefined:state==='connected';
   const [includeDocs,setIncludeDocs]=useState(true);
   const [waiting,setWaiting]=useState<Extract<WpsConnection,{status:'challenge'}>>();
   const [busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState('');
@@ -28,9 +30,9 @@ export function WpsConnector({compact=false,onStatus}:{compact?:boolean;onStatus
       popup?.close();
       if(result.status==='pending')return;
       setWaiting(undefined);
-      if(result.status==='connected'||result.status==='disconnected'){
-        setLinked(result.status==='connected');
-        setConfirm(false);setError('');onStatus?.(result.status==='connected');
+      if(result.status==='connected'||result.status==='disconnected'||result.status==='primary_only'){
+        setState(result.status);
+        setConfirm(false);setError('');onStatus?.(result.status);
       }else setError(messages[result.status]);
     }catch{
       popup?.close();
@@ -62,9 +64,13 @@ export function WpsConnector({compact=false,onStatus}:{compact?:boolean;onStatus
     if(popup)popup.opener=null;
     try{await connect(command,life.current.signal,popup);}finally{setBusy(false);}
   }
+  if(state==='primary_only')return compact?null:<section className="admin-card notes-connector" aria-label="WPS 个人连接器">
+    <h3>WPS 365</h3>
+    <p className="tip">个人授权仅在线上开放。请到线上工作台的「设置 → 我的连接器」连接 WPS，即可查询会议和读取智能文档。</p>
+  </section>;
   const actions=<>
     {linked&&<span className="notes-active">已连接</span>}
-    {!waiting&&(linked?(compact?<a className="btn sm" href={adminLink('settings','connectors')}>管理连接</a>:
+    {state!==undefined&&!waiting&&(linked?(compact?<a className="btn sm" href={adminLink('settings','connectors')}>管理连接</a>:
       <><button type="button" className="btn sm" disabled={busy||confirm} onClick={()=>void run({op:'start',documents:includeDocs})}>重新授权 ↗</button>
       <button type="button" className="btn sm" onClick={()=>setConfirm(!confirm)} disabled={busy}>断开连接</button></>):
       <button type="button" className="btn sm" disabled={busy||linked===undefined} onClick={()=>void run({op:'start',documents:!compact&&includeDocs})}>{busy?'正在打开…':'连接 WPS ↗'}</button>)}

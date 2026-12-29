@@ -36,7 +36,7 @@ export async function wpsContext(text:string, read:PersonalWps, plan:(body:objec
       const data=await read(op);
       result=data?.status==='ready'
         ? {source:'wps365-cli',kind:op.kind,status:'成功',text:redact(data.text).slice(0,16000),truncated:data.truncated||data.text.length>16000}
-        : {kind:op.kind,status:data?.status??'unavailable',hint:'无权限或身份不匹配时，请在设置 → 我的连接器中检查 WPS 个人授权。'};
+        : {kind:op.kind,status:data?.status??'unavailable',hint:data?.status==='primary_only'?'WPS 个人授权仅在线上开放，请到线上工作台使用。':'无权限或身份不匹配时，请在设置 → 我的连接器中检查 WPS 个人授权。'};
     }
   } catch { result={status:'工具调用失败，未取得数据'}; }
   signal.throwIfAborted();

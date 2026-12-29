@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  WpsGatewayRpc, wpsGroupProgress, wpsGroupSupplement, wpsTaskNumbers, wpsGroupSyncConfig, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
+  WpsGatewayRpc, WpsMeetingEntry, wpsGroupProgress, wpsGroupSupplement, wpsTaskNumbers, wpsGroupSyncConfig, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
 } from '../src/rd';
 
 it('accepts only bounded personal WPS reads with no caller-selected CLI arguments or credentials', () => {
@@ -150,4 +150,13 @@ it('allows the workbench to advertise personal meeting confirmation without send
   const query={known:[],sinceMs:123,personalConfirmation:true};
   expect(WpsGatewayRpc.meetings.input.parse(query)).toEqual(query);
   expect(WpsGatewayRpc.meetings.input.safeParse({...query,token:'extra'}).success).toBe(false);
+});
+
+it('reports a primary-only connection without suggesting an OAuth challenge or returning data',()=>{
+  expect(WpsMeetingEntry.safeParse({personal:'import_only',launch:null}).success).toBe(true);
+  for(const method of ['meetingAccess','cliRead','personalTranscript','document'] as const) {
+    const schema=WpsGatewayRpc[method].output;
+    expect(schema.safeParse({result:{status:'primary_only'}}).success).toBe(true);
+    expect(schema.safeParse({result:{status:'primary_only',userCode:'ABCD-1234'}}).success).toBe(false);
+  }
 });
