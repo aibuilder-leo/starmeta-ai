@@ -1,6 +1,19 @@
 import { describe, it, expect } from 'vitest';
 import { ConnectorCommand, DelegationCommand } from '../src/rd';
 describe('connector boundary', () => {
+  it('keeps credential envelopes separate from plaintext and repository requests', () => {
+    const envelope = {
+      action: 'sealed',
+      challenge: '64a2f6c3-ca90-4ce0-9b7f-4ebcd96f2167',
+      publicKey: 'A'.repeat(43) + '=',
+      nonce: 'B'.repeat(32),
+      box: 'C'.repeat(128),
+    };
+    expect(ConnectorCommand.parse(envelope)).toEqual(envelope);
+    for (const extra of [{ token: 'unexpected' }, { nonce: 'invalid' }, { box: 'A'.repeat(20000) }, { userId: 'bob' }])
+      expect(ConnectorCommand.safeParse({ ...envelope, ...extra }).success).toBe(false);
+    expect(ConnectorCommand.safeParse({ action: 'prepare', provider: 'github' }).success).toBe(false);
+  });
   it('does not accept a caller, chosen host or token in a grant', () => {
     const version = '64a2f6c3-ca90-4ce0-9b7f-4ebcd96f2167';
     const input = {

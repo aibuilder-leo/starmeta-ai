@@ -23,17 +23,30 @@ const token = z
 export const ConnectorSecret = z.discriminatedUnion('provider', [
   z.strictObject({ provider: z.literal('github'), token }),
   z.strictObject({ provider: z.literal('ezone'), token, username: account, company: account }),
-  z.strictObject({ provider: z.literal('galaxy'), token: z.string().regex(/^glx_[A-Za-z0-9_-]{12,256}$/), scope: GalaxyScope }),
+  z.strictObject({
+    provider: z.literal('galaxy'),
+    token: z.string().regex(/^glx_[A-Za-z0-9_-]{12,256}$/),
+    scope: GalaxyScope,
+  }),
 ]);
 export type ConnectorSecret = z.infer<typeof ConnectorSecret>;
 const version = z.uuid().nullable();
 export const ConnectorCommand = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('bind'), secret: ConnectorSecret, version }),
+  z.strictObject({ action: z.literal('prepare') }),
+  z.strictObject({
+    action: z.literal('sealed'),
+    challenge: z.uuid(),
+    publicKey: z.string().length(44).base64(),
+    nonce: z.string().length(32).base64(),
+    box: z.string().min(24).max(16384).base64(),
+  }),
   z.strictObject({ action: z.literal('import'), provider: ConnectorProvider, version }),
   z.strictObject({ action: z.literal('test'), provider: ConnectorProvider, version: z.uuid() }),
   z.strictObject({ action: z.literal('remove'), provider: ConnectorProvider, version: z.uuid() }),
   z.strictObject({
     action: z.literal('create'),
+    background: z.literal(true).optional(),
     provider: ConnectorProvider.exclude(['galaxy']),
     version: z.uuid(),
     repository: z.string().trim().min(3).max(512),
@@ -67,7 +80,14 @@ export interface MyConnector {
   importReady: boolean;
   bound: null | { version: string; account: string; verifiedAt: string; scope?: GalaxyScope; projects: string[] };
 }
+export interface ConnectorChallenge {
+  challenge: string;
+  publicKey: string;
+}
+export type CheckoutProgress = { key: string; phase: 'checking' | 'downloading' | 'retrying' | 'cached' | 'verifying' };
 export interface ConnectorsView {
+  sealedBinding?: boolean;
+  checkout?: CheckoutProgress;
   secure: boolean;
   connectors: MyConnector[];
 }

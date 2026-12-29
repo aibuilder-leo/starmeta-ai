@@ -71,7 +71,7 @@ pnpm exec tsx apps/rd-server/scripts/capture-exploration.ts > public-sources.jso
 
 #### 平台管理员登记
 
-管理员可选择「平台管理员登记」使用下列流程。拥有已有项目不授予平台登记权限。企业工作台使用 HTTP 时不能在页面提供远端访问凭证。请勿通过聊天或工单传递令牌。
+管理员可选择「平台管理员登记」使用下列流程。拥有已有项目不授予平台登记权限。管理员登记表单使用 HTTP 时不能提供远端访问凭证。请勿通过聊天或工单传递令牌。
 
 - GitHub 一键授权在以上 App 配置基础上填写 `GITHUB_APP_SLUG`、`GITHUB_APP_CLIENT_ID`、`GITHUB_APP_CLIENT_SECRET`。在 App 管理页启用 **Request user authorization (OAuth) during installation**，登记工作台的 HTTPS 地址加 `/rd-api/api/repository-connections/github/callback` 为 Callback URL。星伴校验登录者对同一个安装和仓库的权限后检出仓库。
 - 有 GitHub Token 的管理员可在「接入项目 → GitHub」选择 Token。企业部署配置独立的 `STARMATE_REPOSITORY_CREDENTIAL_KEY` 后，星伴按项目加密保存 Token，发布时使用该项目的连接。
@@ -305,7 +305,7 @@ ingress:
 
 入口按精确域名和 `Prefix /starmeta` 转发到本服务的 4010 端口，保留 Host、路径和查询参数。已有网关管理路由时，保持 `ingress.enabled=false` 并在网关做相同配置。不要去掉前缀或占用根路径的 `/assets`、`/rd-api`。直接运行容器时设置 `STARMATE_P1_BASE_PATH=/starmeta`，可写 HTTP 入口还需显式设置 `STARMATE_P1_STAGING_ALLOW_HTTP=1`。探针仍直接访问容器的 `/healthz` 和 `/readyz`。
 
-HTTP 入口会明文传输授权码和会话 Cookie，身份提供方和服务端换取令牌仍用 HTTPS。Cookie 仅发送到星伴路径，同源应用之间仍须互信。HTTP 下禁止在页面输入仓库凭证。使用 HTTPS 时关闭 `allowHttp`，更新 origin 和回调，使用 Chart 管理路由时指定 `ingress.tlsSecret`。
+HTTP 入口会明文传输授权码和会话 Cookie，身份提供方和服务端换取令牌仍用 HTTPS。Cookie 仅发送到星伴路径，同源应用之间仍须互信。仅个人连接器可显式开启下述加密提交。使用 HTTPS 时关闭 `allowHttp`，更新 origin 和回调，使用 Chart 管理路由时指定 `ingress.tlsSecret`。
 
 验证时从无尾斜杠的 `/starmeta` 进入，确认跳转到 `/starmeta/`。打开工作项链接，退出再登录，确认返回同一工作项，旁边应用的入口和 Cookie 保持不变。回退时恢复原网关路由、原 origin 及回调配置，清空 `basePath` 并关闭新增的 Ingress。切换路径后需要重新登录。
 
@@ -697,6 +697,15 @@ node --import tsx apps/rd-server/scripts/agentkit-skill.ts install
 
 可写 OIDC 工作台启用 `STARMATE_P1_SELF_ENROLLMENT=1`，将独立生成的 32 字节随机密钥以无填充 Base64URL 编码放入服务端 Secret `STARMATE_REPOSITORY_CREDENTIAL_KEY`。已有密钥必须保留。只在已配置该密钥的企业环境开放。需要 EzOne 或 Galaxy 时分别配置 `STARMATE_EZONE_ORIGIN` 和 `STARMATE_GALAXY_ORIGIN`，仅接受 HTTPS 源。确认控制面能校验证书并访问这两个源、GitHub API 和 Git HTTPS 服务。GitHub 使用 PAT，已有的单仓 GitHub App 登录检出流程不变。请优先签发限定仓库、权限和有效期的凭据。
 
-浏览器直接绑定要求 HTTPS。仅在需要离线导入时设置 `STARMATE_CONNECTOR_INBOX` 为服务进程私有的绝对目录，建议使用内存卷。通过受信任通道将 `{issuer,sub,expiresAt,secret}` 写入仅服务用户可读的文件。文件名是 `requestHash([issuer, userId, provider])` 加 `.json`，userId 是星伴内部 ID。sub 必须为本人已登录 OIDC 标识。expiresAt 是不超过 15 分钟的 UTC 到期时间。secret 遵循共享契约 ConnectorSecret。本人在「我的连接器」点击导入时服务校验身份、读取并删除文件，再向上游验证。导入失败需重新准备。请清理未领取或已过期的文件。HTTP 入口不接受直接填写令牌，也不建议作为日常入口。
+默认仅 HTTPS 开放网页绑定和更换。可信内网 HTTP 可在工作台设置 `STARMATE_CONNECTOR_WEB_ENCRYPTION=1`，允许已登录的用户在「我的连接器」提交新凭据。浏览器使用 NaCl box 加密，服务端按会话签发一次性密钥，120 秒失效。HTTP 仍拒绝明文绑定。旧值不回显，更换成功后关联项目需要重新委托。设回 0 即可关闭内网页面输入。HTTP 无法保护网页和密钥分发免遭主动篡改，且会话 Cookie 仍可被截获，建议切换可信 HTTPS。
+
+仅在需要离线导入时设置 `STARMATE_CONNECTOR_INBOX` 为服务进程私有的绝对目录，建议使用内存卷。通过受信任通道将 `{issuer,sub,expiresAt,secret}` 写入仅服务用户可读的文件。文件名是 `requestHash([issuer, userId, provider])` 加 `.json`，userId 是星伴内部 ID。sub 必须为本人已登录 OIDC 标识。expiresAt 是不超过 15 分钟的 UTC 到期时间。secret 遵循共享契约 ConnectorSecret。本人在「我的连接器」点击导入时服务校验身份、读取并删除文件，再向上游验证。导入失败需重新准备。请清理未领取或已过期的文件。
 
 首次启用前备份控制库与对话库，保留密钥的独立备份。控制库新增 personal_connectors、project_connector_grants、connector_task_grants 以及成员撤权触发器。凭据密文绑定用户、平台、站点和修订。备份按敏感资料保护，不把密钥放入数据库、日志、Git 或员工沙箱。手工配置的接单来源优先，不能被用户委托覆盖。停用前先在工作台撤销委托，确认没有在途工作后再回退镜像。回退时保留新增表，避免恢复旧委托，确需恢复双库时先核对升级后写入。
+
+
+### GitHub 检出与缓存
+
+个人 GitHub 连接器在后台检出，回到「我的连接器」可查看进行中的任务。单实例控制面重启后先检查项目列表，再重试未完成的接入。检出预算为 600 秒，含最多三次 Git 传输尝试。只重试临时网络错误。认证失败、推送和创建 PR 不会自动重试。个人连接器和公开仓库在工作台数据目录的 `github-cache` 保存完整分支历史，按使用者、仓库 ID 和分支隔离。复用时仍要在线核对访问权和基线，缓存不保存 Token。按源码保护该卷。访问时清理超过 24 小时未使用的条目，正常保留最近 12 项。停服后可单独删除该缓存目录，已有项目不依赖缓存。
+
+需要独立出口时可在内网运行 `node deploy/github-egress.mjs`。限制入口仅允许工作台，将 api.github.com 和 github.com 的 443 分别转发到 8443 和 8444。出口使用正常 DNS 解析，避免指回自身。跟踪 DNS 轮换的多个 IPv4 地址。Git 出口最多保留最近五分钟的候选，按匿名 HTTPS 探测耗时选择，DNS 有效期过后每次使用前重新校验证书和 HTTP 响应。Git 地址暂时全部不可用时，等待 DNS 轮换再连接，等待计入检出预算。API 出口只对有效期内的地址测试 TLS 握手。建连失败换地址，已传输的连接不重放。只转发字节流，客户端仍校验 GitHub 证书。空闲上限 660 秒，中间网络设备应同步核对。回退时恢复原出口和工作台部署。

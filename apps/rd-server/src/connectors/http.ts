@@ -6,6 +6,8 @@ import type { P1Http } from '../p1/http';
 import { registerPersonalCheckout } from '../p1/project-admin';
 import type { RepositoryConnections } from '../repositories/connections';
 import type { ConnectorIntake } from './intake';
+import { Checkouts } from './checkouts';
+import { CredentialBoxes } from './credential-box';
 import { changed, denied, invalid } from './vault';
 
 export const myPath = '/api/me/connectors';
@@ -20,6 +22,8 @@ export function registerConnectors(
 ) {
   const vault = repos.vault!;
   const db = vault.db;
+  const jobs = new Checkouts();
+  const boxes = repos.sealedBinding ? new CredentialBoxes() : undefined;
   const session = (req: FastifyRequest) => {
     const who = p1.personalRepositorySession(req, true);
     const guard = () => {
@@ -45,9 +49,18 @@ export function registerConnectors(
     routes.addHook('onRequest', async (_, reply) => {
       reply.header('Cache-Control', 'private, no-store');
     });
-    routes.get(myPath, async (req) => vault.list(session(req).caller));
+    routes.get(myPath, async (req) => {
+      const { caller, sessionHash } = session(req);
+      const { checkout } = req.query as { checkout?: string };
+      if (checkout !== undefined) {
+        const result = jobs.read(sessionHash, z.uuid().parse(checkout));
+        if ('project' in result && result.project) p1.requireProjectRead(req, result.project.id);
+        return result;
+      }
+      return { ...vault.list(caller), sealedBinding: !!boxes, checkout: jobs.active(sessionHash) };
+    });
     routes.post(myPath, async (req) => {
-      const { caller: c, guard } = session(req);
+      const { caller: c, guard, sessionHash } = session(req);
       const parsed = ConnectorCommand.safeParse(req.body);
       if (!parsed.success) return invalid('请核对凭据格式、账号及项目范围');
       const cmd = parsed.data;
@@ -60,7 +73,11 @@ export function registerConnectors(
         });
       } else {
         guard();
-        if (cmd.action === 'bind' || cmd.action === 'import') {
+        if (cmd.action === 'prepare') return boxes?.prepare(sessionHash) ?? denied();
+        if (cmd.action === 'sealed') {
+          const binding = boxes?.open(sessionHash, cmd) ?? denied();
+          await vault.bind(c, binding.secret, binding.version, guard);
+        } else if (cmd.action === 'bind' || cmd.action === 'import') {
           if (cmd.action === 'bind' && !vault.secure) return denied();
           const secret = cmd.action === 'bind' ? cmd.secret : (vault.staged(c, cmd.provider, true) ?? denied());
           await vault.bind(c, secret, cmd.version, guard);
@@ -74,6 +91,13 @@ export function registerConnectors(
         } else {
           const key = z.uuid().parse(req.headers['idempotency-key']);
           const register = registerPersonalCheckout(cp, c, guard, () => undefined);
+          if (cmd.background && cmd.provider === 'github') {
+            const result = jobs.start(sessionHash, key, cmd, (update) =>
+              repos.createConnected(c, cmd, key, guard, register, update)
+            );
+            if ('project' in result && result.project) p1.requireProjectRead(req, result.project.id);
+            return result;
+          }
           return { project: await repos.createConnected(c, cmd, key, guard, register) };
         }
       }
