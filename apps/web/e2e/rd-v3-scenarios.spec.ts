@@ -621,6 +621,14 @@ test('会议行动项跟踪到完成：显示负责人、逾期和关联任务�
   await page.getByRole('button', { name: /导出评审/ }).click();
   const list = page.getByRole('region', { name: '行动项' });
   await expect(page.getByText('来自 WPS 会议')).toBeVisible();
+  const history = page.getByRole('region', { name: '我的纪要' });
+  await expect(history.getByRole('button', { name: /导出评审/ })).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('button', { name: '会议原文' }).click();
+  const original = page.getByRole('region', { name: '会议原文' });
+  await expect(original).toContainText('原文');
+  await original.getByRole('searchbox').fill('不匹配的短句');
+  await expect(original).toContainText('没有匹配的原文');
+  await page.getByRole('button', { name: '智能纪要' }).click();
   const duty = list.getByRole('listitem').filter({ hasText: '更新值班表' });
   await expect(duty).toContainText('负责人 王磊');
   await expect(duty).toContainText('已逾期 · ' + day(-2));

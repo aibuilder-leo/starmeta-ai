@@ -294,11 +294,12 @@ export class WpsPilotBridge {
     const { gateway, minutes, pilot, meetings } = this.opts;
     if (!minutes || !meetings) return;
     const known = minutes.knownMeetings();
-    const sinceMs = this.opts.web && gateway.hostTranscript ? minutes.sinceMs() : undefined;
+    const start = Math.max(minutes.sinceMs() ?? 0, this.opts.meetingStart ?? 0);
+    const sinceMs = this.opts.web && gateway.hostTranscript ? start : undefined;
     const result = await gateway.meetings({ known, ...(sinceMs ? { sinceMs } : {}) });
     if (this.stopped) return;
     for (const meeting of result.meetings) {
-      if (!meeting.resource && !sinceMs) continue;
+      if ((!meeting.resource && !sinceMs) || meeting.endedAt * 1000 < start) continue;
       const pair = pilot.users.find(user => user.wpsUserId === meeting.hostId), bound = pair && this.current(pair);
       if (!pair || !this.canHost(pair.userId) || !bound || this.stopped || !await this.check(pair, bound.bindingKey)) continue;
       const text = minutes.announce(meeting, bound.caller, wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey));

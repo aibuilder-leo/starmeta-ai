@@ -711,9 +711,13 @@ it('delivers only an assigned action, reminds once per deadline and requires hos
   const output = () => send.mock.calls.map(([m]) => m.text);
   for (const label of ['即将到期','已逾期','逾期未完成']) expect(output().filter(t => t.includes(label))).toHaveLength(1);
   expect((await edit(owner, 3, { op: 'reschedule', deadline: new Date(Date.now() + 300_000).toISOString() })).statusCode).toBe(200);
+  await tick(400_000);
+  expect(output().filter(t => t.includes('已逾期'))).toHaveLength(2);
   expect((await edit(owner, 4, { op: 'submit', evidence: '验收编号 99' })).statusCode).toBe(200);
   expect((await edit(owner, 5, { op: 'accept' })).statusCode).toBe(403);
   expect((await edit(host, 5, { op: 'return', reason: '请补日志' })).statusCode).toBe(200);
+  await tick(500_000);
+  expect(output().filter(t => t.includes('已逾期'))).toHaveLength(2);
   expect((await edit(owner, 6, { op: 'submit', evidence: '补充日志 99' })).statusCode).toBe(200);
   expect((await edit(host, 7, { op: 'accept' })).json()).toMatchObject({ state: 'done', tracking: { phase: 'accepted' } });
   profiles.delete('wps-alice');

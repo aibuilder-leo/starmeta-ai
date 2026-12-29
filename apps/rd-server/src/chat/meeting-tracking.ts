@@ -113,8 +113,13 @@ const labels = {
   unclaimed: '行动项仍未认领，请跟进', review: '结果仍待验收',
 };
 type Event = keyof typeof labels;
+// The same owner and deadline should receive at most one reminder, even after a review return.
+function noticeKey(row: Entry, kind: Event, userId: string) {
+  const byDeadline = kind === 'soon' || kind === 'overdue' || kind === 'escalate';
+  return requestHash([channel, row.id, byDeadline ? row.deadline : row.version, kind, userId]);
+}
 function enqueue(db: Db, row: Entry, kind: Event, userId: string, at: string) {
-  const key = requestHash([channel, row.id, row.version, kind, userId]);
+  const key = noticeKey(row, kind, userId);
   db.run(`INSERT INTO outbox(id,channel,session_id,kind,target_json,payload_json,dedupe_key,state,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,'pending',?,?) ON CONFLICT(dedupe_key) DO NOTHING`, 'out_' + randomUUID(), channel, row.id,
     kind, JSON.stringify({ userId }), JSON.stringify({ version: row.version }), key, at, at);
@@ -148,7 +153,8 @@ export class MeetingNotifications implements OutboxChannel {
     const { userId } = JSON.parse(out.target_json) as { userId: string };
     const kind = out.kind as Event;
     if (!row || !Object.hasOwn(labels, kind) || ![row.host, row.userId].includes(userId) ||
-        out.dedupe_key !== requestHash([channel, row.id, row.version, kind, userId])) throw new OutboxCancelledError();
+        out.dedupe_key !== noticeKey(row, kind, userId) ||
+        (['soon', 'overdue', 'escalate'].includes(kind) && row.phase !== 'claimed' && row.phase !== 'offered')) throw new OutboxCancelledError();
     const allowed = () => this.members(this.project).some(m => m.userId === userId) &&
       !!this.db.get('SELECT 1 FROM meeting_actions WHERE id=? AND version=?', row.id, row.version) &&
       (kind !== 'soon' || Date.parse(row.deadline) > Date.now());
