@@ -276,3 +276,43 @@ it('defaults configured WPS deployments to meetings on and rejects an invalid pi
   expect(() => meetingConfig({ STARMATE_WPS_MEETINGS: 'false' }, pilot)).toThrow();
   expect(() => meetingConfig({ STARMATE_WPS_MEETING_HOSTS: 'someone-else' }, pilot)).toThrow();
 });
+
+it('refreshes app permissions without user uploads, limits selection to the bound host and consumes an offer once', async () => {
+  const { minutes, account, request, meeting, transcript, saved, form } = await hostOffer();
+  const resource = { kind:'minutes' as const,id:'native' };
+  const meetings = vi.fn(async () => ({meetings:[{ ...meeting, resource },{...meeting,hostId:'other',resource}]}));
+  const select = (ticket?:string) => minutes.hosted(request, account, meeting.hostId, {meetings, transcript}, ticket);
+  const {WpsHostedResult}=await import('@starmeta-ai/contracts/rd');
+  const list = WpsHostedResult.parse(await select());
+  expect(list.meetings).toHaveLength(1);
+  expect(meetings).toHaveBeenCalledWith(expect.objectContaining({hostId:'wps-bob'}));
+  expect((await select('0'.repeat(64))).noteId).toBeUndefined();
+  expect(transcript).not.toHaveBeenCalled();
+  const key = list.meetings[0]!.ticket;
+  const first = await select(key);
+  expect(first.noteId).toBeTruthy();
+  expect((await select(key)).noteId).toEqual(first.noteId);
+  expect(transcript).toHaveBeenCalledOnce();
+  expect(saved()).toMatchObject([{source:'wps_meeting'}]);
+  expect((await minutes.grant(request,account,form)).saved).toBe(false);
+});
+
+it('pages a year through bounded windows, binds cursors and supports a specific historical month',async()=>{
+  const {minutes,account,request,meeting,transcript}=await hostOffer();
+  const meetings=vi.fn().mockResolvedValueOnce({meetings:[],nextPage:'provider-page'}).mockResolvedValue({meetings:[]});
+  const page=(cursor?:string,key=account)=>minutes.hosted(request,key,meeting.hostId,{meetings,transcript},undefined,
+    {range:'year',...(cursor?{cursor}:{})});
+  const first=await page();
+  expect(first.next).toBeTruthy();
+  expect(JSON.stringify(first)).not.toContain('provider-page');
+  expect((await page(first.next,'other')).message).toBeTruthy();
+  const second=await page(first.next);
+  await page(second.next);
+  const ranges=meetings.mock.calls.map(c=>c[0].window);
+  expect(ranges[1].page).toBe('provider-page');
+  expect(ranges[2].to).toBe(ranges[0].from-1);
+  expect(ranges.every(w=>w.to-w.from<=60*86400)).toBe(true);
+  const older=await minutes.hosted(request,account,meeting.hostId,{meetings,transcript},undefined,{range:'calendar',month:'2025-02'});
+  expect(older.period).toBe('2025-02-01 至 2025-02-28');
+  expect(transcript).not.toHaveBeenCalled();
+});

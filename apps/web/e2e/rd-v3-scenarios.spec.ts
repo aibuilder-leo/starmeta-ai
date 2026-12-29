@@ -619,11 +619,15 @@ test('会议行动项跟踪到完成：显示负责人、逾期和关联任务�
   await page.reload();
   await expect(page.locator('.scenario-board').getByRole('region', { name: '会议' })).toContainText('0 / 3 已完成 · 1 逾期');
   await page.goto('/#/v3/meetings/north?shell=3');
-  await page.getByRole('button', { name: /导出评审/ }).click();
+  await page.getByRole('button', { name: /^导出评审/ }).click();
   const list = page.getByRole('region', { name: '行动项' });
   await expect(page.getByText('来自 WPS 会议')).toBeVisible();
   const history = page.getByRole('region', { name: '我的纪要' });
-  await expect(history.getByRole('button', { name: /导出评审/ })).toHaveAttribute('aria-current', 'page');
+  await history.getByRole('button',{name:'删除纪要 导出评审'}).click();
+  const remove=history.getByRole('group',{name:'确认删除'});
+  await expect(remove).toContainText('已创建的任务不受影响');
+  await remove.getByRole('button',{name:'取消'}).click();
+  await expect(history.getByRole('button', { name: /^导出评审/ })).toHaveAttribute('aria-current', 'page');
   await page.getByRole('button', { name: '会议原文' }).click();
   const original = page.getByRole('region', { name: '会议原文' });
   await expect(original).toContainText('原文');
@@ -668,7 +672,7 @@ test('会议行动项跟踪到完成：显示负责人、逾期和关联任务�
   // 只读成员可以看，不能改。
   canEdit = false;
   await page.reload();
-  await page.getByRole('button', { name: /导出评审/ }).click();
+  await page.getByRole('button', { name: /^导出评审/ }).click();
   await expect(duty).toContainText('已完成');
   await expect(list.getByRole('button')).toHaveCount(0);
 });

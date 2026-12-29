@@ -1,0 +1,126 @@
+import {DatabaseSync} from 'node:sqlite';
+import {afterEach,expect,it,vi} from 'vitest';
+import {requestHash} from '@starmeta-ai/contracts/rd';
+import {Db} from '../src/db';
+import {WpsGrantStore} from '../src/wps-gateway-client';
+import {MeetingAccess} from '../src/wps-meeting-access';
+import {OfficialWpsClient} from '../src/wps-official';
+
+afterEach(()=>vi.useRealTimers());
+const user={hostId:'host',account:requestHash(['alice'])};
+const read={...user,meetingId:'one',endedAt:1720000000};
+const start={...user,command:{op:'start' as const}};
+const device={device_code:'private-challenge',user_code:'ABCD-1234',verification_uri:'https://openapi.wps.cn/view/oauth/device/verify',expires_in:600,interval:5};
+const grant={access_token:'private-access',refresh_token:'private-refresh',expires_in:120};
+function persistent(db:DatabaseSync,client:ConstructorParameters<typeof MeetingAccess>[0]){
+  const store=new WpsGrantStore(new Db(db));
+  const gateway=new MeetingAccess(client,'tenant','unit-only');
+  return {
+    connect:(input:Parameters<MeetingAccess['connect']>[0])=>store.exchange(input,async grant=>gateway.connect({...input,grant})),
+    read:(input:Parameters<MeetingAccess['read']>[0])=>store.exchange(input,async grant=>gateway.read({...input,grant})),
+  };
+}
+function setup(){
+  vi.useFakeTimers();
+  const db=new DatabaseSync(':memory:');
+  const client={
+    meetingAuthorization:vi.fn<OfficialWpsClient['meetingAuthorization']>().mockResolvedValueOnce(device).mockResolvedValue(grant),
+    sameHost:vi.fn<OfficialWpsClient['sameHost']>().mockResolvedValue(true),
+    personalMinutes:vi.fn<OfficialWpsClient['personalMinutes']>().mockResolvedValue({status:'ready',text:'纪要',truncated:false}),
+  };
+  const access=persistent(db,client);
+  return {client,access,db};
+}
+async function challenge(access:ReturnType<typeof persistent>) {
+  const result=await access.connect(start);
+  expect(JSON.stringify(result)).not.toContain(device.device_code);
+  if(result.status!=='challenge')throw Error(result.status);
+  return {...user,command:{op:'poll' as const,challenge:result.challenge}};
+}
+it('recognizes the WPS device polling response envelope without returning debug details',async()=>{
+  const client=new OfficialWpsClient({appId:'unit',appSecret:'example',companyId:'test',
+    fetch:async()=>Response.json({code:40000999,msg:'authorization_pending',debug:{desc:'private'}},{status:400})});
+  expect(await client.meetingAuthorization('poll','local')).toEqual({error:'authorization_pending'});
+});
+it('isolates a challenge by binding, rejects the wrong account and consumes the challenge',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  expect(await access.connect(poll)).toEqual({status:'pending'});
+  vi.advanceTimersByTime(5000);
+  expect(await access.connect({...poll,account:'b'.repeat(64)})).toEqual({status:'expired'});
+  client.sameHost.mockResolvedValueOnce(false);
+  expect(await access.connect(poll)).toEqual({status:'identity'});
+  expect(await access.connect(poll)).toEqual({status:'expired'});
+  expect(await access.read(read)).toEqual({status:'forbidden'});
+  expect(client.personalMinutes).not.toHaveBeenCalled();
+  db.close();
+});
+it('keeps tokens encrypted across a restart, refreshes only for the bound host and forgets disconnected access',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  expect(await access.connect(poll)).toEqual({status:'connected'});
+  const raw=db.prepare('SELECT blob FROM wps_personal_grants').get()!;
+  expect(Buffer.from(raw.blob as string,'base64url').toString()).not.toContain('private-');
+  const next=persistent(db,client);
+  expect(await next.read({...read,hostId:'other'})).toEqual({status:'forbidden'});
+  expect(await next.read({...read,account:'b'.repeat(64)})).toEqual({status:'forbidden'});
+  vi.advanceTimersByTime(100000);
+  client.meetingAuthorization.mockResolvedValueOnce({...grant,access_token:'renewed'});
+  expect(await next.read(read)).toMatchObject({status:'ready'});
+  expect(client.meetingAuthorization).toHaveBeenLastCalledWith('refresh',grant.refresh_token);
+  expect(client.personalMinutes).toHaveBeenCalledWith('renewed',user.hostId,'one',read.endedAt);
+  await next.connect({...user,command:{op:'disconnect'}});
+  expect(await next.read(read)).toEqual({status:'forbidden'});
+  db.close();
+});
+
+it('keeps document scope optional and isolates OIDC users',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  await access.connect(poll);
+  const actor=user;
+  expect(await access.connect({...actor,command:{op:'status'}})).toMatchObject({status:'connected'});
+  expect(await access.read(read)).toMatchObject({status:'ready'});
+  expect(await access.read({...actor,fileId:'file'})).toMatchObject({status:'forbidden'});
+  client.meetingAuthorization.mockResolvedValueOnce({error:'invalid_scope'});
+  expect(await access.connect({...actor,command:{op:'start',documents:true}})).toMatchObject({status:'scope'});
+  expect(await access.connect({...actor,command:{op:'status'}})).toMatchObject({status:'connected'});
+  expect(await access.connect({...actor,account:requestHash(['issuer','bob']),command:{op:'status'}})).toMatchObject({status:'disconnected'});
+  db.close();
+});
+
+it('rejects a modified expiry after gateway replacement and cannot refresh another user',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  await access.connect(poll);
+  db.exec('UPDATE wps_personal_grants SET until_ms=until_ms+1');
+  const next=persistent(db,client);
+  expect(await next.read(read)).toEqual({status:'forbidden'});
+  expect(client.personalMinutes).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT 1 FROM wps_personal_grants').get()).toBeUndefined();
+  db.close();
+});
+
+it('requests delegated smart document access and previews only text from the selected AirPage',async()=>{
+  const body={type:'doc',content:[{type:'heading',content:[{type:'text',text:'标题'}]},
+    {type:'paragraph',attrs:{url:'hidden'},content:[{type:'text',text:'第一'},{type:'text',text:'段'}]}]};
+  const calls:{url:string;init:RequestInit|undefined}[]=[];
+  let content:unknown=body;
+  const client=new OfficialWpsClient({appId:'unit',companyId:'test',appSecret:'example',fetch:async(url,init)=>{
+    calls.push({url:String(url),init});
+    return Response.json({code:0,data:{content,attachment_list:[{text:'hidden'}]}});
+  }});
+  await client.meetingAuthorization('device','',true);
+  const scopes=new URLSearchParams(String(calls[0]?.init?.body)).get('scope')?.split(' ');
+  expect(scopes).toContain('kso.airpage.read');
+  expect(scopes).not.toContain('kso.file.read');
+  for(const data of [body,JSON.stringify(body),Buffer.from(JSON.stringify(body)).toString('base64')]){
+    content=data;
+    expect(await client.personalDocument('test-delegated','123')).toEqual({status:'ready',text:'标题\n第一段',truncated:false});
+    expect(calls.at(-1)).toMatchObject({url:'https://openapi.wps.cn/v7/airpage/123/export_to_json',init:{method:'POST',headers:{authorization:'Bearer test-delegated'}}});
+  }
+  expect(calls).toHaveLength(4);
+});

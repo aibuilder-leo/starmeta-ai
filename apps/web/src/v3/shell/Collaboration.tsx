@@ -1,7 +1,7 @@
 import { Question } from './ChatComposer';
 import { readyForProject } from '../employee/assignments';
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { MeetingListQuery, type GroupSummary, type GroupMessage, type MeetingNote, type MeetingMember, type MeetingAction } from '@starmeta-ai/contracts/rd/browser';
+import { MeetingListQuery, type GroupSummary, type GroupMessage, type MeetingNote, type MeetingMember, type SharedMinute, type MeetingAction } from '@starmeta-ai/contracts/rd/browser';
 import { Markdown } from '../Markdown';
 import { rdFetch } from '../../rd-transport';
 import type { Project, V3Employee } from '../types';
@@ -18,7 +18,9 @@ import { AssistantMark, Av, EmpAv, employeeRole, meColor } from './parts';
 import { useGroupMentions } from './GroupMentions';
 import { transcribe, Voice } from './Voice';
 import { browserRequestId } from '../../browser-request-id';
+import { HostedMeetings } from './HostedMeetings';
 import { MeetingReader, NoteList } from './MeetingReader';
+import { ReviewTools, SharedNotes } from './MeetingReview';
 import { MeetingActions } from './MeetingActions';
 import { WpsMeetingEntryCard, WpsMeetingGrantCard } from './WpsMeetingGrant';
 
@@ -273,9 +275,15 @@ const labels = { discussion: '讨论要点', decisions: '决定', todos: '待办
 const unavailable = '这份纪要不存在或你没有查看权限。';
 export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: Side & { project: Project; noteId?: string | undefined; fromGroup?: GroupMinutes; onBack?: ()=>void; wps?: 'grant' | 'entry' | undefined }) {
   const [access, setAccess] = useState<{ viewerId?: string; members: MeetingMember[]; assigned: MeetingAction[] }>({ members: [], assigned: [] });
+  const [trash,setTrash]=useState<Pick<MeetingNote,'id'|'title'>[]>([]);
+  const [deleting,setDeleting]=useState<MeetingNote>();
+  const [trashError,setTrashError]=useState('');
+  const [changing,setChanging]=useState(false);
+  const [extra,setExtra]=useState<{recipients:MeetingMember[];shared:SharedMinute[];assistant:boolean}>({recipients:[],shared:[],assistant:false});
   const [notes, setNotes] = useState<MeetingNote[]>([]);
   const [canEdit, setCanEdit] = useState(true);
   const [title, setTitle] = useState(fromGroup?.title ?? ''), [text, setText] = useState(fromGroup?.text ?? '');
+  const [manualOpen,setManualOpen]=useState(Boolean(fromGroup));
   const [selection, setSelected] = useState<MeetingNote>();
   const selected = noteId === undefined || selection?.id === noteId ? selection : undefined;
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -288,11 +296,13 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
       if (!MeetingListQuery.safeParse({ projectId: project.id, noteId }).success) { setError(unavailable); return; }
       query.set('noteId', noteId);
     }
-    void rd<{ notes: MeetingNote[]; viewerId: string; assigned?: MeetingAction[]; members?: MeetingMember[]; canEdit?: boolean }>('/api/meetings?' + query, { signal })
+    void rd<{ notes: MeetingNote[]; viewerId: string; assigned?: MeetingAction[]; trash?:Pick<MeetingNote,'id'|'title'>[];recipients?:MeetingMember[];shared?:SharedMinute[];assistant?:boolean; members?: MeetingMember[]; canEdit?: boolean }>('/api/meetings?' + query, { signal })
       .then(v => {
         if (signal?.aborted) return;
         const visible = v.notes.filter(n => n.projectId === project.id);
         setAccess({ viewerId: v.viewerId, assigned: v.assigned ?? [], members: v.members ?? [] });
+        setTrash(v.trash??[]);
+        setExtra({recipients:v.recipients??[],shared:v.shared??[],assistant:!!v.assistant});
         setNotes(visible); setCanEdit(v.canEdit !== false);
         const target = visible.find(n => n.id === noteId);
         if (noteId !== undefined) setSelected(target);
@@ -301,7 +311,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
       }).catch(e => {
         if (signal?.aborted) return;
         if (e instanceof RdApiError && [401, 403, 404].includes(e.status)) {
-          setAccess({ members: [], assigned: [] }); setNotes([]); setSelected(undefined); setCanEdit(false);
+          setTrash([]);setDeleting(undefined);setExtra({recipients:[],shared:[],assistant:false}); setAccess({ members: [], assigned: [] }); setNotes([]); setSelected(undefined); setCanEdit(false);
           setError(noteId !== undefined ? unavailable : message(e));
         } else setError(message(e));
       });
@@ -315,14 +325,27 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
   // Refresh pending WPS receipts without resetting the active form or transcript filters.
   const pendingReceipt = (selected?.actions ?? access.assigned).some(item => item.tracking?.delivery === 'pending');
   useEffect(() => {
-    if (!pendingReceipt) return;
+    if (!pendingReceipt && !extra.shared.length) return;
     const timer = window.setInterval(() => { if (!document.hidden) load(); }, 6000);
     return () => window.clearInterval(timer);
-  }, [pendingReceipt, load]);
+  }, [pendingReceipt, extra.shared.length, load]);
   const select = (note?: MeetingNote) => {
     if (fromGroup || (note && !MeetingListQuery.safeParse({ projectId: project.id, noteId: note.id }).success)) setSelected(note);
     else if (noteId !== note?.id) location.hash = meetingLink(project.id, note?.id);
     else setSelected(note);
+  };
+  const changeTrash=async(id:string,deleted:boolean)=>{
+    if(changing)return;
+    setChanging(true);setTrashError('');
+    try{
+      await post('/api/meetings/trash',{projectId:project.id,noteId:id,deleted});
+      setDeleting(undefined);
+      if(deleted && selected?.id===id){
+        setSelected(undefined);
+        if(noteId){select();return;}
+      }
+      load();
+    }catch(e){setTrashError(message(e));}finally{setChanging(false);}
   };
   const organize = async () => {
     if (busy || !text.trim() || !title.trim() || text.length > 32000) return;
@@ -337,7 +360,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
         }
       }
       const note = await post<MeetingNote>('/api/meetings', { title, text, projectId: project.id }, true);
-      setSelected(note); setTitle(''); setText(''); load();
+      setSelected(note); setTitle(''); setText(''); setManualOpen(Boolean(fromGroup)); load();
     } catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
   return <><main className="pane mainpane"><div className="main-head">
@@ -345,31 +368,43 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
     <div className="title"><h1><b>会议纪要</b></h1></div>
     {side.reveal && <button className="open-activity" onClick={side.reveal}>历史纪要</button>}<span className="bind">⌂ {project.name}</span></div>
     <div className="thread notes-thread" key={selected?.id ?? project.id} role="region" aria-label="会议内容" tabIndex={0}><div className="thread-inner notes-layout">
+    {!selected && !fromGroup && !noteId && <SharedNotes items={extra.shared}/>}
     {!selected && !fromGroup && !noteId && access.assigned.length > 0 &&
       <MeetingActions actions={access.assigned} viewerId={access.viewerId} members={[]} assigned canEdit={false} drafting={false}
         onChanged={() => load()} onTask={() => {}} />}
+    {wps==='entry' && !fromGroup && !selected && noteId===undefined && canEdit && access.members.some(member=>member.userId===access.viewerId) &&
+      <HostedMeetings key={'hosted-'+project.id} projectId={project.id}/>}
     {wps && !fromGroup && !selected && noteId === undefined && canEdit &&
       (wps === 'grant' ? <WpsMeetingGrantCard key={project.id} project={project} onSaved={load} /> :
         <WpsMeetingEntryCard key={project.id} projectId={project.id} onSaved={load} />)}
     {!selected && noteId !== undefined ? (error ? <a className="back" href={meetingLink(project.id)}>‹ 返回我的纪要</a>
-      : <div className="empty" role="status">正在读取纪要…</div>) : !selected ? <div className="card"><h2>整理这次讨论</h2>
-      {!fromGroup && <PersonalMeetingLink/>}
+      : <div className="empty" role="status">正在读取纪要…</div>) : !selected ? !manualOpen && wps ? null : <section className="notes-manual">
+      {fromGroup ? <h2>整理这次讨论</h2> :
+        <button type="button" className="notes-manual-toggle" aria-controls="manual-minutes" aria-expanded={manualOpen}
+          disabled={busy} onClick={()=>setManualOpen(open=>!open)}>
+          <WorkspaceIcon name="write" size={16}/>手动整理
+          <small>{text||title?'有未提交的草稿':side.speech?'粘贴记录或上传录音':'粘贴会议记录'}</small>
+          <WorkspaceIcon name="chevron" size={16}/>
+        </button>}
+      <div id="manual-minutes" hidden={!manualOpen}>
       {fromGroup && <p className="group-minute-notice">已选取「{fromGroup.title}」最近 {fromGroup.count} 条完整消息。只有你可以查看原文和纪要。</p>}
       <label className="fl minutes-title">会议主题<input type="text" maxLength={100} value={title} onChange={e => setTitle(e.target.value)} placeholder="例如，订单筛选方案讨论" /></label>
-      <div className="composer minutes-body"><textarea rows={9} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />
+      <div className="composer minutes-body"><textarea rows={5} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />
         <div className="cbar">{side.speech && <label className="btn sm">上传录音<input type="file" accept="audio/webm,audio/wav,audio/mp4,audio/ogg,audio/mpeg" disabled={busy} hidden onChange={e => {
           const file = e.target.files?.[0]; if (!file) return;
           setBusy(true); void transcribe(file, controller.current!.signal).then(t => setText(current => current + t)).catch(e => setError(message(e))).finally(() => setBusy(false));
         }} /></label>}<span className="grow" /><Voice enabled={side.speech} onText={value => setText(t => t + value)} />
         <button className="btn ink" disabled={busy || !title.trim() || !text.trim() || text.length > 32000} onClick={() => void organize()}>{busy ? '整理中…' : fromGroup ? '确认并整理为个人纪要' : '整理纪要'}</button></div></div>
       {text.length > 32000 && <p role="alert">原文超过 32000 字，请精简后再整理。</p>}
-      {!fromGroup && <div className="tip">正文和整理结果仅你可见。录音只用于转写，请确认文字后再提交。</div>}</div> :
+      {!fromGroup && <div className="notes-manual-foot"><span>仅本人可见</span><PersonalMeetingLink/></div>}
+      </div></section> :
       <MeetingReader key={selected.id} note={selected}>
+      {MeetingListQuery.safeParse({projectId:project.id,noteId:selected.id}).success && <ReviewTools note={selected} members={extra.recipients} edit={canEdit} reload={load}/>}
       {selected.summary.decisions.length > 0 && <section className="notes-decisions">
         <h3><WorkspaceIcon name="task" size={18}/>决定</h3>
         <ul>{selected.summary.decisions.map((decision,i) => <li key={i}>{decision}</li>)}</ul>
       </section>}
-      {selected.actions && selected.actions.length > 0 && <MeetingActions viewerId={access.viewerId} members={access.members} key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={saved => {
+      {selected.actions && selected.actions.length > 0 && <MeetingActions watch={extra.assistant&&canEdit?{projectId:project.id,noteId:selected.id}:undefined} viewerId={access.viewerId} members={access.members} key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={saved => {
         // 旧纪要全部完成后不再出现在列表里，详情直接用保存结果更新。
         if (saved) setSelected(note => note && { ...note, actions: note.actions?.map(item => item.id === saved.id ? saved : item) });
         load();
@@ -389,12 +424,23 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
     </div></div></main>
     <SidePanel {...side} title="我的纪要">
       {!fromGroup && <button type="button" className="notes-new" onClick={() => {
-        select(); if (matchMedia('(max-width: 900px)').matches) side.onToggle();
+        setManualOpen(true); select(); if (matchMedia('(max-width: 900px)').matches) side.onToggle();
       }}><WorkspaceIcon name="plus" size={16}/>新纪要</button>}
       {fromGroup && !selected && <div className="tip">核对选取内容后再整理，也可以直接返回群聊。</div>}
       {!notes.length && !fromGroup && noteId === undefined && <div className="empty">暂无纪要</div>}
-      {(!fromGroup || selected) && <NoteList notes={notes} current={selected?.id} open={note => {
+      {deleting&&<div className="notes-trash-confirm" role="group" aria-label="确认删除">
+        <strong>删除「{deleting.title}」？</strong>
+        <p>移到回收站，撤回摘录并停止个人跟进。已创建的任务不受影响。</p>
+        <div className="notes-bar"><button className="btn sm" disabled={changing} onClick={()=>{setDeleting(undefined);setTrashError('');}}>取消</button>
+        <button className="btn sm ink" disabled={changing} onClick={()=>void changeTrash(deleting.id,true)}>移到回收站</button></div>
+      </div>}
+      {trashError&&<p role="alert">{trashError}</p>}
+      {(!fromGroup || selected) && <NoteList pending={changing} remove={canEdit&&!fromGroup?note=>{setDeleting(note);setTrashError('');}:undefined} notes={notes} current={selected?.id} open={note => {
         select(note); if (matchMedia('(max-width: 900px)').matches) side.onToggle();
       }}/>}
+      {!fromGroup&&trash.length>0&&<details className="notes-recycle"><summary>回收站 · {trash.length}</summary>
+        {trash.map(note=><div className="notes-hosted" key={note.id}><span>{note.title}</span>
+          <button className="btn sm" disabled={changing} onClick={()=>void changeTrash(note.id,false)}>恢复</button></div>)}
+      </details>}
     </SidePanel></>;
 }

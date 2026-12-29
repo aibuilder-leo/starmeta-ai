@@ -64,11 +64,11 @@ export function WpsMeetingEntryCard({ projectId, onSaved }: { projectId: string;
   if (saved) return <p role="status">已导入并整理本场转写，请在「我的纪要」查看。</p>;
   if (!href) return null;
   return <section className="card blue wps-grant" aria-label="WPS 会议确认">
-    <h2>待确认的 WPS 会议</h2>
+    <details><summary>其他方式 · 单场授权或文件导入</summary>
     <p>请用主持人账号登录电脑端 WPS 协作。打开后，在本项目的会议纪要页输入 WPS 私信中的 8 位确认码，选择转写来源并授权整理。</p>
     <div className="acts"><a className="btn ink" href={href} rel="noreferrer">在 WPS 中确认本场会议</a></div>
     <HostImport projectId={projectId} onSaved={() => { setSaved(true); onSaved(); }} />
-  </section>;
+  </details></section>;
 }
 
 export function WpsMeetingGrantCard({ project, onSaved }: { project: Project; onSaved: () => void }) {

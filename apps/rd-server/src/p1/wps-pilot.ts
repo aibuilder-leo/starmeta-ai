@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { requestHash, wpsDecision, wpsGroupUsers, wpsPendingMeetings, WpsReply,
-  type CallerContext, type WpsMeetingGrant, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+  type WpsReadRequest, type WpsReadResult, type WpsConnectionRequest, type WpsHostedRequest, type CallerContext, type WpsMeetingGrant, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import { OutboxCancelledError, OutboxRetryableError, type OutboxChannel } from '../outbox';
@@ -166,6 +166,83 @@ export class WpsPilotBridge {
     const bound = pair && this.current(pair);
     if (!bound || bound.caller.issuer !== caller.issuer) return false;
     return minutes.pendingGrants(wpsAccountKey(caller, projectId, bound.bindingKey), caller) > 0;
+  }
+
+  private async host(caller: CallerContext, form: {projectId:string}, valid: () => boolean) {
+    const { pilot, minutes, gateway } = this.opts;
+    const pair = pilot.users.find(p => p.userId === caller.subjectId);
+    const bound = pair && this.current(pair);
+    if (!minutes || !pair || !bound || !this.canHost(pair.userId) || form.projectId !== pilot.projectId ||
+        caller.issuer !== bound.caller.issuer || !valid() || !await this.check(pair, bound.bindingKey)) return;
+    const active = () => valid() && this.current(pair)?.bindingKey === bound.bindingKey && !this.opts.paused();
+    if (!active()) return;
+    return {minutes,gateway,active,account:wpsAccountKey(caller,form.projectId,bound.bindingKey),hostId:pair.wpsUserId};
+  }
+
+  async hosted(caller: CallerContext, form: WpsHostedRequest, valid: () => boolean) {
+    const host=await this.host(caller,form,valid);
+    if (!host) return;
+    const {minutes,active,account,hostId,gateway}=host;
+    return minutes.hosted({ projectId:form.projectId, caller, active, chatType:'p2p', chatId:hostId, requestId:randomUUID() },
+      account,hostId,gateway,form.ticket,form);
+  }
+
+  private principal(caller:CallerContext){
+    if(this.stopped || caller.kind!=='user')return;
+    const {pilot,db}=this.opts,account=requestHash([caller.issuer,caller.subjectId]);
+    const pair=pilot.users.find(p=>p.userId===caller.subjectId);
+    if(pair){
+      const bound=this.current(pair);
+      if(bound?.caller.issuer!==caller.issuer)return;
+      return {account,hostId:pair.wpsUserId};
+    }
+    const match=db.get<{email:string}>(`SELECT lower(e.email) AS email FROM auth_users u JOIN auth_directory_emails e ON e.user_id=u.id
+      WHERE u.id=? AND u.issuer=? AND (SELECT COUNT(*) FROM auth_directory_emails WHERE lower(email)=lower(e.email))=1`,caller.subjectId,caller.issuer);
+    if(!match?.email)return;
+    const [user,domain]=match.email.split('@');
+    const externalHash=user&&domain&&domain===pilot.externalIdEmailDomain?.toLowerCase()?createHash('sha256').update(user).digest('hex'):undefined;
+    return {account,hostId:'oidc',emailHash:requestHash(match.email),externalHash};
+  }
+
+  async meetingAccess(caller:CallerContext,form:WpsConnectionRequest,valid:()=>boolean){
+    if(form.projectId && form.projectId!==this.opts.pilot.projectId)return;
+    const actor=this.principal(caller);
+    if(!actor||!valid()||(this.opts.paused()&&!['disconnect','status'].includes(form.command.op)))return;
+    const result=await this.opts.gateway.meetingAccess?.({...actor,command:form.command});
+    if(valid()&&requestHash(this.principal(caller)??null)===requestHash(actor))return result;
+  }
+
+  async readPersonal(caller:CallerContext,form:WpsReadRequest,valid:()=>boolean):Promise<WpsReadResult|undefined>{
+    const actor=this.principal(caller),{gateway,pilot}=this.opts;
+    const active=()=>valid()&&!this.opts.paused()&&requestHash(this.principal(caller)??null)===requestHash(actor);
+    if(!actor||!active())return;
+    if(form.kind==='document'){
+      const result=await gateway.document?.({...actor,fileId:form.fileId});
+      if(!active())return;
+      return result?.status==='ready'?{text:result.text,...(result.truncated?{message:'仅显示前 32000 字'}:{})}:
+        {message:result?.status==='forbidden'?'请先在连接器中授权读取智能文档。':'无法读取，请核对智能文档 ID 和个人权限。'};
+    }
+    const eligible=(id:string)=>{
+      const members=wpsGroupUsers(pilot,id);
+      return members.some(u=>u.userId===caller.subjectId)&&members.every(p=>!!this.current(p));
+    };
+    const key=(id:string)=>requestHash([actor.account,id]);
+    const ids=pilot.groups.filter(eligible);
+    if(form.kind==='groups'){
+      const groups=[];
+      for(const id of ids){
+        const group=await gateway.groupName?.({chatId:id}).catch(()=>undefined);
+        if(group&&active()&&eligible(id))groups.push({key:key(id),name:group.name});
+      }
+      if(active())return {groups};
+      return;
+    }
+    const chatId=ids.find(id=>key(id)===form.group);
+    if(!chatId)return;
+    const until=Math.floor(Date.now()/1000);
+    const page=await gateway.history({chatId,since:until-86400,until});
+    if(!eligible(chatId)||!active())return;
+    return {text:page.messages.map(m=>new Date(m.at*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'})+'  '+m.text).join('\n')||'暂无文本消息'};
   }
 
   async importMeeting(caller: CallerContext, form: WpsMeetingImport, valid: () => boolean) {

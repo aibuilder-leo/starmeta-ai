@@ -12,6 +12,7 @@ import { log } from './log';
 import { OutboxRetryableError } from './outbox';
 import { approvalCard } from './p1/wps-native-card';
 import { OfficialWpsClient } from './wps-official';
+import { MeetingAccess } from './wps-meeting-access';
 import { WpsHistorySync } from './wps-history';
 import { startWpsStream } from './wps-stream';
 import { normalizeWpsGroupMessage } from './wps-stream-event';
@@ -172,6 +173,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     // client.tenant 在获取令牌后比对 /v7/developer/applications/current 返回的企业 ID。
     await client.tenant();
     db = new DatabaseSync(join(dataDir, 'wps-gateway.sqlite'));
+    const grants = new MeetingAccess(client,requestHash([companyId, appId, pilot.projectId, opts.sharedApp]),appSecret);
     const queue = inbox(db, requestHash([companyId, appId, pilot, opts.sharedApp, ...(syncGroups ? [syncGroups] : [])]), syncGroups);
     // 核心区断开、没有新消息时也定期清理过期内容。
     cleanup = setInterval(() => {
@@ -275,27 +277,62 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           if (!opts.meetings) return respond(res, 404);
           if (!input) return respond(res, 400);
           const known = new Set(input.known), found: WpsMeetingOffer[] = [];
-          const lists = await Promise.allSettled([...hosts].map(user => client.meetingIds(user)));
+          if (input.hostId && !hosts.has(input.hostId)) return respond(res, 403);
+          if(input.window){
+            if(!input.hostId || input.window.to>Math.floor(Date.now()/1000)+60)return respond(res,400);
+            const group=new Set([input.hostId]);
+            const {ids,next}=await client.meetingPage(input.hostId,input.window);
+            for(let i=0;i<ids.length;i+=4){
+              const items=await Promise.all(ids.slice(i,i+4).map(async id=>{
+                const meeting=await client.endedMeeting(id,group);
+                if(!meeting)return;
+                const resource=await client.meetingResource(id);
+                return {...meeting,resource:resource??null};
+              }));
+              for(const item of items)if(item)found.push(item);
+            }
+            return respond(res,200,WpsGatewayRpc.meetings.output.parse({meetings:found,nextPage:next}));
+          }
+          const selectedHosts = input.hostId ? new Set([input.hostId]) : hosts;
+          const lists = await Promise.allSettled([...selectedHosts].map(user => client.meetingIds(user)));
           if (lists.every(list => list.status === 'rejected')) return respond(res, 503);
           const ids = [...new Set(lists.flatMap(list => list.status === 'fulfilled' ? list.value : []))].filter(id => !known.has(id));
           // Rotate the bounded probe so guest meetings and pending transcripts cannot starve later meetings.
-          const start = meetingCursor % (ids.length || 1);
+          const start = input.hostId ? 0 : meetingCursor % (ids.length || 1);
           const page = ids.slice(start).concat(ids.slice(0, start)).slice(0, 20);
-          meetingCursor = start + page.length;
+          if (!input.hostId) meetingCursor = start + page.length;
           let failures = 0;
           for (const id of page) {
             try {
-              const meeting = await client.endedMeeting(id, hosts);
+              const meeting = await client.endedMeeting(id, selectedHosts);
               if (!meeting || (input.sinceMs !== undefined && meeting.endedAt * 1000 < input.sinceMs)) continue;
               const resource = await client.meetingResource(id);
               if (resource === undefined) continue;
               // 缺少本人授权时，只有支持此流程的新控制面才能接收无资源的提醒。
-              if (resource === null && (!loginScope || input.sinceMs === undefined)) { failures++; continue; }
+              if (resource === null && !input.hostId && (!loginScope || input.sinceMs === undefined)) { failures++; continue; }
               found.push({ ...meeting, resource });
             } catch { failures++; }
           }
           if (failures && !found.length) return respond(res, 503);
           return respond(res, 200, WpsGatewayRpc.meetings.output.parse({ meetings: found }));
+        }
+        case '/meetingAccess': {
+          const input=WpsGatewayRpc.meetingAccess.input.safeParse(raw).data;
+          if (!input) return respond(res,400);
+          if (!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId)) return respond(res,403);
+          return respond(res,200,WpsGatewayRpc.meetingAccess.output.parse(await grants.connect(input)));
+        }
+        case '/document': {
+          const input=WpsGatewayRpc.document.input.safeParse(raw).data;
+          if(!input)return respond(res,400);
+          if(!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId))return respond(res,403);
+          return respond(res,200,WpsGatewayRpc.document.output.parse(await grants.read(input)));
+        }
+        case '/personalTranscript': {
+          const input=WpsGatewayRpc.personalTranscript.input.safeParse(raw).data;
+          if (!input) return respond(res,400);
+          if (!opts.meetings || !hosts.has(input.hostId)) return respond(res,403);
+          return respond(res,200,WpsGatewayRpc.personalTranscript.output.parse(await grants.read(input)));
         }
         case '/hostTranscript': {
           if (!opts.meetings) return respond(res, 404);

@@ -207,12 +207,20 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
     expect(entries).toEqual([]);
     await link.click();
   } else await page.goto(portal + '/' + meetingRoute);
-  await expect(page.getByRole('heading', { name: '整理这次讨论' })).toBeVisible();
+  await expect(page.getByRole('button',{name:'新纪要'})).toBeVisible();
+  await expect(page.getByRole('textbox',{name:'会议原文'})).toBeHidden();
   return { scripts, grants, posts, entries };
 }
 
 test('ordinary OIDC skips the meeting grant lookup', async ({ page, baseURL }) => {
   const ordinary = await meetings(page, baseURL!, 'oidc', 1);
+  await page.getByRole('button',{name:'新纪要'}).click();
+  const body=page.getByRole('textbox',{name:'会议原文'});
+  await body.fill('核对两份材料');
+  await page.getByRole('button',{name:/^手动整理/}).click();
+  await expect(body).toBeHidden();
+  await page.getByRole('button',{name:'新纪要'}).click();
+  await expect(body).toHaveValue('核对两份材料');
   await expect.poll(() => ordinary.entries.length).toBeGreaterThan(0);
   await expect(page.getByRole('heading', { name: /待确认的 WPS 会议/ })).toHaveCount(0);
   expect(ordinary.grants).toEqual([]);
@@ -224,6 +232,7 @@ test('project overview links to notes and offers a user-initiated launch in the 
   const result = await meetings(page, baseURL!, 'oidc', 1, { fromOverview: true, launch });
   // The shell consumes its opt-in flag when navigating inside the workspace.
   await expect(page).toHaveURL(portal + '/#/v3/meetings/p1');
+  await page.getByText('其他方式 · 单场授权或文件导入').click();
   const link = page.getByRole('link', { name: '在 WPS 中确认本场会议' });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute('href', launch);

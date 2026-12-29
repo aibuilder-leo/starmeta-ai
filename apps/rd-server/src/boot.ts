@@ -342,7 +342,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (runtime.id === 'dsh' && discussion) cp.enableTeamReview(discussion);
       const personalIdentity = p1 ? !p1.preview : !opts.trustProxyUser && opts.loopbackOnly !== false;
       if (discussion && personalIdentity && process.env.STARMATE_PERSONAL_AGENT !== '0')
-        personal = new PersonalAgent(chatDb, store, discussion, p1?.access);
+        personal = new PersonalAgent(chatDb, store, discussion, p1?.access, meetingNotes);
       if (discussion && personalIdentity && runtime.id === 'dsh' && chatRuntime instanceof DshChatRuntime) {
         if (personal && process.env.STARMATE_GLOBAL_DISCOVERY !== '0')
           discovery = new GlobalDiscovery(chatDb, cp, discussion, dataDir, p1?.access);
@@ -360,6 +360,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     if (opts.wpsPilot) {
       if (!p1?.start || p1.preview || !p1.integrations || !chatDb || !chat || !cards || opts.wpsClient) throw new Error('wps_pilot_requires_writable');
       const origin = p1.redirectUri.origin + p1.auth.basePath;
+      opts.wpsPilot.bindGrantStore?.(chatDb);
       if (discussion) wpsGroups = new WpsGroupBridge({ db, chatDb, store, rounds: discussion, access: p1.access,
         start: p1.start, pilot: opts.wpsPilot.pilot, companyId: opts.wpsPilot.companyId, publicOrigin: origin });
       const minutes = meetingNotes && new WpsMinutes({ chatDb, store, notes: meetingNotes, access: p1.access,
@@ -368,6 +369,11 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
         publicOrigin: origin, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}) });
       bridge = new WpsPilotBridge({ ...opts.wpsPilot, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}), chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
+      if (minutes && opts.wpsPilot.meetings) p1.hosted = bridge.hosted.bind(bridge);
+      if(opts.wpsPilot.gateway.meetingAccess){
+        p1.meetingAccess = bridge.meetingAccess.bind(bridge);
+        p1.readPersonal = bridge.readPersonal.bind(bridge);
+      }
       if (meetingNotes) meetingNotes.directory = projectId => bridge!.meetingMembers(projectId);
       if (opts.wpsPilot.web) {
         if (opts.wpsPilot.web.origin === p1.redirectUri.origin) throw new Error('wps_web_requires_separate_origin');

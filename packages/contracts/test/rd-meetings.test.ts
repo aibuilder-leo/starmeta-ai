@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { WpsMeetingEntry, WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
+import { WpsReadRequest, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
 import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings, WpsResourceId } from '../src/rd';
 
 it('binds host authorization to an existing private confirmation, never a browser-selected resource', () => {
@@ -76,4 +76,25 @@ it('bounds the gateway history range and keeps resource IDs to a single path seg
   expect(range(1, 86402)).toBe(false);
   expect(range(5, 5)).toBe(false);
   for (const id of ['..', '.', 'a/b', 'a?b', '', 'a%2fb']) expect(WpsResourceId.safeParse(id).success, id).toBe(false);
+});
+
+it('keeps meeting identity and imported text out of native selection', async () => {
+  const {requestHash,WpsGatewayRpc,WpsHostedRequest, MeetingEdit, MeetingWatch } = await import('../src/rd');
+  const selection = {projectId:'p', ticket:requestHash(['meeting','host'])};
+  expect(WpsGatewayRpc.meetingAccess.input.parse({account:requestHash(['owner','project']),hostId:'host',command:{op:'start'}})).toBeDefined();
+  expect(WpsHostedRequest.parse(selection)).toEqual(selection);
+  for (const extra of [{hostId:'u'}, {meetingId:'m'}, {text:'raw'}])
+    expect(WpsHostedRequest.safeParse({...selection,...extra}).success).toBe(false);
+  const edit = {op:'revise', projectId:'p', noteId:crypto.randomUUID(), version:1, title:'test', discussion:[], topic:'A',
+    decisions:[{text:'prior',state:'superseded'}]};
+  expect(MeetingEdit.safeParse(edit).success).toBe(false);
+  expect(MeetingEdit.safeParse({...edit, decisions:[{text:'ok',state:'active'}]}).success).toBe(true);
+  expect(MeetingWatch.safeParse({...selection,actionId:'1234',text:'made up'}).success).toBe(false);
+});
+
+it('only accepts a smart document id from the connector, not an account or a storage path',()=>{
+  const request={kind:'document',fileId:'12345'};
+  expect(WpsReadRequest.parse(request)).toEqual(request);
+  for(const diff of [{fileId:'..'},{fileId:'a/b'},{driveId:'drive'},{account:'another'},{grant:'private'}])
+    expect(WpsReadRequest.safeParse({...request,...diff}).success).toBe(false);
 });

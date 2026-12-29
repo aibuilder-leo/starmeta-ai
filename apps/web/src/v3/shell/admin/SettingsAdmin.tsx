@@ -1,3 +1,4 @@
+import { WpsConnector } from '../WpsConnector';
 import { MyConnectors } from './Connectors';
 import { EmployeeModelSettings } from '../../employee/EmployeeModelSettings';
 import { KstaffReports } from '../../settings/KstaffReports';
@@ -60,14 +61,17 @@ export function SettingsAdmin({ tab, overview, identity, refresh, onHire }: { ta
   ] : [['每名员工每周用量上限', formatHours(DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs)], ['单个工作项运行上限', formatHours(initialBudget().maxWallMs)],
     ['同时进行的工作项', DEFAULT_EMPLOYEE_BUDGET.maxConcurrentWorkItems + ' 个']];
   return <div className={`admin-settings admin-settings-${tab}`}>
-    {tab==='connectors'&&overview?.projectRegistration?.selfService?.connectors&&<MyConnectors key={identity?.userId} refresh={refresh}/>}
+    {tab==='connectors'&&identity?.provider!=='wps'&&<>
+      {overview?.projectRegistration?.wpsConnector&&<WpsConnector key={'wps-'+identity?.userId}/>}
+      {overview?.projectRegistration?.selfService?.connectors&&<MyConnectors key={identity?.userId} refresh={refresh}/>}
+    </>}
     {tab === 'account' && <><section className="admin-card admin-profile-card"><div className="pro"><Av lg name={name} color={meColor} /><div className="grow"><b>{name}</b><div className="tiny">{oidcMode ? '企业登录' : '本地开发'}</div></div>
       {identity?.platformAdmin && <span className="chip">平台管理员</span>}</div>
       <Row label="负责的项目"><div className="assigned-list">
         {overview?.projects?.filter(p => !oidcMode || overview.manageableProjectIds?.includes(p.id))
           .map(p => <span key={p.id} className="chip">{p.name}</span>)}
       </div></Row>
-      {identity?.provider!=='wps'&&overview?.projectRegistration?.selfService?.connectors&&<Row label="我的连接器"><a className="btn sm" href={adminLink('settings','connectors')}>管理个人账号</a></Row>}
+      {identity?.provider!=='wps'&&(overview?.projectRegistration?.selfService?.connectors||overview?.projectRegistration?.wpsConnector)&&<Row label="我的连接器"><a className="btn sm" href={adminLink('settings','connectors')}>管理个人账号</a></Row>}
       {oidcMode&&!readOnly&&<Row label="与我共享"><div className="assigned-list">{overview?.projects?.filter(p=>!overview.manageableProjectIds?.includes(p.id))
         .map(p=><a key={p.id} className="chip" href={adminLink('project','overview',p.id)}>{p.name}</a>)}</div></Row>}
       </section>

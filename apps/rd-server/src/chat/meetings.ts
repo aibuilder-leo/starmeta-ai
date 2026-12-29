@@ -1,3 +1,6 @@
+import { MeetingReviews } from './meeting-review';
+import type { PersonalAgent } from '../personal/agent';
+import { MeetingTrash, MeetingEdit, MeetingWatch } from '@starmeta-ai/contracts/rd';
 import { researchEndpoints } from './research';
 import type { FastifyInstance } from 'fastify';
 import { ErrorCodes, MeetingActionPatch, MeetingInput, MeetingListQuery, RdError } from '@starmeta-ai/contracts/rd';
@@ -20,7 +23,8 @@ export function speechEndpoint(env: NodeJS.ProcessEnv) {
 
 const formats = ['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg', 'audio/wav'];
 const maxBytes = 12 * 1024 * 1024;
-export function registerMeetings(app: FastifyInstance, store: Store, rounds: ReadOnlyRounds, notes: MeetingNotes, p1?: P1Http) {
+export function registerMeetings(app: FastifyInstance, store: Store, rounds: ReadOnlyRounds, notes: MeetingNotes, p1?: P1Http, personal?: PersonalAgent) {
+  const reviews=new MeetingReviews(store,notes,!!p1);
   const notesLimit = new MinuteLimit(6), voiceLimit = new MinuteLimit(20);
   const endpoint = speechEndpoint(process.env);
   const model = process.env.STARMATE_ASR_MODEL;
@@ -59,7 +63,40 @@ export function registerMeetings(app: FastifyInstance, store: Store, rounds: Rea
     let canEdit = true;
     try { p1?.cardDispatcher(req, projectId); } catch { canEdit = false; }
     return { notes: notes.list(projectId, who.userId, noteId), assigned: notes.assigned(projectId, who.userId), canEdit, viewerId: who.userId,
-      members: canEdit ? notes.directory(projectId) : [] };
+      members: canEdit ? notes.directory(projectId) : [], recipients:canEdit?reviews.members(projectId,who.userId):[],
+      trash:canEdit?notes.trash(projectId,who.userId):[],shared:reviews.shared(projectId,who.userId), assistant:!!personal };
+  });
+  app.get('/api/meetings/review', async (req,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {projectId,noteId}=MeetingListQuery.required().parse(req.query);
+    const who=memberContext(req,store,p1);
+    if (!who.active() || !who.canRead(projectId)) throw new RdError(ErrorCodes.not_found,'纪要不可见');
+    return reviews.details(projectId,who.userId,noteId);
+  });
+  app.post('/api/meetings/trash',async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {projectId,noteId,deleted}=MeetingTrash.parse(req.body),who=memberContext(req,store,p1);
+    if(!who.active()||!who.canRead(projectId))throw new RdError(ErrorCodes.not_found,'纪要不可见');
+    p1?.cardDispatcher(req,projectId);
+    if(store.getSetting('kill_switch'))throw new RdError(ErrorCodes.forbidden,'当前已紧急停用');
+    notes.setDeleted(projectId,who.userId,noteId,deleted);
+    return {deleted};
+  });
+  app.post('/api/meetings/review', async (req,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const edit=MeetingEdit.parse(req.body),who=memberContext(req,store,p1);
+    if (!who.active() || !who.canRead(edit.projectId)) throw new RdError(ErrorCodes.not_found,'纪要不可见');
+    p1?.cardDispatcher(req,edit.projectId);
+    return reviews.change(who.userId,edit);
+  });
+  app.post('/api/meetings/watch', async (req,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const form=MeetingWatch.parse(req.body),who=memberContext(req,store,p1);
+    if (!personal || !who.active() || !who.canRead(form.projectId)) throw new RdError(ErrorCodes.not_found,'纪要不可见');
+    const caller=p1?.decision(req).caller;
+    const viewer={user:who.userId,issuer:caller?.issuer??'',active:who.active};
+    const item=await personal.watchMeeting(viewer,form,notes);
+    return {id:item.id};
   });
   app.post('/api/meetings', async (req, reply) => {
     const who = memberContext(req, store, p1);

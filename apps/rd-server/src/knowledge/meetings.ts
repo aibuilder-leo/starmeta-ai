@@ -21,7 +21,7 @@ function terms(value: string) {
   return [...tokens].filter(t => !filler.has(t));
 }
 
-/** Called only in the same transaction as a newly confirmed WPS note. Never index the transcript. */
+/** Only on confirmed WPS creation or the owner's explicit opt-in. Never index the transcript. */
 export function indexMeeting(db: Db, projectId: string, noteId: string, title: string, summary: MeetingSummary, ended: Date) {
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(ended);
   const seen = new Set<string>();
@@ -49,8 +49,7 @@ export function searchMeetingKnowledge(db: Db, projectId: string, query: string,
   const rows = db.all<{ id: string; title: string; chunk: string; locator: string; body: string }>(
     `SELECT n.id,n.title,k.chunk,k.locator,k.body FROM meeting_knowledge_terms t
      JOIN meeting_knowledge k ON k.note_id=t.note_id AND k.chunk=t.chunk
-     JOIN meeting_notes n ON n.id=k.note_id AND n.project_id=t.project_id
-     JOIN meeting_note_sources s ON s.note_id=n.id AND s.kind IN ('wps_meeting','wps_host_import')
+     JOIN visible_meeting_notes n ON n.id=k.note_id AND n.project_id=t.project_id
      WHERE t.project_id=? AND n.created_by=? AND t.term IN (SELECT value FROM json_each(?))
      GROUP BY n.id,k.chunk
      ORDER BY count(*) DESC, k.chunk LIKE 'decisions-%' DESC, n.created_at DESC, n.id,k.chunk LIMIT 3`,

@@ -11,7 +11,7 @@ type Entry = Tracking & { id: string; projectId: string; noteId: string; host: s
 
 const fields = 't.user_id AS userId,t.phase,t.deadline,t.evidence,t.reason,t.updated_at AS updatedAt,t.task_version AS taskVersion';
 const entries = `SELECT ${fields},a.id,a.project_id AS projectId,a.note_id AS noteId,n.created_by AS host,a.text,a.version
-  FROM meeting_tracking t JOIN meeting_actions a ON a.id=t.action_id JOIN meeting_notes n ON n.id=a.note_id`;
+  FROM meeting_tracking t JOIN meeting_actions a ON a.id=t.action_id JOIN visible_meeting_notes n ON n.id=a.note_id`;
 const channel = 'meeting_followup';
 const hour = 3600_000;
 const day = 24 * hour;
@@ -35,7 +35,7 @@ const conflict = () => new RdError(ErrorCodes.conflict, '行动项状态已变�
 export function changeTracking(db: Db, id: string, command: MeetingFollow, actor: MeetingActor, members: MeetingMember[],
   task: { id: string; stage: string; state: string; delivery_version: number | null } | undefined) {
   const item = db.get<{ host: string; state: string }>(`SELECT n.created_by AS host,a.state FROM meeting_actions a
-    JOIN meeting_notes n ON n.id=a.note_id WHERE a.id=?`, id)!;
+    JOIN visible_meeting_notes n ON n.id=a.note_id WHERE a.id=?`, id)!;
   const host = actor.userId === item.host && actor.canEdit;
   const current = tracking(db, id);
   const now = new Date();

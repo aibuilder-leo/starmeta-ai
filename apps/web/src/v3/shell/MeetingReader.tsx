@@ -8,15 +8,16 @@ const source = { manual: '手动整理', wps_group: '来自 WPS 群讨论', wps_
 const shortDate = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' });
 const stamp = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeStyle: 'short', hour12: false });
 
-export function NoteList({ notes, current, open }: {
+export function NoteList({ notes, current, open, remove, pending }: {
   notes: MeetingNote[]; current: string | undefined; open: (note: MeetingNote) => void;
+  remove?:((note:MeetingNote)=>void)|undefined;pending?:boolean;
 }) {
   return <div className="notes-index">{notes.map(note => {
     const { done, total, overdue } = meetingProgress(note.actions ?? [], localDate());
     const saved = new Date(note.createdAt);
     const day = saved.getFullYear() === new Date().getFullYear() ? shortDate.format(saved) : saved.toLocaleDateString('zh-CN');
     const wps = !!note.source && note.source !== 'manual';
-    return <button type="button" key={note.id} className="notes-row" title={note.title}
+    return <div className="notes-entry" key={note.id}><button type="button" className="notes-row" title={note.title}
       aria-current={current === note.id ? 'page' : undefined} onClick={() => open(note)}>
       <WorkspaceIcon name={wps ? 'people' : 'note'} size={17}/>
       <span className="notes-name">{note.title}</span>
@@ -24,7 +25,9 @@ export function NoteList({ notes, current, open }: {
         {wps && <span>{note.source === 'wps_group' ? 'WPS 群聊' : 'WPS 会议'}</span>}
         {total > 0 && <span className={overdue ? 'late' : 'notes-count'}>{overdue ? overdue + ' 项逾期' :
           done === total ? '全部完成' : total - done + ' 项待办'}</span>}</span>
-    </button>;
+    </button>
+    {remove&&<button type="button" className="notes-remove" title="删除纪要" aria-label={'删除纪要 '+note.title} disabled={pending} onClick={()=>remove(note)}>
+      <WorkspaceIcon name="trash" size={15}/></button>}</div>;
   })}</div>;
 }
 

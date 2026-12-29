@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { P1IntegrationId, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, requestHash, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
 import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import type { z } from 'zod';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
@@ -74,7 +74,7 @@ export class OfficialWpsClient implements WpsClient {
 
   private now(): number { return (this.opts.now?.() ?? new Date()).getTime(); }
 
-  private async request(path: string, init: RequestInit, mode: 'read' | 'send' | 'history' | 'resource' = 'read'): Promise<Record<string, unknown>> {
+  private async request(path: string, init: RequestInit, mode: 'read' | 'send' | 'history' | 'resource' | 'oauth' = 'read'): Promise<Record<string, unknown>> {
     const fail = () => mode === 'send' ? new OutboxUnknownError('wps_delivery_unknown') : new OutboxRetryableError('wps_unavailable');
     try {
       // Keep fetch and ProxyAgent on the same undici implementation. Node's
@@ -88,8 +88,9 @@ export class OfficialWpsClient implements WpsClient {
         ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
       } as Parameters<typeof undiciFetch>[1]);
       const denied = mode === 'resource' && response.status === 403;
+      const oauthError = mode === 'oauth' && (response.status === 400 || response.status === 401);
       const limit = !denied && (mode === 'history' || mode === 'resource') ? MAX_PAGE_BYTES : MAX_BYTES;
-      if ((!response.ok && !denied) || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
+      if ((!response.ok && !denied && !oauthError) || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
       const chunks: Uint8Array[] = [];
       let size = 0;
       for await (const chunk of response.body) {
@@ -100,12 +101,70 @@ export class OfficialWpsClient implements WpsClient {
       const data = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       // Only a specific WPS resource denial can prompt a host for authorization.
       if (denied && data?.code === 403000001) throw new MeetingPermissionError('wps_meeting_forbidden');
+      if (oauthError) {
+        // WPS also returns RFC 8628 states as {code:40000999,msg:'authorization_pending'}.
+        const error=data?.error ?? data?.msg;
+        if (typeof error==='string' && ['authorization_pending','slow_down','access_denied','expired_token','invalid_grant','invalid_scope'].includes(error))
+          return {error};
+      }
       if (!response.ok || !data || (data.code !== undefined && data.code !== 0)) throw fail();
       return data;
     } catch (error) {
       if (error instanceof MeetingPermissionError) throw error;
       throw fail();
     }
+  }
+
+  async meetingAuthorization(flow:'device'|'poll'|'refresh', value='',documents=false) {
+    const device = flow === 'device';
+    const params = new URLSearchParams({client_id:this.opts.appId});
+    if (device) {
+      params.set('scope', ['kso.meeting_minutes.read','kso.meeting_minutes_content.read',
+        'kso.meeting_recording.read','kso.meeting_recording_content.read','kso.user_base.read',...(documents?['kso.airpage.read']:[])].join(' '));
+    } else {
+      params.set('client_secret',this.opts.appSecret);
+      params.set('grant_type',flow==='poll'?'urn:ietf:params:oauth:grant-type:device_code':'refresh_token');
+      params.set(flow==='poll'?'device_code':'refresh_token',value);
+    }
+    return this.request(device ? '/oauth2/device/authorize' : '/oauth2/token', {
+      method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:params.toString(),
+    },'oauth');
+  }
+
+  async sameHost(token:string,hostId:string,proof?:{emailHash?:string|undefined;externalHash?:string|undefined}) {
+    const user = await this.get('/v7/users/current', token);
+    if(user?.company_id!==this.opts.companyId||!boundedId(user.id,128)||(user.status!==undefined&&user.status!=='active'))return false;
+    if(!proof?.emailHash)return user.id===hostId;
+    const profile=await this.activeUser(user.id);
+    return profile.active && (profile.email ? requestHash(profile.email)===proof.emailHash :
+      !!profile.externalIdHash && profile.externalIdHash===proof.externalHash);
+  }
+
+  async personalDocument(token:string,fileId:string){
+    const path='/v7/airpage/'+encodeURIComponent(WpsResourceId.parse(fileId))+'/export_to_json';
+    const response=await this.request(path,{method:'POST',headers:this.headers(token,'POST',path)},'resource');
+    const text=airpageText(object(response.data)?.content);
+    return text?{status:'ready' as const,text:text.slice(0,WPS_MINUTES_CHARS),truncated:text.length>WPS_MINUTES_CHARS}:{status:'empty' as const};
+  }
+
+  async personalMinutes(token: string, hostId: string, meetingId: string, endedAt: number):
+    Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>['result']> {
+    const meeting = await this.endedMeeting(meetingId,new Set([hostId]));
+    if (!meeting || meeting.endedAt!==endedAt || !await this.sameHost(token,hostId)) return {status:'identity'};
+    let forbidden=false, pending=false;
+    for (const kind of ['minutes','recordings'] as const) {
+      try {
+        const ids=await this.meetingParts(meetingId,kind,token);
+        if (!ids.length) continue;
+        const {text,truncated}=await this.joinTranscript(meetingId,kind,ids,token);
+        if (text) return {status:'ready',text,truncated};
+        pending=true;
+      } catch(error) {
+        if (!(error instanceof MeetingPermissionError)) throw error;
+        forbidden=true;
+      }
+    }
+    return {status:pending?'pending':forbidden?'forbidden':'empty'};
   }
 
   private headers(token: string, method: string, path: string, body?: string) {
@@ -235,6 +294,17 @@ export class OfficialWpsClient implements WpsClient {
     }
     if (!boundedId(next, 4096) || next === pageToken) throw new OutboxRetryableError('wps_history_invalid');
     return { items: data.items, nextPageToken: next };
+  }
+
+  async meetingPage(userId:string,window:{from:number;to:number;page?:string|undefined}){
+    if(!P1IntegrationId.safeParse(userId).success)throw new OutboxRetryableError('wps_invalid_member');
+    const params=new URLSearchParams({user_id:userId,start_time:String(window.from),end_time:String(window.to),page_size:'20'});
+    if(window.page)params.set('page_token',window.page);
+    const data=await this.get('/v7/meetings?'+params);
+    if(!Array.isArray(data?.items)||data.items.length>20)throw new OutboxRetryableError('wps_meetings_invalid');
+    const next=data.next_page_token;
+    if((next && (!boundedId(next,4096)||next===window.page))||(!next&&data.has_more)) throw new OutboxRetryableError('wps_meetings_invalid');
+    return {ids:data.items.map(row=>WpsResourceId.parse(object(row)?.id)),...(typeof next==='string'&&next?{next}: {})};
   }
 
   /** 近一天内该用户参加的会议 ID。应用授权能查全企业，这里必须按参会用户过滤。 */
@@ -432,4 +502,26 @@ export function officialWpsClientFromEnv(env: NodeJS.ProcessEnv): OfficialWpsCli
     ...(env.STARMATE_P1_PUBLIC_ORIGIN ? {
       publicOrigin: env.STARMATE_P1_PUBLIC_ORIGIN.replace(/\/$/, '') + workbenchPath(env.STARMATE_P1_BASE_PATH),
     } : {}) });
+}
+
+// AirPage binary JSON can be returned inline or base64 encoded. Ignore attachments,
+// attributes and links. Only descend through document nodes, never fetch their URLs.
+function airpageText(value:unknown):string {
+  if(typeof value==='string'){
+    const trimmed=value.trim();
+    if(!trimmed)return '';
+    const json=trimmed.startsWith('[')||trimmed.startsWith('{')?trimmed:Buffer.from(trimmed,'base64').toString('utf8');
+    value=JSON.parse(json);
+  }
+  function render(node:unknown,depth:number):string {
+    if(depth>64)throw new Error('wps_airpage_depth');
+    if(Array.isArray(node))return node.map(item=>render(item,depth+1)).join('');
+    if(typeof node==='string')return node;
+    const item=object(node);
+    if(!item)return '';
+    if(item.type==='hardBreak'||item.type==='hard_break')return '\n';
+    const text=typeof item.text==='string'?item.text:render(item.content??item.children,depth+1);
+    return ['paragraph','heading','title','p','tableRow','listItem','codeBlock'].includes(String(item.type))?text+'\n':text;
+  }
+  return render(value,0).trim();
 }

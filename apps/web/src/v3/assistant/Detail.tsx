@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { hasPersonalMaterial, type PersonalCommand, type PersonalEvidence, type PersonalFinding, type PersonalItem } from '@starmeta-ai/contracts/rd/browser';
+import { meetingLink } from '../shell/route';
 import { v3Link } from '../copy';
 import { TaskPicker, type Projects } from './Intake';
 import { localTime, type TaskRef } from './route';
@@ -10,7 +11,7 @@ const labels = {
   once: '仅本次', watching: '跟进中', paused: '已暂停', expired: '已到期',
   revoked: '授权失效', resolved: '已解决', stopped: '已停止',
 };
-export const statusLabel = (item: PersonalItem) => item.state === 'watching' && !item.task ? '仅提醒' : labels[item.state];
+export const statusLabel = (item: PersonalItem) => item.state === 'watching' && !item.task && !item.meeting ? '仅提醒' : labels[item.state];
 export const finished = (item: PersonalItem) => item.state === 'stopped' || item.state === 'resolved';
 export const stamp = (at: string | null) => at ? new Date(at).toLocaleString('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -42,12 +43,13 @@ function Briefing({ item }: { item: PersonalItem }) {
   const waiting = findings.some(f => f.kind === 'waiting');
   const gap = evidence?.checks.find(check => /^【未(验证|通过)】/u.test(check));
   const next = state === 'watching'
-    ? (item.task ? '核对所选工作项或提醒' : '仅站内提醒') + '，下次在 ' + stamp(item.nextCheckAt) + '，截止 ' + stamp(item.dueAt)
+    ? (item.meeting ? '核对会议行动项' : item.task ? '核对所选工作项或提醒' : '仅站内提醒') + '，下次在 ' + stamp(item.nextCheckAt) + '，截止 ' + stamp(item.dueAt)
     : finished(item) ? '已结束，不再检查或提醒。'
     : '未开启持续检查或提醒，需要时重新设置。';
   const recap = [
     '本次结果　' + (outcome || (state === 'stopped' ? '本人停止了跟进。' : '尚未记录最终决定。')),
-    evidence ? '工作项　' + evidence.summary : hasPersonalMaterial(item.source) ? '核对范围　仅个人材料，未读取项目。' : '当前没有关联工作项。',
+    item.meeting ? '行动项　' + item.source.text + ' · ' + item.meeting.status : '',
+    evidence ? '工作项　' + evidence.summary : item.meeting ? '' : hasPersonalMaterial(item.source) ? '核对范围　仅个人材料，未读取项目。' : '当前没有关联工作项。',
     withdrawal ? '安排有变　请先确认是否继续。' : commitment ? '本人承诺　需核对约定的期限、交付物与实际答复。' : '',
     waiting ? '等他人　确认对方是否已提供约定的材料。' : '',
     !finished(item) && !withdrawal && (gap || claim?.next || discovery.checklist[0])
@@ -56,6 +58,7 @@ function Briefing({ item }: { item: PersonalItem }) {
   ].filter(Boolean).join('\n');
   return <div className="pa-key">
     <h3>重点核对</h3>
+    {item.meeting && <p><a href={meetingLink(item.meeting.projectId,item.meeting.noteId)}>回到本人纪要</a> · {item.meeting.status}</p>}
     <p>{cue}</p>
     <details>
       <summary>会前回顾</summary>
@@ -217,14 +220,14 @@ function Controls(props: DetailProps) {
     {item.state === 'watching' ? <div>
       <p>跟进至 {stamp(item.dueAt)}</p>
       {item.remindAt && <p>提前提醒 {stamp(item.remindAt)}</p>}
-      <p className="pa-small">{item.task ? '下次检查或提醒 ' + stamp(item.nextCheckAt) : '只作站内提醒，等待你补充材料。'}</p>
+      <p className="pa-small">{item.task || item.meeting ? '下次检查或提醒 ' + stamp(item.nextCheckAt) : '只作站内提醒，等待你补充材料。'}</p>
     </div> : <p className="pa-muted">{{
       once: item.task ? '仅核对了这一次，尚未开启持续跟进。' : '尚未关联工作项，可设置提醒或补充材料。',
       paused: '已暂停检查和提醒，恢复前请确认截止时间。',
       expired: '已到截止时间，需要继续时请重新设置。',
       revoked: '原工作项授权已失效，相关依据已移除。',
       stopped: '已停止检查和提醒，未改动原工作项。',
-      resolved: '你已确认结果，跟进已结束。',
+      resolved: item.meeting ? '跟进已结束，请查看行动项结果。' : '你已确认结果，跟进已结束。',
     }[item.state]}</p>}
     <fieldset disabled={busy}>
       {action ? <ActionForm {...props} action={action} close={() => setAction(undefined)}/> : <>
@@ -232,7 +235,7 @@ function Controls(props: DetailProps) {
           <div className="pa-row">
             <button type="button" className="pa-btn pa-primary" disabled={paused} onClick={() => setAction('watch')}>{watch}</button>
             {active && <button type="button" className="pa-btn" onClick={() => void run({ action: 'pause' })}>暂停跟进</button>}
-            {item.task && <button type="button" className="pa-btn" disabled={paused} onClick={() => void run({ action: 'check' })}>立即核对</button>}
+            {(item.task || item.meeting) && <button type="button" className="pa-btn" disabled={paused} onClick={() => void run({ action: 'check' })}>立即核对</button>}
             <button type="button" className="pa-btn" disabled={paused} onClick={() => setAction('append')}>补充材料</button>
             {!item.task && projects.length > 0 && <button type="button" className="pa-btn" disabled={paused} onClick={() => setAction('link')}>关联工作项</button>}
             <button type="button" className="pa-btn" disabled={paused} onClick={() => setAction('resolve')}>记录结果</button>

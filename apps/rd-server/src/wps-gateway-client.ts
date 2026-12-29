@@ -1,3 +1,5 @@
+import type { Db } from './db';
+import type { WpsSealedGrant } from '@starmeta-ai/contracts/rd';
 import { meetingConfig } from './wps-meeting-config';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
@@ -7,12 +9,39 @@ import type { z } from 'zod';
 import { OutboxUnknownError } from './outbox';
 
 type Rpc = typeof WpsGatewayRpc;
+type PersonalRoute='meetingAccess'|'document'|'personalTranscript';
 type GatewayMethods = {
-  [K in keyof Rpc]: (input: z.infer<Rpc[K]['input']>) => Promise<z.infer<Rpc[K]['output']>>;
+  [K in keyof Rpc]: K extends PersonalRoute
+    ? (input:Omit<z.infer<Rpc[K]['input']>,'grant'>)=>Promise<z.infer<Rpc[K]['output']>['result']>
+    : (input: z.infer<Rpc[K]['input']>) => Promise<z.infer<Rpc[K]['output']>>;
 };
-type OptionalMethods = 'hostTranscript' | 'groupName';
+type OptionalMethods = 'document' | 'personalTranscript' | 'meetingAccess' | 'hostTranscript' | 'groupName';
 export type WpsTransport = Omit<GatewayMethods, OptionalMethods> & Partial<Pick<GatewayMethods, OptionalMethods>>;
+// Keep only opaque gateway envelopes on the existing durable chat volume.
+// Serialize exchanges per account so a late refresh cannot undo a disconnect.
+export class WpsGrantStore {
+  private readonly busy=new Set<string>();
+  constructor(private db:Db){
+    db.exec('CREATE TABLE IF NOT EXISTS wps_personal_grants (owner TEXT PRIMARY KEY, blob TEXT NOT NULL, until_ms INTEGER NOT NULL)');
+    db.run('DELETE FROM wps_personal_grants WHERE until_ms<=?',Date.now());
+  }
+
+  async exchange<T>(input:{account:string;hostId:string},
+    run:(grant:WpsSealedGrant|undefined)=>Promise<{result:T;grant?:WpsSealedGrant|null|undefined}>):Promise<T>{
+    const owner=requestHash([input.account,input.hostId]);
+    if(this.busy.has(owner))throw new Error('wps_account_busy');
+    this.busy.add(owner);
+    try {
+      const saved=this.db.get<WpsSealedGrant>('SELECT blob,until_ms AS until FROM wps_personal_grants WHERE owner=?',owner);
+      const {result,grant}=await run(saved);
+      if(grant===null)this.db.run('DELETE FROM wps_personal_grants WHERE owner=?',owner);
+      else if(grant)this.db.run('INSERT OR REPLACE INTO wps_personal_grants VALUES(?,?,?)',owner,grant.blob,grant.until);
+      return result;
+    }finally{this.busy.delete(owner);}
+  }
+}
 export interface WpsPilotOptions {
+  bindGrantStore?:(db:Db)=>void;
   gateway: WpsTransport;
   companyId: string;
   pilot: WpsPilot;
@@ -52,7 +81,7 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
       const routeScope = route === 'login' || route === 'hostTranscript' ? loginScope : scope;
       if (!routeScope) return failed();
       // 群消息和会议转写体积较大，且网关要向 WPS 查询多次。
-      const bulk = route === 'history' || route === 'meetings' || route === 'transcript' || route === 'hostTranscript';
+      const bulk = route === 'document' || route === 'personalTranscript' || route === 'meetingAccess' || route === 'history' || route === 'meetings' || route === 'transcript' || route === 'hostTranscript';
       const limit = bulk ? 256 * 1024 : 65536;
       const req = request(new URL('/' + route, origin), {
         ...tls, method: 'POST', signal: AbortSignal.timeout(bulk ? 60_000 : 10_000),
@@ -79,13 +108,20 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
     const meetingStart = start === undefined ? undefined : Date.parse(start);
     if (meetingStart !== undefined && (!Number.isFinite(meetingStart) || meetingStart <= 0 || meetingStart > Date.now()))
       throw new Error('invalid_meeting_start');
-    return { companyId, pilot, sharedApp, ...(meetingStart ? { meetingStart } : {}), ...(web ? { web } : {}), ...meetingConfig(env, pilot), gateway: {
+    let store:WpsGrantStore;
+    return {bindGrantStore:db=>{store=new WpsGrantStore(db);}, companyId, pilot, sharedApp, ...(meetingStart ? { meetingStart } : {}), ...(web ? { web } : {}), ...meetingConfig(env, pilot), gateway: {
       login: async input => WpsGatewayRpc.login.output.parse(await post('login', input)),
       pull: async input => WpsGatewayRpc.pull.output.parse(await post('pull', input)),
       ack: async input => WpsGatewayRpc.ack.output.parse(await post('ack', input)),
       groupName: async input => WpsGatewayRpc.groupName.output.parse(await post('groupName', input)),
       history: async input => WpsGatewayRpc.history.output.parse(await post('history', input)),
       meetings: async input => WpsGatewayRpc.meetings.output.parse(await post('meetings', input)),
+      meetingAccess:input=>store.exchange(input,async grant=>
+        WpsGatewayRpc.meetingAccess.output.parse(await post('meetingAccess',{...input,grant}))),
+      document:input=>store.exchange(input,async grant=>
+        WpsGatewayRpc.document.output.parse(await post('document',{...input,grant}))),
+      personalTranscript:input=>store.exchange(input,async grant=>
+        WpsGatewayRpc.personalTranscript.output.parse(await post('personalTranscript',{...input,grant}))),
       hostTranscript: async input => WpsGatewayRpc.hostTranscript.output.parse(await post('hostTranscript', input)),
       transcript: async input => WpsGatewayRpc.transcript.output.parse(await post('transcript', input)),
       user: async input => WpsGatewayRpc.user.output.parse(await post('user', input)),
