@@ -29,7 +29,7 @@ export const PendingRepository = PersonalRepositoryDraft.extend({
 });
 export type PendingRepository = z.infer<typeof PendingRepository>;
 export const PersonalRepositoryList = z.strictObject({ pending: z.array(PendingRepository) });
-export type PersonalRepositoryPolicy = { ezoneOrigin: string | null; secureOrigin: boolean };
+export type PersonalRepositoryPolicy = { connectors?: boolean; ezoneOrigin: string | null; secureOrigin: boolean };
 
 export const PersonalProjectName = z.string().trim().min(1).max(64)
   .regex(/^[\p{L}\p{N}][\p{L}\p{N} ._()·（）-]*$/u)

@@ -61,3 +61,4 @@ export * from './intake';
 export * from './kstaff';
 export * from './discovery';
 export * from './goal';
+export * from './connectors';

@@ -30,6 +30,7 @@ import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type P
 import type { P1Operations, P1OperationsPort } from './operations';
 import { MAX_ATTENTION_ITEMS, type P1Attention } from './attention';
 import { P1AttentionRemind } from './attention-remind';
+import { myPath,grantPath } from '../connectors/http';
 import { repositoryReadRoutes, repositoryWriteRoutes } from '../repositories/http';
 import type { RegisterRepository } from '../repositories/connections';
 import type { PersonalRepositoryPolicy } from '@starmeta-ai/contracts/rd';
@@ -104,6 +105,7 @@ const protectedReadRoutes = new Set([
   '/api/projects/:id/intake',
   '/api/groups/candidates', '/api/groups/:id/works',
   githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/groups', '/api/groups/invitees', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
+  myPath,grantPath,
   ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
   '/api/auth/me',
@@ -152,6 +154,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
   'POST /api/groups/:id/messages/:messageId/retry',
   'POST /api/groups/recommend', 'POST /api/groups/auto', 'POST /api/groups/:id/works', 'POST /api/groups/:id/works/:workId/start',
+  'POST '+myPath,'POST '+grantPath,
   ...repositoryWriteRoutes,
   ...chatRoutes().write, ...chatRoutes(handoffChatCollection).write,
   'POST ' + handoffCollection, 'POST ' + handoffDecision,
@@ -571,10 +574,10 @@ export class P1Http {
     return registerOwnedProject(cp, caller, this.options.platformAdmins ?? [], req.body, requestKey(req));
   }
 
-  personalRepositorySession(req: FastifyRequest) {
+  personalRepositorySession(req: FastifyRequest,oidcOnly=false) {
     const { caller, session } = this.identity(req);
     const guard = () => {
-      if (this.options.preview || caller.kind !== 'user' || !this.sessionActive(session)) throw new AuthError('auth_required');
+      if (this.options.preview || (oidcOnly&&session.provider==='wps') || caller.kind !== 'user' || !this.sessionActive(session)) throw new AuthError('auth_required');
     };
     guard();
     return { caller, guard, sessionHash: session.tokenHash };

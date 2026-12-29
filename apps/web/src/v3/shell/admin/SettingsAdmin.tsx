@@ -1,3 +1,4 @@
+import { MyConnectors } from './Connectors';
 import { EmployeeModelSettings } from '../../employee/EmployeeModelSettings';
 import { KstaffReports } from '../../settings/KstaffReports';
 import { useEffect, useState } from 'react';
@@ -59,12 +60,17 @@ export function SettingsAdmin({ tab, overview, identity, refresh, onHire }: { ta
   ] : [['每名员工每周用量上限', formatHours(DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs)], ['单个工作项运行上限', formatHours(initialBudget().maxWallMs)],
     ['同时进行的工作项', DEFAULT_EMPLOYEE_BUDGET.maxConcurrentWorkItems + ' 个']];
   return <div className={`admin-settings admin-settings-${tab}`}>
+    {tab==='connectors'&&overview?.projectRegistration?.selfService?.connectors&&<MyConnectors key={identity?.userId} refresh={refresh}/>}
     {tab === 'account' && <><section className="admin-card admin-profile-card"><div className="pro"><Av lg name={name} color={meColor} /><div className="grow"><b>{name}</b><div className="tiny">{oidcMode ? '企业登录' : '本地开发'}</div></div>
       {identity?.platformAdmin && <span className="chip">平台管理员</span>}</div>
       <Row label="负责的项目"><div className="assigned-list">
         {overview?.projects?.filter(p => !oidcMode || overview.manageableProjectIds?.includes(p.id))
           .map(p => <span key={p.id} className="chip">{p.name}</span>)}
-      </div></Row></section>
+      </div></Row>
+      {identity?.provider!=='wps'&&overview?.projectRegistration?.selfService?.connectors&&<Row label="我的连接器"><a className="btn sm" href={adminLink('settings','connectors')}>管理个人账号</a></Row>}
+      {oidcMode&&!readOnly&&<Row label="与我共享"><div className="assigned-list">{overview?.projects?.filter(p=>!overview.manageableProjectIds?.includes(p.id))
+        .map(p=><a key={p.id} className="chip" href={adminLink('project','overview',p.id)}>{p.name}</a>)}</div></Row>}
+      </section>
       {oidcMode && identity && <div className="acts admin-actions"><button className="btn" disabled={action.busy} onClick={() => void action.run(logoutAccount)}>退出登录</button></div>}</>}
     {tab === 'notify' && <section className="admin-card"><Row label="有事等我时浏览器通知"><Toggle label="浏览器通知" description="当前浏览器需要允许本站发送通知。" checked={prefs.enabled} onClick={changeNotify} disabled={!loaded || readOnly || action.busy || !notificationSupported()} /></Row><p className="tiny admin-card-note">开启后，工作项需要你处理时会在当前浏览器提醒。通知权限仍由浏览器控制。</p></section>}
     {['runtime','budget'].includes(tab) && <section className="admin-card admin-summary-card"><div className="admin-summary-grid">{values.map(([label,value]) => <div className="admin-summary-item" key={label}><span>{label}</span><strong className={label === '模型连接' && value === '已配置' ? 'is-ok' : ''}>{value}</strong></div>)}</div></section>}

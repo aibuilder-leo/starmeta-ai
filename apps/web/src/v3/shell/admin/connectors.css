@@ -1,0 +1,76 @@
+.sm-shell .cx-stack,
+.sm-shell .cx-card,
+.sm-shell .cx-card form {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+}
+.sm-shell .cx-stack {
+  margin-block: 12px 20px;
+  overflow-wrap: anywhere;
+}
+.sm-shell .cx-stack :is(h2, p) {
+  margin: 0;
+  line-height: 1.6;
+}
+.sm-shell .cx-stack p {
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.sm-shell .cx-stack .cx-error {
+  color: var(--red, #c44340);
+}
+.sm-shell .cx-stack > a {
+  justify-self: start;
+}
+.sm-shell .cx-card {
+  padding: 18px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  gap: 9px;
+}
+.sm-shell .cx-card fieldset {
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+.sm-shell .cx-card .cx-title,
+.sm-shell .cx-card .acts,
+.sm-shell .cx-card .cx-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sm-shell .cx-card .cx-title {
+  justify-content: space-between;
+  font-size: 15px;
+}
+.sm-shell .cx-card form {
+  border-top: 1px solid var(--line-2);
+  padding-top: 14px;
+}
+.sm-shell .cx-card label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  min-width: 0;
+}
+.sm-shell .cx-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+}
+.sm-shell .cx-card input:not([type='checkbox']) {
+  width: 100%;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--panel);
+  min-width: 0;
+  color: inherit;
+  padding: 9px 10px;
+  font: inherit;
+  box-sizing: border-box;
+}

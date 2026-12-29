@@ -48,9 +48,10 @@ export function ezoneRemote(config:EzoneConfig) {
 
 // A fixed set of control-plane operations on one repository. No MCP tool is exposed to the model.
 export class EzoneBranches implements BranchGateway {
-  constructor(private readonly config: EzoneConfig) {}
+  constructor(private readonly config: EzoneConfig, private readonly resolveToken?:()=>string) {}
 
   private async credentials() {
+    if(this.resolveToken) return this.resolveToken();
     const {credentialFile,origin,company,repository} = this.config;
     try {
       const file = await stat(credentialFile);
@@ -127,6 +128,7 @@ export class EzoneBranches implements BranchGateway {
       } });
       await client.connect(transport, { timeout: 15000 });
       return await run(async params => {
+        this.resolveToken?.();
         const result = await client.callTool({ name: 'ezone_call_api', arguments: {
           ...params, path_params: { repoKey: repository },
         } }, { timeout: 20000 });

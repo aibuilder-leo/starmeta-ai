@@ -1,3 +1,5 @@
+import { ConnectorVault, connectedActor, denied } from '../connectors/vault';
+import type { ConnectorCommand, CallerContext } from '@starmeta-ai/contracts/rd';
 import { anonymousCheckout, createPersonalProject, inspectPublic, type AnonymousCheckout } from './personal-project';
 import type { ProjectRow } from '../store';
 import type { PersonalProjectInput } from '@starmeta-ai/contracts/rd';
@@ -52,6 +54,7 @@ interface ConnectionContext {
   origin?: string;
   installation?: number;
   personalEmail?: string;
+  connectedId?: string;
   signal?: AbortSignal;
 }
 
@@ -62,6 +65,8 @@ export interface RepositoryOptions {
   personalEnrollment?: boolean;
   key?: Buffer;
   ezoneOrigin?: string;
+  galaxyOrigin?: string;
+  credentialInbox?: string;
   ezoneEnrollment?: EzoneEnrollment;
   authorization?: GithubAuthorization;
   connector?: GithubConnector;
@@ -124,6 +129,8 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
   const delivery = !local && env.STARMATE_GITHUB_DELIVERY_FILE?.trim();
   return { origin, local, basePath: local ? '' : workbenchPath(env.STARMATE_P1_BASE_PATH),
     ...(!local && env.STARMATE_P1_SELF_ENROLLMENT === '1' ? { personalEnrollment: true } : {}),
+    ...(env.STARMATE_GALAXY_ORIGIN ? { galaxyOrigin:checkedOrigin(env.STARMATE_GALAXY_ORIGIN) } : {}),
+    ...(env.STARMATE_CONNECTOR_INBOX && isAbsolute(env.STARMATE_CONNECTOR_INBOX) ? { credentialInbox:env.STARMATE_CONNECTOR_INBOX } : {}),
     ...(delivery ? { delivery: readGithubDeliveryBinding(delivery) } : {}),
     ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin } : {}), ...(ezoneEnrollment ? { ezoneEnrollment } : {}),
     ...(authorization ? { authorization } : {}), ...(connector ? { connector } : {}) };
@@ -204,6 +211,15 @@ export class RepositoryConnections {
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
+  vault?: ConnectorVault;
+  enablePersonalConnectors() {
+    const { key, galaxyOrigin, ezoneOrigin, credentialInbox } = this.options;
+    if (this.local || !this.options.personalEnrollment || !key) return;
+    this.vault = new ConnectorVault(this.db,key,this.capabilities().secureOrigin,
+      {github:githubApi,ezone:ezoneOrigin,galaxy:galaxyOrigin},this.fetchImpl,credentialInbox);
+    return this.vault;
+  }
+
   get origin() { return this.options.origin; }
   get basePath() { return this.options.basePath ?? ''; }
   get local() { return this.options.local; }
@@ -222,8 +238,45 @@ export class RepositoryConnections {
 
   get personalPolicy(): PersonalRepositoryPolicy | undefined {
     if (this.local || !this.options.personalEnrollment) return;
-    return { secureOrigin: this.capabilities().secureOrigin, ezoneOrigin: this.options.ezoneOrigin ?? null };
+    return { ...(this.vault ? {connectors:true}:{}),secureOrigin: this.capabilities().secureOrigin, ezoneOrigin: this.options.ezoneOrigin ?? null };
   }
+
+  async createConnected(c: CallerContext, cmd: Extract<ConnectorCommand,{action:'create'}>, key:string,
+    guard:()=>void, register:RegisterRepository) {
+    const vault=this.vault??denied();
+    const {provider,version,baseBranch,name}=cmd;
+    const secret=vault.secret(c.subjectId,provider,version);
+    if(secret.provider==='galaxy') return denied();
+    const remoteOrigin=provider==='github'?githubWeb:this.options.ezoneOrigin??denied();
+    const repository=repositoryName(cmd.repository,remoteOrigin,provider==='github'?2:3,provider==='github'?2:16);
+    const result=await vault.probe(secret,repository);
+    const check=()=>{ guard(); vault.check(c.subjectId,provider,version); };
+    const actor=connectedActor+requestHash([c.issuer,c.subjectId]);
+    const source=secret.provider==='ezone'?{source:'ezone-token' as const,username:secret.username}:{source:'github-token' as const};
+    const input=RepositoryTokenConnection.parse({...source,repository,name,baseBranch,token:secret.token});
+    const created=await this.connectRepository(input,{actor,key,remoteOrigin,guard:check,connectedId:result.repoId,
+      register:(body,save)=>register(body,id=>{save(id);vault.audit(c,provider,'checkout',id);})});
+    check();
+    if(!this.db.get("SELECT 1 FROM p1_project_members WHERE user_id=? AND project_id=? AND role='owner'",c.subjectId,created.id)) return denied();
+    return created;
+  }
+
+  connected(id:string) {
+    const row=this.connection(id);
+    return row?.actor.startsWith(connectedActor)?row:undefined;
+  }
+
+  requireRead(id:string,publish=false,taskId?:string) {
+    const row=this.connected(id);
+    if(!row) return;
+    const provider=row.source==='ezone-token'?'ezone':'github';
+    const vault=this.vault??denied();
+    const grant=vault.require(id,provider,row.remote,publish);
+    if(taskId) vault.assertTask(taskId,grant);
+    return grant;
+  }
+
+  unbindIntakePublisher(id:string) { this.intakePublishers.delete(id); }
 
   async createPersonal(input: PersonalProjectInput, actor: string, key: string, guard: () => void, register: RegisterRepository) {
     if (!this.personalPolicy || !personalCheckout({ actor })) throw new RdError(ErrorCodes.forbidden, '未开启个人接入');
@@ -378,7 +431,7 @@ export class RepositoryConnections {
     if (personalCheckout(row)) throw new RdError(ErrorCodes.not_ready, '个人检出未授权代理访问或发布');
     if (row.actor === githubConnectorActor) throw new RdError(ErrorCodes.not_ready, '该 GitHub 连接器只接收事件');
     if (row.source === 'ezone-token') throw new RdError(ErrorCodes.not_ready, 'Ezone 仓库已检出，尚未接通评审发布');
-    return new GithubPublisher({ repo: row.repository, httpRemote: row.remote, token: () => this.githubToken(row), fetchImpl: this.fetchImpl });
+    return new GithubPublisher({ repo: row.repository, httpRemote: row.remote, token: () => this.githubToken(row,false,true), fetchImpl: this.fetchImpl });
   }
 
   githubCodeHost(id: string): GithubCodeHost | undefined {
@@ -386,6 +439,10 @@ export class RepositoryConnections {
     if (!row || row.source === 'ezone-token') return;
     if (personalCheckout(row)) throw new RdError(ErrorCodes.not_ready, '个人检出未授权代理访问或发布');
     if (row.actor === githubConnectorActor) throw new RdError(ErrorCodes.not_ready, '该 GitHub 连接器只接收事件');
+    if(row.actor.startsWith(connectedActor)) return new GithubCodeHost({
+      installation:{repo:row.repository,token:()=>this.githubToken(row)},fetchImpl:this.fetchImpl,
+      delegatedToken:write=>this.githubToken(row,false,write),
+    });
     return new GithubCodeHost({ installation: { repo: row.repository, token: () => this.githubToken(row) }, fetchImpl: this.fetchImpl });
   }
 
@@ -445,7 +502,12 @@ export class RepositoryConnections {
     }
   }
 
-  private async githubToken(row: ConnectionRow, intake = false): Promise<string> {
+  private async githubToken(row: ConnectionRow, intake = false, publish = false): Promise<string> {
+    if(row.actor.startsWith(connectedActor)) {
+      const grant=this.requireRead(row.project_id,publish)??denied();
+      if(row.source!=='github-token'||row.remote!==grant.resource) return denied();
+      return (this.vault??denied()).secret(grant.user_id,'github',grant.credential).token;
+    }
     if (personalCheckout(row)) throw new RdError(ErrorCodes.not_ready, '个人检出不保存令牌');
     if (row.source === 'github-token') return this.unseal(row);
     const app = this.options.authorization?.app;
@@ -498,6 +560,7 @@ export class RepositoryConnections {
     let cursorAt = started;
     for (let page = 1; page <= 5; page += 1) {
       const items = await pageOf(since, page);
+      this.requireRead(source.project_id);
       signal.throwIfAborted();
       this.db.tx(() => {
         for (const item of items) {
@@ -608,6 +671,7 @@ export class RepositoryConnections {
   }
 
   private async connectRepository(input: ConnectionInput, context: ConnectionContext) {
+    if(context.actor.startsWith(connectedActor)!==!!context.connectedId) return denied();
     const { actor, key, origin = this.origin, remoteOrigin, register, guard, installation, signal } = context;
     const ezone = input.source === 'ezone-token';
     if (personalCheckout({ actor }) !== !!context.personalEmail || (context.personalEmail && input.source !== 'github-token')) {
@@ -629,7 +693,7 @@ export class RepositoryConnections {
     try {
       guard?.();
       const token = input.source === 'github-app' ? await this.requireApp(input, origin).app.token() : input.token;
-      let providerRepoId: string | null = null;
+      let providerRepoId: string | null = context.connectedId??null;
       let defaultBranch: string | undefined;
       let checkedHead: string | undefined;
       if (!ezone) {
@@ -651,6 +715,7 @@ export class RepositoryConnections {
           throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 返回的仓库与申请不符');
         }
         repository = repo.full_name;
+        if(context.connectedId && (context.connectedId!==String(repo.id)||!repo.permissions?.pull)) return denied();
         providerRepoId = String(repo.id);
         defaultBranch = repo.default_branch;
         if (context.personalEmail) {
@@ -689,7 +754,7 @@ export class RepositoryConnections {
         this.db.run(`INSERT INTO repository_connections
           (project_id,actor,operation_key,request_digest,source,repository,remote,provider_repo_id,installation_id,sealed_token)
           VALUES (?,?,?,?,?,?,?,?,?,?)`, projectId, actor, key, digest, input.source, repository, remote, providerRepoId,
-          installation ?? null, !context.personalEmail && input.source === 'github-token' ? this.seal(projectId, repository, token) : null);
+          installation ?? null, !context.personalEmail && !context.connectedId && input.source === 'github-token' ? this.seal(projectId, repository, token) : null);
       });
       saved = true;
       return { id: result.id, name: result.name };

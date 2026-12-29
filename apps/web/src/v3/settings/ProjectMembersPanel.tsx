@@ -41,6 +41,7 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
   project: MemberProject; currentUserId: string; notify: (message: string) => void; compact?: boolean;
 }) {
   const [read, setRead] = useState<ReadState>({ status: 'loading' });
+  const [query,setQuery]=useState('');
   const [candidates, setCandidates] = useState<MemberCandidate[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [pending, setPending] = useState(false);
@@ -75,7 +76,7 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
 
   function open(next: Draft) {
     setNotice(null);
-    setDraft(next);
+    setDraft(next);setQuery('');
     setInputMode(next.kind === 'add' && candidates.length ? 'directory' : 'custom');
     requestKeys.current.clear();
   }
@@ -146,7 +147,7 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
       aria-label={'管理成员 ' + member.displayName} onClick={() => open({kind:'edit',userId:member.userId,displayName:member.displayName,role:member.role})}
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.currentTarget.click(); } }}>
       <span className="av" style={{background:'#8E8E93'}}>{member.displayName.slice(0,1)}</span><span className="grow">{member.displayName}</span><span className="chip">{roleLabels[member.role]}</span></div>)}
-      <div className="acts"><button className="btn" onClick={() => open({kind:'add',userId:'',role:'member'})}>邀请成员</button></div></>}
+      <div className="acts"><button className="btn" onClick={() => open({kind:'add',userId:'',role:'viewer'})}>邀请成员</button></div></>}
     {roster && !compact && <>
       <div className="v3-hstack">
         <p className="v3-grow v3-wrap">我的用户 ID <span className="v3-mono">{currentUserId}</span></p>
@@ -171,6 +172,7 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
       onClose={() => { if (!pending) setDraft(null); }}>
       {draft && <form className="v3-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         {draft.kind === 'add' ? <>
+          <p className="v3-tiny">加入后可按角色查看项目已有的任务、报告和交付内容。请先确认对方有权查看这些资料。个人凭据不会共享。</p>
           <fieldset className="v3-member-source" aria-label="添加方式">
             <legend>添加方式</legend>
             <label><input type="radio" name="member-source" checked={inputMode === 'directory'} disabled={pending || candidates.length === 0}
@@ -178,12 +180,13 @@ function ProjectRoster({ project, currentUserId, notify, compact = false }: {
             <label><input type="radio" name="member-source" checked={inputMode === 'custom'} disabled={pending}
               onChange={() => { setInputMode('custom'); setDraft({ ...draft, userId: '' }); }} />输入自定义 ID</label>
           </fieldset>
+          {inputMode==='directory'&&<label>搜索同事<input type="search" autoComplete="off" value={query} onChange={e=>{setQuery(e.target.value);setDraft({...draft,userId:''});}}/></label>}
           {inputMode === 'directory' ? <label>团队成员
             <select aria-label="选择团队成员" value={draft.userId} disabled={pending || candidates.length === 0} onChange={(event) => {
               setDraft({ ...draft, userId: event.target.value });
             }}>
               <option value="">选择团队成员</option>
-              {candidates.map(candidate => <option value={candidate.userId} key={candidate.userId} disabled={candidate.alreadyMember}>
+              {candidates.filter(c=>[c.displayName,c.userId].some(v=>v.toLowerCase().includes(query.trim().toLowerCase()))).map(candidate => <option value={candidate.userId} key={candidate.userId} disabled={candidate.alreadyMember}>
                 {candidate.displayName}{candidate.alreadyMember ? '（已是项目成员）' : ''}
               </option>)}
             </select>
