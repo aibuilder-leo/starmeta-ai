@@ -79,8 +79,9 @@ it('bounds the gateway history range and keeps resource IDs to a single path seg
 });
 
 it('keeps meeting identity and imported text out of native selection', async () => {
-  const { WpsHostedRequest, MeetingEdit, MeetingWatch } = await import('../src/rd');
-  const selection = {projectId:'p', ticket:'a'.repeat(64)};
+  const {requestHash,WpsGatewayRpc,WpsHostedRequest, MeetingEdit, MeetingWatch } = await import('../src/rd');
+  const selection = {projectId:'p', ticket:requestHash(['meeting','host'])};
+  expect(WpsGatewayRpc.meetingAccess.input.parse({account:requestHash(['owner','project']),hostId:'host',command:{op:'start'}})).toBeDefined();
   expect(WpsHostedRequest.parse(selection)).toEqual(selection);
   for (const extra of [{hostId:'u'}, {meetingId:'m'}, {text:'raw'}])
     expect(WpsHostedRequest.safeParse({...selection,...extra}).success).toBe(false);

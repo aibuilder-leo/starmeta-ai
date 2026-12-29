@@ -172,7 +172,7 @@ export function resolveGroupMentions(text: string, members: readonly GroupPartic
 }
 
 // Only the server selects the host and material. A ticket identifies one listing for this user.
-export const WpsHostedRequest = z.strictObject({ projectId: id, ticket: z.string().regex(/^[a-f0-9]{64}$/).optional() });
+export const WpsHostedRequest = z.strictObject({ projectId: id, ticket: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional() });
 export type WpsHostedRequest = z.infer<typeof WpsHostedRequest>;
 export const WpsHostedResult = z.strictObject({
   meetings: z.array(z.strictObject({ ticket: WpsHostedRequest.shape.ticket.unwrap(), title: MeetingInput.shape.title,

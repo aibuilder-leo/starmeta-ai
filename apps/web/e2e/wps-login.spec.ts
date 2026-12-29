@@ -224,6 +224,7 @@ test('project overview links to notes and offers a user-initiated launch in the 
   const result = await meetings(page, baseURL!, 'oidc', 1, { fromOverview: true, launch });
   // The shell consumes its opt-in flag when navigating inside the workspace.
   await expect(page).toHaveURL(portal + '/#/v3/meetings/p1');
+  await page.getByText('其他方式 · 单场授权或文件导入').click();
   const link = page.getByRole('link', { name: '在 WPS 中确认本场会议' });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute('href', launch);

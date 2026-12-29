@@ -1,10 +1,11 @@
 import {DatabaseSync} from 'node:sqlite';
 import {afterEach,expect,it,vi} from 'vitest';
+import {requestHash} from '@starmeta-ai/contracts/rd';
 import {MeetingAccess} from '../src/wps-meeting-access';
 import {OfficialWpsClient} from '../src/wps-official';
 
 afterEach(()=>vi.useRealTimers());
-const user={hostId:'host',account:'a'.repeat(64)};
+const user={hostId:'host',account:requestHash(['alice'])};
 const read={...user,meetingId:'one',endedAt:1720000000};
 const start={...user,command:{op:'start' as const}};
 const device={device_code:'private-challenge',user_code:'ABCD-1234',verification_uri:'https://openapi.wps.cn/view/oauth/device/verify',expires_in:600,interval:5};

@@ -282,7 +282,8 @@ it('refreshes app permissions without user uploads, limits selection to the boun
   const resource = { kind:'minutes' as const,id:'native' };
   const meetings = vi.fn(async () => ({meetings:[{ ...meeting, resource },{...meeting,hostId:'other',resource}]}));
   const select = (ticket?:string) => minutes.hosted(request, account, meeting.hostId, {meetings, transcript}, ticket);
-  const list = await select();
+  const {WpsHostedResult}=await import('@starmeta-ai/contracts/rd');
+  const list = WpsHostedResult.parse(await select());
   expect(list.meetings).toHaveLength(1);
   expect(meetings).toHaveBeenCalledWith(expect.objectContaining({hostId:'wps-bob'}));
   expect((await select('0'.repeat(64))).noteId).toBeUndefined();

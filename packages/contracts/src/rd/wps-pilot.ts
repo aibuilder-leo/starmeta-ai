@@ -182,7 +182,7 @@ export const WpsConnection = z.discriminatedUnion('status', [
 export type WpsConnection = z.infer<typeof WpsConnection>;
 export const WpsConnectionRequest = z.strictObject({ projectId:id, command:WpsConnect });
 export type WpsConnectionRequest = z.infer<typeof WpsConnectionRequest>;
-const binding = z.strictObject({hostId:id, account:z.string().regex(/^[a-f0-9]{64}$/)});
+const binding = z.strictObject({hostId:id, account:z.string().regex(/^sha256:[a-f0-9]{64}$/)});
 const transcriptResult = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), text: WpsTranscript, truncated: z.boolean() }),
   z.strictObject({ status: z.enum(['identity', 'forbidden', 'pending', 'empty', 'unavailable']) }),
