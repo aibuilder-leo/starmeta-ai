@@ -269,7 +269,7 @@ it('keeps the deployed workbench prefix when the host opens a meeting from compa
   expect(destination).toBe('https://wps.example.test/starmeta/?wps=1#/v3/meetings/' + projectId + '?shell=3');
 });
 
-it('grants one host-only transcript after a private reminder, then indexes a single searchable project note', async () => {
+it('grants one host-only transcript after a private reminder, then indexes a single searchable personal note', async () => {
   const { app, service, headers, projectId, signIn, me, login, meeting, meetings, send, pull, hostTranscript, bob: hostUser, alice: otherUser } = await webFixture(true);
   const db = service.cp.store.database;
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10_000 });

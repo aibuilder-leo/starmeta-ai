@@ -40,7 +40,7 @@ async function hostOffer() {
   return { ...pair, request, account, meeting, text, form };
 }
 
-it('previews a group discussion privately and shares it with the project only after the requester confirms', async () => {
+it('previews a group discussion privately and saves it for the requester only after confirmation', async () => {
   const { conversation, input, actor, alice, history, saved, chatDb, now, tasks } = await fixture();
   const ask = input('整理纪要 最近 4 小时', group);
   const replies = await conversation.handle(ask);
