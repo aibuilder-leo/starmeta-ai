@@ -71,6 +71,11 @@ function Transcript({ note }: { note: MeetingNote }) {
 
 export function MeetingReader({ note, children }: { note: MeetingNote; children: ReactNode }) {
   const [original, setOriginal] = useState(false);
+  function changeView(button: HTMLButtonElement, showOriginal: boolean) {
+    if (showOriginal === original) return;
+    button.closest('.notes-thread')?.scrollTo({ top: 0 });
+    setOriginal(showOriginal);
+  }
   return <article className="notes-reader">
     <header>
       <h2>{note.title}</h2>
@@ -83,8 +88,8 @@ export function MeetingReader({ note, children }: { note: MeetingNote; children:
       </div>
     </header>
     <div className="notes-tabs" role="group" aria-label="查看会议">
-      <button type="button" aria-pressed={!original} onClick={() => setOriginal(false)}>智能纪要</button>
-      <button type="button" aria-pressed={original} onClick={() => setOriginal(true)}>会议原文</button>
+      <button type="button" aria-pressed={!original} onClick={event => changeView(event.currentTarget, false)}>智能纪要</button>
+      <button type="button" aria-pressed={original} onClick={event => changeView(event.currentTarget, true)}>会议原文</button>
     </div>
     {original ? <Transcript note={note}/> : <div className="notes-summary">{children}</div>}
   </article>;

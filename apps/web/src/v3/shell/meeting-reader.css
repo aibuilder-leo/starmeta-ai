@@ -26,10 +26,14 @@
 .sm-shell .notes-reader h2 { margin: 0; font-size: clamp(22px, 2vw, 28px); line-height: 1.45; font-weight: 660; letter-spacing: -.02em; }
 .sm-shell .notes-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; color: var(--muted-ink); margin: 10px 0 18px; font-size: 12.5px; }
 .sm-shell .notes-meta span { display: inline-flex; align-items: center; gap: 5px; }
-.sm-shell .notes-tabs { display: flex; gap: 26px; margin-bottom: 22px; border-bottom: 1px solid var(--line); }
+.sm-shell .notes-thread { scroll-padding-top: 56px; }
+.sm-shell .notes-tabs {
+  position: sticky; top: 0; z-index: 2; background: var(--panel);
+  display: flex; gap: 26px; margin-bottom: 22px; border-bottom: 1px solid var(--line);
+}
 .sm-shell .notes-tabs button { color: var(--fg-3); font-size: 14px; padding: 10px 1px; font-weight: 570; margin-bottom: -1px; border-bottom: 2px solid transparent; }
 .sm-shell .notes-tabs button:hover { color: var(--fg); }
-.sm-shell .notes-tabs [aria-pressed=true] { color: var(--brand); border-color: currentColor; }
+.sm-shell .notes-tabs button[aria-pressed=true] { color: var(--accent); border-color: currentColor; }
 .sm-shell .notes-summary { display: grid; grid-template-columns: minmax(0,1fr); gap: 26px; }
 .sm-shell .notes-reader .note-actions { background: none; border: none; padding: 0; box-shadow: none; margin: 0; }
 .sm-shell .notes-reader h3 { font-size: 16px; font-weight: 620; display: flex; gap: 8px; align-items: center; margin: 0 0 8px; }
@@ -40,8 +44,18 @@
 .sm-shell :is(.notes-decisions,.notes-points) li { padding-left: 4px; margin: 0; }
 .sm-shell :is(.notes-decisions,.notes-points) li + li { margin-top: 8px; }
 .sm-shell :is(.notes-decisions,.notes-points) li::marker { color: var(--brand); }
-.sm-shell .notes-reader .meeting-action { margin: 0; padding: 15px 17px; border: 1px solid var(--line); border-radius: 12px; }
-.sm-shell .notes-reader .meeting-action .fi-b { font-size: 14px; font-weight: 540; line-height: 1.65; }
+.sm-shell .notes-reader .meeting-actions { padding: 0; margin: 0; gap: 12px; }
+.sm-shell .notes-reader .meeting-action {
+  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px;
+  margin: 0; padding: 15px 17px; border: 1px solid var(--line); border-radius: 12px;
+}
+.sm-shell .notes-reader .meeting-action > :not(.acts) { flex-basis: 100%; min-width: 0; }
+.sm-shell .notes-reader .meeting-follow:has(> .acts:only-child) { display: contents; }
+.sm-shell .notes-reader .meeting-follow .acts:only-child > button:first-child {
+  background: var(--accent-bg); color: var(--accent); border-color: transparent;
+}
+.sm-shell .notes-reader .meeting-follow .acts:only-child > button:first-child:hover { border-color: currentColor; }
+.sm-shell .notes-reader .meeting-action .fi-b { margin: 0; font-size: 14px; font-weight: 540; line-height: 1.65; }
 .sm-shell .notes-reader .meeting-action .acts:empty { display: none; }
 .sm-shell .notes-reader .meeting-action-meta { margin-top: 8px; }
 .sm-shell .notes-reader .meeting-follow p { padding: 10px 12px; color: var(--fg-2); border-radius: 8px; background: var(--bg); margin-bottom: 0; }

@@ -344,7 +344,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
     {onBack && <button className="btn sm" disabled={busy} onClick={onBack}>返回群聊</button>}
     <div className="title"><h1><b>会议纪要</b></h1></div>
     {side.reveal && <button className="open-activity" onClick={side.reveal}>历史纪要</button>}<span className="bind">⌂ {project.name}</span></div>
-    <div className="thread" role="region" aria-label="会议内容" tabIndex={0}><div className="thread-inner notes-layout" key={selected?.id ?? project.id}>
+    <div className="thread notes-thread" key={selected?.id ?? project.id} role="region" aria-label="会议内容" tabIndex={0}><div className="thread-inner notes-layout">
     {!selected && !fromGroup && !noteId && access.assigned.length > 0 &&
       <MeetingActions actions={access.assigned} viewerId={access.viewerId} members={[]} assigned canEdit={false} drafting={false}
         onChanged={() => load()} onTask={() => {}} />}

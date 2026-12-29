@@ -594,7 +594,8 @@ test('会议行动项跟踪到完成：显示负责人、逾期和关联任务�
   const base = { kind: 'todo', owner: null as string | null, due: null as string | null, state: 'open', version: 1, task: null as object | null };
   const actions = [{ ...base, id: 'a1', text: '更新值班表', owner: '王磊', due: day(-2) }, { ...base, id: 'a2', text: '新增导出测试', kind: 'development' },
     { ...base, id: 'a3', text: '修复导出超时', kind: 'development', state: 'doing', task: { id: 'tsk_9', publicNumber: 'T-9', state: 'running' } }];
-  const note = { id: 'n1', projectId: project.id, title: '导出评审', text: '原文', createdAt: ago(30), simulated: false, source: 'wps_meeting', actions,
+  const note = { id: 'n1', projectId: project.id, title: '导出评审',
+    text: ['王磊：原文', ...Array.from({ length: 40 }, (_, i) => (i % 2 ? '王磊' : '陈晨') + '：第' + i + '段讨论')].join('\n'), createdAt: ago(30), simulated: false, source: 'wps_meeting', actions,
     summary: { discussion: ['导出超时'], decisions: ['先做异步导出'], todos: ['更新值班表'], candidates: ['新增导出测试', '修复导出超时'] } };
   const patches: Array<Record<string, unknown>> = [], drafts: Array<Record<string, unknown>> = [];
   let canEdit = true, listed = true;
@@ -626,6 +627,13 @@ test('会议行动项跟踪到完成：显示负责人、逾期和关联任务�
   await page.getByRole('button', { name: '会议原文' }).click();
   const original = page.getByRole('region', { name: '会议原文' });
   await expect(original).toContainText('原文');
+  await original.getByText('第39段讨论').scrollIntoViewIfNeeded();
+  await expect(page.getByRole('button', { name: '智能纪要' })).toBeInViewport();
+  await page.getByRole('button', { name: '智能纪要' }).click();
+  await expect(page.getByRole('heading', { name: '导出评审' })).toBeInViewport();
+  await page.getByRole('button', { name: '会议原文' }).click();
+  await original.getByRole('combobox').selectOption({ label: '王磊' });
+  await expect(original.getByRole('status')).toHaveText('匹配 21 段');
   await original.getByRole('searchbox').fill('不匹配的短句');
   await expect(original).toContainText('没有匹配的原文');
   await page.getByRole('button', { name: '智能纪要' }).click();
