@@ -368,9 +368,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
         publicOrigin: origin, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}) });
       bridge = new WpsPilotBridge({ ...opts.wpsPilot, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}), chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
-      if (minutes && opts.wpsPilot.meetings) {
-        p1.hosted = bridge.hosted.bind(bridge);
+      if (minutes && opts.wpsPilot.meetings) p1.hosted = bridge.hosted.bind(bridge);
+      if(opts.wpsPilot.gateway.meetingAccess){
         p1.meetingAccess = bridge.meetingAccess.bind(bridge);
+        p1.readPersonal = bridge.readPersonal.bind(bridge);
       }
       if (meetingNotes) meetingNotes.directory = projectId => bridge!.meetingMembers(projectId);
       if (opts.wpsPilot.web) {

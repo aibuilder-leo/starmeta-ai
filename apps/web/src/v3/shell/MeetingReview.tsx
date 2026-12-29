@@ -83,7 +83,7 @@ export function ReviewTools({note,members,edit,reload}:{note:MeetingNote;members
   function update(i:number,patch:Partial<MeetingDecision>){
     if(draft)setDraft({...draft,decisions:draft.decisions.map((d,n)=>i===n?{...d,...patch}:d)});
   }
-  return <div className="notes-tools">
+  return <div className="notes-review-tools">
     <div className="notes-bar">{tabs.map(tab=>(edit||tab==='会前回顾'||tab==='版本')&&
       <button key={tab} className="btn sm" aria-pressed={mode===tab} disabled={busy} onClick={()=>setMode(tab===mode?undefined:tab)}>{tab}</button>)}</div>
     {mode&&<section className="notes-editor" aria-label={mode}>

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsHostedResult, type WpsMeetingImport, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsHostedRequest, type WpsHostedResult, type WpsMeetingImport, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { MeetingNotes } from '../chat/meeting-notes';
 import { meetingKnowledgeEnabled } from '../knowledge/meetings';
 import { knowledgeRedactor } from '../knowledge/redaction';
@@ -34,6 +34,8 @@ const clock = (at: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia
  */
 export class WpsMinutes {
   private readonly db: Db;
+  private readonly windows=new Map<string,{account:string;from:number;to:number;earliest:number;page?:string;expires:number}>();
+  private readonly historyLimit=new MinuteLimit(30);
   private readonly grantLimit = new MinuteLimit(6);
   private readonly processing = new Set<string>();
   private readonly limit = new MinuteLimit(6);
@@ -158,17 +160,31 @@ export class WpsMinutes {
   // Explicitly requested history is independent of the automatic notification cutoff.
   // Never accept a meeting ID, transcript, account or resource selected by the browser.
   async hosted(input: Input, account: string, hostId: string, gateway: Pick<WpsTransport,'meetings'|'transcript'|'personalTranscript'>,
-    ticket?: string): Promise<WpsHostedResult> {
+    ticket?:string, query:Partial<WpsHostedRequest>={}):Promise<WpsHostedResult>{
     this.authorize(input);
-    this.grantLimit.take(account);
-    const sinceMs = Date.now() - 86400_000;
-    const result = await gateway.meetings({ known:[], hostId, sinceMs }).catch(() => undefined);
+    (ticket?this.grantLimit:this.historyLimit).take(account);
+    const now=Date.now(),day=86400;
+    for(const [k,v] of this.windows)if(v.expires<=now)this.windows.delete(k);
+    const cursor=query.cursor&&this.windows.get(query.cursor);
+    if(query.cursor&&(!cursor||cursor.account!==account))return {meetings:[],message:'列表已过期，请重新查询。'};
+    let to=Math.floor(now/1000),earliest=to-day*({week:7,month:30,year:365,calendar:30}[query.range??'month']);
+    if(query.range==='calendar'){
+      if(!query.month)return {meetings:[],message:'请选择查询月份。'};
+      earliest=Date.parse(query.month+'-01T00:00:00+08:00')/1000;
+      const [year,month]=query.month.split('-').map(Number);
+      to=Math.min(to,Date.UTC(year!,month!,1,-8)/1000-1);
+      if(earliest>=to)return {meetings:[],message:'请选当前或更早月份。'};
+    }
+    if(cursor)({to,earliest}=cursor);
+    const from=Math.max(to-59*day,earliest);
+    const window={from,to,...(cursor&&cursor.page?{page:cursor.page}:{})};
+    const result=await gateway.meetings({known:[],hostId,window}).catch(()=>undefined);
     this.authorize(input);
     if (!result) return { meetings:[], message:'暂时无法查询 WPS，请稍后重试。' };
     const meetings: WpsHostedResult['meetings'] = [];
     const unavailable = { meetings:[], message:'本场资料已变化，请刷新会议列表。' };
     for (const offer of result.meetings) {
-      if (offer.hostId !== hostId || offer.endedAt * 1000 < sinceMs || offer.endedAt * 1000 > Date.now()) continue;
+      if (offer.hostId !== hostId || offer.endedAt < earliest || offer.endedAt * 1000 > Date.now()) continue;
       const request = 'meeting:' + offer.meetingId;
       const existing = () => this.db.get<{id:string;state:string;account_key:string}>(
         "SELECT id,state,account_key FROM wps_minutes WHERE request_id=? AND kind='meeting'", request);
@@ -180,6 +196,7 @@ export class WpsMinutes {
         JOIN meeting_note_sources s ON s.note_id=n.id AND s.kind='wps_meeting'
         WHERE n.project_id=? AND n.created_by=? AND n.request_id IN (?,?)`,
         input.projectId, input.caller.subjectId, requestId, 'wps-minutes:' + row?.id)?.id;
+      if(saved && this.options.store.database.get('SELECT 1 FROM meeting_trash WHERE note_id=?',saved)) continue;
       const title = oneline(redact(offer.subject)).slice(0,100) || 'WPS 会议';
       meetings.push({ ticket:key, title, endedAt:offer.endedAt, ready:!!offer.resource, ...(saved ? {saved} : {}) });
       if (!ticket || ticket !== key) continue;
@@ -195,7 +212,7 @@ export class WpsMinutes {
         };
         const appCopy = offer.resource ? await gateway.transcript({meetingId:offer.meetingId,hostId,resource:offer.resource}).catch(()=>undefined) : undefined;
         if (!active()) return unavailable;
-        const copy = appCopy ?? await gateway.personalTranscript?.({account,hostId,meetingId:offer.meetingId,endedAt:offer.endedAt}).catch(()=>undefined);
+        const copy = appCopy ?? await gateway.personalTranscript?.({account:requestHash([input.caller.issuer,input.caller.subjectId]),hostId,meetingId:offer.meetingId,endedAt:offer.endedAt}).catch(()=>undefined);
         if (!active()) return unavailable;
         if (copy && !('text' in copy)) return {meetings:[],message:grantErrors[copy.status]};
         if (!active()) return unavailable;
@@ -210,7 +227,16 @@ export class WpsMinutes {
         return { meetings:[], noteId:note.id };
       } finally { this.processing.delete(lock); }
     }
-    return ticket ? unavailable : {meetings:meetings.sort((a,b)=>b.endedAt-a.endedAt)};
+    if(ticket)return unavailable;
+    let next:string|undefined;
+    if(result.nextPage||from>earliest){
+      next=randomUUID();
+      if(this.windows.size>=2000)this.windows.delete(this.windows.keys().next().value!);
+      this.windows.set(next,{account,earliest,from,to:result.nextPage?to:from-1,
+        ...(result.nextPage?{page:result.nextPage}:{}),expires:now+30*60_000});
+    }
+    const stamp=(n:number)=>new Date((n+8*3600)*1000).toISOString().slice(0,10);
+    return {meetings:meetings.sort((a,b)=>b.endedAt-a.endedAt),period:stamp(from)+' 至 '+stamp(to),...(next?{next}:{})};
   }
 
   pendingGrants(account: string, caller: CallerContext) {
@@ -281,7 +307,7 @@ export class WpsMinutes {
         ? await this.options.gateway.transcript({ meetingId, hostId, resource }).catch(() => undefined)
         : grant && 'code' in grant ? await this.options.gateway.hostTranscript?.({ meetingId, hostId, endedAt, code: grant.code, kind: grant.kind }).catch(() => undefined) : undefined;
       const result = primary ?? (!grant && input.active()
-        ? await this.options.gateway.personalTranscript?.({account,hostId,meetingId,endedAt}).catch(()=>undefined) : undefined);
+        ? await this.options.gateway.personalTranscript?.({account:requestHash([input.caller.issuer,input.caller.subjectId]),hostId,meetingId,endedAt}).catch(()=>undefined) : undefined);
       if (result && 'status' in result && result.status==='forbidden' && !grant)
         return {privateText:'请先在工作台「会议纪要」连接本人 WPS 完成个人授权，再用原确认码重试。'};
       if (!result) return { privateText: '暂时读不到会议转写，请稍后用同一个确认码重试。如果一直失败，请管理员核对会议内容读取权限和企业导出策略。' };

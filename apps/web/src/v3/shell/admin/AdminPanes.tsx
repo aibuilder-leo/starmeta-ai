@@ -20,7 +20,7 @@ export function AdminPanes({ section, tab, projectId, overview, identity, meetin
   const project = overview?.projects?.find(p => p.id === projectId);
   const canManage = Boolean(project && !overview?.preview && (!oidcMode || overview?.manageableProjectIds?.includes(project.id)));
   const tabs = Object.entries(section === 'project' ? projectTabs : settingsTabs).filter(([key]) =>
-    (key !== 'connectors'||(identity?.provider!=='wps'&&overview?.projectRegistration?.selfService?.connectors)) &&
+    (key !== 'connectors'||(identity?.provider!=='wps'&&(overview?.projectRegistration?.selfService?.connectors||overview?.projectRegistration?.wpsConnector))) &&
     (key !== 'intake' || (canManage && project && overview?.intakeProjectIds?.includes(project.id))) &&
     (key !== 'members' || identity?.features?.projectMembers) && (key !== 'integrations' || identity?.platformAdmin) &&
     (key !== 'kstaff' || (!overview?.preview && (!oidcMode || identity?.platformAdmin))));

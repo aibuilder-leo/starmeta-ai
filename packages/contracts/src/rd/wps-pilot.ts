@@ -170,19 +170,31 @@ export type WpsMeetingImport = z.infer<typeof WpsMeetingImport>;
 // Private mutually authenticated gateway protocol. No arbitrary API forwarding.
 export const WpsConnect = z.discriminatedUnion('op', [
   z.strictObject({op:z.literal('status')}),
-  z.strictObject({op:z.literal('start')}),
+  z.strictObject({op:z.literal('start'), documents:z.boolean().optional()}),
   z.strictObject({op:z.literal('poll'), challenge:z.uuid()}),
   z.strictObject({op:z.literal('disconnect')}),
 ]);
 export const WpsConnection = z.discriminatedUnion('status', [
   z.strictObject({status:z.literal('challenge'), challenge:z.uuid(), userCode:z.string().regex(/^[A-Za-z0-9-]{4,32}$/),
     expiresAt:z.int().positive(), interval:z.int().positive()}),
-  z.strictObject({status:z.enum(['connected','disconnected','pending','expired','identity','denied','unavailable'])}),
+  z.strictObject({status:z.literal('connected'),documents:z.boolean().optional()}),
+  z.strictObject({status:z.enum(['scope','disconnected','pending','expired','identity','denied','unavailable'])}),
 ]);
 export type WpsConnection = z.infer<typeof WpsConnection>;
-export const WpsConnectionRequest = z.strictObject({ projectId:id, command:WpsConnect });
+export const WpsConnectionRequest = z.strictObject({ projectId:id.optional(), command:WpsConnect });
 export type WpsConnectionRequest = z.infer<typeof WpsConnectionRequest>;
-const binding = z.strictObject({hostId:id, account:z.string().regex(/^sha256:[a-f0-9]{64}$/)});
+const digest=z.string().regex(/^sha256:[a-f0-9]{64}$/);
+const binding=z.strictObject({hostId:id,account:digest});
+const personal=binding.extend({legacy:digest.optional(),emailHash:digest.optional(),externalHash:z.string().regex(/^[a-f0-9]{64}$/).optional()});
+const documentIds={driveId:WpsResourceId,fileId:WpsResourceId};
+export const WpsReadRequest=z.discriminatedUnion('kind',[
+  z.strictObject({kind:z.literal('document'),...documentIds}),
+  z.strictObject({kind:z.literal('groups')}),
+  z.strictObject({kind:z.literal('messages'),group:digest}),
+]);
+export type WpsReadRequest=z.infer<typeof WpsReadRequest>;
+export type WpsReadResult={text?:string;groups?:{key:string;name:string}[];message?:string};
+
 const transcriptResult = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), text: WpsTranscript, truncated: z.boolean() }),
   z.strictObject({ status: z.enum(['identity', 'forbidden', 'pending', 'empty', 'unavailable']) }),
@@ -215,8 +227,9 @@ export const WpsGatewayRpc = {
     output: z.strictObject({ messages: z.array(z.strictObject({ senderId: id, at: z.number().int().positive(), text: z.string().trim().min(1).max(5000) })).max(50) }),
   },
   meetings: {
-    input: z.strictObject({ known: z.array(WpsResourceId).max(200), hostId: id.optional(), sinceMs: z.number().int().positive().optional() }),
-    output: z.strictObject({ meetings: z.array(WpsMeetingOffer).max(20) }),
+    input: z.strictObject({ known: z.array(WpsResourceId).max(200), hostId: id.optional(), window:z.strictObject({from:z.int().positive(),to:z.int().positive(),page:z.string().max(4096).optional()})
+      .refine(r=>r.from<r.to&&r.to-r.from<=60*86400).optional(), sinceMs: z.number().int().positive().optional() }),
+    output: z.strictObject({ meetings: z.array(WpsMeetingOffer).max(20),nextPage:z.string().max(4096).optional() }),
   },
   hostTranscript: {
     input: WpsMeeting.pick({ meetingId: true, hostId: true, endedAt: true }).extend({
@@ -224,7 +237,8 @@ export const WpsGatewayRpc = {
     }),
     output: transcriptResult,
   },
-  meetingAccess: {input:binding.extend({command:WpsConnect}),output:WpsConnection},
+  meetingAccess: {input:personal.extend({command:WpsConnect}),output:WpsConnection},
+  document:{input:personal.extend(documentIds),output:transcriptResult},
   personalTranscript: {
     input:binding.extend({meetingId:WpsResourceId, endedAt:WpsMeeting.shape.endedAt}),
     output:transcriptResult,

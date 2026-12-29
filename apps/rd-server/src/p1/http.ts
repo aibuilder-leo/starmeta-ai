@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { WpsPilotBridge } from './wps-pilot';
-import { WpsConnection, WpsConnectionRequest, WpsHostedRequest, WpsHostedResult, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingImport, WpsMeetingGrantResult } from '@starmeta-ai/contracts/rd';
+import { WpsReadRequest, WpsConnection, WpsConnectionRequest, WpsHostedRequest, WpsHostedResult, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingImport, WpsMeetingGrantResult } from '@starmeta-ai/contracts/rd';
 import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { WpsWebAuth } from './wps-web';
@@ -49,6 +49,7 @@ export interface P1HttpOptions {
   controlPlane?: ControlPlane;
   platformAdmins?: readonly PlatformAdmin[];
   auth: AuthService;
+  readPersonal?: WpsPilotBridge['readPersonal'];
   meetingAccess?: WpsPilotBridge['meetingAccess'];
   hosted?: WpsPilotBridge['hosted'];
   wpsWeb?: WpsWebAuth;
@@ -148,13 +149,13 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
-  'POST /api/wps/connection', 'POST /api/wps/hosted', 'POST /api/wps/meeting-grant', 'POST /api/wps/meeting-import',
+  'POST /api/wps/read', 'POST /api/wps/connection', 'POST /api/wps/hosted', 'POST /api/wps/meeting-grant', 'POST /api/wps/meeting-import',
   'POST /api/personal-agent', 'POST /api/personal-agent/:id', 'DELETE /api/personal-agent/:id',
   'POST /api/discovery',
   'POST /api/goals',
   'POST /api/projects/:id/exploration',
   'POST /api/projects/:id/intake',
-  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/review', 'POST /api/meetings/watch', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
+  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/trash', 'POST /api/meetings/review', 'POST /api/meetings/watch', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
   'POST /api/groups/:id/messages/:messageId/retry',
   'POST /api/groups/recommend', 'POST /api/groups/auto', 'POST /api/groups/:id/works', 'POST /api/groups/:id/works/:workId/start',
   'POST '+myPath,'POST '+grantPath,
@@ -548,6 +549,7 @@ export class P1Http {
     projects: value.projects.map(project => manageableProjectIds.has(project.id)
       ? { ...project, knowledgeAccess: cp.projectKnowledgeAccess(project.id) } : project),
     projectRegistration: {
+      ...(this.options.meetingAccess?{wpsConnector:true}:{}),
       ...(selfService ? { selfService } : {}),
       allowed: canRegisterProject(cp.store.database, caller, this.options.platformAdmins ?? []),
       issuer: caller.issuer,
@@ -725,10 +727,20 @@ export class P1Http {
       const { caller, session } = this.identity(req);
       const form = WpsConnectionRequest.safeParse(req.body).data;
       if (!form || req.url.includes('?')) throw new AuthError('validation');
-      this.cardDispatcher(req, form.projectId);
+      if(session.provider==='wps' || this.options.preview)throw new AuthError('forbidden');
       const result = await this.options.meetingAccess?.(caller, form, () => this.sessionActive(session));
       if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
       return WpsConnection.parse(result);
+    });
+    app.post('/api/wps/read',async(req,reply)=>{
+      reply.header('Cache-Control','private, no-store');
+      const {caller,guard}=this.personalRepositorySession(req,true);
+      const form=WpsReadRequest.safeParse(req.body).data;
+      if(!form||req.url.includes('?'))throw new AuthError('validation');
+      const result=await this.options.readPersonal?.(caller,form,()=>{guard();return true;});
+      guard();
+      if(!result)throw new AuthError('forbidden');
+      return result;
     });
     app.post('/api/wps/hosted', async (req, reply) => {
       reply.header('Cache-Control', 'private, no-store');

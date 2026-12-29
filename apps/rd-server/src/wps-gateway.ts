@@ -278,6 +278,21 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
           if (!input) return respond(res, 400);
           const known = new Set(input.known), found: WpsMeetingOffer[] = [];
           if (input.hostId && !hosts.has(input.hostId)) return respond(res, 403);
+          if(input.window){
+            if(!input.hostId || input.window.to>Math.floor(Date.now()/1000)+60)return respond(res,400);
+            const group=new Set([input.hostId]);
+            const {ids,next}=await client.meetingPage(input.hostId,input.window);
+            for(let i=0;i<ids.length;i+=4){
+              const items=await Promise.all(ids.slice(i,i+4).map(async id=>{
+                const meeting=await client.endedMeeting(id,group);
+                if(!meeting)return;
+                const resource=await client.meetingResource(id);
+                return {...meeting,resource:resource??null};
+              }));
+              for(const item of items)if(item)found.push(item);
+            }
+            return respond(res,200,WpsGatewayRpc.meetings.output.parse({meetings:found,nextPage:next}));
+          }
           const selectedHosts = input.hostId ? new Set([input.hostId]) : hosts;
           const lists = await Promise.allSettled([...selectedHosts].map(user => client.meetingIds(user)));
           if (lists.every(list => list.status === 'rejected')) return respond(res, 503);
@@ -304,8 +319,14 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
         case '/meetingAccess': {
           const input=WpsGatewayRpc.meetingAccess.input.safeParse(raw).data;
           if (!input) return respond(res,400);
-          if (!hosts.has(input.hostId) || (!opts.meetings && input.command.op!=='disconnect')) return respond(res,403);
+          if (!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId)) return respond(res,403);
           return respond(res,200,WpsGatewayRpc.meetingAccess.output.parse(await grants.connect(input)));
+        }
+        case '/document': {
+          const input=WpsGatewayRpc.document.input.safeParse(raw).data;
+          if(!input)return respond(res,400);
+          if(!input.emailHash&&!pilot.users.some(u=>u.wpsUserId===input.hostId))return respond(res,403);
+          return respond(res,200,WpsGatewayRpc.document.output.parse(await grants.read(input)));
         }
         case '/personalTranscript': {
           const input=WpsGatewayRpc.personalTranscript.input.safeParse(raw).data;

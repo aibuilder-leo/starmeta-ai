@@ -134,7 +134,7 @@ export class PersonalAgent {
     }
     const entry = { item, grant: row.grant_version, failures: row.failures };
     if (item.meeting && (this.grant(row,item.meeting.projectId)!==item.meeting.grant ||
-        !this.main.get('SELECT 1 FROM meeting_actions a JOIN meeting_notes n ON n.id=a.note_id WHERE a.id=? AND n.id=? AND n.project_id=? AND n.created_by=?',
+        !this.main.get('SELECT 1 FROM meeting_actions a JOIN visible_meeting_notes n ON n.id=a.note_id WHERE a.id=? AND n.id=? AND n.project_id=? AND n.created_by=?',
          item.meeting.actionId,item.meeting.noteId,item.meeting.projectId,row.user))) {
       delete item.meeting;
       item.title='已失效的会议跟进'; item.source={text:''}; item.discovery=taskSummary(null); item.events=[]; item.outcome=null;
@@ -274,7 +274,7 @@ export class PersonalAgent {
     const task = item.task;
     if (item.meeting && this.meetings) {
       const {projectId,noteId,actionId}=item.meeting;
-      const owner=this.main.get<{user:string}>('SELECT created_by AS user FROM meeting_notes WHERE id=? AND project_id=?',noteId,projectId);
+      const owner=this.main.get<{user:string}>('SELECT created_by AS user FROM visible_meeting_notes WHERE id=? AND project_id=?',noteId,projectId);
       const action=owner && this.meetings.owned(projectId,owner.user,noteId).actions?.find(a=>a.id===actionId);
       if (!action) return stale();
       const current=this.meetingState(action);

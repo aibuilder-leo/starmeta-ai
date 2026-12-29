@@ -296,3 +296,23 @@ it('refreshes app permissions without user uploads, limits selection to the boun
   expect(saved()).toMatchObject([{source:'wps_meeting'}]);
   expect((await minutes.grant(request,account,form)).saved).toBe(false);
 });
+
+it('pages a year through bounded windows, binds cursors and supports a specific historical month',async()=>{
+  const {minutes,account,request,meeting,transcript}=await hostOffer();
+  const meetings=vi.fn().mockResolvedValueOnce({meetings:[],nextPage:'provider-page'}).mockResolvedValue({meetings:[]});
+  const page=(cursor?:string,key=account)=>minutes.hosted(request,key,meeting.hostId,{meetings,transcript},undefined,
+    {range:'year',...(cursor?{cursor}:{})});
+  const first=await page();
+  expect(first.next).toBeTruthy();
+  expect(JSON.stringify(first)).not.toContain('provider-page');
+  expect((await page(first.next,'other')).message).toBeTruthy();
+  const second=await page(first.next);
+  await page(second.next);
+  const ranges=meetings.mock.calls.map(c=>c[0].window);
+  expect(ranges[1].page).toBe('provider-page');
+  expect(ranges[2].to).toBe(ranges[0].from-1);
+  expect(ranges.every(w=>w.to-w.from<=60*86400)).toBe(true);
+  const older=await minutes.hosted(request,account,meeting.hostId,{meetings,transcript},undefined,{range:'calendar',month:'2025-02'});
+  expect(older.period).toBe('2025-02-01 至 2025-02-28');
+  expect(transcript).not.toHaveBeenCalled();
+});

@@ -98,7 +98,7 @@
 .sm-shell .notes-consent {background:var(--accent-bg);border-radius:12px;padding:12px 16px;margin-block:12px;font-size:13px;line-height:1.8;}
 .sm-shell .notes-consent b {font:600 16px ui-monospace,monospace;letter-spacing:1px;}
 
-.sm-shell .notes-tools {margin-block:4px 14px;}
+.sm-shell .notes-review-tools {margin-block:4px 14px;}
 .sm-shell .notes-bar button[aria-pressed=true] {background:var(--accent-bg);color:var(--accent);border-color:transparent;}
 .sm-shell .notes-editor {background:var(--panel);padding:18px 20px;border:1px solid var(--line-2);border-radius:14px;margin:12px 0;line-height:1.75;font-size:14px;overflow-wrap:anywhere;}
 .sm-shell .notes-editor label {display:grid;gap:6px;font-size:13px;font-weight:600;margin-bottom:14px;}
@@ -131,3 +131,16 @@
 .sm-shell .notes-manual-foot {display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted-ink);margin-top:10px;font-size:12px;}
 .sm-shell .notes-manual-foot a {color:var(--muted-ink);text-decoration:none;}
 .sm-shell .notes-manual-foot a:hover {color:var(--accent);}
+.sm-shell .notes-entry {position:relative;min-width:0;}
+.sm-shell .notes-entry .notes-row {padding-inline-end:38px;}
+.sm-shell .notes-remove {position:absolute;inset:8px 6px auto auto;display:grid;place-items:center;background:transparent;border:0;padding:7px;border-radius:8px;color:var(--muted-ink);cursor:pointer;}
+.sm-shell .notes-remove:hover,.sm-shell .notes-remove:focus-visible {color:var(--red,#c04443);background:var(--panel);}
+.sm-shell .notes-trash-confirm,.sm-shell .notes-recycle {font-size:13px;line-height:1.6;overflow-wrap:anywhere;margin:12px 0;padding:12px;border-radius:12px;background:var(--panel);border:1px solid var(--line-2);}
+.sm-shell .notes-trash-confirm {position:sticky;top:0;z-index:1;}
+.sm-shell .notes-recycle summary {cursor:pointer;color:var(--muted-ink);}
+.sm-shell .notes-recycle .notes-hosted span {flex-basis:130px;}
+.sm-shell .notes-bar :is(input,select) {border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--fg);font:inherit;font-size:13px;min-height:32px;padding:4px 10px;max-width:100%;}
+.sm-shell .notes-connector .notes-bar {margin-block:10px;}
+.sm-shell .notes-connector .notes-excerpt {max-height:360px;overflow:auto;border-radius:10px;padding:12px;background:var(--hover);}
+.sm-shell .notes-connector .notes-hosted {padding-block:12px;}
+.sm-shell .notes-editor {width:100%;box-sizing:border-box;}

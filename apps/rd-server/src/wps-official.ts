@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { P1IntegrationId, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
+import { P1IntegrationId, requestHash, WPS_MINUTES_CHARS, WpsGatewayRpc, WpsMeeting, WpsResourceId } from '@starmeta-ai/contracts/rd';
 import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import type { z } from 'zod';
 import { OutboxRetryableError, OutboxUnknownError } from './outbox';
@@ -88,7 +88,7 @@ export class OfficialWpsClient implements WpsClient {
         ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
       } as Parameters<typeof undiciFetch>[1]);
       const denied = mode === 'resource' && response.status === 403;
-      const oauthError = mode === 'oauth' && response.status === 400;
+      const oauthError = mode === 'oauth' && (response.status === 400 || response.status === 401);
       const limit = !denied && (mode === 'history' || mode === 'resource') ? MAX_PAGE_BYTES : MAX_BYTES;
       if ((!response.ok && !denied && !oauthError) || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
       const chunks: Uint8Array[] = [];
@@ -104,7 +104,7 @@ export class OfficialWpsClient implements WpsClient {
       if (oauthError) {
         // WPS also returns RFC 8628 states as {code:40000999,msg:'authorization_pending'}.
         const error=data?.error ?? data?.msg;
-        if (typeof error==='string' && ['authorization_pending','slow_down','access_denied','expired_token','invalid_grant'].includes(error))
+        if (typeof error==='string' && ['authorization_pending','slow_down','access_denied','expired_token','invalid_grant','invalid_scope'].includes(error))
           return {error};
       }
       if (!response.ok || !data || (data.code !== undefined && data.code !== 0)) throw fail();
@@ -115,12 +115,12 @@ export class OfficialWpsClient implements WpsClient {
     }
   }
 
-  async meetingAuthorization(flow:'device'|'poll'|'refresh', value='') {
+  async meetingAuthorization(flow:'device'|'poll'|'refresh', value='',documents=false) {
     const device = flow === 'device';
     const params = new URLSearchParams({client_id:this.opts.appId});
     if (device) {
       params.set('scope', ['kso.meeting_minutes.read','kso.meeting_minutes_content.read',
-        'kso.meeting_recording.read','kso.meeting_recording_content.read','kso.user_base.read'].join(' '));
+        'kso.meeting_recording.read','kso.meeting_recording_content.read','kso.user_base.read',...(documents?['kso.file.read']:[])].join(' '));
     } else {
       params.set('client_secret',this.opts.appSecret);
       params.set('grant_type',flow==='poll'?'urn:ietf:params:oauth:grant-type:device_code':'refresh_token');
@@ -131,10 +131,20 @@ export class OfficialWpsClient implements WpsClient {
     },'oauth');
   }
 
-  async sameHost(token: string, hostId: string) {
+  async sameHost(token:string,hostId:string,proof?:{emailHash?:string|undefined;externalHash?:string|undefined}) {
     const user = await this.get('/v7/users/current', token);
-    return user?.company_id === this.opts.companyId && user.id === hostId &&
-      (user.status === undefined || user.status === 'active');
+    if(user?.company_id!==this.opts.companyId||!boundedId(user.id,128)||(user.status!==undefined&&user.status!=='active'))return false;
+    if(!proof?.emailHash)return user.id===hostId;
+    const profile=await this.activeUser(user.id);
+    return profile.active && (profile.email ? requestHash(profile.email)===proof.emailHash :
+      !!profile.externalIdHash && profile.externalIdHash===proof.externalHash);
+  }
+
+  async personalDocument(token:string,driveId:string,fileId:string){
+    const path='/v7/drives/'+encodeURIComponent(WpsResourceId.parse(driveId))+'/files/'+encodeURIComponent(WpsResourceId.parse(fileId))+'/content?format=plain&mode=sync';
+    const data=await this.get(path,token,'resource');
+    const text=typeof data?.plain==='string'? data.plain.trim():'';
+    return text?{status:'ready' as const,text:text.slice(0,WPS_MINUTES_CHARS),truncated:text.length>WPS_MINUTES_CHARS}:{status:'empty' as const};
   }
 
   async personalMinutes(token: string, hostId: string, meetingId: string, endedAt: number):
@@ -284,6 +294,17 @@ export class OfficialWpsClient implements WpsClient {
     }
     if (!boundedId(next, 4096) || next === pageToken) throw new OutboxRetryableError('wps_history_invalid');
     return { items: data.items, nextPageToken: next };
+  }
+
+  async meetingPage(userId:string,window:{from:number;to:number;page?:string|undefined}){
+    if(!P1IntegrationId.safeParse(userId).success)throw new OutboxRetryableError('wps_invalid_member');
+    const params=new URLSearchParams({user_id:userId,start_time:String(window.from),end_time:String(window.to),page_size:'20'});
+    if(window.page)params.set('page_token',window.page);
+    const data=await this.get('/v7/meetings?'+params);
+    if(!Array.isArray(data?.items)||data.items.length>20)throw new OutboxRetryableError('wps_meetings_invalid');
+    const next=data.next_page_token;
+    if((next && (!boundedId(next,4096)||next===window.page))||(!next&&data.has_more)) throw new OutboxRetryableError('wps_meetings_invalid');
+    return {ids:data.items.map(row=>WpsResourceId.parse(object(row)?.id)),...(typeof next==='string'&&next?{next}: {})};
   }
 
   /** 近一天内该用户参加的会议 ID。应用授权能查全企业，这里必须按参会用户过滤。 */

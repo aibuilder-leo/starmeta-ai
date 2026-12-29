@@ -61,7 +61,7 @@ export class MeetingReviews {
 
   shared(projectId:string,userId:string):SharedMinute[] {
     return this.db.all<SharedMinute & {owner:string;membership:string}>(`SELECT s.id,s.excerpt,s.at,s.version,s.membership,n.created_by AS owner
-      FROM meeting_excerpts s JOIN meeting_notes n ON n.id=s.note_id WHERE n.project_id=? AND s.recipient=? ORDER BY s.at DESC LIMIT 50`,
+      FROM meeting_excerpts s JOIN visible_meeting_notes n ON n.id=s.note_id WHERE n.project_id=? AND s.recipient=? ORDER BY s.at DESC LIMIT 50`,
       projectId,userId).filter(row=>this.scope(projectId,row.owner,userId)===row.membership)
       .map(({id,excerpt,at,version})=>({id,excerpt,at,version}));
   }
@@ -70,7 +70,7 @@ export class MeetingReviews {
     const note=this.notes.owned(projectId,userId,id);
     const history=this.history(note);
     const {version,review}=history[0]!;
-    const all=this.db.all<{id:string;topic:string}>(`SELECT n.id,coalesce(json_extract(r.review_json,'$.topic'),n.title) AS topic FROM meeting_notes n
+    const all=this.db.all<{id:string;topic:string}>(`SELECT n.id,coalesce(json_extract(r.review_json,'$.topic'),n.title) AS topic FROM visible_meeting_notes n
       LEFT JOIN meeting_revisions r ON r.note_id=n.id AND r.version=(SELECT max(version) FROM meeting_revisions WHERE note_id=n.id)
       WHERE n.project_id=? AND n.created_by=? ORDER BY n.created_at DESC,n.rowid DESC`,projectId,userId);
     const topics=[...new Set(all.map(n=>n.topic).filter(Boolean))];

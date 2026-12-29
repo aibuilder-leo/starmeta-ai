@@ -68,6 +68,11 @@ CREATE TABLE IF NOT EXISTS meeting_notes (
 );
 CREATE INDEX IF NOT EXISTS meetings_by_project ON meeting_notes(project_id,created_at);
 CREATE INDEX IF NOT EXISTS meeting_owner ON meeting_notes(project_id,created_by,created_at);
+CREATE TABLE IF NOT EXISTS meeting_trash (
+  note_id TEXT PRIMARY KEY REFERENCES meeting_notes(id) ON DELETE CASCADE, deleted_at TEXT NOT NULL
+);
+CREATE VIEW IF NOT EXISTS visible_meeting_notes AS
+  SELECT n.rowid AS rowid,n.* FROM meeting_notes n WHERE NOT EXISTS(SELECT 1 FROM meeting_trash t WHERE t.note_id=n.id);
 CREATE TABLE IF NOT EXISTS meeting_revisions (
   note_id TEXT NOT NULL REFERENCES meeting_notes(id) ON DELETE CASCADE, version INTEGER NOT NULL,
   review_json TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(note_id,version)

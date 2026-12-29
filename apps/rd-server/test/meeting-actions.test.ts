@@ -176,3 +176,24 @@ it('watches only the chosen item and resolves on a verified status change',async
   const checked=await post('/api/personal-agent/'+list[0].id,{expectedVersion:list[0].version,action:'check'});
   expect(checked.json()).toMatchObject({state:'resolved',nextCheckAt:null});
 });
+
+it('removes a note from the owner list, deep links, recap and search until restored',async()=>{
+  const {server,meet,post,notes}=await open();
+  const {searchMeetingKnowledge}=await import('../src/knowledge/meetings');
+  const first=await meet('决定先做异步导出。需要更新值班表');
+  const other=await meet('决定下周二复测。');
+  const key={projectId:'prj_demo',noteId:first.id};
+  const trash=(deleted:boolean)=>post('/api/meetings/trash',{...key,deleted});
+  const query=()=>searchMeetingKnowledge(server.cp.store.database,'prj_demo','异步导出','local');
+  const details=(id:string)=>server.app.inject({headers,url:'/api/meetings/review?projectId=prj_demo&noteId='+id});
+  expect((await post('/api/meetings/review',{...key,version:1,op:'index',enabled:true})).statusCode).toBe(200);
+  expect(query().length).toBeGreaterThan(0);
+  expect((await trash(true)).statusCode).toBe(200);
+  expect((await notes()).map(n=>n.id)).toEqual([other.id]);
+  expect((await details(first.id)).statusCode).toBe(404);
+  expect((await details(other.id)).json().recap).toHaveLength(1);
+  expect(query()).toEqual([]);
+  expect((await trash(false)).statusCode).toBe(200);
+  expect((await details(first.id)).statusCode).toBe(200);
+  expect(query().length).toBeGreaterThan(0);
+});

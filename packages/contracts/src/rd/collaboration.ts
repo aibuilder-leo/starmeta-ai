@@ -172,18 +172,21 @@ export function resolveGroupMentions(text: string, members: readonly GroupPartic
 }
 
 // Only the server selects the host and material. A ticket identifies one listing for this user.
-export const WpsHostedRequest = z.strictObject({ projectId: id, ticket: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional() });
+export const WpsHostedRequest = z.strictObject({ projectId: id,
+  range:z.enum(['week','month','year','calendar']).optional(), month:z.string().regex(/^20\d\d-(0[1-9]|1[0-2])$/).optional(),
+  cursor:z.uuid().optional(), ticket: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional() });
 export type WpsHostedRequest = z.infer<typeof WpsHostedRequest>;
 export const WpsHostedResult = z.strictObject({
   meetings: z.array(z.strictObject({ ticket: WpsHostedRequest.shape.ticket.unwrap(), title: MeetingInput.shape.title,
     endedAt: z.int().positive(), ready: z.boolean(), saved: z.uuid().optional() })).max(20),
-  noteId: z.uuid().optional(), message: z.string().max(500).optional(),
+  next:z.uuid().optional(), period:z.string().optional(),noteId: z.uuid().optional(), message: z.string().max(500).optional(),
 });
 export type WpsHostedResult = z.infer<typeof WpsHostedResult>;
 
 export const MeetingDecision = z.strictObject({ text: bullets.element, state: z.enum(['active','conflict','superseded','void']),
   reason: z.string().trim().min(1).max(500).optional() }).refine(d => d.state === 'active' || !!d.reason);
 export type MeetingDecision = z.infer<typeof MeetingDecision>;
+export const MeetingTrash=z.strictObject({projectId:id,noteId:z.uuid(),deleted:z.boolean()});
 const noteKey = { projectId: id, noteId: z.uuid() };
 export const MeetingWatch = z.strictObject({ ...noteKey, actionId: z.uuid(), version:z.int().positive(), dueAt: z.iso.datetime(), requestId:id });
 export type MeetingWatch = z.infer<typeof MeetingWatch>;

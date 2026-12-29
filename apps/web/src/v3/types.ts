@@ -225,7 +225,7 @@ export interface Overview extends PersonalAvailability {
   explorationProjectIds?: string[];
   goals?: true;
   intakeProjectIds?: string[];
-  projectRegistration?: { allowed: boolean; issuer: string; selfService?: PersonalRepositoryPolicy };
+  projectRegistration?: { wpsConnector?:boolean; allowed: boolean; issuer: string; selfService?: PersonalRepositoryPolicy };
   preview?: PreviewWorkbenchInfo;
   inbox: V3SessionCard[] | null; active: V3SessionCard[] | null; recent: V3SessionCard[] | null;
   employees: V3Employee[] | null; employeesFailed: boolean; projects: Project[] | null;

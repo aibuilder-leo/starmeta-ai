@@ -64,3 +64,20 @@ it('keeps tokens encrypted across a restart, refreshes only for the bound host a
   expect(await next.read(read)).toEqual({status:'forbidden'});
   db.close();
 });
+
+it('migrates the bound pilot login once, keeps document scope optional and isolates OIDC users',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  await access.connect(poll);
+  const actor={hostId:user.hostId,account:requestHash(['issuer','alice']),legacy:user.account};
+  expect(await access.connect({...actor,command:{op:'status'}})).toMatchObject({status:'connected'});
+  expect(await access.read(read)).toMatchObject({status:'forbidden'});
+  expect(await access.read({...read,account:actor.account})).toMatchObject({status:'ready'});
+  expect(await access.read({...actor,driveId:'drive',fileId:'file'})).toMatchObject({status:'forbidden'});
+  client.meetingAuthorization.mockResolvedValueOnce({error:'invalid_scope'});
+  expect(await access.connect({...actor,command:{op:'start',documents:true}})).toMatchObject({status:'scope'});
+  expect(await access.connect({...actor,command:{op:'status'}})).toMatchObject({status:'connected'});
+  expect(await access.connect({...actor,account:requestHash(['issuer','bob']),command:{op:'status'}})).toMatchObject({status:'disconnected'});
+  db.close();
+});

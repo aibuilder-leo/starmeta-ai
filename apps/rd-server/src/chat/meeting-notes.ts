@@ -20,7 +20,7 @@ export type NewNote = { projectId: string; title: string; text: string; userId: 
   at?: Date; includeInKnowledge?: boolean };
 
 const NOTES = `SELECT n.*,s.kind AS source,EXISTS(SELECT 1 FROM meeting_knowledge k WHERE k.note_id=n.id) AS indexed
-  FROM meeting_notes n LEFT JOIN meeting_note_sources s ON s.note_id=n.id`;
+  FROM visible_meeting_notes n LEFT JOIN meeting_note_sources s ON s.note_id=n.id`;
 const looseDetail = z.object({ text: z.string(), owner: z.string().nullish(), due: z.string().nullish() });
 const instructions = '整理会议。只输出 JSON 对象，discussion 讨论要点、decisions 已决定事项、todos 待办、candidates 研发需求候选。每项是至多16条、每条不超过500字的字符串数组。无依据时用空数组。' +
   '另加 details 数组，为有明确负责人或截止时间的 todos、candidates 条目给出 {text, owner, due}：text 与条目原文完全一致，owner 是原文出现的人名，due 是 YYYY-MM-DD（按 date 换算相对日期）。没有明说的填 null，不要推测。';
@@ -69,7 +69,7 @@ function view(db: Db, row: ActionRow, task: LinkedTask | undefined, owner=true):
 /** 行动项可以整理成任务：属于当前项目、没有关闭，也没有正在进行或已完成的任务。 */
 export function availableAction(db: Db, projectId: string, id: string, userId: string): MeetingActionRef {
   const row = db.get<ActionRow & { title: string }>(
-    'SELECT a.*,n.title FROM meeting_actions a JOIN meeting_notes n ON n.id=a.note_id WHERE a.id=? AND a.project_id=? AND n.created_by=?', id, projectId, userId);
+    'SELECT a.*,n.title FROM meeting_actions a JOIN visible_meeting_notes n ON n.id=a.note_id WHERE a.id=? AND a.project_id=? AND n.created_by=?', id, projectId, userId);
   if (!row) throw new RdError(ErrorCodes.not_found, '会议行动项不存在');
   const task = linkedTasks(db, projectId).get(id);
   if (task) throw new RdError(ErrorCodes.conflict, `这条行动项已有任务 ${task.public_number}`);
@@ -127,6 +127,26 @@ export class MeetingNotes {
       actions: this.db.all<ActionRow>('SELECT * FROM meeting_actions WHERE note_id=? ORDER BY position', row.id).map(action => view(this.db, action, tasks.get(action.id))) }));
   }
 
+  trash(projectId:string,userId:string) {
+    return this.db.all<{id:string;title:string}>(`SELECT n.id,n.title FROM meeting_trash t JOIN meeting_notes n ON n.id=t.note_id
+      WHERE n.project_id=? AND n.created_by=? ORDER BY t.deleted_at DESC`,projectId,userId);
+  }
+
+  setDeleted(projectId:string,userId:string,id:string,deleted:boolean) {
+    this.db.tx(()=>{
+      if(!this.db.get('SELECT 1 FROM meeting_notes WHERE id=? AND project_id=? AND created_by=?',id,projectId,userId))
+        throw new RdError(ErrorCodes.not_found,'纪要不存在');
+      if(deleted){
+        if(this.db.get(`SELECT 1 FROM meeting_actions a JOIN meeting_tracking t ON t.action_id=a.id
+          WHERE a.note_id=? AND t.phase NOT IN ('accepted','withdrawn')`,id))
+          throw new RdError(ErrorCodes.conflict,'请先撤回或验收已指派的行动项');
+        this.db.run('INSERT OR IGNORE INTO meeting_trash VALUES(?,?)',id,new Date().toISOString());
+        this.db.run('DELETE FROM meeting_excerpts WHERE note_id=?',id);
+      }else this.db.run('DELETE FROM meeting_trash WHERE note_id=?',id);
+      this.store.audit(deleted?'meeting.trash':'meeting.restore',id,{});
+    });
+  }
+
   owned(projectId:string,userId:string,id:string) {
     const row=this.db.get<NoteRow>(NOTES+' WHERE n.project_id=? AND n.created_by=? AND n.id=?',projectId,userId,id);
     if (!row) throw new RdError(ErrorCodes.not_found,'纪要不存在或无权查看');
@@ -137,7 +157,7 @@ export class MeetingNotes {
   assigned(projectId: string, userId: string) {
     const tasks = linkedTasks(this.db, projectId);
     return this.db.all<ActionRow>(`SELECT a.* FROM meeting_actions a JOIN meeting_tracking t ON a.id=t.action_id
-      JOIN meeting_notes n ON n.id=a.note_id WHERE a.project_id=? AND t.user_id=? AND n.created_by<>? AND t.phase<>'withdrawn'
+      JOIN visible_meeting_notes n ON n.id=a.note_id WHERE a.project_id=? AND t.user_id=? AND n.created_by<>? AND t.phase<>'withdrawn'
       ORDER BY a.state='open' DESC,t.deadline`, projectId, userId, userId).map(a => view(this.db, a, tasks.get(a.id),false));
   }
 
@@ -148,7 +168,7 @@ export class MeetingNotes {
     const selected = extra ? this.db.get<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.created_by=? AND n.id=?`, projectId, userId, noteId) : undefined;
     if (extra && !selected) throw new RdError(ErrorCodes.not_found, '纪要不存在或无权查看');
     if (recent.length < 30) return this.present(recent);
-    const older = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.created_by=? AND n.id NOT IN (SELECT id FROM meeting_notes WHERE project_id=? AND created_by=? ORDER BY created_at DESC,rowid DESC LIMIT 30)
+    const older = this.db.all<NoteRow>(`${NOTES} WHERE n.project_id=? AND n.created_by=? AND n.id NOT IN (SELECT id FROM visible_meeting_notes WHERE project_id=? AND created_by=? ORDER BY created_at DESC,rowid DESC LIMIT 30)
       AND EXISTS(SELECT 1 FROM meeting_actions a WHERE a.note_id=n.id AND a.state='open') ORDER BY n.created_at DESC,n.rowid DESC`, projectId, userId, projectId, userId);
     const listed = [...this.present(recent), ...this.present(older).filter(note => note.actions?.some(action => action.state === 'open' || action.state === 'doing'))];
     if (selected && !listed.some(note => note.id === selected.id)) listed.push(...this.present([selected]));
@@ -160,6 +180,8 @@ export class MeetingNotes {
     const { projectId, title, text, userId, requestId } = input;
     const hash = requestHash({ projectId, title, text, requestId });
     const known = () => {
+      if(this.db.get('SELECT 1 FROM meeting_notes n JOIN meeting_trash t ON n.id=t.note_id WHERE n.created_by=? AND n.request_id=?',userId,requestId))
+        throw new RdError(ErrorCodes.conflict,'会议纪要已删除，可在回收站恢复');
       const existing = this.db.get<NoteRow>(`${NOTES} WHERE n.created_by=? AND n.request_id=?`, userId, requestId);
       if (existing && existing.input_hash !== hash) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已使用');
       return existing && this.present([existing])[0];
@@ -200,8 +222,8 @@ export class MeetingNotes {
     return this.db.tx(() => {
       const row = this.db.get<ActionRow>('SELECT * FROM meeting_actions WHERE id=?', id);
       if (!row) throw new RdError(ErrorCodes.not_found, '会议行动项不存在');
-      const own = this.db.get('SELECT 1 FROM meeting_notes WHERE id=? AND created_by=?', row.note_id, actor.userId);
-      if (!own && (!patch.follow || tracking(this.db, id)?.userId !== actor.userId))
+      const own = this.db.get('SELECT 1 FROM visible_meeting_notes WHERE id=? AND created_by=?', row.note_id, actor.userId);
+      if (!own && (!this.db.get('SELECT 1 FROM visible_meeting_notes WHERE id=?',row.note_id) || !patch.follow || tracking(this.db, id)?.userId !== actor.userId))
         throw new RdError(ErrorCodes.not_found, '会议行动项不存在');
       const task = linkedTasks(this.db, row.project_id).get(id);
       if (row.version !== patch.expectedVersion) throw new RdError(ErrorCodes.version_conflict, '行动项已被更新，请刷新后重试');
