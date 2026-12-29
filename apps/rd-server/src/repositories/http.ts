@@ -89,6 +89,7 @@ export function registerRepositoryRoutes(app: FastifyInstance, cp: ControlPlane,
     const row = connections.connection(id);
     if (!row || personalCheckout(row) || row.source === 'ezone-token') throw new RdError(ErrorCodes.not_found, '项目未连接 GitHub');
     const { enabled } = sourceUpdate.parse(req.body);
+    if(enabled) connections.requireRead(id);
     setGithubSource(db, id, enabled);
     return githubSource(db, id, row.remote);
   });

@@ -493,6 +493,7 @@ export class GitlabCodeHost implements CodeHost {
 }
 
 export interface GithubCodeHostOptions {
+  delegatedToken?: (write:boolean)=>Promise<string>;
   /** 默认 `https://api.github.com`；凭证只来自服务端环境变量。 */
   baseUrl?: string;
   serviceAccount?: string;
@@ -540,7 +541,7 @@ export class GithubCodeHost implements CodeHost {
   }
 
   private async request<T>(path: string, account: string | undefined, init: { method?: 'GET' | 'POST'; body?: unknown } = {}): Promise<T> {
-    const token = this.options.installation && account === undefined && init.method !== 'POST'
+    const token = this.options.delegatedToken ? await this.options.delegatedToken(init.method==='POST') : this.options.installation && account === undefined && init.method !== 'POST'
       ? await this.options.installation.token() : this.token(account);
     const method = init.method ?? 'GET';
     const url = `${this.baseUrl}${path}`;

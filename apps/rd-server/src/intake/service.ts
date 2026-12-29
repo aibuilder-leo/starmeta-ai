@@ -17,6 +17,7 @@ import { coversIssue } from '../goals/guard';
 import { IntakeTransfer, transferIntoEmptyBinding } from './transfer';
 
 type ProjectOptions = {
+  checkGrant?: () => void;
   galaxyCredential?: (projectId: string) => GalaxyCredential | undefined;
   cp: ControlPlane; home: string; repairRuntime?: boolean; p1?: Pick<P1HttpOptions, 'start'|'access'>; gateway?: BranchGateway;
 };
@@ -47,6 +48,7 @@ export class ProjectIntake extends Inbox {
 
   private access(viewer?: Viewer, employeeId?: string) {
     const { owner, projectId } = this.profile;
+    this.options.checkGrant?.();
     if (this.closed || (viewer && (!viewer.active() || requestHash(viewer.actor) !== requestHash(owner)))) return denied();
     if (owner.kind === 'user') {
       const caller: CallerContext = { ...owner, traceId:randomUUID() };

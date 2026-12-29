@@ -20,6 +20,7 @@ export function AdminPanes({ section, tab, projectId, overview, identity, meetin
   const project = overview?.projects?.find(p => p.id === projectId);
   const canManage = Boolean(project && !overview?.preview && (!oidcMode || overview?.manageableProjectIds?.includes(project.id)));
   const tabs = Object.entries(section === 'project' ? projectTabs : settingsTabs).filter(([key]) =>
+    (key !== 'connectors'||(identity?.provider!=='wps'&&overview?.projectRegistration?.selfService?.connectors)) &&
     (key !== 'intake' || (canManage && project && overview?.intakeProjectIds?.includes(project.id))) &&
     (key !== 'members' || identity?.features?.projectMembers) && (key !== 'integrations' || identity?.platformAdmin) &&
     (key !== 'kstaff' || (!overview?.preview && (!oidcMode || identity?.platformAdmin))));
@@ -28,6 +29,8 @@ export function AdminPanes({ section, tab, projectId, overview, identity, meetin
     {section === 'project' ? <span className="grp">⌂</span> : <Av name={identity?.displayName ?? '本机'} color={meColor} lg />}
     <div className="title"><h1><b>{section === 'project' ? project?.name ?? '项目管理' : '设置'}</b></h1><div className="sub" style={{ fontSize: 12, color: 'var(--fg-3)' }}>
       {section === 'project' ? canManage ? '项目管理 · 你是负责人' : '项目管理 · 只读' : '账号、运行状态与平台管理'}</div></div>
+    {section==='project'&&canManage&&project&&identity?.features?.projectMembers&&selected!=='members'&&
+      <a className="btn sm" href={adminLink('project','members',project.id)}>分享项目</a>}
     {section === 'project' && project && selected === 'overview' && meetings &&
       <a className="btn sm ink" href={meetingLink(project.id) + '?shell=3'}>会议纪要</a>}</div>
     <div className="thread admin-thread"><div className="thread-inner admin-thread-inner"><div className="seg2 admin-tabs" role="tablist" aria-label={section === 'project' ? '项目管理' : '平台设置'}>{tabs.map(([id,label]) =>
