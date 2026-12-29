@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { meetingProgress, type MeetingAction, type MeetingActionPatch, type TaskState } from '@starmeta-ai/contracts/rd/browser';
+import { WatchMinute, Receipt } from './MeetingReview';
 import { Follow, type Participation } from './MeetingFollow';
 import { post } from '../http';
 import { userStateLabelOf } from '../status';
@@ -12,7 +13,7 @@ export function localDate(now = new Date()) {
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
 }
 
-function Item({ action, canEdit, drafting, onChanged, onTask, ...people }: Participation & {
+function Item({ action, canEdit, drafting, onChanged, onTask, ...people }: Participation & { watch?:{projectId:string;noteId:string}|undefined;
   action: MeetingAction; canEdit: boolean; drafting: boolean; onChanged: (action?: MeetingAction) => void; onTask: (action: MeetingAction, design: boolean) => void;
 }) {
   const [editing, setEditing] = useState<{ owner: string; due: string }>();
@@ -38,6 +39,8 @@ function Item({ action, canEdit, drafting, onChanged, onTask, ...people }: Parti
       <span className={overdue ? 'overdue' : ''}>{action.due ? (overdue ? '已逾期 · ' : '截止 ') + (follow ? new Date(follow.deadline).toLocaleString('zh-CN', { hour12: false }) : action.due) : '未定截止时间'}</span>
       {action.task && <a href={shellLink('/g/' + encodeURIComponent(action.task.id))}>{action.task.publicNumber} · {userStateLabelOf(action.task.state as TaskState, null)}</a>}
     </div>
+    {action.receipt&&<Receipt item={action.receipt}/>}
+    {people.watch&&<WatchMinute action={action} {...people.watch}/>}
     <Follow {...people} action={action} busy={busy} canEdit={canEdit} save={value => void save({ follow: value })}/>
     {editing ? <form className="meeting-action-form" onSubmit={e => { e.preventDefault(); void save({ owner: editing.owner.trim() || null, due: editing.due || null }); }}>
       <label>负责人<input type="text" maxLength={40} value={editing.owner} onChange={e => setEditing({ ...editing, owner: e.target.value })} /></label>
@@ -58,7 +61,7 @@ function Item({ action, canEdit, drafting, onChanged, onTask, ...people }: Parti
 }
 
 /** 纪要里的行动项：跟踪到完成。转成任务后状态随任务更新。 */
-export function MeetingActions({ actions, canEdit, drafting, onChanged, onTask, ...people }: Participation & {
+export function MeetingActions({ actions, canEdit, drafting, onChanged, onTask, ...people }: Participation & { watch?:{projectId:string;noteId:string}|undefined;
   actions: MeetingAction[]; canEdit: boolean; drafting: boolean; onChanged: (action?: MeetingAction) => void; onTask: (action: MeetingAction, design: boolean) => void;
 }) {
   const { done, total, overdue } = meetingProgress(actions, localDate());

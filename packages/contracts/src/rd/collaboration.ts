@@ -119,6 +119,7 @@ export const MeetingAction = z.strictObject({
   owner: MeetingActionOwner.nullable(), due: z.iso.date().nullable(),
   state: z.enum(['open', 'doing', 'done', 'dropped']), version: z.number().int().positive(),
   tracking: MeetingTracking.optional(),
+  receipt: z.lazy((): typeof MeetingReceipt => MeetingReceipt).optional(),
   task: z.strictObject({ id, publicNumber: z.string(), state: z.string() }).nullable(),
 });
 export const MeetingActionPatch = z.strictObject({
@@ -169,3 +170,44 @@ export function resolveGroupMentions(text: string, members: readonly GroupPartic
   }
   return [...selected];
 }
+
+// Only the server selects the host and material. A ticket identifies one listing for this user.
+export const WpsHostedRequest = z.strictObject({ projectId: id, ticket: z.string().regex(/^[a-f0-9]{64}$/).optional() });
+export type WpsHostedRequest = z.infer<typeof WpsHostedRequest>;
+export const WpsHostedResult = z.strictObject({
+  meetings: z.array(z.strictObject({ ticket: WpsHostedRequest.shape.ticket.unwrap(), title: MeetingInput.shape.title,
+    endedAt: z.int().positive(), ready: z.boolean(), saved: z.uuid().optional() })).max(20),
+  noteId: z.uuid().optional(), message: z.string().max(500).optional(),
+});
+export type WpsHostedResult = z.infer<typeof WpsHostedResult>;
+
+export const MeetingDecision = z.strictObject({ text: bullets.element, state: z.enum(['active','conflict','superseded','void']),
+  reason: z.string().trim().min(1).max(500).optional() }).refine(d => d.state === 'active' || !!d.reason);
+export type MeetingDecision = z.infer<typeof MeetingDecision>;
+const noteKey = { projectId: id, noteId: z.uuid() };
+export const MeetingWatch = z.strictObject({ ...noteKey, actionId: z.uuid(), version:z.int().positive(), dueAt: z.iso.datetime(), requestId:id });
+export type MeetingWatch = z.infer<typeof MeetingWatch>;
+export const MeetingReview = z.strictObject({ title: MeetingInput.shape.title, topic: z.string().trim().max(100),
+  decisions: z.array(MeetingDecision).max(16), discussion: bullets });
+export type MeetingReview = z.infer<typeof MeetingReview>;
+const editKey = { ...noteKey, version: z.int().positive() };
+export const MeetingEdit = z.discriminatedUnion('op', [
+  z.strictObject({ ...editKey, op: z.literal('revise'), ...MeetingReview.shape }),
+  z.strictObject({ ...editKey, op: z.literal('index'), enabled: z.boolean() }),
+  z.strictObject({ ...editKey, op: z.literal('share'), userId:id, excerpt:z.string().trim().min(1).max(8000) }),
+  z.strictObject({ ...editKey, op: z.literal('revoke'), userId:id }),
+  z.strictObject({ ...editKey, op: z.literal('restore'), revision:z.int().positive() }),
+]);
+export type MeetingEdit = z.infer<typeof MeetingEdit>;
+export const MeetingReceipt = z.strictObject({
+  sha:z.string(), version:z.int().positive(), tests:z.enum(['passed','failed','unknown']),
+  merge:z.enum(['merged','open','closed','unknown']), number:z.int().positive().optional(),
+  evidenceId:z.string(), releases:z.array(z.strictObject({environment:z.string(), state:z.string(), at:z.string(), reference:z.string()})),
+});
+export type MeetingReceipt = z.infer<typeof MeetingReceipt>;
+export type SharedMinute = {id:string; excerpt:string; at:string; version:number};
+export type MeetingHistory = {version:number; at:string; review:MeetingReview};
+export type MeetingRecap = {id:string; title:string; createdAt:string; decisions:MeetingDecision[];
+  actions: {text:string;state:string;owner:string|null;due:string|null;receipt?:MeetingReceipt}[]};
+export type MeetingDetails = {version:number; review:MeetingReview; history:MeetingHistory[]; shared:string[]; preview:string;
+  topics:string[]; recap:MeetingRecap[]; conflicts:string[]; indexed:boolean; indexingAvailable:boolean};

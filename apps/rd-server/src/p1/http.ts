@@ -8,7 +8,8 @@ import type { P1Handoffs } from './handoffs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { WpsMeetingEntry, WpsMeetingGrant, WpsMeetingImport, WpsMeetingGrantResult } from '@starmeta-ai/contracts/rd';
+import type { WpsPilotBridge } from './wps-pilot';
+import { WpsConnection, WpsConnectionRequest, WpsHostedRequest, WpsHostedResult, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingImport, WpsMeetingGrantResult } from '@starmeta-ai/contracts/rd';
 import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
 import { AUTH_LOGIN_COOKIE, AuthError, clearAuthCookie, readAuthCookie, type AuthService, type AuthSession } from '../auth';
 import type { WpsWebAuth } from './wps-web';
@@ -48,6 +49,8 @@ export interface P1HttpOptions {
   controlPlane?: ControlPlane;
   platformAdmins?: readonly PlatformAdmin[];
   auth: AuthService;
+  meetingAccess?: WpsPilotBridge['meetingAccess'];
+  hosted?: WpsPilotBridge['hosted'];
   wpsWeb?: WpsWebAuth;
   redirectUri: URL;
   access: SqliteProjectAccess;
@@ -104,7 +107,7 @@ const protectedReadRoutes = new Set([
   '/api/projects/:id/exploration',
   '/api/projects/:id/intake',
   '/api/groups/candidates', '/api/groups/:id/works',
-  githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/groups', '/api/groups/invitees', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
+  githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/meetings/review', '/api/groups', '/api/groups/invitees', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
   myPath,grantPath,
   ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
@@ -145,13 +148,13 @@ const protectedReadRoutes = new Set([
 ]);
 
 const protectedWriteRoutes = new Set([
-  'POST /api/wps/meeting-grant', 'POST /api/wps/meeting-import',
+  'POST /api/wps/connection', 'POST /api/wps/hosted', 'POST /api/wps/meeting-grant', 'POST /api/wps/meeting-import',
   'POST /api/personal-agent', 'POST /api/personal-agent/:id', 'DELETE /api/personal-agent/:id',
   'POST /api/discovery',
   'POST /api/goals',
   'POST /api/projects/:id/exploration',
   'POST /api/projects/:id/intake',
-  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
+  'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/review', 'POST /api/meetings/watch', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
   'POST /api/groups/:id/messages/:messageId/retry',
   'POST /api/groups/recommend', 'POST /api/groups/auto', 'POST /api/groups/:id/works', 'POST /api/groups/:id/works/:workId/start',
   'POST '+myPath,'POST '+grantPath,
@@ -716,6 +719,26 @@ export class P1Http {
       const sessionToken = readAuthCookie(req.headers.cookie, this.options.auth.cookies.session);
       const result = await this.options.auth.callback({ url, ...(transactionToken ? { transactionToken } : {}), ...(sessionToken ? { sessionToken } : {}) });
       return reply.header('Set-Cookie', result.cookies).header('Location', result.location).code(303).send();
+    });
+    app.post('/api/wps/connection', async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { caller, session } = this.identity(req);
+      const form = WpsConnectionRequest.safeParse(req.body).data;
+      if (!form || req.url.includes('?')) throw new AuthError('validation');
+      this.cardDispatcher(req, form.projectId);
+      const result = await this.options.meetingAccess?.(caller, form, () => this.sessionActive(session));
+      if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
+      return WpsConnection.parse(result);
+    });
+    app.post('/api/wps/hosted', async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { caller, session } = this.identity(req);
+      const form = WpsHostedRequest.safeParse(req.body).data;
+      if (!form || req.url.includes('?')) throw new AuthError('validation');
+      this.cardDispatcher(req, form.projectId);
+      const result = await this.options.hosted?.(caller, form, () => this.sessionActive(session));
+      if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
+      return WpsHostedResult.parse(result);
     });
     app.post('/api/wps/meeting-import', { bodyLimit: 192 * 1024 }, async (req, reply) => {
       reply.header('Cache-Control', 'no-store');

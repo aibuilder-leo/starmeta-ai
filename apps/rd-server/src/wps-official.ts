@@ -74,7 +74,7 @@ export class OfficialWpsClient implements WpsClient {
 
   private now(): number { return (this.opts.now?.() ?? new Date()).getTime(); }
 
-  private async request(path: string, init: RequestInit, mode: 'read' | 'send' | 'history' | 'resource' = 'read'): Promise<Record<string, unknown>> {
+  private async request(path: string, init: RequestInit, mode: 'read' | 'send' | 'history' | 'resource' | 'oauth' = 'read'): Promise<Record<string, unknown>> {
     const fail = () => mode === 'send' ? new OutboxUnknownError('wps_delivery_unknown') : new OutboxRetryableError('wps_unavailable');
     try {
       // Keep fetch and ProxyAgent on the same undici implementation. Node's
@@ -88,8 +88,9 @@ export class OfficialWpsClient implements WpsClient {
         ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
       } as Parameters<typeof undiciFetch>[1]);
       const denied = mode === 'resource' && response.status === 403;
+      const oauthError = mode === 'oauth' && response.status === 400;
       const limit = !denied && (mode === 'history' || mode === 'resource') ? MAX_PAGE_BYTES : MAX_BYTES;
-      if ((!response.ok && !denied) || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
+      if ((!response.ok && !denied && !oauthError) || !response.body || Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw fail(); }
       const chunks: Uint8Array[] = [];
       let size = 0;
       for await (const chunk of response.body) {
@@ -100,12 +101,60 @@ export class OfficialWpsClient implements WpsClient {
       const data = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       // Only a specific WPS resource denial can prompt a host for authorization.
       if (denied && data?.code === 403000001) throw new MeetingPermissionError('wps_meeting_forbidden');
+      if (oauthError) {
+        // WPS also returns RFC 8628 states as {code:40000999,msg:'authorization_pending'}.
+        const error=data?.error ?? data?.msg;
+        if (typeof error==='string' && ['authorization_pending','slow_down','access_denied','expired_token','invalid_grant'].includes(error))
+          return {error};
+      }
       if (!response.ok || !data || (data.code !== undefined && data.code !== 0)) throw fail();
       return data;
     } catch (error) {
       if (error instanceof MeetingPermissionError) throw error;
       throw fail();
     }
+  }
+
+  async meetingAuthorization(flow:'device'|'poll'|'refresh', value='') {
+    const device = flow === 'device';
+    const params = new URLSearchParams({client_id:this.opts.appId});
+    if (device) {
+      params.set('scope', ['kso.meeting_minutes.read','kso.meeting_minutes_content.read',
+        'kso.meeting_recording.read','kso.meeting_recording_content.read','kso.user_base.read'].join(' '));
+    } else {
+      params.set('client_secret',this.opts.appSecret);
+      params.set('grant_type',flow==='poll'?'urn:ietf:params:oauth:grant-type:device_code':'refresh_token');
+      params.set(flow==='poll'?'device_code':'refresh_token',value);
+    }
+    return this.request(device ? '/oauth2/device/authorize' : '/oauth2/token', {
+      method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:params.toString(),
+    },'oauth');
+  }
+
+  async sameHost(token: string, hostId: string) {
+    const user = await this.get('/v7/users/current', token);
+    return user?.company_id === this.opts.companyId && user.id === hostId &&
+      (user.status === undefined || user.status === 'active');
+  }
+
+  async personalMinutes(token: string, hostId: string, meetingId: string, endedAt: number):
+    Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>> {
+    const meeting = await this.endedMeeting(meetingId,new Set([hostId]));
+    if (!meeting || meeting.endedAt!==endedAt || !await this.sameHost(token,hostId)) return {status:'identity'};
+    let forbidden=false, pending=false;
+    for (const kind of ['minutes','recordings'] as const) {
+      try {
+        const ids=await this.meetingParts(meetingId,kind,token);
+        if (!ids.length) continue;
+        const {text,truncated}=await this.joinTranscript(meetingId,kind,ids,token);
+        if (text) return {status:'ready',text,truncated};
+        pending=true;
+      } catch(error) {
+        if (!(error instanceof MeetingPermissionError)) throw error;
+        forbidden=true;
+      }
+    }
+    return {status:pending?'pending':forbidden?'forbidden':'empty'};
   }
 
   private headers(token: string, method: string, path: string, body?: string) {

@@ -66,6 +66,7 @@ export const PersonalCommand = z.discriminatedUnion('action', [
 export type PersonalCommand = z.infer<typeof PersonalCommand>;
 export const PersonalEvent = z.strictObject({ at: time, message: line() });
 export const PersonalItem = z.strictObject({
+  meeting: z.strictObject({ projectId:key, noteId:z.uuid(), actionId:z.uuid(), fingerprint:key, status:line(240), grant:z.int().nonnegative() }).optional(),
   id: z.uuid(), version: z.int().positive(), title: line(120), source: PersonalSource, discovery: PersonalDiscovery,
   simulated: z.boolean(), task: PersonalTask.nullable(), evidence: PersonalEvidence.nullable(),
   state: z.enum(['once', 'watching', 'paused', 'expired', 'revoked', 'resolved', 'stopped']),

@@ -168,6 +168,26 @@ export const WpsMeetingImport = WpsMeetingGrant.pick({ projectId: true, confirma
 export type WpsMeetingImport = z.infer<typeof WpsMeetingImport>;
 
 // Private mutually authenticated gateway protocol. No arbitrary API forwarding.
+export const WpsConnect = z.discriminatedUnion('op', [
+  z.strictObject({op:z.literal('status')}),
+  z.strictObject({op:z.literal('start')}),
+  z.strictObject({op:z.literal('poll'), challenge:z.uuid()}),
+  z.strictObject({op:z.literal('disconnect')}),
+]);
+export const WpsConnection = z.discriminatedUnion('status', [
+  z.strictObject({status:z.literal('challenge'), challenge:z.uuid(), userCode:z.string().regex(/^[A-Za-z0-9-]{4,32}$/),
+    expiresAt:z.int().positive(), interval:z.int().positive()}),
+  z.strictObject({status:z.enum(['connected','disconnected','pending','expired','identity','denied','unavailable'])}),
+]);
+export type WpsConnection = z.infer<typeof WpsConnection>;
+export const WpsConnectionRequest = z.strictObject({ projectId:id, command:WpsConnect });
+export type WpsConnectionRequest = z.infer<typeof WpsConnectionRequest>;
+const binding = z.strictObject({hostId:id, account:z.string().regex(/^[a-f0-9]{64}$/)});
+const transcriptResult = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('ready'), text: WpsTranscript, truncated: z.boolean() }),
+  z.strictObject({ status: z.enum(['identity', 'forbidden', 'pending', 'empty', 'unavailable']) }),
+]);
+
 export const WpsGatewayRpc = {
   groupName: {
     input: WpsRobotMessage.pick({ chatId: true }),
@@ -195,17 +215,19 @@ export const WpsGatewayRpc = {
     output: z.strictObject({ messages: z.array(z.strictObject({ senderId: id, at: z.number().int().positive(), text: z.string().trim().min(1).max(5000) })).max(50) }),
   },
   meetings: {
-    input: z.strictObject({ known: z.array(WpsResourceId).max(200), sinceMs: z.number().int().positive().optional() }),
+    input: z.strictObject({ known: z.array(WpsResourceId).max(200), hostId: id.optional(), sinceMs: z.number().int().positive().optional() }),
     output: z.strictObject({ meetings: z.array(WpsMeetingOffer).max(20) }),
   },
   hostTranscript: {
     input: WpsMeeting.pick({ meetingId: true, hostId: true, endedAt: true }).extend({
       code: WpsWebCode.shape.code, kind: WpsMeetingResource.shape.kind,
     }),
-    output: z.discriminatedUnion('status', [
-      z.strictObject({ status: z.literal('ready'), text: WpsTranscript, truncated: z.boolean() }),
-      z.strictObject({ status: z.enum(['identity', 'forbidden', 'pending', 'empty', 'unavailable']) }),
-    ]),
+    output: transcriptResult,
+  },
+  meetingAccess: {input:binding.extend({command:WpsConnect}),output:WpsConnection},
+  personalTranscript: {
+    input:binding.extend({meetingId:WpsResourceId, endedAt:WpsMeeting.shape.endedAt}),
+    output:transcriptResult,
   },
   transcript: {
     input: z.strictObject({ meetingId: WpsResourceId, hostId: id, resource: WpsMeetingResource }),

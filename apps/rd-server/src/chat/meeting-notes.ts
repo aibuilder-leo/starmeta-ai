@@ -1,3 +1,4 @@
+import { deliveryReceipt } from './meeting-receipts';
 import { randomUUID } from 'node:crypto';
 import { ErrorCodes, MeetingAction, MeetingActionOwner, MeetingNote, MeetingSummary, RdError, requestHash,
   type MeetingActionPatch, type MeetingActionRef, type MeetingSource } from '@starmeta-ai/contracts/rd';
@@ -59,8 +60,9 @@ function linkedTasks(db: Db, projectId: string) {
 function view(db: Db, row: ActionRow, task: LinkedTask | undefined): MeetingAction {
   // 方案完成只是中间阶段，后续开发任务完成才算闭环。
   const follow = visibleTracking(db, row.id);
+  const receipt = task && deliveryReceipt(db,row.project_id,task.id);
   const state = follow ? (row.state === 'open' && (task || follow.phase !== 'offered') ? 'doing' : row.state) : task ? task.state === 'done' && task.stage !== 'design' ? 'done' : 'doing' : row.state;
-  return MeetingAction.parse({ id: row.id, ...(follow ? { tracking: follow } : {}), text: row.text, kind: row.kind, owner: row.owner, due: row.due, state, version: row.version,
+  return MeetingAction.parse({ id: row.id, ...(receipt ? {receipt} : {}), ...(follow ? { tracking: follow } : {}), text: row.text, kind: row.kind, owner: row.owner, due: row.due, state, version: row.version,
     task: task ? { id: task.id, publicNumber: task.public_number, state: task.state } : null });
 }
 
@@ -123,6 +125,12 @@ export class MeetingNotes {
       createdBy: row.created_by, createdAt: row.created_at, simulated: Boolean(row.simulated), source: row.source ?? 'manual',
       ...(row.indexed && meetingKnowledgeEnabled() ? { knowledgeIndexed: true } : {}),
       actions: this.db.all<ActionRow>('SELECT * FROM meeting_actions WHERE note_id=? ORDER BY position', row.id).map(action => view(this.db, action, tasks.get(action.id))) }));
+  }
+
+  owned(projectId:string,userId:string,id:string) {
+    const row=this.db.get<NoteRow>(NOTES+' WHERE n.project_id=? AND n.created_by=? AND n.id=?',projectId,userId,id);
+    if (!row) throw new RdError(ErrorCodes.not_found,'纪要不存在或无权查看');
+    return this.present([row])[0]!;
   }
 
   /** 只向被指派人返回这一条，不能通过行动项读取纪要或其他条目。 */

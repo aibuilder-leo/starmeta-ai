@@ -342,7 +342,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       if (runtime.id === 'dsh' && discussion) cp.enableTeamReview(discussion);
       const personalIdentity = p1 ? !p1.preview : !opts.trustProxyUser && opts.loopbackOnly !== false;
       if (discussion && personalIdentity && process.env.STARMATE_PERSONAL_AGENT !== '0')
-        personal = new PersonalAgent(chatDb, store, discussion, p1?.access);
+        personal = new PersonalAgent(chatDb, store, discussion, p1?.access, meetingNotes);
       if (discussion && personalIdentity && runtime.id === 'dsh' && chatRuntime instanceof DshChatRuntime) {
         if (personal && process.env.STARMATE_GLOBAL_DISCOVERY !== '0')
           discovery = new GlobalDiscovery(chatDb, cp, discussion, dataDir, p1?.access);
@@ -368,6 +368,10 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
         publicOrigin: origin, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}) });
       bridge = new WpsPilotBridge({ ...opts.wpsPilot, ...(wpsGroups ? { groups: wpsGroups } : {}), ...(minutes ? { minutes } : {}), chatDb, db, port: p1.integrations.port, conversation, origin,
         paused: () => store.getSetting('kill_switch') === true });
+      if (minutes && opts.wpsPilot.meetings) {
+        p1.hosted = bridge.hosted.bind(bridge);
+        p1.meetingAccess = bridge.meetingAccess.bind(bridge);
+      }
       if (meetingNotes) meetingNotes.directory = projectId => bridge!.meetingMembers(projectId);
       if (opts.wpsPilot.web) {
         if (opts.wpsPilot.web.origin === p1.redirectUri.origin) throw new Error('wps_web_requires_separate_origin');

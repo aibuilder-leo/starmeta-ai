@@ -3,6 +3,8 @@ import {
   ErrorCodes, hasPersonalMaterial, PersonalItem, PersonalSource, PersonalWatchSummary, RdError, requestHash, type PersonalWatch,
   type CallerContext, type PersonalCommand, type PersonalCreate, type PersonalTask,
 } from '@starmeta-ai/contracts/rd';
+import type { MeetingNotes } from '../chat/meeting-notes';
+import type { MeetingWatch, MeetingAction } from '@starmeta-ai/contracts/rd';
 import type { ReadOnlyRounds } from '../chat/discussion';
 import type { Db } from '../db';
 import { MinuteLimit } from '../limits';
@@ -31,7 +33,7 @@ function record(item: PersonalItem, at: string, message: string, notify = false)
 function schedule(item: PersonalItem, now: number) {
   if (item.state !== 'watching' || !item.dueAt) { item.nextCheckAt = null; return; }
   item.nextCheckAt = iso(Math.min(Date.parse(item.dueAt), item.remindAt ? Date.parse(item.remindAt) : Infinity,
-    item.task ? now + interval : Infinity));
+    item.task || item.meeting ? now + interval : Infinity));
 }
 
 function validateWatch(watch:PersonalWatch, now:number) {
@@ -70,7 +72,7 @@ export class PersonalAgent {
   private readonly changed = new Set<string>();
   private readonly main: Db;
   constructor(private readonly db: Db, private readonly store: Store, private readonly rounds: ReadOnlyRounds,
-    private readonly access?: P1HttpOptions['access']) {
+    private readonly access?: P1HttpOptions['access'], private readonly meetings?:MeetingNotes) {
     this.main = store.database;
     db.exec(`
       CREATE TABLE IF NOT EXISTS personal_followups (
@@ -131,7 +133,14 @@ export class PersonalAgent {
       item.discovery = taskSummary(null);
     }
     const entry = { item, grant: row.grant_version, failures: row.failures };
-    if (item.task && this.grant(row, item.task.projectId, item.task.id) !== entry.grant) {
+    if (item.meeting && (this.grant(row,item.meeting.projectId)!==item.meeting.grant ||
+        !this.main.get('SELECT 1 FROM meeting_actions a JOIN meeting_notes n ON n.id=a.note_id WHERE a.id=? AND n.id=? AND n.project_id=? AND n.created_by=?',
+         item.meeting.actionId,item.meeting.noteId,item.meeting.projectId,row.user))) {
+      delete item.meeting;
+      item.title='已失效的会议跟进'; item.source={text:''}; item.discovery=taskSummary(null); item.events=[]; item.outcome=null;
+      detach(item,iso(Date.now()),true);
+      this.save(row,entry);
+    } else if (item.task && this.grant(row, item.task.projectId, item.task.id) !== entry.grant) {
       detach(item, iso(Date.now()), true);
       this.save(row, entry);
     }
@@ -174,7 +183,7 @@ export class PersonalAgent {
     item.dueAt=iso(Date.parse(watch.dueAt));
     item.remindAt=watch.remindAt ? iso(Date.parse(watch.remindAt)) : null;
     schedule(item,now);
-    record(item,iso(now),reschedule ? '已更新跟进时间' : item.task ? '已开始定期核对工作项' : '已设站内提醒，不读取项目');
+    record(item,iso(now),reschedule ? '已更新跟进时间' : item.meeting ? '已开始跟进会议行动项' : item.task ? '已开始定期核对工作项' : '已设站内提醒，不读取项目');
   }
 
   private link(owner: Owner, entry: Entry, task: Pick<PersonalTask, 'id' | 'projectId'>, now: number) {
@@ -198,8 +207,33 @@ export class PersonalAgent {
     return result;
   }
 
-  async create(viewer: PersonalViewer, body: PersonalCreate) {
-    const hash = requestHash(body);
+  private meetingState(action:MeetingAction) {
+    const phase=action.tracking?.phase;
+    const status=phase ? {offered:'待认领',claimed:'已认领',submitted:'待验收',accepted:'已验收',withdrawn:'已撤回'}[phase] :
+      {open:'待处理',doing:'进行中',done:'已完成',dropped:'已取消'}[action.state];
+    const receipt=action.receipt;
+    return {fingerprint:requestHash([action.version,action.task,receipt]),status:[status,action.owner,action.due,action.task?.publicNumber,
+      receipt?.merge==='merged'?'已合入':'',receipt?.tests==='passed'?'测试通过':'',
+      receipt?.releases.length?'有发布记录，请核对环境':''].filter(Boolean).join(' · ')};
+  }
+
+  async watchMeeting(viewer:PersonalViewer,form:MeetingWatch,notes:MeetingNotes) {
+    const {projectId,noteId,actionId,dueAt,requestId}=form;
+    const grant=this.grant(viewer,projectId)??missing();
+    const find=()=>notes.owned(projectId,viewer.user,noteId).actions?.find(a=>a.id===actionId);
+    const action=find()??missing();
+    if (action.version!==form.version || !['open','doing'].includes(action.state)) return stale();
+    const prior=this.db.get<RecordRow>(`SELECT * FROM personal_followups WHERE issuer=? AND user=? AND next_at IS NOT NULL
+      AND json_extract(data,'$.meeting.actionId')=?`,viewer.issuer,viewer.user,actionId);
+    if (prior) return present(this.load(prior).item);
+    const source={text:action.text,title:action.text.slice(0,100),requestId:'meeting:'+requestId,watch:{dueAt}};
+    const meeting={projectId,noteId,actionId,grant,...this.meetingState(action)};
+    const valid=()=>viewer.active() && this.grant(viewer,projectId)===grant && find()?.version===form.version;
+    return this.create({...viewer,active:valid},source,meeting);
+  }
+
+  async create(viewer: PersonalViewer, body: PersonalCreate, meeting?:PersonalItem['meeting']) {
+    const hash = requestHash(meeting?{body,meeting}:body);
     const replay = () => {
       const row = this.db.get<RecordRow>('SELECT * FROM personal_followups WHERE issuer=? AND user=? AND request_id=?',
         viewer.issuer, viewer.user, body.requestId);
@@ -214,10 +248,14 @@ export class PersonalAgent {
     assertPersonalTextSafe(title);
     const grant = task ? this.grant(viewer, task.projectId, task.id) ?? missing() : 0;
     const discovery = await this.analyze(viewer, source, () => !task || this.grant(viewer, task.projectId, task.id) === grant, !!task);
+    if (meeting && !viewer.active()) return missing();
     const concurrent = replay();
     if (concurrent) return concurrent;
+    if (meeting && this.db.get(`SELECT 1 FROM personal_followups WHERE issuer=? AND user=? AND next_at IS NOT NULL
+      AND json_extract(data,'$.meeting.actionId')=?`,viewer.issuer,viewer.user,meeting.actionId)) return stale();
     const now = Date.now();
     const item = PersonalItem.parse({
+      ...(meeting?{meeting}:{}),
       id: randomUUID(), version: 1, title, source, discovery, simulated: this.rounds.simulated,
       task: null, evidence: null, state: 'once', createdAt: iso(now), updatedAt: iso(now), checkedAt: null,
       nextCheckAt: null, dueAt: null, remindAt: null, notice: null, outcome: null, events: [],
@@ -234,6 +272,20 @@ export class PersonalAgent {
   private check(entry: Entry, now: number, automatic: boolean) {
     const { item } = entry;
     const task = item.task;
+    if (item.meeting && this.meetings) {
+      const {projectId,noteId,actionId}=item.meeting;
+      const owner=this.main.get<{user:string}>('SELECT created_by AS user FROM meeting_notes WHERE id=? AND project_id=?',noteId,projectId);
+      const action=owner && this.meetings.owned(projectId,owner.user,noteId).actions?.find(a=>a.id===actionId);
+      if (!action) return stale();
+      const current=this.meetingState(action);
+      if (current.fingerprint!==item.meeting.fingerprint) {
+        Object.assign(item.meeting,current);
+        record(item,iso(now),'行动项进展 · '+current.status,automatic);
+      } else if (!automatic && !task) record(item,iso(now),'已核对会议行动项，暂无变化');
+      item.checkedAt=iso(now);
+      entry.failures=0;
+      if (action.state==='done'||action.state==='dropped') {item.state='resolved';item.outcome=current.status;item.nextCheckAt=item.remindAt=null;}
+    }
     if (!task) return;
     const proof = personalEvidence(this.main, task.projectId, task.id);
     if (!proof) { detach(item, iso(now), true); return; }
@@ -267,10 +319,11 @@ export class PersonalAgent {
         detach(item, at, false);
         break;
       case 'check':
-        if (!item.task) return stale();
+        if (!item.task && !item.meeting) return stale();
         this.check(entry, now, false);
         break;
       case 'watch': {
+        if (item.meeting && !item.task) { this.check(entry,now,false); if (finished(item)) return stale(); }
         if (item.task) {
           this.check(entry, now, false);
           if (!item.task) return stale();

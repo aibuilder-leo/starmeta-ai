@@ -1,6 +1,7 @@
 import { LocalMemoryListQuery, SkillDecision, type MetricsView, type PersonalAvailability } from '@starmeta-ai/contracts/rd';
 import { employeeRoleCatalog } from './agent-config';
 import { registerGroups } from './chat/groups';
+import { recordDeliverySignal } from './chat/meeting-receipts';
 import { registerMeetings } from './chat/meetings';
 import type { PersonalAgent } from './personal/agent';
 import { registerPersonalAgent } from './personal/http';
@@ -284,7 +285,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   if (options.repositories && !options.p1?.preview) registerRepositoryRoutes(app, cp, options.repositories, p1);
   if (options.discussion && !options.p1?.preview) {
     registerGroups(app, cp, options.discussion, p1, options.wpsGroups);
-    if (options.meetingNotes) registerMeetings(app, cp.store, options.discussion, options.meetingNotes, p1);
+    if (options.meetingNotes) registerMeetings(app, cp.store, options.discussion, options.meetingNotes, p1, options.personal);
   }
   const employeeAccess = (req: FastifyRequest, id: string) => {
     const viewer = p1?.employeeViewer(req);
@@ -581,7 +582,8 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
       catch { throw new RdError(ErrorCodes.validation, '请求字段不正确'); }
       if (mentions && (event === 'issue_comment' || event === 'pull_request_review_comment'))
         return receiveMention(cp, options.p1!, options.repositories!, event, payload);
-      const received = options.repositories ? receiveGithubSource(cp.store.database, event, payload) : 0;
+      const received = options.repositories ? receiveGithubSource(cp.store.database, event, payload)
+        + recordDeliverySignal(cp.store.database,event,payload) : 0;
       if (legacy) return cp.ingestGithubInbound(payload, event, deliveryId);
       return { received };
     };

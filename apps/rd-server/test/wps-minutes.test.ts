@@ -276,3 +276,22 @@ it('defaults configured WPS deployments to meetings on and rejects an invalid pi
   expect(() => meetingConfig({ STARMATE_WPS_MEETINGS: 'false' }, pilot)).toThrow();
   expect(() => meetingConfig({ STARMATE_WPS_MEETING_HOSTS: 'someone-else' }, pilot)).toThrow();
 });
+
+it('refreshes app permissions without user uploads, limits selection to the bound host and consumes an offer once', async () => {
+  const { minutes, account, request, meeting, transcript, saved, form } = await hostOffer();
+  const resource = { kind:'minutes' as const,id:'native' };
+  const meetings = vi.fn(async () => ({meetings:[{ ...meeting, resource },{...meeting,hostId:'other',resource}]}));
+  const select = (ticket?:string) => minutes.hosted(request, account, meeting.hostId, {meetings, transcript}, ticket);
+  const list = await select();
+  expect(list.meetings).toHaveLength(1);
+  expect(meetings).toHaveBeenCalledWith(expect.objectContaining({hostId:'wps-bob'}));
+  expect((await select('0'.repeat(64))).noteId).toBeUndefined();
+  expect(transcript).not.toHaveBeenCalled();
+  const key = list.meetings[0]!.ticket;
+  const first = await select(key);
+  expect(first.noteId).toBeTruthy();
+  expect((await select(key)).noteId).toEqual(first.noteId);
+  expect(transcript).toHaveBeenCalledOnce();
+  expect(saved()).toMatchObject([{source:'wps_meeting'}]);
+  expect((await minutes.grant(request,account,form)).saved).toBe(false);
+});

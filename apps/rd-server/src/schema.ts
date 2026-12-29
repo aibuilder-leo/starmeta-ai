@@ -68,6 +68,21 @@ CREATE TABLE IF NOT EXISTS meeting_notes (
 );
 CREATE INDEX IF NOT EXISTS meetings_by_project ON meeting_notes(project_id,created_at);
 CREATE INDEX IF NOT EXISTS meeting_owner ON meeting_notes(project_id,created_by,created_at);
+CREATE TABLE IF NOT EXISTS meeting_revisions (
+  note_id TEXT NOT NULL REFERENCES meeting_notes(id) ON DELETE CASCADE, version INTEGER NOT NULL,
+  review_json TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(note_id,version)
+);
+CREATE TABLE IF NOT EXISTS meeting_excerpts (
+  id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES meeting_notes(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL, recipient TEXT NOT NULL, membership TEXT NOT NULL,
+  excerpt TEXT NOT NULL, at TEXT NOT NULL, UNIQUE(note_id,recipient)
+);
+CREATE INDEX IF NOT EXISTS meeting_recipient ON meeting_excerpts(recipient,at);
+CREATE TABLE IF NOT EXISTS delivery_signals (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, repository_id TEXT NOT NULL,
+  sha TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, state TEXT NOT NULL,
+  reference TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(project_id,repository_id,sha,kind,label)
+);
 CREATE TABLE IF NOT EXISTS meeting_actions (
   id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES meeting_notes(id) ON DELETE CASCADE, project_id TEXT NOT NULL REFERENCES projects(id),
   position INTEGER NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT, due TEXT,

@@ -1,0 +1,65 @@
+import {DatabaseSync} from 'node:sqlite';
+import {afterEach,expect,it,vi} from 'vitest';
+import {MeetingAccess} from '../src/wps-meeting-access';
+import {OfficialWpsClient} from '../src/wps-official';
+
+afterEach(()=>vi.useRealTimers());
+const user={hostId:'host',account:'a'.repeat(64)};
+const read={...user,meetingId:'one',endedAt:1720000000};
+const start={...user,command:{op:'start' as const}};
+const device={device_code:'private-challenge',user_code:'ABCD-1234',verification_uri:'https://openapi.wps.cn/view/oauth/device/verify',expires_in:600,interval:5};
+const grant={access_token:'private-access',refresh_token:'private-refresh',expires_in:120};
+function setup(){
+  vi.useFakeTimers();
+  const db=new DatabaseSync(':memory:');
+  const client={
+    meetingAuthorization:vi.fn<OfficialWpsClient['meetingAuthorization']>().mockResolvedValueOnce(device).mockResolvedValue(grant),
+    sameHost:vi.fn<OfficialWpsClient['sameHost']>().mockResolvedValue(true),
+    personalMinutes:vi.fn<OfficialWpsClient['personalMinutes']>().mockResolvedValue({status:'ready',text:'纪要',truncated:false}),
+  };
+  const access=new MeetingAccess(db,client,'tenant','unit-only');
+  return {client,access,db};
+}
+async function challenge(access:MeetingAccess) {
+  const result=await access.connect(start);
+  expect(JSON.stringify(result)).not.toContain(device.device_code);
+  if(result.status!=='challenge')throw Error(result.status);
+  return {...user,command:{op:'poll' as const,challenge:result.challenge}};
+}
+it('recognizes the WPS device polling response envelope without returning debug details',async()=>{
+  const client=new OfficialWpsClient({appId:'unit',appSecret:'example',companyId:'test',
+    fetch:async()=>Response.json({code:40000999,msg:'authorization_pending',debug:{desc:'private'}},{status:400})});
+  expect(await client.meetingAuthorization('poll','local')).toEqual({error:'authorization_pending'});
+});
+it('isolates a challenge by binding, rejects the wrong account and consumes the challenge',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  expect(await access.connect(poll)).toEqual({status:'pending'});
+  vi.advanceTimersByTime(5000);
+  expect(await access.connect({...poll,account:'b'.repeat(64)})).toEqual({status:'expired'});
+  client.sameHost.mockResolvedValueOnce(false);
+  expect(await access.connect(poll)).toEqual({status:'identity'});
+  expect(await access.connect(poll)).toEqual({status:'expired'});
+  expect(await access.read(read)).toEqual({status:'forbidden'});
+  expect(client.personalMinutes).not.toHaveBeenCalled();
+  db.close();
+});
+it('keeps tokens encrypted across a restart, refreshes only for the bound host and forgets disconnected access',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  expect(await access.connect(poll)).toEqual({status:'connected'});
+  const raw=db.prepare('SELECT grant_blob FROM wps_meeting_access').get()!;
+  expect(Buffer.from(raw.grant_blob as Uint8Array).toString()).not.toContain('private-');
+  const next=new MeetingAccess(db,client,'tenant','unit-only');
+  expect(await next.read({...read,hostId:'other'})).toEqual({status:'forbidden'});
+  expect(await next.read({...read,account:'b'.repeat(64)})).toEqual({status:'forbidden'});
+  vi.advanceTimersByTime(100000);
+  client.meetingAuthorization.mockResolvedValueOnce({...grant,access_token:'renewed'});
+  expect(await next.read(read)).toMatchObject({status:'ready'});
+  expect(client.meetingAuthorization).toHaveBeenLastCalledWith('refresh',grant.refresh_token);
+  expect(client.personalMinutes).toHaveBeenCalledWith('renewed',user.hostId,'one',read.endedAt);
+  await next.connect({...user,command:{op:'disconnect'}});
+  expect(await next.read(read)).toEqual({status:'forbidden'});
+  db.close();
+});

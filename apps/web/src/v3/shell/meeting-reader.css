@@ -87,3 +87,30 @@
   .sm-shell .notes-decisions, .sm-shell .notes-reader .meeting-action { padding: 13px; }
   .sm-shell .notes-meta { gap: 5px 12px; }
 }
+
+.sm-shell .notes-inbox { padding:18px 20px;border:1px solid var(--line-2);background:var(--panel);border-radius:16px; }
+.sm-shell .notes-bar, .sm-shell .notes-hosted, .sm-shell .notes-bar h3 {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.sm-shell .notes-bar h3 {margin:0 auto 0 0;font-size:15px;}
+.sm-shell .notes-active {font-size:12px;color:var(--accent);background:var(--accent-bg);border-radius:6px;padding:4px 8px;}
+.sm-shell .notes-hosted {margin-top:12px;padding-top:12px;border-top:1px solid var(--line-2);font-size:14px;}
+.sm-shell .notes-hosted span {flex:1 1 170px;overflow-wrap:anywhere;}
+.sm-shell .notes-hosted small {display:block;color:var(--muted-ink);margin-top:4px;}
+.sm-shell .notes-consent {background:var(--accent-bg);border-radius:12px;padding:12px 16px;margin-block:12px;font-size:13px;line-height:1.8;}
+.sm-shell .notes-consent b {font:600 16px ui-monospace,monospace;letter-spacing:1px;}
+
+.sm-shell .notes-tools {margin-block:4px 14px;}
+.sm-shell .notes-bar button[aria-pressed=true] {background:var(--accent-bg);color:var(--accent);border-color:transparent;}
+.sm-shell .notes-editor {background:var(--panel);padding:18px 20px;border:1px solid var(--line-2);border-radius:14px;margin:12px 0;line-height:1.75;font-size:14px;overflow-wrap:anywhere;}
+.sm-shell .notes-editor label {display:grid;gap:6px;font-size:13px;font-weight:600;margin-bottom:14px;}
+.sm-shell .notes-editor :is(input,textarea,select), .sm-shell .notes-watch input {box-sizing:border-box;font:inherit;font-weight:400;min-width:0;max-width:100%;background:var(--panel);color:inherit;padding:7px 10px;border:1px solid var(--line-2);border-radius:9px;}
+.sm-shell .notes-editor textarea {resize:vertical;min-height:100px;}
+.sm-shell .notes-decision {display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;margin-bottom:10px;}
+.sm-shell .notes-decision :nth-child(3) {grid-column:1/-1;}
+.sm-shell .notes-editor article, .sm-shell .notes-inbox article {padding-top:14px;margin-top:14px;border-top:1px solid var(--line-2);}
+.sm-shell .notes-editor :is(p,h3), .sm-shell .notes-inbox p {margin:8px 0;}
+.sm-shell .notes-editor details, .sm-shell .notes-proof, .sm-shell .notes-watch {margin-block:12px;font-size:13px;overflow-wrap:anywhere;}
+.sm-shell :is(.notes-editor,.notes-inbox,.notes-proof) summary {cursor:pointer;font-weight:600;}
+.sm-shell .notes-proof summary, .sm-shell .notes-editor a {color:var(--accent);}
+.sm-shell .notes-excerpt {white-space:pre-wrap;overflow-wrap:anywhere;}
+.sm-shell .notes-caution {padding:10px 14px;border-left:3px solid #e8a140;background:var(--accent-bg);}
+.sm-shell .notes-editor .btn+.btn {margin-inline-start:6px;}

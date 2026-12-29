@@ -126,7 +126,53 @@ it('keeps minutes private even when colleagues have project access', async () =>
   const note = (await alice.write('POST', '/meetings', { title: '例会', text: '需要修复缺陷', requestId: 'm', projectId }, 'm')).json() as MeetingNote;
   const path = '/meetings/actions/' + note.actions![0]!.id, patch = { expectedVersion: 1, state: 'done' };
   expect((await bob.read('/meetings?projectId=' + projectId)).json()).toMatchObject({ canEdit: false, notes: [], assigned: [] });
+  const share={projectId,noteId:note.id,version:1,userId:bob.userId};
+  expect((await bob.read('/meetings/review?projectId='+projectId+'&noteId='+note.id)).statusCode).toBe(404);
+  const sent=await alice.write('POST','/meetings/review',{...share,op:'share',excerpt:'下次核对 person@example.org'},'share');
+  expect(sent.statusCode,sent.body).toBe(200);
+  const box=async()=>(await bob.read('/meetings?projectId='+projectId)).json();
+  const inbox=await box();
+  expect(inbox).toMatchObject({notes:[],shared:[{excerpt:'下次核对 [邮箱]'}]});
+  expect(JSON.stringify(inbox)).not.toContain('需要修复缺陷');
+  expect((await alice.write('POST','/meetings/review',{...share,op:'revoke'},'revoke')).statusCode).toBe(200);
+  expect((await box()).shared).toEqual([]);
   expect((await bob.write('POST', path, patch, 'bob')).statusCode).toBe(403);
   expect((await mallory.write('POST', path, patch, 'mallory')).statusCode).toBe(404);
   expect((await alice.write('POST', path, patch, 'alice')).json()).toMatchObject({ state: 'done' });
+});
+
+it('keeps the original and actions while revising a topic, detecting conflicts and restoring by version',async()=>{
+  const {meet,post,notes}=await open();
+  const one=await meet('决定先做异步导出。需要更新值班表');
+  const two=await meet('决定停止导出。');
+  const edit=(id:string,version:number,text:string)=>post('/api/meetings/review',{op:'revise',noteId:id,projectId:'prj_demo',version,
+    title:'更新后的评审',topic:'导出',discussion:['要点'],decisions:[{text,state:'active'}]});
+  const changed=await edit(one.id,1,'允许导出');
+  expect(changed.statusCode,changed.body).toBe(200);
+  expect(changed.json()).toMatchObject({version:2,review:{topic:'导出'}});
+  expect((await edit(one.id,1,'覆盖')).statusCode).toBe(409);
+  const result=(await edit(two.id,1,'禁止导出')).json();
+  expect(result.recap).toHaveLength(2);
+  expect(result.conflicts).toHaveLength(1);
+  const restored=await post('/api/meetings/review',{op:'restore',revision:1,version:2,projectId:'prj_demo',noteId:one.id});
+  expect(restored.json()).toMatchObject({version:3,review:{title:one.title}});
+  expect((await notes()).find(n=>n.id===one.id)).toMatchObject({text:one.text,actions:one.actions,summary:one.summary});
+});
+
+it('watches only the chosen item and resolves on a verified status change',async()=>{
+  const {server,meet,post}=await open();
+  const note=await meet('需要更新值班表。需要发布操作指南');
+  const item=note.actions![0]!;
+  const watch={projectId:'prj_demo',noteId:note.id,actionId:item.id,version:item.version,requestId:randomUUID(),
+    dueAt:new Date(Date.now()+86400_000).toISOString()};
+  const res=await post('/api/meetings/watch',watch);
+  expect(res.statusCode,res.body).toBe(200);
+  expect((await post('/api/meetings/watch',{...watch,requestId:randomUUID()})).json().id).toBe(res.json().id);
+  const list=(await server.app.inject({url:'/api/personal-agent',headers})).json().items;
+  expect(list).toHaveLength(1);
+  expect(list[0]).toMatchObject({source:{text:item.text},state:'watching',meeting:{actionId:item.id}});
+  expect(JSON.stringify(list)).not.toContain('操作指南');
+  await post('/api/meetings/actions/'+item.id,{expectedVersion:item.version,state:'done'});
+  const checked=await post('/api/personal-agent/'+list[0].id,{expectedVersion:list[0].version,action:'check'});
+  expect(checked.json()).toMatchObject({state:'resolved',nextCheckAt:null});
 });

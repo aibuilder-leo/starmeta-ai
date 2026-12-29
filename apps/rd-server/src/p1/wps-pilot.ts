@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { requestHash, wpsDecision, wpsGroupUsers, wpsPendingMeetings, WpsReply,
-  type CallerContext, type WpsMeetingGrant, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+  type WpsConnectionRequest, type WpsHostedRequest, type CallerContext, type WpsMeetingGrant, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import { OutboxCancelledError, OutboxRetryableError, type OutboxChannel } from '../outbox';
@@ -166,6 +166,33 @@ export class WpsPilotBridge {
     const bound = pair && this.current(pair);
     if (!bound || bound.caller.issuer !== caller.issuer) return false;
     return minutes.pendingGrants(wpsAccountKey(caller, projectId, bound.bindingKey), caller) > 0;
+  }
+
+  private async host(caller: CallerContext, form: {projectId:string}, valid: () => boolean) {
+    const { pilot, minutes, gateway } = this.opts;
+    const pair = pilot.users.find(p => p.userId === caller.subjectId);
+    const bound = pair && this.current(pair);
+    if (!minutes || !pair || !bound || !this.canHost(pair.userId) || form.projectId !== pilot.projectId ||
+        caller.issuer !== bound.caller.issuer || !valid() || !await this.check(pair, bound.bindingKey)) return;
+    const active = () => valid() && this.current(pair)?.bindingKey === bound.bindingKey && !this.opts.paused();
+    if (!active()) return;
+    return {minutes,gateway,active,account:wpsAccountKey(caller,form.projectId,bound.bindingKey),hostId:pair.wpsUserId};
+  }
+
+  async hosted(caller: CallerContext, form: WpsHostedRequest, valid: () => boolean) {
+    const host=await this.host(caller,form,valid);
+    if (!host) return;
+    const {minutes,active,account,hostId,gateway}=host;
+    return minutes.hosted({ projectId:form.projectId, caller, active, chatType:'p2p', chatId:hostId, requestId:randomUUID() },
+      account,hostId,gateway,form.ticket);
+  }
+
+  async meetingAccess(caller: CallerContext, form: WpsConnectionRequest, valid: () => boolean) {
+    const host=await this.host(caller,form,valid);
+    if (!host) return;
+    const {active,account,hostId,gateway}=host;
+    const result=await gateway.meetingAccess?.({account,hostId,command:form.command});
+    if (active()) return result;
   }
 
   async importMeeting(caller: CallerContext, form: WpsMeetingImport, valid: () => boolean) {
