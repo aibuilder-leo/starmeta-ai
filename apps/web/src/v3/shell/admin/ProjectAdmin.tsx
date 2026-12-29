@@ -56,7 +56,7 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
       <IntakePanel key={project.id} projectId={project.id} onHire={onHire} refresh={refresh} />}
     {tab === 'overview' && <><div className="card"><h2>仓库</h2><dl><dt>地址</dt><dd className="mono">{project.displayHttpUrl ?? '未提供'}</dd>
       <dt>基线分支</dt><dd className="mono">{project.baseBranch}</dd><dt>代码托管</dt>
-      <dd title={connection?.source === 'github-app' ? '仅指星伴为当前项目申请的 GitHub App 单仓令牌，不代表整个安装的权限范围。' : undefined}>
+      <dd title={connection?.source === 'github-app' ? '仅指 SkyCoder 为当前项目申请的 GitHub App 单仓令牌，不代表整个安装的权限范围。' : undefined}>
         {connection?.checkoutOnly ? 'GitHub · 本人授权检出' : ezone ? 'Ezone · 已检出仓库' : connection?.source === 'github-app' ? 'GitHub · 只授权这一个仓库' : connection ? host + ' · 已绑定项目仓库' : host}</dd></dl></div>
       <Row label="允许检出到云端沙箱"><Toggle label="允许检出到云端沙箱" checked={Boolean(project.cloudAllowed)} disabled={!canManage || action.busy}
         onClick={() => project.cloudAllowed ? cloud(false) : setDialog('cloud')} /></Row>

@@ -1,3 +1,4 @@
+import { TaskText } from '../Markdown';
 import { useEffect, useState } from 'react';
 import { evaluationLabel, type EmployeeTaskOutcome } from '@starmeta-ai/contracts/rd/browser';
 import { shellApi, type EmployeeStats } from './api';
@@ -85,7 +86,7 @@ export function EmployeeRecord({ stats }: { stats: EmployeeStats }) {
             <span aria-hidden="true" className="record-caret">⌄</span>
           </summary>
           <div className="record-note">
-            {item.note && <p>{item.note}</p>}
+            {item.note && <TaskText text={item.note}/>}
             <div>{Object.entries(item.dimensions).map(([name,value]) => <span key={name}>{evaluationLabel(name)} {pct(value)}</span>)}
               {item.taskId && <a href={replayLink(item.taskId)}>查看任务回放</a>}</div>
           </div>

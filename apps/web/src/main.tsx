@@ -18,7 +18,7 @@ function normalizeEntry(): void {
 }
 
 function Loading() {
-  return <div className="rd-startup" role="status"><span>正在加载星伴…</span></div>;
+  return <div className="rd-startup" role="status"><span>正在加载 SkyCoder…</span></div>;
 }
 
 function Root() {

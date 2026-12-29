@@ -1,3 +1,4 @@
+import { Question } from './ChatComposer';
 import { readyForProject } from '../employee/assignments';
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { MeetingListQuery, type GroupSummary, type GroupMessage, type MeetingNote } from '@starmeta-ai/contracts/rd/browser';
@@ -141,7 +142,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
   const members = employees.filter(e => group?.employeeIds.includes(e.id));
   const lead = members.find(e => e.id === group?.team?.leadEmployeeId);
   const smart = group?.team?.mode === 'smart';
-  const organizer = smart ? '星伴' : lead?.name ?? '待确认';
+  const organizer = smart ? 'SkyCoder' : lead?.name ?? '待确认';
   const canPrepare = group && !!dispatchProject;
   const canDispatch = !!canPrepare && !!group.team;
   const label = (id: string) => id === userId ? '我' : (group?.people?.find(p => p.userId === id)?.displayName || '项目成员');
@@ -197,7 +198,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
       {group && !!previous.length &&
         <details className="group-previous"><summary>查看更早的待确认需求</summary>
           {previous.map(work =>
-            <Fragment key={work.id}><p>{work.text}</p>
+            <Fragment key={work.id}><Markdown text={work.text} className="shell-answer"/>
               <GroupWorkCard work={work} group={group} employees={employees} canDispatch={canDispatch} refresh={refresh} /></Fragment>)}
         </details>}
       {items.map(row => {
@@ -207,12 +208,12 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
           ? row.meetingSources?.map(source => ({ href: meetingLink(group.projectId, source.noteId), title: source.title + ' · ' + source.locator }))
           : undefined;
         return <Fragment key={row.id}>
-          {row.authorKind === 'user' && row.authorId === userId ? <div className="m me"><div className="bubble">{row.text}</div></div>
+          {row.authorKind === 'user' && row.authorId === userId ? <div className="m me"><Question text={row.text}/></div>
           : <div className="m">{employee && <EmpAv employee={employee} lg />}<div className="body">
           <div className="who">{employee?.name || (row.authorKind === 'user' ? label(row.authorId) : '员工')}<small>{employee && employeeRole(employee) !== employee.name && employeeRole(employee)}</small></div>
           {row.state === 'running' ? '正在回复…' : row.state === 'failed' ? <>暂不可用 <button className="btn sm" onClick={() => void retry(row)}>重试</button></> :
             row.authorKind === 'employee' ? <Markdown text={row.text} className="shell-answer" headingTag="h2" meetingLinks={citations} /> :
-            <div style={{ whiteSpace: 'pre-wrap' }}>{row.text}</div>}
+            <Markdown text={row.text} className="shell-answer"/>}
           {!!citations?.length && <div className="fi-s" role="group" aria-label="引用的会议纪要">{citations.map((link, i) =>
             <div key={i} style={{ overflowWrap: 'anywhere' }}><a className="v3-md-link" href={link.href}>[纪要{i + 1}] {link.title}</a></div>)}</div>}
           {!!row.sources?.length && <div className="fi-s">来源{row.sources.map((url,i) =>

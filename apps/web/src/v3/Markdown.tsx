@@ -44,13 +44,20 @@ function CodeText({ lang, code }: { lang: string; code: string }) {
 }
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [wrap, setWrap] = useState(false);
   return <div className="v3-md-pre-wrap">
     <div className="v3-md-pre-head">
       <span className="v3-mono v3-tiny">{lang || 'text'}</span>
+      <button type="button" className="v3-md-wrap" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>自动换行</button>
       <MarkdownCopy text={code} code />
     </div>
-    <pre className="v3-md-pre" tabIndex={0} role="group" aria-label={lang ? lang + ' 代码' : '代码'}><code><CodeText code={code} lang={lang} /></code></pre>
+    <pre className="v3-md-pre" data-wrap={wrap || undefined} tabIndex={0} role="group" aria-label={lang ? lang + ' 代码' : '代码'}><code><CodeText code={code} lang={lang} /></code></pre>
   </div>;
+}
+
+export function SourceCode({ path, code }: { path?: string; code: string }) {
+  const lang = path?.match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toLowerCase() ?? '';
+  return <div className="v3-md shell-answer"><CodeBlock lang={lang} code={code}/></div>;
 }
 
 function DataTable({ node, render }: { node: Table; render: (values: Node[]) => ReactNode }) {
@@ -188,9 +195,27 @@ function renderTree(tree: Tree, source: string, headingTag: MarkdownProps['headi
   return tree.children.map((node, i) => <Fragment key={i}>{render(node, 0)}</Fragment>);
 }
 
+/** Captions and buttons cannot contain links or code controls. Clip only after parsing. */
+export function markdownText(source: string) {
+  if (!/[#*_~[\]<>`|\\\n]|^\s*(?:[-+]|\d+[.)])\s/u.test(source)) return source;
+  function read(node: Node, depth: number): string {
+    if (depth > 32 || node.type === 'definition') return '';
+    if ('value' in node) return node.value;
+    if ('alt' in node) return node.alt || '图片';
+    if ('children' in node) {
+      const separator = ['table','tableRow','list','listItem','blockquote'].includes(node.type) ? ' ' : '';
+      return node.children.map(child=>read(child,depth+1)).join(separator);
+    }
+    return ' ';
+  }
+  try {
+    return fromMarkdown(source, options).children.map(node=>read(node,0)).join(' ').trim() || source;
+  } catch { return source; }
+}
+
 /** Render only explicit React elements. Untrusted HTML is never passed to the browser as markup. */
 export const Markdown = memo(function Markdown({ text, className, headingTag, assistantReply = false, meetingLinks }: MarkdownProps) {
-  if (!text.trim()) return null;
+  if (!text?.trim()) return null;
   let children: ReactNode;
   try {
     children = renderTree(fromMarkdown(text, options), text, headingTag, assistantReply, meetingLinks);
@@ -199,3 +224,7 @@ export const Markdown = memo(function Markdown({ text, className, headingTag, as
   }
   return <div className={className ? 'v3-md ' + className : 'v3-md'}>{children}</div>;
 });
+
+export function TaskText({ text }: { text: string }) {
+  return <Markdown text={text} className="shell-answer task-text" />;
+}

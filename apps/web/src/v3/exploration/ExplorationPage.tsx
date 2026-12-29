@@ -13,7 +13,7 @@ type Project = { id: string; name: string };
 type Commands = (cmd: ExplorationCommand) => Promise<boolean>;
 const endpoint = (id: string) => '/api/projects/' + encodeURIComponent(id) + '/exploration';
 const phaseTitle: Record<ExplorationPhase, string> = {
-  idle: '尚未开始', queued: '等待星伴接手', collecting: '核对迭代记录和公开资料', reading: '星伴正在选择和阅读源码',
+  idle: '尚未开始', queued: '等待 SkyCoder 接手', collecting: '核对迭代记录和公开资料', reading: 'SkyCoder 正在选择和阅读源码',
   reviewing: '整理建议并核对引用', checking: '补读上下文，检查反例', completed: '已完成', failed: '本轮未完成', paused: '已暂停', unchanged: '依据没有变化，已跳过重复分析',
 };
 const cadenceLabel = { once: '仅本次', daily: '每天', weekly: '每周' };
@@ -30,12 +30,12 @@ function Config({ view, busy, command, cancel }: {
   };
   return <form onSubmit={submit} className="xp-config">
     <div className="xp-kicker"><WorkspaceIcon name="compass" size={20}/>项目目标</div>
-    <h1>你希望星伴持续关注什么？</h1>
-    <p>星伴会回看项目迭代，对照公开资料，再回到代码里找依据。每条建议都会带上验证方法。</p>
+    <h1>你希望 SkyCoder 持续关注什么？</h1>
+    <p>SkyCoder 会回看项目迭代，对照公开资料，再回到代码里找依据。每条建议都会带上验证方法。</p>
     <textarea aria-label="探索目标" maxLength={600} value={goal} onChange={e => setGoal(e.target.value)}
       placeholder="例如，找出新用户从接入项目到拿到首次交付时最容易卡住的地方。" rows={4} required />
     <div className="xp-pair">
-      {!selected && <p role="status">星伴暂时没有可在该项目执行分析的岗位。</p>}
+      {!selected && <p role="status">SkyCoder 暂时没有可在该项目执行分析的岗位。</p>}
       <label>检查频率<select value={cadence} onChange={e => setCadence(e.target.value as ExplorationSettings['cadence'])}>
         {Object.entries(cadenceLabel).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
       </select></label>
@@ -61,7 +61,7 @@ function Progress({ phase }: {phase: ExplorationPhase}) {
     <h2>{phaseTitle[phase]}</h2>
     <ol>{stages.map((k,i) => <li key={k} data-current={step === i} data-finished={step > i}>
       <span>{step > i ? '✓' : i+1}</span>{['接手目标','收集依据','核对代码','准备建议','检查反例'][i]}</li>)}</ol>
-    <p>可以离开本页，星伴会在后台继续。完成后在「主动探索」查看结果。</p>
+    <p>可以离开本页，SkyCoder 会在后台继续。完成后在「主动探索」查看结果。</p>
   </div>;
 }
 
@@ -112,7 +112,7 @@ function Workspace({ projectId, onDraft }: {projectId:string; onDraft:()=>void})
         <div className="xp-mandate">
           <div className="xp-stack">
             <div className="xp-meta">
-              <b>{view.employees.some(e => e.id === settings.employeeId) ? '星伴' : '执行岗位不可用'}</b>
+              <b>{view.employees.some(e => e.id === settings.employeeId) ? 'SkyCoder' : '执行岗位不可用'}</b>
               <span>{cadenceLabel[settings.cadence]}</span>
               <span role="status" className="xp-status">{phaseTitle[view.phase]}</span>
               {view.nextCheckAt && <span>下次复查 {time(view.nextCheckAt)}</span>}

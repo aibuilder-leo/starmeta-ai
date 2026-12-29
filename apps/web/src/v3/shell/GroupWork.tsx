@@ -1,3 +1,4 @@
+import { TaskText, markdownText } from '../Markdown';
 import { Fragment, useEffect, useState } from 'react';
 import { GroupWork, TaskStates, type GroupSummary } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
@@ -51,7 +52,7 @@ export function GroupWorkList({ works, version }: { works: GroupWork[]; version:
     <div className="grp-t">群内需求 <span>{works.length}</span></div>
     {works.map(work => {
       const state = progress(work, version);
-      const title = <><span className="grow">{work.plan.summary}</span><span className={'chip ' + state.tone}>{state.text}</span></>;
+      const title = <><span className="grow">{markdownText(work.plan.summary)}</span><span className={'chip ' + state.tone}>{state.text}</span></>;
       return work.taskId ? <a className="done-i group-work-link" key={work.id} href={taskPath(work.taskId)}>{title}</a>
         : <div className="done-i group-work-link" key={work.id}>{title}</div>;
     })}
@@ -83,18 +84,18 @@ export function GroupWorkCard({ work: snapshot, group, employees, canDispatch, r
   return <article className="m group-work" aria-label="群内分工">
     {smart ? <AssistantMark/> : lead && <EmpAv employee={lead} lg />}
     <div className="body">
-      <div className="who">{smart ? '星伴' : name(work.leadEmployeeId)}<small>主 Agent</small>
+      <div className="who">{smart ? 'SkyCoder' : name(work.leadEmployeeId)}<small>主 Agent</small>
         <span className={'chip ' + state.tone} role="status">{state.text}</span>
       </div>
       <div className="card task-proposal">
-        <h2>{plan.summary}</h2>
+        <h2>{markdownText(plan.summary)}</h2>
         <dl>
           <dt>{smart ? '岗位' : '牵头'}</dt><dd>{name(work.leadEmployeeId)} · {plan.workKind === 'analysis' ? '只读分析' : plan.delegates.length || plan.assistantTask ? '调度、集成与交付' : '开发与交付'}</dd>
-          {plan.assistantTask && <><dt>协作</dt><dd>临时开发助手 · {plan.assistantTask}</dd></>}
+          {plan.assistantTask && <><dt>协作</dt><dd>临时开发助手 · {markdownText(plan.assistantTask)}</dd></>}
           {plan.delegates.map(d => <Fragment key={d.employeeId}>
-            <dt>协作</dt><dd>{name(d.employeeId)} · {d.subject}</dd></Fragment>)}
+            <dt>协作</dt><dd>{name(d.employeeId)} · {markdownText(d.subject)}</dd></Fragment>)}
           {plan.reviewEmployeeId && <><dt>评审</dt><dd>{name(plan.reviewEmployeeId)} · 交叉检查</dd></>}
-          <dt>验收</dt><dd><ul>{plan.acceptance.map((line, i) => <li key={i}>{line}</li>)}</ul></dd>
+          <dt>验收</dt><dd><ul>{plan.acceptance.map((line, i) => <li key={i}><TaskText text={line}/></li>)}</ul></dd>
           <dt>交付</dt><dd>{plan.workKind === 'analysis' ? '分析报告' : work.diffOnly ? '仅交付代码差异' : '按项目设置交付'}{work.deliveryVersion > 0 && ' · 第 ' + work.deliveryVersion + ' 版'}</dd>
         </dl>
         {taskId ? <div className="acts"><a className="btn ink" href={taskPath(taskId)}>

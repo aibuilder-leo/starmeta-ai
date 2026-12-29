@@ -1,3 +1,4 @@
+import { TaskText, markdownText } from '../Markdown';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import type { TeamTimelineItem } from '@starmeta-ai/contracts/rd/browser';
@@ -71,7 +72,7 @@ function Room({ data, employees, close }: { data: V3Session; employees: V3Employ
   const [playing, play] = useState(false);
   const [detail, expand] = useState(false);
   const crew = useMemo(() => crewFor(data, employees), [data, employees]);
-  const events = useMemo(() => activityFor(feed.items, crew), [feed.items, crew]);
+  const events = useMemo(() => activityFor(feed.items, crew).map(item=>({...item,caption:markdownText(item.text)})), [feed.items, crew]);
   const latest = events.length - 1;
   const pos = selected ? events.findIndex(e => e.id === selected) : -1;
   const history = pos >= 0;
@@ -117,7 +118,7 @@ function Room({ data, employees, close }: { data: V3Session; employees: V3Employ
   return <dialog ref={modal} aria-label="协作现场" className="team-room" onCancel={close}>
     <div className="tr-wrap">
       <header className="tr-nav">
-        <div><StarMark/><strong>星伴</strong><i>/</i>协作现场</div>
+        <div><StarMark/><strong>SkyCoder</strong><i>/</i>协作现场</div>
         <div>
           <span className="tr-signal" data-live={!history && active > 0 && feed.status === 'ready'}>{status}</span>
           <button type="button" className="tr-close" aria-label="关闭协作现场" onClick={close}><WorkspaceIcon name="close" size={19}/></button>
@@ -127,7 +128,7 @@ function Room({ data, employees, close }: { data: V3Session; employees: V3Employ
         <section className="tr-summary">
           <div>
             <div className="tr-path"><WorkspaceIcon name="folder" size={15}/>{data.task.projectName}<i>/</i>{data.task.publicNumber}</div>
-            <h2 title={data.task.title}>{data.task.title}</h2>
+            <h2 title={data.task.title}>{markdownText(data.task.title)}</h2>
           </div>
           <dl>
             <div><dt>员工</dt><dd>{crew.length}</dd></div>
@@ -154,7 +155,7 @@ function Room({ data, employees, close }: { data: V3Session; employees: V3Employ
             </div> : <div className="tr-empty">尚无员工信息</div>}
             <div className="tr-highlight" style={colorOf(current?.person)}>
               {current ? <>
-                <Badge person={current.actor.kind === 'employee' ? current.person : undefined}/><div><b>{current.title}</b><span>{actionName[current.kind]} · {when(current.at)}</span><p>{current.text}</p></div>
+                <Badge person={current.actor.kind === 'employee' ? current.person : undefined}/><div><b>{current.title}</b><span>{actionName[current.kind]} · {when(current.at)}</span><p>{current.caption}</p></div>
                 <button type="button" onClick={() => { play(false); expand(true); }}>详情 <WorkspaceIcon name="chevron" size={13}/></button>
               </> : <span>暂无工作事件</span>}
             </div>
@@ -169,7 +170,7 @@ function Room({ data, employees, close }: { data: V3Session; employees: V3Employ
                 {stream.map(e => <button key={e.id} type="button" className="tr-event" style={colorOf(e.person)} aria-current={e.id === current?.id}
                   onClick={() => { seek(e.index); expand(true); }}>
                   <Badge person={e.actor.kind === 'employee' ? e.person : undefined}/><span><b>{e.title}</b><small>{actionName[e.kind]}</small><time dateTime={e.at}>{when(e.at)}</time></span>
-                  <p>{e.text}</p>
+                  <p>{e.caption}</p>
                 </button>)}
                 {stream.length === 0 && <div className="tr-empty">{feed.status === 'loading' ? '正在读取…' : '暂无可见事件'}</div>}
                 {feed.earlier && <button type="button" className="tr-more" onClick={() => feed.read(events[0]?.id)}>查看更早的事件</button>}
@@ -221,7 +222,7 @@ function Node({ person, current, events, history, filtered, focus }: {
     data-focus={filtered ? person === filtered : !!current && current === recent}
     data-active={active} aria-pressed={person === filtered} onClick={() => focus(person.id)}>
     <span><Badge person={person}/><strong>{person.name}</strong><small>{person.role}</small><em>{label}</em></span>
-    <p title={body}>{body}</p>
+    <p title={body}>{markdownText(body)}</p>
     <div>{progress ? <><progress value={progress.done} max={progress.total}/>{progress.done} / {progress.total} 步</>
       : <><span>{eventsHere.length} 条记录</span><span>{recent ? when(recent.at) : '—'}</span></>}</div>
   </button>;
@@ -260,6 +261,6 @@ function EventDetail({ item, close }: { item: Activity; close: () => void }) {
   return <dialog className="tr-details" aria-label="事件详情" ref={ref} onCancel={e => { e.stopPropagation(); close(); }}>
     <header><h3>{item.title}</h3><button type="button" aria-label="关闭详情" onClick={close}><WorkspaceIcon name="close"/></button></header>
     <small>{item.publicNumber} · {actionName[item.kind]} · {new Date(item.at).toLocaleString('zh-CN', { hour12: false })}</small>
-    <p>{item.text}</p>
+    <TaskText text={item.text}/>
   </dialog>;
 }

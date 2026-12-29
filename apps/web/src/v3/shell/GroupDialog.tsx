@@ -132,7 +132,7 @@ export default function GroupDialog({ projects, employees, projectId, group, clo
           {recommendation && <p className="group-reason" role="status">{recommendation.reason}</p>}
         </>}
         {group?.wps === 'linked' && <span className="tiny">群名称与 WPS 协作同步，请在 WPS 中修改。</span>}
-        {group?.wps === 'history' && <span className="tiny">此群已停止同步。改名只影响星伴内的显示。</span>}
+        {group?.wps === 'history' && <span className="tiny">此群已停止同步。改名只影响 SkyCoder 内的显示。</span>}
         {(!smart || recommendation) && <input type="text" aria-label="群名称" readOnly={group?.wps === 'linked'} value={name} maxLength={60} placeholder="群名称，例如支付改造小组" onChange={e => setName(e.target.value)} />}
         {inScope && team && (current?.error ? <div role="alert" className="mention-guide">{current.error} <button className="btn sm" onClick={reload}>重试</button></div>
           : !current ? <p className="mention-guide">正在读取员工能力…</p>

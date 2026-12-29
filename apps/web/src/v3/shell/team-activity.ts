@@ -1,3 +1,4 @@
+import { agentName } from './parts';
 import type { TeamTimelineItem as Item, TeamTaskView, TaskState } from '@starmeta-ai/contracts/rd/browser';
 import type { V3Employee, V3Session } from '../types';
 import { userStateLabelOf } from '../status';
@@ -64,7 +65,7 @@ export function crewFor(data: V3Session, employees: V3Employee[]) {
       : member?.state === 'done' ? '已完成' : member?.state === 'idle' ? '空闲' : taskId ? '已派发' : '待派发';
     return {
       id, main, taskId, active, label, tint: hues[index % hues.length]!,
-      name: member?.name ?? employee?.name ?? (main ? task.employeeName : undefined) ?? (main ? '牵头员工' : '协作员工'),
+      name: agentName(member?.name ?? employee?.name ?? (main ? task.employeeName : undefined) ?? (main ? '牵头员工' : '协作员工')),
       role: main ? '牵头' : member?.positionName ?? '协作',
       subject: lane?.subject ?? job?.subject ?? child?.goal ?? (main ? task.title : member?.duty || '等待分工'),
       step: child?.queueReason ?? (lane?.state === 'running' ? lane.currentStep : null),
@@ -81,7 +82,7 @@ export function activityFor(items: Item[], crew: Person[]) {
     const actor = item.actor;
     const person = actor.kind === 'employee' ? members.get(actor.id) : tasks.get(item.taskId);
     const recipient = item.recipientEmployeeId ? members.get(item.recipientEmployeeId) : undefined;
-    const name = actor.kind === 'employee' ? actor.name : actor.kind === 'platform' ? '平台' : '用户';
+    const name = actor.kind === 'employee' ? agentName(actor.name) : actor.kind === 'platform' ? '平台' : '用户';
     const title = recipient ? name + ' → ' + recipient.name : actor.kind === 'platform' && person && !person.main ? name + ' · ' + person.name : name;
     return { ...item, index, person, recipient, title, time: Date.parse(item.at) };
   });

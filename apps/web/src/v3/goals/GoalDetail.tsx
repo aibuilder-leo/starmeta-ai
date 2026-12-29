@@ -176,7 +176,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
   return <>
     <div className="goal-heading">
       <div><div className="goal-row"><span className="goal-badge" data-tone={state}>{states[state]}</span>
-        <small>{g.project} · 星伴 · {modes[b.mode]}</small>
+        <small>{g.project} · SkyCoder · {modes[b.mode]}</small>
         {b.origin&&<small>来自{b.origin.kind==='discovery'?'主动探索':'项目专项'} · 已采纳</small>}</div>
         <h1>{g.plan.title}</h1></div>
       {g.unread&&<button disabled={busy} onClick={()=>void act('read')}>标记已读</button>}
@@ -215,7 +215,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
         </div></details>}
     </div>
     <section>
-      <div className="goal-row"><h2>工作计划</h2><small>第 {g.revision} 版 · {g.plan.planner==='rules'?'按接单规则规划':g.plan.planner==='model'?'星伴规划':'模拟规划'}</small></div>
+      <div className="goal-row"><h2>工作计划</h2><small>第 {g.revision} 版 · {g.plan.planner==='rules'?'按接单规则规划':g.plan.planner==='model'?'SkyCoder 规划':'模拟规划'}</small></div>
       <p>{g.plan.approach}</p>
       {g.plan.recheck&&<Recheck key={g.revision} g={g} busy={busy||editing} send={send}/>}
       {!!g.plan.lessons.length&&(!g.plan.recheck||g.plan.lessons.length>1)&&<details>

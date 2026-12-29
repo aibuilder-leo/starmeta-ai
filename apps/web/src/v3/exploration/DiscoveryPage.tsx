@@ -85,7 +85,7 @@ function Settings({ view, disabled, submit, cancel }: {
     e.preventDefault();
     if (!disabled) void submit({ action: 'start', expectedVersion: view.version, focus: focus.trim(), cadence });
   }}>
-    <p className="xp-note">星伴会根据关注方向分配临时助手。完成核对后，助手退出，星伴汇总建议。</p>
+    <p className="xp-note">SkyCoder 会根据关注方向分配临时助手。完成核对后，助手退出，SkyCoder 汇总建议。</p>
     <div className="discovery-method">
       <div><WorkspaceIcon name="inbox"/><strong>需求与反馈</strong><small>任务、Galaxy 卡片、复盘</small></div>
       <div><WorkspaceIcon name="review"/><strong>工程与交付</strong><small>提交、源码、评审和交付指标</small></div>
@@ -93,7 +93,7 @@ function Settings({ view, disabled, submit, cancel }: {
     </div>
     <label>关注方向（选填）
       <textarea value={focus} maxLength={400} rows={2} onChange={e => change(e.target.value)}
-        placeholder="留空让星伴自己找方向，或告诉它你最近最关心什么。" />
+        placeholder="留空让 SkyCoder 自己找方向，或告诉它你最近最关心什么。" />
     </label>
     <div className="xp-actions">
       <label>探索频率
@@ -117,7 +117,7 @@ function Team({ steps, running }: { steps: DiscoveryStep[]; running: boolean }) 
     <ol>{steps.map(step => <li key={step.id} data-state={step.state}>
       <span aria-hidden="true"/>{step.title}<small>{stepLabel[step.state]}</small>
     </li>)}</ol>
-    {running ? <p className="xp-note">星伴正在协调本轮工作，可以离开此页。</p> :
+    {running ? <p className="xp-note">SkyCoder 正在协调本轮工作，可以离开此页。</p> :
       complete === steps.length && <p className="xp-note">本轮已结束，仅保留分工记录。</p>}
   </section>;
 }
@@ -135,7 +135,7 @@ function Specials({ projects }: { projects: Props['specialProjects'] }) {
   if (!projects.length) return null;
   return <section className="discovery-special">
     <h2><WorkspaceIcon name="analyze"/>项目专项</h2>
-    <p className="xp-note">查看星伴对单个项目的源码检查与历史报告。</p>
+    <p className="xp-note">查看 SkyCoder 对单个项目的源码检查与历史报告。</p>
     {projects.map(p => <a key={p.id} href={shellLink('/explore/' + encodeURIComponent(p.id))}>{p.name} →</a>)}
   </section>;
 }
@@ -196,7 +196,7 @@ function Workspace({ onDraft, specialProjects, overview, refreshChats }: Pick<Pr
             {settings && <div className="discovery-start">
               <div className="discovery-lead">
                 <Daybreak/>
-                <h1>{editing ? '调整探索方向' : '让星伴主动发现问题和机会'}</h1>
+                <h1>{editing ? '调整探索方向' : '让 SkyCoder 主动发现问题和机会'}</h1>
                 <p>从项目进展、用户反馈和外部变化中找线索，给出有依据的改进建议。</p>
               </div>
               <Settings key={JSON.stringify([view.cadence,view.focus])} view={view} disabled={blocked} submit={command} cancel={editing ? () => edit(false) : undefined}/>
@@ -204,7 +204,7 @@ function Workspace({ onDraft, specialProjects, overview, refreshChats }: Pick<Pr
             {running && <div className="discovery-live">
               <WorkspaceIcon name="compass" size={26}/>
               <div><h2>{view.team.filter(s => s.state === 'running').map(s => s.title).join('、') || phaseLabel[view.phase]}</h2>
-                <p>星伴正在组织本轮探索。{report ? '下方保留已完成的报告。' : '结果将在这里更新。'}</p>
+                <p>SkyCoder 正在组织本轮探索。{report ? '下方保留已完成的报告。' : '结果将在这里更新。'}</p>
               </div>
             </div>}
             {!report && !running && !settings && <p>暂无已完成的报告。</p>}

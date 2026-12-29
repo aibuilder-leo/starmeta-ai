@@ -83,7 +83,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
             { label: '候选', value: <span className="v3-mono">{(delivery.commitSha ?? '').slice(0, 12) || '—'}</span> },
             { label: '提交时间', value: <Time value={delivery.submittedAt} /> },
           ]} />
-          {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
+          {delivery.reworkComment && <div className="v3-tiny">返工意见<Markdown text={delivery.reworkComment}/></div>}
           {delivery.version === session.task.deliveryVersion && proof && <VerificationBlock evidence={proof} delivery={delivery} />}
           {!session.p1Features?.deliveryComments && delivery.codingArtifacts && <FrozenDeliveryReview taskId={session.task.id} version={delivery.version}
             evidence={delivery.codingArtifacts} comments={false} />}
@@ -148,11 +148,11 @@ function PreviewDelivery({ delivery }: { delivery: DeliveryView }) {
       { label: '提交时间', value: <Time value={delivery.submittedAt} /> },
       { label: '验证状态', value: <Chip tone={state.tone}>{state.label}</Chip> },
     ]} />
-    {delivery.reworkComment && <p className="v3-tiny">返工意见：{delivery.reworkComment}</p>}
+    {delivery.reworkComment && <div className="v3-tiny">返工意见<Markdown text={delivery.reworkComment}/></div>}
     {verification?.checks.length ? <ul className="v3-rows" aria-label="验证检查">
       {verification.checks.map((check, index) => {
         const state = verificationStatus[verificationCheckStatus[check.result]];
-        return <li key={index} className="v3-row"><span className="v3-grow">{check.text}</span><Chip tone={state.tone}>{state.label}</Chip></li>;
+        return <li key={index} className="v3-row"><Markdown className="v3-grow" text={check.text}/><Chip tone={state.tone}>{state.label}</Chip></li>;
       })}
     </ul> : <p className="v3-tiny">该版本没有保留逐项验证记录。</p>}
     {review && <ReviewResult report={review} preview />}
@@ -189,11 +189,12 @@ function AnalysisResult({ report }: { report: AnalysisReport }) {
   const tone = report.confidence === 'high' ? 'ok' : report.confidence === 'medium' ? 'warn' : 'err';
   return (
     <div>
-      <h4>{report.conclusion} <Chip tone={tone}>可信度 {report.confidence === 'high' ? '高' : report.confidence === 'medium' ? '中' : '低'}</Chip></h4>
+      <h4>分析结论 <Chip tone={tone}>可信度 {report.confidence === 'high' ? '高' : report.confidence === 'medium' ? '中' : '低'}</Chip></h4>
+      <Markdown text={report.conclusion}/>
       {report.unreadSystems.length > 0 && <p className="v3-tiny">没有读取：{report.unreadSystems.join('、')}</p>}
       <Section title="依据">
         <ul className="v3-rows">{report.claims.map((claim, index) => (
-          <li key={index} className="v3-row"><Chip tone={claim.status === 'confirmed' ? 'ok' : 'err'}>{claim.status === 'confirmed' ? '已确认' : '未能确认'}</Chip><span className="v3-grow">{claim.text}</span></li>
+          <li key={index} className="v3-row"><Chip tone={claim.status === 'confirmed' ? 'ok' : 'err'}>{claim.status === 'confirmed' ? '已确认' : '未能确认'}</Chip><Markdown className="v3-grow" text={claim.text}/></li>
         ))}</ul>
       </Section>
       {report.notRuledOut.length > 0 && <Section title="没有排除的可能"><ul className="v3-rows">{report.notRuledOut.map((item) => <li key={item} className="v3-row">{item}</li>)}</ul></Section>}

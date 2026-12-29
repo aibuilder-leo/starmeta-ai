@@ -22,7 +22,7 @@ export default function ProactiveWork({ route,ready,discovery,specialProjects,in
   const intakeStatus = !ready ? '正在核对接单权限…' : !route.id && intakeProjects.length
     ? '请先选择接单项目。' : '该项目未开放接单，或你没有管理权限。';
   return <main className={'pane mainpane proactive ' + (intake ? 'proactive-intake' : route.id ? 'xp-page' : 'xp-page discovery')}
-    aria-label={intake ? '星伴主动接单' : '星伴主动探索'}>
+    aria-label={intake ? 'SkyCoder 主动接单' : 'SkyCoder 主动探索'}>
     <header className="proactive-head">
       <strong><WorkspaceIcon name="compass" size={19}/>主动工作</strong>
       <nav className="workspace-tabs" aria-label="主动工作">

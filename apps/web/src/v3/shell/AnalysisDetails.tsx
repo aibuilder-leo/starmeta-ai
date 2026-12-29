@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { incidentChanges, incidentPostmortem, type AnalysisEvidenceRef, type AnalysisReport, type IncidentMeta } from '@starmeta-ai/contracts/rd/browser';
 import type { V3Session } from '../types';
-import { Markdown } from '../Markdown';
+import { Markdown, TaskText } from '../Markdown';
 import './analysis-details.css';
 
 const confidence = { high: '高', medium: '中', low: '低' };
@@ -59,7 +59,7 @@ export function AnalysisDetails({ report, incident, children }: { report: Analys
           <li key={index}>
             <span className={'analysis-status ' + claim.status}>{claim.status === 'confirmed' ? '已确认' : '待核实'}</span>
             <div>
-              <p>{claim.text}</p>
+              <TaskText text={claim.text} />
               {!!claim.evidence.length && <ul aria-label="引用来源">
                 {claim.evidence.map((ref, i) => <li key={i}><Reference reference={ref} /></li>)}
               </ul>}
@@ -70,7 +70,7 @@ export function AnalysisDetails({ report, incident, children }: { report: Analys
     </>}
     {!!report.notRuledOut?.length && <>
       <h3>尚未排除</h3>
-      <ul className="analysis-limits">{report.notRuledOut.map((item, i) => <li key={i}>{item}</li>)}</ul>
+      <ul className="analysis-limits">{report.notRuledOut.map((item, i) => <li key={i}><TaskText text={item}/></li>)}</ul>
     </>}
     {changes.length > 0 && <>
       <h3>相关变更</h3>

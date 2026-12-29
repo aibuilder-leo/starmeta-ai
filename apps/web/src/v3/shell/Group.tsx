@@ -1,3 +1,5 @@
+import { WorkTrace, intakeOf } from './WorkTrace';
+import { Question } from './ChatComposer';
 import { readyForProject } from '../employee/assignments';
 import { ReportFollowUp } from './ProjectDraft';
 import { HandoffPrompt, myHandoff } from '../work/PendingHandoff';
@@ -11,7 +13,7 @@ import { canApproveGate, focusGate, GateDecision, gateScope, pendingGate } from 
 import './group-questions.css';
 import './task-room.css';
 import { RdApiError, post } from '../http';
-import { Markdown } from '../Markdown';
+import { Markdown, markdownText, TaskText } from '../Markdown';
 import { DeliveryDetail } from './DeliveryDetail';
 import { WatchTask } from '../assistant/Entry';
 import { shellLink } from './route';
@@ -20,7 +22,7 @@ import { api, openSessionStream } from '../api';
 import type { Project, V3Employee, V3Session } from '../types';
 import { TeamRoom } from './TeamRoom';
 import { shellApi, type TeamTimelineItem } from './api';
-import { EmpAv, Ring, Typing } from './parts';
+import { agentName, EmpAv, Ring, Typing } from './parts';
 import { Profile } from './Profile';
 import { excerpt, deliveryLabel, testSummary, deliveryProof, versionOf, meetingEvidence } from './evidence';
 import { useGroupMentions } from './GroupMentions';
@@ -150,7 +152,7 @@ function DesignSummary({ report }: { report: { conclusion: string; recommendatio
   };
   const fields = [...rows(report.conclusion,'结论'), ...rows(report.recommendation,'建议'), ['风险',report.notRuledOut.join('、')] as const];
   return <dl>{fields.map(([label,text],i) => <Fragment key={i}><dt>{label}</dt>
-    <dd>{text.split(/(`[^`\n]+`)/u).map((part,n)=>n%2 ? <code key={n}>{part.slice(1,-1)}</code> : part)}</dd></Fragment>)}</dl>;
+    <dd><TaskText text={text}/></dd></Fragment>)}</dl>;
 }
 
 export function GroupMain({ projects, refreshChats, group, employees, meName, speech, onTaskChanged }: {
@@ -278,7 +280,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
             任务群 <i>/</i> {session.task.publicNumber}
             <OriginTag sourceKind={session.session.sourceKind} triggerName={session.session.triggerName} target={session.task.target} />
           </div>
-          <h1><b title={session.task.title}>{session.task.title}</b></h1>
+          <h1><b title={session.task.title}>{markdownText(session.task.title)}</b></h1>
         </div>
         <div className="task-tools">
           <span className="task-members" title={[meName, ...participants.map(e => e.name)].join('、')}>
@@ -298,7 +300,8 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
         {group.timelineError && <div role="alert" className="tiny">消息读取失败 <button className="btn sm" onClick={refresh}>重试</button></div>}
         {items.map((item,index) => <Fragment key={item.id}>
           <TimelineDay at={item.at} previous={items[index-1]?.at} />
-          <Item item={item} employees={employees} submittedAt={review?.submittedAt}
+          <Item item={item} intake={item.taskId===session.task.id && item.kind==='request' ? intakeOf(session.session) : undefined}
+            employees={employees} submittedAt={review?.submittedAt}
             submitted={item.taskId===session.task.id && (reworked.get(item.text)??-1)>index}/>
           {item.taskId===session.task.id && (item.supplement==='pending_scope' || item.supplement==='note') && (reworked.get(item.text)??-1)<index && review && canDecide &&
             <div className="quick"><button type="button" disabled={busy||!!feedback}
@@ -307,16 +310,16 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
         {answerNote && <div className="task-receipt" role="status"><WorkspaceIcon name="task"/>{answerNote}</div>}
         {questionKey && <section className="task-questions" aria-label="任务澄清">
           <div className="task-questions-head">{owner && <EmpAv employee={owner}/>}
-            <h2>{owner?.name ?? '员工'}需要确认 {session.questions.length} 个问题</h2>
+            <h2>{agentName(owner?.name ?? '员工')}需要确认 {session.questions.length} 个问题</h2>
           </div>
           <BlockingQuestions key={questionKey} session={session} refresh={refresh} notify={setAnswerNote}/>
         </section>}
         {gate && <div className={followsPlan ? 'm gate-message follows-plan' : 'm gate-message'}>{owner && <EmpAv employee={owner} lg />}<div className="body">
-          {!followsPlan && <div className="who">{owner?.name ?? session.task.employeeName ?? '任务审批'}<small>{owner?.skillLabel}</small></div>}
+          {!followsPlan && <div className="who">{agentName(owner?.name ?? session.task.employeeName ?? '任务审批')}<small>{owner?.skillLabel}</small></div>}
           <GateDecision key={gate.id} gate={gate} session={session} busy={busy} submitted={submittedGate === gate.id} decide={decideGate} />
         </div></div>}
         {design && report && 'notRuledOut' in report && <div className="m">{owner && <EmpAv employee={owner} lg />}<div className="body">
-          <div className="who">{owner?.name}<small>{owner?.skillLabel || '方案设计'}</small></div>
+          <div className="who">{owner && agentName(owner.name)}<small>{owner?.skillLabel || '方案设计'}</small></div>
           {review && canDecide && <div>{'方案 v' + review.version + ' 写好了，' + (meName === '我' ? '请你' : '@' + meName) + ' 看一下：'}</div>}
           <div className={'card' + (review ? ' attn' : '')}><h2>{'设计方案 v' + session.task.deliveryVersion} {session.task.state === 'done' && <span className="chip ok">已确认</span>}</h2>
             <DesignSummary report={report} />
@@ -344,11 +347,11 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
           <ReportFollowUp key={versionOf(session)?.reportHash} session={session} delivery={versionOf(session)}
             project={projects.find(p=>p.id===session.task.projectId)} refresh={refreshChats}/>
           </div>}
-        {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{owner.name}<small>{owner.skillLabel ?? ''}</small></div>
+        {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{agentName(owner.name)}<small>{owner.skillLabel ?? ''}</small></div>
           <div>已提交{review.report ? '报告' : '成果'}，请审阅。</div>
-          <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+session.task.title}</h2>
+          <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+markdownText(session.task.title)}</h2>
             {review.report && session.task.baseSha && <div className="tiny">本次检查的提交 <code title={session.task.baseSha}>{session.task.baseSha.slice(0,12)}</code></div>}
-            {review.report ? <div className="report-preview">{excerpt('conclusion' in review.report ? review.report.conclusion : review.report.summary, 156)}</div> :
+            {review.report ? <div className="report-preview">{excerpt(markdownText('conclusion' in review.report ? review.report.conclusion : review.report.summary), 156)}</div> :
               <div className="sub">{changeSummary(session,review.version)}</div>}
             {review.report && 'unreadSystems' in review.report && review.report.unreadSystems.length > 0 &&
               <div className="fi-s">{'未读取：' + review.report.unreadSystems.map(value => value === 'monitor' ? '监控' : value === 'log' ? '日志' : value).join('、')}</div>}
@@ -393,25 +396,29 @@ function TimelineDay({at, previous}: {at:string; previous:string | undefined}) {
   return <time className="task-day" dateTime={at}>{messageDate.format(time)}</time>;
 }
 
-function Item({ item, employees, submittedAt, submitted }: { item: TeamTimelineItem; employees: V3Employee[]; submittedAt: string | null | undefined; submitted:boolean }) {
+function Item({ item, intake, employees, submittedAt, submitted }: { intake?: ReturnType<typeof intakeOf>; item: TeamTimelineItem; employees: V3Employee[]; submittedAt: string | null | undefined; submitted:boolean }) {
   const anchor = { 'data-task-id': item.taskId, tabIndex: -1 };
   const time = Number.isFinite(Date.parse(item.at)) && <time dateTime={item.at}>{messageTime.format(new Date(item.at))}</time>;
+  if (item.actor.kind === 'user' && intake?.delegated) return <div className="intake-request" {...anchor}>
+    <div className="task-byline"><WorkspaceIcon name="activity" size={16}/><b>SkyCoder 自动接单</b>Galaxy #{intake.issue}{time}</div>
+    <Question text={item.text}/>
+  </div>;
   if (item.actor.kind === 'user') return <div className="m me" {...anchor}>
     <div className="task-byline">{item.kind === 'request' ? '任务需求' : item.supplement==='note' ? (submitted?'备注 · 已提交返工':'已记备注') :
       item.supplement==='pending_scope' ? (submitted?'变更建议 · 已提交返工':'变更建议 · 尚未修改计划') :
       item.supplement==='rework' ? '已提交返工' : item.supplement==='approved_scope' ? '已确认调整范围' : null}{time}</div>
-    <div className="bubble">{item.text}</div>
+    <Question text={item.text}/>
   </div>;
   if (item.actor.kind === 'platform') return <div className="sys" {...anchor}>
-    {item.kind==='failure' ? <details className="task-event"><summary>一次执行未成功 · 查看原因</summary>{item.text}</details>
+    {item.kind==='failure' ? <details className="task-event"><summary>一次执行未成功 · 查看原因</summary><TaskText text={item.text}/></details>
       : item.kind==='status' && submittedAt && Date.parse(item.at) < Date.parse(submittedAt)
-        ? <details className="task-event"><summary>交付前的动态 · {new Date(item.at).toLocaleTimeString('zh-CN')}</summary>{item.text}</details>
+        ? <details className="task-event"><summary>交付前的动态 · {new Date(item.at).toLocaleTimeString('zh-CN')}</summary><TaskText text={item.text}/></details>
         : item.text.replace(/^⚡\s*/u,'')}
   </div>;
   const actor = item.actor;
   const employee = employeeOf(employees, actor.id) ?? { id: actor.id, name: actor.name, color: null };
   return <div className="m" {...anchor}><EmpAv employee={employee} lg /><div className="body">
-    <div className="who">{employee.name}{'skillLabel' in employee && employee.skillLabel && <small>{employee.skillLabel}</small>}{time}</div>
+    <div className="who">{agentName(employee.name)}{'skillLabel' in employee && employee.skillLabel && <small>{employee.skillLabel}</small>}{time}</div>
     <div className={item.kind === 'plan' ? 'task-plan' : undefined}>
       {item.kind === 'plan' && <WorkspaceIcon name="note" size={16}/>}
       <Markdown text={item.text} className="shell-answer" headingTag="h2" />
@@ -552,7 +559,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   const children = session.session.children ?? [];
   const split = session.session.parallel;
   const legacyLanes = children.length ? children.map((child) => ({ id: child.id, label: child.childKey, title: child.goal, state: child.state, waitReason: child.waitReason }))
-    : [{ id: session.task.id, label: owner?.name ?? '执行', title: designStage ? '方案设计' : session.task.title, state: session.task.state, waitReason: session.task.waitReason }];
+    : [{ id: session.task.id, label: agentName(owner?.name ?? '执行'), title: designStage ? '方案设计' : session.task.title, state: session.task.state, waitReason: session.task.waitReason }];
   const lanes = split?.lanes.length ? split.lanes.map(lane => ({ id: lane.childTaskId!, label: '@' + lane.key, title: lane.subject,
     state: lane.state, waitReason: children.find(child => child.id === lane.childTaskId)?.waitReason ?? null, employee: employeeOf(employees, lane.ownerEmployeeId),
     progress: lane.progress, step: lane.currentStep })) : legacyLanes.map(lane => ({ ...lane, employee: owner, progress: null, step: null }));
@@ -606,7 +613,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
         {actionError && <div role="alert" className="tiny">{actionError}</div>}
         {focus.kind === 'overview' && <>
           <section className="task-block">
-            {conversation !== group && <p className="task-ref">{session.task.publicNumber} · {session.task.title}</p>}
+            {conversation !== group && <p className="task-ref">{session.task.publicNumber} · {markdownText(session.task.title)}</p>}
             <h3>执行进度 <small role="status">{status}</small></h3>
             <ol className="task-progress">
               {stageOrder.map(key => {
@@ -623,10 +630,11 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
             </ol>
             {need && !gate && <div className="task-decision">
               <b>{need.title}</b>
-              {need.desc && <p>{need.desc}</p>}
+              {need.desc && <TaskText text={need.desc}/>}
               <div className="acts">{need.acts}</div>
             </div>}
           </section>
+          <WorkTrace v={session}/>
           <section className="task-block">
             <h3>本次工作</h3>
             <button type="button" className="task-row" onClick={() => go({ kind: 'ctx', id: 'request' })}>
@@ -639,7 +647,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
               <summary className="task-row"><WorkspaceIcon name="note"/>开工时检索到的项目纪要 <small>{meetings.length} 段</small></summary>
               {meetings.map(hit => <div className="task-ref" key={hit.id}>
                 <a className="v3-md-link" href={hit.href}>{hit.title}</a>
-                <p className="tip">{hit.text}</p>
+                <TaskText text={hit.text}/>
               </div>)}
             </details>}
             <button type="button" className="task-row" aria-label={hasLanes ? '主任务沙箱记录' : '沙箱记录，查看实况'}
@@ -666,7 +674,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
                 <button type="button" className="lane-overview" disabled={!lane.id} onClick={() => go({ kind: 'lane', id: lane.id })}
                   aria-label={lane.label + ' ' + lane.title + (lane.id ? '，查看实况' : '')}>
                   <span className="live-h">{lane.employee && <EmpAv employee={lane.employee} />}<b className="mono">{lane.label}</b>
-                    <span className="grow muted" title={lane.title}>{lane.title}</span>
+                    <span className="grow muted" title={markdownText(lane.title)}>{markdownText(lane.title)}</span>
                     {lane.waitReason === 'gate' ? <span className="chip warn">待审批</span>
                       : lane.state === 'waiting' ? <span className="chip">等待中</span>
                       : lane.state === 'running' ? <Typing /> : <span className="chip">{userStateLabelOf(lane.state, lane.waitReason)}</span>}
@@ -683,7 +691,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
               </div>))}
             {hasLanes && done.length > 0 && <details className="done-g" open={!live.length}><summary className="grp-t">已完成 <span>{done.length}</span></summary>{done.map(lane => (
               <button key={lane.id ?? lane.label} className="task-row" type="button" disabled={!lane.id} onClick={() => go({ kind: 'lane', id: lane.id })}>
-                {lane.employee && <EmpAv employee={lane.employee} />}{lane.title}
+                {lane.employee && <EmpAv employee={lane.employee} />}{markdownText(lane.title)}
               </button>))}
             </details>}
           </section>}
@@ -692,14 +700,14 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
             {members.map(employee => {
               const active = activeOwners.has(employee.id);
               return <button key={employee.id} type="button" className="task-person" onClick={() => go({ kind: 'person', id: employee.id })}>
-                <EmpAv employee={employee}/><span>{employee.name}</span>
+                <EmpAv employee={employee}/><span>{agentName(employee.name)}</span>
                 <small className={active ? 'is-working' : undefined}>{active ? '工作中' : '待命'}</small>
               </button>;
             })}
             {designStage && <>
               {[[session.session.taskCard?.buildEmployeeId, '开发'], [session.session.taskCard?.reviewEmployeeId, '交叉检查']].map(([id, label]) => {
                 const employee = id ? employeeOf(employees, id) : undefined;
-                return employee && <div className="next-i" key={label}>接下来由{employee.name}负责{label}</div>;
+                return employee && <div className="next-i" key={label}>接下来由{agentName(employee.name)}负责{label}</div>;
               })}
             </>}
             <div className="tip">群成员共享任务上下文。点头像查看员工各自的记忆和知识。</div>
@@ -715,9 +723,9 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
           <button type="button" className="btn sm detail-return" onClick={onToggle}>回到任务群</button>
         </>}
         {focus.kind === 'person' && employeeOf(employees, focus.id) && <Profile employee={employeeOf(employees, focus.id)!} drill />}
-        {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}>{stage.name}{stage.detail ? `：${stage.detail}` : ''}</li>)}</ul>
-          {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}>{item}</li>)}</ul></>}</>
-          : <><b>需求</b><ul>{items.filter((item) => item.actor.kind === 'user').map((item) => <li key={item.id}>{item.text}</li>)}</ul></>}</div>}
+        {focus.kind === 'ctx' && <div className="doc">{focus.id === 'plan' && session.plan ? <><b>{`计划 v${session.plan.version}`}</b><ul>{session.plan.stages.map((stage, i) => <li key={i}><strong>{markdownText(stage.name)}</strong>{stage.detail && <TaskText text={stage.detail}/>}</li>)}</ul>
+          {session.plan.acceptance.length > 0 && <><b>验收</b><ul>{session.plan.acceptance.map((item, i) => <li key={i}><TaskText text={item}/></li>)}</ul></>}</>
+          : <><b>需求</b><ul>{items.filter((item) => item.actor.kind === 'user').map((item) => <li key={item.id}><TaskText text={item.text}/></li>)}</ul></>}</div>}
       </div>
     </section>
   );

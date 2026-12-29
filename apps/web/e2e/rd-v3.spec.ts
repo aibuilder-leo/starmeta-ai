@@ -1202,7 +1202,7 @@ test.describe('UI 体验升级：快捷跳转、动态标题与安全 Markdown',
   test('快捷跳转面板支持 ⌘/Ctrl+K 搜索跳转，页面标题随路由同步', async ({ page }) => {
     await installRoutes(page);
     await page.goto('/#/v3/desk');
-    await expect(page).toHaveTitle('工作台 - 星伴');
+    await expect(page).toHaveTitle('工作台 - SkyCoder');
     await page.getByTestId('open-command-palette').click();
     const palette = page.getByTestId('command-palette');
     await expect(palette).toBeVisible();
@@ -1212,7 +1212,7 @@ test.describe('UI 体验升级：快捷跳转、动态标题与安全 Markdown',
     await input.press('Enter');
     await expect(palette).toBeHidden();
     await expect(page).toHaveURL(/#\/v3\/w\/W-214$/);
-    await expect(page).toHaveTitle('工作项 W-214 - 星伴');
+    await expect(page).toHaveTitle('工作项 W-214 - SkyCoder');
     await page.keyboard.press('Control+k');
     await expect(palette).toBeVisible();
     await page.keyboard.press('Escape');

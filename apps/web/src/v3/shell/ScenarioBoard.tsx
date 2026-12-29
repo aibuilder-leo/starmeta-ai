@@ -1,3 +1,5 @@
+import { markdownText } from '../Markdown';
+import { agentName } from './parts';
 import { useEffect, useState } from 'react';
 import { meetingProgress, workScenario, type MeetingNote, type WorkScenario } from '@starmeta-ai/contracts/rd/browser';
 import { rd } from '../http';
@@ -15,13 +17,13 @@ const WEEK_MS = 7 * 24 * 3600_000;
 /** 研发日常的四个场景，加上来自纪要接口的会议。顺序按排查优先。 */
 export const SCENARIOS: Record<WorkScenario, { title: string; icon: Icon; hint: string; empty: string; setup?: { label: string; tab: string } }> = {
   incident: { title: '线上问题', icon: 'shield', hint: '告警自动生成只读排查，先给根因和证据',
-    empty: '还没有告警进来。接入告警后，星伴会先只读排查，再把修复交给负责人确认。', setup: { label: '接入告警', tab: 'duties' } },
-  chat: { title: '群里的请求', icon: 'chat', hint: '在已绑定的 WPS 群里 @星伴，跟进处理结果',
-    empty: '还没有群消息进来。项目绑定 WPS 群后，群里交给星伴的需求和问题会出现在这里。', setup: { label: '绑定 WPS 群', tab: 'links' } },
-  request: { title: '日常需求', icon: 'task', hint: '告诉星伴你想要的结果，核对任务卡后开工',
+    empty: '还没有告警进来。接入告警后，SkyCoder 会先只读排查，再把修复交给负责人确认。', setup: { label: '接入告警', tab: 'duties' } },
+  chat: { title: '群里的请求', icon: 'chat', hint: '在已绑定的 WPS 群里提及项目机器人，跟进处理结果',
+    empty: '还没有群消息进来。项目绑定 WPS 群后，群里交给 SkyCoder 的需求和问题会出现在这里。', setup: { label: '绑定 WPS 群', tab: 'links' } },
+  request: { title: '日常需求', icon: 'task', hint: '告诉 SkyCoder 你想要的结果，核对任务卡后开工',
     empty: '还没有需求。在上面的输入框描述想要的结果，点“安排开发”。' },
-  routine: { title: '值守与提议', icon: 'history', hint: '定时巡检、代码托管事件和星伴主动提出的改进',
-    empty: '还没有值守任务。可以让星伴定时巡检，比如每天检查 CI 失败。', setup: { label: '设置值守', tab: 'duties' } },
+  routine: { title: '值守与提议', icon: 'history', hint: '定时巡检、代码托管事件和 SkyCoder 主动提出的改进',
+    empty: '还没有值守任务。可以让 SkyCoder 定时巡检，比如每天检查 CI 失败。', setup: { label: '设置值守', tab: 'duties' } },
 };
 export const SCENARIO_ORDER: WorkScenario[] = ['incident', 'chat', 'request', 'routine'];
 
@@ -76,8 +78,8 @@ function Row({ card, scenario }: { card: V3SessionCard; scenario: WorkScenario }
   return <li className="scenario-row" data-state={done ? 'done' : live ? 'live' : 'waiting'}>
     <span className="scenario-dot" aria-hidden="true" />
     <div className="scenario-info">
-      <a href={shellLink((done ? '/brief/' : '/g/') + id)}>{card.title}</a>
-      <small>{[card.publicNumber, card.employee?.name || card.employeeName, userStateLabelOf(card.state, card.waitReason)].filter(Boolean).join(' · ')}</small>
+      <a href={shellLink((done ? '/brief/' : '/g/') + id)}>{markdownText(card.title)}</a>
+      <small>{[card.publicNumber, agentName(card.employee?.name || card.employeeName || ''), userStateLabelOf(card.state, card.waitReason)].filter(Boolean).join(' · ')}</small>
     </div>
     {from && <span className="scenario-origin">{from}</span>}
   </li>;
@@ -133,7 +135,7 @@ function Meetings({ projectId }: { projectId: string }) {
         <div className="scenario-info"><a href={shellLink('/meetings/' + encodeURIComponent(projectId))}>{note.title}</a>
           <small>{note.actions ? noteProgress(note) : `决定 ${note.summary.decisions.length} · 待办 ${note.summary.todos.length} · 可转任务 ${note.summary.candidates.length}`}</small></div>
       </li>)}</ul>
-      : <div className="scenario-empty"><span>还没有纪要。会后把纪要粘贴进来，星伴会整理出决定和待办，供你确认。</span>
+      : <div className="scenario-empty"><span>还没有纪要。会后把纪要粘贴进来，SkyCoder 会整理出决定和待办，供你确认。</span>
         <a href={shellLink('/meetings/' + encodeURIComponent(projectId))}>整理纪要</a></div>}
   </section>;
 }

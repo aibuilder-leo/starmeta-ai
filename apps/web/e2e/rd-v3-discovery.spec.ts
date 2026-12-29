@@ -93,7 +93,7 @@ test('采纳迭代机会后只预填引用的项目与验收条件，离开即�
   await idea.getByRole('button',{name:'确认采纳'}).click();
   await idea.getByRole('button',{name:'委托目标'}).click();
   await expect(page).toHaveURL(/#\/v3\/goals\/new$/);
-  const text=page.getByLabel('希望星伴负责什么');
+  const text=page.getByLabel('希望 SkyCoder 负责什么');
   await expect(text).toHaveValue([opportunity.title,opportunity.proposal,opportunity.experiment].join('\n'));
   await expect(page.getByLabel('验收标准')).toHaveValue(opportunity.measure);
   await expect(page.getByLabel('负责项目')).toHaveValue('board');
@@ -155,7 +155,7 @@ test('移动端深色模式切换来源和历史报告，暂停与恢复后权�
   await page.emulateMedia({colorScheme:'dark'});
   const state = await setup(page, completed);
   await page.goto('/#/v3/explore?shell=3');
-  const panel = page.getByRole('main',{name:'星伴主动探索'});
+  const panel = page.getByRole('main',{name:'SkyCoder 主动探索'});
   await expect(panel).toContainText(report.summary);
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
   await panel.getByRole('button',{name:'资料来源'}).click();

@@ -128,7 +128,7 @@ export function V3App() {
 
   const currentTitle = routeTitle(route, overview);
   useEffect(() => {
-    document.title = `${currentTitle} - 星伴`;
+    document.title = `${currentTitle} - SkyCoder`;
   }, [currentTitle]);
 
   useEffect(() => {
@@ -249,7 +249,7 @@ export function V3App() {
           if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus(); }
         }}>
         <div className="v3-brand">
-          <span className="v3-brand-name">星伴</span><span className="v3-brand-team">研发团队</span>
+          <span className="v3-brand-name">SkyCoder</span><span className="v3-brand-team">研发团队</span>
           {menuOpen && <button ref={menuClose} type="button" className="v3-icon-btn v3-drawer-close" aria-label="关闭导航" onClick={() => setMenuOpen(false)}><CloseIcon size={16} /></button>}
         </div>
         <div className="v3-sim" data-testid="simulated-badge">{runtimeBadge}</div>

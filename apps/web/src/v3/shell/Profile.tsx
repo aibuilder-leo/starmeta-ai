@@ -1,3 +1,4 @@
+import { TaskText } from '../Markdown';
 import { EmployeeModelSettings } from '../employee/EmployeeModelSettings';
 import { EmployeeAvailability, EmployeeProjects } from '../employee/ProjectAssignments';
 import { useContext, useEffect, useState } from 'react';
@@ -170,7 +171,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
         const [label, tone] = evolutionLabel(item);
         return <div key={i} className="fi"><div className="fi-h"><span className={'chip ' + tone}>{label}</span>
           {item.category && <span className="chip">{categoryLabel[item.category]}</span>}{item.failureRetrospective && <span className="chip">失败复盘</span>}<span className="grow" /><span className="t">{ago(item.at)}</span></div>
-          <div className="fi-b">{item.text}</div>
+          <div className="fi-b"><TaskText text={item.text}/></div>
           {item.type === 'noted' && !item.evidence?.length && <div className="fi-s">依据不足，未生成记忆。</div>}
           {item.failureRetrospective && item.confidence != null && <div className="fi-s">经验可信度：{Math.round(item.confidence*100)}%</div>}
           {item.futureWhy && <div className="fi-s">{`对未来的帮助：${item.futureWhy}${item.futureScore != null ? `（${Math.round(item.futureScore * 100)}%）` : ''}`}</div>}
@@ -226,7 +227,7 @@ function TrialBlock({ stats }: { stats: EmployeeStats | undefined }) {
         {trial.rejectReasons.map((reason, i) => <div key={i} className="fi-s">{`被退回：${reason}`}</div>)}</>)}
     {evaluations && evaluations.items.length > 0 && <><div className="grp-t">外部评测 <span>{`平均 ${pct(evaluations.average)}`}</span></div>
       {evaluations.items.map((item) => <div key={item.id} className="fi record-review"><div className="fi-h"><span className="chip">{item.source}</span><span className="grow" /><span className="t">{pct(item.score)}</span></div>
-        <div className="fi-b">{item.note}</div><div className="ctx-chips" style={{ marginTop: 6 }}>{Object.entries(item.dimensions).map(([name, score]) => <span key={name} className="cchip">{`${evaluationLabel(name)} ${pct(score)}`}</span>)}
+        <div className="fi-b"><TaskText text={item.note}/></div><div className="ctx-chips" style={{ marginTop: 6 }}>{Object.entries(item.dimensions).map(([name, score]) => <span key={name} className="cchip">{`${evaluationLabel(name)} ${pct(score)}`}</span>)}
           {item.taskId && <a href={replayLink(item.taskId)} className="record-replay">查看回放</a>}</div></div>)}</>}
   </>;
 }

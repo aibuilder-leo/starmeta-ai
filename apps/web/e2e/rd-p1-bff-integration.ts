@@ -145,7 +145,7 @@ async function verifyLearning(server: OpenedServer, owner: Page, withMemory: boo
 
 async function login(page: Page) {
   await page.goto(entry);
-  await expect(page.getByRole('heading', { name: '登录星伴', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '登录 SkyCoder', exact: true })).toBeVisible();
   await page.getByRole('link', { name: '使用公司账号登录' }).click();
   await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible();
   await expect(page.getByTestId('simulated-badge')).toHaveText('模拟运行');
@@ -308,7 +308,7 @@ try {
   await owner.getByRole('tab', { name: '连接与权限', exact: true }).click();
   await expect(owner.getByText('还没有登记任何系统。')).toBeVisible();
   await expect(owner.getByText('当前环境未连接真实模型。')).toBeVisible();
-  await expect(owner.getByRole('region', { name: '星伴工作报告' })).toHaveCount(0);
+  await expect(owner.getByRole('region', { name: 'SkyCoder 工作报告' })).toHaveCount(0);
   await expect(owner.getByText('KStaff 周期报告')).toHaveCount(0);
 
   // Reporting belongs to the platform, even when the administrator owns no projects or employees.
@@ -316,11 +316,11 @@ try {
   const admin = await browser.newPage();
   await login(admin);
   await admin.getByTestId('nav-settings').click();
-  await admin.getByRole('tab', { name: '星伴报告' }).click();
-  const reports = admin.getByRole('region', { name: '星伴工作报告' });
+  await admin.getByRole('tab', { name: 'SkyCoder 报告' }).click();
+  const reports = admin.getByRole('region', { name: 'SkyCoder 工作报告' });
   await expect(reports.getByRole('combobox')).toHaveCount(1);
   await expect(reports.getByText('报送项目')).toHaveCount(0);
-  await expect(reports).toContainText('星伴工号 demo');
+  await expect(reports).toContainText('SkyCoder 工号 demo');
   await expect(reports.getByRole('group', { name: '每日接单和验收' })).toContainText('暂无接单');
   await reports.getByRole('button', { name: '自动上报 · 关闭' }).click();
   const weekly = reports.getByRole('switch', { name: '自动上报周报' });
@@ -354,7 +354,7 @@ try {
   await owner.getByTestId('new-employee-dialog').getByRole('button', { name: '取消' }).click();
 
   await owner.getByTestId('nav-settings').click();
-  await expect(owner.getByRole('tab', { name: '星伴报告' })).toHaveCount(0);
+  await expect(owner.getByRole('tab', { name: 'SkyCoder 报告' })).toHaveCount(0);
   await owner.getByRole('tab', { name: '运行', exact: true }).click();
   await expect(owner.getByText('模拟发布器', { exact: true })).toBeVisible();
   await owner.getByRole('tab', { name: '审计', exact: true }).click();
@@ -404,7 +404,7 @@ try {
 
   const workHash = new URL(owner.url()).hash;
   await owner.getByRole('link', { name: '交接给同事', exact: true }).click();
-  const handoff = owner.getByRole('textbox', { name: '告诉星伴要交接的内容…' });
+  const handoff = owner.getByRole('textbox', { name: '告诉 SkyCoder 要交接的内容…' });
   await expect(owner.getByLabel('接手人').getByRole('option', { name: 'colleague', exact: true })).toBeAttached();
   await handoff.fill('把这个任务交给 colleague');
   await handoff.press('Enter');
@@ -459,10 +459,10 @@ try {
   const privateInput = owner.getByRole('textbox', { name: '私聊输入' });
   await expect(owner.getByRole('button', { name: '自动组队' })).toBeVisible();
   await owner.getByRole('region', { name: '员工档案' }).getByRole('button', { name: '设置', exact: true }).click();
-  await expect(owner.getByRole('region', { name: '星伴工作报告' })).toHaveCount(0);
+  await expect(owner.getByRole('region', { name: 'SkyCoder 工作报告' })).toHaveCount(0);
   await expect(owner.getByText('KStaff 周期报告')).toHaveCount(0);
   await admin.goto(entry + '/#/v3/admin/settings/kstaff?shell=3');
-  await expect(admin.getByRole('tab', { name: '星伴报告' })).toHaveAttribute('aria-selected', 'true');
+  await expect(admin.getByRole('tab', { name: 'SkyCoder 报告' })).toHaveAttribute('aria-selected', 'true');
   await expect(reports).toContainText('回执 42');
   opened.cp.store.setSetting('kill_switch', true);
   await admin.reload();

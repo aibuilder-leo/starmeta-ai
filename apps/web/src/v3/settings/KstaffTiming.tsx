@@ -38,7 +38,7 @@ export function KstaffTiming({ schedule, employeeCode: code, stopped, onSaved, o
   };
   return <div className="kr-schedule">
     <div><strong>自动上报</strong><p>按北京时间发送已结束周期的报告。日报只发工作记录，周报和月报还会发送核心指标及已确认的成长记录。</p></div>
-    {!schedule && <p className="kr-info">星伴正式上岗后，配置工号、指标和专用凭证即可开启。下方为建议时间。</p>}
+    {!schedule && <p className="kr-info">SkyCoder 正式上岗后，配置工号、指标和专用凭证即可开启。下方为建议时间。</p>}
     {schedule?.paused && <p role="alert">{schedule.paused}</p>}
     {stopped && <p role="status">平台已紧急停用。可关闭所有排期，恢复后再开启。</p>}
     {periods.map(type => {
@@ -56,7 +56,7 @@ export function KstaffTiming({ schedule, employeeCode: code, stopped, onSaved, o
       </div>;
     })}
     <small>只自动发送新报告。已报过、需要更正或结果不明的记录，留给管理员核对。关闭排期不会撤回已发出的请求。</small>
-    {confirm && <div className="kr-info">确认用星伴工号 {code} 自动上报{enabled.map(k => labels[k]).join('、')}？保存后无需逐项确认。请确保只有这套星伴在使用该工号，避免覆盖其他来源的记录。</div>}
+    {confirm && <div className="kr-info">确认用 SkyCoder 工号 {code} 自动上报{enabled.map(k => labels[k]).join('、')}？保存后无需逐项确认。请确保只有这套 SkyCoder 在使用该工号，避免覆盖其他来源的记录。</div>}
     {error && <small role="alert">{error}</small>}
     {saved && <div className="kr-info" role="status">{enabled.length ? '已保存排期，可在上方查看下次上报时间。' : '已关闭自动上报。'}</div>}
     <div className="kstaff-actions">

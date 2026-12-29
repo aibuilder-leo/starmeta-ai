@@ -120,7 +120,7 @@ test('makes patch generation an explicit scoped choice and shows the current res
   await expect(page.getByText('成果待审',{exact:true})).toBeVisible();
   expect(requests).toMatchObject([{action:'configure',includeExisting:false,rule:{employeeId:'dev',mode:'auto',repairPaths:paths,
     dailyLimit:'unlimited',expiresAt:'2027-02-28T09:00:00.000Z'}}]);
-  await expect(page.getByText(/星伴 · 生成修复补丁/)).toContainText('不限接单量');
+  await expect(page.getByText(/SkyCoder · 生成修复补丁/)).toContainText('不限接单量');
   const pickup=page.getByRole('switch',{name:'自动接单'});
   await expect(pickup).toBeChecked();
   await pickup.click();
@@ -159,7 +159,7 @@ test('主动工作入口按单列显示，切换项目和探索不产生授权�
   const entry=sidebar.getByRole('button',{name:'主动工作',exact:true});
   await expect(entry).toBeVisible();
   await expect(sidebar.getByText(/主动探索|主动接单|小研|小审|全栈研发/)).toHaveCount(0);
-  await expect(sidebar.getByRole('button',{name:/数字员工|星伴 主 Agent/})).toHaveCount(0);
+  await expect(sidebar.getByRole('button',{name:/数字员工|SkyCoder 主 Agent/})).toHaveCount(0);
   await expect(sidebar.getByRole('button',{name:/我的助理/})).toHaveAttribute('aria-current','page');
   await expect(sidebar.getByRole('button',{name:'新建员工'})).toHaveCount(0);
   const items=sidebar.getByRole('button',{name:/我的助理|工作回放|目标中心|主动工作/});

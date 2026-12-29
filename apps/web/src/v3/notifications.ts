@@ -44,7 +44,7 @@ export function newNotifications(previous: ReadonlySet<string> | null, inbox: re
     const tag = `${item.id}:${item.state}:${item.waitReason ?? ''}`;
     const category = categoryOf(item);
     if (previous.has(tag) || !category || !prefs[category] || item.handling?.actionableByMe === false) return [];
-    return [{ tag, title: `${item.publicNumber} ${sentence[category]}`, body: '在星伴中打开工作项处理', publicNumber: item.publicNumber }];
+    return [{ tag, title: `${item.publicNumber} ${sentence[category]}`, body: '在 SkyCoder 中打开工作项处理', publicNumber: item.publicNumber }];
   });
   return { keys, notices };
 }

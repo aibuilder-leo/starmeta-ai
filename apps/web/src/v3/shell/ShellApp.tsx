@@ -350,7 +350,7 @@ export function ShellApp() {
         }
       }}>
         {narrow && <header className="mobile-head"><button ref={navToggle} type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><WorkspaceIcon name="menu" size={20}/></button>
-          {route.name === 'home' || route.name === 'assistant' ? <AssistantTabs following={route.name === 'assistant'}/> : <b><StarMark/>星伴</b>}
+          {route.name === 'home' || route.name === 'assistant' ? <AssistantTabs following={route.name === 'assistant'}/> : <b><StarMark/>SkyCoder</b>}
           {route.name === 'assistant' ? <span className="mobile-spacer"/> :
             ['brief','explore','intake','goals'].includes(route.name) ? <a className="brief-home" href={shellLink('/')}>工作台</a> :
               <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
@@ -512,7 +512,7 @@ function NavPane({ go, onRemove, projectEntry, exploration, manual, createGroup,
   return (
     <aside aria-label="工作台导航" className={collapsed ? 'pane collapsed' : 'pane'}>
       <div className="rail"><button type="button" className="icon" title="展开导航" onClick={onToggle}><WorkspaceIcon name="panel"/></button></div>
-      <div className="brand"><b><StarMark/>星伴</b><button type="button" className="icon" title="收起" aria-label="收起导航" onClick={onToggle}><WorkspaceIcon name="panel"/></button></div>
+      <div className="brand"><b><StarMark/>SkyCoder</b><button type="button" className="icon" title="收起" aria-label="收起导航" onClick={onToggle}><WorkspaceIcon name="panel"/></button></div>
       <div className="nav-start">
         <button type="button" className="newchat" onClick={() => { setShowInbox(false); setSearch(undefined); drafts.startAnother(projectId); go('/'); }}><WorkspaceIcon name="write"/>新对话</button>
         <button type="button" className="nav-lookup" ref={searchButton} aria-label="搜索工作台" title="搜索工作台" aria-expanded={search!==undefined}
@@ -764,8 +764,8 @@ function MainPane({ teamAccess, removed, speech, briefing, narrow, openActivity,
           draft.insert(example, 0, example.length);
         } else draft.input.current?.focus();
       }}/>}
-      placeholder={activeMode === 'task' ? '描述希望星伴完成的工作和验收条件…' :
-        activeMode === 'analysis' ? '想查哪段代码、哪个问题？星伴会附上文件和行号…' : placeholder}
+      placeholder={activeMode === 'task' ? '描述希望 SkyCoder 完成的工作和验收条件…' :
+        activeMode === 'analysis' ? '想查哪段代码、哪个问题？SkyCoder 会附上文件和行号…' : placeholder}
       busy={sending} send={() => void send()} chatId={chatId} running={running} unavailable={connection === 'unavailable'}>
       {!chatId && (projectId ? <label className="pick-project"><WorkspaceIcon name="folder" size={16}/><select className="bind project-choice" aria-label="新对话关联项目" title={projectName}
         value={projectId} disabled={posting || opening === scope} onChange={event => { setCardError(''); onProjectChange(event.target.value); }}>
@@ -785,7 +785,7 @@ function MainPane({ teamAccess, removed, speech, briefing, narrow, openActivity,
               <Daybreak/>
               <Today/>
               <h1>今天要做什么？</h1>
-              {!boundProject && <p>先聊想法，接入项目后就能请星伴查看代码。</p>}
+              {!boundProject && <p>先聊想法，接入项目后就能请 SkyCoder 查看代码。</p>}
             </div>
             {composer(canAssign ? '提个问题，或说“帮我修复…”起草任务' : '输入想讨论的问题…', true)}
             {canAssign && !shortcut && activeMode !== 'analysis' && <div className="work-actions">
@@ -836,7 +836,7 @@ function MainPane({ teamAccess, removed, speech, briefing, narrow, openActivity,
 function Turn({ turn, draft }: { turn: ChatTurn; draft: ReturnType<typeof useChatDraft> }) {
   return <>
     <div className="m me"><Question text={turn.text} /></div>
-    <div className="m"><AssistantMark/><div className="body"><div className="who">星伴<small>助手</small></div><ChatReply turn={turn} draft={draft} />
+    <div className="m"><AssistantMark/><div className="body"><div className="who">SkyCoder<small>助手</small></div><ChatReply turn={turn} draft={draft} />
       {turn.reviewTaskId && <div className="card blue"><a className="btn ink" href={shellLink('/g/' + encodeURIComponent(turn.reviewTaskId))}>进入任务群</a></div>}</div></div>
   </>;
 }

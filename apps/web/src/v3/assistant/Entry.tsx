@@ -66,7 +66,7 @@ export function AssistantNav({ active, openHome }: { active: boolean; openHome?:
 
 export function AssistantTabs({ following = false }: { following?: boolean }) {
   const { count } = useContext(Entry);
-  const chat = <><StarMark/>星伴对话</>;
+  const chat = <><StarMark/>SkyCoder 对话</>;
   if (count === 'off' || count === 'loading') {
     return following ? <a className="pa-chat" href={shellLink('/')}>{chat}</a> : <b className="pa-chat">{chat}</b>;
   }

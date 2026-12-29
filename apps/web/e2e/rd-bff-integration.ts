@@ -229,7 +229,7 @@ try {
   expect(created.request().postDataJSON()).toMatchObject({ name: '小星', projectIds: [] });
   await expect(page).toHaveURL(/#\/v3\/dm\/[^/?]+$/);
   const employeeId = page.url().split('/dm/')[1]!;
-  await expect(nav.getByRole('button', { name: /数字员工|星伴 主 Agent/ })).toHaveCount(0);
+  await expect(nav.getByRole('button', { name: /数字员工|SkyCoder 主 Agent/ })).toHaveCount(0);
   await expect(nav.getByRole('button', { name: /我的助理/ })).toBeVisible();
   await expect(nav.getByRole('button', { name: /小星/ })).toHaveCount(0);
   const assignments = page.getByTestId('employee-projects');

@@ -97,7 +97,7 @@
 .sm-shell .sm-brief .brief-note:hover { background: var(--accent-bg); }
 .sm-shell .brief-original { grid-column: 1 / -1; font-size: 13px; }
 .sm-shell .brief-original summary { font-weight: 550; color: var(--fg-2); }
-.sm-shell .brief-original p { padding: 10px 0; }
+.sm-shell .brief-original > .task-text { padding: 10px 0; }
 .sm-shell .brief-use,.sm-shell .brief-lanes > :is(a,div) { display: flex; align-items: center; gap: 14px; color: var(--fg-2); text-align: left; padding: 11px 4px; font-size: 13px; }
 .sm-shell .brief-use+.brief-use,.sm-shell .brief-lanes > *+*,.sm-shell .brief-uses+.brief-uses { border-top: 1px solid var(--line); }
 .sm-shell .brief-uses+.brief-uses { padding-top: 10px; }
@@ -113,7 +113,7 @@
 .sm-shell .brief-item p { font-size: 13.5px; margin: 4px 0; }
 .sm-shell .brief-item + .brief-item,.sm-shell .brief-panel>p+.brief-item,.sm-shell .brief-activity li+li { border-top: 1px solid var(--line); }
 .sm-shell .brief-item:last-child { padding-bottom: 0; }
-.sm-shell .brief-item code { display: block; }
+.sm-shell .brief-item > code { display: block; }
 .sm-shell .brief-review-line { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 9px; }
 .sm-shell .brief-review-line .brief-text { max-width: 100%; }
 .sm-shell .brief-basis { background: var(--bg); color: var(--fg-2); border-radius: 5px; padding: 1px 6px; font-size: 12px; }

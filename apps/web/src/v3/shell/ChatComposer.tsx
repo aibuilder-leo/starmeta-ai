@@ -71,7 +71,7 @@ type Draft = ReturnType<typeof useChatDraft>;
 
 export function Question({ text }: { text: string }) {
   const [original, setOriginal] = useState(false);
-  const structured = /^(?:`{3,}|~{3,})[^\n]*\n|^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*\|[ :|-]*$/m.test(text);
+  const structured = /[`*_~[\]<>|\\]|^\s*(?:#{1,6}|[-+]|\d+[.)])\s|^ {4}\S|^[-=]{3,}\s*$/mu.test(text);
   return <div className="bubble">
     {structured && !original ? <Markdown className="shell-answer" headingTag="h2" text={text} /> : text}
     {structured && <button type="button" className="original-message" onClick={() => setOriginal(!original)}>

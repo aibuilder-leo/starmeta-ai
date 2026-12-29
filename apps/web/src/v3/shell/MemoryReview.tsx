@@ -1,3 +1,4 @@
+import { Question } from './ChatComposer';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { GrowthDecisionReceipt, GrowthMemoryReview } from '@starmeta-ai/contracts/rd/browser';
 import { decisionMessage } from '../employee/growth-history';
@@ -99,7 +100,7 @@ function Review({ user, projectName, projectId, employeeId, memoryId, version, r
           <div className="acts"><button type="button" className="btn" onClick={close}>刷新记录</button></div></>
           : !detail ? <p role="status">正在读取原文…</p> : <>
             <div className="memory-context">{projectName} · {detail.scope === 'project' ? '项目约定' : '员工记忆'} · 版本 {detail.revision}</div>
-            <div className="memory-text">{detail.text}</div>
+            <div className="memory-text">{detail.text && <Question text={detail.text}/>}</div>
             {detail.cloudSync && <CloudSync sync={detail.cloudSync} projectId={projectId} memoryId={memoryId}
               version={detail.version} revision={detail.revision} disabled={busy} />}
             {!detail.canConfirm && !detail.canForget ? <p>仅项目负责人和审批人可以处理这条记忆。</p>

@@ -257,7 +257,7 @@ test('WPS hides the action when the project has no pending meetings', async ({ p
 test('refusing WPS meeting access does not submit a code or expose SDK diagnostics', async ({ page, baseURL }) => {
   const { posts } = await meetings(page, baseURL!, 'wps', 1);
   const panel = page.getByRole('region', { name: 'WPS 会议授权' });
-  const input = panel.getByLabel('星伴私信确认码');
+  const input = panel.getByLabel('WPS 私信确认码');
   await input.fill('DAD00E00');
   await panel.getByRole('button', { name: '确认并授权整理' }).click();
   await page.waitForFunction(() => window.testWpsAccess?.length === 1);
@@ -276,7 +276,7 @@ test('a host chooses one source per click, retries the same confirmation and ref
   await expect(panel).toContainText('不保存个人令牌');
   expect(grants[0]!.url()).toBe(portal + '/rd-api/api/wps/meeting-grant?projectId=p1');
   await expect(panel.getByRole('radio', { name: '普通纪要' })).toBeChecked();
-  const input = panel.getByLabel('星伴私信确认码');
+  const input = panel.getByLabel('WPS 私信确认码');
   const submit = panel.getByRole('button', { name: '确认并授权整理' });
   await input.fill('ABCDEFGH');
   await expect(submit).toBeDisabled();

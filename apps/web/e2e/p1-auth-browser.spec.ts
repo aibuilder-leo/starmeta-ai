@@ -482,7 +482,7 @@ test('a session stream 401 stops background requests and keeps the login action 
   const before = backgroundRequests.slice();
   await page.clock.fastForward(12_000);
   await expect(page).toHaveURL(target);
-  await expect(page.getByRole('heading', { name: '登录星伴' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '登录 SkyCoder' })).toBeVisible();
   expect(backgroundRequests).toEqual(before);
   expect(backgroundRequests).not.toContain(loginPath);
 });

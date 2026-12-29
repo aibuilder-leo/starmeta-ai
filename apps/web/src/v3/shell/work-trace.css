@@ -1,0 +1,40 @@
+.sm-shell .work-trace {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  grid-column: 1 / -1;
+}
+.sm-shell .task-pane .work-trace { grid-template-columns: minmax(0, 1fr); margin-block: 14px; }
+.sm-shell .work-trace > :is(a,button) {
+  --trace: var(--accent);
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  gap: 12px;
+  text-decoration: none;
+  text-align: left;
+  font: inherit;
+  background: linear-gradient(115deg, color-mix(in srgb,var(--trace) 6%,var(--panel)), var(--panel));
+  color: var(--fg-2);
+  padding: 14px;
+  border: 1px solid color-mix(in srgb,var(--trace) 15%,var(--line));
+  border-radius: 14px;
+  cursor: pointer;
+}
+.sm-shell .work-trace > [data-phase="learning"] { --trace: var(--ok, var(--accent)); }
+.sm-shell .work-trace > :is(a,button):is(:hover,:focus-visible) { border-color: var(--trace); }
+.sm-shell .trace-icon { display: grid; place-items: center; width: 32px; height: 32px; color: var(--trace); background: color-mix(in srgb,var(--trace) 10%,var(--panel)); border-radius: 10px; }
+.sm-shell .work-trace strong { font-size: 14px; font-weight: 600; color: var(--fg); }
+.sm-shell .work-trace span > span { display: block; font-size: 13px; line-height: 1.65; margin-top: 3px; text-wrap: balance; overflow-wrap: anywhere; }
+.sm-shell .work-trace > * > svg { transform: rotate(-90deg); align-self: center; color: var(--fg-3); }
+
+.sm-shell .intake-request {
+  width: fit-content;
+  max-width: min(100%, 680px);
+  padding: 14px 17px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.sm-shell .intake-request .task-byline { justify-content: flex-start; margin-bottom: 8px; flex-wrap: wrap; }
+.sm-shell .intake-request .task-byline :is(b,svg) { color: var(--accent); }
+.sm-shell .intake-request .bubble { font-size: 14px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }

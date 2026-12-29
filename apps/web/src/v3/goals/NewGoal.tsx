@@ -90,10 +90,10 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
     await send({action:'draft',requestId:last.current.id,brief:result.data});
   }
   return <form onSubmit={submit} className="goal-form">
-    <div className="goal-heading"><div><h1>委托目标</h1><p>{seed?.origin?'来自已采纳建议。请只保留适合目标项目的内容。':'星伴会按项目权限安排分工。先查看工作计划，确认后再开工。'}</p></div></div>
+    <div className="goal-heading"><div><h1>委托目标</h1><p>{seed?.origin?'来自已采纳建议。请只保留适合目标项目的内容。':'SkyCoder 会按项目权限安排分工。先查看工作计划，确认后再开工。'}</p></div></div>
     {!projects.length&&<p role="status">暂无可委托的项目。请先确认项目的云端检出授权及本人派工权限。</p>}
     <fieldset disabled={busy||!projects.length}>
-      <label>希望星伴负责什么？
+      <label>希望 SkyCoder 负责什么？
         <textarea value={text} rows={3} maxLength={1200} required autoFocus placeholder="例如，下周五前修复订单重复导入，每天同步进展。"
           onChange={e=>{write(e.target.value);suggest(false);}} onBlur={()=>{if(!manual&&!seed&&!suggested)infer(text);}}/>
       </label>
@@ -128,7 +128,7 @@ export function NewGoal({center,seed,projectId,busy,send,shell}:{
             <input type="checkbox" checked={priorities.includes(p)} onChange={e=>include(e.target.checked?[...priorities,p]:priorities.filter(x=>x!==p))}/>{p}</label>)}</div>
           <p>{galaxy.goalOnly?'目标生效后才自动接手对应问题。':'项目已有独立自动接单规则，目标不会缩小原授权。'}
             授权至 {new Date(galaxy.expiresAt).toLocaleString('zh-CN')}，历史问题沿用接单设置。</p></>
-          : <p>请在已绑定的项目打开「主动工作」里的「主动接单」，授权星伴自动生成修复补丁。可限定为仅接目标范围内的问题。</p>}
+          : <p>请在已绑定的项目打开「主动工作」里的「主动接单」，授权 SkyCoder 自动生成修复补丁。可限定为仅接目标范围内的问题。</p>}
         {shell&&selected&&<a href={adminLink('project','intake',selected)}>查看接单授权</a>}
       </div> : selected&&!staff.length&&<p className="goal-note">请先为这个项目配置有{mode==='analysis'?'代码读取和分析':'开发和测试'}权限的执行岗位。</p>}
       <label>截止时间（本地时间，留空持续跟进）<input type="datetime-local" value={date} required={chooseDeadline}
