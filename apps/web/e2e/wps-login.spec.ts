@@ -243,6 +243,20 @@ test('the linked WPS connector offers account management without manual document
   await expect(card.getByText(/预览文本|选择群聊|群消息/)).toHaveCount(0);
 });
 
+test('a secondary workbench explains where to connect without offering personal authorization',async({page,baseURL})=>{
+  await meetings(page,baseURL!,'oidc',1);
+  await page.route('**/rd-api/api/overview',route=>route.fulfill({json:{
+    projects:[],employees:[],inbox:[],active:[],recent:[],sessions:{inbox:[],active:[],recent:[]},
+    projectRegistration:{allowed:false,issuer:'https://id.example.test',wpsConnector:true},triggers:[],errors:[],
+  }}));
+  await page.route('**/rd-api/api/wps/connection',route=>route.fulfill({json:{status:'primary_only'}}));
+  await page.goto(portal+'/?settings=1#/v3/admin/settings/connectors?shell=3');
+  const card=page.getByRole('region',{name:'WPS 个人连接器'});
+  await expect(card.getByText(/个人授权仅在线上开放/)).toBeVisible();
+  await expect(card.getByRole('button')).toHaveCount(0);
+  await expect(card.getByRole('checkbox')).toHaveCount(0);
+});
+
 test('personal meeting confirmation stays on this workbench and opens without sending a code',async({page,baseURL})=>{
   await meetings(page,baseURL!,'oidc',1,{personal:true});
   const link=page.getByRole('link',{name:'确认本场 WPS 会议'});

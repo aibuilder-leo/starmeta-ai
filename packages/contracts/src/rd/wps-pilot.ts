@@ -141,7 +141,7 @@ export const WpsMeetingGrantInfo = z.strictObject({ appId: id, pending: z.number
 // The project overview may open the configured WPS app. No confirmation or OAuth code travels in the link.
 export const WpsMeetingEntry = z.strictObject({
   // No external redirect for workbench confirmation. The browser builds a same-origin link.
-  personal: z.literal(true).optional(),
+  personal: z.union([z.literal(true),z.literal('import_only')]).optional(),
   launch: z.string().max(2048).refine(value => {
     try {
       const link = new URL(value);
@@ -182,7 +182,7 @@ export const WpsConnection = z.discriminatedUnion('status', [
   z.strictObject({status:z.literal('challenge'), challenge:z.uuid(), userCode:z.string().regex(/^[A-Za-z0-9-]{4,32}$/),
     expiresAt:z.int().positive(), interval:z.int().positive()}),
   z.strictObject({status:z.literal('connected'),documents:z.boolean().optional()}),
-  z.strictObject({status:z.enum(['scope','disconnected','pending','expired','identity','denied','unavailable'])}),
+  z.strictObject({status:z.enum(['primary_only','scope','disconnected','pending','expired','identity','denied','unavailable'])}),
 ]);
 export type WpsConnection = z.infer<typeof WpsConnection>;
 export const WpsConnectionRequest = z.strictObject({ projectId:id.optional(), command:WpsConnect });
@@ -213,7 +213,7 @@ export type WpsCliRead = z.infer<typeof WpsCliRead>;
 
 const transcriptResult = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), text: WpsTranscript, truncated: z.boolean() }),
-  z.strictObject({ status: z.enum(['identity', 'forbidden', 'pending', 'empty', 'unavailable']) }),
+  z.strictObject({ status: z.enum(['primary_only', 'identity', 'forbidden', 'pending', 'empty', 'unavailable']) }),
 ]);
 
 export const WpsGatewayRpc = {

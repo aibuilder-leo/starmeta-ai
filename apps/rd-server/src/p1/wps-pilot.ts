@@ -159,6 +159,8 @@ export class WpsPilotBridge {
     return this.opts.meetings && (!this.opts.meetingHosts || this.opts.meetingHosts.includes(id));
   }
 
+  get importOnly() { return this.opts.sharedApp==='secondary'; }
+
   hasMeetingGrant(caller: CallerContext, projectId: string) {
     const { pilot, minutes, gateway } = this.opts;
     if (!minutes || !this.canHost(caller.subjectId) || !(gateway.hostTranscript || gateway.personalTranscript) || projectId !== pilot.projectId) return false;

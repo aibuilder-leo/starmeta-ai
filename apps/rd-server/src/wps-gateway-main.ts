@@ -11,13 +11,7 @@ function required(name: string): string {
 
 try {
   const pilot = WpsPilot.parse(JSON.parse(required('PILOT')));
-  const personal = process.env.STARMATE_WPS_PERSONAL_APP_ID !== undefined ||
-    process.env.STARMATE_WPS_PERSONAL_APP_SECRET_FILE !== undefined;
   const gateway = await launchWpsGateway({
-    ...(personal ? { personalApp: {
-      appId: required('PERSONAL_APP_ID'),
-      appSecret: readFileSync(required('PERSONAL_APP_SECRET_FILE'), 'utf8').trimEnd(),
-    } } : {}),
     host: process.env.STARMATE_WPS_GATEWAY_HOST?.trim() || '127.0.0.1',
     port: Number(process.env.STARMATE_WPS_GATEWAY_PORT ?? '8443'),
     tlsDir: required('TLS_DIR'), dataDir: required('DATA_DIR'), pilot,
