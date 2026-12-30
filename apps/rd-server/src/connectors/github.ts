@@ -57,7 +57,11 @@ export class GithubUserAuth {
   ) {
     this.flow = config.device ? 'device' : 'web';
   }
-  private async post(path: 'device/code' | 'oauth/access_token', params: Record<string, string>) {
+  private async post(
+    path: 'device/code' | 'oauth/access_token',
+    params: Record<string, string>,
+    attempt = 0
+  ): Promise<Record<string, unknown>> {
     try {
       const res = await this.request('https://github.com/login/' + path, {
         method: 'POST',
@@ -69,10 +73,23 @@ export class GithubUserAuth {
       });
       if (!res.ok) {
         await res.body?.cancel();
+        if (params.device_code && res.status >= 500 && !res.headers.has('retry-after'))
+          return { error: 'temporarily_unavailable' };
         throw unavailable();
       }
       return z.record(z.string(), z.unknown()).parse(await readBoundedJson(res, 32768));
-    } catch {
+    } catch (error) {
+      // A cold relay can time out before the TLS handshake. Never replay an
+      // authorization code exchange or rotate a refresh token twice.
+      if (error instanceof RdError) throw error;
+      const cause = error instanceof Error ? (error.cause as NodeJS.ErrnoException | undefined) : undefined;
+      if (path === 'device/code' && cause?.code === 'UND_ERR_CONNECT_TIMEOUT' && attempt < 2)
+        return this.post(path, params, attempt + 1);
+      if (
+        params.device_code &&
+        (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError'))
+      )
+        return { error: 'temporarily_unavailable' };
       throw unavailable();
     }
   }
@@ -165,6 +182,10 @@ export class GithubUserAuth {
         grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       });
       this.get(session, id);
+      if (result.error === 'temporarily_unavailable') {
+        p.interval = Math.max(p.interval, Math.min(60, p.interval * 2));
+        return { interval: p.interval, reconnecting: true };
+      }
       if (result.error === 'slow_down') p.interval += 5;
       if (result.error === 'slow_down' || result.error === 'authorization_pending') return { interval: p.interval };
       try {

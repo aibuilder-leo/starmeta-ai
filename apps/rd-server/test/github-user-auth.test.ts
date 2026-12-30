@@ -91,11 +91,57 @@ it('uses only the public client ID for device flow and refresh, while web login 
   expect(githubUser?.device).toBe(true);
   const refresh = randomBytes(20).toString('hex');
   const token = randomBytes(20).toString('hex');
-  const auth = new GithubUserAuth(githubUser!, async (_, init) => {
-    const fields = Object.fromEntries(new URLSearchParams(String(init?.body)));
-    expect(fields).toEqual({ client_id: 'example', grant_type: 'refresh_token', refresh_token: refresh });
-    return Response.json({ access_token: token, expires_in: 3600 });
-  }, '');
+  const auth = new GithubUserAuth(
+    githubUser!,
+    async (_, init) => {
+      const fields = Object.fromEntries(new URLSearchParams(String(init?.body)));
+      expect(fields).toEqual({ client_id: 'example', grant_type: 'refresh_token', refresh_token: refresh });
+      return Response.json({ access_token: token, expires_in: 3600 });
+    },
+    ''
+  );
   const result = await auth.refresh({ provider: 'github', token, oauth: { clientId: 'example', refresh } });
   expect(result?.token).toBe(token);
+});
+
+it('keeps the same device challenge on a temporary disconnect and backs off until authorized', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const code = randomBytes(20).toString('hex');
+  let starts = 0;
+  let polls = 0;
+  const auth = new GithubUserAuth(
+    { clientId: 'example', device: true },
+    async (url, init) => {
+      if (String(url).endsWith('/device/code')) {
+        if (++starts === 1) throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } });
+        return Response.json({
+          device_code: code,
+          user_code: 'ABCD-1234',
+          interval: 5,
+          expires_in: 899,
+          verification_uri: 'https://github.com/login/device',
+        });
+      }
+      expect(new URLSearchParams(String(init?.body)).get('device_code')).toBe(code);
+      if (++polls === 1) throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+      if (polls === 2) return new Response(null, { status: 503 });
+      return Response.json({ access_token: randomBytes(20).toString('hex') });
+    },
+    ''
+  );
+  const login = await auth.start('owner', null);
+  if (login.flow !== 'device') throw Error('expected device flow');
+  const bind = vi.fn(async () => {});
+  const poll = () => auth.poll('owner', login.challenge, bind);
+  vi.setSystemTime(Date.now() + 5000);
+  expect(await poll()).toEqual({ interval: 10, reconnecting: true });
+  vi.setSystemTime(Date.now() + 6000);
+  await poll();
+  expect(polls).toBe(1);
+  vi.setSystemTime(Date.now() + 4000);
+  expect(await poll()).toEqual({ interval: 20, reconnecting: true });
+  vi.setSystemTime(Date.now() + 20000);
+  await poll();
+  expect(starts).toBe(2);
+  expect(bind).toHaveBeenCalledOnce();
 });

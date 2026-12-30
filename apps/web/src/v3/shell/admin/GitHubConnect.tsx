@@ -38,16 +38,18 @@ export function GitHubConnect({
     const poll = async () => {
       try {
         if (Date.now() >= expiresAt) throw Error('授权码已过期，请重新连接 GitHub。');
-        const result = await request<{ ok?: boolean; interval?: number }>(
+        const result = await request<{ ok?: boolean; interval?: number; reconnecting?: boolean }>(
           { action: 'github-poll', challenge },
           c.signal
         );
         if (c.signal.aborted) return;
         if (result.interval) {
+          setError(result.reconnecting ? 'GitHub 连接暂时中断，正在重试。请保留此页，无需重新输入已提交的短码。' : '');
           timer = setTimeout(poll, result.interval * 1000 + 200);
           return;
         }
         if (!result.ok) throw Error('未完成 GitHub 授权，请重试。');
+        setError('');
         setWaiting(undefined);
         onSuccess.current();
       } catch (e) {
@@ -111,6 +113,7 @@ export function GitHubConnect({
             className="btn sm"
             onClick={() => {
               void request({ action: 'github-cancel', challenge: waiting.challenge }).catch(() => undefined);
+              setError('');
               setWaiting(undefined);
             }}
           >

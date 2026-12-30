@@ -192,6 +192,7 @@ try {
     const pending = path.endsWith('/work-report') || (basePath && reportRequests.length <= 5);
     return Response.json({ code: 200, data: { status: pending ? 'pending' : 'success', record_id: 42 } });
   });
+  let polls = 0;
   opened = openServer(dir, {
     kstaff: { client, wait: async () => {}, product: { employeeCode: 'demo', metricIds: { reviewed: 4, accepted: 5, firstPassRate: 6 } } },
     knowledgeClient: { id: 'agentkit-http', configured: true, async search() { return { ok: true, hits: [] }; } },
@@ -203,7 +204,9 @@ try {
         switch (new URL(String(input)).pathname) {
           case '/login/device/code': return Response.json({ device_code: 'server-only-code', user_code: 'TEST-1234',
             expires_in: 90, interval: 1, verification_uri: 'https://github.com/login/device' });
-          case '/login/oauth/access_token': return Response.json({ access_token: randomBytes(24).toString('hex') });
+          case '/login/oauth/access_token':
+            if (++polls === 1) throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+            return Response.json({ access_token: randomBytes(24).toString('hex') });
           case '/user': return Response.json({ login: 'fixture-owner' });
           case '/v1/base/bpm/user': return Response.json({ code: 0, data: { username: 'fixture-git', companyName: 'team' } });
           case '/v1/code/v2/repos': return Response.json({ code: 0, data: [] });
@@ -259,7 +262,10 @@ try {
   const auth = await popup;
   await expect(auth).toHaveURL('https://github.com/login/device');
   await expect(github.getByText('TEST-1234')).toBeVisible();
+  await expect(github.getByText(/GitHub 连接暂时中断/)).toBeVisible();
+  await expect(github.getByText('TEST-1234')).toBeVisible();
   await expect(github.getByText('fixture-owner')).toBeVisible();
+  await expect(github.getByText(/GitHub 连接暂时中断/)).toHaveCount(0);
   await auth.close();
   const fixture = randomBytes(24).toString('hex');
   await connectors.getByRole('button',{name:'连接 Galaxy'}).click();
@@ -287,7 +293,7 @@ try {
   await github.getByRole('button',{name:'验证并保存'}).click();
   await expect(github.getByRole('button',{name:'改用个人 Token'})).toBeEnabled();
   expect(payloads.join('')).not.toContain(fixture);
-  expect(payloads.map(body=>JSON.parse(body).action)).toEqual(['github-login','github-poll','prepare','sealed','prepare','sealed','prepare','sealed']);
+  expect(payloads.map(body=>JSON.parse(body).action)).toEqual(['github-login','github-poll','github-poll','prepare','sealed','prepare','sealed','prepare','sealed']);
   await connectors.close();
   const session = async () => (await owner.context().cookies(entry + '/rd-api/api/auth/me')).find(c => c.name.endsWith('-session'));
   expect(await session()).toMatchObject({ httpOnly: true, secure: false, path: basePath || '/' });
