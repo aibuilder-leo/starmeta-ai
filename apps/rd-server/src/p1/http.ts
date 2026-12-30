@@ -33,6 +33,7 @@ import { canRegisterProject, projectOwnerDirectory, registerOwnedProject, type P
 import type { P1Operations, P1OperationsPort } from './operations';
 import { MAX_ATTENTION_ITEMS, type P1Attention } from './attention';
 import { P1AttentionRemind } from './attention-remind';
+import { githubCallback } from '../connectors/github';
 import { myPath,grantPath } from '../connectors/http';
 import { repositoryReadRoutes, repositoryWriteRoutes } from '../repositories/http';
 import type { RegisterRepository } from '../repositories/connections';
@@ -113,7 +114,7 @@ const protectedReadRoutes = new Set([
   '/api/projects/:id/intake',
   '/api/groups/candidates', '/api/groups/:id/works',
   githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/meetings/review', '/api/groups', '/api/groups/invitees', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
-  myPath,grantPath,
+  myPath,grantPath,githubCallback,
   ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
   '/api/auth/me',

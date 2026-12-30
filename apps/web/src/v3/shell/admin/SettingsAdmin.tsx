@@ -61,10 +61,14 @@ export function SettingsAdmin({ tab, overview, identity, refresh, onHire }: { ta
   ] : [['每名员工每周用量上限', formatHours(DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs)], ['单个工作项运行上限', formatHours(initialBudget().maxWallMs)],
     ['同时进行的工作项', DEFAULT_EMPLOYEE_BUDGET.maxConcurrentWorkItems + ' 个']];
   return <div className={`admin-settings admin-settings-${tab}`}>
-    {tab==='connectors'&&identity?.provider!=='wps'&&<>
+    {tab==='connectors'&&identity?.provider!=='wps'&&<div className="cx-stack">
+      <div>
+        <h2>我的连接器</h2>
+        <p>每个平台只需连接一次。项目单独授权，成员看不到你的凭据。</p>
+      </div>
       {overview?.projectRegistration?.wpsConnector&&<WpsConnector key={'wps-'+identity?.userId}/>}
       {overview?.projectRegistration?.selfService?.connectors&&<MyConnectors key={identity?.userId} refresh={refresh}/>}
-    </>}
+    </div>}
     {tab === 'account' && <><section className="admin-card admin-profile-card"><div className="pro"><Av lg name={name} color={meColor} /><div className="grow"><b>{name}</b><div className="tiny">{oidcMode ? '企业登录' : '本地开发'}</div></div>
       {identity?.platformAdmin && <span className="chip">平台管理员</span>}</div>
       <Row label="负责的项目"><div className="assigned-list">

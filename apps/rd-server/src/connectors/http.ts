@@ -6,6 +6,7 @@ import type { P1Http } from '../p1/http';
 import { registerPersonalCheckout } from '../p1/project-admin';
 import type { RepositoryConnections } from '../repositories/connections';
 import type { ConnectorIntake } from './intake';
+import { githubCallback } from './github';
 import { Checkouts } from './checkouts';
 import { CredentialBoxes } from './credential-box';
 import { changed, denied, invalid } from './vault';
@@ -49,6 +50,31 @@ export function registerConnectors(
     routes.addHook('onRequest', async (_, reply) => {
       reply.header('Cache-Control', 'private, no-store');
     });
+    routes.get(githubCallback, async (req, reply) => {
+      reply.header('Referrer-Policy', 'no-referrer');
+      const back = (status: string) =>
+        reply.redirect(
+          repos.basePath + '/?github-connection=' + status + '#/v3/admin/settings/connectors?shell=3',
+          303
+        );
+      try {
+        const { caller, guard, sessionHash } = session(req);
+        guard();
+        const { state, code } = z
+          .object({
+            state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+            code: z.string().max(256).optional(),
+          })
+          .parse(req.query);
+        const login = await (vault.github ?? denied()).finish(sessionHash, state, code ?? '');
+        guard();
+        await vault.bind(caller, login.secret, login.version, guard);
+        intake.sync();
+        return back('connected');
+      } catch {
+        return back('failed');
+      }
+    });
     routes.get(myPath, async (req) => {
       const { caller, sessionHash } = session(req);
       const { checkout } = req.query as { checkout?: string };
@@ -74,7 +100,30 @@ export function registerConnectors(
       } else {
         guard();
         if (cmd.action === 'prepare') return boxes?.prepare(sessionHash) ?? denied();
-        if (cmd.action === 'sealed') {
+        if (cmd.action === 'github-login') {
+          vault.check(user, 'github', cmd.version);
+          const login = await (vault.github ?? denied()).start(sessionHash, cmd.version);
+          guard();
+          return login;
+        }
+        if (cmd.action === 'github-cancel') {
+          vault.github?.cancel(sessionHash, cmd.challenge);
+          return { ok: true };
+        }
+        if (cmd.action === 'github-poll') {
+          const waiting = await (vault.github ?? denied()).poll(
+            sessionHash,
+            cmd.challenge,
+            (secret, version, check) => {
+              guard();
+              return vault.bind(c, secret, version, () => {
+                guard();
+                check();
+              });
+            }
+          );
+          if (waiting) return waiting;
+        } else if (cmd.action === 'sealed') {
           const binding = boxes?.open(sessionHash, cmd) ?? denied();
           await vault.bind(c, binding.secret, binding.version, guard);
         } else if (cmd.action === 'bind' || cmd.action === 'import') {
@@ -82,7 +131,9 @@ export function registerConnectors(
           const secret = cmd.action === 'bind' ? cmd.secret : (vault.staged(c, cmd.provider, true) ?? denied());
           await vault.bind(c, secret, cmd.version, guard);
         } else if (cmd.action === 'test') {
-          const result = await vault.probe(vault.secret(user, cmd.provider, cmd.version));
+          const secret = await vault.usable(user, cmd.provider, cmd.version);
+          guard();
+          const result = await vault.probe(secret);
           guard();
           if (vault.check(user, cmd.provider, cmd.version)?.account !== result.account) return changed();
           db.run('UPDATE personal_connectors SET verified_at=? WHERE version=?', new Date().toISOString(), cmd.version);
@@ -149,7 +200,8 @@ export function registerConnectors(
         if (!row || !repository) return invalid('该仓库由原接入方式管理，请从我的连接器接入新项目');
         const { provider } = repository;
         const version = cmd.action === 'verify' ? (vault.entry(user, provider)?.version ?? denied()) : cmd.credential;
-        const secret = vault.secret(user, provider, version);
+        const secret = await vault.usable(user, provider, version);
+        guard();
         const result = await vault.probe(secret, row.repository, cmd.action === 'repository' && cmd.publish);
         guard();
         p1.requireProjectRead(req, id);

@@ -11,6 +11,7 @@ import type {
 import { browserRequestId } from '../../../browser-request-id';
 import { rd } from '../../http';
 import { adminLink } from '../route';
+import { GitHubConnect } from './GitHubConnect';
 import './connectors.css';
 
 const labels = { github: 'GitHub', ezone: 'EzOne', galaxy: 'Galaxy' };
@@ -18,8 +19,8 @@ const mine = '/api/me/connectors';
 const accountLink = adminLink('settings', 'connectors');
 const tips = {
   github: '检出仓库，按授权订阅 Issue、推送分支或创建 PR。',
-  ezone: '检出仓库，按授权同步基线或提交 Galaxy 修复评审。',
-  galaxy: '只读同步指定项目和需求下的问题，接单规则需单独开启。',
+  ezone: '用个人 Key 自动识别企业和 Git 账号，可接入多个仓库。',
+  galaxy: '连接后，在项目「连接」里选择要同步的问题范围。默认不自动接单。',
 };
 const field = (data: FormData, key: string) => String(data.get(key) ?? '').trim();
 const scopeOf = (data: FormData): GalaxyScope => ({
@@ -74,6 +75,15 @@ function useConnections(refresh: () => void, id?: string) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (id) return;
+    const url = new URL(location.href);
+    const result = url.searchParams.get('github-connection');
+    if (!result) return;
+    url.searchParams.delete('github-connection');
+    history.replaceState(history.state, '', url.href);
+    if (result === 'failed') setError('GitHub 授权未完成。请检查账号和应用权限，重新连接。');
+  }, [id]);
   const path = id ? '/api/projects/' + encodeURIComponent(id) + '/delegations' : mine;
   const requestKey = useRef<{ body: string; key: string } | undefined>(undefined);
   useEffect(() => {
@@ -194,25 +204,45 @@ function useConnections(refresh: () => void, id?: string) {
       {(busy || (!user && !error)) && <p role="status">正在核对连接和权限…</p>}
     </>
   );
-  return { user, project, send, busy, notice, checkout };
+  return {
+    user,
+    project,
+    send,
+    busy,
+    notice,
+    checkout,
+    connected: () => {
+      setTick((v) => v + 1);
+      setError('');
+      setMessage('GitHub 已连接');
+      refresh();
+    },
+  };
 }
 
+type CardForm = 'bind' | 'create' | 'remove';
 type Send = ReturnType<typeof useConnections>['send'];
 function ConnectorCard({
   item,
+  form,
+  setForm,
+  connected,
   canBind,
   send,
   busy,
   checking,
 }: {
   item: MyConnector;
+  form?: CardForm;
+  setForm: (next?: CardForm) => void;
+  connected: () => void;
   canBind: boolean;
   checking: boolean;
   send: Send;
   busy: boolean;
 }) {
   const { provider, bound, importReady } = item;
-  const [form, setForm] = useState<'bind' | 'create' | 'remove'>();
+  const githubLogin = item.githubLogin === 'web' && location.protocol !== 'https:' ? undefined : item.githubLogin;
   const name = labels[provider];
   const version = bound?.version ?? null;
   const act = (action: string, extra: Record<string, unknown>, text: string) =>
@@ -232,37 +262,35 @@ function ConnectorCard({
         '项目已接入'
       );
     } else {
-      const secret = {
-        provider,
-        token: field(data, 'secret'),
-        ...(provider === 'ezone'
-          ? { username: field(data, 'username'), company: field(data, 'company') }
-          : provider === 'galaxy'
-            ? { scope: scopeOf(data) }
-            : {}),
-      };
+      const secret = { provider, token: field(data, 'secret') };
       (event.currentTarget.elements.namedItem('secret') as HTMLInputElement).value = '';
       void send({ action: 'bind', secret, version }, name + ' 已连接', () => setForm(undefined));
     }
   };
   return (
-    <section className="admin-card cx-card">
+    <section className="admin-card cx-card" aria-label={name}>
       <div className="cx-title">
-        <b>{name}</b>
-        <span className={'chip' + (bound ? ' ok' : '')}>{bound ? '已绑定' : '未绑定'}</span>
+        <div>
+          <b>{name}</b>
+          <span className="tiny cx-origin">{item.origin}</span>
+        </div>
+        <span className={'chip' + (bound && !bound.reauthorize ? ' ok' : '')}>
+          {bound?.reauthorize ? '需重新连接' : bound ? '已连接' : '未连接'}
+        </span>
       </div>
-      <div className="tiny">{item.origin}</div>
       <p>{tips[provider]}</p>
       {bound && (
         <div>
-          <b>{bound.account}</b> · 上次验证 {new Date(bound.verifiedAt).toLocaleString()}
+          <b>{bound.account}</b>
+          {bound.oauth && ' · GitHub 授权'} · 上次验证 {new Date(bound.verifiedAt).toLocaleString()}
           <p className="tiny">{bound.projects.length ? '已授权给 ' + bound.projects.join('、') : '尚未委托任何项目'}</p>
         </div>
       )}
       <fieldset disabled={busy}>
         {!form && (
           <div className="acts">
-            {bound && provider !== 'galaxy' && (
+            {githubLogin && <GitHubConnect key={version} flow={githubLogin} version={version} connected={connected} />}
+            {bound && !bound.reauthorize && provider !== 'galaxy' && (
               <button className="btn sm ink" disabled={checking} onClick={() => setForm('create')}>
                 接入项目
               </button>
@@ -273,8 +301,14 @@ function ConnectorCard({
               </button>
             )}
             {canBind && (
-              <button className="btn sm" onClick={() => setForm('bind')}>
-                {bound ? '更换凭据' : '绑定账号'}
+              <button className={'btn sm' + (!bound && !githubLogin ? ' ink' : '')} onClick={() => setForm('bind')}>
+                {githubLogin
+                  ? '改用个人 Token'
+                  : bound
+                    ? '更换凭据'
+                    : provider === 'github'
+                      ? '使用个人 Token'
+                      : '连接 ' + name}
               </button>
             )}
             {importReady && (
@@ -292,7 +326,10 @@ function ConnectorCard({
                 解绑
               </button>
             )}
-            {!canBind && !importReady && !bound && <span className="tiny">等待本人安全导入</span>}
+            {!githubLogin && provider === 'github' && !bound && (
+              <span className="tiny">当前入口未启用 GitHub 跳转授权。</span>
+            )}
+            {!githubLogin && !canBind && !importReady && !bound && <span className="tiny">等待本人安全导入</span>}
           </div>
         )}
         {form === 'remove' && (
@@ -312,25 +349,14 @@ function ConnectorCard({
           <form onSubmit={submit} autoComplete="off">
             {form === 'bind' ? (
               <>
-                {provider === 'ezone' && (
-                  <div className="cx-fields">
-                    <label>
-                      企业标识
-                      <input required name="company" />
-                    </label>
-                    <label>
-                      Git 用户名
-                      <input required name="username" />
-                    </label>
-                  </div>
-                )}
-                {provider === 'galaxy' && <Scope scope={bound?.scope} />}
                 <label>
-                  {name} 个人 Token
+                  {name} 个人 {provider === 'github' ? 'Token' : 'Key'}
                   <input type="password" autoComplete="new-password" required name="secret" maxLength={4096} />
                 </label>
                 <div className="tiny">
-                  {bound ? '更换后原有委托将全部撤销，需重新授权。' : '仅授予所需的最小权限。保存后无法查看令牌原文。'}
+                  {bound
+                    ? '更换后原有委托将全部撤销，需重新授权。'
+                    : '验证成功后加密保存，其他项目可复用。只授予所需的最小权限。'}
                 </div>
               </>
             ) : (
@@ -373,33 +399,33 @@ function ConnectorCard({
 }
 
 export function MyConnectors({ refresh }: { refresh: () => void }) {
-  const { user, notice, busy, send, checkout } = useConnections(refresh);
+  const { user, notice, busy, send, checkout, connected } = useConnections(refresh);
+  const [editing, setEditing] = useState<{ provider: ConnectorProvider; form: CardForm }>();
   const secure = !!user?.secure && location.protocol === 'https:';
   const canBind = secure || (!!user?.sealedBinding && !!globalThis.crypto?.getRandomValues);
   return (
-    <div className="cx-stack">
-      <h2>我的连接器</h2>
-      <p>每个平台绑定一个个人账号，可供多个项目使用。分享项目不会分享个人凭据。</p>
+    <>
       {user && !secure && canBind && (
         <div className="tip">
           仅在可信内网操作。凭据在浏览器加密后提交，HTTP 页面本身仍可能被篡改。保存后只能更换，不能查看原文。
         </div>
       )}
-      {user && !canBind && (
-        <div className="tip">当前入口仅能领取通过安全通道为你准备的凭据。直接填写 Token 需要 HTTPS 工作台。</div>
-      )}
+      {user && !canBind && <div className="tip">当前入口未开放手动填写密钥，请使用平台授权或导入本人凭据。</div>}
       {notice}
       {user?.connectors.map((item) => (
         <ConnectorCard
           key={item.provider}
           item={item}
+          form={editing?.provider === item.provider ? editing.form : undefined}
+          setForm={(form) => setEditing(form ? { provider: item.provider, form } : undefined)}
+          connected={connected}
           canBind={canBind}
           send={send}
           busy={busy}
           checking={item.provider === 'github' && !!checkout}
         />
       ))}
-    </div>
+    </>
   );
 }
 

@@ -729,11 +729,19 @@ node --import tsx apps/rd-server/scripts/agentkit-skill.ts install
 
 ### 个人连接器配置
 
-可写 OIDC 工作台启用 `STARMATE_P1_SELF_ENROLLMENT=1`，将独立生成的 32 字节随机密钥以无填充 Base64URL 编码放入服务端 Secret `STARMATE_REPOSITORY_CREDENTIAL_KEY`。已有密钥必须保留。只在已配置该密钥的企业环境开放。需要 EzOne 或 Galaxy 时分别配置 `STARMATE_EZONE_ORIGIN` 和 `STARMATE_GALAXY_ORIGIN`，仅接受 HTTPS 源。确认控制面能校验证书并访问这两个源、GitHub API 和 Git HTTPS 服务。GitHub 使用 PAT，已有的单仓 GitHub App 登录检出流程不变。请优先签发限定仓库、权限和有效期的凭据。
+可写 OIDC 工作台启用 `STARMATE_P1_SELF_ENROLLMENT=1`，将独立生成的 32 字节随机密钥以无填充 Base64URL 编码放入服务端 Secret `STARMATE_REPOSITORY_CREDENTIAL_KEY`。已有密钥必须保留。只在已配置该密钥的企业环境开放。需要 EzOne 或 Galaxy 时分别配置 `STARMATE_EZONE_ORIGIN` 和 `STARMATE_GALAXY_ORIGIN`，仅接受 HTTPS 源。确认控制面能校验证书并访问这两个源、GitHub API 和 Git HTTPS 服务。GitHub 支持 GitHub App 个人授权和 PAT，原单仓登录检出流程不变。请优先签发限定仓库、权限和有效期的凭据。
+
+**GitHub 个人授权**　将 GitHub App 的客户端 ID 与密钥放在工作台服务端 Secret 中，分别映射到 `STARMATE_GITHUB_USER_CLIENT_ID` 和 `STARMATE_GITHUB_USER_CLIENT_SECRET`。二者须同时配置。个人授权无需配置安装私钥或指定单个仓库。应用须安装到要使用的仓库，授予实际所需的内容、Issue 和 PR 权限。身份与仓库权限受本人和应用的共同限制。
+
+- HTTPS 网页授权在 GitHub App 中登记工作台公开地址（含部署子路径）加 `/rd-api/api/me/connectors/github/callback`。未设置上述独立客户端时，HTTPS 工作台会使用已有完整的 GitHub App 网页配置，此时也要补登记这个回调并保留原单仓回调。校验使用当前登录会话、一次性 state 和 PKCE。
+- 无法提供 HTTPS 回调的可信内网可在 GitHub App 开启 Device Flow，配置以上独立客户端并设置 `STARMATE_GITHUB_USER_DEVICE_FLOW=1`。用户需在 GitHub 输入一次短码。不要将短码发给他人。设备授权不需要回调，HTTP 页面和会话仍存在被篡改或截获的风险。
+- 两种模式都要求工作台能访问 `github.com` 和 `api.github.com`。应用未配置时可继续用个人 Token。访问令牌与刷新令牌一起加密落库。临时授权请求只在本实例内有效，重启期间未完成的授权须重试。使用时按到期时间续期，刷新令牌失效或更换应用后须重新授权。改动配置或回退前先保留控制库与原加密密钥，旧服务无法使用新增 OAuth 或无范围 Galaxy 记录。
+
+**单 Key 验证**　EzOne 先调用 `GET /v1/base/bpm/user` 确认用户名与企业，再查询仓库列表。Galaxy 用 Bearer 调用只读查询 `POST /galaxy-api/project/getProjectList`，只取第一页一条，不依赖网页登录态。项目委托时仍验证具体范围的问题读取权。原有的完整 EzOne 记录和带范围的 Galaxy 记录可继续使用。
 
 默认仅 HTTPS 开放网页绑定和更换。可信内网 HTTP 可在工作台设置 `STARMATE_CONNECTOR_WEB_ENCRYPTION=1`，允许已登录的用户在「我的连接器」提交新凭据。浏览器使用 NaCl box 加密，服务端按会话签发一次性密钥，120 秒失效。HTTP 仍拒绝明文绑定。旧值不回显，更换成功后关联项目需要重新委托。设回 0 即可关闭内网页面输入。HTTP 无法保护网页和密钥分发免遭主动篡改，且会话 Cookie 仍可被截获，建议切换可信 HTTPS。
 
-仅在需要离线导入时设置 `STARMATE_CONNECTOR_INBOX` 为服务进程私有的绝对目录，建议使用内存卷。通过受信任通道将 `{issuer,sub,expiresAt,secret}` 写入仅服务用户可读的文件。文件名是 `requestHash([issuer, userId, provider])` 加 `.json`，userId 是星伴内部 ID。sub 必须为本人已登录 OIDC 标识。expiresAt 是不超过 15 分钟的 UTC 到期时间。secret 遵循共享契约 ConnectorSecret。本人在「我的连接器」点击导入时服务校验身份、读取并删除文件，再向上游验证。导入失败需重新准备。请清理未领取或已过期的文件。
+仅在需要离线导入时设置 `STARMATE_CONNECTOR_INBOX` 为服务进程私有的绝对目录，建议使用内存卷。通过受信任通道将 `{issuer,sub,expiresAt,secret}` 写入仅服务用户可读的文件。文件名是 `requestHash([issuer, userId, provider])` 加 `.json`，userId 是星伴内部 ID。sub 必须为本人已登录 OIDC 标识。expiresAt 是不超过 15 分钟的 UTC 到期时间。secret 遵循共享契约 ConnectorInput。本人在「我的连接器」点击导入时服务校验身份、读取并删除文件，再向上游验证。导入失败需重新准备。请清理未领取或已过期的文件。
 
 首次启用前备份控制库与对话库，保留密钥的独立备份。控制库新增 personal_connectors、project_connector_grants、connector_task_grants 以及成员撤权触发器。凭据密文绑定用户、平台、站点和修订。备份按敏感资料保护，不把密钥放入数据库、日志、Git 或员工沙箱。手工配置的接单来源优先，不能被用户委托覆盖。停用前先在工作台撤销委托，确认没有在途工作后再回退镜像。回退时保留新增表，避免恢复旧委托，确需恢复双库时先核对升级后写入。
 

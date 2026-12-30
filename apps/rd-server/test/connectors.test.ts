@@ -1,5 +1,5 @@
 import nacl from 'tweetnacl';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -48,6 +48,15 @@ async function setup(secure = true, sealedBinding = false) {
             default_branch: 'main',
             permissions: { pull: true, push: true },
           });
+        const headers = new Headers(init?.headers);
+        if (url.pathname === '/v1/base/bpm/user' && headers.get('access_token') === token)
+          return Response.json({ code: 0, data: { username: 'discovered-user', companyName: 'team' } });
+        if (url.pathname === '/galaxy-api/project/getProjectList')
+          return Response.json(
+            headers.get('Authorization') === 'Bearer ' + galaxy.token
+              ? { code: 200, data: { list: [] } }
+              : { code: 401 }
+          );
         if (url.hostname === 'issues.example.test')
           return Response.json({
             code: 200,
@@ -231,4 +240,182 @@ it('checks out once in the background and only returns the result to the origina
   expect((await bob.write('POST', mine, cmd, key)).json().project.id).toBe((await bob.read(path)).json().project.id);
   expect(result.body).not.toContain(token);
   expect(db.all('SELECT * FROM repository_connections WHERE operation_key=?', key)).toHaveLength(1);
+});
+
+it('resolves EzOne identity before checkout and checks a Galaxy key without any project scope', async () => {
+  const { bind, post, bob, db } = await setup();
+  const version = await bind({ provider: 'ezone', token });
+  const credential = await bind({ provider: 'galaxy', token: galaxy.token });
+  const view = (await bob.read(mine)).json().connectors;
+  expect(view[1].bound.account).toBe('discovered-user');
+  expect(view[2].bound.scope).toBeUndefined();
+  expect((await post(mine, { action: 'test', provider: 'galaxy', version: credential })).statusCode).toBe(200);
+  expect(db.all('SELECT * FROM project_connector_grants')).toHaveLength(0);
+  const repo = await post(mine, { action: 'create', provider: 'ezone', version, repository: remote });
+  expect(repo.statusCode, repo.body).toBe(200);
+  const path = '/projects/' + repo.json().project.id + '/delegations';
+  expect(
+    (await post(path, { action: 'repository', credential: version, version: null, days: 3, publish: false })).statusCode
+  ).toBe(200);
+  const delegated = await post(path, { action: 'galaxy', credential, version: null, days: 3, review: false, scope });
+  expect(delegated.statusCode, delegated.body).toBe(200);
+  expect((await bob.read(path)).json().grants).toContainEqual(expect.objectContaining({ provider: 'galaxy', scope }));
+  const invalid = await post(mine, {
+    action: 'bind',
+    secret: { provider: 'galaxy', token: galaxy.token + 'invalid' },
+    version: credential,
+  });
+  expect(invalid.statusCode).not.toBe(200);
+  expect((await bob.read(path)).json().grants).toHaveLength(2);
+});
+
+it('binds GitHub only to the initiating session and shares a renewed user grant across two projects after restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'connections-oauth-'));
+  const seed = ensureSeedRepo(join(dir, 'fixture'));
+  const clientSecret = randomBytes(18).toString('hex');
+  const refresh = randomBytes(18).toString('hex');
+  const renewed = randomBytes(18).toString('hex');
+  let challenge = '',
+    exchanges = 0,
+    renewals = 0;
+  const options = {
+    dir,
+    backgroundTasks: false,
+    repositories: {
+      origin: 'https://rd.example.test',
+      key: randomBytes(32),
+      local: false,
+      personalEnrollment: true,
+      githubUser: { clientId: 'github-test-app', clientSecret },
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/login/oauth/access_token') {
+          const body = new URLSearchParams(String(init?.body));
+          expect(init?.redirect).toBe('error');
+          expect(body.get('client_secret')).toBe(clientSecret);
+          if (body.get('grant_type') === 'refresh_token') {
+            expect(body.get('refresh_token')).toBe(refresh);
+            renewals++;
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return Response.json({ access_token: renewed, expires_in: 3600, refresh_token: refresh + 'next' });
+          }
+          expect(body.get('code')).toBe('one-time');
+          expect(createHash('sha256').update(body.get('code_verifier')!).digest('base64url')).toBe(challenge);
+          exchanges++;
+          return Response.json({
+            access_token: token,
+            expires_in: 45,
+            refresh_token: refresh,
+            refresh_token_expires_in: 7200,
+          });
+        }
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + (renewals ? renewed : token));
+        if (url.pathname === '/user') return Response.json({ login: 'test-user' });
+        return Response.json({
+          id: url.pathname.endsWith('/one') ? 1 : 2,
+          full_name: url.pathname.slice(7),
+          default_branch: 'main',
+          permissions: { pull: true, push: false },
+        });
+      },
+      checkout: async (input) => {
+        expect(input.token).toBe(renewed);
+        execFileSync('git', ['clone', '--bare', '--quiet', seed.path, input.destination]);
+        execFileSync('git', ['remote', 'set-url', 'origin', input.remote], { cwd: input.destination });
+      },
+    },
+  } satisfies NonNullable<Parameters<typeof openPair>[1]>;
+  let pair = openPair(undefined, options);
+  clean.push(async () => {
+    await pair.server.release();
+    removeTestDir(dir);
+  });
+  await pair.server.ready;
+  const owner = await pair.signIn('bob');
+  const other = await pair.signIn('alice');
+  const start = await owner.write('POST', mine, { action: 'github-login', version: null }, randomUUID());
+  const url = new URL(start.json().url);
+  expect(url.origin + url.pathname).toBe('https://github.com/login/oauth/authorize');
+  expect(url.searchParams.get('redirect_uri')).toBe('https://rd.example.test/rd-api/api/me/connectors/github/callback');
+  challenge = url.searchParams.get('code_challenge')!;
+  const callback = mine + '/github/callback?code=one-time&state=' + url.searchParams.get('state');
+  expect((await other.read(callback)).headers.location).toContain('github-connection=failed');
+  expect((await owner.read(callback)).headers.location).toContain('github-connection=connected');
+  expect((await owner.read(callback)).headers.location).toContain('github-connection=failed');
+  expect(exchanges).toBe(1);
+  const { version, oauth } = (await owner.read(mine)).json().connectors[0].bound;
+  expect(oauth).toBe(true);
+  expect((await other.read(mine)).json().connectors[0].bound).toBeNull();
+  await pair.server.release();
+  pair = openPair(undefined, options);
+  await pair.server.ready;
+  const again = await pair.signIn('bob');
+  const post = (path: string, body: object) => again.write('POST', path, body, randomUUID());
+  const tested = await Promise.all([1, 2].map(() => post(mine, { action: 'test', provider: 'github', version })));
+  expect(tested.map((r) => r.statusCode)).toEqual([200, 200]);
+  expect(renewals).toBe(1);
+  for (const name of ['one', 'two']) {
+    const created = await post(mine, { action: 'create', provider: 'github', version, repository: 'org/' + name });
+    expect(created.statusCode, created.body).toBe(200);
+    const path = '/projects/' + created.json().project.id + '/delegations';
+    expect(
+      (await post(path, { action: 'repository', credential: version, version: null, days: 3, publish: false }))
+        .statusCode
+    ).toBe(200);
+  }
+  const db = pair.server.cp.store.database;
+  const list = await again.read(mine);
+  expect(list.json().connectors[0].bound.projects).toHaveLength(2);
+  const saved = JSON.stringify([
+    list.body,
+    db.all('SELECT * FROM personal_connectors'),
+    db.all('SELECT * FROM audit_log'),
+  ]);
+  for (const v of [token, refresh, renewed, clientSecret]) expect(saved).not.toContain(v);
+  expect((await post(mine, { action: 'remove', provider: 'github', version })).statusCode).toBe(200);
+  expect(db.all('SELECT * FROM project_connector_grants')).toHaveLength(0);
+});
+
+it('keeps a GitHub refresh token on transient errors and asks for a new grant after explicit rejection', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'connections-renew-'));
+  let attempts = 0;
+  const { server, signIn } = openPair(undefined, {
+    dir,
+    backgroundTasks: false,
+    repositories: {
+      origin: 'https://rd.example.test',
+      key: randomBytes(32),
+      local: false,
+      personalEnrollment: true,
+      githubUser: { clientId: 'example', clientSecret: randomBytes(18).toString('hex') },
+      fetchImpl: async (url, init) => {
+        if (String(url).endsWith('/user')) return Response.json({ login: 'test-user' });
+        if (!new URLSearchParams(String(init?.body)).has('refresh_token'))
+          return Response.json({
+            access_token: token,
+            expires_in: 30,
+            refresh_token: randomBytes(18).toString('hex'),
+          });
+        return ++attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ error: 'bad_refresh_token' });
+      },
+    },
+  });
+  clean.push(async () => {
+    await server.release();
+    removeTestDir(dir);
+  });
+  await server.ready;
+  const owner = await signIn('bob');
+  const post = (body: object) => owner.write('POST', mine, body, randomUUID());
+  const url = new URL((await post({ action: 'github-login', version: null })).json().url);
+  await owner.read(mine + '/github/callback?code=example&state=' + url.searchParams.get('state'));
+  const bound = async () => (await owner.read(mine)).json().connectors[0].bound;
+  const { version } = await bound();
+  const test = () => post({ action: 'test', provider: 'github', version });
+  await test();
+  expect((await bound()).reauthorize).toBeUndefined();
+  await test();
+  expect((await bound()).reauthorize).toBe(true);
+  await test();
+  expect(attempts).toBe(2);
 });

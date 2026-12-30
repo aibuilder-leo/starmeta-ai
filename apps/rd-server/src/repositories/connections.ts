@@ -1,3 +1,4 @@
+import { githubCallback, GithubUserAuth, githubWebLogin, type GithubUserConfig } from '../connectors/github';
 import { ConnectorVault, connectedActor, denied } from '../connectors/vault';
 import { checkoutGithub, githubRead, githubTransferMs } from './github-transport';
 import type { CheckoutProgress, ConnectorCommand, CallerContext } from '@starmeta-ai/contracts/rd';
@@ -72,6 +73,7 @@ export interface RepositoryOptions {
   sealedBinding?: boolean;
   ezoneEnrollment?: EzoneEnrollment;
   authorization?: GithubAuthorization;
+  githubUser?: GithubUserConfig;
   connector?: GithubConnector;
   delivery?: GithubDeliveryBinding;
   fetchImpl?: typeof fetch;
@@ -128,6 +130,12 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
     }
     authorization = { app, slug, clientId, clientSecret };
   }
+  const userClient = env.STARMATE_GITHUB_USER_CLIENT_ID?.trim();
+  const userSecret = env.STARMATE_GITHUB_USER_CLIENT_SECRET?.trim();
+  if (!!userClient !== !!userSecret) throw new Error('Incomplete GitHub user authorization configuration');
+  const githubUser = userClient && userSecret
+    ? { clientId: userClient, clientSecret: userSecret, device: env.STARMATE_GITHUB_USER_DEVICE_FLOW === '1' }
+    : undefined;
   const connector = githubConnectorFromEnv(env);
   const delivery = !local && env.STARMATE_GITHUB_DELIVERY_FILE?.trim();
   return { origin, local, basePath: local ? '' : workbenchPath(env.STARMATE_P1_BASE_PATH),
@@ -137,7 +145,7 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
     ...(env.STARMATE_CONNECTOR_INBOX && isAbsolute(env.STARMATE_CONNECTOR_INBOX) ? { credentialInbox:env.STARMATE_CONNECTOR_INBOX } : {}),
     ...(delivery ? { delivery: readGithubDeliveryBinding(delivery) } : {}),
     ...(key ? { key } : {}), ...(ezoneOrigin ? { ezoneOrigin } : {}), ...(ezoneEnrollment ? { ezoneEnrollment } : {}),
-    ...(authorization ? { authorization } : {}), ...(connector ? { connector } : {}) };
+    ...(githubUser ? { githubUser } : {}), ...(authorization ? { authorization } : {}), ...(connector ? { connector } : {}) };
 }
 
 function ezoneEnrollmentFromEnv(env: NodeJS.ProcessEnv, origin: string | undefined): EzoneEnrollment | undefined {
@@ -220,8 +228,12 @@ export class RepositoryConnections {
   enablePersonalConnectors() {
     const { key, galaxyOrigin, ezoneOrigin, credentialInbox } = this.options;
     if (this.local || !this.options.personalEnrollment || !key) return;
-    this.vault = new ConnectorVault(this.db,key,this.capabilities().secureOrigin,
-      {github:githubApi,ezone:ezoneOrigin,galaxy:galaxyOrigin},this.fetchImpl,credentialInbox);
+    const config = this.options.githubUser ?? this.options.authorization;
+    const secure = this.capabilities().secureOrigin;
+    const github = config && (secure || this.options.githubUser?.device)
+      ? new GithubUserAuth(config, this.fetchImpl, this.origin + this.basePath + '/rd-api' + githubCallback) : undefined;
+    this.vault = new ConnectorVault(this.db,key,secure,
+      {github:githubApi,ezone:ezoneOrigin,galaxy:galaxyOrigin},this.fetchImpl,credentialInbox,github);
     return this.vault;
   }
 
@@ -251,7 +263,8 @@ export class RepositoryConnections {
     guard:()=>void, register:RegisterRepository, progress?: ConnectionContext['progress']) {
     const vault=this.vault??denied();
     const {provider,version,baseBranch,name}=cmd;
-    const secret=vault.secret(c.subjectId,provider,version);
+    const secret=await vault.usable(c.subjectId,provider,version);
+    guard();
     if(secret.provider==='galaxy') return denied();
     const remoteOrigin=provider==='github'?githubWeb:this.options.ezoneOrigin??denied();
     const repository=repositoryName(cmd.repository,remoteOrigin,provider==='github'?2:3,provider==='github'?2:16);
@@ -512,7 +525,9 @@ export class RepositoryConnections {
     if(row.actor.startsWith(connectedActor)) {
       const grant=this.requireRead(row.project_id,publish)??denied();
       if(row.source!=='github-token'||row.remote!==grant.resource) return denied();
-      return (this.vault??denied()).secret(grant.user_id,'github',grant.credential).token;
+      const secret = await (this.vault??denied()).usable(grant.user_id,'github',grant.credential);
+      if (this.requireRead(row.project_id,publish)?.version !== grant.version) return denied();
+      return secret.token;
     }
     if (personalCheckout(row)) throw new RdError(ErrorCodes.not_ready, '个人检出不保存令牌');
     if (row.source === 'github-token') return this.unseal(row);
@@ -604,12 +619,9 @@ export class RepositoryConnections {
     let url: URL;
     try {
       if (!sessionBinding) await app.app.installationId();
-      url = new URL('/login/oauth/authorize', githubWeb);
-      url.searchParams.set('client_id', app.clientId);
-      url.searchParams.set('redirect_uri', this.callback(origin));
-      pending.verifier = randomBytes(32).toString('base64url');
-      url.searchParams.set('code_challenge', createHash('sha256').update(pending.verifier).digest('base64url'));
-      url.searchParams.set('code_challenge_method', 'S256');
+      const login = githubWebLogin(app.clientId, this.callback(origin));
+      url = login.url;
+      pending.verifier = login.verifier;
     } catch (error) {
       if (sessionBinding || !(error instanceof RdError && error.code === ErrorCodes.unauthorized_action)) {
         this.pending.delete(state);
