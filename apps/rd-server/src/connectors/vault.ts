@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import {
   ConnectorSecret,
+  ConnectorInput,
   ErrorCodes,
   RdError,
   requestHash,
@@ -17,6 +18,7 @@ import type { Db } from '../db';
 import { recordP1Audit } from '../p1/project-access';
 import { githubRead } from '../repositories/github-transport';
 import { readGalaxyApi } from '../intake/galaxy-api';
+import { GithubUserSecret, type GithubUserAuth } from './github';
 import { readBoundedJson } from '../bounded-json';
 
 export const connectedActor = 'connected:';
@@ -54,7 +56,14 @@ export type Grant = {
   display_name: string;
 };
 export type GalaxyConfig = { scope: GalaxyScope; repairPaths?: string[] };
-const ready = z.strictObject({ issuer: z.string(), sub: z.string(), expiresAt: z.iso.datetime(), secret: ConnectorSecret });
+const storedSecret = z.union([ConnectorSecret, GithubUserSecret]);
+type StoredSecret = z.infer<typeof storedSecret>;
+const ready = z.strictObject({
+  issuer: z.string(),
+  sub: z.string(),
+  expiresAt: z.iso.datetime(),
+  secret: ConnectorInput,
+});
 const now = () => new Date().toISOString();
 const unavailable = () => new RdError(ErrorCodes.not_ready, '无法验证连接，请核对平台、凭据权限和网络');
 const schema = `
@@ -99,13 +108,15 @@ export function galaxyProfile(origin: string, scope: GalaxyScope) {
 }
 
 export class ConnectorVault {
+  private readonly renewing = new Map<string, Promise<StoredSecret>>();
   constructor(
     readonly db: Db,
     private readonly key: Buffer,
     readonly secure: boolean,
     private readonly origins: Partial<Record<Provider, string>>,
     private readonly request: typeof fetch,
-    private readonly inbox?: string
+    private readonly inbox?: string,
+    readonly github?: GithubUserAuth
   ) {
     db.exec(schema);
   }
@@ -136,9 +147,19 @@ export class ConnectorVault {
       const info = lstatSync(path);
       if (!info.isFile() || info.mode & 0o077 || info.uid !== process.getuid?.() || info.size > 16384) return;
       const obj = ready.parse(JSON.parse(readFileSync(path, 'utf8')));
-      const user = this.db.get<{ sub: string }>('SELECT sub FROM auth_users WHERE id=? AND issuer=?', c.subjectId, c.issuer);
+      const user = this.db.get<{ sub: string }>(
+        'SELECT sub FROM auth_users WHERE id=? AND issuer=?',
+        c.subjectId,
+        c.issuer
+      );
       const ttl = Date.parse(obj.expiresAt) - Date.now();
-      if (obj.issuer !== c.issuer || obj.sub !== user?.sub || obj.secret.provider !== provider || ttl <= 0 || ttl > 900000)
+      if (
+        obj.issuer !== c.issuer ||
+        obj.sub !== user?.sub ||
+        obj.secret.provider !== provider ||
+        ttl <= 0 ||
+        ttl > 900000
+      )
         return;
       if (consume) unlinkSync(path);
       return obj.secret;
@@ -160,7 +181,9 @@ export class ConnectorVault {
     return row;
   }
   private aad(row: Omit<Entry, 'verified_at' | 'sealed'>) {
-    return Buffer.from(JSON.stringify(['personal/v1', row.user_id, row.provider, row.origin, row.version, row.account]));
+    return Buffer.from(
+      JSON.stringify(['personal/v1', row.user_id, row.provider, row.origin, row.version, row.account])
+    );
   }
   secret(user: string, provider: Provider, version: string) {
     const row = this.check(user, provider, version) ?? denied();
@@ -170,10 +193,33 @@ export class ConnectorVault {
       decipher.setAAD(this.aad(row));
       decipher.setAuthTag(value.subarray(12, 28));
       const raw = Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]);
-      return ConnectorSecret.parse(JSON.parse(raw.toString()));
+      return storedSecret.parse(JSON.parse(raw.toString()));
     } catch {
       throw new RdError(ErrorCodes.not_ready, '连接凭据不可用，请重新绑定');
     }
+  }
+  // Share a single rotating refresh token across the user's projects. A concurrent
+  // disconnect or rebind must never resurrect a credential or a project grant.
+  async usable(user: string, provider: Provider, version: string): Promise<StoredSecret> {
+    const secret = this.secret(user, provider, version);
+    if (!('oauth' in secret)) return secret;
+    if (!this.github?.matches(secret)) throw new RdError(ErrorCodes.not_ready, 'GitHub 应用已变更，请重新授权');
+    if ((secret.oauth.expires ?? Infinity) > Date.now() + 60_000) return secret;
+    const active = this.renewing.get(version);
+    if (active) return active;
+    const promise = this.github
+      .refresh(secret)
+      .then((next) => {
+        const row = this.check(user, provider, version) ?? denied();
+        // Only an explicit rejection by GitHub invalidates refresh. Keep valid keys on transient errors.
+        if (!next) delete secret.oauth.refresh;
+        this.db.run('UPDATE personal_connectors SET sealed=? WHERE version=?', this.seal(row, next ?? secret), version);
+        if (!next) throw new RdError(ErrorCodes.unauthorized_action, 'GitHub 授权已失效，请重新连接');
+        return next;
+      })
+      .finally(() => this.renewing.delete(version));
+    this.renewing.set(version, promise);
+    return promise;
   }
   list(c: CallerContext): ConnectorsView {
     return {
@@ -190,19 +236,35 @@ export class ConnectorVault {
             now()
           )
           .map((p) => p.name);
-        const s = row && provider === 'galaxy' ? this.secret(c.subjectId, provider, row.version) : null;
+        let s: StoredSecret | undefined;
+        let reauthorize = false;
+        if (row) {
+          try {
+            s = this.secret(c.subjectId, provider, row.version);
+            if ('oauth' in s)
+              reauthorize =
+                !this.github?.matches(s) ||
+                ((s.oauth.expires ?? Infinity) <= Date.now() + 60_000 &&
+                  (!s.oauth.refresh || (s.oauth.refreshExpires ?? Infinity) <= Date.now()));
+          } catch {
+            reauthorize = true;
+          }
+        }
         return [
           {
             provider,
             origin,
             importReady: !!this.staged(c, provider),
+            ...(provider === 'github' && this.github ? { githubLogin: this.github.flow } : {}),
             bound: row
               ? {
                   account: row.account,
                   verifiedAt: row.verified_at,
                   version: row.version,
                   projects,
-                  ...(s?.provider === 'galaxy' ? { scope: s.scope } : {}),
+                  ...(s?.provider === 'galaxy' && s.scope ? { scope: s.scope } : {}),
+                  ...(s && 'oauth' in s ? { oauth: true } : {}),
+                  ...(reauthorize ? { reauthorize: true } : {}),
                 }
               : null,
           },
@@ -210,16 +272,17 @@ export class ConnectorVault {
       }),
     };
   }
-  private async json(url: string, headers: Record<string, string>) {
+  private async json(url: string, headers: Record<string, string>, body?: string) {
     try {
       const response = url.startsWith('https://api.github.com/')
         ? await githubRead(this.request, url, { headers, credentials: 'omit' })
         : await this.request(url, {
-        headers,
-        redirect: 'error',
-        credentials: 'omit',
-        signal: AbortSignal.timeout(12000),
-      });
+            headers,
+            ...(body ? { method: 'POST', body } : {}),
+            redirect: 'error',
+            credentials: 'omit',
+            signal: AbortSignal.timeout(12000),
+          });
       if (!response.ok) {
         await response.body?.cancel();
         throw unavailable();
@@ -232,11 +295,33 @@ export class ConnectorVault {
   async probe(secret: ConnectorSecret, repo?: string, publish = false) {
     const origin = this.origins[secret.provider] ?? denied();
     if (secret.provider === 'galaxy') {
+      if (!secret.scope) {
+        // Bearer keys can read the project list without a browser session or a space.
+        const projects = await this.json(
+          origin + '/galaxy-api/project/getProjectList',
+          {
+            Authorization: 'Bearer ' + secret.token,
+            'Content-Type': 'application/json',
+          },
+          JSON.stringify({ currentPage: 1, pageSize: 1, projectName: '' })
+        );
+        if (
+          !z.object({ code: z.literal(200), data: z.object({ list: z.array(z.unknown()) }) }).safeParse(projects)
+            .success
+        )
+          throw new RdError(ErrorCodes.not_ready, '无法读取 Galaxy 项目列表，请检查 Key 和项目读取权限');
+        return { account: 'Galaxy 个人 Key' };
+      }
       try {
-        const rows = await readGalaxyApi(galaxyProfile(origin, secret.scope), AbortSignal.timeout(25000), this.request, {
-          origin,
-          token: secret.token,
-        });
+        const rows = await readGalaxyApi(
+          galaxyProfile(origin, secret.scope),
+          AbortSignal.timeout(25000),
+          this.request,
+          {
+            origin,
+            token: secret.token,
+          }
+        );
         return { account: secret.scope.assignee, count: rows.issues.length };
       } catch {
         throw unavailable();
@@ -277,7 +362,10 @@ export class ConnectorVault {
     if (!result.success) throw unavailable();
     if (repo) {
       const item = z
-        .object({ id: z.union([z.int().positive(), z.string().regex(/^\d+$/)]), cloneUrl: z.object({ http: z.string() }) })
+        .object({
+          id: z.union([z.int().positive(), z.string().regex(/^\d+$/)]),
+          cloneUrl: z.object({ http: z.string() }),
+        })
         .safeParse(result.data.data);
       if (!item.success || item.data.cloneUrl.http !== origin + '/' + repo + '.git') return denied();
       return { account: secret.username, repoId: String(item.data.id) };
@@ -285,16 +373,36 @@ export class ConnectorVault {
     if (!Array.isArray(result.data.data)) throw unavailable();
     return { account: secret.username };
   }
-  async bind(c: CallerContext, secret: ConnectorSecret, expected: string | null, guard: () => void) {
-    const { provider } = secret;
-    this.check(c.subjectId, provider, expected);
-    const { account } = await this.probe(secret);
-    const row = { user_id: c.subjectId, provider, version: randomUUID(), origin: this.origins[provider]!, account };
+  private seal(row: Omit<Entry, 'verified_at' | 'sealed'>, secret: StoredSecret) {
     const iv = randomBytes(12),
       cipher = createCipheriv('aes-256-gcm', this.key, iv);
     cipher.setAAD(this.aad(row));
     const data = Buffer.concat([cipher.update(JSON.stringify(secret)), cipher.final()]);
-    const sealed = Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url');
+    return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url');
+  }
+  private async identify(input: ConnectorInput | StoredSecret): Promise<StoredSecret> {
+    if (input.provider !== 'ezone' || 'company' in input) return input;
+    const origin = this.origins.ezone ?? denied();
+    const profile = z
+      .object({ code: z.literal(0), data: z.object({ username: z.string(), companyName: z.string() }) })
+      .safeParse(await this.json(origin + '/v1/base/bpm/user', { access_token: input.token }));
+    if (!profile.success)
+      throw new RdError(ErrorCodes.not_ready, '无法识别 EzOne 账号，请检查个人 Key 和用户信息读取权限');
+    const resolved = ConnectorSecret.safeParse({
+      ...input,
+      username: profile.data.data.username,
+      company: profile.data.data.companyName,
+    });
+    if (!resolved.success) throw unavailable();
+    return resolved.data;
+  }
+  async bind(c: CallerContext, input: ConnectorInput | StoredSecret, expected: string | null, guard: () => void) {
+    const { provider } = input;
+    this.check(c.subjectId, provider, expected);
+    const secret = await this.identify(input);
+    const { account } = await this.probe(secret);
+    const row = { user_id: c.subjectId, provider, version: randomUUID(), origin: this.origins[provider]!, account };
+    const sealed = this.seal(row, secret);
     this.db.tx(() => {
       guard();
       this.check(c.subjectId, provider, expected);

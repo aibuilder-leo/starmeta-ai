@@ -26,13 +26,22 @@ export const ConnectorSecret = z.discriminatedUnion('provider', [
   z.strictObject({
     provider: z.literal('galaxy'),
     token: z.string().regex(/^glx_[A-Za-z0-9_-]{12,256}$/),
-    scope: GalaxyScope,
+    scope: GalaxyScope.optional(),
   }),
 ]);
 export type ConnectorSecret = z.infer<typeof ConnectorSecret>;
+// Legacy clients and private imports can still send the complete EzOne record.
+export const ConnectorInput = z.union([ConnectorSecret, z.strictObject({ provider: z.literal('ezone'), token })]);
+export type ConnectorInput = z.infer<typeof ConnectorInput>;
+export type GitHubLogin =
+  | { flow: 'web'; url: string }
+  | { flow: 'device'; challenge: string; userCode: string; expiresAt: number; interval: number };
 const version = z.uuid().nullable();
 export const ConnectorCommand = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('bind'), secret: ConnectorSecret, version }),
+  z.strictObject({ action: z.literal('bind'), secret: ConnectorInput, version }),
+  z.strictObject({ action: z.literal('github-login'), version }),
+  z.strictObject({ action: z.literal('github-poll'), challenge: z.uuid() }),
+  z.strictObject({ action: z.literal('github-cancel'), challenge: z.uuid() }),
   z.strictObject({ action: z.literal('prepare') }),
   z.strictObject({
     action: z.literal('sealed'),
@@ -78,7 +87,16 @@ export interface MyConnector {
   provider: ConnectorProvider;
   origin: string;
   importReady: boolean;
-  bound: null | { version: string; account: string; verifiedAt: string; scope?: GalaxyScope; projects: string[] };
+  githubLogin?: GitHubLogin['flow'];
+  bound: null | {
+    version: string;
+    account: string;
+    verifiedAt: string;
+    oauth?: boolean;
+    reauthorize?: boolean;
+    scope?: GalaxyScope;
+    projects: string[];
+  };
 }
 export interface ConnectorChallenge {
   challenge: string;

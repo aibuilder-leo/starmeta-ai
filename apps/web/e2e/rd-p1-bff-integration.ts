@@ -192,14 +192,28 @@ try {
     const pending = path.endsWith('/work-report') || (basePath && reportRequests.length <= 5);
     return Response.json({ code: 200, data: { status: pending ? 'pending' : 'success', record_id: 42 } });
   });
+  let polls = 0;
   opened = openServer(dir, {
     kstaff: { client, wait: async () => {}, product: { employeeCode: 'demo', metricIds: { reviewed: 4, accepted: 5, firstPassRate: 6 } } },
     knowledgeClient: { id: 'agentkit-http', configured: true, async search() { return { ok: true, hits: [] }; } },
     staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true,
     repositories: { origin, basePath, local: false, key: randomBytes(32), personalEnrollment: true,
       sealedBinding: true, ezoneOrigin: 'https://code.example.test', galaxyOrigin: 'https://issues.example.test',
-      fetchImpl: async input => String(input) === 'https://api.github.com/user'
-        ? Response.json({ login: 'fixture-owner' }) : new Response(null, {status: 404}) },
+      githubUser: { clientId: 'example-client', device: true },
+      fetchImpl: async input => {
+        switch (new URL(String(input)).pathname) {
+          case '/login/device/code': return Response.json({ device_code: 'server-only-code', user_code: 'TEST-1234',
+            expires_in: 90, interval: 1, verification_uri: 'https://github.com/login/device' });
+          case '/login/oauth/access_token':
+            if (++polls === 1) throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+            return Response.json({ access_token: randomBytes(24).toString('hex') });
+          case '/user': return Response.json({ login: 'fixture-owner' });
+          case '/v1/base/bpm/user': return Response.json({ code: 0, data: { username: 'fixture-git', companyName: 'team' } });
+          case '/v1/code/v2/repos': return Response.json({ code: 0, data: [] });
+          case '/galaxy-api/project/getProjectList': return Response.json({ code: 200, data: { list: [] } });
+          default: return new Response(null, {status: 404});
+        }
+      } },
   });
   await opened.ready;
   await opened.cp.createTrigger(CreateTriggerBody.parse({ requestId: 'project-duty', name: dutyName,
@@ -241,21 +255,45 @@ try {
       payloads.push(req.postData() || '');
   });
   await connectors.goto(entry + '/#/v3/admin/settings/connectors?shell=3');
-  const bind = connectors.getByRole('button',{name:'绑定账号',exact:true});
-  await expect(bind).toHaveCount(3);
+  const github = connectors.getByRole('region', {name:'GitHub',exact:true});
+  await connectors.context().route('https://github.com/login/device',route=>route.fulfill({contentType:'text/html',body:'GitHub device sign in'}));
+  const popup = connectors.waitForEvent('popup');
+  await github.getByRole('button',{name:'连接 GitHub'}).click();
+  const auth = await popup;
+  await expect(auth).toHaveURL('https://github.com/login/device');
+  await expect(github.getByText('TEST-1234')).toBeVisible();
+  await expect(github.getByText(/GitHub 连接暂时中断/)).toBeVisible();
+  await expect(github.getByText('TEST-1234')).toBeVisible();
+  await expect(github.getByText('fixture-owner')).toBeVisible();
+  await expect(github.getByText(/GitHub 连接暂时中断/)).toHaveCount(0);
+  await auth.close();
   const fixture = randomBytes(24).toString('hex');
-  for (const first of [true,false]) {
-    if (first) await bind.first().click();
-    else await connectors.getByRole('button',{name:'更换凭据'}).click();
-    const token = connectors.getByLabel('GitHub 个人 Token');
-    await expect(token).toHaveValue('');
-    await token.fill(fixture + String(first));
-    await connectors.getByRole('button',{name:'验证并保存'}).click();
-    await expect(connectors.getByRole('button',{name:'更换凭据'})).toBeEnabled();
-    await expect(connectors.getByText('fixture-owner',{exact:false})).toBeVisible();
+  await connectors.getByRole('button',{name:'连接 Galaxy'}).click();
+  for (const name of ['EzOne','Galaxy']) {
+    const card = connectors.getByRole('region',{name,exact:true});
+    await card.getByRole('button',{name:'连接 '+name}).click();
+    await expect(connectors.locator('input[type=password]')).toHaveCount(1);
+    await expect(card.locator('input')).toHaveCount(1);
+    const key = card.getByLabel(name+' 个人 Key');
+    await expect(key).toHaveValue('');
+    await key.fill((name==='Galaxy'?'glx_':'') + fixture);
+    await card.getByRole('button',{name:'验证并保存'}).click();
+    await expect(card.getByRole('button',{name:'更换凭据'})).toBeEnabled();
   }
+  await connectors.reload();
+  await expect(connectors.getByText('fixture-git')).toBeVisible();
+  await expect(github.getByText('fixture-owner')).toBeVisible();
+  await expect(connectors.getByText('Galaxy 个人 Key',{exact:true})).toBeVisible();
+  const ezone = connectors.getByRole('region',{name:'EzOne',exact:true});
+  await ezone.getByRole('button',{name:'更换凭据'}).click();
+  await expect(ezone.getByLabel('EzOne 个人 Key')).toHaveValue('');
+  await ezone.getByRole('button',{name:'取消'}).click();
+  await github.getByRole('button',{name:'改用个人 Token'}).click();
+  await github.getByLabel('GitHub 个人 Token').fill(fixture);
+  await github.getByRole('button',{name:'验证并保存'}).click();
+  await expect(github.getByRole('button',{name:'改用个人 Token'})).toBeEnabled();
   expect(payloads.join('')).not.toContain(fixture);
-  expect(payloads.map(body=>JSON.parse(body).action)).toEqual(['prepare','sealed','prepare','sealed']);
+  expect(payloads.map(body=>JSON.parse(body).action)).toEqual(['github-login','github-poll','github-poll','prepare','sealed','prepare','sealed','prepare','sealed']);
   await connectors.close();
   const session = async () => (await owner.context().cookies(entry + '/rd-api/api/auth/me')).find(c => c.name.endsWith('-session'));
   expect(await session()).toMatchObject({ httpOnly: true, secure: false, path: basePath || '/' });

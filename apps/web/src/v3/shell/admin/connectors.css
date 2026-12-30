@@ -23,6 +23,7 @@
 .sm-shell .cx-stack > a {
   justify-self: start;
 }
+.sm-shell .admin-settings-connectors .notes-connector,
 .sm-shell .cx-card {
   padding: 18px;
   background: var(--panel);
@@ -73,4 +74,38 @@
   padding: 9px 10px;
   font: inherit;
   box-sizing: border-box;
+}
+.sm-shell .cx-device {
+  padding: 10px 12px;
+  background: var(--panel-2);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.8;
+}
+.sm-shell .cx-device strong {
+  padding: 0 5px;
+  font: 600 16px monospace;
+  letter-spacing: 0.06em;
+}
+.sm-shell .cx-device button { margin-left: 8px; }
+
+.sm-shell .cx-origin {
+  display: inline-block;
+  margin-inline-start: 10px;
+  font-weight: 400;
+}
+.sm-shell .admin-settings-connectors .notes-connector .notes-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.sm-shell .admin-settings-connectors .notes-bar h3 {
+  margin: 0 auto 0 0;
+  font-size: 15px;
+}
+.sm-shell .admin-settings-connectors .notes-active {
+  font-size: 12px;
+  color: var(--accent);
 }

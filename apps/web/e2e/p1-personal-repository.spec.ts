@@ -156,3 +156,46 @@ test('接入公开仓库需要明确选择，拒绝时保留原地址', async ({
   expect(Object.keys(writes[0]!.body as object).sort()).toEqual(['source', 'url']);
   expect(privileged).toEqual([]);
 });
+
+test('我的连接器直接打开 GitHub 授权页，返回后读取本人连接，拒绝外部跳转地址', async ({page, baseURL}) => {
+  const secureOrigin = 'https://rd.example.test';
+  await page.route(secureOrigin + '/**', async route => {
+    const {pathname, search} = new URL(route.request().url());
+    const response = await route.fetch({url: new URL(pathname + search, baseURL).href});
+    return route.fulfill({response});
+  });
+  await installRoutes(page, {projects:false, projectRegistration:{
+    issuer:'https://id.example.test', allowed:false, selfService:{secureOrigin:true, ezoneOrigin, connectors:true},
+  }});
+  await page.route('**/rd-api/api/auth/me', route => route.fulfill({json:{
+    userId:'u1',displayName:'用户',csrfToken:'synthetic-csrf',features:{},platformAdmin:false,
+  }}));
+  await page.route('**/rd-api/api/chats', route => route.fulfill({json:{chats:[]}}));
+  await page.route('**/rd-api/api/collaboration', route => route.fulfill({json:{groups:true,meetings:true}}));
+  await page.route('**/rd-api/api/groups', route => route.fulfill({json:{groups:[]}}));
+  let url = 'https://other.example.test/login/oauth/authorize';
+  let authorized = false;
+  await page.route('**/rd-api/api/me/connectors', route => {
+    if (route.request().method() === 'GET') return route.fulfill({json:{
+      secure:true, connectors:[{provider:'github',origin:'https://api.github.com',githubLogin:'web',importReady:false,
+        bound:authorized?{account:'example-user',version:id,oauth:true,verifiedAt:new Date().toISOString(),projects:[]}:null}],
+    }});
+    expect(route.request().postDataJSON()).toEqual({action:'github-login',version:null});
+    return route.fulfill({json:{flow:'web',url}});
+  });
+  const settings = '/#/v3/admin/settings/connectors';
+  await page.goto(secureOrigin + settings + '?shell=3');
+  const connect = page.getByRole('button',{name:'连接 GitHub'});
+  await connect.click();
+  await expect(page.getByText('GitHub 授权地址无效')).toBeVisible();
+  await expect(page.locator('input[type=password]')).toHaveCount(0);
+  url = 'https://github.com/login/oauth/authorize?client_id=example';
+  await page.route('https://github.com/login/oauth/authorize**',route=>route.fulfill({contentType:'text/html',body:'Authorize'}));
+  await connect.click();
+  await expect(page).toHaveURL(url);
+  authorized = true;
+  await page.goto(secureOrigin + '/?github-connection=connected#/v3/admin/settings/connectors?shell=3');
+  await expect(page.getByText('example-user')).toBeVisible();
+  await expect(page.getByRole('region',{name:'GitHub',exact:true}).getByRole('button',{name:'接入项目',exact:true})).toBeVisible();
+  await expect(page).toHaveURL(secureOrigin + settings);
+});
