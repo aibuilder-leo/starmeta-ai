@@ -199,7 +199,9 @@ export class OfficialWpsClient implements WpsClient {
         if (!rows.length && truncated) return {status:'unavailable'};
         return rows.length ? {status:'ready', text:JSON.stringify(rows), truncated} : {status:'empty'};
       }
-      return await this.personalCopy(token,op.meetingId,true);
+      // A single meeting can require two resource lists and eight transcript parts.
+      // Use the same signed delegated reads as the personal meeting page for all of them.
+      return await this.personalCopy(token,op.meetingId);
     } catch(error) {
       return {status:error instanceof MeetingPermissionError?'forbidden':'unavailable'};
     }
@@ -217,17 +219,17 @@ export class OfficialWpsClient implements WpsClient {
     Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>['result']> {
     const meeting = await this.endedMeeting(meetingId,new Set([hostId]));
     if (!meeting || meeting.endedAt!==endedAt || !await this.sameHost(token,hostId)) return {status:'identity'};
-    return this.personalCopy(token,meetingId,false);
+    return this.personalCopy(token,meetingId);
   }
 
-  private async personalCopy(token:string, meetingId:string, cli:boolean):
+  private async personalCopy(token:string, meetingId:string):
     Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>['result']> {
     let forbidden=false, pending=false;
     for (const kind of ['minutes','recordings'] as const) {
       try {
-        const ids=await this.meetingParts(meetingId,kind,token,cli);
+        const ids=await this.meetingParts(meetingId,kind,token);
         if (!ids.length) continue;
-        const {text,truncated}=await this.joinTranscript(meetingId,kind,ids,token,cli);
+        const {text,truncated}=await this.joinTranscript(meetingId,kind,ids,token);
         if (text) return {status:'ready',text,truncated};
         pending=true;
       } catch(error) {
@@ -396,8 +398,8 @@ export class OfficialWpsClient implements WpsClient {
     return WpsMeeting.omit({ resource: true }).safeParse({ meetingId, subject: subject || 'WPS 会议', hostId: host.user_id, endedAt }).data;
   }
 
-  private async meetingParts(meetingId: string, kind: WpsMeeting['resource']['kind'], userToken?: string, cli=false) {
-    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`, userToken, 'resource',cli);
+  private async meetingParts(meetingId: string, kind: WpsMeeting['resource']['kind'], userToken?: string) {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${kind}`, userToken, 'resource');
     if (!Array.isArray(data?.items)) throw new OutboxRetryableError('wps_meeting_parts_invalid');
     const parts = data.items.map(item => {
       const part = object(item);
@@ -448,10 +450,10 @@ export class OfficialWpsClient implements WpsClient {
     return this.joinTranscript(meetingId, resource.kind, ids);
   }
 
-  private async joinTranscript(meetingId: string, kind: WpsMeeting['resource']['kind'], ids: string[], userToken?: string,cli=false) {
+  private async joinTranscript(meetingId: string, kind: WpsMeeting['resource']['kind'], ids: string[], userToken?: string) {
     let text = '';
     for (const id of ids.slice(0, 8)) {
-      const part = await this.transcriptPart(meetingId, { kind, id }, userToken,cli);
+      const part = await this.transcriptPart(meetingId, { kind, id }, userToken);
       if (!part) return { text: null, truncated: false };
       text += (text ? '\n' : '') + part;
       if (text.length > WPS_MINUTES_CHARS) break;
@@ -460,8 +462,8 @@ export class OfficialWpsClient implements WpsClient {
   }
 
   /** 转写可能晚于会后资源就绪。官方字段名为 sentenses。 */
-  private async transcriptPart(meetingId: string, resource: WpsMeeting['resource'], userToken?: string,cli=false) {
-    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`, userToken, 'resource',cli);
+  private async transcriptPart(meetingId: string, resource: WpsMeeting['resource'], userToken?: string) {
+    const data = await this.get(`/v7/meetings/${encodeURIComponent(WpsResourceId.parse(meetingId))}/${resource.kind}/${encodeURIComponent(WpsResourceId.parse(resource.id))}/transcript`, userToken, 'resource');
     const lines = (Array.isArray(data?.paragraphs) ? data.paragraphs : []).flatMap(item => {
       const paragraph = object(item), name = object(paragraph?.speaker)?.name;
       const text = (Array.isArray(paragraph?.sentenses) ? paragraph.sentenses : []).map(sentence => object(sentence)?.text).filter(value => typeof value === 'string').join('').trim();
@@ -470,11 +472,7 @@ export class OfficialWpsClient implements WpsClient {
     return lines.join('\n').trim();
   }
 
-  private async get(path: string, userToken?: string, mode: 'history' | 'resource' = 'history',cli=false) {
-    if(cli){
-      if(!userToken)throw new Error('wps_personal_token_required');
-      return this.cli(userToken,'GET',path,['api','get',path]);
-    }
+  private async get(path: string, userToken?: string, mode: 'history' | 'resource' = 'history') {
     const token = userToken ?? await this.credentials();
     return object((await this.request(path, { method: 'GET', headers: this.headers(token, 'GET', path) }, mode)).data);
   }

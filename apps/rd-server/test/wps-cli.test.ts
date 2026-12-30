@@ -85,3 +85,30 @@ it('routes recent meeting questions without a provider name to the signed-in own
     expect(history).not.toHaveBeenCalled();
   } finally { await chat.close(); db.raw.close(); }
 });
+
+it('shows private live progress on reconnect and never saves it as a reply', async () => {
+  const db=openChatDatabase(':memory:');
+  const chat = new ChatService(db,{run:async ({progress,emit})=>{
+    progress?.({stage:'reading',found:4,target:3,checked:1,read:1});
+    await gate;
+    emit('已确认一项决定');
+  }},()=>false);
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const {id}=chat.create('owner');
+  try {
+    const events:string[]=[];
+    const stop=chat.watch('owner',id,e=>{ if(e.type==='turn')events.push(e.data.meetingProgress?.stage ?? e.data.state); });
+    chat.send('owner',id,{text:'查我上周的WPS会议纪要，有哪些决定？',requestId:randomUUID()},()=>true,
+      undefined,undefined,undefined,{wps:vi.fn(),history:vi.fn()});
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(events).toContain('list');
+    expect(chat.get('owner',id).turns[0]).toMatchObject({reply:'',meetingProgress:{stage:'reading',read:1}});
+    expect(()=>chat.watch('other',id,vi.fn())).toThrow();
+    release();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(chat.get('owner',id).turns[0]).toMatchObject({reply:'已确认一项决定',state:'completed'});
+    expect(chat.get('owner',id).turns[0]).not.toHaveProperty('meetingProgress');
+    stop();
+  } finally { release(); await chat.close();db.raw.close(); }
+});

@@ -84,7 +84,7 @@ export class DshChatRuntime implements ChatRuntime {
         if (history?.active && !history.active()) return json(response, 403, {error:'read_revoked'});
         if (history) requested.messages = history.messages;
         else if (input.wps) {
-          const messages = await wpsContext(text, input.wps, plan, signal, input.meetings);
+          const messages = await wpsContext(text, input.wps, plan, signal, input.meetings, input.progress);
           if (input.meetings) requested.messages = messages;
           else requested.messages.push(...messages);
         }

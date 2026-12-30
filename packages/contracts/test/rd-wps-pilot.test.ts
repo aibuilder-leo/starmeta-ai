@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  WpsGatewayRpc, WpsMeetingEntry, wpsGroupProgress, wpsGroupSupplement, wpsTaskNumbers, wpsGroupSyncConfig, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
+  ChatTurn, WpsGatewayRpc, WpsMeetingEntry, wpsGroupProgress, wpsGroupSupplement, wpsTaskNumbers, wpsGroupSyncConfig, wpsGroupUsers, wpsMentionIntent, WpsNotification, WpsPilot, WpsReply, WpsRobotMessage, WpsTurn, WpsWebLogin, WpsWebSession, WpsWebStart,
 } from '../src/rd';
 
 it('accepts only bounded personal WPS reads with no caller-selected CLI arguments or credentials', () => {
@@ -174,4 +174,19 @@ it('reports a primary-only connection without suggesting an OAuth challenge or r
     expect(schema.safeParse({result:{status:'primary_only'}}).success).toBe(true);
     expect(schema.safeParse({result:{status:'primary_only',userCode:'ABCD-1234'}}).success).toBe(false);
   }
+});
+
+it('bounds transient meeting counts and rejects content, terminal progress and public meeting buttons', () => {
+  const progress = {stage:'reading', found:12, target:5, checked:1, read:1};
+  const turn = {id:crypto.randomUUID(), text:'上周的会议', reply:'', state:'running', createdAt:new Date().toISOString()};
+  expect(ChatTurn.parse({...turn,meetingProgress:progress}).meetingProgress).toEqual(progress);
+  for (const change of [{target:6},{read:2},{checked:5},{meetingId:'secret'}])
+    expect(ChatTurn.safeParse({...turn,meetingProgress:{...progress,...change}}).success).toBe(false);
+  expect(ChatTurn.safeParse({...turn,state:'completed',meetingProgress:progress}).success).toBe(false);
+  const input = WpsGatewayRpc.send.input;
+  const pending = {state:'pending',subject:'会议',code:'1234ABCD',endedAt:123,expiresAt:456,indexed:false};
+  const send = {id:'wps-a',target:'user',text:'会议',meetingCard:pending};
+  expect(input.parse(send)).toEqual(send);
+  for (const change of [{target:'chat'},{targetId:'other'},{replyTo:'other'},{meetingCard:{...pending,url:'untrusted'}},
+    {meetingCard:{...pending,state:'confirmed',messageId:'id'}}]) expect(input.safeParse({...send,...change}).success).toBe(false);
 });

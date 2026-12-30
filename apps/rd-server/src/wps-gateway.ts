@@ -11,7 +11,7 @@ import { wpsGatewayScopes } from './wps-gateway-scope';
 import { acquireDataDirLock } from './lock';
 import { log } from './log';
 import { OutboxRetryableError } from './outbox';
-import { approvalCard } from './p1/wps-native-card';
+import { approvalCard, meetingCardContent } from './p1/wps-native-card';
 import { OfficialWpsClient } from './wps-official';
 import { MeetingAccess } from './wps-meeting-access';
 import { WpsHistorySync } from './wps-history';
@@ -224,25 +224,28 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
         case '/send': {
           const input = WpsGatewayRpc.send.input.safeParse(raw).data;
           if (!input) return respond(res, 400);
-          const { id, target, text, targetId, replyTo, card: approval } = input;
+          const { id, target, text, targetId, replyTo, card: approval, meetingCard } = input;
           const destination = targetId ?? id;
           if (replyTo && target !== 'chat') return respond(res, 400);
           if (target === 'user' && (!users.has(destination) || !(await client.activeUser(destination)).active)) return respond(res, 403);
           if (target === 'chat' && !await verifiedGroup(destination)) return respond(res, 403);
           if (closing || res.destroyed) return respond(res, 503);
-          const pending = approval && !approval.updateMessageId;
+          const updateId = meetingCard && meetingCard.state !== 'pending' ? meetingCard.messageId : approval?.updateMessageId;
+          const pending = (approval || meetingCard) && !updateId;
           // A sendMsg button emits a normal authenticated DM, even on installations
           // without a separate HTTP callback subscription. Resolve it before sending.
           const direct = pending ? await client.privateChatId(destination).catch(() => undefined) : undefined;
-          const native = pending ? direct ? approvalCard(text, approval.cardId, 'pending', undefined, direct).native : undefined : approval?.native;
+          const native = meetingCard ? meetingCardContent(meetingCard,direct)
+            : pending && approval ? (direct ? approvalCard(text, approval.cardId, 'pending', undefined, direct).native : undefined) : approval?.native;
           if (closing || res.destroyed) return respond(res, 503);
           const card = { kind: native ? 'wps.approval' : 'wps.text', summary: text,
             dedupeKey: requestHash([target, id, text, approval?.cardId ?? '']),
             ...(native ? { nativeCard: native } : {}) };
           let sent: { messageId: string };
-          if (approval?.updateMessageId) {
-            await client.updateCard(destination, approval.updateMessageId, card);
-            sent = { messageId: approval.updateMessageId };
+          if (updateId) {
+            if (!native) return respond(res,400);
+            await client.updateCard(destination, updateId, card);
+            sent = { messageId: updateId };
           } else if (target === 'user') {
             sent = await client.sendUserCard(companyId, destination, card);
           } else {

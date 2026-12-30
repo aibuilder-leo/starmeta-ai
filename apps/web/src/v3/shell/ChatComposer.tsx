@@ -80,6 +80,18 @@ export function Question({ text }: { text: string }) {
   </div>;
 }
 
+function MeetingActivity({ value }: { value: NonNullable<ChatTurn['meetingProgress']> }) {
+  let label = '正在查询 WPS 会议';
+  if (value.stage === 'result') label = '正在整理查询结果';
+  if (value.stage === 'reading') label = '正在读取第 ' + (value.checked + 1) + ' / ' + value.target + ' 场转写';
+  if (value.stage === 'writing') label = value.read ? '正在提炼会议要点' : '正在整理查询结果';
+  return <div className="meeting-activity" role="status" aria-atomic="true">
+    <span className="meeting-step">{label}</span>
+    {'found' in value && <span>查到 {value.found} 场{value.target > 0 && <> · 已读 {value.read} 场</>}</span>}
+    {value.stage === 'reading' && <progress value={value.checked} max={value.target} aria-label="已检查的会议" />}
+  </div>;
+}
+
 export function ChatReply({ turn, draft }: { turn: ChatTurn; draft: Draft }) {
   const { state, reply } = turn;
   const [original, setOriginal] = useState(false);
@@ -87,7 +99,9 @@ export function ChatReply({ turn, draft }: { turn: ChatTurn; draft: Draft }) {
   return <>
     {reply && (original ? <pre className="answer-source">{reply}</pre> :
       <Markdown text={reply} className="shell-answer" headingTag="h2" assistantReply />)}
-    {state === 'running' && <span className="answer-status" role="status">{reply ? '正在生成…' : '正在思考…'}</span>}
+    {state === 'running' && (turn.meetingProgress && !reply
+      ? <MeetingActivity value={turn.meetingProgress} />
+      : <span className="answer-status" role="status">{reply ? '正在生成…' : '正在思考…'}</span>)}
     {state === 'failed' && <span className="answer-status" role="status">上次回复失败，原问题仍然保留。</span>}
     {state === 'cancelled' && <span className="answer-status" role="status">已停止生成</span>}
     {state !== 'running' && <div className="answer-tools">

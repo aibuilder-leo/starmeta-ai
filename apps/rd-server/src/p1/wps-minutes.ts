@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsHostedRequest, type WpsHostedResult, type WpsMeetingConfirmation, type WpsMeetingImport, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, requestHash, WPS_MINUTES_CHARS, wpsGroupUsers, WpsMeetingOffer, type WpsHostedRequest, type WpsHostedResult, type WpsMeetingCard, type WpsMeetingConfirmation, type WpsMeetingImport, type WpsMeetingGrant, type CallerContext, type MeetingNote, type WpsPilot } from '@starmeta-ai/contracts/rd';
 import type { MeetingNotes } from '../chat/meeting-notes';
 import { meetingKnowledgeEnabled } from '../knowledge/meetings';
 import { knowledgeRedactor } from '../knowledge/redaction';
@@ -48,7 +48,11 @@ export class WpsMinutes {
       id TEXT PRIMARY KEY, account_key TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, title TEXT NOT NULL, chat_id TEXT,
       body TEXT, preview TEXT NOT NULL, code TEXT NOT NULL, at INTEGER NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'proposed',
       UNIQUE(account_key,code)
-    ); CREATE TABLE IF NOT EXISTS wps_minutes_since (only_row INTEGER PRIMARY KEY CHECK(only_row=1), at INTEGER NOT NULL);`);
+    ); CREATE TABLE IF NOT EXISTS wps_minutes_since (only_row INTEGER PRIMARY KEY CHECK(only_row=1), at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS wps_meeting_cards (
+      offer_id TEXT PRIMARY KEY REFERENCES wps_minutes(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL
+    );`);
   }
 
   private authorize(input: Pick<Input, 'projectId' | 'caller' | 'active'>, originGroup?: string) {
@@ -67,7 +71,7 @@ export class WpsMinutes {
     const code = randomBytes(4).toString('hex').toUpperCase();
     this.db.run('INSERT INTO wps_minutes(id,account_key,request_id,kind,title,chat_id,body,preview,code,at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
       randomUUID(), account, requestId, row.kind, row.title, row.chat_id, row.body, row.preview, code, row.at, row.expires_at);
-    return this.prompt({ ...row, code });
+    return { text: this.prompt({ ...row, code }), code };
   }
 
   private prompt(row: Pick<Row, 'kind' | 'preview' | 'code' | 'body'> & { expires_at?: number }) {
@@ -144,7 +148,7 @@ export class WpsMinutes {
     const preview = [`群讨论纪要（待确认）`, `范围 · ${clock(first)} 至 ${clock(last)}，共 ${lines.length} 条文字消息`,
       ...(lines.length > shown.length ? ['最后几条：'] : []), ...shown].join('\n');
     return { privateText: this.save({ kind: 'group', title: `WPS 群讨论 ${clock(first)}`, chat_id: input.chatId, body: lines.join('\n').slice(0, WPS_MINUTES_CHARS),
-      preview, at: last, expires_at: Date.now() + 30 * 60_000 }, account, requestId) };
+      preview, at: last, expires_at: Date.now() + 30 * 60_000 }, account, requestId).text };
   }
 
   /** 每次查询会议前调用。首次调用记下启用时间，之前结束的会议不提醒。 */
@@ -247,7 +251,7 @@ export class WpsMinutes {
   }
 
   /** 登记一次会议并返回给主持人的私信；启用前结束的会议、已提醒过的会议和没有派活权限的主持人不提醒。 */
-  announce(raw: WpsMeetingOffer, caller: CallerContext, account: string): string | undefined {
+  announce(raw: WpsMeetingOffer, caller: CallerContext, account: string) {
     const meeting = WpsMeetingOffer.parse(raw), projectId = this.options.pilot.projectId;
     meeting.subject = oneline(redact(meeting.subject)).slice(0, 100) || 'WPS 会议';
     const since = this.sinceMs();
@@ -257,12 +261,31 @@ export class WpsMinutes {
     const requestId = 'meeting:' + meeting.meetingId;
     if (this.db.get('SELECT 1 FROM wps_minutes WHERE request_id=?', requestId)) return;
     const includeInKnowledge = meetingKnowledgeEnabled();
-    return this.save({ kind: 'meeting', title: meeting.subject, chat_id: null, body: JSON.stringify({ ...meeting, includeInKnowledge }), at: meeting.endedAt * 1000,
+    const endedAt = meeting.endedAt * 1000, expiresAt = Date.now() + 86400_000;
+    const {text,code} = this.save({ kind: 'meeting', title: meeting.subject, chat_id: null, body: JSON.stringify({ ...meeting, includeInKnowledge }), at: endedAt,
       preview: (!meeting.resource
         ? `你主持的会议「${meeting.subject}」在 ${clock(meeting.endedAt * 1000)} 结束了。要我整理纪要吗？\n我还没有读取会议内容。你确认并授权后，我只读这场会议的转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`
         : `你主持的会议「${meeting.subject}」已有会后资料，要我整理成个人纪要吗？\n结束时间 · ${clock(meeting.endedAt * 1000)}\n我还没有读取会议内容。你确认后，我会读取这场会议的${meeting.resource.kind === 'minutes' ? '纪要' : '录制'}转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`) +
         (includeInKnowledge ? '整理结果仅供你本人检索。' : ''),
-      expires_at: Date.now() + 86400_000 }, account, requestId);
+      expires_at: expiresAt }, account, requestId);
+    const meetingCard: WpsMeetingCard = {state:'pending', code, subject:meeting.subject, endedAt, expiresAt, indexed:includeInKnowledge};
+    return {text,meetingCard};
+  }
+
+  recordCard(account: string, code: string, messageId: string) {
+    this.db.run(`INSERT OR IGNORE INTO wps_meeting_cards(offer_id,message_id)
+      SELECT id,? FROM wps_minutes WHERE kind='meeting' AND account_key=? AND code=?`, messageId,account,code);
+  }
+
+  // Both Web and private replies commit to wps_minutes. Only retry the display update.
+  cardUpdates() {
+    return this.db.all<{id:string;account_key:string;message_id:string;state:'confirmed'|'cancelled'|'expired'}>(
+      `SELECT m.id,m.account_key,c.message_id,m.state FROM wps_meeting_cards c JOIN wps_minutes m ON m.id=c.offer_id
+       WHERE m.state IN ('confirmed','cancelled','expired') AND m.expires_at>? ORDER BY m.expires_at`, Date.now()-86400_000);
+  }
+
+  cardUpdated(id:string, messageId:string) {
+    this.db.run('DELETE FROM wps_meeting_cards WHERE offer_id=? AND message_id=?',id,messageId);
   }
 
   async grant(input: Input, account: string, form: Grant) {
@@ -293,6 +316,8 @@ export class WpsMinutes {
       const scope = row.chat_id && this.groupScope(row.chat_id, input.caller);
       if (!scope || !row.request_id.startsWith(scope.prefix)) { finish('expired'); return { privateText: expired }; }
     }
+    const native = row.kind === 'meeting' && !grant && this.db.get('SELECT 1 FROM wps_meeting_cards WHERE offer_id=?', row.id);
+    const retry = native ? '再点原卡的「确认整理」' : '用同一个确认码重试';
     let text = row.body!, truncated = false, includeInKnowledge = false;
     if (row.kind === 'meeting') {
       // Older offers did not mention indexing. Never infer permission from a later configuration change.
@@ -311,10 +336,15 @@ export class WpsMinutes {
       const result = primary ?? (personal && input.active()
         ? await this.options.gateway.personalTranscript?.({account:requestHash([input.caller.issuer,input.caller.subjectId]),hostId,meetingId,endedAt}).catch(()=>undefined) : undefined);
       if (result && 'status' in result && result.status==='forbidden' && personal)
-        return {privateText:'请先在工作台「会议纪要」连接本人 WPS 完成个人授权，再用原确认码重试。'};
-      if (!result) return { privateText: '暂时读不到会议转写，请稍后用同一个确认码重试。如果一直失败，请管理员核对会议内容读取权限和企业导出策略。' };
-      if (!('text' in result)) return { privateText: grantErrors[result.status] };
-      if (!result.text) return { privateText: '会议转写还在生成，请稍后用同一个确认码重试。' };
+        return {privateText:`本场转写暂不可读。请在「我的连接器」检查本人 WPS 是否已连接。已连接时请核对本场资料权限，确认后${retry}。` +
+          (this.options.publicOrigin ? '\n' + this.options.publicOrigin.replace(/\/$/u, '') + '/#/v3/admin/settings/connectors?shell=3' : '')};
+      if (!result) return { privateText: `暂时读不到会议转写，请稍后${retry}。如果一直失败，请管理员核对会议内容读取权限和企业导出策略。` };
+      if (!('text' in result)) {
+        if (native && (result.status === 'pending' || result.status === 'empty' || result.status === 'unavailable'))
+          return { privateText: (result.status === 'pending' ? '会议转写还在生成' : '暂时没有可读的会议转写') + `，请稍后${retry}。` };
+        return { privateText: grantErrors[result.status] };
+      }
+      if (!result.text) return { privateText: `会议转写还在生成，请稍后${retry}。` };
       const safe = redact(result.text);
       text = safe.slice(0, WPS_MINUTES_CHARS).replace(/[\uD800-\uDBFF]$/, '').trim();
       if (!text) return { privateText: '没有可整理的转写内容。' };
@@ -333,10 +363,10 @@ export class WpsMinutes {
       ({ note } = await this.options.notes.create({ projectId: input.projectId, title: redact(row.title).slice(0, 100).trim() || 'WPS 会议', text, userId: input.caller.subjectId,
         requestId: 'wps-minutes:' + row.id, source: row.kind === 'group' ? 'wps_group' : grant && 'meetingId' in grant ? 'wps_host_import' : 'wps_meeting', includeInKnowledge, at: new Date(row.at) }, allowed));
     } catch (error) {
-      if (error instanceof RdError && error.code === ErrorCodes.not_ready) return { privateText: '这次没能整理出纪要，请稍后用同一个确认码重试。' };
+      if (error instanceof RdError && error.code === ErrorCodes.not_ready) return { privateText: `这次没能整理出纪要，请稍后${retry}。` };
       if (!(error instanceof RdError)) {
         log.warn('wps_minutes_persist_failed', {});
-        return { privateText: '纪要没保存成功，请稍后用同一个确认码重试。' };
+        return { privateText: `纪要没保存成功，请稍后${retry}。` };
       }
       throw error;
     }

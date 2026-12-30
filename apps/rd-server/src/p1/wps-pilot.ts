@@ -421,21 +421,38 @@ export class WpsPilotBridge {
       if ((!meeting.resource && !sinceMs) || meeting.endedAt * 1000 < start) continue;
       const pair = pilot.users.find(user => user.wpsUserId === meeting.hostId), bound = pair && this.current(pair);
       if (!pair || !this.canHost(pair.userId) || !bound || this.stopped || !await this.check(pair, bound.bindingKey)) continue;
-      const text = minutes.announce(meeting, bound.caller, wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey));
+      const account = wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey);
+      const notice = minutes.announce(meeting, bound.caller, account);
       // Both installations discover the meeting. Only the primary sends unsolicited prompts.
-      if (text && this.opts.sharedApp !== 'secondary') await gateway.send({ target: 'user', id: pair.wpsUserId, text: text +
-        (this.opts.origin ? '\n' + this.opts.origin + '/#/v3/meetings/' + encodeURIComponent(pilot.projectId) + '?shell=3' : '') }).catch(() => { log.warn('wps_meeting_notice_unconfirmed', {}); });
+      if (!notice || this.opts.sharedApp === 'secondary') continue;
+      try {
+        const text = notice.text + (this.opts.origin ? '\n' + this.opts.origin + '/#/v3/meetings/' +
+          encodeURIComponent(pilot.projectId) + '?shell=3' : '');
+        const sent = await gateway.send({ target:'user', id:pair.wpsUserId, text, meetingCard:notice.meetingCard });
+        if (!sent.textFallback) minutes.recordCard(account,notice.meetingCard.code,sent.messageId);
+      } catch { log.warn('wps_meeting_notice_unconfirmed', {}); }
     }
   }
 
   private async refreshApprovals() {
     const { conversation, gateway, pilot } = this.opts;
     const updates = conversation.pendingUpdates();
-    if (!updates.length) return;
+    const minutes = this.opts.minutes;
+    const meetings = this.opts.sharedApp !== 'secondary' && this.opts.meetings ? minutes?.cardUpdates() : undefined;
+    if (!updates.length && !meetings?.length) return;
     const accounts = new Map<string, { pair: Pair; bindingKey: string }>();
     for (const pair of pilot.users) {
       const bound = this.current(pair);
       if (bound) accounts.set(wpsAccountKey(bound.caller, pilot.projectId, bound.bindingKey), { pair, bindingKey: bound.bindingKey });
+    }
+    for (const row of meetings ?? []) {
+      const recipient = accounts.get(row.account_key);
+      if (!recipient || !this.canHost(recipient.pair.userId) || !await this.check(recipient.pair, recipient.bindingKey)) continue;
+      try {
+        await gateway.send({ target:'user', id:recipient.pair.wpsUserId, text:'会议纪要',
+          meetingCard:{state:row.state,messageId:row.message_id} });
+        minutes!.cardUpdated(row.id,row.message_id);
+      } catch { log.warn('wps_meeting_card_update_unconfirmed', {}); }
     }
     for (const row of updates) {
       const recipient = accounts.get(row.account_key);

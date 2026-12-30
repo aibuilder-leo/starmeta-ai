@@ -1,4 +1,4 @@
-import { WpsApprovalCard } from '@starmeta-ai/contracts/rd';
+import { WPS_MINUTES_CHARS, WpsApprovalCard, type WpsMeetingCard } from '@starmeta-ai/contracts/rd';
 
 export type ApprovalResult = 'confirmed' | 'cancelled' | 'expired';
 const labels = { pending: '待本人确认 · 30 分钟内有效', confirmed: '已确认启动', cancelled: '已取消', expired: '已过期' };
@@ -44,6 +44,33 @@ function buttonAction(key: string, cardId: string, privateChatId?: string) {
   return { link: { url } };
 }
 
+function buttons(actions: {key:string;label:string}[], cardId:string, privateChatId?:string) {
+  return { action: { tag: 'action', layout: 'flow', actions: actions.map(({ key, label }, i) => ({
+    // WPS Web accepts a missing type at send time but renders a blank button.
+    button: { tag: 'button', text: plain(label).text, style: i ? 'secondary' : 'primary_filled', width: '120px',
+      ...buttonAction(key, cardId, privateChatId) },
+  })) } };
+}
+
+export function meetingCardContent(card: WpsMeetingCard, privateChatId?:string) {
+  const titles = {pending:'整理会议纪要',confirmed:'纪要已整理',cancelled:'已取消整理',expired:'确认已过期'};
+  const header = {title:plain(titles[card.state]),template:templates[card.state]};
+  const elements: unknown[] = [];
+  if (card.state === 'pending') {
+    if (!privateChatId) return;
+    const time = new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',
+      hour:'2-digit',minute:'2-digit',hour12:false});
+    elements.push(paragraph(card.subject + '\n' + time.format(card.endedAt) + ' 结束 · 仅自己可见'),
+      paragraph('确认后才读取本场转写，最多 8 段、共 ' + WPS_MINUTES_CHARS + ' 字。' +
+        (card.indexed ? '整理后可在个人纪要中搜索。' : '')),
+      buttons([{key:'confirm:'+card.code,label:'确认整理'},{key:'cancel:'+card.code,label:'取消'}],card.code,privateChatId),
+      {text:{tag:'text',text:{type:'plain',text_size:'small',content:'请在 ' + time.format(card.expiresAt) + '（北京时间）前选择'}}});
+  } else {
+    elements.push(paragraph(card.state === 'confirmed' ? '已保存到个人纪要，仅自己可见。' : '没有生成个人纪要。'));
+  }
+  return {config:{},i18n_items:[{key:'zh-CN',value:{header,elements}}]};
+}
+
 export function approvalCard(summary: string, code: string, state: 'pending' | ApprovalResult = 'pending', updateMessageId?: string, privateChatId?: string) {
   const cardId = code.toUpperCase();
   const { title, elements } = body(summary, cardId, state === 'pending');
@@ -51,11 +78,7 @@ export function approvalCard(summary: string, code: string, state: 'pending' | A
     { key: `confirm:${cardId}`, label: '确认启动' }, { key: `cancel:${cardId}`, label: '取消任务' },
   ] : [];
   if (actions.length) {
-    elements.push({ action: { tag: 'action', layout: 'flow', actions: actions.map(({ key, label }, i) => ({
-      // WPS Web accepts a missing type at send time but renders a blank button.
-      button: { tag: 'button', text: plain(label).text, style: i ? 'secondary' : 'primary_filled', width: '120px',
-        ...buttonAction(key, cardId, privateChatId) },
-    })) } });
+    elements.push(buttons(actions, cardId, privateChatId));
     elements.push({ text: { tag: 'text', text: { type: 'plain', text_size: 'small',
       content: `也可回复「确认 ${cardId}」或「取消 ${cardId}」` } } });
   }
