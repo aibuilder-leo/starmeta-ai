@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { ancillaryIndex, ProductOutline, WebIndex, type ProductFact } from '@starmeta-ai/contracts/rd';
+import { linkPageTests } from './test-links';
 import type { Ask } from './model';
 import { readable, requireWeb, type WebSource } from './source';
 
@@ -16,7 +17,8 @@ function desktopPages(files: Map<string, string>) {
   const facts: ProductFact[] = [];
   for (const [file, text] of files) {
     const exports = [...text.matchAll(/^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const)\s+([a-zA-Z]\w*)/gm)];
-    const entry = exports.find(m => /^(?:create|[A-Z])/.test(m[1]!)) ?? exports[0];
+    const entries = exports.filter(m => !/^[A-Z][A-Z_0-9]+$/.test(m[1]!));
+    const entry = entries.find(m => /^create[A-Z]/.test(m[1]!)) ?? entries.find(m => /^[A-Z]/.test(m[1]!)) ?? entries[0];
     if (entry && plain(entry[1]!)) facts.push({ file, line: lineAt(text, entry.index + entry[0].indexOf('export')), title: entry[1]! });
     else if (/\.(?:vue|svelte)$/.test(file) && /<(?:template|main|section|form)\b/.test(text))
       facts.push({ file, line: lineAt(text, text.search(/<(?:template|main|section|form)\b/)), title: posix.basename(file).slice(0, 120) });
@@ -43,12 +45,7 @@ function endpoints(files: Map<string, string>) {
 function testLinks(target: Index, files: Map<string, string>) {
   for (const [file, text] of files) {
     if (target.kind === 'desktop') {
-      const imports = new Set([...text.matchAll(/\b(?:from\s+|require\(\s*)['"](\.[\w./-]+)['"]/g)]
-        .map(m => posix.join(posix.dirname(file), m[1]!).replace(js, '')));
-      const title = [...text.matchAll(/^\s*(?:it|test)\(\s*['"]([^'"\n]{4,120})['"]/gm)].find(m => plain(m[1]!));
-      if (!title) continue;
-      for (const fact of target.facts) if (!fact.test && imports.has(fact.file.replace(js, '')) && text.includes(fact.title))
-        fact.test = { file, line: lineAt(text, title.index + title[0].indexOf(title[1]!)), title: title[1]! };
+      if (js.test(file)) linkPageTests(target.facts, file, text, plain);
     } else {
       for (const fact of target.facts) {
         if (fact.test) continue;
@@ -58,7 +55,7 @@ function testLinks(target: Index, files: Map<string, string>) {
         const i = literals.map(s => text.indexOf(s)).find(i => i >= 0);
         if (i === undefined) continue;
         const name = [...text.slice(0, i).matchAll(/^\s*(?:async\s+)?def\s+(test_\w+)\(/gm)].at(-1)?.[1];
-        fact.test = { file, line: lineAt(text, i), title: name && plain(name) ? name : path };
+        fact.test = { file, line: lineAt(text, i), title: name && plain(name) ? name : path, basis: 'route' };
       }
     }
   }

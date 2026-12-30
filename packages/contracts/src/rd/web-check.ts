@@ -92,7 +92,9 @@ export const WebCandidate = z.strictObject({
 // An outline is an index of source locations, with no runtime outcomes or executable actions.
 const relative = z.string().max(226).regex(/^[\w-][\w./-]*$/).refine(path => !path.includes('..'));
 const citation = z.strictObject({ file: relative, line: z.int().positive(), title: label });
-export const ProductFact = citation.extend({ test: citation.optional() });
+// Older maps only recorded a test-file hint. A static reference is never a runtime verdict.
+const testReference = citation.extend({ basis: z.enum(['symbol', 'helper', 'route']).optional() });
+export const ProductFact = citation.extend({ test: testReference.optional() });
 export type ProductFact = z.infer<typeof ProductFact>;
 export const ProductOutline = z.strictObject({
   kind: z.enum(['desktop', 'service']), excluded: z.array(WebIndex).max(8),

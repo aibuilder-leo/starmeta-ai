@@ -89,6 +89,24 @@ test('页内导航要求原段落、可见标题和真实视口位置同时匹�
   expect(await sectionAt(page, section)).not.toBe('主题一览');
 });
 
+test('聚焦后才显示的页内链接会真实跳转，聚焦后改指向则停止', async ({ page }) => {
+  const { activateSection, sectionAt } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  await page.route('**/skip', r => r.fulfill({ contentType: 'text/html; charset=utf-8',
+    body: '<style>a{position:absolute;left:-1200px;top:0}a:focus{left:0}</style>' +
+      '<a href="#main">跳至内容</a><div style="height:1500px"></div><main id="main"><h1>正文</h1></main>' }));
+  await page.goto('/skip');
+  const link = page.getByRole('link', { name: '跳至内容' });
+  const target = (await controls(page)).find(c => c.name === '跳至内容');
+  expect(target?.section).toEqual({ id: 'main', title: '正文' });
+  page.setDefaultTimeout(2600);
+  expect(await activateSection(link, target)).toBe(true);
+  expect(await sectionAt(page, target?.section)).toBe('正文');
+  await page.goto('/skip');
+  await link.evaluate(el => el.addEventListener('focus', () => el.setAttribute('download', 'body')));
+  expect(await activateSection(link, target)).toBe(false);
+  expect(page.url()).not.toContain('#');
+});
+
 test('开发预览仅重试加载，遇到身份限制或写请求立即停止', async ({ browser }) => {
   const { createServer } = await import('node:http');
   const { openPreview } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
@@ -303,7 +321,9 @@ test('后端和桌面源码路径可查依据，由旧宣传页生成的记录�
   await page.goto('/#/v3/check/service?shell=3');
   const source = page.getByRole('region', { name: '产品源码地图' });
   await expect(source.getByText('未执行', { exact: true })).toBeVisible();
-  await source.getByText(/关联测试 · test_inventory/).click();
+  await expect(source.getByText('1 条路径有测试线索')).toBeVisible();
+  await source.getByText(/历史文件线索 · test_inventory/).click();
+  await expect(source.getByText(/旧地图未核实具体用例/)).toBeVisible();
   await expect(source.getByText('tests/test_items.py#L13')).toBeVisible();
   await source.getByRole('searchbox').fill('/area');
   await expect(source.getByText('GET /area')).toBeVisible();

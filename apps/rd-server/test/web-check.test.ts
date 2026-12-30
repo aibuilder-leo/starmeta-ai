@@ -58,6 +58,40 @@ function walk(ok: boolean, variant = false, value = 'sample'): WebWalk {
 }
 
 describe('Web 项目走查边界', () => {
+  it('links a page to the case exercising it, not the first test in the importing file', () => {
+    const { dir, git } = source();
+    const files = {
+      'package.json': '{"devDependencies":{"electron":"*"}}',
+      'src/pages/reports.ts': "export const VIEW_CHANGED = 'view-changed';\nexport function Reports() {}",
+      'src/pages/billing.ts': 'export function Billing() {}',
+      'src/pages/history.ts': 'export function History() {}',
+      'tests/views.test.ts': [
+        "import { Reports as View } from '../src/pages/reports.js';",
+        "import { Billing } from '../src/pages/billing.js';",
+        "test('opens the log', () => showLog('Billing()')); // View()",
+        "test('renders a stub', () => { const View = stub(); View(); });",
+        "test('shows reports', () => View());",
+        "const { History: Log } = require('../src/pages/history');",
+        "function history() { return Log(); }",
+        "test('uses a helper', () => history());",
+      ].join('\n'),
+    };
+    for (const [file, content] of Object.entries(files)) {
+      mkdirSync(join(dir, file, '..'), { recursive: true });
+      writeFileSync(join(dir, file), content);
+      git('add', file);
+    }
+    git('commit', '-qm', 'independent views');
+    const result = productIndex(new WebSource(dir, dir, randomUUID(), head(dir, 'main', dir), []));
+    expect(result?.facts.find(f => f.title === 'Billing')?.test).toBeUndefined();
+    expect(result?.facts.find(f => f.title === 'History')?.test).toMatchObject({
+      line: 8, title: 'uses a helper', basis: 'helper',
+    });
+    expect(result?.facts.find(f => f.title === 'Reports')?.test).toEqual({
+      file: 'tests/views.test.ts', line: 5, title: 'shows reports', basis: 'symbol',
+    });
+  });
+
   it('excludes auxiliary sites even when a desktop renderer still needs building', async () => {
     const { dir, git } = source();
     git('rm', 'index.html');
@@ -78,7 +112,7 @@ describe('Web 项目走查边界', () => {
     const repo = new WebSource(dir, dir, randomUUID(), head(dir, 'main', dir), ['src/pages/private.mjs']);
     const result = productIndex(repo)!;
     expect(result).toEqual({ kind: 'desktop', excluded: ['docs-site/landing/index.html'], facts: [
-      { file: 'src/pages/todo.mjs', line: 2, title: 'TodoPage', test: { file: 'tests/list.test.mjs', line: 2, title: 'returns to list' } },
+      { file: 'src/pages/todo.mjs', line: 2, title: 'TodoPage', test: { file: 'tests/list.test.mjs', line: 2, title: 'returns to list', basis: 'symbol' } },
     ] });
     expect(() => repo.discover()).toThrow(/已排除/);
     const ask = (n: number): Ask => async (_role, _prompt, _input, schema) => schema.parse({
@@ -141,6 +175,17 @@ describe('Web 项目走查边界', () => {
     expect(allowedPath({ ...action, expect: [['page', 'text', '主要功能']] }, links)).toBe(false);
     expect(allowedPath({ ...action, expect: [['c1', 'section', '无关内容']] }, links)).toBe(false);
     expect(allowedPath({ ...route, expect: [['page', 'absent', '上一页提示语']] }, controls)).toBe(false);
+  });
+
+  it('does not infer independent drafts from mode buttons without switching contexts', () => {
+    const modes: WebControl[] = [...controls, { key: 'c5', role: 'button', pressed: false, name: '分析', blocked: false },
+      { key: 'c6', role: 'button', pressed: false, name: '开发', blocked: false }];
+    const draft: WebRoute = { ...route, actions: [['c5', 'click', ''], ['c1', 'fill', 'sample'],
+      ['c6', 'click', ''], ['c1', 'fill', 'other'], ['c5', 'click', '']] };
+    expect(allowedPath(draft, modes)).toBe(false);
+    expect(allowedPath({ ...draft, expect: [['c1', 'value', 'other']] }, modes)).toBe(true);
+    expect(allowedPath({ ...draft, actions: [['c4', 'select', '甲'], ['c1', 'fill', 'sample'], ['c4', 'select', '乙'],
+      ['c1', 'fill', 'other'], ['c4', 'select', '甲']] }, modes)).toBe(true);
   });
 
   it('keeps unique semantic actions with reachable controls and non-trivial checks', async () => {

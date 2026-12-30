@@ -74,6 +74,22 @@ async function sectionFor(el) {
     return { id, title };
 }
 
+// Skip links may be off screen until focused. Re-check the link after any focus handlers run.
+export async function activateSection(el, target) {
+  if ((await sectionFor(el))?.id !== target.section.id) return false;
+  const outside = await el.evaluate(node => {
+    const r = node.getBoundingClientRect();
+    return r.right <= 0 || r.bottom <= 0 || r.left >= globalThis.innerWidth || r.top >= globalThis.innerHeight;
+  });
+  if (outside) {
+    await el.focus();
+    if (await el.count() !== 1 || !await el.isVisible() || !await el.evaluate(node => node.matches(':focus')) ||
+      await deniedControl(el, target.name) || (await sectionFor(el))?.id !== target.section.id) return false;
+  }
+  await el.click();
+  return true;
+}
+
 export async function sectionAt(page, section) {
   if (!section || !/^[a-zA-Z][\w-]{0,63}$/.test(section.id) ||
       new URL(page.url()).hash !== '#' + section.id) return '未定位到目标段落';
@@ -454,10 +470,9 @@ async function walk(browser, path) {
       if (target.blocked || target.readOnly || await el.count() !== 1 || !await el.isVisible() || await deniedControl(el, target.name)) {
         note = '入口受限或已变化，需重新建图'; break;
       }
-      if (target.section && (await sectionFor(el))?.id !== target.section.id) {
-        note = '定位链接已变化，请重新建图'; break;
-      }
-      if (op === 'click') await el.click();
+      if (target.section) {
+        if (op !== 'click' || !await activateSection(el, target)) { note = '定位链接已变化，请重新建图'; break; }
+      } else if (op === 'click') await el.click();
       else if (op === 'fill') await el.fill(value);
       else if (op === 'select') await el.selectOption({ label: value });
       else if (op === 'enter' && target.role === 'searchbox' && !await el.evaluate(node => !!node.form)) await el.press('Enter');

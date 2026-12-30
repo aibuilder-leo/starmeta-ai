@@ -202,7 +202,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
             {view?.employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>
           {sheet === 'run' && map && <>
             {map.site && <p>走查范围仅限 <code>{map.site.entry}</code>，不包含其他应用或桌面客户端。</p>}
-            <p>请逐条核对动作与预期。只有确认的路径才会执行。</p>
+            <p>请逐条核对动作与预期。重复出现差异也可能是预期有误，确认产品约定后再允许修复。</p>
             {selection.map(id => map.routes.find(r => r.id === id)).map(r => r &&
               <div className="wc-rule" key={r.id}><strong>{r.title}</strong><p>{stepLabels(r, map).join(' → ')}</p>
                 <p>{r.goal} · {rules(r, map).join('、')}</p></div>)}

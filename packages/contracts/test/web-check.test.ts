@@ -13,6 +13,12 @@ describe('Web 项目走查', () => {
       startedAt: at, environment: hash, scope: [], passes: [], candidates: [], calls: [], message: '', status: 'outline', outline };
     const { action: _a, revision: _r, confirmed: _c, ...body } = record;
     expect(WebRun.parse(body).outline).toEqual(outline);
+    const reference = (basis?: string) => ProductOutline.safeParse({ ...outline, paths: [{ ...path,
+      steps: [{ ...step, test: { file: 'tests/items.py', line: 2, title: 'test_items', ...(basis && { basis }) } }],
+    }] });
+    expect(reference().success).toBe(true);
+    for (const basis of ['route', 'symbol', 'helper']) expect(reference(basis).success).toBe(true);
+    expect(reference('passed').success).toBe(false);
     for (const patch of [{ repair: true }, { status: 'passed' }, { scope: ['w1'] }, { mapRevision: hash }, { outline: undefined }])
       expect(WebRun.safeParse({ ...body, ...patch }).success).toBe(false);
     for (const patch of [{ file: '../admin' }, { file: '/etc/a' }, { image: hash }, { line: 0 }])
