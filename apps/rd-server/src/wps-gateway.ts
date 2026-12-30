@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
 import { P1IntegrationId, requestHash, wpsDecision, WpsGatewayRpc, wpsGroupProgress, wpsGroupSupplement, wpsGroupSyncConfig, wpsGroupUsers, wpsPendingMeetings, WpsPilot, WpsRobotMessage,
   type WpsGroupSyncConfig, type WpsMeetingOffer, type WpsSharedApp } from '@starmeta-ai/contracts/rd';
+import { wpsGatewayScopes } from './wps-gateway-scope';
 import { acquireDataDirLock } from './lock';
 import { log } from './log';
 import { OutboxRetryableError } from './outbox';
@@ -23,6 +24,7 @@ export interface WpsGatewayOptions {
   tlsDir: string;
   dataDir: string;
   appId: string;
+  expectedAppId?: string | undefined;
   appSecret: string;
   companyId: string;
   pilot: WpsPilot;
@@ -121,7 +123,7 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
   const companyId = P1IntegrationId.parse(opts.companyId);
   const pilot = WpsPilot.parse(opts.pilot);
   const syncGroups = wpsGroupSyncConfig(pilot).optional().parse(opts.syncGroups);
-  const scope = requestHash([companyId, pilot]);
+  if (opts.expectedAppId !== undefined && opts.expectedAppId !== appId) throw new Error('wps_gateway_app_mismatch');
   const users = new Set(pilot.users.map(user => user.wpsUserId));
   const hosts = new Set(pilot.users.filter(p => !opts.meetingHosts || opts.meetingHosts.includes(p.userId)).map(p => p.wpsUserId));
   let meetingCursor = 0;
@@ -149,7 +151,8 @@ export async function launchWpsGateway(opts: WpsGatewayOptions) {
     if (members?.size && await client.chatRestrictedTo(chatId, members)) return members;
   }
   // 免登和单次会议授权必须绑定同一应用和 HTTPS 入口。
-  const loginScope = client.webOrigin ? requestHash([companyId, pilot, client.webOrigin, appId]) : undefined;
+  const { scope, loginScope } = wpsGatewayScopes(companyId, pilot, opts.sharedApp, opts.expectedAppId,
+    client.webOrigin ? { origin: client.webOrigin, appId } : undefined);
   let stream: ReturnType<typeof startWpsStream> | undefined;
   let historySync: WpsHistorySync | undefined;
   const server = createServer({

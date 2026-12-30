@@ -605,3 +605,27 @@ it('blocks all personal grants on a shared secondary, including legacy web login
   expect(grants).toHaveLength(0);
   expect((await rawPost('/pull','{}')).status).toBe(200);
 });
+
+it('rejects an unexpected application before opening the robot stream', async () => {
+  await expect(launchWpsGateway({ ...app, dataDir, pilot, expectedAppId: 'other' }))
+    .rejects.toThrow('wps_gateway_app_mismatch');
+});
+
+it('isolates applications with the same company and roster, including web login and mixed upgrades', async () => {
+  service = await launchWpsGateway({ ...app, dataDir, pilot, webOrigin, expectedAppId: app.appId });
+  const client = (id?: string, role?: string) => wpsGatewayFromEnv({
+    STARMATE_P1_MODE: 'writable', STARMATE_WPS_COMPANY_ID: app.companyId, STARMATE_WPS_PILOT: JSON.stringify(pilot),
+    STARMATE_WPS_TLS_DIR: clientDir, STARMATE_WPS_GATEWAY_URL: 'https://127.0.0.1:' + service!.port,
+    STARMATE_WPS_EXPECTED_APP_ID: id, STARMATE_WPS_SHARED_APP: role,
+    STARMATE_WPS_WEB_ORIGIN: webOrigin, STARMATE_WPS_WEB_APP_ID: id ?? app.appId,
+  })!.gateway;
+  for (const stale of [client(), client('other'), client(app.appId, 'primary')]) {
+    await expect(stale.pull({})).rejects.toThrow('wps_gateway_unavailable');
+    await expect(stale.login({ code: 'temporary' })).rejects.toThrow('wps_gateway_unavailable');
+  }
+  expect(grants).toHaveLength(0);
+  const matched = client(app.appId);
+  expect((await matched.pull({})).connected).toBe(true);
+  nextUser = 'u1';
+  await expect(matched.login({ code: 'temporary' })).resolves.toMatchObject({ wpsUserId: 'u1' });
+});
