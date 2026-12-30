@@ -1,20 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import type { WebMap, WebPass, WebRoute, WebRun, WebWalk } from '@starmeta-ai/contracts/rd';
+import type { WebControl, WebMap, WebPass, WebRoute, WebRun, WebWalk } from '@starmeta-ai/contracts/rd';
 import { develop, judge, type Ask } from './model';
 import { now, requireWeb, type WebSource } from './source';
 
 type Path = WebRoute & { variant: boolean };
 type Runner = (phase: WebPass['phase'], sha: string, paths: Path[]) => Promise<WebPass>;
-export function variation(route: WebRoute, salt: string): Path | undefined {
-  const swaps = new Map(route.actions.filter(([, op, value]) => op === 'fill' && value && value.length <= 215)
-    .map(([, , v]) => [v, /^\d{1,8}$/.test(v) ? String(Number(v) + 1) : v + ' ' + salt]));
+export function variation(route: WebRoute, salt: string, controls: WebControl[] = []): Path | undefined {
+  const swaps = new Map<string, string>();
+  for (const [key, op, original] of route.actions) {
+    if (op !== 'fill' || !original || original.length > 215) continue;
+    if (!route.expect.some(([k, rule, v]) => k === key && rule === 'value' && v === original)) continue;
+    const limit = controls.find(c => c.key === key)?.maxLength;
+    const numeric = /^\d{1,8}$/.test(original);
+    // Use the bound measured on the healthy map, never a candidate's new limit.
+    const text = numeric ? String(Number(original) + 1) : original + ' ' + salt;
+    const changed = limit && !numeric && original.length < limit ? (original + salt).padEnd(limit, '验').slice(0, limit) : text;
+    if (!limit || changed.length <= limit) swaps.set(key, changed);
+  }
   // Only vary inputs with a known oracle. Derived values (e.g. a calculation)
   // cannot be reused with arbitrary new inputs.
-  if (!swaps.size || !route.expect.some(([, rule, value]) => rule === 'value' && swaps.has(value)) ||
-      route.expect.some(([, rule, v]) => ['text', 'absent', 'content', 'value'].includes(rule) && !swaps.has(v))) return;
+  if (!swaps.size || route.expect.some(([, rule]) => ['text', 'absent', 'content'].includes(rule))) return;
   return { ...route, variant: true,
-    actions: route.actions.map(([key, op, v]) => [key, op, op === 'fill' ? swaps.get(v) ?? v : v]),
-    expect: route.expect.map(([key, rule, v]) => [key, rule, rule === 'value' ? swaps.get(v) ?? v : v]) };
+    actions: route.actions.map(([key, op, v]) => [key, op, op === 'fill' ? swaps.get(key) ?? v : v]),
+    expect: route.expect.map(([key, rule, v]) => [key, rule, rule === 'value' ? swaps.get(key) ?? v : v]) };
 }
 
 export function counterexample(walk: WebWalk) {
@@ -61,7 +69,7 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
   let issue = failures(replay)[0]!;
   const previous: string[] = [];
   const salt = randomUUID().slice(0, 6);
-  const variants = paths.map(p => variation(p, salt)).filter((p): p is Path => !!p);
+  const variants = paths.map(p => variation(p, salt, map.controls)).filter((p): p is Path => !!p);
   const checks = [...paths, ...variants];
   let from = run.sha;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -78,7 +86,7 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
       return finish('blocked', blocked(verify)?.note || '没能在新环境中完成操作，还不能判断是否修好。');
     }
     announce('正在单独验收。只看浏览器里的结果，不参考开发过程。');
-    const result = await judge(ask, paths, verify.walks);
+    const result = await judge(ask, checks, verify.walks);
     candidate.status = reviewDecision(verify, result.verdict);
     if (candidate.status === 'accepted') return finish('review', '本版已通过独立验收，请负责人审查改动。代码尚未发布。');
     if (candidate.status === 'blocked') return finish('blocked', '验收结论和浏览器里的结果不一致，请核对操作记录。');

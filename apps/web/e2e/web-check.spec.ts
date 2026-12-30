@@ -262,3 +262,57 @@ test('受阻的浏览器观察和已实拍的候选都能逐步回放，不能�
   await expect(page.getByRole('dialog').getByText('查看本周计划')).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('checkbox').first()).not.toBeChecked();
 });
+
+test('输入边界取自浏览器实际控件，只读取可复验的范围', async ({ page }) => {
+  await page.setContent('<input aria-label="标题" maxlength="120"><textarea aria-label="详情" maxlength="5000"></textarea>');
+  const fields = await controls(page);
+  expect(fields.find(c => c.name === '标题')?.maxLength).toBe(120);
+  expect(fields.find(c => c.name === '详情')?.maxLength).toBeUndefined();
+  const title = page.getByRole('textbox', { name: '标题' });
+  await title.fill('测'.repeat(120));
+  await expect(title).toHaveValue('测'.repeat(120));
+  await page.setContent('<input aria-label="标题" maxlength="60">');
+  await title.fill('测'.repeat(120));
+  await expect(title).toHaveValue('测'.repeat(60));
+});
+
+test('后端和桌面源码路径可查依据，由旧宣传页生成的记录不可再走查', async ({ page }) => {
+  const sha = 'b'.repeat(40);
+  const run = { id: 'outline', startedAt: new Date().toISOString(), sha, calls: [], candidates: [], passes: [] };
+  const projects = [{ id: 'service', name: '仓储服务' }];
+  const reference = { file: 'routes/items.py', line: 21, title: 'GET /items' };
+  const outline = { kind: 'service', excluded: ['docs/landing/index.html'], paths: [
+    { title: '列出库存', goal: '能查到仓库中的物料', steps: [{ ...reference,
+      test: { file: 'tests/test_items.py', line: 13, title: 'test_inventory' } }] },
+    { title: '查看库区', goal: '返回库区详情', steps: [{ ...reference, title: 'GET /area' }] },
+  ] };
+  const old = { revision: 'old', site: { entry: 'docs/landing/index.html', unbuilt: [] }, sources: ['docs/landing/index.html'],
+    entry: 'sha256:' + sha, controls: [], routes: [], scenes: [], discovery: { summary: '导航' }, sha };
+  await page.route('**/rd-api/api/**', r => {
+    const url = new URL(r.request().url());
+    if (url.pathname.endsWith('/overview')) return r.fulfill({ json: { projects, employees: [], webCheckProjectIds: ['service'],
+      intakeProjectIds: [], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (url.pathname.endsWith('/chats')) return r.fulfill({ json: { chats: [] } });
+    if (url.pathname.endsWith('/web-check')) {
+      const history = { ...run, id: 'old', status: 'passed', mapRevision: old.revision, message: '通过' };
+      return r.fulfill({ json: { sha, enabled: true, history: url.searchParams.get('run') ? [] : [history], employees: [{ id: 'e1', name: '小研' }], map: old,
+        current: url.searchParams.get('run') ? history : { ...run, status: 'outline', outline, message: '尚未执行' } } });
+    }
+    return r.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/check/service?shell=3');
+  const source = page.getByRole('region', { name: '产品源码地图' });
+  await expect(source.getByText('未执行', { exact: true })).toBeVisible();
+  await source.getByText(/关联测试 · test_inventory/).click();
+  await expect(source.getByText('tests/test_items.py#L13')).toBeVisible();
+  await source.getByRole('searchbox').fill('/area');
+  await expect(source.getByText('GET /area')).toBeVisible();
+  await source.getByRole('button', { name: '有关联测试' }).click();
+  await source.getByRole('button', { name: '清除筛选' }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(source.getByText('GET /items')).toBeVisible();
+  expect(await source.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.getByLabel('历史走查').selectOption('old');
+  await expect(page.getByText('历史辅助页面')).toBeVisible();
+  await expect(page.getByRole('button', { name: /走查所选路径|走查这条路径/ })).toHaveCount(0);
+});

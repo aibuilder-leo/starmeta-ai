@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ContentHash, ErrorCodes, RdError, requestHash, WebMap, WebMapBody, WebRun, WebSurvey,
+import { ancillaryIndex, ContentHash, ErrorCodes, RdError, requestHash, WebMap, WebMapBody, WebRun, WebSurvey,
   type WebCheckCommand, type WebCheckView } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import { employeeProjectPermission } from '../p1/employee-project-permissions';
 import type { PodSandboxProvider } from '../providers/pod-sandbox';
 import { exercise } from './loop';
 import { dshAsk, mapPaths } from './model';
+import { outlineProduct, productIndex } from './product';
 import { probe } from './probe';
 import { hash, head, now, requireWeb, WebBlocked, WebSource } from './source';
 
@@ -241,7 +242,7 @@ export class WebChecks {
     const index = this.index(key);
     const map = body.action === 'run' ? this.map(key, index.map) : undefined;
     if (granted.key !== key || position.sha !== sha ||
-      body.action === 'run' && (!map || body.revision !== map.revision || map.environment !== granted.environment ||
+      body.action === 'run' && (!map || body.revision !== map.revision || (map.site && ancillaryIndex(map.site.entry)) || map.environment !== granted.environment ||
         !body.scope.every(id => map.routes.some(r => r.id === id)))) {
       throw new RdError(ErrorCodes.version_conflict, '提交、授权或地图已变化，请刷新或重新建图');
     }
@@ -312,6 +313,20 @@ export class WebChecks {
       const { model } = guard();
       const repo = new WebSource(job.position.repoPath, this.home, run.id, run.sha, protectedPaths);
       const ask = dshAsk(this.home, model, signal, call => { run.calls.push(call); persist(); }, check);
+      const product = productIndex(repo);
+      if (product) {
+        requireWeb(!map, '产品入口已变化。已停止沿用旧网页，请重新建图。');
+        const label = product.kind === 'desktop' ? '桌面客户端' : '后端服务';
+        announce(`已找到 ${product.facts.length} 处${label}源码入口，正在结合相关测试整理路径。`);
+        const outline = await outlineProduct(product, ask);
+        await check(true);
+        // Revoke any previously selected Web plan without deleting its historical evidence.
+        this.store.setSetting(key, { ids: this.index(key).ids });
+        run.outline = outline;
+        run.status = 'outline';
+        run.message = `${label} · ${outline.paths.length} 条源码路径，尚未执行。`;
+        return;
+      }
       const preview = map ?? repo.discover();
       const execute = async (phase: WebRun['passes'][number]['phase'], sha: string,
         paths: (WebMap['routes'][number] & { variant: boolean })[]) => {

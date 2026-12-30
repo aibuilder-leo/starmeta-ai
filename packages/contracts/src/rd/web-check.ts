@@ -10,15 +10,19 @@ const routeId = z.string().regex(/^w[1-9]\d?$/);
 // Only Git-relative directory indexes. No user-supplied URL, command or selector.
 export const WebIndex = z.string().max(120).regex(/^(?:[\w-][\w.-]*\/){1,6}index\.html$/)
   .refine(file => !file.includes('..'));
+// Supplementary sites can be inspected in historical records, never replayed as the application.
+export const ancillaryIndex = (path: string) =>
+  /(?:^|\/)(?:(?:docs?|documentation)(?:[-_]site)?|landing(?:[-_]page)?|marketing|examples?|storybook|demos?|samples?)(?:\/|$)/i.test(path);
 export const WebSite = z.strictObject({ entry: WebIndex, unbuilt: z.array(WebIndex).max(8), template: z.literal(true).optional() });
 export type WebSite = z.infer<typeof WebSite>;
 export const WebControl = z.strictObject({
-  after: key.optional(),
+  after: key.optional(), maxLength: z.int().min(1).max(240).optional(),
   listTab: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(),
   section: z.strictObject({ id: z.string().regex(/^[a-zA-Z][\w-]{0,63}$/), title: label }).optional(),
   key, role: z.enum(['button', 'link', 'tab', 'textbox', 'combobox', 'checkbox', 'radio', 'switch', 'spinbutton', 'searchbox', 'status']),
   name: label, unnamed: z.literal(true).optional(), byValue: z.literal(true).optional(), liveId: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(), readOnly: z.literal(true).optional(), group: label.optional(), pressed: z.boolean().optional(), selected: label.optional(), options: z.array(label).max(32).optional(), blocked: z.boolean(),
 }).refine(c => !c.section || c.role === 'link' && !c.blocked && !c.unnamed, '只有可用链接才能绑定页面段落')
+  .refine(c => !c.maxLength || ['textbox', 'searchbox'].includes(c.role), '输入长度上限仅适用于文本框')
   .refine(c => !c.listTab || c.role === 'tab' && !c.unnamed && c.pressed === undefined, '列表导航只能绑定具名页签，选中状态不可推断')
   .refine(c => !c.byValue || (c.role === 'button' && !c.unnamed && /^\p{L}[\p{L}_-]{0,19}$|^[\p{Sm}*/%.-]$/u.test(c.name)), '仅限短按钮标识')
   .refine(c => !c.liveId || (c.role === 'status' && c.readOnly && !c.unnamed), '动态内容仅用于读取结果');
@@ -85,13 +89,28 @@ export const WebCandidate = z.strictObject({
   sha: GitCommitSha, from: GitCommitSha, files: z.array(z.string().min(1).max(280)).min(1).max(6),
   patch: ContentHash, at: stamp, attempt: z.int().min(1).max(3), status: z.enum(['checking', 'accepted', 'rejected', 'blocked']),
 });
+// An outline is an index of source locations, with no runtime outcomes or executable actions.
+const relative = z.string().max(226).regex(/^[\w-][\w./-]*$/).refine(path => !path.includes('..'));
+const citation = z.strictObject({ file: relative, line: z.int().positive(), title: label });
+export const ProductFact = citation.extend({ test: citation.optional() });
+export type ProductFact = z.infer<typeof ProductFact>;
+export const ProductOutline = z.strictObject({
+  kind: z.enum(['desktop', 'service']), excluded: z.array(WebIndex).max(8),
+  paths: z.array(z.strictObject({
+    title: label, goal: value.min(1), steps: z.array(ProductFact).min(1).max(6),
+  })).min(1).max(12),
+});
+export type ProductOutline = z.infer<typeof ProductOutline>;
 export const WebRun = z.strictObject({
   id: z.uuid(), requestId: z.uuid(), projectId: label, actor: label, employeeId: label, employeeRevision: label, sha: GitCommitSha, environment: ContentHash,
-  survey: WebSurvey.optional(), mapRevision: ContentHash.optional(), scope: z.array(routeId).max(10), repair: z.boolean(),
+  outline: ProductOutline.optional(), survey: WebSurvey.optional(), mapRevision: ContentHash.optional(), scope: z.array(routeId).max(10), repair: z.boolean(),
   source: z.enum(['checkout', 'github']).optional(), triggeredBy: z.uuid().optional(), worker: ContentHash.optional(),
-  startedAt: stamp, endedAt: stamp.optional(), status: z.enum(['running', 'draft', 'passed', 'reproduced', 'review', 'blocked', 'stopped', 'failed']),
+  startedAt: stamp, endedAt: stamp.optional(), status: z.enum(['running', 'draft', 'outline', 'passed', 'reproduced', 'review', 'blocked', 'stopped', 'failed']),
   message: value, passes: z.array(WebPass).max(5), calls: z.array(WebCall).max(24), candidates: z.array(WebCandidate).max(3),
-});
+}).refine(r => r.status === 'outline'
+  ? !!r.outline && !r.survey && !r.mapRevision && !r.scope.length && !r.repair && !r.passes.length && !r.candidates.length &&
+    r.calls.every(call => call.role === 'map' && !call.verdict)
+  : !r.outline, '源码路径只能用于阅读，不能作为走查或验收证据');
 export type WebRun = z.infer<typeof WebRun>;
 
 // Only an explicit opt-in allows bounded, read-only replays on later revisions.

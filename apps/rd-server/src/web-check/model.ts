@@ -130,7 +130,11 @@ export async function develop(ask: Ask, repo: WebSource, sha: string, reference:
   route: WebRoute, issue: WebWalk, previous: string[]) {
   const labels = route.actions.map(([key]) => controls.find(c => c.key === key)!.name);
   const defect = issue.frames.at(-1)!.observations.find(o => !o.ok)!;
-  const symptom = { actions: route.actions.map(([, op, value], i) => [labels[i], op, value]), defect };
+  const limits = route.actions.flatMap(([key, op], i) => {
+    const limit = controls.find(c => c.key === key)?.maxLength;
+    return op === 'fill' && limit ? [{ field: labels[i], maxLength: limit }] : [];
+  });
+  const symptom = { actions: route.actions.map(([, op, value], i) => [labels[i], op, value]), defect, mappedLimits: limits };
   const files = repo.shortlist(sha, reference, labels);
   requireWeb(files.length, '未找到可交付的前端源文件');
   const locate = await ask('locate', '在给定源码路径中定位当前可复现症状。优先考虑列表前部近期变更或命中控件的文件。只选最相关的 1 到 3 个文件。输出 {summary,files:[完整路径]}。', { symptom, files, previous }, location);
@@ -138,14 +142,20 @@ export async function develop(ask: Ask, repo: WebSource, sha: string, reference:
   const sources = selected.map(file => ({ file, code: repo.read(sha, file, 65000) })).filter(s => s.code);
   const usable = sources.filter((s, i) => sources.slice(0, i + 1).reduce((n, f) => n + f.code.length, 0) < 68000);
   requireWeb(usable.length, '定位到的源文件不适合自动修复');
-  const solution = await ask('repair', '你是前端开发。根据给定可复现症状修正其根因。不要改动无关行为，不要硬编码输入，不要修改测试、校验或权限。只输出 {summary,changes:[{file,before,after}]}。before 必须是所给文件中能唯一匹配的原文（包含准确空白），after 是替换后的新片段。仅做最小范围的文本替换。', { symptom, sources: usable }, repair);
+  const solution = await ask('repair', '你是前端开发。根据给定可复现症状修正其根因。mappedLimits 为建图时实测的输入长度上限，请保留已确认的限制，不能靠猜测放宽限制。不要改动无关行为，不要硬编码输入，不要修改测试、校验或权限。只输出 {summary,changes:[{file,before,after}]}。before 必须是所给文件中能唯一匹配的原文（包含准确空白），after 是替换后的新片段。仅做最小范围的文本替换。', { symptom, sources: usable }, repair);
   return repo.apply(sha, solution.changes, usable.map(s => s.file));
 }
 
-export function judge(ask: Ask, paths: WebRoute[], walks: WebWalk[]) {
-  return ask('judge', '你是独立验收人。仅依据提供的验收意图、浏览器实测操作和最终断言判断。全部符合预期才能通过。有任何实际不符合预期必须拒绝，证据不足则 unclear。输出 {summary,verdict}，verdict 只能是 pass、fail 或 unclear。', {
-    evidence: walks.map(w => ({ title: paths.find(r => r.id === w.route)?.title, goal: paths.find(r => r.id === w.route)?.goal,
-      variant: w.variant, denied: w.denied,
-      actions: w.frames.map(f => f.action), observations: w.frames.at(-1)?.observations })),
+export function judge(ask: Ask, paths: (WebRoute & { variant: boolean })[], walks: WebWalk[]) {
+  return ask('judge', '你是独立验收人。仅依据提供的验收意图、浏览器实测操作和最终断言判断。每条记录是一次独立实验。变体使用不同输入，以这次实际操作和对应断言为准，不跨记录比对输入值。全部符合预期才能通过。有任何实际不符合预期必须拒绝，证据不足则 unclear。输出 {summary,verdict}，verdict 只能是 pass、fail 或 unclear。', {
+    evidence: walks.map(w => {
+      const path = paths.find(r => r.id === w.route && r.variant === w.variant);
+      requireWeb(path, '缺少本次验收的操作条件');
+      const intent = w.variant ? { title: '变体输入复查', goal: '在相同操作下完整保留本次输入，满足该次的全部断言。' }
+        : { title: path.title, goal: path.goal };
+      return { ...intent, route: w.route, variant: w.variant, denied: w.denied,
+        inputs: path.actions.filter(([, op]) => op === 'fill').map(([, , value]) => value),
+        actions: w.frames.map(f => f.action), observations: w.frames.at(-1)?.observations };
+    }),
   }, judgement);
 }

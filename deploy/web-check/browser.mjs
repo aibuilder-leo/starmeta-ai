@@ -146,6 +146,10 @@ export async function inventory(page) {
       if (section) control.section = section;
       else if ((await el.getAttribute('href'))?.startsWith('#') && !/^#\//.test(await el.getAttribute('href'))) control.blocked = true;
     }
+    if (role === 'textbox' || role === 'searchbox') {
+      const limit = await el.evaluate(node => node.maxLength);
+      if (Number.isInteger(limit) && limit > 0 && limit <= 240) control.maxLength = limit;
+    }
     if (unnamed) control.unnamed = true;
     if (byValue) control.byValue = true;
     if (role === 'status' || !await el.isEnabled() || await el.evaluate(node => node.readOnly === true)) control.readOnly = true;
