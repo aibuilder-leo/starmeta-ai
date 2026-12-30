@@ -60,3 +60,12 @@ test('互斥组允许切换后名称增加限定词，同时拦下意图或组�
   await render('仅阅读', '编辑', true);
   expect(await name()).toBe('阅读');
 });
+
+test('区分动态结果、空提示与隐形通知，只采集非交互且唯一可见的动态文本', async ({ page }) => {
+  await page.setContent('<div role="status" style="opacity:0">隐形提示</div><div role="status"></div>' +
+    '<section aria-live="polite"><span id="total">۴۶</span><span id="hidden" hidden>0</span>' +
+    '<strong id="other">1</strong><span id="other">2</span><button><span id="action">刷新</span></button></section>' +
+    '<section aria-live="assertive"><input id="note" value="草稿"/><span id="secret">0</span></section>');
+  const found = (await controls(page)).filter(c => c.role === 'status');
+  expect(found).toEqual([expect.objectContaining({ name: 'total · 当前 ۴۶', liveId: 'total', readOnly: true })]);
+});

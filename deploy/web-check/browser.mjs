@@ -25,6 +25,32 @@ async function deniedControl(el, name) {
     sensitive.test(flags.id) || risk.test(flags.id);
 }
 const roles = /^(button|link|tab|textbox|combobox|checkbox|radio|switch|spinbutton|searchbox|status)$/;
+// The Playwright :visible pseudo-class includes zero-opacity toasts. A
+// transient announcement is not evidence of a visible product result.
+const visibleText = el => el.evaluate(node =>
+  node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ? node.innerText : '');
+const live = ':is([aria-live="polite"],[aria-live="assertive"])';
+const leaf = ':is(span,div,p,b,strong,em)[id]:not([role]):not([contenteditable]):not(:has(*))';
+const liveLeaves = live + ' ' + leaf + ',' + live + leaf;
+
+async function addLiveResults(page, controls) {
+  // Only a stable, unique, visible text leaf in a declared live region can
+  // provide a result. Keep the identifier out of the action vocabulary.
+  for (const el of (await page.locator(liveLeaves).all()).slice(0, 24)) {
+    if (controls.length >= 160) break;
+    const liveId = await el.getAttribute('id');
+    if (!/^[A-Za-z][\w-]{0,39}$/.test(liveId ?? '') || sensitive.test(liveId)) continue;
+    const current = text(await visibleText(el));
+    if (!current || current.length > 65 || sensitive.test(current) ||
+      await el.evaluate(n => !!n.closest('button,a,form,[role=button],[role=link],[contenteditable],[aria-hidden=true]'))) continue;
+    const control = { key: 'c' + (controls.length + 1), role: 'status', name: liveId + ' · 当前 ' + current,
+      readOnly: true, liveId, blocked: false };
+    const located = find(page, control);
+    if (await page.locator('[id=' + JSON.stringify(liveId) + ']').count() === 1 &&
+        await located.count() === 1 && await located.and(el).count() === 1) controls.push(control);
+  }
+}
+
 // The accessibility snapshot is YAML. Names can be JSON strings, plain
 // scalars or quoted together with the role. Validate any fallback against
 // the original element and require a unique accessible name on the page.
@@ -37,6 +63,7 @@ export async function inventory(page) {
     const match = /^(\w+)(?: ("(?:\\.|[^"])*"))?/.exec(scalar);
     if (!match || !roles.test(match[1])) continue;
     const role = match[1];
+    if (role === 'status' && !text(await visibleText(el))) continue;
     let label = '';
     try { if (match[2]) label = text(JSON.parse(match[2])); } catch { /* use the exact control label */ }
     if (!label) label = text(await el.evaluate(node => node.getAttribute('aria-label') ||
@@ -73,9 +100,11 @@ export async function inventory(page) {
     controls.push(control);
     if (controls.length >= 160) break;
   }
+  await addLiveResults(page, controls);
   return controls;
 }
 function find(page, control) {
+  if (control.liveId) return page.locator(liveLeaves).and(page.locator('[id=' + JSON.stringify(control.liveId) + ']'));
   if (control.byValue) return page.getByRole('button').and(page.locator('button[type=button][value=' + JSON.stringify(control.name) + ']'));
   if (control.unnamed) return page.getByRole(control.role, { name: '', exact: true });
   const el = page.getByRole(control.role, { name: control.name, exact: true });
@@ -148,7 +177,7 @@ async function observe(page, [key, test, expected]) {
   if (test === 'visible') actual = String(visible);
   else if (visible) {
     if (test === 'value') actual = await el.inputValue();
-    if (test === 'content') actual = text(await el.innerText());
+    if (test === 'content') actual = text(await visibleText(el));
     if (test === 'checked') actual = String(await el.isChecked());
     if (test === 'selected') actual = text(await el.locator('option:checked').innerText());
     if (test === 'pressed') actual = await el.getAttribute('aria-pressed') ?? await el.getAttribute('aria-selected') ?? '未标注';
@@ -191,6 +220,11 @@ async function walk(browser, path) {
         await delay(230);
       }
       const final = frames.at(-1);
+      if (final.observations.some((o, i) =>
+        (!o.ok && o.actual === '未找到' && path.expect[i][0] !== 'page') || (path.expect[i][1] === 'content' && !o.actual))) {
+        note = '当前没有可核对的结果区域，需重新建图';
+        outcome = 'blocked';
+      }
       frames[frames.length - 1] = { ...await frame(page, final.action), observations: final.observations };
     }
   } catch { note ||= '交互不可用或页面超时'; outcome = 'blocked'; }
